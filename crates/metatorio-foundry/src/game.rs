@@ -17,6 +17,7 @@ pub mod prices;
 pub use editor::Parameters;
 #[cfg(feature = "highs")]
 pub mod pricing;
+pub mod worksheet;
 
 /// An exporter receives the original document and the matching sparse
 /// solution. It may use the game's equipment report or read native keys
@@ -229,6 +230,10 @@ fn base_contracts(app: &mut App) {
         "调整参数",
         "按字段修改原生混料工程，保留物料、设备与端口定义",
     ));
+    app.provide::<Service>(
+        Service::worksheet::<worksheet::Orders>("混料订单", "调整目标、选机、应力和原料采购")
+            .requires::<Parameters>(),
+    );
     app.provide::<Service>(Service::command::<Export>(
         "导出",
         "使用同一次求解的原生工程与负荷",
@@ -289,6 +294,7 @@ pub fn install_parameters(app: &mut App) {
         )
         .preferred(),
     );
+    worksheet::install(app, Arc::clone(&STANDARD_PARAMETERS));
 }
 
 pub fn install_export(app: &mut App) {

@@ -1,6 +1,9 @@
 use super::*;
 use metatorio_activity_io::editor::{Change, FieldKind};
-use metatorio_foundry::{Orientation, game::Parameters};
+use metatorio_foundry::{
+    Orientation,
+    game::{Parameters, worksheet::Orders},
+};
 use metatorio_games::{Session, Source};
 use serde_json::json;
 
@@ -19,6 +22,68 @@ fn open(games: &Games, document: &str) -> Session {
 
 fn order(session: &Session) -> &Project {
     session.read::<game::Document>().unwrap().project()
+}
+
+#[test]
+fn worksheet_repairs_a_mixing_order_without_a_successful_solve() {
+    use metatorio_games::worksheet::RowEdit;
+    let games = games();
+    let initial = open(&games, &games.example(LOADER_ID, "{}").unwrap());
+    let sheet = |s: &Session| {
+        s.query(Some(Orders::ID), None, "{}")
+            .unwrap()
+            .worksheet
+            .unwrap()
+    };
+    let controls = sheet(&initial);
+    let preset = &controls.presets[0];
+    assert!(preset.consent.is_some());
+    let solve = |s: &Session| s.run(None, None, &preset.input);
+    let update = |s: &Session, group: &str, title: &str, changes: &[(&str, &str)]| {
+        let w = sheet(s);
+        let group = w.groups.iter().find(|g| g.id == group).unwrap();
+        let row = group.rows.iter().find(|r| r.title.contains(title)).unwrap();
+        let mut values = row.values.clone();
+        for &(field, value) in changes {
+            *values.get_mut(field).unwrap() = value.into();
+        }
+        let edit = RowEdit::Set {
+            group: group.id.clone(),
+            row: Some(row.id.clone()),
+            values,
+        };
+        s.edited(Orders::ID, None, &serde_json::to_string(&edit).unwrap())
+    };
+    assert!(!controls.lists["machines"].iter().any(|c| c.value == "cold"));
+    assert!(update(&initial, "order", "brass", &[("machine", "cold")]).is_err());
+    let manual = update(
+        &initial,
+        "order",
+        "brass",
+        &[("target", "40"), ("machine", "mixer@2")],
+    )
+    .unwrap()
+    .unwrap();
+    // 150 fast mixers use 600 SU. The order is still editable at 400 SU.
+    let limited = update(&manual, "stress", "mill", &[("capacity", "400")])
+        .unwrap()
+        .unwrap();
+    assert!(solve(&limited).is_err());
+    let automatic = update(&limited, "order", "brass", &[("machine", "")])
+        .unwrap()
+        .unwrap();
+    assert_eq!(order(&automatic).selected_machine, None);
+    let price = |s: &Session, value: &str| update(s, "supplies", "copper", &[("price", value)]);
+    assert!(price(&automatic, "0").unwrap().is_none());
+    let missing = price(&automatic, "").unwrap().unwrap();
+    assert!(solve(&missing).is_err());
+    assert!(price(&missing, "1e-400").is_err());
+    let fixed = price(&missing, "1.5").unwrap().unwrap();
+    let reopened = open(&games, &fixed.save().unwrap().document);
+    let result = solve(&reopened).unwrap();
+    // 200 slow and 50 fast mixers, plus 20 copper/s at 1.5 each.
+    assert!((result.result["answer"]["cost"].as_f64().unwrap() - 280.).abs() < 1e-5);
+    assert_eq!(order(&initial).target_per_second, 100.);
 }
 
 #[test]
@@ -466,6 +531,20 @@ fn both_clients_use_the_selected_provider_and_never_restore_a_disabled_one() {
         .unwrap();
     let disabled = open(&games, ORDER);
     assert!(disabled.run(Some(Parameters::ID), None, "{}").is_err());
+    // A sheet for the stock editor cannot expose purchases or machines
+    // behind a rate-only replacement or a disabled parameter service.
+    for restricted in [&session, &disabled] {
+        assert!(restricted.query(Some(Orders::ID), None, "{}").is_err());
+        assert!(
+            restricted
+                .edited(
+                    Orders::ID,
+                    Some("standard"),
+                    r#"{"kind":"set","group":"stress","row":"mill","values":{"capacity":"1"}}"#
+                )
+                .is_err()
+        );
+    }
     assert!(
         disabled
             .edited(Parameters::ID, Some("demand"), r#"{"rate":"55"}"#)

@@ -128,6 +128,32 @@ fn field_key(id: &str) -> String {
     id.replace('%', "%25").replace('=', "%3D")
 }
 
+impl Network {
+    pub fn capacity_field(&self) -> String {
+        format!("capacity/{}", field_key(&self.id))
+    }
+}
+
+impl Project {
+    /// The standard parameter editor permits any physically compatible
+    /// machine, even one omitted by a candidate search. Empty means automatic.
+    pub fn machine_choices(&self) -> Vec<Choice> {
+        let mut options = vec![Choice {
+            value: String::new(),
+            label: "自动".into(),
+        }];
+        for machine in &self.machines {
+            if machine.exclusion(&self.recipe).is_none() {
+                options.push(Choice {
+                    value: machine.id.clone(),
+                    label: machine.id.clone(),
+                });
+            }
+        }
+        options
+    }
+}
+
 fn edit_project(project: &mut Project, fields: &mut Fields) -> Result<(), FormError> {
     fields.number(
         "target",
@@ -137,23 +163,11 @@ fn edit_project(project: &mut Project, fields: &mut Fields) -> Result<(), FormEr
     )?;
     for network in &mut project.networks {
         fields.number(
-            format!("capacity/{}", field_key(&network.id)),
+            network.capacity_field(),
             format!("{} 应力上限", network.id),
             "SU",
             &mut network.capacity,
         )?;
-    }
-    let mut options = vec![Choice {
-        value: String::new(),
-        label: "自动".into(),
-    }];
-    for machine in &project.machines {
-        if machine.exclusion(&project.recipe).is_none() {
-            options.push(Choice {
-                value: machine.id.clone(),
-                label: machine.id.clone(),
-            });
-        }
     }
     // Only an absent native selection means automatic. Do not reinterpret
     // an invalid empty machine ID in the source as a form sentinel.
@@ -161,7 +175,12 @@ fn edit_project(project: &mut Project, fields: &mut Fields) -> Result<(), FormEr
         return Err(FormError::invalid("empty selected machine"));
     }
     let mut selected = project.selected_machine.take().unwrap_or_default();
-    fields.choice("machine", "混料设备", options, &mut selected)?;
+    fields.choice(
+        "machine",
+        "混料设备",
+        project.machine_choices(),
+        &mut selected,
+    )?;
     project.selected_machine = (!selected.is_empty()).then_some(selected);
     for machine in &mut project.machines {
         if let Some(orientation) = &mut machine.footprint.orientation {
