@@ -319,20 +319,13 @@ pub(crate) fn factory<'a>(
         |entries| {
             let (probe, routing) =
                 plan.candidates(entries, &crate::auto_plan::Enumeration::Physical, true)?;
-            let mut result = if budgets.is_empty() && !routing.ambiguous() {
-                probe.solve()
-            } else {
-                crate::analysis::solve_candidate_budgets(
-                    probe,
-                    entries,
-                    budgets,
-                    &routing.exclusive,
-                    |_| {},
-                )?
-            };
-            // A replay can have the right cost and still fail to assign
-            // physical fuel. Verify it as strictly as the initial solve.
-            routing.decode(&mut result)?;
+            let result = super::planning::solve_support(
+                probe,
+                &routing,
+                budgets,
+                |id| local_candidate(entries, id).map(crate::analysis::metrics::Origin::Factory),
+                |_| {},
+            )?;
             match result {
                 ProductionSolution::Solved { cost, .. } => check_cost(cost, expected.cost),
                 ProductionSolution::NotSolved { description, .. } => Err(

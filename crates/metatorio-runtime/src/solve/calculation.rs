@@ -352,7 +352,7 @@ fn solve_cold(
             vec![],
         )
     } else {
-        crate::analysis::solve_factory_budgets(problem, factory, &routing.exclusive, session)?
+        crate::analysis::solve_document_budgets(problem, factory, &routing.exclusive, session)?
     };
     check_solve_cancelled()?;
     if let (Some(conversions), Some(witnesses), ProductionSolution::Solved { prim, .. }) =

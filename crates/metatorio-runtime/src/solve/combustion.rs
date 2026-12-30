@@ -14,7 +14,7 @@ use crate::flow::FlowKey as Key;
 use metatorio_core::{DualVar, LocalActivity};
 use metatorio_data::{ItemComponent, store::PrototypeStore};
 use metatorio_factorio_output::{BalanceTransfer, FlowChannel};
-use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution};
+use metatorio_production::{BalanceModel, FlowSpec};
 use metatorio_solver::{AIndexMap, Sparse as Flow};
 use std::collections::HashMap;
 
@@ -513,17 +513,16 @@ impl<K: Key> Routing<K> {
         !self.draws.is_empty()
     }
 
-    pub fn decode(
+    /// Always walk the same ordered lots and check their coverage. The
+    /// candidate solver needs no per-machine lists or emission copies.
+    pub(super) fn assign(
         &self,
-        result: &mut ProductionSolution<K, ExpandedVarId>,
-    ) -> Result<Receipts, RuntimeError> {
-        let mut receipts = Receipts::default();
+        prim: &Flow<ExpandedVarId>,
+        mut receipts: Option<&mut Receipts>,
+    ) -> Result<(), RuntimeError> {
         if !self.active() {
-            return Ok(receipts);
+            return Ok(());
         }
-        let ProductionSolution::Solved { prim, .. } = result else {
-            return Ok(receipts);
-        };
         let remaining = |groups: &[Vec<(ExpandedVarId, f64)>]| {
             groups
                 .iter()
@@ -542,8 +541,10 @@ impl<K: Key> Routing<K> {
         };
         let mut sources = remaining(&self.supplies);
         let mut loads = remaining(&self.loads);
-        for &(id, _) in loads.iter().flatten() {
-            receipts.entry(id).or_default();
+        if let Some(out) = receipts.as_deref_mut() {
+            for &(id, _) in loads.iter().flatten() {
+                out.entry(id).or_default();
+            }
         }
         for &(edge, s, d) in &self.draws {
             let mut left = prim.get(&edge).copied().unwrap_or_default();
@@ -561,18 +562,20 @@ impl<K: Key> Routing<K> {
                     )));
                 };
                 let amount = left.min(*a).min(*b);
-                receipts.get_mut(dest).unwrap().push(FuelDraw {
-                    source: *source,
-                    watts: amount * MW,
-                    emission_delta: self.rates[d]
-                        .iter()
-                        .filter_map(|(name, nominal, fixed)| {
-                            let rate = adjusted_emissions(*nominal, *fixed, self.grades[s].1);
-                            let delta = (rate - nominal) * amount;
-                            (delta != 0.).then(|| (name.clone(), delta))
-                        })
-                        .collect(),
-                });
+                if let Some(out) = receipts.as_deref_mut() {
+                    out.get_mut(dest).unwrap().push(FuelDraw {
+                        source: *source,
+                        watts: amount * MW,
+                        emission_delta: self.rates[d]
+                            .iter()
+                            .filter_map(|(name, nominal, fixed)| {
+                                let rate = adjusted_emissions(*nominal, *fixed, self.grades[s].1);
+                                let delta = (rate - nominal) * amount;
+                                (delta != 0.).then(|| (name.clone(), delta))
+                            })
+                            .collect(),
+                    });
+                }
                 *a -= amount;
                 *b -= amount;
                 left -= amount;
@@ -584,7 +587,7 @@ impl<K: Key> Routing<K> {
                 }
             }
         }
-        Ok(receipts)
+        Ok(())
     }
 }
 

@@ -13,7 +13,7 @@ use crate::flow::FlowKey as Key;
 pub use crate::flow::Resource;
 pub use linear::{LinearIndicator, LinearTerm, Measure};
 pub use metrics::{Budget, Indicator};
-pub(crate) use metrics::{solve_candidate_budgets, solve_factory_budgets, solve_universe_budgets};
+pub(crate) use metrics::{solve_candidate_budgets, solve_document_budgets};
 pub use pricing::{
     BudgetPrice, PriceCoefficient, PriceReport, RecipePrice, RecipeStatus, ShadowPrice,
     TargetPrice, ValueTerm,
@@ -448,7 +448,7 @@ impl AnalysisSnapshot {
                 let mut report = analyze(
                     snapshot.revision,
                     Model::new(problem).map_err(|e| search.error(e))?,
-                    (Columns::factory(base), routing),
+                    (Columns::of(base), routing),
                     search,
                     &base.budgets,
                     query,
@@ -460,7 +460,7 @@ impl AnalysisSnapshot {
                     pricing::quote_additional(
                         &mut report,
                         &build(&factory)?.0,
-                        &Columns::factory(&factory),
+                        &Columns::of(&factory),
                     )?;
                 }
                 Ok(report)
@@ -503,7 +503,7 @@ impl AnalysisSnapshot {
                 let mut report = analyze(
                     snapshot.revision,
                     Model::new(problem).map_err(|e| search.error(e))?,
-                    (Columns::universe(doc), routing),
+                    (Columns::of(doc), routing),
                     search,
                     &doc.budgets,
                     query,
@@ -514,7 +514,7 @@ impl AnalysisSnapshot {
                     progress(2, 2);
                     let expanded = expanded.as_ref().unwrap();
                     let (problem, _) = build(expanded)?;
-                    pricing::quote_additional(&mut report, &problem, &Columns::universe(expanded))?;
+                    pricing::quote_additional(&mut report, &problem, &Columns::of(expanded))?;
                 }
                 Ok(report)
             }

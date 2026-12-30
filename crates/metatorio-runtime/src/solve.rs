@@ -1270,21 +1270,14 @@ fn plan_universe(
     planning::CandidateModel {
         problem,
         routing,
-        budgeted: !temp.budgets.is_empty(),
+        budgets: &temp.budgets,
         method: PlanMethod::enumerated(selected_support, enumeration.compact()),
         planning_notices,
     }
     .solve(
         progress,
-        |problem, pairs, progress| {
-            crate::analysis::solve_universe_budgets(problem, &temp, pairs, None, progress)
-                .map(|(solution, _)| solution)
-        },
-        |id| {
-            let mut row = support::located_candidate(&temp.mechanics, id)?.clone();
-            enumeration.restore_located(id, &mut row);
-            Ok(row)
-        },
+        |id| support::located_candidate(&temp.mechanics, id),
+        |id, row| enumeration.restore_located(id, row),
         failure,
         |used, witnesses, expected| support::universe(&inputs, used, witnesses.iter(), expected),
     )
@@ -1915,26 +1908,14 @@ fn plan_factory(
     let result = planning::CandidateModel {
         problem,
         routing,
-        budgeted: !factory_doc.budgets.is_empty(),
+        budgets: &factory_doc.budgets,
         method: PlanMethod::enumerated(selected_support, enumeration.compact()),
         planning_notices,
     }
     .solve(
         progress,
-        |problem, pairs, progress| {
-            crate::analysis::solve_candidate_budgets(
-                problem,
-                &candidates,
-                &factory_doc.budgets,
-                pairs,
-                progress,
-            )
-        },
-        |id| {
-            let mut row = support::local_candidate(&candidates, id)?.clone();
-            enumeration.restore(id, &mut row);
-            Ok(row)
-        },
+        |id| support::local_candidate(&candidates, id),
+        |id, row| enumeration.restore(id, row),
         failure,
         |used, witnesses, expected| {
             phase("first-solve-returned", 0);

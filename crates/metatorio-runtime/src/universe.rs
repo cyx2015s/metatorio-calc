@@ -389,13 +389,7 @@ pub(crate) fn solve_universe_inner(
             vec![],
         )
     } else {
-        crate::analysis::solve_universe_budgets(
-            problem,
-            universe,
-            &routing.exclusive,
-            session,
-            |_| {},
-        )?
+        crate::analysis::solve_document_budgets(problem, universe, &routing.exclusive, session)?
     };
     crate::solve::check_solve_cancelled()?;
 

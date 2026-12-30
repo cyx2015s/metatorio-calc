@@ -3,6 +3,7 @@
 //! supports and return one. The host keeps ownership of the physical rows,
 //! objective, budgets, verification and publication guard.
 use super::*;
+use crate::analysis::{Budget, metrics::Origin};
 use crate::state::ProductionPlan;
 use metatorio_games::{Capability, Games, Provider, Service};
 use metatorio_solver::IndexKey;
@@ -124,27 +125,53 @@ pub struct AutoPlanReport {
 
 /// An explicit candidate matrix never needs a per-editor solution. Keep its
 /// own column order and solver report until the physical support is certified.
-pub(super) struct CandidateModel<K: IndexKey> {
+pub(super) struct CandidateModel<'a, K: IndexKey> {
     pub problem: BalanceModel<K, ExpandedVarId>,
     pub routing: routing::Routing<K>,
-    pub budgeted: bool,
+    pub budgets: &'a [Budget],
     pub method: PlanMethod,
     pub planning_notices: Vec<String>,
 }
 
-impl<K: crate::flow::FlowKey> CandidateModel<K> {
-    pub(super) fn solve<M>(
+/// Planning and support replay ask the same question, including any
+/// exclusive assignments. Only a published solve needs a billing receipt.
+pub(super) fn solve_support<'a, K: crate::flow::FlowKey>(
+    problem: BalanceModel<K, ExpandedVarId>,
+    routing: &routing::Routing<K>,
+    budgets: &[Budget],
+    origin: impl Fn(MechanicId) -> Result<Origin<'a>, RuntimeError>,
+    progress: impl FnMut(metatorio_production::ProblemSize),
+) -> Result<ProductionSolution<K, ExpandedVarId>, RuntimeError> {
+    let solution = if budgets.is_empty() && !routing.ambiguous() {
+        problem.solve_support_with_progress(progress)
+    } else {
+        crate::analysis::solve_candidate_budgets(
+            problem,
+            budgets,
+            &routing.exclusive,
+            origin,
+            progress,
+        )?
+    };
+    check_solve_cancelled()?;
+    if let ProductionSolution::Solved { prim, .. } = &solution {
+        routing.fuel.assign(prim, None)?;
+    }
+    Ok(solution)
+}
+
+impl<K: crate::flow::FlowKey> CandidateModel<'_, K> {
+    pub(super) fn solve<'a, M: Clone + 'a>(
         self,
         mut progress: impl FnMut(AutoPlanProgress),
-        constrain: impl FnOnce(
-            BalanceModel<K, ExpandedVarId>,
-            &[[ExpandedVarId; 2]],
-            &mut dyn FnMut(metatorio_production::ProblemSize),
-        ) -> Result<ProductionSolution<K, ExpandedVarId>, RuntimeError>,
-        materialize: impl Fn(MechanicId) -> Result<M, RuntimeError>,
+        candidate: impl Fn(MechanicId) -> Result<&'a M, RuntimeError>,
+        restore: impl Fn(MechanicId, &mut M),
         failure: impl FnOnce(FailureReason, String, Vec<K>, Vec<K>) -> crate::Diagnostic,
         certify: impl FnOnce(&mut Vec<M>, &[M], support::Expected) -> Result<usize, RuntimeError>,
-    ) -> Result<(Vec<M>, AutoPlanReport), RuntimeError> {
+    ) -> Result<(Vec<M>, AutoPlanReport), RuntimeError>
+    where
+        Origin<'a>: From<&'a M>,
+    {
         // Count the physical prefix. A retained draft without a column
         // is not a candidate and conversions do not inflate coverage.
         let physical_columns = self
@@ -153,16 +180,13 @@ impl<K: crate::flow::FlowKey> CandidateModel<K> {
             .partition_point(|id, _| id.mechanic().is_some());
         let conversions = support::ConversionSupport::collect(&self.problem, &self.routing)?;
         check_solve_cancelled()?;
-        let mut on_size = |size| progress(AutoPlanProgress::sized(AutoPlanStage::Solving, size));
-        let mut solution = if self.budgeted || self.routing.ambiguous() {
-            constrain(self.problem, &self.routing.exclusive, &mut on_size)?
-        } else {
-            self.problem.solve_with_progress(on_size)
-        };
-        check_solve_cancelled()?;
-        // Validate the actual combustion assignment even when no editor will
-        // request its fuel receipts. Do not expose private routing balances.
-        self.routing.decode(&mut solution)?;
+        let solution = solve_support(
+            self.problem,
+            &self.routing,
+            self.budgets,
+            |id| candidate(id).map(Origin::from),
+            |size| progress(AutoPlanProgress::sized(AutoPlanStage::Solving, size)),
+        )?;
         let (prim, model, cost) = match solution {
             ProductionSolution::Solved {
                 prim, report, cost, ..
@@ -183,7 +207,11 @@ impl<K: crate::flow::FlowKey> CandidateModel<K> {
                 return Err(RuntimeError::Diagnostic(Box::new(diagnostic)));
             }
         };
-        let (mut used, witnesses) = conversions.select(&prim, materialize)?;
+        let (mut used, witnesses) = conversions.select(&prim, |id| {
+            let mut row = candidate(id)?.clone();
+            restore(id, &mut row);
+            Ok(row)
+        })?;
         let expected = support::Expected {
             cost,
             verify_support: self.method == PlanMethod::Selected || prim.values().any(|&x| x < 0.),

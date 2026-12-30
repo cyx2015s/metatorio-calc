@@ -351,7 +351,7 @@ pub fn solve(
     let limits = if doc.budgets.is_empty() {
         vec![]
     } else {
-        Columns::factory(doc).constrain_projected(&mut model, &doc.budgets, Column::native)?
+        Columns::of(doc).constrain_projected(&mut model, &doc.budgets, Column::native)?
     };
     let metrics = program
         .rows()

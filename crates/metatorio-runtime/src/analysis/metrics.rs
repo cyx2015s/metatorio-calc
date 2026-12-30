@@ -3,8 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use metatorio_core::{
-    DualVar, IdWithQuality, LocalActivity, LocatedDualVar, LocatedMechanic, Location,
-    mechanic::MechanicRefs,
+    DualVar, IdWithQuality, LocalActivity, LocatedMechanic, Location, mechanic::MechanicRefs,
 };
 use metatorio_production::{
     BalanceModel, ProblemSize, ProductionSolution,
@@ -16,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::linear::{LinearIndicator, WeightsByKind, validate_definitions};
 use super::{BudgetUsage, Measure, PlanColumn, RuntimeError, analysis_error};
-use crate::{ExpandedVarId, FactoryFrame, MechanicId, UniverseFrame};
+use crate::{ExpandedVarId, MechanicEntry, MechanicId, solve::ProductionFrame};
 
 use crate::flow::{FlowKey as Key, Resource};
 
@@ -346,6 +345,18 @@ pub(crate) enum Origin<'a> {
     Universe(&'a LocatedMechanic),
 }
 
+impl<'a> From<&'a LocalActivity> for Origin<'a> {
+    fn from(row: &'a LocalActivity) -> Self {
+        Self::Factory(row)
+    }
+}
+
+impl<'a> From<&'a LocatedMechanic> for Origin<'a> {
+    fn from(row: &'a LocatedMechanic) -> Self {
+        Self::Universe(row)
+    }
+}
+
 impl<'a> Origin<'a> {
     pub(super) fn local(self) -> Option<(&'a LocalActivity, Option<&'a Location>)> {
         match self {
@@ -498,21 +509,24 @@ impl<'a> Evaluator<'a> {
 pub(super) struct Columns<'a>(HashMap<MechanicId, Origin<'a>>);
 
 impl<'a> Columns<'a> {
-    fn rows<M>(rows: &'a [crate::MechanicEntry<M>], origin: impl Fn(&'a M) -> Origin<'a>) -> Self {
+    pub fn of<I, S, M: 'a, K>(frame: &'a ProductionFrame<I, S, MechanicEntry<M>, K>) -> Self
+    where
+        Origin<'a>: From<&'a M>,
+    {
         Self(
-            rows.iter()
+            frame
+                .mechanics
+                .iter()
                 .filter(|row| row.enabled)
-                .map(|row| (row.id, origin(&row.mechanic)))
+                .map(|row| (row.id, Origin::from(&row.mechanic)))
                 .collect(),
         )
     }
 
-    pub fn factory(doc: &'a FactoryFrame) -> Self {
-        Self::rows(&doc.mechanics, Origin::Factory)
-    }
-
-    pub fn universe(doc: &'a UniverseFrame) -> Self {
-        Self::rows(&doc.mechanics, Origin::Universe)
+    fn resolve(&self, id: MechanicId) -> Result<Origin<'a>, RuntimeError> {
+        self.0.get(&id).copied().ok_or_else(|| {
+            RuntimeError::InvalidValue(format!("预算引用了不存在或未启用的机制 #{}", id.0))
+        })
     }
 
     pub fn get(&self, column: &ExpandedVarId) -> Option<(MechanicId, Origin<'a>)> {
@@ -530,66 +544,7 @@ impl Columns<'_> {
         model: &Model<K, ExpandedVarId>,
         kind: &Indicator,
     ) -> Result<Metric, RuntimeError> {
-        self.project_metric(model, kind, |id| Some(id))
-    }
-
-    fn project_metric<K: Key, C: IndexKey>(
-        &self,
-        model: &Model<K, C>,
-        kind: &Indicator,
-        native: impl Fn(&C) -> Option<&ExpandedVarId>,
-    ) -> Result<Metric, RuntimeError> {
-        if *kind == Indicator::Cost {
-            return Ok(model.cost());
-        }
-        kind.check_supplies(&model.data().sources)?;
-        let evaluator = Evaluator::new(kind);
-        let mut count = 0usize;
-        model.try_metric(
-            |id, spec| {
-                if count.is_multiple_of(4096) {
-                    crate::solve::check_solve_cancelled()?;
-                }
-                count += 1;
-                let origin = match native(id) {
-                    // Native conversions are internal bookkeeping. A boundary
-                    // column, in contrast, has physical flows but no machine.
-                    Some(key) => match self.get(key) {
-                        Some((_, origin)) => Some(origin),
-                        None => {
-                            // The physical energy has already been charged on
-                            // the burner and the item converter. Only their
-                            // allocated emissions belong to this metric.
-                            if spec
-                                .coefficients
-                                .keys()
-                                .any(|k| matches!(k.flow(), DualVar::Pollution { .. }))
-                                && spec.coefficients.keys().any(|k| k.flow().internal())
-                            {
-                                let emissions = metatorio_production::FlowSpec {
-                                    coefficients: spec
-                                        .coefficients
-                                        .iter()
-                                        .filter(|(k, _)| {
-                                            matches!(k.flow(), DualVar::Pollution { .. })
-                                        })
-                                        .map(|(k, &v)| (k.clone(), v))
-                                        .collect(),
-                                    cost: 0.,
-                                    fixed: None,
-                                };
-                                return evaluator.coefficient(None, &emissions);
-                            }
-                            return Ok(0.);
-                        }
-                    },
-                    None => None,
-                };
-                evaluator.coefficient(origin, spec)
-            },
-            |k, c| Ok(evaluator.supply(k, c)),
-            |e| RuntimeError::InvalidValue(e.to_string()),
-        )
+        project_metric(model, kind, |id| self.resolve(id), |id| Some(id))
     }
 
     pub fn constrain<K: Key>(
@@ -606,101 +561,178 @@ impl Columns<'_> {
         budgets: &[Budget],
         native: impl Fn(&C) -> Option<&ExpandedVarId>,
     ) -> Result<Vec<BudgetRows>, RuntimeError> {
-        Budget::validate_all(budgets)?;
-        let mut limits = Vec::with_capacity(budgets.len());
-        for (i, b) in budgets.iter().enumerate() {
-            limits.push(if b.metric == Indicator::Cost {
-                Limit::Cost {
-                    min: b.min,
-                    max: b.max,
-                }
-            } else {
-                Limit::Linear {
-                    metric: self
-                        .project_metric(model, &b.metric, &native)
-                        .map_err(|e| RuntimeError::InvalidValue(format!("预算 {}：{e}", i + 1)))?,
-                    min: b.min,
-                    max: b.max,
-                    penalty: b.penalty,
-                }
-            });
-        }
-        model.constrain_all(limits).map_err(analysis_error)
+        apply_limits(model, budgets, |id| self.resolve(id), native)
     }
+}
 
-    fn solve<K: Key>(
-        &self,
-        problem: BalanceModel<K, ExpandedVarId>,
-        budgets: &[Budget],
-        pairs: &[[ExpandedVarId; 2]],
-        session: Option<&EditSession>,
-        mut progress: impl FnMut(ProblemSize),
-    ) -> Result<BudgetSolution<K>, RuntimeError> {
-        let mut model = Model::new(problem).map_err(analysis_error)?;
-        let metrics = self.constrain(&mut model, budgets)?;
-        progress(model.size());
-        match model.select_face(pairs, session) {
-            Ok(solution) => {
-                let usage = budgets
-                    .iter()
-                    .zip(metrics)
-                    .map(|(b, m)| b.usage(m.metric.value(&solution)))
-                    .collect();
-                Ok((model.decode(solution), usage))
-            }
-            Err(e) => {
+fn project_metric<'a, K: Key, C: IndexKey>(
+    model: &Model<K, C>,
+    kind: &Indicator,
+    origin: impl Fn(MechanicId) -> Result<Origin<'a>, RuntimeError>,
+    native: impl Fn(&C) -> Option<&ExpandedVarId>,
+) -> Result<Metric, RuntimeError> {
+    if *kind == Indicator::Cost {
+        return Ok(model.cost());
+    }
+    kind.check_supplies(&model.data().sources)?;
+    let evaluator = Evaluator::new(kind);
+    let mut count = 0usize;
+    model.try_metric(
+        |id, spec| {
+            if count.is_multiple_of(4096) {
                 crate::solve::check_solve_cancelled()?;
-                let (no_provider, no_consumer) = model.into_missing_directions(&e);
-                Ok((
-                    ProductionSolution::NotSolved {
-                        reason: (&e).into(),
-                        no_provider,
-                        no_consumer,
-                        description: analysis_error(e).to_string(),
-                    },
-                    vec![],
-                ))
             }
-        }
+            count += 1;
+            let origin = match native(id) {
+                // Native conversions are internal bookkeeping. A boundary
+                // column, in contrast, has physical flows but no machine.
+                Some(key) => match key.mechanic() {
+                    Some(id) => Some(origin(id)?),
+                    None => {
+                        // The physical energy has already been charged on
+                        // the burner and the item converter. Only their
+                        // allocated emissions belong to this metric.
+                        if spec
+                            .coefficients
+                            .keys()
+                            .any(|k| matches!(k.flow(), DualVar::Pollution { .. }))
+                            && spec.coefficients.keys().any(|k| k.flow().internal())
+                        {
+                            let emissions = metatorio_production::FlowSpec {
+                                coefficients: spec
+                                    .coefficients
+                                    .iter()
+                                    .filter(|(k, _)| matches!(k.flow(), DualVar::Pollution { .. }))
+                                    .map(|(k, &v)| (k.clone(), v))
+                                    .collect(),
+                                cost: 0.,
+                                fixed: None,
+                            };
+                            return evaluator.coefficient(None, &emissions);
+                        }
+                        return Ok(0.);
+                    }
+                },
+                None => None,
+            };
+            evaluator.coefficient(origin, spec)
+        },
+        |k, c| Ok(evaluator.supply(k, c)),
+        |e| RuntimeError::InvalidValue(e.to_string()),
+    )
+}
+
+fn apply_limits<'a, K: Key, C: IndexKey>(
+    model: &mut Model<K, C>,
+    budgets: &[Budget],
+    origin: impl Fn(MechanicId) -> Result<Origin<'a>, RuntimeError>,
+    native: impl Fn(&C) -> Option<&ExpandedVarId>,
+) -> Result<Vec<BudgetRows>, RuntimeError> {
+    Budget::validate_all(budgets)?;
+    let mut limits = Vec::with_capacity(budgets.len());
+    for (i, b) in budgets.iter().enumerate() {
+        limits.push(if b.metric == Indicator::Cost {
+            Limit::Cost {
+                min: b.min,
+                max: b.max,
+            }
+        } else {
+            Limit::Linear {
+                metric: project_metric(model, &b.metric, &origin, &native)
+                    .map_err(|e| RuntimeError::InvalidValue(format!("预算 {}：{e}", i + 1)))?,
+                min: b.min,
+                max: b.max,
+                penalty: b.penalty,
+            }
+        });
     }
+    model.constrain_all(limits).map_err(analysis_error)
 }
 
-pub(crate) fn solve_factory_budgets(
-    problem: BalanceModel<DualVar, ExpandedVarId>,
-    doc: &FactoryFrame,
-    pairs: &[[ExpandedVarId; 2]],
-    session: Option<&EditSession>,
-) -> Result<BudgetSolution<DualVar>, RuntimeError> {
-    Columns::factory(doc).solve(problem, &doc.budgets, pairs, session, |_| {})
+enum Readout<'a> {
+    Document(Option<&'a EditSession>),
+    Candidates,
 }
 
-pub(crate) fn solve_candidate_budgets(
-    problem: BalanceModel<DualVar, ExpandedVarId>,
-    candidates: &[LocalActivity],
+fn solve<'a, K: Key>(
+    problem: BalanceModel<K, ExpandedVarId>,
     budgets: &[Budget],
     pairs: &[[ExpandedVarId; 2]],
-    progress: impl FnMut(ProblemSize),
-) -> Result<ProductionSolution<DualVar, ExpandedVarId>, RuntimeError> {
-    let cols = Columns(
-        candidates
-            .iter()
-            .enumerate()
-            .map(|(i, m)| {
-                let id = MechanicId(i as u64);
-                (id, Origin::Factory(m))
-            })
-            .collect(),
-    );
-    cols.solve(problem, budgets, pairs, None, progress)
-        .map(|(solution, _)| solution)
+    origin: impl Fn(MechanicId) -> Result<Origin<'a>, RuntimeError>,
+    readout: Readout<'_>,
+    mut progress: impl FnMut(ProblemSize),
+) -> Result<BudgetSolution<K>, RuntimeError> {
+    let mut model = Model::new(problem).map_err(analysis_error)?;
+    let metrics = apply_limits(&mut model, budgets, origin, |id| Some(id))?;
+    progress(model.size());
+    let session = match readout {
+        Readout::Document(session) => session,
+        Readout::Candidates => None,
+    };
+    match model.select_face(pairs, session) {
+        Ok(point) if matches!(readout, Readout::Candidates) => {
+            Ok((model.decode_support(point), vec![]))
+        }
+        Ok(solution) => {
+            let usage = budgets
+                .iter()
+                .zip(metrics)
+                .map(|(b, m)| b.usage(m.metric.value(&solution)))
+                .collect();
+            Ok((model.decode(solution), usage))
+        }
+        Err(e) => {
+            crate::solve::check_solve_cancelled()?;
+            let (no_provider, no_consumer) = model.into_missing_directions(&e);
+            Ok((
+                ProductionSolution::NotSolved {
+                    reason: (&e).into(),
+                    no_provider,
+                    no_consumer,
+                    description: analysis_error(e).to_string(),
+                },
+                vec![],
+            ))
+        }
+    }
 }
 
-pub(crate) fn solve_universe_budgets(
-    problem: BalanceModel<LocatedDualVar, ExpandedVarId>,
-    doc: &UniverseFrame,
+pub(crate) fn solve_document_budgets<'a, I, S, M: 'a, K: Key>(
+    problem: BalanceModel<K, ExpandedVarId>,
+    frame: &'a ProductionFrame<I, S, MechanicEntry<M>, K>,
     pairs: &[[ExpandedVarId; 2]],
     session: Option<&EditSession>,
+) -> Result<BudgetSolution<K>, RuntimeError>
+where
+    Origin<'a>: From<&'a M>,
+{
+    let columns = Columns::of(frame);
+    solve(
+        problem,
+        &frame.budgets,
+        pairs,
+        |id| columns.resolve(id),
+        Readout::Document(session),
+        |_| {},
+    )
+}
+
+/// Dense catalogue IDs are resolved by the same checked accessor used
+/// for materialization. No second index of every candidate is needed.
+pub(crate) fn solve_candidate_budgets<'a, K: Key>(
+    problem: BalanceModel<K, ExpandedVarId>,
+    budgets: &[Budget],
+    pairs: &[[ExpandedVarId; 2]],
+    origin: impl Fn(MechanicId) -> Result<Origin<'a>, RuntimeError>,
     progress: impl FnMut(ProblemSize),
-) -> Result<BudgetSolution<LocatedDualVar>, RuntimeError> {
-    Columns::universe(doc).solve(problem, &doc.budgets, pairs, session, progress)
+) -> Result<ProductionSolution<K, ExpandedVarId>, RuntimeError> {
+    solve(
+        problem,
+        budgets,
+        pairs,
+        origin,
+        Readout::Candidates,
+        progress,
+    )
+    .map(|(solution, _)| solution)
 }

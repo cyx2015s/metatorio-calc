@@ -106,6 +106,7 @@ impl<K: Key> Routing<K> {
         &self,
         result: &mut ProductionSolution<K, ExpandedVarId>,
     ) -> Result<combustion::Receipts, RuntimeError> {
+        let mut receipts = combustion::Receipts::default();
         if self.active() {
             match result {
                 ProductionSolution::NotSolved {
@@ -117,6 +118,7 @@ impl<K: Key> Routing<K> {
                     no_consumer.retain(|k| !k.flow().internal());
                 }
                 ProductionSolution::Solved { prim, sum, .. } => {
+                    self.fuel.assign(prim, Some(&mut receipts))?;
                     sum.retain(|k, _| !k.flow().internal());
                     for (id, key, unit) in &self.vent {
                         if let Some(qty) = prim.get(id).filter(|&&v| v != 0.) {
@@ -126,7 +128,7 @@ impl<K: Key> Routing<K> {
                 }
             }
         }
-        self.fuel.decode(result)
+        Ok(receipts)
     }
 }
 
