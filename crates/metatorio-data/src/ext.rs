@@ -77,26 +77,6 @@ impl EffectValueRangeExt for Option<EffectValueRangeOpt> {
 }
 
 impl EffectReceiver {
-    /// Validate the complete ranges, including the implicit endpoint of a
-    /// partially specified range. Only quality may fall below -0.9999.
-    pub(crate) fn validate_effect_limits(&self) -> Result<(), String> {
-        for (name, range, minimum) in [
-            ("speed_limits", self.speed_limits(), -0.9999),
-            ("consumption_limits", self.consumption_limits(), -0.9999),
-            ("pollution_limits", self.pollution_limits(), -0.9999),
-            ("productivity_limits", self.productivity_limits(), -0.9999),
-            ("quality_limits", self.quality_limits(), -1000.0),
-        ] {
-            if !(minimum <= range.low && range.low <= range.high && range.high <= 1000.) {
-                return Err(format!(
-                    "effect_receiver.{name} 的范围 [{}, {}] 无效，需要 {minimum} ≤ low ≤ high ≤ 1000",
-                    range.low, range.high,
-                ));
-            }
-        }
-        Ok(())
-    }
-
     /// 默认(schema): `{ low = -0.8, high = 1000 }`
     pub fn consumption_limits(&self) -> EffectValueRange {
         self.consumption_limits.update(DEFAULT_EFFECT_VALUE_RANGE)

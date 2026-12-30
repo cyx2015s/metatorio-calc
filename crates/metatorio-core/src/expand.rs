@@ -361,8 +361,8 @@ fn machine_effects(
         total.quality = (raw + base).total().quality;
     }
     let mut result = total.clamped();
-    // PrototypeStore checks the bounds at load time. Avoid a panicking clamp
-    // for callers constructing components directly.
+    // Factorio checks prototype limits. Apply them here without a
+    // panicking clamp for partial catalogs or hand-built components.
     let limit = |value: f64, range: metatorio_data::ext::EffectValueRange| {
         value.max(range.low).min(range.high)
     };

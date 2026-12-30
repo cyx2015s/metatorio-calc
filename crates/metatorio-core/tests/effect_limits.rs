@@ -151,27 +151,22 @@ fn omitted_bounds_use_existing_defaults() {
 }
 
 #[test]
-fn invalid_explicit_limits_identify_the_machine_and_effect() {
-    for (prototype, field, values) in [
-        ("assembling-machine", "quality_limits", json!({"high":-0.1})),
-        ("assembling-machine", "speed_limits", json!({"low":-1.0})),
-        (
-            "mining-drill",
-            "productivity_limits",
-            json!({"low":2., "high":1.}),
-        ),
-        ("mining-drill", "consumption_limits", json!({"high":1001.})),
-    ] {
-        let mut data = json!({});
-        data[prototype]["broken"]["effect_receiver"][field] = values;
-        let Err(errors) = PrototypeStore::load(&data) else {
-            panic!("invalid limits accepted")
-        };
-        let (kind, name, reason) = &errors.failures[0];
-        assert_eq!(kind, prototype);
-        assert_eq!(name, "broken");
-        assert!(reason.contains(field), "{reason}");
-    }
+fn zero_bounds_keep_working_power_and_research_outside_module_limits() {
+    // Factorio accepts zero as either endpoint. Machine bonuses are
+    // restricted before adding force research. Base working power remains.
+    let (store, mut game) = setup(json!({
+        "base_effect":{"speed":0.5,"consumption":-0.4,"productivity":0.5},
+        "speed_limits":{"high":0.},"consumption_limits":{"low":0.},
+        "productivity_limits":{"high":0.}
+    }));
+    game.recipe_productivity.insert("grow".into(), 0.25);
+    let ctx = Context::new(&store, &game);
+    let grow = LocalActivity::recipe(farm("normal", 1));
+    let expanded = expand([(0, &grow)], &ctx);
+    let flows = &expanded.variables[0].flow;
+    close(flows[&item("stock", "normal")], -1.);
+    close(flows[&item("product", "normal")], 1.25);
+    close(flows[&DualVar::Electricity], -1000.);
 }
 
 #[test]

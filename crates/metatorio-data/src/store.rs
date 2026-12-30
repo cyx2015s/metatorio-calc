@@ -557,29 +557,6 @@ impl PrototypeCatalog {
                         ));
                         break;
                     }
-                    let receiver = if column.is::<CraftingMachineComponent>() {
-                        result
-                            .world
-                            .get::<CraftingMachineComponent>(id)
-                            .and_then(|c| c.effect_receiver.as_ref())
-                    } else if column.is::<crate::MiningDrillComponent>() {
-                        result
-                            .world
-                            .get::<crate::MiningDrillComponent>(id)
-                            .and_then(|c| c.effect_receiver.as_ref())
-                    } else {
-                        None
-                    };
-                    if let Some(receiver) = receiver
-                        && let Err(e) = receiver.validate_effect_limits()
-                    {
-                        failures.push((
-                            (*typename).into(),
-                            name.clone(),
-                            format!("{component}: {e}"),
-                        ));
-                        break;
-                    }
                 }
                 if group == PrototypeGroup::Entity {
                     if let Some(entity) = result.world.get_mut::<crate::EntityComponent>(id)
