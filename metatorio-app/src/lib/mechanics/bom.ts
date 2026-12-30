@@ -1,6 +1,7 @@
 import type { BeaconConfig, CargoKind, CatalogKind, IdWithQuality, Location, MechanicEntry, SolarBalance } from '../runtime/types';
 import type { MechanicSolutionMap } from './workspace';
 import { compactNumber } from '../format.ts';
+import { groupModules, variantKey } from './inventory.ts';
 import { locationKey } from './located.ts';
 import { isCargoKind, machineKind } from './presentation.ts';
 
@@ -56,7 +57,7 @@ export function buildingsFor(entries: readonly ActiveMechanic[], solar: Record<n
     const quality = ref.quality || 'normal';
     // A single entity can run an ordinary recipe and an extension-defined process.
     // Picker namespaces are only presentation hints, never inventory identity.
-    const key = JSON.stringify([ref.id, quality]);
+    const key = variantKey(ref);
     const row = buildings.get(key);
     // 即使同型，独立工序仍需各自的整机。
     if (row) {
@@ -80,7 +81,7 @@ type ItemCounts = Map<string, BomModuleRow>;
 function count(items: ItemCounts, ref: IdWithQuality, exact: number, ceil: number) {
   if (!ref?.id || !Number.isFinite(exact) || exact <= 0) return;
   const quality = ref.quality || 'normal';
-  const key = JSON.stringify([ref.id, quality]);
+  const key = variantKey(ref);
   const row = items.get(key);
   if (row) {
     row.exact += exact;
@@ -91,18 +92,9 @@ function count(items: ItemCounts, ref: IdWithQuality, exact: number, ceil: numbe
 /** 配置记录的是整组塔的插件总数。将相同插件合并后按每座塔的平均装配分组。
  * 原型名和品质均参与身份，插件顺序和重复条目不影响分组。 */
 function contents(config: BeaconConfig) {
-  const totals = new Map<string, {module: IdWithQuality; amount: number}>();
-  for (const [module, amount] of config.modules ?? []) {
-    if (!module?.id || !(amount > 0)) continue;
-    const key = JSON.stringify([module.id, module.quality || 'normal']);
-    const row = totals.get(key);
-    if (row) row.amount += amount;
-    else totals.set(key, {module, amount});
-  }
-  return [...totals.keys()].sort().map(key => {
-    const {module, amount} = totals.get(key)!;
-    return [module.id, module.quality || 'normal', amount / config.count] as const;
-  });
+  return groupModules(config.modules ?? [])
+    .sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+    .map(({item, count}) => [item.id, item.quality || 'normal', count / config.count] as const);
 }
 
 interface Towers {

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { modulesLabel, usageLabel } from '../src/lib/ui/analysis/analysis.ts';
 import { activeMechanics, aggregateBomBucket, bomQuantity, buildingsFor, groupEntriesByLocation } from '../src/lib/mechanics/bom.ts';
 
 const ref = (id, quality = 'normal') => ({id, quality});
@@ -113,4 +114,32 @@ test('small nonzero loads and fractional accumulators survive; cargo stays in it
   assert.deepEqual(counts(bill.buildings),[['panel','normal',1e-12,1],['battery','normal',5e-13,1]]);
   assert.equal(bill.buildings.find(row=>row.id==='battery').estimated,true);
   assert.equal(buildingsFor(active,{4:{continuous_daylight:true,recommended_accumulators:1}}).length,1);
+});
+
+test('a translation collision cannot merge different installed module variants', () => {
+  const a = ref('boost-a', 'rare'), b = ref('boost-b', 'rare'), c = ref('boost-b', 'epic');
+  const config = {
+    modules: [a, b, {...a}, c],
+    beacons: [tower({ modules: [[a, 1], [b, 1], [{...b}, 1]] })],
+  };
+  const mechanic = {type:'recipe', recipe:ref('plate'), machine:ref('mill'), modules:config};
+  const entries = [{id:1, enabled:true, mechanic}];
+  const active = activeMechanics(entries, new Map([[1, {amount:1}]]));
+  const inventory = aggregateBomBucket(active);
+  const quantities = rows => rows.map(({id, quality, exact}) => [id, quality, exact]).sort();
+  assert.deepEqual(quantities(inventory.machineModules), [
+    ['boost-a', 'rare', 2], ['boost-b', 'epic', 1], ['boost-b', 'rare', 1],
+  ]);
+  assert.deepEqual(quantities(inventory.beaconModules), [
+    ['boost-a', 'rare', 1], ['boost-b', 'rare', 2],
+  ]);
+  const ambiguous = (kind, id) => ({module:'增益',quality:'高阶'}[kind] ?? id);
+  // Price details and the frontier summary must distinguish the same
+  // physical keys even when both the item and quality names collide.
+  for (const label of [modulesLabel(config, ambiguous), usageLabel({column:{mechanic}}, ambiguous)]) {
+    assert.match(label, /boost-a[^×]*rare[^×]*×2/u);
+    assert.match(label, /boost-b[^×]*rare[^×]*×1/u);
+    assert.match(label, /boost-b[^×]*epic[^×]*×1/u);
+    assert.match(label, /boost-b[^×]*rare[^×]*×2/u);
+  }
 });

@@ -10,7 +10,7 @@
   import Icon from "./Icon.svelte";
   import SecondaryMenu from "./SecondaryMenu.svelte";
   import QuickMenu from "./QuickMenu.svelte";
-  import { groupModules } from "./mechanic-layout";
+  import { groupModules } from "../mechanics/inventory";
   import ModuleEditor from "./ModuleEditor.svelte";
   import { isCargoKind, machineKind, mechanicKindLabels, mechanicPrimary, mechanicUnit } from "$lib/mechanics/presentation";
   import { compactNumber } from "$lib/format";

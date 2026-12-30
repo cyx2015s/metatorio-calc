@@ -1,4 +1,5 @@
 import { presentFlow, isEnergyFlow } from "../../dual-var.ts";
+import { groupModules } from "../../mechanics/inventory.ts";
 import { locationLabel } from "../../mechanics/located.ts";
 import { isCargoKind, mechanicKindLabels, mechanicPrimary } from "../../mechanics/presentation.ts";
 import type { ProcessIndex } from "../../mechanics/processes.ts";
@@ -53,17 +54,30 @@ export function qualityName(kind: string, item: IdWithQuality, name: Localize) {
 }
 
 export function modulesLabel(config: ModuleConfig, name: Localize) {
-  const counts = new Map<string, number>();
-  for (const m of config.modules) {
-    const label = qualityName("module", m, name);
-    counts.set(label, (counts.get(label) ?? 0) + 1);
+  const local = groupModules(config.modules);
+  const towers = config.beacons.map(b => ({ ...b, groups: groupModules(b.modules) }));
+  // Translation can collapse two IDs or two qualities. Detect those collisions
+  // across this whole setup, without counting a repeated ID as a new variant.
+  const labels = new Map<string, string>();
+  const owners = new Map<string, string | null>();
+  for (const groups of [local, ...towers.map(t => t.groups)]) {
+    for (const { key, item } of groups) {
+      if (labels.has(key)) continue;
+      const label = qualityName("module", item, name);
+      labels.set(key, label);
+      owners.set(label, owners.has(label) ? null : key);
+    }
   }
-  const local = Array.from(counts, ([k, v]) => `${k} ×${v}`);
-  for (const b of config.beacons) {
-    const items = b.modules.map(([m, n]) => `${qualityName("module", m, name)} ×${n}`);
-    local.push(`${qualityName("beacon", b.beacon, name)} ×${b.count}（${items.join("、")}）`);
+  const describe = ({ key, item, count }: typeof local[number]) => {
+    const label = labels.get(key)!;
+    const suffix = owners.get(label) === null ? ` [${item.id} · ${item.quality}]` : "";
+    return `${label}${suffix} ×${count}`;
+  };
+  const parts = local.map(describe);
+  for (const b of towers) {
+    parts.push(`${qualityName("beacon", b.beacon, name)} ×${b.count}（${b.groups.map(describe).join("、")}）`);
   }
-  return local.join("、");
+  return parts.join("、");
 }
 
 export function usageLabel(entry: Usage, name: Localize, processes?: ProcessIndex) {
