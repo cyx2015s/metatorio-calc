@@ -1,17 +1,20 @@
 <script lang="ts">
+  import ParameterGroup from "./GameArguments.svelte";
   import type { Value } from "$lib/runtime/game-bindings";
 
-  let { schema, label, changed, disabled = false, edit = false, hidden = false }: {
+  let { schema, label, changed, disabled = false, edit = false, hidden = false, nested = false }: {
     schema: Value;
     label: string;
     changed: (dirty: boolean) => void;
     disabled?: boolean;
     edit?: boolean;
     hidden?: boolean;
+    nested?: boolean;
   } = $props();
 
-  // A convenience editor for named scalar fields. Keep unknown documents,
-  // unions, tuples and compound values as JSON text. The plugin owns validation.
+  // One level of closed parameter groups is safe to render in a command.
+  // Patch editors keep explicit {} distinct from omission and null.
+  // Unknown schemas and unions still use the original text.
   function object(value: Value | undefined) {
     return value && typeof value === "object" && !Array.isArray(value) ? value : null;
   }
@@ -60,6 +63,8 @@
       const field = object(rule);
       return {
         key, kind: kind(rule),
+        group: !edit && !nested && field?.type === "object" && field.additionalProperties === false
+          && object(field.properties) && Object.keys(field).every(k => namedObject.has(k)) ? rule : undefined,
         label: typeof field?.title === "string" ? field.title : key,
         note: typeof field?.description === "string" ? field.description : "",
         required: mandatory.has(key),
@@ -72,6 +77,7 @@
     });
   });
   let values = $state<Array<string | undefined>>([]);
+  const groups: Record<number, { argumentText(): string } | undefined> = {};
   let raw = $state("{}");
   let editingRaw = $state(false);
 
@@ -80,6 +86,11 @@
   function build() {
     const entries: string[] = [];
     for (const [index, field] of (fields ?? []).entries()) {
+      if (field.group) {
+        const text = groups[index]?.argumentText() ?? "{}";
+        if (field.required || text !== "{}") entries.push(JSON.stringify(field.key) + ": " + text);
+        continue;
+      }
       const value = values[index] ?? field.initial;
       if (value === undefined || (edit && !field.required && value === field.initial)) continue;
       // Changing a choice to the empty string may restore automatic selection.
@@ -118,7 +129,7 @@
 {#if !hidden && fields?.length !== 0}
   <fieldset {disabled}>
     <legend>{label}</legend>
-    {#if fields}
+    {#if fields && !nested}
       <button type="button" class="btn ghost mode" disabled={edit && dirty} onclick={switchView}>
         {editingRaw ? "返回表单草稿" : "用独立 JSON 草稿"}
       </button>
@@ -132,8 +143,15 @@
       {#if edit && dirty}
         <button type="button" class="btn ghost reset" onclick={() => { raw = "{}"; changed(false); }}>还原 JSON 草稿</button>
       {/if}
-    {:else}
+    {/if}
+    {#if fields}
       {#each fields as field, i (field.key)}
+        {#if field.group}
+          <div hidden={editingRaw} data-field={field.key}>
+            <ParameterGroup nested bind:this={groups[i]} schema={field.group} label={field.label} {disabled} {changed} />
+            {#if field.note}<small>{field.note}</small>{/if}
+          </div>
+        {:else if !editingRaw}
         <div class="entry">
           <label data-field={field.key}>
             {#if field.kind === "boolean" && (field.defaultFalse || field.initial !== undefined)}
@@ -183,12 +201,13 @@
               onclick={() => set(i, "")}>清空</button>
           {/if}
         </div>
+        {/if}
       {/each}
     {/if}
-    <details>
+    {#if !nested}<details>
       <summary>查看参数定义</summary>
       <pre>{JSON.stringify(schema, null, 2)}</pre>
-    </details>
+    </details>{/if}
   </fieldset>
 {/if}
 

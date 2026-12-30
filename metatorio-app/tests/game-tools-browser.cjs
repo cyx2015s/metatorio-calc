@@ -121,6 +121,11 @@ async function verifyGameTools(browser, url) {
   await file.setInputFiles(path.join(root, 'crates/metatorio-foundry/fixtures/brass-oriented.json'));
   await dialog.getByText('brass-oriented.json',{exact:true}).waitFor();
   await button('打开文档').click();
+  await button('接受估算并启用实时计算').waitFor();
+  assert.equal(requests.filter(q => q.capability == null).length,0);
+  await button('接受估算并启用实时计算').click();
+  assert.ok(Math.abs((await receiptJSON()).result.answer.cost - 625) < 1e-6);
+  await operation.selectOption('');
   await button('运行基础求解').click();
   await dialog.getByRole('alert').waitFor();
   await dialog.getByRole('checkbox').check();
@@ -288,6 +293,16 @@ async function verifyGameTools(browser, url) {
   const catalog = games.find(game => game.id === 'catalog').document;
   assert.equal(catalog.has_example,true);
   assert.ok(!('example' in catalog));
+  await file.setInputFiles(path.join(root,'crates/metatorio-foundry/fixtures/brass.activities.json'));
+  await dialog.getByText('brass.activities.json',{exact:true}).waitFor();
+  await button('打开文档').click();
+  await download.waitFor();
+  assert.equal(await button('撤销').count(),0);
+  await operation.selectOption('parameters');
+  assert.equal(await apply.count(),0);
+  assert.equal(await dialog.getByLabel('功能实现').count(),0);
+  const plainCatalog = session;
+  await button('更换文档或范围').click();
   const example = await fs.readFile(path.join(mill,'order.json'),'utf8');
   const order = JSON.parse(example);
   order.mills.wet.grid = '';
@@ -440,7 +455,7 @@ async function verifyGameTools(browser, url) {
   await page.keyboard.press('Escape');
   await button('放弃修改').click();
   await dialog.waitFor({state:'detached'});
-  const sessions = [editedSession,weighSession,metersSession,exampleSession,catalogSession,session];
+  const sessions = [editedSession,weighSession,metersSession,plainCatalog,exampleSession,catalogSession,session];
   await waitFor(()=>released.length===sessions.length);
   assert.deepEqual(downloads,['review-copy.metatorio']);
   assert.deepEqual(released,sessions);

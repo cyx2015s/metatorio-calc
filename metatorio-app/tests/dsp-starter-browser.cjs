@@ -40,7 +40,7 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
   assert.ok(!('example' in reader));
   await loaders.selectOption('dsp');
   await dialog.getByRole('radio',{name:'目录 · ' + reader.data_directory}).check();
-  await button('打开示例').click();
+  await button('选择目录并新建规划…').click();
   await operation.waitFor();
   assert.deepEqual(Object.keys(opened).sort(), ['directory','document','game','runId','selection']);
   assert.equal(opened.directory,true);
@@ -51,6 +51,10 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
   const report = dialog.getByRole('region',{name:'结果概览'});
   async function result() {
     await button('原始 JSON').click();
+    if (await dialog.getByText(/这里只显示开头部分/).count()) {
+      const [file] = await Promise.all([page.waitForEvent("download"),button('下载完整 JSON').click()]);
+      return JSON.parse(await fs.readFile(await file.path(),'utf8')).result;
+    }
     return JSON.parse(await reply.inputValue()).result;
   }
   async function download() {
@@ -58,7 +62,7 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
     const [copy] = await Promise.all([
       page.waitForEvent('download'), button('了解变更并下载副本').click(),
     ]);
-    assert.equal(copy.suggestedFilename(),'dsp-copy.txt');
+    assert.equal(copy.suggestedFilename(),opened.document === null ? 'dsp-copy.txt' : 'iron-copy.json');
     return fs.readFile(await copy.path(),'utf8');
   }
   async function imageOf(table, label) {
@@ -85,6 +89,73 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
     assert.equal(iron,ironIcon);
     return result();
   }
+  // Exercise the actual new-project path without adding hidden purchases.
+  const targets = dialog.locator('[data-group="targets"]');
+  const oneRate = targets.getByLabel('交付量');
+  const targetItems = report.getByRole('table',{name:'物料平衡 · 每秒'});
+  async function chooseItem(container, id) {
+    await container.getByRole('button',{name:/^物品 · /}).click();
+    const search = container.getByRole('combobox',{name:'搜索物品'});
+    await search.fill(String(id));
+    await search.press('Enter');
+  }
+  async function demand(item, rate) {
+    const plan = await result();
+    assert.ok(plan.automatic && plan.column_generation);
+    const orders = plan.balances.filter(b=>b.target>0).map(({item,target})=>[item,target]);
+    assert.deepEqual(orders,[[item,rate]]);
+    return plan;
+  }
+  await demand(1101,3);
+  await chooseItem(targets,1104);
+  await demand(1104,3);
+  await chooseItem(targets,6001);
+  await demand(6001,3);
+  await oneRate.fill("5");
+  await demand(6001,5);
+  await button('撤销').click();
+  await demand(6001,3);
+  await button('重做').click();
+  await demand(6001,5);
+  await chooseItem(targets,6006);
+  await dialog.getByRole("alert").filter({hasText:"临界光子"}).first().waitFor();
+  assert.equal(await targetItems.count(),0);
+  const supply = dialog.locator('[data-group="supplies"]');
+  await supply.getByRole('button',{name:/外部供应/}).click();
+  await supply.getByRole('button',{name:/添加外供/}).click();
+  await chooseItem(supply,1208);
+  await button("确认添加").click();
+  const white = await demand(6006,5);
+  assert.ok(Math.abs(white.balances.find(b=>b.item===1208).purchase-5)<1e-9);
+  const currentOrder = JSON.parse(await download());
+  assert.deepEqual(currentOrder.targets,[{item:6006,per_second:5}]);
+  assert.equal(currentOrder.supplies[0].item,1208);
+  assert.ok(currentOrder.sites.every(s=>s.positions===null));
+  // The energy plugin contributes its own settings on this same page.
+  // Each collector uses 20 charged batteries. One every 200 s consumes
+  // 0.1 batteries per second, i.e. 54 MW of external charging capacity.
+  await chooseItem(targets,2105);
+  await dialog.getByRole("alert").filter({hasText:"蓄电器"}).first().waitFor();
+  await oneRate.fill("0.005");
+  await dialog.getByRole("alert").filter({hasText:"蓄电器"}).first().waitFor();
+  const grid = dialog.locator('[data-group="mechanism:exchange"]');
+  await grid.getByRole("button",{name:/能量枢纽/}).click();
+  await grid.getByLabel("工作方式").selectOption("charge");
+  await grid.getByLabel("外网可用功率").fill("54000");
+  const collector = await demand(2105,0.005);
+  assert.equal(collector.capacities.find(c=>c.key==="grid.surplus").used,54000);
+  assert.ok(Math.abs(collector.balances.find(b=>b.item===2207).feed-0.1)<1e-10);
+  await button("更换文档或范围").click();
+  await button("放弃修改").click();
+
+  // An imported single-site order still has its original hard limit, costs
+  // and configured smelter. Compare manual, full and column solves on it.
+  await dialog.getByLabel('选择原生文档').setInputFiles(path.resolve(__dirname,'../../crates/metatorio-dsp/examples/iron.json'));
+  await dialog.getByText('iron.json',{exact:true}).waitFor();
+  await button('选择目录并打开…').click();
+  await demand(1101,3);
+  await operation.selectOption('');
+  queries.length=0;
   const baseline = await solve();
   assert.equal(baseline.active_machines,4);
   assert.equal(baseline.balances.find(row => row.item === 1101).product,3);
@@ -103,7 +174,7 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
   const transport = game.capabilities.find(c => c.id === 'transport');
   assert.ok(transport && !transport.unavailable, 'The session must include DSP logistics');
   await operation.selectOption(transport.id);
-  await dialog.locator('[data-field="transport"] input').fill('{"belt":2003}');
+  await dialog.getByLabel('传送带编号',{exact:false}).fill('2003');
   await button('运行' + transport.label).click();
   await report.getByText('30 /s',{exact:true}).waitFor();
   assert.equal(await report.getByRole('table',{name:'设备输送截面'}).locator('tbody tr').count(),3);

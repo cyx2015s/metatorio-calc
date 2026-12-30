@@ -7,6 +7,8 @@
   import { downloadFile } from "$lib/ui/download";
   import { decodeExtension } from "$lib/ui/input";
   import GameArguments from "./GameArguments.svelte";
+  import GameSheet from "./GameSheet.svelte";
+  import type { Worksheet, RowEdit, CapabilityDescriptor } from "$lib/runtime/game-bindings";
   import GameReport from "./GameReport.svelte";
 
   let { tab }: { tab: DocumentTab } = $props();
@@ -23,24 +25,24 @@
   let operation = $state("");
   const service = $derived(operations.find(item => item.id === operation));
   let provider = $state("");
-  // Discovery lists all installed providers. Only additive capabilities
-  // restrict explicit requests to the currently enabled contributors.
-  const providers = $derived.by(() => {
-    if (!service || service.unavailable) return [];
-    if (service.contributors == null) return service.providers;
-    const active = new Set(service.contributors);
-    return service.providers.filter(p => active.has(p.id));
-  });
+  function blocked(item: CapabilityDescriptor, id: string | null | undefined) {
+    return ticket?.unavailable?.find(b => b.capability === item.id && b.provider === id)?.reason;
+  }
+  function enabled(item: CapabilityDescriptor) {
+    return item.unavailable ? [] : item.providers.filter(p =>
+      (item.contributors == null || item.contributors.includes(p.id)) && !blocked(item,p.id));
+  }
+  const providers = $derived(service ? enabled(service) : []);
   const preferred = $derived(providers.find(p => p.id === service?.default_provider));
   const implementation = $derived(provider ? providers.find(p => p.id === provider) : preferred);
-  const unavailable = $derived(service?.unavailable ||
+  const unavailable = $derived(service?.unavailable || (service && blocked(service,provider || service.default_provider)) ||
     (service && !providers.length ? "没有启用的实现" : service && !implementation ? "请指定一个可用的实现" : ""));
   let picker = $state<HTMLInputElement>();
   let selection = $state<GameArguments>();
   let argumentsForm = $state<GameArguments>();
   let source = $state(untrack(() => initial?.source?.document ?? ""));
   let filename = $state(untrack(() => initial?.source?.name ?? ""));
-  let directory = $state(false);
+  let directory = $state(untrack(() => !!game?.document?.data_directory));
   // Opening a starter leaves the user's file or pasted input untouched.
   let openedExample = $state(false);
   let ticket = $state.raw<Awaited<ReturnType<typeof openGameDocument>>>(null);
@@ -49,6 +51,17 @@
   let editor = $state<GameArguments>();
   let form = $state.raw<Value>();
   let pending = $state(false);
+  let sheet = $state.raw<Worksheet>();
+  let controls = $state<GameSheet>();
+  let presetId = $state("");
+  let approvals = $state.raw<string[]>([]);
+  const preset = $derived(sheet?.presets.find(p => p.id === presetId) ?? sheet?.presets[0]);
+  const consentKey = $derived(JSON.stringify([operation, implementation?.id, preset?.id, preset?.input, preset?.consent]));
+  const needsConsent = $derived(!!preset?.consent && !approvals.includes(consentKey));
+  const live = $derived(service?.write === "worksheet" && !unavailable);
+  const calculating = $derived(live && phase === "running" && !!sheet);
+  const starter = $derived(operations.find(o => o.write === "worksheet" && !o.unavailable && o.default_provider));
+
   let pasted = $state(false);
   let proposal = $state.raw<(() => void) | null>(null);
   let proposalText = $state("");
@@ -56,7 +69,7 @@
   let copy = $state.raw<Awaited<ReturnType<typeof saveGameDocument>> | null>(null);
   let cancelling = $state(false);
   const writable = $derived(!!game?.document?.writable);
-  const editable = $derived(operations.some(item => item.write && !item.unavailable));
+  const editable = $derived(operations.some(item => item.write && enabled(item).length));
   const showHistory = $derived(editable || ticket?.can_undo || ticket?.can_redo);
   const writing = $derived(phase === "writing");
   let error = $state("");
@@ -106,6 +119,7 @@
 
   function forgetForm() {
     form = undefined;
+    controls?.reset();
     pending = false;
   }
 
@@ -113,6 +127,9 @@
     stop();
     if (ticket) void closeGameDocument(ticket.session).catch(() => {});
     ticket = null;
+    approvals = [];
+    sheet = undefined;
+    presetId = operation = provider = "";
     openedExample = false;
     forgetForm();
     clearResult();
@@ -178,14 +195,16 @@
     clearResult();
     forgetForm();
     provider = id;
-    if (ticket && service?.write === "editor" && !unavailable) void run("running", loadForm);
+    sheet = undefined;
+    presetId = "";
+    if (ticket && (live || service?.write === "editor") && !unavailable) void run("running", loadForm);
   }
 
   function chooseGame(id: string) {
     release();
     chooseOperation("");
-    directory = false;
     gameId = id;
+    directory = !!game?.document?.data_directory;
   }
 
   async function run(kind: NonNullable<typeof phase>, task: (id: string) => Promise<void>) {
@@ -226,20 +245,59 @@
         ticket = current;
         if (ticket && input !== null) pasted = false;
         openedExample = !!current && input === null;
-        if (ticket && service?.write === "editor" && !unavailable) await loadForm(id);
+        if (ticket) {
+          const primary = operations.find(item => item.write === "worksheet" && item.default_provider &&
+            enabled(item).some(p => p.id === item.default_provider));
+          operation = primary?.id ?? "";
+          provider = "";
+          await loadForm(id);
+        }
       } else if (current) await closeGameDocument(current.session);
     });
   }
 
   async function loadForm(id: string) {
-    if (!ticket || service?.write !== "editor" || unavailable) return;
+    if (!ticket || !service || (service.write !== "editor" && !live) || unavailable) {
+      sheet = undefined;
+      return;
+    }
     const session = ticket.session;
-    const reply = await queryGameDocument(id, session, service.id, provider || null, "{}");
-    if (job === id && ticket?.session === session) {
-      // Only the form schema enters JS. Native documents and actual edits
-      // stay text, including decimal strings and file identifiers.
+    const reply = await queryGameDocument(id, session, service.id, provider || null, "{}")
+      .catch(e => { if (job === id) sheet = undefined; throw e; });
+    if (job !== id || ticket?.session !== session) return;
+    if (live) {
+      if (!reply.worksheet) { sheet = undefined; throw new Error("无法读取工作表"); }
+      sheet = reply.worksheet;
+      phase = "running";
+      await solveSheet(id);
+    } else {
       form = JSON.parse(reply.raw).result;
     }
+  }
+
+  async function solveSheet(id: string) {
+    if (!ticket || !preset || pending || needsConsent) return;
+    const session = ticket.session;
+    const result = await queryGameDocument(id, session, null, null, preset.input);
+    if (job === id && ticket?.session === session && !pending) response = {session, reply: result};
+  }
+
+  function refresh() {
+    if (calculating) stop();
+    void run("running", solveSheet);
+  }
+
+  function draftChanged(dirty: boolean) {
+    if (calculating) stop();
+    clearResult();
+    pending = dirty;
+    if (!dirty) refresh();
+  }
+
+  function submitRow(edit: RowEdit) {
+    if (!service || !live) return;
+    if (calculating) stop();
+    write({kind:"apply", capability:service.id, provider:provider || null, input:JSON.stringify(edit)});
   }
 
   function write(edit: GameDocumentEdit, origin?: Result) {
@@ -314,6 +372,7 @@
     {#if game?.document}
       <div class="columns">
         <div class="setup">
+          {#if !ticket}
           <label>游戏加载器
             <select value={gameId} disabled={!!phase || !!ticket} onchange={e => chooseGame(e.currentTarget.value)}>
               {#each games as item (item.id)}
@@ -322,7 +381,6 @@
             </select>
           </label>
           <p>{game.description}</p>
-          {#if !ticket}
             <div class="bar">
               <input hidden type="file" aria-label="选择原生文档" bind:this={picker} onchange={e => read(e.currentTarget.files?.[0])} />
               <button class="btn" disabled={!!phase} onclick={() => picker?.click()}>{filename ? "更换文件…" : "选择文档…"}</button>
@@ -333,10 +391,13 @@
             {#if filename}
               <strong>{filename}</strong>
             {:else}
+              <details class="paste" open={!starter || pasted}>
+                <summary>粘贴游戏文档</summary>
               <label>或粘贴游戏文档
                 <textarea disabled={!!phase} rows="8" spellcheck="false" value={source}
                   oninput={e => { source = e.currentTarget.value; pasted = !!source; clearResult(); }}></textarea>
               </label>
+              </details>
             {/if}
           {/if}
           {#key gameId}
@@ -354,20 +415,29 @@
               <p>打开时还需选择{game.document.data}。文件只在本机读取。</p>
             {/if}
             <div class="bar open">
-              <button class="btn primary" disabled={!!phase} onclick={() => open(source)}>
+              {#if starter && game.document.has_example}
+                <button class="btn primary" disabled={!!phase} onclick={() => open(null)}>{directory ? "选择目录并新建规划…" : "新建规划"}</button>
+              {/if}
+              <button class="btn" class:primary={!starter || !!source} disabled={!!phase || (!!starter && !source)} onclick={() => open(source)}>
                 {directory ? "选择目录并打开…" : game.document.data ? "选择配套数据并打开…" : "打开文档"}
               </button>
-              {#if game.document.has_example}
+              {#if game.document.has_example && !starter}
                 <button class="btn" disabled={!!phase} onclick={() => open(null)}>打开示例</button>
               {/if}
             </div>
           {:else}
             <div class="bar files">
-              <strong>{openedExample ? "示例文档" : filename || "粘贴的文档"}{ticket.data_name ? " + " + ticket.data_name : ""}</strong>
+              <strong>{openedExample ? starter ? "新建规划" : "示例文档" : filename || "粘贴的文档"}{ticket.data_name ? " + " + ticket.data_name : ""}</strong>
               <button class="btn" disabled={writing} onclick={() => leave(release)}>更换文档或范围</button>
             </div>
             {#if ticket.warnings.length}
-              <div class="notice" role="alert">{ticket.warnings.join("\n")}</div>
+              {#if live}
+                <details class="limits"><summary>计算范围与假设 · {ticket.warnings.length}</summary>
+                  <div class="notice">{ticket.warnings.join("\n")}</div>
+                </details>
+              {:else}
+                <div class="notice" role="alert">{ticket.warnings.join("\n")}</div>
+              {/if}
             {/if}
             {#if showHistory || writable}
               <div class="bar edits">
@@ -382,7 +452,7 @@
                 {/if}
               </div>
             {/if}
-            {#if writable && pending}<p>请先应用修改，再下载文档。</p>{/if}
+            {#if writable && pending && !live}<p>请先应用修改，再下载文档。</p>{/if}
             {#if writable && copy}
               {#if copy.warnings.length}
                 <button class="btn" onclick={downloadCopy}>了解变更并下载副本</button>
@@ -396,13 +466,13 @@
               <select value={operation} disabled={!!phase} onchange={e => selectValue(e.currentTarget, operation, chooseOperation)}>
                 <option value="">基础求解</option>
                 {#each operations as item (item.id)}
-                  <option value={item.id}>{item.label + (item.unavailable ? "（未启用）" : "")}</option>
+                  <option value={item.id}>{item.label + (!enabled(item).length ? "（未启用）" : "")}</option>
                 {/each}
               </select>
             </label>
             {#if service}
-              <p>{service.description}</p>
-              {#if providers.length}
+              {#if !live}<p>{service.description}</p>{/if}
+              {#if providers.length && (!live || providers.length > 1 || !preferred)}
                 <label>功能实现
                   <select value={provider} disabled={!!phase} onchange={e => selectValue(e.currentTarget, provider, chooseProvider)}>
                     <option value="">{preferred ? "默认 · " + preferred.id : "请选择…"}</option>
@@ -418,6 +488,22 @@
               <p class="notice">{unavailable}</p>
               {#if service && service.write !== "editor"}
                 <button class="btn primary" disabled>运行{service.label}</button>
+              {/if}
+            {:else if live}
+              {#if sheet}
+                {#if preset}
+                  <div class="modes" role="group" aria-label="计算方式">
+                    {#each sheet.presets as mode (mode.id)}
+                      <button class="btn" class:primary={preset.id === mode.id} aria-pressed={preset.id === mode.id}
+                        disabled={pending || (!!phase && !calculating)}
+                        onclick={() => { presetId = mode.id; refresh(); }}>{mode.title}</button>
+                    {/each}
+                  </div>
+                  <p>{preset.description}</p>
+                {/if}
+                <GameSheet bind:this={controls} {sheet} changed={draftChanged} submit={submitRow} disabled={!!phase && !calculating} />
+              {:else if !phase}
+                <button class="btn" onclick={() => run("running", loadForm)}>重新读取工作表</button>
               {/if}
             {:else if service?.write === "editor"}
               <p>修改只应用于当前副本。切换到基础求解或其他功能即可检查修改后的结果。</p>
@@ -441,10 +527,11 @@
               <button class="btn" disabled={cancelling} onclick={stop}>{cancelling ? "正在取消…" : "取消任务"}</button>
             </div>
           {/if}
-          {#if error}<div role="alert">{error}</div>{/if}
+          {#if error && !live}<div role="alert">{error}</div>{/if}
         </div>
         <div class="output">
-          <h3>{ticket ? service?.write === "editor" ? "文档参数" : "运行结果" : "可用功能"}</h3>
+          <h3>{ticket ? live ? "规划结果" : service?.write === "editor" ? "文档参数" : "运行结果" : "可用功能"}</h3>
+          {#if live && error}<div role="alert">{error}</div>{/if}
           {#if ticket && service?.write === "editor"}
             {#if form !== undefined}
               {#key form}
@@ -470,6 +557,17 @@
               {/if}
               <GameReport reply={origin.reply} filename={gameId + "-" + (operation || "solve") + ".json"} />
             {/key}
+          {:else if ticket && live}
+            {#if pending}
+              <p>正在编辑。提交完整记录后自动更新结果。</p>
+            {:else if needsConsent}
+              <p class="notice">{preset?.consent}</p>
+              <button class="btn primary" disabled={!!phase} onclick={() => { approvals = [...approvals,consentKey]; refresh(); }}>接受估算并启用实时计算</button>
+            {:else if phase}
+              <p role="status">{writing ? "正在应用修改…" : "正在计算…"}</p>
+            {:else if sheet && preset}
+              <button class="btn" onclick={refresh}>重新计算</button>
+            {/if}
           {:else if ticket}
             <p>选择功能和参数后运行。可以复用已打开的文档比较不同实现，当前项目不会改变。</p>
           {:else}
@@ -532,6 +630,11 @@
   .output { background: var(--panel-elev); }
   .bar { flex-wrap: wrap; justify-content: space-between; }
   .open button { flex: 1 0 auto; }
+  .modes { display: flex; gap: 5px; flex-wrap: wrap; }
+  .modes button { flex: 1 1 auto; }
+  .limits summary, .paste summary { margin-top: 0; }
+  .limits .notice { font-size: 13px; margin-top: 6px; line-height: 1.55; }
+  .paste label { margin-top: 8px; }
   fieldset { display: grid; gap: 7px; margin: 0; min-width: 0; padding: 10px;
     border: 1px solid var(--line); border-radius: 6px; }
   fieldset label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
