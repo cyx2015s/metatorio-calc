@@ -5,11 +5,18 @@
 use ecs_app::App;
 use metatorio_dsp::{
     catalog::{Exchanger, TICKS_PER_SECOND},
-    mechanism::{Capacity, Context, Direction, Draw, Mechanism, Port, Process, machines, provider},
+    mechanism::{
+        Capacity, Context, Direction, Draw, Mechanism, Port, Process, SettingsEditor, SettingsRow,
+        machines, provider,
+    },
 };
-use metatorio_games::Provider;
+use metatorio_games::{
+    Provider,
+    worksheet::{SheetChoice, SheetField},
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -40,7 +47,7 @@ pub struct Exchange {
     pub mode: Mode,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Grid {
     pub mode: Mode,
@@ -48,10 +55,76 @@ pub struct Grid {
     pub available_kw: f64,
 }
 
+const MODES: [(&str, &str, Option<Mode>); 3] = [
+    ("off", "未启用", None),
+    ("charge", "充电 · 空蓄电器 → 满蓄电器", Some(Mode::Charge)),
+    (
+        "discharge",
+        "放电 · 满蓄电器 → 空蓄电器",
+        Some(Mode::Discharge),
+    ),
+];
+
+fn controls(ctx: Context<'_>, grid: Option<Grid>) -> Result<Option<SettingsRow>, String> {
+    let available = machines::<Exchanger>(ctx).next().is_some();
+    if !available && grid.is_none() {
+        return Ok(None);
+    }
+    let current = grid.as_ref().map(|s| s.mode);
+    let mode = MODES
+        .iter()
+        .find(|(_, _, m)| *m == current)
+        .ok_or("未知充放电方式")?
+        .0;
+    let kw = grid.map(|s| s.available_kw.to_string()).unwrap_or_default();
+    let choices = MODES
+        .into_iter()
+        .filter(|(_, _, m)| available || m.is_none() || *m == current)
+        .map(|(value, title, _)| SheetChoice {
+            value: value.into(),
+            title: title.into(),
+        })
+        .collect();
+    Ok(Some(SettingsRow {
+        title: "能量枢纽 · 蓄电器充放电".into(),
+        description: if available {
+            "充电须填外网剩余供电，放电须填外网可接收的负荷。各枢纽共用此上限，选“未启用”会清除设置。关闭或换向前请先移除原方向的枢纽产线。制造轨道采集器时只按配方用量给蓄电器充电。部署到巨行星后，采集器可用采集物自供能，这里不计其运行用电。"
+        } else {
+            "当前没有可用的能量枢纽。请检查科技和设备限制，或选择“未启用”清除设置。"
+        }.into(),
+        fields: vec![
+            SheetField::choice("mode", "工作方式", "mode", mode),
+            SheetField::number("available_kw", "外网可用功率", "kW", &kw, true),
+        ],
+        lists: [("mode".into(), choices)].into(),
+    }))
+}
+
+fn change(_: Context<'_>, values: BTreeMap<String, String>) -> Result<Option<Grid>, String> {
+    let selected = values.get("mode").ok_or("请选择充放电方式")?;
+    let Some(mode) = MODES
+        .into_iter()
+        .find(|(id, _, _)| *id == selected)
+        .ok_or("请选择充放电方式")?
+        .2
+    else {
+        return Ok(None);
+    };
+    let available_kw = values
+        .get("available_kw")
+        .and_then(|text| text.parse::<f64>().ok())
+        .filter(|v| *v >= 0.)
+        .ok_or("启用充放电时，请填写非负的外网可用功率（kW）")?;
+    Ok(Some(Grid { mode, available_kw }))
+}
+
 pub struct Storage;
 impl Mechanism for Storage {
     type Settings = Grid;
     type Choice = Exchange;
+    fn settings_editor(&self) -> Option<SettingsEditor<Grid>> {
+        Some(SettingsEditor::new(controls, change))
+    }
     fn configure(&self, _: Context<'_>, s: &Grid) -> Result<Vec<Capacity>, String> {
         Ok(vec![Capacity {
             key: s.mode.key().into(),

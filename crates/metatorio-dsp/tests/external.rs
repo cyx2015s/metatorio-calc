@@ -164,6 +164,38 @@ fn discovery_tracks_the_host_and_compiled_tool_set() {
     }
 }
 
+#[cfg(feature = "editors")]
+#[test]
+fn the_installed_game_chooses_a_starter_the_user_can_actually_run() {
+    use metatorio_games::Preference;
+    let starter =
+        |g: &Games| -> Value { serde_json::from_str(&g.example("dsp", "{}").unwrap()).unwrap() };
+    let bare = App::new()
+        .add(metatorio_dsp::install_base)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let mut interactive = App::new()
+        .add(metatorio_dsp::install)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let manual = starter(&bare);
+    assert!(!manual["lines"].as_array().unwrap().is_empty());
+    let new = starter(&interactive);
+    assert!(new["lines"].as_array().unwrap().is_empty());
+    assert!(
+        new["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["positions"].is_null())
+    );
+    interactive
+        .set_preference("dsp", "worksheet", Preference::Disabled)
+        .unwrap();
+    assert_eq!(starter(&interactive), manual);
+    assert!(games().example("dsp", "{}").is_err());
+}
+
 #[cfg(feature = "browser")]
 #[test]
 fn a_catalog_alone_does_not_install_editors() {
@@ -562,12 +594,13 @@ fn surplus_on_a_delivery_is_not_a_return_or_a_license_to_discard_coated_goods() 
     for method in ["full", "columns"] {
         let options = json!({"automatic":true,"method":method}).to_string();
         let run = |s: &Session| s.run(None, None, &options).map(|r| r.result);
-        for blocked in [&exact, &no_sink] {
+        for (blocked, material) in [(&exact, "Part 4"), (&no_sink, "Part 4 · 2 点")] {
             let error = run(blocked).unwrap_err();
             assert!(
                 error.contains(&metatorio_solver::Error::Infeasible.to_string()),
                 "{method}: {error}"
             );
+            assert!(error.contains(material) && error.contains("2/s"), "{error}");
         }
         let answer = run(&minimum).unwrap();
         assert_eq!(answer["objective"], 1.5);
@@ -599,6 +632,87 @@ fn blocked_order() -> Value {
     order
 }
 
+#[cfg(any(feature = "microlp", feature = "highs"))]
+#[test]
+fn a_missing_line_then_missing_feed_then_shared_site_limit_can_be_repaired() {
+    let app = application(Jet::default()).add(metatorio_dsp::vanilla::install);
+    #[cfg(feature = "highs")]
+    let app = app.add(metatorio_dsp::pricing::install);
+    let games = app.try_finish(Games::assemble).unwrap();
+    let mut data: Value = serde_json::from_slice(&catalog()).unwrap();
+    data["veins"] = json!([{"id":1,"name":"Ore","product":1,"mining_ticks":60}]);
+    for (i, period) in [120, 60].into_iter().enumerate() {
+        data["equipment"][i]["miner"] = json!({"source":"vein","period_ticks":period});
+    }
+    let data = serde_json::to_vec(&data).unwrap();
+    let solve = |order: &Value, automatic: bool| {
+        let session = games
+            .open(
+                "dsp",
+                Source {
+                    document: &order.to_string(),
+                    data: Some(&data),
+                },
+                "{}",
+            )
+            .unwrap();
+        session
+            .run(None, None, &json!({"automatic":automatic}).to_string())
+            .map(|r| r.result)
+    };
+    let mut order = json!({
+        "targets":[{"item":2,"per_second":4}],
+        "rules":{"parameters":{"jet":{"air":4}}}
+    });
+    let manual = solve(&order, false).unwrap_err();
+    assert!(
+        manual.contains("Part 2") && manual.contains("自动规划"),
+        "{manual}"
+    );
+    let missing = solve(&order, true).unwrap_err();
+    assert!(
+        missing.contains("Part 1") && missing.contains("4/s"),
+        "{missing}"
+    );
+
+    // The two drills provide at most 6/s together. Four shots need 12/s
+    // gross but return 8/s, leaving exactly 2/s for direct delivery.
+    order["sites"] = json!([{"id":"North","positions":1,"deposit":{
+        "kind":"ore","vein":1,"coverage":[{"machine":3,"nodes":6},{"machine":4,"nodes":6}]
+    }}]);
+    order["targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"item":1,"per_second":3}));
+    let capped = solve(&order, true).unwrap_err();
+    for fact in ["North", "Part 1", "7/s", "6/s"] {
+        assert!(capped.contains(fact), "{capped}");
+    }
+    order["supplies"] = json!([{"item":1,"cost":1,"max_per_second":1}]);
+    let repaired = solve(&order, true).unwrap();
+    let ore = repaired["balances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["item"] == 1 && b["points"] == 0)
+        .unwrap();
+    // Tiny basis roundoff (e.g. 1.0000000000000004 on microlp) is not a
+    // different purchase. Check the four independently derived rates.
+    for (field, expected) in [
+        ("feed", 12.),
+        ("returned", 8.),
+        ("product", 6.),
+        ("purchase", 1.),
+    ] {
+        let actual = ore[field].as_f64().unwrap();
+        assert!(
+            (actual - expected).abs() <= 16. * f64::EPSILON * expected,
+            "{field}: {actual} != {expected}"
+        );
+    }
+    assert_eq!(ore["target"], 3.);
+}
+
 #[test]
 fn unavailable_backends_precede_candidate_generation_and_infeasibility() {
     use metatorio_solver::{Error, LpSolver};
@@ -617,7 +731,9 @@ fn unavailable_backends_precede_candidate_generation_and_infeasibility() {
             let error = session.run(tool, None, &input).unwrap_err();
             let generated = generations.load(Ordering::Relaxed) - before;
             if solver.is_available() {
-                assert_eq!(error, Error::Infeasible.to_string());
+                let (status, hint) = error.split_once('\n').unwrap();
+                assert_eq!(status, Error::Infeasible.to_string());
+                assert!(hint.contains("Part 2"), "{hint}");
                 assert_eq!(generated, 1);
             } else {
                 assert_eq!(error, solver.unavailable_reason());

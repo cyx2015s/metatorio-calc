@@ -151,7 +151,17 @@ impl metatorio_games::Document for Document {
     const DATA: Option<&'static str> = Some("戴森球计划原型数据 JSON");
     #[cfg(feature = "installation")]
     const DIRECTORY: Option<metatorio_games::DirectoryImport> = Some(installation::DIRECTORY);
-    const EXAMPLE: Option<&'static str> = Some(include_str!("../examples/iron.json"));
+    fn example(
+        games: &Games,
+        _: Empty,
+        registered: Option<&'static str>,
+    ) -> Result<String, String> {
+        if let Some(text) = registered {
+            return Ok(text.to_owned());
+        }
+        vanilla::starter(games).map(str::to_owned)
+    }
+
     type Selection = Empty;
     type Solve = model::Solve;
 

@@ -112,9 +112,10 @@ pub struct OutletBound {
 pub struct SiteBound {
     pub site: String,
     pub by_work: u64,
-    pub available: u32,
+    pub available: Option<u32>,
     pub minimum: u64,
-    pub shortfall: u64,
+    /// An unknown site capacity cannot establish a zero shortfall.
+    pub shortfall: Option<u64>,
     pub machines: Vec<OutletBound>,
     pub notes: Vec<String>,
 }
@@ -197,12 +198,30 @@ pub(super) fn check(doc: &Document, plan: &Answer, strict: bool) -> Result<Vec<S
                 minimum: amount,
             });
         }
+        let shortfall = site.positions.map(|n| minimum.saturating_sub(u64::from(n)));
+        if strict {
+            match shortfall {
+                None => {
+                    return Err(format!(
+                        "{} 规划时未限制采集位置，无法核实至少 {minimum} 台设备的安装条件。请填写可用位置数。",
+                        site.site
+                    ));
+                }
+                Some(0) => {}
+                Some(missing) => {
+                    return Err(format!(
+                        "{} 的连续方案按机型取整并检查直连口后缺少 {missing} 个采集位置，请调整设备或约束。未搜索其他整数方案。",
+                        site.site
+                    ));
+                }
+            }
+        }
         results.push(SiteBound {
             site: site.site.clone(),
             by_work: site.minimum_installed,
             available: site.positions,
             minimum,
-            shortfall: minimum.saturating_sub(u64::from(site.positions)),
+            shortfall,
             machines,
             notes,
         });

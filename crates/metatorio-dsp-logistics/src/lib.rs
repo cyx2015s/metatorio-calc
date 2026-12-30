@@ -21,8 +21,11 @@ fn single() -> u8 {
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Transport {
+    /// 从原型查询中选取传送带的物品编号。
+    #[schemars(title = "传送带编号")]
     pub belt: i32,
-    /// Items per cargo, after stacking. Vanilla supports one to four.
+    /// 原版每格可堆叠 1 到 4 件，留空按 1 件计算。
+    #[schemars(title = "堆叠层数")]
     #[serde(default = "single")]
     pub stack: u8,
 }

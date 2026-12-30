@@ -130,8 +130,10 @@ impl Deposit {
 pub struct Site {
     pub id: String,
     pub deposit: Deposit,
-    /// Number of independent positions with this yield, shared by all choices.
-    pub positions: u32,
+    /// 所有机型共享的可用位置数。正整数表示已知上限，null 表示规划时不限位置，仍需现场核实。
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schemars(schema_with = "Option::<u32>::json_schema")]
+    pub positions: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -240,6 +242,10 @@ impl Order {
         metatorio_games::FileFeatures::new(crate::GAME)
             .uses("line-replay", !self.lines.is_empty())
             .uses("frozen-constraints", !self.constraints.is_empty())
+            .uses(
+                "unbounded-site-positions",
+                self.sites.iter().any(|site| site.positions.is_none()),
+            )
     }
 }
 
@@ -469,7 +475,7 @@ impl Project {
         }
         let mut sites = BTreeSet::new();
         for (_, s) in self.world.iter::<Site>() {
-            if s.id.trim().is_empty() || !sites.insert(&s.id) || s.positions == 0 {
+            if s.id.trim().is_empty() || !sites.insert(&s.id) || s.positions == Some(0) {
                 return Err(format!("采集地点 {:?} 重复或位置数无效", s.id));
             }
             s.deposit.check(c)?;
@@ -568,7 +574,7 @@ impl Draft {
 
     /// Preserve the entity (and any attached components) when changing a
     /// single boundary. Unrelated inputs and decisions stay untouched.
-    fn upsert<T: Clone + PartialEq + Send + Sync + 'static>(
+    pub(crate) fn upsert<T: Clone + PartialEq + Send + Sync + 'static>(
         &mut self,
         matches: impl Fn(&T) -> bool,
         value: Option<T>,

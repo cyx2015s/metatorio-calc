@@ -16,6 +16,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod diagnostics;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Resource {
@@ -162,11 +164,16 @@ fn compile(project: &Project, choices: &Choices) -> Result<Builder<Resource, Act
         };
         input.row(Resource::Material(id), delivery.row())?;
     }
+    let mut uncapped_sites = BTreeSet::new();
     for (_, site) in w.iter::<Site>() {
-        input.row(
-            Resource::Site(site.id.clone()),
-            Row::AtMost(f64::from(site.positions)),
-        )?;
+        if let Some(positions) = site.positions {
+            input.row(
+                Resource::Site(site.id.clone()),
+                Row::AtMost(f64::from(positions)),
+            )?;
+        } else {
+            uncapped_sites.insert(site.id.as_str());
+        }
     }
     if let Some(cap) = rules.max_rated_kw {
         input.row(Resource::RatedPower, Row::AtMost(cap))?;
@@ -193,7 +200,9 @@ fn compile(project: &Project, choices: &Choices) -> Result<Builder<Resource, Act
                 .map(|d| (Resource::Capacity(d.key.clone()), d.amount)),
         );
         let seconds = c.process.machine_seconds;
-        if let Some(site) = &c.process.site {
+        if let Some(site) = &c.process.site
+            && !uncapped_sites.contains(site.as_str())
+        {
             terms.push((Resource::Site(site.clone()), seconds));
         }
         if rules.max_rated_kw.is_some() {
@@ -270,11 +279,12 @@ pub struct SiteMachine {
 #[derive(Debug, Serialize)]
 pub struct SiteLoad {
     pub site: String,
-    pub positions: u32,
+    pub positions: Option<u32>,
     pub active: f64,
     pub equipment: Vec<SiteMachine>,
     pub minimum_installed: u64,
-    pub shortfall: u64,
+    /// Unknown when the plan did not impose an on-site position limit.
+    pub shortfall: Option<u64>,
 }
 
 fn site_loads(project: &Project, lines: &[Running]) -> Result<Vec<SiteLoad>, String> {
@@ -304,7 +314,7 @@ fn site_loads(project: &Project, lines: &[Running]) -> Result<Vec<SiteLoad>, Str
                 }
                 total.add(amount.value());
                 let units = amount.value().ceil();
-                if !units.is_finite() || units < 0. || units > f64::from(u32::MAX) + 1. {
+                if !(0.0..u64::MAX as f64).contains(&units) {
                     return Err(format!("{id} 安装位置无法表示"));
                 }
                 minimum = minimum.checked_add(units as u64).ok_or("安装位置溢出")?;
@@ -321,7 +331,7 @@ fn site_loads(project: &Project, lines: &[Running]) -> Result<Vec<SiteLoad>, Str
                 active: total.value(),
                 equipment: devices,
                 minimum_installed: minimum,
-                shortfall: minimum.saturating_sub(u64::from(positions)),
+                shortfall: positions.map(|n| minimum.saturating_sub(u64::from(n))),
             })
         })
         .collect()
@@ -528,11 +538,17 @@ fn summarize(
     let (recirculated, startup_blocked) = startup(&lines, &balances);
     let sites = site_loads(project, &lines)?;
     let mut installation_warnings = Vec::new();
+    if sites.iter().any(|load| load.positions.is_none()) {
+        installation_warnings
+            .push("部分采集地点未限制位置数，安装前请按各地点的最少安装台数核实可用位置。".into());
+    }
     for load in &sites {
-        if load.shortfall > 0 {
+        if let Some(positions) = load.positions
+            && load.shortfall.is_some_and(|n| n > 0)
+        {
             installation_warnings.push(format!(
                 "{} 的连续解按机型取整后至少需要 {} 个位置，现有 {} 个。此方案无法直接安装。",
-                load.site, load.minimum_installed, load.positions
+                load.site, load.minimum_installed, positions
             ));
         }
     }
@@ -629,6 +645,21 @@ impl ModelBindings<'_> {
         }
         message
     }
+
+    fn order_error(&self, error: Error, project: &Project, automatic: bool) -> String {
+        if !matches!(error, Error::Infeasible) {
+            return self.describe(error);
+        }
+        let mut message = self.describe(error);
+        if let Some(reason) = diagnostics::explain(project, self) {
+            message.push('\n');
+            message.push_str(&reason);
+        }
+        if !automatic {
+            message.push_str("\n本次仅使用已配置的产线。可开启“自动规划”尝试其他工艺和设备，采集地点和外供仍需在订单中指定。");
+        }
+        message
+    }
 }
 
 // Backend-specific commands must report an unavailable backend before
@@ -666,7 +697,7 @@ impl Document {
         if bindings.choices.candidates.is_empty()
             && self.project.world().iter::<Supply>().next().is_none()
         {
-            return Err(bindings.describe(Error::Infeasible));
+            return Err(bindings.order_error(Error::Infeasible, &self.project, input.automatic));
         }
         // Full is the independent unpruned reference. A reduced program
         // retains original activity keys, so it can borrow the same ports.
@@ -676,7 +707,7 @@ impl Document {
         } else {
             builder.finish().map_err(Error::Str)
         }
-        .map_err(|e| bindings.describe(e))?;
+        .map_err(|e| bindings.order_error(e, &self.project, input.automatic))?;
         Ok(AnalysisModel { program, bindings })
     }
 
@@ -736,7 +767,8 @@ impl Document {
         };
         #[cfg(not(feature = "highs"))]
         let result = full();
-        let (plan, pricing) = result.map_err(|error| bindings.describe(error))?;
+        let (plan, pricing) =
+            result.map_err(|error| bindings.order_error(error, &self.project, input.automatic))?;
         summarize(
             self,
             bindings.choices,

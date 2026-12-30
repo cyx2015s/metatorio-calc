@@ -1,0 +1,461 @@
+//! Edit the actual order. A change to an item replaces that row in place.
+//! The UI never merges an export, edits a solution or fabricates a supply.
+use crate::{
+    Document, GAME,
+    catalog::{Extraction, Item, Miner, Vein},
+    order::{Coverage, Deposit, Draft, Line, RuleChange, Site, Supply, Target, Update},
+};
+use ecs_app::App;
+use metatorio_games::{
+    Capability, Editor, Provider, Selected, Service,
+    worksheet::{
+        RowEdit, SheetChoice, SheetField as Field, SheetGroup, SheetRow, SolvePreset, Worksheet,
+        WorksheetEditor,
+    },
+};
+use std::{collections::BTreeMap, sync::Arc};
+
+pub struct Planning;
+pub trait Planner: Send + Sync {
+    fn sheet(&self, doc: &Document) -> Result<Worksheet, String>;
+    fn edit(&self, doc: &Document, draft: &mut Draft, edit: RowEdit) -> Result<(), String>;
+}
+impl Capability for Planning {
+    const GAME: &'static str = GAME;
+    const ID: &'static str = "worksheet";
+    type Provider = dyn Planner;
+}
+impl Editor for Planning {
+    type Document = Document;
+    type Change = RowEdit;
+    fn edit(
+        doc: &Document,
+        draft: &mut Draft,
+        selected: Selected<'_, Self>,
+        change: RowEdit,
+    ) -> Result<(), String> {
+        selected.provider.edit(doc, draft, change)
+    }
+}
+impl WorksheetEditor for Planning {
+    fn worksheet(doc: &Document, selected: Selected<'_, Self>) -> Result<Worksheet, String> {
+        selected.provider.sheet(doc)
+    }
+}
+pub fn install(app: &mut App) {
+    app.provide::<Service>(Service::worksheet::<Planning>(
+        "生产规划",
+        "修改需求或可用资源，实时检查生产方案",
+    ));
+    app.provide::<Provider>(
+        Provider::new::<Planning>(
+            "order",
+            "生产订单",
+            "目标、外供、联产和采集条件",
+            Arc::new(Order),
+        )
+        .preferred(),
+    );
+}
+
+fn row<const N: usize>(
+    id: impl ToString,
+    values: [(&str, String); N],
+    removable: bool,
+) -> SheetRow {
+    SheetRow {
+        id: id.to_string(),
+        values: values.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
+        removable,
+        ..Default::default()
+    }
+}
+fn opt(n: Option<impl ToString>) -> String {
+    n.map(|v| v.to_string()).unwrap_or_default()
+}
+
+struct Order;
+impl Planner for Order {
+    fn sheet(&self, doc: &Document) -> Result<Worksheet, String> {
+        let world = doc.project().world();
+        let rules = doc.project().rules();
+        let mut items: Vec<_> = doc
+            .catalog()
+            .world()
+            .iter::<Item>()
+            .map(|(_, i)| i)
+            .collect();
+        items.sort_unstable_by_key(|it| it.id);
+        let item_choices = items
+            .into_iter()
+            .map(|it| SheetChoice {
+                value: it.id.to_string(),
+                title: it.name.clone(),
+            })
+            .collect();
+        let item = || Field::choice("item", "物品", "items", "");
+        let multiple = world.iter::<Target>().nth(1).is_some();
+        let mut sheet = Worksheet {
+            presets: vec![
+                SolvePreset {
+                    id: "auto".into(),
+                    title: "自动规划".into(),
+                    description: if rules.researched.is_none() && rules.machines.is_none() {
+                        "全科技、全机型，保留已有产线上限。按运行负荷规划，不计设备建造用料。"
+                            .into()
+                    } else {
+                        "按工程的科技和机型限制规划，保留已有产线上限，不计设备建造用料。".into()
+                    },
+                    input: r#"{"automatic":true}"#.into(),
+                    consent: None,
+                },
+                SolvePreset {
+                    id: "configured".into(),
+                    title: format!("已有产线 · {}", world.iter::<Line>().count()),
+                    description: "仅核算工程中已配置的产线与外供。".into(),
+                    input: "{}".into(),
+                    consent: None,
+                },
+            ],
+            lists: BTreeMap::from([("items".into(), item_choices)]),
+            groups: vec![
+                SheetGroup {
+                    id: "targets".into(),
+                    title: "生产目标".into(),
+                    expanded: true,
+                    fields: vec![item(), Field::number("rate", "交付量", "个/秒", "1", false)],
+                    rows: world
+                        .iter::<Target>()
+                        .map(|(_, t)| {
+                            row(
+                                t.item,
+                                [
+                                    ("item", t.item.to_string()),
+                                    ("rate", t.per_second.to_string()),
+                                ],
+                                multiple,
+                            )
+                        })
+                        .collect(),
+                    add: Some("添加目标".into()),
+                    ..Default::default()
+                },
+                SheetGroup {
+                    id: "supplies".into(),
+                    title: "外部供应".into(),
+                    description: "仅列出的物品可以外购。上限留空表示不限量，单价为 0 表示免费。"
+                        .into(),
+                    fields: vec![
+                        item(),
+                        Field::number("cost", "单价", "每件", "1", false),
+                        Field::number("limit", "上限", "个/秒", "", true),
+                    ],
+                    rows: world
+                        .iter::<Supply>()
+                        .map(|(_, s)| {
+                            row(
+                                s.item,
+                                [
+                                    ("item", s.item.to_string()),
+                                    ("cost", s.cost.to_string()),
+                                    ("limit", opt(s.max_per_second)),
+                                ],
+                                true,
+                            )
+                        })
+                        .collect(),
+                    add: Some("添加外供".into()),
+                    ..Default::default()
+                },
+                SheetGroup {
+                    id: "surplus".into(),
+                    title: "允许余量".into(),
+                    description: "其余物品要求精确平衡。多出的联产物需要在游戏中持续消纳。".into(),
+                    fields: vec![item()],
+                    rows: rules
+                        .allow_surplus
+                        .iter()
+                        .map(|id| row(id, [("item", id.to_string())], true))
+                        .collect(),
+                    add: Some("允许其他物品有余量".into()),
+                    ..Default::default()
+                },
+                SheetGroup {
+                    id: "rates".into(),
+                    title: "采集与用电".into(),
+                    description:
+                        "采集倍率含科技加成。功率只计设备实际工作负荷，上限留空表示不限制。".into(),
+                    fields: vec![
+                        Field::number("speed", "采集速度", "倍", "1", false),
+                        Field::number("power", "额定上限", "kW", "", true),
+                        Field::number("cost", "功率成本", "每 kW", "0", false),
+                    ],
+                    rows: vec![row(
+                        "rates",
+                        [
+                            ("speed", rules.mining_speed.to_string()),
+                            ("power", opt(rules.max_rated_kw)),
+                            ("cost", rules.cost_per_kw.to_string()),
+                        ],
+                        false,
+                    )],
+                    ..Default::default()
+                },
+            ],
+        };
+        sites(doc, &mut sheet)?;
+        doc.families.append_settings(doc.context(), &mut sheet)?;
+        Ok(sheet)
+    }
+
+    fn edit(&self, doc: &Document, draft: &mut Draft, edit: RowEdit) -> Result<(), String> {
+        // The service has checked the row, all field keys and catalog choices
+        // against this ticket. The project checks the resulting whole order.
+        let (group, id, set) = match &edit {
+            RowEdit::Set { group, row, values } => (group.as_str(), row.as_deref(), Some(values)),
+            RowEdit::Remove { group, row } => (group.as_str(), Some(row.as_str()), None),
+        };
+        let old = || {
+            id.map(|s| s.parse::<i32>().map_err(|_| "物品标识无效"))
+                .transpose()
+        };
+        match group {
+            "targets" => {
+                let from = old()?;
+                let change = set
+                    .map(|v| -> Result<_, String> {
+                        Ok(Target {
+                            item: number(v, "item")?,
+                            per_second: number(v, "rate")?,
+                        })
+                    })
+                    .transpose()?;
+                draft.upsert(|t: &Target| Some(t.item) == from, change);
+            }
+            "supplies" => {
+                let from = old()?;
+                let change = set
+                    .map(|v| -> Result<_, String> {
+                        Ok(Supply {
+                            item: number(v, "item")?,
+                            cost: number(v, "cost")?,
+                            max_per_second: optional(v, "limit")?,
+                        })
+                    })
+                    .transpose()?;
+                draft.upsert(|t: &Supply| Some(t.item) == from, change);
+            }
+            "surplus" => {
+                let mut list = doc.project().rules().allow_surplus.clone();
+                let to = set.map(|v| number::<i32>(v, "item")).transpose()?;
+                match (old()?, to) {
+                    (Some(old), Some(next)) => {
+                        *list
+                            .iter_mut()
+                            .find(|v| **v == old)
+                            .ok_or("余量设置已移除")? = next
+                    }
+                    (Some(old), None) => list.retain(|x| *x != old),
+                    (None, Some(next)) => list.push(next),
+                    _ => return Err("无效的余量设置".into()),
+                }
+                draft.update_rules(RuleChange {
+                    allow_surplus: Update::Set(list),
+                    ..Default::default()
+                });
+            }
+            "rates" => {
+                let v = set.ok_or("不能移除采集与用电设置")?;
+                draft.update_rules(RuleChange {
+                    mining_speed: Update::Set(number(v, "speed")?),
+                    max_rated_kw: Update::Set(optional(v, "power")?),
+                    cost_per_kw: Update::Set(number(v, "cost")?),
+                    ..Default::default()
+                });
+            }
+            "ores" | "oil" | "ocean" => {
+                let next = set.map(|v| site(doc, group, id, v)).transpose()?;
+                draft.upsert(|s: &Site| Some(s.id.as_str()) == id, next);
+            }
+            _ => return doc.families.edit_settings(doc.context(), draft, edit),
+        }
+        Ok(())
+    }
+}
+
+type Values = BTreeMap<String, String>;
+fn number<T: std::str::FromStr>(values: &Values, key: &str) -> Result<T, String> {
+    values
+        .get(key)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| format!("无效的数值或编号 {key}，数量与覆盖数请用整数"))
+}
+fn optional<T: std::str::FromStr>(values: &Values, key: &str) -> Result<Option<T>, String> {
+    if values.get(key).is_some_and(String::is_empty) {
+        Ok(None)
+    } else {
+        number(values, key).map(Some)
+    }
+}
+
+fn drills(doc: &Document) -> impl Iterator<Item = &Item> {
+    let world = doc.catalog().world();
+    world.iter::<Miner>().filter_map(move |(e, m)| {
+        if m.source == Extraction::Vein {
+            world.get::<Item>(e)
+        } else {
+            None
+        }
+    })
+}
+fn sites(doc: &Document, sheet: &mut Worksheet) -> Result<(), String> {
+    let choices = doc
+        .catalog()
+        .world()
+        .iter::<Vein>()
+        .filter(|(_, v)| v.product != 1007)
+        .map(|(_, v)| SheetChoice {
+            value: v.id.to_string(),
+            title: v.name.clone(),
+        })
+        .collect();
+    sheet.lists.insert("veins".into(), choices);
+    let oceans = [1000, 1116]
+        .into_iter()
+        .filter_map(|i| doc.catalog().item(i).ok())
+        .filter(|it| it.fluid)
+        .map(|i| SheetChoice {
+            value: i.id.to_string(),
+            title: i.name.clone(),
+        })
+        .collect();
+    sheet.lists.insert("oceans".into(), oceans);
+    let positions = || Field::number("positions", "位置上限", "台", "", true);
+    let mut ore = SheetGroup {
+        id: "ores".into(),
+        title: "矿脉".into(),
+        description: "位置留空表示暂不限制矿机数量。按机型填写单台覆盖数，留空禁用该机型。".into(),
+        fields: vec![Field::choice("vein", "矿脉", "veins", ""), positions()],
+        add: Some("添加矿区".into()),
+        ..Default::default()
+    };
+    for it in drills(doc) {
+        ore.fields.push(Field::number(
+            &it.id.to_string(),
+            &it.name,
+            "矿点",
+            "6",
+            true,
+        ));
+    }
+    let mut oil = SheetGroup {
+        id: "oil".into(),
+        title: "油井".into(),
+        description: "填单口基础产量。位置留空表示暂不限制油井数量。".into(),
+        fields: vec![
+            Field::number("yield", "基础产量", "个/秒", "1", false),
+            positions(),
+        ],
+        add: Some("添加油井".into()),
+        ..Default::default()
+    };
+    let mut ocean = SheetGroup {
+        id: "ocean".into(),
+        title: "海洋".into(),
+        description: "位置留空表示暂不限制抽水站数量。".into(),
+        fields: vec![Field::choice("item", "资源", "oceans", ""), positions()],
+        add: Some("添加海洋".into()),
+        ..Default::default()
+    };
+    for (_, s) in doc.project().world().iter::<Site>() {
+        let mut record = row(&s.id, [("positions", opt(s.positions))], true);
+        record.title = s.id.clone();
+        let vals = &mut record.values;
+        match &s.deposit {
+            Deposit::Ore { vein, coverage } => {
+                vals.insert("vein".into(), vein.to_string());
+                for it in drills(doc) {
+                    vals.insert(
+                        it.id.to_string(),
+                        opt(coverage
+                            .iter()
+                            .find(|c| c.machine == it.id)
+                            .map(|c| c.nodes)),
+                    );
+                }
+                ore.rows.push(record);
+            }
+            Deposit::Oil { base_per_second } => {
+                vals.insert("yield".into(), base_per_second.to_string());
+                oil.rows.push(record);
+            }
+            Deposit::Ocean { item } => {
+                vals.insert("item".into(), item.to_string());
+                ocean.rows.push(record);
+            }
+        }
+    }
+    if !sheet.lists["veins"].is_empty() && ore.fields.len() > 2 {
+        sheet.groups.push(ore);
+    }
+    if doc.catalog().item(1007).is_ok_and(|i| i.fluid) {
+        sheet.groups.push(oil);
+    }
+    if !sheet.lists["oceans"].is_empty() {
+        sheet.groups.push(ocean);
+    }
+    Ok(())
+}
+
+fn site(doc: &Document, group: &str, id: Option<&str>, v: &Values) -> Result<Site, String> {
+    let (deposit, name) = match group {
+        "ores" => {
+            let vein = number(v, "vein")?;
+            let mut coverage = vec![];
+            for it in drills(doc) {
+                if let Some(nodes) = optional(v, &it.id.to_string())? {
+                    coverage.push(Coverage {
+                        machine: it.id,
+                        nodes,
+                    });
+                }
+            }
+            (
+                Deposit::Ore { vein, coverage },
+                doc.catalog().vein(vein)?.name.as_str(),
+            )
+        }
+        "ocean" => {
+            let item = number(v, "item")?;
+            (
+                Deposit::Ocean { item },
+                doc.catalog().item(item)?.name.as_str(),
+            )
+        }
+        _ => (
+            Deposit::Oil {
+                base_per_second: number(v, "yield")?,
+            },
+            "油井",
+        ),
+    };
+    let id = id.map(str::to_owned).unwrap_or_else(|| {
+        let mut name_id = name.to_owned();
+        let mut index = 1;
+        while doc
+            .project()
+            .world()
+            .iter::<Site>()
+            .any(|(_, s)| s.id == name_id)
+        {
+            index += 1;
+            name_id = format!("{name} {index}");
+        }
+        name_id
+    });
+    Ok(Site {
+        id,
+        deposit,
+        positions: optional(v, "positions")?,
+    })
+}

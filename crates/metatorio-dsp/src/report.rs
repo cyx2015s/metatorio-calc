@@ -110,6 +110,14 @@ impl Document {
     }
 }
 
+/// Shared by continuous-load and outlet-aware installation reports.
+pub fn site_capacity(positions: Option<u32>, shortfall: Option<u64>) -> [String; 2] {
+    [
+        positions.map_or_else(|| "规划不限".into(), |n| n.to_string()),
+        shortfall.map_or_else(|| "待核实".into(), |n| n.to_string()),
+    ]
+}
+
 pub fn number(x: f64) -> String {
     if x != 0. && !(0.0001..1e9).contains(&x.abs()) {
         return format!("{x:.5e}");
@@ -149,6 +157,18 @@ impl Answer {
         v.notes
             .extend(self.excluded_approximations.iter().map(|e| e.note()));
         v.notes.extend(self.installation_warnings.iter().cloned());
+        let extra = self
+            .balances
+            .iter()
+            .filter(|b| b.surplus > 0.)
+            .map(|b| format!("{} {}/秒", b.name, number(b.surplus)))
+            .collect::<Vec<_>>();
+        if !extra.is_empty() {
+            v.notes.push(format!(
+                "需持续消纳余量，否则生产线会堵塞。{}",
+                extra.join("、")
+            ));
+        }
         v.table_with_icons(
             "生产线",
             ["工艺或地点", "设备", "每秒工作量", "等效台数", "额定 kW"],
@@ -221,12 +241,13 @@ impl Answer {
             ["地点", "等效台数", "最少安装", "可用位置", "缺口"],
             &self.sites,
             |s| {
+                let [available, shortfall] = site_capacity(s.positions, s.shortfall);
                 [
                     s.site.clone(),
                     number(s.active),
                     s.minimum_installed.to_string(),
-                    s.positions.to_string(),
-                    s.shortfall.to_string(),
+                    available,
+                    shortfall,
                 ]
             },
         );

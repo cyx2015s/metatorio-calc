@@ -13,18 +13,43 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub fn install(app: &mut App) {
+    app.provide::<Provider>(
+        provider(
+            Make::KIND,
+            "制造与矩阵生产",
+            "按工艺类别、设备倍率和制造周期展开",
+            Manufacture,
+        )
+        .offers_example(),
+    );
     app.provide::<Provider>(provider(
-        Make::KIND,
-        "制造与矩阵生产",
-        "按工艺类别、设备倍率和制造周期展开",
-        Manufacture,
-    ));
-    app.provide::<Provider>(provider(
-        "extract",
+        EXTRACT,
         "采集",
         "按矿机覆盖、海洋或油井产量展开",
         Extraction,
     ));
+}
+
+const EXTRACT: &str = "extract";
+
+/// A linked SDK can include tools that the host has not installed. Use a
+/// planning order only when the session has a default interactive editor.
+/// Bare installations still open directly on a solvable, bounded factory.
+pub(crate) fn starter(games: &metatorio_games::Games) -> Result<&'static str, String> {
+    let active = games.contributors::<crate::mechanism::Mechanisms>()?;
+    for kind in [Make::KIND, EXTRACT] {
+        if !active.iter().any(|family| family.id() == kind) {
+            return Err(format!("原版起始订单需要启用 {kind} 机制"));
+        }
+    }
+    #[cfg(feature = "editors")]
+    if games
+        .preferred::<crate::tools::worksheet::Planning>()?
+        .is_some()
+    {
+        return Ok(include_str!("../examples/plan.json"));
+    }
+    Ok(include_str!("../examples/iron.json"))
 }
 
 pub struct Manufacture;

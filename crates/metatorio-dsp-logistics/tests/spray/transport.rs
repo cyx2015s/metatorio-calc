@@ -82,8 +82,7 @@ fn mines(data: &[u8], split: bool) -> Session {
     read_data(app, &order.to_string(), data).unwrap()
 }
 
-#[test]
-fn identical_cuts_use_the_solved_sites_and_preserve_the_gross_loop() {
+fn mining_catalog() -> Vec<u8> {
     let mut data: Value = serde_json::from_slice(&catalog()).unwrap();
     data["items"]
         .as_array_mut()
@@ -105,7 +104,89 @@ fn identical_cuts_use_the_solved_sites_and_preserve_the_gross_loop() {
         json!({"item":11,"splitter":{}}),
         json!({"item":12,"belt":{"cargo_per_second":5}}),
     ]);
-    let data = serde_json::to_vec(&data).unwrap();
+    serde_json::to_vec(&data).unwrap()
+}
+
+#[test]
+fn uncapped_mining_preserves_work_but_cannot_certify_installation() {
+    let data = mining_catalog();
+    let open = |order: &Value| {
+        read_data(
+            App::new().add(metatorio_dsp::install_core),
+            &order.to_string(),
+            &data,
+        )
+    };
+    let deliver = |session: &Session, strict: bool| {
+        let request = json!({"transport":{"belt":3},"require_site_capacity":strict});
+        session
+            .run(Some("transport"), None, &request.to_string())
+            .map(|reply| reply.result)
+    };
+    // At 20x mining speed one miner produces 60/s. The single direct
+    // outlet can carry at most 40/s even with four items per cargo.
+    let mut order = json!({
+        "targets":[{"item":1,"per_second":90}],
+        "rules":{"mining_speed":20},
+        "sites":[{"id":"west","deposit":{"kind":"ore","vein":1,
+            "coverage":[{"machine":8,"nodes":6}]}}],
+        "lines":[{"kind":"extract","choice":{"machine":8,"site":"west"}}]
+    });
+    assert!(open(&order).is_err()); // Omitted positions cannot silently remove a limit.
+    order["sites"][0]["positions"] = json!(0);
+    assert!(open(&order).is_err());
+    order["sites"][0]["positions"] = json!(1);
+    assert!(open(&order).unwrap().run(None, None, "{}").is_err());
+
+    order["sites"][0]["positions"] = Value::Null;
+    let saved = open(&order).unwrap().save().unwrap().document;
+    let mut file: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(file["sites"][0].get("positions"), Some(&Value::Null));
+    let reopened = open(&file).unwrap();
+    let plan = deliver(&reopened, false).unwrap();
+    let load = &plan["plan"]["sites"][0];
+    assert_eq!(load["active"], 1.5);
+    assert_eq!(load["minimum_installed"], 2);
+    assert_eq!(load.get("positions"), Some(&Value::Null));
+    assert_eq!(load.get("shortfall"), Some(&Value::Null));
+    assert!((plan["plan"]["rated_kw"].as_f64().unwrap() - 0.9).abs() < 1e-12);
+    assert_eq!(plan["cuts"][0]["per_second"], 90.);
+    assert_eq!(plan["sites"][0]["minimum"], 3);
+    assert_eq!(plan["sites"][0].get("available"), Some(&Value::Null));
+    assert_eq!(plan["sites"][0].get("shortfall"), Some(&Value::Null));
+    assert!(deliver(&reopened, true).is_err());
+    #[cfg(feature = "highs")]
+    {
+        let mut automatic = order.clone();
+        automatic["lines"] = json!([]);
+        let generated = open(&automatic)
+            .unwrap()
+            .run(None, None, r#"{"automatic":true,"method":"columns"}"#)
+            .unwrap()
+            .result;
+        assert_eq!(generated["sites"], plan["plan"]["sites"]);
+    }
+    file["schema_version"]["requires"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|key| key != "unbounded-site-positions");
+    assert!(open(&file).is_err());
+
+    order["sites"][0]["positions"] = json!(2);
+    let two = open(&order).unwrap();
+    let report = deliver(&two, false).unwrap();
+    assert_eq!(report["plan"]["sites"][0]["shortfall"], 0);
+    assert_eq!(report["sites"][0]["shortfall"], 1);
+    assert!(deliver(&two, true).is_err());
+    order["sites"][0]["positions"] = json!(3);
+    let certified = deliver(&open(&order).unwrap(), true).unwrap();
+    assert_eq!(certified["sites"][0]["shortfall"], 0);
+    assert_eq!(certified["cuts"], plan["cuts"]);
+}
+
+#[test]
+fn identical_cuts_use_the_solved_sites_and_preserve_the_gross_loop() {
+    let data = mining_catalog();
     let run = |session: &Session, provider: &str, belt, stack| {
         let input = json!({"solve":{"allow_approximate":true},"transport":{"belt":belt,"stack":stack},"require_site_capacity":true});
         let reply = session

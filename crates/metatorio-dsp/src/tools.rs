@@ -12,12 +12,15 @@ pub mod parameters;
 pub mod prices;
 #[cfg(feature = "editors")]
 pub mod trade;
+#[cfg(feature = "editors")]
+pub mod worksheet;
 
 pub fn install(app: &mut ecs_app::App) {
     #[cfg(feature = "editors")]
     {
         adopt::install(app);
         parameters::install(app);
+        worksheet::install(app);
     }
     #[cfg(feature = "browser")]
     browser::install(app);

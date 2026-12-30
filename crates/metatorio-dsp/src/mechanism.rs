@@ -19,6 +19,8 @@ use std::{
 mod composition;
 pub use composition::Basis;
 use composition::Batches;
+mod settings;
+pub use settings::{SettingsEditor, SettingsRow};
 
 #[derive(Clone, Copy)]
 pub struct Context<'a> {
@@ -222,6 +224,11 @@ pub trait Mechanism: Send + Sync + 'static {
     type Choice: Serialize + DeserializeOwned + JsonSchema + PartialEq + 'static;
     type Settings: DeserializeOwned + JsonSchema;
 
+    /// Optional controls for the family’s own entry in the order worksheet.
+    fn settings_editor(&self) -> Option<SettingsEditor<Self::Settings>> {
+        None
+    }
+
     /// Validate an explicitly configured family even on manual solves.
     /// The returned limits belong to the problem, regardless of which
     /// proposals make it into the working set.
@@ -249,7 +256,7 @@ pub fn provider(id: &str, label: &str, description: &str, family: impl Mechanism
 }
 
 pub struct Family(Box<dyn Methods>);
-trait Methods: Send + Sync {
+trait Methods: Send + Sync + settings::Controls {
     fn choice_type(&self) -> std::any::TypeId;
     fn choice_schema(&self) -> Value;
     fn settings_schema(&self) -> Value;

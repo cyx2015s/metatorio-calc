@@ -19,13 +19,15 @@ use std::{collections::BTreeMap, sync::Arc};
 #[serde(deny_unknown_fields)]
 pub struct Request {
     #[serde(default)]
+    #[schemars(schema_with = "Solve::json_schema", title = "生产方案")]
     pub solve: Solve,
-    /// Reference trunk, independent of the devices' internal belt settings.
+    /// 仅作为输送能力的比较基准，不改动设备内置的带速。
+    #[schemars(schema_with = "Transport::json_schema", title = "基准传送带")]
     pub transport: Transport,
-    /// Reject if this plan lacks positions even with perfect stacking on
-    /// the fastest unlocked outlet belts. No particular first span, trunk
-    /// or global infeasibility is inferred.
+    /// 每个实际使用的采集地点都必须有已知位置上限，且足够容纳按负荷取整、
+    /// 用最快已解锁带满叠直出所需的最少设备。未验证具体布线或其他方案。
     #[serde(default)]
+    #[schemars(title = "要求矿区位置已知且足够")]
     pub require_site_capacity: bool,
 }
 
@@ -108,7 +110,7 @@ impl Operation for DeliveryAnalysis {
     ) -> Result<impl metatorio_games::Response + 'a, String> {
         let delivery = requirements(doc, input, provider.provider)?;
         Ok(metatorio_games::present(delivery, move |d| {
-            use metatorio_dsp::report::number;
+            use metatorio_dsp::report::{number, site_capacity};
             let mut view = doc.view(&d.plan);
             view.notes.push(d.scope.clone());
             view.fact("单带运力", format!("{} /s", number(d.capacity)));
@@ -117,12 +119,13 @@ impl Operation for DeliveryAnalysis {
                 ["地点", "按负荷安装", "含直连口", "可用位置", "缺口"],
                 &d.sites,
                 |s| {
+                    let [available, shortfall] = site_capacity(s.available, s.shortfall);
                     [
                         s.site.clone(),
                         s.by_work.to_string(),
                         s.minimum.to_string(),
-                        s.available.to_string(),
-                        s.shortfall.to_string(),
+                        available,
+                        shortfall,
                     ]
                 },
             );
@@ -256,11 +259,6 @@ pub fn requirements(
     let capacity = input.transport.capacity(doc.context())?;
     let plan = doc.evaluate(input.solve)?;
     let sites = outlets::check(doc, &plan, input.require_site_capacity)?;
-    if input.require_site_capacity && sites.iter().any(|s| s.shortfall > 0) {
-        return Err(
-            "当前连续方案按机型取整并检查直连口后采集位置不足，请调整设备或约束。未搜索其他整数方案。".into(),
-        );
-    }
     let mut cuts = Vec::new();
     for (line, running) in plan.lines.iter().enumerate() {
         let process = &running.candidate.process;
