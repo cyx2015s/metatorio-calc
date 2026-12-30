@@ -101,21 +101,24 @@ async function withDesktop(manifest, test, compiler, source = project) {
 }
 
 const hasUnit = (page, text) => attached(page.locator('.scale-btn[aria-pressed=true]').filter({ hasText: text }));
-const fields = (page, count) => page.locator('summary').filter({ hasText: '已覆盖 ' + count + ' / 18' });
-async function settings(page, count) {
+const copiedFields = {
+  quality_limit: '品质上限', milestones: '科技里程碑', machine_preferences: '机器偏好', infinite_levels: '无限科技等级',
+};
+const copied = Object.keys(copiedFields).length;
+const fields = (page, count) => page.locator('summary').filter({ hasText: '已覆盖 ' + count + ' /' });
+async function chooseFields(page, count) {
   await click(page.getByRole('tab', { name: /^项目.*脚本外供分析/ }));
   await click(button(page, '当前工厂'));
-  await attached(fields(page, count));
+  await click(fields(page, count));
+  for (const field of Object.values(copiedFields)) {
+    await click(page.getByLabel('选择' + field, { exact: true }));
+  }
 }
 
 async function editScopes(page) {
-  await settings(page, 0);
-  await click(fields(page, 0));
-  for (const field of ['品质上限', '科技里程碑', '机器偏好', '无限科技等级']) {
-    await click(page.getByLabel('选择' + field, { exact: true }));
-  }
-  await click(button(page, '复制当前值 (4)'));
-  await attached(fields(page, 4));
+  await chooseFields(page, 0);
+  await click(button(page, `复制当前值 (${copied})`));
+  await attached(fields(page, copied));
   const scale = page.locator('#time-scale');
   await scale.selectOption('hours', { force: true });
   await hasUnit(page, '/h');
@@ -126,10 +129,9 @@ async function editScopes(page) {
   // Wait for the project receipt before choosing the next edit target.
   await attached(page.locator('button[aria-label="撤销"][title*="项目设置"]'));
   await click(button(page, '当前工厂'));
-  await attached(fields(page, 5));
+  await click(fields(page, copied + 1));
   assert.equal(await scale.inputValue(), 'hours');
   await hasUnit(page, '/h');
-  await click(fields(page, 5));
   await click(page.getByLabel('选择时间刻度', { exact: true }));
   await click(button(page, '恢复继承 (1)'));
   await hasUnit(page, '/m');
@@ -137,7 +139,7 @@ async function editScopes(page) {
   await hasUnit(page, '/h');
   await click(button(page, '重做'));
   await hasUnit(page, '/m');
-  await attached(fields(page, 4));
+  await attached(fields(page, copied));
   const dirty = page.locator('.project-trigger .unsaved-dot');
   await click(page.locator('.project-trigger'));
   const save = page.getByRole('button', { name: /^保存项目/ });
@@ -160,8 +162,7 @@ async function editScopes(page) {
   await dirty.waitFor({ state: 'detached' });
   const [saved] = JSON.parse(fs.readFileSync(project, 'utf8')).projects;
   assert.equal(saved.settings.time_scale, 'minutes');
-  assert.deepEqual(saved.factories[0].overrides.map(o => o.field).sort(),
-    ['infinite_levels', 'machine_preferences', 'milestones', 'quality_limit']);
+  assert.deepEqual(saved.factories[0].overrides.map(o => o.field).sort(), Object.keys(copiedFields).sort());
   console.log('PASS: local settings, inherited units, undo/redo and save');
 }
 
@@ -280,7 +281,9 @@ async function order(page) {
 }
 
 async function reopen(page, data) {
-  await settings(page, 4);
+  // Selecting the same fields must now offer to restore every one of them.
+  await chooseFields(page, copied);
+  await attached(button(page, `恢复继承 (${copied})`));
   await hasUnit(page, '/m');
   const dialog = await models(page);
   await attached(dialog.getByText(/扩展列表不可用/));

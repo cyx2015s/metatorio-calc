@@ -1,37 +1,47 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SETTINGS_CATALOG } from '../src/lib/runtime/bindings.ts';
-import { effectiveProject, scopeDocument, settingLabels, planningToggles, toggleSetting } from '../src/lib/runtime/project-settings.ts';
+import { DEFAULT_ORBITAL_TRANSPORT_COSTS, effectiveProject, scopeDocument, settingLabels, planningToggles, toggleSetting } from '../src/lib/runtime/project-settings.ts';
 import { sameImplicitSources } from '../src/lib/mechanics/factory-signature.ts';
 import { scopeKey, solveVersions } from '../src/lib/runtime/solve-versions.ts';
 
 test('the registered toggles retain their typed messages and project projections', () => {
-  assert.deepEqual(Object.keys(settingLabels), SETTINGS_CATALOG.map(e => e.field));
+  assert.deepEqual(settingLabels, Object.fromEntries(SETTINGS_CATALOG.map(e => [e.field, e.label])));
   const controls = SETTINGS_CATALOG.filter(e => e.toggle);
   for (const expected of ['all_accessible', 'ignore_productivity', 'preserve_existing_mechanics', 'ignore_surface_conditions']) {
     assert.ok(controls.some(e => e.field === expected));
   }
   for (const { field, toggle } of controls) {
-    assert.deepEqual(Object.keys(toggle).sort(), ['help', 'title']);
+    assert.ok(toggle.title.trim() && toggle.help.trim(), field);
     for (const value of [false, true]) assert.deepEqual(toggleSetting(field, value), { field, value });
   }
-  for (const { field } of planningToggles) {
-    const project = effectiveProject(fixture(), [{ field, value: true }]);
-    assert.equal(project.planning[field], true);
-    assert.equal(Object.hasOwn(project.settings, field), false);
-  }
+  assert.deepEqual(planningToggles, controls.filter(e => e.planning));
 });
 
-function factory(id, overrides) {
-  return { id, overrides, settings: { planet: 'nauvis' }, targets: [], target_expressions: [], mechanics: [], external_inputs: [] };
+function table(id, overrides) {
+  return { id, name: String(id), overrides, targets: [], target_expressions: [], mechanics: [], external_inputs: [],
+    strict_source: true, strict_sink: false };
 }
 function fixture(overrides) {
+  const factory = (id, values) => ({...table(id, values), settings: {planet: 'nauvis', surface: null}});
   return {
-    id: 1,
-    settings: { all_accessible: true, mining_productivity: 0.4, quality_limit: 'rare', time_scale: 'minutes' },
-    planning: { ignore_surface_conditions: false, machine_preferences: [{ id: 'mill', quality: 'rare' }] },
+    id: 1, name: 'shop', context_id: 'game',
+    settings: {
+      major_quality: 'normal', quality_limit: 'rare', time_scale: 'minutes', solver: 'highs',
+      all_accessible: true, milestones: [{ node: { Item: 'automation-science-pack' }, unlocked: true }],
+      infinite_levels: [{ tech: 'mining-productivity-4', level: 2 }], ignore_productivity: false,
+      mining_productivity: 0.4, recipe_productivity: [{ recipe: 'steel-plate', productivity: 0.1 }],
+      reactor_neighbours: { 'nuclear-reactor': 2 }, orbital_transport_costs: { ...DEFAULT_ORBITAL_TRANSPORT_COSTS },
+    },
+    planning: {
+      preserve_existing_mechanics: false, ignore_surface_conditions: false, alternative_count: 2,
+      machine_preferences: [{ id: 'assembling-machine-3', quality: 'rare' }],
+      process_filters: [{ provider: 'field/test', revision: 2, facets: { feed: 'wet' } }],
+      enumerate_modules: [{ id: 'speed-module', quality: 'normal' }],
+      enumerate_beacons: [{ strategy: 'custom', module_config: { modules: [], beacons: [] } }],
+    },
     factories: [factory(2, overrides), factory(3)],
-    universes: [factory(4, structuredClone(overrides)), factory(5)],
+    universes: [table(4, structuredClone(overrides)), table(5)],
   };
 }
 const local = [
@@ -41,16 +51,41 @@ const local = [
   { field: 'machine_preferences', value: [] },
 ];
 
+test('each registered setting overrides only its own field and scope, leaving peers on the project value', () => {
+  const project = fixture();
+  const replacements = {
+    major_quality: 'uncommon', quality_limit: null, time_scale: 'hours', solver: 'microlp',
+    all_accessible: false, milestones: [], infinite_levels: [], ignore_productivity: true,
+    mining_productivity: 0, recipe_productivity: [], reactor_neighbours: {},
+    orbital_transport_costs: { ...DEFAULT_ORBITAL_TRANSPORT_COSTS, item_flow_penalty_per_sec: 2 },
+    preserve_existing_mechanics: true, ignore_surface_conditions: true, alternative_count: null,
+    machine_preferences: [], process_filters: [], enumerate_modules: [], enumerate_beacons: [],
+  };
+  assert.deepEqual(Object.keys(replacements).sort(), SETTINGS_CATALOG.map(e => e.field).sort());
+  for (const [field, value] of Object.entries(replacements)) {
+    const owner = Object.hasOwn(project.settings, field) ? 'settings' : 'planning';
+    assert.ok(Object.hasOwn(project[owner], field), field);
+    assert.notDeepEqual(project[owner][field], value, field);
+    const edited = fixture([{ field, value }]);
+    const expected = { ...project, [owner]: { ...project[owner], [field]: value } };
+    for (const [target, peer] of [[{ factory: 2 }, { factory: 3 }], [{ universe: 4 }, { universe: 5 }]]) {
+      const pinned = effectiveProject(edited, scopeDocument(edited, target).overrides);
+      const inherited = effectiveProject(edited, scopeDocument(edited, peer).overrides);
+      for (const section of ['settings', 'planning']) {
+        assert.deepEqual(pinned[section], expected[section], field);
+        assert.deepEqual(inherited[section], project[section], field);
+      }
+    }
+  }
+});
+
 test('explicit empty values mask defaults and factory edits do not mutate the project', () => {
-  assert.equal(Object.keys(settingLabels).length, 18);
   const project = fixture(local);
   const before = structuredClone(project);
   for (const target of [{ factory: 2 }, { universe: 4 }]) {
     const { overrides } = scopeDocument(project, target);
     const actual = effectiveProject(project, overrides);
-    assert.deepEqual(actual.settings, {
-      all_accessible: false, mining_productivity: 0, quality_limit: null, time_scale: 'minutes',
-    });
+    assert.deepEqual(actual.settings, { ...before.settings, all_accessible: false, mining_productivity: 0, quality_limit: null });
     assert.deepEqual(actual.planning.machine_preferences, []);
     assert.equal(effectiveProject({ ...project }, overrides).planning, actual.planning);
     const edited = { ...project, settings: { ...project.settings, mining_productivity: 0.8 } };
@@ -63,7 +98,6 @@ test('explicit empty values mask defaults and factory edits do not mutate the pr
 
 test('a local unlimited candidate set masks later project limits in both factory kinds', () => {
   const project = fixture([{ field: 'alternative_count', value: null }]);
-  project.planning.alternative_count = 2;
   const changed = { ...project, planning: { ...project.planning, alternative_count: 7 } };
   for (const [local, inherited] of [[{ factory: 2 }, { factory: 3 }], [{ universe: 4 }, { universe: 5 }]]) {
     const pinned = scopeDocument(project, local).overrides;
