@@ -155,8 +155,15 @@ pub struct BuildSite<'s> {
     store: &'s PrototypeStore,
     pub properties: Option<BTreeMap<String, f64>>,
     pub is_platform: bool,
-    available_tiles: Option<HashSet<String>>,
-    tiles: Option<Vec<&'s TileComponent>>,
+    ignore: bool,
+    terrains: Vec<Terrain<'s>>,
+}
+
+/// Exactly one planet or one platform starter pack, including tiles
+/// reachable by paving from that initial terrain.
+struct Terrain<'s> {
+    names: HashSet<String>,
+    tiles: Vec<&'s TileComponent>,
 }
 
 impl<'s> BuildSite<'s> {
@@ -166,20 +173,25 @@ impl<'s> BuildSite<'s> {
         surface: Option<&str>,
         ignore: bool,
     ) -> Self {
-        let available_tiles = (!ignore).then(|| surface_available_tiles(store, planet, surface));
-        let tiles = available_tiles
-            .as_ref()
-            .filter(|_| planet.is_some() || surface.is_some())
-            .map(|names| {
-                names
-                    .iter()
-                    .filter_map(|name| {
-                        store
-                            .get(PrototypeGroup::Tile, name)?
-                            .component::<TileComponent>()
-                    })
-                    .collect()
-            });
+        let is_platform = is_space_platform(store, surface);
+        let terrains = if ignore || (planet.is_none() && surface.is_none()) {
+            Vec::new()
+        } else {
+            tile_closures(store, planet, surface, is_platform)
+                .into_iter()
+                .map(|names| {
+                    let tiles = names
+                        .iter()
+                        .filter_map(|name| {
+                            store
+                                .get(PrototypeGroup::Tile, name)?
+                                .component::<TileComponent>()
+                        })
+                        .collect();
+                    Terrain { names, tiles }
+                })
+                .collect()
+        };
         Self {
             store,
             properties: if ignore {
@@ -187,20 +199,20 @@ impl<'s> BuildSite<'s> {
             } else {
                 surface_properties_of(store, planet, surface)
             },
-            is_platform: is_space_platform(store, surface),
-            available_tiles,
-            tiles,
+            is_platform,
+            ignore,
+            terrains,
         }
     }
 
-    pub fn terrain(&self) -> Option<&HashSet<String>> {
-        self.available_tiles.as_ref()
+    pub fn permits_any_tile(&self) -> bool {
+        self.ignore || self.terrains.iter().any(|t| !t.names.is_empty())
     }
 
     /// Unknown terrain on an explicit site cannot supply a required tile.
     /// Ignoring surface conditions disables the terrain check as well.
     pub fn permits_tile(&self, tile: &str) -> bool {
-        self.terrain().is_none_or(|set| set.contains(tile))
+        self.ignore || self.terrains.iter().any(|t| t.names.contains(tile))
     }
 
     /// Conditions which require a concrete location witness in the
@@ -216,21 +228,45 @@ impl<'s> BuildSite<'s> {
     }
 
     pub fn allows_ground(&self) -> bool {
-        !self.is_platform || self.available_tiles.is_none()
+        !self.is_platform || self.ignore
     }
 
     pub fn allows(&self, record: PrototypeRecord<'_>) -> bool {
-        let Some(entity) = record.component::<EntityComponent>() else {
+        self.allows_on(record, None)
+    }
+
+    /// The device and its required operating tile must fit a single
+    /// platform. Independent devices may use different platforms.
+    pub fn allows_on(&self, record: PrototypeRecord<'_>, tile: Option<&str>) -> bool {
+        if self.ignore {
             return true;
+        }
+        let Some(entity) = record.component::<EntityComponent>() else {
+            return tile.is_none_or(|t| self.permits_tile(t));
         };
         if let Some(properties) = &self.properties
             && !surface_condition_satisfied(self.store, &entity.surface_conditions, properties)
         {
             return false;
         }
-        let Some(tiles) = &self.tiles else {
-            return true;
-        };
+        self.allows_terrain(entity, tile)
+    }
+
+    /// A ground surface override can satisfy the property constraints
+    /// independently of the planet. Its terrain must still fit the device.
+    pub(crate) fn allows_terrain(&self, entity: &EntityComponent, tile: Option<&str>) -> bool {
+        if self.terrains.is_empty() {
+            return self.ignore || tile.is_none();
+        }
+        self.terrains
+            .iter()
+            .any(|terrain| tile.is_none_or(|t| terrain.names.contains(t)) && terrain.fits(entity))
+    }
+}
+
+impl Terrain<'_> {
+    fn fits(&self, entity: &EntityComponent) -> bool {
+        let tiles = &self.tiles;
         // collision_mask 只作用于建筑本体；不同 buildability rule 的区域可以使用
         // 不同地格（如抽水机的岸边与取水区），不能要求同一地格满足所有区域。
         let has_layers =
@@ -362,64 +398,91 @@ pub fn planet_generated_tiles(store: &PrototypeStore, planet: &str) -> HashSet<S
 
 const PLATFORM_BACKGROUND: &str = "empty-space";
 
-/// 当前环境存在的地格：初始地格 + 物品铺地规则的传递闭包。
-/// 只判断地形可达性，不将铺地物品视为免费生产物品。
+/// 在任一可用平台或指定星球上可达的地格。这里只回答单个地格是否存在。
+/// 一个设备所需的多种地格必须由同一处地形提供，见 [BuildSite::allows_on]。
 pub fn surface_available_tiles(
     store: &PrototypeStore,
     planet: Option<&str>,
     surface: Option<&str>,
 ) -> HashSet<String> {
-    let mut tiles = if is_space_platform(store, surface) {
-        // 平台的背景地格由游戏固定为 empty-space；启动包另行铺设初始平台。
-        let mut initial = HashSet::from([PLATFORM_BACKGROUND.to_owned()]);
-        for (name, pack) in platforms(store) {
-            if Some(name) == surface {
-                initial.extend(pack.tiles.iter().map(|tile| tile.tile.clone()));
-            }
+    let mut closures =
+        tile_closures(store, planet, surface, is_space_platform(store, surface)).into_iter();
+    let mut tiles = closures.next().unwrap_or_default();
+    tiles.extend(closures.flatten());
+    tiles
+}
+
+/// Each starter pack lays out its own initial platform. Share the
+/// placement rules across alternatives, never the results of applying them.
+fn tile_closures(
+    store: &PrototypeStore,
+    planet: Option<&str>,
+    surface: Option<&str>,
+    is_platform: bool,
+) -> Vec<HashSet<String>> {
+    let mut terrains = if is_platform {
+        let mut packs: Vec<HashSet<String>> = platforms(store)
+            .filter(|(name, _)| Some(*name) == surface)
+            .map(|(_, pack)| pack.tiles.iter().map(|tile| tile.tile.clone()).collect())
+            .collect();
+        if packs.is_empty() {
+            packs.push(HashSet::new());
         }
-        initial
+        for tiles in &mut packs {
+            tiles.insert(PLATFORM_BACKGROUND.to_owned());
+        }
+        packs
     } else {
-        planet
-            .map(|planet| planet_generated_tiles(store, planet))
-            .unwrap_or_default()
+        vec![
+            planet
+                .map(|planet| planet_generated_tiles(store, planet))
+                .unwrap_or_default(),
+        ]
     };
-    tiles.retain(|name| store.get(PrototypeGroup::Tile, name).is_some());
+    for tiles in &mut terrains {
+        tiles.retain(|name| store.get(PrototypeGroup::Tile, name).is_some());
+    }
+    if terrains.iter().all(HashSet::is_empty) {
+        return terrains;
+    }
     let rules: Vec<_> = store
         .group(PrototypeGroup::Item)
         .filter_map(|record| record.component::<ItemComponent>()?.place_as_tile.as_ref())
         .filter(|rule| store.get(PrototypeGroup::Tile, &rule.result).is_some())
         .collect();
-    let mut pending: Vec<_> = tiles.iter().cloned().collect();
-    while let Some(name) = pending.pop() {
-        let Some(tile) = store
-            .get(PrototypeGroup::Tile, &name)
-            .and_then(|record| record.component::<TileComponent>())
-        else {
-            continue;
-        };
-        if !tile.allows_being_covered {
-            continue;
-        }
-        for rule in &rules {
-            if tiles.contains(&rule.result) {
+    for tiles in &mut terrains {
+        let mut pending: Vec<_> = tiles.iter().cloned().collect();
+        while let Some(name) = pending.pop() {
+            let Some(tile) = store
+                .get(PrototypeGroup::Tile, &name)
+                .and_then(|record| record.component::<TileComponent>())
+            else {
+                continue;
+            };
+            if !tile.allows_being_covered {
                 continue;
             }
-            if !rule.tile_condition.is_empty() && !rule.tile_condition.contains(&name) {
-                continue;
+            for rule in &rules {
+                if tiles.contains(&rule.result) {
+                    continue;
+                }
+                if !rule.tile_condition.is_empty() && !rule.tile_condition.contains(&name) {
+                    continue;
+                }
+                let collides = rule
+                    .condition
+                    .layers
+                    .keys()
+                    .any(|layer| tile.collision_mask.layers.contains_key(layer));
+                if collides != rule.invert {
+                    continue;
+                }
+                tiles.insert(rule.result.clone());
+                pending.push(rule.result.clone());
             }
-            let collides = rule
-                .condition
-                .layers
-                .keys()
-                .any(|layer| tile.collision_mask.layers.contains_key(layer));
-            if collides != rule.invert {
-                continue;
-            }
-            tiles.insert(rule.result.clone());
-            pending.push(rule.result.clone());
         }
     }
-    tiles
+    terrains
 }
 
 /// 星球自动生成的可用流（免费源）：autoplaced 资源实体（供给**实体**流，

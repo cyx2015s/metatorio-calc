@@ -451,7 +451,9 @@ fn build_resource_planets(store: &PrototypeStore) -> HashMap<Accessible, Vec<Str
 /// ground tiles on the planet below. Only build this for devices with a
 /// placement restriction, once during construction of the shared graph.
 struct Sites<'s> {
+    store: &'s PrototypeStore,
     platforms: Vec<crate::planet::BuildSite<'s>>,
+    ground_surfaces: Vec<&'s metatorio_data::SurfaceComponent>,
     locations: Vec<(Accessible, Option<crate::planet::BuildSite<'s>>)>,
 }
 
@@ -460,7 +462,15 @@ impl<'s> Sites<'s> {
         use crate::planet::BuildSite;
         // Do not union the tiles of distinct platforms. The operating
         // point must fit *one* surface, including all of its placement rules.
-        let platforms = crate::planet::platform_surfaces(store)
+        let names = crate::planet::platform_surfaces(store);
+        // SetSurface can apply an ordinary surface to any planet. It
+        // replaces the property map only, never terrain or accessibility.
+        let ground_surfaces = store
+            .group(PrototypeGroup::Surface)
+            .filter(|r| !names.contains(r.name.as_str()))
+            .filter_map(|r| r.component::<metatorio_data::SurfaceComponent>())
+            .collect();
+        let platforms = names
             .into_iter()
             .map(|name| BuildSite::new(store, None, Some(name), false))
             .collect();
@@ -475,16 +485,35 @@ impl<'s> Sites<'s> {
             locations.push((space_node(store, &site.name), None));
         }
         Self {
+            store,
             platforms,
+            ground_surfaces,
             locations,
         }
     }
 
     fn for_device(&self, machine: PrototypeRecord<'_>, tile: Option<&str>) -> Requirement {
-        let supports = |site: &crate::planet::BuildSite| {
-            tile.is_none_or(|t| site.permits_tile(t)) && site.allows(machine)
+        let orbit = self
+            .platforms
+            .iter()
+            .any(|site| site.allows_on(machine, tile));
+        // A single surface must meet all conditions. Check this once, not
+        // for every combination of planet terrain and property override.
+        let overridden = machine.component::<EntityComponent>().filter(|entity| {
+            !orbit
+                && !entity.surface_conditions.is_empty()
+                && self.ground_surfaces.iter().any(|surface| {
+                    crate::planet::surface_condition_satisfied(
+                        self.store,
+                        &entity.surface_conditions,
+                        &surface.surface_properties,
+                    )
+                })
+        });
+        let supports = |site: &crate::planet::BuildSite| match overridden {
+            Some(entity) => site.allows_terrain(entity, tile),
+            None => site.allows_on(machine, tile),
         };
-        let orbit = self.platforms.iter().any(supports);
         Requirement::Sites(
             self.locations
                 .iter()

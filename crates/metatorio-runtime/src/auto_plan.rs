@@ -417,9 +417,6 @@ fn enumerate_processes(
     for (key, mode) in metatorio_core::Processes::modes(store) {
         if mode.intake_rate().is_some()
             || !access.allows(key, mode)
-            || mode
-                .required_tile()
-                .is_some_and(|tile| !environment.site.permits_tile(tile))
             || !mode
                 .grades()
                 .all(|q| access.automatic.iter().any(|grade| grade == q))
@@ -429,7 +426,7 @@ fn enumerate_processes(
         metatorio_tasks::check_cancelled()?;
         if store
             .entity(&mode.machine().id)
-            .is_some_and(|r| entity_available(r, options, environment))
+            .is_some_and(|r| entity_available_on(r, mode.required_tile(), options, environment))
         {
             out.push(LocalActivity::process(metatorio_core::ProcessMechanic {
                 process: key.clone(),
@@ -451,12 +448,7 @@ fn enumerate_tiles<'a>(
     access: &ProcessAccess<'_>,
     out: &mut Vec<LocalActivity>,
 ) -> Result<metatorio_solver::AIndexSet<&'a str>, String> {
-    // None 表示显式忽略地格闭包，保留所有具有对应能力的原型。
-    if environment
-        .site
-        .terrain()
-        .is_some_and(|tiles| tiles.is_empty())
-    {
+    if !environment.site.permits_any_tile() {
         return Ok(Default::default());
     }
     let processes = metatorio_core::Processes::active(store);
@@ -529,7 +521,7 @@ fn pick_intake<'a>(
         .machines()
         .filter_map(|id| {
             let record = ctx.prototype.entity(id)?;
-            if !entity_available(record, options, environment) {
+            if !entity_available_on(record, Some(&tile.name), options, environment) {
                 return None;
             }
             Some(candidates::Machine {
@@ -730,7 +722,16 @@ pub(crate) fn entity_available(
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
 ) -> bool {
-    environment.site.allows(record)
+    entity_available_on(record, None, options, environment)
+}
+
+fn entity_available_on(
+    record: PrototypeRecord<'_>,
+    tile: Option<&str>,
+    options: &EnumerateOptions,
+    environment: &SurfaceEnvironment,
+) -> bool {
+    environment.site.allows_on(record, tile)
         && options.accessibility.as_ref().is_none_or(|accessibility| {
             accessibility.is_accessible(&Accessible::Entity(record.name.clone()))
         })

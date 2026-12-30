@@ -40,15 +40,21 @@ impl ReadScope<'_> {
         } else {
             0.
         };
+        let required = mode.required_tile();
+        let missing_tile = required.filter(|t| !site.permits_tile(t));
+        // Report an absent tile independently. When the tile does exist,
+        // the device must fit a platform where that tile is available.
+        let machine_allowed = if missing_tile.is_some() {
+            site.allows(machine)
+        } else {
+            site.allows_on(machine, required)
+        };
         Ok(ProcessSite {
             planet: planet.map(str::to_owned),
             surface: surface.map(str::to_owned),
             heating_watts,
-            missing_tile: mode
-                .required_tile()
-                .filter(|t| !site.permits_tile(t))
-                .map(str::to_owned),
-            machine_allowed: site.allows(machine),
+            missing_tile: missing_tile.map(str::to_owned),
+            machine_allowed,
             ignore_surface_conditions: *self
                 .setting::<IgnoreSurfaceConditions>()
                 .map_err(|e| e.to_string())?,
