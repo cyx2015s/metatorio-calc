@@ -2,7 +2,7 @@
 //! The sample manifest is the only script allowed by this test. Neither
 //! the user's window/profile nor the on-disk context registry are opened.
 use super::*;
-use metatorio_runtime::analysis::AnalysisScope;
+use metatorio_runtime::{FactoryId, ProjectId, UniverseId, analysis::AnalysisScope};
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -141,6 +141,7 @@ fn run(state: Arc<AppState>, profile: PathBuf, nonce: u128) -> Result<()> {
     for (name, min) in [
         ("catalog_index", 1),
         ("sync_document", 1),
+        ("solve_scope", 1),
         ("dispatch", 9),
         ("process_preview", 1),
         ("preview_template", 3),
