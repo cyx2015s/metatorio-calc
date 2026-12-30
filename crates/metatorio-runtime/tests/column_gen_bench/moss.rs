@@ -159,7 +159,9 @@ fn moss_shortlist_and_full_fills_survive_the_machine_budget() {
 
 #[test]
 fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
-    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisScope};
+    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
+    use metatorio_runtime::{AppMessage, PlanningAction, RuntimeError, SettingAction, settings};
+
     column_generation_session(|| {
         let store = moss_store();
         let mut doc = project(&store, "grow", false);
@@ -173,46 +175,67 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
             mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone()).unwrap();
-            let revision = rt.state().revision();
-            let error = rt
-                .auto_plan(ProjectId(1), FactoryId(2))
-                .unwrap_err()
-                .to_string();
-            assert_eq!(rt.state().revision(), revision);
-            let snap = rt
-                .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
-                .unwrap();
-            let analysis_error = snap
-                .analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {})
-                .unwrap_err()
-                .to_string();
-            assert!(!error.contains("插件组合未穷举"), "{error}");
-            assert!(
-                !analysis_error.contains("插件组合未穷举"),
-                "{analysis_error}"
-            );
-            for hint in ["机型候选已截断", "3/4", FARMS[0], "机器偏好"] {
-                assert!(error.contains(hint), "missing {hint}: {error}");
-                assert!(
-                    analysis_error.contains(hint),
-                    "missing {hint}: {analysis_error}"
-                );
-            }
+            let prices = |rt: &Runtime| {
+                rt.analysis_snapshot(ProjectId(1), FactoryId(2).into())
+                    .unwrap()
+                    .analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {})
+            };
+            assert_infeasible_plan(&mut rt, ProjectId(1), FactoryId(2));
+            let before = rt.state().checkpoint();
+            assert!(matches!(prices(&rt), Err(RuntimeError::InvalidValue(_))));
+            assert_eq!(rt.state().checkpoint(), before);
 
-            let mut pinned = doc.clone();
-            let prefs = &mut pinned.projects[0].planning;
-            prefs.alternative_count = Some(1);
-            prefs.machine_preferences.push(FARMS[0].into());
-            let mut rt = Runtime::from_document(pinned).unwrap();
-            mode.install(&mut rt);
-            rt.install_context("bench".into(), store.clone()).unwrap();
+            for action in [
+                SettingAction::replace::<settings::fields::AlternativeCount>(Some(1)),
+                SettingAction::Planning(PlanningAction::AddMachinePreference {
+                    machine: FARMS[0].into(),
+                }),
+            ] {
+                rt.dispatch(AppMessage::Settings {
+                    project: ProjectId(1),
+                    target: None,
+                    action,
+                })
+                .unwrap();
+            }
+            let analysis = prices(&rt).unwrap();
+            let AnalysisResult::RecipeLoss(priced) = analysis.result else {
+                panic!("expected candidate prices");
+            };
+            assert!((priced.cost - 36.).abs() < 1e-8);
+            let used = priced
+                .recipes
+                .iter()
+                .find(|r| (r.amount - 1.).abs() < 1e-8)
+                .expect("a single full-load farm");
+            assert_eq!(used.machine.id, FARMS[0]);
+            assert_eq!(used.modules.modules.len(), 15);
             let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+            let SolveStatus::Solved {
+                cost, mechanics, ..
+            } = reply.status
+            else {
+                panic!("{mode:?}: {:?}", reply.status);
+            };
+            assert!((cost - priced.cost).abs() < 1e-8);
+            // 100 kW plus the crafting machine's 1/30 idle drain, in MW.
+            assert!((reply.report.budgets[0].value - 0.1 * 31. / 30.).abs() < 1e-8);
+            let row = bench_factory(&rt)
+                .rows()
+                .find(|r| {
+                    let fields = r.local().unwrap();
+                    r.enabled
+                        && fields.machine == Some(&used.machine)
+                        && fields.modules == Some(&used.modules)
+                })
+                .unwrap();
             assert!(
-                matches!(reply.status, SolveStatus::Solved { cost, .. } if (cost - 36.).abs() < 1e-8)
+                mechanics
+                    .iter()
+                    .any(|m| m.mechanic == row.id && (m.amount - used.amount).abs() < 1e-8)
             );
             assert_eq!(reply.report.planning_notices.len(), 1);
-            let notes = reply.report.planning_notices.join("\n");
-            assert!(notes.contains("1/4") && notes.contains(BEST), "{notes}");
+            assert_eq!(reply.report.planning_notices, analysis.planning_notices);
         }
     });
 }

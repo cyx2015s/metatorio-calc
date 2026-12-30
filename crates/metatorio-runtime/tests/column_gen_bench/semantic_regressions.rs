@@ -372,20 +372,8 @@ fn signed_expression_and_zero_member_match_in_both_scopes() {
                         let mut rt = Runtime::from_document(doc.clone()).unwrap();
                         mode.install(&mut rt);
                         rt.install_context("bench".into(), store.clone()).unwrap();
-                        let before = rt.state().checkpoint();
-                        for error in [
-                            rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap_err(),
-                            rt.auto_plan_universe(ProjectId(1), UniverseId(3))
-                                .unwrap_err(),
-                        ] {
-                            let diagnostic = metatorio_runtime::Diagnostic::from(error);
-                            assert_eq!(
-                                diagnostic.reason,
-                                Some(metatorio_runtime::solve::FailureReason::Infeasible),
-                                "{diagnostic:?}"
-                            );
-                            assert_eq!(rt.state().checkpoint(), before);
-                        }
+                        assert_infeasible_plan(&mut rt, ProjectId(1), FactoryId(2));
+                        assert_infeasible_plan(&mut rt, ProjectId(1), UniverseId(3));
                     }
                 });
                 let p = &mut doc.projects[0];
@@ -679,24 +667,57 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
 }
 
 #[test]
-fn infeasibility_does_not_claim_a_spurious_slot_limit() {
+fn correcting_an_unavailable_quality_restores_the_seven_slot_mix() {
+    use metatorio_runtime::{AppMessage, FactoryAction, TableAction, TargetAction, UniverseAction};
+
     column_generation_session(|| {
-        let (mut doc, store) = six_modules(7);
-        doc.projects[0].factories[0].targets[0].flow = item("rare");
-        doc.projects[0].universes[0].targets[0].flow.flow = item("rare");
+        let (doc, store) = six_modules(7);
+        let project = doc.projects[0].id;
+        let factory = &doc.projects[0].factories[0];
+        let universe = &doc.projects[0].universes[0];
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
             mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone()).unwrap();
-            let revision = rt.state().revision();
-            for err in [
-                rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap_err(),
-                rt.auto_plan_universe(ProjectId(1), UniverseId(3))
-                    .unwrap_err(),
-            ] {
-                assert!(!err.to_string().contains("插件组合未穷举"), "{err}");
-                assert_eq!(rt.state().revision(), revision);
-            }
+            // No module improves quality. Both orders become feasible again
+            // when the user undoes the target edits without touching the slots.
+            rt.dispatch(AppMessage::Factory {
+                project,
+                factory: factory.id,
+                action: FactoryAction::Table(TableAction::Target(TargetAction::SetFlow {
+                    target: factory.targets[0].id,
+                    flow: item("rare"),
+                })),
+            })
+            .unwrap();
+            rt.dispatch(AppMessage::Universe {
+                project,
+                universe: universe.id,
+                action: UniverseAction::Table(TableAction::Target(TargetAction::SetFlow {
+                    target: universe.targets[0].id,
+                    flow: LocatedDualVar::new(Location::planet("nauvis"), item("rare")),
+                })),
+            })
+            .unwrap();
+            assert_infeasible_plan(&mut rt, project, factory.id);
+            assert_infeasible_plan(&mut rt, project, universe.id);
+            rt.undo().unwrap();
+            rt.undo().unwrap();
+            assert_eq!(rt.state().read_snapshot().export_document(), doc);
+
+            // Six speed modules and one productivity module give 14 items/s.
+            let local = rt.auto_plan(project, factory.id).unwrap();
+            let located = rt.auto_plan_universe(project, universe.id).unwrap();
+            assert!(
+                matches!(local.status, SolveStatus::Solved { cost, flows, .. }
+                if (cost - 1. / 14.).abs() < 1e-8 && flows.iter().any(|f|
+                    f.flow == factory.targets[0].flow && (f.amount - 1.).abs() < 1e-8))
+            );
+            assert!(
+                matches!(located.status, UniverseSolveStatus::Solved { cost, flows, .. }
+                if (cost - 1. / 14.).abs() < 1e-8 && flows.iter().any(|f|
+                    f.flow == universe.targets[0].flow && (f.amount - 1.).abs() < 1e-8))
+            );
         }
     });
 }

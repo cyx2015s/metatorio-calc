@@ -281,15 +281,40 @@ fn two_sided_soft_requirement_prices_delayed_work_in_physical_units() {
 
 #[test]
 fn impossible_budget_leaves_no_partial_plan_or_history() {
+    use metatorio_runtime::{AppMessage, BudgetEdit, ScopeAction};
+
     column_generation_session(|| {
         let (store, doc) = side_project(1., Some(0.75));
-        let mut rt = Runtime::from_document(doc).unwrap();
-        rt.install_context("bench".into(), store).unwrap();
-        let before = rt.state().read_snapshot().export_document();
-        let revision = rt.state().revision();
-        assert!(rt.auto_plan(ProjectId(1), FactoryId(2)).is_err());
-        assert_eq!(rt.state().read_snapshot().export_document(), before);
-        assert_eq!(rt.state().revision(), revision);
+        for mode in [PlanMode::Physical, PlanMode::Optimized] {
+            let mut rt = Runtime::from_document(doc.clone()).unwrap();
+            mode.install(&mut rt);
+            rt.install_context("bench".into(), store.clone()).unwrap();
+            let before = rt.state().read_snapshot().export_document();
+            assert_infeasible_plan(&mut rt, ProjectId(1), FactoryId(2));
+
+            // A side machine with a slow module needs exactly one ore/s.
+            let original = &before.projects[0].factories[0].budgets;
+            let mut budgets = original.clone();
+            budgets[1].max = Some(1.);
+            rt.dispatch(AppMessage::edit(
+                ProjectId(1),
+                FactoryId(2),
+                ScopeAction::SetBudgets(BudgetEdit {
+                    budgets,
+                    expected: Some(original.clone()),
+                }),
+            ))
+            .unwrap();
+            let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+            assert!(
+                matches!(result.status, SolveStatus::Solved { cost, .. } if (cost - 3.).abs() < 1e-8)
+            );
+            assert!((result.report.budgets[0].value - 1.).abs() < 1e-8);
+            assert!((result.report.budgets[1].value - 1.).abs() < 1e-8);
+            rt.undo().unwrap();
+            rt.undo().unwrap();
+            assert_eq!(rt.state().read_snapshot().export_document(), before);
+        }
     });
 }
 
@@ -621,15 +646,13 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
                 mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone()).unwrap();
-                let local = rt.auto_plan(ProjectId(1), FactoryId(2));
-                let located = rt.auto_plan_universe(ProjectId(1), UniverseId(5));
                 if cap == Some(2.) && penalty.is_none() {
-                    assert!(local.is_err() && located.is_err(), "{local:?} {located:?}");
-                    assert_eq!(rt.state().revision(), 0);
+                    assert_infeasible_plan(&mut rt, ProjectId(1), FactoryId(2));
+                    assert_infeasible_plan(&mut rt, ProjectId(1), UniverseId(5));
                     continue;
                 }
-                let local = local.unwrap();
-                let located = located.unwrap();
+                let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+                let located = rt.auto_plan_universe(ProjectId(1), UniverseId(5)).unwrap();
                 let expected = penalty.unwrap_or(0.);
                 assert!(
                     matches!(local.status,SolveStatus::Solved{cost,ref mechanics,..} if cost==expected && mechanics.is_empty())
@@ -637,7 +660,17 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
                 assert!(
                     matches!(located.status,UniverseSolveStatus::Solved{cost,ref mechanics,..} if cost==expected && mechanics.is_empty())
                 );
-                for report in [&local.report, &located.report] {
+                for (report, location) in [
+                    (&local.report, None),
+                    (&located.report, Some(&site.location)),
+                ] {
+                    let [purchase] = report.supplies.as_slice() else {
+                        panic!("expected one water credit purchase: {:?}", report.supplies);
+                    };
+                    assert_eq!(purchase.resource.flow, key);
+                    assert_eq!(purchase.resource.location.as_ref(), location);
+                    assert_eq!(purchase.amount, 3.);
+                    assert_eq!(purchase.cost, 0.);
                     let plan = report.plan.as_ref().unwrap();
                     assert_eq!(plan.candidates_used, 0);
                     if cap.is_some() {

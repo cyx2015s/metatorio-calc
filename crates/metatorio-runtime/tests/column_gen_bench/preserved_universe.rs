@@ -7,6 +7,14 @@ use metatorio_core::{LocatedDualVar, LocatedMechanic, Location, OrbitalCargoMech
 use metatorio_runtime::{MechanicId, UniverseId, UniverseMechanicEntry, UniverseSolveStatus};
 use serde_json::json;
 
+fn cargo_catalog() -> serde_json::Value {
+    json!({
+        "planet":{"a":{},"b":{}},
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+        "item":{"ore":{"stack_size":50,"weight":2000}}
+    })
+}
+
 fn route(from: &str, to: &str) -> [LocatedMechanic; 2] {
     let cargo = |transport, planet| OrbitalCargoMechanic {
         transport,
@@ -59,13 +67,10 @@ fn project(from: &str, to: &str, enabled: &[LocatedMechanic]) -> AppDocument {
 
 #[test]
 fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
+    use metatorio_runtime::{AppMessage, MechanicListAction, ScopeAction, solve::FailureReason};
+
     column_generation_session(|| {
-        let store = PrototypeStore::load(&json!({
-            "planet":{"a":{},"b":{}},
-            "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
-            "item":{"ore":{"stack_size":50,"weight":2000}}
-        }))
-        .unwrap();
+        let store = PrototypeStore::load(&cargo_catalog()).unwrap();
 
         // Both legs disabled, either one already enabled too, both already
         // enabled, or the same ore needed on the opposite planet.
@@ -86,20 +91,37 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                 mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone()).unwrap();
                 let manual = rt.solve_universe(ProjectId(1), UniverseId(2)).unwrap();
-                assert_eq!(
-                    matches!(manual.status, UniverseSolveStatus::Solved { .. }),
-                    complete
-                );
-
-                let before = rt.state().revision();
-                let planned = rt.auto_plan_universe(ProjectId(1), UniverseId(2));
-                if from == "a" && !complete {
-                    assert!(planned.is_err(), "{mode:?} regenerated a disabled route");
-                    assert_eq!(rt.state().revision(), before);
-                    assert_eq!(rt.state().read_snapshot().export_document(), doc);
-                    return None;
+                match manual.status {
+                    UniverseSolveStatus::Solved { .. } => assert!(complete),
+                    UniverseSolveStatus::NotSolved { reason, .. } => {
+                        assert!(!complete);
+                        assert_eq!(reason, FailureReason::Infeasible);
+                    }
                 }
-                let result = planned.unwrap();
+                let mut expected = initial.mechanics.clone();
+                if from == "a" && !complete {
+                    assert_infeasible_plan(&mut rt, ProjectId(1), initial.id);
+                    assert_eq!(rt.state().read_snapshot().export_document(), doc);
+                    // Reactivate only the missing legs. If a duplicate was
+                    // already enabled it must carry the load on its original ID.
+                    for row in expected
+                        .iter_mut()
+                        .filter(|e| !enabled.contains(&e.mechanic))
+                    {
+                        rt.dispatch(AppMessage::edit(
+                            ProjectId(1),
+                            initial.id,
+                            ScopeAction::MechanicList(MechanicListAction::SetEnabled {
+                                mechanic: row.id,
+                                enabled: true,
+                            }),
+                        ))
+                        .unwrap();
+                        row.enabled = true;
+                    }
+                }
+                let before = rt.state().revision();
+                let result = rt.auto_plan_universe(ProjectId(1), initial.id).unwrap();
                 let UniverseSolveStatus::Solved {
                     cost,
                     flows,
@@ -119,12 +141,13 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                     .state()
                     .read_scope(ProjectId(1), AnalysisScope::Universe(UniverseId(2)))
                     .unwrap();
-                for (i, existing) in initial.mechanics.iter().enumerate() {
+                for (i, existing) in expected.iter().enumerate() {
                     assert_eq!(saved.universe_entry(i).as_ref(), Some(existing));
                 }
-                assert_eq!(saved.len(), 4);
+                let generated = from == "b";
+                assert_eq!(saved.len(), expected.len() + if generated { 2 } else { 0 });
                 assert_eq!(mechanics.len(), 2);
-                for disabled in initial.mechanics.iter().filter(|e| !e.enabled) {
+                for disabled in expected.iter().filter(|e| !e.enabled) {
                     assert!(!mechanics.iter().any(|m| m.mechanic == disabled.id));
                 }
                 for leg in &required {
@@ -154,29 +177,25 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                 }
 
                 let after = rt.state().read_snapshot().export_document();
-                let revision = before + u64::from(!complete);
+                let revision = before + u64::from(generated);
                 assert_eq!(rt.state().revision(), revision);
                 rt.auto_plan_universe(ProjectId(1), UniverseId(2)).unwrap();
                 assert_eq!(rt.state().revision(), revision);
                 assert_eq!(rt.state().read_snapshot().export_document(), after);
-                if !complete {
+                if generated {
                     rt.undo().unwrap();
                     assert_eq!(rt.state().read_snapshot().export_document(), doc);
                     rt.redo().unwrap();
                     assert_eq!(rt.state().read_snapshot().export_document(), after);
                 }
-                Some(result.report.plan.as_ref().unwrap().candidates)
+                result.report.plan.as_ref().unwrap().candidates
             };
             let full = run(PlanMode::Physical);
             let cg = run(PlanMode::Optimized);
-            assert_eq!(full.is_some(), complete || from == "b");
-            assert_eq!(cg.is_some(), full.is_some());
-            if let (Some(cg), Some(full)) = (cg, full) {
-                assert!(
-                    cg < full,
-                    "expected delayed cargo pricing: full {full}, CG {cg}"
-                );
-            }
+            assert!(
+                cg < full,
+                "expected delayed cargo pricing: full {full}, CG {cg}"
+            );
         }
     });
 }
@@ -186,12 +205,7 @@ fn replacement_ignores_drafts_and_other_qualities_are_still_possible() {
     use metatorio_runtime::solve::PlanMethod;
 
     column_generation_session(|| {
-        let store = PrototypeStore::load(&json!({
-            "planet":{"a":{},"b":{}},
-            "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
-            "item":{"ore":{"stack_size":50,"weight":2000}}
-        }))
-        .unwrap();
+        let store = PrototypeStore::load(&cargo_catalog()).unwrap();
         let draft = UniverseMechanicEntry {
             id: MechanicId(12),
             enabled: true,
@@ -259,12 +273,9 @@ fn replacement_ignores_drafts_and_other_qualities_are_still_possible() {
 #[test]
 fn delayed_transport_cannot_conceal_invalid_unpriced_routes() {
     column_generation_session(|| {
-        let store = PrototypeStore::load(&json!({
-            "planet":{"a":{},"b":{}},
-            "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
-            "item":{"ore":{"stack_size":50,"weight":2000},"broken":{"stack_size":0,"weight":500}}
-        }))
-        .unwrap();
+        let mut catalog = cargo_catalog();
+        catalog["item"]["broken"] = json!({"stack_size":0, "weight":500});
+        let store = PrototypeStore::load(&catalog).unwrap();
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             for blocked in [false, true] {
                 let mut doc = project("b", "a", &[]);

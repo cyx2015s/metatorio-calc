@@ -55,6 +55,20 @@ fn bench_factory(rt: &Runtime) -> ReadScope<'_> {
         .unwrap()
 }
 
+/// A failed search must leave the document and its undo/redo history intact.
+fn assert_infeasible_plan(rt: &mut Runtime, project: ProjectId, target: impl Into<AnalysisScope>) {
+    let before = rt.state().checkpoint();
+    let target = target.into();
+    let error =
+        metatorio_runtime::Diagnostic::from(rt.auto_plan_scope(project, target).unwrap_err());
+    assert_eq!(
+        error.reason,
+        Some(metatorio_runtime::solve::FailureReason::Infeasible),
+        "{target:?}: {error:?}"
+    );
+    assert_eq!(rt.state().checkpoint(), before);
+}
+
 // Avoid competing for memory and CPU during large comparisons.
 static BENCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
