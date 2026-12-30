@@ -1,0 +1,361 @@
+//! A third-party electric bath. Only the installed provider can fulfill this order.
+#![cfg(feature = "highs")]
+
+#[path = "../../../tests/support/heap.rs"]
+mod heap;
+#[allow(dead_code)] // This host installs a custom process catalog.
+#[path = "support/order.rs"]
+mod order;
+#[path = "support/planner.rs"]
+mod planner;
+#[path = "../../../example/extensions/plating/provider.rs"]
+mod plating;
+
+use ecs_app::App;
+use metatorio_core::{
+    Context, DualVar, GameState, IdWithQuality, Location, ProcessKey, Processes,
+    expand::port_flows_components,
+};
+use metatorio_data::store::PrototypeStore;
+use metatorio_games::{Games, Provider};
+use metatorio_runtime::{
+    AppDocument, AppMessage, BudgetEdit, Diagnostic, ExternalInputId, LpSolver, MechanicId,
+    MechanicListAction, Runtime, ScopeAction, ScopedSolution, SolveStatus, TargetId,
+    UniverseSolveStatus,
+    analysis::{AnalysisScope, Budget, Indicator},
+    factorio,
+    solve::{FailureReason, PlanMethod},
+};
+use order::{F, P, U};
+use planner::PlanMode;
+use serde_json::json;
+
+const SCOPES: [AnalysisScope; 2] = [AnalysisScope::Factory(F), AnalysisScope::Universe(U)];
+
+fn install(provider: Provider, mode: PlanMode) -> Runtime {
+    let mut project = order::project(
+        "plating",
+        [(
+            [TargetId(4), TargetId(5)],
+            DualVar::Item("plated".into()),
+            1.,
+        )],
+        [
+            (
+                [ExternalInputId(6), ExternalInputId(7)],
+                DualVar::Item("blank".into()),
+                0.5,
+            ),
+            (
+                [ExternalInputId(8), ExternalInputId(9)],
+                DualVar::Electricity,
+                0.,
+            ),
+        ],
+    );
+    project.settings.solver = LpSolver::Highs;
+    project
+        .settings
+        .orbital_transport_costs
+        .item_flow_penalty_per_sec = 0.25;
+    project.planning.preserve_existing_mechanics = true;
+    project.planning.ignore_surface_conditions = false;
+    let budgets = vec![
+        Budget {
+            metric: Indicator::Machine(plating::BATH.into()),
+            min: Some(1.),
+            max: None,
+            penalty: None,
+        },
+        Budget {
+            metric: Indicator::Power,
+            min: None,
+            max: Some(1.),
+            penalty: None,
+        },
+    ];
+    project.factories[0].strict_sink = true;
+    project.factories[0].budgets = budgets.clone();
+    project.universes[0].strict_sink = true;
+    project.universes[0].budgets = budgets;
+
+    let data = json!({
+        "planet": {"nauvis": {"surface_properties": {"pressure": 1}}},
+        "surface": {"space-platform": {"surface_properties": {"pressure": 0}}},
+        "quality": {"normal": {"level": 0}},
+        "item": {"blank": {"stack_size": 50}, "plated": {"stack_size": 50}, "hanger": {"stack_size": 10}},
+        "container": {(plating::BATH): {
+            "inventory_size": 3, "collision_box": [[0,0],[1,1]],
+            "surface_conditions": [{"property": "pressure", "min": 1}]
+        }}
+    });
+    let mut app = App::new().add(factorio::install);
+    app.provide::<Provider>(provider);
+    let mut rt = Runtime::from_document(AppDocument::from_projects(vec![project])).unwrap();
+    rt.install_games(app.try_finish(Games::assemble).unwrap())
+        .unwrap();
+    mode.install(&mut rt);
+    let store = PrototypeStore::load_with(&data, |b| rt.catalog_passes().attach(b)).unwrap();
+    rt.install_context("plating".into(), store).unwrap();
+    rt
+}
+
+fn rated(rack: u16) -> ProcessKey {
+    ProcessKey::new(
+        plating::ID,
+        plating::REVISION,
+        &plating::Setting { current: 4, rack },
+    )
+    .unwrap()
+}
+
+fn close(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() < 1e-8 * expected.abs().max(1.),
+        "{actual} != {expected}"
+    );
+}
+
+fn check_delivery(
+    rt: &Runtime,
+    scope: AnalysisScope,
+    solved: &ScopedSolution,
+    rack: u16,
+    expected: f64,
+) -> MechanicId {
+    assert_eq!(solved.scope_key(), (P, scope));
+    let site = (scope == U.into()).then(|| Location::planet("nauvis"));
+    let rows = rt.state().read_scope(P, scope).unwrap();
+    let choice = rated(rack);
+    let mut selected = None;
+    // At the intersection of two hard bounds a neighboring current can
+    // survive publication with roundoff-sized activity. Check every load.
+    let mut check = |id, amount, unit_cost| {
+        let row = rows.row(rows.index(id).unwrap());
+        assert!(row.enabled);
+        if row.local().is_some_and(|f| f.process == Some(&choice)) {
+            assert!(selected.replace(id).is_none());
+            assert_eq!(row.location, site.as_ref());
+            close(amount, 1.);
+            close(unit_cost, expected - 0.5);
+        } else {
+            close(amount, 0.);
+        }
+    };
+    match solved {
+        ScopedSolution::Factory(s) => {
+            let SolveStatus::Solved {
+                cost, mechanics, ..
+            } = &s.status
+            else {
+                panic!("{s:?}")
+            };
+            close(*cost, expected);
+            for m in mechanics {
+                check(m.mechanic, m.amount, m.cost);
+            }
+        }
+        ScopedSolution::Universe(s) => {
+            let UniverseSolveStatus::Solved {
+                cost, mechanics, ..
+            } = &s.status
+            else {
+                panic!("{s:?}")
+            };
+            close(*cost, expected);
+            for m in mechanics {
+                assert_eq!(
+                    Some(&m.location),
+                    rows.row(rows.index(m.mechanic).unwrap()).location
+                );
+                check(m.mechanic, m.amount, m.cost);
+            }
+        }
+    };
+    let id = selected.expect("the rated bath must carry the order");
+    let fields = rows.row(rows.index(id).unwrap()).local().unwrap();
+    assert_eq!(fields.machine, Some(&IdWithQuality::from(plating::BATH)));
+    let game = GameState::default();
+    let ctx = Context::new(rt.context_store_by_id("plating").unwrap(), &game);
+    let [inputs, outputs] = port_flows_components(fields, &ctx).unwrap();
+    let hanger = DualVar::Item("hanger".into());
+    // Area, blank purchase and blank/product handling account for two.
+    // The remaining charge buys two transfers per circulating hanger.
+    let returned = (expected - 2.) / (2. * 0.25);
+    close(inputs[&hanger], -returned);
+    close(outputs[&hanger], returned);
+
+    let report = solved.report();
+    let [baths, megawatts] = report.budgets.as_slice() else {
+        panic!("{report:?}")
+    };
+    close(baths.value, 1.);
+    close(megawatts.value, 1.);
+    assert_eq!(report.supplies.len(), 2);
+    for (flow, amount, charge) in [
+        (DualVar::Item("blank".into()), 1., 0.5),
+        (DualVar::Electricity, 1e6, 0.),
+    ] {
+        let bought = report
+            .supplies
+            .iter()
+            .find(|p| p.resource.flow == flow)
+            .unwrap();
+        assert_eq!(bought.resource.location, site);
+        close(bought.amount, amount);
+        close(bought.cost, charge);
+    }
+    id
+}
+
+fn plan_and_replay(
+    rt: &mut Runtime,
+    scope: AnalysisScope,
+    mode: PlanMode,
+    rack: u16,
+    cost: f64,
+) -> MechanicId {
+    let planned = rt.auto_plan_scope(P, scope).unwrap();
+    let plan = planned.report().plan.as_ref().unwrap();
+    close(plan.objective, cost);
+    match mode {
+        PlanMode::Physical => assert_eq!(plan.method, PlanMethod::Enumerated),
+        PlanMode::Optimized => assert!(
+            matches!(plan.method, PlanMethod::ColumnGeneration { .. }),
+            "{plan:?}"
+        ),
+    }
+    let id = check_delivery(rt, scope, &planned, rack, cost);
+    let replay = rt.solve_scope(P, scope).unwrap();
+    assert_eq!(check_delivery(rt, scope, &replay, rack, cost), id);
+    id
+}
+
+fn limits(rt: &Runtime, scope: AnalysisScope, edit: impl FnOnce(&mut Vec<Budget>)) -> AppMessage {
+    let before = rt.state().read_scope(P, scope).unwrap().budgets();
+    let mut budgets = before.to_vec();
+    edit(&mut budgets);
+    AppMessage::edit(
+        P,
+        scope,
+        ScopeAction::SetBudgets(BudgetEdit {
+            expected: Some(before.to_vec()),
+            budgets,
+        }),
+    )
+}
+
+fn disable(rt: &mut Runtime, scope: AnalysisScope, mechanic: MechanicId) {
+    rt.dispatch(AppMessage::edit(
+        P,
+        scope,
+        ScopeAction::MechanicList(MechanicListAction::SetEnabled {
+            mechanic,
+            enabled: false,
+        }),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn no_mix_of_off_rated_currents_can_meet_both_limits() {
+    // MW >= bath count >= 1. The cap forces equality, so even a fractional
+    // mixture can only use dial 4. One blank and four hanger movements give
+    // 1 tile + 0.5 per blank + (1 in + 1 out + 4) * 0.25 = 3.
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        let mut rt = install(plating::provider(1..=7, [0]), mode);
+        for scope in SCOPES {
+            let only_feasible = plan_and_replay(&mut rt, scope, mode, 0, 3.);
+            disable(&mut rt, scope, only_feasible);
+            let before = rt.state().revision();
+            let error = Diagnostic::from(rt.auto_plan_scope(P, scope).unwrap_err());
+            assert_eq!(error.reason, Some(FailureReason::Infeasible), "{error:?}");
+            // The complete universe can list unused launch capacities as
+            // structural gaps. None of the bath's actual inputs are missing.
+            for key in error
+                .no_provider
+                .iter()
+                .chain(error.located_no_provider.iter().map(|k| &k.flow))
+            {
+                assert!(
+                    !matches!(key, DualVar::Electricity | DualVar::Item(_)),
+                    "{error:?}"
+                );
+            }
+            assert_eq!(rt.state().revision(), before);
+            // At exactly 17/16 MW only the two adjacent currents can replace
+            // dial 4. Half a bath of each supplies the same order and cost.
+            rt.dispatch(limits(&rt, scope, |rows| rows[1].max = Some(17. / 16.)))
+                .unwrap();
+            let recovered = rt.auto_plan_scope(P, scope).unwrap();
+            close(recovered.report().plan.as_ref().unwrap().objective, 3.);
+            let replay = rt.solve_scope(P, scope).unwrap();
+            close(replay.report().budgets[0].value, 1.);
+            close(replay.report().budgets[1].value, 17. / 16.);
+        }
+    }
+}
+
+#[test]
+fn equal_net_ports_still_charge_the_actual_hanger_returns() {
+    // The first declaration is feasible but needs eight hanger transfers per
+    // second instead of four. Only the gross throughput distinguishes them.
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        let mut rt = install(plating::provider(4..=4, [512, 0]), mode);
+        for scope in SCOPES {
+            let cheap = plan_and_replay(&mut rt, scope, mode, 0, 3.);
+            let rows = rt.state().read_scope(P, scope).unwrap();
+            let entity = rows.row_entity(rows.index(cheap).unwrap()).unwrap();
+            disable(&mut rt, scope, cheap);
+            let replacement = plan_and_replay(&mut rt, scope, mode, 512, 4.);
+            assert_ne!(replacement, cheap);
+            let rows = rt.state().read_scope(P, scope).unwrap();
+            let index = rows.index(cheap).unwrap();
+            assert_eq!(rows.row_entity(index), Some(entity));
+            let original = rows.row(index);
+            assert!(!original.enabled);
+            assert_eq!(original.local().unwrap().process, Some(&rated(0)));
+        }
+    }
+}
+
+/// Run this test alone with --ignored --nocapture --test-threads=1. Each
+/// stage measures the Rust heap above its own starting level, excluding HiGHS.
+#[test]
+#[ignore = "7 currents × METATORIO_PLATING_RACKS (8192 by default)"]
+fn plating_scale() {
+    let racks: u16 = std::env::var("METATORIO_PLATING_RACKS").map_or(8192, |v| v.parse().unwrap());
+    assert!(racks > 0);
+    let mode = match std::env::var("METATORIO_PLATING_PLAN").as_deref() {
+        Ok("physical") => PlanMode::Physical,
+        Ok("optimized") | Err(std::env::VarError::NotPresent) => PlanMode::Optimized,
+        _ => panic!("METATORIO_PLATING_PLAN must be physical or optimized"),
+    };
+    heap::enable(true);
+    let (mut rt, elapsed, memory) =
+        heap::measure(|| install(plating::provider(1..=7, (0..racks).rev()), mode));
+    let store = rt.context_store_by_id("plating").unwrap();
+    let points = Processes::modes(store)
+        .filter(|(key, _)| key.provider == plating::ID)
+        .count();
+    assert_eq!(points, 7 * usize::from(racks));
+    eprintln!(
+        "plating mode={mode:?} points={points} install {elapsed:?} {}",
+        json!(memory)
+    );
+    for scope in SCOPES {
+        let (plan, elapsed, memory) = heap::measure(|| rt.auto_plan_scope(P, scope).unwrap());
+        let summary = plan.report().plan.as_ref().unwrap();
+        eprintln!(
+            "{scope:?} plan {elapsed:?} {} {}",
+            json!(memory),
+            json!(summary)
+        );
+        close(summary.objective, 3.);
+        let selected = check_delivery(&rt, scope, &plan, 0, 3.);
+        let (replay, elapsed, memory) = heap::measure(|| rt.solve_scope(P, scope).unwrap());
+        eprintln!("{scope:?} replay {elapsed:?} {}", json!(memory));
+        assert_eq!(check_delivery(&rt, scope, &replay, 0, 3.), selected);
+    }
+    heap::enable(false);
+}
