@@ -75,7 +75,7 @@ async fn check(scope: Value, table: &str) {
     );
     let host = DocumentHost::new(app.try_finish(Games::assemble).unwrap());
     let a = open_game_document(
-        &host,
+        host.panel(),
         "open".into(),
         factorio::ID.into(),
         json!({"schema_version":2, "projects":[{"id":1, "name":"Test",

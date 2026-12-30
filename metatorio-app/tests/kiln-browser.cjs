@@ -109,14 +109,32 @@ async function verify(page, url, file) {
   await panel.getByText('已应用修改', {exact:true}).waitFor();
   await warning.waitFor({state:'detached'});
   await operation.selectOption('');
+
+  // Leave the large edit undownloaded. Opening another order must preserve
+  // the first tab's live history, even though both use the same loader.
+  const tabs = page.getByRole('navigation', {name:'已打开的文档'});
+  const other = path.join(path.dirname(file), 'second.txt');
+  await fs.writeFile(other, '8');
+  await tabs.getByRole('button', {name:/打开文档/}).click();
+  await panel.getByLabel('选择原生文档').setInputFiles(other);
+  await button('选择配套数据并打开…').click();
+  await operation.waitFor();
+  assert.ok(await button('撤销').isDisabled());
+
+  await tabs.getByRole('button').first().click();
   await button('撤销').click();
-  await warning.waitFor();
+  await panel.getByRole('alert').first().waitFor();
+  assert.ok(await button('重做').isEnabled(), (await panel.getByRole('alert').allTextContents()).join('\n'));
   assert.equal((await solve()).result.loads, 3);
   await button('重做').click();
   await warning.waitFor({state:'detached'});
   const saved = await download('下载文档副本');
   assert.equal(saved, large);
   await compare(saved, 2_251_799_813_685_249, []);
+
+  // Run this tab's first query only after the other tab has changed twice.
+  await tabs.getByRole('button', {name:path.basename(other)}).click();
+  assert.equal((await solve()).result.loads, 2);
   assert.equal(downloads, 2);
   assert.deepEqual(errors, []);
 }

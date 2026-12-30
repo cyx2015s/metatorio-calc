@@ -48,7 +48,7 @@ async fn query(
 
 async fn open_foundry(state: &AppState, id: &str) -> String {
     let ticket = open_game_document(
-        state.documents(),
+        state.documents().panel(),
         id.into(),
         "foundry".into(),
         FOUNDRY.into(),
@@ -66,7 +66,7 @@ async fn open_foundry(state: &AppState, id: &str) -> String {
 async fn reads_reuse_a_frozen_selection_and_obey_provider_and_cancel_guards() {
     let state = host();
     let ticket = open_game_document(
-        state.documents(),
+        state.documents().panel(),
         "orders".into(),
         "factorio".into(),
         ORDERS.into(),
@@ -124,7 +124,7 @@ async fn canceled_or_failed_loads_never_reserve_their_key_or_publish_a_partial_d
     let state = host();
     let load = || {
         open_game_document(
-            state.documents(),
+            state.documents().panel(),
             "same".into(),
             "factorio".into(),
             ORDERS.into(),
@@ -135,7 +135,7 @@ async fn canceled_or_failed_loads_never_reserve_their_key_or_publish_a_partial_d
     assert!(load().await.unwrap().is_none());
     assert!(
         open_game_document(
-            state.documents(),
+            state.documents().panel(),
             "same".into(),
             "factorio".into(),
             ORDERS.into(),
@@ -196,7 +196,7 @@ async fn delayed_picker_cannot_overwrite_a_newer_native_session() {
     let old = state.clone();
     let pending = tokio::spawn(async move {
         open_game_document(
-            old.documents(),
+            old.documents().panel(),
             "slow".into(),
             "factorio".into(),
             ORDERS.into(),
@@ -305,7 +305,7 @@ async fn two_native_formats_can_edit_undo_redo_and_reopen_without_a_workspace() 
     ] {
         let load = |document: String, selection: String| {
             open_game_document(
-                state.documents(),
+                state.documents().panel(),
                 "open".into(),
                 game.into(),
                 document,
@@ -425,7 +425,7 @@ async fn native_import_warns_before_the_first_query_without_any_registered_edito
         let state = AppState::games_only(games);
         let load = |document, selection| {
             open_game_document(
-                state.documents(),
+                state.documents().panel(),
                 "open".into(),
                 "factorio".into(),
                 document,

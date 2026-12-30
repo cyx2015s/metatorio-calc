@@ -1,6 +1,6 @@
-//! A host for one editable game document, its history and cancellable tasks.
-//! No project workspace, platform picker, optimizer or presentation layer is
-//! required. Each independent panel can own its own host.
+//! Independent editable documents and cancellable tasks. A single-document
+//! panel replaces its previous file on success. Each new tab instead owns
+//! its history until explicitly closed, including while another tab opens.
 use crate::{Games, SavedDocument, Session, Source};
 use metatorio_tasks::{CancellationToken, Tasks};
 use std::{
@@ -11,18 +11,63 @@ use std::{
 pub struct DocumentHost {
     games: Result<Games, String>,
     tasks: Tasks,
-    slot: Mutex<Documents>,
+    documents: Mutex<Documents>,
 }
 
 #[derive(Default)]
 struct Documents {
-    game: Option<OpenGame>,
+    panel: Option<OpenGame>,
+    tabs: Vec<OpenGame>,
     // Failed and abandoned opens leave only a cancelled flag. Signal this
     // exact call, never a later user of a recycled task ID.
     opening: Option<CancellationToken>,
 }
 
+impl Documents {
+    fn current(&mut self, ticket: &str) -> Result<&mut OpenGame, String> {
+        self.panel
+            .iter_mut()
+            .chain(&mut self.tabs)
+            .find(|game| game.ticket == ticket)
+            .ok_or_else(|| STALE.into())
+    }
+
+    fn remove(&mut self, ticket: &str) -> Option<OpenGame> {
+        if self
+            .panel
+            .as_ref()
+            .is_some_and(|game| game.ticket == ticket)
+        {
+            return self.panel.take();
+        }
+        let index = self.tabs.iter().position(|game| game.ticket == ticket)?;
+        Some(self.tabs.swap_remove(index))
+    }
+}
+
+/// Chosen by the host UI, never by an imported document or an IPC argument.
+pub struct OpenIn<'a> {
+    state: &'a DocumentHost,
+    replace_panel: bool,
+}
+
 impl DocumentHost {
+    /// At most one successful document. A newer open cancels a pending one.
+    pub fn panel(&self) -> OpenIn<'_> {
+        OpenIn {
+            state: self,
+            replace_panel: true,
+        }
+    }
+
+    /// No other tab or outstanding picker can be replaced by this open.
+    pub fn new_tab(&self) -> OpenIn<'_> {
+        OpenIn {
+            state: self,
+            replace_panel: false,
+        }
+    }
+
     pub fn new(games: Games) -> Self {
         Self::from_installation(Ok(games))
     }
@@ -33,7 +78,7 @@ impl DocumentHost {
         Self {
             games,
             tasks: Tasks::default(),
-            slot: Mutex::default(),
+            documents: Mutex::default(),
         }
     }
     pub fn games(&self) -> Result<Games, String> {
@@ -45,7 +90,7 @@ impl DocumentHost {
     }
 
     fn documents(&self) -> Result<MutexGuard<'_, Documents>, String> {
-        self.slot.lock().map_err(|_| "游戏文档锁已损坏".into())
+        self.documents.lock().map_err(|_| "游戏文档锁已损坏".into())
     }
 }
 
@@ -115,7 +160,7 @@ pub struct GameDocumentTicket {
 /// application owns the picker. Its path never crosses the IPC boundary.
 /// Both forms run on the same cancellable open task as in-memory documents.
 pub async fn open_local_game_document(
-    state: &DocumentHost,
+    destination: OpenIn<'_>,
     run_id: String,
     game: String,
     document: String,
@@ -124,7 +169,7 @@ pub async fn open_local_game_document(
     pick: impl FnOnce(&str) -> Result<Option<std::path::PathBuf>, String> + Send + 'static,
 ) -> Result<Option<GameDocumentTicket>, String> {
     let import = if directory {
-        let games = state.games()?;
+        let games = destination.state.games()?;
         let (Some(_), Some(import)) = (games.companion(&game)?, games.directory_import(&game)?)
         else {
             return Err(format!("游戏 {game} 不支持从本地目录导入"));
@@ -133,41 +178,52 @@ pub async fn open_local_game_document(
     } else {
         None
     };
-    open_game_document(state, run_id, game, document, selection, move |label| {
-        let label = import.map_or(label, |d| d.label());
-        let Some(path) = pick(label)? else {
-            return Ok(None);
-        };
-        // The native picker can remain open after the panel closes.
-        // Skip potentially large reads if its task has already expired.
-        metatorio_tasks::check_cancelled()?;
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| label.to_owned());
-        let bytes = match import {
-            Some(import) => import.import(&path)?,
-            None => std::fs::read(path).map_err(|e| format!("读取 {name} 失败：{e}"))?,
-        };
-        Ok(Some(Companion { name, bytes }))
-    })
+    open_game_document(
+        destination,
+        run_id,
+        game,
+        document,
+        selection,
+        move |label| {
+            let label = import.map_or(label, |d| d.label());
+            let Some(path) = pick(label)? else {
+                return Ok(None);
+            };
+            // The native picker can remain open after the panel closes.
+            // Skip potentially large reads if its task has already expired.
+            metatorio_tasks::check_cancelled()?;
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| label.to_owned());
+            let bytes = match import {
+                Some(import) => import.import(&path)?,
+                None => std::fs::read(path).map_err(|e| format!("读取 {name} 失败：{e}"))?,
+            };
+            Ok(Some(Companion { name, bytes }))
+        },
+    )
     .await
 }
 
 /// The host supplies the picker, including cancellation (None). Never hold
 /// an analysis or editor lock while prompting, reading or running plugins.
 pub async fn open_game_document(
-    state: &DocumentHost,
+    destination: OpenIn<'_>,
     run_id: String,
     game: String,
     document: String,
     selection: String,
     pick: impl FnOnce(&str) -> Result<Option<Companion>, String> + Send + 'static,
 ) -> Result<Option<GameDocumentTicket>, String> {
+    let OpenIn {
+        state,
+        replace_panel,
+    } = destination;
     let games = state.games()?;
     let data = games.companion(&game)?;
     let running = state.tasks.begin(&run_id)?;
-    let base = {
+    let base = if replace_panel {
         let mut jobs = state.documents()?;
         if running.token().is_cancelled() {
             return Err(STALE.into());
@@ -175,7 +231,9 @@ pub async fn open_game_document(
         if let Some(previous) = jobs.opening.replace(running.token().clone()) {
             previous.cancel();
         }
-        jobs.game.as_ref().map(|g| g.ticket.clone())
+        jobs.panel.as_ref().map(|g| g.ticket.clone())
+    } else {
+        None
     };
     let token = running.token().clone();
     let opened = running
@@ -202,7 +260,9 @@ pub async fn open_game_document(
         return Ok(None);
     };
     let mut jobs = state.documents()?;
-    if running.token().is_cancelled() || jobs.game.as_ref().map(|g| &g.ticket) != base.as_ref() {
+    if running.token().is_cancelled()
+        || (replace_panel && jobs.panel.as_ref().map(|g| &g.ticket) != base.as_ref())
+    {
         return Err(STALE.into());
     }
     let live = OpenGame {
@@ -213,8 +273,13 @@ pub async fn open_game_document(
         cursor: 0,
     };
     let receipt = live.receipt();
-    jobs.opening = None;
-    let previous = jobs.game.replace(live);
+    let previous = if replace_panel {
+        jobs.opening = None;
+        jobs.panel.replace(live)
+    } else {
+        jobs.tabs.push(live);
+        None
+    };
     // A plugin may perform its own cleanup when its final reader is released.
     drop(jobs);
     drop(previous);
@@ -222,21 +287,13 @@ pub async fn open_game_document(
 }
 
 fn current(state: &DocumentHost, id: &str) -> Result<Arc<Session>, String> {
-    let jobs = state.documents()?;
-    match &jobs.game {
-        Some(game) if game.ticket == id => Ok(game.document().clone()),
-        _ => Err(STALE.into()),
-    }
+    Ok(state.documents()?.current(id)?.document().clone())
 }
 
 /// A late close is idempotent and can never release a newer document.
 pub fn close_game_document(state: &DocumentHost, session: &str) -> Result<(), String> {
-    let mut jobs = state.documents()?;
-    if matches!(&jobs.game, Some(OpenGame {ticket, ..}) if ticket == session) {
-        let removed = jobs.game.take();
-        drop(jobs);
-        drop(removed);
-    }
+    let removed = state.documents()?.remove(session);
+    drop(removed);
     Ok(())
 }
 
@@ -333,11 +390,7 @@ pub async fn edit_game_document(
     if running.token().is_cancelled() {
         return Err("文档修改已取消".into());
     }
-    let live = jobs
-        .game
-        .as_mut()
-        .filter(|d| d.ticket == session)
-        .ok_or(STALE)?;
+    let live = jobs.current(&session)?;
     let mut retired = VecDeque::new();
     if let Change::Edit(None) = &change {
         return Ok(live.receipt());

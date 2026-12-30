@@ -36,7 +36,7 @@ pub async fn open_game_document(
 ) -> Result<Option<metatorio_games::host::GameDocumentTicket>, String> {
     let id = game.clone();
     metatorio_games::host::open_local_game_document(
-        &documents,
+        documents.new_tab(),
         run_id,
         game,
         document,

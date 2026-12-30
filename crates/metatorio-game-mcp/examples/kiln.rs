@@ -68,7 +68,7 @@ async fn invoke(
             let path = tray.to_owned();
             json!(
                 host::open_local_game_document(
-                    host,
+                    host.new_tab(),
                     run()?,
                     arg(args, "game")?,
                     arg(args, "document")?,

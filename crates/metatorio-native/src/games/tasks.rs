@@ -92,7 +92,7 @@ impl Command {
                     source
                 };
                 let opened = host::open_local_game_document(
-                    &host,
+                    host.panel(),
                     id,
                     game,
                     text,

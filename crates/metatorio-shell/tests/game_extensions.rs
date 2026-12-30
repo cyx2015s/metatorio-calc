@@ -288,7 +288,7 @@ async fn foundry_only_host_neither_restores_nor_accepts_factorio_edits() {
     );
     assert_eq!(state.games().unwrap().descriptors()[0].id, "foundry");
     let handle = metatorio_shell::games::host::open_game_document(
-        state.documents(),
+        state.documents().panel(),
         "read".into(),
         "foundry".into(),
         include_str!("../../metatorio-foundry/fixtures/brass-oriented.json").into(),

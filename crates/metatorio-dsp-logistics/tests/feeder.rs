@@ -342,7 +342,7 @@ async fn undo_redo_and_rejection_keep_provenance_and_the_published_solver_limit(
     f["lines"] = lines();
     let host = DocumentHost::new(studio());
     let ticket = open_game_document(
-        &host,
+        host.panel(),
         "a".into(),
         "dsp".into(),
         f.to_string(),

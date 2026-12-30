@@ -92,7 +92,7 @@ fn host() -> DocumentHost {
 async fn an_unadvertised_directory_cannot_trigger_a_picker_or_use_a_file_instead() {
     let state = host();
     let result = open_local_game_document(
-        &state,
+        state.panel(),
         "open".into(),
         Note::GAME.into(),
         "note".into(),
@@ -114,7 +114,7 @@ fn attachment() -> Option<Companion> {
 async fn open(state: &DocumentHost, text: &str) -> Result<String, String> {
     // Exercise re-use of the same task key across successes and failures.
     open_game_document(
-        state,
+        state.panel(),
         "open".into(),
         Note::GAME.into(),
         text.into(),
@@ -134,13 +134,62 @@ async fn read(state: &DocumentHost, ticket: &str) -> Result<serde_json::Value, S
 }
 
 #[tokio::test]
+async fn a_slow_tab_can_finish_after_another_tab_and_a_panel_replacement() {
+    let state = host();
+    let panel = open(&state, "old panel").await.unwrap();
+    let (pause, started, release) = gate();
+    let first = open_game_document(
+        state.new_tab(),
+        "first".into(),
+        Note::GAME.into(),
+        "A".into(),
+        "{}".into(),
+        move |_| {
+            pause();
+            Ok(attachment())
+        },
+    );
+    let meanwhile = async {
+        started.await.unwrap();
+        let other = open_game_document(
+            state.new_tab(),
+            "second".into(),
+            Note::GAME.into(),
+            "B".into(),
+            "{}".into(),
+            |_| Ok(attachment()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let edited = change(&state, &other.session, rename("B2")).await.unwrap();
+        let current_panel = open(&state, "new panel").await.unwrap();
+        close_game_document(&state, &other.session).unwrap();
+        release.send(()).unwrap();
+        (edited, current_panel)
+    };
+    let (first, (second, new_panel)) = tokio::join!(first, meanwhile);
+    let first = first.unwrap().unwrap().session;
+    assert!(read(&state, &panel).await.is_err());
+    assert_eq!(read(&state, &first).await.unwrap(), "A");
+    close_game_document(&state, &first).unwrap();
+    assert!(read(&state, &first).await.is_err());
+    assert_eq!(read(&state, &second.session).await.unwrap(), "B2");
+    let undone = change(&state, &second.session, GameDocumentEdit::Undo {})
+        .await
+        .unwrap();
+    assert_eq!(read(&state, &undone.session).await.unwrap(), "B");
+    assert_eq!(read(&state, &new_panel).await.unwrap(), "new panel");
+}
+
+#[tokio::test]
 async fn failed_replacement_keeps_the_original_session_and_ticket() {
     let state = host();
     let old = open(&state, "A").await.unwrap();
     let reader = current(&state, &old).unwrap();
     for fail in [false, true] {
         let result = open_game_document(
-            &state,
+            state.panel(),
             "open".into(),
             Note::GAME.into(),
             "B".into(),
@@ -180,7 +229,7 @@ async fn late_open_never_revives_a_closed_ticket_or_replaces_the_last_good_reade
     for action in [Cancel, RejectNewer, Close] {
         let (pause, started, release) = gate();
         let pending = open_game_document(
-            &state,
+            state.panel(),
             "slow".into(),
             Note::GAME.into(),
             "B".into(),
@@ -426,7 +475,7 @@ async fn a_picking_dialog_does_not_authorize_losing_a_concurrent_edit() {
     let old = open(&state, "A").await.unwrap();
     let (pause, started, release) = gate();
     let opening = open_game_document(
-        &state,
+        state.panel(),
         "open".into(),
         Note::GAME.into(),
         "other".into(),
@@ -479,7 +528,7 @@ async fn stale_picker_does_not_cancel_an_unrelated_user_of_the_same_id() {
     let state = host();
     let ticket = open(&state, "first").await.unwrap();
     let refused = open_game_document(
-        &state,
+        state.panel(),
         "old".into(),
         Note::GAME.into(),
         "ignored".into(),
