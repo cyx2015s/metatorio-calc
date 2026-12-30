@@ -7,26 +7,20 @@ use metatorio_solver::activities::Program;
 pub struct Compiled {
     pub(crate) model: Model,
     pub(crate) revision: String,
-    pub(crate) data: Data,
+    pub(crate) data: ProgramData,
 }
 
 /// Units follow the same insertion order as the two index tables. There is
 /// no third hash table of name -> unit, nor a duplicate set of activity IDs.
 #[derive(Debug)]
-pub(crate) struct Data {
-    program: Program<String, String>,
-    row_units: Vec<String>,
-    activity_units: Vec<String>,
+pub struct ProgramData {
+    pub program: Program<String, String>,
+    pub row_units: Vec<String>,
+    pub activity_units: Vec<String>,
 }
 
-impl Data {
-    /// Unit arrays follow the frozen program's insertion order.
-    #[cfg(feature = "marginals")]
-    pub(crate) fn into_parts(self) -> (Program<String, String>, Vec<String>, Vec<String>) {
-        (self.program, self.row_units, self.activity_units)
-    }
-
-    pub fn catalog(
+impl ProgramData {
+    pub(crate) fn catalog(
         program: Program<String, String>,
         rows: Vec<Constraint>,
         activities: Vec<Activity>,
@@ -38,7 +32,7 @@ impl Data {
         }
     }
 
-    pub fn native<N: NativeProgram>(
+    pub(crate) fn native<N: NativeProgram>(
         source: &N,
         digest: Revision<'_>,
     ) -> Result<(String, Self), Failure> {
@@ -99,6 +93,12 @@ impl Compiled {
         let index = self.data.program.activity_index(id)?;
         Some(&self.data.activity_units[index])
     }
+    /// Hand the revision, definition and full sparse program to an analysis
+    /// that takes ownership. No second lowering or label lookup is needed.
+    pub fn into_parts(self) -> (String, Model, ProgramData) {
+        (self.revision, self.model, self.data)
+    }
+
     /// Release the matrix after analysis and retain only the metadata to
     /// accompany a row-aligned result. Used activity units are a subset of
     /// the originals and should be looked up before this call.

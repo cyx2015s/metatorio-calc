@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use serde_json::value::RawValue;
 
 mod compiled;
-pub use compiled::Compiled;
+pub use compiled::{Compiled, ProgramData};
 pub mod editor;
 #[cfg(feature = "game")]
 pub mod game;

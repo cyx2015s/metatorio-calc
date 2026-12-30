@@ -166,6 +166,19 @@ impl Loader {
         })
     }
 
+    pub(crate) fn compile(
+        &self,
+        input: impl AsRef<str>,
+        expected_revision: Option<&str>,
+        allow_approximate: bool,
+    ) -> Result<Compiled, Failure> {
+        self.run(
+            input,
+            Evaluation::compile(expected_revision, allow_approximate),
+        )?
+        .compiled()
+    }
+
     pub(crate) fn run<'r>(
         &self,
         input: impl AsRef<str>,
@@ -407,11 +420,7 @@ impl Loaders {
         allow_approximate: bool,
     ) -> Result<Compiled, Failure> {
         self.provider(loader)?
-            .run(
-                input,
-                Evaluation::compile(expected_revision, allow_approximate),
-            )?
-            .compiled()
+            .compile(input, expected_revision, allow_approximate)
     }
 
     /// Attach a game-specific explanation if the selected adapter has one.

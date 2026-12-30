@@ -1,7 +1,8 @@
 //! Compile through the selected reader exactly once. Reader revision,
 //! problem revision, units and approximation consent have different roles.
 use super::{Document, Selection};
-use crate::{Evaluation, Model};
+use crate::{Model, ProgramData};
+use metatorio_games::Writable;
 use metatorio_insights::{Named, Report};
 use metatorio_solver::LpSolver;
 use schemars::JsonSchema;
@@ -34,17 +35,24 @@ pub fn install(app: &mut ecs_app::App) {
     Marginals::install(app, prices);
 }
 
+/// Prepare the exact reader identity and approved finite model for a
+/// [Marginals] provider, including decisions absent from a sparse solution.
+pub fn compile(document: &Document, input: &Options) -> Result<(Basis, ProgramData), String> {
+    let (revision, definition, data) = document
+        .compile(input.revision.as_deref(), input.allow_approximate)?
+        .into_parts();
+    Ok((
+        Basis {
+            reader: document.selection(),
+            revision,
+            definition,
+        },
+        data,
+    ))
+}
+
 fn prices(document: &Document, input: Options) -> Result<Report<String, String, Basis>, String> {
-    let compiled = document
-        .reader
-        .loader
-        .run(
-            &document.source,
-            Evaluation::compile(input.revision.as_deref(), input.allow_approximate),
-        )
-        .and_then(|result| result.compiled())
-        .map_err(|e| e.to_string())?;
-    let (program, rows, columns) = compiled.data.into_parts();
+    let (basis, data) = compile(document, &input)?;
     let bind = |units: Vec<String>| {
         let mut units = units.into_iter();
         move |key: String| {
@@ -56,15 +64,11 @@ fn prices(document: &Document, input: Options) -> Result<Report<String, String, 
         }
     };
     let mut report = metatorio_insights::analyze(
-        program,
+        data.program,
         input.solver,
-        Basis {
-            reader: document.selection.clone(),
-            revision: compiled.revision,
-            definition: compiled.model,
-        },
-        bind(rows),
-        bind(columns),
+        basis,
+        bind(data.row_units),
+        bind(data.activity_units),
     )
     .map_err(|e| e.to_string())?;
     report.notes.push(format!(

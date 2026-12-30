@@ -2,7 +2,7 @@
 //! name executable code. A document, a preferred provider and a bundled
 //! example are never authority to select a reader.
 use crate::{
-    Evaluation, Fidelity, Mode, Outcome, Report, Row,
+    Compiled, Evaluation, Fidelity, Mode, Outcome, Report, Row,
     editor::{Change, Editor as TextEditor, Fields},
     loaders::{Adapter, DEFAULT_ID, Loader},
 };
@@ -48,9 +48,19 @@ pub fn reader(adapter: Adapter) -> Result<Provider, String> {
     ))
 }
 
-/// The legacy activity panel and archive tool supply their own portable
-/// loader. Bind only the enabled adapters from this installation.
+/// Product defaults. A host replacing a tool can start with [install_core]
+/// and add each remaining tool independently.
 pub fn install(app: &mut App, example: Option<&'static str>) {
+    #[cfg(feature = "marginals")]
+    prices::install(app);
+    install_core(app, example);
+    install_preview(app);
+    install_parameters(app);
+}
+
+/// Install the writable game and its reader contract, including the bridge
+/// to the activity panel and archive tool. No optional tool is registered.
+pub fn install_core(app: &mut App, example: Option<&'static str>) {
     let mut game = Game::writable::<Document>(
         "活动目录",
         "按活动、约束和成本求解有限模型，或明确选择已安装的加载器读取原生工程",
@@ -59,12 +69,13 @@ pub fn install(app: &mut App, example: Option<&'static str>) {
         game = game.with_example(text);
     }
     app.provide::<Game>(game.with_adapters(bind));
-    #[cfg(feature = "marginals")]
-    prices::install(app);
     app.provide::<Service>(Service::new::<Readers>(
         "活动加载器",
         "读取作者定义的原生工程",
     ));
+}
+
+pub fn install_preview(app: &mut App) {
     app.provide::<Service>(Service::command::<Preview>(
         "预览",
         "检查所有活动、约束、成本和模型假设",
@@ -78,6 +89,9 @@ pub fn install(app: &mut App, example: Option<&'static str>) {
         )
         .preferred(),
     );
+}
+
+pub fn install_parameters(app: &mut App) {
     app.provide::<Service>(Service::editor::<Parameters>(
         "调整参数",
         "仅支持提供参数表的加载器",
@@ -164,6 +178,19 @@ impl Document {
 
     pub fn source(&self) -> &str {
         &self.source
+    }
+
+    /// Run the selected reader once for an independent analysis, without a
+    /// solve or export. A preview revision covers even unused alternatives.
+    pub fn compile(
+        &self,
+        expected_revision: Option<&str>,
+        allow_approximate: bool,
+    ) -> Result<Compiled, String> {
+        self.reader
+            .loader
+            .compile(&self.source, expected_revision, allow_approximate)
+            .map_err(|e| e.to_string())
     }
 
     pub fn evaluate(&self, request: Evaluation<'_>) -> Result<Report, String> {

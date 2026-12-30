@@ -1,7 +1,7 @@
 //! A host hands one request to a native compiler. The compiler lends the
 //! resulting sparse program to the shared runner. Only the matched adapter
 //! can turn its own typed solution into a native document.
-use crate::compiled::{Compiled, Data};
+use crate::compiled::{Compiled, ProgramData};
 use crate::revision::Revision;
 use crate::{
     Activity, Balance, Catalog, Constraint, Failure, Fidelity, Mode, Model, Outcome, Report, Term,
@@ -88,7 +88,7 @@ pub struct Evaluated<'request> {
 
 enum Output {
     Report(Outcome),
-    Compiled(Box<Data>),
+    Compiled(Box<ProgramData>),
 }
 
 impl Evaluated<'_> {
@@ -216,7 +216,7 @@ impl<'a> NativeRequest<'a> {
         let export_plan = self.on_export(export_plan);
         self.run(source.model(), |target, digest| {
             let Target::Report(mode) = target else {
-                let (version, data) = Data::native(source, digest)?;
+                let (version, data) = ProgramData::native(source, digest)?;
                 return Ok((version, Output::Compiled(Box::new(data))));
             };
             let program = source.program();
@@ -261,7 +261,7 @@ impl<'a> NativeRequest<'a> {
         self.run(model, |target, digest| {
             let (program, revision) = compile(&rows, &mut activities, digest)?;
             let Target::Report(mode) = target else {
-                let data = Data::catalog(program, rows, activities);
+                let data = ProgramData::catalog(program, rows, activities);
                 return Ok((revision, Output::Compiled(Box::new(data))));
             };
             if matches!(mode, Mode::Preview) {
