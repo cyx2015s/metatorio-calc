@@ -3,6 +3,7 @@
 //! rows in every solve and both pricing phases.
 use crate::{
     Document,
+    catalog::Catalog,
     mechanism::{Candidate, Capacity, Choices, Direction, Material},
     order::{Project, RecordedLine, Site, Supply, Target},
 };
@@ -29,6 +30,8 @@ pub enum Resource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Activity<L = usize> {
+    /// In a compiled model the key is an index into its admitted candidates,
+    /// not a column number or an index into the original order.
     Run(L),
     Purchase(i32),
 }
@@ -67,6 +70,16 @@ pub struct Solve {
     pub allow_approximate: bool,
 }
 
+/// A finite analysis includes every admitted decision, even a line that
+/// cannot run at the current optimum. Pricing strategies do not apply.
+#[derive(Default, Debug, Clone, Copy)]
+pub struct AnalysisOptions {
+    /// Also include generated alternatives, retaining configured limits.
+    pub automatic: bool,
+    /// Estimated lines can change prices even if they have zero load.
+    pub allow_approximate: bool,
+}
+
 #[cfg(not(feature = "highs"))]
 fn without_columns(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({"type":"string","enum":["default","full"],"default":"default"})
@@ -80,7 +93,7 @@ pub struct ExcludedApproximation {
 }
 
 impl ExcludedApproximation {
-    pub(crate) fn note(&self) -> String {
+    pub fn note(&self) -> String {
         format!(
             "已排除 {} 的 {} 个估算候选。{}。如接受估算，请启用“允许估算”（allow_approximate）。",
             self.kind, self.count, self.reason
@@ -521,64 +534,83 @@ fn startup(lines: &[Running], balances: &[Balance]) -> (Vec<Material>, Vec<Start
     (recirculated.into_iter().collect(), blocked)
 }
 
-pub(crate) struct Problem {
-    pub choices: Choices,
-    pub excluded: Vec<ExcludedApproximation>,
-    pub model: Program<Resource, Activity>,
+/// The program can be inspected or consumed by a solver. Its native keys
+/// remain meaningful through the accompanying bindings after that move.
+pub struct AnalysisModel<'a> {
+    pub program: Program<Resource, Activity>,
+    pub bindings: ModelBindings<'a>,
 }
 
-pub(crate) fn describe(error: Error, excluded: &[ExcludedApproximation]) -> String {
-    let mut message = error.to_string();
-    if matches!(error, Error::Infeasible) {
-        for group in excluded {
-            message.push('\n');
-            message.push_str(&group.note());
+/// `Run(i)` and `LineLimit(i)` refer to the same physical candidate.
+/// Use its gross ports for feeds and returns, not the net LP coefficients.
+pub struct ModelBindings<'a> {
+    pub catalog: &'a Catalog,
+    pub choices: Choices,
+    pub excluded: Vec<ExcludedApproximation>,
+}
+
+impl ModelBindings<'_> {
+    /// Explain infeasibility in the admitted model without attributing a
+    /// solver or numerical failure to the exclusion of estimated lines.
+    pub fn describe(&self, error: Error) -> String {
+        let mut message = error.to_string();
+        if matches!(error, Error::Infeasible) {
+            for group in &self.excluded {
+                message.push('\n');
+                message.push_str(&group.note());
+            }
         }
+        message
     }
-    message
+}
+
+// Backend-specific commands must report an unavailable backend before
+// generating alternatives or diagnosing even a structurally empty order.
+pub(crate) fn require_backend(solver: LpSolver) -> Result<(), String> {
+    if solver.is_available() {
+        Ok(())
+    } else {
+        Err(solver.unavailable_reason())
+    }
 }
 
 impl Document {
-    /// The unpruned LP is also the finite universe for marginal analysis.
-    /// Approximation consent and candidate identity are shared by all paths.
-    pub(crate) fn problem(
-        &self,
-        solver: LpSolver,
-        automatic: bool,
-        allow_approximate: bool,
-        reduce: bool,
-    ) -> Result<Problem, String> {
-        // Only a solve or marginal analysis needs a backend. An unavailable
-        // backend cannot establish infeasibility, even for an empty catalogue.
-        if !solver.is_available() {
-            return Err(solver.unavailable_reason());
-        }
-        let mut choices = self.candidates(automatic)?;
-        let excluded = if allow_approximate {
+    /// Compile the full LP for an independent analysis, using the same
+    /// configured limits, constraints and approximation policy as a solve.
+    /// Reading its coefficients does not require a local solver.
+    pub fn analysis_model(&self, input: AnalysisOptions) -> Result<AnalysisModel<'_>, String> {
+        self.problem(input, false)
+    }
+
+    fn problem(&self, input: AnalysisOptions, reduce: bool) -> Result<AnalysisModel<'_>, String> {
+        let mut choices = self.candidates(input.automatic)?;
+        let excluded = if input.allow_approximate {
             Vec::new()
         } else {
             retain_exact(&mut choices)?
         };
-        let solver_error = |error| describe(error, &excluded);
+        let bindings = ModelBindings {
+            catalog: self.catalog(),
+            choices,
+            excluded,
+        };
         // Orders always have a positive delivery. An empty model cannot
         // supply it, and the full LP builder requires at least one activity.
-        if choices.candidates.is_empty() && self.project.world().iter::<Supply>().next().is_none() {
-            return Err(solver_error(Error::Infeasible));
+        if bindings.choices.candidates.is_empty()
+            && self.project.world().iter::<Supply>().next().is_none()
+        {
+            return Err(bindings.describe(Error::Infeasible));
         }
         // Full is the independent unpruned reference. A reduced program
         // retains original activity keys, so it can borrow the same ports.
-        let builder = compile(&self.project, &choices)?;
-        let model = if reduce {
+        let builder = compile(&self.project, &bindings.choices)?;
+        let program = if reduce {
             builder.finish_relevant()
         } else {
             builder.finish().map_err(Error::Str)
         }
-        .map_err(solver_error)?;
-        Ok(Problem {
-            choices,
-            excluded,
-            model,
-        })
+        .map_err(|e| bindings.describe(e))?;
+        Ok(AnalysisModel { program, bindings })
     }
 
     /// Optional analyses and exporters consume the same validated physical
@@ -616,22 +648,20 @@ impl Document {
             }
             false
         };
-        let Problem {
-            choices,
-            excluded,
-            model,
-        } = self.problem(
-            input.solver,
-            input.automatic,
-            input.allow_approximate,
+        require_backend(input.solver)?;
+        let AnalysisModel { program, bindings } = self.problem(
+            AnalysisOptions {
+                automatic: input.automatic,
+                allow_approximate: input.allow_approximate,
+            },
             reduce,
         )?;
-        let full = || model.solve(input.solver).map(|plan| (plan, None));
+        let full = || program.solve(input.solver).map(|plan| (plan, None));
         #[cfg(feature = "highs")]
         let result = if let Some(pricer) = selected {
-            model
+            program
                 .solve_generated_by(Default::default(), |r| {
-                    (pricer.provider)(&choices.candidates, r)
+                    (pricer.provider)(&bindings.choices.candidates, r)
                 })
                 .map(|plan| (plan, Some(pricer.id().to_owned())))
         } else {
@@ -639,15 +669,15 @@ impl Document {
         };
         #[cfg(not(feature = "highs"))]
         let result = full();
-        let (plan, pricing) = result.map_err(|error| describe(error, &excluded))?;
+        let (plan, pricing) = result.map_err(|error| bindings.describe(error))?;
         summarize(
             self,
-            choices,
-            excluded,
+            bindings.choices,
+            bindings.excluded,
             plan,
             input.automatic,
             pricing,
-            &model,
+            &program,
         )
     }
 }

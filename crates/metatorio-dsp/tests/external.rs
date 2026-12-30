@@ -582,6 +582,9 @@ fn surplus_on_a_delivery_is_not_a_return_or_a_license_to_discard_coated_goods() 
     }
 }
 
+#[path = "external/analysis.rs"]
+mod analysis;
+
 #[path = "external/composition.rs"]
 mod composition;
 
