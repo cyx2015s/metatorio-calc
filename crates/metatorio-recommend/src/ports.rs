@@ -169,9 +169,9 @@ impl<'a> Ports<'a> {
         self.record(produces, path, point);
     }
 
-    fn append(
+    fn emit(
         self,
-        out: &mut Vec<Suggestion>,
+        emit: &mut dyn FnMut(Suggestion),
         name: &str,
         build: impl Fn(Point<'a>) -> (NewMechanic, String),
     ) {
@@ -185,7 +185,7 @@ impl<'a> Ports<'a> {
                 Route::Cool => "需要降温转换，请核对余热去向。",
                 Route::Missing => "流体原型不完整，仅按名称匹配，无法确认温度和出力。",
             });
-            out.push(Suggestion {
+            emit(Suggestion {
                 preset,
                 name: name.to_string(),
                 role: role.into(),
@@ -198,7 +198,7 @@ impl<'a> Ports<'a> {
 // Known, fixed execution modes can distinguish a net change from an
 // internal return. Use the same directional temperature matching as native
 // devices. A balanced catalyst is neither a source nor a disposal route.
-pub(super) fn fixed(store: &PrototypeStore, wanted: &DualVar, out: &mut Vec<Suggestion>) {
+pub(super) fn fixed(store: &PrototypeStore, wanted: &DualVar, emit: &mut dyn FnMut(Suggestion)) {
     for (key, mode) in metatorio_core::Processes::modes(store) {
         let mut ports = Ports::default();
         if matches!(wanted, DualVar::Fluid { .. }) {
@@ -223,7 +223,7 @@ pub(super) fn fixed(store: &PrototypeStore, wanted: &DualVar, out: &mut Vec<Sugg
             note.push_str(&format!("每秒输入 {}、返还 {}。", -input, output));
             if ports.producer.is_none() && ports.consumer.is_none() {
                 note.push_str("仅内部回流，不能提供净供给或消耗。");
-                out.push(Suggestion {
+                emit(Suggestion {
                     preset: preset(),
                     name: key.to_string(),
                     role: "return".into(),
@@ -232,12 +232,11 @@ pub(super) fn fixed(store: &PrototypeStore, wanted: &DualVar, out: &mut Vec<Sugg
                 continue;
             }
         }
-        ports.append(out, &key.to_string(), |_| (preset(), note.clone()));
+        ports.emit(emit, &key.to_string(), |_| (preset(), note.clone()));
     }
 }
 
-pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestion> {
-    let mut out = Vec::new();
+pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar, emit: &mut dyn FnMut(Suggestion)) {
     let game = catalog_game(store);
     let ctx = Context::new(store, &game);
     let fluid = match wanted {
@@ -345,12 +344,11 @@ pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestio
         } else {
             continue;
         };
-        ports.append(&mut out, id, |point| point.device(kind, entity));
+        ports.emit(emit, id, |point| point.device(kind, entity));
     }
     if let Some((name, range)) = fluid {
-        recipes(&ctx, name, range, &mut out);
+        recipes(&ctx, name, range, emit);
     }
-    out
 }
 
 fn pair<'a>(
@@ -463,7 +461,7 @@ fn boiler<'a>(
     }
 }
 
-fn recipes(ctx: &Context, name: &str, range: [Temperature; 2], out: &mut Vec<Suggestion>) {
+fn recipes(ctx: &Context, name: &str, range: [Temperature; 2], emit: &mut dyn FnMut(Suggestion)) {
     let missing = ctx
         .prototype
         .get(PrototypeGroup::Fluid, name)
@@ -510,7 +508,7 @@ fn recipes(ctx: &Context, name: &str, range: [Temperature; 2], out: &mut Vec<Sug
                 ports.record(false, path, Point::default());
             }
         }
-        ports.append(out, &record.name, |_| {
+        ports.emit(emit, &record.name, |_| {
             (
                 NewMechanic::new(Kind::Recipe).with(Field::Select(SelectionEdit::Recipe(
                     record.name.as_str().into(),

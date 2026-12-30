@@ -10,7 +10,7 @@ fn configured(selection: &str) -> MetatorioMcp {
         "quiet",
         "Quiet",
         "Return no suggestions",
-        Arc::new(|_, _| Ok(vec![])),
+        Arc::new(|_, _, _| Ok(())),
     ));
     let games = select_providers(app.try_finish(Games::assemble).unwrap(), selection).unwrap();
     with_games(games)
@@ -116,7 +116,7 @@ async fn explicit_only_plugins_are_discoverable_without_defaults_or_bundled_algo
         "empty",
         "Empty",
         "A deliberately empty answer",
-        Arc::new(|_, _| Ok(vec![])),
+        Arc::new(|_, _, _| Ok(())),
     ));
     app.provide::<Provider>(
         Provider::new::<metatorio_runtime::factorio::browse::Browser>(
@@ -275,13 +275,13 @@ async fn check_native_cancellation(mounted: bool) {
         "slow",
         "Slow",
         "Pause until canceled",
-        Arc::new(move |_, _| {
+        Arc::new(move |_, _, _| {
             started.notify_one();
             wait.lock()
                 .unwrap()
                 .recv_timeout(std::time::Duration::from_secs(15))
                 .map_err(|e| e.to_string())?;
-            Ok(Vec::new())
+            Ok(())
         }),
     ));
     let games = app.try_finish(Games::assemble).unwrap();

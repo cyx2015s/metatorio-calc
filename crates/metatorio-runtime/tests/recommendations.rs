@@ -49,20 +49,21 @@ fn an_independent_provider_can_run_on_the_original_project_without_a_catalog_fal
             "guide",
             "Guide",
             "Suggest an approved iron recipe",
-            Arc::new(|store, flow| {
+            Arc::new(|store, flow, emit| {
                 if flow != DualVar::Item("iron-plate".into())
                     || store.get(PrototypeGroup::Recipe, "smelt").is_none()
                 {
                     return Err("no approved recipe".into());
                 }
-                Ok(vec![Suggestion {
+                emit(Suggestion {
                     preset: metatorio_runtime::NewMechanic::new(MechanicKind::Recipe).with(
                         MechanicAction::Select(SelectionEdit::Recipe("smelt".into())),
                     ),
                     name: "smelt".into(),
                     role: "producer".into(),
                     note: Some("approved".into()),
-                }])
+                });
+                Ok(())
             }),
         )
         .preferred(),

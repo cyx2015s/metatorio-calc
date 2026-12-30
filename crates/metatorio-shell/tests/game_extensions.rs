@@ -335,12 +335,17 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
         "consumers",
         "Consumers only",
         "Filter catalog",
-        Arc::new(move |store, flow| {
+        Arc::new(move |store, flow, emit| {
             unlocked2();
-            let mut rows = metatorio_recommend::suggest_for_flow(store, flow);
-            assert!(rows.iter().any(|r| r.name == "stamp"));
-            rows.retain(|r| r.role == "consumer");
-            Ok(rows)
+            let mut saw_stamp = false;
+            metatorio_recommend::visit_for_flow(store, flow, &mut |row| {
+                saw_stamp |= row.name == "stamp";
+                if row.role == "consumer" {
+                    emit(row);
+                }
+            });
+            assert!(saw_stamp);
+            Ok(())
         }),
     ));
     let games = select_providers(

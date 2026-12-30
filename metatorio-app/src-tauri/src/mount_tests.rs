@@ -25,7 +25,7 @@ fn project_editor_and_mcp_keep_the_same_provider_and_prepare_once() {
         "catalog",
         "Custom catalog",
         "Disabled in this installation",
-        Arc::new(|_, _| Ok(Vec::new())),
+        Arc::new(|_, _, _| Ok(())),
     ));
     let prepared = calls.clone();
     app.provide::<Provider>(

@@ -36,30 +36,37 @@ pub fn install_provider(app: &mut ecs_app::App) {
             "catalog",
             "原型端口",
             "按原型端口和工作点净流量筛选目录候选，不判断工厂可达性",
-            std::sync::Arc::new(|store, flow| Ok(suggest_for_flow(store, flow))),
+            std::sync::Arc::new(|store, flow, emit| {
+                visit_for_flow(store, flow, emit);
+                Ok(())
+            }),
         )
         .preferred(),
     );
 }
 
-/// 生成编辑器的供需建议。自动规划按可达性、地点和配置独立枚举。
+/// 获取完整的供需建议列表。只需部分结果时可直接使用 [visit_for_flow]。
+pub fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Suggestion> {
+    let mut rows = Vec::new();
+    visit_for_flow(store, flow, &mut |row| rows.push(row));
+    rows
+}
+
+/// 按目录顺序逐条生成编辑器建议。自动规划按可达性、地点和配置独立枚举。
 ///
 /// 物品和流体按两侧端口分别收集，能量只列生产者。已知确切回流量的工作点
 /// 按净供需推荐，包含污染物。两侧相等时只报告回流，不能修复供给不足。
-pub fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Suggestion> {
-    let mut out = Vec::new();
-    let mut push_item = |kind, name: &str| {
-        out.push(Suggestion {
-            preset: NewMechanic::new(kind).with(Field::Select(SelectionEdit::Item(name.into()))),
-            name: name.to_string(),
-            role: "producer".into(),
-            note: None,
-        });
+pub fn visit_for_flow(store: &PrototypeStore, flow: DualVar, emit: &mut dyn FnMut(Suggestion)) {
+    let item = |kind, name: &str| Suggestion {
+        preset: NewMechanic::new(kind).with(Field::Select(SelectionEdit::Item(name.into()))),
+        name: name.to_string(),
+        role: "producer".into(),
+        note: None,
     };
     match flow {
-        DualVar::VirtualScience(ref name) => push_item(Kind::VirtualScience, name),
-        DualVar::Item(ref item) => out = item_suggestions(store, item),
-        DualVar::Fluid { .. } | DualVar::Electricity => out = ports::suggest(store, &flow),
+        DualVar::VirtualScience(ref name) => emit(item(Kind::VirtualScience, name)),
+        DualVar::Item(ref wanted) => item_suggestions(store, wanted, emit),
+        DualVar::Fluid { .. } | DualVar::Electricity => ports::suggest(store, &flow, emit),
         DualVar::ItemFuel { .. } | DualVar::ItemFuelSupply { .. } => {
             for record in store.group(PrototypeGroup::Item) {
                 // Supply rows have exact identities. Only a burner demand
@@ -69,7 +76,7 @@ pub fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Suggestion
                     .and_then(item_fuel_supply)
                     && (supply == flow || supply.supplies_burner(&flow))
                 {
-                    push_item(Kind::ItemFuel, &record.name);
+                    emit(item(Kind::ItemFuel, &record.name));
                 }
             }
         }
@@ -77,11 +84,14 @@ pub fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Suggestion
     }
     // Fixed points carry their own keys. Discover them independently of
     // which kinds of stock equipment the catalog knows how to assemble.
-    ports::fixed(store, &flow, &mut out);
-    out
+    ports::fixed(store, &flow, emit);
 }
 
-fn item_suggestions(store: &PrototypeStore, item: &IdWithQuality) -> Vec<Suggestion> {
+fn item_suggestions(
+    store: &PrototypeStore,
+    item: &IdWithQuality,
+    emit: &mut dyn FnMut(Suggestion),
+) {
     let mut game = catalog_game(store);
     game.max_quality = game.qualities.len().saturating_sub(1);
     let ctx = Context::new(store, &game);
@@ -90,7 +100,6 @@ fn item_suggestions(store: &PrototypeStore, item: &IdWithQuality) -> Vec<Suggest
         .iter()
         .position(|quality| quality == &item.quality);
     let target = item.id.as_str();
-    let mut out = Vec::new();
     for record in store.group(PrototypeGroup::Recipe) {
         let Some(recipe) = record.component::<RecipeComponent>() else {
             continue;
@@ -102,26 +111,30 @@ fn item_suggestions(store: &PrototypeStore, item: &IdWithQuality) -> Vec<Suggest
             Product::Item(p) if p.name == target && port.has_output() => Some(p),
             _ => None,
         });
-        out.extend(item_recipe(
+        if let Some(row) = item_recipe(
             &game.qualities,
             wanted,
             &record.name,
             "producer",
             products,
             |p, base, level| recipe_output_quality(&ctx, base, p, base) == level,
-        ));
+        ) {
+            emit(row);
+        }
         let ingredients = recipe.ingredients.iter().filter_map(|port| match port {
             Ingredient::Item(i) if i.name == target && i.amount > 0 => Some(i),
             _ => None,
         });
-        out.extend(item_recipe(
+        if let Some(row) = item_recipe(
             &game.qualities,
             wanted,
             &record.name,
             "consumer",
             ingredients,
             |i, base, level| recipe_ingredient_quality(&ctx, base, i) == level,
-        ));
+        ) {
+            emit(row);
+        }
     }
     for record in store.group(PrototypeGroup::Entity) {
         if record.component::<ResourceEntityComponent>().is_none() {
@@ -139,7 +152,7 @@ fn item_suggestions(store: &PrototypeStore, item: &IdWithQuality) -> Vec<Suggest
                 .iter()
                 .any(|p| matches!(p, Product::Item(i) if i.name == target) && p.has_output());
         if yields_item {
-            out.push(Suggestion {
+            emit(Suggestion {
                 preset: NewMechanic::new(Kind::Mining)
                     .with(Field::Select(SelectionEdit::Resource(record.name.clone()))),
                 name: record.name.clone(),
@@ -148,7 +161,6 @@ fn item_suggestions(store: &PrototypeStore, item: &IdWithQuality) -> Vec<Suggest
             });
         }
     }
-    out
 }
 
 // 同一物品可在同一侧出现多次。先试请求的等级，再按目录顺序找第一个匹配项。
@@ -233,6 +245,11 @@ mod tests {
             let flow = DualVar::Item(IdWithQuality::new("gear", wanted));
             let suggestions = suggest_for_flow(&store, flow.clone());
             assert_eq!(suggestions.len(), 8);
+            for pair in suggestions.chunks_exact(2) {
+                assert_eq!(pair[0].name, pair[1].name);
+                assert_eq!(pair[0].role, "producer");
+                assert_eq!(pair[1].role, "consumer");
+            }
             for name in ["plain", "shift", "limited", "multiple"] {
                 for role in ["producer", "consumer"] {
                     let actual = suggestions

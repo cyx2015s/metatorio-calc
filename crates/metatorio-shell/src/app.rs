@@ -1881,9 +1881,11 @@ pub async fn suggest(
         .select::<metatorio_runtime::suggestion::Recommendations>(provider)?
         .shared();
     let store = context_store_arc(state, context_id).await?;
-    tokio::task::spawn_blocking(move || provider(&store, flow))
-        .await
-        .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || {
+        metatorio_runtime::suggestion::Recommendations::collect(provider.as_ref(), &store, flow)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub use metatorio_runtime::suggestion::Suggestion;

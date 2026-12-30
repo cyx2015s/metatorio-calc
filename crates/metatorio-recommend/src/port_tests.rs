@@ -492,10 +492,13 @@ fn a_host_can_select_only_stocked_fuels_without_replacing_the_catalog() {
         "stock",
         "库存",
         "只推荐有现货的燃料",
-        Arc::new(|store, flow| {
-            let mut rows = suggest_for_flow(store, flow);
-            rows.retain(|row| row.name == "coal");
-            Ok(rows)
+        Arc::new(|store, flow, emit| {
+            visit_for_flow(store, flow, &mut |row| {
+                if row.name == "coal" {
+                    emit(row);
+                }
+            });
+            Ok(())
         }),
     ));
     let mut games = app.try_finish(Games::assemble).unwrap();
@@ -516,14 +519,15 @@ fn a_host_can_select_only_stocked_fuels_without_replacing_the_catalog() {
         )
         .unwrap();
     let stock = games.select::<Recommendations>(None).unwrap();
-    let rows = (stock.provider)(&store, flow.clone()).unwrap();
+    let rows = Recommendations::collect(stock.provider, &store, flow.clone()).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(
         rows[0].preset,
         NewMechanic::new(Kind::ItemFuel).with(Field::Select(SelectionEdit::Item("coal".into())))
     );
     let original = games.select::<Recommendations>(Some("catalog")).unwrap();
-    assert_eq!((original.provider)(&store, flow).unwrap().len(), 2);
+    let catalog = Recommendations::collect(original.provider, &store, flow).unwrap();
+    assert_eq!(catalog.len(), 2);
     games
         .set_preference("factorio", "recommend", Preference::Disabled)
         .unwrap();
@@ -617,7 +621,7 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
         }
     }
 
-    let mut app = ecs_app::App::new().add(factorio::install);
+    let mut app = ecs_app::App::new().add(factorio::install).add(install);
     app.provide::<Provider>(processes::provider(
         "screen",
         1,
@@ -638,19 +642,23 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
         |b| rt.catalog_passes().attach(b),
     )
     .unwrap();
-    let suggestions = suggest_for_flow(&store, DualVar::Item("die".into()));
-    assert_eq!(suggestions.len(), 3);
-    for (id, role) in [
+    let mut expected = [
         ("neutral", "return"),
         ("enrich", "producer"),
         ("exhaust", "consumer"),
-    ] {
-        let choice = pick(&suggestions, &format!("screen/{id}@1"), role).unwrap();
+    ]
+    .into_iter();
+    let catalog = rt.games().select::<Recommendations>(None).unwrap();
+    (catalog.provider)(&store, DualVar::Item("die".into()), &mut |choice| {
+        let (id, role) = expected.next().expect("unexpected extra mode");
+        assert_eq!(choice.name, format!("screen/{id}@1"));
+        assert_eq!(choice.role, role);
         assert!(
             matches!(choice.preset.fields.as_slice(), [Field::Select(SelectionEdit::Process(key))] if key.id==id)
         );
         assert!(choice.note.as_deref().unwrap().contains("返还"));
-    }
+    }).unwrap();
+    assert!(expected.next().is_none());
     assert!(
         suggest_for_flow(
             &store,

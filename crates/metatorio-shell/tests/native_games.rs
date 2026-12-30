@@ -359,7 +359,8 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
             "community",
             "Community",
             "Add operator notes to the catalog suggestions",
-            Arc::new(|store, flow| {
+            Arc::new(|store, flow, emit| {
+                // Validate the optional notes before publishing the answer.
                 let mut rows = suggest_for_flow(store, flow);
                 for row in &mut rows {
                     if let Some(id) = row.preset.fields.iter().find_map(|field| match field {
@@ -377,7 +378,8 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
                         });
                     }
                 }
-                Ok(rows)
+                rows.into_iter().for_each(emit);
+                Ok(())
             }),
         )
         .prepare(move |slots| {

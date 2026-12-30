@@ -6,13 +6,29 @@ use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeStore;
 use serde::Serialize;
 
+/// The provider emits suggestions in its chosen order. One preset may
+/// serve several roles. Discard any partial result if the provider fails.
 pub struct Recommendations;
 
 impl metatorio_games::Capability for Recommendations {
     const GAME: &'static str = crate::factorio::ID;
     const ID: &'static str = "recommend";
-    type Provider =
-        dyn Fn(&PrototypeStore, DualVar) -> Result<Vec<Suggestion>, String> + Send + Sync;
+    type Provider = dyn Fn(&PrototypeStore, DualVar, &mut dyn FnMut(Suggestion)) -> Result<(), String>
+        + Send
+        + Sync;
+}
+
+impl Recommendations {
+    /// Collect a complete ordered answer for callers that need every row.
+    pub fn collect(
+        provider: &<Self as metatorio_games::Capability>::Provider,
+        store: &PrototypeStore,
+        flow: DualVar,
+    ) -> Result<Vec<Suggestion>, String> {
+        let mut rows = Vec::new();
+        provider(store, flow, &mut |row| rows.push(row))?;
+        Ok(rows)
+    }
 }
 
 impl metatorio_games::Operation for Recommendations {
@@ -23,7 +39,7 @@ impl metatorio_games::Operation for Recommendations {
         recommend: metatorio_games::Selected<'a, Self>,
         flow: DualVar,
     ) -> Result<impl metatorio_games::Response + 'a, String> {
-        Ok(document.answer((recommend.provider)(document.store(), flow)?))
+        Ok(document.answer(Self::collect(recommend.provider, document.store(), flow)?))
     }
 }
 
@@ -45,7 +61,7 @@ pub struct Suggestion {
     /// scope and, for a universe, its site are supplied by the caller.
     pub preset: NewMechanic,
     pub name: String,
-    /// "producer" = 产出该流；"consumer" = 消耗该流（作为原料）。
+    /// 目录中 producer 产出该流，consumer 消耗该流，return 仅表示内部回流。
     pub role: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
