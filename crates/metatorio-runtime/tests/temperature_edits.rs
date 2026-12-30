@@ -1,5 +1,11 @@
 //! Editing contracts shared by the desktop and MCP dispatchers.
-use metatorio_core::{Context, DualVar, GameState, LocalActivity, expand::expand_components};
+#[path = "support/edit_project.rs"]
+mod edit_project;
+use edit_project::{F, P};
+use metatorio_core::{
+    Context, DualVar, Fuel, GameState, LocalActivity, LocatedMechanic, Location, ReactorMechanic,
+    expand::expand_components,
+};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::*;
 use metatorio_runtime::{
@@ -8,46 +14,42 @@ use metatorio_runtime::{
 };
 use serde_json::{Value, json};
 
+const U: UniverseId = UniverseId(4);
+const FACTORY: AnalysisScope = AnalysisScope::Factory(F);
+const UNIVERSE: AnalysisScope = AnalysisScope::Universe(U);
+
 fn runtime(mechanic: Value) -> Runtime {
-    Runtime::from_document(initial_document(mechanic)).unwrap()
+    let activity = serde_json::from_value(mechanic).unwrap();
+    Runtime::from_document(initial_document(activity)).unwrap()
 }
 
-fn initial_document(mechanic: Value) -> AppDocument {
-    serde_json::from_value(json!({
-        "projects": [{"id": 1, "context_id": "game",
-            "factories": [{"id": 2, "mechanics": [{"id": 3, "mechanic": mechanic}]}],
-            "universes": [{"id": 4, "mechanics": [
-                {"id": 5, "mechanic": {"type": "local", "location": {"kind":"space"}, "mechanic": mechanic}},
-                {"id": 6, "mechanic": {"type": "orbital-drop", "location": {"kind":"planet","name":"nauvis"}}}
-            ]}]
-        }]
-    })).unwrap()
+fn initial_document(activity: LocalActivity) -> AppDocument {
+    let rows = [([MechanicId(3), MechanicId(5)], activity)];
+    let mut project = edit_project::project("game", U, rows);
+    project.universes[0].mechanics.push(UniverseMechanicEntry {
+        id: MechanicId(6),
+        enabled: true,
+        mechanic: LocatedMechanic::Cargo(
+            Transport::OrbitalDrop.at(&Location::planet("nauvis"), Default::default()),
+        ),
+    });
+    AppDocument::from_projects(vec![project])
 }
 
 fn message(id: u64, action: MechanicAction) -> AppMessage {
-    let mechanic = MechanicId(id);
-    if id == 3 {
-        AppMessage::edit(
-            ProjectId(1),
-            FactoryId(2),
-            ScopeAction::Mechanic { mechanic, action },
-        )
-    } else {
-        AppMessage::edit(
-            ProjectId(1),
-            UniverseId(4),
-            ScopeAction::Mechanic { mechanic, action },
-        )
-    }
+    AppMessage::edit(
+        P,
+        if id == 3 { FACTORY } else { UNIVERSE },
+        ScopeAction::Mechanic {
+            mechanic: MechanicId(id),
+            action,
+        },
+    )
 }
 
 fn edit(id: u64, edit: TemperatureEdit) -> AppMessage {
     message(id, MechanicAction::SetTemperature(edit))
 }
-
-const P: ProjectId = ProjectId(1);
-const FACTORY: AnalysisScope = AnalysisScope::Factory(FactoryId(2));
-const UNIVERSE: AnalysisScope = AnalysisScope::Universe(UniverseId(4));
 
 fn local(scope: ReadScope<'_>) -> metatorio_core::mechanic::MechanicComponents<'_> {
     let ReadContent::Local(components) = scope.row(0).content else {
@@ -173,8 +175,7 @@ fn temperature_roles_match_independent_file_values_in_both_scopes() {
             if id == 3 {
                 project.factories[0].mechanics[0].mechanic = expected.clone();
             } else {
-                let metatorio_core::LocatedMechanic::Local(row) =
-                    &mut project.universes[0].mechanics[0].mechanic
+                let LocatedMechanic::Local(row) = &mut project.universes[0].mechanics[0].mechanic
                 else {
                     unreachable!()
                 };
@@ -411,9 +412,13 @@ fn reactor_store(burns: bool) -> PrototypeStore {
 }
 
 fn thermal_reactor_document() -> AppDocument {
-    initial_document(json!({
-        "type":"reactor","reactor":{"id":"r","quality":"normal"},
-        "neighbours":0,"fuel":{"kind":"fluid","fluid":"steam"}
+    initial_document(LocalActivity::reactor(ReactorMechanic {
+        reactor: "r".into(),
+        neighbours: Some(0),
+        fuel: Some(Fuel::Fluid {
+            fluid: "steam".into(),
+            temperature: None,
+        }),
     }))
 }
 
@@ -433,7 +438,7 @@ fn a_fluid_powered_reactor_uses_the_same_fuel_edit_in_actual_expansion() {
             .unwrap();
         let components = local(rt.state().read_scope(P, FACTORY).unwrap());
         assert_eq!(components.kind, MechanicKind::Reactor);
-        let ctx = Context::new(rt.context_store(ProjectId(1)).unwrap(), &game);
+        let ctx = Context::new(rt.context_store(P).unwrap(), &game);
         let result = expand_components([(0, components)], &ctx);
         let flow = &result.variables[0].flow;
         let input = DualVar::Fluid {
@@ -498,7 +503,7 @@ fn direct_thermal_fuel_requires_just_the_declared_fluid() {
             rt.dispatch(message(3, MechanicAction::SetFuel(None)))
                 .unwrap();
         }
-        let result = rt.solve_factory(ProjectId(1), FactoryId(2)).unwrap();
+        let result = rt.solve_factory(P, F).unwrap();
         match &result.status {
             SolveStatus::Solved { flows, .. } if feasible => {
                 let rate = flows.iter().find(|f| f.flow == input).unwrap().amount;

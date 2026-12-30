@@ -1,19 +1,21 @@
 //! Price uniqueness is a document invariant, including for non-GUI writers.
+#[path = "support/edit_project.rs"]
+mod edit_project;
+use edit_project::{F, P};
 use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
 use metatorio_runtime::*;
 use serde_json::json;
 
-const P: ProjectId = ProjectId(1);
-const F: FactoryId = FactoryId(2);
 const U: UniverseId = UniverseId(3);
 
 fn base() -> AppDocument {
-    serde_json::from_value(json!({"projects":[{"id":1,"context_id":"game",
-        "settings":{"all_accessible":true},
-        "factories":[{"id":2,"name":"factory","strict_source":true}],
-        "universes":[{"id":3,"name":"universe","strict_source":true}]
-    }]}))
-    .unwrap()
+    let mut project = edit_project::project("game", U, []);
+    project.settings.all_accessible = true;
+    project.factories[0].name = "factory".into();
+    project.factories[0].strict_source = true;
+    project.universes[0].name = "universe".into();
+    project.universes[0].strict_source = true;
+    AppDocument::from_projects(vec![project])
 }
 
 fn ordinary(action: ExternalInputAction) -> AppMessage {
@@ -62,6 +64,7 @@ fn assert_prices(state: &RuntimeState, expected: &state::read::ReadSnapshot) {
 #[test]
 fn duplicate_add_reuses_id_preserves_price_and_does_not_consume_an_id_or_history() {
     let mut state = RuntimeState::new(base()).unwrap();
+    assert!(state.import_notices(P).is_empty());
     let factory = state
         .dispatch(add(DualVar::Heat, 7.0))
         .unwrap()
@@ -178,12 +181,8 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
             },
         ))),
     ] {
-        assert!(
-            s.dispatch(collision)
-                .unwrap_err()
-                .to_string()
-                .contains("已有外供")
-        );
+        let diagnostic = Diagnostic::from(s.dispatch(collision).unwrap_err());
+        assert_eq!(diagnostic.code, "duplicate-external-price");
         assert!(after.is_current(&s));
         assert_prices(&s, &after);
     }
@@ -206,10 +205,12 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
                 },
             ))),
         ] {
-            let reason = s.dispatch(message).unwrap_err().to_string();
-            assert!(reason.contains("第 3"), "{reason}");
+            let diagnostic = Diagnostic::from(s.dispatch(message).unwrap_err());
+            // Positions are the only addresses available for uncommitted prices.
+            assert!(diagnostic.message.contains("第 3"), "{diagnostic}");
             if bad == 6.0 {
-                assert!(reason.contains("第 1") && reason.contains("冲突"));
+                assert_eq!(diagnostic.code, "duplicate-external-price");
+                assert!(diagnostic.message.contains("第 1"));
             }
             assert!(after.is_current(&s));
             assert_prices(&s, &after);
@@ -285,7 +286,18 @@ fn old_conflicting_prices_are_migrated_once_preserving_the_pre_migration_objecti
             {"id":offset+7,"flow":flow,"penalty":3.0}
         ]);
     }
-    let mut r = Runtime::from_document(serde_json::from_value(doc).unwrap()).unwrap();
+    let current: AppDocument = serde_json::from_value(doc.clone()).unwrap();
+    doc["schema_version"] = json!(2);
+    let legacy: AppDocument = serde_json::from_value(doc).unwrap();
+    assert!(!current.origin.is_legacy() && legacy.origin.is_legacy());
+    for source in [legacy, current] {
+        assert_merged_prices(source);
+    }
+}
+
+#[cfg(feature = "highs")]
+fn assert_merged_prices(source: AppDocument) {
+    let mut r = Runtime::from_document(source).unwrap();
     r.install_context(
         "game".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
@@ -382,9 +394,15 @@ fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
         .into_iter()
         .zip(repaired)
     {
+        let before = state.checkpoint();
+        let diagnostic = Diagnostic::from(state.dispatch(msg).unwrap_err());
+        assert_eq!(diagnostic.code, "duplicate-external-price");
+        // The displayed address must still lead to the repaired row.
         assert!(
-            matches!(state.dispatch(msg), Err(RuntimeError::InvalidValue(s)) if s.contains(&format!("#{}", id.0)))
+            diagnostic.message.contains(&format!("#{}", id.0)),
+            "{diagnostic}"
         );
+        assert_eq!(state.checkpoint(), before);
     }
     for msg in [local(DualVar::Electricity), remote(DualVar::Electricity)] {
         let result = state.dispatch(msg).unwrap();

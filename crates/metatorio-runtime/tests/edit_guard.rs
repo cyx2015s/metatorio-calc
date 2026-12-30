@@ -1,5 +1,9 @@
 //! A guard is sampled with the displayed values, never at the end of a
 //! dialog, network round trip or catalog request.
+#[path = "support/edit_project.rs"]
+mod edit_project;
+use edit_project::P;
+use metatorio_core::{BoilerMechanic, LocalActivity};
 use metatorio_runtime::*;
 use metatorio_runtime::{
     analysis::AnalysisScope,
@@ -7,21 +11,32 @@ use metatorio_runtime::{
 };
 use serde_json::json;
 
-const P: ProjectId = ProjectId(1);
 const FACTORY: AnalysisScope = AnalysisScope::Factory(FactoryId(2));
 const UNIVERSE: AnalysisScope = AnalysisScope::Universe(UniverseId(6));
 
 fn document() -> AppDocument {
-    serde_json::from_value(json!({"projects":[
-            {"id":1,"context_id":"A","factories":[{"id":2,"mechanics":[
-                {"id":3,"enabled":true,"mechanic":{"type":"boiler"}},
-                {"id":4,"enabled":true,"mechanic":{"type":"boiler"}}
-            ]}, {"id":5}], "universes":[{"id":6,"mechanics":[
-                {"id":7,"enabled":true,"mechanic":{"type":"local","location":{"kind":"space"},
-                    "mechanic":{"type":"boiler"}}}]}]},
-            {"id":8,"factories":[{"id":9}]}
-    ]}))
-    .unwrap()
+    let boiler = LocalActivity::boiler(BoilerMechanic::default());
+    let mut first = edit_project::project(
+        "A",
+        UniverseId(6),
+        [([MechanicId(3), MechanicId(7)], boiler.clone())],
+    );
+    first.factories[0].mechanics.push(MechanicEntry {
+        id: MechanicId(4),
+        enabled: true,
+        mechanic: boiler,
+    });
+    let empty = |id| FactoryDocument {
+        id: FactoryId(id),
+        ..Default::default()
+    };
+    first.factories.push(empty(5));
+    let second = ProjectDocument {
+        id: ProjectId(8),
+        factories: vec![empty(9)],
+        ..Default::default()
+    };
+    AppDocument::from_projects(vec![first, second])
 }
 
 fn fixture() -> Runtime {
@@ -616,8 +631,10 @@ fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor
         .unwrap()
         .publish(&mut r, original.clone())
         .unwrap();
-    let changed =
-        serde_json::from_value(json!({"type":"boiler","output_temperature":500})).unwrap();
+    let changed = LocalActivity::boiler(BoilerMechanic {
+        output_temperature: Some(500.into()),
+        ..Default::default()
+    });
     let guard = r.edit_guard(P).unwrap();
     let before = r.state().read_snapshot();
     let survivor = before.scope(P, FACTORY).unwrap().row_entity(0).unwrap();

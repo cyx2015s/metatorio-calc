@@ -1,14 +1,17 @@
 //! A suggested production row must be a single structural edit, including
 //! machine selection and any change to the implicit quality ceiling.
+#[path = "support/edit_project.rs"]
+mod edit_project;
+use edit_project::P;
 use metatorio_core::{IdWithQuality, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{analysis::AnalysisScope, *};
 use serde_json::json;
 
-const P: ProjectId = ProjectId(1);
-const F: AnalysisScope = AnalysisScope::Factory(FactoryId(2));
-const U: AnalysisScope = AnalysisScope::Universe(UniverseId(3));
+const UNIVERSE: UniverseId = UniverseId(3);
+const F: AnalysisScope = AnalysisScope::Factory(edit_project::F);
+const U: AnalysisScope = AnalysisScope::Universe(UNIVERSE);
 
 fn catalog() -> PrototypeStore {
     PrototypeStore::load(&json!({
@@ -26,13 +29,9 @@ fn catalog() -> PrototypeStore {
 }
 
 fn runtime() -> Runtime {
-    let doc = serde_json::from_value(json!({"projects":[{
-        "id":P,"context_id":"catalog",
-        "planning":{"machine_preferences":[{"id":"first","quality":"normal"}]},
-        "factories":[{"id":2}],"universes":[{"id":3}]
-    }]}))
-    .unwrap();
-    let mut rt = Runtime::from_document(doc).unwrap();
+    let mut project = edit_project::project("catalog", UNIVERSE, []);
+    project.planning.machine_preferences = vec!["first".into()];
+    let mut rt = Runtime::from_document(AppDocument::from_projects(vec![project])).unwrap();
     rt.install_context("catalog".into(), catalog()).unwrap();
     rt
 }

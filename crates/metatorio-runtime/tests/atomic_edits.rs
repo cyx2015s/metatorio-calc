@@ -1,6 +1,12 @@
 //! These invariants must hold immediately in the published runtime, before
 //! a host can persist, solve, broadcast, or receive another edit.
-use metatorio_core::{DualVar, IdWithQuality, mechanic::MechanicComponents};
+#[path = "support/edit_project.rs"]
+mod edit_project;
+use edit_project::{F, P};
+use metatorio_core::{
+    DualVar, IdWithQuality, LocalActivity, ModuleConfig, RecipeMechanic,
+    mechanic::MechanicComponents,
+};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::*;
@@ -11,25 +17,28 @@ use metatorio_runtime::{
 };
 use serde_json::json;
 
-const P: ProjectId = ProjectId(1);
-const F: FactoryId = FactoryId(2);
 const U: UniverseId = UniverseId(3);
+const ROWS: [MechanicId; 2] = [MechanicId(4), MechanicId(5)];
 
 fn runtime() -> Runtime {
     with_preference("normal")
 }
 
 fn with_preference(quality: &str) -> Runtime {
-    let row = json!({"type":"recipe","recipe":{"id":"gear","quality":"normal"},
-        "machine":{"id":"basic","quality":"normal"},
-        "module_config":{"modules":[{"id":"speed","quality":"normal"},{"id":"speed","quality":"normal"}]}});
-    let doc=serde_json::from_value(json!({"projects":[{"id":1,"context_id":"game",
-        "planning":{"machine_preferences":[{"id":"preferred","quality":quality}]},
-        "settings":{"all_accessible":false,"quality_limit":"normal"},
-        "factories":[{"id":2,"mechanics":[{"id":4,"mechanic":row}]}],
-        "universes":[{"id":3,"mechanics":[{"id":5,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":row}}]}]
-    }]})).unwrap();
-    let mut r = Runtime::from_document(doc).unwrap();
+    let row = LocalActivity::recipe(RecipeMechanic {
+        recipe: "gear".into(),
+        machine: "basic".into(),
+        module_config: ModuleConfig {
+            modules: vec!["speed".into(); 2],
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let mut project = edit_project::project("game", U, [(ROWS, row)]);
+    project.planning.machine_preferences = vec![IdWithQuality::new("preferred", quality)];
+    project.settings.all_accessible = false;
+    project.settings.quality_limit = Some("normal".into());
+    let mut r = Runtime::from_document(AppDocument::from_projects(vec![project])).unwrap();
     let machine = |category, speed, slots| {
         json!({"crafting_categories":[category],"crafting_speed":speed,"module_slots":slots,
         "energy_usage":"100W","energy_source":{"type":"electric"},"collision_box":[[0,0],[1,1]]})
@@ -51,25 +60,14 @@ fn with_preference(quality: &str) -> Runtime {
 }
 
 fn edit(universe: bool, action: MechanicAction) -> AppMessage {
-    if universe {
-        AppMessage::edit(
-            P,
-            U,
-            ScopeAction::Mechanic {
-                mechanic: MechanicId(5),
-                action,
-            },
-        )
-    } else {
-        AppMessage::edit(
-            P,
-            F,
-            ScopeAction::Mechanic {
-                mechanic: MechanicId(4),
-                action,
-            },
-        )
-    }
+    AppMessage::edit(
+        P,
+        scope(universe),
+        ScopeAction::Mechanic {
+            mechanic: if universe { ROWS[1] } else { ROWS[0] },
+            action,
+        },
+    )
 }
 
 fn scope(universe: bool) -> AnalysisScope {
