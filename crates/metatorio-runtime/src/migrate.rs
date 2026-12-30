@@ -155,7 +155,10 @@ pub fn migrate_old_project_with_notices(
                 .map_err(|e| format!("旧版规划设置 {}：{e}", field.key().name()))?,
         );
     }
-    let project: crate::ProjectDocument = serde_json::from_value(json!({
+    // Some flow variants already use the current representation and pass
+    // through dualvar_of unchanged. Check their fields with the destination
+    // decoder, after the legacy reader has handled retired fields and defaults.
+    let project: crate::ProjectDocument = metatorio_json::reject_unknown(json!({
             "id": 1,
             "name": name,
             "settings": settings,
@@ -797,13 +800,14 @@ mod tests {
         assert_eq!(local.settings.major_quality, "normal");
         assert_eq!(local.planning.alternative_count, Some(4));
         assert!(local.planning.enumerate_modules.is_empty());
+        // Notices belong to the legacy input. Saving the converted values
+        // writes a current document that must not request migration again.
+        assert!(app.origin.is_legacy());
         let encoded = serde_json::to_string(&app).unwrap();
-        assert_eq!(
-            crate::ProjectImport::parse(&encoded)
-                .unwrap()
-                .into_document()
-                .unwrap(),
-            app
-        );
+        let reopened = crate::ProjectImport::parse(&encoded)
+            .unwrap()
+            .into_document()
+            .unwrap();
+        assert_eq!(reopened, crate::AppDocument::from_projects(app.projects));
     }
 }

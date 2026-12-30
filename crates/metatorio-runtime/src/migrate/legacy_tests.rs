@@ -68,6 +68,81 @@ fn unknown_or_malformed_legacy_constraints_never_commit_a_partial_project() {
 }
 
 #[test]
+fn legacy_passthrough_flows_keep_known_fields_and_reject_unread_constraints() {
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("old.metatorio");
+    let saved = dir.path().join("converted.metatorio");
+    let legacy = json!({"proj":{}, "factories":[{}, {
+        "target":[[{"HeatAt":{"temperature":200}},1]],
+        "external":[[{"ItemFuelSupply":{"category":["chemical"]}},3]],
+        "target_group":[{"coefficients":[[{"HeatAt":{"temperature":200}},4]]}],
+        "solution":[{},0], "total_flow":{},
+        "mechanics":[{"type":"factorio:item-launch","instances":[{"weight_mode":true}]}]
+    }]});
+    let raw = legacy.to_string();
+    fs::write(&source, &raw).unwrap();
+    let mut rt = Runtime::new();
+    rt.load_document_file(&source).unwrap();
+    let id = rt.state().project_rows().next().unwrap().id();
+    let imported = rt.document_for_save(id).unwrap();
+    let f = &imported.projects[0].factories[1];
+    assert_eq!(f.targets[0].flow, DualVar::heat_at(200.));
+    assert_eq!(
+        f.target_expressions[0].terms[0].flow,
+        DualVar::heat_at(200.)
+    );
+    assert_eq!(
+        f.external_inputs[0].flow,
+        DualVar::ItemFuelSupply {
+            category: vec!["chemical".into()],
+            has_burnt_result: false,
+        }
+    );
+    rt.save_document_file(id, &saved).unwrap();
+    assert_eq!(fs::read_to_string(&source).unwrap(), raw);
+    let mut reopened = Runtime::new();
+    reopened.load_document_file(&saved).unwrap();
+    assert_eq!(reopened.document_for_save(id).unwrap(), imported);
+
+    let current: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    let invalid = dir.path().join("invalid.metatorio");
+    let before = rt.state().checkpoint();
+    for (doc, path) in [
+        (&legacy, "/factories/1/target/0/0/HeatAt"),
+        (&legacy, "/factories/1/external/0/0/ItemFuelSupply"),
+        (
+            &legacy,
+            "/factories/1/target_group/0/coefficients/0/0/HeatAt",
+        ),
+        (&current, "/projects/0/factories/1/targets/0/flow/HeatAt"),
+        (
+            &current,
+            "/projects/0/factories/1/external_inputs/0/flow/ItemFuelSupply",
+        ),
+        (
+            &current,
+            "/projects/0/factories/1/target_expressions/0/terms/0/flow/HeatAt",
+        ),
+    ] {
+        let mut bad = doc.clone();
+        bad.pointer_mut(path).unwrap()["station"] = json!("north");
+        let raw = bad.to_string();
+        fs::write(&invalid, &raw).unwrap();
+        for result in [
+            rt.load_document_file(&invalid),
+            rt.import_document_value(bad),
+        ] {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("station"), "{path}: {error}");
+            assert_eq!(rt.state().checkpoint(), before);
+            assert_eq!(fs::read_to_string(&invalid).unwrap(), raw);
+        }
+    }
+}
+
+#[test]
 fn legacy_references_cannot_discard_a_supplied_name_or_quality() {
     let mut rt = Runtime::new();
     read(
