@@ -8,7 +8,8 @@ fn solved_layout_uses_the_selected_table_access_and_surface() {
         "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1}},
         "planet":{"ice":{"entities_require_heating":true,"solar_power_in_space":250,
             "surface_properties":{"solar-power":25}}},
-        "surface":{"orbit":{}}
+        "surface":{"orbit":{}},
+        "space-platform-starter-pack":{"kit":{"surface":"orbit"}}
     }))
     .unwrap();
     for surface in [None, Some("orbit")] {

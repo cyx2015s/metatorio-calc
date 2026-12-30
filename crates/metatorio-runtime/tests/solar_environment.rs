@@ -18,6 +18,7 @@ fn fixture() -> PrototypeStore {
             "defaults":{}
         },
         "space-location":{"deep":{"solar_power_in_space":50}},
+        "space-platform-starter-pack":{"kit":{"surface":"custom-orbit"}},
         "surface":{"custom-orbit":{"surface_properties":{"solar-power":999,"day-night-cycle":12345,"glow":30}}},
         "surface-property":{"solar-power":{"default_value":50},"day-night-cycle":{"default_value":3600},"glow":{"default_value":10}},
         "solar-panel":{
@@ -69,6 +70,43 @@ fn orbit_uses_location_percentage_and_does_not_require_storage() {
             near(expansion.variables[0].flow[&DualVar::Electricity], power);
             near(expansion.variables[0].cost, 9.0);
         }
+    }
+}
+
+#[test]
+fn a_surface_override_is_not_a_platform_and_a_platform_need_not_use_the_builtin_name() {
+    use metatorio_core::planet::{BuildSite, implicit_source_flows};
+    let store = PrototypeStore::load(&json!({
+        "planet":{"ice":{"entities_require_heating":true, "solar_power_in_space":300,
+            "map_gen_settings":{"autoplace_controls":{"rocks":{}}}}},
+        "resource":{"ore":{"autoplace":{"control":"rocks"},"minable":{"result":"rock","mining_time":1}}},
+        "item":{"rock":{}},
+        "surface":{
+            "orbit":{"surface_properties":{"solar-power":20,"day-night-cycle":10800}},
+            "plain":{"surface_properties":{"solar-power":20,"day-night-cycle":10800}}
+        },
+        "space-platform-starter-pack":{"custom":{"surface":"plain","tiles":[{"tile":"plating","position":[0,0]}]}},
+        "tile":{"plating":{},"empty-space":{}}
+    })).unwrap();
+    // Deliberately misleading names and identical property maps.
+    let ground = game(&store, "ice", Some("orbit"));
+    assert!(ground.entities_require_heating);
+    assert!(!ground.solar_continuous_daylight);
+    near(ground.solar_power_multiplier, 0.2);
+    near(ground.day_night_cycle, 10_800.);
+    let space = game(&store, "ice", Some("plain"));
+    assert!(!space.entities_require_heating);
+    assert!(space.solar_continuous_daylight);
+    near(space.solar_power_multiplier, 3.);
+    let ore = DualVar::Entity("ore".into());
+    for (name, platform) in [("orbit", false), ("plain", true)] {
+        let site = BuildSite::new(&store, Some("ice"), Some(name), false);
+        assert_eq!(site.allows_ground(), !platform);
+        assert_eq!(site.permits_tile("plating"), platform);
+        assert_eq!(
+            implicit_source_flows(&store, "ice", Some(name)).contains_key(&ore),
+            !platform
+        );
     }
 }
 

@@ -75,7 +75,7 @@ pub(crate) struct VarOrigin {
 pub(crate) fn environment_for(location: &Location) -> (Option<&str>, Option<&str>) {
     match location {
         Location::Planet(name) => (Some(name.as_str()), None),
-        Location::Space => (None, Some("space-platform")),
+        Location::Space => (None, Some(crate::planet::DEFAULT_PLATFORM)),
     }
 }
 

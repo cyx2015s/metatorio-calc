@@ -19,14 +19,41 @@ use crate::dual_var::DualVar;
 use crate::id::{IdWithQuality, NORMAL_QUALITY};
 use crate::prim_var::Flow;
 
-/// Heating is a property of the physical environment. A planning
-/// preference that relaxes placement cannot turn it off.
+/// The built-in platform can be selected even in a partial catalog. Mods
+/// can declare further platform surfaces in their starter packs. A surface
+/// property override on a planet does not itself move a factory into orbit.
+pub const DEFAULT_PLATFORM: &str = "space-platform";
+
+fn platforms(
+    store: &PrototypeStore,
+) -> impl Iterator<Item = (&str, &metatorio_data::SpacePlatformStarterPackComponent)> {
+    store
+        .query::<metatorio_data::SpacePlatformStarterPackComponent>()
+        .filter(|(r, _)| r.group == PrototypeGroup::Item)
+        .map(|(_, pack)| (pack.surface.as_deref().unwrap_or(DEFAULT_PLATFORM), pack))
+}
+
+pub(crate) fn platform_surfaces(store: &PrototypeStore) -> std::collections::BTreeSet<&str> {
+    std::iter::once(DEFAULT_PLATFORM)
+        .chain(platforms(store).map(|(surface, _)| surface))
+        .collect()
+}
+
+/// Low gravity, the spelling of a surface and continuous sunlight are
+/// independent of whether this site has platform tiles and orbital inputs.
+pub fn is_space_platform(store: &PrototypeStore, surface: Option<&str>) -> bool {
+    surface
+        .is_some_and(|name| name == DEFAULT_PLATFORM || platforms(store).any(|(id, _)| name == id))
+}
+
+/// Heating is a physical constraint. Relaxing placement rules cannot
+/// switch it off, and a custom ground surface retains the planet's flag.
 pub fn requires_heating(
     store: &PrototypeStore,
     planet: Option<&str>,
     surface: Option<&str>,
 ) -> bool {
-    surface.is_none()
+    !is_space_platform(store, surface)
         && planet
             .and_then(|name| store.get(PrototypeGroup::Planet, name))
             .and_then(|record| record.component::<PlanetComponent>())
@@ -35,16 +62,11 @@ pub fn requires_heating(
 
 /// 地面使用资源实体；太空平台仅使用当前地点轨道可采集的星块物品。
 pub fn implicit_source_flows(store: &PrototypeStore, planet: &str, surface: Option<&str>) -> Flow {
-    if is_space_platform(surface) {
+    if is_space_platform(store, surface) {
         orbit_asteroid_flows(store, planet)
     } else {
         planet_autoplaced_flows(store, planet)
     }
-}
-
-/// 地表原型名判定；低重力/真空的普通星球仍有自己的地面资源。
-pub fn is_space_platform(surface: Option<&str>) -> bool {
-    surface == Some("space-platform")
 }
 
 /// 从轨道生成表追踪死亡碎裂链，只将 asteroid-chunk 的物品产物视为免费来源。
@@ -165,7 +187,7 @@ impl<'s> BuildSite<'s> {
             } else {
                 surface_properties_of(store, planet, surface)
             },
-            is_platform: is_space_platform(surface),
+            is_platform: is_space_platform(store, surface),
             available_tiles,
             tiles,
         }
@@ -347,15 +369,11 @@ pub fn surface_available_tiles(
     planet: Option<&str>,
     surface: Option<&str>,
 ) -> HashSet<String> {
-    use metatorio_data::SpacePlatformStarterPackComponent;
-
-    let mut tiles = if is_space_platform(surface) {
+    let mut tiles = if is_space_platform(store, surface) {
         // 平台的背景地格由游戏固定为 empty-space；启动包另行铺设初始平台。
         let mut initial = HashSet::from([PLATFORM_BACKGROUND.to_owned()]);
-        for record in store.group(PrototypeGroup::Item) {
-            if let Some(pack) = record.component::<SpacePlatformStarterPackComponent>()
-                && Some(pack.surface.as_deref().unwrap_or("space-platform")) == surface
-            {
+        for (name, pack) in platforms(store) {
+            if Some(name) == surface {
                 initial.extend(pack.tiles.iter().map(|tile| tile.tile.clone()));
             }
         }
@@ -438,7 +456,10 @@ pub fn planet_autoplaced_flows(store: &PrototypeStore, planet: &str) -> Flow {
     // 资源实体：只有 resource 类视为无限（树/岩石等自动放置实体即使可挖掘
     // 也不免费）；供给实体流（采矿机制消耗），须可挖掘才有效。
     for record in store.group(PrototypeGroup::Entity) {
-        if record.type_ != "resource" {
+        if record
+            .component::<metatorio_data::ResourceEntityComponent>()
+            .is_none()
+        {
             continue;
         }
         if !autoplaced(record) {
@@ -526,15 +547,6 @@ pub fn seed_available_on_planet(
         None => true,
         Some(planet) => seed.default_import_location == planet,
     }
-}
-
-/// 便捷：以 (planet, surface) 一次性取表面属性（供调用方过滤枚举）。
-pub fn current_surface_properties(
-    store: &PrototypeStore,
-    planet: Option<&str>,
-    surface: Option<&str>,
-) -> Option<BTreeMap<String, f64>> {
-    surface_properties_of(store, planet, surface)
 }
 
 #[cfg(test)]

@@ -16,7 +16,6 @@
 
   let {
     project,
-    factory,
     entries,
     visibleMechanics,
     filterActive,
@@ -203,7 +202,6 @@
       <MechanicCard
         {entry}
         {project}
-        {factory}
         {actions}
         {onTraceFlow}
         {onRevealInNetwork}

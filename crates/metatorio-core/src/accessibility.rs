@@ -451,14 +451,19 @@ fn build_resource_planets(store: &PrototypeStore) -> HashMap<Accessible, Vec<Str
 /// ground tiles on the planet below. Only build this for devices with a
 /// placement restriction, once during construction of the shared graph.
 struct Sites<'s> {
-    platform: crate::planet::BuildSite<'s>,
+    platforms: Vec<crate::planet::BuildSite<'s>>,
     locations: Vec<(Accessible, Option<crate::planet::BuildSite<'s>>)>,
 }
 
 impl<'s> Sites<'s> {
     fn new(store: &'s PrototypeStore) -> Self {
         use crate::planet::BuildSite;
-        let platform = BuildSite::new(store, None, Some("space-platform"), false);
+        // Do not union the tiles of distinct platforms. The operating
+        // point must fit *one* surface, including all of its placement rules.
+        let platforms = crate::planet::platform_surfaces(store)
+            .into_iter()
+            .map(|name| BuildSite::new(store, None, Some(name), false))
+            .collect();
         let mut locations = vec![];
         for p in store.group(PrototypeGroup::Planet) {
             locations.push((
@@ -470,7 +475,7 @@ impl<'s> Sites<'s> {
             locations.push((space_node(store, &site.name), None));
         }
         Self {
-            platform,
+            platforms,
             locations,
         }
     }
@@ -479,7 +484,7 @@ impl<'s> Sites<'s> {
         let supports = |site: &crate::planet::BuildSite| {
             tile.is_none_or(|t| site.permits_tile(t)) && site.allows(machine)
         };
-        let orbit = supports(&self.platform);
+        let orbit = self.platforms.iter().any(supports);
         Requirement::Sites(
             self.locations
                 .iter()

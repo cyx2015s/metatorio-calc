@@ -11,6 +11,7 @@ fn fixture() -> PrototypeStore {
             "warm":{"entities_require_heating":false}, "default":{}
         },
         "space-location":{"deep":{}},
+        "space-platform-starter-pack":{"kit":{"surface":"custom-orbit"}},
         "quality":{"normal":{"level":0,"order":"a","next":"rare"},"rare":{"level":2,"order":"b"}},
         "item":{
             "ore":{}, "product":{},

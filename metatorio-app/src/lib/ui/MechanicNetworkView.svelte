@@ -947,7 +947,7 @@
             {/each}
           </div>
         {/if}
-        {#if editing}<div class="edit-card"><MechanicEditor entry={editing} {project} {factory} {actions} solution={solutions.get(editing.id) ?? (solved ? {amount: 0, cost: 0} : null)} /></div>{/if}
+        {#if editing}<div class="edit-card"><MechanicEditor entry={editing} {project} {actions} solution={solutions.get(editing.id) ?? (solved ? {amount: 0, cost: 0} : null)} /></div>{/if}
         {#if neighbours.length}<details class="neighbours"><summary>相邻对象（{neighbours.length}）</summary><div class="node-options">{#each neighbours as node (node.id)}<button type="button" class="btn" onclick={() => choose(node.id)}>{#if node.location}<LocationIcon location={node.location} size={18}/>{/if}{node.label.replaceAll('\n', ' · ')}</button>{/each}</div></details>{/if}
       {:else if selectedEdge}
         <p class="details-meta">{edgeDescription(selectedEdge)}</p>

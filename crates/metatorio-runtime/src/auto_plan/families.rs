@@ -342,12 +342,12 @@ pub(crate) fn visit_families<'a>(
         if metatorio_tasks::check_cancelled().is_err() {
             return Ok(skipped);
         }
-        if record.type_ != "resource" || !environment.site.allows(record) {
-            continue;
-        }
         let Some(resource) = record.component::<ResourceEntityComponent>() else {
             continue;
         };
+        if !environment.site.allows(record) {
+            continue;
+        }
         let drill = |id: IdWithQuality| {
             let machine = store.entity(&id.id)?.component::<MiningDrillComponent>()?;
             Some(family(

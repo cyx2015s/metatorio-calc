@@ -27,16 +27,13 @@
     entry,
     solution = null,
     project,
-    factory,
     actions,
     onInteractionChange,
     onRevealInNetwork,
   }: {
     entry: MechanicEntry;
     solution?: { amount: number; cost: number } | null;
-    /** 当前项目/工厂作用域（用于太阳能配平等环境计算）。 */
     project: number;
-    factory: number;
     actions: MechanicActions;
     onInteractionChange?: (active: boolean) => void;
     onRevealInNetwork?: (mechanicId: number) => void;
@@ -103,12 +100,9 @@
   const chosenSilo = $derived(typeof launch === "object" ? launch.silo : null);
   const siloLabel = (name: string) => runtime.localizedName("entity", name) || name;
   const launchLabel = $derived(chosenSilo ? siloLabel(chosenSilo) : launch === "weight" ? "按重量" : "按槽位");
-  let solarOrbit = $derived(
-    !!entry.mechanic.accumulator &&
-      (entry.location ? entry.location.kind === "space" :
-        runtime.document?.projects.find(p => p.id === project)?.factories.find(f => f.id === factory)?.settings.surface != null),
-  );
-  let solarContinuous = $derived(solarOrbit || !!solarBalanceInfo?.continuous_daylight);
+  // Only a resolved operating point can make the cell slot dormant.
+  // A selected surface may be a ground override. Keep drafts editable.
+  const solarContinuous = $derived(!!solarBalanceInfo?.continuous_daylight);
 
   const primary = $derived(mechanicPrimary(entry.mechanic, runtime.processes));
   const primaryName = $derived(primary.name);
