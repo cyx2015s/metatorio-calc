@@ -7,7 +7,10 @@
 use crate::balance::BalanceModel;
 use crate::ports::{Port, Ports};
 use metatorio_solver::lp_model::ResolutionError;
-use metatorio_solver::master::{Restricted, RowOptions, RowUnits};
+use metatorio_solver::master::{
+    Coverage, DriveError, Phase, Point, Progress, Restricted, RowOptions, RowUnits, Trial,
+    price_until_complete,
+};
 use metatorio_solver::matrix::{Bounds, RowId};
 use metatorio_solver::{AIndexMap, AIndexSet, CompensatedSum, IndexKey, Sparse as Flow};
 
@@ -130,6 +133,34 @@ where
     /// 各物品/流对应的 Phase I（Farkas）有效影子价格。
     pub effective_duals: AIndexMap<I, f64>,
     pub side_duals: Vec<f64>,
+}
+
+/// Material and side prices refer to the very same basis. A repair does not
+/// supply usable production quantities.
+pub struct PriceRound<I, F> {
+    pub material: Flow<I>,
+    pub side: Vec<f64>,
+    pub state: PricingState<F>,
+}
+
+pub enum PricingState<F> {
+    Feasibility {
+        violation: f64,
+    },
+    Cost {
+        cost: f64,
+        primal: Flow<F>,
+        nonzero_cols: usize,
+    },
+}
+
+impl<I, F> PriceRound<I, F> {
+    pub fn phase(&self) -> Phase {
+        match &self.state {
+            PricingState::Feasibility { .. } => Phase::Feasibility,
+            PricingState::Cost { .. } => Phase::Cost,
+        }
+    }
 }
 
 // A surplus-only row may be omitted *only* if it can never restrict any
@@ -578,23 +609,12 @@ where
             Err(ResolutionError::Unbounded) => return Ok(MasterSolveState::Unbounded),
             Err(e) => return Err(e),
         };
-        let first_flow = self.num_cols() - self.flow_ids.len();
-        if sparse && self.ports.strict_sink {
-            self.repair_ids.extend(
-                self.flow_ids
-                    .iter()
-                    .zip(&point.reduced_costs()[first_flow..])
-                    .filter(|(_, rc)| rc.abs() <= 1e-7)
-                    .map(|(id, _)| id.clone()),
-            );
-        }
-        let primal_flows = self
-            .flow_ids
-            .iter()
-            .zip(&point.primal()[first_flow..])
-            .filter(|&(_, &value)| !sparse || value != 0.0)
-            .map(|(id, &value)| (id.clone(), value))
-            .collect();
+        let primal_flows = Self::read_flows(
+            &self.flow_ids,
+            &point,
+            sparse,
+            (sparse && self.ports.strict_sink).then_some(&mut self.repair_ids),
+        );
         let prices = point.prices().as_slice();
         Ok(MasterSolveState::Optimal {
             cost: point.cost,
@@ -605,6 +625,89 @@ where
             nonzero_cols: point.primal().iter().filter(|&&x| x != 0.).count(),
             num_rows: self.num_rows(),
         })
+    }
+
+    /// Price optional production and logistics columns, including any newly
+    /// discovered material balances. The callback can read but cannot
+    /// consume the solution on which the completeness claim depends.
+    /// Re-enter after a change of units to reprice every remaining candidate.
+    ///
+    /// ```compile_fail,E0596
+    /// use metatorio_production::column_gen::{HighsColumnGenMaster, PricingState};
+    /// use metatorio_solver::{Error, master::Coverage};
+    /// fn observe(master: &mut HighsColumnGenMaster<usize, usize>) {
+    ///     let _ = master.generate_sparse(|_, round, _| -> Result<Coverage, Error> {
+    ///         if let PricingState::Cost { primal, .. } = &mut round.state {
+    ///             let _ = std::mem::take(primal);
+    ///         }
+    ///         Ok(Coverage::NoImprovement)
+    ///     });
+    /// }
+    /// ```
+    pub fn generate_sparse<E: From<DriveError>>(
+        &mut self,
+        price: impl FnMut(&mut Self, &PriceRound<I, F>, Progress) -> Result<Coverage, E>,
+    ) -> Result<PriceRound<I, F>, E> {
+        // Keep the reusable buffer outside the model during pricing. Only
+        // expose alternatives belonging to the final, certified basis.
+        let mut repairs = std::mem::take(&mut self.repair_ids);
+        let result = price_until_complete(
+            self,
+            |master| &mut master.problem,
+            false,
+            Phase::Feasibility,
+            |master, trial| {
+                repairs.clear();
+                let prices = trial.prices().as_slice();
+                Ok(PriceRound {
+                    material: master.extract_effective_duals(prices)?,
+                    side: master.side_duals(prices),
+                    state: match &trial {
+                        Trial::Feasibility(repair) => PricingState::Feasibility {
+                            violation: repair.violation,
+                        },
+                        Trial::Cost(point) => PricingState::Cost {
+                            cost: point.cost,
+                            primal: Self::read_flows(
+                                &master.flow_ids,
+                                point,
+                                true,
+                                master.ports.strict_sink.then_some(&mut repairs),
+                            ),
+                            nonzero_cols: point.primal().iter().filter(|&&x| x != 0.).count(),
+                        },
+                    },
+                })
+            },
+            price,
+        );
+        if result.is_err() {
+            repairs.clear();
+        }
+        self.repair_ids = repairs;
+        result
+    }
+
+    fn read_flows(
+        ids: &AIndexSet<F>,
+        point: &Point,
+        sparse: bool,
+        repairs: Option<&mut Vec<F>>,
+    ) -> Flow<F> {
+        let first_flow = point.primal().len() - ids.len();
+        if let Some(repairs) = repairs {
+            repairs.extend(
+                ids.iter()
+                    .zip(&point.reduced_costs()[first_flow..])
+                    .filter(|(_, rc)| rc.abs() <= 1e-7)
+                    .map(|(id, _)| id.clone()),
+            );
+        }
+        ids.iter()
+            .zip(&point.primal()[first_flow..])
+            .filter(|&(_, &value)| !sparse || value != 0.0)
+            .map(|(id, &value)| (id.clone(), value))
+            .collect()
     }
 
     pub fn solve_phase1(&self) -> Result<Phase1State<I>, ResolutionError> {

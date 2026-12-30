@@ -1,9 +1,6 @@
 //! A material order is measured *after* purchases and contracted disposals.
 //! An allowed surplus is free slack, never a sale or a return to a machine.
-use metatorio_solver::{
-    Error,
-    matrix::{Bounds, Row},
-};
+use metatorio_solver::{Error, matrix::Row};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Delivery {
@@ -25,14 +22,6 @@ impl Delivery {
             Row::AtLeast(self.target)
         } else {
             Row::Equal(self.target)
-        }
-    }
-
-    pub(crate) fn bounds(self) -> Bounds {
-        if self.allow_surplus {
-            Bounds::at_least(self.target)
-        } else {
-            Bounds::fixed(self.target)
         }
     }
 

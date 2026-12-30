@@ -5,6 +5,7 @@
 //! compressed terms and native backends see ordinary contiguous indices.
 
 use crate::lp_model::ResolutionError as Error;
+pub(crate) mod parallel;
 
 /// Bounds apply to the weighted sum of the declared coefficients in this row.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,6 +30,23 @@ impl Row {
         }
     }
 
+    /// The same restriction for a matrix or a restricted master.
+    pub fn bounds(self) -> Bounds {
+        match self {
+            Self::Equal(v) => Bounds::fixed(v),
+            Self::AtLeast(v) => Bounds::at_least(v),
+            Self::AtMost(v) => Bounds::at_most(v),
+        }
+    }
+
+    pub(crate) fn with_rhs(self, rhs: f64) -> Self {
+        match self {
+            Self::Equal(_) => Self::Equal(rhs),
+            Self::AtLeast(_) => Self::AtLeast(rhs),
+            Self::AtMost(_) => Self::AtMost(rhs),
+        }
+    }
+
     /// Distance from a finite total to the permitted interval, in native units.
     pub fn violation(self, actual: f64) -> f64 {
         match self {
@@ -36,6 +54,12 @@ impl Row {
             Self::AtLeast(v) => (v - actual).max(0.),
             Self::AtMost(v) => (actual - v).max(0.),
         }
+    }
+
+    pub(crate) fn accepts(self, total: f64, volume: f64) -> bool {
+        total.is_finite()
+            && volume.is_finite()
+            && self.violation(total) <= crate::numerics::row_tolerance(self.rhs(), volume)
     }
 }
 use std::sync::Arc;
@@ -242,6 +266,14 @@ impl Matrix {
     }
     pub fn num_rows(&self) -> usize {
         self.images.len()
+    }
+
+    /// Recover declared signed prices from the canonical equality/upper rows.
+    pub(crate) fn declared_prices(&self, prices: &[f64]) -> Vec<f64> {
+        self.images
+            .iter()
+            .map(|image| image.price(prices))
+            .collect()
     }
 
     /// Set the additive constant in the objective.
@@ -571,15 +603,19 @@ impl Matrix {
                 return Err(Error::Other("foreign, repeated or non-equality parameter"));
             }
         }
+        let candidates = parallel::Candidates::find(&self.rows, Some(&selected))?;
         let mut base = self.prepare(solver)?;
+        let reduction = candidates.apply(&mut base.rows)?;
         // All public row handles have been resolved. A parameter solve
         // never projects prices back through the original row images.
         base.images = Vec::new();
         Ok(Parameters {
+            candidates,
+            reduction,
             #[cfg(feature = "highs")]
             editable: base.editable(),
             base: Arc::new(base),
-            selected: selected.into_iter().collect(),
+            selected,
         })
     }
 }
@@ -589,7 +625,9 @@ impl Matrix {
 #[derive(Debug)]
 pub struct Parameters {
     base: Arc<PreparedLp>,
-    selected: Vec<usize>,
+    selected: crate::AIndexSet<usize>,
+    candidates: parallel::Candidates,
+    reduction: parallel::Reduction,
     #[cfg(feature = "highs")]
     editable: bool,
 }
@@ -612,7 +650,13 @@ impl Parameters {
             ));
         }
         let (terms, negated) = match &form.terms {
-            ReadoutTerms::Submitted { index, negated } => (&self.base.rows[*index].terms, *negated),
+            ReadoutTerms::Submitted { index, negated } => {
+                let row = self
+                    .reduction
+                    .original(*index)
+                    .unwrap_or(&self.base.rows[*index]);
+                (&row.terms, *negated)
+            }
             ReadoutTerms::Independent(terms) => (terms, false),
         };
         let mut sum = Sum::default();
@@ -638,14 +682,48 @@ impl Parameters {
                 "wrong number of parameters or non-finite right-hand side",
             ));
         }
+        let mut updates = self
+            .selected
+            .iter()
+            .copied()
+            .zip(rhs.iter().copied())
+            .collect();
+        if !self.candidates.retarget(
+            &self.base.rows,
+            &self.reduction,
+            &self.selected,
+            rhs,
+            &mut updates,
+        ) {
+            // The new RHS changes which subtractions are exact. Rebuild a
+            // trial without touching the original template or the readouts.
+            let mut lp = self.base.as_ref().clone();
+            self.reduction.restore(&mut lp.rows);
+            for (&index, &value) in self.selected.iter().zip(rhs) {
+                lp.rows[index].rhs = value;
+            }
+            return lp.solve(_session);
+        }
+        let point = self.solve_in_basis(updates, _session)?;
+        self.reduction.verify_with(&point, |index| {
+            self.selected.get_index_of(&index).map(|i| rhs[i])
+        })?;
+        Ok(point)
+    }
+
+    fn solve_in_basis(
+        &self,
+        updates: Vec<(usize, f64)>,
+        _session: Option<&EditSession>,
+    ) -> Result<LpSolution, Error> {
         #[cfg(feature = "highs")]
         if self.editable
             && let Some(session) = _session
         {
-            return session.solve_parameters(&self.base, &self.selected, rhs);
+            return session.solve_parameters(&self.base, updates);
         }
         let mut lp = std::borrow::Cow::Borrowed(self.base.as_ref());
-        for (&index, &value) in self.selected.iter().zip(rhs) {
+        for (index, value) in updates {
             if lp.rows[index].rhs != value {
                 lp.to_mut().rows[index].rhs = value;
             }

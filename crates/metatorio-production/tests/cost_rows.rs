@@ -284,3 +284,72 @@ fn incremental_calls_cannot_cap_an_outdated_objective() {
     early.limit(&work, false, 2., None).unwrap();
     assert_eq!(early.solve(None).unwrap().cost, 4.);
 }
+
+#[test]
+fn native_orders_share_study_prices_and_exact_parallel_reduction() {
+    use metatorio_solver::{
+        EditSession,
+        activities::{Builder, Row},
+    };
+    // The two lines look identical at backend precision. Their difference
+    // forces at least half a unit of fine material even in the relaxed order.
+    let d = 2f64.powi(-35);
+    let order = 1. + d / 2.;
+    let base = [("mass", 1.), ("grade", 1.)];
+    let fine = [("mass", 1.), ("grade", 1. + d)];
+    let data = BalanceModel::new_simple(
+        [("mass", 1.), ("grade", order)].into_iter().collect(),
+        [
+            ("base", (base.into_iter().collect(), 0.)),
+            ("fine", (fine.into_iter().collect(), 1.)),
+        ]
+        .into_iter()
+        .collect(),
+    )
+    .with_solver(LpSolver::Highs);
+    let mut b = Builder::new();
+    b.row("mass", Row::Equal(1.)).unwrap();
+    b.row("grade", Row::AtLeast(order)).unwrap();
+    b.activity("base", 0., base).unwrap();
+    b.activity("fine", 1., fine).unwrap();
+    let program = b.finish().unwrap();
+    let (mut study, keys) = program.into_study(LpSolver::Highs).unwrap();
+    let work = study.metric([(keys.column("fine").unwrap(), 1.)]).unwrap();
+    study.constrain(&work, Row::AtMost(0.25), Some(2.)).unwrap();
+    let mut production = Model::new(data.clone()).unwrap();
+    let meter = production
+        .metric(|name, _| if *name == "fine" { 1. } else { 0. }, |_, _| 0.)
+        .unwrap();
+    production.limit(&meter, false, 0.25, Some(2.)).unwrap();
+
+    let s = study.sensitivity().unwrap();
+    let p = production.sensitivity().unwrap();
+    // y=1/2, cost y + 2(y-1/4)=1. Increasing grade by d costs 3,
+    // increasing the fixed total by d saves 3. Check native dual signs.
+    let close = |actual: f64, expected: f64| {
+        assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}")
+    };
+    close(work.value(s.solution()), 0.5);
+    for cost in [
+        s.solution().cost,
+        p.solution.cost,
+        s.dual_cost(),
+        p.dual_cost,
+    ] {
+        close(cost, 1.);
+    }
+    for (name, expected) in [("mass", -3.), ("grade", 3.)] {
+        close(s.price(keys.row(name).unwrap()).unwrap() * d, expected);
+        close(p.prices[name] * d, expected);
+    }
+    // Retarget the exact order, without a penalty. The readout must give
+    // the original physical total, never the transformed difference row.
+    let session = EditSession::default();
+    let mut prepared = None;
+    let first = data.solve_and_prepare(Some(&session), |_| {}, Some(&mut prepared));
+    close(first.get_cost().unwrap(), 0.5);
+    let revised = 1. + 0.75 * d;
+    let edited = prepared.unwrap().resolve(&[1., revised], &session).unwrap();
+    close(edited.get_cost().unwrap(), 0.75);
+    assert_eq!(edited.get_sum_of(&"grade"), Some(revised));
+}

@@ -278,27 +278,26 @@ impl<'b> GroupRows<'b> {
 
     /// The delayed rate r is priced with π' = π + Σλ*s*w, where λ
     /// is the signed row dual, s its scale and w its coefficient of r.
-    /// Compute each final price before mutating the map. A second row may
-    /// observe the same resource. Restore the original map after probing
-    /// to verify admissions and infeasibility against the unfolded model.
+    /// Leave the original solution intact for checking actual admissions.
+    /// The ordinary unmetered path borrows it. Site partitions are already
+    /// scratch maps. Never copy a price table per family or candidate.
     pub fn with_local_prices<R>(
         &self,
         site: Option<&Location>,
-        prices: &mut Flow<DualVar>,
+        mut prices: Cow<'_, Flow<DualVar>>,
         side: &[f64],
         run: impl FnOnce(&Flow<DualVar>) -> R,
     ) -> Result<R, String> {
         if self.rates.is_empty() {
-            return Ok(run(prices));
+            return Ok(run(&prices));
         }
         let Some(rates) = self.rates.get(&site.cloned()) else {
-            return Ok(run(prices));
+            return Ok(run(&prices));
         };
-        let mut changes = Vec::new();
         for (key, terms) in rates {
-            let original = prices.get(key).copied();
+            let original = prices.get(key).copied().unwrap_or_default();
             let mut sum = CompensatedSum::default();
-            sum.add(original.unwrap_or_default());
+            sum.add(original);
             for &(row, weight) in terms {
                 let dual = side[row];
                 let price = dual * weight;
@@ -311,22 +310,11 @@ impl<'b> GroupRows<'b> {
             if !price.is_finite() {
                 return Err(format!("{key:?} 预算的合计边际价格超出浮点范围"));
             }
-            if price != original.unwrap_or_default() {
-                changes.push((key, original, price));
+            if price != original {
+                prices.to_mut().insert(key.clone(), price);
             }
         }
-        for &(key, _, price) in &changes {
-            prices.insert(key.clone(), price);
-        }
-        let result = run(prices);
-        for (key, original, _) in changes.into_iter().rev() {
-            if let Some(previous) = original {
-                *prices.get_mut(key).expect("saved material price") = previous;
-            } else {
-                prices.swap_remove(key);
-            }
-        }
-        Ok(result)
+        Ok(run(&prices))
     }
 
     /// Re-evaluate only the metered rows of admitted columns, in the

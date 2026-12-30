@@ -64,6 +64,7 @@ impl<'a, I: IndexKey> Ports<'a, I> {
                     target: 0.,
                     allow_surplus: !(self.strict_sink || self.exact.contains(item)),
                 }
+                .row()
                 .bounds(),
             )
         }

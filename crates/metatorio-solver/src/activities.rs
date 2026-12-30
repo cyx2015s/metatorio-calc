@@ -8,9 +8,8 @@
 //! A net column cannot establish startup inventory, integer feasibility or
 //! scheduling. Keep those requirements in the adapter, outside this model.
 
-use crate::lp::{ParsedRow, PreparedLp};
-use crate::lp_model::{ResolutionError as Error, variable};
-use crate::numerics::Sum;
+use crate::lp_model::ResolutionError as Error;
+use crate::numerics::{Measure, Sum};
 use crate::{AIndexMap, AIndexSet, IndexKey, LpSolver, Sparse};
 use std::sync::Arc;
 
@@ -22,6 +21,8 @@ mod witness;
 pub use generation::{GenerationLimits, PriceRound};
 #[cfg(feature = "highs")]
 pub use witness::Replay;
+mod model;
+pub use model::StudyKeys;
 mod reduction;
 mod support;
 mod units;
@@ -29,23 +30,6 @@ mod units;
 pub use crate::matrix::Row;
 
 pub use crate::matrix::Phase;
-
-impl Row {
-    fn accepts(self, total: f64, volume: f64) -> bool {
-        // A relative tolerance on total circulation can hide a missing input
-        // between two huge opposing flows. The gross volume earns only a
-        // roundoff allowance. A tiny flow cannot disappear into a unit floor.
-        let scale = if self.rhs() == 0. {
-            volume
-        } else {
-            self.rhs().abs()
-        }
-        .min(1.);
-        total.is_finite()
-            && volume.is_finite()
-            && self.violation(total) <= 1e-7 * scale + 32. * f64::EPSILON * volume
-    }
-}
 
 /// Only the builder can mutate a program. A failed insertion leaves no
 /// activity ID or partially compiled terms in the published columns.
@@ -334,14 +318,14 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         })
     }
 
-    fn solver_columns(&self) -> &Columns {
-        self.reduced.as_ref().map_or(&self.columns, |m| &m.columns)
+    fn solver_columns(&self) -> reduction::Rates<'_> {
+        self.columns.basis(self.reduced.as_deref())
     }
 
     fn solver_row(&self, i: usize) -> Row {
         self.reduced
             .as_ref()
-            .map_or_else(|| self.rows[i], |m| m.rows[i])
+            .map_or_else(|| self.rows[i], |m| m.row(i, self.rows[i]))
     }
 
     /// Quote every activity, in declaration order, against a complete vector
@@ -367,7 +351,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
             if i.is_multiple_of(4096) {
                 crate::control::check_cancelled().map_err(Error::Str)?;
             }
-            result.push(self.reduced_cost(i, &self.columns, &dense, phase)?);
+            result.push(self.reduced_cost(i, self.columns.basis(None), &dense, phase)?);
         }
         Ok(result)
     }
@@ -375,7 +359,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
     fn reduced_cost(
         &self,
         i: usize,
-        columns: &Columns,
+        columns: reduction::Rates<'_>,
         prices: &[f64],
         phase: Phase,
     ) -> Result<f64, Error> {
@@ -386,7 +370,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         };
         let mut sum = Sum::default();
         sum.add(cost);
-        for &(row, a) in columns.terms(i) {
+        for (row, a) in columns.terms(i) {
             sum.add(-a * prices[row]);
         }
         let rc = sum.value();
@@ -410,53 +394,10 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
             // need not manufacture tiny positive rates on closed balances.
             return self.decode(0., [], 0, 0, solver, false);
         }
-        let mut rows: Vec<_> = self
-            .rows
-            .values()
-            .enumerate()
-            .map(|(i, row)| {
-                let rhs = self.rhs(i);
-                ParsedRow {
-                    is_equality: matches!(row, Row::Equal(_)),
-                    rhs: if matches!(row, Row::AtLeast(_)) {
-                        -rhs
-                    } else {
-                        rhs
-                    },
-                    terms: Vec::new(),
-                }
-            })
-            .collect();
-        for i in 0..self.keys.len() {
-            if i % 4096 == 0 {
-                crate::control::check_cancelled().map_err(Error::Str)?;
-            }
-            for &(j, rate) in self.solver_columns().terms(i) {
-                let v = self.row_scale[j] * rate * self.column_unit(i);
-                let lower = matches!(self.rows[j], Row::AtLeast(_));
-                rows[j].terms.push((i, if lower { -v } else { v }));
-            }
-        }
-        let mut point = PreparedLp {
-            matrix: crate::matrix::Matrix {
-                space: crate::matrix::Space::new(),
-                images: Vec::new(),
-                defs: vec![variable().min(0.); self.keys.len()],
-                objective: (0..self.keys.len())
-                    .map(|i| (i, self.internal_cost(i)))
-                    .collect(),
-                constant: 0.,
-                rows,
-            },
-            solver,
-        }
-        .solve_activities()?;
+        let mut point = self.matrix(true)?.prepare(solver)?.solve_activities()?;
         if let Some(prices) = &mut point.prices {
-            for (i, (p, row)) in prices.iter_mut().zip(self.rows.values()).enumerate() {
-                *p *= self.row_scale[i] / self.cost_scale;
-                if matches!(row, Row::AtLeast(_)) {
-                    *p = -*p;
-                }
+            for (i, price) in prices.iter_mut().enumerate() {
+                *price *= self.row_scale[i] / self.cost_scale;
             }
             if self.certifies_origin(prices)? {
                 return self.decode(0., [], self.keys.len(), 0, solver, false);
@@ -501,7 +442,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
                 crate::control::check_cancelled().map_err(Error::Str)?;
             }
             let mut lower = cost;
-            for &(j, a) in self.solver_columns().terms(i) {
+            for (j, a) in self.solver_columns().terms(i) {
                 if dual[j] != 0. {
                     // Fused multiply-add rounds once. The preceding float
                     // bounds the exact result from below, including at zero.
@@ -529,7 +470,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         cost: f64,
         basis: Option<&reduction::Reduced>,
     ) -> Result<(), Error> {
-        let columns = basis.map_or(&*self.columns, |reduced| &reduced.columns);
+        let columns = self.columns.basis(basis);
         if prices.len() != self.rows.len() {
             return Err(Error::Other("incomplete activity dual"));
         }
@@ -543,7 +484,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
             {
                 return Err(Error::Other("invalid activity row dual"));
             }
-            let rhs = basis.map_or(*bound, |reduced| reduced.rows[i]).rhs();
+            let rhs = basis.map_or(*bound, |reduced| reduced.row(i, *bound)).rhs();
             dual.add(price * rhs);
             gross += (price * rhs).abs();
         }
@@ -564,8 +505,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
             if rc < -tol {
                 let volume = columns
                     .terms(i)
-                    .iter()
-                    .map(|&(j, a)| (a * prices[j]).abs())
+                    .map(|(j, a)| (a * prices[j]).abs())
                     .sum::<f64>()
                     + self.costs[i].abs();
                 if volume.is_finite() && rc >= -8. * f64::EPSILON * volume {
@@ -631,7 +571,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
             }
         }
         if let Some(reduced) = &self.reduced {
-            reduced.validate(&primal.amounts, &self.keys)?;
+            reduced.validate(&primal.amounts, &self.keys, &self.columns)?;
         }
         let rows = self
             .rows
@@ -655,22 +595,18 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
 /// Rebuild native balances from the actual LP coefficients (one per row
 /// per column), independent of how the game supplied or priced the columns.
 struct Primal<A> {
-    totals: Vec<Sum>,
-    gross: Vec<f64>,
+    totals: Vec<Measure>,
     amounts: Sparse<A>,
-    objective: Sum,
-    gross_cost: f64,
+    objective: Measure,
     max_violation: f64,
 }
 
 impl<A: IndexKey> Primal<A> {
     fn new(rows: usize) -> Self {
         Self {
-            totals: vec![Sum::default(); rows],
-            gross: vec![0.; rows],
+            totals: vec![Measure::default(); rows],
             amounts: Sparse::default(),
-            objective: Sum::default(),
-            gross_cost: 0.,
+            objective: Measure::default(),
             max_violation: 0.,
         }
     }
@@ -688,10 +624,8 @@ impl<A: IndexKey> Primal<A> {
     fn add(&mut self, key: A, x: f64, cost: f64, terms: impl IntoIterator<Item = (usize, f64)>) {
         self.amounts.insert(key, x);
         self.objective.add(cost * x);
-        self.gross_cost += (cost * x).abs();
         for (i, a) in terms {
             self.totals[i].add(a * x);
-            self.gross[i] += (a * x).abs();
         }
     }
 
@@ -707,9 +641,9 @@ impl<A: IndexKey> Primal<A> {
         let objective = self.objective.value();
         if !cost.is_finite()
             || !objective.is_finite()
-            || !self.gross_cost.is_finite()
+            || !self.objective.volume.is_finite()
             || (cost - objective).abs()
-                > 1e-7 * cost.abs().max(1.) + 8. * f64::EPSILON * self.gross_cost
+                > 1e-7 * cost.abs().max(1.) + 8. * f64::EPSILON * self.objective.volume
         {
             return Err(Error::Other("activity objective does not match solver"));
         }
@@ -718,7 +652,7 @@ impl<A: IndexKey> Primal<A> {
         for row in rows {
             let (i, key, bound) = row?;
             let total = self.totals[i].value();
-            if !bound.accepts(total, self.gross[i]) {
+            if !bound.accepts(total, self.totals[i].volume) {
                 return Err(Error::Str(format!(
                     "activity row {key:?} violates {bound:?}: {total}"
                 )));

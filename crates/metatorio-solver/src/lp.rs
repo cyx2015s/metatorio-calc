@@ -78,6 +78,16 @@ pub(crate) struct ParsedRow {
     pub(crate) terms: Vec<(usize, f64)>,
 }
 
+impl ParsedRow {
+    pub(crate) fn bound(&self) -> crate::matrix::Row {
+        if self.is_equality {
+            crate::matrix::Row::Equal(self.rhs)
+        } else {
+            crate::matrix::Row::AtMost(self.rhs)
+        }
+    }
+}
+
 #[cfg(any(feature = "clarabel", feature = "highs", feature = "microlp"))]
 mod backend {
     use super::*;
@@ -567,7 +577,7 @@ impl Clone for PreparedLp {
 pub(crate) struct ActivityPoint {
     pub cost: f64,
     pub values: Vec<f64>,
-    /// In the order and sign of the submitted ParsedRows.
+    /// In the order and sign of the declared matrix rows.
     pub prices: Option<Vec<f64>>,
 }
 
@@ -608,7 +618,7 @@ impl PreparedLp {
             return Ok(ActivityPoint {
                 cost,
                 values,
-                prices: Some(prices),
+                prices: Some(self.declared_prices(&prices)),
             });
         }
         #[cfg(feature = "highs")]
@@ -617,10 +627,10 @@ impl PreparedLp {
             return Ok(ActivityPoint {
                 cost: sol.cost,
                 values: sol.values,
-                prices: Some(prices),
+                prices: Some(self.declared_prices(&prices)),
             });
         }
-        let solution = self.solve(None)?;
+        let solution = self.solve_cold()?;
         Ok(ActivityPoint {
             cost: solution.cost,
             values: solution.values,
@@ -691,10 +701,13 @@ impl PreparedLp {
     }
 
     pub(crate) fn solve(
-        self,
+        mut self,
         session: Option<&EditSession>,
     ) -> Result<LpSolution, ResolutionError> {
-        Self::solve_trial(std::borrow::Cow::Owned(self), session)
+        let changes = crate::matrix::parallel::Reduction::apply(&mut self.rows)?;
+        let point = Self::solve_trial(std::borrow::Cow::Owned(self), session)?;
+        changes.verify(&point)?;
+        Ok(point)
     }
 
     pub(crate) fn solve_trial(

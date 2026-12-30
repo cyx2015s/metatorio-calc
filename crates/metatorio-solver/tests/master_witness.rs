@@ -1,7 +1,7 @@
 #![cfg(feature = "highs")]
 
 use metatorio_solver::{
-    activities::{Builder, Program, Row},
+    activities::{Builder, Program, Replay, Row},
     master::{Generated, Generation, Restricted},
     matrix::{Bounds, ColumnId, RowId},
 };
@@ -23,6 +23,33 @@ fn restricted() -> (Generated, RowId, ColumnId) {
         .add_column(Bounds::NONNEGATIVE, 3., [(row, 1.)])
         .unwrap();
     (Generation::new(master).solve().unwrap(), row, column)
+}
+
+#[test]
+fn circulation_cannot_pay_for_an_unmet_native_order() {
+    let mut lp = Restricted::new();
+    let row = lp.add_row(Bounds::fixed(0.)).unwrap();
+    let buy = lp.add_column(Bounds::fixed(1.), 0., [(row, 1e9)]).unwrap();
+    let use_it = lp.add_column(Bounds::fixed(1.), 0., [(row, -1e9)]).unwrap();
+    let run = Generation::new(lp).solve().unwrap();
+    // This exact zero is valid only for the first order. Even a zero
+    // objective and a matching dual cannot certify the second one.
+    for target in [0., 1e-10] {
+        let bound = Row::Equal(target);
+        let mut catalog = Builder::new();
+        catalog.row(0, bound).unwrap();
+        let mut replay = Replay::new(&run);
+        for (key, column, rate) in [(0, buy, 1e9), (1, use_it, -1e9)] {
+            catalog.activity(key, 0., [(0, rate)]).unwrap();
+            replay
+                .activity(column, || (key, 0., [(row, rate)]))
+                .unwrap();
+        }
+        let p = catalog.finish().unwrap();
+        let full = p.verify_generated(&run, [(0, row)], [(0, buy), (1, use_it)]);
+        assert_eq!(full.is_ok(), target == 0.);
+        assert_eq!(replay.finish([(0, row, bound)]).is_ok(), target == 0.);
+    }
 }
 
 #[test]

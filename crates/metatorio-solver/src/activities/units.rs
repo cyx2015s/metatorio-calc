@@ -1,11 +1,7 @@
 //! Internal changes of units are part of the frozen program. Preview, full
 //! solve, delayed pricing and postsolve must agree on the same conversion.
 use super::{Error, IndexKey, LpSolver, Program};
-use crate::numerics::scale_up;
-
-fn reciprocal_binade(x: f64) -> f64 {
-    2_f64.powi((-(x.log2().floor() as i32)).clamp(-1022, 1023))
-}
+use crate::numerics::{reciprocal_binade, scale_up};
 
 // A nonzero bound gives a natural unit for its row. For a homogeneous
 // balance use the largest rate. Columns equilibrate against these units.
@@ -26,7 +22,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
     pub(super) fn choose_units(&mut self) -> Result<(), String> {
         let mut ranges = vec![(f64::INFINITY, 0_f64); self.rows.len()];
         let mut fine = false;
-        for (n, &(i, a)) in self.solver_columns().terms.iter().enumerate() {
+        for (n, (i, a)) in self.solver_columns().all().enumerate() {
             if n.is_multiple_of(16384) {
                 crate::control::check_cancelled()?;
             }
@@ -51,8 +47,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
                 let peak = self
                     .solver_columns()
                     .terms(j)
-                    .iter()
-                    .map(|&(i, a)| row_units[i] * a.abs())
+                    .map(|(i, a)| row_units[i] * a.abs())
                     .fold(0_f64, f64::max);
                 let scale = if peak > 0. {
                     reciprocal_binade(peak)
@@ -60,7 +55,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
                     1.
                 };
                 self.column_scale.push(scale);
-                for &(i, a) in self.solver_columns().terms(j) {
+                for (i, a) in self.solver_columns().terms(j) {
                     let rate = a.abs() * scale;
                     if !rate.is_finite() || rate == 0. {
                         return Err("activity column unit conversion out of range".into());

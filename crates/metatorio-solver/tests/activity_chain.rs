@@ -25,11 +25,26 @@ fn check_line(p: Program<usize, usize>, n: usize, cost: f64) {
     let full = p.solve(LpSolver::Highs).unwrap();
     assert!((full.cost - cost).abs() < 1e-8);
     let delayed = p.solve_generated().unwrap();
-    assert!((delayed.cost - cost).abs() < 1e-8);
-    assert!(delayed.column_generation);
-    assert!(delayed.pricing_passes > 0 && delayed.pricing_passes <= 3);
-    assert_eq!(delayed.submitted, n);
-    for plan in [full, delayed] {
+    // A legal independent strategy picks just the first improving key.
+    // Even 257 required activities must fit the default 256-pass budget
+    // without the provider needing to reconstruct the dependency graph.
+    let first = p
+        .solve_generated_by(GenerationLimits::default(), |round| {
+            for (i, _) in round.omitted() {
+                if round.reduced_cost(i)? < 0. {
+                    return Ok(vec![i]);
+                }
+            }
+            Ok(Vec::new())
+        })
+        .unwrap();
+    for plan in [&delayed, &first] {
+        assert!((plan.cost - cost).abs() < 1e-8);
+        assert!(plan.column_generation);
+        assert!(plan.pricing_passes > 0 && plan.pricing_passes <= 3);
+        assert_eq!(plan.submitted, n);
+    }
+    for plan in [full, delayed, first] {
         assert!(plan.max_violation < 1e-8);
         assert_eq!(plan.amounts.len(), n);
         for i in 0..n {

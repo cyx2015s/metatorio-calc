@@ -1,44 +1,85 @@
-//! Resolve nearly coincident constraints before passing them to a tolerant
-//! solver. Given Ax = b, the row Cx >= d can be replaced by
-//! (C - qA)x >= d - qb. In particular, with x+y=1 and x+(1+t)y >= 1+t/2
-//! we need y >= 1/2 even when t is barely distinguishable from roundoff.
-//!
-//! Only subtract an unchanged equality with identical column support. A
-//! reversible binary shift and Sterbenz's lemma make every subtraction exact.
-//! The proximity threshold chooses candidates, never drops a coefficient.
+//! Column-major counterpart of the matrix row reduction. Keep the original
+//! columns for previews, native quotes and independent validation.
 
-use super::{AIndexMap, AIndexSet, Arc, Columns, Error, IndexKey, Program, Row, Sparse, Sum};
+use super::{AIndexMap, AIndexSet, Arc, Columns, Error, IndexKey, Measure, Program, Row, Sparse};
 use crate::control::check_cancelled;
+use crate::matrix::parallel::{Pivots, Shift, Signature};
 
 #[derive(Debug)]
 pub(super) struct Reduced {
-    pub(super) rows: Vec<Row>,
-    pub(super) columns: Columns,
+    rows: AIndexMap<usize, Row>,
+    blocks: Vec<Block>,
+    rates: Vec<f64>,
 }
 
-#[derive(Default, Clone, Copy)]
-struct Signature {
+// Index the original flattened terms. Two masks per 64 terms distinguish
+// exact cancellations and replacements. Only nonzero deltas use a new f64.
+// No copy of unaffected columns, offsets or row indices is retained.
+#[derive(Default, Debug)]
+struct Block {
+    cancelled: u64,
+    replaced: u64,
     first: usize,
-    last: usize,
-    count: usize,
-    lead: f64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Rates<'a> {
+    columns: &'a Columns,
+    reduced: Option<&'a Reduced>,
+}
+
+impl Columns {
+    pub(super) fn basis<'a>(&'a self, reduced: Option<&'a Reduced>) -> Rates<'a> {
+        Rates {
+            columns: self,
+            reduced,
+        }
+    }
+}
+
+impl<'a> Rates<'a> {
+    pub(super) fn all(self) -> impl Iterator<Item = (usize, f64)> + 'a {
+        self.read(0, &self.columns.terms)
+    }
+
+    pub(super) fn terms(self, column: usize) -> impl Iterator<Item = (usize, f64)> + 'a {
+        self.read(self.columns.offsets[column], self.columns.terms(column))
+    }
+
+    #[inline]
+    fn read(
+        self,
+        start: usize,
+        terms: &'a [(usize, f64)],
+    ) -> impl Iterator<Item = (usize, f64)> + 'a {
+        terms
+            .iter()
+            .copied()
+            .enumerate()
+            .filter_map(move |(i, term)| {
+                let Some(reduced) = self.reduced else {
+                    return Some(term);
+                };
+                let k = start + i;
+                let block = &reduced.blocks[k / 64];
+                let bit = 1u64 << (k % 64);
+                if block.cancelled & bit != 0 {
+                    None
+                } else if block.replaced & bit != 0 {
+                    let rank = (block.replaced & (bit - 1)).count_ones() as usize;
+                    Some((term.0, reduced.rates[block.first + rank]))
+                } else {
+                    Some(term)
+                }
+            })
+    }
 }
 
 #[derive(Clone, Copy)]
 struct Subtraction {
-    pivot: usize,
-    factor: f64,
+    shift: Shift,
     rhs: f64,
     changed_slope: bool,
-}
-
-fn difference(value: f64, pivot: f64, factor: f64) -> Option<f64> {
-    let shifted = pivot * factor;
-    if shifted / factor != pivot || !shifted.is_finite() {
-        return None;
-    }
-    let delta = value - shifted;
-    (delta.abs() <= value.abs() * 1e-5).then_some(delta)
 }
 
 impl<I: IndexKey, A: IndexKey> Program<I, A> {
@@ -46,50 +87,23 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         if self.rows.len() < 2 || !self.rows.values().any(|r| matches!(r, Row::Equal(_))) {
             return Ok(None);
         }
-        // At most one pivot per signature. Collisions can miss an opportunity
-        // but cannot affect correctness. Check the actual support below.
         let mut signatures = vec![Signature::default(); self.rows.len()];
         for j in 0..self.keys.len() {
             if j.is_multiple_of(4096) {
                 check_cancelled()?;
             }
             for &(i, value) in self.columns.terms(j) {
-                let s = &mut signatures[i];
-                if s.count == 0 {
-                    s.first = j;
-                    s.lead = value;
-                }
-                s.count += 1;
-                s.last = j;
+                signatures[i].observe(j, value);
             }
         }
-        let mut pivots = AIndexMap::default();
-        let key = |s: Signature| (s.first, s.last, s.count);
-        for (i, s) in signatures.iter().copied().enumerate() {
-            if s.count >= 2 && matches!(self.rows[i], Row::Equal(_)) {
-                pivots.entry(key(s)).or_insert(i);
-            }
-        }
+        let pivots = Pivots::new(self.rows.values().copied().zip(signatures.iter().copied()));
         let mut rules = vec![None; self.rows.len()];
-        for (i, s) in signatures.iter().copied().enumerate() {
-            let Some(&p) = pivots.get(&key(s)) else {
-                continue;
-            };
-            if i == p {
-                continue;
-            }
-            let ratio = s.lead / signatures[p].lead;
-            if !ratio.is_normal() {
-                continue;
-            }
-            let factor = 2f64.powi(ratio.abs().log2().round() as i32).copysign(ratio);
-            if !factor.is_normal() || difference(s.lead, signatures[p].lead, factor).is_none() {
-                continue;
-            }
-            if let Some(rhs) = difference(self.rows[i].rhs(), self.rows[p].rhs(), factor) {
+        for (i, sig) in signatures.into_iter().enumerate() {
+            if let Some(shift) = pivots.candidate(i, sig)
+                && let Some(rhs) = shift.delta(self.rows[i].rhs(), self.rows[shift.pivot].rhs())
+            {
                 rules[i] = Some(Subtraction {
-                    pivot: p,
-                    factor,
+                    shift,
                     rhs,
                     changed_slope: false,
                 });
@@ -112,9 +126,9 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
             }
             for &(i, a) in terms {
                 let Some(rule) = &mut rules[i] else { continue };
-                let (column, base) = seen[rule.pivot];
+                let (column, base) = seen[rule.shift.pivot];
                 if column == j
-                    && let Some(delta) = difference(a, base, rule.factor)
+                    && let Some(delta) = rule.shift.delta(a, base)
                 {
                     rule.changed_slope |= delta != 0.;
                 } else {
@@ -132,15 +146,13 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
             return Ok(None);
         }
 
-        let mut rows: Vec<_> = self.rows.values().copied().collect();
-        for (row, rule) in rows.iter_mut().zip(&rules) {
-            if let Some(rule) = rule {
-                match row {
-                    Row::Equal(v) | Row::AtLeast(v) | Row::AtMost(v) => *v = rule.rhs,
-                }
-            }
-        }
-        let mut columns = Columns::empty();
+        let rows = rules
+            .iter()
+            .enumerate()
+            .filter_map(|(i, rule)| rule.map(|r| (i, self.rows[i].with_rhs(r.rhs))))
+            .collect();
+        let mut blocks = Vec::with_capacity(self.columns.terms.len().div_ceil(64));
+        let mut rates = Vec::new();
         for j in 0..self.keys.len() {
             if j.is_multiple_of(4096) {
                 check_cancelled()?;
@@ -149,37 +161,60 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
             for &(i, a) in terms {
                 seen[i] = (j, a);
             }
-            for &(i, a) in terms {
-                let v = rules[i].map_or(a, |r| a - seen[r.pivot].1 * r.factor);
-                if v != 0. {
-                    columns.terms.push((i, v));
+            for (k, &(i, a)) in terms.iter().enumerate() {
+                let position = (self.columns.offsets[j] + k) % 64;
+                if position == 0 {
+                    blocks.push(Block {
+                        first: rates.len(),
+                        ..Block::default()
+                    });
+                }
+                let Some(rule) = rules[i] else { continue };
+                let v = a - seen[rule.shift.pivot].1 * rule.shift.factor;
+                let block = blocks.last_mut().unwrap();
+                if v == 0. {
+                    block.cancelled |= 1 << position;
+                } else {
+                    block.replaced |= 1 << position;
+                    rates.push(v);
                 }
             }
-            columns.offsets.push(columns.terms.len());
         }
-        Ok(Some(Arc::new(Reduced { rows, columns })))
+        Ok(Some(Arc::new(Reduced {
+            rows,
+            blocks,
+            rates,
+        })))
     }
 }
 
 impl Reduced {
+    pub(super) fn row(&self, index: usize, native: Row) -> Row {
+        self.rows.get(&index).copied().unwrap_or(native)
+    }
+
     pub(super) fn validate<A: IndexKey>(
         &self,
         amounts: &Sparse<A>,
         keys: &AIndexSet<A>,
+        columns: &Columns,
     ) -> Result<(), Error> {
-        let mut totals = vec![(Sum::default(), 0.); self.rows.len()];
+        // Primal has already accumulated all native rows. Only transformed
+        // rows need a second, independent total.
+        let mut totals = vec![Measure::default(); self.rows.len()];
         for (n, (key, &amount)) in amounts.iter().enumerate() {
             if n.is_multiple_of(4096) {
                 check_cancelled().map_err(Error::Str)?;
             }
             let j = keys.get_index_of(key).unwrap();
-            for &(i, a) in self.columns.terms(j) {
-                totals[i].0.add(a * amount);
-                totals[i].1 += (a * amount).abs();
+            for (i, a) in columns.basis(Some(self)).terms(j) {
+                if let Some(index) = self.rows.get_index_of(&i) {
+                    totals[index].add(a * amount);
+                }
             }
         }
-        for (i, (row, (sum, gross))) in self.rows.iter().zip(totals).enumerate() {
-            if !row.accepts(sum.value(), gross) {
+        for ((i, row), sum) in self.rows.iter().zip(totals) {
+            if !row.accepts(sum.value(), sum.volume) {
                 return Err(Error::Str(format!(
                     "activity row {i} failed the equivalent row check"
                 )));

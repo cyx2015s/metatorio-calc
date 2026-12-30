@@ -11,15 +11,20 @@
 //!    - Phase II 从 HiGHS 提取行对偶。普通配方用标量检验数，有回流、动态热级或采矿时用完整展开，
 //!      只把检验数 `< 0` 的组合实例化并通过 `HighsColumnGenMaster::add_flow` 热启动追加。
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::time::Instant;
 
 use metatorio_core::{DualVar, LocalActivity};
 #[cfg(test)]
 use metatorio_data::store::PrototypeStore;
-use metatorio_production::column_gen::{HighsColumnGenMaster, MasterSolveState, Phase1State};
+use metatorio_production::column_gen::{HighsColumnGenMaster, PriceRound, PricingState};
 use metatorio_production::{BalanceModel, FailureReason, FlowSpec};
-use metatorio_solver::{AIndexMap, IndexKey, LpSolver, matrix::Phase};
+use metatorio_solver::{
+    AIndexMap, IndexKey, LpSolver,
+    master::{Coverage, DriveError},
+    matrix::Phase,
+};
 
 use crate::analysis::Budget;
 use crate::analysis::metrics::Origin;
@@ -88,34 +93,50 @@ pub struct ColumnGenStats {
     pub pricing_ms: f64,
 }
 
-/// Repair is driven by admitted columns, not a fixed round count. Every
-/// nonempty pricing batch must move at least one finite loadout or route
-/// into the master for the first time. After a zero artificial objective,
-/// allow Phase II to confirm feasibility once on this exact matrix.
-fn repair_step<I: IndexKey, F: IndexKey>(
-    master: &HighsColumnGenMaster<I, F>,
+impl<I> From<DriveError> for Failure<I> {
+    fn from(error: DriveError) -> Self {
+        match error {
+            DriveError::Incomplete(reason) => {
+                Self::unresolved(FailureReason::Incomplete, format!("列生成未完成：{reason}"))
+            }
+            DriveError::Solver(Phase::Cost, metatorio_solver::Error::Unbounded) => {
+                Self::model(FailureReason::Unbounded, "求解无界（成本可无限降低）")
+            }
+            DriveError::Solver(Phase::Cost, error) => {
+                Self::master("列生成 Phase II 求解失败", error)
+            }
+            DriveError::Solver(Phase::Feasibility, error) => {
+                Self::master("列生成 Phase I 求解失败", error)
+            }
+        }
+    }
+}
+
+// A change of units starts a new search on the same admitted columns. Record
+// both searches, including zero-violation repairs that have no prices to quote.
+fn price_all<I: IndexKey, F: IndexKey>(
+    master: &mut HighsColumnGenMaster<I, F>,
     stats: &mut ColumnGenStats,
-    recovered_at: &mut Option<usize>,
-) -> Result<Option<Phase1State<I>>, Failure<I>> {
-    crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
-    if *recovered_at == Some(master.num_cols()) {
-        return Err(Failure::unresolved(
-            FailureReason::Incomplete,
-            "同一主问题在 Phase I 恢复可行后仍被 Phase II 判为不可行，无法确认结果",
-        ));
-    }
-    stats.phase1_rounds += 1;
-    let start = Instant::now();
-    let repair = master
-        .solve_phase1()
-        .map_err(|e| Failure::master("列生成 Phase I 求解失败", e))?;
-    stats.master_solve_ms += start.elapsed().as_secs_f64() * 1000.;
-    if repair.artificial_sum == 0. {
-        *recovered_at = Some(master.num_cols());
-        Ok(None)
-    } else {
-        Ok(Some(repair))
-    }
+    mut price: impl FnMut(
+        &mut HighsColumnGenMaster<I, F>,
+        &PriceRound<I, F>,
+        &mut ColumnGenStats,
+    ) -> Result<Coverage, Failure<I>>,
+) -> Result<PriceRound<I, F>, Failure<I>> {
+    master.generate_sparse(|master, round, progress| {
+        stats.master_solve_ms += progress.solve_time.as_secs_f64() * 1000.;
+        stats.phase1_rounds += usize::from(progress.repaired);
+        let before = master.num_cols();
+        if let PricingState::Cost { nonzero_cols, .. } = &round.state {
+            stats.phase2_rounds += 1;
+            stats.final_cols = before;
+            stats.nonzero_cols = *nonzero_cols;
+            stats.final_rows = master.num_rows();
+        }
+        let coverage = price(master, round, stats)?;
+        stats.added_columns += master.num_cols() - before;
+        Ok(coverage)
+    })
 }
 
 /// 跨模组通用的物质节点键（剥离品质与流体温度区间），用于从外部源出发的前向深度分层。
@@ -681,176 +702,111 @@ pub(crate) fn solve_factory_columns(
         ..ColumnGenStats::default()
     };
 
-    let price_factory = |groups: &[PricingGroup],
-                         duals: &mut AIndexMap<DualVar, f64>,
-                         side: &[f64],
-                         phase: Phase|
-     -> Result<Vec<(usize, usize, f64)>, Failure<DualVar>> {
-        let objective = group_rows
-            .objective(phase, side)
-            .map_err(Failure::unsupported)?;
-        let adjustments = group_rows.adjustments(side).map_err(Failure::backend)?;
-        group_rows
-            .with_local_prices(None, duals, side, |prices| {
-                price_using(pricing, groups, ctx, costs, prices, objective, &adjustments)
-            })
-            .map_err(Failure::unsupported)?
-            .map_err(Failure::Pricing)
-    };
-
-    let add_winners = |winners: Vec<(usize, usize, f64)>,
-                       groups: &mut [PricingGroup],
-                       active_mechanics: &mut Vec<LocalActivity>,
-                       master: &mut HighsColumnGenMaster<DualVar, ExpandedVarId>,
-                       quote: limits::Quote<'_, DualVar>|
-     -> Result<usize, Failure<DualVar>> {
-        let mut added = 0usize;
-        for (g_idx, c_idx, _rc) in winners {
-            let (mech, flow, cost) = groups[g_idx]
-                .admit(c_idx, ctx, costs)
-                .map_err(Failure::Pricing)?;
-            let new_idx = active_mechanics.len() as u64;
-            group_rows.append(
-                master,
-                ExpandedVarId::Mechanic(MechanicId(new_idx)),
-                g_idx,
-                Origin::Factory(&mech),
-                FlowSpec {
-                    coefficients: flow,
-                    cost,
-                    fixed: None,
-                },
-                &quote,
-            )?;
-            active_mechanics.push(mech);
-            added += 1;
-        }
-        Ok(added)
-    };
-
-    // 1) 先试探 Phase II；仅在初始种子集不可行时启动 Phase I（Farkas 定价）
-    let mut recovered_at = None;
     loop {
-        crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
-        let t_solve = Instant::now();
-        let state = master
-            .solve_phase2_sparse()
-            .map_err(|e| Failure::master("列生成 Phase II 求解失败", e))?;
-        stats.master_solve_ms += t_solve.elapsed().as_secs_f64() * 1000.0;
-
-        match state {
-            MasterSolveState::Infeasible => {
-                // 切入 Phase I 恢复可行性
-                while let Some(mut p1) = repair_step(&master, &mut stats, &mut recovered_at)? {
-                    let t_price = Instant::now();
-                    let winners = price_factory(
-                        &groups,
-                        &mut p1.effective_duals,
-                        &p1.side_duals,
-                        Phase::Feasibility,
-                    )?;
-                    stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
-
-                    if winners.is_empty() {
-                        // Only the failure path needs physical directions.
-                        // Release the RMP before replaying its active columns.
-                        drop(master);
-                        let mut gaps =
-                            failure::Gaps::of(columns(&active_mechanics)?.0, &p1.effective_duals)?;
-                        gaps.exclude_groups(ctx, &groups, std::convert::identity)?;
-                        return Err(gaps.infeasible(&stats.planning_notices));
-                    }
-                    stats.added_columns += add_winners(
-                        winners,
-                        &mut groups,
-                        &mut active_mechanics,
-                        &mut master,
-                        limits::Quote {
-                            material: &p1.effective_duals,
-                            side: &p1.side_duals,
-                            phase: Phase::Feasibility,
-                        },
-                    )?;
-                }
-            }
-            MasterSolveState::Unbounded => {
-                return Err(Failure::model(
-                    FailureReason::Unbounded,
-                    "求解无界（成本可无限降低）",
-                ));
-            }
-            MasterSolveState::Optimal {
-                cost,
-                primal_flows,
-                mut effective_duals,
-                num_cols,
-                num_rows,
-                side_duals,
-                nonzero_cols,
-            } => {
-                recovered_at = None;
-                stats.phase2_rounds += 1;
-                stats.final_cols = num_cols;
-                stats.nonzero_cols = nonzero_cols;
-                stats.final_rows = num_rows;
-
-                let t_price = Instant::now();
-                let winners =
-                    price_factory(&groups, &mut effective_duals, &side_duals, Phase::Cost)?;
-                stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
-
-                if winners.is_empty() {
-                    let (mut used, witnesses) = conversions
-                        .select(
-                            &primal_flows,
-                            |id| id.mechanic(),
-                            |id| {
-                                crate::solve::support::local_candidate(&active_mechanics, id)
-                                    .cloned()
-                            },
+        let result = price_all(&mut master, &mut stats, |master, round, stats| {
+            let start = Instant::now();
+            let phase = round.phase();
+            let objective = group_rows
+                .objective(phase, &round.side)
+                .map_err(Failure::unsupported)?;
+            let adjustments = group_rows
+                .adjustments(&round.side)
+                .map_err(Failure::backend)?;
+            let winners = group_rows
+                .with_local_prices(
+                    None,
+                    Cow::Borrowed(&round.material),
+                    &round.side,
+                    |prices| {
+                        price_using(
+                            pricing,
+                            &groups,
+                            ctx,
+                            costs,
+                            prices,
+                            objective,
+                            &adjustments,
                         )
-                        .map_err(Failure::backend)?;
-                    let expected = crate::solve::support::Expected {
-                        cost,
-                        verify_support: true,
-                    };
-                    stats.candidate_cols = master
-                        .flow_ids()
-                        .filter(|id| id.mechanic().is_some())
-                        .count();
-                    let verified = crate::solve::support::factory(
-                        store,
-                        &mut used,
-                        retained.iter().copied(),
-                        witnesses.iter(),
-                        budgets,
-                        expected,
-                        |rows| plan.problem(rows),
-                    );
-                    match verified {
-                        Ok(count) => stats.conversion_witnesses = count,
-                        // Preserve the complete restricted master. A change of
-                        // units invalidates the certificate of the old basis:
-                        // price again, including every delayed candidate.
-                        Err(_) if master.refine_bound_scale() => continue,
-                        Err(error) => return Err(Failure::backend(error)),
-                    }
-                    return Ok(Some((used, cost, stats)));
-                }
-
-                stats.added_columns += add_winners(
-                    winners,
-                    &mut groups,
-                    &mut active_mechanics,
-                    &mut master,
-                    limits::Quote {
-                        material: &effective_duals,
-                        side: &side_duals,
-                        phase: Phase::Cost,
                     },
-                )?;
+                )
+                .map_err(Failure::unsupported)?
+                .map_err(Failure::Pricing)?;
+            stats.pricing_ms += start.elapsed().as_secs_f64() * 1000.;
+            if winners.is_empty() {
+                return Ok(Coverage::NoImprovement);
             }
+            let quote = limits::Quote {
+                material: &round.material,
+                side: &round.side,
+                phase,
+            };
+            for (g_idx, c_idx, _rc) in winners {
+                let (mech, flow, cost) = groups[g_idx]
+                    .admit(c_idx, ctx, costs)
+                    .map_err(Failure::Pricing)?;
+                let new_idx = active_mechanics.len() as u64;
+                group_rows.append(
+                    master,
+                    ExpandedVarId::Mechanic(MechanicId(new_idx)),
+                    g_idx,
+                    Origin::Factory(&mech),
+                    FlowSpec {
+                        coefficients: flow,
+                        cost,
+                        fixed: None,
+                    },
+                    &quote,
+                )?;
+                active_mechanics.push(mech);
+            }
+            Ok(Coverage::Pending)
+        })?;
+        let PricingState::Cost {
+            cost,
+            primal: primal_flows,
+            ..
+        } = result.state
+        else {
+            // Only the failure path needs physical directions. Release the
+            // restricted master before replaying its active columns.
+            drop(master);
+            let mut gaps = failure::Gaps::of(columns(&active_mechanics)?.0, &result.material)?;
+            gaps.exclude_groups(ctx, &groups, std::convert::identity)?;
+            return Err(gaps.infeasible(&stats.planning_notices));
+        };
+        let (mut used, witnesses) = conversions
+            .select(
+                &primal_flows,
+                |id| id.mechanic(),
+                |id| crate::solve::support::local_candidate(&active_mechanics, id).cloned(),
+            )
+            .map_err(Failure::backend)?;
+        let expected = crate::solve::support::Expected {
+            cost,
+            verify_support: true,
+        };
+        stats.candidate_cols = master
+            .flow_ids()
+            .filter(|id| id.mechanic().is_some())
+            .count();
+        let verified = crate::solve::support::factory(
+            store,
+            &mut used,
+            retained.iter().copied(),
+            witnesses.iter(),
+            budgets,
+            expected,
+            |rows| plan.problem(rows),
+        );
+        match verified {
+            Ok(count) => stats.conversion_witnesses = count,
+            // Preserve the complete restricted master. A change of
+            // units invalidates the certificate of the old basis:
+            // price again, including every delayed candidate.
+            Err(_) if master.refine_bound_scale() => continue,
+            Err(error) => return Err(Failure::backend(error)),
         }
+        return Ok(Some((used, cost, stats)));
     }
 }
 
@@ -1503,7 +1459,6 @@ pub(crate) fn plan_universe_selected(
             let adjustments = group_rows
                 .adjustments(side_duals)
                 .map_err(Failure::backend)?;
-            let mut empty = AIndexMap::default();
             let mut winners = Vec::new();
             for (loc_idx, lp) in loc_pricings.iter().enumerate() {
                 let local_prices = if adjustments.is_empty() {
@@ -1511,27 +1466,34 @@ pub(crate) fn plan_universe_selected(
                 } else {
                     &adjustments[lp.first_group..lp.first_group + lp.groups.len()]
                 };
-                let local_duals = by_loc.get_mut(&lp.location).unwrap_or(&mut empty);
+                // One pricing group list per site. Move the local scratch
+                // map so even a metered site can fold its prices in place.
+                let local_duals = by_loc.remove(&lp.location).unwrap_or_default();
                 let offers = group_rows
-                    .with_local_prices(Some(&lp.location), local_duals, side_duals, |prices| {
-                        // A load tariff or a machine minimum can pay for a
-                        // site whose material rows have zero marginal value.
-                        if objective.factor >= 0.
-                            && prices.is_empty()
-                            && local_prices.iter().all(|v| *v == 0.)
-                        {
-                            return Ok(Vec::new());
-                        }
-                        price_using(
-                            pricing,
-                            &lp.groups,
-                            &lifts.context(store, &lp.game),
-                            &effective.settings.orbital_transport_costs,
-                            prices,
-                            objective,
-                            local_prices,
-                        )
-                    })
+                    .with_local_prices(
+                        Some(&lp.location),
+                        Cow::Owned(local_duals),
+                        side_duals,
+                        |prices| {
+                            // A load tariff or a machine minimum can pay for a
+                            // site whose material rows have zero marginal value.
+                            if objective.factor >= 0.
+                                && prices.is_empty()
+                                && local_prices.iter().all(|v| *v == 0.)
+                            {
+                                return Ok(Vec::new());
+                            }
+                            price_using(
+                                pricing,
+                                &lp.groups,
+                                &lifts.context(store, &lp.game),
+                                &effective.settings.orbital_transport_costs,
+                                prices,
+                                objective,
+                                local_prices,
+                            )
+                        },
+                    )
                     .map_err(Failure::unsupported)?
                     .map_err(Failure::Pricing)?;
                 for (g_idx, c_idx, rc) in offers {
@@ -1541,32 +1503,87 @@ pub(crate) fn plan_universe_selected(
             Ok(winners)
         };
 
-    let add_local_winners =
-        |winners: Vec<(usize, usize, usize, f64)>,
-         quote: limits::Quote<'_, LocatedDualVar>,
-         loc_pricings: &mut [LocationPricing],
-         active_entries: &mut Vec<UniverseMechanicEntry>,
-         var_to_mechanic: &mut std::collections::HashMap<UniverseVarId, MechanicId>,
-         master: &mut HighsColumnGenMaster<LocatedDualVar, UniverseVarId>,
-         next_mechanic: &mut u64,
-         next_var_id: &mut u64|
-         -> Result<usize, Failure<LocatedDualVar>> {
-            let mut added = 0usize;
-            for (loc_idx, g_idx, c_idx, _rc) in winners {
+    // Cargo exchanges items and rocket capacity only. Electricity to
+    // create that capacity is on the local silo, never a second route charge.
+    // The master projects any cost ceilings from the route's true cost.
+    let transport_side = vec![0.; budgets.len()];
+    let mut prev_cost: Option<f64> = None;
+    let mut stagnant_rounds: usize = 0;
+    loop {
+        let result = price_all(&mut master, &mut stats, |master, round, stats| {
+            let phase = round.phase();
+            if let PricingState::Cost { cost, .. } = &round.state {
+                let cost = *cost;
+                if let Some(prev) = prev_cost {
+                    let rel_improve = (prev - cost) / prev.abs().max(1.0);
+                    if rel_improve < 5e-4 {
+                        stagnant_rounds += 1;
+                    } else {
+                        stagnant_rounds = 0;
+                    }
+                }
+                prev_cost = Some(cost);
+            }
+            let t_price = Instant::now();
+            let objective = group_rows
+                .objective(phase, &round.side)
+                .map_err(Failure::unsupported)?;
+            let mut local_w =
+                price_universe_local(&loc_pricings, &round.material, &round.side, objective)?;
+            let mut routes = transport_pool
+                .price_candidates(&round.material, objective)
+                .map_err(Failure::backend)?;
+            match &round.state {
+                PricingState::Feasibility { .. }
+                    if stats.phase1_rounds <= SMALL_FEASIBILITY_BATCHES =>
+                {
+                    select_feasibility_columns(&mut local_w, &mut routes, master.num_rows());
+                }
+                // 按非零列数控制每批大小；若目标已停滞则迅速放宽批次，避免几十轮空转。
+                PricingState::Cost {
+                    primal: primal_flows,
+                    ..
+                } if stats.phase2_rounds <= SMALL_COST_BATCHES && stagnant_rounds < 2 => {
+                    let batch_size = primal_flows.values().filter(|&&v| v > 0.0).count().max(64);
+                    let used = primal_flows
+                        .iter()
+                        .filter(|&(_, &amount)| amount > 0.0)
+                        .filter_map(|(var, _)| var_to_mechanic.get(var))
+                        .map(|id| &active_entries[id.0 as usize - 1].mechanic);
+                    select_local_columns(&mut local_w, batch_size, &loc_pricings, used);
+                    let trans_batch = batch_size.max(MIN_ROUTE_BATCH);
+                    if routes.len() > 2 * trans_batch {
+                        routes.sort_by(|a, b| a.1.total_cmp(&b.1));
+                        routes.truncate(trans_batch);
+                    }
+                }
+                _ => {}
+            }
+            stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.;
+            if local_w.is_empty() && routes.is_empty() {
+                return Ok(Coverage::NoImprovement);
+            }
+            let quote = limits::Quote {
+                material: &round.material,
+                side: &round.side,
+                phase,
+            };
+            let (a1, a2) = (local_w.len(), routes.len());
+            for (loc_idx, g_idx, c_idx, _rc) in local_w {
                 let lp = &mut loc_pricings[loc_idx];
                 let group = &mut lp.groups[g_idx];
                 let ctx = lifts.context(store, &lp.game);
                 let (mech, flow, cost) = group
                     .admit(c_idx, &ctx, &effective.settings.orbital_transport_costs)
                     .map_err(Failure::Pricing)?;
-                let mech_id = MechanicId(*next_mechanic);
-                *next_mechanic += 1;
+                let mech_id = MechanicId(next_mechanic);
+                next_mechanic += 1;
                 let mechanic = LocatedMechanic::Local(LocalLocatedMechanic {
                     location: lp.location.clone(),
                     mechanic: mech,
                 });
-                let var_id = UniverseVarId(*next_var_id);
-                *next_var_id += 1;
+                let var_id = UniverseVarId(next_var_id);
+                next_var_id += 1;
                 group_rows.append(
                     master,
                     var_id,
@@ -1585,26 +1602,8 @@ pub(crate) fn plan_universe_selected(
                     mechanic,
                 });
                 var_to_mechanic.insert(var_id, mech_id);
-                added += 1;
             }
-            Ok(added)
-        };
-
-    // Cargo exchanges items and rocket capacity only. Electricity to
-    // create that capacity is on the local silo, never a second route charge.
-    // The master projects any cost ceilings from the route's true cost.
-    let transport_side = vec![0.; budgets.len()];
-    let add_transport_winners =
-        |transports: Vec<(metatorio_core::OrbitalCargoMechanic, f64)>,
-         transport_pool: &mut CargoRoutes,
-         active_entries: &mut Vec<UniverseMechanicEntry>,
-         var_to_mechanic: &mut std::collections::HashMap<UniverseVarId, MechanicId>,
-         master: &mut HighsColumnGenMaster<LocatedDualVar, UniverseVarId>,
-         next_mechanic: &mut u64,
-         next_var_id: &mut u64|
-         -> Result<usize, Failure<LocatedDualVar>> {
-            let mut added = 0usize;
-            for (cargo, _) in transports {
+            for (cargo, _) in routes {
                 crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
                 let (flow, cost) = crate::universe::expand_model_cargo(
                     store,
@@ -1618,283 +1617,138 @@ pub(crate) fn plan_universe_selected(
                         "定价未完成：重复提交已进入主问题的航线".into(),
                     ));
                 }
-                let mech_id = MechanicId(*next_mechanic);
-                *next_mechanic += 1;
+                let mech_id = MechanicId(next_mechanic);
+                next_mechanic += 1;
                 active_entries.push(UniverseMechanicEntry {
                     id: mech_id,
                     enabled: true,
                     mechanic: LocatedMechanic::Cargo(cargo),
                 });
-                let var_id = UniverseVarId(*next_var_id);
-                *next_var_id += 1;
+                let var_id = UniverseVarId(next_var_id);
+                next_var_id += 1;
                 var_to_mechanic.insert(var_id, mech_id);
                 master
                     .add_flow_with_side_rows(var_id, flow, cost, &transport_side)
                     .map_err(|e| Failure::assembly("追加运输列失败", e))?;
-                added += 1;
             }
-            Ok(added)
-        };
-
-    let mut prev_cost: Option<f64> = None;
-    let mut stagnant_rounds: usize = 0;
-
-    let mut recovered_at = None;
-    loop {
-        crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
-        let t_solve = Instant::now();
-        let state = master
-            .solve_phase2_sparse()
-            .map_err(|e| Failure::master("宇宙列生成 Phase II 求解失败", e))?;
-        stats.master_solve_ms += t_solve.elapsed().as_secs_f64() * 1000.0;
-
-        match state {
-            MasterSolveState::Infeasible => {
-                while let Some(p1) = repair_step(&master, &mut stats, &mut recovered_at)? {
-                    let t_price = Instant::now();
-                    let objective = group_rows
-                        .objective(Phase::Feasibility, &p1.side_duals)
-                        .map_err(Failure::unsupported)?;
-                    let mut local_w = price_universe_local(
-                        &loc_pricings,
-                        &p1.effective_duals,
-                        &p1.side_duals,
-                        objective,
-                    )?;
-                    let mut routes = transport_pool
-                        .price_candidates(&p1.effective_duals, objective)
-                        .map_err(Failure::backend)?;
-                    if stats.phase1_rounds <= SMALL_FEASIBILITY_BATCHES {
-                        select_feasibility_columns(&mut local_w, &mut routes, master.num_rows());
-                    }
-                    stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
-
-                    if local_w.is_empty() && routes.is_empty() {
-                        drop(master);
-                        drop(var_to_mechanic);
-                        temp.mechanics = active_entries;
-                        let problem = columns(&temp, &transport_pool)?.0;
-                        let mut gaps = failure::Gaps::of(problem, &p1.effective_duals)?;
-                        for site in &loc_pricings {
-                            let ctx = lifts.context(store, &site.game);
-                            gaps.exclude_groups(&ctx, &site.groups, |v| {
-                                LocatedDualVar::new(site.location.clone(), v)
-                            })?;
-                        }
-                        gaps.exclude_routes(&transport_pool, &p1.effective_duals)?;
-                        return Err(gaps.infeasible(&stats.planning_notices));
-                    }
-                    let a1 = add_local_winners(
-                        local_w,
-                        limits::Quote {
-                            material: &p1.effective_duals,
-                            side: &p1.side_duals,
-                            phase: Phase::Feasibility,
-                        },
-                        &mut loc_pricings,
-                        &mut active_entries,
-                        &mut var_to_mechanic,
-                        &mut master,
-                        &mut next_mechanic,
-                        &mut next_var_id,
-                    )?;
-                    let a2 = add_transport_winners(
-                        routes,
-                        &mut transport_pool,
-                        &mut active_entries,
-                        &mut var_to_mechanic,
-                        &mut master,
-                        &mut next_mechanic,
-                        &mut next_var_id,
-                    )?;
-                    stats.added_columns += a1 + a2;
-                    if std::env::var_os("METATORIO_CG_TRACE").is_some() {
-                        eprintln!(
-                            "[UNIV-P1] round={} art={:.4} cols={} rows={} added_local={} added_trans={}",
-                            stats.phase1_rounds,
-                            p1.artificial_sum,
-                            master.num_cols(),
-                            master.num_rows(),
-                            a1,
-                            a2
-                        );
-                    }
-                }
-            }
-            MasterSolveState::Unbounded => {
-                return Err(Failure::model(
-                    FailureReason::Unbounded,
-                    "求解无界（成本可无限降低）",
-                ));
-            }
-            MasterSolveState::Optimal {
-                cost,
-                primal_flows,
-                effective_duals,
-                num_cols,
-                num_rows,
-                side_duals,
-                nonzero_cols,
-            } => {
-                recovered_at = None;
-                stats.phase2_rounds += 1;
-                stats.final_cols = num_cols;
-                stats.nonzero_cols = nonzero_cols;
-                stats.final_rows = num_rows;
-
-                if let Some(prev) = prev_cost {
-                    let rel_improve = (prev - cost) / prev.abs().max(1.0);
-                    if rel_improve < 5e-4 {
-                        stagnant_rounds += 1;
-                    } else {
-                        stagnant_rounds = 0;
-                    }
-                }
-                prev_cost = Some(cost);
-
-                let t_price = Instant::now();
-                let objective = group_rows
-                    .objective(Phase::Cost, &side_duals)
-                    .map_err(Failure::unsupported)?;
-                let mut local_w =
-                    price_universe_local(&loc_pricings, &effective_duals, &side_duals, objective)?;
-                let mut routes = transport_pool
-                    .price_candidates(&effective_duals, objective)
-                    .map_err(Failure::backend)?;
-                // 按非零列数控制每批大小；若目标已停滞则迅速放宽批次，避免几十轮空转。
-                let throttle = stats.phase2_rounds <= SMALL_COST_BATCHES && stagnant_rounds < 2;
-                if throttle {
-                    let batch_size = primal_flows.values().filter(|&&v| v > 0.0).count().max(64);
-                    let used = primal_flows
-                        .iter()
-                        .filter(|&(_, &amount)| amount > 0.0)
-                        .filter_map(|(var, _)| var_to_mechanic.get(var))
-                        .map(|id| &active_entries[id.0 as usize - 1].mechanic);
-                    select_local_columns(&mut local_w, batch_size, &loc_pricings, used);
-                    let trans_batch = batch_size.max(MIN_ROUTE_BATCH);
-                    if routes.len() > 2 * trans_batch {
-                        routes.sort_by(|a, b| a.1.total_cmp(&b.1));
-                        routes.truncate(trans_batch);
-                    }
-                }
-                stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
-
-                if local_w.is_empty() && routes.is_empty() {
-                    stats.candidate_cols = master
-                        .flow_ids()
-                        .filter(|id| var_to_mechanic.contains_key(*id))
-                        .count();
-                    let (selected, witnesses) = conversions
-                        .select(
-                            &primal_flows,
-                            |id| var_to_mechanic.get(id).copied(),
-                            |id| {
-                                crate::solve::support::located_candidate(&active_entries, id)
-                                    .map(|row| (id, row))
-                            },
-                        )
-                        .map_err(Failure::backend)?;
-                    let selected: HashSet<_> = selected.into_iter().map(|(id, _)| id).collect();
-                    // Retained rows and conversion witnesses can be
-                    // structurally necessary even with an exact zero load.
-                    if !witnesses.is_empty()
-                        || (!universe_doc.strict_sink
-                            && effective.planning.preserve_existing_mechanics
-                            && universe_doc.mechanics.iter().any(|row| row.enabled))
-                    {
-                        let mut used = active_entries
-                            .iter()
-                            .filter(|e| selected.contains(&e.id))
-                            .map(|e| e.mechanic.clone())
-                            .collect::<Vec<_>>();
-                        let verified = crate::solve::support::universe(
-                            inputs,
-                            &mut used,
-                            witnesses.iter().map(|(_, row)| *row),
-                            crate::solve::support::Expected {
-                                cost,
-                                verify_support: true,
-                            },
-                        );
-                        match verified {
-                            Ok(count) => {
-                                stats.conversion_witnesses = count;
-                                return Ok(Some((used, cost, stats)));
-                            }
-                            Err(_) if !universe_doc.strict_sink && master.refine_bound_scale() => {
-                                prev_cost = None;
-                                stagnant_rounds = 0;
-                                continue;
-                            }
-                            Err(e) if !universe_doc.strict_sink => {
-                                return Err(Failure::backend(e));
-                            }
-                            Err(_) => {
-                                crate::solve::check_solve_cancelled().map_err(Failure::backend)?
-                            }
-                        }
-                    }
-                    let alternatives = master
-                        .zero_reduced_cost_flows()
-                        .iter()
-                        .filter_map(|id| var_to_mechanic.get(id).copied());
-                    let used = match verify_universe_support(
-                        inputs,
-                        &active_entries,
-                        selected,
-                        alternatives,
-                        |probe| crate::solve::support::check_cost(probe, cost).is_ok(),
-                    ) {
-                        Ok(used) => used,
-                        Err(_) if master.refine_bound_scale() => {
-                            prev_cost = None;
-                            stagnant_rounds = 0;
-                            continue;
-                        }
-                        Err(error) => return Err(Failure::backend(error)),
-                    };
-                    return Ok(Some((used, cost, stats)));
-                }
-
-                let a1 = add_local_winners(
-                    local_w,
-                    limits::Quote {
-                        material: &effective_duals,
-                        side: &side_duals,
-                        phase: Phase::Cost,
-                    },
-                    &mut loc_pricings,
-                    &mut active_entries,
-                    &mut var_to_mechanic,
-                    &mut master,
-                    &mut next_mechanic,
-                    &mut next_var_id,
-                )?;
-                let a2 = add_transport_winners(
-                    routes,
-                    &mut transport_pool,
-                    &mut active_entries,
-                    &mut var_to_mechanic,
-                    &mut master,
-                    &mut next_mechanic,
-                    &mut next_var_id,
-                )?;
-                stats.added_columns += a1 + a2;
-                if std::env::var_os("METATORIO_CG_TRACE").is_some() {
-                    eprintln!(
+            if std::env::var_os("METATORIO_CG_TRACE").is_some() {
+                match &round.state {
+                    PricingState::Feasibility { violation } => eprintln!(
+                        "[UNIV-P1] round={} art={:.4} cols={} rows={} added_local={} added_trans={}",
+                        stats.phase1_rounds,
+                        violation,
+                        master.num_cols(),
+                        master.num_rows(),
+                        a1,
+                        a2
+                    ),
+                    PricingState::Cost { cost, .. } => eprintln!(
                         "[UNIV-CG] round={} cost={:.4} cols={} rows={} added_local={} added_trans={} solve_ms={:.1} price_ms={:.1}",
                         stats.phase2_rounds,
                         cost,
-                        num_cols,
-                        num_rows,
+                        stats.final_cols,
+                        stats.final_rows,
                         a1,
                         a2,
                         stats.master_solve_ms,
                         stats.pricing_ms
-                    );
+                    ),
                 }
             }
+            Ok(Coverage::Pending)
+        })?;
+        let PricingState::Cost {
+            cost,
+            primal: primal_flows,
+            ..
+        } = result.state
+        else {
+            drop(master);
+            drop(var_to_mechanic);
+            temp.mechanics = active_entries;
+            let problem = columns(&temp, &transport_pool)?.0;
+            let mut gaps = failure::Gaps::of(problem, &result.material)?;
+            for site in &loc_pricings {
+                let ctx = lifts.context(store, &site.game);
+                gaps.exclude_groups(&ctx, &site.groups, |v| {
+                    LocatedDualVar::new(site.location.clone(), v)
+                })?;
+            }
+            gaps.exclude_routes(&transport_pool, &result.material)?;
+            return Err(gaps.infeasible(&stats.planning_notices));
+        };
+        stats.candidate_cols = master
+            .flow_ids()
+            .filter(|id| var_to_mechanic.contains_key(*id))
+            .count();
+        let (selected, witnesses) = conversions
+            .select(
+                &primal_flows,
+                |id| var_to_mechanic.get(id).copied(),
+                |id| {
+                    crate::solve::support::located_candidate(&active_entries, id)
+                        .map(|row| (id, row))
+                },
+            )
+            .map_err(Failure::backend)?;
+        let selected: HashSet<_> = selected.into_iter().map(|(id, _)| id).collect();
+        // Retained rows and conversion witnesses can be
+        // structurally necessary even with an exact zero load.
+        if !witnesses.is_empty()
+            || (!universe_doc.strict_sink
+                && effective.planning.preserve_existing_mechanics
+                && universe_doc.mechanics.iter().any(|row| row.enabled))
+        {
+            let mut used = active_entries
+                .iter()
+                .filter(|e| selected.contains(&e.id))
+                .map(|e| e.mechanic.clone())
+                .collect::<Vec<_>>();
+            let verified = crate::solve::support::universe(
+                inputs,
+                &mut used,
+                witnesses.iter().map(|(_, row)| *row),
+                crate::solve::support::Expected {
+                    cost,
+                    verify_support: true,
+                },
+            );
+            match verified {
+                Ok(count) => {
+                    stats.conversion_witnesses = count;
+                    return Ok(Some((used, cost, stats)));
+                }
+                Err(_) if !universe_doc.strict_sink && master.refine_bound_scale() => {
+                    prev_cost = None;
+                    stagnant_rounds = 0;
+                    continue;
+                }
+                Err(e) if !universe_doc.strict_sink => {
+                    return Err(Failure::backend(e));
+                }
+                Err(_) => crate::solve::check_solve_cancelled().map_err(Failure::backend)?,
+            }
         }
+        let alternatives = master
+            .zero_reduced_cost_flows()
+            .iter()
+            .filter_map(|id| var_to_mechanic.get(id).copied());
+        let used = match verify_universe_support(
+            inputs,
+            &active_entries,
+            selected,
+            alternatives,
+            |probe| crate::solve::support::check_cost(probe, cost).is_ok(),
+        ) {
+            Ok(used) => used,
+            Err(_) if master.refine_bound_scale() => {
+                prev_cost = None;
+                stagnant_rounds = 0;
+                continue;
+            }
+            Err(error) => return Err(Failure::backend(error)),
+        };
+        return Ok(Some((used, cost, stats)));
     }
 }
 
@@ -1949,42 +1803,6 @@ mod tests {
             matches!(result,Err(crate::RuntimeError::Diagnostic(d)) if d.reason==Some(FailureReason::InvalidModel))
         );
         assert!(notes.is_empty());
-    }
-
-    #[test]
-    fn recovery_cannot_cycle_on_an_unchanged_restricted_master() {
-        let model = BalanceModel::<usize, usize>::new_simple(
-            [(0, 1.)].into_iter().collect(),
-            Default::default(),
-        )
-        .with_strict_source(true);
-        let mut master = HighsColumnGenMaster::from_seed(&model).unwrap();
-        let mut stats = ColumnGenStats::default();
-        let mut recovered_at = None;
-        assert!(
-            repair_step(&master, &mut stats, &mut recovered_at)
-                .unwrap()
-                .is_some()
-        );
-
-        master
-            .add_flow(0, [(0, 1.)].into_iter().collect(), 1.)
-            .unwrap();
-        assert!(
-            repair_step(&master, &mut stats, &mut recovered_at)
-                .unwrap()
-                .is_none()
-        );
-        // A contradictory Phase II status must not start an endless
-        // zero-artificial-sum retry on the exact same columns.
-        assert!(matches!(
-            repair_step(&master, &mut stats, &mut recovered_at),
-            Err(Failure::Unresolved {
-                reason: FailureReason::Incomplete,
-                ..
-            })
-        ));
-        assert_eq!(stats.phase1_rounds, 2);
     }
 
     #[test]

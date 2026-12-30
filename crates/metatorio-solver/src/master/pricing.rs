@@ -2,7 +2,7 @@
 //! algebraically, enumerate implicitly, or scan a precompiled finite table.
 //! The driver owns the master and never calls user code per candidate.
 
-use super::{Point, Prices, Restricted, check_cancelled};
+use super::{Phase, Point, Prices, Restricted, Trial, check_cancelled, price_until_complete};
 use crate::Error;
 use crate::matrix::{Bounds, ColumnId, RowId, Space};
 use indexmap::IndexMap;
@@ -216,52 +216,42 @@ impl<'a> Generation<'a> {
             return Err(Error::Other("pricing batch size must be positive"));
         }
         let mut passes = 0;
-        loop {
-            check_cancelled()?;
-            let state = self.problem.solve_phase2();
-            let repair;
-            let complete = self.families.iter().all(|f| f.exhausted);
-            let prices = match &state {
-                Ok(point) => point.prices(),
-                Err(Error::Infeasible) if !complete => {
-                    repair = self.problem.solve_phase1()?;
-                    if repair.violation <= 0. {
-                        return Err(Error::Other(
-                            "inconsistent feasibility results on restricted LP",
-                        ));
-                    }
-                    repair.prices()
-                }
-                // With every omitted variable zero an unbounded ray is
-                // also an unbounded ray of the full problem.
-                Err(_) => return Err(state.unwrap_err()),
-            };
-            if !complete {
+        let exhausted = self.families.is_empty();
+        let result = price_until_complete(
+            &mut self,
+            |session| &mut session.problem,
+            exhausted,
+            Phase::Cost,
+            |_, trial| Ok(trial),
+            |session, trial, _| {
                 if passes == limits.max_passes {
                     return Err(Error::Str(format!(
                         "pricing incomplete after {passes} passes"
                     )));
                 }
                 passes += 1;
-                let before = self.problem.num_cols();
-                let mut pending = false;
-                for family in self.families.iter_mut().filter(|f| !f.exhausted) {
+                let mut coverage = Coverage::Exhausted;
+                for family in session.families.iter_mut().filter(|f| !f.exhausted) {
                     check_cancelled()?;
                     let mut offers = Offers {
-                        problem: &mut self.problem,
+                        problem: &mut session.problem,
                         members: &mut family.members,
                         remaining: limits.batch_size,
                         rejected: None,
                     };
-                    let result = family.oracle.price(prices, &mut offers);
+                    let result = family.oracle.price(trial.prices(), &mut offers);
                     check_cancelled()?;
                     if let Some(err) = offers.rejected {
                         return Err(err);
                     }
                     match result {
-                        Ok(Coverage::Pending) => pending = true,
+                        Ok(Coverage::Pending) => coverage = Coverage::Pending,
                         Ok(Coverage::Exhausted) => family.exhausted = true,
-                        Ok(Coverage::NoImprovement) => (),
+                        Ok(Coverage::NoImprovement) => {
+                            if coverage == Coverage::Exhausted {
+                                coverage = Coverage::NoImprovement;
+                            }
+                        }
                         // Provider failures aren't certificates about this LP.
                         Err(e @ (Error::Infeasible | Error::Unbounded)) => {
                             return Err(Error::Str(format!("pricing provider failed: {e}")));
@@ -269,22 +259,17 @@ impl<'a> Generation<'a> {
                         Err(e) => return Err(e),
                     }
                 }
-                if self.problem.num_cols() != before {
-                    continue;
-                }
-                if pending {
-                    return Err(Error::Other(
-                        "pricing incomplete: no progress on uncertified families",
-                    ));
-                }
-            }
-            check_cancelled()?;
-            return Ok(Generated {
-                point: state?,
-                pricing_passes: passes,
-                space: self.problem.space,
-                families: self.families.into_iter().map(|f| f.members).collect(),
-            });
-        }
+                Ok(coverage)
+            },
+        )?;
+        let Trial::Cost(point) = result else {
+            return Err(Error::Infeasible);
+        };
+        Ok(Generated {
+            point,
+            pricing_passes: passes,
+            space: self.problem.space,
+            families: self.families.into_iter().map(|f| f.members).collect(),
+        })
     }
 }

@@ -130,12 +130,6 @@ impl<I: IndexKey, A: IndexKey> Pricing for Catalog<'_, I, A> {
             };
             self.pending = search(&round)?;
             round.validate(&mut self.pending)?;
-            if self.pending.is_empty() {
-                return Ok(Coverage::NoImprovement);
-            }
-            for &i in &self.pending {
-                self.active[i] = true;
-            }
         } else {
             let batch = &mut self.batch;
             batch.clear();
@@ -157,22 +151,22 @@ impl<I: IndexKey, A: IndexKey> Pricing for Catalog<'_, I, A> {
                     }
                 }
             }
-            if batch.is_empty() {
-                return Ok(Coverage::NoImprovement);
-            }
             if batch.len() > size {
                 batch.select_nth_unstable_by(size, by_price);
                 batch.truncate(size);
             }
-            // The default policy also admits forced upstream/downstream support.
-            for &(_, i) in batch.iter() {
-                self.active[i] = true;
-                self.pending.push(i);
-            }
-            if self.pending.len() < size && self.submitted + self.pending.len() < self.active.len()
-            {
-                p.fill_support(&mut self.pending, &mut self.active, &mut self.unique, size)?;
-            }
+            self.pending.extend(batch.iter().map(|&(_, i)| i));
+        }
+        if self.pending.is_empty() {
+            return Ok(Coverage::NoImprovement);
+        }
+        // First verify all chosen keys against the same omitted set. Only
+        // then fill unused capacity with uniquely required counterparts.
+        for &i in &self.pending {
+            self.active[i] = true;
+        }
+        if self.pending.len() < size && self.submitted + self.pending.len() < self.active.len() {
+            p.fill_support(&mut self.pending, &mut self.active, &mut self.unique, size)?;
         }
         // Declaration order keeps a tiny price perturbation from
         // permuting a batch of almost parallel columns.
@@ -182,8 +176,7 @@ impl<I: IndexKey, A: IndexKey> Pricing for Catalog<'_, I, A> {
             let terms = p
                 .solver_columns()
                 .terms(i)
-                .iter()
-                .map(|&(j, v)| (self.rows[j], p.row_scale[j] * v * k));
+                .map(|(j, v)| (self.rows[j], p.row_scale[j] * v * k));
             offers.add(i, Bounds::NONNEGATIVE, p.internal_cost(i), terms)?;
         }
         self.submitted += self.pending.len();
@@ -212,7 +205,9 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
 
     /// Use a game-supplied search over finite activities. Return distinct
     /// improving keys (up to the round limit) or an empty vector to certify
-    /// the round. For lazy, implicit families see [crate::master::Pricing].
+    /// the round. Unused batch slots may admit unique suppliers or consumers
+    /// required to operate a chosen activity. For lazy, implicit families see
+    /// [crate::master::Pricing].
     pub fn solve_generated_by(
         &self,
         limits: GenerationLimits,
@@ -234,12 +229,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
             if i.is_multiple_of(4096) {
                 check_cancelled().map_err(Error::Str)?;
             }
-            let rhs = self.rhs(i);
-            let bounds = match self.solver_row(i) {
-                Row::Equal(_) => Bounds::fixed(rhs),
-                Row::AtLeast(_) => Bounds::at_least(rhs),
-                Row::AtMost(_) => Bounds::at_most(rhs),
-            };
+            let bounds = self.solver_row(i).with_rhs(self.rhs(i)).bounds();
             // decode and verify_prices below certify the *original* matrix.
             rows.push(master.add_row_with(
                 bounds,

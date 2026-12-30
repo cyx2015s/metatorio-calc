@@ -19,9 +19,11 @@ use highs::{ColProblem, Model};
 use indexmap::IndexMap;
 
 mod backend;
+mod driver;
 mod pricing;
 #[cfg(test)]
 mod tests;
+pub use driver::{DriveError, Progress, Trial, price_until_complete};
 pub use pricing::{Coverage, FamilyId, Generated, Generation, GenerationLimits, Offers, Pricing};
 
 fn check_cancelled() -> Result<(), Error> {

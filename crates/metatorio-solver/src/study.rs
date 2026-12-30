@@ -10,8 +10,9 @@ pub use limits::{Limit, LimitRows};
 use crate::lp::{EditSession, LpSolution, ParsedRow, PreparedLp};
 use crate::lp_model::{ResolutionError as Error, Variable};
 use crate::matrix::Row;
+use crate::matrix::parallel::Reduction;
 use crate::matrix::{Bounds, ColumnId, Matrix, RowId, Space, SparseRow};
-use crate::numerics::{LimitValue, Sum, scale_up};
+use crate::numerics::{LimitValue, Measure, Sum, scale_up};
 use std::borrow::Cow;
 /// A linear observable with the model's column numbering. Only the LP sees
 /// internal units. Public values, penalties and shadow prices are native.
@@ -106,6 +107,7 @@ impl Metric {
 
 pub struct Study {
     base: PreparedLp,
+    reduction: Reduction,
     limits_start: usize,
     limit_scales: Vec<f64>,
     cost_bounded: bool,
@@ -250,8 +252,9 @@ fn solve_primal(
 }
 
 impl Study {
-    pub fn new(matrix: Matrix, solver: crate::LpSolver) -> Result<Self, Error> {
+    pub fn new(mut matrix: Matrix, solver: crate::LpSolver) -> Result<Self, Error> {
         Ok(Self {
+            reduction: Reduction::apply(&mut matrix.rows)?,
             limits_start: matrix.rows.len(),
             base: matrix.prepare(solver)?,
             limit_scales: Vec::new(),
@@ -307,15 +310,12 @@ impl Study {
             return None;
         }
         let active = |i: usize| {
-            let row = &self.base.rows[i];
-            let mut net = Sum::default();
-            let mut gross = 0.;
+            let row = self.reduction.original(i).unwrap_or(&self.base.rows[i]);
+            let mut net = Measure::default();
             for &(j, c) in &row.terms {
-                let v = c * solution.values[j];
-                net.add(v);
-                gross += v.abs();
+                net.add(c * solution.values[j]);
             }
-            gross > 1e-10 && (net.value() - row.rhs).abs() <= 1e-7 * gross.max(1.)
+            net.volume > 0. && Row::Equal(row.rhs).accepts(net.value(), net.volume)
         };
         use crate::matrix::Image;
         Some(match *self.base.images.get(row.index())? {
@@ -456,6 +456,7 @@ impl Study {
     }
 
     fn check_limits(&self, sol: &LpSolution) -> Result<(), Error> {
+        self.reduction.verify(sol)?;
         for (index, row) in self.base.rows[self.limits_start..].iter().enumerate() {
             let value = self.activity(&row.terms, sol);
             let violation = value.excess(row.rhs, 1.).or_else(|| {
@@ -585,7 +586,7 @@ impl Study {
 
     pub fn sensitivity(&self) -> Result<Sensitivity, Error> {
         cancelled()?;
-        let (solution, rows) = match self.base.solver {
+        let (solution, mut rows) = match self.base.solver {
             #[cfg(feature = "highs")]
             crate::LpSolver::Highs => {
                 let ((solution, mut rows), factors) = self.with_balance_retry(|lp, skip| {
@@ -671,12 +672,8 @@ impl Study {
                 solution.cost, dual_cost
             )));
         }
-        let prices = self
-            .base
-            .images
-            .iter()
-            .map(|image| image.price(&rows))
-            .collect::<Vec<_>>();
+        self.reduction.restore_prices(&mut rows);
+        let prices = self.base.declared_prices(&rows);
         let limits = rows[self.limits_start..]
             .iter()
             .zip(&self.limit_scales)

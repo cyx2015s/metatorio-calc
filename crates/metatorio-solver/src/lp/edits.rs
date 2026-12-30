@@ -73,7 +73,7 @@ impl PreparedLp {
 }
 
 /// A complete edit can change any coefficients. Parameters holds an
-/// immutable problem, so a repeat can only change the specified equalities.
+/// immutable problem, so a repeat can only change bound RHS values.
 struct Trial {
     base: Arc<PreparedLp>,
     rhs: Vec<(usize, f64)>,
@@ -114,7 +114,7 @@ impl Trial {
                     return None;
                 }
                 for (i, value) in self.rhs {
-                    change_rhs(&mut model, i, true, value)?;
+                    change_rhs(&mut model, i, lp.rows[i].is_equality, value)?;
                 }
                 Some(model)
             });
@@ -210,18 +210,13 @@ impl EditSession {
     pub(crate) fn solve_parameters(
         &self,
         base: &Arc<PreparedLp>,
-        selected: &[usize],
-        values: &[f64],
+        rhs: Vec<(usize, f64)>,
     ) -> Result<LpSolution, ResolutionError> {
         // Bindings and vector width were checked by Matrix::parameters and
-        // Parameters::solve. The list order is the caller's, not row order.
+        // Parameters::solve, including inequalities that use an edited pivot.
         self.submit(Trial {
             base: base.clone(),
-            rhs: selected
-                .iter()
-                .copied()
-                .zip(values.iter().copied())
-                .collect(),
+            rhs,
         })
     }
 

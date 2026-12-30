@@ -126,7 +126,7 @@ fn verify(
     units: Option<&[f64]>,
     objective: &[(usize, f64)],
 ) -> Result<bool, ResolutionError> {
-    use crate::numerics::Sum;
+    use crate::numerics::{Measure, Sum};
     let amount = |i: usize| values[i] * units.map_or(1., |u| u[i]);
     let mut outside = false;
     for (i, d) in defs.iter().enumerate() {
@@ -171,57 +171,33 @@ fn verify(
             crate::control::check_cancelled().map_err(ResolutionError::Str)?;
         }
         let mut raw = Sum::default();
-        let mut physical = Sum::default();
-        let mut gross = row.rhs.abs();
+        let mut physical = Measure::default();
         for &(i, coefficient) in &row.terms {
             let x = amount(i);
-            if !outside {
-                if x != 0. {
-                    let term = coefficient * x;
-                    raw.add(term);
-                    gross += term.abs();
-                }
-            } else {
-                let q = x.max(defs[i].get_min()).min(defs[i].get_max());
+            if outside {
                 raw.add(coefficient * x);
+                let q = x.max(defs[i].get_min()).min(defs[i].get_max());
                 physical.add(coefficient * q);
-                gross += (coefficient * q).abs();
+            } else if x != 0. {
+                physical.add(coefficient * x);
             }
         }
-        let excess = |v: f64| {
-            if !v.is_finite() {
-                return f64::INFINITY;
+        let bound = row.bound();
+        let total = physical.value();
+        let gross = physical.volume + row.rhs.abs();
+        if !gross.is_finite()
+            || !bound.accepts(total, physical.volume)
+            || (outside && !bound.accepts(raw.value(), physical.volume))
+        {
+            let mut gap = bound.violation(total);
+            if outside {
+                gap = gap.max(bound.violation(raw.value()));
             }
-            let residual = v - row.rhs;
-            if row.is_equality {
-                residual.abs()
-            } else {
-                residual.max(0.)
-            }
-        };
-        let mut gap = excess(raw.value());
-        if outside {
-            gap = gap.max(excess(physical.value()));
-        }
-        // A small row gets a relative test. Do not grant a large row
-        // 1e-7 of its throughput. Its extra allowance is roundoff only.
-        let mut tolerance = 1e-7 * gross.min(1.) + 64. * f64::EPSILON * gross;
-        if row.rhs != 0. {
-            // A huge recirculating volume cannot pay for a missing net
-            // demand. Even a perfect-looking relative balance at 1e9/s
-            // could round an explicit A - B = 1e-9 entirely to zero.
-            tolerance = tolerance.min(1e-7 * row.rhs.abs());
-        }
-        if !gross.is_finite() || !gap.is_finite() || gap > tolerance {
             return Err(ResolutionError::Str(format!(
                 "无法确认 LP 约束 {index} 的原始可行性，残差 {gap}，总量 {gross}"
             )));
         }
-        let residual = if outside {
-            physical.value()
-        } else {
-            raw.value()
-        } - row.rhs;
+        let residual = total - row.rhs;
         if (row.is_equality && residual != 0. || residual > 0.)
             && !objective.is_empty()
             && costs.at_risk(defs, rows, row, residual, gross, &amount)?
