@@ -2,8 +2,11 @@
 //! Only opt-in cases use a game dump. Column checks select both registered planning modes.
 #![cfg(feature = "highs")]
 
+#[path = "support/order.rs"]
+mod order;
 #[path = "support/planner.rs"]
 mod planner;
+use order::{F, P, U, install, install_store};
 use planner::PlanMode;
 
 use metatorio_core::{
@@ -11,14 +14,9 @@ use metatorio_core::{
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    analysis::AnalysisScope, document::LocatedExternalInput, solve::factory_candidates,
-    state::read::ReadScope, *,
+    analysis::AnalysisScope, solve::factory_candidates, state::read::ReadScope, *,
 };
 use serde_json::{Value, json};
-
-const P: ProjectId = ProjectId(1);
-const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
 
 fn at(t: impl Into<f64>) -> metatorio_core::Temperature {
     metatorio_core::Temperature::new(t.into()).unwrap()
@@ -63,59 +61,31 @@ fn make_runtime(data: &Value, source: DualVar, targets: &[(DualVar, f64)]) -> Ru
 }
 
 fn energy_project(source: DualVar, targets: &[(DualVar, f64)]) -> ProjectDocument {
-    let mut f = FactoryDocument {
-        id: F,
-        strict_source: true,
-        ..Default::default()
-    };
-    let mut u = UniverseDocument {
-        id: U,
-        strict_source: true,
-        ..Default::default()
-    };
-    f.settings.planet = Some("nauvis".into());
-    let located = |x| LocatedDualVar::new(Location::planet("nauvis"), x);
-    for (i, (flow, amount)) in targets.iter().enumerate() {
-        f.targets.push(FlowTarget {
-            id: TargetId(i as u64 + 10),
-            flow: flow.clone(),
-            amount: *amount,
-        });
-        u.targets.push(LocatedTarget {
-            id: TargetId(i as u64 + 20),
-            flow: located(flow.clone()),
-            amount: *amount,
-        });
-    }
-    f.external_inputs.push(ExternalInput {
-        id: ExternalInputId(30),
-        flow: source.clone(),
-        penalty: 0.,
-    });
-    u.external_inputs.push(LocatedExternalInput {
-        id: ExternalInputId(40),
-        flow: located(source),
-        penalty: 0.,
-    });
-    let mut project = ProjectDocument {
-        id: P,
-        context_id: Some("energy".into()),
-        factories: vec![f],
-        universes: vec![u],
-        ..Default::default()
-    };
-    project.settings.all_accessible = true;
-    project.planning.preserve_existing_mechanics = false;
-    project
+    order::project(
+        "energy",
+        targets
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, (flow, amount))| {
+                (
+                    [TargetId(10 + i as u64), TargetId(20 + i as u64)],
+                    flow,
+                    amount,
+                )
+            }),
+        [([ExternalInputId(30), ExternalInputId(40)], source, 0.)],
+    )
 }
 
 // Negative balance at the factory, the equivalent -2x = 2r expression
 // at the universe site. Neither plant has a purchasable external resource.
 fn signed_project(key: DualVar, rate: f64, demand: (DualVar, f64)) -> ProjectDocument {
-    let mut p = energy_project(key.clone(), &[demand]);
-    p.settings.solver = LpSolver::Highs;
-    p.factories[0].external_inputs.clear();
-    p.universes[0].external_inputs.clear();
+    let mut p = order::project(
+        "energy",
+        [([TargetId(10), TargetId(20)], demand.0, demand.1)],
+        [],
+    );
     p.factories[0].targets.push(FlowTarget {
         id: TargetId(14),
         flow: key.clone(),
@@ -199,16 +169,6 @@ fn check_column(dump: &Value, project: ProjectDocument, expected: LocalActivity,
             );
         }
     }
-}
-
-fn install(data: &Value, project: ProjectDocument) -> Runtime {
-    install_store(PrototypeStore::load(data).unwrap(), project)
-}
-
-fn install_store(store: PrototypeStore, project: ProjectDocument) -> Runtime {
-    let mut runtime = Runtime::from_document(AppDocument::from_projects(vec![project])).unwrap();
-    runtime.install_context("energy".into(), store).unwrap();
-    runtime
 }
 
 fn close(actual: f64, expected: f64) {

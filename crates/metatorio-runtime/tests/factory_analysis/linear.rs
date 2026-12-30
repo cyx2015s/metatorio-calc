@@ -33,6 +33,46 @@ fn bound(d: LinearIndicator, max: f64) -> Budget {
     }
 }
 
+// For q gears and B load points in this basis, the constrained mix uses
+// 2q - B/5 costly gears. Its extra cost is 9(2q - B/5). Test the actual
+// receipts on each side of publication, independently of row order and IDs.
+#[cfg(feature = "highs")]
+fn constrained_prices(p: &PriceReport, base: f64, site: Option<Location>) {
+    close(p.cost, base + 4.5);
+    close(p.dual_cost, p.cost);
+    assert_eq!(p.target_prices.len(), 1);
+    close(p.target_prices[0].price, base + 18.);
+    assert_eq!(p.budgets.len(), 1);
+    close(p.budgets[0].max_price.unwrap(), -1.8);
+    close(p.budgets[0].usage.value, 7.5);
+    assert_eq!(p.recipes.len(), 2);
+    for (recipe, burden) in [("cheap", 14.4), ("lean", 7.2)] {
+        let row = p.recipes.iter().find(|r| r.recipe == id(recipe)).unwrap();
+        assert_eq!(row.location, site);
+        close(row.amount, 0.5);
+        close(row.reduced_cost.unwrap(), 0.);
+        // External supply is priced in the ore balance exactly once.
+        close(row.budget_cost, burden);
+    }
+}
+
+#[cfg(feature = "highs")]
+fn constrained_purchases(report: &solve::SolveDiagnostics, site: Option<Location>) {
+    assert_eq!(report.budgets.len(), 1);
+    close(report.budgets[0].value, 7.5);
+    assert_eq!(report.supplies.len(), 2);
+    for (material, rate) in [("ore", 1.5), ("copper", 3.)] {
+        let trade = report
+            .supplies
+            .iter()
+            .find(|s| s.resource.flow == item(material))
+            .unwrap();
+        assert_eq!(trade.resource.location, site);
+        close(trade.amount, rate);
+        close(trade.cost, 3. * rate);
+    }
+}
+
 #[cfg(feature = "highs")]
 #[test]
 fn same_definition_drives_solve_prices_and_auto_plan() {
@@ -41,27 +81,21 @@ fn same_definition_drives_solve_prices_and_auto_plan() {
     let hard = bound(definition(), 7.5);
     save(&mut rt, vec![hard.clone()]);
     let p = prices(&rt);
-    close(p.cost, base + 4.5);
-    close(cost(&mut rt), p.cost);
-    close(p.dual_cost, p.cost);
-    close(p.budgets[0].max_price.unwrap(), -1.8);
-    close(p.budgets[0].usage.value, 7.5);
-    for row in &p.recipes {
-        close(row.amount, 0.5);
-        close(row.reduced_cost.unwrap(), 0.);
-        // External supply is priced in the ore balance exactly once.
-        close(
-            row.budget_cost,
-            if row.recipe.id == "cheap" { 14.4 } else { 7.2 },
-        );
-    }
+    constrained_prices(&p, base, None);
+    let manual = rt.solve_factory(PROJECT, FACTORY).unwrap();
+    let SolveStatus::Solved { cost: initial, .. } = manual.status else {
+        panic!("{manual:?}")
+    };
+    close(initial, p.cost);
+    constrained_purchases(&manual.report, None);
     rt.solve_snapshot_inputs(PROJECT, FACTORY)
         .unwrap()
         .publish(&mut rt, vec![])
         .unwrap();
     let applied = rt.auto_plan(PROJECT, FACTORY).unwrap();
-    close(applied.report.budgets[0].value, 7.5);
+    constrained_purchases(&applied.report, None);
     close(cost(&mut rt), p.cost);
+    constrained_prices(&prices(&rt), base, None);
     assert_eq!(ordinary(&rt.state().read_snapshot()).len(), 2);
     save(
         &mut rt,
@@ -251,12 +285,19 @@ fn located_terms_are_validated_and_used_in_universe_planning() {
     }
     rt.dispatch(set(d.clone())).unwrap();
     let base = cost(&mut rt);
+    let here = Some(Location::planet("nauvis"));
+    let manual = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
+    let UniverseSolveStatus::Solved { cost: initial, .. } = manual.status else {
+        panic!("{manual:?}")
+    };
+    close(initial, base + 4.5);
+    constrained_purchases(&manual.report, here.clone());
     let planned = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
     let UniverseSolveStatus::Solved { cost: price, .. } = planned.status else {
         panic!("{planned:?}")
     };
     close(price, base + 4.5);
-    close(planned.report.budgets[0].value, 7.5);
+    constrained_purchases(&planned.report, here.clone());
     let s = rt
         .analysis_snapshot(PROJECT, AnalysisScope::Universe(UNIVERSE))
         .unwrap();
@@ -267,7 +308,7 @@ fn located_terms_are_validated_and_used_in_universe_planning() {
     else {
         panic!()
     };
-    close(report.budgets[0].max_price.unwrap(), -1.8);
+    constrained_prices(&report, base, here);
     close(report.cost, price);
     d.terms[2].location = Some(Location::Space);
     assert!(

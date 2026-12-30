@@ -160,17 +160,28 @@ fn computes_a_single_optimum_without_changing_the_original_factory() {
     close(report.mechanics[0].amount, 4.);
     close(report.mechanics[0].unit_cost, 1.);
     assert_eq!(report.activities.len(), 2);
-    assert_eq!(report.activities[0].id, "fast");
-    close(report.activities[0].amount, 2.);
-    close(report.activities[1].amount, 2.);
-    close(report.activities[1].unit_cost, 4.);
-    for (t, want) in report.ports.iter().zip([6., 2_500_000., 4.]) {
-        close(t.amount, want);
+    for (id, unit_cost) in [("fast", 1.), ("slow", 4.)] {
+        let activity = report.activities.iter().find(|a| a.id == id).unwrap();
+        close(activity.amount, 2.);
+        close(activity.unit_cost, unit_cost);
+    }
+    let expected = [
+        ("feed", item("ore"), FromFactory, 6.),
+        ("grid", DualVar::Electricity, FromFactory, 2_500_000.),
+        ("out", item("ingot"), ToFactory, 4.),
+    ];
+    assert_eq!(report.ports.len(), expected.len());
+    for (row, flow, direction, amount) in expected {
+        let transfer = report.ports.iter().find(|t| t.port.row == row).unwrap();
+        assert_eq!(transfer.port.flow, flow);
+        assert_eq!(transfer.port.direction, direction);
+        close(transfer.amount, amount);
     }
     close(report.supplies.iter().map(|s| s.cost).sum(), 14.5);
     assert_eq!(report.rows.len(), 5);
-    close(report.rows[3].total, 5.);
-    close(report.rows[4].residual, 1.);
+    let row = |name: &str| report.rows.iter().find(|r| r.id == name).unwrap();
+    close(row("stress").total, 5.);
+    close(row("minimum").residual, 1.);
     close(report.max_violation, 0.);
     assert_eq!(before, rt.state().checkpoint());
     assert!(matches!(

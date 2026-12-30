@@ -33,19 +33,68 @@ fn source(kind: &str, lower: f64, upper: f64) -> (Value, DualVar, f64) {
     }
 }
 
+fn check_oil(
+    kind: &str,
+    temperature: f64,
+    inlet: [f64; 2],
+    f: SolveResult,
+    u: UniverseSolveResult,
+) {
+    // Oil provides 100 J/unit. Making one product/s needs 600 W, and
+    // either generator delivers the requested 60 W at unit efficiency.
+    let (amount, cost) = if kind == "plant" {
+        (6., 10.)
+    } else {
+        (0.6, 1.)
+    };
+    expect_cost(f.status, u.status, cost);
+    let source = fluid("oil", temperature);
+    let destination = DualVar::Fluid {
+        name: "oil".into(),
+        temperature: inlet.map(at),
+    };
+    for (report, site) in [
+        (&f.report, None),
+        (&u.report, Some(Location::planet("nauvis"))),
+    ] {
+        let [purchase] = report.supplies.as_slice() else {
+            panic!("{kind}: {:?}", report.supplies)
+        };
+        assert_eq!(purchase.resource.flow, source);
+        assert_eq!(purchase.resource.location, site);
+        close(purchase.amount, amount);
+        let transfer = report
+            .transfers
+            .iter()
+            .find(|step| step.from == source && step.to == destination)
+            .unwrap_or_else(|| panic!("{kind} {temperature} → {inlet:?}: {:?}", report.transfers));
+        assert_eq!(transfer.location, site);
+        close(transfer.amount, amount);
+    }
+}
+
+fn expect_infeasible(rt: &mut Runtime) {
+    let before = rt.state().read_snapshot();
+    for error in [
+        rt.auto_plan(P, F).unwrap_err(),
+        rt.auto_plan_universe(P, U).unwrap_err(),
+    ] {
+        let diagnostic = Diagnostic::from(error);
+        assert_eq!(
+            diagnostic.reason,
+            Some(solve::FailureReason::Infeasible),
+            "{diagnostic:?}"
+        );
+    }
+    assert!(before.is_current(rt.state()));
+}
+
 #[test]
 fn fractional_limits_must_not_admit_a_colder_supply() {
     for kind in ["plant", "generator", "fusion-generator"] {
         let (d, key, demand) = source(kind, 15.5, 16.9);
         let mut rt = make_runtime(&d, fluid("oil", 15), &[(key.clone(), demand)]);
-        let before = rt.state().read_snapshot().export_document();
-        let f = rt.auto_plan(P, F);
-        let u = rt.auto_plan_universe(P, U);
-        assert!(
-            f.is_err() && u.is_err(),
-            "{kind} @15 must be infeasible, {f:?} {u:?}"
-        );
-        assert_eq!(rt.state().read_snapshot().export_document(), before);
+        expect_infeasible(&mut rt);
         let mut rt = make_runtime(&d, fluid("oil", 16), &[(key, demand)]);
         let name = if kind == "plant" { "plant" } else { "motor" };
         let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
@@ -57,40 +106,30 @@ fn fractional_limits_must_not_admit_a_colder_supply() {
             1,
             "the burner needs one interval candidate"
         );
-        let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, F).unwrap().status else {
-            panic!()
-        };
-        let expected = if kind == "plant" { 10. } else { 1. };
-        close(cost, expected);
-        let UniverseSolveStatus::Solved { cost, .. } = rt.auto_plan_universe(P, U).unwrap().status
-        else {
-            panic!()
-        };
-        close(cost, expected);
+        check_oil(
+            kind,
+            16.,
+            [15.5, 16.9],
+            rt.auto_plan(P, F).unwrap(),
+            rt.auto_plan_universe(P, U).unwrap(),
+        );
     }
 }
 
 #[test]
 fn burning_inlets_can_be_negative_or_zero() {
-    for (lo, hi, expected) in [(-16.9, -15.5, -16), (-0.75, 0.25, 0)] {
+    for (lo, hi, expected) in [(-16.9, -15.5, -16.), (-0.75, 0.25, 0.)] {
         for kind in ["plant", "generator", "fusion-generator"] {
             let (mut d, key, demand) = source(kind, lo, hi);
             d["fluid"]["oil"]["default_temperature"] = json!(-20);
             let mut rt = make_runtime(&d, fluid("oil", expected), &[(key, demand)]);
-            let SolveStatus::Solved { cost, flows, .. } = rt.auto_plan(P, F).unwrap().status else {
-                panic!("{kind} inlet [{lo}, {hi}]")
-            };
-            close(cost, if kind == "plant" { 10. } else { 1. });
-            for b in flows {
-                if let DualVar::Fluid { name, temperature } = b.flow
-                    && name == "oil"
-                {
-                    assert!(
-                        temperature == at(expected).point() || temperature == [at(lo), at(hi)],
-                        "{kind} [{lo}, {hi}]: {temperature:?}"
-                    );
-                }
-            }
+            check_oil(
+                kind,
+                expected,
+                [lo, hi],
+                rt.auto_plan(P, F).unwrap(),
+                rt.auto_plan_universe(P, U).unwrap(),
+            );
         }
     }
 }
@@ -109,47 +148,40 @@ fn replay_must_respect_narrow_inlets_after_changing_the_catalog() {
         let (d, _, _) = source(kind, 15.5, 15.9);
         rt.install_context("energy".into(), PrototypeStore::load(&d).unwrap())
             .unwrap();
-        let f = rt.solve_factory(P, F).unwrap();
-        let u = rt.solve_universe(P, U).unwrap();
-        assert!(
-            matches!(f.status, SolveStatus::Solved { .. })
-                && matches!(u.status, UniverseSolveStatus::Solved { .. }),
-            "{kind}"
+        check_oil(
+            kind,
+            16.,
+            [15.5, 15.9],
+            rt.solve_factory(P, F).unwrap(),
+            rt.solve_universe(P, U).unwrap(),
         );
-        for report in [f.report, u.report] {
-            assert!(
-                report
-                    .transfers
-                    .iter()
-                    .any(|step| step.from == fluid("oil", 16)
-                        && step.to
-                            == DualVar::Fluid {
-                                name: "oil".into(),
-                                temperature: [at(15.5), at(15.9)]
-                            }
-                        && step.amount > 0.),
-                "{kind}: {:?}",
-                report.transfers
-            );
-        }
         assert_eq!(rt.state().read_snapshot().export_document(), before);
         for (lo, hi) in [(15.9, 15.5), (17., 18.)] {
             let (d, _, _) = source(kind, lo, hi);
             rt.install_context("energy".into(), PrototypeStore::load(&d).unwrap())
                 .unwrap();
-            let SolveStatus::NotSolved { description: f, .. } =
-                rt.solve_factory(P, F).unwrap().status
-            else {
-                panic!("{kind} {lo} {hi}")
-            };
-            let UniverseSolveStatus::NotSolved { description: u, .. } =
-                rt.solve_universe(P, U).unwrap().status
-            else {
-                panic!("{kind} {lo} {hi}")
-            };
-            for msg in [f, u] {
-                assert!(!msg.contains("整数温度"), "{kind}: {msg}");
-            }
+            let f = rt.solve_factory(P, F).unwrap().status;
+            let u = rt.solve_universe(P, U).unwrap().status;
+            assert!(
+                matches!(
+                    f,
+                    SolveStatus::NotSolved {
+                        reason: solve::FailureReason::Infeasible,
+                        ..
+                    }
+                ),
+                "{kind} [{lo}, {hi}]: {f:?}"
+            );
+            assert!(
+                matches!(
+                    u,
+                    UniverseSolveStatus::NotSolved {
+                        reason: solve::FailureReason::Infeasible,
+                        ..
+                    }
+                ),
+                "{kind} [{lo}, {hi}]: {u:?}"
+            );
             assert_eq!(rt.state().read_snapshot().export_document(), before);
         }
     }
@@ -158,12 +190,10 @@ fn replay_must_respect_narrow_inlets_after_changing_the_catalog() {
 #[test]
 fn manual_anonymous_energy_does_not_remove_a_narrow_inlet_from_physical_planning() {
     let (d, key, demand) = source("plant", 15.5, 15.9);
-    let mut p = energy_project(
-        DualVar::FluidFuel {
-            filter: "oil".into(),
-        },
-        &[(key, demand)],
-    );
+    let anonymous = DualVar::FluidFuel {
+        filter: "oil".into(),
+    };
+    let mut p = energy_project(anonymous.clone(), &[(key, demand)]);
     p.factories[0].mechanics.push(MechanicEntry {
         id: MechanicId(50),
         enabled: true,
@@ -175,43 +205,62 @@ fn manual_anonymous_energy_does_not_remove_a_narrow_inlet_from_physical_planning
         }),
     });
     let mut rt = install(&d, p);
-    let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
+    let manual = rt.solve_factory(P, F).unwrap();
+    let SolveStatus::Solved { cost, .. } = manual.status else {
         panic!()
     };
     close(cost, 1.);
-    let err = rt.auto_plan(P, F).unwrap_err();
-    assert!(!err.to_string().contains("整数温度"), "{err}");
+    let [purchase] = manual.report.supplies.as_slice() else {
+        panic!("{:?}", manual.report.supplies)
+    };
+    assert_eq!(purchase.resource.flow, anonymous);
+    close(purchase.amount, 600.);
+    expect_infeasible(&mut rt);
+
+    another_source(&mut rt, fluid("oil", 15.75));
+    check_oil(
+        "plant",
+        15.75,
+        [15.5, 15.9],
+        rt.auto_plan(P, F).unwrap(),
+        rt.auto_plan_universe(P, U).unwrap(),
+    );
+    check_oil(
+        "plant",
+        15.75,
+        [15.5, 15.9],
+        rt.solve_factory(P, F).unwrap(),
+        rt.solve_universe(P, U).unwrap(),
+    );
 }
 
 #[test]
 fn narrow_inlets_include_both_endpoints_and_exclude_a_colder_source() {
     for kind in ["plant", "generator", "fusion-generator"] {
         let (d, key, demand) = source(kind, 15.5, 15.9);
-        let expected = if kind == "plant" { 10. } else { 1. };
         let targets = [(key, demand)];
         for temp in [15.5, 15.625, 15.9] {
             for mode in [PlanMode::Optimized, PlanMode::Physical] {
                 let mut rt = make_runtime(&d, fluid("oil", temp), &targets);
                 mode.install(&mut rt);
-                expect_cost(
-                    rt.auto_plan(P, F).unwrap().status,
-                    rt.auto_plan_universe(P, U).unwrap().status,
-                    expected,
+                check_oil(
+                    kind,
+                    temp,
+                    [15.5, 15.9],
+                    rt.auto_plan(P, F).unwrap(),
+                    rt.auto_plan_universe(P, U).unwrap(),
                 );
-                expect_cost(
-                    rt.solve_factory(P, F).unwrap().status,
-                    rt.solve_universe(P, U).unwrap().status,
-                    expected,
+                check_oil(
+                    kind,
+                    temp,
+                    [15.5, 15.9],
+                    rt.solve_factory(P, F).unwrap(),
+                    rt.solve_universe(P, U).unwrap(),
                 );
             }
         }
         let mut rt = make_runtime(&d, fluid("oil", 15.4999), &targets);
-        let before = rt.state().read_snapshot();
-        assert!(
-            rt.auto_plan(P, F).is_err() && rt.auto_plan_universe(P, U).is_err(),
-            "{kind}"
-        );
-        assert!(before.is_current(rt.state()));
+        expect_infeasible(&mut rt);
     }
 }
 

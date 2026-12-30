@@ -29,9 +29,9 @@ mod support;
 #[path = "factory_analysis/trades.rs"]
 mod trades;
 
-const PROJECT: ProjectId = ProjectId(1);
-const FACTORY: FactoryId = FactoryId(2);
-const UNIVERSE: UniverseId = UniverseId(3);
+#[path = "support/order.rs"]
+mod order;
+use order::{F as FACTORY, P as PROJECT, U as UNIVERSE};
 
 fn ordinary(frame: &ReadSnapshot) -> ReadScope<'_> {
     frame
@@ -101,7 +101,7 @@ fn fixture_with_items(items: serde_json::Value) -> Runtime {
 }
 fn fixture_with_budgets(items: serde_json::Value, budgets: Vec<Budget>) -> Runtime {
     // Both routes use both inputs so their purchase prices are pinned even when lean is idle.
-    let store=PrototypeStore::load(&json!({
+    let dump = json!({
         "item":items,
         "planet":{"nauvis":{}},
         "assembling-machine":{"assembler":{"crafting_speed":1,"crafting_categories":["crafting"],"energy_usage":"0J","energy_source":{"type":"void"}}},
@@ -110,7 +110,7 @@ fn fixture_with_budgets(items: serde_json::Value, budgets: Vec<Budget>) -> Runti
             "cheap":{"enabled":true,"energy_required":1,"ingredients":[{"type":"item","name":"ore","amount":2},{"type":"item","name":"copper","amount":1}],"results":[{"type":"item","name":"gear","amount":1}]},
             "lean":{"enabled":true,"energy_required":1,"ingredients":[{"type":"item","name":"ore","amount":1},{"type":"item","name":"copper","amount":5}],"results":[{"type":"item","name":"gear","amount":1}]}
         }
-    })).unwrap();
+    });
     let mechanics = ["cheap", "lean"]
         .into_iter()
         .enumerate()
@@ -125,77 +125,37 @@ fn fixture_with_budgets(items: serde_json::Value, budgets: Vec<Budget>) -> Runti
             }),
         })
         .collect::<Vec<_>>();
-    let inputs = ["ore", "copper"]
-        .into_iter()
-        .enumerate()
-        .map(|(i, name)| ExternalInput {
-            id: ExternalInputId(20 + i as u64),
-            flow: item(name),
-            penalty: 3.,
+    let mut project = order::project(
+        "ctx",
+        [([TargetId(30), TargetId(40)], item("gear"), 1.)],
+        ["ore", "copper"].into_iter().enumerate().map(|(i, name)| {
+            let j = i as u64;
+            (
+                [ExternalInputId(20 + j), ExternalInputId(70 + j)],
+                item(name),
+                3.,
+            )
+        }),
+    );
+    let universe = &mut project.universes[0];
+    universe.budgets = budgets.clone();
+    universe.mechanics = mechanics
+        .iter()
+        .map(|m| UniverseMechanicEntry {
+            id: MechanicId(50 + m.id.0),
+            enabled: true,
+            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+                location: Location::planet("nauvis"),
+                mechanic: m.mechanic.clone(),
+            }),
         })
-        .collect::<Vec<_>>();
-    let located = |flow| LocatedDualVar::new(Location::planet("nauvis"), flow);
-    let universe = UniverseDocument {
-        budgets: budgets.clone(),
-        id: UNIVERSE,
-        strict_source: true,
-        targets: vec![LocatedTarget {
-            id: TargetId(40),
-            flow: located(item("gear")),
-            amount: 1.,
-        }],
-        mechanics: mechanics
-            .iter()
-            .map(|m| UniverseMechanicEntry {
-                id: MechanicId(50 + m.id.0),
-                enabled: true,
-                mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                    location: Location::planet("nauvis"),
-                    mechanic: m.mechanic.clone(),
-                }),
-            })
-            .collect(),
-        external_inputs: inputs
-            .iter()
-            .map(|i| LocatedExternalInput {
-                id: ExternalInputId(i.id.0 + 50),
-                flow: located(i.flow.clone()),
-                penalty: i.penalty,
-            })
-            .collect(),
-        ..Default::default()
-    };
-    let factory = FactoryDocument {
-        budgets,
-        id: FACTORY,
-        strict_source: true,
-        mechanics: mechanics.into(),
-        external_inputs: inputs,
-        targets: vec![FlowTarget {
-            id: TargetId(30),
-            flow: item("gear"),
-            amount: 1.,
-        }],
-        ..Default::default()
-    };
-    let mut runtime = Runtime::from_document(AppDocument {
-        projects: vec![ProjectDocument {
-            id: PROJECT,
-            settings: ProjectSettings {
-                all_accessible: true,
-                ..Default::default()
-            },
-            context_id: Some("ctx".into()),
-            factories: vec![factory],
-            universes: vec![universe],
-            ..Default::default()
-        }],
-        ..Default::default()
-    })
-    .unwrap();
-    runtime.install_context("ctx".into(), store).unwrap();
-    runtime
+        .collect();
+    let factory = &mut project.factories[0];
+    factory.budgets = budgets;
+    factory.mechanics = mechanics.into();
+    order::install(&dump, project)
 }
+
 fn start(
     runtime: &Runtime,
     scope: AnalysisScope,

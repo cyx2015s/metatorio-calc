@@ -2,21 +2,19 @@
 //! conversion through reachability checks, optimization and replay.
 #![cfg(feature = "highs")]
 
+#[path = "support/order.rs"]
+mod order;
 #[path = "support/planner.rs"]
 mod planner;
+use order::{F, P, U, install};
 use planner::PlanMode;
 
 use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
-use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{analysis::AnalysisScope, *};
 use serde_json::{Value, json};
 
 #[path = "burner_generator/metered.rs"]
 mod metered;
-
-const P: ProjectId = ProjectId(1);
-const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
 
 fn data() -> Value {
     json!({
@@ -46,28 +44,11 @@ fn with_target(data: &Value, flow: DualVar, target: f64) -> Runtime {
 }
 
 fn project(flow: DualVar, target: f64, source: DualVar, price: f64) -> ProjectDocument {
-    let here = Location::planet("nauvis");
-    serde_json::from_value(json!({
-        "id":P,"context_id":"power","settings":{"all_accessible":true,"solver":LpSolver::Highs},
-        "planning":{"preserve_existing_mechanics":false},
-        "factories":[{"id":F,"settings":{"planet":"nauvis"},"strict_source":true,
-            "external_inputs":[{"id":4,"flow":source,"penalty":price}],
-            "targets":[{"id":5,"flow":flow,"amount":target}]}],
-        "universes":[{"id":U,"strict_source":true,
-            "external_inputs":[{"id":6,"flow":LocatedDualVar::new(here.clone(),source),"penalty":price}],
-            "targets":[{"id":7,"flow":LocatedDualVar::new(here,flow),"amount":target}]}]
-    })).unwrap()
-}
-
-fn install(data: &Value, project: ProjectDocument) -> Runtime {
-    let mut rt = Runtime::from_document(AppDocument {
-        projects: vec![project],
-        ..Default::default()
-    })
-    .unwrap();
-    rt.install_context("power".into(), PrototypeStore::load(data).unwrap())
-        .unwrap();
-    rt
+    order::project(
+        "power",
+        [([TargetId(5), TargetId(7)], flow, target)],
+        [([ExternalInputId(4), ExternalInputId(6)], source, price)],
+    )
 }
 
 fn check_cost(actual: f64, expected: f64) {

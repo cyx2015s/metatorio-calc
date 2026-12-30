@@ -1,8 +1,11 @@
 //! Black-box host injection. No access to runtime group indices or solver internals.
 #![cfg(feature = "highs")]
 
+#[path = "support/order.rs"]
+mod order;
 #[path = "support/planner.rs"]
 mod planner;
+use order::{F, P, U};
 use planner::PlanMode;
 
 use ecs_app::App;
@@ -27,10 +30,6 @@ mod budget_proof;
 mod machine_rank;
 #[path = "pricing_extensions/planning.rs"]
 mod planning;
-
-const P: ProjectId = ProjectId(1);
-const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
 
 // A third party chooses compact machines first. The high-throughput
 // line is preferred by the stock generator (4/2 > 1/1). Its area costs
@@ -112,7 +111,7 @@ fn fixture_slots(games: Games, cap: bool, pinned: bool, slots: u16) -> Runtime {
             "energy_source":{"type":"void"}, "collision_box":[[0,0],[width,1]]
         })
     };
-    let store = PrototypeStore::load(&json!({
+    let data = json!({
         "planet":{"nauvis":{}}, "quality":{"normal":{"level":0}},
         "item":{"plate":{"stack_size":20}},
         "module":{"speed":{"stack_size":50,"tier":1,"category":"boost","effect":{"speed":boost}}},
@@ -122,60 +121,32 @@ fn fixture_slots(games: Games, cap: bool, pinned: bool, slots: u16) -> Runtime {
         },
         "recipe":{"press":{"enabled":true, "category":"press", "energy_required":1,
             "ingredients":[], "results":[{"type":"item","name":"plate","amount":1}]}}
-    }))
-    .unwrap();
-    let target = DualVar::Item("plate".into());
-    let mut f = FactoryDocument {
-        id: F,
-        strict_source: true,
-        ..Default::default()
-    };
-    let mut u = UniverseDocument {
-        id: U,
-        strict_source: true,
-        ..Default::default()
-    };
-    f.settings.planet = Some("nauvis".into());
-    f.targets.push(FlowTarget {
-        id: TargetId(4),
-        flow: target.clone(),
-        amount: 12.,
     });
-    u.targets.push(LocatedTarget {
-        id: TargetId(5),
-        flow: LocatedDualVar::new(Location::planet("nauvis"), target),
-        amount: 12.,
-    });
+    let mut p = order::project(
+        "press",
+        [(
+            [TargetId(4), TargetId(5)],
+            DualVar::Item("plate".into()),
+            12.,
+        )],
+        [],
+    );
     if cap {
-        f.budgets.push(Budget {
+        let budget = Budget {
             metric: Indicator::Machines,
             min: None,
             max: Some(4.),
             penalty: None,
-        });
-        u.budgets = f.budgets.clone();
+        };
+        p.factories[0].budgets.push(budget.clone());
+        p.universes[0].budgets.push(budget);
     }
-    let mut p = ProjectDocument {
-        id: P,
-        context_id: Some("press".into()),
-        factories: vec![f],
-        universes: vec![u],
-        ..Default::default()
-    };
-    p.settings.all_accessible = true;
-    p.settings.solver = LpSolver::Highs;
     p.planning.alternative_count = Some(1);
     p.planning.enumerate_modules = vec!["speed".into()];
-    p.planning.preserve_existing_mechanics = false;
     if pinned {
         p.planning.machine_preferences.push("line".into());
     }
-    let mut rt = Runtime::from_document(AppDocument {
-        projects: vec![p],
-        ..Default::default()
-    })
-    .unwrap();
-    rt.install_context("press".into(), store).unwrap();
+    let mut rt = order::install(&data, p);
     rt.install_games(games).unwrap();
     rt
 }
@@ -423,38 +394,41 @@ fn candidate_service_is_optional_and_captured_per_snapshot() {
 
 #[test]
 fn purchasing_an_entire_order_needs_no_equipment_pricing_in_either_scope() {
-    let store = PrototypeStore::load(&json!({
+    let data = json!({
         "planet":{"nauvis":{}}, "quality":{"normal":{"level":0}}
-    }))
-    .unwrap();
+    });
     let flow = DualVar::Custom {
         name: "credit".into(),
     };
-    let located = LocatedDualVar::new(Location::planet("nauvis"), flow.clone());
-    let project = serde_json::from_value(json!({
-        "id":P, "context_id":"trade", "settings":{"solver":LpSolver::Highs, "all_accessible":true},
-        "factories":[{"id":F, "settings":{"planet":"nauvis"}, "strict_source":true,
-            "targets":[{"id":4,"flow":flow,"amount":3}],
-            "external_inputs":[{"id":5,"flow":flow,"penalty":2}]}],
-        "universes":[{"id":U, "strict_source":true,
-            "targets":[{"id":6,"flow":located,"amount":3}],
-            "external_inputs":[{"id":7,"flow":located,"penalty":2}]}],
-    }))
-    .unwrap();
-    let mut rt = Runtime::from_document(AppDocument::from_projects(vec![project])).unwrap();
-    rt.install_context("trade".into(), store).unwrap();
+    let project = order::project(
+        "trade",
+        [([TargetId(4), TargetId(6)], flow.clone(), 3.)],
+        [([ExternalInputId(5), ExternalInputId(7)], flow.clone(), 2.)],
+    );
+    let mut rt = order::install(&data, project);
     rt.install_games(custom(Arc::new(First::default())))
         .unwrap();
     let one = rt.auto_plan(P, F);
     let many = rt.auto_plan_universe(P, U);
     assert!(one.is_ok() && many.is_ok(), "{one:?} {many:?}");
-    for receipt in [one.unwrap().report, many.unwrap().report] {
+    for (receipt, site) in [
+        (one.unwrap().report, None),
+        (many.unwrap().report, Some(Location::planet("nauvis"))),
+    ] {
         let plan = receipt.plan.unwrap();
+        assert!(
+            matches!(&plan.method, solve::PlanMethod::ColumnGeneration { pricing, .. } if pricing == "other"),
+            "{plan:?}"
+        );
         assert_eq!(plan.objective, 6.);
         assert_eq!(plan.candidates_used, 0);
-        assert_eq!(receipt.supplies.len(), 1);
-        assert_eq!(receipt.supplies[0].amount, 3.);
-        assert_eq!(receipt.supplies[0].cost, 6.);
+        let [purchase] = receipt.supplies.as_slice() else {
+            panic!("{:?}", receipt.supplies);
+        };
+        assert_eq!(purchase.resource.flow, flow);
+        assert_eq!(purchase.resource.location, site);
+        assert_eq!(purchase.amount, 3.);
+        assert_eq!(purchase.cost, 6.);
     }
 }
 
