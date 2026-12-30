@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU16, NonZeroU32};
+use std::sync::Arc;
 
 use ecs_app::{Slots, order::Node};
 use metatorio_activity_io::{
@@ -50,54 +51,53 @@ fn bind(
             let candidates = pricer.required::<game::candidates::Candidates>()?;
             Ok((candidates.shared(), pricer.shared()))
         });
-    slots.provide::<Loaders>(Node::new(
-        LOADER_ID,
-        Loader::native(
-            "黄铜混料",
-            "读取原生混料工程，按热模式、供料和应力网络编译稳态近似模型。",
-            move |input, evaluation| {
-                let project = parse_project(input)?;
-                let compiled = project.compile().map_err(Failure::invalid)?;
-                evaluation.native_with(
-                    &compiled,
-                    || {
-                        #[cfg(feature = "highs")]
-                        {
-                            let (candidates, pricer) = pricing
-                                .as_ref()
-                                .map_err(|reason| Failure::new("service-unavailable", reason))?;
-                            compiled
-                                .generate_with(
-                                    candidates.as_ref(),
-                                    pricer.as_ref(),
-                                    Default::default(),
-                                )
-                                .map_err(Failure::solve)
-                        }
-                        #[cfg(not(feature = "highs"))]
-                        Err(Failure::new(
-                            "service-unavailable",
-                            "当前混料插件没有编译列定价服务",
-                        ))
-                    },
-                    |plan| {
-                        Some(match &exporter {
-                            Ok(render) => compiled.export_with(plan, render.as_ref()),
-                            Err(reason) => NativeExport::Unavailable {
-                                reason: reason.clone(),
-                            },
-                        })
-                    },
-                )
-            },
-        )
-        .with_revision(&["foundry/1", "oriented-ports/1"])
-        .with_example("黄铜混料示例", include_str!("../fixtures/brass.json")),
-    ))?;
+    let mut loader = Loader::native(
+        "黄铜混料",
+        "读取原生混料工程，按热模式、供料和应力网络编译稳态近似模型。",
+        move |input, evaluation| {
+            let project = parse_project(input)?;
+            let compiled = project.compile().map_err(Failure::invalid)?;
+            evaluation.native_with(
+                &compiled,
+                || {
+                    #[cfg(feature = "highs")]
+                    {
+                        let (candidates, pricer) = pricing
+                            .as_ref()
+                            .map_err(|reason| Failure::new("service-unavailable", reason))?;
+                        compiled
+                            .generate_with(candidates.as_ref(), pricer.as_ref(), Default::default())
+                            .map_err(Failure::solve)
+                    }
+                    #[cfg(not(feature = "highs"))]
+                    Err(Failure::new(
+                        "service-unavailable",
+                        "当前混料插件没有编译列定价服务",
+                    ))
+                },
+                |plan| {
+                    Some(match &exporter {
+                        Ok(render) => compiled.export_with(plan, render.as_ref()),
+                        Err(reason) => NativeExport::Unavailable {
+                            reason: reason.clone(),
+                        },
+                    })
+                },
+            )
+        },
+    )
+    .with_example("黄铜混料示例", include_str!("../fixtures/brass.json"));
     // The activity adapter has no provider selector. Bind this installation's
     // default editor only; disabled or explicit-only editors stay unavailable.
-    if let Some(selected) = games.optional::<game::Parameters>()? {
-        let declare = selected.shared();
+    let parameters = games.optional::<game::Parameters>()?.map(|s| s.shared());
+    if parameters
+        .as_ref()
+        .is_none_or(|editor| Arc::ptr_eq(editor, &game::STANDARD_PARAMETERS))
+    {
+        loader = loader.with_revision(&["foundry/1", "oriented-ports/1"]);
+    }
+    slots.provide::<Loaders>(Node::new(LOADER_ID, loader))?;
+    if let Some(declare) = parameters {
         let editor = Editor::new(move |input, fields| {
             let mut project = parse_project(input)?;
             if !fields.is_editing() {

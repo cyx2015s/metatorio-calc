@@ -6,7 +6,7 @@ use ecs_app::App;
 use metatorio_activity_io::NativeExport;
 use metatorio_games::{Capability, Game, Provider, Selected, Service};
 use metatorio_solver::activities::{Plan, PlanValues};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 pub mod candidates;
 #[cfg(feature = "highs")]
@@ -244,10 +244,33 @@ pub fn contracts(app: &mut App) {
     );
 }
 
-/// Installs the contracts and standard implementations. Other plugins
-/// need only register a [Provider] for [Export] to add another option.
-pub fn install(app: &mut App) {
+/// Install the game with its standard candidate and pricing algorithms.
+/// Hosts may supply their own parameter editor and exporter independently.
+pub fn install_core(app: &mut App) {
     contracts(app);
+    candidates::install(app);
+    #[cfg(feature = "highs")]
+    pricing::install(app);
+}
+
+// The loader revision covers this exact editor. An independent provider
+// may legitimately reuse its wire ID in a different installation.
+pub(super) static STANDARD_PARAMETERS: LazyLock<Arc<<Parameters as Capability>::Provider>> =
+    LazyLock::new(|| Arc::new(crate::edit_project));
+
+pub fn install_parameters(app: &mut App) {
+    app.provide::<Provider>(
+        Provider::new::<Parameters>(
+            "standard",
+            "混料参数",
+            "调整产量、网络应力上限、混料设备及端口朝向",
+            Arc::clone(&STANDARD_PARAMETERS),
+        )
+        .preferred(),
+    );
+}
+
+pub fn install_export(app: &mut App) {
     app.provide::<Provider>(
         Provider::new::<Export>(
             EQUIPMENT,
@@ -257,12 +280,16 @@ pub fn install(app: &mut App) {
         )
         .preferred(),
     );
+}
+
+/// Install all standard implementations, including the optional analysis
+/// when compiled in. See [install_core] for selective installation.
+pub fn install(app: &mut App) {
+    install_core(app);
+    install_parameters(app);
+    install_export(app);
     #[cfg(feature = "marginals")]
     prices::install(app);
-    editor::install(app);
-    candidates::install(app);
-    #[cfg(feature = "highs")]
-    pricing::install(app);
 }
 
 /// Borrowed directly from an on-demand run, or created after checking

@@ -381,17 +381,58 @@ fn a_batch_cannot_reveal_or_hide_its_own_control_in_either_client() {
     }
 }
 
-#[test]
-fn both_clients_use_the_selected_provider_and_never_restore_a_disabled_one() {
-    let mut app = App::new().add(game::install);
-    app.provide::<Provider>(Provider::new::<Parameters>(
-        "demand",
+fn rate_only(id: &str) -> Provider {
+    Provider::new::<Parameters>(
+        id,
         "Demand",
         "Edit only the required throughput",
         Arc::new(|project, fields| {
             fields.number("rate", "Rate", "item/s", &mut project.target_per_second)
         }),
-    ));
+    )
+}
+
+#[test]
+fn a_replacement_with_the_same_editor_id_cannot_claim_the_stock_revision() {
+    let stock = App::new()
+        .add(game::install_core)
+        .add(game::install_parameters)
+        .try_finish(Games::assemble)
+        .unwrap();
+    assert!(stock.select::<Export>(None).is_err());
+    assert!(stock.select::<game::candidates::Candidates>(None).is_ok());
+    #[cfg(feature = "highs")]
+    assert!(stock.select::<game::pricing::Pricer>(None).is_ok());
+    let original = loaders(&stock);
+    let archive = project::pack(&original, LOADER_ID, ORDER, None).unwrap();
+
+    let mut app = App::new().add(game::install_core).add(game::install_export);
+    let id = stock.resolve(LOADER_ID, Parameters::ID, None).unwrap();
+    app.provide::<Provider>(rate_only(id).preferred());
+    let mut other = app.try_finish(Games::assemble).unwrap();
+    assert_eq!(other.select::<Export>(None).unwrap().id(), EQUIPMENT);
+    let replaced = loaders(&other);
+    let form = replaced.configure(LOADER_ID, ORDER.into(), vec![]).unwrap();
+    assert_eq!(form.fields.len(), 1);
+    assert_eq!(form.fields[0].id, "rate");
+    let read = |file, installed| project::read(file, Some(installed)).unwrap().state;
+    assert_eq!(read(&archive, &replaced), ActivityCompatibility::Unpinned);
+    let repacked = project::pack(&replaced, LOADER_ID, ORDER, None).unwrap();
+    assert_eq!(read(&repacked, &original), ActivityCompatibility::Unpinned);
+
+    other
+        .set_preference(LOADER_ID, Parameters::ID, Preference::Disabled)
+        .unwrap();
+    assert_eq!(
+        read(&archive, &loaders(&other)),
+        ActivityCompatibility::Matching
+    );
+}
+
+#[test]
+fn both_clients_use_the_selected_provider_and_never_restore_a_disabled_one() {
+    let mut app = App::new().add(game::install);
+    app.provide::<Provider>(rate_only("demand"));
     let mut games = app.try_finish(Games::assemble).unwrap();
     games
         .set_preference(
