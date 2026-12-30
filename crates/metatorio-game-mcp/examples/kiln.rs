@@ -3,7 +3,7 @@
 #[path = "../tests/support/kiln.rs"]
 mod kiln;
 
-#[path = "../../../tests/support/game_session.rs"]
+#[path = "../tests/support/game_session.rs"]
 mod game_session;
 use metatorio_game_mcp::GameServer;
 use metatorio_games::Games;

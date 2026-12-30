@@ -1,5 +1,5 @@
 //! Test-only standalone browser bridge with the CLI's configured games.
-#[path = "../../../tests/support/game_session.rs"]
+#[path = "../../metatorio-game-mcp/tests/support/game_session.rs"]
 mod game_session;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
