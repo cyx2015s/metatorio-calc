@@ -585,6 +585,45 @@ fn surplus_on_a_delivery_is_not_a_return_or_a_license_to_discard_coated_goods() 
 #[path = "external/replay.rs"]
 mod replay;
 
+fn blocked_order() -> Value {
+    let mut order = project();
+    order["lines"] = json!([]);
+    order["supplies"] = json!([]);
+    order["rules"]["machines"] = json!([]);
+    order
+}
+
+#[test]
+fn unavailable_backends_precede_candidate_generation_and_infeasibility() {
+    use metatorio_solver::{Error, LpSolver};
+
+    let jet = Jet::default();
+    let generations = jet.generations.clone();
+    let app = application(jet);
+    #[cfg(feature = "marginals")]
+    let app = app.add(metatorio_dsp::tools::prices::install);
+    let games = app.try_finish(Games::assemble).unwrap();
+    let session = open(&games, blocked_order()).unwrap();
+    for solver in LpSolver::ALL {
+        let input = json!({"automatic":true,"solver":solver}).to_string();
+        let check = |tool| {
+            let before = generations.load(Ordering::Relaxed);
+            let error = session.run(tool, None, &input).unwrap_err();
+            let generated = generations.load(Ordering::Relaxed) - before;
+            if solver.is_available() {
+                assert_eq!(error, Error::Infeasible.to_string());
+                assert_eq!(generated, 1);
+            } else {
+                assert_eq!(error, solver.unavailable_reason());
+                assert_eq!(generated, 0);
+            }
+        };
+        check(None);
+        #[cfg(feature = "marginals")]
+        check(Some("marginals"));
+    }
+}
+
 #[cfg(not(feature = "highs"))]
 #[test]
 fn an_uncompiled_column_request_does_not_start_generation() {
@@ -617,10 +656,7 @@ mod pricing {
             .unwrap();
 
         // Even an impossible order must report an unavailable service first.
-        let mut blocked = project();
-        blocked["lines"] = json!([]);
-        blocked["supplies"] = json!([]);
-        blocked["rules"]["machines"] = json!([]);
+        let blocked = blocked_order();
         let reject = |host: &Games, method: &str, pricing: Option<&str>| {
             let session = open(host, blocked.clone()).unwrap();
             let input = json!({"automatic":true,"method":method,"pricing":pricing});

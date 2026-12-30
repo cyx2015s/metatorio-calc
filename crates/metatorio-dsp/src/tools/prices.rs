@@ -50,7 +50,12 @@ fn prices(
         choices,
         model,
         excluded,
-    } = document.problem(input.automatic, input.allow_approximate, false)?;
+    } = document.problem(
+        input.solver,
+        input.automatic,
+        input.allow_approximate,
+        false,
+    )?;
     let catalog = document.catalog();
     let label = |i: usize| {
         let c = &choices.candidates[i];

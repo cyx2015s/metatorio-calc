@@ -543,10 +543,16 @@ impl Document {
     /// Approximation consent and candidate identity are shared by all paths.
     pub(crate) fn problem(
         &self,
+        solver: LpSolver,
         automatic: bool,
         allow_approximate: bool,
         reduce: bool,
     ) -> Result<Problem, String> {
+        // Only a solve or marginal analysis needs a backend. An unavailable
+        // backend cannot establish infeasibility, even for an empty catalogue.
+        if !solver.is_available() {
+            return Err(solver.unavailable_reason());
+        }
         let mut choices = self.candidates(automatic)?;
         let excluded = if allow_approximate {
             Vec::new()
@@ -614,7 +620,12 @@ impl Document {
             choices,
             excluded,
             model,
-        } = self.problem(input.automatic, input.allow_approximate, reduce)?;
+        } = self.problem(
+            input.solver,
+            input.automatic,
+            input.allow_approximate,
+            reduce,
+        )?;
         let full = || model.solve(input.solver).map(|plan| (plan, None));
         #[cfg(feature = "highs")]
         let result = if let Some(pricer) = selected {
