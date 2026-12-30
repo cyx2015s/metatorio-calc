@@ -1,8 +1,10 @@
 //! One typed-to-erased adapter at the import boundary. The default assembly
 //! is also used by detached physical readers. No author code in a catalog.
-use super::{Facet, Mechanism, Physical, Process, ProcessKey, Processes, offshore};
+use super::{Facet, Mechanism, Physical, Process, ProcessKey, Processes, Support, offshore};
+use crate::{AIndexMap, DualVar, Flow};
 use metatorio_data::store::PrototypeCatalog;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock};
 
 /// A batch compiler (e.g. Lua) supplies every physical mode in one call.
@@ -21,6 +23,29 @@ struct Vocabulary {
     names: HashMap<String, String>,
 }
 
+const MAX_SHARED_NETS: usize = 1024;
+
+/// Share only the ordered net vector. Gross returns, handling and all
+/// eligibility data stay on the individual choice. A collision or a full
+/// table can only forgo sharing. IndexMap equality alone ignores order.
+fn share_net(cache: &mut AIndexMap<u64, Arc<Flow>>, net: &mut Arc<Flow>) {
+    fn entries(flow: &Flow) -> impl Iterator<Item = (&DualVar, u64)> {
+        flow.iter().map(|(key, rate)| (key, rate.to_bits()))
+    }
+    let mut hash = cache.hasher().build_hasher();
+    for entry in entries(net) {
+        entry.hash(&mut hash);
+    }
+    let fingerprint = hash.finish();
+    if let Some(shared) = cache.get(&fingerprint) {
+        if entries(shared).eq(entries(net)) {
+            *net = Arc::clone(shared);
+        }
+    } else if cache.len() < MAX_SHARED_NETS {
+        cache.insert(fingerprint, Arc::clone(net));
+    }
+}
+
 /// Temporary validation state shared by typed and compiled providers.
 /// It is scoped to one family import and dropped before solver construction.
 struct Import<'a> {
@@ -29,6 +54,7 @@ struct Import<'a> {
     output: &'a mut Processes,
     check: &'a dyn Fn() -> Result<(), String>,
     facets: HashMap<String, Vocabulary>,
+    nets: AIndexMap<u64, Arc<Flow>>,
 }
 
 impl Import<'_> {
@@ -76,9 +102,12 @@ impl Import<'_> {
                 return Err(format!("生产方式 {key} 的选择项 {} 名称不一致", f.key));
             }
         }
-        let mode = expand(self.catalog)
+        let mut mode = expand(self.catalog)
             .and_then(|declaration| declaration.freeze(self.catalog))
             .map_err(|e| format!("生产方式 {key}：{e}"))?;
+        if let Support::Ready(point) = &mut mode {
+            share_net(&mut self.nets, &mut point.net);
+        }
         self.output.insert(key, title, facets, mode)
     }
 }
@@ -168,6 +197,7 @@ impl Family {
             family: self,
             check: &check,
             facets: HashMap::new(),
+            nets: AIndexMap::default(),
         })
         .map_err(|e| format!("{}：{e}", self.id))?;
         Ok(output)
@@ -188,4 +218,28 @@ pub fn standard() -> &'static [Arc<Family>] {
         ))]
     });
     &*VANILLA
+}
+
+#[test]
+fn shared_nets_preserve_port_order_and_rate_bits_with_bounded_storage() {
+    let mut cache = AIndexMap::default();
+    let mut freeze = |rate: f64, reverse: bool| {
+        let mut flow = Flow::default();
+        flow.insert(DualVar::Item("plate".into()), rate);
+        flow.insert(DualVar::Electricity, -100.);
+        if reverse {
+            flow.reverse();
+        }
+        let mut net = Arc::new(flow);
+        share_net(&mut cache, &mut net);
+        net
+    };
+    let first = freeze(1., false);
+    assert!(Arc::ptr_eq(&first, &freeze(1., false)));
+    assert_eq!(freeze(1., true).first().unwrap().0, &DualVar::Electricity);
+    assert_eq!(freeze(1. + f64::EPSILON, false)[0], 1. + f64::EPSILON);
+    for n in 2..MAX_SHARED_NETS + 16 {
+        assert_eq!(freeze(n as f64, false)[0], n as f64);
+    }
+    assert!(cache.len() <= MAX_SHARED_NETS);
 }

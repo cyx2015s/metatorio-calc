@@ -53,7 +53,7 @@ pub(crate) struct Balance {
 impl ActivityFlow for Balance {
     fn process(mode: &FrozenProcess) -> Self {
         Self {
-            net: mode.net.clone(),
+            net: mode.net().clone(),
             items_per_second: mode.items_per_second,
         }
     }
@@ -97,7 +97,7 @@ impl PhysicalFlows {
 impl ActivityFlow for PhysicalFlows {
     fn process(mode: &FrozenProcess) -> Self {
         let (mut inputs, mut outputs): (Flow, Flow) = mode
-            .net
+            .net()
             .iter()
             .map(|(key, rate)| (key.clone(), *rate))
             .partition(|(_, rate)| *rate < 0.);

@@ -20,6 +20,7 @@ use metatorio_data::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 pub mod offshore;
 mod registry;
@@ -286,7 +287,7 @@ pub struct FrozenProcess {
     // name inside the planning or pricing loops.
     research: Option<Box<Accessible>>,
     pub(crate) machine: IdWithQuality,
-    pub(crate) net: Flow,
+    net: Arc<Flow>,
     pub(crate) items_per_second: f64,
     // Net coefficients already encode every single-direction port. Store
     // only the exceptions, with the original rates (never reconstruct a
@@ -464,7 +465,7 @@ impl Physical for Process {
                 tile,
                 intake_rate: None,
             }),
-            net,
+            net: net.into(),
             items_per_second,
             returns: returns.into_boxed_slice(),
         }))

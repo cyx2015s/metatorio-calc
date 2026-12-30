@@ -566,7 +566,7 @@ impl DeviceOutputs {
                         .map(|q| index(Accessible::Quality(q.to_owned()))),
                 );
             }
-            for (flow, &rate) in &mode.net {
+            for (flow, &rate) in mode.net() {
                 if let Some(node) = Accessible::from_flow(flow) {
                     if rate > 0. {
                         products.push(node);

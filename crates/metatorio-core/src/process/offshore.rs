@@ -130,7 +130,7 @@ impl Physical for Choice {
             title: String::new(),
             facets: Box::new([]),
             research: None,
-            net,
+            net: net.into(),
             items_per_second: 0.,
             terrain: Some(Terrain {
                 tile: self.tile,
