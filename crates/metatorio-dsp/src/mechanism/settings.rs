@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 #[cfg(feature = "editors")]
 use {
     super::{Families, decode, encode},
-    crate::order::{Draft, RuleChange},
+    crate::order::Draft,
     metatorio_games::worksheet::{CellInput, RowEdit, SheetGroup, SheetRow, Worksheet},
     serde_json::Value,
 };
@@ -31,7 +31,7 @@ pub struct SettingsEditor<S> {
     pub read: fn(Context<'_>, Option<S>) -> Result<Option<SettingsRow>, String>,
     pub edit: fn(Context<'_>, Values) -> Result<Option<S>, String>,
     #[cfg(feature = "editors")]
-    encode: fn(&Option<S>) -> Result<Value, String>,
+    encode: fn(&S) -> Result<Value, String>,
 }
 
 impl<S: Serialize> SettingsEditor<S> {
@@ -54,7 +54,7 @@ pub(super) trait Controls {
     #[cfg(feature = "editors")]
     fn row(&self, ctx: Context<'_>, kind: &str) -> Result<Option<SettingsRow>, String>;
     #[cfg(feature = "editors")]
-    fn change(&self, ctx: Context<'_>, values: Values) -> Result<Value, String>;
+    fn change(&self, ctx: Context<'_>, values: Values) -> Result<Option<Value>, String>;
 }
 
 impl<M: Mechanism> Controls for M {
@@ -73,9 +73,12 @@ impl<M: Mechanism> Controls for M {
         (editor.read)(ctx, current)
     }
     #[cfg(feature = "editors")]
-    fn change(&self, ctx: Context<'_>, values: Values) -> Result<Value, String> {
+    fn change(&self, ctx: Context<'_>, values: Values) -> Result<Option<Value>, String> {
         let editor = self.settings_editor().ok_or("该机制不支持工作表编辑")?;
-        (editor.encode)(&(editor.edit)(ctx, values)?)
+        (editor.edit)(ctx, values)?
+            .as_ref()
+            .map(editor.encode)
+            .transpose()
     }
 }
 
@@ -151,11 +154,7 @@ impl Families {
             return Err("不能删除机制参数行".into());
         };
         let (_, family) = self.resolve(&kind)?;
-        let next = family.change(ctx, values)?;
-        draft.update_rules(RuleChange {
-            parameters: [(kind, next)].into(),
-            ..Default::default()
-        });
+        draft.update_parameter(kind, family.change(ctx, values)?);
         Ok(())
     }
 }

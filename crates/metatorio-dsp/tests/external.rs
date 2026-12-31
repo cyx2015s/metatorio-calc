@@ -137,6 +137,111 @@ fn games() -> Games {
         .unwrap()
 }
 
+#[cfg(all(feature = "editors", any(feature = "highs", feature = "microlp")))]
+#[test]
+fn a_worksheet_can_enable_all_machines_then_a_patch_can_disable_the_family() {
+    use mechanism::{SettingsEditor, SettingsRow};
+    use metatorio_dsp::tools::{parameters, worksheet};
+    use metatorio_games::worksheet::SheetField;
+
+    // No contract, a contract for any machine, or one specific model.
+    struct Rental(Jet);
+    impl Mechanism for Rental {
+        type Choice = Machine;
+        type Settings = Option<i32>;
+
+        fn settings_editor(&self) -> Option<SettingsEditor<Self::Settings>> {
+            Some(SettingsEditor::new(
+                |_, current: Option<Option<i32>>| {
+                    let id = current
+                        .unwrap_or(Some(0))
+                        .map(|id| id.to_string())
+                        .unwrap_or_default();
+                    Ok(Some(SettingsRow {
+                        title: "Rental".into(),
+                        description: "0 disables rental, blank allows any machine".into(),
+                        fields: vec![SheetField::number("model", "Model", "", &id, true)],
+                        lists: Default::default(),
+                    }))
+                },
+                |_, values| match values["model"].as_str() {
+                    "0" => Ok(None),
+                    "" => Ok(Some(None)),
+                    id => Ok(Some(Some(id.parse().map_err(|_| "Invalid machine")?))),
+                },
+            ))
+        }
+
+        fn generate(
+            &self,
+            ctx: Context<'_>,
+            contract: Option<Self::Settings>,
+        ) -> Result<Vec<Machine>, String> {
+            let Some(model) = contract else {
+                return Ok(Vec::new());
+            };
+            let mut machines = self.0.generate(ctx, None)?;
+            machines.retain(|m| model.is_none_or(|id| m.device == id));
+            Ok(machines)
+        }
+
+        fn expand(&self, ctx: Context<'_>, m: &Machine) -> Result<Process, String> {
+            let mut work = self.0.expand(ctx, m)?;
+            work.draws.clear(); // The rental includes its air.
+            Ok(work)
+        }
+    }
+
+    let mut app = App::new()
+        .add(metatorio_dsp::contracts)
+        .add(worksheet::install)
+        .add(parameters::install);
+    app.provide::<Provider>(mechanism::provider(
+        "rent",
+        "Rental",
+        "Jet rental",
+        Rental(Jet::default()),
+    ));
+    let games = app.try_finish(Games::assemble).unwrap();
+    let mut order = project();
+    order["lines"] = json!([]);
+    order["rules"]["parameters"] = json!({"rent":4});
+    let restricted = open(&games, order).unwrap();
+    let cost = |s: &Session| {
+        s.run(None, None, r#"{"automatic":true,"method":"full"}"#)
+            .unwrap()
+            .result["objective"]
+            .clone()
+    };
+    // Four parts cost 4 in feed and either four or two machine seconds.
+    assert_eq!(cost(&restricted), 8.);
+    let all = r#"{"kind":"set","group":"mechanism:rent","row":"rent","values":{"model":""}}"#;
+    let enabled = restricted.edited("worksheet", None, all).unwrap().unwrap();
+    assert_eq!(cost(&enabled), 6.);
+    let saved = enabled.save().unwrap();
+    let reopened = games
+        .open(
+            "dsp",
+            Source {
+                document: &saved.document,
+                data: Some(&catalog()),
+            },
+            &saved.selection,
+        )
+        .unwrap();
+    assert_eq!(cost(&reopened), 6.);
+    assert!(reopened.edited("worksheet", None, all).unwrap().is_none());
+    let disabled = reopened
+        .edited(
+            "parameters",
+            None,
+            r#"{"rules":{"parameters":{"rent":null}}}"#,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(cost(&disabled), 20.); // Only purchases remain.
+}
+
 #[test]
 fn discovery_tracks_the_host_and_compiled_tool_set() {
     let shipped = App::new()

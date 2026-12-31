@@ -316,6 +316,19 @@ pub struct RuleChange {
     pub parameters: BTreeMap<String, Value>,
 }
 
+impl Rules {
+    fn update_parameter(&mut self, family: String, replacement: Option<Value>) -> bool {
+        let Some(value) = replacement else {
+            return self.parameters.remove(&family).is_some();
+        };
+        if self.parameters.get(&family) == Some(&value) {
+            return false;
+        }
+        self.parameters.insert(family, value);
+        true
+    }
+}
+
 impl RuleChange {
     fn apply(self, rules: &mut Rules) -> bool {
         let mut changed = self.allow_surplus.apply(&mut rules.allow_surplus);
@@ -326,12 +339,9 @@ impl RuleChange {
         changed |= self.max_rated_kw.apply(&mut rules.max_rated_kw);
         changed |= self.cost_per_kw.apply(&mut rules.cost_per_kw);
         for (family, replacement) in self.parameters {
-            if replacement.is_null() {
-                changed |= rules.parameters.remove(&family).is_some();
-            } else if rules.parameters.get(&family) != Some(&replacement) {
-                rules.parameters.insert(family, replacement);
-                changed = true;
-            }
+            // Only the batch patch reserves JSON null for removal.
+            changed |=
+                rules.update_parameter(family, (!replacement.is_null()).then_some(replacement));
         }
         changed
     }
@@ -653,11 +663,20 @@ impl Draft {
     }
 
     pub fn update_rules(&mut self, change: RuleChange) {
+        self.edit_rules(|rules| change.apply(rules));
+    }
+
+    /// None removes a family setting. A present setting can itself encode as null.
+    pub fn update_parameter(&mut self, family: String, replacement: Option<Value>) {
+        self.edit_rules(|rules| rules.update_parameter(family, replacement));
+    }
+
+    fn edit_rules(&mut self, apply: impl FnOnce(&mut Rules) -> bool) {
         let rules = self
             .project
             .world
             .get_mut::<Rules>(self.project.root)
             .expect("project rules");
-        self.changed |= change.apply(rules);
+        self.changed |= apply(rules);
     }
 }
