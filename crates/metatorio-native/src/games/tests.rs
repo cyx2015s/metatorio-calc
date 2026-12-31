@@ -16,6 +16,14 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
+// A document chosen by the picker can become an automatic save target.
+// Bundle fixtures supply only the original text, never a writable path.
+fn local_document(dir: &tempfile::TempDir, name: &str, text: &str) -> PathBuf {
+    let path = dir.path().join(name);
+    fs::write(&path, text).unwrap();
+    path
+}
+
 fn frame(panel: &mut GamesPanel, ctx: &Context, events: Vec<Event>) -> egui::FullOutput {
     let input = RawInput {
         screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1024., 650.))),
@@ -115,6 +123,9 @@ impl Document for Note {
     fn warnings(&self) -> Vec<String> {
         vec!["Keep the attachment".into()]
     }
+    fn protect_source(&self) -> bool {
+        self.0.starts_with("legacy:")
+    }
 }
 impl Writable for Note {
     fn save(&self) -> Result<String, String> {
@@ -129,10 +140,11 @@ impl Writable for Note {
 fn native_sample_and_user_document_share_an_explicit_directory_import() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("配套表");
-    let source = dir.path().join("用户文档.txt");
+    let source = local_document(&dir, "用户文档.txt", "legacy:User text");
+    let output = dir.path().join("recovered.txt");
+    let saves = Mutex::new([source.clone(), output.clone()].into_iter());
     fs::create_dir(&folder).unwrap();
     fs::write(folder.join("data.bin"), [0xff, 0x00]).unwrap();
-    fs::write(&source, "User text").unwrap();
     let mut app = App::new();
     app.provide::<Game>(Game::writable::<Note>("Note", "plain text"));
     let games = app.try_finish(Games::assemble).unwrap();
@@ -149,6 +161,7 @@ fn native_sample_and_user_document_share_an_explicit_directory_import() {
     );
     let mut panel = GamesPanel::new(games, rt.handle().clone(), move |prompt| match prompt {
         Prompt::Open => Some(source.clone()),
+        Prompt::Save => saves.lock().unwrap().next(),
         Prompt::Directory(label) => {
             assert_eq!(label, "table folder");
             folders.lock().unwrap().next().unwrap()
@@ -169,24 +182,42 @@ fn native_sample_and_user_document_share_an_explicit_directory_import() {
         panel.ticket.as_ref().unwrap().data_name.as_deref(),
         Some("配套表")
     );
-    assert_eq!(panel.file, "示例文档");
+    assert!(panel.ticket.as_ref().unwrap().file.is_none());
     click(&mut panel, &ctx, "运行");
     assert_eq!(answer(&panel)["result"], Note::EXAMPLE.unwrap());
-    click(&mut panel, &ctx, "准备副本");
+    click(&mut panel, &ctx, "预览副本");
     let copy = panel.copy.as_ref().unwrap();
     assert_eq!(copy.document, Note::EXAMPLE.unwrap());
     assert_eq!(copy.selection, "7");
     click(&mut panel, &ctx, "关闭文档");
-    click(&mut panel, &ctx, "打开文档副本…");
-    assert_eq!(panel.file, "用户文档.txt");
+    click(&mut panel, &ctx, "打开文档…");
+    assert_eq!(
+        panel.ticket.as_ref().unwrap().file.as_ref().unwrap().name,
+        "用户文档.txt"
+    );
+    let view = frame(&mut panel, &ctx, vec![]);
+    assert!(visible(&view, "保存").is_none());
+    assert!(visible(&view, "另存为…").is_some());
     click(&mut panel, &ctx, "运行");
-    assert_eq!(answer(&panel)["result"], "User text");
-    click(&mut panel, &ctx, "准备副本");
-    assert_eq!(panel.copy.as_ref().unwrap().selection, "7");
+    assert_eq!(answer(&panel)["result"], "legacy:User text");
+    click(&mut panel, &ctx, "另存为…");
+    assert!(panel.error.is_some());
+    assert!(visible(&frame(&mut panel, &ctx, vec![]), "保存").is_none());
+    click(&mut panel, &ctx, "另存为…");
+    assert_eq!(fs::read_to_string(output).unwrap(), "legacy:User text");
+    assert!(visible(&frame(&mut panel, &ctx, vec![]), "保存").is_some());
+    click(&mut panel, &ctx, "文件读取范围");
+    let copy = press(&mut panel, &ctx, "复制读取范围");
+    assert!(
+        copy.platform_output
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == "7"))
+    );
 }
 
 #[test]
-fn third_party_text_binary_companion_and_copy_need_no_workspace_or_adapter() {
+fn file_conflicts_and_cancelled_save_as_preserve_the_document_and_its_selection() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("lines.txt");
     let data = dir.path().join("data.bin");
@@ -205,7 +236,8 @@ fn third_party_text_binary_companion_and_copy_need_no_workspace_or_adapter() {
             None,
             Some(file.clone()),
             Some(data.clone()),
-            Some(file.clone()),
+            None,
+            Some(dir.path().to_owned()),
             Some(output.clone()),
             Some(output.clone()),
             Some(data),
@@ -222,10 +254,10 @@ fn third_party_text_binary_companion_and_copy_need_no_workspace_or_adapter() {
     assert!(panel.host.games().unwrap().contains_document::<Note>());
     assert_eq!(panel.games.len(), 1);
     replace(&mut panel, &ctx, "{}", &u64::MAX.to_string());
-    click(&mut panel, &ctx, "打开文档副本…");
+    click(&mut panel, &ctx, "打开文档…");
     assert!(panel.ticket.is_none());
     assert_eq!(panel.error, None);
-    click(&mut panel, &ctx, "打开文档副本…");
+    click(&mut panel, &ctx, "打开文档…");
     assert_eq!(
         panel.ticket.as_ref().unwrap().data_name.as_deref(),
         Some("data.bin")
@@ -235,88 +267,39 @@ fn third_party_text_binary_companion_and_copy_need_no_workspace_or_adapter() {
     assert!(visible(&view, "应用修改").is_none());
     click(&mut panel, &ctx, "运行");
     assert_eq!(answer(&panel)["result"], original);
-    click(&mut panel, &ctx, "准备副本");
+    click(&mut panel, &ctx, "预览副本");
     let saved = panel.copy.as_ref().unwrap();
     assert_eq!(saved.selection, u64::MAX.to_string());
     assert_eq!(saved.warnings, ["Keep the attachment"]);
     assert!(!output.exists());
     fs::write(&file, "changed externally").unwrap();
-    click(&mut panel, &ctx, "另存新文件…");
-    assert!(panel.error.as_ref().unwrap().contains("另存失败"));
-    assert_eq!(fs::read_to_string(file).unwrap(), "changed externally");
-    click(&mut panel, &ctx, "另存新文件…");
+    // Cancelling Save As must not fall back to an in-place write.
+    click(&mut panel, &ctx, "另存为…");
+    assert!(!panel.unsaved());
+    click(&mut panel, &ctx, "保存");
+    assert!(panel.unsaved());
+    assert!(visible(&frame(&mut panel, &ctx, vec![]), "重试保存").is_some());
+    // A directory is not a document. Keep the original binding and error.
+    click(&mut panel, &ctx, "另存为…");
+    assert!(panel.error.is_some());
+    let source = panel.ticket.as_ref().unwrap().file.as_ref().unwrap();
+    assert!(source.error.is_some());
+    assert_eq!(source.name, "lines.txt");
+    click(&mut panel, &ctx, "另存为…");
     assert_eq!(panel.error, None);
+    assert!(!panel.unsaved());
+    let target = panel.ticket.as_ref().unwrap().file.as_ref().unwrap();
+    assert_eq!(target.name, "copy.txt");
+    assert_eq!(target.selection.as_deref(), Some("18446744073709551615"));
+    assert_eq!(fs::read_to_string(file).unwrap(), "changed externally");
     assert_eq!(fs::read_to_string(output).unwrap(), original);
     assert_eq!(answer(&panel)["result"], original);
     click(&mut panel, &ctx, "关闭文档");
     assert!(panel.ticket.is_none());
     assert!(panel.answer.is_none() && panel.copy.is_none());
-    click(&mut panel, &ctx, "打开文档副本…");
+    click(&mut panel, &ctx, "打开文档…");
     click(&mut panel, &ctx, "运行");
     assert_eq!(answer(&panel)["result"], original);
-}
-
-// Game documents and frozen activity copies both use write_new. A different
-// process claiming the same name must not result in an overwritten or torn file.
-#[test]
-fn two_workbenches_cannot_both_publish_a_new_copy() {
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::process::{Command as Process, Stdio};
-    const CHILD: &str = "METATORIO_WORKBENCH_SAVE_TEST_CHILD";
-    const NAME: &str = "同时另存.mactivity";
-    let publish = |path: &std::path::Path, text: &str| match crate::write_new(path, text) {
-        Ok(()) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
-        Err(error) => panic!("unexpected publication error: {error}"),
-    };
-    let other = "外部副本\r\n".repeat(8000);
-    if std::env::var_os(CHILD).is_some() {
-        assert!(
-            std::env::current_dir()
-                .unwrap()
-                .canonicalize()
-                .unwrap()
-                .starts_with(std::env::temp_dir().canonicalize().unwrap())
-        );
-        println!("ready");
-        std::io::stdout().flush().unwrap();
-        std::io::stdin().read_exact(&mut [0]).unwrap();
-        println!("published={}", publish(std::path::Path::new(NAME), &other));
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(NAME);
-    let ours = "本机副本\n".repeat(9000);
-    let mut process = Process::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            std::thread::current().name().unwrap(),
-            "--nocapture",
-        ])
-        .current_dir(dir.path())
-        .env(CHILD, "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut output = BufReader::new(process.stdout.take().unwrap());
-    assert!(
-        output
-            .by_ref()
-            .lines()
-            .any(|line| line.unwrap().ends_with("ready"))
-    );
-    process.stdin.take().unwrap().write_all(&[1]).unwrap();
-    let won = publish(&path, &ours);
-    let mut result = String::new();
-    output.read_to_string(&mut result).unwrap();
-    assert!(process.wait().unwrap().success());
-    assert!(result.contains(&format!("published={}", !won)), "{result}");
-    assert_eq!(
-        fs::read_to_string(path).unwrap(),
-        if won { ours } else { other }
-    );
-    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 #[test]
@@ -340,11 +323,12 @@ fn read_only_documents_can_warn_and_solve_but_have_no_copy_action() {
     })
     .unwrap();
     replace(&mut panel, &ctx, "{}", "7");
-    click(&mut panel, &ctx, "打开文档副本…");
+    click(&mut panel, &ctx, "打开文档…");
     let view = frame(&mut panel, &ctx, vec![]);
     assert!(visible(&view, "Keep the attachment").is_some());
     assert!(visible(&view, "只读").is_some());
-    assert!(visible(&view, "准备副本").is_none());
+    assert!(visible(&view, "预览副本").is_none());
+    assert!(visible(&view, "另存为…").is_none());
     assert!(visible(&view, "应用修改").is_none());
     click(&mut panel, &ctx, "运行");
     assert_eq!(answer(&panel)["result"], "note");
@@ -539,12 +523,18 @@ fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo()
     for id in ["north", "east"] {
         app.provide::<Provider>(Provider::new::<Rename>(id, id, "test", Arc::new(())));
     }
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("card.txt");
+    let selected = file.clone();
     let rt = runtime();
     let ctx = Context::default();
     let mut panel = GamesPanel::new(
         app.try_finish(Games::assemble).unwrap(),
         rt.handle().clone(),
-        |_| unreachable!(),
+        move |prompt| {
+            assert!(matches!(prompt, Prompt::Save));
+            Some(selected.clone())
+        },
     )
     .unwrap();
     click(&mut panel, &ctx, "打开示例");
@@ -558,6 +548,8 @@ fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo()
     assert_eq!(answer(&panel)["result"], "north-N");
     click(&mut panel, &ctx, "撤销");
     assert_ne!(panel.ticket.as_ref().unwrap().session, original);
+    assert!(!panel.unsaved());
+    assert!(visible(&frame(&mut panel, &ctx, vec![]), "已自动保存").is_none());
     assert!(visible(&frame(&mut panel, &ctx, vec![]), "采用 · rename/east").is_none());
     click(&mut panel, &ctx, "运行");
     assert_eq!(answer(&panel)["result"], "initial");
@@ -575,18 +567,31 @@ fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo()
     assert!(visible(&frame(&mut panel, &ctx, vec![]), "采用编号").is_none());
     click(&mut panel, &ctx, "运行");
     assert_eq!(answer(&panel)["result"], 23);
-    // Preparing a backup of the current document must preserve the exact
-    // reviewed version, even if the provider would return a new one next time.
+    // Saving the current version must preserve the exact reviewed action.
     let offer = panel.answer.as_ref().unwrap().query.actions[0].id.clone();
-    click(&mut panel, &ctx, "准备副本");
-    assert_eq!(panel.copy.as_ref().unwrap().document, "east-E");
+    assert!(panel.unsaved());
+    click(&mut panel, &ctx, "另存为…");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "east-E");
+    assert!(!panel.unsaved());
     assert_eq!(panel.answer.as_ref().unwrap().query.actions[0].id, offer);
+    // Adoption committed in memory even though an external edit blocks
+    // auto-save. A preview must not clear the warning or move the save point.
+    fs::write(&file, "other").unwrap();
     click(&mut panel, &ctx, "采用编号");
     assert!(visible(&frame(&mut panel, &ctx, vec![]), "采用编号").is_none());
-    assert!(panel.copy.is_none());
-    click(&mut panel, &ctx, "准备副本");
+    assert!(panel.unsaved());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "other");
+    click(&mut panel, &ctx, "预览副本");
     assert_eq!(panel.copy.as_ref().unwrap().document, "23");
+    click(&mut panel, &ctx, "关闭文档");
+    click(&mut panel, &ctx, "继续编辑");
+    fs::write(&file, "east-E").unwrap();
+    click(&mut panel, &ctx, "重试保存");
+    assert!(!panel.unsaved());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "23");
     click(&mut panel, &ctx, "撤销");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "east-E");
+    assert!(panel.copy.is_none());
     click(&mut panel, &ctx, "Number");
     click(&mut panel, &ctx, "基础求解");
     click(&mut panel, &ctx, "运行");
@@ -596,8 +601,7 @@ fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo()
     click(&mut panel, &ctx, "采用 · rename/east");
     assert!(visible(&frame(&mut panel, &ctx, vec![]), "采用 · rename/north").is_none());
     click(&mut panel, &ctx, "重做");
-    click(&mut panel, &ctx, "准备副本");
-    assert_eq!(panel.copy.as_ref().unwrap().document, "23");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "23");
 }
 
 #[test]
@@ -732,18 +736,28 @@ fn review_and_adopt_a_sorter_plan_without_a_project_workspace() {
     let games = metatorio_bundle::configured_games().unwrap();
     for scope in [r#"{"factory":2}"#, r#"{"universe":3}"#] {
         let ctx = Context::default();
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../example/extensions/sorter");
+        let dir = tempfile::tempdir().unwrap();
+        let source = local_document(
+            &dir,
+            "sample.metatorio",
+            include_str!("../../../../example/extensions/sorter/sample.metatorio"),
+        );
+        let data = local_document(
+            &dir,
+            "dump.json",
+            include_str!("../../../../example/extensions/sorter/dump.json"),
+        );
         let mut panel = GamesPanel::new(games.clone(), rt.handle().clone(), move |prompt| {
             Some(match prompt {
-                Prompt::Open => dir.join("sample.metatorio"),
-                Prompt::Companion(_) => dir.join("dump.json"),
-                _ => panic!("preview and adoption must not write to disk"),
+                Prompt::Open => source.clone(),
+                Prompt::Companion(_) => data.clone(),
+                _ => panic!("adoption must not prompt for a new destination"),
             })
         })
         .unwrap();
         panel.game = panel.games.iter().position(|g| g.id == "factorio").unwrap();
         replace(&mut panel, &ctx, "JSON 值", scope);
-        click(&mut panel, &ctx, "打开文档副本…");
+        click(&mut panel, &ctx, "打开文档…");
         let service = |id: &str| {
             panel.games[panel.game]
                 .capabilities
@@ -785,7 +799,8 @@ fn review_and_adopt_a_sorter_plan_without_a_project_workspace() {
             .label
             .clone();
         click(&mut panel, &ctx, &adopt);
-        assert!(panel.unsaved());
+        assert!(!panel.unsaved());
+        assert!(panel.ticket.as_ref().unwrap().can_undo);
         click(&mut panel, &ctx, "运行");
         assert_eq!(answer(&panel)["provider"], planner.id);
         assert!(panel.answer.as_ref().unwrap().query.actions.is_empty());
@@ -824,13 +839,15 @@ mod installed_game {
     fn installed_dsp_example_matches_prebuilt_data_through_the_native_panel() {
         let root = PathBuf::from(std::env::var_os("METATORIO_DSP_ROOT").unwrap());
         let file = PathBuf::from(std::env::var_os("METATORIO_DSP_CATALOG").unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let original_order = include_str!("../../../metatorio-dsp/examples/iron.json");
+        let source = local_document(&dir, "iron.json", original_order);
         let rt = runtime();
         let ctx = Context::default();
         let games = metatorio_bundle::configured_games().unwrap();
         let mut panel = GamesPanel::new(games, rt.handle().clone(), move |prompt| {
             Some(match prompt {
-                Prompt::Open => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../metatorio-dsp/examples/iron.json"),
+                Prompt::Open => source.clone(),
                 Prompt::Directory(_) => root.clone(),
                 Prompt::Companion(_) => file.clone(),
                 Prompt::Save => panic!("unexpected save"),
@@ -841,7 +858,7 @@ mod installed_game {
         let descriptor = panel.games[panel.game].document.as_ref().unwrap();
         let folder = format!("目录 · {}", descriptor.data_directory.as_ref().unwrap());
         let open_iron = |panel: &mut GamesPanel| {
-            click(panel, &ctx, "打开文档副本…");
+            click(panel, &ctx, "打开文档…");
             if panel.worksheet() {
                 click(panel, &ctx, "生产规划");
                 click(panel, &ctx, "基础求解");
@@ -903,6 +920,20 @@ mod installed_game {
         assert_eq!(answer(&panel)["result"]["active_machines"], 1.5);
         click(&mut panel, &ctx, "采纳方案 · 追加 2 条产线");
         assert!(panel.ticket.as_ref().unwrap().modified);
+        assert!(
+            panel
+                .ticket
+                .as_ref()
+                .unwrap()
+                .file
+                .as_ref()
+                .unwrap()
+                .protected
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("iron.json")).unwrap(),
+            original_order
+        );
         assert_ne!(panel.ticket.as_ref().unwrap().session, original);
         click(&mut panel, &ctx, "运行");
         assert_eq!(answer(&panel)["result"]["active_machines"], 1.5);
@@ -918,7 +949,10 @@ mod installed_game {
 #[cfg(feature = "workspace")]
 mod bundled_plugins {
     use super::*;
-    fn foundry_panel(rt: &tokio::runtime::Runtime, disable_editor: bool) -> GamesPanel {
+    fn foundry_panel(
+        rt: &tokio::runtime::Runtime,
+        disable_editor: bool,
+    ) -> (tempfile::TempDir, GamesPanel) {
         let mut games = App::new()
             .add(metatorio_bundle::bundled_games)
             .try_finish(Games::assemble)
@@ -932,23 +966,27 @@ mod bundled_plugins {
                 )
                 .unwrap();
         }
-        let order = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../metatorio-foundry/fixtures/brass-oriented.json");
+        let dir = tempfile::tempdir().unwrap();
+        let order = local_document(
+            &dir,
+            "brass.json",
+            include_str!("../../../metatorio-foundry/fixtures/brass-oriented.json"),
+        );
         let mut panel = GamesPanel::new(games, rt.handle().clone(), move |prompt| {
             assert!(matches!(prompt, Prompt::Open));
             Some(order.clone())
         })
         .unwrap();
         panel.game = panel.games.iter().position(|g| g.id == "foundry").unwrap();
-        panel
+        (dir, panel)
     }
 
     #[test]
     fn disabling_the_editor_preserves_the_writer_and_base_solve() {
         let rt = runtime();
         let ctx = Context::default();
-        let mut panel = foundry_panel(&rt, true);
-        click(&mut panel, &ctx, "打开文档副本…");
+        let (_dir, mut panel) = foundry_panel(&rt, true);
+        click(&mut panel, &ctx, "打开文档…");
         panel.operation = panel.games[panel.game]
             .capabilities
             .iter()
@@ -958,7 +996,7 @@ mod bundled_plugins {
         let view = frame(&mut panel, &ctx, vec![]);
         assert!(visible(&view, "应用修改").is_none());
         assert!(visible(&view, "读取当前字段与可选值").is_none());
-        click(&mut panel, &ctx, "准备副本");
+        click(&mut panel, &ctx, "预览副本");
         let document = &panel.copy.as_ref().unwrap().document;
         let json: serde_json::Value = serde_json::from_str(document).unwrap();
         assert_eq!(json["machines"][0]["footprint"]["orientation"], "north");
@@ -978,8 +1016,8 @@ mod bundled_plugins {
     fn worksheet_keeps_an_infeasible_edit_and_consent_only_in_the_open_project() {
         let rt = runtime();
         let ctx = Context::default();
-        let mut panel = foundry_panel(&rt, false);
-        click(&mut panel, &ctx, "打开文档副本…");
+        let (dir, mut panel) = foundry_panel(&rt, false);
+        click(&mut panel, &ctx, "打开文档…");
         assert!(panel.answer.is_none() && panel.error.is_none());
         click(&mut panel, &ctx, "同意并求解");
         let initial = answer(&panel)["result"]["answer"]["cost"].as_f64().unwrap();
@@ -997,9 +1035,9 @@ mod bundled_plugins {
         click(&mut panel, &ctx, "应用本行");
         assert!(panel.error.is_some() && panel.answer.is_none());
         assert!(panel.ticket.as_ref().unwrap().can_undo);
-        click(&mut panel, &ctx, "准备副本");
+        assert!(!panel.unsaved());
         let saved: serde_json::Value =
-            serde_json::from_str(&panel.copy.as_ref().unwrap().document).unwrap();
+            serde_json::from_slice(&fs::read(dir.path().join("brass.json")).unwrap()).unwrap();
         assert_eq!(saved["selected_machine"], "mixer@1");
         assert_eq!(saved["target_per_second"], 200.);
         click(&mut panel, &ctx, "撤销");
@@ -1013,18 +1051,19 @@ mod bundled_plugins {
         assert!((reduced - 375.).abs() < 1e-5);
 
         click(&mut panel, &ctx, "关闭文档");
-        click(&mut panel, &ctx, "放弃修改并关闭");
-        click(&mut panel, &ctx, "打开文档副本…");
+        click(&mut panel, &ctx, "打开文档…");
         assert!(panel.answer.is_none() && panel.error.is_none());
         assert!(visible(&frame(&mut panel, &ctx, vec![]), "同意并求解").is_some());
+        click(&mut panel, &ctx, "同意并求解");
+        assert_eq!(answer(&panel)["result"]["answer"]["cost"], reduced);
     }
 
     #[test]
     fn foundry_editor_publishes_geometry_with_unchanged_lp_and_preserves_rejected_draft() {
         let rt = runtime();
         let ctx = Context::default();
-        let mut panel = foundry_panel(&rt, false);
-        click(&mut panel, &ctx, "打开文档副本…");
+        let (dir, mut panel) = foundry_panel(&rt, false);
+        click(&mut panel, &ctx, "打开文档…");
         let first = panel.ticket.as_ref().unwrap().session.clone();
         click(&mut panel, &ctx, "混料订单");
         click(&mut panel, &ctx, "基础求解");
@@ -1055,7 +1094,14 @@ mod bundled_plugins {
         click(&mut panel, &ctx, "应用修改");
         let changed = panel.ticket.as_ref().unwrap().session.clone();
         assert_ne!(first, changed);
-        assert!(panel.unsaved());
+        assert!(!panel.unsaved());
+        let saved = || -> serde_json::Value {
+            serde_json::from_slice(&fs::read(dir.path().join("brass.json")).unwrap()).unwrap()
+        };
+        assert_eq!(
+            saved()["machines"][0]["footprint"]["orientation"],
+            "mirror-east"
+        );
         // A fresh form, never the stale schema, is published under the new ticket.
         assert_eq!(
             answer(&panel)["result"]["properties"][KEY]["default"],
@@ -1064,6 +1110,7 @@ mod bundled_plugins {
         assert_eq!(panel.input.text().unwrap(), "{}");
         click(&mut panel, &ctx, "撤销");
         assert!(!panel.unsaved());
+        assert_eq!(saved()["machines"][0]["footprint"]["orientation"], "north");
         let restored = panel.ticket.as_ref().unwrap().session.clone();
         assert_ne!(first, restored);
         assert_eq!(
@@ -1074,6 +1121,8 @@ mod bundled_plugins {
         click(&mut panel, &ctx, "应用修改");
         assert!(panel.error.is_some());
         assert!(panel.draft());
+        click(&mut panel, &ctx, "另存为…");
+        assert!(panel.draft());
         click(&mut panel, &ctx, "使用完整 JSON");
         click(&mut panel, &ctx, "读取当前字段与可选值");
         assert!(panel.input.is_form());
@@ -1083,14 +1132,15 @@ mod bundled_plugins {
         click(&mut panel, &ctx, "放弃草稿");
         click(&mut panel, &ctx, "重做");
         assert_ne!(panel.ticket.as_ref().unwrap().session, changed);
-        click(&mut panel, &ctx, "准备副本");
+        click(&mut panel, &ctx, "预览副本");
         let copy = panel.copy.as_ref().unwrap();
         let json: serde_json::Value = serde_json::from_str(&copy.document).unwrap();
+        assert_eq!(saved(), json);
         assert_eq!(
             json["machines"][0]["footprint"]["orientation"],
             "mirror-east"
         );
-        assert!(panel.unsaved());
+        assert!(!panel.unsaved());
         if metatorio_solver::LpSolver::default().is_available() {
             panel.operation = None;
             panel.reset_input();
@@ -1112,8 +1162,8 @@ mod bundled_plugins {
     fn a_late_form_submission_keeps_the_draft_and_cannot_overwrite_another_ticket() {
         let rt = runtime();
         let ctx = Context::default();
-        let mut panel = foundry_panel(&rt, false);
-        click(&mut panel, &ctx, "打开文档副本…");
+        let (_dir, mut panel) = foundry_panel(&rt, false);
+        click(&mut panel, &ctx, "打开文档…");
         let ticket = panel.ticket.as_ref().unwrap().session.clone();
         panel.operation = panel.games[panel.game]
             .capabilities
@@ -1197,7 +1247,7 @@ mod bundled_plugins {
             panel.selection[panel.game].text().unwrap(),
             r#"{"scope":{"universe":5}}"#
         );
-        click(&mut panel, &ctx, "打开文档副本…");
+        click(&mut panel, &ctx, "打开文档…");
         panel.operation = panel.games[panel.game]
             .capabilities
             .iter()

@@ -26,7 +26,6 @@ pub struct GamesPanel {
     game: usize,
     selection: Vec<Arguments>,
     directory: bool,
-    file: String,
     ticket: Option<GameDocumentTicket>,
     operation: Option<usize>,
     provider: Option<usize>,
@@ -35,7 +34,7 @@ pub struct GamesPanel {
     sheet: worksheet::Sheet,
     answer: Option<report::Answer>,
     answer_generation: u64,
-    copy: Option<Arc<SavedDocument>>,
+    copy: Option<SavedDocument>,
     message: String,
     error: Option<String>,
     confirm_close: bool,
@@ -65,7 +64,6 @@ impl GamesPanel {
             game: 0,
             selection,
             directory: false,
-            file: String::new(),
             ticket: None,
             operation: None,
             provider: None,
@@ -159,8 +157,7 @@ impl GamesPanel {
     fn receive(&mut self, reply: Reply) -> Option<Command> {
         match reply {
             Reply::Cancelled => self.message = "已取消选择".into(),
-            Reply::Opened(file, ticket) => {
-                self.file = file;
+            Reply::Opened(ticket) => {
                 self.ticket = Some(ticket);
                 self.operation = self.games[self.game].capabilities.iter().position(|s| {
                     s.write == Some(WriteMode::Worksheet)
@@ -203,24 +200,34 @@ impl GamesPanel {
                 } else {
                     self.reset_input();
                 }
-                self.ticket = Some(ticket);
                 self.message = if unchanged {
                     "文档没有变化"
+                } else if ticket.modified {
+                    "已应用修改，尚未保存"
+                } else if ticket.file.as_ref().is_some_and(|file| !file.protected) {
+                    "已自动保存"
                 } else {
-                    "已更新文档副本"
+                    "已恢复到打开时的版本"
                 }
                 .into();
+                self.ticket = Some(ticket);
                 if refresh && self.source().is_ok() {
                     return Some(self.query("{}".into()));
                 }
             }
-            Reply::Prepared(saved) => self.copy = Some(saved),
-            Reply::Written(path) => {
-                self.message = format!("已另存 {}。后续修改仍仅保留在内存中。", path.display());
+            Reply::Preview(saved) => self.copy = Some(saved),
+            Reply::Saved(ticket) => {
+                // Saving neither consumes a reviewed action nor changes its
+                // document. Keep the visible result and any worksheet state.
+                if let Some(file) = &ticket.file
+                    && file.error.is_none()
+                {
+                    self.message = format!("已保存到「{}」", file.name);
+                }
+                self.ticket = Some(ticket);
             }
             Reply::Closed => {
                 self.ticket = None;
-                self.file.clear();
                 self.operation = None;
                 self.provider = None;
                 self.sheet = worksheet::Sheet::default();
@@ -269,7 +276,6 @@ impl GamesPanel {
 
     pub fn show(&mut self, ui: &mut Ui) {
         ui.heading("游戏文档");
-        ui.weak("在独立副本中操作。原文件不会自动保存或改写。");
         let generation = self.answer_generation;
         self.progress(ui);
         let received = generation != self.answer_generation;
@@ -281,12 +287,19 @@ impl GamesPanel {
             } else {
                 self.toolbar(ui, &mut command);
                 ui.separator();
-                if let Some(error) = &self.error {
+                let save_error = self
+                    .ticket
+                    .as_ref()
+                    .and_then(|t| t.file.as_ref())
+                    .and_then(|file| file.error.as_deref());
+                if save_error.is_some() || self.error.is_some() {
                     ScrollArea::vertical()
                         .id_salt("errors")
                         .max_height(100.)
                         .show(ui, |ui| {
-                            ui.colored_label(ui.visuals().error_fg_color, error);
+                            for error in save_error.into_iter().chain(self.error.as_deref()) {
+                                ui.colored_label(ui.visuals().error_fg_color, error);
+                            }
                         });
                 }
                 if !self.message.is_empty() {
@@ -302,12 +315,16 @@ impl GamesPanel {
                     let editor = self.service().is_some_and(|s| s.is_editor());
                     let draft = self.draft();
                     if let Some(copy) = &self.copy {
-                        // Saving leaves the current report and its actions valid.
                         let mut preview = ScrollArea::vertical().id_salt("copy");
                         if self.answer.is_some() {
                             preview = preview.max_height(output.available_height() * 0.4);
                         }
-                        preview.show(output, |ui| Self::copy_view(ui, copy, &mut command));
+                        preview.show(output, |ui| {
+                            ui.heading("文档副本");
+                            ui.label("重新打开时的读取范围");
+                            Self::selection_view(ui, &copy.selection);
+                            report::preview(ui, &copy.document);
+                        });
                     }
                     if let Some(answer) = &mut self.answer {
                         output.heading(if self.sheet.editing() {
@@ -339,8 +356,8 @@ impl GamesPanel {
         }
         if self.confirm_close {
             let modal = egui::Modal::new(ui.id().with("discard")).show(ui.ctx(), |ui| {
-                ui.heading("关闭文档副本");
-                ui.label("关闭后草稿、文档改动和历史将从内存中移除。请先另存需要的内容。");
+                ui.heading("关闭文档");
+                ui.label("未应用的草稿和未保存的修改将丢失。已保存到文件的内容会保留。");
                 if ui.button("放弃修改并关闭").clicked() {
                     command = Some(Command::Close);
                 }
@@ -376,6 +393,9 @@ impl GamesPanel {
             let game = &self.games[self.game];
             ui.label(&game.description);
             let document = game.document.as_ref().unwrap();
+            if document.writable {
+                ui.weak("打开可写文件后，应用修改、撤销和重做都会自动保存。示例和受保护的原件需先另存。");
+            }
             if let Some(data) = &document.data {
                 if let Some(folder) = &document.data_directory {
                     ui.label("配套数据 · 仅在本机读取");
@@ -402,7 +422,7 @@ impl GamesPanel {
                 Err(e) => self.error = Some(e),
             };
             ui.horizontal_wrapped(|ui| {
-                if ui.button("打开文档副本…").clicked() {
+                if ui.button("打开文档…").clicked() {
                     open(false);
                 }
                 let starter = if game
@@ -434,12 +454,12 @@ impl GamesPanel {
         ui.horizontal_wrapped(|ui| {
             let game = &self.games[self.game];
             ui.strong(&game.label);
-            ui.label(&self.file);
+            ui.label(ticket.file.as_ref().map_or("示例文档", |file| &file.name));
             if let Some(data) = &ticket.data_name {
                 ui.label(data);
             }
             if ticket.modified {
-                ui.label("已修改");
+                ui.colored_label(ui.visuals().warn_fg_color, "未保存");
             }
             if ui
                 .add_enabled(ready && ticket.can_undo, Button::new("撤销"))
@@ -454,8 +474,31 @@ impl GamesPanel {
                 *command = Some(Command::Edit(GameDocumentEdit::Redo {}));
             }
             if game.document.as_ref().is_some_and(|doc| doc.writable) {
-                if ui.add_enabled(ready, Button::new("准备副本")).clicked() {
-                    *command = Some(Command::Prepare);
+                if let Some(file) = &ticket.file {
+                    if file.protected {
+                        ui.weak("原件受保护，请另存为新文件");
+                    } else {
+                        let label = if file.error.is_some() {
+                            "重试保存"
+                        } else {
+                            ui.weak("自动保存已开启");
+                            "保存"
+                        };
+                        if ui.add_enabled(ready, Button::new(label)).clicked() {
+                            *command = Some(Command::Save);
+                        }
+                    }
+                    if let Some(selection) = &file.selection {
+                        ui.menu_button("文件读取范围", |ui| {
+                            Self::selection_view(ui, selection)
+                        });
+                    }
+                }
+                if ui.add_enabled(ready, Button::new("另存为…")).clicked() {
+                    *command = Some(Command::SaveAs);
+                }
+                if ui.add_enabled(ready, Button::new("预览副本")).clicked() {
+                    *command = Some(Command::Preview);
                 }
             } else {
                 ui.weak("只读");
@@ -645,19 +688,11 @@ impl GamesPanel {
         }
     }
 
-    fn copy_view(ui: &mut Ui, copy: &Arc<SavedDocument>, command: &mut Option<Command>) {
-        ui.heading("核对副本");
-        ui.label("重新打开时的读取范围");
-        ui.code(&copy.selection);
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("复制读取范围").clicked() {
-                ui.ctx().copy_text(copy.selection.clone());
-            }
-            if ui.button("另存新文件…").clicked() {
-                *command = Some(Command::Write(copy.clone()));
-            }
-        });
-        report::preview(ui, &copy.document);
+    fn selection_view(ui: &mut Ui, selection: &str) {
+        ui.code(selection);
+        if ui.button("复制读取范围").clicked() {
+            ui.ctx().copy_text(selection.to_owned());
+        }
     }
 }
 

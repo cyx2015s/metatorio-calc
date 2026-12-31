@@ -2,7 +2,7 @@
 //! every change (even a late commit during cancellation) gets its receipt.
 use super::{Arc, Arguments, DocumentHost, GameDocumentTicket, GamesPanel, PathBuf, SavedDocument};
 use metatorio_games::GameQuery;
-use metatorio_workspace::{self as host, GameDocumentEdit};
+use metatorio_workspace::{self as host, DocumentSource, GameDocumentEdit};
 use tokio::sync::oneshot;
 
 pub enum Prompt {
@@ -29,18 +29,19 @@ pub(super) enum Command {
         fields: bool,
     },
     Edit(GameDocumentEdit),
-    Prepare,
-    Write(Arc<SavedDocument>),
+    Preview,
+    Save,
+    SaveAs,
     Close,
 }
 
 pub(super) enum Reply {
     Cancelled,
-    Opened(String, GameDocumentTicket),
+    Opened(GameDocumentTicket),
     Query(GameQuery, Option<Arguments>),
     Edited(GameDocumentTicket),
-    Prepared(Arc<SavedDocument>),
-    Written(PathBuf),
+    Preview(SavedDocument),
+    Saved(GameDocumentTicket),
     Closed,
 }
 
@@ -50,13 +51,6 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| e.to_string())?
-}
-
-fn name(path: &std::path::Path) -> String {
-    path.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
 }
 
 impl Command {
@@ -74,29 +68,20 @@ impl Command {
                 example,
                 directory,
             } => {
-                let (file, text) = if example {
-                    ("示例文档".into(), None)
+                let source = if example {
+                    DocumentSource::Starter
                 } else {
                     let picker = pick.clone();
-                    let source = blocking(move || {
-                        let Some(path) = picker(Prompt::Open) else {
-                            return Ok(None);
-                        };
-                        let text = std::fs::read_to_string(&path)
-                            .map_err(|e| format!("无法读取 {}，{e}", path.display()))?;
-                        Ok(Some((name(&path), text)))
-                    })
-                    .await?;
-                    let Some((file, text)) = source else {
+                    let Some(file) = blocking(move || Ok(picker(Prompt::Open))).await? else {
                         return Ok(Reply::Cancelled);
                     };
-                    (file, Some(text))
+                    DocumentSource::File { file }
                 };
                 let opened = host::open_local_game_document(
                     host.panel(),
                     id,
                     game,
-                    text,
+                    source,
                     selection,
                     directory,
                     move |label| {
@@ -108,7 +93,7 @@ impl Command {
                     },
                 )
                 .await?;
-                Ok(opened.map_or(Reply::Cancelled, |ticket| Reply::Opened(file, ticket)))
+                Ok(opened.map_or(Reply::Cancelled, Reply::Opened))
             }
             Self::Query {
                 capability,
@@ -135,20 +120,21 @@ impl Command {
             Self::Edit(edit) => host::edit_game_document(&host, id, session, edit)
                 .await
                 .map(Reply::Edited),
-            Self::Prepare => host::save_game_document(&host, id, session)
+            Self::Preview => host::save_game_document(&host, id, session)
                 .await
-                .map(|saved| Reply::Prepared(Arc::new(saved))),
-            Self::Write(saved) => {
-                blocking(move || {
-                    let Some(path) = pick(Prompt::Save) else {
-                        return Ok(Reply::Cancelled);
-                    };
-                    crate::write_new(&path, &saved.document).map_err(|e| {
-                        format!("另存失败，不会覆盖已有文件 {}。{e}", path.display())
-                    })?;
-                    Ok(Reply::Written(path))
-                })
+                .map(Reply::Preview),
+            Self::Save => host::persist_game_document(&host, session, None)
                 .await
+                .map(Reply::Saved),
+            Self::SaveAs => {
+                // None is a request to overwrite the bound file, never a
+                // picker cancellation. Only forward an explicit selection.
+                let Some(path) = blocking(move || Ok(pick(Prompt::Save))).await? else {
+                    return Ok(Reply::Cancelled);
+                };
+                host::persist_game_document(&host, session, Some(path))
+                    .await
+                    .map(Reply::Saved)
             }
             Self::Close => {
                 blocking(move || {
@@ -190,12 +176,12 @@ impl GamesPanel {
         };
         let cancellable = matches!(
             command,
-            Command::Open { .. } | Command::Query { .. } | Command::Edit(_) | Command::Prepare
+            Command::Open { .. } | Command::Query { .. } | Command::Edit(_) | Command::Preview
         );
         if matches!(command, Command::Query { .. }) {
             self.answer = None;
         }
-        if matches!(command, Command::Query { .. } | Command::Prepare) {
+        if matches!(command, Command::Query { .. } | Command::Preview) {
             self.copy = None;
         }
         let (send, reply) = oneshot::channel();
@@ -249,7 +235,9 @@ impl GamesPanel {
         let stopping = task.stopping;
         self.task = None;
         match result {
-            Ok(Reply::Query(..)) if stopping => self.message = "已取消任务".into(),
+            Ok(Reply::Query(..) | Reply::Preview(_)) if stopping => {
+                self.message = "已取消任务".into()
+            }
             Ok(reply) => {
                 // Commit the new history ticket before reading controls. A
                 // failed live solve must still leave that ticket editable.

@@ -64,12 +64,10 @@ impl CloseGuard {
 fn game_path(prompt: Prompt) -> Option<PathBuf> {
     let dialog = rfd::FileDialog::new();
     match prompt {
-        Prompt::Open => dialog.set_title("打开游戏文档副本").pick_file(),
+        Prompt::Open => dialog.set_title("打开游戏文档").pick_file(),
         Prompt::Companion(label) => dialog.set_title(format!("选择 {label}")).pick_file(),
         Prompt::Directory(label) => dialog.set_title(format!("选择 {label}")).pick_folder(),
-        Prompt::Save => dialog
-            .set_title("另存游戏文档 · 请选择新的文件名")
-            .save_file(),
+        Prompt::Save => dialog.set_title("游戏文档另存为").save_file(),
     }
 }
 
