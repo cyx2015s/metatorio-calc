@@ -26,7 +26,7 @@ pub use projection::Projection;
 mod inlets;
 mod unlocks;
 pub use unlocks::RecipeUnlocks;
-mod pollutants;
+mod references;
 pub use force::{ForceRules, Retired, ScriptedBeacon};
 
 pub use crate::generated_components::prototype_groups::PrototypeGroup;
@@ -255,7 +255,7 @@ pub struct PrototypeCatalog {
     index: AIndexMap<PrototypeGroup, Namespace>,
     profile: Option<crate::profile::ProfileId>,
     pub(crate) weight_constants: crate::item_weight::WeightConstants,
-    referenced_pollutants: std::collections::BTreeSet<String>,
+    references: references::References,
     order_info: OnceLock<AIndexMap<PrototypeGroup, OrderInfo>>,
     reverse_order_info: OnceLock<AIndexMap<PrototypeGroup, ReverseOrderInfo>>,
     quality_order: OnceLock<Vec<String>>,
@@ -482,7 +482,14 @@ impl PrototypeCatalog {
     pub fn knows_pollutant(&self, name: &str) -> bool {
         !name.trim().is_empty()
             && (self.get(PrototypeGroup::AirbornePollutant, name).is_some()
-                || self.referenced_pollutants.contains(name))
+                || self.references.pollutants.contains(name))
+    }
+    /// 精简 dump 的物品或燃烧器仍可声明燃料类别。这里只检查名称，
+    /// 不改变供需端口各自的类别顺序，也不判断它们能否配对。
+    pub fn knows_fuel_category(&self, name: &str) -> bool {
+        !name.trim().is_empty()
+            && (self.get(PrototypeGroup::FuelCategory, name).is_some()
+                || self.references.fuel_categories.contains(name))
     }
 
     /// 从游戏 dump（data-raw-dump.json 的顶层对象）加载。
@@ -595,7 +602,7 @@ impl PrototypeCatalog {
                 failures: vec![("profile".into(), "projection".into(), message)],
             })?;
         }
-        result.referenced_pollutants = pollutants::references(&result);
+        result.references = references::collect(&result);
         result.derive_science();
         result.derive_recipe_unlocks();
         result.derive_recipe_inlets();

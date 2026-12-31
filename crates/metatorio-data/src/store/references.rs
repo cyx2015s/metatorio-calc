@@ -2,17 +2,29 @@ use super::PrototypeCatalog;
 use crate::types::EnergySource;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Only final merged components count. An overridden field must not add
-/// a stale pollutant. Traversal is proportional to the relevant columns.
-pub(super) fn references(catalog: &PrototypeCatalog) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    let mut add = |rates: &BTreeMap<String, f64>| {
-        for name in rates.keys() {
-            if !names.contains(name) {
-                names.insert(name.clone());
-            }
+#[derive(Default)]
+pub(super) struct References {
+    pub(super) pollutants: BTreeSet<String>,
+    pub(super) fuel_categories: BTreeSet<String>,
+}
+
+fn record<'a>(names: &mut BTreeSet<String>, values: impl IntoIterator<Item = &'a String>) {
+    for name in values {
+        if !names.contains(name) {
+            names.insert(name.clone());
         }
-    };
+    }
+}
+
+/// Only final, visible components count. A replaced component must not
+/// contribute stale names to the index of a reduced catalog.
+pub(super) fn collect(catalog: &PrototypeCatalog) -> References {
+    let mut names = References::default();
+    let mut add = |rates: &BTreeMap<String, f64>| record(&mut names.pollutants, rates.keys());
+    let mut fuel = |categories: &[String]| record(&mut names.fuel_categories, categories);
+    for (_, c) in catalog.query::<crate::ItemComponent>() {
+        fuel(&c.fuel_categories);
+    }
     for (_, c) in catalog.query::<crate::EntityComponent>() {
         add(&c.emissions_per_second);
     }
@@ -38,10 +50,12 @@ pub(super) fn references(catalog: &PrototypeCatalog) -> BTreeSet<String> {
         add(&c.energy_source.emissions_per_minute);
     }
     for (_, c) in catalog.query::<crate::BurnerGeneratorComponent>() {
+        fuel(&c.burner.fuel_categories);
         add(&c.burner.emissions_per_minute);
         add(&c.energy_source.emissions_per_minute);
     }
     for (_, c) in catalog.query::<crate::FusionReactorComponent>() {
+        fuel(&c.burner.fuel_categories);
         add(&c.burner.emissions_per_minute);
         add(&c.energy_source.emissions_per_minute);
     }
@@ -49,7 +63,10 @@ pub(super) fn references(catalog: &PrototypeCatalog) -> BTreeSet<String> {
         add(match source {
             EnergySource::Void => return,
             EnergySource::Electric(c) => &c.emissions_per_minute,
-            EnergySource::Burner(c) => &c.emissions_per_minute,
+            EnergySource::Burner(c) => {
+                fuel(&c.fuel_categories);
+                &c.emissions_per_minute
+            }
             EnergySource::Heat(c) => &c.emissions_per_minute,
             EnergySource::Fluid(c) => &c.emissions_per_minute,
         })
@@ -141,15 +158,16 @@ mod tests {
     #[test]
     fn typed_sources_include_both_halves_of_a_dual_source() {
         let store = PrototypeStore::load(&json!({
+            "fuel-category": {"unused": {}},
             "fusion-reactor": {"fusion": {
-                "burner": {"emissions_per_minute": {"burn": 1}},
+                "burner": {"fuel_categories": ["cell"], "emissions_per_minute": {"burn": 1}},
                 "energy_source": {"emissions_per_minute": {"grid": 2}}
             }},
             "furnace": {"kiln": {"energy_source": {
                 "type": "burner", "emissions_per_minute": {"smoke": 1}
             }}},
             "boiler": {"heater": {"energy_source": {
-                "type": "heat", "emissions_per_minute": {"steam": 1}
+                "type": "heat", "fuel_categories": ["ghost"], "emissions_per_minute": {"steam": 1}
             }}},
             "mining-drill": {"drill": {"energy_source": {
                 "type": "fluid", "emissions_per_minute": {"vapor": 1}
@@ -159,5 +177,9 @@ mod tests {
         for name in ["burn", "grid", "smoke", "steam", "vapor"] {
             assert!(store.knows_pollutant(name), "{name}");
         }
+        for name in ["unused", "cell", "chemical"] {
+            assert!(store.knows_fuel_category(name), "{name}");
+        }
+        assert!(!store.knows_fuel_category("ghost"));
     }
 }

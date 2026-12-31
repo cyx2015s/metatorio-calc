@@ -213,7 +213,9 @@ fn check_indicators<'a>(
                         DualVar::ItemFuel { category, .. }
                         | DualVar::ItemFuelSupply { category, .. } => {
                             for name in category {
-                                require(store, PrototypeGroup::FuelCategory, "燃料类别", name)?;
+                                if !store.knows_fuel_category(name) {
+                                    return Err(missing("燃料类别", name));
+                                }
                             }
                         }
                         _ => {}

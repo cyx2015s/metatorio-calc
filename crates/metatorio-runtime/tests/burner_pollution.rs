@@ -298,6 +298,7 @@ fn air() -> DualVar {
 fn linear(measure: Measure, factor: f64) -> Indicator {
     Indicator::Linear(Box::new(LinearIndicator {
         id: match &measure {
+            Measure::NetOutput(DualVar::ItemFuelSupply { .. }) => "meter:fuel",
             Measure::NetOutput(_) => "meter:emit",
             Measure::NetInput(DualVar::ItemFuel { .. }) => "meter:demand",
             Measure::NetInput(DualVar::ItemFuelSupply { .. }) => "meter:supply",
@@ -384,6 +385,15 @@ fn supply() -> DualVar {
 
 #[test]
 fn signed_caps_count_gross_demand_only_on_the_equipment_and_keep_a_real_receipt() {
+    // A reduced catalog keeps "chemical" only on the burner and "timber"
+    // only on the item. Their shared "biomass" still permits combustion.
+    let mut data = raw();
+    data.as_object_mut().unwrap().remove("fuel-category");
+    data["item"]["wood"]["fuel_categories"] = json!(["timber", "biomass"]);
+    let wood = DualVar::ItemFuelSupply {
+        category: vec!["timber".into(), "biomass".into()],
+        has_burnt_result: false,
+    };
     let mut f = anonymous(2, 1., true);
     // Wood now costs 1.5. The negative weight forces the opposite end
     // of the same segment. It cannot be met with fictional burned watts.
@@ -393,12 +403,14 @@ fn signed_caps_count_gross_demand_only_on_the_equipment_and_keep_a_real_receipt(
         .push(cap(linear(Measure::NetInput(demand()), 1.), 0.075));
     f.budgets
         .push(cap(linear(Measure::NetInput(supply()), 1.), 0.));
+    f.budgets
+        .push(cap(linear(Measure::NetOutput(wood), 1.), 1.));
     let mut bad = anonymous(3, 1., true);
     bad.budgets
         .push(cap(linear(Measure::NetInput(demand()), 1.), 0.0749));
-    let rt = runtime(fixture(), vec![f, bad]);
+    let rt = runtime(PrototypeStore::load(&data).unwrap(), vec![f, bad]);
     let result = rt.solve_factory(P, FactoryId(2)).unwrap();
-    near(check(&result, &[-0.3, 0.006, 0.03, 0.075, 0.]), 10.8);
+    near(check(&result, &[-0.3, 0.006, 0.03, 0.075, 0., 0.06]), 10.8);
     let SolveStatus::Solved {
         mechanics, flows, ..
     } = &result.status
