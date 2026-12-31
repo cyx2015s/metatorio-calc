@@ -106,16 +106,16 @@ CHECKS = [
     ("bundle", "foundry,catalog,dsp,marginals,microlp", HOST | HTTP | FACTORIO | SCRIPTS | OTHER_BACKENDS | packages("network dsp-logistics foundry-layout")),
     ("bundle", "catalog,microlp", HOST | HTTP | FACTORIO | DSP | FOUNDRY | SCRIPTS | OTHER_BACKENDS),
     ("bundle", "lua-adapters,highs", HOST | HTTP | FACTORIO | DSP | FOUNDRY),
-    ("bundle", "dsp,microlp", HOST | HTTP | FACTORIO | FOUNDRY | SCRIPTS | OTHER_BACKENDS | packages("dsp-logistics network insights")),
+    ("bundle", "dsp,microlp", HOST | HTTP | FACTORIO | FOUNDRY | SCRIPTS | OTHER_BACKENDS | packages("dsp-logistics browser network insights dsp/editors")),
     ("bundle", "factorio,highs", HOST | HTTP | ADAPTERS | SCRIPTS | PROVIDERS | packages("icons extensions")),
     ("bundle", "workspace,microlp", HOST | HTTP | FOUNDRY | DSP | SCRIPTS | PROVIDERS | OTHER_BACKENDS),
     ("game-tauri", "*", DESKTOP_EXTRAS | MATH | DSP),
-    ("dsp-desktop", "", DESKTOP_EXTRAS | packages("dsp-logistics network insights")),
+    ("dsp-desktop", "", DESKTOP_EXTRAS | packages("dsp-logistics browser network insights"), packages("dsp/editors dsp/highs")),
     ("dsp-desktop", "*", DESKTOP_EXTRAS),
     ("app", "highs", DOCUMENT_APP_EXTRAS | MATH | ADAPTERS),
     ("app", "catalog,highs", DOCUMENT_APP_EXTRAS | DSP | FOUNDRY),
     ("app", "lua-adapters,highs", PRODUCT_SERVICES | FACTORIO | DSP | FOUNDRY),
-    ("app", "dsp,highs", DOCUMENT_APP_EXTRAS | FOUNDRY | packages("activity-io dsp-logistics")),
+    ("app", "dsp,highs", DOCUMENT_APP_EXTRAS | FOUNDRY | packages("activity-io dsp-logistics browser network insights"), packages("bundle/dsp-editors dsp/editors dsp/highs")),
     ("app", "dsp,browser,highs", DOCUMENT_APP_EXTRAS | FOUNDRY | packages("network insights activity-io dsp-logistics"), packages("dsp browser")),
     ("app", "dsp-tools,highs", DOCUMENT_APP_EXTRAS | FOUNDRY | packages("activity-io dsp-logistics")),
     ("app", "foundry-layout,microlp", DOCUMENT_APP_EXTRAS | DSP | OTHER_BACKENDS),
@@ -151,7 +151,8 @@ CHECKS = [
     ("headless", "catalog,microlp", GUI | HTTP | packages("shell") | MCP | FACTORIO | DSP | FOUNDRY | SCRIPTS | OTHER_BACKENDS),
     ("headless", "lua-adapters,highs,stdio", GUI | HTTP | packages("shell") | FACTORIO | DSP | FOUNDRY),
     ("native", "desktop,lua-adapters,highs", SHELL | MCP | FACTORIO | DSP | FOUNDRY),
-    ("headless", "dsp,microlp", GUI | FACTORIO | HTTP | MCP | SCRIPTS | FOUNDRY | OTHER_BACKENDS | packages("shell dsp-logistics")),
+    ("headless", "dsp,microlp", GUI | FACTORIO | HTTP | MCP | SCRIPTS | FOUNDRY | OTHER_BACKENDS | packages("shell dsp-logistics browser network insights dsp/editors")),
+    ("headless", "dsp-editors,highs", GUI | FACTORIO | HTTP | MCP | SCRIPTS | FOUNDRY | packages("shell dsp-logistics browser network insights"), packages("bundle/dsp-editors dsp/editors dsp/highs")),
     ("headless", "dsp,network,highs", GUI | FACTORIO | HTTP | MCP | SCRIPTS | FOUNDRY | packages("shell browser insights activity-io dsp-logistics"), packages("dsp network")),
     ("headless", "dsp-logistics,highs,stdio", GUI | FACTORIO | HTTP | SCRIPTS | FOUNDRY | packages("shell activity-io browser network insights"), packages("dsp-logistics")),
     ("headless", "dsp-logistics,dsp-tools,highs,stdio", GUI | FACTORIO | HTTP | SCRIPTS | FOUNDRY | packages("shell activity-io"), packages("dsp-logistics browser network insights")),
@@ -159,7 +160,7 @@ CHECKS = [
     ("headless", "foundry-layout,microlp", GUI | FACTORIO | HTTP | MCP | SCRIPTS | DSP | OTHER_BACKENDS | packages("shell")),
     ("headless", "factorio-lua,highs", GUI | HTTP | MCP | DSP | FOUNDRY | PROVIDERS | packages("forms icons extensions shell activity-io")),
     ("headless", "factorio,highs", GUI | HTTP | ADAPTERS | SCRIPTS | PROVIDERS | packages("icons extensions shell")),
-    ("native", "desktop,dsp-logistics,highs", SHELL | MCP | FACTORIO | FOUNDRY | SCRIPTS | packages("activity-io browser network insights")),
+    ("native", "desktop,dsp-logistics,highs", SHELL | MCP | FACTORIO | FOUNDRY | SCRIPTS | packages("activity-io browser network insights"), packages("dsp-logistics bundle/dsp-editors dsp/editors dsp/highs")),
     ("native", "desktop,dsp,browser,highs", SHELL | MCP | FACTORIO | FOUNDRY | SCRIPTS | packages("activity-io network insights"), packages("browser dsp")),
 ]
 
@@ -286,6 +287,7 @@ def installations(root):
     priced_games = ["factorio", "foundry", "dsp"]
     linked = priced_games + ["microlp"] + [f"metatorio-{g}/highs" for g in priced_games]
     for features in (games + extra, linked, ["product", "highs"],
+                     ["dsp-editors", "highs", "metatorio-dsp/tools"],
                      ["workspace", "highs", "dsp", "marginals", "browser", "network",
                       "metatorio-extensions/lua"]):
         subprocess.run(["cargo", "test", "--locked", "-p", "metatorio-bundle",

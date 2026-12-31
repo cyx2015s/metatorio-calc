@@ -1,11 +1,9 @@
 //! Build the frontend with "pnpm games:build" in metatorio-app. Set
 //! METATORIO_DSP_CATALOG to a local vanilla catalog JSON, then run
-//! "cargo run -p metatorio-dsp-desktop --features custom-protocol --example webview_smoke".
+//! "cargo run -p metatorio-dsp-desktop --no-default-features --features custom-protocol --example webview_smoke".
 //! Uses the shipped frontend, permissions, IPC and document host. No web server,
 //! desktop input, interactive picker, remote debugging port or file download.
-use ecs_app::App;
 use metatorio_game_tauri::CompanionPicker;
-use metatorio_games::Games;
 use std::{
     env, fs,
     path::PathBuf,
@@ -54,10 +52,7 @@ fn main() -> Result<()> {
 }
 
 fn run(catalog: PathBuf, profile: PathBuf) -> Result<()> {
-    let app = App::new().add(metatorio_dsp::install);
-    #[cfg(feature = "logistics")]
-    let app = app.add(metatorio_dsp_logistics::install);
-    let games = metatorio_games::finish(app, Games::assemble)?;
+    let games = metatorio_dsp_desktop::games()?;
     let input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/metatorio-dsp/examples/iron.json");
     let copy = profile.join("iron.json");

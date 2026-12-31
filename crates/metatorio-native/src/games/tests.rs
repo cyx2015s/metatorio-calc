@@ -964,36 +964,29 @@ mod installed_game {
         let folder = format!("目录 · {}", descriptor.data_directory.as_ref().unwrap());
         let open_iron = |panel: &mut GamesPanel| {
             click(panel, &ctx, "打开文档…");
-            if panel.worksheet() {
-                click(panel, &ctx, "生产规划");
-                click(panel, &ctx, "基础求解");
-            }
+            click(panel, &ctx, "生产规划");
+            click(panel, &ctx, "基础求解");
             click(panel, &ctx, "运行");
         };
-        if panel.games[panel.game]
-            .capabilities
-            .iter()
-            .any(|s| s.write == Some(WriteMode::Worksheet))
-        {
-            click(&mut panel, &ctx, "新建项目");
-            let starter = answer(&panel);
-            assert_eq!(starter["result"]["automatic"], true);
-            assert!(
-                starter["result"]["balances"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|row| row["item"] == 1101 && row["target"] == 3. && row["product"] == 3.)
-            );
-            click(&mut panel, &ctx, "已有产线 · 0");
-            assert!(panel.error.is_some() && panel.answer.is_none());
-            click(&mut panel, &ctx, "自动规划");
-            assert_eq!(
-                answer(&panel)["result"]["balances"],
-                starter["result"]["balances"]
-            );
-            click(&mut panel, &ctx, "关闭文档");
-        }
+        click(&mut panel, &ctx, "新建项目");
+        let starter = answer(&panel);
+        assert_eq!(starter["result"]["automatic"], true);
+        assert_eq!(starter["result"]["column_generation"], true);
+        assert!(
+            starter["result"]["balances"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["item"] == 1101 && row["target"] == 3. && row["product"] == 3.)
+        );
+        click(&mut panel, &ctx, "已有产线 · 0");
+        assert!(panel.error.is_some() && panel.answer.is_none());
+        click(&mut panel, &ctx, "自动规划");
+        assert_eq!(
+            answer(&panel)["result"]["balances"],
+            starter["result"]["balances"]
+        );
+        click(&mut panel, &ctx, "关闭文档");
         open_iron(&mut panel);
         let from_file = answer(&panel);
         let preview = frame(&mut panel, &ctx, vec![]);

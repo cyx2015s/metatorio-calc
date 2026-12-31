@@ -17,7 +17,7 @@ tauri-build = "2"
 
 [dependencies]
 ecs-app.workspace = true
-metatorio-dsp = { path = "../../crates/metatorio-dsp", default-features = false, features = ["highs", "installation"] }
+metatorio-dsp = { path = "../../crates/metatorio-dsp", default-features = false, features = ["highs", "installation", "editors"] }
 metatorio-dsp-logistics = { path = "../../crates/metatorio-dsp-logistics", default-features = false, optional = true }
 metatorio-games.workspace = true
 metatorio-game-tauri = { path = "../../crates/metatorio-game-tauri" }

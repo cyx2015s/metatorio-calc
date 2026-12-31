@@ -62,16 +62,13 @@ pub fn bundled_games(app: &mut App) {
         metatorio_dsp::install_base(app);
         #[cfg(feature = "highs")]
         metatorio_dsp::install_pricing(app);
-    }
-    #[cfg(feature = "dsp-tools")]
-    metatorio_dsp::tools::install(app);
-    #[cfg(all(feature = "dsp", not(feature = "dsp-tools")))]
-    {
-        #[cfg(feature = "browser")]
+        #[cfg(feature = "dsp-editors")]
+        metatorio_dsp::tools::install_editors(app);
+        #[cfg(any(feature = "dsp-tools", feature = "browser"))]
         metatorio_dsp::tools::browser::install(app);
-        #[cfg(feature = "network")]
+        #[cfg(any(feature = "dsp-tools", feature = "network"))]
         metatorio_dsp::tools::network::install(app);
-        #[cfg(feature = "marginals")]
+        #[cfg(any(feature = "dsp-tools", feature = "marginals"))]
         metatorio_dsp::tools::prices::install(app);
     }
     #[cfg(feature = "dsp-logistics")]

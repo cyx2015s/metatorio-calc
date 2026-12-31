@@ -16,6 +16,7 @@ fn installation() -> Games {
 fn only_selected_tools_are_exposed_by_the_product() {
     let games = installation();
     let descriptors = games.descriptors();
+    assert_eq!(games.example("dsp", "{}").is_ok(), cfg!(feature = "dsp"));
     for game in &descriptors {
         let tool = |id: &str, expected: bool| {
             let exposed = game.capabilities.iter().any(|c| c.id == id);
@@ -37,7 +38,11 @@ fn only_selected_tools_are_exposed_by_the_product() {
             tool("network", cfg!(feature = "network") || dsp_tools);
         }
         match game.id.as_str() {
-            "dsp" => tool("adopt", dsp_tools),
+            "dsp" => {
+                for id in ["worksheet", "adopt", "parameters", "trade"] {
+                    tool(id, cfg!(feature = "dsp-editors"));
+                }
+            }
             "factorio" => {
                 tool("recommend", cfg!(feature = "recommend"));
                 tool("startup", cfg!(feature = "insights"));
