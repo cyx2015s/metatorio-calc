@@ -1290,11 +1290,13 @@ class RuntimeStore {
 
   // Capture a publication, not the selected project or a live getter
   // read after the user answers. Saves may change only the dirty set.
-  exitReview() {
+  exitReview(draftProject?: ProjectId) {
     const expected = {session: this.session, revision: this.publishedRevision};
+    // The prompt includes unapplied inputs. The host must still validate
+    // exactly the dirty set it published, without any local drafts.
     const dirty = [...this.dirtyProjects];
     const unsaved = this.document?.projects
-      .filter(p => this.projectUnsaved(p.id))
+      .filter(p => p.id === draftProject || this.projectUnsaved(p.id))
       .map(p => `项目 · ${p.name} (#${p.id})`) ?? ["尚未读取工程保存状态"];
     return {
       unsaved, writing: this.busy,

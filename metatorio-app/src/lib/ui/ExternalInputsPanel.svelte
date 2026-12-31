@@ -39,10 +39,10 @@
   const pending = $state<Record<string, boolean>>({});
   async function promote(source: Source, penalty: number, expected?: EditGuard) {
     const key = keyOf(source);
-    if (pending[key] || !implicitInputs.includes(source)) return;
+    if (pending[key] || !implicitInputs.includes(source)) return false;
     pending[key] = true;
     try {
-      await inputs.setCost(source.flow, penalty, source.location, expected);
+      return await inputs.setCost(source.flow, penalty, source.location, expected);
     } finally {
       delete pending[key];
     }
@@ -117,11 +117,11 @@
           />
           {#if disabled}<span class="chip" title="使用极高成本抑制该来源">已禁用</span>{/if}
           {#if fluidRange}
-            <FlowRangeEditor flow={input.flow} {project}
+            <FlowRangeEditor flow={input.flow} {inputs}
               onChange={(flow, expected) => inputs.setInputFlow(input.id, flow, expected, input.location)} />
             {#if !compact}<span class="cost-inline" aria-hidden="true">成本</span>{/if}
           {/if}
-          <ExternalCost {project} {compact} flow={input.flow} {label} penalty={input.penalty}
+          <ExternalCost {inputs} {compact} flow={input.flow} {label} penalty={input.penalty}
             onPrice={(value, expected) => inputs.setInputPrice(input.id, value, expected)} />
           <span class="row-actions">
             {#if disabled}
@@ -160,7 +160,7 @@
                 size={compact ? 22 : 24}
                 title="环境自带 · 严格供给下也免费"
               />
-              <ExternalCost {project} {compact} flow={source.flow} {label} {disabled}
+              <ExternalCost {inputs} {compact} flow={source.flow} {label} {disabled}
                 onPrice={(value, expected) => promote(source, value, expected)} />
               <span class="row-actions">
                 <button

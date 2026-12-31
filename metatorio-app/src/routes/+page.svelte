@@ -275,8 +275,10 @@
     return () => owner?.cancelPending();
   });
 
+  const tabs = documentTabs();
   const planningInputs = $derived(actions
-    ? createPlanningInputs(actions.commands.scope, (request) => (flowSelector = request), showNotice, revealInput)
+    ? createPlanningInputs(actions.commands.scope, (request) => (flowSelector = request), showNotice, revealInput,
+        () => !!tabs.exit.question || tabs.exit.busy)
     : null);
 
   async function runPlan() {
@@ -310,8 +312,8 @@
     reviewOwner = { project: project.id, target, label: `${project.name} / ${kind} · ${selected.name}` };
   }
   let activityCatalogOpen = $state(false);
-  const tabs = documentTabs();
-  guardWindow(() => runtime.exitReview());
+  const draftProject = $derived(planningInputs?.hasDraft ? planningInputs.scope.project : undefined);
+  guardWindow(() => runtime.exitReview(draftProject));
   let activeClusterZone = $state<ActiveClusterZone | null>(null);
 
   const solve = $derived(runtime.solve);
@@ -353,21 +355,33 @@
     return used ? "自动规划已写入 " + used + " 条机制，复算未通过。请检查目标和外部输入。" : null;
   });
 
-  const projectUnsaved = $derived(!!project && runtime.projectUnsaved(project.id));
+  const modified = (id: number) => id === draftProject || runtime.projectUnsaved(id);
+  const projectUnsaved = $derived(!!project && modified(project.id));
+  let saving = $state(false);
+  // A toolbar click can follow the field's native change event. Keep save
+  // available while that write is pending, then wait for its actual result.
+  const saveBusy = $derived(saving || (runtime.busy && !planningInputs?.writingNumber));
 
   async function saveProjectAction(saveAs: boolean) {
-    if (!project || runtime.busy) return;
+    if (!project || saveBusy) return;
     const id = project.id;
+    const inputs = planningInputs, owner = runtime.settingsOwner;
+    saving = true;
     try {
+      if (inputs && !(await inputs.flush())) return;
+      if (inputs !== planningInputs || owner !== runtime.settingsOwner || tabs.current ||
+          tabs.exit.question || tabs.exit.busy || runtime.busy) return;
       const ok = await (saveAs ? runtime.saveProjectAs() : runtime.saveCurrentProject());
-      if (!ok) return;
-      if (runtime.projectUnsaved(id)) {
+      if (!ok || owner !== runtime.settingsOwner || tabs.current) return;
+      if (modified(id)) {
         showNotice("已写入保存时的版本，仍有未保存的更改。", "warn");
       } else {
         showNotice(saveAs ? "项目已另存为" : "项目已保存");
       }
     } catch {
       /* lastError 已由 runtime 展示 */
+    } finally {
+      saving = false;
     }
   }
   const saveCurrentProjectAction = () => saveProjectAction(false);
@@ -380,7 +394,7 @@
       const pages = runtime.document?.projects ?? [];
       return pages.length ? pages.map(({id, name}) => ({
         id, title: name, game: "异星工厂",
-        modified: runtime.projectUnsaved(id),
+        modified: modified(id),
         busy: id === runtime.selectedProjectId && (runtime.isSolvingCurrent || runtime.busy),
         selected: id === runtime.selectedProjectId,
         select: () => { if (id !== runtime.selectedProjectId) void runtime.selectProject(id); },
@@ -390,11 +404,11 @@
       }];
     },
     actions: {
-      get blocked() { return runtime.busy || hasOpenModal(); },
+      get blocked() { return saveBusy || hasOpenModal(); },
       get save() { return project ? saveCurrentProjectAction : undefined; },
       get saveAs() { return project ? saveProjectAsAction : undefined; },
-      get undo() { return runtime.activeHistory?.undo != null ? () => void runtime.undo().catch(() => {}) : undefined; },
-      get redo() { return runtime.activeHistory?.redo != null ? () => void runtime.redo().catch(() => {}) : undefined; },
+      get undo() { return !runtime.busy && runtime.activeHistory?.undo != null ? () => void runtime.undo().catch(() => {}) : undefined; },
+      get redo() { return !runtime.busy && runtime.activeHistory?.redo != null ? () => void runtime.redo().catch(() => {}) : undefined; },
       get undoLabel() { return runtime.activeHistory?.undo; },
       get redoLabel() { return runtime.activeHistory?.redo; },
     },

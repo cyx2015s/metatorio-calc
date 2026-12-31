@@ -14,7 +14,9 @@ async function verifyWindowExit(browser, url) {
   page.on('pageerror', e => errors.push(String(e)));
   const {games} = JSON.parse(execFileSync(product(), ['games'], {windowsHide:true, maxBuffer:8*1024*1024}));
   await editSession(page, [
-    {id:1, name:'未命名甲', factories:[{id:2,name:'一厂'}]},
+    {id:1, name:'未命名甲', factories:[{id:2,name:'一厂', targets:[
+      {id:1, flow:{Item:{id:'iron-plate',quality:'normal'}}, amount:1},
+    ]}]},
     {id:3, name:'项目乙', factories:[{id:4,name:'二厂'}]},
   ]);
   await page.addInitScript(games => {
@@ -22,7 +24,10 @@ async function verifyWindowExit(browser, url) {
     window.installs = 0;
     api.invoke = async (cmd, args) => {
       if (cmd === 'game_capabilities') return games;
-      if (cmd === 'pick_project_save_path') return new Promise(done => {window.cancelSave = () => done(null);});
+      if (cmd === 'pick_project_save_path') {
+        window.quantityAtSave = window.editor.selectedScope.targets[0].amount;
+        return new Promise(done => {window.cancelSave = () => done(null);});
+      }
       if (cmd === 'plugin:updater|check') return {rid:40001,version:'3.0-test'};
       if (cmd === 'plugin:updater|download') return new Promise(done => {window.downloaded = () => done(40002);});
       if (cmd === 'plugin:updater|install') {
@@ -58,10 +63,24 @@ async function verifyWindowExit(browser, url) {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
       window.editor = runtime;
       await runtime.selectProject(1);
-      await runtime.setFactoryName('本地编辑',{project:1,target:{factory:2}});
     });
+    // Opening the native dialog blurs the control. That alone must neither
+    // write a draft nor lose it when the user decides to keep editing.
+    const amount = page.locator('.targets-panel').getByLabel('目标数量');
+    await amount.fill('120/min');
+    await close();
+    await confirm.getByRole('listitem').filter({hasText:'未命名甲'}).waitFor();
+    await button('继续编辑').click();
+    assert.equal(await amount.inputValue(),'120/min');
+    assert.equal(await page.evaluate(() => window.editor.selectedScope.targets[0].amount),1);
+    await amount.fill('1/0');
+    await page.keyboard.press('Control+Shift+s');
+    await page.locator('.targets-panel [aria-invalid="true"]').waitFor();
+    assert.equal(await page.evaluate(() => !!window.cancelSave),false);
+    await amount.fill('180/min');
     await page.keyboard.press('Control+s');
     await page.waitForFunction(() => !!window.cancelSave);
+    assert.equal(await page.evaluate(() => window.quantityAtSave),3);
     await close();
     await page.getByRole('alert').filter({hasText:'正在处理'}).waitFor();
     assert.equal(await confirm.count(),0);

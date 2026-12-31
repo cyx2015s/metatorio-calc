@@ -8,8 +8,7 @@
   import { scopeResource } from '$lib/runtime/scope';
   import type { FlowTarget, TargetExpression, DualVar, Location, ScopeAction } from '$lib/runtime/types';
   import type { PlanningInputs } from '$lib/planning-inputs.svelte';
-  import { beginEdit, continueEdit, editGuard, sameEdit } from './edit-guard';
-  import { publishedValue, underflowed } from './input';
+  import { underflowed } from './input';
   import FlowRef from './FlowRef.svelte';
   import FlowRangeEditor from './FlowRangeEditor.svelte';
   import LocationPicker from './LocationPicker.svelte';
@@ -67,21 +66,15 @@
     return inputs.writeTarget({'target-expression': {add: {constant: 0, terms: []}}});
   }
 
-  async function setNumber(input: HTMLInputElement, read: () => number | null, build: (value: number) => ScopeAction) {
-    if (!input.isConnected) return;
-    const raw = input.value, value = input.valueAsNumber;
+  function setNumber(input: HTMLInputElement, expected: EditGuard, build: (value: number) => ScopeAction) {
+    const value = input.valueAsNumber;
     if (!Number.isFinite(value) || underflowed(input)) {
-      input.value = String(read() ?? '');
       input.setCustomValidity('请输入有效的常数或系数，清零请填 0');
       input.reportValidity();
       input.setCustomValidity('');
-      return;
+      return false;
     }
-    const expected = editGuard(input, scope.project);
-    const receipt = await inputs.writeTarget(build(value), expected);
-    if (!sameEdit(input, expected, raw)) return;
-    if (receipt) continueEdit(input, expected, raw, receipt);
-    input.value = String(read() ?? '');
+    return inputs.writeTarget(build(value), expected);
   }
 
   const capture = () => runtime.captureEdit(scope.project);
@@ -114,7 +107,7 @@
         <div class="row-item target-row">
           {#if target.location}<LocationPicker project={scope.project} value={target.location} label="目标地点" onChange={(location, expected)=>inputs.setTargetFlow(target.id,target.flow,expected,location)} />{/if}
           <FlowRef flow={target.flow} title={onSuggest ? "左键更改流 · 右键查看建议" : "左键更改流"} grow showQualifiers={false} showBadge={!(typeof target.flow==='object' && 'Fluid' in target.flow)} size={26} onClick={()=>inputs.editTarget(target)} onContextMenu={onSuggest ? ()=>onSuggest?.(target.flow,target.location) : undefined} />
-          <FlowRangeEditor project={scope.project} flow={target.flow} onChange={(flow, expected)=>inputs.setTargetFlow(target.id,flow,expected,target.location)} />
+          <FlowRangeEditor {inputs} flow={target.flow} onChange={(flow, expected)=>inputs.setTargetFlow(target.id,flow,expected,target.location)} />
           <span class="target-value">
             <TargetAmount {target} {inputs} />
             <button class="icon-btn danger" aria-label="移除目标" title="移除目标" onclick={()=>inputs.writeTarget({target:{remove:{target:target.id}}})}>×</button>
@@ -145,11 +138,10 @@
       <div class="expr-card">
         <div class="row-item expr-head">
           <label class="expr-const">常数
-            <input class="num" type="number" aria-label="目标表达式常数" use:publishedValue={expression.constant}
-              onfocus={e => beginEdit(e.currentTarget, scope.project)}
-              onchange={e => setNumber(e.currentTarget, () => expression.constant, constant => ({
+            <input class="num" type="number" aria-label="目标表达式常数"
+              use:inputs.numeric={{ value: expression.constant, write: (input, expected) => setNumber(input, expected, constant => ({
                 'target-expression': {'set-constant': {expression: expression.id, constant}},
-              }))} />
+              })) }} />
           </label>
           <button class="icon-btn danger" title="移除表达式" onclick={()=>inputs.writeTarget({'target-expression':{remove:{expression:expression.id}}})}>×</button>
         </div>
@@ -167,12 +159,11 @@
           <div class="row-item expr-term">
             {#if term.location}<LocationPicker project={scope.project} value={term.location} label="表达式项地点" onChange={(location, expected)=>editTerm(expression.id,term,term.flow,expected,location)} />{/if}
             <FlowRef flow={term.flow} grow size={20} hint="点击更改表达式流" onClick={()=>editTerm(expression.id,term)} />
-            <FlowRangeEditor project={scope.project} flow={term.flow} onChange={(flow, expected)=>editTerm(expression.id,term,flow,expected)} />
-            <input class="num" type="number" aria-label="表达式系数" use:publishedValue={term.coefficient}
-              onfocus={e => beginEdit(e.currentTarget, scope.project)}
-              onchange={e => setNumber(e.currentTarget, () => term.coefficient, coefficient => ({
+            <FlowRangeEditor {inputs} flow={term.flow} onChange={(flow, expected)=>editTerm(expression.id,term,flow,expected)} />
+            <input class="num" type="number" aria-label="表达式系数"
+              use:inputs.numeric={{ value: term.coefficient, write: (input, expected) => setNumber(input, expected, coefficient => ({
                 'target-expression': {'set-term-coefficient': {expression: expression.id, term: term.id, coefficient}},
-              }))} />
+              })) }} />
             <button class="icon-btn danger" title="移除项" onclick={()=>inputs.writeTarget({'target-expression':{'remove-term':{expression:expression.id,term:term.id}}})}>×</button>
           </div>
         {/each}

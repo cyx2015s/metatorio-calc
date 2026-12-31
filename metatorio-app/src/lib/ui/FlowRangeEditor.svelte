@@ -1,41 +1,34 @@
 <script lang="ts">
-  import type { DualVar } from '$lib/runtime/types';
+  import type { DispatchResult, DualVar } from '$lib/runtime/types';
   import type { EditGuard } from '$lib/runtime/store.svelte';
-  import { beginEdit, editGuard, sameEdit } from './edit-guard';
-  import { publishedValue, underflowed } from './input';
-  let {flow, project, onChange}: {
-    flow: DualVar; project: number; onChange: (flow: DualVar, expected: EditGuard) => void | Promise<unknown>
+  import type { PlanningInputs } from '$lib/planning-inputs.svelte';
+  import { underflowed } from './input';
+  let {flow, inputs, onChange}: {
+    flow: DualVar;
+    inputs: PlanningInputs;
+    onChange: (flow: DualVar, expected: EditGuard) => Promise<DispatchResult | boolean | undefined> | undefined;
   } = $props();
   const fluid = $derived(typeof flow === 'string' ? undefined : flow.Fluid);
-  async function change(input: HTMLInputElement, side: number) {
-    if (!fluid) return;
-    const raw = input.value, token = raw.trim(), value = Number(token);
+  function change(input: HTMLInputElement, expected: EditGuard, side: number) {
+    if (!fluid) return false;
+    const token = input.value.trim(), value = Number(token);
     if (!/^[0-9.eE+-]+$/.test(token) || !Number.isFinite(value) || underflowed(input, value)) {
-      input.value = String(fluid.temperature[side]);
       input.setCustomValidity('请输入可表示的有限温度。');
       input.reportValidity();
       input.setCustomValidity('');
-      return;
+      return false;
     }
-    const expected = editGuard(input, project);
     const range: [number, number] = [...fluid.temperature];
     range[side] = value;
     range.sort((a,b) => a-b);
-    try {
-      await onChange({Fluid: {name: fluid.name, temperature: range}}, expected);
-    } catch {
-      // Runtime displays the conflict. Never leave a rejected range in the form.
-    }
-    if (fluid && sameEdit(input, expected, raw)) input.value = String(fluid.temperature[side]);
+    return onChange({Fluid: {name: fluid.name, temperature: range}}, expected);
   }
 </script>
 {#if fluid}<span class="temp-range">
   {#each ['期望温度下限（℃）', '期望温度上限（℃）'] as label, side}
     {#if side}<span>~</span>{/if}
-    <input aria-label={label} title="{label} {fluid.temperature[side]}" use:publishedValue={fluid.temperature[side]}
-      inputmode="decimal"
-      onfocus={e => beginEdit(e.currentTarget, project)}
-      onchange={e => void change(e.currentTarget, side)} />
+    <input aria-label={label} title="{label} {fluid.temperature[side]}" inputmode="decimal"
+      use:inputs.numeric={{ value: fluid.temperature[side], write: (input, expected) => change(input, expected, side) }} />
   {/each}
   <span>℃</span>
 </span>{/if}

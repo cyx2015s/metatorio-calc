@@ -2,14 +2,20 @@ import { createExternalInputShortcuts, displayedCost } from "./external-input-sh
 import type { FlowSelection } from "./mechanics/flow-selection";
 import { scopeMessage, scopeResource, type ScopeAddress } from "./runtime/scope";
 import { runtime, type EditGuard } from "./runtime/store.svelte";
-import type { DualVar, ExternalInputId, FlowTarget, Location, ScopeAction } from "./runtime/types";
+import type { DispatchResult, DualVar, ExternalInputId, FlowTarget, Location, ScopeAction } from "./runtime/types";
+import { beginEdit, continueEdit, editGuard, sameEdit } from "./ui/edit-guard";
 
 type FlowPicker = (request: FlowSelection) => void;
+type NumericField = {
+  value: string | number | null;
+  write(input: HTMLInputElement, expected: EditGuard): boolean | Promise<DispatchResult | boolean | undefined> | undefined;
+};
 
 /** 起步区与侧栏共用操作。每次打开选择器时固定工厂和地点，避免写到切换后的工厂。 */
 export function createPlanningInputs(
   scope: ScopeAddress, selectFlow: FlowPicker, notice: (text: string) => void,
   reveal: (destination: ScopeAddress, id: number) => void,
+  confirmingExit: () => boolean,
 ) {
   const { project } = scope;
   const universe = scope.target.universe != null;
@@ -24,11 +30,66 @@ export function createPlanningInputs(
   const pending = new Set<Promise<boolean>>();
 
   // 目标或外供失焦和点击规划可能接连发生。只等本工厂的写入，失败由原有诊断条显示。
-  function save(work: Promise<unknown>) {
-    const done = work.then(() => true, () => false);
+  function track(done: Promise<boolean>) {
     pending.add(done);
     void done.then(() => pending.delete(done));
     return done;
+  }
+
+  function save(work: Promise<unknown>) {
+    return track(work.then(() => true, () => false));
+  }
+
+  // Only one number can have focus. A native exit dialog temporarily steals
+  // that focus without approving a write or advancing the original guard.
+  let draft = $state.raw<{ input: HTMLInputElement; submit(): void } | null>(null);
+  let writingNumbers = $state(0);
+  function numeric(input: HTMLInputElement, field: NumericField) {
+    const editing = () => draft?.input === input;
+    function publish() {
+      const text = String(field.value ?? "");
+      if (!editing() && input.value !== text) input.value = text;
+    }
+    function focus() {
+      if (!editing()) beginEdit(input, project);
+    }
+    function edit() { draft = { input, submit }; }
+    function submit() {
+      if (!editing() || !input.isConnected || confirmingExit()) return;
+      draft = null;
+      const expected = editGuard(input, project);
+      writingNumbers++;
+      async function apply() {
+        try {
+          const receipt = await field.write(input, expected);
+          if (receipt && typeof receipt !== "boolean" && !editing())
+            continueEdit(input, expected, input.value, receipt);
+          return !!receipt;
+        } catch {
+          return false; // Runtime already displays dispatch errors.
+        } finally {
+          writingNumbers--;
+          if (sameEdit(input, expected, input.value)) publish();
+        }
+      }
+      void track(apply());
+    }
+    publish();
+    input.addEventListener("focus", focus);
+    input.addEventListener("input", edit);
+    input.addEventListener("change", submit);
+    // After cancelling the exit dialog a second blur need not fire change.
+    input.addEventListener("blur", submit);
+    return {
+      update(next: NumericField) { field = next; publish(); },
+      destroy() {
+        if (editing()) draft = null;
+        input.removeEventListener("focus", focus);
+        input.removeEventListener("input", edit);
+        input.removeEventListener("change", submit);
+        input.removeEventListener("blur", submit);
+      },
+    };
   }
 
   // Amounts, flows and expression rows all participate in flush(). A click
@@ -135,13 +196,18 @@ export function createPlanningInputs(
   return {
     scope, targetLocation, writeTarget, addTarget, addTargetFlow, editTarget, setTargetFlow, setAmount,
     addInput, addFlow, addFreeEnergy, setCost, setInputPrice, setInputFlow, startInputDrag, removeInput,
+    numeric,
+    cancelNumber(input: HTMLInputElement) { if (draft?.input === input) draft = null; },
+    get hasDraft() { return draft !== null; },
+    get writingNumber() { return writingNumbers > 0; },
     get addingEnergy() { return addingEnergy; },
     get hasFreeEnergy() { return shortcuts.hasFreeEnergy(inputLocation()); },
     async flush() {
+      draft?.submit();
       while (pending.size) {
         if (!(await Promise.all(pending)).every(Boolean)) return false;
       }
-      return true;
+      return !draft;
     },
   };
 }
