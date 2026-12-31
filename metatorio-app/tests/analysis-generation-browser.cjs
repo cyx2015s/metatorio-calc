@@ -12,7 +12,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
   await page.addInitScript(() => {
     const project = window.__layoutDocument.projects[0], factory = project.scopes[0];
     factory.budgets = [{metric:'power', min:null, max:10, penalty:null}];
-    project.scopes.push({...structuredClone(factory), id:{factory:3}, name:'另一座工厂'});
+    project.scopes.push({...structuredClone(factory), id:3, name:'另一座工厂'});
     const state = window.originTest = {game:1, rev:1, generation:1, jobs:[], tickets:[], cancelled:[], edits:[], applied:[]};
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__catalogSource = () => ({session:'analysis', installation:state.game});
@@ -21,9 +21,9 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
       if (cmd === 'sync_document') return {
         ...await invoke(cmd, args), session:'analysis', revision:state.rev, context_generations:[[1,state.game]],
         inspection_catalog:[{field:'demo.inspection@1', label:'显示分类', default_json:'true',editor:'toggle'}],
-        solve_generations:project.scopes.map(({id}) => [project.id, id, id.factory === 3 ? state.rev : state.generation]),
+        solve_generations:project.scopes.map(({id}) => [project.id, id, id === 3 ? state.rev : state.generation]),
       };
-      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',project:1, scope:{universe:7}, revision:state.rev, report:{context_generation:state.game},
+      if (cmd === 'solve_scope' && args.target === 7) return {session:'browser',project:1, scope:7, revision:state.rev, report:{context_generation:state.game},
         status:{status:'solved', cost:0, mechanics:[], flows:[]}};
       if (cmd === 'cancel_analysis') { state.cancelled.push(args.runId); return; }
       if (cmd === 'analyze_factory') {
@@ -105,7 +105,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
   const edit = await page.evaluate(() => window.originTest.edits[0]);
   assert.deepEqual(edit.expected, {session:'analysis', project:1, revision:1, context_generation:3});
   assert.equal(edit.message.scope, 'edit');
-  assert.deepEqual(edit.message.action.target, {factory: 2});
+  assert.deepEqual(edit.message.action.target, 2);
   assert.equal(edit.message.action.action['set-budgets'].expected[0].max, 10);
 
   await open();
@@ -165,11 +165,11 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
     const p = window.__layoutDocument.projects[0];
     const location = {kind:'planet', name:'nauvis'};
-    p.scopes.push({id:{universe:7}, name:'跨星球工厂', targets:[], target_expressions:[], external_inputs:[],
+    p.scopes.push({id:7, discover_sites:true, settings:{planet:null,surface:null}, name:'跨星球工厂', targets:[], target_expressions:[], external_inputs:[],
       strict_source:true, strict_sink:false, budgets:[{metric:'power', min:null, max:15, penalty:null}],
       mechanics:[{id:101, enabled:true, location, mechanic:p.scopes[0].mechanics[0].mechanic}]});
     await runtime.refresh();
-    await runtime.selectScope({project:1,target:{universe:7}});
+    await runtime.selectScope({project:1,target:7});
   });
   await open();
   await max.fill('13');
@@ -177,7 +177,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
   await dialog.waitFor({state:'detached'});
   const universeEdit = await page.evaluate(() => window.originTest.edits.at(-1));
   assert.equal(universeEdit.message.scope, 'edit');
-  assert.deepEqual(universeEdit.message.action.target, {universe: 7});
+  assert.deepEqual(universeEdit.message.action.target, 7);
   assert.equal(universeEdit.message.action.action['set-budgets'].expected[0].max, 15);
   assert.deepEqual(universeEdit.expected, {session:'analysis', project:1, revision:8, context_generation:3});
   assert.equal(await page.evaluate(() => window.__layoutDocument.projects[0].scopes[0].budgets[0].max), 7);

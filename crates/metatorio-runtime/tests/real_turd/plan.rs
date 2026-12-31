@@ -8,7 +8,6 @@ use metatorio_data::store::PrototypeGroup;
 use metatorio_runtime::{
     AppDocument, ExternalInput, ExternalInputId, FactoryDocument, FactoryId, FlowTarget,
     MechanicKind, Milestone, ProjectDocument, ProjectId, Runtime, SolveStatus, TargetId,
-    analysis::AnalysisScope,
 };
 
 fn near(actual: f64, expected: f64) {
@@ -94,7 +93,7 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
             .enumerate()
             .map(|(i, (flow, amount))| FlowTarget {
                 id: TargetId(i as u64 + 10),
-                flow,
+                flow: flow.into(),
                 amount,
             })
             .collect(),
@@ -103,14 +102,14 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
             .enumerate()
             .map(|(i, (flow, penalty))| ExternalInput {
                 id: ExternalInputId(i as u64 + 20),
-                flow,
+                flow: flow.into(),
                 penalty,
             })
             .collect(),
         ..Default::default()
     };
     let mut project = ProjectDocument {
-        scopes: vec![factory.into()],
+        scopes: vec![factory],
         id: ProjectId(1),
         context_id: Some(case.into()),
         ..Default::default()
@@ -177,7 +176,7 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
         };
         let factory = runtime
             .state()
-            .read_scope(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+            .read_scope(ProjectId(1), FactoryId(2))
             .unwrap();
         assert_eq!(factory.len(), recipes.len() + 2);
         let cells = watts / efficiency / 800_000_000.;

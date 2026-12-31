@@ -1,37 +1,36 @@
 //! A plan commits to the World before autosave. An external writer can veto
 //! the file replacement but cannot roll back or suppress the result.
-use super::{AppDocument, Arc, Host, ProjectId, TestHost, UniverseId, app, host, scenario};
+use super::{AppDocument, Arc, Host, ProjectId, TestHost, app, host, scenario};
 use metatorio_runtime::{
     AppMessage, DispatchResult, ExternalInput, FactoryId, FlowTarget, LpSolver, ScopeAction,
-    SolveAction, SolveResult, SolveStatus, StoredScope, analysis::AnalysisScope,
+    SolveAction, SolveResult, SolveStatus, analysis::AnalysisScope,
 };
 
 const P: ProjectId = ProjectId(1);
-const F: AnalysisScope = AnalysisScope::Factory(FactoryId(3));
-const U: AnalysisScope = AnalysisScope::Universe(UniverseId(3));
+const F: AnalysisScope = FactoryId(2);
+const U: AnalysisScope = FactoryId(3);
 
-// Give the two owners the same numeric ID and the same plate demand. Only
+// Give the two factories matching target IDs and the same plate demand. Only
 // the requested scope should acquire a production line or report a solve.
 fn paired() -> AppDocument {
     let mut doc = scenario();
     let p = &mut doc.projects[0];
     p.settings.solver = LpSolver::Highs;
-    let [StoredScope::Factory(f), StoredScope::Universe(u)] = p.scopes.as_mut_slice() else {
+    let [f, u] = p.scopes.as_mut_slice() else {
         panic!("expected local and orbital tables")
     };
-    f.id = FactoryId(u.id.0);
     f.settings.planet = Some("nauvis".into());
     for t in &u.targets {
         f.targets.push(FlowTarget {
             id: t.id,
-            flow: t.flow.flow.clone(),
+            flow: t.flow.flow.clone().into(),
             amount: t.amount,
         });
     }
     for i in &u.external_inputs {
         f.external_inputs.push(ExternalInput {
             id: i.id,
-            flow: i.flow.flow.clone(),
+            flow: i.flow.flow.clone().into(),
             penalty: i.penalty,
         });
     }
@@ -39,14 +38,14 @@ fn paired() -> AppDocument {
 }
 
 #[tokio::test]
-async fn equal_ids_and_versions_keep_distinct_numeric_slots() {
+async fn equal_row_ids_and_versions_keep_distinct_numeric_slots() {
     let mut doc = paired();
     let project = &mut doc.projects[0];
     let local = project.factories_mut().next().unwrap();
     local.strict_source = true;
     local.targets[0].flow = local.external_inputs[0].flow.clone();
     local.external_inputs[0].penalty = 3.;
-    let remote = project.universes_mut().next().unwrap();
+    let remote = project.factories_mut().nth(1).unwrap();
     remote.strict_source = true;
     remote.targets[0].flow = remote.external_inputs[0].flow.clone();
     remote.external_inputs[0].penalty = 5.;
@@ -189,7 +188,7 @@ async fn assert_conflict_result(target: AnalysisScope) {
     };
     let runtime = host.state.runtime.lock().unwrap();
     let written = runtime.state().read_scope(P, target).unwrap();
-    let site = (target == U).then(|| metatorio_core::Location::planet("nauvis"));
+    let site = Some(metatorio_core::Location::planet("nauvis"));
     assert!(mechanics.iter().any(|m| m.amount > 0.
         && m.location == site
         && written.rows().any(|r| r.enabled && m.mechanic == r.id)));

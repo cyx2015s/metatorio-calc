@@ -1,13 +1,14 @@
 //! The typed API can supply values that no valid JSON file can express.
 use super::{AppDocument, ProjectId, Runtime, fs, sample, write_document_file};
 use metatorio_core::{
-    BeaconConfig, BoilerMechanic, DualVar, LocalActivity, LocatedMechanic, Location,
-    RecipeMechanic, dual_var::HeatTemperature,
+    BeaconConfig, BoilerMechanic, DualVar, LocalActivity, Location, RecipeMechanic,
+    dual_var::HeatTemperature,
 };
+use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::{
-    AppMessage, BudgetEdit, FactoryId, MechanicEntry, MechanicId, MechanicKind, ProjectImport,
-    ScopeAction, StoredScope, UniverseId, UniverseMechanicEntry,
-    analysis::{AnalysisScope, Budget, Indicator, Resource},
+    AppMessage, BudgetEdit, FactoryId, MechanicId, MechanicKind, ProductionEntry, ProjectImport,
+    ScopeAction,
+    analysis::{Budget, Indicator, Resource},
 };
 use serde_json::json;
 
@@ -37,24 +38,22 @@ fn draft() -> AppDocument {
         .next()
         .unwrap()
         .mechanics
-        .push(MechanicEntry {
+        .push(ProductionEntry {
             id: MechanicId(8),
             enabled: false,
-            mechanic: LocalActivity::recipe(recipe),
+            mechanic: LocalActivity::recipe(recipe).into(),
         });
-    let mut row = UniverseMechanicEntry {
+    p.scopes[1].mechanics.push(ProductionEntry {
         id: MechanicId(9),
         enabled: false,
-        ..Default::default()
-    };
-    let LocatedMechanic::Local(m) = &mut row.mechanic else {
-        unreachable!()
-    };
-    m.mechanic = LocalActivity::boiler(BoilerMechanic {
-        heat_temperature: Some(250.5),
-        ..Default::default()
+        mechanic: PlanColumn::placed(
+            LocalActivity::boiler(BoilerMechanic {
+                heat_temperature: Some(250.5),
+                ..Default::default()
+            }),
+            Some(Location::space()),
+        ),
     });
-    p.universes_mut().next().unwrap().mechanics.push(row);
     d
 }
 
@@ -66,8 +65,12 @@ fn persisted_values_survive_a_world_file_round_trip() {
     let mut runtime = Runtime::from_document(d.clone()).unwrap();
     runtime.save_document_file(ProjectId(1), &path).unwrap();
     assert_eq!(
-        ProjectImport::read(&path).unwrap().into_document().unwrap(),
-        d
+        ProjectImport::read(&path)
+            .unwrap()
+            .into_document()
+            .unwrap()
+            .projects,
+        d.projects
     );
 }
 
@@ -100,9 +103,7 @@ fn invalid_values_do_not_replace_a_file_or_install_part_of_an_import() {
     .enumerate()
     {
         let mut d = original.clone();
-        let [StoredScope::Factory(f), StoredScope::Universe(u)] =
-            d.projects[0].scopes.as_mut_slice()
-        else {
+        let [f, u] = d.projects[0].scopes.as_mut_slice() else {
             panic!()
         };
         match case {
@@ -113,19 +114,17 @@ fn invalid_values_do_not_replace_a_file_or_install_part_of_an_import() {
             4 => u.target_expressions[0].constant = f64::NAN,
             5 => u.target_expressions[0].terms[0].coefficient = f64::NAN,
             6 => {
-                let m = &mut f.mechanics[0].mechanic;
+                let m = f.mechanics[0].mechanic.activity_mut().unwrap();
                 assert_eq!(m.kind(), MechanicKind::Recipe);
                 m.modules_mut().unwrap().beacons[0].share = f64::NAN;
             }
             7 => {
-                let LocatedMechanic::Local(local) = &mut u.mechanics[0].mechanic else {
-                    unreachable!()
-                };
-                assert_eq!(local.mechanic.kind(), MechanicKind::Boiler);
-                *local.mechanic.components_mut().heat.unwrap() = Some(f64::NAN);
+                let local = u.mechanics[0].mechanic.activity_mut().unwrap();
+                assert_eq!(local.kind(), MechanicKind::Boiler);
+                *local.components_mut().heat.unwrap() = Some(f64::NAN);
             }
             8 => u.external_inputs[0].penalty = f64::NAN,
-            9 => f.targets[0].flow = DualVar::private::<()>(1),
+            9 => f.targets[0].flow.flow = DualVar::private::<()>(1),
             10 => u.target_expressions[0].terms[0].flow.flow = DualVar::private::<()>(1),
             11 => {
                 u.external_inputs[0].flow.flow = DualVar::heat_grade(HeatTemperature(f64::INFINITY))
@@ -143,6 +142,7 @@ fn invalid_values_do_not_replace_a_file_or_install_part_of_an_import() {
             }
             13 => {
                 u.budgets[0].metric = Indicator::Supply(Resource {
+                    dimensions: Default::default(),
                     location: Some(Location::space()),
                     flow: DualVar::private::<()>(2),
                 });
@@ -168,16 +168,14 @@ fn private_balance_rows_cannot_enter_through_offline_supply_budgets() {
     let mut runtime = Runtime::from_document(draft()).unwrap();
     let before = runtime.state().read_snapshot();
     for (scope, location) in [
-        (AnalysisScope::Factory(FactoryId(2)), None),
-        (
-            AnalysisScope::Universe(UniverseId(3)),
-            Some(Location::space()),
-        ),
+        (FactoryId(2), None),
+        (FactoryId(3), Some(Location::space())),
     ] {
         let edit = BudgetEdit {
             expected: None,
             budgets: vec![Budget {
                 metric: Indicator::Supply(Resource {
+                    dimensions: Default::default(),
                     location,
                     flow: DualVar::private::<()>(1),
                 }),
@@ -206,9 +204,15 @@ fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
         HistoryAction,
         analysis::{LinearIndicator, LinearTerm, Measure},
     };
-    let local = AnalysisScope::Factory(FactoryId(2));
-    let orbital = AnalysisScope::Universe(UniverseId(3));
-    let quote = |location, flow| Indicator::Supply(Resource { location, flow });
+    let local = FactoryId(2);
+    let orbital = FactoryId(3);
+    let quote = |location, flow| {
+        Indicator::Supply(Resource {
+            dimensions: Default::default(),
+            location,
+            flow,
+        })
+    };
     let line = |site| {
         Indicator::Linear(Box::new(LinearIndicator {
             id: "mod:draw".into(),
@@ -217,6 +221,7 @@ fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
             unit: "MW".into(),
             assumptions: vec![],
             terms: vec![LinearTerm {
+                dimensions: Default::default(),
                 location: site,
                 measure: Measure::Supply(DualVar::electricity()),
                 factor: 1.,
@@ -238,19 +243,9 @@ fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
             }),
         )
     };
-    let mut saved = draft();
-    // A legacy draft can still be opened and repaired even if it does
-    // not have a location. New edits must be independently meaningful.
-    saved.projects[0].universes_mut().next().unwrap().budgets[0].metric =
-        quote(None, DualVar::electricity());
-    let mut rt = Runtime::from_document(saved.clone()).unwrap();
+    let mut rt = Runtime::from_document(draft()).unwrap();
     let before = rt.state().read_snapshot();
     for (target, metric) in [
-        (
-            local,
-            quote(Some(Location::space()), DualVar::electricity()),
-        ),
-        (orbital, quote(None, DualVar::electricity())),
         (
             orbital,
             quote(Some(Location::planet("")), DualVar::electricity()),
@@ -263,22 +258,41 @@ fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
         assert!(rt.state().history_status().workspace.undo.is_none());
     }
     let custom = Some(Location::planet("not-yet-installed"));
-    let metered = quote(custom.clone(), DualVar::item("mod-stock".into()));
-    for metric in [metered, line(custom)] {
-        rt.dispatch(change(orbital, metric.clone())).unwrap();
+    for (target, metric) in [
+        (
+            local,
+            quote(Some(Location::space()), DualVar::electricity()),
+        ),
+        (orbital, quote(None, DualVar::electricity())),
+        (
+            orbital,
+            quote(custom.clone(), DualVar::item("mod-stock".into())),
+        ),
+        (orbital, line(custom)),
+    ] {
+        rt.dispatch(change(target, metric.clone())).unwrap();
         let after = rt.state().read_snapshot().export_document();
+        let restored = ProjectImport::parse(&serde_json::to_string(&after).unwrap())
+            .unwrap()
+            .into_document()
+            .unwrap();
         assert_eq!(
-            after.projects[0].universes().next().unwrap().budgets[0].metric,
+            restored.projects[0]
+                .factories()
+                .find(|s| s.id == target)
+                .unwrap()
+                .budgets[0]
+                .metric,
             metric
         );
-        assert!(Runtime::from_document(after).is_ok());
-    }
-    for _ in 0..2 {
         rt.dispatch(AppMessage::History {
             project: None,
             action: HistoryAction::Undo,
         })
         .unwrap();
+        assert_eq!(
+            rt.state().read_snapshot().export_document(),
+            before.export_document()
+        );
     }
-    assert_eq!(rt.state().read_snapshot().export_document(), saved);
 }

@@ -11,7 +11,7 @@ fn params<T: serde::de::DeserializeOwned>(json: Value) -> Parameters<T> {
 
 #[tokio::test]
 async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
-    use metatorio_runtime::{MechanicAction as Field, MechanicId, UniverseId};
+    use metatorio_runtime::{MechanicAction as Field, MechanicId};
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
     let state = mcp.host.state();
@@ -23,19 +23,18 @@ async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
         })
     };
     let project = ProjectId(1);
-    let f = AnalysisScope::Factory(FactoryId(2));
-    let u = AnalysisScope::Universe(UniverseId(2));
+    let f = FactoryId(2);
+    let u = FactoryId(9);
     let id = MechanicId(3);
     let machine = Field::Select(SelectionEdit::Machine("assembling-machine-2".into()));
     let recipe = Field::Select(SelectionEdit::Recipe("transport-belt".into()));
     let (view, guard) = {
         let mut rt = state.runtime.lock().unwrap();
-        // Direct mount intentionally exercises matching numeric IDs. A
-        // file import would reassign those collisions before the trial.
+        // Mechanic IDs can be shared by separate tables.
         let doc=AppDocument::from_projects(serde_json::from_value(json!([{
             "id":project,"context_id":"asset",
             "scopes":[{"factory":{"id":2,"mechanics":[{"id":id,"enabled":true,"mechanic":row("speed-module-3",4)}]}},
-            {"universe":{"id":2,"mechanics":[{"id":id,"enabled":true,"mechanic":{
+            {"universe":{"id":9,"mechanics":[{"id":id,"enabled":true,"mechanic":{
             "type":"local","location":{"kind":"planet","name":"nauvis"},"mechanic":row("productivity-module",1)}}]}}]
         }])).unwrap());
         rt.replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
@@ -243,9 +242,9 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
     assert!(guard["session"].is_string());
     assert!(guard["context_generation"].is_u64());
     for request in [
-        json!({"project":1,"target":{"factory":2}}),
-        json!({"project":1,"target":{"factory":2},"mechanic":3,"recompute":true}),
-        json!({"project":1,"target":{"universe":4},"recompute":true}),
+        json!({"project":1,"target":2}),
+        json!({"project":1,"target":2,"mechanic":3,"recompute":true}),
+        json!({"project":1,"target":4,"recompute":true}),
     ] {
         let result = payload(read(request).await.unwrap());
         assert_eq!(result["edit_guard"], *guard);
@@ -286,11 +285,7 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
         host.state().runtime.lock().unwrap().state().checkpoint(),
         before
     );
-    let current = payload(
-        read(json!({"project":1,"target":{"factory":2}}))
-            .await
-            .unwrap(),
-    );
+    let current = payload(read(json!({"project":1,"target":2})).await.unwrap());
     assert_eq!(
         payload(edit("two", &current["edit_guard"]).await.unwrap())["changed"],
         true
@@ -300,13 +295,13 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
 #[cfg(any(feature = "highs", feature = "microlp"))]
 #[tokio::test]
 async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_changes() {
-    use metatorio_runtime::{RuntimeState, UniverseId};
+    use metatorio_runtime::RuntimeState;
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
     let state = mcp.host.state();
     let project = ProjectId(1);
-    let universe = UniverseId(4);
-    let target = AnalysisScope::Universe(universe);
+    let universe = FactoryId(4);
+    let target = universe;
     let planet = json!({"kind":"planet","name":"nauvis"});
     let item = IdWithQuality::from("iron-plate");
     let local = json!({"type":"local","location":planet,"mechanic":{"type":"solar",
@@ -336,7 +331,7 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
         .runtime
         .lock()
         .unwrap()
-        .universe_task(project, universe)
+        .factory_task(project, universe)
         .unwrap();
     let full = task.resolve().unwrap().preview();
     let request = crate::app::preview_request(state, project, universe);
@@ -377,22 +372,25 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
     let enrichment = &full.mechanics[4].expansion;
     assert_eq!(enrichment.returns.len(), 2);
     for (isotope, consumed, produced) in [("uranium-235", 40., 41.), ("uranium-238", 5., 2.)] {
-        let key = DualVar::item(isotope.into());
+        let key = metatorio_core::Resource::new(
+            metatorio_core::Location::planet("nauvis"),
+            DualVar::item(isotope.into()),
+        );
         let (_, input, output) = enrichment.returns.iter().find(|(k, ..)| k == &key).unwrap();
-        let (site, _, net) = enrichment
+        let (port, net) = enrichment
             .flows
             .as_ref()
             .unwrap()
             .iter()
-            .find(|(_, k, _)| k == &key)
+            .find(|(k, _)| k == &key)
             .unwrap();
-        assert_eq!(json!(site), planet);
+        assert_eq!(json!(port.location), planet);
         assert!((60. * input + consumed).abs() < 1e-12);
         assert!((60. * output - produced).abs() < 1e-12);
         assert!((60. * net - (produced - consumed)).abs() < 1e-12);
     }
     let table = payload(
-        mcp.get_planning_state(params(json!({"project":1,"target":{"universe":4}})))
+        mcp.get_planning_state(params(json!({"project":1,"target":4})))
             .await
             .unwrap(),
     );
@@ -402,7 +400,7 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
     assert_eq!(rows[0]["mechanic"]["machine"]["id"], "solar-panel");
     assert_eq!(rows[1]["mechanic"]["type"], "rocket-export");
     assert_eq!(rows[2]["mechanic"]["type"], "orbital-drop");
-    let request = |id| params(json!({"project":1,"target":{"universe":4},"mechanic":id}));
+    let request = |id| params(json!({"project":1,"target":4,"mechanic":id}));
     for (index, expected) in full.mechanics.iter().enumerate() {
         let response = payload(
             mcp.get_planning_state(request(expected.id.0))
@@ -426,8 +424,8 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
             assert!(expansion.get("outputs").is_none());
         } else if let Some(rates) = &expected.expansion.flows {
             for (name, sign) in [("inputs", -1.), ("outputs", 1.)] {
-                let entries:Vec<_>=rates.iter().filter(|(_,_,v)|v*sign>0.)
-                    .map(|(location,flow,v)|json!({"location":location,"flow":flow,"amount":v.abs()})).collect();
+                let entries:Vec<_>=rates.iter().filter(|(_,v)|v*sign>0.)
+                    .map(|(key,v)|json!({"location":key.location,"flow":key.flow,"amount":v.abs()})).collect();
                 assert_eq!(expansion[name], json!(entries));
                 assert_eq!(
                     response["page"]["totals"][format!("expansion.{name}")],
@@ -494,7 +492,7 @@ async fn recompute_cannot_lend_a_guard_from_a_replacement_world() {
                 || self
                     .state
                     .solve_jobs
-                    .has_validated_result((key.0, metatorio_runtime::UniverseId(2).into())))
+                    .has_validated_result((key.0, metatorio_runtime::FactoryId(9).into())))
                 && !self.replaced.swap(true, Ordering::SeqCst)
             {
                 let mut r = self.state.runtime.lock().unwrap();
@@ -513,13 +511,10 @@ async fn recompute_cannot_lend_a_guard_from_a_replacement_world() {
         }
         fn emit(&self, _: &str, _: Value) {}
     }
-    for target in [
-        AnalysisScope::Factory(FactoryId(2)),
-        AnalysisScope::Universe(metatorio_runtime::UniverseId(2)),
-    ] {
+    for target in [FactoryId(2), metatorio_runtime::FactoryId(9)] {
         let mut r = metatorio_runtime::Runtime::from_document(AppDocument::from_projects(
             serde_json::from_value(json!([{
-                "id":1,"context_id":"game","scopes":[{"factory":{"id":2}},{"universe":{"id":2}}]
+                "id":1,"context_id":"game","scopes":[{"factory":{"id":2}},{"universe":{"id":9}}]
             }]))
             .unwrap(),
         ))
@@ -605,12 +600,12 @@ async fn import_and_repeated_add_report_the_price_that_will_be_used() {
     let mcp = handler(BASE);
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("dups.metatorio");
-    let doc = AppDocument::from_projects(serde_json::from_value(json!([{
-        "id":1, "context_id":"asset", "scopes":[{"factory":{"id":2,
+    let doc = json!({"schema_version":2,"projects":[{
+        "id":1, "context_id":"asset", "factories":[{"id":2,
             "external_inputs":[{"id":3,"flow":"Electricity","penalty":5},{"id":4,"flow":"Electricity","penalty":1}]
-        }}]
-    }])).unwrap());
-    metatorio_runtime::write_document_file(&doc, &source).unwrap();
+        }]
+    }]});
+    std::fs::write(&source, serde_json::to_vec(&doc).unwrap()).unwrap();
     let open = AppMessage::Application(ApplicationAction::OpenProject {
         path: source.to_string_lossy().into_owned(),
     });
@@ -642,7 +637,7 @@ async fn import_and_repeated_add_report_the_price_that_will_be_used() {
     );
     assert_eq!(receipt["revision"], read["revision"]);
     let current = payload(
-        mcp.get_planning_state(params(json!({"project":1,"target":{"factory":2}})))
+        mcp.get_planning_state(params(json!({"project":1,"target":2})))
             .await
             .unwrap(),
     );
@@ -708,7 +703,7 @@ async fn price_conflict_precedes_all_writes_and_equal_quotes_coalesce() {
             .lock()
             .unwrap()
             .state()
-            .read_scope(project, AnalysisScope::Factory(factory))
+            .read_scope(project, factory)
             .unwrap()
             .external_input_count(),
         1
@@ -804,11 +799,7 @@ async fn per_factory_settings_and_effective_reads_share_the_same_document_and_gu
         }))
         .unwrap();
     let read = |request| mcp.get_planning_state(params(request));
-    let initial = payload(
-        read(json!({"project":1,"target":{"factory":2}}))
-            .await
-            .unwrap(),
-    );
+    let initial = payload(read(json!({"project":1,"target":2})).await.unwrap());
     let set = |target, amount: f64, guard: &Value| {
         mcp.dispatch(params(json!({
             "message":{"scope":"settings","action":{"project":1,"target":target,
@@ -817,8 +808,8 @@ async fn per_factory_settings_and_effective_reads_share_the_same_document_and_gu
         })))
     };
     let guard = &initial["edit_guard"];
-    let normal = json!({"factory":2});
-    let universe = json!({"universe":4});
+    let normal = json!(2);
+    let universe = json!(4);
     set(normal.clone(), 0.5, guard).await.unwrap();
     set(universe, 0.8, guard).await.unwrap();
     let stale = set(normal, 0.7, guard).await.unwrap_err();
@@ -827,11 +818,11 @@ async fn per_factory_settings_and_effective_reads_share_the_same_document_and_gu
     assert_eq!(parent["settings"]["mining_productivity"], 0.0);
     let scopes = parent["scopes"].as_array().unwrap();
     assert_eq!(scopes.len(), 3);
-    for (scope, (target, cost)) in scopes.iter().zip([
-        (json!({"factory":2}), 0.5),
-        (json!({"factory":3}), 0.0),
-        (json!({"universe":4}), 0.8),
-    ]) {
+    for (scope, (target, cost)) in
+        scopes
+            .iter()
+            .zip([(json!(2), 0.5), (json!(3), 0.0), (json!(4), 0.8)])
+    {
         assert_eq!(scope["id"], target);
         let fields = if cost == 0.0 {
             json!([])
@@ -882,15 +873,13 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
     }
     for invalid in [
         json!({"check_machines":true}),
-        json!({"project":1,"target":{"factory":2},"recompute":true,"check_machines":true}),
-        json!({"project":1,"target":{"factory":2},"mechanic":3,"check_machines":true}),
+        json!({"project":1,"target":2,"recompute":true,"check_machines":true}),
+        json!({"project":1,"target":2,"mechanic":3,"check_machines":true}),
     ] {
         assert!(read(invalid).await.is_err());
     }
     let page = |offset| {
-        read(
-            json!({"project":1,"target":{"factory":2},"check_machines":true,"limit":1,"offset":offset}),
-        )
+        read(json!({"project":1,"target":2,"check_machines":true,"limit":1,"offset":offset}))
     };
     let first = payload(page(0).await.unwrap());
     let next = payload(page(1).await.unwrap());
@@ -901,7 +890,7 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
     let guard = &first["edit_guard"];
     assert_eq!(guard, &next["edit_guard"]);
     let universe = payload(
-        read(json!({"project":1,"target":{"universe":6},"check_machines":true}))
+        read(json!({"project":1,"target":6,"check_machines":true}))
             .await
             .unwrap(),
     );
@@ -953,11 +942,9 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
     .unwrap();
     let rt = mcp.host.state().runtime.lock().unwrap();
     let project = rt.state().read_project(ProjectId(1)).unwrap();
-    let universe = project
-        .scope(AnalysisScope::Universe(metatorio_runtime::UniverseId(6)))
-        .unwrap();
+    let universe = project.scope(metatorio_runtime::FactoryId(6)).unwrap();
     assert!(universe.row(0).enabled);
-    let factory = project.scope(AnalysisScope::Factory(FactoryId(2))).unwrap();
+    let factory = project.scope(FactoryId(2)).unwrap();
     assert!((0..factory.len()).all(|i| !factory.row(i).enabled));
 }
 
@@ -965,15 +952,14 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
 async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_number() {
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
-    // Installing a workspace preserves separate address domains. Appending
-    // an imported project would deliberately renumber the colliding IDs.
+    // Reuse row numbers in two factories. Selection must include their owner.
     let doc = AppDocument::from_projects(serde_json::from_value(json!([{
         "id":1,"context_id":"asset",
         "scopes":[{"factory":{"id":2,"mechanics":[
             {"id":7,"enabled":false,"mechanic":{"type":"plant"}},
             {"id":8,"mechanic":{"type":"spoil"}}
         ]}},
-        {"universe":{"id":2,"mechanics":[
+        {"universe":{"id":9,"mechanics":[
             {"id":7,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}},
             {"id":8,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":{"type":"fluid-fuel"}}}
         ]}}]
@@ -987,18 +973,16 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
         .unwrap();
     let read = |request| mcp.get_planning_state(params(request));
     let plants = payload(
-        read(
-            json!({"project":1,"target":{"factory":2},"mechanic":7,"picker":{"prototype":"item"}}),
-        )
-        .await
-        .unwrap(),
+        read(json!({"project":1,"target":2,"mechanic":7,"picker":{"prototype":"item"}}))
+            .await
+            .unwrap(),
     );
     let seeds = plants["options"]["names"].as_array().unwrap();
     assert!(seeds.contains(&json!("yumako-seed")));
     assert!(!seeds.contains(&json!("yumako")));
     let template = json!({"template":{"kind":"plant","fields":[]}});
     let initial = payload(
-        read(json!({"project":1,"target":{"factory":2},"mechanic":template,"picker":{"prototype":"item"}}))
+        read(json!({"project":1,"target":2,"mechanic":template,"picker":{"prototype":"item"}}))
             .await
             .unwrap(),
     );
@@ -1006,38 +990,30 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
     assert_eq!(initial["options"], plants["options"]);
     assert_eq!(initial["edit_guard"], plants["edit_guard"]);
     let cargo = payload(
-        read(
-            json!({"project":1,"target":{"universe":2},"mechanic":7,"picker":{"prototype":"item"}}),
-        )
-        .await
-        .unwrap(),
+        read(json!({"project":1,"target":9,"mechanic":7,"picker":{"prototype":"item"}}))
+            .await
+            .unwrap(),
     );
     assert_eq!(cargo.get("options"), Some(&Value::Null));
     assert_eq!(plants["edit_guard"], cargo["edit_guard"]);
-    let first_item = |scope: &str, location: Value| {
-        read(json!({"project":1,"target":{(scope):2},
+    let first_item = |scope: u64, location: Value| {
+        read(json!({"project":1,"target":scope,
         "mechanic":{"template":{"kind":"orbital-drop"},"location":location},"picker":{"prototype":"item"}}))
     };
-    assert!(first_item("factory", Value::Null).await.is_err());
-    assert!(first_item("universe", Value::Null).await.is_err());
-    assert!(
-        first_item("universe", json!({"kind":"space"}))
-            .await
-            .is_err()
-    );
+    assert!(first_item(2, Value::Null).await.is_err());
+    assert!(first_item(9, Value::Null).await.is_err());
+    assert!(first_item(9, json!({"kind":"space"})).await.is_err());
     let initial_cargo = payload(
-        first_item("universe", json!({"kind":"planet","name":"nauvis"}))
+        first_item(9, json!({"kind":"planet","name":"nauvis"}))
             .await
             .unwrap(),
     );
     assert_eq!(initial_cargo.get("options"), Some(&Value::Null));
     assert_eq!(initial_cargo["edit_guard"], cargo["edit_guard"]);
     let spoil = payload(
-        read(
-            json!({"project":1,"target":{"factory":2},"mechanic":8,"picker":{"prototype":"item"}}),
-        )
-        .await
-        .unwrap(),
+        read(json!({"project":1,"target":2,"mechanic":8,"picker":{"prototype":"item"}}))
+            .await
+            .unwrap(),
     );
     // This item expires on a timer but has no named spoil product.
     assert!(
@@ -1047,7 +1023,7 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
             .contains(&json!("biter-egg"))
     );
     let fuel = payload(
-        read(json!({"project":1,"target":{"universe":2},"mechanic":8,"picker":{"prototype":"fluid"}}))
+        read(json!({"project":1,"target":9,"mechanic":8,"picker":{"prototype":"fluid"}}))
             .await
             .unwrap(),
     );
@@ -1055,11 +1031,9 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
     assert!(names.contains(&json!("thruster-fuel")));
     assert!(!names.contains(&json!("water")));
     assert!(
-        read(
-            json!({"project":1,"target":{"universe":2},"mechanic":8,"picker":{"prototype":"item"}})
-        )
-        .await
-        .is_err()
+        read(json!({"project":1,"target":9,"mechanic":8,"picker":{"prototype":"item"}}))
+            .await
+            .is_err()
     );
 }
 
@@ -1080,17 +1054,17 @@ async fn field_choices_share_the_world_even_before_expansion_and_page_before_del
     let read = |request| mcp.get_planning_state(params(request));
     for invalid in [
         json!({"picker":{"prototype":"machine"},"mechanic":3}),
-        json!({"project":1,"target":{"factory":2},"picker":{"prototype":"machine"}}),
-        json!({"project":1,"target":{"factory":2},"mechanic":3,"picker":{"prototype":"machine"},"recompute":true}),
-        json!({"project":1,"target":{"factory":2},"mechanic":3,"picker":{"prototype":"machine"},"check_machines":true}),
-        json!({"project":1,"target":{"factory":2},"mechanic":7,"picker":{"prototype":"machine"}}),
-        json!({"project":1,"target":{"universe":6},"mechanic":8,"picker":{"prototype":"machine"}}),
-        json!({"project":1,"target":{"universe":6},"mechanic":7,"picker":{"beacon-module":{"beacon":0}}}),
+        json!({"project":1,"target":2,"picker":{"prototype":"machine"}}),
+        json!({"project":1,"target":2,"mechanic":3,"picker":{"prototype":"machine"},"recompute":true}),
+        json!({"project":1,"target":2,"mechanic":3,"picker":{"prototype":"machine"},"check_machines":true}),
+        json!({"project":1,"target":2,"mechanic":7,"picker":{"prototype":"machine"}}),
+        json!({"project":1,"target":6,"mechanic":8,"picker":{"prototype":"machine"}}),
+        json!({"project":1,"target":6,"mechanic":7,"picker":{"beacon-module":{"beacon":0}}}),
     ] {
         assert!(read(invalid.clone()).await.is_err(), "{invalid}");
     }
     let full = payload(
-        read(json!({"project":1,"target":{"universe":6},"mechanic":7,"picker":{"prototype":"machine"}}))
+        read(json!({"project":1,"target":6,"mechanic":7,"picker":{"prototype":"machine"}}))
             .await
             .unwrap(),
     );
@@ -1099,7 +1073,7 @@ async fn field_choices_share_the_world_even_before_expansion_and_page_before_del
     assert!(!names.contains(&json!("stone-furnace")));
     assert!(names.len() >= 2);
     for (i, name) in names.iter().enumerate() {
-        let part=payload(read(json!({"project":1,"target":{"factory":2},"mechanic":3,"picker":{"prototype":"machine"},"limit":1,"offset":i})).await.unwrap());
+        let part=payload(read(json!({"project":1,"target":2,"mechanic":3,"picker":{"prototype":"machine"},"limit":1,"offset":i})).await.unwrap());
         assert_eq!(
             part["options"],
             json!({"kind":"prototype","role":"machine","names":[name]})
@@ -1108,10 +1082,9 @@ async fn field_choices_share_the_world_even_before_expansion_and_page_before_del
         assert_eq!(part["page"]["truncated"], json!(["options.names"]));
         assert_eq!(part["edit_guard"], full["edit_guard"]);
     }
-    let modules =
-        || read(json!({"project":1,"target":{"factory":2},"mechanic":3,"picker":"module"}));
+    let modules = || read(json!({"project":1,"target":2,"mechanic":3,"picker":"module"}));
     assert_eq!(payload(modules().await.unwrap())["options"], Value::Null);
-    let message = json!({"scope":"edit","action":{"project":1,"target":{"factory":2},
+    let message = json!({"scope":"edit","action":{"project":1,"target":2,
         "action":{"mechanic":{"mechanic":3,"action":{"select":{"role":"machine","value":{"id":"assembling-machine-2","quality":"normal"}}}}}}});
     let send = |id| {
         mcp.dispatch(params(
@@ -1130,7 +1103,7 @@ async fn field_choices_share_the_world_even_before_expansion_and_page_before_del
     );
     assert_ne!(now["edit_guard"], full["edit_guard"]);
     let tower = |offset: usize| {
-        read(json!({"project":1,"target":{"factory":2},"mechanic":3,
+        read(json!({"project":1,"target":2,"mechanic":3,
         "picker":{"beacon":{"beacon":null}}, "limit":1,"offset":offset}))
     };
     let first = payload(tower(0).await.unwrap());
@@ -1142,7 +1115,7 @@ async fn field_choices_share_the_world_even_before_expansion_and_page_before_del
     let end = payload(tower(total as usize).await.unwrap());
     assert_eq!(end["options"]["choices"], json!([]));
     assert!(
-        read(json!({"project":1,"target":{"factory":2},"mechanic":3,
+        read(json!({"project":1,"target":2,"mechanic":3,
         "picker":{"beacon":{"beacon":0}}}))
         .await
         .is_err()

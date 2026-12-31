@@ -1,7 +1,8 @@
 <script lang="ts">
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { untrack } from 'svelte';
-  import { isCargoKind, mechanicKindLabels as kindLabel, mechanicPrimary } from "$lib/mechanics/presentation";
+  import { locationKey } from "$lib/mechanics/located";
+  import { mechanicKindLabels as kindLabel, mechanicPrimary } from "$lib/mechanics/presentation";
   import type { MechanicEntry, MechanicSolution } from "$lib/runtime/types";
   import { displayRates } from "$lib/mechanics/rates";
   import { MechanicExpansionError, type ExpandedFlow } from "$lib/mechanic-filter";
@@ -35,8 +36,12 @@
   let preview = $state.raw<ExpandedFlow[] | null>(null);
   const mechanicFlows = $derived(preview ? displayRates(preview, entry, solution).map(item => ({
     ...item,
-    key: balanceKey(item.flow, item.location),
+    key: balanceKey(item),
   })) : []);
+  const showLocations = $derived.by(() => {
+    const site = locationKey(entry.location ?? runtime.defaultLocation);
+    return mechanicFlows.some(port => locationKey(port.location) !== site);
+  });
   const environmentKey = $derived(runtime.mechanicEnvironmentKey(actions.commands.scope, entry));
   $effect(() => {
     const row = entry;
@@ -61,7 +66,7 @@
   });
 
   const trace = $derived<FlowTraceHandler | undefined>(
-    onTraceFlow && ((flow, mode, location) => onTraceFlow?.(flow, mode, location, entry.id)),
+    onTraceFlow && ((resource, mode) => onTraceFlow?.(resource, mode, entry.id)),
   );
   const inputs = $derived(mechanicFlows.filter(item => item.amount < 0));
   const outputs = $derived(mechanicFlows.filter(item => item.amount >= 0));
@@ -90,7 +95,7 @@
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div class="flow-strip" tabindex="0" role="region" aria-label={`${lane.label}流量，可横向滚动`}>
           {#each lane.items as item (item.key)}
-            {#if isCargoKind(kind) && item.location}<LocationIcon location={item.location} size={18} />{/if}<FlowChip flow={item.flow} amount={item.amount} {scale} solved={solution !== null} location={item.location ?? entry.location} onTraceFlow={trace} />
+            {#if showLocations && item.location}<LocationIcon location={item.location} size={18} />{/if}<FlowChip flow={item.flow} amount={item.amount} {scale} solved={solution !== null} location={item.location} dimensions={item.dimensions} onTraceFlow={trace} />
           {:else}<span class="no-flow">{loadingFlows ? "加载中…" : "—"}</span>{/each}
         </div>
       </div>
@@ -111,12 +116,12 @@
           {#each loadingFlows ? [] : lanes as lane}
             <h4>{lane.label}（{lane.items.length}）</h4>
             {#each lane.items as item (item.key)}
-              {#if isCargoKind(kind) && item.location}<LocationIcon location={item.location} size={18} />{/if}
+              {#if showLocations && item.location}<LocationIcon location={item.location} size={18} />{/if}
               <FlowChip flow={item.flow} amount={item.amount} {scale} solved={solution !== null}
-                showName location={item.location ?? entry.location}
-                onTraceFlow={trace && ((flow, mode, location) => {
+                showName location={item.location} dimensions={item.dimensions}
+                onTraceFlow={trace && ((resource, mode) => {
                   close();
-                  trace?.(flow, mode, location);
+                  trace?.(resource, mode);
                 })} />
             {/each}
           {/each}

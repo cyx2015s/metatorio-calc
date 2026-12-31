@@ -2,7 +2,7 @@
 use super::{ACCENT, WARN, number};
 use crate::{
     project::Scope,
-    solution::{label, unit},
+    solution::{resource, unit},
 };
 use egui::{Align, Layout, Ui};
 use metatorio_core::dual_var::role as port;
@@ -57,19 +57,16 @@ impl Preview {
         };
         if column.is_empty() {
             ui.weak("单位负荷下的净流量为零。");
-            return;
         }
         if column
             .iter()
-            .any(|(_, flow, value)| flow.is::<port::ItemFuel>() && *value < 0.)
+            .any(|(key, value)| key.flow.is::<port::ItemFuel>() && *value < 0.)
         {
             ui.weak("物品燃料按基础排放率预览。求解后的流量平衡包含实际燃料倍率。");
         }
-        for (location, flow, amount) in column {
-            let mut name = label(flow);
-            if let Some(loc) = location {
-                name = format!("{loc} · {name}");
-            }
+        for (key, amount) in column {
+            let name = resource(key);
+            let flow = &key.flow;
             let color = if *amount > 0. {
                 ACCENT
             } else {
@@ -87,6 +84,15 @@ impl Preview {
                         .on_hover_text(format!("{name}  {amount} {}", unit(flow)));
                 });
             });
+        }
+        for (key, input, output) in &preview.expansion.returns {
+            ui.label(format!(
+                "{}  输入 {} · 返还 {} {}",
+                resource(key),
+                number(-input),
+                number(*output),
+                unit(&key.flow)
+            ));
         }
     }
 }

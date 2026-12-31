@@ -28,7 +28,11 @@ pub fn check_prices<'a, F: FlowKey>(
     .map(drop)
 }
 
-type SupplyKey<'a> = (Option<&'a Location>, &'a DualVar);
+type SupplyKey<'a> = (
+    Option<&'a Location>,
+    &'a DualVar,
+    &'a metatorio_core::dimensions::Dimensions,
+);
 
 fn price_keys<'a>(
     prices: impl IntoIterator<Item = (SupplyKey<'a>, f64)>,
@@ -100,14 +104,19 @@ pub(crate) fn source_prices<F: FlowKey>(
 pub(crate) fn price_edits<'a, K>(
     rows: impl Iterator<Item = (K, &'a Resource)>,
     prices: &[ExternalPrice],
+    default: Option<&Location>,
 ) -> Result<Vec<(usize, Option<K>)>, RuntimeError> {
     // Index the request, not all existing inputs. Validation completes
     // before the first write. An alias takes the first request's spelling.
-    let keys = price_keys(prices.iter().map(|p| (p.resource.supply_key(), p.penalty)))?;
+    let keys = price_keys(
+        prices
+            .iter()
+            .map(|p| (p.resource.supply_key_at(default), p.penalty)),
+    )?;
     let mut edits: Vec<_> = keys.values().map(|&(line, _)| (line - 1, None)).collect();
     let mut remaining = keys.len();
     for (id, row) in rows {
-        if let Some(index) = keys.get_index_of(&row.supply_key())
+        if let Some(index) = keys.get_index_of(&row.supply_key_at(default))
             && edits[index].1.is_none()
         {
             edits[index].1 = Some(id);

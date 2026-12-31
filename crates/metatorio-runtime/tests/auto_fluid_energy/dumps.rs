@@ -58,7 +58,7 @@ fn se_transmitter_candidates_pay_for_the_filtered_fuel_directly() {
     let ctx = Context::new(&snapshot.store, &game);
     let mut checked = 0;
     for m in &candidates {
-        let b = m.components();
+        let b = m.local().unwrap();
         if b.kind != MechanicKind::Boiler
             || b.machine.unwrap().id != "se-energy-transmitter-chamber"
             || b.fluid.unwrap() == name
@@ -72,7 +72,7 @@ fn se_transmitter_candidates_pay_for_the_filtered_fuel_directly() {
                 temperature: None
             })
         );
-        let expanded = expand([((), m)], &ctx);
+        let expanded = expand([((), m.activity().unwrap())], &ctx);
         let [v] = expanded.variables.as_slice() else {
             panic!("failed to expand {b:?}")
         };
@@ -104,6 +104,7 @@ fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
     // consume 30/13 units per second, wasting the remaining heat.
     let supply = |location| Budget {
         metric: Indicator::Supply(Resource {
+            dimensions: Default::default(),
             location,
             flow: fluid("steam", 165),
         }),
@@ -216,6 +217,12 @@ fn se_and_k2_fluid_burners_convert_the_expected_amount_without_a_filter() {
             json!({(blocked):{}});
         let rt = make_runtime(&d, fluid(carrier, 25), &[]);
         let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-        assert!(!candidates.contains(&expected), "{id} on {blocked}");
+        assert!(
+            !candidates
+                .iter()
+                .filter_map(|m| m.activity())
+                .any(|m| m == &expected),
+            "{id} on {blocked}"
+        );
     }
 }

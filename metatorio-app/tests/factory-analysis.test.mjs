@@ -97,6 +97,9 @@ test('explicit units distinguish energy supply from raw flow and unpriced from z
   const choice = metricChoice({supply:inlet});
   assert.deepEqual(choice, {supply:{location:inlet.location,flow:'Heat'}});
   assert.equal(metricLabel({supply:inlet},name),metricLabel(choice,name));
+  const inherited = {supply:{...inlet, location:null}};
+  assert.equal(metricLabel(inherited,name,inlet.location),metricLabel(choice,name));
+  assert.equal(metricChoice(inherited).supply.location,null);
   assert.notEqual(metricLabel({supply:{...inlet,location:{kind:'space'}}},name),metricLabel(choice,name));
   assert.notEqual(resourceLabel(inlet,name),resourceLabel(choice.supply,name), 'balance labels keep the two heat ports distinct');
   assert.equal(percent(null), '—');

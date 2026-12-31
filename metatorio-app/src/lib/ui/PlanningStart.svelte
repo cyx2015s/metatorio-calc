@@ -5,7 +5,7 @@
   import { runtime } from "$lib/runtime/store.svelte";
   import type { FlowTarget } from "$lib/runtime/types";
   import FlowRef from "./FlowRef.svelte";
-  import LocationIcon from "./LocationIcon.svelte";
+  import ResourceSite from "./ResourceSite.svelte";
   import LocationPicker from "./LocationPicker.svelte";
   import SupplyActions from "./SupplyActions.svelte";
   import TargetAmount from "./TargetAmount.svelte";
@@ -68,16 +68,15 @@
         {#if ready}<button class="btn" onclick={onAddTarget}>+ 添加其他目标</button>{/if}
       </div>
       <p>{budgetOnly ? "未指定产品产量。若只设置了上限，停产也可能满足预算。" : ready ? "直接输入产量或算式，例如 60/min、2/s 或 45*4。" : factorioEnabled("plan") ? "选择物品或流体，设置产量，再让自动规划挑选配方和机器。" : "选择物品或流体，设置产量，再添加生产机制。"}</p>
-      {#if inputs.scope.target.universe != null}
-        <div class="location">
-          新增目标地点
-          <LocationPicker forNew="entries" label="起步区新增地点" />
-        </div>
-      {/if}
+      <div class="location">
+        新增目标地点
+        <LocationPicker forNew="entries" label="起步区新增地点" />
+      </div>
       <div class="goals">
         {#each targets as target (target.id)}
           <div class="goal">
-            {#if target.location}<LocationIcon location={target.location} size={22} />{/if}
+            <ResourceSite project={inputs.scope.project} row={target} label="起步区目标地点"
+              onChange={(resource, expected) => inputs?.setTargetFlow(target.id, resource, expected)} />
             <FlowRef flow={target.flow} size={30} grow showQualifiers={false} hint="点击更换目标" onClick={() => inputs.editTarget(target)} />
             <TargetAmount {target} {inputs} large />
             <button class="btn ghost" onclick={() => inputs.editTarget(target)} title="更换目标，保留当前产量">更换</button>

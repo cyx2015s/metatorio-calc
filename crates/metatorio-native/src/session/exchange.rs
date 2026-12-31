@@ -9,10 +9,7 @@ use crate::{
 use egui::{Button, Context, Ui};
 use metatorio_runtime::{
     FactoryId,
-    analysis::{
-        AnalysisScope,
-        exchange::{Direction, Port},
-    },
+    analysis::exchange::{Direction, Port},
 };
 use metatorio_shell::app::exchange::{self, Input, Output};
 use std::{
@@ -176,9 +173,7 @@ impl Panel {
             return false;
         };
         let target = scope.and_then(|scope| {
-            let AnalysisScope::Factory(factory) = scope.target else {
-                return None;
-            };
+            let factory = scope.target;
             let doc = scope.rows(view)?;
             let guard = view.guard(scope.project)?.clone();
             Some((
@@ -202,7 +197,7 @@ impl Panel {
             .show(ctx, |ui| {
                 let Some((key, doc)) = target else {
                     self.select(None);
-                    ui.label("请先在生产工程中选择普通工厂。");
+                    ui.label("请先在生产工程中选择工厂。");
                     return;
                 };
                 self.select(Some(key));
@@ -303,7 +298,7 @@ fn summary(ui: &mut Ui, output: &Output) {
     for s in r.supplies.iter().take(10) {
         ui.label(format!(
             "购入 {}   {:.6} {} · 成本 {:.6}",
-            label(&s.resource.flow),
+            crate::solution::resource(&s.resource),
             s.amount,
             crate::solution::unit(&s.resource.flow),
             s.cost

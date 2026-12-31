@@ -12,8 +12,8 @@ pub const DIR: &str = concat!(
 pub const ORDERS: &str = include_str!("../../example/extensions/purchases/sample.metatorio");
 pub const DUMP: &str = include_str!("../../example/extensions/purchases/dump.json");
 pub const DATA: &[u8] = DUMP.as_bytes();
-pub const LOCAL: &str = r#"{"scope":{"factory":2}}"#;
-pub const ORBIT: &str = r#"{"scope":{"universe":5}}"#;
+pub const LOCAL: &str = r#"{"scope":2}"#;
+pub const ORBIT: &str = r#"{"scope":5}"#;
 pub const LOOKUP: &str = r#"{"kind":"item","name":"se-arcosphere"}"#;
 
 pub fn input(document: &str) -> Source<'_> {
@@ -38,6 +38,6 @@ pub fn with_offline_project() -> (Value, Value) {
             {"id":54,"flow":"Electricity","penalty":17}
         ]}]
     }));
-    let selection = json!({"project":u64::MAX, "scope":{"factory":u64::MAX-1}});
+    let selection = json!({"project":u64::MAX, "scope":u64::MAX-1});
     (file, selection)
 }

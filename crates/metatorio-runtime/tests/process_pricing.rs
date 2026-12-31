@@ -1,6 +1,7 @@
 //! A third-party electric bath. Only the installed provider can fulfill this order.
 #![cfg(feature = "highs")]
 
+use metatorio_runtime::FactoryId;
 #[path = "../../../tests/support/heap.rs"]
 mod heap;
 #[allow(dead_code)] // This host installs a custom process catalog.
@@ -16,8 +17,7 @@ mod policy;
 use ecs_app::App;
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{
-    DualVar, IdWithQuality, LocatedMechanic, Location, ProcessKey, Processes,
-    mechanic::MechanicComponents,
+    DualVar, IdWithQuality, Location, ProcessKey, Processes, mechanic::MechanicComponents,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_games::{Games, Preference, Provider};
@@ -25,7 +25,7 @@ use metatorio_runtime::{
     AppDocument, AppMessage, BudgetEdit, Diagnostic, ExternalInputId, LpSolver, MechanicId,
     MechanicListAction, MechanicSolution, Runtime, RuntimeError, ScopeAction, ScopedSolution,
     SolveStatus, TargetId,
-    analysis::{AnalysisScope, Budget, Indicator},
+    analysis::{Budget, Indicator},
     column_gen::{Algorithm, Decision, Expanded, Pricing, Round, Scan},
     factorio,
     solve::{FailureReason, PlanMethod},
@@ -35,7 +35,7 @@ use planner::PlanMode;
 use serde_json::json;
 use std::sync::Arc;
 
-const SCOPES: [AnalysisScope; 2] = [AnalysisScope::Factory(F), AnalysisScope::Universe(U)];
+const SCOPES: [FactoryId; 2] = [F, U];
 
 fn install(provider: Provider, mode: PlanMode) -> Runtime {
     mount(order(), provider, mode)
@@ -144,13 +144,13 @@ fn close(actual: f64, expected: f64) {
 
 fn check_delivery<const N: usize>(
     rt: &Runtime,
-    scope: AnalysisScope,
+    scope: FactoryId,
     solved: &ScopedSolution,
     loads: [(u16, f64); N],
     expected: f64,
 ) -> [MechanicId; N] {
     assert_eq!(solved.scope_key(), (P, scope));
-    let site = (scope == U.into()).then(|| Location::planet("nauvis"));
+    let site = Some(Location::planet("nauvis"));
     let choices = loads.map(|(rack, _)| rated(rack));
     let mut selected = [None; N];
     // At the intersection of two hard bounds a neighboring current can
@@ -194,46 +194,23 @@ fn check_delivery<const N: usize>(
     };
     close(cost, expected);
     let report = &solved.report;
-    match scope {
-        AnalysisScope::Factory(id) => {
-            let snapshot = rt.solve_snapshot_inputs(P, id).unwrap();
-            let delivery = snapshot.delivery(solved).unwrap();
-            assert_eq!(report.budgets.len(), snapshot.frame().budgets.len());
-            let plated = delivery
-                .settlement
-                .get(&DualVar::item("plated".into()))
-                .unwrap();
-            close(plated.goal.unwrap(), 1.);
-            close(plated.solved.unwrap(), 1.);
-            let blank = delivery
-                .settlement
-                .get(&DualVar::item("blank".into()))
-                .unwrap();
-            close(blank.exchange.purchase, 1.);
-            for activity in &delivery.activities {
-                check(
-                    activity.row,
-                    activity.definition.components(),
-                    hangers(&activity.ports, None),
-                );
-            }
-        }
-        AnalysisScope::Universe(id) => {
-            let snapshot = rt.universe_snapshot_inputs(P, id).unwrap();
-            let delivery = snapshot.delivery(solved).unwrap();
-            assert_eq!(report.budgets.len(), snapshot.frame().budgets.len());
-            for activity in &delivery.activities {
-                let m = activity.row;
-                if let LocatedMechanic::Local(local) = activity.definition {
-                    check(
-                        m,
-                        local.mechanic.components(),
-                        hangers(&activity.ports, Some(&local.location)),
-                    );
-                } else {
-                    close(m.amount, 0.);
-                }
-            }
+    let snapshot = rt.solve_snapshot_inputs(P, scope).unwrap();
+    let delivery = snapshot.delivery(solved).unwrap();
+    assert_eq!(report.budgets.len(), snapshot.frame().budgets.len());
+    let key = |name: &str| {
+        metatorio_core::Resource::new(Location::planet("nauvis"), DualVar::item(name.into()))
+    };
+    let plated = delivery.settlement.get(&key("plated")).unwrap();
+    close(plated.goal.unwrap(), 1.);
+    close(plated.solved.unwrap(), 1.);
+    let blank = delivery.settlement.get(&key("blank")).unwrap();
+    close(blank.exchange.purchase, 1.);
+    for activity in &delivery.activities {
+        let row = activity.row;
+        if let Some(local) = activity.definition.local() {
+            check(row, local, hangers(&activity.ports, site.as_ref()));
+        } else {
+            close(row.amount, 0.);
         }
     }
     let [baths, megawatts, ..] = report.budgets.as_slice() else {
@@ -260,7 +237,7 @@ fn check_delivery<const N: usize>(
 
 fn plan_and_replay(
     rt: &mut Runtime,
-    scope: AnalysisScope,
+    scope: FactoryId,
     mode: PlanMode,
     rack: u16,
     cost: f64,
@@ -282,7 +259,7 @@ fn plan_and_replay(
     id
 }
 
-fn limits(rt: &Runtime, scope: AnalysisScope, edit: impl FnOnce(&mut Vec<Budget>)) -> AppMessage {
+fn limits(rt: &Runtime, scope: FactoryId, edit: impl FnOnce(&mut Vec<Budget>)) -> AppMessage {
     let before = rt.state().read_scope(P, scope).unwrap().budgets();
     let mut budgets = before.to_vec();
     edit(&mut budgets);
@@ -296,7 +273,7 @@ fn limits(rt: &Runtime, scope: AnalysisScope, edit: impl FnOnce(&mut Vec<Budget>
     )
 }
 
-fn disable(rt: &mut Runtime, scope: AnalysisScope, mechanic: MechanicId) {
+fn disable(rt: &mut Runtime, scope: FactoryId, mechanic: MechanicId) {
     rt.dispatch(AppMessage::edit(
         P,
         scope,
@@ -367,18 +344,11 @@ fn equal_net_ports_still_charge_the_actual_hanger_returns() {
 }
 
 fn reject_delivery(rt: &Runtime, point: &ScopedSolution) {
-    let rejected = match point.scope {
-        AnalysisScope::Factory(id) => rt
-            .solve_snapshot_inputs(P, id)
-            .unwrap()
-            .delivery(point)
-            .is_err(),
-        AnalysisScope::Universe(id) => rt
-            .universe_snapshot_inputs(P, id)
-            .unwrap()
-            .delivery(point)
-            .is_err(),
-    };
+    let rejected = rt
+        .solve_snapshot_inputs(P, point.scope)
+        .unwrap()
+        .delivery(point)
+        .is_err();
     assert!(
         rejected,
         "unbound or obsolete solution accepted for {:?}",
@@ -399,23 +369,8 @@ fn check_edited_mix(rt: &Runtime, replay: &ScopedSolution, ids: [MechanicId; 2])
             m.amount = 0.5;
         }
     }
-    // The forged mix still balances the order, in either coordinate system.
-    match replay.scope {
-        AnalysisScope::Factory(id) => {
-            let snapshot = rt.solve_snapshot_inputs(P, id).unwrap();
-            snapshot
-                .frame()
-                .settlement(&edited, &snapshot.store)
-                .unwrap();
-        }
-        AnalysisScope::Universe(id) => {
-            let snapshot = rt.universe_snapshot_inputs(P, id).unwrap();
-            snapshot
-                .frame()
-                .settlement(&edited, &snapshot.store, snapshot.resolve_accessibility())
-                .unwrap();
-        }
-    }
+    let snapshot = rt.solve_snapshot_inputs(P, replay.scope).unwrap();
+    snapshot.settlement(&edited).unwrap();
     reject_delivery(rt, &ScopedSolution::detached(edited));
     let v = replay.revision;
     reject_delivery(rt, &replay.clone().at_revision(v + 1).at_revision(v));
@@ -441,7 +396,7 @@ fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode()
                 "../../../example/extensions/plating/limit.json"
             ))
             .unwrap();
-            if scope == U.into() {
+            if scope == U {
                 indicator.terms[0].location = Some(Location::planet("nauvis"));
             }
             let limit = Budget {
@@ -520,7 +475,8 @@ fn the_small_nonzero_demand_above_a_device_allowance_survives_late_admission() {
         let mut rt = install(plating::provider(3..=4, [0]), mode);
         for scope in SCOPES {
             let term = |measure, factor| LinearTerm {
-                location: (scope == U.into()).then(|| Location::planet("nauvis")),
+                dimensions: Default::default(),
+                location: Some(Location::planet("nauvis")),
                 measure,
                 factor,
             };

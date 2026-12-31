@@ -2,6 +2,8 @@
 //! usable operating point, independent of the currently selected grade.
 use super::*;
 use metatorio_data::store::PrototypeGroup;
+use metatorio_runtime::ExternalInput;
+use metatorio_runtime::ProductionEntry;
 use metatorio_runtime::validate::{MechanicOptions, MechanicPicker};
 use std::collections::BTreeSet;
 
@@ -64,7 +66,7 @@ fn inspect(d: &Value, kind: MechanicKind, machine: &str, usable: &[&str], automa
                 .external_inputs
                 .push(ExternalInput {
                     id: ExternalInputId(100 + index as u64),
-                    flow: fluid(name, 24.5),
+                    flow: fluid(name, 24.5).into(),
                     penalty: 0.,
                 });
         }
@@ -73,8 +75,8 @@ fn inspect(d: &Value, kind: MechanicKind, machine: &str, usable: &[&str], automa
     let autos = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let supplied: BTreeSet<_> = autos
         .iter()
-        .filter(|v| v.kind() == kind)
-        .filter_map(|v| v.components().fluid.cloned())
+        .filter(|v| v.local().unwrap().kind == kind)
+        .filter_map(|v| v.local().unwrap().fluid.cloned())
         .collect();
     assert_eq!(
         supplied,
@@ -90,10 +92,10 @@ fn inspect(d: &Value, kind: MechanicKind, machine: &str, usable: &[&str], automa
         .next()
         .unwrap()
         .mechanics
-        .push(MechanicEntry {
+        .push(ProductionEntry {
             id: MechanicId(81),
             enabled: true,
-            mechanic: activity,
+            mechanic: activity.into(),
         });
     for record in store.group(PrototypeGroup::Fluid) {
         let mut rt = install(d, project.clone());

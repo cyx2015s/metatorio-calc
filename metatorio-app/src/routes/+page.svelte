@@ -8,10 +8,11 @@
   import { factorioEnabled, factorioSelectable } from "$lib/runtime/games.svelte";
   import { commitToggle } from "$lib/ui/edit-guard";
   import { planningToggles, toggleSetting } from "$lib/runtime/project-settings";
-  import { runtime } from "$lib/runtime/store.svelte.ts";
+  import { runtime, type EditGuard } from "$lib/runtime/store.svelte.ts";
+  import { dimensionLabel } from "$lib/resource-id";
   import type {
     ContextInfo,
-    DualVar,
+    Resource,
     Location,
   } from "$lib/runtime/types";
   import HoverIcon from "$lib/ui/HoverIcon.svelte";
@@ -47,7 +48,6 @@
   import WorkspaceDialogs, {
     type CloseProjectState,
     type ConfirmState,
-    type NewFactoryState,
     type RenameContextState,
     type RenameTargetState,
   } from "$lib/ui/WorkspaceDialogs.svelte";
@@ -139,19 +139,18 @@
   /** 左栏编辑范围：工厂（目标、输入、环境）或项目（默认值和工厂覆盖）。 */
   let leftTab = $state<"factory" | "project">("factory");
   let newProjectOpen = $state(false);
-  let newFactory = $state.raw<NewFactoryState | null>(null);
+  let newFactory = $state.raw<EditGuard | null>(null);
   let commandPaletteOpen = $state(false);
   // 规划偏好弹窗（机器偏好/备选机型数/枚举插件与插件塔）
   let prefsOpen = $state(false);
   let milestonesOpen = $state(false);
   // 建议系统弹窗
   let suggestions = $state.raw<SuggestionsState | null>(null);
-  function openSuggestions(flow: DualVar, location?: Location) {
+  function openSuggestions(resource: Resource) {
     if (!project || !actions || !factorioSelectable("recommend")) return;
     const { scope } = actions.commands;
     suggestions = {
-      flow, scope,
-      location: location ?? (scope.target.universe != null ? runtime.universeAddLocation : undefined),
+      resource, scope,
       owner: runtime.settingsOwner,
       expected: runtime.captureEdit(scope.project),
       contextId: runtime.effectiveContextId,
@@ -203,7 +202,7 @@
 
   function editEnvironment(kind: "planet" | "surface", clear = false) {
     const scope = runtime.selectedAddress;
-    if (scope?.target.factory == null) return;
+    if (!scope) return;
     const expected = runtime.captureEdit(scope.project);
     const apply = (name: string | null) => runtime.send(scopeMessage(scope, {
       context: kind === "planet" ? { "set-planet": { planet: name } } : { "set-surface": { surface: name } },
@@ -225,16 +224,15 @@
     renameTarget = { kind: "project", name: item.name, expected: runtime.captureEdit(item.id) };
   }
 
-  function promptNewFactory(kind: NewFactoryState["kind"]) {
+  function promptNewFactory() {
     const item = runtime.selectedProject;
-    if (item) newFactory = { kind, expected: runtime.captureEdit(item.id) };
+    if (item) newFactory = runtime.captureEdit(item.id);
   }
 
   // ── 派生数据 ────────────────────────────────────────────────────
   let project = $derived(runtime.selectedProject);
   let planning = $derived(project?.planning ?? null);
   const factory = $derived(runtime.selectedScope);
-  const universe = $derived(factory?.id.universe != null);
 
   function closeMenus() {
     mechMenuOpen = false;
@@ -315,9 +313,8 @@
   let reviewOwner = $state.raw<ReviewOwner | null>(null);
   function reviewMachines() {
     const target = runtime.selectedTarget, selected = runtime.selectedScope;
-    if (!project || !target || !selected) return;
-    const kind = target.universe != null ? "宇宙工厂" : "工厂";
-    reviewOwner = { project: project.id, target, label: `${project.name} / ${kind} · ${selected.name}` };
+    if (!project || target == null || !selected) return;
+    reviewOwner = { project: project.id, target, label: `${project.name} / 工厂 · ${selected.name}` };
   }
   let activityCatalogOpen = $state(false);
   const draftProject = $derived(planningInputs?.hasDraft ? planningInputs.scope.project : undefined);
@@ -539,8 +536,8 @@
     }
   }
 
-  // ── 宇宙星球快速筛选条 & 跨组件联动接口 ──────────────────────────
-  const universeLocationFilter = $derived(runtime.universeLocations.filter);
+  // ── 地点快速筛选条 & 跨组件联动接口 ──────────────────────────
+  const locationFilter = $derived(runtime.locations.filter);
   let searchFocusSeq = $state(0);
   let linkageSeq = 0;
   let workspaceFocusRequest = $state<MechanicFocusRequest | null>(null);
@@ -554,7 +551,7 @@
   });
 
   $effect(() => {
-    if (!solved || universe || !factorioSelectable("network")) {
+    if (!solved || !factorioSelectable("network")) {
       activeClusterZone = null;
     }
   });
@@ -586,27 +583,29 @@
     }
   }
 
-  const universeLocations = $derived.by(() => {
-    const sites = runtime.universeSites;
+  const filterVisible = $derived(!runtime.localStock || locationFilter !== undefined);
+  const siteOptions = $derived.by(() => {
+    const sites = runtime.sites;
     const list = [...sites].map(([key, {location, count}]) => ({
       key, location, count,
       label: locationLabel(location, (k, n) => runtime.localizedName(k, n)),
     }));
     // Moving the last row out of a filtered site must leave a way back.
-    if (universeLocationFilter && !sites.has(locationKey(universeLocationFilter))) {
-      list.push({key: locationKey(universeLocationFilter), location: universeLocationFilter, count: 0,
-        label: locationLabel(universeLocationFilter, (k, n) => runtime.localizedName(k, n))});
+    if (locationFilter !== undefined && !sites.has(locationKey(locationFilter))) {
+      list.push({key: locationKey(locationFilter), location: locationFilter ?? undefined, count: 0,
+        label: locationLabel(locationFilter, (k, n) => runtime.localizedName(k, n))});
     }
     list.sort((a, b) => {
-      if (a.location.kind !== b.location.kind) return a.location.kind === "space" ? 1 : -1;
+      if (!a.location || !b.location) return a.location ? 1 : -1;
+      if (a.location.kind !== b.location.kind) return a.location.kind.localeCompare(b.location.kind);
       return a.label.localeCompare(b.label, "zh-Hans");
     });
     return list;
   });
 
-  function selectUniverseScope(loc: Location | null) {
-    runtime.selectUniverseLocation({ filter: loc });
-    if (loc && locationKey(universeLocationFilter ?? undefined) !== locationKey(loc)) {
+  function selectSite(loc?: Location | null) {
+    runtime.selectLocation({ filter: loc });
+    if (loc && locationKey(locationFilter ?? undefined) !== locationKey(loc)) {
       showNotice("当前目录中没有这个星球或轨道，请先更换条目地点。");
     }
   }
@@ -626,9 +625,9 @@
 
   function handleRevealInList(mechanicId: number) {
     pane = "line";
-    if (universe && universeLocationFilter) {
+    if (locationFilter !== undefined) {
       const entry = mechanics.find((m) => m.id === mechanicId);
-      runtime.ensureUniverseLocationVisible(entry?.location);
+      runtime.ensureLocationVisible(entry?.location);
     }
     if (activeClusterZone && !activeClusterZone.mechanicIds.includes(mechanicId)) {
       activeClusterZone = null;
@@ -644,49 +643,48 @@
 
   function handleRevealInNetwork(mechanicId: number) {
     pane = "line";
-    if (universe && universeLocationFilter) {
+    if (locationFilter !== undefined) {
       const entry = mechanics.find((m) => m.id === mechanicId);
-      runtime.ensureUniverseLocationVisible(entry?.location);
+      runtime.ensureLocationVisible(entry?.location);
     }
+    if (activeClusterZone && !activeClusterZone.mechanicIds.includes(mechanicId)) activeClusterZone = null;
     mechanicView = "network";
     workspaceFocusRequest = { mechanicId, targetView: "network", seq: ++linkageSeq };
   }
 
   function handleTraceFlow(
-    flow: DualVar,
+    resource: Resource,
     mode: FlowTraceMode,
-    location?: Location,
     mechanicId?: number,
   ) {
     if (mode === "suggest") {
-      void openSuggestions(flow, location);
+      void openSuggestions(resource);
       return;
     }
     pane = "line";
     // 追踪的是流端口。太空的发运与投送分别挂在起点和终点星球。
-    if (universe && location) selectUniverseScope(null);
+    if (locationFilter !== undefined) selectSite();
+    activeClusterZone = null;
     if (mode === "network") {
       mechanicView = "network";
-      workspaceFocusRequest = { flow, location, mechanicId, targetView: "network", seq: ++linkageSeq };
+      workspaceFocusRequest = { resource, mechanicId, targetView: "network", seq: ++linkageSeq };
       return;
     }
     mechanicView = "list";
     filterOpen = true;
-    if (universe && location) activeClusterZone = null;
     workspaceTraceRequest = {
-      flow,
-      location,
+      resource,
       side: mode === "producers" ? "output" : "input",
       seq: ++linkageSeq,
     };
   }
 
-  function handleAddExternalInputFromDiagnostic(flow: DualVar, location?: Location) {
-    void planningInputs?.addFlow(flow, location);
+  function handleAddExternalInputFromDiagnostic(resource: Resource) {
+    void planningInputs?.addFlow(resource);
   }
 
-  function handleAddTargetFromDiagnostic(flow: DualVar, location?: Location) {
-    void planningInputs?.addTargetFlow(flow, location)
+  function handleAddTargetFromDiagnostic(resource: Resource) {
+    void planningInputs?.addTargetFlow(resource)
       .then(saved => { if (saved) showNotice("已添加生产目标"); });
   }
 
@@ -752,31 +750,30 @@
     if (project) {
       for (const {id: target, name} of project.scopes) {
         const scope = {project: project.id, target};
-        const located = target.universe != null;
         items.push({
           id: target,
           group: "切换工厂",
           label: name,
-          detail: located ? "宇宙工厂" : "普通工厂",
+          detail: "工厂 #" + target,
           badge: isSelectedScope(scope, runtime) ? "当前" : undefined,
-          keywords: located ? "universe" : "factory",
+          keywords: "factory",
           action: () => runtime.selectScope(scope),
         });
       }
     }
 
-    if (universe && universeLocations.length > 0) {
+    if (filterVisible) {
       items.push({
         id: "scope:all",
         group: "星球筛选",
         label: "显示全部地点",
         detail: `${mechanics.length} 个机制`,
-        badge: universeLocationFilter === null ? "当前" : undefined,
+        badge: locationFilter === undefined ? "当前" : undefined,
         keywords: "all planet space 全部 星球 地点",
-        action: () => selectUniverseScope(null),
+        action: () => selectSite(),
       });
-      for (const loc of universeLocations) {
-        const active = locationKey(universeLocationFilter ?? undefined) === loc.key;
+      for (const loc of siteOptions) {
+        const active = locationFilter !== undefined && locationKey(locationFilter) === loc.key;
         items.push({
           id: `scope:${loc.key}`,
           group: "星球筛选",
@@ -784,7 +781,7 @@
           detail: `${loc.count} 个机制`,
           badge: active ? "当前" : undefined,
           keywords: `planet space location 星球 地点 ${loc.label} ${loc.key}`,
-          action: () => selectUniverseScope(loc.location),
+          action: () => selectSite(loc.location ?? null),
         });
       }
     }
@@ -888,7 +885,7 @@
         id: "analysis:clusters",
         group: "规划与设置",
         label: "查看工厂功能分区建议",
-        disabled: !solved || universe,
+        disabled: !solved,
         keywords: "cluster partition zone 聚类 分区 推荐",
         action: openClusterPanel,
       },
@@ -952,14 +949,12 @@
 
     targets.forEach((target, idx) => {
       const info = presentFlow(target.flow, (k, n) => runtime.localizedName(k, n));
-      const locText = target.location
-        ? locationLabel(target.location, (k, n) => runtime.localizedName(k, n))
-        : "";
+      const locText = locationLabel(target.location ?? runtime.defaultLocation, (k,n) => runtime.localizedName(k,n));
       items.push({
         id: `target:${target.id}`,
         group: "跳转到目标",
         label: info.label,
-        detail: [locText, info.qualifiers.join(" · ")].filter(Boolean).join(" · "),
+        detail: [locText, dimensionLabel(target.dimensions), info.qualifiers.join(" · ")].filter(Boolean).join(" · "),
         keywords: `target 目标 ${info.description} ${info.identifier} ${locText}`,
         action: () => jumpToTarget(idx),
       });
@@ -971,9 +966,7 @@
         ? runtime.localizedName(primary.prototypeKind, primary.name)
         : "未设置");
       const kindText = mechanicKindLabels[entry.mechanic.type] ?? entry.mechanic.type;
-      const locText = entry.location
-        ? locationLabel(entry.location, (k, n) => runtime.localizedName(k, n))
-        : "";
+      const locText = locationLabel(entry.location ?? runtime.defaultLocation, (k,n) => runtime.localizedName(k,n));
       items.push({
         id: `mech:${entry.id}`,
         group: "跳转到机制",
@@ -1153,8 +1146,7 @@
     onOpenActivityCatalog={() => (activityCatalogOpen = true)}
     onOpenDocument={() => tabs.add()}
     onNewProject={() => (newProjectOpen = true)}
-    onNewFactory={() => promptNewFactory("factory")}
-    onNewUniverse={() => promptNewFactory("universe")}
+    onNewFactory={promptNewFactory}
     onRenameProject={promptRenameProject}
     onRenameFactory={(tab) => (renameTarget = { kind: "factory", ...tab })}
     onMilestones={() => (milestonesOpen = true)}
@@ -1239,14 +1231,22 @@
                 onAddTarget={() => addTarget(false)}
               />
             {/key}
-            <details class="panel" class:universe-settings={universe}>
+            <details class="panel">
               <summary>
                 环境与约束
-                <span>{universe ? "跨星球 · 太空" : factory.settings?.planet ? runtime.localizedName("planet", factory.settings.planet) : "未选择星球"}</span>
+                <span>{locationLabel(factory.default_location, (k,n) => runtime.localizedName(k,n))}</span>
               </summary>
-              {#if factory.settings}
-                {@render environmentControl("planet", factory.settings.planet)}
-                {@render environmentControl("surface", factory.settings.surface)}
+              {@render environmentControl("planet", factory.settings.planet)}
+              {@render environmentControl("surface", factory.settings.surface)}
+              <p class="muted">跟随默认的行随此环境移动，指定地点的行保持原位。</p>
+              {#if factorioEnabled("plan")}
+                {@const owner = actions.commands.scope}
+                <label class="check" title="关闭时仅使用表内地点和显式货运网络。开启后，自动规划还能在其他已解锁地点安排生产。">
+                  <input type="checkbox" checked={factory.discover_sites}
+                    onchange={event => commitToggle(event.currentTarget, () => factory?.discover_sites ?? false,
+                      value => runtime.send(scopeMessage(owner, {"set-discover-sites":value})))} />
+                  自动规划可探索所有已解锁地点
+                </label>
               {/if}
               {@render strictControls(actions.commands.scope, factory.strict_source, factory.strict_sink)}
             </details>
@@ -1320,9 +1320,7 @@
             {#if autoPlanning}
               <AutoPlanProgress progress={runtime.autoPlanProgress} />
             {/if}
-            {#if universe}
-              <LocationPicker forNew="entries" label="新增机制与目标地点" />
-            {/if}
+            <LocationPicker forNew="entries" label="新增机制与目标地点" />
             <SecondaryMenu title="选择要添加的机制" onOpenChange={open => { if (open) actions?.cancelPending(); }}>
               {#snippet trigger(toggle, open)}
                 <button class="btn" data-guide="manual" title="选择机制类型并添加到当前工厂" aria-haspopup="dialog"
@@ -1334,11 +1332,6 @@
                 {#if actions}<ProductionMenu {actions} {close} />{/if}
               {/snippet}
             </SecondaryMenu>
-            {#if universe}
-              {#if runtime.universeAddLocation.kind !== "planet" && universeLocations.length === 0}
-                <span class="scope-space-hint" role="status">当前地点为太空，发运/投送需先选择星球</span>
-              {/if}
-            {/if}
           </div>
 
           <span class="toolbar-sep" aria-hidden="true"></span>
@@ -1379,7 +1372,7 @@
                 {isFullCanvas ? "恢复侧栏" : "全宽画布"}
               </button>
             {/if}
-            {#if universe && !startVisible}<label class="check toolbar-check"><input type="checkbox" bind:checked={groupLocations} />按地点聚类</label>{/if}
+            {#if filterVisible && !startVisible}<label class="check toolbar-check"><input type="checkbox" bind:checked={groupLocations} />按地点聚类</label>{/if}
           </div>
 
           {#if !runtime.hasGameData}
@@ -1403,7 +1396,7 @@
               <div class="menu-catcher" aria-hidden="true" onclick={() => (mechMenuOpen = false)}></div>
               <div class="menu toolbar-menu">
                 <div class="menu-label">机制列表</div>
-                {#if !universe && factorioSelectable("network")}
+                {#if factorioSelectable("network")}
                   <button
                     disabled={!solved}
                     title="在右侧结果栏打开工厂功能分区建议（列表与网络视图通用）"
@@ -1417,7 +1410,7 @@
                   {#each planningToggles as { field, label, toggle } (field)}
                     <label
                       class="menu-check"
-                      title={`${runtime.shortcutTarget(field) ? "仅当前工厂" : "项目默认"}。${toggle.help}`}
+                      title={`${runtime.shortcutTarget(field) != null ? "仅当前工厂" : "项目默认"}。${toggle.help}`}
                     >
                       <input
                         type="checkbox"
@@ -1459,42 +1452,31 @@
           </div>
         </div>
 
-        {#if universe && !startVisible && universeLocations.length > 0}
-          <div class="scope-strip" role="group" aria-label="宇宙星球快速筛选">
+        {#if filterVisible && !startVisible}
+          <div class="scope-strip" role="group" aria-label="地点快速筛选">
             <button
               class="scope-pill"
-              class:active={universeLocationFilter === null}
-              aria-pressed={universeLocationFilter === null}
+              class:active={locationFilter === undefined}
+              aria-pressed={locationFilter === undefined}
               title="显示全部地点的机制"
-              onclick={() => selectUniverseScope(null)}
+              onclick={() => selectSite()}
             >
               <span>全部</span>
               <span class="scope-count">{mechanics.length}</span>
             </button>
-            {#each universeLocations as loc (loc.key)}
+            {#each siteOptions as loc (loc.key)}
               <button
                 class="scope-pill"
-                class:active={locationKey(universeLocationFilter ?? undefined) === loc.key}
-                aria-pressed={locationKey(universeLocationFilter ?? undefined) === loc.key}
-                title={loc.location.kind === "space"
-                  ? `筛选「${loc.label}」并设为默认新增地点（请在星球上配置货运）`
-                  : `筛选「${loc.label}」并同步设为新增地点（启用火箭发运/轨道投送）`}
-                onclick={() => selectUniverseScope(loc.location)}
+                class:active={locationFilter !== undefined && locationKey(locationFilter) === loc.key}
+                aria-pressed={locationFilter !== undefined && locationKey(locationFilter) === loc.key}
+                title={"筛选并将新增地点设为「" + loc.label + "」"}
+                onclick={() => selectSite(loc.location ?? null)}
               >
-                <LocationIcon location={loc.location} size={15} caption={false} />
+                {#if loc.location}<LocationIcon location={loc.location} size={15} caption={false} />{/if}
                 <span>{loc.label}</span>
                 <span class="scope-count">{loc.count}</span>
               </button>
             {/each}
-            {#if runtime.universeAddLocation.kind !== "planet"}
-              <span
-                class="scope-space-hint"
-                role="status"
-                title="火箭发运与轨道投送必须在非太空星球上进行"
-              >
-                当前地点为太空，发运/投送不可用（请选星球）
-              </span>
-            {/if}
           </div>
         {/if}
       </div>
@@ -1511,7 +1493,7 @@
             supplyCount={factory?.external_inputs?.length ?? 0}
             hasData={runtime.hasGameData}
             onData={() => runtime.contexts.length ? (dataOpen = true) : (loadGameOpen = true)}
-            onCreate={() => project ? promptNewFactory("factory") : (newProjectOpen = true)}
+            onCreate={() => project ? promptNewFactory() : (newProjectOpen = true)}
             onAddTarget={() => addTarget(true)}
             plan={planButton}
           />
@@ -1525,9 +1507,9 @@
         {actions}
         {filterOpen}
         {mergeRecipes}
-        groupLocations={universe && groupLocations}
+        groupLocations={filterVisible && groupLocations}
         view={mechanicView}
-        locationFilter={universe ? universeLocationFilter : null}
+        {locationFilter}
         {activeClusterZone}
         focusRequest={workspaceFocusRequest}
         traceRequest={workspaceTraceRequest}
@@ -1586,7 +1568,7 @@
         solutions={solveMap}
         {activeClusterZone}
         currentView={mechanicView}
-        onSelectClusterZone={(zone) => (activeClusterZone = zone)}
+        onSelectClusterZone={(zone) => { if (zone && locationFilter !== undefined) selectSite(); activeClusterZone = zone; }}
         onRevealMechanic={handleRevealMechanic}
         onRevealInList={handleRevealInList}
         onRevealInNetwork={handleRevealInNetwork}
@@ -2096,12 +2078,6 @@
     opacity: 0.78;
   }
 
-  .scope-space-hint {
-    margin-left: auto;
-    color: var(--warn);
-    font-size: 10.5px;
-    line-height: 1.3;
-  }
 
   .toolbar-stats {
     display: inline-flex;

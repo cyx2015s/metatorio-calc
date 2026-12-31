@@ -1634,7 +1634,7 @@ async fn migrated_quotes_are_opened_once_as_a_protected_copy_and_resave_cleanly(
     assert!(fresh.state().import_notices(saved.id()).is_empty());
     let (_, factory) = saved.factories().next().unwrap();
     assert_eq!(factory.external_input_count(), 3);
-    assert_eq!([0, 1, 2].map(|i| factory.external_input(i).2), [3., 5., 2.]);
+    assert_eq!([0, 1, 2].map(|i| factory.external_input(i).1), [3., 5., 2.]);
 }
 
 #[tokio::test]
@@ -1674,7 +1674,7 @@ async fn legacy_zero_term_is_kept_but_requires_review_before_overwriting() {
     assert!(fresh.state().import_notices(saved.id()).is_empty());
     let (_, factory) = saved.factories().next().unwrap();
     assert_eq!(factory.term_count(0), Some(2));
-    assert_eq!(factory.terms(0).next().unwrap().2, 0.);
+    assert_eq!(factory.terms(0).next().unwrap().1, 0.);
     let copied = metatorio_runtime::ProjectImport::read(&output)
         .unwrap()
         .into_document()
@@ -1726,7 +1726,7 @@ async fn reused_sibling_number_protects_the_source_even_without_conflicting_reso
     let (_, factory) = saved.factories().next().unwrap();
     assert_eq!(factory.target_count(), 2);
     assert_ne!(factory.target_id(0), factory.target_id(1));
-    assert_eq!((factory.target(0).2, factory.target(1).2), (1., 2.));
+    assert_eq!((factory.target(0).1, factory.target(1).1), (1., 2.));
 }
 
 #[tokio::test]
@@ -1734,15 +1734,12 @@ async fn duplicate_expression_alone_protects_the_source_until_save_as() {
     let (host, file, _) = fixture();
     let source = file.dir.path().join("legacy-expression.metatorio");
     let output = file.dir.path().join("deduplicated.metatorio");
-    let old = serde_json::from_value(
-        serde_json::json!({"projects":[{"id":21,"name":"legacy","factories":[{
-        "id":22,"name":"test","target_expressions":[{"id":23,"constant":6.,"terms":[
-            {"id":24,"flow":"Electricity","coefficient":1.},
-            {"id":25,"flow":"Electricity","coefficient":3.}
-        ]}]}]}]}),
-    )
-    .unwrap();
-    metatorio_runtime::write_document_file(&old, &source).unwrap();
+    let old = serde_json::json!({"schema_version":2,"projects":[{"id":21,"name":"legacy","factories":[{
+    "id":22,"name":"test","target_expressions":[{"id":23,"constant":6.,"terms":[
+        {"id":24,"flow":"Electricity","coefficient":1.},
+        {"id":25,"flow":"Electricity","coefficient":3.}
+    ]}]}]}]});
+    std::fs::write(&source, serde_json::to_vec(&old).unwrap()).unwrap();
     let original = std::fs::read(&source).unwrap();
     let open = || open_project_file(&host, source.to_string_lossy().into_owned());
     let generic = crate::app::dispatch_desktop(
@@ -1928,7 +1925,6 @@ async fn check_protected_upgrade(original: String, expected_notice: &str) {
 async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
     use metatorio_runtime::{
         ScopeAction,
-        analysis::AnalysisScope,
         settings::{SettingField as _, fields},
     };
 
@@ -1959,14 +1955,14 @@ async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
     assert_eq!(untouched.projects.len(), 1);
     assert_eq!(untouched.projects[0].id, plain);
 
-    let universe = on_disk(&local).projects[0].universes().next().unwrap().id;
+    let universe = on_disk(&local).projects[0].factories().next().unwrap().id;
     file.state
         .runtime
         .lock()
         .unwrap()
         .dispatch(AppMessage::edit(
             project,
-            AnalysisScope::Universe(universe),
+            universe,
             ScopeAction::InheritSettings {
                 fields: vec![fields::QualityLimit::KEY],
             },
@@ -1979,7 +1975,7 @@ async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
     assert!(!inherited.origin.is_legacy());
     assert!(
         inherited.projects[0]
-            .universes()
+            .factories()
             .next()
             .unwrap()
             .overrides
@@ -1994,7 +1990,7 @@ async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
     assert!(!restored.origin.is_legacy());
     let scoped = &restored.projects[0];
     assert_eq!(scoped.settings.quality_limit.as_deref(), Some("rare"));
-    let universe = scoped.universes().next().unwrap();
+    let universe = scoped.factories().next().unwrap();
     let layer = &universe.overrides;
     assert!(layer.contains(fields::QualityLimit::KEY));
     assert_eq!(layer.value::<fields::QualityLimit>(), Some(&None));

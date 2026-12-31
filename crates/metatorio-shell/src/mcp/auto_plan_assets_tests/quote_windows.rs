@@ -66,7 +66,7 @@ fn fixture_with(kinds: usize, slots: usize) -> (MetatorioMcp, AnalysisRequest) {
             .unwrap();
     }
     let request = serde_json::from_value(json!({
-        "project":1,"scope":{"factory":2},"candidates":false,"query":"recipe-quotes"
+        "project":1,"scope":2,"candidates":false,"query":"recipe-quotes"
     }))
     .unwrap();
     (
@@ -231,7 +231,7 @@ async fn packed_candidates_keep_the_physical_order_but_charge_the_load_only_once
         assert!(!page.quotes);
         assert_eq!(page.recipes.len(), w.limit.min(w.total - offset));
         for (n, row) in page.recipes.into_iter().enumerate() {
-            assert_eq!(row.id.0 as usize, offset + n);
+            assert_eq!(row.id.0 as usize, 1 + offset + n);
             mass += row.amount;
             if row.amount > 0. {
                 used.push(row.modules.modules.len());
@@ -247,7 +247,7 @@ async fn continuation_refuses_eviction_another_scope_and_a_context_reload() {
     let (mcp, request) = fixture();
     let args = |id: usize, offset: usize, factory: usize| {
         let mut msg = json!({"run_id":id.to_string(),"request":request,"limit":1,"offset":offset});
-        msg["request"]["scope"]["factory"] = json!(factory);
+        msg["request"]["scope"] = json!(factory);
         Parameters(serde_json::from_value(msg).unwrap())
     };
     for i in 0..5 {

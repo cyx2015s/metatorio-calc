@@ -210,15 +210,12 @@ fn game_copy_returns_import_warnings_and_the_selection_for_the_saved_file() {
     assert_ne!(new["project"], old["project"]);
     assert_ne!(new["scope"], old["scope"]);
     assert_eq!(new["project"], projects[0]["id"]);
-    assert_eq!(
-        new["scope"]["factory"],
-        projects[0]["scopes"][0]["factory"]["id"]
-    );
+    assert_eq!(new["scope"], projects[0]["scopes"][0]["id"]);
     assert_eq!(
         projects[1]["inspection_settings"]["example.float@1"],
         "9007199254740993"
     );
-    let inputs = projects[1]["scopes"][0]["factory"]["external_inputs"]
+    let inputs = projects[1]["scopes"][0]["external_inputs"]
         .as_array()
         .unwrap();
     assert_eq!(inputs.len(), 1);
@@ -447,19 +444,30 @@ mod factorio {
     }
 
     #[test]
-    fn selection_and_data_are_forwarded_without_normalizing_duplicate_keys() {
-        for (selection, expected) in [(purchases::LOCAL, 14.), (purchases::ORBIT, 117.)] {
-            let reply = solve(selection, None).unwrap();
+    fn menu_choices_open_the_original_file_and_reject_ambiguous_addresses() {
+        let bundle = metatorio_bundle::BUNDLED.install().unwrap();
+        let menu = |text: &str| bundle.games().document_menu("factorio", text);
+        let choices = menu(purchases::ORDERS).unwrap();
+        assert_eq!(choices.len(), 2);
+        for (choice, expected) in choices.iter().zip([14., 117.]) {
+            let reply = solve(&choice.selection, None).unwrap();
             let status = &reply["result"]["result"]["status"];
             assert_eq!(status["status"], "solved", "{reply}");
             let cost = status["cost"].as_f64().unwrap();
             assert!((cost - expected).abs() < 1e-6, "{reply}");
         }
-        for bad in [
-            "{}",
-            r#"{"scope":{"factory":2},"scope":{"universe":5}}"#,
-            r#"[1,{"factory":2}]"#,
-        ] {
+        // The old lists can both contain #2. Neither #2 nor a freshly
+        // allocated replacement is a unique address in the original file.
+        let mut file: Value = serde_json::from_str(purchases::ORDERS).unwrap();
+        file["projects"][0]["universes"][0]["id"] = 2.into();
+        let duplicate = file.to_string();
+        assert!(menu(&duplicate).is_err());
+        assert!(solve(purchases::LOCAL, Some(&duplicate)).is_err());
+    }
+
+    #[test]
+    fn selection_is_forwarded_without_normalizing_duplicate_keys() {
+        for bad in ["{}", r#"{"scope":2,"scope":5}"#, "[1,2]"] {
             assert_eq!(solve(bad, None).unwrap_err()["code"], "game-error");
         }
     }
@@ -477,12 +485,12 @@ mod factorio {
         factories.push(other);
         let source = file.to_string();
         for (factory, cost) in [(u64::MAX - 1, 14.), (u64::MAX - 2, 18.)] {
-            let choice = serde_json::json!({"project": u64::MAX,"scope":{"factory":factory}});
+            let choice = serde_json::json!({"project": u64::MAX,"scope":factory});
             let reply = solve(&choice.to_string(), Some(&source)).unwrap();
             let game = &reply["result"];
             assert_eq!(game["scope"], game["result"]["scope"]);
             assert_eq!(game["project"], game["result"]["project"]);
-            assert!(game["scope"]["factory"].as_u64().unwrap() < 1 << 53);
+            assert!(game["scope"].as_u64().unwrap() < 1 << 53);
             assert!(
                 game["import_notices"]
                     .as_array()
@@ -502,8 +510,8 @@ fn equipment_review_connects_two_real_lines_without_changing_either_optimum() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../example/extensions/line-exchange"
     );
-    let local = r#"{"project":1,"scope":{"factory":2}}"#;
-    let orbital = r#"{"project":1,"scope":{"universe":7}}"#;
+    let local = r#"{"project":1,"scope":2}"#;
+    let orbital = r#"{"project":1,"scope":7}"#;
     let source = include_str!("../../../example/extensions/line-exchange/review.metatorio");
     let run = |command: &str, selection: &str, extra: &[&str], file: &str, disable: bool| {
         let mut args = vec![
@@ -527,7 +535,7 @@ fn equipment_review_connects_two_real_lines_without_changing_either_optimum() {
     let schema = run("game", local, &editor, source, false);
     let choices = &schema["result"]["properties"];
     let row = &choices["row"]["oneOf"][0]["const"];
-    let peer = "project/1/universe/7/row/8";
+    let peer = "project/1/factory/7/row/8";
     assert_eq!(row, "project/1/factory/2/row/3");
     assert!(
         choices["related"]["oneOf"]

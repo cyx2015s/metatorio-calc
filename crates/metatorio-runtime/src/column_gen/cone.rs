@@ -9,35 +9,23 @@
 use std::collections::VecDeque;
 
 use metatorio_core::dual_var::role as port;
-use metatorio_core::{Context, DualVar, LocatedDualVar};
+use metatorio_core::{DualVar, Resource};
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::BalanceModel;
 use metatorio_solver::{AIndexMap, AIndexSet, IndexKey};
 
-use super::pricing::{PricingGroup, pricing_group_io};
+use super::pricing::pricing_group_io;
 use super::{CargoRoutes, LocationPricing};
 use crate::solve::ExpandedVarId;
 use metatorio_core::Transport;
 
-pub(super) fn prune_single_factory_backward_cone(
-    problem: &mut BalanceModel<DualVar, ExpandedVarId>,
-    groups: &mut Vec<PricingGroup>,
-    ctx: &Context,
-) -> Option<AIndexSet<DualVar>> {
-    let supports = groups.iter().map(|group| pricing_group_io(group, ctx));
-    let (rows, mut keep) = prune(problem, supports, |_, _, _| false)?;
-    groups.retain(|_| keep.next().unwrap());
-    debug_assert!(keep.next().is_none());
-    Some(rows)
-}
-
 pub(super) fn prune_universe_backward_cone(
-    problem: &mut BalanceModel<LocatedDualVar, ExpandedVarId>,
+    problem: &mut BalanceModel<Resource, ExpandedVarId>,
     locations: &mut [LocationPricing],
     transport: &mut CargoRoutes,
     store: &PrototypeStore,
     lifts: &crate::solve::rockets::Lifts,
-) -> Option<AIndexSet<LocatedDualVar>> {
+) -> Option<AIndexSet<Resource>> {
     // Consuming a capacity target can require *any* item on that planet.
     if transport.costs.validate().is_err()
         || problem.target.iter().any(|t| {
@@ -51,7 +39,7 @@ pub(super) fn prune_universe_backward_cone(
     let supports = locations.iter().flat_map(|local| {
         let ctx = lifts.context(store, &local.game);
         local.groups.iter().map(move |group| {
-            let locate = move |v| LocatedDualVar::new(local.location.clone(), v);
+            let locate = move |v| Resource::from(v).at_default(local.location.as_ref());
             let (inputs, outputs) = pricing_group_io(group, &ctx);
             (
                 inputs.into_iter().map(locate).collect(),
@@ -73,13 +61,16 @@ pub(super) fn prune_universe_backward_cone(
         let Some(key) = transport.parcel(item) else {
             return true;
         };
-        for id in transport.incident(&row.location) {
+        let Some(site) = row.location.as_ref().filter(|_| row.dimensions.is_empty()) else {
+            return false;
+        };
+        for id in transport.incident(site) {
             let link = transport.link(id);
-            let incoming = link.direction(&row.location, true);
+            let incoming = link.direction(site, true);
             let supplier = transport.pending(incoming, id, key);
             if supplier {
                 let (from, _) = link.endpoints(incoming);
-                push(LocatedDualVar::new(from.clone(), row.flow.clone()));
+                push(Resource::new(from.clone(), row.flow.clone()));
             }
             // Retain the actual export if its destination is useful, or
             // it can consume a targeted material at its origin.
@@ -90,12 +81,9 @@ pub(super) fn prune_universe_backward_cone(
             };
             if uses_export {
                 exports.entry(id).or_default().insert(key);
-                push(LocatedDualVar::new(
-                    link.ground.clone(),
-                    DualVar::rocket_weight(),
-                ));
+                push(Resource::new(link.ground.clone(), DualVar::rocket_weight()));
                 if let Some(class) = transport.freight_class(key) {
-                    push(LocatedDualVar::new(
+                    push(Resource::new(
                         link.ground.clone(),
                         crate::solve::rockets::freight(class),
                     ));

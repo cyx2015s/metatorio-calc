@@ -9,9 +9,9 @@ pub type Flow = metatorio_sparse::Sparse<DualVar>;
 
 /// 展开出的单个变量：变量 + 其流系数（1 单位运行量的消耗/产出）。
 #[derive(Debug, Clone, PartialEq)]
-pub struct ExpandedVariable<C> {
+pub struct ExpandedVariable<C, K: Eq + std::hash::Hash = DualVar> {
     pub config: C,
-    pub flow: Flow,
+    pub flow: metatorio_sparse::Sparse<K>,
     /// 每秒真实物品吞吐，按输入与输出分别计数，含净值为零的返还物。
     pub items_per_second: f64,
     /// 该变量的单位成本（LP 目标系数）。不同物品转换流可有不同代价

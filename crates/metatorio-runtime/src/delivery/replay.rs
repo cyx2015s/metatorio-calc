@@ -81,11 +81,10 @@ pub(super) fn check<D, K: FlowKey>(
         }
     }
     for (key, port) in settlement.ports() {
-        compare(
-            key,
-            totals.remove(key).unwrap_or_default(),
-            port.solved.unwrap_or_default(),
-        )?;
+        let total = totals.remove(key).unwrap_or_default();
+        let gross = total.gross;
+        compare(key, total, port.solved.unwrap_or_default())?;
+        crate::boundary::check_balance(key, port, gross)?;
     }
     // A same-device return may never have entered the net balance.
     for (key, total) in totals {

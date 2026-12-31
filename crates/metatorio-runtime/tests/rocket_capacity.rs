@@ -52,7 +52,7 @@ fn check(status: &SolveStatus, expected: Option<f64>) {
 }
 
 fn delivered(rt: &Runtime) -> ScopedSolution {
-    let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
+    let snapshot = rt.solve_snapshot_inputs(P, U).unwrap();
     let result = snapshot.solve().unwrap();
     if matches!(result.status, SolveStatus::Solved { .. }) {
         snapshot.delivery(&result).unwrap();
@@ -115,11 +115,11 @@ fn permissive_sources_check_declared_supply_on_the_public_row_before_classifying
     let data = catalog(true);
     let run = |p| delivered(&runtime(&data, p));
     let mut p = heavy();
-    p.universes_mut().next().unwrap().strict_source = false;
+    p.factories_mut().last().unwrap().strict_source = false;
     // Even one enabled small silo closes the public weight balance. Missing
     // large lift must not open a second, implicit supply on a private row.
     check(&run(p.clone()).status, None);
-    p.universes_mut().next().unwrap().mechanics[1].enabled = false;
+    p.factories_mut().last().unwrap().mechanics[1].enabled = false;
     let open = run(p);
     check(&open.status, Some(3.));
     weight_boundary(&open, BoundaryRole::OpenInput, -1500.);
@@ -150,8 +150,8 @@ fn continuous_weight_charges_the_eligible_silo_and_counts_only_true_outside_supp
     ship(&mut p, HOME, "light", 1.);
     check(&run(p).status, Some(32. + 16. / 4. + 1.));
     let mut p = heavy();
-    p.universes_mut()
-        .next()
+    p.factories_mut()
+        .last()
         .unwrap()
         .external_inputs
         .push(supply(21, at(HOME, DualVar::rocket_weight()), 0.01));
@@ -177,11 +177,11 @@ fn continuous_weight_charges_the_eligible_silo_and_counts_only_true_outside_supp
 fn signed_public_targets_charge_only_the_net_unassigned_lift() {
     for (amount, rocket_cost) in [(500., 12. + 2.), (0., 12.), (-500., 8.)] {
         let mut p = heavy();
-        let u = p.universes_mut().next().unwrap();
+        let u = p.factories_mut().last().unwrap();
         u.mechanics.push(row(20, on(HOME, parts("large"))));
         u.targets.push(FlowTarget {
             id: TargetId(21),
-            flow: at(HOME, DualVar::rocket_weight()),
+            flow: at(HOME, DualVar::rocket_weight()).into(),
             amount,
         });
         // Positive: 1500 g of heavy lift plus 500 g of public small lift.
@@ -195,7 +195,7 @@ fn signed_public_targets_charge_only_the_net_unassigned_lift() {
             .transfers
             .iter()
             .filter(|t| {
-                t.to.is::<port::RocketWeightCapacity>() && t.to_channel == FlowChannel::Outlet
+                t.to.flow.is::<port::RocketWeightCapacity>() && t.to_channel == FlowChannel::Outlet
             })
             .map(|t| t.amount)
             .sum();
@@ -217,7 +217,7 @@ fn mixed_expression_does_not_exchange_physical_surplus_for_abstract_lift() {
             (true, -500., 5., 8.),
         ] {
             let mut p = heavy();
-            let u = p.universes_mut().next().unwrap();
+            let u = p.factories_mut().last().unwrap();
             u.strict_sink = strict;
             if large {
                 u.mechanics.push(row(20, on(HOME, parts("large"))));
@@ -230,12 +230,12 @@ fn mixed_expression_does_not_exchange_physical_surplus_for_abstract_lift() {
                 terms: vec![
                     TargetTerm {
                         id: TargetTermId(23),
-                        flow: at(HOME, DualVar::rocket_weight()),
+                        flow: at(HOME, DualVar::rocket_weight()).into(),
                         coefficient: 1.,
                     },
                     TargetTerm {
                         id: TargetTermId(24),
-                        flow: y,
+                        flow: y.into(),
                         coefficient: 500.,
                     },
                 ],
@@ -255,7 +255,7 @@ fn opposite_shortfalls_on_two_planets_cannot_trade_eligibility() {
     data["planet"]["distant"] = json!({"surface_properties":{"pressure":1000}});
     let mut p = heavy();
     ship(&mut p, "distant", "light", 3.);
-    let u = p.universes_mut().next().unwrap();
+    let u = p.factories_mut().last().unwrap();
     u.external_inputs
         .push(supply(20, at("distant", item("plate")), 1.));
     u.mechanics.push(row(21, on("distant", parts("large"))));
@@ -294,10 +294,7 @@ fn delayed_silo_loadouts_and_freight_agree_with_full_physics_and_replay() {
             // the fully accelerated one. At its own lift price both sockets
             // must be filled: eight plates, four machines and one launch.
             let expected = 8. + 4. + 16.;
-            for scope in [
-                analysis::AnalysisScope::Factory(F),
-                analysis::AnalysisScope::Universe(U),
-            ] {
+            for scope in [F, U] {
                 let solution = rt.auto_plan(P, scope).unwrap();
                 plan(&solution.report, expected);
                 check(&solution.status, Some(expected));
@@ -305,7 +302,7 @@ fn delayed_silo_loadouts_and_freight_agree_with_full_physics_and_replay() {
             both(&rt, Some(expected));
         }
         let mut p = heavy();
-        p.universes_mut().next().unwrap().mechanics.clear();
+        p.factories_mut().last().unwrap().mechanics.clear();
         let mut rt = runtime(&catalog(true), p);
         mode.install(&mut rt);
         let u = rt.auto_plan(P, U).unwrap();
@@ -348,7 +345,7 @@ fn stock_space_age_silo_lifts_a_reactor_but_cannot_split_an_atomic_bomb() {
     for name in ["nuclear-reactor", "atomic-bomb"] {
         let mut p = order();
         ship(&mut p, HOME, name, 1.);
-        let u = p.universes_mut().next().unwrap();
+        let u = p.factories_mut().last().unwrap();
         u.mechanics.push(row(10, on(HOME, parts("rocket-silo"))));
         for (i, flow) in [
             item("rocket-fuel"),
@@ -375,7 +372,7 @@ fn stock_space_age_silo_lifts_a_reactor_but_cannot_split_an_atomic_bomb() {
 #[cfg(feature = "highs")]
 #[test]
 fn a_single_grade_matches_the_routed_model_including_disabled_oversize_and_quotes() {
-    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult, AnalysisScope};
+    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
     use planner::PlanMode;
     let mut single = catalog(true);
     single["rocket-silo"]
@@ -391,13 +388,13 @@ fn a_single_grade_matches_the_routed_model_including_disabled_oversize_and_quote
         for strict_sink in [false, true] {
             let mut doc = local([parts("small"), launch("small")]);
             ship(&mut doc, HOME, "light", 2.);
-            doc.universes_mut().next().unwrap().strict_sink = strict_sink;
+            doc.factories_mut().last().unwrap().strict_sink = strict_sink;
             // Four 500g batches and 1000g of export, six plates, six
             // machines, four launches and 1 kg of freight.
             let expected = Some(6. * 2. + 4. * 16. + 2.);
             let rt = runtime(data, doc.clone());
             check(&delivered(&rt).status, expected);
-            let snapshot = rt.analysis_snapshot(P, AnalysisScope::Universe(U)).unwrap();
+            let snapshot = rt.analysis_snapshot(P, U).unwrap();
             let AnalysisResult::RecipeLoss(prices) = snapshot
                 .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
                 .unwrap()
@@ -415,7 +412,7 @@ fn a_single_grade_matches_the_routed_model_including_disabled_oversize_and_quote
                 check(&plan.status, expected);
                 check(&delivered(&rt).status, expected);
                 let mut bad = heavy();
-                bad.universes_mut().next().unwrap().strict_sink = strict_sink;
+                bad.factories_mut().last().unwrap().strict_sink = strict_sink;
                 let mut rt = runtime(data, bad);
                 mode.install(&mut rt);
                 let failure = delivered(&rt);

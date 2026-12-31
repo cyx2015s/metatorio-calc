@@ -245,6 +245,14 @@ impl Slot {
             qualities: store.quality_order().to_vec(),
             names: auxiliary_names(locale),
             entries: catalog_index_from_store(store, locale),
+            logistics_sites: metatorio_core::Processes::active(store)
+                .sites()
+                .cloned()
+                .collect(),
+            dimensions: metatorio_core::Processes::active(store)
+                .dimensions()
+                .cloned()
+                .collect(),
         }
     }
 }

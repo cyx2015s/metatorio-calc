@@ -2,8 +2,7 @@
 //! when deciding whether a row or one ordered flow table is sufficient.
 use super::{HistoryStatus, RuntimeState, history::Delta};
 use crate::{
-    ExternalInput, FlowTarget, ProjectId,
-    analysis::AnalysisScope,
+    ExternalInput, FactoryId, FlowTarget, ProjectId,
     editor::{EditorDocument, ExpressionRow, ProductionRow, SiteRow},
     id::{ExternalInputId, TargetExpressionId, TargetId, TargetTermId},
 };
@@ -35,7 +34,7 @@ pub struct DocumentSync {
     /// Effective lower bounds that exceed the saved quality ceiling.
     /// A sibling can raise an inherited limit without editing the table.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub implicit_quality: Vec<(ProjectId, AnalysisScope, usize)>,
+    pub implicit_quality: Vec<(ProjectId, FactoryId, usize)>,
     /// Complete numerical input versions pinned with the published World.
     pub solve_generations: super::SolveGenerations,
     pub update: DocumentUpdate,
@@ -98,20 +97,20 @@ pub enum DocumentUpdate {
     Scalar {
         base: u64,
         project: ProjectId,
-        scope: AnalysisScope,
+        scope: FactoryId,
         cell: DocumentCell,
         value: f64,
     },
     Table {
         base: u64,
         project: ProjectId,
-        scope: AnalysisScope,
+        scope: FactoryId,
         table: DocumentTable,
     },
     Row {
         base: u64,
         project: ProjectId,
-        scope: AnalysisScope,
+        scope: FactoryId,
         index: usize,
         entry: ProductionRow,
     },

@@ -82,9 +82,9 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
     // Supply the wire defaults omitted by this minimal on-disk project.
     const project = window.__layoutDocument.projects[0];
     const {factories:[f], ...p} = doc.projects[0];
-    const factory = {...project.scopes[0], ...f, id:{factory:f.id}, settings:{planet:null, surface:null},
+    const factory = {...project.scopes[0], ...f, id:f.id, settings:{planet:null, surface:null},
       mechanics:f.mechanics.map(m => ({...m, mechanic:{modules:{modules:[],beacons:[]}, fuel:null, ...m.mechanic}}))};
-    const sibling = {...factory, id:{factory:33}, name:'另一工厂', targets:[], mechanics:[], external_inputs:[]};
+    const sibling = {...factory, id:33, name:'另一工厂', targets:[], mechanics:[], external_inputs:[]};
     Object.assign(project, p, {settings:{...project.settings, ...p.settings}, scopes:[factory, sibling]});
     const state = window.exchangeFixture = {
       revision:11, generation:9, game:7, sibling:5, calls:[], canceled:[], parsed:[], dispatches:[], solves:[],
@@ -99,7 +99,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
       if (cmd === 'sync_document') return {
         ...await base(cmd,a), session:'exchange-ui', revision:state.revision,
         context_generations:[[1,state.game]],
-        solve_generations:[[1,{factory:2},state.generation],[1,{factory:33},state.sibling]],
+        solve_generations:[[1,2,state.generation],[1,33,state.sibling]],
       };
       if (cmd === 'dispatch') state.dispatches.push(structuredClone(a));
       if (cmd === 'solve_scope') {
@@ -147,7 +147,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
   };
   const last = () => page.evaluate(() => window.exchangeFixture.calls.at(-1));
   const solves = () => page.evaluate(() => window.exchangeFixture.solves);
-  const recompute = factory => ({project:1, target:{factory}});
+  const recompute = factory => ({project:1, target:factory});
   const hold = async () => {
     await page.evaluate(() => { Object.assign(window.exchangeFixture, {hold:true, release:null}); });
     await start.click();
@@ -306,10 +306,10 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
     // The game replacement cleared both caches. Only explicit selections
     // may trigger restoreSolveForSelection, once per selected factory.
     assert.deepEqual(await solves(), []);
-    await page.evaluate(() => window.exchangeFixture.runtime.selectScope({project:1,target:{factory:33}}));
+    await page.evaluate(() => window.exchangeFixture.runtime.selectScope({project:1,target:33}));
     await summary.filter({hasText:'另一工厂'}).waitFor();
     assert.deepEqual(await solves(), [recompute(33)]);
-    await page.evaluate(() => window.exchangeFixture.runtime.selectScope({project:1,target:{factory:2}}));
+    await page.evaluate(() => window.exchangeFixture.runtime.selectScope({project:1,target:2}));
     assert.deepEqual(await solves(), [recompute(33), recompute(2)]);
     await releaseCanceled(oldFactory);
     assert.ok(await start.isDisabled());

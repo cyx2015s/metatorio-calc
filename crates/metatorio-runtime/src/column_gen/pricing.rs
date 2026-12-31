@@ -154,72 +154,6 @@ impl PricingGroup<'_> {
         }
     }
 
-    /// Only a one-sided local electricity rate can absorb the shadow
-    /// price of gross draw into the per-watt price. Scalable recipes use
-    /// -fixed_watts + operating_rate * (1 + consumption), with a nonnegative
-    /// multiplier. Other families already record all signs in prepare_support.
-    pub(super) fn electricity_is_load(&self) -> bool {
-        match &self.kernel {
-            PricingKernel::Scalable(recipe, _) => {
-                recipe.fixed_watts.is_finite()
-                    && recipe.fixed_watts >= 0.
-                    && recipe.energy.iter().all(|(k, rate)| {
-                        !k.is::<port::Electricity>() || *rate <= 0. && rate.is_finite()
-                    })
-            }
-            PricingKernel::Expanded(support, _) | PricingKernel::Frozen(support, _) => {
-                !support.outputs.contains(&*ELECTRICITY)
-            }
-        }
-    }
-
-    /// A single local price is exact for both signs only if their slopes
-    /// agree. Otherwise the complete pending family must certify one side.
-    /// Pollution from a scalable recipe is the signed operating term times
-    /// nonnegative consumption and pollution multipliers. Expanded families
-    /// have already recorded both directions over every physical loadout.
-    pub(super) fn meter_slope(
-        &self,
-        key: &DualVar,
-        [input, output]: [f64; 2],
-    ) -> Result<Option<f64>, String> {
-        if input == output {
-            return Ok(Some(input));
-        }
-        if key.is::<port::Electricity>() {
-            if self.electricity_is_load() {
-                return Ok(Some(input));
-            }
-            return Err(format!(
-                "{} 的延迟列无法确认用电方向，需要完整候选模型",
-                self.machine().id
-            ));
-        }
-        if !key.is::<port::Pollution>() {
-            return Err(format!("延迟列无法为 {key:?} 计价，需要完整候选模型"));
-        }
-        let directions = match &self.kernel {
-            PricingKernel::Scalable(recipe, _) => {
-                let Some((_, rate)) = recipe.energy.iter().find(|(k, _)| k == key) else {
-                    return Ok(None);
-                };
-                (*rate < 0., *rate > 0.)
-            }
-            PricingKernel::Expanded(support, _) | PricingKernel::Frozen(support, _) => {
-                (support.inputs.contains(key), support.outputs.contains(key))
-            }
-        };
-        match directions {
-            (false, false) => Ok(None),
-            (true, false) => Ok(Some(input)),
-            (false, true) => Ok(Some(output)),
-            (true, true) => Err(format!(
-                "{} 的 {key:?} 可正可负，分向计量需要完整候选模型",
-                self.machine().id
-            )),
-        }
-    }
-
     pub(super) fn materialize(&self, combo_idx: usize) -> LocalActivity {
         self.materialize_choice(combo_idx, None)
     }
@@ -695,8 +629,10 @@ pub(super) fn enumerate_cached<'s>(
     )?;
 
     let before = seeds.len();
+    if !environment.logistics_only() {
+        local.add_converters(ctx, &mut seeds);
+    }
     coverage.merge(environment.fixed_search);
-    local.add_converters(ctx, &mut seeds);
     raw_full_candidates = raw_full_candidates.saturating_add(seeds.len() - before);
     total_unique_candidates = total_unique_candidates.saturating_add(seeds.len() - before);
     Ok(SeedSet {
@@ -723,10 +659,41 @@ fn separate_item_flows(inputs: &[(DualVar, f64)], outputs: &[RecipeItemOut]) -> 
 // Capture cancellation on the initiating thread. Rayon workers have their
 // own thread-local scopes and must never interpret a partial scan as optimal.
 use super::limits::Objective;
+/// Dual price per *signed* physical rate. Ordinary balance rows give the
+/// same price in both directions. Net input/output limits need not do so.
+/// Apply exactly one side, after cancellation at this inventory address.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PortPrice {
+    pub input: f64,
+    pub output: f64,
+}
+
+impl PortPrice {
+    pub(super) fn balance(value: f64) -> Self {
+        Self {
+            input: value,
+            output: value,
+        }
+    }
+    #[inline]
+    pub fn at(self, rate: f64) -> f64 {
+        if rate < 0. { self.input } else { self.output }
+    }
+}
+pub(super) type Bids = AIndexMap<DualVar, PortPrice>;
+
+#[cfg(test)]
+fn unmetered(duals: &AIndexMap<DualVar, f64>) -> Bids {
+    duals
+        .iter()
+        .map(|(key, &v)| (key.clone(), PortPrice::balance(v)))
+        .collect()
+}
+
 struct Prices<'a> {
     ctx: &'a Context<'a>,
     costs: &'a crate::document::OrbitalTransportCosts,
-    duals: &'a AIndexMap<DualVar, f64>,
+    duals: &'a Bids,
     objective: Objective,
     cancellation: Option<control::CancellationToken>,
 }
@@ -735,7 +702,7 @@ impl<'a> Prices<'a> {
     fn new(
         ctx: &'a Context<'a>,
         costs: &'a crate::document::OrbitalTransportCosts,
-        duals: &'a AIndexMap<DualVar, f64>,
+        duals: &'a Bids,
         objective: Objective,
     ) -> Self {
         Self {
@@ -798,11 +765,12 @@ fn scan_recipe_prices(
     mut consider: impl FnMut(usize, f64, f64, f64),
 ) {
     let ctx = prices.ctx;
-    let pi = |key: &DualVar| prices.duals.get(key).copied().unwrap_or(0.);
+    let price = |key: &DualVar| prices.duals.get(key).copied().unwrap_or_default();
+    let received = |k: &DualVar| price(k).output;
     let mut power = Dot::default();
     let mut emissions = Dot::default();
     for (var, rate) in &fast.energy {
-        let term = -pi(var) * rate;
+        let term = -price(var).at(*rate) * rate;
         if var.is::<port::Pollution>() {
             emissions.add(term);
         } else {
@@ -813,11 +781,11 @@ fn scan_recipe_prices(
     let mut fixed = Dot::default();
     fixed.add(prices.objective.factor * fast.fixed_cost);
     fixed.add(adjustment);
-    fixed.add(pi(&HEAT) * fast.heating_watts);
-    fixed.add(pi(&ELECTRICITY) * fast.fixed_watts);
+    fixed.add(price(&HEAT).input * fast.heating_watts);
+    fixed.add(price(&ELECTRICITY).input * fast.fixed_watts);
     let mut inputs = Dot::default();
     for (var, amt) in &fast.ingredients {
-        inputs.add(pi(var) * amt);
+        inputs.add(price(var).input * amt);
         if var.is::<port::Item>() {
             inputs.add(item_penalty * amt);
         }
@@ -826,7 +794,7 @@ fn scan_recipe_prices(
     let mut base_out = Dot::default();
     let mut prod_out = Dot::default();
     for (var, base, prod) in &fast.fixed_quality_outputs {
-        let price = pi(var);
+        let price = received(var);
         base_out.add(price * base);
         prod_out.add(price * prod);
     }
@@ -852,7 +820,7 @@ fn scan_recipe_prices(
         && fast
             .item_outputs
             .iter()
-            .all(|out| out.dual_vars.iter().all(|v| pi(v) == 0.))
+            .all(|out| out.dual_vars.iter().all(|v| received(v) == 0.))
     {
         return;
     }
@@ -862,7 +830,7 @@ fn scan_recipe_prices(
         .item_outputs
         .iter()
         .map(|out| {
-            let table: Vec<_> = out.dual_vars.iter().map(pi).collect();
+            let table: Vec<_> = out.dual_vars.iter().map(received).collect();
             (out, table)
         })
         .collect();
@@ -1059,7 +1027,7 @@ fn price_net<'a>(
     let mut abs_dot = 0.0;
     for (k, v) in flow {
         if let Some(&pi) = prices.duals.get(k) {
-            let term = pi * v;
+            let term = pi.at(v) * v;
             reduced.add(-term);
             abs_dot += term.abs();
         }
@@ -1177,7 +1145,7 @@ pub(super) fn price_all_groups(
         groups,
         ctx,
         costs,
-        duals,
+        &unmetered(duals),
         Objective::uncapped(phase1_zero_cost),
         adjustments,
     )

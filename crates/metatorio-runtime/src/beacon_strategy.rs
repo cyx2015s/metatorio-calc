@@ -126,7 +126,7 @@ mod tests {
             "assembling-machine": {
                 "press": {"tile_width": 2, "tile_height": 6,
                     "collision_box": [[-1.2,-1.2],[1.2,1.2]]},
-                "oil-refinery": {"crafting_speed": 1}
+                "oil-refinery": {"crafting_speed": 1, "allowed_effects":["speed"]}
             },
             "beacon": {"tower": {"tile_width": 3, "tile_height": 3, "supply_area_distance": 3}}
         }))

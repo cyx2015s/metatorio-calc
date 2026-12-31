@@ -2,10 +2,9 @@
 use crate::project::Scope;
 #[cfg(test)]
 use metatorio_core::{DualVar, IdWithQuality};
-pub(crate) use metatorio_runtime::factorio::labels::{flow as label, unit};
+pub(crate) use metatorio_runtime::factorio::labels::{flow as label, resource, unit};
 use metatorio_runtime::{
     MechanicId, ScopedSolution, SolveStatus,
-    factorio::labels::resource,
     solve::{SolveDiagnostics, WorkspaceId},
 };
 use std::collections::HashMap;
@@ -164,7 +163,7 @@ mod tests {
     use super::*;
     use metatorio_core::Location;
     use metatorio_runtime::{
-        FactoryId, ProjectId, Runtime, SolveResult, UniverseId,
+        FactoryId, ProjectId, Runtime, SolveResult,
         analysis::{Resource, SupplyUsage},
     };
 
@@ -202,7 +201,7 @@ mod tests {
     fn purchases_without_mechanisms_are_visible() {
         let result = SolveResult {
             project: ProjectId(1),
-            scope: FactoryId(2).into(),
+            scope: FactoryId(2),
             revision: 1,
             status: SolveStatus::Solved {
                 cost: 3.,
@@ -211,10 +210,7 @@ mod tests {
             },
             report: SolveDiagnostics {
                 supplies: vec![SupplyUsage {
-                    resource: Resource {
-                        location: None,
-                        flow: DualVar::item(IdWithQuality::new("A", "normal")),
-                    },
+                    resource: Resource::from(DualVar::item(IdWithQuality::new("A", "normal"))),
                     amount: 3.,
                     cost: 3.,
                 }],
@@ -232,7 +228,7 @@ mod tests {
     fn located_transactions_preserve_free_supply_and_tiny_sales() {
         let result = SolveResult {
             project: ProjectId(1),
-            scope: UniverseId(2).into(),
+            scope: FactoryId(2),
             revision: 1,
             status: SolveStatus::Solved {
                 cost: -2.,
@@ -241,18 +237,15 @@ mod tests {
             },
             report: SolveDiagnostics {
                 supplies: vec![SupplyUsage {
-                    resource: Resource {
-                        location: Some(Location::planet("fulgora")),
-                        flow: DualVar::electricity(),
-                    },
+                    resource: Resource::new(Location::planet("fulgora"), DualVar::electricity()),
                     amount: 900.,
                     cost: 0.,
                 }],
                 disposals: vec![SupplyUsage {
-                    resource: Resource {
-                        location: Some(Location::planet("nauvis")),
-                        flow: DualVar::item(IdWithQuality::new("A", "rare")),
-                    },
+                    resource: Resource::new(
+                        Location::planet("nauvis"),
+                        DualVar::item(IdWithQuality::new("A", "rare")),
+                    ),
                     amount: 1e-20,
                     cost: -2.,
                 }],

@@ -111,6 +111,9 @@ impl<'a> MeasuredGrades<'a> {
     pub(crate) fn locations(&self) -> impl Iterator<Item = &'a Location> + '_ {
         self.0.keys().filter_map(|k| *k)
     }
+    pub(crate) fn includes_local(&self) -> bool {
+        self.0.contains_key(&None)
+    }
     pub(crate) fn saved(limits: &'a [Budget]) -> Self {
         Self::new(limits.iter().map(|b| &b.metric))
     }
@@ -125,6 +128,10 @@ impl<'a> MeasuredGrades<'a> {
                 continue;
             };
             for term in &definition.terms {
+                flows.0.entry(term.location.as_ref()).or_default();
+                if !term.dimensions.is_empty() {
+                    continue;
+                }
                 let key = match &term.measure {
                     Measure::NetInput(key) if key.is::<port::HeatAt>() => key,
                     Measure::NetInput(key) | Measure::NetOutput(key)
@@ -151,11 +158,31 @@ impl<'a> MeasuredGrades<'a> {
 /// document for optimistic edit guards, history and serialization.
 #[derive(PartialEq, Eq, Hash)]
 pub(super) enum Meter<'a> {
-    Purchase((Option<&'a Location>, &'a DualVar)),
+    Purchase(
+        (
+            Option<&'a Location>,
+            &'a DualVar,
+            &'a metatorio_core::dimensions::Dimensions,
+        ),
+    ),
     Other(&'a Indicator),
 }
 
 impl Indicator {
+    pub(crate) fn bind_default(&mut self, home: &Location) {
+        match self {
+            Self::Supply(r) => {
+                r.location.get_or_insert_with(|| home.clone());
+            }
+            Self::Linear(linear) => {
+                for t in &mut linear.terms {
+                    t.location.get_or_insert_with(|| home.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn meter(&self) -> Meter<'_> {
         match self {
             Self::Supply(resource) => Meter::Purchase(resource.supply_key()),
@@ -212,11 +239,11 @@ impl Indicator {
                             .keys()
                             .map(|k| {
                                 let p = book.read(k);
-                                (p.location, p.flow.supply_key().1)
+                                (p.location, p.flow.supply_key().1, p.dimensions)
                             })
                             .collect::<HashSet<_>>()
                     });
-                    if !sources.contains(&(term.location.as_ref(), flow)) {
+                    if !sources.contains(&(term.location.as_ref(), flow, &term.dimensions)) {
                         return Err(RuntimeError::InvalidValue(format!(
                             "指标 {} 所选流没有外部供给列：{:?} {flow:?}",
                             definition.id, term.location
@@ -232,17 +259,12 @@ impl Indicator {
 impl Budget {
     // Preserve finite legacy drafts. A linear definition, on the other hand,
     // has always required structural and scope checks at the file boundary.
-    pub(crate) fn validate_persisted(budgets: &[Self], located: bool) -> Result<(), RuntimeError> {
+    pub(crate) fn validate_persisted(budgets: &[Self]) -> Result<(), RuntimeError> {
         if budgets
             .iter()
             .any(|b| matches!(b.metric, Indicator::Linear(_)))
         {
             Self::validate_all(budgets)?;
-            for budget in budgets {
-                if let Indicator::Linear(metric) = &budget.metric {
-                    metric.validate_scope(located)?;
-                }
-            }
             return Ok(());
         }
         for (i, budget) in budgets.iter().enumerate() {
@@ -396,30 +418,54 @@ impl<'a> Evaluator<'a> {
                     .into()
                     .and_then(Candidate::activity)
                     .map(|(m, loc)| (m.references(), loc)),
-                spec.coefficients.iter().map(|(k, &v)| {
-                    let p = book.read(k);
-                    (p.location, p.flow, v)
-                }),
+                spec.coefficients.iter().map(|(k, &v)| (book.read(k), v)),
             ),
         }
     }
 
-    /// A complete physical rate measured without allocating a located
-    /// column. Preserve both the display conversion and accumulation order.
+    /// Internal transfers (cooling, combustion, compatible fuels) cannot
+    /// satisfy a budget on actual production or draw. A combustion edge may
+    /// still own emissions that were explicitly split away from the burner.
+    pub(crate) fn conversion<K: IndexKey>(
+        &self,
+        book: &impl Lookup<K>,
+        spec: &metatorio_production::FlowSpec<K>,
+    ) -> Result<f64, RuntimeError> {
+        if matches!(self.kind, Indicator::Pollution(_) | Indicator::Linear(_))
+            && spec
+                .coefficients
+                .keys()
+                .any(|k| book.read(k).flow.internal())
+        {
+            let emissions = spec
+                .coefficients
+                .iter()
+                .filter(|(k, _)| book.read(k).flow.is::<port::Pollution>())
+                .map(|(k, &rate)| (book.read(k), rate));
+            return self.measured_rate(None, emissions);
+        }
+        Ok(0.)
+    }
+
+    /// Measure the port after aggregation at its complete address.
     pub(crate) fn measured_rate<'f>(
         &self,
         local: Option<(MechanicRefs<'_>, Option<&Location>)>,
-        flows: impl Iterator<Item = (Option<&'f Location>, &'f DualVar, f64)>,
+        flows: impl Iterator<Item = (crate::solve::stocks::Port<'f>, f64)>,
     ) -> Result<f64, RuntimeError> {
         use Indicator::*;
         Ok(match self.kind {
             Power => flows
-                .filter(|(_, k, v)| k.is::<port::Electricity>() && *v < 0.)
-                .map(|(_, _, v)| -v / WATTS_PER_MW)
+                .filter(|(p, v)| p.flow.is::<port::Electricity>() && *v < 0.)
+                .map(|(_, v)| -v / WATTS_PER_MW)
                 .sum(),
             Pollution(name) => flows
-                .filter(|(_, k, _)| k.get::<port::Pollution>().is_some_and(|p| p.name == *name))
-                .map(|(_, _, v)| v)
+                .filter(|(p, _)| {
+                    p.flow
+                        .get::<port::Pollution>()
+                        .is_some_and(|p| p.name == *name)
+                })
+                .map(|(_, v)| v)
                 .sum(),
             Machines | Machine(_) => {
                 local.map_or(0., |(fields, site)| self.equipment(site, fields))
@@ -433,38 +479,43 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    /// Only meter rates for which every delayed activity can prove a
-    /// common price at each site. Cargo and auxiliary conversions do not
-    /// carry these resources. Retain physical columns for other selectors.
+    /// Price a net input and net output independently. The compact local
+    /// and parcel kernels post unqualified inventory only. Finite addressed
+    /// columns are quoted on their full keys and original coefficients.
     #[cfg(feature = "highs")]
-    pub(crate) fn meter_keys(&self) -> Result<Vec<DualVar>, &'static str> {
-        use Indicator::*;
-        Ok(match self.kind {
-            Cost | ExternalCost | Supply(_) | Machines | Machine(_) => vec![],
-            Pollution(name) => vec![DualVar::pollution(name.clone())],
-            Power => vec![DualVar::electricity()],
-            Linear(metric) => {
-                let mut keys = metatorio_solver::AIndexSet::default();
+    pub(crate) fn visit_rates<'s>(
+        &self,
+        sites: impl Iterator<Item = Option<&'s Location>>,
+        mut emit: impl FnMut(Option<&Location>, &DualVar, [f64; 2]),
+    ) {
+        match self.kind {
+            Indicator::Power => {
+                let flow = DualVar::electricity();
+                for site in sites {
+                    emit(site, &flow, [-1. / WATTS_PER_MW, 0.]);
+                }
+            }
+            Indicator::Pollution(name) => {
+                let flow = DualVar::pollution(name.clone());
+                for site in sites {
+                    emit(site, &flow, [1., 1.]);
+                }
+            }
+            Indicator::Linear(metric) => {
+                let weights = self.weights.as_ref().unwrap();
                 for term in &metric.terms {
+                    if !term.dimensions.is_empty() {
+                        continue;
+                    }
                     if let Measure::NetInput(key) | Measure::NetOutput(key) = &term.measure {
-                        if !key.is::<port::Electricity>() && !key.is::<port::Pollution>() {
-                            return Err("自定义预算含依赖具体生产流的项，需要完整候选模型");
+                        let site = term.location.as_ref();
+                        if let Some(pair) = weights.slopes(site, key) {
+                            emit(site, key, pair);
                         }
-                        keys.insert(key);
                     }
                 }
-                keys.into_iter().cloned().collect()
             }
-        })
-    }
-
-    #[cfg(feature = "highs")]
-    pub(crate) fn slopes(&self, location: Option<&Location>, key: &DualVar) -> Option<[f64; 2]> {
-        match self.kind {
-            Indicator::Power => Some([-1. / WATTS_PER_MW, 0.]),
-            Indicator::Linear(_) => self.weights.as_ref().unwrap().slopes(location, key),
-            Indicator::Pollution(_) => Some([1., 1.]),
-            _ => None,
+            _ => {}
         }
     }
 
@@ -600,28 +651,7 @@ fn project_metric<'a, K: IndexKey, C: IndexKey>(
                 // column, in contrast, has physical flows but no machine.
                 Some(key) => match key.mechanic() {
                     Some(id) => Some(origin(id)?),
-                    None => {
-                        // The physical energy has already been charged on
-                        // the burner and the item converter. Only their
-                        // allocated emissions belong to this metric.
-                        if matches!(kind, Indicator::Pollution(_) | Indicator::Linear(_))
-                            && spec
-                                .coefficients
-                                .keys()
-                                .any(|k| book.read(k).flow.internal())
-                        {
-                            let emissions = spec
-                                .coefficients
-                                .iter()
-                                .filter(|(k, _)| book.read(k).flow.is::<port::Pollution>())
-                                .map(|(k, &v)| {
-                                    let p = book.read(k);
-                                    (p.location, p.flow, v)
-                                });
-                            return evaluator.measured_rate(None, emissions);
-                        }
-                        return Ok(0.);
-                    }
+                    None => return evaluator.conversion(book, spec),
                 },
                 None => None,
             };

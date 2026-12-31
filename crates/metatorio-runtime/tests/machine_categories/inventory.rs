@@ -66,7 +66,7 @@ fn completed_crafts() {
 #[cfg(feature = "highs")]
 fn buying_two_batches_cannot_substitute_for_a_missing_slot() {
     use super::planner::PlanMode;
-    use analysis::AnalysisScope::{Factory, Universe};
+
     use metatorio_core::DualVar;
     let press = |speed, inputs, outputs| {
         json!({
@@ -125,10 +125,7 @@ fn buying_two_batches_cannot_substitute_for_a_missing_slot() {
             located.location,
             Some(metatorio_core::Location::planet("nauvis"))
         );
-        for (target, report, load) in [
-            (Factory(F), f.report, local),
-            (Universe(U), u.report, located),
-        ] {
+        for (target, report, load) in [(F, f.report, local), (U, u.report, located)] {
             let view = rt.state().read_scope(P, target).unwrap();
             let mut active = view.rows().filter(|r| r.enabled);
             let line = active.next().unwrap();

@@ -368,8 +368,6 @@ impl LocalSettings {
 
 impl ProjectDocument {
     pub fn has_local_settings(&self) -> bool {
-        self.scopes
-            .iter()
-            .any(|scope| !scope.overrides().is_empty())
+        self.scopes.iter().any(|scope| !scope.overrides.is_empty())
     }
 }

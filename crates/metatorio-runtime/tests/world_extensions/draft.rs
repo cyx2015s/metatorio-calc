@@ -3,6 +3,7 @@
 use super::*;
 use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::FactoryId;
 use metatorio_runtime::ScopeAction;
 use metatorio_runtime::{
     settings::{Definition, InspectionRegistry, SettingField, SettingImpact, fields},
@@ -102,7 +103,7 @@ fn publishing_a_staged_graph_rekeys_only_that_graph_and_replays_once() {
     .unwrap();
     rt.dispatch(AppMessage::Project {
         project: P,
-        action: ProjectAction::CloneScope { target: F.into() },
+        action: ProjectAction::CloneScope { target: F },
     })
     .unwrap();
     let before = rt.state().read_snapshot();
@@ -205,15 +206,13 @@ fn new_project_commands_cannot_escape_the_draft_or_schedule_host_work() {
 
     reject(|project, _| AppMessage::Project {
         project,
-        action: ProjectAction::AddUniverse {
+        action: ProjectAction::AddFactory {
             name: "unexpected".into(),
         },
     });
     reject(|project, factory| AppMessage::Project {
         project,
-        action: ProjectAction::CloneScope {
-            target: factory.into(),
-        },
+        action: ProjectAction::CloneScope { target: factory },
     });
     reject(|project, _| AppMessage::Settings {
         project: ProjectId(project.0 + 1),
@@ -222,13 +221,13 @@ fn new_project_commands_cannot_escape_the_draft_or_schedule_host_work() {
     });
     reject(|project, factory| AppMessage::Settings {
         project,
-        target: Some(FactoryId(factory.0 + 1).into()),
+        target: Some(FactoryId(factory.0 + 1)),
         action: SettingAction::replace::<fields::TimeScale>(TimeScale::Minutes),
     });
     reject(|project, factory| {
         AppMessage::edit(
             project,
-            UniverseId(factory.0),
+            FactoryId(factory.0 + 1),
             ScopeAction::InheritSettings { fields: vec![] },
         )
     });

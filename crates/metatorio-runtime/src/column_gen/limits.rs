@@ -16,13 +16,6 @@ use metatorio_solver::study::{metric_penalty, metric_scale};
 use metatorio_solver::{AIndexMap, CompensatedSum, IndexKey, Sparse as Flow, matrix::Phase};
 use std::borrow::Cow;
 
-pub(super) fn check(budgets: &[Budget]) -> Result<(), &'static str> {
-    for budget in budgets {
-        Evaluator::new(&budget.metric).meter_keys()?;
-    }
-    Ok(())
-}
-
 /// The full analysis LP rescales very small costs as one objective.
 /// Never compare a delayed charge to a differently scaled seed.
 pub(super) fn check_price(value: f64) -> Result<(), String> {
@@ -44,7 +37,7 @@ pub(super) struct GroupRows<'a> {
 
 // Per site and flow, the rows contributing to the local shadow price.
 // No per-loadout copies or tests in the inner pricing loop.
-type SiteRates = AIndexMap<DualVar, Vec<(usize, f64)>>;
+type SiteRates = AIndexMap<DualVar, Vec<(usize, [f64; 2])>>;
 
 struct Meter<'a> {
     row: usize,
@@ -164,6 +157,7 @@ impl<'b> GroupRows<'b> {
                 .checked_mul(groups.clone().count())
                 .ok_or("预算矩阵过大")?
         ];
+        let sites: metatorio_solver::AIndexSet<_> = groups.clone().map(|(site, _)| site).collect();
         let mut rows = Vec::with_capacity(width);
         for (i, budget) in budgets.iter().enumerate() {
             metatorio_tasks::check_cancelled()?;
@@ -188,13 +182,17 @@ impl<'b> GroupRows<'b> {
                 continue;
             }
             let evaluator = Evaluator::new(&budget.metric);
-            let keys = evaluator.meter_keys()?;
             let mut slopes = AIndexMap::default();
+            evaluator.visit_rates(sites.iter().copied(), |site, key, both| {
+                slopes.insert((site.cloned(), key.clone()), both);
+            });
             let mut activities = Flow::default();
             for (id, spec) in &seed.flows {
-                let amount = evaluator
-                    .coefficient(stocks, origin(id)?, spec)
-                    .map_err(|e| e.to_string())?;
+                let amount = match origin(id)? {
+                    Some(activity) => evaluator.coefficient(stocks, activity, spec),
+                    None => evaluator.conversion(stocks, spec),
+                }
+                .map_err(|e| e.to_string())?;
                 if amount != 0. {
                     activities.insert(*id, amount);
                 }
@@ -212,7 +210,7 @@ impl<'b> GroupRows<'b> {
             for ((location, group), chunk) in
                 groups.clone().zip(coefficients.chunks_exact_mut(width))
             {
-                if !keys.is_empty() && group.has_pending() {
+                if !slopes.is_empty() && group.has_pending() {
                     group.measure_pending(location, &evaluator, |value| {
                         if value != 0. {
                             if smallest == 0. || value.abs() < smallest {
@@ -221,22 +219,6 @@ impl<'b> GroupRows<'b> {
                             largest = largest.max(value.abs());
                         }
                     })?;
-                    for key in &keys {
-                        let Some(weights) = evaluator.slopes(location, key) else {
-                            continue;
-                        };
-                        let Some(weight) = group.meter_slope(key, weights)? else {
-                            continue;
-                        };
-                        if slopes
-                            .insert((location, key), weight)
-                            .is_some_and(|old| old != weight)
-                        {
-                            return Err(format!(
-                                "{location:?} 的 {key:?} 在不同延迟列上分向计量，无法共用价格，需要完整候选模型"
-                            ));
-                        }
-                    }
                 }
                 chunk[i] = evaluator.equipment(location, group.template.references());
             }
@@ -271,19 +253,18 @@ impl<'b> GroupRows<'b> {
             if let Some(price) = penalty {
                 check_price(price)?;
             }
-            if !keys.is_empty() {
-                for ((site, key), weight) in slopes {
-                    if weight == 0. {
-                        continue;
-                    }
-                    let scaled = weight * scale;
-                    if !scaled.is_finite() || scaled == 0. {
-                        return Err(format!("{key:?} 预算权重超出浮点范围"));
+            if !slopes.is_empty() {
+                for ((site, key), weights) in slopes {
+                    let scaled = weights.map(|w| w * scale);
+                    for (w, v) in weights.into_iter().zip(scaled) {
+                        if !v.is_finite() || (v == 0. && w != 0.) {
+                            return Err(format!("{key:?} 预算权重超出浮点范围"));
+                        }
                     }
                     rates
-                        .entry(site.cloned())
+                        .entry(site)
                         .or_default()
-                        .entry(key.clone())
+                        .entry(key)
                         .or_default()
                         .push((i, scaled));
                 }
@@ -336,12 +317,42 @@ impl<'b> GroupRows<'b> {
 }
 
 impl Quote<'_> {
+    /// The unmodified production and budget duals. A cost row charges the
+    /// original cost even while the feasibility objective is active.
+    pub(super) fn reduced(
+        &self,
+        spec: &FlowSpec<Stock>,
+        side: &[f64],
+    ) -> Result<f64, &'static str> {
+        if side.len() != self.side.len() {
+            return Err("预算系数与预算对偶价格不匹配");
+        }
+        let mut rc = CompensatedSum::default();
+        rc.add(self.objective.direct(spec.cost));
+        for &i in &self.rows.cost_rows {
+            rc.add(-self.side[i] * spec.cost);
+        }
+        for (key, &rate) in &spec.coefficients {
+            if let Some(&price) = self.material.get(key) {
+                rc.add(-rate * price);
+            }
+        }
+        for (&rate, &price) in side.iter().zip(self.side) {
+            rc.add(-rate * price);
+        }
+        let r = rc.value();
+        if r.is_finite() {
+            Ok(r)
+        } else {
+            Err("工作点检验数溢出")
+        }
+    }
+
     /// A factory is one site without a location tag. Universes pass one
     /// disjoint group range per site, with the same dual and objective.
     pub fn price_site<K: Key>(
         &self,
-        site: Option<&Location>,
-        mut prices: Flow<DualVar>,
+        prices: super::pricing::Bids,
         first: usize,
         groups: &[PricingGroup],
         ctx: &Context,
@@ -356,13 +367,11 @@ impl Quote<'_> {
                 .get(first..first + groups.len())
                 .ok_or_else(|| Failure::invalid("预算价格与候选组不匹配"))?
         };
-        self.fold_rates(site, &mut prices)
-            .map_err(Failure::unsupported)?;
         // With nonnegative costs there is no improving local column at
         // zero prices. A load tariff, a machine minimum or a negative
         // effective cost factor can each invalidate that certificate.
         if self.objective.factor >= 0.
-            && prices.values().all(|v| *v == 0.)
+            && prices.values().all(|v| *v == super::PortPrice::default())
             && offsets.iter().all(|v| *v == 0.)
         {
             return Ok(Vec::new());
@@ -379,42 +388,40 @@ impl Quote<'_> {
         .map_err(Failure::pricing)
     }
 
-    /// The delayed rate r is priced with π' = π + Σλ*s*w, where λ
-    /// is the signed row dual, s its scale and w its coefficient of r.
-    /// Leave the original solution intact for checking actual admissions.
-    /// Each site owns a single scratch map for the entire pricing round.
-    fn fold_rates(
-        &self,
-        site: Option<&Location>,
-        prices: &mut Flow<DualVar>,
+    /// Form one sparse bid per address and direction before *any* kernel
+    /// visits the market. A binding shipment quota can be the sole bid
+    /// on a previously unseen inventory row.
+    pub fn fold_rates<'b>(
+        &'b self,
+        prices: &mut super::transport::Prices<'b>,
     ) -> Result<(), String> {
-        if self.rows.rates.is_empty() {
-            return Ok(());
-        }
-        let Some(rates) = self.rows.rates.get(&site.cloned()) else {
-            return Ok(());
-        };
-        for (key, terms) in rates {
-            let original = prices.get(key).copied().unwrap_or_default();
-            let mut sum = CompensatedSum::default();
-            sum.add(original);
-            for &(row, weight) in terms {
-                let dual = self.side[row];
-                let price = dual * weight;
-                if !price.is_finite() || (price == 0. && dual != 0.) {
-                    return Err(format!("{key:?} 预算的边际价格超出浮点范围"));
+        for (site, rates) in &self.rows.rates {
+            let market = prices.at(site.as_ref());
+            for (key, terms) in rates {
+                let bid = market.entry(key.clone()).or_default();
+                for (sign, slope) in [&mut bid.input, &mut bid.output].into_iter().enumerate() {
+                    let mut sum = CompensatedSum::default();
+                    sum.add(*slope);
+                    for &(row, weight) in terms {
+                        let dual = self.side[row];
+                        let v = dual * weight[sign];
+                        if !v.is_finite() || (v == 0. && dual != 0. && weight[sign] != 0.) {
+                            return Err(format!("{key:?} 预算的边际价格超出浮点范围"));
+                        }
+                        sum.add(v);
+                    }
+                    *slope = sum.value();
+                    if !slope.is_finite() {
+                        return Err(format!("{key:?} 预算的合计边际价格超出浮点范围"));
+                    }
                 }
-                sum.add(price);
-            }
-            let price = sum.value();
-            if !price.is_finite() {
-                return Err(format!("{key:?} 预算的合计边际价格超出浮点范围"));
-            }
-            if price != original {
-                prices.insert(key.clone(), price);
             }
         }
         Ok(())
+    }
+
+    pub fn fixed(&self, group: usize) -> &[f64] {
+        &self.rows.coefficients[group * self.rows.width..(group + 1) * self.rows.width]
     }
 
     /// Re-evaluate only the metered rows of admitted columns, in the
@@ -422,18 +429,14 @@ impl Quote<'_> {
     /// folded price against the unfolded dual in either phase.
     pub fn append<K: Key, V: IndexKey>(
         &self,
-        stocks: &mut StockBook,
+        stocks: &StockBook,
         master: &mut HighsColumnGenMaster<Stock, V>,
         id: V,
-        group: usize,
+        fixed: &[f64],
         origin: Candidate<'_>,
-        spec: FlowSpec<DualVar>,
+        spec: FlowSpec<Stock>,
     ) -> Result<(), Failure<K>> {
-        let (_, site) = origin.activity().expect("local pricing group");
-        let spec = FlowSpec::variable(stocks.local(site, spec.coefficients)?, spec.cost);
-        let mut side = Cow::Borrowed(
-            &self.rows.coefficients[group * self.rows.width..(group + 1) * self.rows.width],
-        );
+        let mut side = Cow::Borrowed(fixed);
         if !self.rows.meters.is_empty() || !self.rows.cost_rows.is_empty() {
             for meter in &self.rows.meters {
                 side.to_mut()[meter.row] = meter.scale
@@ -442,24 +445,11 @@ impl Quote<'_> {
                         .coefficient(stocks, origin, &spec)
                         .map_err(Failure::invalid)?;
             }
-            let cost = self.objective.direct(spec.cost);
-            let mut rc = CompensatedSum::default();
-            rc.add(cost);
-            for &i in &self.rows.cost_rows {
-                rc.add(-self.side[i] * spec.cost);
-            }
-            for (key, &value) in &spec.coefficients {
-                if let Some(&price) = self.material.get(key) {
-                    rc.add(-value * price);
-                }
-            }
-            for (&value, &price) in side.iter().zip(self.side) {
-                rc.add(-value * price);
-            }
+            let rc = self.reduced(&spec, &side).map_err(Failure::backend)?;
             // Admission has already passed its stopping threshold. The
             // scalar scan uses a cost lower bound, so a new threshold from
             // the *full* cost could incorrectly reject a real improvement.
-            if !rc.value().is_finite() || rc.value() >= 0. {
+            if rc >= 0. {
                 return Err(Failure::unsupported(
                     "预算检验数在实际生产列上未通过复核".into(),
                 ));

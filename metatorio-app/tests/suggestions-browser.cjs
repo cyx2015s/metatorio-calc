@@ -61,7 +61,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
         const t=args.template.fields[2]['set-temperature'].input;
         if (t===500) await new Promise(resolve => window.releaseTrial = resolve);
         return {configuration:engine('rare'), controls:null, site:null, expansion:{
-          flows:[[null,'Electricity',t===500?9999:25]], returns:[[{Item:q('iron-plate')},-2,2]]}};
+          flows:[[{location:null,flow:'Electricity'},t===500?9999:25]], returns:[[{location:null,flow:{Item:q('iron-plate')}},-2,2]]}};
       }
       if (cmd === 'dispatch' && args.message.action?.action?.['add-mechanic']) {
         const {message, expected} = JSON.parse(JSON.stringify(args));
@@ -100,7 +100,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   const search = modal.getByLabel('搜索建议');
   await search.waitFor();
   assert.equal(await rows.count(),21);
-  assert.ok(await add('普通工厂不能添加轨道货运').isDisabled());
+  assert.ok(await add('外部运送').isDisabled());
   assert.equal(await row('外部运送').getByRole('button',{name:'试配'}).count(),0);
   assert.deepEqual(await page.evaluate(() => trials),[],'offering a list never expands it eagerly');
   for (const provider of ['press','press/press']) {
@@ -128,7 +128,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   assert.doesNotMatch(await result.textContent(),/9999/,'a late preview belongs to its original choice');
   const lookups = await page.evaluate(() => trials);
   assert.equal(lookups.length,2);
-  assert.deepEqual(lookups[1].request.scope,{factory:2});
+  assert.deepEqual(lookups[1].request.scope,2);
   assert.equal(lookups[1].request.revision,0);
   assert.equal(lookups[1].location,null);
   assert.equal(lookups[1].template.fields[2]['set-temperature'].input,165);
@@ -172,7 +172,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
     {revision:2,add:{kind:'process',fields:[{select:{role:'process',value:{provider:'field/test',revision:3,id:'{"serial":9007199254740993}'}}}]}},
     {revision:3,add:{kind:'item-launch',fields:[{select:{role:'item',value:{id:'satellite',quality:'legendary'}}},{'set-launch':{silo:'industrial-silo'}}]}},
   ].map(({revision, add}) => ({revision, message:{scope:'edit',action:{
-    project:1, target:{factory:2}, action:{'add-mechanic':{mechanic:add}},
+    project:1, target:2, action:{'add-mechanic':{mechanic:add}},
   }}}));
   assert.deepEqual(await page.evaluate(() => window.picks),expected);
   assert.deepEqual(errors,[]);

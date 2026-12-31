@@ -2,11 +2,12 @@
 //! and a real World. No access to the pricing group's private representation.
 #![cfg(feature = "highs")]
 
+use metatorio_core::Resource;
 #[path = "support/planner.rs"]
 mod planner;
 
 use ecs_app::App;
-use metatorio_core::{DualVar, LocalActivity, LocatedDualVar, Location};
+use metatorio_core::{DualVar, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_games::{Capability, Games, Preference, Provider};
 use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
@@ -23,7 +24,7 @@ use std::sync::{
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 
 fn prototypes() -> serde_json::Value {
     json!({
@@ -65,7 +66,8 @@ fn project() -> ProjectDocument {
         strict_source: true,
         ..Default::default()
     };
-    let mut u = UniverseDocument {
+    let mut u = FactoryDocument {
+        discover_sites: true,
         id: U,
         strict_source: true,
         ..Default::default()
@@ -77,17 +79,17 @@ fn project() -> ProjectDocument {
     ] {
         f.targets.push(FlowTarget {
             id: TargetId(i),
-            flow: flow.clone(),
+            flow: flow.clone().into(),
             amount,
         });
-        u.targets.push(LocatedTarget {
+        u.targets.push(FlowTarget {
             id: TargetId(i + 2),
-            flow: LocatedDualVar::new(Location::planet("home"), flow),
+            flow: Resource::new(Location::planet("home"), flow),
             amount,
         });
     }
     let mut p = ProjectDocument {
-        scopes: vec![f.into(), u.into()],
+        scopes: vec![f, u],
         id: P,
         context_id: Some("press".into()),
         ..Default::default()
@@ -171,10 +173,10 @@ fn thermal(games: Games, blocked: bool) -> Runtime {
             .next()
             .unwrap()
             .mechanics
-            .push(MechanicEntry {
+            .push(ProductionEntry {
                 id: MechanicId(10 + i as u64),
                 enabled: false,
-                mechanic: LocalActivity::recipe(press),
+                mechanic: LocalActivity::recipe(press).into(),
             });
     }
     setup(games, p, PrototypeStore::load(&data).unwrap())
@@ -192,7 +194,7 @@ fn only_the_contributed_loaded_grade_unlocks_the_thermal_consumer() {
             .unwrap()
             .iter()
             .any(|row| {
-                let r = row.references();
+                let r = row.local().unwrap().references();
                 r.recipe.is_some() && r.machine.unwrap().id == "heater" && r.fuel == Some(&inlet)
             })
     };
@@ -215,7 +217,7 @@ fn only_the_contributed_loaded_grade_unlocks_the_thermal_consumer() {
             "{universe:?}"
         );
         assert_eq!(witness.home_presses.load(Ordering::SeqCst), 3);
-        for scope in [F.into(), U.into()] {
+        for scope in [F, U] {
             let live = rt.state().read_scope(P, scope).unwrap();
             assert!(live.rows().any(|r| {
                 r.local()
@@ -321,7 +323,7 @@ fn close(cost: f64) {
 }
 
 fn check_world(rt: &Runtime) {
-    for scope in [F.into(), U.into()] {
+    for scope in [F, U] {
         let live = rt.state().read_scope(P, scope).unwrap();
         assert_eq!(live.len(), 2);
         for row in live.rows() {
@@ -390,7 +392,7 @@ fn locked_primary_grade_leaves_only_the_contributed_press_and_storage() {
             matches!(universe.status, SolveStatus::Solved { cost, .. } if (cost - expected).abs() < 1e-8),
             "{universe:?}"
         );
-        for scope in [F.into(), U.into()] {
+        for scope in [F, U] {
             let live = rt.state().read_scope(P, scope).unwrap();
             assert_eq!(live.len(), 2);
             for row in live.rows() {
@@ -438,7 +440,7 @@ fn fixed_and_delayed_contributions_reach_both_plans_and_survive_without_the_plug
         );
         check_world(&rt);
         rt.undo().unwrap();
-        assert!(rt.state().read_scope(P, U.into()).unwrap().is_empty());
+        assert!(rt.state().read_scope(P, U).unwrap().is_empty());
         rt.redo().unwrap();
         check_world(&rt);
         let saved = serde_json::to_vec(&rt.document_for_save(P).unwrap()).unwrap();
@@ -453,7 +455,7 @@ fn fixed_and_delayed_contributions_reach_both_plans_and_survive_without_the_plug
             panic!()
         };
         close(cost);
-        for scope in [F.into(), U.into()] {
+        for scope in [F, U] {
             let snapshot = rt.analysis_snapshot(P, scope).unwrap();
             for (candidates, query) in [
                 (true, AnalysisQuery::RecipeLoss),
@@ -475,14 +477,16 @@ fn choices_are_pinned_to_the_job_and_duplicate_equipment_does_not_multiply_colum
     let initial = installed(&Arc::default());
     let mut rt = runtime(initial.clone());
     let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
-    let count = |rows: Vec<LocalActivity>| {
+    let count = |rows: Vec<metatorio_core::PlanColumn>| {
+        let count_kind = |kind| {
+            rows.iter()
+                .filter_map(|m| m.local())
+                .filter(|m| m.kind == kind)
+                .count()
+        };
         (
-            rows.iter()
-                .filter(|m| m.kind() == MechanicKind::Recipe)
-                .count(),
-            rows.iter()
-                .filter(|m| m.kind() == MechanicKind::Solar)
-                .count(),
+            count_kind(MechanicKind::Recipe),
+            count_kind(MechanicKind::Solar),
         )
     };
     for (preference, expected) in [
@@ -583,8 +587,8 @@ fn an_independent_shortlist_can_rank_actual_grades_but_not_displace_a_pin() {
         let rows = search(p).unwrap();
         let machines = rows
             .iter()
-            .filter(|m| m.kind() == MechanicKind::Recipe)
-            .map(|m| m.components().machine.unwrap())
+            .filter(|m| m.local().unwrap().kind == MechanicKind::Recipe)
+            .map(|m| m.local().unwrap().machine.unwrap())
             .collect::<Vec<_>>();
         assert_eq!(machines.len(), if pinned.is_some() { 2 } else { 5 });
         assert!(machines.iter().all(|m| m.id == expected));

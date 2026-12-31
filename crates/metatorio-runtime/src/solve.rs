@@ -1,3 +1,5 @@
+#[cfg(test)]
+use metatorio_core::{Flow, LocalActivity};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::{collections::HashMap, sync::Arc};
@@ -8,17 +10,14 @@ pub(crate) mod stocks;
 pub use answer::ScopedSolution;
 mod calculation;
 mod frame;
-pub use frame::{
-    CapturedTable, FactoryEnvironment, FactoryFrame, ProductionFrame, Requirements,
-    UniverseEnvironment, UniverseFrame,
-};
+pub use frame::{CapturedTable, FactoryEnvironment, FactoryFrame, ProductionFrame, Requirements};
 pub(crate) mod combustion;
 pub(crate) mod conversion;
 pub(crate) mod rockets;
 pub(crate) mod routing;
 use crate::ResolvedSettings;
+use crate::analysis::PlanColumn;
 pub use calculation::Calculation;
-use calculation::solve_frame;
 use conversion::Origins;
 pub use conversion::{ResourceTransfer, add_conversion_flows};
 pub use metatorio_production::FailureReason;
@@ -27,7 +26,7 @@ mod modules;
 pub use modules::{BestModulesTask, PreparedBestModules};
 mod edit;
 mod task;
-pub use task::{ScopeSnapshot, SnapshotTask, SolveSnapshot, UniverseSnapshot};
+pub use task::{ScopeSnapshot, SnapshotTask, SolveSnapshot};
 mod files;
 pub mod planning;
 pub use planning::{AutoPlanReport, PlanMethod, PlanSummary};
@@ -46,12 +45,11 @@ pub(crate) use files::{check_setting_fields, setting_input, strict_input};
 
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{
-    Accessibility, AccessibilityOptions, Accessible, Context, DualVar, Flow, GameState,
-    IdWithQuality, LocalActivity,
+    Accessibility, AccessibilityOptions, Accessible, Context, DualVar, GameState, IdWithQuality,
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::{LabComponent, PrototypeBaseComponent};
-use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution};
+use metatorio_production::{BalanceModel, ProductionSolution};
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::metrics::MeasuredGrades;
@@ -513,6 +511,9 @@ impl Runtime {
         // 其它编辑先校验原型名，找到目标后再检查该设备实际支持的字段。
         // 项目还没绑定/载入上下文时跳过（此时无从校验，也不应阻塞）。
         let store = match &message {
+            AppMessage::Application(crate::ApplicationAction::NewProject { .. }) => self
+                .active_context()
+                .and_then(|id| self.context_arc_by_id(id)),
             AppMessage::Project {
                 action: ProjectAction::SetContext { context },
                 ..
@@ -764,14 +765,6 @@ impl Runtime {
         self.factory_task(project_id, factory_id)?.resolve()
     }
 
-    pub fn universe_snapshot_inputs(
-        &self,
-        project: ProjectId,
-        universe: crate::UniverseId,
-    ) -> Result<UniverseSnapshot, RuntimeError> {
-        self.universe_task(project, universe)?.resolve()
-    }
-
     /// The same selection as a solve, without building a graph or
     /// requiring an online catalog to inspect the document.
     pub fn effective_settings(
@@ -921,18 +914,9 @@ impl Runtime {
     }
 }
 
-impl UniverseSnapshot {
-    /// Use the research captured for this universe, including local overrides.
-    ///
-    /// ### Do not substitute another scope's technology
-    ///
-    /// ```compile_fail,E0599
-    /// fn mix(u: &metatorio_runtime::solve::UniverseSnapshot, f: &metatorio_runtime::SolveSnapshot) {
-    ///     let _ = u.solve_with(f.resolve_accessibility());
-    /// }
-    /// ```
+impl SolveSnapshot {
     pub fn solve(&self) -> Result<ScopedSolution, RuntimeError> {
-        calculation::solve_universe_document(self)
+        calculation::solve_document(self)
     }
 }
 
@@ -940,7 +924,7 @@ pub(crate) fn universe_candidates(
     inputs: &crate::universe::UniverseInputs<'_>,
     measured: MeasuredGrades<'_>,
     enumeration: &mut Enumeration,
-) -> Result<(UniverseFrame, Vec<String>), RuntimeError> {
+) -> Result<(FactoryFrame, Vec<String>), RuntimeError> {
     let (entries, notices) = enumerate_universe_rows(inputs, measured, enumeration)?;
     let document = inputs.plan_frame(entries.into());
     Ok((document, notices))
@@ -951,23 +935,20 @@ pub(crate) fn enumerate_universe_rows(
     inputs: &crate::universe::UniverseInputs<'_>,
     measured: MeasuredGrades<'_>,
     enumeration: &mut Enumeration,
-) -> Result<(Vec<crate::UniverseMechanicEntry>, Vec<String>), RuntimeError> {
+) -> Result<(Vec<crate::ProductionEntry>, Vec<String>), RuntimeError> {
     let (store, effective, universe_doc, accessibility) = inputs.parts();
     let recipes_only = enumeration.recipes_only();
-    use crate::document::UniverseMechanicEntry;
-    use metatorio_core::LocatedMechanic;
+    use crate::document::ProductionEntry;
     crate::validate::frame_profile(
         store,
         universe_doc,
         !recipes_only && effective.planning.preserve_existing_mechanics,
     )?;
-    // 枚举完整候选集：每个已解锁行星的本地机制、太空机制以及各星球各品质物品的双向货运，
-    // 再组装为统一的宇宙 LP 一次联合求解。
     let mut sites = inputs.sites(measured)?;
-    let mut entries: Vec<UniverseMechanicEntry> = Vec::new();
+    let mut entries: Vec<ProductionEntry> = Vec::new();
     let mut coverage = crate::auto_plan::CandidateCoverage::default();
     let mut next_mechanic = 1u64;
-    let locations = sites.locations();
+    let locations = sites.locations()?;
     let cargo = if recipes_only {
         None
     } else {
@@ -979,7 +960,7 @@ pub(crate) fn enumerate_universe_rows(
     };
     for location in &locations {
         check_solve_cancelled()?;
-        let (game, options, local) = sites.at(location);
+        let (game, options, local) = sites.at(location.as_ref());
         let context = Context::new(store, &game);
         let candidates = crate::auto_plan::enumerate_with_inputs(
             store,
@@ -988,34 +969,31 @@ pub(crate) fn enumerate_universe_rows(
             Some(accessibility),
             enumeration,
             local,
-            Some(location),
+            location.as_ref(),
         )
         .map_err(RuntimeError::InvalidValue)?;
         coverage.merge(candidates.coverage);
         for mechanic in candidates.mechanics {
             let id = MechanicId(next_mechanic);
             next_mechanic += 1;
-            let located = LocatedMechanic::Local(metatorio_core::LocalLocatedMechanic {
-                location: location.clone(),
-                mechanic,
-            });
-            entries.push(UniverseMechanicEntry {
+            let located = PlanColumn::placed(mechanic, location.clone());
+            entries.push(ProductionEntry {
                 id,
                 enabled: true,
                 mechanic: located,
             });
         }
         if let Some(routes) = &cargo
-            && !location.is_space()
+            && let Some(location) = location.as_ref().filter(|l| l.planet_name().is_some())
         {
             for cargo in routes.at(location) {
                 if next_mechanic % 1024 == 0 {
                     check_solve_cancelled()?;
                 }
-                entries.push(UniverseMechanicEntry {
+                entries.push(ProductionEntry {
                     id: MechanicId(next_mechanic),
                     enabled: true,
-                    mechanic: LocatedMechanic::Cargo(cargo),
+                    mechanic: PlanColumn::Cargo(cargo),
                 });
                 next_mechanic += 1;
             }
@@ -1029,14 +1007,15 @@ pub(crate) fn enumerate_universe_rows(
         for mechanic in crate::auto_plan::existing::additional_located(&ctx, universe_doc, &entries)
         {
             if let Some(index) = enumeration.prices_mut() {
-                index.record_manual(match &mechanic {
-                    LocatedMechanic::Local(local) => Some((Some(&local.location), &local.mechanic)),
-                    _ => None,
-                })?;
+                index.record_manual(
+                    crate::analysis::PlanEntry::candidate(&mechanic)
+                        .activity()
+                        .map(|(m, l)| (l, m)),
+                )?;
             }
             let id = MechanicId(next_mechanic);
             next_mechanic += 1;
-            entries.push(UniverseMechanicEntry {
+            entries.push(ProductionEntry {
                 id,
                 enabled: true,
                 mechanic,
@@ -1044,13 +1023,10 @@ pub(crate) fn enumerate_universe_rows(
         }
     }
     enumeration.append(next_mechanic, |id, location, mechanic| {
-        entries.push(UniverseMechanicEntry {
+        entries.push(ProductionEntry {
             id,
             enabled: true,
-            mechanic: LocatedMechanic::Local(metatorio_core::LocalLocatedMechanic {
-                location: location.expect("universe family has a location").clone(),
-                mechanic,
-            }),
+            mechanic: PlanColumn::placed(mechanic, location.cloned()),
         });
     })?;
     check_solve_cancelled()?;
@@ -1105,11 +1081,8 @@ fn with_planning_notices<T>(
     result
 }
 
-impl UniverseSnapshot {
-    pub(crate) fn planning_notices(
-        &self,
-        selected: &[metatorio_core::LocatedMechanic],
-    ) -> Vec<String> {
+impl SolveSnapshot {
+    pub(crate) fn planning_notices(&self, selected: &[PlanColumn]) -> Vec<String> {
         let access = self.resolve_accessibility();
         let mut notes = crate::auto_plan::fluids::planning_notices(
             &self.store,
@@ -1118,13 +1091,16 @@ impl UniverseSnapshot {
             None,
             self.frame()
                 .balance_keys()
-                .map(|e| (Some(&e.location), &e.flow)),
-            selected.iter().filter_map(|m| match m {
-                metatorio_core::LocatedMechanic::Local(local) => Some(&local.mechanic),
-                _ => None,
-            }),
+                .map(|e| (e.location.as_ref(), &e.flow)),
+            selected.iter().filter_map(PlanColumn::activity),
         );
         notes.extend(self.module_notices());
+        if !self.selected.planning.ignore_surface_conditions {
+            let detail = existing_recipe_surface_note(&self.store, self.frame());
+            if !detail.is_empty() {
+                notes.push(detail.trim_start_matches('；').to_owned());
+            }
+        }
         notes
     }
 }
@@ -1155,29 +1131,29 @@ fn planning_backend(
 pub(crate) fn universe_failure(
     reason: FailureReason,
     description: String,
-    no_provider: Vec<metatorio_core::LocatedDualVar>,
-    no_consumer: Vec<metatorio_core::LocatedDualVar>,
+    no_provider: Vec<metatorio_core::Resource>,
+    no_consumer: Vec<metatorio_core::Resource>,
 ) -> crate::Diagnostic {
     let mut diagnostic =
-        crate::Diagnostic::failed_plan(reason, format!("宇宙自动规划未求解：{description}"));
+        crate::Diagnostic::failed_plan(reason, format!("自动规划未求解：{description}"));
     diagnostic.no_provider = no_provider.into_iter().map(Into::into).collect();
     diagnostic.no_consumer = no_consumer.into_iter().map(Into::into).collect();
     diagnostic
 }
 
-fn plan_universe(
-    snapshot: &UniverseSnapshot,
+fn plan_factory(
+    snapshot: &SolveSnapshot,
     mut progress: impl FnMut(AutoPlanProgress),
     search: planning::Search<'_>,
-) -> Result<(Vec<metatorio_core::LocatedMechanic>, AutoPlanReport), RuntimeError> {
+) -> Result<(Vec<PlanColumn>, AutoPlanReport), RuntimeError> {
     check_solve_cancelled()?;
     progress(AutoPlanProgress {
         stage: AutoPlanStage::Enumerating,
         ..AutoPlanProgress::preparing()
     });
     let mut planning_notices = planning_backend(snapshot, &search)?;
-    let universe_doc = snapshot.frame();
     let inputs = snapshot.universe_inputs();
+    let universe_doc = inputs.parts().2;
     let failure = universe_failure;
     #[cfg(feature = "highs")]
     if matches!(search, planning::Search::Optimized)
@@ -1221,7 +1197,7 @@ fn plan_universe(
         &mut enumeration,
     )?;
     planning_notices.extend(notes);
-    search.universe(
+    search.filter(
         &mut temp.mechanics,
         snapshot,
         &Context::new(&snapshot.store, inputs.base()),
@@ -1313,8 +1289,6 @@ pub struct ProjectInputs {
 struct EditSessions {
     factory: metatorio_solver::EditSession,
     prepared: calculation::FactorySlot,
-    universe_prepared: calculation::UniverseSlot,
-    universe: metatorio_solver::EditSession,
 }
 
 impl std::ops::Deref for ProjectInputs {
@@ -1452,8 +1426,7 @@ pub(crate) fn check_solve_cancelled() -> Result<(), RuntimeError> {
 /// }
 /// ```
 pub fn solve_snapshot(snapshot: &SolveSnapshot) -> Result<ScopedSolution, RuntimeError> {
-    snapshot.prepare_solve()?;
-    snapshot.solve_in(std::borrow::Cow::Owned(snapshot.game_state()))
+    snapshot.solve()
 }
 
 impl ProjectSnapshot {
@@ -1493,36 +1466,6 @@ impl SolveSnapshot {
     pub fn game_state(&self) -> GameState {
         self.factory_game_state(&self.frame().environment)
     }
-
-    /// Keep the exact inputs used by the LP for subsequent material flow
-    /// analysis. Only a newly cached template needs its own copy.
-    ///
-    /// ```compile_fail,E0061
-    /// fn mix(a: &metatorio_runtime::SolveSnapshot, b: &metatorio_runtime::ProjectSnapshot) {
-    ///     let _ = a.solve_with_environment(b.resolve_accessibility());
-    /// }
-    /// ```
-    pub fn solve_with_environment(&self) -> Result<(ScopedSolution, GameState), RuntimeError> {
-        self.prepare_solve()?;
-        let game = self.game_state();
-        let result = self.solve_in(std::borrow::Cow::Borrowed(&game))?;
-        Ok((result, game))
-    }
-
-    fn solve_in(
-        &self,
-        game: std::borrow::Cow<'_, GameState>,
-    ) -> Result<ScopedSolution, RuntimeError> {
-        let result = solve_frame(
-            self,
-            self.frame(),
-            game,
-            Some(&self.edit_sessions.factory),
-            Some(&self.edit_sessions.prepared),
-            None,
-        )?;
-        Ok(self.stamp(result))
-    }
 }
 
 /// 自动规划所处阶段；矩阵维度在 LP 构建完成后可知。
@@ -1561,19 +1504,6 @@ impl AutoPlanProgress {
     }
 }
 
-pub(crate) fn factory_options(
-    snapshot: &SolveSnapshot,
-    game: &GameState,
-) -> crate::auto_plan::EnumerateOptions {
-    let factory_doc = snapshot.frame();
-    let mut options = planning_options(snapshot, game);
-    options.planet = factory_doc.environment.planet.clone();
-    options.surface = factory_doc.environment.surface.clone();
-    options
-}
-
-/// Shared by standalone factories and every location within a universe.
-/// Only the site and its external heat sources vary across locations.
 pub(crate) fn planning_options(
     inputs: &ProjectSnapshot,
     game: &GameState,
@@ -1594,293 +1524,17 @@ pub(crate) fn planning_options(
     }
 }
 
-pub(crate) fn enumerate_factory_candidates(
-    snapshot: &SolveSnapshot,
-    context: &metatorio_core::Context<'_>,
-    options: &crate::auto_plan::EnumerateOptions,
-    measured: MeasuredGrades<'_>,
-    enumeration: &mut Enumeration,
-    phase: impl Fn(&str, usize),
-) -> Result<crate::auto_plan::CandidateSet, RuntimeError> {
-    let store = &snapshot.store;
-    let effective = &snapshot.selected;
-    let factory_doc = snapshot.frame();
-    crate::validate::frame_profile(
-        store,
-        factory_doc,
-        effective.planning.preserve_existing_mechanics,
-    )?;
-    let mut candidates = crate::auto_plan::enumerate_with_inputs(
-        store,
-        context,
-        options,
-        Some(snapshot.resolve_accessibility()),
-        enumeration,
-        crate::auto_plan::candidates::Source::factory(snapshot, measured)?,
-        None,
-    )
-    .map_err(RuntimeError::InvalidValue)?;
-    check_solve_cancelled()?;
-    phase("enumerated", candidates.mechanics.len());
-    let extras =
-        if effective.planning.preserve_existing_mechanics && !factory_doc.mechanics.is_empty() {
-            include_existing_candidates(context, &mut candidates.mechanics, factory_doc)
-        } else {
-            candidates.mechanics.len()
-        };
-    if let Some(index) = enumeration.prices_mut() {
-        index.align_direct(extras)?;
-        for mechanic in &candidates.mechanics[extras..] {
-            index.record_manual(Some((None, mechanic)))?;
-        }
-    }
-    enumeration.append(candidates.mechanics.len() as u64, |_, _, mechanic| {
-        candidates.mechanics.push(mechanic)
-    })?;
-    check_solve_cancelled()?;
-    phase("with-existing", candidates.mechanics.len());
-    Ok(candidates)
-}
-
-/// Materialise all eligible physical candidates, including equivalent
-/// disposal tiles which an optimized model can represent with one column.
-/// Useful when exporting a reproducible factory for inspection in the desktop app.
-pub fn factory_candidates(snapshot: &SolveSnapshot) -> Result<Vec<LocalActivity>, RuntimeError> {
-    Ok(factory_candidates_with_coverage(snapshot)?.mechanics)
-}
-
-pub fn factory_candidates_with_coverage(
-    snapshot: &SolveSnapshot,
-) -> Result<crate::auto_plan::CandidateSet, RuntimeError> {
-    let game = snapshot.game_state();
-    let options = factory_options(snapshot, &game);
-    let context = metatorio_core::Context::new(&snapshot.store, &game);
-    enumerate_factory_candidates(
-        snapshot,
-        &context,
-        &options,
-        MeasuredGrades::saved(&snapshot.frame().budgets),
+/// Full physical choices, before compact grouping or pricing. Addressed
+/// operations remain distinct, including operations with identical recipes.
+pub fn factory_candidates(snapshot: &SolveSnapshot) -> Result<Vec<PlanColumn>, RuntimeError> {
+    let input = snapshot.universe_inputs();
+    let (entries, _) = enumerate_universe_rows(
+        &input,
+        MeasuredGrades::saved(&input.parts().2.budgets),
         &mut Enumeration::exhaustive(),
-        |_, _| {},
-    )
-}
-
-impl SolveSnapshot {
-    pub(crate) fn planning_notices(&self, selected: &[LocalActivity]) -> Vec<String> {
-        let access = self.resolve_accessibility();
-        let mut notes = crate::auto_plan::fluids::planning_notices(
-            &self.store,
-            access,
-            self.selected.planning.ignore_surface_conditions,
-            Some(self.frame()),
-            self.frame().balance_keys().map(|e| (None, e)),
-            selected.iter(),
-        );
-        notes.extend(self.module_notices());
-        notes
-    }
-}
-
-/// One factory valuation for enumeration, seed construction, delayed
-/// pricing and replay. In particular, costs cannot come from a separate
-/// callback that would see only the initial and final sets of rows.
-pub(crate) struct FactoryPlan<'a> {
-    pub(crate) snapshot: &'a SolveSnapshot,
-    pub(crate) options: crate::auto_plan::EnumerateOptions,
-    game: GameState,
-    balances: BalanceModel<DualVar, ExpandedVarId>,
-}
-
-impl<'a> FactoryPlan<'a> {
-    pub(crate) fn new(snapshot: &'a SolveSnapshot) -> Result<Self, RuntimeError> {
-        let store = &snapshot.store;
-        let effective = &snapshot.selected;
-        let factory_doc = snapshot.frame();
-        let game = snapshot.game_state();
-        let options = factory_options(snapshot, &game);
-        let all_sources = factory_source_prices(store, factory_doc)?;
-        let mut balances = factory_doc.balances(
-            effective.settings.solver,
-            factory_doc.direct_targets(),
-            all_sources,
-        )?;
-        // New columns can add providers. Planning cannot grant free
-        // inputs just because they are missing from the current support.
-        balances.strict_source = true;
-        Ok(Self {
-            snapshot,
-            options,
-            game,
-            balances,
-        })
-    }
-
-    pub(crate) fn context(&self) -> Context<'_> {
-        Context::new(&self.snapshot.store, &self.game).for_balance()
-    }
-
-    /// The compact enumeration, a restricted pool and the rows replayed
-    /// before writeback share one emission policy and conversion closure.
-    pub(crate) fn candidates(
-        &self,
-        rows: &[LocalActivity],
-        enumeration: &Enumeration,
-        price_emissions: bool,
-    ) -> Result<PhysicalProblem<DualVar>, RuntimeError> {
-        let store = &self.snapshot.store;
-        let costs = &self.snapshot.selected.settings.orbital_transport_costs;
-        let mut problem = self.balances.clone();
-        let mut fuel = combustion::Inputs::default();
-        let indexed = rows
-            .iter()
-            .enumerate()
-            .map(|(i, row)| (MechanicId(i as u64), row));
-        let expanded = enumeration.expand(indexed, &self.context(), false)?;
-        problem.flows.reserve(expanded.variables.len());
-        for variable in expanded.variables {
-            let id = ExpandedVarId::Mechanic(variable.config);
-            if price_emissions {
-                fuel.note(store, id, &rows[variable.config.0 as usize]);
-            }
-            let cost = local_cost(&variable, costs);
-            problem
-                .flows
-                .insert(id, FlowSpec::variable(variable.flow, cost));
-        }
-        let routing =
-            routing::with_conversions(store, &mut problem, fuel, std::iter::empty(), None)?;
-        Ok((problem, routing))
-    }
-}
-
-pub(crate) fn factory_failure(
-    snapshot: &SolveSnapshot,
-) -> impl Fn(FailureReason, String, Vec<DualVar>, Vec<DualVar>) -> crate::Diagnostic + '_ {
-    move |reason, description, no_provider, no_consumer| {
-        let planning = &snapshot.selected.planning;
-        let environment_note =
-            if planning.preserve_existing_mechanics || planning.ignore_surface_conditions {
-                String::new()
-            } else {
-                existing_recipe_surface_note(&snapshot.store, snapshot.frame())
-            };
-        let mut diagnostic = crate::Diagnostic::failed_plan(
-            reason,
-            format!("自动规划未求解：{description}{environment_note}"),
-        );
-        diagnostic.no_provider = no_provider.into_iter().map(Into::into).collect();
-        diagnostic.no_consumer = no_consumer.into_iter().map(Into::into).collect();
-        diagnostic
-    }
-}
-
-fn plan_factory(
-    snapshot: &SolveSnapshot,
-    mut progress: impl FnMut(AutoPlanProgress),
-    search: planning::Search<'_>,
-) -> Result<(Vec<LocalActivity>, AutoPlanReport), RuntimeError> {
-    check_solve_cancelled()?;
-    progress(AutoPlanProgress {
-        stage: AutoPlanStage::Enumerating,
-        ..AutoPlanProgress::preparing()
-    });
-    let profile = std::env::var_os("METATORIO_PLAN_PROFILE").is_some();
-    let profile_start = std::time::Instant::now();
-    let phase = |stage: &str, count: usize| {
-        if profile {
-            eprintln!(
-                "[AUTO-PLAN-PHASE] stage={stage} seconds={:.6} count={count}",
-                profile_start.elapsed().as_secs_f64()
-            );
-        }
-    };
-    let factory_doc = snapshot.frame();
-    let mut planning_notices = planning_backend(snapshot, &search)?;
-    let plan = FactoryPlan::new(snapshot)?;
-    let context = plan.context();
-    phase("environment-ready", 0);
-    let failure = factory_failure(snapshot);
-    #[cfg(feature = "highs")]
-    if matches!(search, planning::Search::Optimized)
-        && let Some(pricing) = snapshot.selected_pricing(&mut planning_notices)?
-    {
-        progress(AutoPlanProgress {
-            stage: AutoPlanStage::Building,
-            ..AutoPlanProgress::preparing()
-        });
-        let result = crate::column_gen::solve_factory_columns(
-            &plan,
-            pricing.provider,
-            |variables, constraints| {
-                progress(AutoPlanProgress::sized(
-                    AutoPlanStage::Solving,
-                    metatorio_production::ProblemSize {
-                        variables,
-                        constraints,
-                    },
-                ));
-            },
-        );
-        if let Some((used, cost, stats)) = crate::column_gen::automatic(
-            result,
-            &factory_doc.budgets,
-            &mut planning_notices,
-            &failure,
-        )? {
-            if profile {
-                eprintln!("[CG] {stats:?}");
-            }
-            let report = AutoPlanReport::generated(stats, pricing.id(), used.len(), cost);
-            phase("column-gen-complete", report.plan.candidates_used);
-            return Ok((used, report));
-        }
-    }
-
-    let selected_support = matches!(search, planning::Search::Select(_));
-    let mut enumeration = search.enumeration();
-    let crate::auto_plan::CandidateSet {
-        mechanics: mut candidates,
-        coverage,
-        ..
-    } = enumerate_factory_candidates(
-        snapshot,
-        &context,
-        &plan.options,
-        MeasuredGrades::saved(&factory_doc.budgets),
-        &mut enumeration,
-        phase,
     )?;
-    planning_notices.extend(coverage.plan_notices(!candidates.is_empty()));
-    search.factory(&mut candidates, snapshot, &context, &mut planning_notices)?;
-
-    // 展开全部候选为一个 LP。
-    progress(AutoPlanProgress {
-        stage: AutoPlanStage::Building,
-        ..AutoPlanProgress::preparing()
-    });
-    let (problem, routing) = plan.candidates(&candidates, &enumeration, true)?;
-    phase("expanded", problem.flows.len());
-    let result = planning::CandidateModel {
-        problem,
-        routing,
-        budgets: &factory_doc.budgets,
-        method: PlanMethod::enumerated(selected_support, enumeration.compact()),
-        planning_notices,
-    }
-    .solve(
-        progress,
-        |id| support::local_candidate(&candidates, id),
-        |id, row| enumeration.restore(id, row),
-        failure,
-        |used, witnesses, expected| {
-            phase("first-solve-returned", 0);
-            support::factory(&plan, used, witnesses.iter(), expected)
-        },
-    )?;
-    phase("complete", result.1.plan.candidates_used);
-    Ok(result)
+    Ok(entries.into_iter().map(|r| r.mechanic).collect())
 }
-
 /// A missing shadow price is expected for unregulated indicators. The
 /// balance builder and the quote reader must use the same classification.
 pub(crate) fn unconstrained_flow(flow: &DualVar) -> bool {
@@ -1940,43 +1594,28 @@ fn classify_balances<I: crate::flow::FlowKey>(
     rocket_ports
 }
 
-/// 显式保留模式：将已启用的手动机制与自动生成候选一并纳入；追加写回时保持停用条目原状态不变。
-pub(crate) fn include_existing_candidates(
-    ctx: &Context<'_>,
-    candidates: &mut Vec<LocalActivity>,
-    factory: &FactoryFrame,
-) -> usize {
-    use crate::auto_plan::existing::additions;
-    let extra = additions(
-        ctx,
-        factory
-            .mechanics
-            .iter()
-            .filter(|e| e.enabled)
-            .map(|e| &e.mechanic),
-        candidates.iter(),
-    );
-    let generated = candidates.len();
-    candidates.extend(
-        extra
-            .into_iter()
-            .map(|m| crate::auto_plan::existing::manual(ctx.prototype, m)),
-    );
-    generated
-}
-
 /// 手动工厂求解允许地表条件例外，而自动枚举严格遵守条件；失败时向调用方说明差异而不误拒合法候选。
 fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) -> String {
-    let Some(properties) = metatorio_core::planet::surface_properties_of(
-        store,
-        factory.environment.planet.as_deref(),
-        factory.environment.surface.as_deref(),
-    ) else {
-        return String::new();
-    };
     let mut rejected = Vec::new();
     for entry in factory.mechanics.iter().filter(|entry| entry.enabled) {
-        let Some(work) = entry.mechanic.references().recipe else {
+        let Some(work) = entry
+            .mechanic
+            .activity()
+            .and_then(|a| a.references().recipe)
+        else {
+            continue;
+        };
+        let (planet, surface) = entry
+            .mechanic
+            .location()
+            .map(metatorio_core::Location::environment)
+            .unwrap_or((
+                factory.environment.planet.as_deref(),
+                factory.environment.surface.as_deref(),
+            ));
+        let Some(properties) =
+            metatorio_core::planet::surface_properties_of(store, planet, surface)
+        else {
             continue;
         };
         let Some(recipe) = store
@@ -2017,8 +1656,8 @@ fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) 
 /// Price the same physical column for manual solve, enumeration, replay
 /// and exact pricing. Do not reconstruct item handling from net LP rows.
 #[inline]
-pub(crate) fn local_cost<C>(
-    column: &metatorio_core::ExpandedVariable<C>,
+pub(crate) fn local_cost<C, K: Eq + std::hash::Hash>(
+    column: &metatorio_core::ExpandedVariable<C, K>,
     costs: &crate::document::OrbitalTransportCosts,
 ) -> f64 {
     device_cost(column.cost, column.items_per_second, costs)
@@ -2085,113 +1724,10 @@ fn message_affects_accessibility(message: &AppMessage) -> bool {
     }
 }
 
-/// Unit prices of implicit and explicit sources in this factory. Explicit
-/// entries override natural supplies, including an explicit price of zero.
-/// Consumers must use the same catalog and factory as the solved snapshot.
-pub fn factory_source_prices(
-    prototype: &PrototypeStore,
-    factory: &FactoryFrame,
-) -> Result<Flow, RuntimeError> {
-    crate::supply::source_prices(
-        &factory.external_inputs,
-        factory.environment.natural_sources(prototype),
-    )
-}
-
 /// Every Factorio operating point, including a shipment, expands to at
 /// most one physical column. Conversions are a distinct namespace appended
 /// after the physical prefix, in both scopes.
 pub(crate) type PhysicalProblem<K> = (BalanceModel<K, ExpandedVarId>, routing::Routing<K>);
-
-pub(crate) fn build_factory_problem(
-    prototype: &PrototypeStore,
-    project: &ResolvedSettings,
-    factory: &FactoryFrame,
-    game: &GameState,
-    target: Flow,
-    origins: Option<&mut Origins<()>>,
-) -> Result<PhysicalProblem<DualVar>, RuntimeError> {
-    build_enumerated_factory_problem(
-        prototype,
-        project,
-        factory,
-        game,
-        target,
-        &Enumeration::Physical,
-        origins,
-    )
-}
-
-/// The same physical rows back a complete LP and an isolated quote window.
-/// Source/target validation belongs to the owning problem. Per-row checks
-/// still run on every expansion, including a restored compressed loadout.
-pub(crate) fn visit_factory_columns(
-    ctx: &Context<'_>,
-    costs: &crate::document::OrbitalTransportCosts,
-    rows: &[crate::MechanicEntry],
-    enumeration: &Enumeration,
-    mut emit: impl FnMut(MechanicId, &LocalActivity, Flow, f64) -> Result<(), RuntimeError>,
-) -> Result<(), RuntimeError> {
-    let by_id = inputs::enabled_by_id(rows)?;
-    let expansion = enumeration.expand(
-        rows.iter()
-            .filter(|row| row.enabled)
-            .map(|row| (row.id, &row.mechanic)),
-        &ctx.for_balance(),
-        true,
-    )?;
-    for variable in expansion.variables {
-        let &row = by_id
-            .get(&variable.config)
-            .ok_or(RuntimeError::InvalidOperation("展开结果找不到对应的机制"))?;
-        // Expansion includes site-dependent costs (e.g. solar buffers).
-        let cost = local_cost(&variable, costs);
-        emit(variable.config, row, variable.flow, cost)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn build_enumerated_factory_problem(
-    prototype: &PrototypeStore,
-    project: &ResolvedSettings,
-    factory: &FactoryFrame,
-    game: &GameState,
-    target: Flow,
-    enumeration: &Enumeration,
-    mut origins: Option<&mut Origins<()>>,
-) -> Result<PhysicalProblem<DualVar>, RuntimeError> {
-    crate::validate::frame_profile(prototype, factory, false)?;
-    let sources = factory_source_prices(prototype, factory)?;
-    let mut problem = factory.balances(project.settings.solver, target, sources)?;
-    let mut fuel = combustion::Inputs::default();
-    visit_factory_columns(
-        &Context::new(prototype, game),
-        &project.settings.orbital_transport_costs,
-        &factory.mechanics,
-        enumeration,
-        |id, mechanism, flow, cost| {
-            let flow_id = ExpandedVarId::Mechanic(id);
-            fuel.note(prototype, flow_id, mechanism);
-            if let Some(rows) = origins.as_deref_mut() {
-                rows.machines.insert(id, ((), cost));
-            }
-            problem
-                .flows
-                .insert(flow_id, FlowSpec::variable(flow, cost));
-            Ok(())
-        },
-    )?;
-
-    let routing = routing::with_conversions(
-        prototype,
-        &mut problem,
-        fuel,
-        std::iter::empty(),
-        origins.map(|o| &mut o.connections),
-    )?;
-
-    Ok((problem, routing))
-}
 
 fn max_quality_index(order: &[String], all_accessible: bool, limit: Option<&str>) -> usize {
     if all_accessible {
@@ -2215,7 +1751,7 @@ pub fn catalog_game(store: &PrototypeStore) -> GameState {
     game
 }
 
-fn with_factory_environment(
+pub(crate) fn with_factory_environment(
     store: &PrototypeStore,
     environment: &FactoryEnvironment,
     mut game: GameState,
@@ -2374,7 +1910,7 @@ mod tests {
     use crate::message::{
         MechanicAction, ProjectAction, RuntimeCommand, SolveAction, TargetAction,
     };
-    use crate::{analysis::AnalysisScope, settings::fields, state::read::ReadScope};
+    use crate::{settings::fields, state::read::ReadScope};
     use metatorio_core::IdWithQuality;
     use metatorio_data::store::PrototypeStore;
     use metatorio_solver::AIndexMap;
@@ -2387,10 +1923,7 @@ mod tests {
     }
 
     fn factory_rows(runtime: &Runtime, project: ProjectId, factory: FactoryId) -> ReadScope<'_> {
-        runtime
-            .state
-            .read_scope(project, AnalysisScope::Factory(factory))
-            .unwrap()
+        runtime.state.read_scope(project, factory).unwrap()
     }
 
     #[cfg(feature = "highs")]
@@ -2423,15 +1956,19 @@ mod tests {
             let mut costs = [0.0; 3];
             for mode in [i % 3, (i + 1) % 3, (i + 2) % 3] {
                 let start = Instant::now();
-                let result = solve_frame(
-                    &snapshot,
-                    snapshot.frame(),
-                    std::borrow::Cow::Owned(snapshot.game_state()),
-                    (mode != 0).then_some(&snapshot.edit_sessions.factory),
-                    (mode == 2).then_some(&snapshot.edit_sessions.prepared),
-                    None,
-                )
-                .unwrap();
+                let result = if mode == 2 {
+                    snapshot.solve().unwrap().into_result()
+                } else {
+                    let inputs = snapshot.universe_inputs();
+                    crate::universe::solve_universe_inner(
+                        &inputs,
+                        inputs.parts().2,
+                        (mode == 1).then_some(&snapshot.edit_sessions.factory),
+                        None,
+                        None,
+                    )
+                    .unwrap()
+                };
                 if i > 0 {
                     timings[mode].push(start.elapsed());
                 }
@@ -2509,12 +2046,12 @@ mod tests {
                 crate::document::MechanicEntry {
                     id: MechanicId(1),
                     enabled: true,
-                    mechanic: manual.clone(),
+                    mechanic: manual.clone().into(),
                 },
                 crate::document::MechanicEntry {
                     id: MechanicId(2),
                     enabled: false,
-                    mechanic: disabled.clone(),
+                    mechanic: disabled.clone().into(),
                 },
             ]
             .into(),
@@ -2524,13 +2061,31 @@ mod tests {
         let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
         let game = GameState::default();
         let ctx = Context::new(&store, &game);
-        crate::auto_plan::fluids::LocalInputs::factory(&store, &factory, true)
+        crate::auto_plan::fluids::LocalInputs::at(&store, &factory, None, true)
             .filter_generated(&ctx, &mut candidates);
-        include_existing_candidates(&ctx, &mut candidates, &factory);
-        assert_eq!(candidates, vec![generated, manual]);
-        let first = candidates.clone();
-        include_existing_candidates(&ctx, &mut candidates, &factory);
-        assert_eq!(candidates, first);
+        let mut entries: Vec<_> = candidates
+            .into_iter()
+            .map(|activity| crate::ProductionEntry {
+                id: MechanicId(3),
+                mechanic: activity.into(),
+                enabled: true,
+            })
+            .collect();
+        let missing = |rows: &[_]| {
+            crate::auto_plan::existing::additional_located(&ctx, &factory, rows).collect::<Vec<_>>()
+        };
+        for addition in missing(&entries) {
+            entries.push(crate::ProductionEntry {
+                id: MechanicId(4),
+                mechanic: addition,
+                enabled: true,
+            });
+        }
+        assert_eq!(
+            entries.iter().map(|row| &row.mechanic).collect::<Vec<_>>(),
+            vec![&generated.into(), &manual.into()]
+        );
+        assert!(missing(&entries).is_empty());
         assert!(!factory.mechanics[1].enabled);
     }
 
@@ -2552,7 +2107,8 @@ mod tests {
                 machine: IdWithQuality::new("machine", "normal"),
                 module_config: Default::default(),
                 fuel: None,
-            }),
+            })
+            .into(),
         });
         let note = existing_recipe_surface_note(&store, &factory);
         assert!(note.contains("space-only") && note.contains("gravity"));
@@ -2587,6 +2143,7 @@ mod tests {
     fn load_runtime() -> Runtime {
         let mut runtime = Runtime::new();
         let dump = json!({
+            "planet":{"nauvis":{}},
             "item": {
                 "iron-plate": {"type": "item", "name": "iron-plate", "stack_size": 100},
                 "iron-gear-wheel": {"type": "item", "name": "iron-gear-wheel", "stack_size": 100}
@@ -3777,7 +3334,10 @@ mod tests {
         assert!(
             diagnostic
                 .no_provider
-                .contains(&DualVar::item(IdWithQuality::new("iron-plate", "normal")).into())
+                .contains(&metatorio_core::Resource::new(
+                    metatorio_core::Location::planet("nauvis"),
+                    DualVar::item(IdWithQuality::new("iron-plate", "normal"))
+                ))
         );
         assert!(!diagnostic.message.contains("Item("));
         let value = serde_json::to_value(&diagnostic).unwrap();
@@ -4583,10 +4143,7 @@ mod tests {
         // Check both the implicit starter factory and the newly added one.
         assert_eq!(owner.factories().count(), 2);
         for (_, rows) in owner.factories() {
-            assert_eq!(
-                rows.factory_environment().unwrap().planet.as_deref(),
-                Some("nauvis")
-            );
+            assert_eq!(rows.factory_environment().planet.as_deref(), Some("nauvis"));
         }
     }
 

@@ -2,6 +2,10 @@
 //! A supply budget meters what was bought, even when less is burnt.
 use super::*;
 use metatorio_core::FusionReactorMechanic;
+use metatorio_runtime::ExternalInput;
+use metatorio_runtime::FactoryDocument;
+use metatorio_runtime::FactoryId;
+use metatorio_runtime::FlowTarget;
 
 fn joint(min: f64, other: impl IntoIterator<Item = Measure>) -> Budget {
     let mut metric = linear(Measure::Supply(item(CARBON)), 1.);
@@ -11,6 +15,7 @@ fn joint(min: f64, other: impl IntoIterator<Item = Measure>) -> Budget {
     def.id = "meter:boundary".into();
     def.terms
         .extend(other.into_iter().map(|measure| LinearTerm {
+            dimensions: Default::default(),
             measure,
             factor: 1.,
             location: None,
@@ -65,7 +70,13 @@ fn audit(
                 _ => None,
             })
             .expect("fuel purchase budget");
-        let port = answer.settlement.get(&key).expect("metered fuel");
+        let port = answer
+            .settlement
+            .get(&metatorio_core::Resource::new(
+                Location::planet("nauvis"),
+                key,
+            ))
+            .expect("metered fuel");
         near(-port.solved.unwrap_or_default(), burned);
         near(port.exchange.purchase, purchased);
         near(port.exchange.surplus, purchased - burned);
@@ -104,7 +115,7 @@ fn only_a_live_converter_can_cover_the_combined_draws_and_still_export_fuel() {
     let mut f = anonymous(2, 1., false);
     f.targets.push(FlowTarget {
         id: TargetId(30),
-        flow: supply(),
+        flow: supply().into(),
         amount: 25_000.,
     });
     let rt = runtime(fixture(), vec![f]);
@@ -124,7 +135,15 @@ fn only_a_live_converter_can_cover_the_combined_draws_and_still_export_fuel() {
     assert_eq!(draws[0].source, converter);
     near(draws[0].watts, 75_000.);
     near(
-        answer.settlement.get(&supply()).unwrap().goal.unwrap(),
+        answer
+            .settlement
+            .get(&metatorio_core::Resource::new(
+                Location::planet("nauvis"),
+                supply(),
+            ))
+            .unwrap()
+            .goal
+            .unwrap(),
         25_000.,
     );
 }
@@ -198,14 +217,15 @@ fn fusion_gross_emissions_split_by_draw_and_recover_a_cancelled_pollutant() {
         reactor: "r".into(),
         neighbours: Some(0),
         fuel: None,
-    });
-    f.external_inputs[0].flow = DualVar::fluid("cold".into(), [15.into(); 2]);
+    })
+    .into();
+    f.external_inputs[0].flow = DualVar::fluid("cold".into(), [15.into(); 2]).into();
     f.external_inputs.push(ExternalInput {
         id: ExternalInputId(24),
-        flow: DualVar::electricity(),
+        flow: DualVar::electricity().into(),
         penalty: 0.,
     });
-    f.targets[0].flow = DualVar::fluid("plasma".into(), [1_000_000.into(); 2]);
+    f.targets[0].flow = DualVar::fluid("plasma".into(), [1_000_000.into(); 2]).into();
     f.targets[0].amount = 2.;
     // 2 x 1 MW, split equally. A dirty MW emits +1.5 and a neutral MW
     // removes 1. Their signed net is 0.5, but gross output + input is 2.5.

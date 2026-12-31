@@ -18,7 +18,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     mechanics[1].mechanic = {type:'solar', machine:item('solar-panel'), accumulator:item('accumulator')};
     mechanics[2].mechanic = {type:'rocket-export', item:item('iron-plate')};
     const located = {location:at('vulcanus'), flow:{Item:item('iron-plate')}};
-    const u = {id:{universe:2},name:'分页验证',mechanics,strict_source:true,strict_sink:false,
+    const u = {id:12, discover_sites:true, settings:{planet:null,surface:null},name:'分页验证',mechanics,strict_source:true,strict_sink:false,
       external_inputs:[{id:8,...located,penalty:1}],targets:[{id:9,...located,amount:1}],target_expressions:[]};
     p.scopes.push(u);
     const s = window.__pages = {p,u,revision:0,session:'browser',game:1,level:0,calls:[],updates:[],sources:0,invalid:0,
@@ -47,14 +47,14 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
           implicit_quality:s.level ? [[1,u.id,s.level]] : [],
           solve_generations:window.__scopeVersions(sync.update.document,s.revision)};
       }
-      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:s.session,scope:u.id,project:p.id,revision:s.revision,
+      if (cmd === 'solve_scope' && args.target === u.id) return {session:s.session,scope:u.id,project:p.id,revision:s.revision,
         status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{context_generation:s.game}};
-      if (cmd === 'natural_sources' && 'factory' in args.request.scope) {
+      if (cmd === 'natural_sources' && args.request.scope !== u.id) {
         return [{location:null, flow:{Entity:item('ground')}}];
       }
-      if (cmd !== 'natural_sources' && (cmd !== 'mechanic_preview_batch' || !('universe' in args.request.scope))) return original(cmd,args);
+      if (cmd !== 'natural_sources' && (cmd !== 'mechanic_preview_batch' || args.request.scope !== u.id)) return original(cmd,args);
       const request = args.request;
-      if (request.project !== p.id || request.scope.universe !== u.id.universe || request.revision !== s.revision ||
+      if (request.project !== p.id || request.scope !== u.id || request.revision !== s.revision ||
           request.session !== s.session || request.context_generation !== s.game ||
           (args.rows && (args.rows.length>512 || args.rows.some(([i,id]) => mechanics[i]?.id!==id)))) {
         s.invalid++;
@@ -71,7 +71,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
           if (id===999 && fail) { fail=false; return {id:-1,flows:[],error:null,solar_balance:null}; }
           const {location, mechanic} = mechanics[i];
           const amount = mechanic.type==='rocket-export' ? -stamp : stamp;
-          return {id,error:null,flows:[[location,'Electricity',amount]],
+          return {id,error:null,flows:[[{location,flow:'Electricity'},amount]],
             solar_balance:id===2 ? {continuous_daylight:false,average_power:42,peak_power:60,
               cycle_seconds:420,surplus_per_cycle:100,accumulator_capacity:500,recommended_accumulators:0.2} : null};
         });
@@ -91,7 +91,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
   await page.evaluate(async () => {
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
     window.__pages.runtime=runtime;
-    await runtime.selectScope({project:1,target:{universe:2}});
+    await runtime.selectScope({project:1,target:12});
   });
   await waitFor(() => page.evaluate(() => window.__pages.calls.length && window.__pages.sources));
   await page.locator('.mech-card .flow-chip').first().waitFor();
@@ -113,12 +113,12 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
   }
   await query.fill('');
   await page.getByRole('button',{name:'筛选',exact:true}).click();
-  await page.evaluate(() => window.__pages.runtime.selectScope({project:1,target:{factory:2}}));
+  await page.evaluate(() => window.__pages.runtime.selectScope({project:1,target:2}));
   await page.locator('.mech-card .flow-chip').first().waitFor();
 
   const result = await page.evaluate(async () => {
     const s=window.__pages, r=s.runtime;
-    const local = {project:1,target:{factory:2}}, scope = {project:1,target:{universe:2}};
+    const local = {project:1,target:2}, scope = {project:1,target:12};
     const row = i => r.document.projects[0].scopes[1].mechanics[i];
     const read = i => r.loadMechanicPreview(scope,row(i));
     const first = async i => (await read(i)).flows[0];
@@ -211,7 +211,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
 
   // The panel reads the active scope. Its request can still be outstanding
   // when an identical document is opened in a different workspace.
-  await page.evaluate(() => window.__pages.runtime.selectScope({project:1,target:{universe:2}}));
+  await page.evaluate(() => window.__pages.runtime.selectScope({project:1,target:12}));
   const implicit = page.locator('.inputs-panel .implicit');
   await implicit.filter({hasText:'source-next'}).waitFor();
   await page.evaluate(() => {

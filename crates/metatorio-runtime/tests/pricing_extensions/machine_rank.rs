@@ -2,7 +2,12 @@
 //! The host knows which physical rows are disabled at a site. The third-party
 //! ranker sees only eligible machines and cannot recover a discarded family.
 use super::*;
-use metatorio_core::{LocalLocatedMechanic, LocatedMechanic, RecipeMechanic};
+use metatorio_core::RecipeMechanic;
+use metatorio_core::Resource;
+use metatorio_runtime::ExternalInput;
+use metatorio_runtime::FactoryDocument;
+use metatorio_runtime::ProductionEntry;
+use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::solve::PlanMethod;
 
 fn ranked(blocked: &str, pinned: bool, modules: bool) -> Runtime {
@@ -19,18 +24,15 @@ fn ranked(blocked: &str, pinned: bool, modules: bool) -> Runtime {
         ..Default::default()
     });
     let (local, universe) = crate::planner::paired(p);
-    local.mechanics.push(MechanicEntry {
+    local.mechanics.push(ProductionEntry {
         id: MechanicId(9),
         enabled: false,
-        mechanic: mechanic.clone(),
+        mechanic: mechanic.clone().into(),
     });
-    universe.mechanics.push(UniverseMechanicEntry {
+    universe.mechanics.push(ProductionEntry {
         id: MechanicId(9),
         enabled: false,
-        mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-            location: Location::planet("nauvis"),
-            mechanic,
-        }),
+        mechanic: PlanColumn::placed(mechanic, Some(Location::planet("nauvis"))),
     });
     rt.replace_workspace(RuntimeState::new(doc).unwrap())
         .unwrap();
@@ -57,7 +59,7 @@ fn disabled_family_frees_the_one_machine_slot_in_both_solvers() {
             let result = rt.auto_plan(P, U).unwrap().into_result();
             check_method(&result.report.plan.unwrap().method, mode);
             assert!(matches!(result.status, SolveStatus::Solved {cost: c,..} if c == cost));
-            for scope in [F.into(), U.into()] {
+            for scope in [F, U] {
                 let live = rt.state().read_scope(P, scope).unwrap();
                 let original = live.rows().find(|r| r.id == MechanicId(9)).unwrap();
                 assert!(!original.enabled);
@@ -77,17 +79,17 @@ fn quotes_and_candidate_prices_see_the_replacement_only_at_the_blocked_site() {
     let (local, universe) = crate::planner::paired(p);
     local.external_inputs.push(ExternalInput {
         id: ExternalInputId(11),
-        flow: DualVar::item("plate".into()),
+        flow: DualVar::item("plate".into()).into(),
         penalty: 9.,
     });
-    universe.external_inputs.push(LocatedExternalInput {
+    universe.external_inputs.push(ExternalInput {
         id: ExternalInputId(11),
-        flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::item("plate".into())),
+        flow: Resource::new(Location::planet("nauvis"), DualVar::item("plate".into())),
         penalty: 9.,
     });
     rt.replace_workspace(RuntimeState::new(doc).unwrap())
         .unwrap();
-    for scope in [F.into(), U.into()] {
+    for scope in [F, U] {
         let snapshot = rt.analysis_snapshot(P, scope).unwrap();
         for (candidates, query) in [
             (true, AnalysisQuery::RecipeLoss),
@@ -97,7 +99,7 @@ fn quotes_and_candidate_prices_see_the_replacement_only_at_the_blocked_site() {
             let AnalysisResult::RecipeLoss(result) = report.result else {
                 panic!()
             };
-            let home = (scope == U.into()).then(|| Location::planet("nauvis"));
+            let home = Some(Location::planet("nauvis"));
             let machines = |site| {
                 result
                     .recipes
@@ -107,7 +109,7 @@ fn quotes_and_candidate_prices_see_the_replacement_only_at_the_blocked_site() {
                     .collect::<Vec<_>>()
             };
             assert_eq!(machines(home), ["line"]);
-            if scope == U.into() {
+            if scope == U {
                 assert_eq!(machines(Some(Location::space())), ["compact"]);
             }
             assert_eq!(result.cost, if candidates { 6. } else { 108. });
@@ -124,7 +126,7 @@ fn disabled_empty_layout_does_not_admit_an_extra_machine_when_slots_remain() {
         let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         let count = rows
             .iter()
-            .map(LocalActivity::components)
+            .filter_map(|m| m.local())
             .filter(|m| m.kind == MechanicKind::Recipe)
             .map(|r| {
                 assert_eq!(r.machine.unwrap().id, "compact");
@@ -196,16 +198,15 @@ fn extraction_preferences_keep_other_grades_and_only_release_a_fully_blocked_nam
                     }),
                 ] {
                     let id = MechanicId(20 + f.mechanics.len() as u64);
-                    f.mechanics.push(MechanicEntry {
+                    f.mechanics.push(ProductionEntry {
                         id,
                         enabled: false,
-                        mechanic,
+                        mechanic: mechanic.into(),
                     });
                 }
             }
         }
-        let sibling = f;
-        p.scopes.push(sibling.into());
+        p.scopes.push(f);
         let mut rt = Runtime::from_document(AppDocument {
             projects: vec![p],
             ..Default::default()
@@ -216,7 +217,7 @@ fn extraction_preferences_keep_other_grades_and_only_release_a_fully_blocked_nam
         let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         let mut seen = rows
             .iter()
-            .map(LocalActivity::components)
+            .filter_map(|m| m.local())
             .filter_map(|row| {
                 let role = match row.kind {
                     MechanicKind::Mining => "drill",
@@ -281,7 +282,7 @@ fn a_bare_exclusion_does_not_materialize_an_unrankable_family() {
     let result = rt.auto_plan(P, F).unwrap().into_result();
     check_method(&result.report.plan.unwrap().method, PlanMode::Optimized);
     assert!(matches!(result.status, SolveStatus::Solved{cost,..} if (cost-12./201.).abs()<1e-10));
-    let live = rt.state().read_scope(P, F.into()).unwrap();
+    let live = rt.state().read_scope(P, F).unwrap();
     let machine = live.rows().find(|m| m.enabled).unwrap().local().unwrap();
     assert_eq!(machine.machine.unwrap().id, "compact");
     assert_eq!(machine.modules.unwrap().modules.len(), 200);

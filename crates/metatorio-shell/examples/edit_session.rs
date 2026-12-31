@@ -8,7 +8,7 @@ mod fixture;
 #[path = "../tests/support/mod.rs"]
 pub mod support;
 
-use metatorio_core::{DualVar, Location, ProcessKey};
+use metatorio_core::{Location, ProcessKey, Resource};
 use metatorio_runtime::{
     AppMessage, ApplicationAction, EditGuard, MechanicId, NewMechanic, ProcessFilter, ProjectId,
     ScopeAction, analysis::AnalysisScope, prototype::EditorTarget, validate::MechanicPicker,
@@ -87,7 +87,7 @@ enum Request {
     },
     Suggest {
         pin: app::CatalogPin,
-        flow: DualVar,
+        resource: Resource,
         provider: Option<String>,
         search: String,
         offset: usize,
@@ -148,17 +148,33 @@ struct Scenario {
 }
 
 impl Scenario {
-    fn open(self) -> Result<std::sync::Arc<dyn Host>, Box<dyn std::error::Error>> {
+    fn open(
+        self,
+        extension: Option<std::path::PathBuf>,
+    ) -> Result<std::sync::Arc<dyn Host>, Box<dyn std::error::Error>> {
         use metatorio_data::store::PrototypeStore;
         let mut runtime = fixture::workspace(self.projects)?;
+        if let Some(dir) = extension {
+            let games = metatorio_games::finish(
+                ecs_app::App::new().add(metatorio_bundle::bundled_games),
+                metatorio_games::Games::assemble,
+            )?;
+            runtime.install_games(metatorio_bundle::with_processes(
+                games,
+                [dir.join("manifest.json")],
+            )?)?;
+        }
+        let load = |runtime: &metatorio_runtime::Runtime, data: &serde_json::Value| {
+            PrototypeStore::load_with(data, |builder| runtime.catalog_passes().attach(builder))
+        };
         if !self.prototypes.is_null() {
-            runtime.install_context("test".into(), PrototypeStore::load(&self.prototypes)?)?;
+            runtime.install_context("test".into(), load(&runtime, &self.prototypes)?)?;
         }
         for (id, dump) in self.contexts {
             if id == "test" {
                 return Err("duplicate test context".into());
             }
-            runtime.install_context(id, PrototypeStore::load(&dump)?)?;
+            runtime.install_context(id, load(&runtime, &dump)?)?;
         }
         Ok(support::memory(AppState::from_runtime(runtime)?))
     }
@@ -172,7 +188,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let mut files = Vec::new();
     let host = match args.next().as_deref() {
-        Some("--prototypes") => serde_json::from_str::<Scenario>(&initial)?.open()?,
+        Some("--prototypes") => serde_json::from_str::<Scenario>(&initial)?.open(None)?,
+        Some("--extension") => serde_json::from_str::<Scenario>(&initial)?.open(Some(
+            args.next().ok_or("missing extension directory")?.into(),
+        ))?,
         source => {
             let racks = match source {
                 Some("--files") => {
@@ -252,12 +271,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } => reply(app::process_preview(&host, request, process, location).await)?,
             Request::Suggest {
                 pin,
-                flow,
+                resource,
                 provider,
                 search,
                 offset,
             } => reply(
-                app::suggest_page(state, pin, flow, provider.as_deref(), search, offset).await,
+                app::suggest_page(state, pin, resource, provider.as_deref(), search, offset).await,
             )?,
             Request::MechanicPreviewBatch { request, rows } => {
                 reply(app::mechanic_preview_batch(&host, request, rows).await)?
@@ -313,6 +332,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             | AppMessage::Edit {
                                 action: ScopeAction::SetName { .. }
                                     | ScopeAction::Context(_)
+                                    | ScopeAction::SetDiscoverSites(_)
                                     | ScopeAction::SetMechanicLocation { .. }
                                     | ScopeAction::Target(_)
                                     | ScopeAction::TargetExpression(_)

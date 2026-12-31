@@ -1,9 +1,8 @@
-//! 宇宙工厂的机制展开与 LP 求解。
-//!
-//! 空间位置直接参与 LP 坐标：每个 `LocatedDualVar` 在各自的行星/太空地点独立平衡；
-//! 本地机制按所在地点环境展开；火箭发运消耗本地物品与火箭重量运力，轨道投送消耗太空
-//! 物品并送往指定行星；项目级估算价格分别按千克与按堆叠计入发运和空投成本。
-
+//! One production table, one set of conservation coordinates. Placement
+//! determines the ambient physics of a device, while each port may point
+//! at a distinct inventory, including one addressed by another provider.
+use crate::analysis::PlanColumn;
+pub(crate) use sites::available;
 pub(crate) mod cargo;
 #[cfg(all(test, feature = "highs"))]
 mod edit_bench;
@@ -19,8 +18,7 @@ use metatorio_core::mechanic::MechanicComponents;
 use std::collections::HashMap;
 
 use metatorio_core::{
-    Context, DualVar, Flow, IdWithQuality, LocatedDualVar, LocatedMechanic, Location,
-    OrbitalCargoMechanic, Transport,
+    Context, DualVar, IdWithQuality, Location, OrbitalCargoMechanic, Resource, Transport,
 };
 use metatorio_data::store::PrototypeGroup;
 use metatorio_data::store::PrototypeStore;
@@ -30,50 +28,44 @@ use metatorio_solver::Sparse as SolverFlow;
 use serde::Serialize;
 
 #[cfg(test)]
-use crate::document::{ProjectDocument, UniverseDocument};
+use crate::document::{FactoryDocument, ProjectDocument};
 use crate::id::MechanicId;
 #[cfg(test)]
-use crate::id::{ProjectId, UniverseId};
-use crate::solve::{ExpandedVarId, PhysicalProblem, UniverseFrame};
+use crate::id::{FactoryId, ProjectId};
+use crate::solve::{ExpandedVarId, FactoryFrame, PhysicalProblem};
 use crate::solve::{
     SolveResult, SolveStatus, apply_environment_to_game_state, conversion::Origins,
 };
-
-pub(crate) fn locate_flow(location: &Location, flow: Flow) -> SolverFlow<LocatedDualVar> {
-    flow.into_iter()
-        .map(|(flow, amount)| (LocatedDualVar::new(location.clone(), flow), amount))
-        .collect()
-}
 
 /// 只读预览与 LP 求解复用完全相同的逐机制展开实现。
 pub fn expand_located_mechanic(
     store: &PrototypeStore,
     base: &metatorio_core::GameState,
-    mechanic: &LocatedMechanic,
-) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
+    mechanic: &PlanColumn,
+) -> Result<Vec<(SolverFlow<Resource>, f64)>, String> {
     expand_located_mechanic_with_costs(store, base, mechanic, &Default::default())
 }
 
 pub fn expand_located_mechanic_with_costs(
     store: &PrototypeStore,
     base: &metatorio_core::GameState,
-    mechanic: &LocatedMechanic,
+    mechanic: &PlanColumn,
     costs: &crate::document::OrbitalTransportCosts,
-) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
+) -> Result<Vec<(SolverFlow<Resource>, f64)>, String> {
     costs.validate()?;
     let column = match mechanic {
-        LocatedMechanic::Local(local) => {
+        PlanColumn::Local { activity, location } => {
             crate::validate::check_located_profile_row(store, None, mechanic)
                 .map_err(|e| e.to_string())?;
-            let game = inputs::game_at(store, base, &local.location);
+            let game = location.as_ref().map(|l| inputs::game_at(store, base, l));
             local_column(
-                &Context::new(store, &game),
-                &local.location,
-                local.mechanic.components(),
+                &Context::new(store, game.as_ref().unwrap_or(base)),
+                location.as_ref(),
+                activity.components(),
                 costs,
-            )
+            )?
         }
-        LocatedMechanic::Cargo(cargo) => Some(transport_column(
+        PlanColumn::Cargo(cargo) => Some(transport_column(
             store,
             cargo.link(),
             cargo.transport,
@@ -91,7 +83,7 @@ pub(crate) fn expand_model_cargo(
     cargo: &OrbitalCargoMechanic,
     costs: &crate::document::OrbitalTransportCosts,
     lifts: &crate::solve::rockets::Lifts,
-) -> Result<LocatedColumn, String> {
+) -> Result<PhysicalColumn, String> {
     transport_column(
         store,
         cargo.link(),
@@ -102,17 +94,20 @@ pub(crate) fn expand_model_cargo(
     )
 }
 
-type LocatedColumn = (SolverFlow<LocatedDualVar>, f64);
+type PhysicalColumn = (SolverFlow<Resource>, f64);
 
 fn local_column(
     context: &Context<'_>,
-    location: &Location,
+    location: Option<&Location>,
     fields: MechanicComponents<'_>,
     costs: &crate::document::OrbitalTransportCosts,
-) -> Option<LocatedColumn> {
-    let v = metatorio_core::expand::expand_one((), fields, context)?;
-    let cost = crate::solve::local_cost(&v, costs);
-    Some((locate_flow(location, v.flow), cost))
+) -> Result<Option<PhysicalColumn>, String> {
+    Ok(
+        metatorio_core::expand::expand_at((), fields, context, location)?.map(|v| {
+            let cost = crate::solve::local_cost(&v, costs);
+            (v.flow, cost)
+        }),
+    )
 }
 
 // Public previews expose physical debits. A prepared model reuses its lift ladder.
@@ -124,7 +119,7 @@ pub(crate) fn transport_column(
     item: &IdWithQuality,
     costs: &crate::document::OrbitalTransportCosts,
     lifts: Option<&crate::solve::rockets::Lifts>,
-) -> Result<LocatedColumn, String> {
+) -> Result<PhysicalColumn, String> {
     crate::validate::physical_cargo(Some(store), link, item).map_err(|e| e.to_string())?;
     let shipment = cargo::CargoItem::with_lifts(store, &item.id, lifts).column(
         transport,
@@ -135,32 +130,30 @@ pub(crate) fn transport_column(
     )?;
     let product = DualVar::item(item.clone());
     let coefficients = shipment.terms(
-        |loc| LocatedDualVar::new(loc.clone(), product.clone()),
-        |loc, debit| LocatedDualVar::new(loc.clone(), debit.port()),
+        |loc| Resource::new(loc.clone(), product.clone()),
+        |loc, debit| Resource::new(loc.clone(), debit.port()),
     );
-    Ok((coefficients.collect(), shipment.cost))
+    Ok((metatorio_core::expand::post(coefficients), shipment.cost))
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, PartialEq, Serialize)]
 pub struct UniversePreview {
     pub mechanics: Vec<MechanicPreview>,
-    pub sources: Vec<LocatedDualVar>,
+    pub sources: Vec<Resource>,
 }
 
 fn preview_selected(inputs: &UniverseInputs<'_>) -> UniversePreview {
     let (store, project, universe, accessibility) = inputs.parts();
-    let mut page = PreviewRows::new(
-        store,
-        inputs.base(),
-        &project.settings.orbital_transport_costs,
-    );
+    let local = inputs.environment(None);
+    let mut page = PreviewRows::new(store, &local, &project.settings.orbital_transport_costs)
+        .with_home(universe.environment.default_location());
     let mechanics = universe
         .mechanics
         .iter()
         .map(|entry| page.row(ReadRow::from(entry)))
         .collect();
-    let sources = SourceSites::frame(universe, universe.budgets.iter().map(|b| &b.metric))
+    let sources = SourceSites::frame(store, universe, universe.budgets.iter().map(|b| &b.metric))
         .sources(store, accessibility);
     UniversePreview { mechanics, sources }
 }
@@ -169,12 +162,12 @@ fn preview_selected(inputs: &UniverseInputs<'_>) -> UniversePreview {
 /// complete problems and physical quote windows retain the original IDs.
 pub(crate) fn visit_universe_columns(
     inputs: &UniverseInputs<'_>,
-    rows: &[crate::UniverseMechanicEntry],
+    rows: &[crate::ProductionEntry],
     enumeration: &crate::auto_plan::Enumeration,
     mut emit: impl FnMut(
         MechanicId,
-        &LocatedMechanic,
-        SolverFlow<LocatedDualVar>,
+        &PlanColumn,
+        SolverFlow<Resource>,
         f64,
     ) -> Result<(), crate::RuntimeError>,
 ) -> Result<(), crate::RuntimeError> {
@@ -187,21 +180,22 @@ pub(crate) fn visit_universe_columns(
     let lifts = inputs.lifts();
     for entry in rows.iter().filter(|row| row.enabled) {
         let expanded = match &entry.mechanic {
-            LocatedMechanic::Local(local) => {
+            PlanColumn::Local { activity, location } => {
                 if entry.id.0 % 256 == 0 {
                     crate::solve::check_solve_cancelled()?;
                 }
-                let actual = enumeration.physical(entry.id, &local.mechanic);
+                let actual = enumeration.physical(entry.id, activity);
                 crate::validate::configured_machine(store, entry.id, &actual)?;
-                let game = inputs.cached(&mut env_games, &local.location);
+                let game = inputs.cached(&mut env_games, location.as_ref());
                 local_column(
                     &lifts.context(store, game),
-                    &local.location,
+                    location.as_ref(),
                     actual.components(),
                     costs,
                 )
+                .map_err(crate::RuntimeError::InvalidValue)?
             }
-            LocatedMechanic::Cargo(cargo) => Some(
+            PlanColumn::Cargo(cargo) => Some(
                 expand_model_cargo(store, cargo, costs, lifts)
                     .map_err(crate::RuntimeError::InvalidValue)?,
             ),
@@ -217,10 +211,10 @@ pub(crate) fn visit_universe_columns(
 /// accepted cost and side rows do not observe combustion emissions.
 pub(crate) struct RestrictedSites<'a> {
     pub connections: &'a [Location],
-    pub price_emissions: &'a dyn Fn(&Location) -> bool,
+    pub price_emissions: &'a dyn Fn(Option<&Location>) -> bool,
 }
 
-impl UniverseFrame {
+impl FactoryFrame {
     /// Settlement must use the same implicit supplies and explicit price
     /// overrides as assembly, including sites mentioned only by a budget.
     pub(crate) fn source_prices<'a>(
@@ -229,9 +223,10 @@ impl UniverseFrame {
         accessibility: &metatorio_core::Accessibility,
         metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
         extra_sites: &[Location],
-    ) -> Result<SolverFlow<LocatedDualVar>, crate::RuntimeError> {
-        let mut locations = SourceSites::frame(self, metrics).locations(store, accessibility);
-        locations.extend(extra_sites.iter().cloned());
+    ) -> Result<SolverFlow<Resource>, crate::RuntimeError> {
+        let mut locations =
+            SourceSites::frame(store, self, metrics).locations(store, accessibility);
+        locations.0.extend(extra_sites.iter().cloned());
         crate::supply::source_prices(
             &self.external_inputs,
             sites::natural_sources(store, locations),
@@ -244,12 +239,12 @@ impl UniverseFrame {
 /// planets still contribute their implicit sources, just as in the full LP.
 pub(crate) fn build_universe_problem<'a>(
     inputs: &UniverseInputs<'_>,
-    universe: &UniverseFrame,
+    universe: &FactoryFrame,
     metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
     enumeration: &crate::auto_plan::Enumeration,
     restricted: Option<RestrictedSites<'_>>,
-    mut origins: Option<&mut Origins<Location>>,
-) -> Result<PhysicalProblem<LocatedDualVar>, crate::RuntimeError> {
+    mut origins: Option<&mut Origins<Option<Location>>>,
+) -> Result<PhysicalProblem<Resource>, crate::RuntimeError> {
     let (store, project, source, accessibility) = inputs.parts();
     debug_assert_eq!(source.id, universe.id);
     crate::validate::frame_profile(store, universe, false)?;
@@ -269,12 +264,12 @@ pub(crate) fn build_universe_problem<'a>(
         enumeration,
         |mechanic, row, flow, cost| {
             let id = ExpandedVarId::Mechanic(mechanic);
-            if let LocatedMechanic::Local(local) = row
+            if let PlanColumn::Local { activity, location } = row
                 && restricted
                     .as_ref()
-                    .is_none_or(|sites| (sites.price_emissions)(&local.location))
+                    .is_none_or(|sites| (sites.price_emissions)(location.as_ref()))
             {
-                fuel.note(store, id, &local.mechanic);
+                fuel.note(store, id, activity);
             }
             if problem
                 .flows
@@ -288,7 +283,7 @@ pub(crate) fn build_universe_problem<'a>(
             }
             if let Some(rows) = origins.as_deref_mut() {
                 rows.machines
-                    .insert(mechanic, (row.location().clone(), cost));
+                    .insert(mechanic, (row.location().cloned(), cost));
             }
             Ok(())
         },
@@ -299,7 +294,7 @@ pub(crate) fn build_universe_problem<'a>(
         .into_iter()
         .flat_map(|sites| sites.connections.iter())
         .filter(|site| !site.is_space())
-        .map(|site| LocatedDualVar::new(site.clone(), DualVar::rocket_weight()));
+        .map(|site| Resource::new(site.clone(), DualVar::rocket_weight()));
     let routing = crate::solve::routing::with_conversions(
         store,
         &mut problem,
@@ -314,15 +309,15 @@ pub(crate) fn build_universe_problem<'a>(
 /// dropping columns must not re-resolve an implicit quality limit.
 pub(crate) fn solve_universe_probe(
     inputs: &UniverseInputs<'_>,
-    universe: &UniverseFrame,
+    universe: &FactoryFrame,
 ) -> Result<SolveResult, crate::RuntimeError> {
     solve_universe_inner(inputs, universe, None, None, None)
 }
 
 pub(crate) struct PreparedUniverse {
     pub direct: usize,
-    pub origins: Origins<Location>,
-    pub lp: crate::solve::stocks::Prepared<LocatedDualVar>,
+    pub origins: Origins<Option<Location>>,
+    pub lp: crate::solve::stocks::Prepared<Resource>,
 }
 
 /// Only a fixed, manual solve may publish a reusable numeric template.
@@ -341,14 +336,14 @@ pub(crate) fn solve_for_calculation(
 /// provider-selected candidates never enter the editor readout pipeline.
 pub(crate) fn solve_universe_inner(
     inputs: &UniverseInputs<'_>,
-    universe: &UniverseFrame,
+    universe: &FactoryFrame,
     session: Option<&metatorio_solver::EditSession>,
     witnesses: Option<&mut Vec<MechanicId>>,
     output: Option<&mut Option<PreparedUniverse>>,
 ) -> Result<SolveResult, crate::RuntimeError> {
     let (store, project, _, _) = inputs.parts();
     crate::solve::check_solve_cancelled()?;
-    crate::validate::indicators(store, universe.budgets.iter().map(|b| &b.metric), true)?;
+    crate::validate::indicators(store, universe.budgets.iter().map(|b| &b.metric))?;
     let mut origins = Origins::default();
     let (problem, mut routing) = build_universe_problem(
         inputs,
@@ -385,7 +380,7 @@ pub(crate) fn solve_universe_inner(
             description,
             store,
             universe.mechanics.iter().filter_map(|e| match &e.mechanic {
-                LocatedMechanic::Local(local) if e.enabled => Some(&local.mechanic),
+                PlanColumn::Local { activity, .. } if e.enabled => Some(activity),
                 _ => None,
             }),
         );
@@ -398,10 +393,10 @@ pub(crate) fn solve_universe_inner(
     let mut result = origins.result(
         solution,
         boundary,
-        (inputs.snapshot.project, universe.id.into()),
+        (inputs.snapshot.project, universe.id),
         project.settings.solver,
         receipts,
-        |site| Some(site.clone()),
+        |site| site.clone(),
     );
     if matches!(result.status, SolveStatus::Solved { .. }) {
         result.report.budgets = budgets;
@@ -421,7 +416,7 @@ pub(crate) mod tests {
     pub(crate) fn mount(
         store: &PrototypeStore,
         project: &ProjectDocument,
-        universe: &UniverseDocument,
+        universe: &FactoryDocument,
     ) -> crate::Runtime {
         let mut runtime = crate::Runtime::from_document(crate::AppDocument {
             projects: vec![ProjectDocument {
@@ -439,8 +434,8 @@ pub(crate) mod tests {
     }
 
     use super::*;
-    use crate::document::{LocatedTarget, ProjectSettings, UniverseMechanicEntry};
-    use metatorio_core::{LocalActivity, LocalLocatedMechanic, LocatedMechanic, RecipeMechanic};
+    use crate::document::{FlowTarget, ProductionEntry, ProjectSettings};
+    use metatorio_core::{LocalActivity, RecipeMechanic};
     use serde_json::json;
 
     fn item(name: &str) -> IdWithQuality {
@@ -476,30 +471,32 @@ pub(crate) mod tests {
             settings: ProjectSettings::default(),
             ..ProjectDocument::default()
         };
-        let mechanic = |location: Location| UniverseMechanicEntry {
+        let mechanic = |location: Location| ProductionEntry {
             id: MechanicId(2),
             enabled: true,
-            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                location,
-                mechanic: LocalActivity::recipe(RecipeMechanic {
+            mechanic: PlanColumn::placed(
+                LocalActivity::recipe(RecipeMechanic {
                     recipe: item("free-ore"),
                     machine: item("assembling-machine-1"),
                     module_config: Default::default(),
                     fuel: None,
                 }),
-            }),
+                Some(location),
+            ),
         };
-        let universe = UniverseDocument {
+        let universe = FactoryDocument {
+            discover_sites: true,
+            settings: Default::default(),
             overrides: Default::default(),
             inspection_settings: Default::default(),
-            id: UniverseId(3),
+            id: FactoryId(3),
             name: "test".into(),
             mechanics: vec![
                 mechanic(Location::space()),
-                UniverseMechanicEntry {
+                ProductionEntry {
                     id: MechanicId(5),
                     enabled: true,
-                    mechanic: LocatedMechanic::Cargo(metatorio_core::OrbitalCargoMechanic {
+                    mechanic: PlanColumn::Cargo(metatorio_core::OrbitalCargoMechanic {
                         platform: metatorio_core::Location::space(),
                         transport: metatorio_core::Transport::OrbitalDrop,
                         location: Location::planet("nauvis"),
@@ -508,32 +505,26 @@ pub(crate) mod tests {
                 },
             ]
             .into(),
-            targets: vec![LocatedTarget {
+            targets: vec![FlowTarget {
                 id: crate::id::TargetId(4),
-                flow: LocatedDualVar::new(
-                    Location::planet("nauvis"),
-                    DualVar::item(item("iron-ore")),
-                ),
+                flow: Resource::new(Location::planet("nauvis"), DualVar::item(item("iron-ore"))),
                 amount: 1.0,
             }],
-            target_expressions: vec![crate::document::LocatedTargetExpression {
+            target_expressions: vec![crate::document::TargetExpression {
                 id: crate::id::TargetExpressionId(6),
                 constant: 2.0,
                 terms: vec![
-                    crate::document::LocatedTargetTerm {
+                    crate::document::TargetTerm {
                         id: crate::id::TargetTermId(7),
-                        flow: LocatedDualVar::new(
+                        flow: Resource::new(
                             Location::planet("nauvis"),
                             DualVar::item(item("iron-ore")),
                         ),
                         coefficient: 1.0,
                     },
-                    crate::document::LocatedTargetTerm {
+                    crate::document::TargetTerm {
                         id: crate::id::TargetTermId(8),
-                        flow: LocatedDualVar::new(
-                            Location::space(),
-                            DualVar::item(item("iron-ore")),
-                        ),
+                        flow: Resource::new(Location::space(), DualVar::item(item("iron-ore"))),
                         coefficient: 1.0,
                     },
                 ],
@@ -577,7 +568,7 @@ pub(crate) mod tests {
                     r.dispatch(AppMessage::edit(project.id, universe.id, action))
                         .unwrap();
                 }
-                let snap = r.universe_snapshot_inputs(project.id, universe.id).unwrap();
+                let snap = r.solve_snapshot_inputs(project.id, universe.id).unwrap();
                 let inputs = snap.universe_inputs();
                 let warm = solve_universe_inner(&inputs, snap.frame(), Some(&session), None, None)
                     .unwrap();
@@ -637,29 +628,31 @@ pub(crate) mod tests {
             settings: ProjectSettings::default(),
             ..ProjectDocument::default()
         };
-        let universe = UniverseDocument {
+        let universe = FactoryDocument {
+            discover_sites: true,
+            settings: Default::default(),
             overrides: Default::default(),
             inspection_settings: Default::default(),
-            id: UniverseId(3),
+            id: FactoryId(3),
             name: "transfer".into(),
             mechanics: vec![
-                UniverseMechanicEntry {
+                ProductionEntry {
                     id: MechanicId(2),
                     enabled: true,
-                    mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                        location: Location::planet("nauvis"),
-                        mechanic: LocalActivity::recipe(RecipeMechanic {
+                    mechanic: PlanColumn::placed(
+                        LocalActivity::recipe(RecipeMechanic {
                             recipe: item("free-ore"),
                             machine: item("silo"),
                             module_config: Default::default(),
                             fuel: None,
                         }),
-                    }),
+                        Some(Location::planet("nauvis")),
+                    ),
                 },
-                UniverseMechanicEntry {
+                ProductionEntry {
                     id: MechanicId(4),
                     enabled: true,
-                    mechanic: LocatedMechanic::Cargo(metatorio_core::OrbitalCargoMechanic {
+                    mechanic: PlanColumn::Cargo(metatorio_core::OrbitalCargoMechanic {
                         platform: metatorio_core::Location::space(),
                         transport: metatorio_core::Transport::RocketExport,
                         location: Location::planet("nauvis"),
@@ -668,9 +661,9 @@ pub(crate) mod tests {
                 },
             ]
             .into(),
-            targets: vec![LocatedTarget {
+            targets: vec![FlowTarget {
                 id: crate::id::TargetId(5),
-                flow: LocatedDualVar::new(Location::space(), DualVar::item(item("iron-ore"))),
+                flow: Resource::new(Location::space(), DualVar::item(item("iron-ore"))),
                 amount: 1.0,
             }],
             target_expressions: Vec::new(),
@@ -731,15 +724,17 @@ pub(crate) mod tests {
             settings: ProjectSettings::default(),
             ..ProjectDocument::default()
         };
-        let mut universe = UniverseDocument {
+        let mut universe = FactoryDocument {
+            discover_sites: true,
+            settings: Default::default(),
             overrides: Default::default(),
             inspection_settings: Default::default(),
-            id: UniverseId(3),
+            id: FactoryId(3),
             name: "source".into(),
             mechanics: Default::default(),
-            targets: vec![LocatedTarget {
+            targets: vec![FlowTarget {
                 id: crate::id::TargetId(5),
-                flow: LocatedDualVar::new(
+                flow: Resource::new(
                     Location::planet("nauvis"),
                     DualVar::item(item("iron-chunk")),
                 ),
@@ -755,10 +750,10 @@ pub(crate) mod tests {
             .solve(project.id, universe.id)
             .unwrap();
         assert!(matches!(result.status, SolveStatus::NotSolved { .. }));
-        universe.mechanics.push(UniverseMechanicEntry {
+        universe.mechanics.push(ProductionEntry {
             id: MechanicId(6),
             enabled: true,
-            mechanic: LocatedMechanic::Cargo(metatorio_core::OrbitalCargoMechanic {
+            mechanic: PlanColumn::Cargo(metatorio_core::OrbitalCargoMechanic {
                 platform: metatorio_core::Location::space(),
                 transport: metatorio_core::Transport::OrbitalDrop,
                 location: Location::planet("nauvis"),
@@ -784,7 +779,7 @@ pub(crate) mod tests {
         use crate::id::FactoryId;
         use crate::id::ProjectId;
         use crate::solve::Runtime;
-        use crate::{analysis::AnalysisScope, state::read::ReadContent};
+        use crate::state::read::ReadContent;
         use metatorio_data::{RecipeComponent, types::Product};
 
         let factory = FactoryDocument {
@@ -796,7 +791,7 @@ pub(crate) mod tests {
             },
             targets: vec![FlowTarget {
                 id: crate::id::TargetId(3),
-                flow: DualVar::item(item("iron-plate")),
+                flow: DualVar::item(item("iron-plate")).into(),
                 amount: 1.0,
             }],
             ..FactoryDocument::default()
@@ -828,7 +823,7 @@ pub(crate) mod tests {
         };
         let rows = runtime
             .state()
-            .read_scope(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+            .read_scope(ProjectId(1), FactoryId(2))
             .unwrap();
         let store = runtime.context_store(ProjectId(1)).unwrap();
         // An iron ore input or an idle machine with "iron" in its name is insufficient.
@@ -854,7 +849,7 @@ pub(crate) mod tests {
     }
 
     #[cfg(feature = "highs")]
-    fn plan_vanilla_universe(universe: UniverseDocument) -> SolveResult {
+    fn plan_vanilla_universe(universe: FactoryDocument) -> SolveResult {
         let project = ProjectDocument {
             id: ProjectId(1),
             settings: ProjectSettings {
@@ -874,20 +869,21 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "full global strict LP; run with --release --ignored"]
     fn vanilla_universe_auto_plan_iron_plate() {
-        let iron = LocatedDualVar::new(
+        let iron = Resource::new(
             Location::planet("nauvis"),
             DualVar::item(item("iron-plate")),
         );
         let amount = 1000.0;
-        let result = plan_vanilla_universe(UniverseDocument {
-            id: UniverseId(2),
+        let result = plan_vanilla_universe(FactoryDocument {
+            discover_sites: true,
+            id: FactoryId(2),
             name: "iron".to_string(),
-            targets: vec![LocatedTarget {
+            targets: vec![FlowTarget {
                 id: crate::id::TargetId(3),
                 flow: iron.clone(),
                 amount,
             }],
-            ..UniverseDocument::default()
+            ..FactoryDocument::default()
         });
         let SolveStatus::Solved { flows, .. } = result.status else {
             panic!("iron plate should be planned: {result:?}");
@@ -904,27 +900,28 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "full vanilla universe auto-plan (33k candidates); run with --release --ignored"]
     fn vanilla_auto_plan_finds_quantum_processor_without_target_location() {
-        use crate::document::{LocatedTargetExpression, LocatedTargetTerm};
+        use crate::document::{TargetExpression, TargetTerm};
 
         let quantum = item("quantum-processor");
-        let result = plan_vanilla_universe(UniverseDocument {
-            id: UniverseId(2),
+        let result = plan_vanilla_universe(FactoryDocument {
+            discover_sites: true,
+            id: FactoryId(2),
             name: "vanilla quantum".to_string(),
-            target_expressions: vec![LocatedTargetExpression {
+            target_expressions: vec![TargetExpression {
                 id: crate::id::TargetExpressionId(3),
                 constant: 1.0,
                 terms: vec![
-                    LocatedTargetTerm {
+                    TargetTerm {
                         id: crate::id::TargetTermId(4),
-                        flow: LocatedDualVar::new(
+                        flow: Resource::new(
                             Location::planet("aquilo"),
                             DualVar::item(quantum.clone()),
                         ),
                         coefficient: 1.0,
                     },
-                    LocatedTargetTerm {
+                    TargetTerm {
                         id: crate::id::TargetTermId(5),
-                        flow: LocatedDualVar::new(
+                        flow: Resource::new(
                             Location::planet("nauvis"),
                             DualVar::item(quantum.clone()),
                         ),
@@ -932,7 +929,7 @@ pub(crate) mod tests {
                     },
                 ],
             }],
-            ..UniverseDocument::default()
+            ..FactoryDocument::default()
         });
         let SolveStatus::Solved { flows, .. } = result.status else {
             panic!("quantum processor should be planned: {result:?}");

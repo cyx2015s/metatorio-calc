@@ -18,14 +18,13 @@ pub use search::ProcessSearch;
 
 use ecs_app::{App, Slot};
 pub use metatorio_core::process::{
-    Declaration, Facet, Mechanism, Physical, Process, WithTechnology,
+    Declaration, Facet, Inventory, Manifest, Mechanism, Physical, Process, WithSite, WithTechnology,
 };
+use metatorio_core::process::{Family, standard};
 pub use metatorio_core::{
-    DualVar, IdWithQuality, ResourceId, ResourceName, ResourceNamespace, Temperature,
-};
-use metatorio_core::{
-    Processes,
-    process::{Family, standard},
+    DualVar, IdWithQuality, Location, Processes, Resource, ResourceId, ResourceName,
+    ResourceNamespace, Temperature,
+    dimensions::{DimensionValue, Dimensions},
 };
 use metatorio_data::store::CatalogBuilder;
 use metatorio_games::{Capability, Games, Provider, Service};
@@ -91,14 +90,14 @@ pub fn provider(
 }
 
 /// Register a batch compiler. It sees the resolved prototype catalog once,
-/// and supplies complete operating points for the same validation and
-/// publication path as a typed Rust family.
-pub fn compiled_provider<P: Physical>(
+/// and returns a list of operating points, independent inventory coordinates
+/// or both. All three use the same validation and publication as a Rust family.
+pub fn compiled_provider<P: Physical, Batch: Into<Manifest<P>>>(
     id: impl Into<String>,
     revision: u32,
     label: impl Into<String>,
     description: impl Into<String>,
-    compile: impl Fn(&metatorio_data::store::PrototypeCatalog) -> Result<Vec<Declaration<P>>, String>
+    compile: impl Fn(&metatorio_data::store::PrototypeCatalog) -> Result<Batch, String>
     + Send
     + Sync
     + 'static,

@@ -1,11 +1,11 @@
 use super::*;
 use crate::app::DEMO_DUMP;
 use crate::host::testing::NoEffects as MemoryHost;
-use metatorio_core::{IdWithQuality, dual_var::role as port};
+use metatorio_core::{DualVar, IdWithQuality, Location, Resource};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppDocument, AppMessage, FactoryId, HistoryAction, MechanicAction, Runtime, ScopeAction,
-    TemperatureEdit, UniverseId,
+    TemperatureEdit,
 };
 use serde_json::{Value, json};
 
@@ -22,24 +22,20 @@ fn at(host: &Arc<dyn Host>, scope: impl Into<AnalysisScope>, revision: u64) -> P
     }
 }
 
-fn local(previews: Vec<Option<MechanicPreview>>) -> Vec<Option<Vec<(DualVar, f64)>>> {
+fn columns(previews: Vec<Option<MechanicPreview>>) -> Vec<Option<MechanicColumn>> {
     previews
         .into_iter()
         .map(|p| {
             p.map(|p| {
                 assert_eq!(p.expansion.error, None);
-                p.expansion
-                    .flows
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(location, key, amount)| {
-                        assert_eq!(location, None);
-                        (key, amount)
-                    })
-                    .collect()
+                p.expansion.flows.unwrap_or_default()
             })
         })
         .collect()
+}
+
+fn local(activity: Value) -> Value {
+    json!({"type":"local","activity":activity})
 }
 
 fn host(size: usize) -> Arc<dyn Host> {
@@ -57,21 +53,16 @@ fn with_heat_input(size: usize, temperature: Option<i32>) -> Arc<dyn Host> {
         json!({"heat_capacity":"200J","default_temperature":15,"max_temperature":100});
     let mut document = AppDocument::from_projects(serde_json::from_value(json!([{
         "id":1,"context_id":"demo","settings":{"all_accessible":true},
-        "scopes":[{"factory":{"id":2, "settings":{"planet":"home","surface":"space-platform"},"mechanics":[
-            {"id":10,"enabled":false,"mechanic":{"type":"recipe",
+        "scopes":[{"id":2, "settings":{"planet":"home","surface":"space-platform"},"mechanics":[
+            {"id":10,"enabled":false,"mechanic":local(json!({"type":"recipe",
              "recipe":{"id":"iron-gear-wheel","quality":"rare"},
-             "machine":{"id":"assembling-machine-1","quality":"normal"}}},
-            {"id":11,"mechanic":{"type":"fluid-heat","fluid":"water","temperature":65}},
-            {"id":12,"mechanic":{"type":"fluid-heat","fluid":"water","temperature":temperature}},
-            {"id":13,"mechanic":{"type":"solar","solar_panel":{"id":"panel","quality":"normal"}}}
-        ]}},
-        {"universe":{"id":3}}]
+             "machine":{"id":"assembling-machine-1","quality":"normal"}}))},
+            {"id":11,"mechanic":local(json!({"type":"fluid-heat","fluid":"water","temperature":65}))},
+            {"id":12,"mechanic":local(json!({"type":"fluid-heat","fluid":"water","temperature":temperature}))},
+            {"id":13,"mechanic":local(json!({"type":"solar","solar_panel":{"id":"panel","quality":"normal"}}))}
+        ]}, {"id":3}]
     }])).unwrap());
-    let entries = &mut document.projects[0]
-        .factories_mut()
-        .next()
-        .unwrap()
-        .mechanics;
+    let entries = &mut document.projects[0].scopes[0].mechanics;
     for index in entries.len()..size {
         let mut row = entries[0].clone();
         row.id = MechanicId(10 + index as u64);
@@ -96,8 +87,8 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     use metatorio_runtime::factorio::{self, processes};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn item(name: &str) -> DualVar {
-        DualVar::item(IdWithQuality::new(name, "normal"))
+    fn item(name: &str) -> Resource {
+        Resource::from(DualVar::item(name.into()))
     }
     let imports = Arc::new(AtomicUsize::new(0));
     let count = imports.clone();
@@ -128,15 +119,21 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
                         (item("plate"), -20.),
                         (item("plate"), 19.),
                         (item("die"), -2.),
-                        (item("die"), 2.),
+                        (
+                            Resource::new(Location::planet("cold"), item("die").flow),
+                            2.,
+                        ),
                     ],
                 ),
             ])
         },
     ));
-    let document = AppDocument::from_projects(serde_json::from_value(json!([{
-        "id":1,"context_id":"modes","scopes":[{"factory":{"id":2,"settings":{"planet":"cold"}}},{"universe":{"id":3}}]
-    }])).unwrap());
+    let document = AppDocument::from_projects(
+        serde_json::from_value(json!([{
+            "id":1,"context_id":"modes","scopes":[{"id":2,"settings":{"planet":"cold"}},{"id":3}]
+        }]))
+        .unwrap(),
+    );
     let mut runtime = Runtime::from_document(document).unwrap();
     runtime
         .install_games(app.try_finish(Games::assemble).unwrap())
@@ -157,7 +154,7 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     *state.runtime.lock().unwrap() = runtime;
     let host: Arc<dyn Host> = Arc::new(MemoryHost(state));
     let factory = request(host.state(), PROJECT, FACTORY);
-    let universe = request(host.state(), PROJECT, UniverseId(3));
+    let ambient = request(host.state(), PROJECT, FactoryId(3));
     let key = |id: &str| ProcessKey {
         provider: "press".into(),
         revision: 3,
@@ -171,20 +168,9 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     assert_eq!(single.site.missing_tile.as_deref(), Some("coast"));
     assert!(!single.site.machine_allowed);
     assert!(!single.site.ignore_surface_conditions);
-    let warm = Some(Location::planet("warm"));
-    assert!(
-        process_preview(&host, factory.clone(), key("single"), warm.clone())
-            .await
-            .is_err()
-    );
-    assert!(
-        process_preview(&host, universe.clone(), key("cycle"), None)
-            .await
-            .is_err()
-    );
     let orbit = process_preview(
         &host,
-        universe.clone(),
+        ambient.clone(),
         key("cycle"),
         Some(Location::space()),
     )
@@ -192,23 +178,45 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     .unwrap();
     assert_eq!(orbit.site.surface.as_deref(), Some("space-platform"));
     assert_eq!(orbit.site.heating_watts, 0.);
-    let cycle = process_preview(&host, universe, key("cycle"), warm)
+    let unplaced = process_preview(&host, ambient, key("cycle"), None)
         .await
         .unwrap();
-    assert_eq!(cycle.site.heating_watts, 0.);
-    assert_eq!(cycle.site.planet.as_deref(), Some("warm"));
-    assert_eq!(cycle.site.missing_tile, None);
-    assert!(cycle.site.machine_allowed);
+    assert!(unplaced.net.contains(&(item("die"), -2.)));
+
+    // Only the return is fixed to the cold site. It cancels the relative
+    // die input there, but the two inventories stay distinct elsewhere.
+    let at = |site: &str, name: &str| Resource::new(Location::planet(site), item(name).flow);
+    let warm = process_preview(
+        &host,
+        factory.clone(),
+        key("cycle"),
+        Some(Location::planet("warm")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(warm.site.heating_watts, 0.);
+    assert_eq!(warm.site.planet.as_deref(), Some("warm"));
+    assert_eq!(warm.site.missing_tile, None);
+    assert!(warm.site.machine_allowed);
+    assert!(warm.net.contains(&(at("warm", "die"), -2.)));
+    assert!(warm.net.contains(&(at("cold", "die"), 2.)));
+    assert_eq!(warm.returns, [(at("warm", "plate"), -20., 19.)]);
+    let cycle = process_preview(&host, factory.clone(), key("cycle"), None)
+        .await
+        .unwrap();
     assert_eq!(cycle.machine, IdWithQuality::new("press", "normal"));
     assert_eq!(single.machine, cycle.machine);
     assert_eq!(single.net, cycle.net);
     assert_eq!(cycle.net.len(), 2);
-    assert!(cycle.net.contains(&(item("plate"), -1.)));
-    assert!(cycle.net.contains(&(DualVar::electricity(), -25.)));
+    assert!(cycle.net.contains(&(at("cold", "plate"), -1.)));
+    assert!(cycle.net.contains(&(
+        Resource::new(Location::planet("cold"), DualVar::electricity()),
+        -25.
+    )));
     assert!(single.returns.is_empty());
     assert_eq!(cycle.returns.len(), 2);
-    assert!(cycle.returns.contains(&(item("plate"), -20., 19.)));
-    assert!(cycle.returns.contains(&(item("die"), -2., 2.)));
+    assert!(cycle.returns.contains(&(at("cold", "plate"), -20., 19.)));
+    assert!(cycle.returns.contains(&(at("cold", "die"), -2., 2.)));
 
     // A selected template goes through the physical expansion too. The
     // cold site requires a separate heating flow even though the nominal
@@ -222,13 +230,10 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
         .await
         .unwrap();
     assert_eq!(rated.site.unwrap().heating_watts, 3000.);
-    assert!(
-        rated
-            .expansion
-            .flows
-            .unwrap()
-            .contains(&(None, DualVar::heat(), -3000.))
-    );
+    assert!(rated.expansion.flows.unwrap().contains(&(
+        Resource::new(Location::planet("cold"), DualVar::heat()),
+        -3000.
+    )));
     assert_eq!(rated.expansion.returns, cycle.returns);
     assert_eq!(rated.configuration.machine.unwrap(), cycle.machine);
     assert_eq!(
@@ -321,7 +326,7 @@ async fn batch_preserves_order_empty_rows_quality_temperature_and_environment() 
     for (preview, (_, id)) in flows.iter().zip(&rows).take(5) {
         assert_eq!(preview.as_ref().unwrap().id, *id);
     }
-    let flows = local(flows);
+    let flows = columns(flows);
     for ((_, id), result) in rows.iter().zip(&flows).take(5) {
         let full = mechanic_flow_from_snapshot(&snapshot, *id).unwrap();
         assert_eq!(result.as_ref().unwrap(), &full);
@@ -330,14 +335,15 @@ async fn batch_preserves_order_empty_rows_quality_temperature_and_environment() 
     let Some([(flow, watts)]) = flows[0].as_deref() else {
         panic!("unexpected solar flows: {:?}", flows[0]);
     };
-    assert!(flow.is::<port::Electricity>());
+    let orbit = |key| Resource::new(Location::orbit("home"), key);
+    assert_eq!(flow, &orbit(DualVar::electricity()));
     // Prototype energy unit conversion can round 60 kW * 300% by one ULP.
     assert!(watts.to_bits().abs_diff(180_000_f64.to_bits()) <= 1);
     let heat = flows[1].as_ref().unwrap();
-    assert!(heat.contains(&(DualVar::fluid("water".into(), [65.into(); 2]), -1.0)));
-    assert!(heat.contains(&(DualVar::fluid_heat("water".into()), 10_000.0)));
+    assert!(heat.contains(&(orbit(DualVar::fluid("water".into(), [65.into(); 2])), -1.0)));
+    assert!(heat.contains(&(orbit(DualVar::fluid_heat("water".into())), 10_000.0)));
     assert!(flows[2].as_ref().unwrap().contains(&(
-        DualVar::item(IdWithQuality::new("iron-plate", "rare")),
+        orbit(DualVar::item(IdWithQuality::new("iron-plate", "rare"))),
         -2.0
     )));
     assert_eq!(flows[3], Some(vec![]));
@@ -356,7 +362,6 @@ async fn batch_preserves_order_empty_rows_quality_temperature_and_environment() 
 #[tokio::test]
 async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page() {
     use metatorio_data::profile::{context_id, prepare};
-    use metatorio_runtime::UniverseId;
 
     let raw = serde_json::to_vec(&json!({
         "module":{"script-module":{"hidden":true,"category":"speed","effect":{"speed":0.5}}},
@@ -378,12 +383,12 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
     let mut runtime = Runtime::from_document(AppDocument::from_projects(
         serde_json::from_value(json!([{
             "id":1,"context_id":"demo","settings":{"all_accessible":true},
-            "scopes":[{"factory":{"id":2,"mechanics":[
-                {"id":10,"enabled":false,"mechanic":stale},
-                {"id":11,"enabled":false,"mechanic":valid}
-            ]}},
-            {"universe":{"id":3,"mechanics":[{"id":12,"enabled":true,
-                "mechanic":{"type":"local","location":Location::space(),"mechanic":stale}}]}}]
+            "scopes":[{"id":2,"mechanics":[
+                {"id":10,"enabled":false,"mechanic":local(stale.clone())},
+                {"id":11,"enabled":false,"mechanic":local(valid)},
+                {"id":12,"enabled":true,
+                 "mechanic":{"type":"local","location":Location::space(),"activity":stale}}
+            ]}]
         }]))
         .unwrap(),
     ))
@@ -406,40 +411,28 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
     assert_eq!(bad.id, MechanicId(10));
     let good = page[1].as_ref().unwrap();
     assert_eq!(good.expansion.error, None);
-    assert!(good.expansion.flows.as_ref().unwrap().contains(&(
-        None,
-        DualVar::item("part".into()),
-        1.
-    )));
+    assert!(
+        good.expansion
+            .flows
+            .as_ref()
+            .unwrap()
+            .contains(&(Resource::from(DualVar::item("part".into())), 1.))
+    );
     for error in [
         bad.expansion.error.clone().unwrap(),
         mechanic_flow_from_snapshot(&snapshot, MechanicId(10)).unwrap_err(),
-        mechanic_preview(
-            &host,
-            PROJECT,
-            AnalysisScope::Factory(FACTORY),
-            version,
-            0,
-            MechanicId(10),
-        )
-        .await
-        .unwrap()
-        .expansion
-        .error
-        .unwrap(),
-        mechanic_preview(
-            &host,
-            PROJECT,
-            AnalysisScope::Universe(UniverseId(3)),
-            version,
-            0,
-            MechanicId(12),
-        )
-        .await
-        .unwrap()
-        .expansion
-        .error
-        .unwrap(),
+        mechanic_preview(&host, PROJECT, FACTORY, version, 0, MechanicId(10))
+            .await
+            .unwrap()
+            .expansion
+            .error
+            .unwrap(),
+        mechanic_preview(&host, PROJECT, FACTORY, version, 2, MechanicId(12))
+            .await
+            .unwrap()
+            .expansion
+            .error
+            .unwrap(),
     ] {
         assert!(error.contains("script-module"), "{error}");
     }
@@ -502,7 +495,7 @@ async fn batch_checks_scope_revision_after_edits_undo_redo_and_page_size() {
     assert!(
         mechanic_preview_batch(
             &host,
-            at(&host, FactoryId(3), redo),
+            at(&host, FactoryId(4), redo),
             vec![(1, MechanicId(11))]
         )
         .await
@@ -554,7 +547,7 @@ async fn benchmark_mechanic_flow_pages() {
         .await
         .unwrap();
     eprintln!("32 rows in one page: {:?}", start.elapsed());
-    assert_eq!(local(first), reference);
+    assert_eq!(columns(first), reference);
     let start = Instant::now();
     let mut actual = Vec::new();
     for page in rows.chunks(MECHANIC_FLOW_BATCH_LIMIT) {
@@ -562,7 +555,7 @@ async fn benchmark_mechanic_flow_pages() {
             .await
             .unwrap();
         assert_eq!(results.len(), page.len());
-        actual.extend(local(results));
+        actual.extend(columns(results));
     }
     eprintln!(
         "10000 rows in {} pages: {:?}",
@@ -614,7 +607,7 @@ async fn time_environment_reads() {
 async fn preview_requires_its_own_inputs_and_workspace_not_an_exact_global_revision() {
     let host = host(4);
     let page = request(host.state(), PROJECT, FACTORY);
-    let sources = request(host.state(), PROJECT, UniverseId(3));
+    let sources = request(host.state(), PROJECT, FactoryId(3));
     let read = |p| mechanic_preview_batch(&host, p, vec![(1, MechanicId(11))]);
     let old = read(page.clone()).await.unwrap();
     let edit = |message| {
@@ -628,7 +621,7 @@ async fn preview_requires_its_own_inputs_and_workspace_not_an_exact_global_revis
     // Renames do not trigger a new read. The old in-flight request is valid.
     edit(AppMessage::edit(
         PROJECT,
-        UniverseId(3),
+        FactoryId(3),
         ScopeAction::SetName {
             name: "elsewhere".into(),
         },

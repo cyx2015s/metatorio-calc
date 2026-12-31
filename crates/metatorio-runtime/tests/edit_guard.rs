@@ -4,21 +4,18 @@
 mod edit_project;
 use edit_project::P;
 use metatorio_core::{BoilerMechanic, LocalActivity};
+use metatorio_runtime::state::read::{ReadContent, ReadScope};
 use metatorio_runtime::*;
-use metatorio_runtime::{
-    analysis::AnalysisScope,
-    state::read::{ReadContent, ReadScope},
-};
 use serde_json::json;
 
-const FACTORY: AnalysisScope = AnalysisScope::Factory(FactoryId(2));
-const UNIVERSE: AnalysisScope = AnalysisScope::Universe(UniverseId(6));
+const FACTORY: FactoryId = FactoryId(2);
+const UNIVERSE: FactoryId = FactoryId(6);
 
 fn document() -> AppDocument {
     let boiler = LocalActivity::boiler(BoilerMechanic::default());
     let mut first = edit_project::project(
         "A",
-        UniverseId(6),
+        FactoryId(6),
         [([MechanicId(3), MechanicId(7)], boiler.clone())],
     );
     first
@@ -26,18 +23,18 @@ fn document() -> AppDocument {
         .next()
         .unwrap()
         .mechanics
-        .push(MechanicEntry {
+        .push(ProductionEntry {
             id: MechanicId(4),
             enabled: true,
-            mechanic: boiler,
+            mechanic: boiler.into(),
         });
     let empty = |id| FactoryDocument {
         id: FactoryId(id),
         ..Default::default()
     };
-    first.scopes.push(empty(5).into());
+    first.scopes.push(empty(5));
     let second = ProjectDocument {
-        scopes: vec![empty(9).into()],
+        scopes: vec![empty(9)],
         id: ProjectId(8),
         ..Default::default()
     };
@@ -76,7 +73,7 @@ fn defaults(project: ProjectId, action: SettingAction) -> AppMessage {
 }
 
 fn factory(action: ScopeAction) -> AppMessage {
-    AppMessage::edit(P, FactoryId(2), action)
+    AppMessage::edit(P, FACTORY, action)
 }
 
 fn enabled(id: u64, value: bool) -> AppMessage {
@@ -104,18 +101,14 @@ fn stamps(r: &Runtime) -> (u64, u64, u64) {
     let reply = r.sync_document(Some(r.state().revision()));
     let versions = reply.solve_generations;
     let read = |target| r.state().read_scope(P, target).unwrap().solve_version();
-    let pinned = (
-        read(FACTORY),
-        read(AnalysisScope::Factory(FactoryId(5))),
-        read(UNIVERSE),
-    );
+    let pinned = (read(FACTORY), read(FactoryId(5)), read(UNIVERSE));
     assert_eq!(
         versions,
         [
             (P, FACTORY, pinned.0),
-            (P, FactoryId(5).into(), pinned.1),
+            (P, FactoryId(5), pinned.1),
             (P, UNIVERSE, pinned.2),
-            (ProjectId(8), FactoryId(9).into(), 0),
+            (ProjectId(8), FactoryId(9), 0),
         ]
     );
     pinned
@@ -276,7 +269,7 @@ fn reordering_preserves_row_identity_but_removal_and_reinsertion_do_not() {
     r.dispatch(project(
         P,
         ProjectAction::RemoveScope {
-            target: FactoryId(2).into(),
+            target: FactoryId(2),
         },
     ))
     .unwrap();
@@ -477,7 +470,7 @@ fn replacing_the_world_expires_guards_and_plans_even_at_the_same_revision() {
     .unwrap();
     let old = r.edit_guard(P).unwrap();
     let ordinary = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let universe = r.universe_snapshot_inputs(P, UniverseId(6)).unwrap();
+    let universe = r.solve_snapshot_inputs(P, FactoryId(6)).unwrap();
     let version = r.input_version();
     r.replace_workspace(r.state().clone()).unwrap();
     let fresh = r.edit_guard(P).unwrap();
@@ -505,7 +498,7 @@ fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
     )
     .unwrap();
     let ordinary = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let universe = r.universe_snapshot_inputs(P, UniverseId(6)).unwrap();
+    let universe = r.solve_snapshot_inputs(P, FactoryId(6)).unwrap();
     let original = r.state().read_snapshot();
     let assert_restored = |r: &Runtime| {
         for scope in [FACTORY, UNIVERSE] {
@@ -531,7 +524,7 @@ fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
     for strict in [true, false] {
         r.dispatch(AppMessage::edit(
             P,
-            UniverseId(6),
+            FactoryId(6),
             ScopeAction::SetStrictSource { strict },
         ))
         .unwrap();
@@ -541,7 +534,7 @@ fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
     assert_restored(&r);
     assert!(!ordinary.current(&r));
     assert!(
-        r.universe_snapshot_inputs(P, UniverseId(6))
+        r.solve_snapshot_inputs(P, FactoryId(6))
             .unwrap()
             .current(&r)
     );
@@ -557,7 +550,7 @@ fn restored_planning_preferences_retire_both_plans_without_expiring_numeric_resu
     )
     .unwrap();
     let f = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let u = r.universe_snapshot_inputs(P, UniverseId(6)).unwrap();
+    let u = r.solve_snapshot_inputs(P, FactoryId(6)).unwrap();
     let original = *r
         .state()
         .read_project(P)
@@ -573,10 +566,7 @@ fn restored_planning_preferences_retire_both_plans_without_expiring_numeric_resu
         .unwrap();
         assert!(!f.current(&r));
         assert!(!u.current(&r));
-        for scope in [
-            AnalysisScope::Factory(FactoryId(2)),
-            AnalysisScope::Universe(UniverseId(6)),
-        ] {
+        for scope in [FactoryId(2), FactoryId(6)] {
             let rows = r.state().read_scope(P, scope).unwrap();
             assert_eq!(rows.solve_version(), f.revision);
             assert_eq!(rows.planning_version(), r.state().revision());
@@ -624,10 +614,12 @@ mod inputs;
 #[cfg(feature = "highs")]
 #[test]
 fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor() {
-    let mut r = fixture();
+    let mut doc = document();
+    doc.projects[0].scopes[0].settings.planet = Some("nauvis".into());
+    let mut r = Runtime::from_document(doc).unwrap();
     r.install_context(
         "A".into(),
-        metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+        metatorio_data::store::PrototypeStore::load(&json!({"planet":{"nauvis":{}}})).unwrap(),
     )
     .unwrap();
     let old = local(r.state().read_scope(P, FACTORY).unwrap(), 0)
@@ -645,6 +637,11 @@ fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor
     let guard = r.edit_guard(P).unwrap();
     let before = r.state().read_snapshot();
     let survivor = before.scope(P, FACTORY).unwrap().row_entity(0).unwrap();
+    // Solver output carries physical sites. A matched row must keep following
+    // the table's default instead of silently acquiring a fixed address.
+    let plan = plan.map(|row| {
+        metatorio_core::PlanColumn::placed(row, Some(metatorio_core::Location::planet("nauvis")))
+    });
     let patch = r
         .analysis_snapshot(P, FACTORY)
         .unwrap()
@@ -654,6 +651,7 @@ fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor
     let entries = after.scope(P, FACTORY).unwrap();
     assert_eq!(entries.row_id(1), Some(MechanicId(3)));
     assert_eq!(entries.row_entity(1), Some(survivor));
+    assert_eq!(entries.row(1).location, None);
     let new_id = entries.row_id(0).unwrap();
     assert_ne!(new_id, MechanicId(4));
     assert_eq!(patch.created.mechanics, [new_id]);

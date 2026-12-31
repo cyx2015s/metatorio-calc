@@ -3,15 +3,12 @@
 use metatorio_core::{DualVar, IdWithQuality, Location};
 use metatorio_data::profile::{context_id, prepare};
 use metatorio_runtime::SelectionEdit;
-use metatorio_runtime::{
-    analysis::AnalysisScope::{self, Factory, Universe},
-    *,
-};
+use metatorio_runtime::*;
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 
 fn generator(machine: &str, fluid: &str, temperature: Option<i32>) -> serde_json::Value {
     json!({"type":"generator","generator":IdWithQuality::from(machine),"fluid":fluid,"temperature":temperature})
@@ -60,25 +57,9 @@ fn runtime_with_rows(factory_row: &serde_json::Value, universe_row: &serde_json:
     rt
 }
 
-fn edit(scope: AnalysisScope, action: MechanicAction) -> AppMessage {
-    match scope {
-        Factory(factory) => AppMessage::edit(
-            P,
-            factory,
-            ScopeAction::Mechanic {
-                mechanic: MechanicId(4),
-                action,
-            },
-        ),
-        Universe(universe) => AppMessage::edit(
-            P,
-            universe,
-            ScopeAction::Mechanic {
-                mechanic: MechanicId(5),
-                action,
-            },
-        ),
-    }
+fn edit(scope: FactoryId, action: MechanicAction) -> AppMessage {
+    let mechanic = MechanicId(if scope == F { 4 } else { 5 });
+    AppMessage::edit(P, scope, ScopeAction::Mechanic { mechanic, action })
 }
 
 fn select(id: &str) -> MechanicAction {
@@ -88,15 +69,16 @@ fn select(id: &str) -> MechanicAction {
 #[test]
 fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
     let clean = generator("new-generator", "", None);
-    for scope in [Factory(F), Universe(U)] {
+    for scope in [F, U] {
         // Reselecting the same burner also repairs a stale historical row.
         for original in ["steam-generator", "new-generator"] {
             let row = generator(original, "steam", Some(165));
             let mut rt = runtime_with_rows(&row, &row);
             let before = document(&row, &row);
-            let expected = match scope {
-                Factory(_) => document(&clean, &row),
-                Universe(_) => document(&row, &clean),
+            let expected = if scope == F {
+                document(&clean, &row)
+            } else {
+                document(&row, &clean)
             };
             let revision = rt.state().revision();
             let owner = rt.state().read_scope(P, scope).unwrap();
@@ -159,11 +141,9 @@ fn offline_state_cannot_infer_that_a_new_machine_name_removes_the_inlet() {
     let row = generator("steam-generator", "steam", Some(165));
     let before = document(&row, &row);
     let mut state = RuntimeState::new(before.clone()).unwrap();
-    state
-        .dispatch(edit(Factory(F), select("new-generator")))
-        .unwrap();
+    state.dispatch(edit(F, select("new-generator"))).unwrap();
     let expected = generator("new-generator", "steam", Some(165));
-    let factory = state.read_scope(P, Factory(F)).unwrap();
+    let factory = state.read_scope(P, F).unwrap();
     let inlet = factory.row(0).local().unwrap();
     assert_eq!(inlet.fluid.unwrap(), "steam");
     assert_eq!(inlet.input, Some(&Some(165.into())));
@@ -200,11 +180,7 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
     assert_eq!(rt.state().checkpoint(), before);
     let normal = json!({"type":"generator","generator":IdWithQuality::from("new-generator")});
     let rt = runtime_with_rows(&row, &normal);
-    let review = rt
-        .machine_review_snapshot(P, Factory(F))
-        .unwrap()
-        .inspect()
-        .unwrap();
+    let review = rt.machine_review_snapshot(P, F).unwrap().inspect().unwrap();
     assert_eq!(review.issues.len(), 1);
     let error = rt.solve(P, F).unwrap_err().to_string();
     assert!(
@@ -216,7 +192,7 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
 #[test]
 fn another_entity_is_rejected_in_saved_and_replacement_generators() {
     let rt = runtime("assembler", "", None);
-    for scope in [Factory(F), Universe(U)] {
+    for scope in [F, U] {
         let review = rt
             .machine_review_snapshot(P, scope)
             .unwrap()
@@ -268,7 +244,7 @@ fn review_and_solve_reject_old_names_and_any_fluid_fields_on_the_new_burner() {
         ("new-generator", "steam", Some(165), "固体燃料"),
     ] {
         let rt = runtime(machine, fluid, temperature);
-        for scope in [Factory(F), Universe(U)] {
+        for scope in [F, U] {
             let review = rt
                 .machine_review_snapshot(P, scope)
                 .unwrap()
@@ -293,11 +269,7 @@ fn review_and_solve_reject_old_names_and_any_fluid_fields_on_the_new_burner() {
         runtime("new-generator", "", None),
         runtime("steam-generator", "steam", Some(165)),
     ] {
-        let review = rt
-            .machine_review_snapshot(P, Factory(F))
-            .unwrap()
-            .inspect()
-            .unwrap();
+        let review = rt.machine_review_snapshot(P, F).unwrap().inspect().unwrap();
         assert!(review.issues.is_empty(), "{:?}", review.issues);
     }
 }
@@ -305,11 +277,7 @@ fn review_and_solve_reject_old_names_and_any_fluid_fields_on_the_new_burner() {
 #[test]
 fn unusable_burner_power_is_reported_even_if_the_generator_would_be_idle() {
     let rt = runtime("zero-output", "", None);
-    let review = rt
-        .machine_review_snapshot(P, Factory(F))
-        .unwrap()
-        .inspect()
-        .unwrap();
+    let review = rt.machine_review_snapshot(P, F).unwrap().inspect().unwrap();
     assert_eq!(review.issues.len(), 1);
     assert!(review.issues[0].diagnostic.message.contains("zero-output"));
     assert!(
@@ -324,14 +292,14 @@ fn unusable_burner_power_is_reported_even_if_the_generator_would_be_idle() {
 fn a_whole_replacement_never_repairs_away_an_explicit_inlet() {
     let mut rt = runtime("steam-generator", "steam", Some(165));
     let before = rt.state().read_snapshot();
-    for scope in [Factory(F), Universe(U)] {
+    for scope in [F, U] {
         for inlet in [
             MechanicAction::Select(SelectionEdit::Fluid("steam".into())),
             MechanicAction::SetTemperature(TemperatureEdit::Input(Some(165.into()))),
         ] {
             let burner = select("new-generator");
             for fields in [vec![inlet.clone(), burner.clone()], vec![burner, inlet]] {
-                let id = if scope == Factory(F) {
+                let id = if scope == F {
                     MechanicId(4)
                 } else {
                     MechanicId(5)

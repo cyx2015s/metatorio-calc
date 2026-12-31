@@ -6,7 +6,7 @@ use metatorio_runtime::state::read::ReadSnapshot;
 pub(crate) use metatorio_runtime::state::read::{
     ReadContent as Content, ReadRow as Row, ReadScope as Rows,
 };
-use metatorio_runtime::{analysis::AnalysisScope, *};
+use metatorio_runtime::*;
 use metatorio_shell::app::{self, AppState, CatalogLabels};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -170,15 +170,12 @@ impl View {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scope {
     pub project: ProjectId,
-    pub target: AnalysisScope,
+    pub target: FactoryId,
 }
 
 impl Scope {
-    pub fn new(project: ProjectId, target: impl Into<AnalysisScope>) -> Self {
-        Self {
-            project,
-            target: target.into(),
-        }
+    pub fn new(project: ProjectId, target: FactoryId) -> Self {
+        Self { project, target }
     }
 
     pub(crate) fn rows(self, state: &View) -> Option<Rows<'_>> {

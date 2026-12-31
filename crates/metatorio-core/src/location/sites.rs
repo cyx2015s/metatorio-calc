@@ -35,7 +35,7 @@ impl PrototypeWorld {
         if let Some(surface) = location.planet_name() {
             let planet = self.subject_id(PrototypeGroup::Planet, surface);
             self.world_mut().insert(id.0, SurfaceOf(planet));
-        } else {
+        } else if location.is_space() {
             self.world_mut().insert(id.0, Platform);
             if let Some(name) = location.orbit_name() {
                 let body = self

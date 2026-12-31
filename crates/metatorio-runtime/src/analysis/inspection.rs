@@ -3,10 +3,7 @@
 //! Installing this interface alone adds no observations or catalog passes.
 
 pub use super::InspectionFact;
-use super::{
-    AnalysisReport, AnalysisRun, AnalysisScope, AnalysisSnapshot, PlanInspection, PlanUsage,
-    SupplyUsage,
-};
+use super::{AnalysisReport, AnalysisRun, AnalysisScope, PlanInspection, PlanUsage, SupplyUsage};
 use crate::{
     LocalSettings, Runtime,
     factorio::{CatalogPasses, ProjectLoader},
@@ -171,14 +168,8 @@ impl Inspectors {
         metatorio_tasks::check_cancelled()?;
         let mut checked = false;
         run.inspect_points(|snapshot, candidates, point| {
-            let (scope, revision, store) = match snapshot {
-                AnalysisSnapshot::Factory(f) => {
-                    (AnalysisScope::Factory(f.frame().id), f.revision, &f.store)
-                }
-                AnalysisSnapshot::Universe(u) => {
-                    (AnalysisScope::Universe(u.frame().id), u.revision, &u.store)
-                }
-            };
+            let (scope, revision, store) =
+                (snapshot.frame().id, snapshot.revision, &snapshot.store);
             // A run has one immutable source for all frontier points.
             if !checked {
                 self.catalog_passes().check(store)?;

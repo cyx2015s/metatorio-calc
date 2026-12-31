@@ -1,7 +1,6 @@
-//! A project file can describe links into either kind of factory. In
+//! A project file can describe links across factories. In
 //! memory, annotations and links exist only on the corresponding entities.
-use super::StoredScope;
-use crate::{MechanicId, ProjectDocument, RuntimeError, analysis::AnalysisScope};
+use crate::{FactoryId, MechanicId, ProjectDocument, RuntimeError};
 use std::collections::{HashMap, HashSet};
 
 metatorio_json::json_string_enum! {
@@ -19,7 +18,7 @@ metatorio_json::json_record! {
     #[cfg_attr(feature = "specta", derive(specta::Type))]
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct AnnotationRow {
-        pub target: AnalysisScope,
+        pub target: FactoryId,
         pub mechanic: MechanicId,
         pub occurrence: u32,
     }
@@ -82,7 +81,7 @@ impl RowBindings {
         }
         let mut bindings = Self::default();
         for (index, scope) in project.scopes.iter().enumerate() {
-            let target = scope.id();
+            let target = scope.id;
             let Some(seen) = referenced.get_mut(&target) else {
                 continue;
             };
@@ -105,17 +104,8 @@ impl RowBindings {
                     *n += 1;
                 }
             };
-            match scope {
-                StoredScope::Factory(f) => {
-                    for (i, row) in f.mechanics.iter().enumerate() {
-                        bind(i, row.id);
-                    }
-                }
-                StoredScope::Universe(u) => {
-                    for (i, row) in u.mechanics.iter().enumerate() {
-                        bind(i, row.id);
-                    }
-                }
+            for (i, row) in scope.mechanics.iter().enumerate() {
+                bind(i, row.id);
             }
         }
         for (i, annotation) in project.row_annotations.iter().enumerate() {
@@ -137,12 +127,9 @@ impl RowBindings {
             for row in std::iter::once(&mut note.owner).chain(note.links.iter_mut().flatten()) {
                 let (scope, index) = self.0[row];
                 let scope = &project.scopes[scope];
-                let mechanic = match scope {
-                    StoredScope::Factory(f) => f.mechanics[index].id,
-                    StoredScope::Universe(u) => u.mechanics[index].id,
-                };
+                let mechanic = scope.mechanics[index].id;
                 *row = AnnotationRow {
-                    target: scope.id(),
+                    target: scope.id,
                     mechanic,
                     occurrence: 0,
                 };

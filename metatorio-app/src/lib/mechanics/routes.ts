@@ -1,13 +1,13 @@
 /** Physical addresses in one solution. A channel is local to a balance.
  * Graph identity never depends on its label or on parsing a prototype id. */
-import type { DualVar, FlowChannel, Location, SolveDiagnostics } from '../runtime/types';
-import { balanceKey } from '../flow-key.ts';
+import type { Location, FlowChannel, SolveDiagnostics } from '../runtime/types';
+import { balanceKey, type ResourceRow } from '../flow-key.ts';
 import { locationKey } from './located.ts';
 
-export function port(flow: DualVar, location?: Location | null, channel: FlowChannel = 'shared') {
-  const key = balanceKey(flow, location);
+export function port(resource: ResourceRow, channel: FlowChannel = 'shared', ambient?: Location) {
+  const key = balanceKey(resource, ambient);
   const id = 'f:' + (channel === 'shared' ? key : JSON.stringify([key, channel]));
-  return { id, key, flow, location: location ?? undefined, channel };
+  return { id, key, flow: resource.flow, location: resource.location ?? ambient, dimensions:resource.dimensions, channel };
 }
 export type Port = ReturnType<typeof port>;
 
@@ -21,13 +21,13 @@ export interface Route {
 export function physicalRoutes(transfers: SolveDiagnostics['transfers'], location?: Location | null) {
   const routes: Route[] = [];
   for (const t of transfers ?? []) {
-    if (location && locationKey(location) !== locationKey(t.location ?? undefined)) continue;
+    if (location !== undefined && locationKey(location) !== locationKey(t.from.location)) continue;
     if (t.amount == null || !(t.amount > 0)) continue;
     routes.push({
-      from: port(t.from, t.location, t.from_channel),
-      to: port(t.to, t.location, t.to_channel),
+      from: port(t.from, t.from_channel),
+      to: port(t.to, t.to_channel),
       amount: t.amount,
-      heat: t.heat?.[1] ? { port:port(t.heat[0], t.location), watts:t.heat[1] } : undefined,
+      heat: t.heat?.[1] ? { port:port(t.heat[0]), watts:t.heat[1] } : undefined,
     });
   }
   return routes;

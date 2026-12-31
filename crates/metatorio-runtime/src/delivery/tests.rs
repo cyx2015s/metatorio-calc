@@ -42,7 +42,7 @@ fn a_metered_burn_and_a_separate_order_can_share_a_converter_but_not_spend_the_s
         bind(
             &enabled,
             rows,
-            |_| None,
+            |_, loc| loc.is_none(),
             |&producer, load| {
                 let port = if producer {
                     (source.clone(), load * 100_000.)
@@ -91,8 +91,8 @@ fn an_idle_draft_is_not_a_source_and_a_load_cannot_change_sites() {
         bind(
             &enabled,
             [r],
-            |s| Some(s),
-            |_, _| Err::<ActivityPorts<LocatedDualVar>, _>("incomplete draft".to_string()),
+            |s, loc| Some(s) == loc,
+            |_, _| Err::<ActivityPorts<Resource>, _>("incomplete draft".to_string()),
         )
         .map(|_| ())
     };

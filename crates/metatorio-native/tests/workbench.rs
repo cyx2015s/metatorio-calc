@@ -7,6 +7,7 @@ use metatorio_native::{
     session::Session,
 };
 use metatorio_runtime::{
+    analysis::PlanColumn,
     state::read::{ReadContent, ReadScope, ReadSnapshot},
     *,
 };
@@ -379,10 +380,17 @@ fn replacing_a_workspace_at_the_same_revision_rebuilds_filtered_indices() {
     assert_eq!(ui.editor.match_count(), 2);
 }
 
+fn local_row(row: &mut ProductionEntry) -> &mut LocalActivity {
+    let PlanColumn::Local { activity, .. } = &mut row.mechanic else {
+        panic!("expected local row")
+    };
+    activity
+}
+
 #[test]
 fn a_10k_list_handles_composition_and_scroll_without_materializing_all_rows() {
     let mut doc = scenario::document(10_000);
-    let row = &mut doc.projects[0].factories_mut().next().unwrap().mechanics[9_999].mechanic;
+    let row = local_row(&mut doc.projects[0].scopes[0].mechanics[9_999]);
     row.components_mut().recipe.expect("recipe role").id = "铜线".into();
     let r = Runtime::from_document(doc).unwrap();
     let mut ui = Frame::new(&r);
@@ -419,11 +427,11 @@ fn loaded() -> Runtime {
 fn repaired_siblings_are_editable_without_retargeting_same_ids_in_another_scope() {
     let mut document = scenario::demo();
     let project = &mut document.projects[0];
-    let rows = &mut project.factories_mut().next().unwrap().mechanics;
+    let rows = &mut project.scopes[0].mechanics;
     let iron = rows[1].id;
     rows[2].id = iron;
     rows[2].enabled = false;
-    project.universes_mut().next().unwrap().mechanics[1].id = iron;
+    project.scopes[1].mechanics[1].id = iron;
     let mut runtime = Runtime::from_document(document).unwrap();
     let asset = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
     runtime
@@ -432,7 +440,7 @@ fn repaired_siblings_are_editable_without_retargeting_same_ids_in_another_scope(
     runtime.set_active_context(Some("game".into()));
 
     let scope = Scope::new(ProjectId(1), FactoryId(2));
-    let universe = Scope::new(ProjectId(1), UniverseId(21));
+    let remote_scope = Scope::new(ProjectId(1), FactoryId(21));
     assert_eq!(
         runtime.state().import_notices(scope.project)[0].code,
         "remapped-duplicate-id"
@@ -477,7 +485,9 @@ fn repaired_siblings_are_editable_without_retargeting_same_ids_in_another_scope(
     assert!(!factory.row(2).enabled);
     assert_eq!(factory.mechanic_version(copper), Some(snapshot.revision()));
     assert_eq!(factory.mechanic_version(iron), Some(0));
-    let other = snapshot.scope(universe.project, universe.target).unwrap();
+    let other = snapshot
+        .scope(remote_scope.project, remote_scope.target)
+        .unwrap();
     assert_eq!(other.row_id(1), Some(iron));
     assert_eq!(other.mechanic_version(iron), Some(0));
 }
@@ -575,23 +585,17 @@ fn a_busy_runtime_keeps_search_interactive_and_defers_receipts_until_the_new_fra
 }
 
 #[test]
-fn pinned_rows_keep_order_and_input_versions_for_both_kinds_of_factory() {
+fn pinned_rows_keep_order_and_input_versions_for_local_and_placed_rows() {
     use metatorio_runtime::state::read::ReadContent;
     let mut runtime = Runtime::from_document(scenario::demo()).unwrap();
     let view = View::capture(&runtime);
     let scope = view.first_scope().unwrap();
     let factory = view.document.scope(scope.project, scope.target).unwrap();
     let here = factory.index(MechanicId(10)).unwrap();
-    let away = view
-        .document
-        .scope(
-            scope.project,
-            analysis::AnalysisScope::Universe(UniverseId(21)),
-        )
-        .unwrap();
+    let away = view.document.scope(scope.project, FactoryId(21)).unwrap();
     assert_eq!(away.target_count(), 2);
-    assert_eq!(away.target(0).0, away.row(3).location);
-    assert_eq!(away.target(1).0, away.row(2).location);
+    assert_eq!(away.target(0).0.location.as_ref(), away.row(3).location);
+    assert_eq!(away.target(1).0.location.as_ref(), away.row(2).location);
     assert!(matches!(
         away.row(2).content,
         ReadContent::Cargo(metatorio_core::Transport::RocketExport, _, _)
@@ -701,7 +705,7 @@ fn selection_does_not_jump_to_the_replacement_of_a_deleted_row() {
             .unwrap();
         ui.view = View::capture(&runtime);
         if dirty {
-            ui.click("星际 · Nauvis → Fulgora");
+            ui.click("Nauvis → Fulgora");
             assert_eq!(
                 ui.editor.current(),
                 Some(Scope::new(ProjectId(1), FactoryId(2)))
@@ -726,7 +730,7 @@ fn selection_does_not_jump_to_the_replacement_of_a_deleted_row() {
         runtime.undo().unwrap();
         ui.view = View::capture(&runtime);
         assert!(text(&ui.events(vec![]), "机制  #12").is_some());
-        ui.click("星际 · Nauvis → Fulgora");
+        ui.click("Nauvis → Fulgora");
         assert!(text(&ui.events(vec![]), "机制  #22").is_some());
     }
 }
@@ -753,16 +757,16 @@ fn captured_solutions(session: &Session) -> (InputVersion, ScopedSolution, Scope
         .try_read(|r| {
             (
                 r.input_version(),
-                r.calculation(ProjectId(1), FactoryId(2).into()).unwrap(),
-                r.calculation(ProjectId(1), UniverseId(21).into()).unwrap(),
+                r.calculation(ProjectId(1), FactoryId(2)).unwrap(),
+                r.calculation(ProjectId(1), FactoryId(21)).unwrap(),
             )
         })
         .unwrap()
         .unwrap();
     let local = local.resolve().unwrap().solve().unwrap();
     let remote = remote.resolve().unwrap().solve().unwrap();
-    assert_eq!(local.scope_key(), (ProjectId(1), FactoryId(2).into()));
-    assert_eq!(remote.scope_key(), (ProjectId(1), UniverseId(21).into()));
+    assert_eq!(local.scope_key(), (ProjectId(1), FactoryId(2)));
+    assert_eq!(remote.scope_key(), (ProjectId(1), FactoryId(21)));
     (version, local, remote)
 }
 
@@ -773,7 +777,7 @@ fn native_and_headless_match_real_factory_and_delivery_and_late_publications_are
     }
     let r = loaded();
     let ordinary = Scope::new(ProjectId(1), FactoryId(2));
-    let delivery = Scope::new(ProjectId(1), UniverseId(21));
+    let delivery = Scope::new(ProjectId(1), FactoryId(21));
     let solved = r.solve(ordinary.project, ordinary.target).unwrap();
     let SolveStatus::Solved { cost, .. } = solved.status else {
         panic!("{:?}", solved.status)
@@ -897,15 +901,15 @@ fn mounted_workspaces_do_not_share_readings_even_with_the_same_ids_and_versions(
     let mut runtime = loaded();
     let project = ProjectId(1);
     let factory = Scope::new(project, FactoryId(2));
-    let universe = Scope::new(project, UniverseId(21));
+    let remote_scope = Scope::new(project, FactoryId(21));
     let installation = runtime.games().clone();
     let old = View::capture(&runtime);
     let old_local = runtime.solve(project, factory.target).unwrap();
-    let old_remote = runtime.solve(project, universe.target).unwrap();
+    let old_remote = runtime.solve(project, remote_scope.target).unwrap();
 
     let mut next = scenario::demo();
-    next.projects[0].factories_mut().next().unwrap().targets[0].amount *= 2.;
-    next.projects[0].universes_mut().next().unwrap().targets[0].amount *= 2.;
+    next.projects[0].scopes[0].targets[0].amount *= 2.;
+    next.projects[0].scopes[1].targets[0].amount *= 2.;
     runtime
         .replace_workspace(RuntimeState::new(next).unwrap())
         .unwrap();
@@ -943,7 +947,7 @@ fn mounted_workspaces_do_not_share_readings_even_with_the_same_ids_and_versions(
         host.publish_solution(old.version.workspace_id(), &old_remote);
     };
     let costs = |editor: &mut Editor| {
-        [factory, universe].map(|scope| {
+        [factory, remote_scope].map(|scope| {
             editor.select(scope);
             editor.cost()
         })
@@ -990,7 +994,7 @@ fn context_changes_reject_late_solutions_and_drafts_at_the_same_revision() {
     let host = session.host();
     let (original, result, located) = captured_solutions(&session);
     let factory = Scope::new(ProjectId(1), FactoryId(2));
-    let universe = Scope::new(ProjectId(1), UniverseId(21));
+    let remote_scope = Scope::new(ProjectId(1), FactoryId(21));
     session.editor.select(factory);
     host.publish_solution(original.workspace_id(), &result);
     assert!(text(&tick(&mut session, &ctx), "重新求解").is_some());
@@ -1023,7 +1027,7 @@ fn context_changes_reject_late_solutions_and_drafts_at_the_same_revision() {
         assert_eq!(err.code, "stale-document");
         host.publish_solution(original.workspace_id(), &result);
         host.publish_solution(original.workspace_id(), &located);
-        for scope in [factory, universe] {
+        for scope in [factory, remote_scope] {
             session.editor.select(scope);
             tick(&mut session, &ctx);
             assert_eq!(session.editor.cost(), None);

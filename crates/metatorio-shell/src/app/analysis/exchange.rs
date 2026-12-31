@@ -142,12 +142,14 @@ pub fn offline(
     factory: Option<u64>,
     input: Input,
 ) -> Result<Receipt<Output>, String> {
-    use metatorio_runtime::analysis::AnalysisScope;
-    let scope = factory.map(|id| AnalysisScope::Factory(FactoryId(id)));
-    let project = offline::read(distribution, project_path, dump_path, project, scope)?;
-    let AnalysisScope::Factory(factory) = project.scope() else {
-        unreachable!()
-    };
+    let project = offline::read(
+        distribution,
+        project_path,
+        dump_path,
+        project,
+        factory.map(FactoryId),
+    )?;
+    let factory = project.scope();
     let snapshot = project
         .runtime()
         .solve_snapshot_inputs(project.id(), factory)

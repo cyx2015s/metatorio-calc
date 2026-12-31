@@ -2,6 +2,8 @@
 //! Only opt-in cases use a game dump. Column checks select both registered planning modes.
 #![cfg(feature = "highs")]
 
+use metatorio_core::Resource;
+use metatorio_runtime::analysis::PlanColumn;
 #[path = "../../../tests/support/order.rs"]
 mod order;
 #[path = "support/planner.rs"]
@@ -9,13 +11,9 @@ mod planner;
 use order::{F, P, U, install, install_store};
 use planner::PlanMode;
 
-use metatorio_core::{
-    DualVar, Fuel, IdWithQuality, LocalActivity, LocatedDualVar, LocatedMechanic, Location,
-};
+use metatorio_core::{DualVar, Fuel, IdWithQuality, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{
-    analysis::AnalysisScope, solve::factory_candidates, state::read::ReadScope, *,
-};
+use metatorio_runtime::{solve::factory_candidates, state::read::ReadScope, *};
 use serde_json::{Value, json};
 
 fn at(t: impl Into<f64>) -> metatorio_core::Temperature {
@@ -86,7 +84,7 @@ fn signed_project(key: DualVar, rate: f64, demand: (DualVar, f64)) -> ProjectDoc
     let (local, universe) = crate::planner::paired(&mut p);
     local.targets.push(FlowTarget {
         id: TargetId(14),
-        flow: key.clone(),
+        flow: key.clone().into(),
         amount: -rate,
     });
     universe.target_expressions.push(TargetExpression {
@@ -94,7 +92,7 @@ fn signed_project(key: DualVar, rate: f64, demand: (DualVar, f64)) -> ProjectDoc
         constant: 2. * rate,
         terms: vec![TargetTerm {
             id: TargetTermId(24),
-            flow: LocatedDualVar::new(Location::planet("nauvis"), key),
+            flow: Resource::new(Location::planet("nauvis"), key),
             coefficient: -2.,
         }],
     });
@@ -119,20 +117,16 @@ fn expect_cost(f: SolveStatus, u: SolveStatus, expected: f64) {
 /// Require a manual witness, one matching candidate, and matching solved
 /// and replayed costs in both locations under either planning strategy.
 fn check_column(dump: &Value, project: ProjectDocument, expected: LocalActivity, cost: f64) {
-    use metatorio_core::LocalLocatedMechanic;
     let mut manual = project.clone();
     let (factory, universe) = crate::planner::paired(&mut manual);
-    factory.mechanics.push(MechanicEntry {
+    factory.mechanics.push(ProductionEntry {
         id: MechanicId(63),
-        mechanic: expected.clone(),
+        mechanic: expected.clone().into(),
         ..Default::default()
     });
-    universe.mechanics.push(UniverseMechanicEntry {
+    universe.mechanics.push(ProductionEntry {
         id: MechanicId(69),
-        mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-            location: Location::planet("nauvis"),
-            mechanic: expected.clone(),
-        }),
+        mechanic: PlanColumn::placed(expected.clone(), Some(Location::planet("nauvis"))),
         ..Default::default()
     });
     let rt = install(dump, manual);
@@ -146,7 +140,10 @@ fn check_column(dump: &Value, project: ProjectDocument, expected: LocalActivity,
         mode.install(&mut rt);
         let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         assert_eq!(
-            candidates.iter().filter(|m| **m == expected).count(),
+            candidates
+                .iter()
+                .filter(|m| m.activity() == Some(&expected))
+                .count(),
             1,
             "{expected:?}"
         );
@@ -175,13 +172,11 @@ fn close(actual: f64, expected: f64) {
 }
 
 fn factory_scope(rt: &Runtime) -> ReadScope<'_> {
-    rt.state().read_scope(P, AnalysisScope::Factory(F)).unwrap()
+    rt.state().read_scope(P, F).unwrap()
 }
 
 fn universe_scope(rt: &Runtime) -> ReadScope<'_> {
-    rt.state()
-        .read_scope(P, AnalysisScope::Universe(U))
-        .unwrap()
+    rt.state().read_scope(P, U).unwrap()
 }
 fn check_both(rt: &mut Runtime, expected: Fuel, cost: f64) {
     let f = rt.auto_plan(P, F).unwrap();
@@ -228,7 +223,7 @@ fn another_source(rt: &mut Runtime, key: DualVar) {
         P,
         U,
         ScopeAction::ExternalInput(ExternalInputAction::add(
-            LocatedDualVar::new(Location::planet("nauvis"), key),
+            Resource::new(Location::planet("nauvis"), key),
             0.,
         )),
     ))

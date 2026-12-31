@@ -1,6 +1,9 @@
 //! Price the complete candidate LP once. Compare directly with the original
 //! eager report, not with quotes made at the customer's installed factory.
 use super::*;
+use metatorio_runtime::FactoryId;
+use metatorio_runtime::ProductionEntry;
+use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::analysis::{AnalysisSnapshot, PriceReport, RecipeStatus};
 
 fn eager(snap: &AnalysisSnapshot) -> (usize, PriceReport) {
@@ -66,7 +69,14 @@ fn a_tight_budget_prices_all_aliases_but_never_duplicates_the_primal() {
         f.strict_source = false;
         f.external_inputs.clear();
         let mut reversed = saved(74, true, "stamp", 0);
-        reversed.mechanic.components_mut().modules.unwrap().modules = vec!["b".into(), "a".into()];
+        reversed
+            .mechanic
+            .activity_mut()
+            .unwrap()
+            .components_mut()
+            .modules
+            .unwrap()
+            .modules = vec!["b".into(), "a".into()];
         f.mechanics = vec![
             saved(70, true, "stamp", 130),
             saved(71, false, "stamp", 1),
@@ -87,9 +97,7 @@ fn a_tight_budget_prices_all_aliases_but_never_duplicates_the_primal() {
         let mut rt = Runtime::from_document(d).unwrap();
         rt.install_context("bench".into(), PrototypeStore::load(&press(130)).unwrap())
             .unwrap();
-        let snap = rt
-            .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
-            .unwrap();
+        let snap = rt.analysis_snapshot(ProjectId(1), FactoryId(2)).unwrap();
         let (columns, old) = eager(&snap);
         // Exclude two disabled generator positions, re-append one explicitly
         // enabled twin and one valid, but noncanonical, manual sequence.
@@ -164,8 +172,8 @@ pub(super) fn interior(snap: AnalysisSnapshot) {
 
 #[test]
 fn deep_mining_and_orbital_gaps_do_not_renumber_manual_recipes() {
-    use metatorio_core::{LocalLocatedMechanic, MiningMechanic};
-    use metatorio_runtime::document::UniverseMechanicEntry;
+    use metatorio_core::MiningMechanic;
+
     column_generation_session(|| {
         let mut data = press(2);
         data["item"]["powder"] = json!({"stack_size":20,"weight":1});
@@ -174,7 +182,7 @@ fn deep_mining_and_orbital_gaps_do_not_renumber_manual_recipes() {
         data["mining-drill"] = json!({"drill":{"resource_categories":["basic-solid"],
         "mining_speed":1,"energy_source":{"type":"void"},"module_slots":130,
         "allowed_effects":["speed"],"allowed_module_categories":["alias"]}});
-        let mine = |id, enabled, n| MechanicEntry {
+        let mine = |id, enabled, n| ProductionEntry {
             id: MechanicId(id),
             enabled,
             mechanic: LocalActivity::mining(MiningMechanic {
@@ -185,14 +193,22 @@ fn deep_mining_and_orbital_gaps_do_not_renumber_manual_recipes() {
                     modules: vec!["b".into(); n],
                     beacons: vec![],
                 },
-            }),
+            })
+            .into(),
         };
         let mut d = make_nauvis_project("sample", "normal", "normal", 1., vec![]);
         let p = &mut d.projects[0];
         p.planning.enumerate_modules = vec!["a".into(), "b".into()];
         p.planning.preserve_existing_mechanics = true;
         let mut manual = saved(31, true, "stamp", 0);
-        manual.mechanic.components_mut().modules.unwrap().modules = vec!["b".into(), "a".into()];
+        manual
+            .mechanic
+            .activity_mut()
+            .unwrap()
+            .components_mut()
+            .modules
+            .unwrap()
+            .modules = vec!["b".into(), "a".into()];
         let local = p.factories_mut().next().unwrap();
         local.external_inputs.clear();
         local.mechanics = vec![
@@ -209,22 +225,19 @@ fn deep_mining_and_orbital_gaps_do_not_renumber_manual_recipes() {
         u.mechanics = f
             .mechanics
             .iter()
-            .map(|r| UniverseMechanicEntry {
+            .map(|r| ProductionEntry {
                 id: r.id,
                 enabled: r.enabled,
-                mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                    location: Location::planet("nauvis"),
-                    mechanic: r.mechanic.clone(),
-                }),
+                mechanic: PlanColumn::placed(
+                    r.mechanic.activity().unwrap().clone(),
+                    Some(Location::planet("nauvis")),
+                ),
             })
             .collect();
         let mut rt = Runtime::from_document(d).unwrap();
         rt.install_context("bench".into(), PrototypeStore::load(&data).unwrap())
             .unwrap();
-        for scope in [
-            AnalysisScope::Factory(FactoryId(2)),
-            AnalysisScope::Universe(UniverseId(3)),
-        ] {
+        for scope in [FactoryId(2), FactoryId(3)] {
             let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
             let (columns, old) = eager(&snap);
             let book = snap.candidate_recipe_prices(|_, _| {}).unwrap();

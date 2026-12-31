@@ -4,8 +4,13 @@
 //! machine makes 0.96/s, and a 24-module fill only makes 0.512/s.
 
 use super::*;
+use metatorio_core::Resource;
 use metatorio_core::{Accessible, LocalActivity};
 use metatorio_data::store::PrototypeGroup;
+use metatorio_runtime::ExternalInput;
+use metatorio_runtime::FactoryDocument;
+use metatorio_runtime::FactoryId;
+use metatorio_runtime::FlowTarget;
 use metatorio_runtime::analysis::{Budget, Indicator};
 use metatorio_runtime::{MechanicKind, Milestone};
 use serde_json::json;
@@ -56,7 +61,7 @@ fn project(store: &PrototypeStore, recipe: &str, second_module: bool) -> AppDocu
         .enumerate()
         .map(|(i, flow)| ExternalInput {
             id: ExternalInputId(i as u64 + 10),
-            flow,
+            flow: flow.into(),
             penalty: 0.,
         })
         .collect();
@@ -173,7 +178,7 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
             mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone()).unwrap();
             let prices = |rt: &Runtime| {
-                rt.analysis_snapshot(ProjectId(1), FactoryId(2).into())
+                rt.analysis_snapshot(ProjectId(1), FactoryId(2))
                     .unwrap()
                     .analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {})
             };
@@ -242,10 +247,9 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
 
 #[test]
 fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
-    use metatorio_core::{LocatedDualVar, Location};
-    use metatorio_runtime::UniverseId;
-    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisScope};
-    use metatorio_runtime::document::{LocatedTarget, UniverseDocument};
+    use metatorio_core::Location;
+
+    use metatorio_runtime::analysis::AnalysisQuery;
 
     column_generation_session(|| {
         let machine = |category: &str, speed| {
@@ -273,20 +277,18 @@ fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
         let p = &mut doc.projects[0];
         p.planning.enumerate_modules.clear();
         p.factories_mut().next().unwrap().external_inputs.clear();
-        let sibling = UniverseDocument {
-            id: UniverseId(3),
+        let sibling = FactoryDocument {
+            discover_sites: true,
+            id: FactoryId(3),
             strict_source: true,
-            targets: vec![LocatedTarget {
+            targets: vec![FlowTarget {
                 id: TargetId(2),
-                flow: LocatedDualVar::new(
-                    Location::planet("nauvis"),
-                    DualVar::item("sample".into()),
-                ),
+                flow: Resource::new(Location::planet("nauvis"), DualVar::item("sample".into())),
                 amount: 1.,
             }],
             ..Default::default()
         };
-        p.scopes.push(sibling.into());
+        p.scopes.push(sibling);
         for count in [1, 2] {
             doc.projects[0].planning.alternative_count = Some(count);
             for mode in [PlanMode::Physical, PlanMode::Optimized] {
@@ -294,7 +296,7 @@ fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
                 mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone()).unwrap();
                 let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-                let located = rt.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
+                let located = rt.auto_plan(ProjectId(1), FactoryId(3)).unwrap();
                 let notes = &local.report.planning_notices;
                 assert_eq!(notes, &located.report.planning_notices);
                 assert_eq!(notes.len(), usize::from(count == 1));
@@ -304,10 +306,7 @@ fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
                     }
                     assert!(notes[0].contains("1/2"));
                 }
-                for scope in [
-                    AnalysisScope::Factory(FactoryId(2)),
-                    AnalysisScope::Universe(UniverseId(3)),
-                ] {
+                for scope in [FactoryId(2), FactoryId(3)] {
                     let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
                     let current = snap
                         .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
@@ -359,7 +358,7 @@ fn selected_py_moss_farms_keep_their_full_rate() {
 #[test]
 #[ignore = "requires METATORIO_TURD_DUMPS including the current path2.json"]
 fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
-    use metatorio_runtime::{document::MechanicEntry, id::MechanicId};
+    use metatorio_runtime::{document::ProductionEntry, id::MechanicId};
     column_generation_session(|| {
         let store = kmauts_store();
         for disabled in [false, true] {
@@ -374,7 +373,7 @@ fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
                     .next()
                     .unwrap()
                     .mechanics
-                    .push(MechanicEntry {
+                    .push(ProductionEntry {
                         id: MechanicId(99),
                         enabled: false,
                         mechanic: LocalActivity::recipe(metatorio_core::RecipeMechanic {
@@ -385,7 +384,8 @@ fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
                                 modules: vec![IdWithQuality::from("kmauts-mk04"); 200],
                                 beacons: vec![],
                             },
-                        }),
+                        })
+                        .into(),
                     });
             }
             let mut runtime = Runtime::from_document(d).unwrap();
@@ -440,10 +440,10 @@ fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
 
             // The LP may merge identical effects. A physical quote must still
             // distinguish all C(204,4) configurations except the claimed ones.
-            use metatorio_runtime::analysis::{AnalysisResult, AnalysisScope};
+            use metatorio_runtime::analysis::AnalysisResult;
             let now = Instant::now();
             let book = runtime
-                .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+                .analysis_snapshot(ProjectId(1), FactoryId(2))
                 .unwrap()
                 .recipe_quotes(|_, _| {})
                 .unwrap();
@@ -514,7 +514,7 @@ fn kmauts_demand(store: &PrototypeStore, rate: f64) -> AppDocument {
     .enumerate()
     .map(|(i, flow)| ExternalInput {
         id: ExternalInputId(i as u64 + 10),
-        flow,
+        flow: flow.into(),
         penalty: 0.,
     })
     .collect();
@@ -528,7 +528,7 @@ fn kmauts_demand(store: &PrototypeStore, rate: f64) -> AppDocument {
 #[ignore = "requires METATORIO_TURD_DUMPS including the current path2.json"]
 fn kmauts_enumerated_budget_and_frontier() {
     use super::enumerated::{disable_pricing, frontier, with_cap_and_universe};
-    use metatorio_runtime::{UniverseId, analysis::AnalysisScope};
+
     column_generation_session(|| {
         let store = kmauts_store();
         let mut doc = kmauts_demand(&store, 200. * 0.068 / 150.);
@@ -548,10 +548,10 @@ fn kmauts_enumerated_budget_and_frontier() {
             now.elapsed()
         );
         let now = Instant::now();
-        frontier(&rt, AnalysisScope::Factory(FactoryId(2)), 100., 200);
+        frontier(&rt, FactoryId(2), 100., 200);
         eprintln!("Kmauts frontier: {:?}", now.elapsed());
         let now = Instant::now();
-        let located = rt.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
+        let located = rt.auto_plan(ProjectId(1), FactoryId(3)).unwrap();
         let metatorio_runtime::SolveStatus::Solved { cost, .. } = located.status else {
             panic!()
         };
@@ -568,20 +568,14 @@ fn kmauts_enumerated_budget_and_frontier() {
 #[ignore = "requires METATORIO_TURD_DUMPS including the current path2.json"]
 fn kmauts_candidate_prices_can_page_seventy_million_fills() {
     use super::enumerated::with_cap_and_universe;
-    use metatorio_runtime::{
-        UniverseId,
-        analysis::{AnalysisResult, AnalysisScope, RecipeStatus},
-    };
+    use metatorio_runtime::analysis::{AnalysisResult, RecipeStatus};
     column_generation_session(|| {
         let store = kmauts_store();
         let mut doc = kmauts_demand(&store, 200. * 0.068 / 150.);
         with_cap_and_universe(&mut doc, 110.);
         let mut rt = Runtime::from_document(doc).unwrap();
         rt.install_context("bench".into(), store).unwrap();
-        for scope in [
-            AnalysisScope::Factory(FactoryId(2)),
-            AnalysisScope::Universe(UniverseId(3)),
-        ] {
+        for scope in [FactoryId(2), FactoryId(3)] {
             let now = Instant::now();
             let book = rt
                 .analysis_snapshot(ProjectId(1), scope)
@@ -600,7 +594,7 @@ fn kmauts_candidate_prices_can_page_seventy_million_fills() {
             assert!(report.variables < 100_000);
             let count = p.quote_window.unwrap().total;
             assert!(count >= TOTAL);
-            if matches!(scope, AnalysisScope::Factory(_)) {
+            if scope == FactoryId(2) {
                 assert_eq!(count, TOTAL)
             }
             let row = &p.recipes[0];

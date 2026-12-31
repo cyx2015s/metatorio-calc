@@ -123,15 +123,15 @@ test('clear invalidates pending data; keys isolate projects, factories and conte
 });
 
 const request = (project, factory, revision) => ({
-  session: 'a', project, scope: {factory}, revision, context_generation: 4,
+  session: 'a', project, scope: factory, revision, context_generation: 4,
 });
 
 test('flow pages coalesce misses, keep caller order and scope and bound concurrent work', async () => {
   const requests = [], first = deferred();
-  const pages = new MechanicFlowPages(async ({ project, scope: {factory}, revision }, rows) => {
+  const pages = new MechanicFlowPages(async ({ project, scope: factory, revision }, rows) => {
     requests.push({project, factory, revision, rows});
     if (requests.length === 1) await first.promise;
-    return rows.map(([index, id]) => ({id, flows:[[null, 'Heat', index + id]]}));
+    return rows.map(([index, id]) => ({id, flows:[[{location:null,flow:'Heat'},index + id]]}));
   });
   const all = Array.from({length:FLOW_PAGE_SIZE + 2}, (_,i) => pages.get(request(2, 3, 9), i, 1000+i));
   const other = [pages.get(request(2, 3, 10), 0, 5), pages.get(request(2, 4, 9), 0, 5), pages.get(request(1, 3, 9), 0, 5)];
@@ -152,7 +152,7 @@ test('a missing row, empty expansion and failed page have distinct retry behavio
     if (calls.length === 1) return [{id:1,flows:[]}, null];
     if (calls.length === 2) throw Error('transport');
     if (calls.length === 3) return [];
-    return [{id:2,flows:[[null,'Heat',12]]}];
+    return [{id:2,flows:[[{location:null,flow:'Heat'},12]]}];
   });
   const read = id => cache.get(String(id),'cfg', async () => (await pages.get(request(2,3,9),id-1,id)).flows, 9);
   const [empty, missing] = await Promise.allSettled([read(1), read(2)]);
@@ -179,28 +179,27 @@ test('located pages keep solar and locations; a bad or missing row fails indepen
   const planet = {kind:'planet', name:'vulcanus'}, space = {kind:'space'};
   const solar = {average_power:24000};
   const transfer = [{location:planet,flow:item('ore','rare')}, {location:space,flow:item('ore','rare')}];
-  assert.deepEqual(sourceRows(transfer,{universe:2}), transfer);
-  assert.throws(() => sourceRows([{flow:'Heat',location:null}],{universe:2}));
-  assert.throws(() => sourceRows(transfer,{factory:2}));
-  assert.deepEqual(sourceRows([{flow:'Heat',location:null}],{factory:2}),[{flow:'Heat'}]);
-  const flows = transfer.map(({location, flow},i) => [location,flow,i ? 1 : -1]);
+  assert.deepEqual(sourceRows(transfer), transfer);
+  assert.deepEqual(sourceRows([{flow:'Heat',location:null}]),[{flow:'Heat'}]);
+  assert.throws(() => sourceRows([{flow:'Heat',location:{kind:'planet',name:''}}]));
+  const flows = transfer.map(({location, flow},i) => [{location,flow},i ? 1 : -1]);
   const good = id => ({id,flows,solar_balance:solar,error:null});
   const calls = [];
   const pages = new MechanicFlowPages(async (_request, rows) => {
     calls.push(rows);
     return calls.length === 1 ? [
       good(8), null, good(44), {...good(11),error:'禁用设备'},
-      {...good(12),flows:[[null, 'Heat', 2]]},
-      {id:13,flows:[],returns:[[fluid('water',15),-2,2]],solar_balance:null,error:null},
+      {...good(12),flows:[[{location:{kind:'planet'},flow:'Heat'},2]]},
+      {id:13,flows:[],returns:[[{location:planet,flow:fluid('water',15)},-2,2]],solar_balance:null,error:null},
     ] : rows.map(([,id]) => good(id));
   });
   const cache = new MechanicFlowCache();
-  const read = id => cache.get(String(id),'v1', () => pages.get({...request(1,2,3),scope:{universe:2}},id-8,id), 3);
+  const read = id => cache.get(String(id),'v1', () => pages.get({...request(1,2,3),scope:12},id-8,id), 3);
   const [ok,missing,wrong,refused,malformed,empty] = await Promise.allSettled([8,9,10,11,12,13].map(read));
   assert.deepEqual(ok.value.flows, [{...transfer[0],amount:-1},{...transfer[1],amount:1}]);
   assert.deepEqual(ok.value.solar, solar);
   assert.deepEqual(empty.value.flows, []);
-  assert.deepEqual(empty.value.returns, [[fluid('water',15),-2,2]]);
+  assert.deepEqual(empty.value.returns, [[{location:planet,flow:fluid('water',15)},-2,2]]);
   assert.equal(empty.value.solar, null);
   assert.match(missing.reason.message, /机制不存在/);
   assert.match(wrong.reason.message, /不匹配/);
@@ -210,32 +209,33 @@ test('located pages keep solar and locations; a bad or missing row fails indepen
   assert.deepEqual(calls[1], [[1,9],[2,10],[3,11],[4,12]]);
 });
 
-test('same numeric IDs never batch across worlds, catalogs or kinds and every local reply is addressed', async () => {
+test('same numeric IDs never batch across worlds, catalogs or factories and every local reply is addressed', async () => {
   const base = request(1,2,3);
   const calls = [];
   const pages = new MechanicFlowPages(async (req, rows) => {
     calls.push([req, rows]);
-    return rows.map(([i,id]) => ({id:i===2 ? id+1 : id, flows:i===3 ? [[{kind:'space'},'Heat',1]] : [],
+    return rows.map(([i,id]) => ({id:i===2 ? id+1 : id, flows:i===3 ? [[{location:{kind:'space'},flow:'Heat'},1]] : [],
       solar_balance:i===0 ? {average_power:24} : null}));
   });
-  const all = [base, {...base,session:'b'}, {...base,context_generation:9}, {...base,scope:{universe:2}}];
+  const all = [base, {...base,session:'b'}, {...base,context_generation:9}, {...base,scope:12}];
   const values = await Promise.all(all.map(req=>pages.get(req,0,1)));
   assert.deepEqual(calls.map(([req])=>req),all);
   assert.ok(values.every(value=>value.solar.average_power===24));
   await assert.rejects(pages.get(base,2,1),/不匹配/);
-  await assert.rejects(pages.get(base,3,1),/地点/);
+  assert.deepEqual((await pages.get(base,3,1)).flows,[{location:{kind:'space'},flow:'Heat',amount:1}]);
 });
 
 test('a cached row preserves net arithmetic and filters both physical directions until replaced', async () => {
   const tiny = 5e-13;
   const die = item('die','rare');
+  const site = {kind:'planet', name:'mill:1'};
   const batches = [];
   const pages = new MechanicFlowPages(async ({revision}, rows) => {
     batches.push(rows);
     return rows.map(([,id]) => {
       if (id === 1) return {id,flows:null};
-      if (id === 2) return revision < 5 ? {id,flows:[],returns:[[die,-2,2]]} : {id,flows:[[null,die,-1]]};
-      return {id,flows:[[null,'Heat',tiny]],returns:[['Heat',-1,1+tiny]]};
+      if (id === 2) return revision < 5 ? {id,flows:[],returns:[[{location:site,flow:die},-2,2]]} : {id,flows:[[{location:site,flow:die},-1]]};
+      return {id,flows:[[{location:null,flow:'Heat'},tiny]],returns:[[{location:null,flow:'Heat'},-1,1+tiny]]};
     });
   });
   const cache = new MechanicFlowCache();
@@ -245,13 +245,12 @@ test('a cached row preserves net arithmetic and filters both physical directions
     const [draft, empty, trace] = await Promise.all([1,2,3].map(id => read(id,revision)));
     assert.equal(draft.flows,null);
     assert.deepEqual(empty.flows,[]);
-    assert.deepEqual(empty.returns,[[die,-2,2]]);
-    const site = {kind:'planet', name:'mill:1'};
+    assert.deepEqual(empty.returns,[[{location:site,flow:die},-2,2]]);
     const atSite = {flow:die, location:site};
-    assert.ok(matchesMechanic(physicalFlows(empty,site), atSite, atSite));
-    assert.ok(!matchesMechanic(physicalFlows(empty,site), atSite, {...atSite,location:{kind:'space'}}));
+    assert.ok(matchesMechanic(physicalFlows(empty), atSite, atSite));
+    assert.ok(!matchesMechanic(physicalFlows(empty), atSite, {...atSite,location:{kind:'space'}}));
     assert.deepEqual(trace.flows,[{flow:'Heat',amount:tiny}]);
-    assert.deepEqual(trace.returns,[['Heat',-1,1+tiny]]);
+    assert.deepEqual(trace.returns,[[{location:null,flow:'Heat'},-1,1+tiny]]);
     assert.deepEqual(physicalFlows(trace).map(port => port.amount), [-1,1+tiny]);
     assert.ok(matchesMechanic(physicalFlows(trace), {flow:'Heat'}, {flow:'Heat'}));
   }

@@ -1,6 +1,7 @@
 import {locationKey, locationLabel, productionGroup, visibleRows} from "./located.ts";
-import type { Location, FlowChannel, SolveDiagnostics } from '../runtime/types';
-import { exactFlowKey, balanceKey, purchasePort, sourceKey } from '../flow-key.ts';
+import { dimensionLabel } from "../resource-id.ts";
+import type { Location, DimensionValue, FlowChannel, SolveDiagnostics } from '../runtime/types';
+import { exactFlowKey, balanceKey, purchasePort, sourceKey, type ResourceRow } from '../flow-key.ts';
 import { physicalRoutes, port, upstreamPorts, visibleRoutes, type Port } from './routes.ts';
 import type { DualVar, ExternalInput, MechanicEntry, TimeScale } from '../runtime/types';
 import type { ExpandedFlow } from '../mechanic-filter';
@@ -21,6 +22,7 @@ export interface NetworkNode {
   utility: boolean;
   entries: MechanicEntry[];
   flow?: DualVar;
+  dimensions?: DimensionValue[];
   channel?: FlowChannel;
   detail?: string;
   external?: ExternalInput;
@@ -34,6 +36,7 @@ export interface NetworkEdge {
   id: string; source: string; target: string; label: string;
   kind: 'flow' | 'collapsed' | 'transfer' | 'external';
   flow?: DualVar;
+  dimensions?: DimensionValue[];
   /** 折叠后也保留流节点的地点，两端的设备都可能在其他星球。 */
   location?: Location;
   contributions: NetworkContribution[];
@@ -43,10 +46,10 @@ export interface NetworkModel { nodes: NetworkNode[]; edges: NetworkEdge[]; solv
 
 /** Trace the selected activity's physical port. Never redirect a hidden
  * or idle load to a sibling burner or to a different launch capacity. */
-export function networkFlowTarget(model: NetworkModel, flow: DualVar, location?: Location, mechanicId?: number) {
-  const key = balanceKey(flow, location);
+export function networkFlowTarget(model: NetworkModel, resource: ResourceRow, mechanicId?: number) {
+  const key = balanceKey(resource);
   const matches = (element: NetworkNode | NetworkEdge) =>
-    element.flow !== undefined && balanceKey(element.flow, element.location) === key;
+    element.flow !== undefined && balanceKey({flow:element.flow, location:element.location, dimensions:element.dimensions}) === key;
   if (mechanicId !== undefined) {
     for (const edge of model.edges) {
       if (!matches(edge)) continue;
@@ -78,7 +81,6 @@ export function networkIconQualities(node: NetworkNode): string[] {
     return typeof prototype === 'object' ? [prototype.quality] : [];
   }))];
 }
-type Resource = Pick<ExternalInput, 'flow' | 'location'>;
 export interface NetworkSource {
   entries: MechanicEntry[];
   index: ReadonlyMap<number, ExpandedFlow[]>;
@@ -86,9 +88,10 @@ export interface NetworkSource {
   visibleIds: number[] | null;
   solutions: MechanicSolutionMap;
   solved: boolean;
-  targets: Resource[];
+  ambient?: Location;
+  targets: ResourceRow[];
   externalInputs: ExternalInput[];
-  implicitInputs: Resource[];
+  implicitInputs: ResourceRow[];
   localize: Localize;
   processes?: ProcessIndex;
   timeScale: TimeScale;
@@ -120,32 +123,33 @@ type Graph = ReturnType<typeof startGraph>;
 
 function startGraph(source: NetworkSource) {
   const nodes = new Map<string, NetworkNode>(), edges = new Map<string, NetworkEdge>();
-  const filterLocationKey = source.locationFilter ? locationKey(source.locationFilter) : null;
+  const filterLocationKey = source.locationFilter === undefined ? null : locationKey(source.locationFilter);
   const report = source.solved ? source.report : undefined;
   const routes = physicalRoutes(report?.transfers, source.locationFilter);
   const orders = report?.boundary?.filter(b => b.role === 'order');
   const targetKeys = new Set(orders
-    ? orders.map(({resource: r}) => balanceKey(r.flow, r.location))
-    : source.targets.map(t => balanceKey(t.flow, t.location)));
+    ? orders.map(({resource: r}) => balanceKey(r))
+    : source.targets.map(t => balanceKey(t, source.ambient)));
   const essential = upstreamPorts(routes, targetKeys);
   const isTarget = (p: Port) => (p.channel === 'shared' || p.channel === 'outlet') && targetKeys.has(p.key);
   const isUtility = (p: Port) => utility(p.flow) && !isTarget(p) && !essential.has(p.id);
   const visible = (p: Port) => source.showUtilities || !isUtility(p);
   const flowNode = (p: Port) => {
-    const {id, flow, location, channel} = p;
+    const {id, flow, location, dimensions, channel} = p;
     if (!nodes.has(id)) {
       const info = presentFlow(flow, source.localize);
       const tag = channelLabel(flow, channel);
-      const label = [info.label, ...info.qualifiers, tag].filter(Boolean).join('\n');
+      const label = [info.label, ...info.qualifiers, dimensionLabel(dimensions), tag].filter(Boolean).join('\n');
       nodes.set(id, {id, kind: 'flow', label,
-        search: `${location ? locationLabel(location, source.localize) : ''} ${info.description} ${tag} ${p.key}`, utility: isUtility(p), entries: [], flow, location, channel,
+        search: `${location ? locationLabel(location, source.localize) : ''} ${info.description} ${tag} ${p.key}`, utility: isUtility(p), entries: [], flow, location, dimensions, channel,
         target: isTarget(p), detail: tag});
     }
     return nodes.get(id)!;
   };
-  const edge = (from: string, to: string, flow: DualVar, location: Location | undefined, kind: NetworkEdge['kind'] = 'flow', leg?: number) => {
-    const id = JSON.stringify([kind, from, to, balanceKey(flow, location), leg]);
-    if (!edges.has(id)) edges.set(id, {id, source: from, target: to, flow, location, kind,
+  const edge = (from: string, to: string, resource: ResourceRow, kind: NetworkEdge['kind'] = 'flow', leg?: number) => {
+    const id = JSON.stringify([kind, from, to, balanceKey(resource), leg]);
+    const {flow, location, dimensions} = resource;
+    if (!edges.has(id)) edges.set(id, {id, source: from, target: to, flow, location: location ?? undefined, dimensions, kind,
       contributions: [], label: '', utility: !!(nodes.get(from)?.utility || nodes.get(to)?.utility)});
     return edges.get(id)!;
   };
@@ -156,20 +160,20 @@ function startGraph(source: NetworkSource) {
 }
 
 function addActivities({source, nodes, visible, flowNode, edge}: Graph) {
-  for (const entry of visibleRows(source.entries, source.visibleIds, source.locationFilter)) {
+  for (const entry of visibleRows(source.entries, source.visibleIds, source.locationFilter, source.ambient)) {
     if (source.onlyEnabled && !entry.enabled) continue;
     const m = entry.mechanic;
     const load = source.solved ? source.solutions.get(entry.id) : undefined;
     const qualified = load?.channels;
     // Distinct physical channels never meet just because two machines
     // have the same recipe. Unqualified variants can share a display group.
-    const group = productionGroup(entry, source.mergeRecipes);
+    const group = productionGroup(entry, source.mergeRecipes, source.ambient);
     const id = `m:${source.mergeRecipes && m.recipe && qualified?.length ? JSON.stringify([group, qualified]) : group}`;
     let node = nodes.get(id);
     if (!node) {
       const ref = mechanicPrimary(m, source.processes);
       const name = ref.mode ?? (source.localize(ref.prototypeKind, ref.name) || m.type);
-      node = {id, kind: 'mechanic', label: name, search: '', utility: false, entries: [], location: entry.location};
+      node = {id, kind: 'mechanic', label: name, search: '', utility: false, entries: [], location: entry.location ?? source.ambient};
       nodes.set(id, node);
     }
     node.entries.push(entry);
@@ -180,13 +184,15 @@ function addActivities({source, nodes, visible, flowNode, edge}: Graph) {
     if (!ports) continue;
     const channels = qualified?.length ? new Map(qualified.map(([key, c]) => [exactFlowKey(key), c])) : undefined;
     for (const item of ports) {
-      const location = item.location ?? entry.location;
-      if (source.isolateLocations && locationKey(location) !== locationKey(entry.location)) continue;
+      const location = item.location ?? node.location;
+      if (source.isolateLocations && locationKey(location) !== locationKey(node.location)) continue;
       if (!Number.isFinite(item.amount) || item.amount === 0) continue;
-      const p = port(item.flow, location, channels?.get(exactFlowKey(item.flow)));
+      const channel = !item.dimensions?.length && channels && locationKey(location) === locationKey(node.location)
+        ? channels.get(exactFlowKey(item.flow)) : undefined;
+      const p = port(item, channel, location);
       if (!visible(p)) continue;
       const flow = flowNode(p);
-      const link = item.amount < 0 ? edge(flow.id, id, item.flow, location) : edge(id, flow.id, item.flow, location);
+      const link = item.amount < 0 ? edge(flow.id, id, p) : edge(id, flow.id, p);
       link.contributions.push({mechanic: entry.id, unitAmount: item.amount, amount: item.amount * scale});
     }
   }
@@ -217,22 +223,22 @@ function addTransfers({routes, visible, complete, nodes, flowNode, edge, rate}: 
   shown.forEach(({from, to, amount, heat}, i) => {
     const input = flowNode(from);
     if (!heat) {
-      edge(input.id, flowNode(to).id, from.flow, from.location, 'transfer', i).label = rate(from, amount);
+      edge(input.id, flowNode(to).id, from, 'transfer', i).label = rate(from, amount);
       return;
     }
     const id = `t:${JSON.stringify([from.id, to.id, heat.port.id, i])}`;
     const detail = `降温 ${rate(from, amount)} · 释放 ${rate(heat.port, heat.watts)}`;
     nodes.set(id, {id, kind: 'transfer', entries: [], label: '降温', detail, search: detail, utility: false, location: from.location});
-    edge(input.id, id, from.flow, from.location, 'transfer').label = rate(from, amount);
-    if (visible(to)) edge(id, flowNode(to).id, to.flow, to.location,'transfer').label = rate(to, amount);
-    if (visible(heat.port)) edge(id, flowNode(heat.port).id, heat.port.flow, heat.port.location,'transfer').label = rate(heat.port, heat.watts);
+    edge(input.id, id, from, 'transfer').label = rate(from, amount);
+    if (visible(to)) edge(id, flowNode(to).id, to,'transfer').label = rate(to, amount);
+    if (visible(heat.port)) edge(id, flowNode(heat.port).id, heat.port,'transfer').label = rate(heat.port, heat.watts);
   });
 }
 
 function addBoundary({source, report, orders, complete, inScope, visible, nodes, flowNode, edge, rate}: Graph) {
   // A boundary is attached once, no matter how many orders or expressions
   // mention it. A metered outlet already carries its share of the total.
-  const quotes = new Map(source.externalInputs.map(q => [sourceKey(q.flow, q.location), q]));
+  const quotes = new Map(source.externalInputs.map(q => [sourceKey(q, source.ambient), q]));
   const terminal = (p: Port, key: 'disposal' | 'external' | 'implicit' | 'open_input' | 'order',
     label: string, amount?: number, external?: ExternalInput, cost?: number) => {
     if (!inScope(p) || !visible(p) || (!complete && !nodes.has(p.id))) return;
@@ -243,30 +249,30 @@ function addBoundary({source, report, orders, complete, inScope, visible, nodes,
     const money = cost != null ? `费用 ${cost}` : external ? `单价 ${external.penalty}` : '';
     const detail = [label, quantity, money].filter(Boolean).join(' · ');
     nodes.set(id,{id, kind: 'external', label, detail, search: `${label} ${flow.search}`, utility: flow.utility,
-      entries: [], flow: p.flow, location: p.location, external, implicit: key === 'implicit'});
+      entries: [], flow: p.flow, dimensions: p.dimensions, location: p.location, external, implicit: key === 'implicit'});
     const [start, end] = outbound ? [flow.id, id] : [id, flow.id];
-    edge(start, end, p.flow, p.location,'external').label = quantity;
+    edge(start, end, p,'external').label = quantity;
   };
-  const purchase = (flow: DualVar, location?: Location | null, amount?: number, cost?: number) => {
-    const p = port(purchasePort(flow), location);
+  const purchase = (resource: ResourceRow, amount?: number, cost?: number) => {
+    const p = port({...resource, flow:purchasePort(resource.flow)}, 'shared', source.ambient);
     if (!source.solved && !nodes.has(p.id)) return;
-    const quote = quotes.get(sourceKey(flow, p.location));
+    const quote = quotes.get(sourceKey(p));
     terminal(p, quote ? 'external' : 'implicit', quote ? '外部输入' : '隐式输入', amount, quote, cost);
   };
   if (complete && !orders) for (const row of source.targets) {
-    const p = port(row.flow, row.location);
+    const p = port(row, 'shared', source.ambient);
     if (inScope(p)) flowNode(p);
   }
   if (source.solved) {
     for (const {resource: r, role, amount} of report?.boundary ?? []) {
       if (amount == null) continue;
-      const p = port(r.flow, r.location);
+      const p = port(r);
       if (role === 'open_input' || (role === 'order' && amount < 0)) {
         if (amount < 0) terminal(p, role, role === 'order' ? '负目标输入' : '开放输入', -amount);
         continue;
       }
       if (!inScope(p)) continue;
-      const outlet = nodes.get(port(r.flow, r.location,'outlet').id);
+      const outlet = nodes.get(port(r,'outlet').id);
       const pool = nodes.get(p.id);
       const label = role === 'order' ? '目标实交' : '结余';
       const total = `${label}合计 ${rate(p, amount)}`;
@@ -275,15 +281,15 @@ function addBoundary({source, report, orders, complete, inScope, visible, nodes,
       else if (!outlet && complete && visible(p)) flowNode(p).detail = total;
     }
     for (const {resource: r, amount, cost} of report?.supplies ?? []) {
-      if (amount != null && amount > 0) purchase(r.flow, r.location, amount, cost ?? undefined);
+      if (amount != null && amount > 0) purchase(r, amount, cost ?? undefined);
     }
     for (const {resource: r, amount, cost} of report?.disposals ?? []) {
-      if (amount != null && amount > 0) terminal(port(r.flow, r.location),'disposal','处置', amount, undefined, cost ?? undefined);
+      if (amount != null && amount > 0) terminal(port(r),'disposal','处置', amount, undefined, cost ?? undefined);
     }
   } else {
-    for (const q of quotes.values()) purchase(q.flow, q.location);
+    for (const q of quotes.values()) purchase(q);
     for (const r of source.implicitInputs) {
-      if (!quotes.has(sourceKey(r.flow, r.location))) purchase(r.flow, r.location);
+      if (!quotes.has(sourceKey(r))) purchase(r);
     }
   }
 }
@@ -310,7 +316,7 @@ function collapseIntermediates({nodes, edges, edge}: Graph) {
     if (incoming.length !== 1 || outgoing.length !== 1) continue;
     const a = incoming[0], b = outgoing[0];
     if (nodes.get(a.source)?.kind !== 'mechanic' || nodes.get(b.target)?.kind !== 'mechanic' || a.source === b.target) continue;
-    const combined = edge(a.source, b.target, node.flow!, node.location, 'collapsed');
+    const combined = edge(a.source, b.target, {flow:node.flow!, location:node.location, dimensions:node.dimensions}, 'collapsed');
     combined.contributions = [...a.contributions, ...b.contributions];
     combined.label = `${node.label.replaceAll('\n', ' · ')}\n产 ${a.label} → 耗 ${b.label}`;
     edges.delete(a.id); edges.delete(b.id); nodes.delete(node.id);

@@ -10,7 +10,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5368)}, async (browser, url
   await seed(page, 1);
   await page.addInitScript(() => {
     const project = window.__layoutDocument.projects[0];
-    const universe = {id:{universe:7}, name:'分批构图', mechanics:[], external_inputs:[], targets:[],
+    const universe = {id:7, discover_sites:true, settings:{planet:null,surface:null}, name:'分批构图', mechanics:[], external_inputs:[], targets:[],
       target_expressions:[], strict_source:true, strict_sink:false};
     project.scopes.push(universe);
     const control = window.__index = {
@@ -30,9 +30,9 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5368)}, async (browser, url
         const sync=await invoke(cmd,args);
         return {...sync, revision:rev, solve_generations:window.__scopeVersions(sync.update.document,rev)};
       }
-      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:{universe:7},project:1,revision:rev,
+      if (cmd === 'solve_scope' && args.target === 7) return {session:'browser',scope:7,project:1,revision:rev,
         status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{}};
-      if (cmd!=='mechanic_preview_batch' || !('universe' in args.request.scope)) return invoke(cmd,args);
+      if (cmd!=='mechanic_preview_batch' || !(args.request.scope === 7)) return invoke(cmd,args);
       const rows=args.rows;
       control.calls.push([rev,rows[0][0],rows.length]);
       const values=rows.map(([i,id])=>{
@@ -43,7 +43,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5368)}, async (browser, url
         if (rev===2 && i===2) return {id,flows:[]};
         const key=rev===1 ? 'coal' : i===0 ? 'iron-ore' : 'iron-plate';
         const flow={location:row.location,flow:{Item:{id:key,quality:'normal'}}};
-        return {id,error:null,solar_balance:null,flows:[[flow.location,flow.flow,1]]};
+        return {id,error:null,solar_balance:null,flows:[[{location:flow.location,flow:flow.flow},1]]};
       });
       if (rows[0][0]===control.size) {
         await new Promise(release=>control.blocked.set(rev,release));
@@ -58,7 +58,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5368)}, async (browser, url
     const {FLOW_PAGE_SIZE}=await import('/src/lib/mechanic-filter.ts');
     window.__index.runtime=runtime;
     window.__index.size=FLOW_PAGE_SIZE;
-    await runtime.selectScope({project:1,target:{universe:7}});
+    await runtime.selectScope({project:1,target:7});
     return FLOW_PAGE_SIZE;
   });
   await page.getByRole('button',{name:'网络',exact:true}).click();

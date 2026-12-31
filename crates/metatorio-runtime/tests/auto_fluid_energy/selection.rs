@@ -1,27 +1,24 @@
 //! The editor can leave a fixed inlet or rated endpoint implicit. Compare
 //! the *setting on that device*, never just net LP coefficients or file tags.
 use super::*;
-use metatorio_core::{
-    BeaconConfig, BoilerMechanic, GeneratorMechanic, LocalLocatedMechanic, ModuleConfig,
-};
+use metatorio_core::{BeaconConfig, BoilerMechanic, GeneratorMechanic, ModuleConfig};
+use metatorio_runtime::ProductionEntry;
 use metatorio_runtime::SelectionEdit;
+use metatorio_runtime::analysis::PlanColumn;
 
 fn retained(p: &mut ProjectDocument, row: &LocalActivity, enabled: bool) {
     p.planning.preserve_existing_mechanics = true;
     p.settings.solver = LpSolver::Highs;
     let (local, universe) = crate::planner::paired(p);
-    local.mechanics.push(MechanicEntry {
+    local.mechanics.push(ProductionEntry {
         id: MechanicId(72),
         enabled,
-        mechanic: row.clone(),
+        mechanic: row.clone().into(),
     });
-    universe.mechanics.push(UniverseMechanicEntry {
+    universe.mechanics.push(ProductionEntry {
         id: MechanicId(73),
         enabled,
-        mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-            location: Location::planet("nauvis"),
-            mechanic: row.clone(),
-        }),
+        mechanic: PlanColumn::placed(row.clone(), Some(Location::planet("nauvis"))),
     });
 }
 
@@ -40,7 +37,7 @@ fn verify(d: &Value, p: &ProjectDocument, row: LocalActivity) {
             let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
             assert_eq!(
                 rows.iter()
-                    .filter(|m| m.components().machine == row.components().machine)
+                    .filter(|m| m.local().unwrap().machine == row.components().machine)
                     .count(),
                 usize::from(enabled),
                 "{rows:?}"
@@ -99,7 +96,7 @@ fn stored_modules_outside_the_receiver_do_not_create_a_second_choice() {
 
     retained(&mut p, &line, true);
     let rt = install(&data, p);
-    for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+    for scope in [F, U] {
         let snapshot = || rt.analysis_snapshot(P, scope).unwrap();
         let prices = snapshot()
             .analyze(false, &analysis::AnalysisQuery::RecipeLoss, |_, _| {})
@@ -130,7 +127,7 @@ fn stored_modules_outside_the_receiver_do_not_create_a_second_choice() {
             ["backup"]
         );
         // A site-local installation does not exclude the same machine in orbit.
-        if matches!(scope, AnalysisScope::Universe(_)) {
+        if scope == U {
             assert!(
                 offers
                     .recipes
@@ -158,10 +155,7 @@ fn a_tower_slot_being_edited_cannot_bypass_an_exclusion_or_duplicate_a_quote() {
     for mode in [PlanMode::Optimized, PlanMode::Physical] {
         let mut rt = install(&data, p.clone());
         mode.install(&mut rt);
-        for (scope, mechanic) in [
-            (AnalysisScope::Factory(F), MechanicId(72)),
-            (AnalysisScope::Universe(U), MechanicId(73)),
-        ] {
+        for (scope, mechanic) in [(F, MechanicId(72)), (U, MechanicId(73))] {
             rt.dispatch(AppMessage::edit(
                 P,
                 scope,
@@ -256,7 +250,7 @@ fn a_fixed_neighbour_count_tracks_only_the_current_effective_estimate() {
         mode.install(&mut rt);
         rt.dispatch(AppMessage::Settings {
             project: P,
-            target: Some(AnalysisScope::Factory(F)),
+            target: Some(F),
             action: SettingAction::replace::<settings::fields::ReactorNeighbours>(
                 [("core".into(), 1), ("backup".into(), 2)].into(),
             ),
@@ -311,8 +305,17 @@ fn a_solar_cell_is_dormant_only_on_the_actual_site() {
     retained(&mut p, &pair("cell"), false);
     let rt = install(&d, p);
     let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-    assert!(!rows.contains(&pair("cell")));
-    assert!(rows.contains(&pair("other")));
+    assert!(
+        !rows
+            .iter()
+            .filter_map(|m| m.activity())
+            .any(|m| m == &pair("cell"))
+    );
+    assert!(
+        rows.iter()
+            .filter_map(|m| m.activity())
+            .any(|m| m == &pair("other"))
+    );
 }
 
 #[test]
@@ -353,7 +356,7 @@ fn solar_storage_needs_both_ports_before_ranking_or_expanding_a_saved_row() {
             &factory.selected.settings.orbital_transport_costs,
         )
         .row(factory_scope(&rt).row(0));
-        let located = rt.universe_snapshot_inputs(P, U).unwrap().preview();
+        let located = rt.solve_snapshot_inputs(P, U).unwrap().preview();
         for row in [&local, &located.mechanics[0]] {
             assert!(row.expansion.solar_balance.is_none(), "{blocked}");
             assert!(row.expansion.flows.is_none(), "{blocked}");
@@ -598,10 +601,8 @@ fn disabled_electric_machine_with_an_obsolete_fuel_is_absent_from_quotes_and_bot
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let mut rt = install(&data, project.clone());
         mode.install(&mut rt);
-        for (scope, location) in [
-            (AnalysisScope::Factory(F), None),
-            (AnalysisScope::Universe(U), Some(Location::planet("nauvis"))),
-        ] {
+        let location = Some(Location::planet("nauvis"));
+        for scope in [F, U] {
             let page = rt
                 .analysis_snapshot(P, scope)
                 .unwrap()
@@ -653,10 +654,7 @@ fn saved_active_fuel_without_an_inlet_is_diagnosed_and_repairable() {
     for error in [rt.solve(P, F).unwrap_err(), rt.solve(P, U).unwrap_err()] {
         assert!(error.to_string().contains("燃料入口"), "{error}");
     }
-    for (scope, id) in [
-        (AnalysisScope::Factory(F), 72),
-        (AnalysisScope::Universe(U), 73),
-    ] {
+    for (scope, id) in [(F, 72), (U, 73)] {
         let edit = |value| {
             AppMessage::edit(
                 P,
@@ -698,10 +696,7 @@ fn explicit_and_work_inferred_machine_changes_share_preview_and_undo() {
     *row.components_mut().machine.unwrap() = "stove".into();
     retained(&mut p, &row, true);
     let mut rt = install(&d, p);
-    for (scope, id) in [
-        (AnalysisScope::Factory(F), 72),
-        (AnalysisScope::Universe(U), 73),
-    ] {
+    for (scope, id) in [(F, 72), (U, 73)] {
         let id = MechanicId(id);
         for action in [
             Select(SelectionEdit::Machine("plant".into())),

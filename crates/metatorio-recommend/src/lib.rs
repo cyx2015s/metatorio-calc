@@ -2,7 +2,7 @@
 //! 配方所用机器、科技、地表条件或最终供需平衡。
 
 use metatorio_core::{
-    Context, DualVar, IdWithQuality,
+    Context, DualVar, IdWithQuality, Resource,
     dual_var::role as port,
     expand::{item_fuel_supply, recipe_ingredient_quality, recipe_output_quality},
 };
@@ -47,7 +47,7 @@ pub fn install_provider(app: &mut ecs_app::App) {
 }
 
 /// 获取完整的供需建议列表。只需部分结果时可直接使用 [visit_for_flow]。
-pub fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Suggestion> {
+pub fn suggest_for_flow(store: &PrototypeStore, flow: impl Into<Resource>) -> Vec<Suggestion> {
     let mut rows = Vec::new();
     visit_for_flow(store, flow, &mut |row| rows.push(row));
     rows
@@ -57,7 +57,25 @@ pub fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Suggestion
 ///
 /// 物品和流体按两侧端口分别收集，能量只列生产者。已知确切回流量的工作点
 /// 按净供需推荐，包含污染物。两侧相等时只报告回流，不能修复供给不足。
-pub fn visit_for_flow(store: &PrototypeStore, flow: DualVar, out: &mut dyn Suggestions) {
+pub fn visit_for_flow(
+    store: &PrototypeStore,
+    resource: impl Into<Resource>,
+    out: &mut dyn Suggestions,
+) {
+    let resource = resource.into();
+    // Stock devices operate in a single unqualified local inventory.
+    if resource.dimensions.is_empty()
+        && !resource
+            .location
+            .as_ref()
+            .is_some_and(|p| p.custom_id().is_some())
+    {
+        native(store, &resource.flow, out);
+    }
+    ports::fixed(store, &resource, out);
+}
+
+fn native(store: &PrototypeStore, flow: &DualVar, out: &mut dyn Suggestions) {
     let emit = &mut |row| out.push(row);
     let item = |kind, name: &str| Suggestion {
         preset: NewMechanic::new(kind).with(Field::Select(SelectionEdit::Item(name.into()))),
@@ -70,7 +88,7 @@ pub fn visit_for_flow(store: &PrototypeStore, flow: DualVar, out: &mut dyn Sugge
     } else if let Some(wanted) = flow.item_id() {
         item_suggestions(store, wanted, emit);
     } else if flow.is::<port::Fluid>() || flow.is::<port::Electricity>() {
-        ports::suggest(store, &flow, emit);
+        ports::suggest(store, flow, emit);
     } else if flow.is::<port::ItemFuel>() || flow.is::<port::ItemFuelSupply>() {
         for record in store.group(PrototypeGroup::Item) {
             // Supply rows have exact identities. Only a burner demand
@@ -78,15 +96,12 @@ pub fn visit_for_flow(store: &PrototypeStore, flow: DualVar, out: &mut dyn Sugge
             if let Some((supply, _)) = record
                 .component::<ItemComponent>()
                 .and_then(item_fuel_supply)
-                && (supply == flow || supply.supplies_burner(&flow))
+                && (&supply == flow || supply.supplies_burner(flow))
             {
                 emit(item(Kind::ItemFuel, &record.name));
             }
         }
     }
-    // Fixed points carry their own keys. Discover them independently of
-    // which kinds of stock equipment the catalog knows how to assemble.
-    ports::fixed(store, &flow, out);
 }
 
 fn item_suggestions(

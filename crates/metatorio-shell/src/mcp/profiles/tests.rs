@@ -79,7 +79,7 @@ async fn both_scope_pages_warm_a_cold_catalog_before_issuing_the_edit_guard() {
         .unwrap();
         r.set_active_context(Some("other".into()));
     }
-    for target in [json!({"factory":2}), json!({"universe":3})] {
+    for target in [json!(2), json!(3)] {
         let old = {
             let mut r = state.runtime.lock().unwrap();
             r.remove_context(&id);
@@ -130,8 +130,8 @@ async fn missing_catalog_keeps_both_documents_readable_but_disables_dependent_to
     };
     assert_ne!(offline.context_generation, 0);
     for (query, amount) in [
-        (json!({"project":1,"target":{"factory":2}}), 1.),
-        (json!({"project":1,"target":{"universe":3}}), 2.),
+        (json!({"project":1,"target":2}), 1.),
+        (json!({"project":1,"target":3}), 2.),
     ] {
         let page = response(mcp.get_planning_state(args(query.clone())).await);
         assert_eq!(page["scope"]["targets"][0]["amount"], amount);
@@ -175,7 +175,7 @@ async fn late_catalog_failure_cannot_describe_a_replacement_workspace() {
     };
     replace();
     let loading = state.context_loads.lock("missing".into()).await;
-    let read = mcp.get_planning_state(args(json!({"project":1,"target":{"factory":2}})));
+    let read = mcp.get_planning_state(args(json!({"project":1,"target":2})));
     tokio::pin!(read);
     tokio::select! {
         biased;

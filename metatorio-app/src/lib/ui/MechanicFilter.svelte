@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dimensionLabel } from "$lib/resource-id";
   import { tick } from "svelte";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { presentFlow } from "$lib/dual-var";
@@ -174,11 +175,17 @@
     <div class="filter-status" role="status">
       {#if active && !(pending && workspace.flowFilterActive)}<strong>显示 {matchingCount} / {entries.length} 个机制</strong>{/if}
       {#each [input, output] as filter, i}
-        {#if filter?.location}
+        {#if filter && filter.location !== undefined}
           {@const label = i === 0 ? "消耗地点" : "产出地点"}
           <button class="btn" title={`取消${label}限制`}
             onclick={() => setFilter(i === 0 ? "input" : "output", {...filter, location: undefined})}>
             {label} · {locationLabel(filter.location, (kind, name) => runtime.localizedName(kind, name))} ×
+          </button>
+        {/if}
+        {#if filter?.dimensions?.length}
+          <button class="btn" title="取消维度限制"
+            onclick={() => setFilter(i === 0 ? "input" : "output", {...filter, dimensions: undefined})}>
+            {i === 0 ? "消耗" : "产出"} · {dimensionLabel(filter.dimensions)} ×
           </button>
         {/if}
       {/each}

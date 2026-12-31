@@ -36,7 +36,7 @@ macro_rules! id_type {
 }
 
 id_type!(ProjectId);
-pub use metatorio_factorio_output::{FactoryId, MechanicId, UniverseId};
+pub use metatorio_factorio_output::{FactoryId, MechanicId};
 id_type!(TargetId);
 id_type!(TargetExpressionId);
 id_type!(TargetTermId);

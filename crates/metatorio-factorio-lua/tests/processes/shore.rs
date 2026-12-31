@@ -1,9 +1,9 @@
 //! The example uses one basket and two tiles with *the same fluid*.
 //! No recipe, pump or other supply can produce any of its three items.
-use super::{Games, Select, SelectionEdit, install, load, selection};
+use super::{Games, Select, SelectionEdit, import, install, load, selection};
 use metatorio_games::{Preference, Source};
 use metatorio_runtime::{
-    FactoryId, ProjectId, ProjectImport, Runtime, SolveStatus,
+    FactoryId, ProjectId, SolveStatus,
     factorio::{Project, processes::DualVar},
     solve::factory_candidates,
 };
@@ -83,7 +83,7 @@ fn graph_and_planner_share_terrain_but_relaxing_it_never_unlocks_the_machine() {
         let candidates = factory_candidates(&runtime.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         let mut ids = candidates
             .iter()
-            .filter_map(|row| row.components().process.map(|key| key.id.as_str()))
+            .filter_map(|row| row.local()?.process.map(|key| key.id.as_str()))
             .collect::<Vec<_>>();
         ids.sort_unstable();
         let mut expected = Vec::new();
@@ -110,20 +110,7 @@ fn highs_needs_both_shallow_water_choices_and_replays_their_saved_keys() {
         games
             .set_preference("factorio", "plan", Preference::Provider(provider.into()))
             .unwrap();
-        let mut runtime = Runtime::new();
-        runtime.install_games(games.clone()).unwrap();
-        let dump = metatorio_data::dump::Source::new(DATA.as_bytes());
-        let context = dump.id().to_owned();
-        let parsed = dump
-            .parse_with(|b| runtime.catalog_passes().attach(b))
-            .unwrap();
-        runtime
-            .install_context(context.clone(), parsed.store)
-            .unwrap();
-        runtime.set_active_context(Some(context));
-        runtime
-            .import_project_file(ProjectImport::parse(PROJECT).unwrap())
-            .unwrap();
+        let mut runtime = import(&games, DATA, PROJECT);
         let plan = runtime.auto_plan(P, F).unwrap();
         // 6 fish/s need two traps. Their two algae/s require one rake.
         // Each basket costs one square, with no external supplies.

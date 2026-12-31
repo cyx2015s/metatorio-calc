@@ -1,6 +1,6 @@
 {
   "project": 1,
-  "scope": { "factory": 2 },
+  "scope": 2,
   "candidates": false,
   "query": {
     "frontier": {

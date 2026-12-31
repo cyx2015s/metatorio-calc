@@ -2,9 +2,6 @@
 //! never its expansion: two rows may require different interpolation ends.
 use super::{AppState, ensure_context_for_project_offlock, with_runtime};
 use crate::host::Host;
-use metatorio_core::DualVar;
-#[cfg(test)]
-use metatorio_core::{Context, Location};
 pub use metatorio_runtime::editor::{MechanicColumn, MechanicPreview};
 #[cfg(test)]
 use metatorio_runtime::universe;
@@ -75,20 +72,13 @@ pub async fn natural_sources(
     }
     run_preview(host.state(), move || {
         let scope = task.scope().ok_or(STALE_VIEW)?;
-        if let Some(site) = scope.factory_environment() {
-            // No row scan, settings resolution, or research graph for
-            // an ordinary factory, regardless of its number of machines.
-            let keys = site.natural_sources(task.store());
-            return Ok((None, keys.into_iter().map(Resource::from).collect()));
+        let sites = scope.source_sites(task.store());
+        if !sites.needs_accessibility() {
+            return Ok((None, sites.sources(task.store(), &Default::default())));
         }
-        let sites = scope.universe_sites().ok_or(STALE_VIEW)?;
         let inputs = task.resolve().map_err(|e| e.to_string())?;
         Ok(render(inputs, |inputs| {
-            sites
-                .sources(&inputs.store, inputs.resolve_accessibility())
-                .into_iter()
-                .map(Resource::from)
-                .collect()
+            sites.sources(&inputs.store, inputs.resolve_accessibility())
         }))
     })
     .await
@@ -101,8 +91,8 @@ pub async fn natural_sources(
 pub struct ProcessPreview {
     pub site: metatorio_runtime::editor::ProcessSite,
     pub machine: metatorio_core::IdWithQuality,
-    pub net: Vec<(DualVar, f64)>,
-    pub returns: Vec<(DualVar, f64, f64)>,
+    pub net: Vec<(Resource, f64)>,
+    pub returns: Vec<(Resource, f64, f64)>,
 }
 
 pub async fn process_preview(
@@ -120,11 +110,13 @@ pub async fn process_preview(
     tokio::task::spawn_blocking(move || {
         let mode = process.get(task.store())?;
         let rows = task.scope().ok_or(STALE_VIEW)?;
+        let home = rows.factory_environment().default_location();
+        let rated = mode.rated_at(location.as_ref().or(home.as_ref()))?;
         Ok(ProcessPreview {
             site: rows.process_site(task.store(), mode, location.as_ref())?,
             machine: mode.machine().clone(),
-            net: mode.net().iter().map(|(k, v)| (k.clone(), *v)).collect(),
-            returns: mode.returns().to_vec(),
+            net: rated.net.into_iter().collect(),
+            returns: rated.returns,
         })
     })
     .await
@@ -436,17 +428,14 @@ async fn preview_rows<T: Send + 'static>(
         task.resolve_with(|view, inputs| {
             let rows = view.scope(project, target).ok_or("工厂不存在")?;
             Ok(render(inputs, |inputs| {
-                let game = match target {
-                    AnalysisScope::Factory(_) => {
-                        inputs.factory_game_state(rows.factory_environment().ok_or("工厂不存在")?)
-                    }
-                    AnalysisScope::Universe(_) => inputs.base_game_state(),
-                };
+                let env = rows.factory_environment();
+                let game = inputs.factory_game_state(env);
                 let mut page = PreviewRows::new(
                     &inputs.store,
                     &game,
                     &inputs.selected.settings.orbital_transport_costs,
-                );
+                )
+                .with_home(env.default_location());
                 read(rows, &mut page, &inputs.store)
             }))
         })
@@ -485,7 +474,7 @@ async fn run_preview<T: Send + 'static>(
 pub(super) fn mechanic_flow_from_snapshot(
     snapshot: &metatorio_runtime::SolveSnapshot,
     mechanic: MechanicId,
-) -> Result<Vec<(DualVar, f64)>, String> {
+) -> Result<MechanicColumn, String> {
     let factory = snapshot.frame();
     let entry = factory
         .mechanics
@@ -493,15 +482,16 @@ pub(super) fn mechanic_flow_from_snapshot(
         .find(|row| row.id == mechanic)
         .ok_or("机制不存在")?;
     let game = snapshot.game_state();
-    let ctx = Context::new(&snapshot.store, &game);
-    validate::configured_machine(ctx.prototype, entry.id, &entry.mechanic)
-        .map_err(|e| e.to_string())?;
+    let mut operation = entry.mechanic.clone();
+    if let metatorio_core::PlanColumn::Local { location, .. } = &mut operation
+        && location.is_none()
+    {
+        *location = factory.environment.default_location();
+    }
     Ok(
-        metatorio_core::expand::expand([(entry.id, &entry.mechanic)], &ctx)
-            .variables
+        universe::expand_located_mechanic(&snapshot.store, &game, &operation)?
             .into_iter()
-            .flat_map(|v| v.flow)
-            .filter(|(_, v)| *v != 0.)
+            .flat_map(|(rates, _)| rates)
             .collect(),
     )
 }

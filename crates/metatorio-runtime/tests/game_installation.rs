@@ -4,7 +4,7 @@ use ecs_app::{App, order::Node};
 use metatorio_data::store::{Annotation, CatalogBuilder, PrototypeStore};
 use metatorio_games::{Capability, Game, Games, Preference, Provider, Service};
 use metatorio_runtime::{
-    AppDocument, FactoryId, ProjectId, Runtime, UniverseId,
+    AppDocument, FactoryId, ProjectId, Runtime,
     factorio::{self, CatalogPass, CatalogPasses, ProjectLoader},
     settings::{Definition, InspectionRegistry, SettingField, SettingImpact},
 };
@@ -224,7 +224,7 @@ fn even_an_inactive_catalog_must_match_before_any_task_or_settings_change() {
                 .unwrap()
                 .numerical_key()
                 .unwrap(),
-            r.universe_task(P, UniverseId(3))
+            r.factory_task(P, FactoryId(3))
                 .unwrap()
                 .numerical_key()
                 .unwrap(),
@@ -275,8 +275,8 @@ fn a_bad_field_only_in_redo_cannot_publish_new_passes_even_after_catalog_validat
         .unwrap();
     let mut invalid = doc();
     invalid.projects[0]
-        .universes_mut()
-        .next()
+        .factories_mut()
+        .last()
         .unwrap()
         .inspection_settings = serde_json::from_value(json!({"audit.limit@1":"0"})).unwrap();
     runtime.import_projects(invalid).unwrap();
@@ -315,7 +315,7 @@ fn choosing_another_planner_reuses_imports_but_stales_every_captured_task() {
         )
         .unwrap();
     runtime.install_games(physical).unwrap();
-    let interim = runtime.universe_snapshot_inputs(P, UniverseId(3)).unwrap();
+    let interim = runtime.solve_snapshot_inputs(P, FactoryId(3)).unwrap();
     assert!(!old.current(&runtime));
     assert_eq!(
         runtime

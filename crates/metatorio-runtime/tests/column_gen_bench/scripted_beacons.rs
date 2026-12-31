@@ -1,6 +1,11 @@
 use super::*;
-use metatorio_core::{AccessibilityOptions, LocalActivity, compute_accessibility};
+use metatorio_core::Resource;
+use metatorio_core::{AccessibilityOptions, compute_accessibility};
 use metatorio_data::profile;
+use metatorio_runtime::ExternalInput;
+use metatorio_runtime::FactoryDocument;
+use metatorio_runtime::FactoryId;
+use metatorio_runtime::FlowTarget;
 use metatorio_runtime::{
     MechanicKind, auto_plan::best_modules, settings::fields::EnumerateBeacons,
     solve::factory_candidates,
@@ -72,7 +77,7 @@ fn scripted_beacon_changes_the_machine_shortlist_without_using_a_slot() {
             p.planning.enumerate_modules = vec!["ordinary".into()];
             p.factories_mut().next().unwrap().external_inputs = vec![ExternalInput {
                 id: ExternalInputId(3),
-                flow: DualVar::electricity(),
+                flow: DualVar::electricity().into(),
                 penalty: 0.,
             }];
             for mode in [PlanMode::Physical, PlanMode::Optimized] {
@@ -85,7 +90,7 @@ fn scripted_beacon_changes_the_machine_shortlist_without_using_a_slot() {
                 let candidates = factory_candidates(&snapshot).unwrap();
                 let matching = candidates
                     .iter()
-                    .map(LocalActivity::components)
+                    .filter_map(|m| m.local())
                     .filter(|m| m.recipe.is_some_and(|r| r.id == target))
                     .collect::<Vec<_>>();
                 assert_eq!(matching.len(), 1 + slots);
@@ -132,8 +137,7 @@ fn tower_plan(module: &str) -> AutoBeaconPlan {
 // The snapshot can predate a force selection or a change of mod pack.
 // No installed machine contains any of the problem modules.
 fn stored_plans(plans: Vec<AutoBeaconPlan>) -> Runtime {
-    use metatorio_core::{LocatedDualVar, Location};
-    use metatorio_runtime::{UniverseDocument, UniverseId, document::LocatedTarget};
+    use metatorio_core::Location;
 
     let raw = serde_json::to_vec(&json!({
         "planet":{"nauvis":{}}, "quality":{"normal":{"level":0}},
@@ -168,11 +172,12 @@ fn stored_plans(plans: Vec<AutoBeaconPlan>) -> Runtime {
     p.planning.enumerate_modules.clear();
     p.factories_mut().next().unwrap().external_inputs.clear();
     p.scopes.push(
-        UniverseDocument {
-            id: UniverseId(3),
-            targets: vec![LocatedTarget {
+        FactoryDocument {
+            discover_sites: true,
+            id: FactoryId(3),
+            targets: vec![FlowTarget {
                 id: TargetId(40),
-                flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::item("part".into())),
+                flow: Resource::new(Location::planet("nauvis"), DualVar::item("part".into())),
                 amount: 1.,
             }],
             strict_source: true,
@@ -187,7 +192,7 @@ fn stored_plans(plans: Vec<AutoBeaconPlan>) -> Runtime {
 
 #[test]
 fn script_only_module_inside_a_buildable_tower_cannot_poison_the_full_model() {
-    use metatorio_runtime::{SolveStatus, UniverseId};
+    use metatorio_runtime::SolveStatus;
     column_generation_session(|| {
         for valid_alternative in [false, true] {
             let mut plans = vec![tower_plan("bonus")];
@@ -202,7 +207,7 @@ fn script_only_module_inside_a_buildable_tower_cannot_poison_the_full_model() {
                     .unwrap()
                     .into_result();
                 let universe = rt
-                    .auto_plan(ProjectId(1), UniverseId(3))
+                    .auto_plan(ProjectId(1), FactoryId(3))
                     .unwrap()
                     .into_result();
                 let SolveStatus::Solved { cost, .. } = factory.status else {
@@ -264,11 +269,15 @@ fn incomplete_tower_presets_never_turn_into_partial_or_downgraded_candidates() {
                 "invalid partial tower at cost {cost}"
             );
             let candidates = factory_candidates(&rt.solve_snapshot_inputs(p, f).unwrap()).unwrap();
-            assert!(candidates.iter().any(|m| m.kind() == MechanicKind::Recipe));
             assert!(
                 candidates
                     .iter()
-                    .filter_map(|m| m.references().modules)
+                    .any(|m| m.local().unwrap().kind == MechanicKind::Recipe)
+            );
+            assert!(
+                candidates
+                    .iter()
+                    .filter_map(|m| m.local().unwrap().references().modules)
                     .all(|cfg| cfg.beacons.is_empty())
             );
             let expected = planned.report.planning_notices;
@@ -280,7 +289,7 @@ fn incomplete_tower_presets_never_turn_into_partial_or_downgraded_candidates() {
                 assert!(expected[i].contains(&format!("插件塔方案 {} 未参与规划", i + 1)));
                 assert!(expected[i].contains(*name), "{expected:?}");
             }
-            let snapshot = || rt.analysis_snapshot(p, AnalysisScope::Factory(f)).unwrap();
+            let snapshot = || rt.analysis_snapshot(p, f).unwrap();
             let candidates = snapshot().candidate_recipe_prices(|_, _| {}).unwrap();
             let quotes = snapshot().recipe_quotes(|_, _| {}).unwrap();
             for list in [
@@ -296,10 +305,10 @@ fn incomplete_tower_presets_never_turn_into_partial_or_downgraded_candidates() {
 #[test]
 fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
     use metatorio_core::Accessible;
-    use metatorio_runtime::{Milestone, SolveStatus, UniverseId, analysis::AnalysisResult};
+    use metatorio_runtime::{Milestone, SolveStatus, analysis::AnalysisResult};
 
     column_generation_session(|| {
-        let (p, f, u) = (ProjectId(1), FactoryId(2), UniverseId(3));
+        let (p, f, u) = (ProjectId(1), FactoryId(2), FactoryId(3));
         let mut spare = tower_plan("spare");
         // A zero quantity is an empty socket, not a request for a locked item.
         spare.module_config.beacons[0]
@@ -350,7 +359,7 @@ fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
                 let recipes = factory_candidates(&snap)
                     .unwrap()
                     .into_iter()
-                    .filter(|m| m.kind() == MechanicKind::Recipe)
+                    .filter(|m| m.local().unwrap().kind == MechanicKind::Recipe)
                     .count();
                 assert_eq!(recipes, count, "lock={lock}, bypass={bypass}");
                 let reply = rt.auto_plan(p, f).unwrap().into_result();
@@ -375,7 +384,7 @@ fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
                         .iter()
                         .all(|s| s.contains("里程碑") && s.contains("ordinary"))
                 );
-                let snapshot = || rt.analysis_snapshot(p, AnalysisScope::Factory(f)).unwrap();
+                let snapshot = || rt.analysis_snapshot(p, f).unwrap();
                 for (book, rows) in [
                     (
                         snapshot().candidate_recipe_prices(|_, _| {}).unwrap(),

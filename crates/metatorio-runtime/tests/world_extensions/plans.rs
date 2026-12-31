@@ -2,8 +2,8 @@
 //! must retain its actual entity, including extensions that have no DTO.
 use super::*;
 use metatorio_data::store::PrototypeStore;
-const LOCAL: AnalysisScope = AnalysisScope::Factory(F);
-const NETWORK: AnalysisScope = AnalysisScope::Universe(UniverseId(7));
+use metatorio_runtime::FactoryId;
+const NETWORK: FactoryId = FactoryId(7);
 
 fn annotated(preserve: bool) -> RuntimeState {
     let hot = json!({"type":"generator","temperature":500});
@@ -26,7 +26,7 @@ fn annotated(preserve: bool) -> RuntimeState {
     let snapshot = state.read_snapshot();
     state
         .edit_components(&snapshot, "mark rows", |edit| {
-            for target in [LOCAL, NETWORK] {
+            for target in [F, NETWORK] {
                 let rows = snapshot.scope(P, target).unwrap();
                 for index in 0..rows.len() {
                     let entity = rows.row_entity(index).unwrap();
@@ -56,21 +56,13 @@ fn mount(state: RuntimeState) -> Runtime {
     runtime
 }
 
-fn apply(runtime: &mut Runtime, target: AnalysisScope, request: &[usize]) -> DispatchResult {
-    use metatorio_runtime::analysis::AnalysisSnapshot;
-    fn selected<M: Clone>(rows: &[MechanicEntry<M>], request: &[usize]) -> Vec<M> {
-        request.iter().map(|&i| rows[i].mechanic.clone()).collect()
-    }
+fn apply(runtime: &mut Runtime, target: FactoryId, request: &[usize]) -> DispatchResult {
     let source = runtime.analysis_snapshot(P, target).unwrap();
-    match &source {
-        AnalysisSnapshot::Factory(f) => {
-            source.publish(runtime, &selected(&f.frame().mechanics, request))
-        }
-        AnalysisSnapshot::Universe(u) => {
-            source.publish(runtime, &selected(&u.frame().mechanics, request))
-        }
-    }
-    .unwrap()
+    let plan = request
+        .iter()
+        .map(|&i| source.frame().mechanics[i].mechanic.clone())
+        .collect::<Vec<_>>();
+    source.publish(runtime, &plan).unwrap()
 }
 
 // An empty order edit does not carry the strict-source semantics of planning.
@@ -110,20 +102,14 @@ fn an_empty_order_edit_keeps_redo_but_an_empty_plan_can_still_set_strict_supply(
     assert_eq!(runtime.state().dirty_projects(), &dirty);
     assert!(saved.is_current(runtime.state()));
     assert!(runtime.redo().unwrap().changed);
-    assert_eq!(runtime.state().read_scope(P, LOCAL).unwrap().name(), "redo");
+    assert_eq!(runtime.state().read_scope(P, F).unwrap().name(), "redo");
 
-    assert!(apply(&mut runtime, LOCAL, &[]).changed);
-    assert!(
-        runtime
-            .state()
-            .read_scope(P, LOCAL)
-            .unwrap()
-            .strict_source()
-    );
-    assert!(!apply(&mut runtime, LOCAL, &[]).changed);
+    assert!(apply(&mut runtime, F, &[]).changed);
+    assert!(runtime.state().read_scope(P, F).unwrap().strict_source());
+    assert!(!apply(&mut runtime, F, &[]).changed);
 }
 
-fn check(state: &RuntimeState, target: AnalysisScope, labels: &[Option<usize>]) {
+fn check(state: &RuntimeState, target: FactoryId, labels: &[Option<usize>]) {
     let rows = state.read_scope(P, target).unwrap();
     assert_eq!(rows.len(), labels.len());
     for (i, &label) in labels.iter().enumerate() {
@@ -141,7 +127,7 @@ fn check(state: &RuntimeState, target: AnalysisScope, labels: &[Option<usize>]) 
 
 #[test]
 fn replacement_keeps_the_selected_entities_and_consumes_ties_in_row_order() {
-    for target in [LOCAL, NETWORK] {
+    for target in [F, NETWORK] {
         let mut runtime = mount(annotated(false));
         let pin = runtime.state().read_snapshot();
         let before = pin.scope(P, target).unwrap();
@@ -191,7 +177,7 @@ fn replacement_keeps_the_selected_entities_and_consumes_ties_in_row_order() {
 
 #[test]
 fn append_keeps_disabled_drafts_and_creates_each_missing_configuration_once() {
-    for target in [LOCAL, NETWORK] {
+    for target in [F, NETWORK] {
         let mut runtime = mount(annotated(true));
         let published = apply(&mut runtime, target, &[3, 2, 1, 3, 0]);
         assert_eq!(published.created.mechanics.len(), 1);
@@ -210,7 +196,7 @@ fn append_keeps_disabled_drafts_and_creates_each_missing_configuration_once() {
 
 #[test]
 fn an_exact_plan_reactivates_in_place_even_if_requested_in_reverse() {
-    for target in [LOCAL, NETWORK] {
+    for target in [F, NETWORK] {
         let mut runtime = mount(annotated(false));
         let pin = runtime.state().read_snapshot();
         let changed = apply(&mut runtime, target, &[3, 2, 1, 0]);
@@ -232,7 +218,7 @@ fn an_exact_plan_reactivates_in_place_even_if_requested_in_reverse() {
 
 #[test]
 fn partial_replacement_prefers_enabled_twins_then_reuses_disabled_twins_in_order() {
-    for target in [LOCAL, NETWORK] {
+    for target in [F, NETWORK] {
         for (disabled, copies, labels) in [
             (1, 1, vec![Some(2)]),
             (1, 2, vec![Some(2), Some(1)]),
@@ -330,7 +316,7 @@ fn writeback_matches_independent_fifo_selection_across_short_plans() {
     for preserve in [false, true] {
         let base = annotated(preserve);
         let mut runtime = mount(base.clone());
-        for target in [LOCAL, NETWORK] {
+        for target in [F, NETWORK] {
             for size in 0..=4 {
                 for digits in 0..4usize.pow(size) {
                     let request: Vec<_> = (0..size).map(|p| digits / 4usize.pow(p) % 4).collect();
@@ -355,16 +341,10 @@ fn writeback_matches_independent_fifo_selection_across_short_plans() {
                             assert!(!before.world().contains(e));
                         }
                         assert_eq!(rows.row(i).enabled, enabled);
-                        match target {
-                            AnalysisScope::Factory(_) => assert_eq!(
-                                rows.factory_entry(i).unwrap().mechanic,
-                                old.factory_entry(key).unwrap().mechanic
-                            ),
-                            AnalysisScope::Universe(_) => assert_eq!(
-                                rows.universe_entry(i).unwrap().mechanic,
-                                old.universe_entry(key).unwrap().mechanic
-                            ),
-                        }
+                        assert_eq!(
+                            rows.factory_entry(i).unwrap().mechanic,
+                            old.factory_entry(key).unwrap().mechanic
+                        );
                     }
                     assert!(created.next().is_none());
                 }

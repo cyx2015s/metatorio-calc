@@ -102,6 +102,7 @@ export function flowQuality(flow: DualVar): string | null {
 }
 
 export type ResourceId = Wire.ResourceId;
+export type DimensionValue = Wire.DimensionValue;
 
 export type VisiblePrototypes = Awaited<ReturnType<typeof import("./bindings").commands.accessibility>>;
 

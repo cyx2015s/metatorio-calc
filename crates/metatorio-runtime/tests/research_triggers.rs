@@ -8,7 +8,7 @@ mod order;
 mod planner;
 
 use metatorio_core::{Accessible, DualVar};
-use metatorio_runtime::{analysis::AnalysisScope, *};
+use metatorio_runtime::*;
 use order::{F, P, U};
 use planner::PlanMode;
 use serde_json::json;
@@ -64,10 +64,7 @@ fn fixture() -> Runtime {
 }
 
 fn check(rt: &mut Runtime, expected: [f64; 2]) {
-    for (scope, amount) in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)]
-        .into_iter()
-        .zip(expected)
-    {
+    for (scope, amount) in [F, U].into_iter().zip(expected) {
         let solved = rt.auto_plan(P, scope).unwrap();
         let [purchase] = solved.report.supplies.as_slice() else {
             panic!("{solved:?}")
@@ -113,7 +110,7 @@ fn editing_a_local_research_grant_bypasses_the_trigger_only_in_that_factory() {
         .unwrap();
         assert!(rt.project_accessibility(P).unwrap().is_accessible(&prepare));
         check(&mut rt, [4., 4.]);
-        let here = Some(AnalysisScope::Factory(F));
+        let here = Some(F);
         let node = Accessible::technology("inspect".into());
         rt.dispatch(change(
             here,

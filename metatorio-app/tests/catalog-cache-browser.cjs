@@ -91,7 +91,7 @@ async function checkColdInstall(browser, url) {
     for (const [id, context_id] of [[3,'slow'],[5,'missing'],[7,'live'],[9,'removed'],[11,'race'],[13,'rejected']]) {
       const p = structuredClone(projects[0]);
       Object.assign(p, {id, context_id, name:context_id});
-      p.scopes[0].id = {factory:id + 1};
+      p.scopes[0].id = id + 1;
       projects.push(p);
     }
     const game = window.cold = {installed:{live:70}, loads:{}, bases:[], guards:[], solves:Promise.withResolvers()};
@@ -153,7 +153,7 @@ async function checkColdInstall(browser, url) {
   const first = await page.evaluate(async () => {
     const r = cold.runtime;
     await Promise.all([r.loadCatalogIndex(),r.loadCatalogIndex(),r.refreshContexts()]);
-    const scope = {project:1,target:{factory:2}};
+    const scope = {project:1,target:2};
     const observed = {marker:r.catalogIndex?.names.marker, reads:cold.loads.test,
       bases:cold.bases.slice(), preview:r.previewRequest(scope).context_generation};
     await r.setFactoryName('同一目录',scope);
@@ -183,7 +183,7 @@ async function checkColdInstall(browser, url) {
     await r.selectProject(5);
     await new Promise(resolve => requestAnimationFrame(resolve));
     const failed = cold.bases.length - before;
-    const scope = {project:5,target:{factory:6}};
+    const scope = {project:5,target:6};
     const preview = r.previewRequest(scope).context_generation;
     await r.setFactoryName('仍可编辑',scope);
     const name = r.selectedScope.name;
@@ -259,14 +259,14 @@ async function checkModuleContext(page) {
     await runtime.refresh();
     await runtime.refreshContexts();
     await runtime.loadCatalogIndex();
-    game.actions = createMechanicActions(runtime, {project:1, target:{factory:2}}, {
+    game.actions = createMechanicActions(runtime, {project:1, target:2}, {
       select: request => game.opened.push(request), notice: () => {},
     });
     await game.actions.pick(1, 'module', 0);
     return [runtime.effectiveContextId, game.frame, game.opened.length];
   });
   assert.deepEqual(initial, ['test', {
-    session:'browser',project:1,revision:0,scope:{factory:2},context_generation:1,
+    session:'browser',project:1,revision:0,scope:2,context_generation:1,
   }, 1], 'an unpinned project follows the active game in the published World frame');
   const card = page.locator('[data-mechanic-id="1"]');
   await card.locator('.settings-button').waitFor();
@@ -427,7 +427,7 @@ async function checkColdStartup(browser, url) {
     await Promise.all([r.loadCatalogIndex(),r.loadCatalogIndex(),r.refreshContexts()]);
     return {active:r.activeContext, selected:r.effectiveContextId, loaded:r.contexts[0].loaded,
       reads:pinned.reads, bases:pinned.bases, installed:r.catalogIndex?.stamp.installation,
-      edit:r.captureEdit(1).context_generation, preview:r.previewRequest({project:1,target:{factory:2}}).context_generation};
+      edit:r.captureEdit(1).context_generation, preview:r.previewRequest({project:1,target:2}).context_generation};
   });
   assert.deepEqual(cold, {active:null, selected:'test', loaded:true, reads:1, bases:[null,0],
     installed:88, edit:88, preview:88});
@@ -489,7 +489,7 @@ async function checkActiveCatalog(browser, url) {
     const read = () => {
       const {kind,name} = r.catalogIndex.entries[0];
       return [r.activeContext?.id,r.effectiveContextId,r.catalogIndex.names.marker,r.localizedName(kind,name),
-        r.captureEdit(1).context_generation,r.previewRequest({project:1,target:{factory:2}}).context_generation];
+        r.captureEdit(1).context_generation,r.previewRequest({project:1,target:2}).context_generation];
     };
     await r.loadCatalogIndex();
     const initial = read();
@@ -521,11 +521,11 @@ async function checkActiveCatalog(browser, url) {
     old.resolve();
     await readOld;
     const reinstalled = read();
-    const preview = r.mechanicEnvironmentKey({project:1,target:{factory:2}});
+    const preview = r.mechanicEnvironmentKey({project:1,target:2});
     g.locale++;
     await r.refresh();
     await r.loadCatalogIndex();
-    const translated = [preview === r.mechanicEnvironmentKey({project:1,target:{factory:2}}),...read()];
+    const translated = [preview === r.mechanicEnvironmentKey({project:1,target:2}),...read()];
     return {initial,beforeList,afterList,aba,reinstalled,translated,reads:g.reads};
   });
   const B = ['B','B','B-8-0','B-8-0',30,30];

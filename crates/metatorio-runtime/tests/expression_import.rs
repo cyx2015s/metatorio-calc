@@ -9,7 +9,7 @@ const P: ProjectId = ProjectId(1);
 #[cfg(feature = "highs")]
 const F: FactoryId = FactoryId(2);
 #[cfg(feature = "highs")]
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 
 fn old(copies: usize) -> AppDocument {
     let table = |id, located| {
@@ -54,7 +54,7 @@ fn old_terms_keep_the_first_id_and_effective_coefficient_exactly_once() {
     let saved = rt.state().read_snapshot().export_document();
     let project = &saved.projects[0];
     let f = &project.factories().next().unwrap().target_expressions[0];
-    let u = &project.universes().next().unwrap().target_expressions[0];
+    let u = &project.factories().last().unwrap().target_expressions[0];
     for rows in [
         f.terms
             .iter()
@@ -109,7 +109,7 @@ fn migration_reports_are_bounded_and_never_skip_later_rows() {
     let doc = rt.state().read_snapshot().export_document();
     let p = &doc.projects[0];
     let left = &p.factories().next().unwrap().target_expressions[0];
-    let right = &p.universes().next().unwrap().target_expressions[0];
+    let right = &p.factories().last().unwrap().target_expressions[0];
     assert_eq!(left.terms.len(), 2);
     assert_eq!(left.terms[0].coefficient, 0.);
     assert_eq!(right.terms.len(), 2);
@@ -132,7 +132,7 @@ fn both_tables_replay_old_cost_with_a_single_effective_coefficient() {
     assert_eq!(cost, 4.);
 
     let f = rt.solve_snapshot_inputs(P, F).unwrap();
-    let u = rt.universe_snapshot_inputs(P, U).unwrap();
+    let u = rt.solve_snapshot_inputs(P, U).unwrap();
     let local = &f.frame().target_expressions[0].terms;
     let remote = &u.frame().target_expressions[0].terms;
     assert_eq!((local.len(), remote.len()), (2, 2));

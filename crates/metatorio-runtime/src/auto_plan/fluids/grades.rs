@@ -6,26 +6,30 @@ use super::*;
 /// unlisted point or interval boundary, but supplies no heat or material.
 fn observe_net(grades: &mut Grades, mut controls: Option<&mut Grades>, net: &metatorio_core::Flow) {
     for (key, &amount) in net {
-        let Some(fluid) = key.get::<port::Fluid>() else {
-            continue;
-        };
-        let port::Fluid { name, temperature } = fluid;
-        // Many settings can share one temperature. Only allocate a fluid
-        // name when a previously unseen point needs to be recorded.
-        if amount > 0.
-            && grades
-                .get(name)
-                .is_none_or(|points| !points.contains(&temperature[0]))
-        {
-            include_grade(grades, fluid);
-        } else if amount < 0.
-            && let Some(requested) = controls.as_deref_mut()
-        {
-            if let Some(points) = requested.get_mut(name) {
-                points.extend(*temperature);
-            } else {
-                requested.insert(name.clone(), BTreeSet::from(*temperature));
-            }
+        record(grades, controls.as_deref_mut(), key, amount);
+    }
+}
+
+fn record(grades: &mut Grades, controls: Option<&mut Grades>, key: &DualVar, amount: f64) {
+    let Some(fluid) = key.get::<port::Fluid>() else {
+        return;
+    };
+    let port::Fluid { name, temperature } = fluid;
+    // Many settings can share one temperature. Only allocate a fluid
+    // name when a previously unseen point needs to be recorded.
+    if amount > 0.
+        && grades
+            .get(name)
+            .is_none_or(|points| !points.contains(&temperature[0]))
+    {
+        include_grade(grades, fluid);
+    } else if amount < 0.
+        && let Some(requested) = controls
+    {
+        if let Some(points) = requested.get_mut(name) {
+            points.extend(*temperature);
+        } else {
+            requested.insert(name.clone(), BTreeSet::from(*temperature));
         }
     }
 }
@@ -36,14 +40,123 @@ fn ports(ctx: &Context<'_>, grades: &mut Grades, controls: Option<&mut Grades>, 
     }
 }
 
+fn observe_mode(
+    grades: &mut Grades,
+    controls: &mut Grades,
+    host: Option<&Location>,
+    mode: &metatorio_core::process::FrozenProcess,
+) {
+    if !mode.addressed_ports().iter().any(|(k, ..)| {
+        k.location.as_ref() == host && k.dimensions.is_empty() && k.flow.is::<port::Fluid>()
+    }) {
+        observe_net(grades, Some(controls), mode.net());
+    } else if let Ok(preview) = mode.rated_at(host) {
+        for (key, amount) in preview.net {
+            if key.location.as_ref() == host && key.dimensions.is_empty() {
+                record(grades, Some(controls), &key.flow, amount);
+            }
+        }
+    }
+}
+
+fn material(
+    ctx: &Context<'_>,
+    host: Option<&Location>,
+    grades: &mut Grades,
+    controls: &mut Grades,
+    m: &LocalActivity,
+) -> Result<(), String> {
+    if let Some(key) = m.components().process {
+        let mode = key.get(ctx.prototype)?;
+        mode.check_site(host)?;
+        observe_mode(grades, controls, host, mode);
+    } else {
+        ports(ctx, grades, Some(controls), m);
+    }
+    Ok(())
+}
+
+/// A remote flow can introduce a useful temperature at the receiving
+/// site. Keep only signs and grades, independent of the order of visits.
+#[derive(Default)]
+pub(crate) struct RemoteGrades(HashMap<Location, std::collections::HashSet<(DualVar, bool)>>);
+
+impl RemoteGrades {
+    fn observe(&mut self, mode: &metatorio_core::process::FrozenProcess, host: Option<&Location>) {
+        for (key, draw, supply) in mode.addressed_ports() {
+            // There is a single gross pair per absolute key. Relative
+            // coefficients cannot alias it if the host differs.
+            let Some(site) = key.location.as_ref() else {
+                continue;
+            };
+            if Some(site) == host || !key.dimensions.is_empty() || !key.flow.is::<port::Fluid>() {
+                continue;
+            }
+            let amount = draw + supply;
+            if amount != 0. {
+                self.0
+                    .entry(site.clone())
+                    .or_default()
+                    .insert((key.flow.clone(), amount > 0.));
+            }
+        }
+    }
+
+    pub(crate) fn collect(
+        &mut self,
+        store: &PrototypeStore,
+        options: &EnumerateOptions,
+        accessibility: &Accessibility,
+        source: candidates::Source<'_>,
+    ) -> Result<(), String> {
+        let here = source.inputs.placement.as_ref();
+        // An enabled row can be retained even when current preferences
+        // exclude its key from discovery.
+        for row in source.inputs.retained() {
+            if let Some(key) = row.components().process {
+                self.observe(key.get(store)?, here);
+            }
+        }
+        let (env, access) = point_environment(
+            store,
+            options,
+            Some(accessibility),
+            source.providers,
+            &source.inputs,
+        );
+        visit_processes(store, options, &env, &access, |point| {
+            self.observe(point.mode, here)
+        })
+    }
+}
+
 impl LocalInputs<'_> {
-    /// An eligible frozen point has all its fluid ports already. Its
-    /// site-dependent heating load cannot introduce a fluid temperature.
+    pub(crate) fn with_remote(mut self, remote: &RemoteGrades) -> Self {
+        if let Some(points) = self.placement.as_ref().and_then(|loc| remote.0.get(loc)) {
+            for (key, output) in points {
+                record(
+                    &mut self.grades,
+                    Some(&mut self.requested),
+                    key,
+                    if *output { 1. } else { -1. },
+                );
+            }
+        }
+        self
+    }
+
+    /// Look at the net effect at the host *after* substitution. A
+    /// same-temperature return cannot seed a thermal converter.
     pub(in crate::auto_plan) fn observe_process(
         &mut self,
         mode: &metatorio_core::process::FrozenProcess,
     ) {
-        observe_net(&mut self.grades, Some(&mut self.requested), mode.net());
+        observe_mode(
+            &mut self.grades,
+            &mut self.requested,
+            self.placement.as_ref(),
+            mode,
+        );
     }
 
     /// This test must precede slot enumeration *and* construction of any
@@ -167,7 +280,13 @@ impl LocalInputs<'_> {
         // Disabled duplicates cannot erase an enabled manual configuration.
         for m in &self.retained {
             metatorio_tasks::check_cancelled()?;
-            ports(ctx, &mut self.grades, Some(&mut self.requested), m.value());
+            material(
+                ctx,
+                self.placement.as_ref(),
+                &mut self.grades,
+                &mut self.requested,
+                m.value(),
+            )?;
         }
         Ok(())
     }
@@ -180,7 +299,13 @@ impl LocalInputs<'_> {
         for m in rows {
             metatorio_tasks::check_cancelled()?;
             if self.exclusions.find(ctx, m).is_none() {
-                ports(ctx, &mut self.grades, Some(&mut self.requested), m);
+                material(
+                    ctx,
+                    self.placement.as_ref(),
+                    &mut self.grades,
+                    &mut self.requested,
+                    m,
+                )?;
             }
         }
         Ok(())

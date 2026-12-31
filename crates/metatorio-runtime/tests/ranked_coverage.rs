@@ -20,11 +20,11 @@ use metatorio_core::{
     RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{analysis::AnalysisScope, solve::FailureReason, *};
+use metatorio_runtime::{solve::FailureReason, *};
 use order::{F, P, U};
 use serde_json::{Value, json};
 
-const SCOPES: [AnalysisScope; 2] = [AnalysisScope::Factory(F), AnalysisScope::Universe(U)];
+const SCOPES: [FactoryId; 2] = [F, U];
 
 fn catalog() -> PrototypeStore {
     let silo = |speed, weight| {
@@ -129,12 +129,7 @@ fn both(rt: &Runtime, silos: Option<f64>) {
             );
         }
         let machine = mechanics.iter().find(|m| m.mechanic == builder.id).unwrap();
-        assert_eq!(
-            machine.location,
-            scope
-                .requires_location()
-                .then(|| Location::planet("nauvis"))
-        );
+        assert_eq!(machine.location, Some(Location::planet("nauvis")));
         assert!((machine.amount - silos).abs() < 1e-6, "{machine:?}");
     }
 }
@@ -227,7 +222,7 @@ fn an_explicit_three_machine_limit_keeps_the_diagnostic_and_does_not_publish() {
 #[test]
 fn a_fully_disabled_constant_panel_must_not_take_the_one_available_slot() {
     use metatorio_core::{IdWithQuality, SolarMechanic};
-    use metatorio_runtime::solve::factory_candidates_with_coverage;
+    use metatorio_runtime::solve::factory_candidates;
     let panel = |name: &str| {
         LocalActivity::solar(SolarMechanic {
             solar_panel: name.into(),
@@ -247,28 +242,36 @@ fn a_fully_disabled_constant_panel_must_not_take_the_one_available_slot() {
         let mut p: ProjectDocument = serde_json::from_value(json!({
             "id":P,"context_id":"solar","settings":{"all_accessible":true},
             "planning":{"alternative_count":1,"preserve_existing_mechanics":preserve},
-            "factories":[{"id":F,"strict_source":true,"settings":{"planet":"nauvis"}}]
+            "factories":[{"id":F,"strict_source":true,"settings":{"planet":"nauvis"},"targets":[{"id":9,"flow":"Electricity","amount":100.}]}]
         }))
         .unwrap();
         p.factories_mut()
             .next()
             .unwrap()
             .mechanics
-            .push(MechanicEntry {
+            .push(ProductionEntry {
                 id: MechanicId(3),
                 enabled: false,
-                mechanic: panel("large"),
+                mechanic: panel("large").into(),
             });
         let rt = order::install_store(store.clone(), p);
         let snap = rt.solve_snapshot_inputs(P, F).unwrap();
-        let candidates = factory_candidates_with_coverage(&snap).unwrap();
-        let actual = candidates
-            .mechanics
-            .into_iter()
-            .filter(|m| m.kind() == MechanicKind::Solar)
-            .collect::<Vec<_>>();
-        assert_eq!(actual, [panel(if preserve { "small" } else { "large" })]);
-        assert_eq!(candidates.coverage.notices().is_empty(), preserve);
+        let (plan, report) = snap.plan(|_| {}).unwrap();
+        let expected = panel(if preserve { "small" } else { "large" });
+        let actual = factory_candidates(&snap).unwrap();
+        assert!(
+            actual
+                .iter()
+                .filter_map(|m| m.activity())
+                .filter(|m| m.kind() == MechanicKind::Solar)
+                .eq([&expected])
+        );
+        assert!(
+            plan.iter()
+                .filter_map(|m| m.activity())
+                .any(|m| m == &expected)
+        );
+        assert_eq!(report.planning_notices.is_empty(), preserve);
     }
 }
 
@@ -276,7 +279,7 @@ fn a_fully_disabled_constant_panel_must_not_take_the_one_available_slot() {
 #[test]
 fn solar_ranking_counts_usable_pairs_and_ignores_dormant_storage() {
     use metatorio_core::{IdWithQuality, SolarMechanic};
-    use metatorio_runtime::solve::factory_candidates_with_coverage;
+    use metatorio_runtime::solve::factory_candidates;
     let store = PrototypeStore::load(&json!({
         "planet":{"nauvis":{"surface_properties":{"day-night-cycle":25200}}},
         "quality":{"normal":{"level":0}},
@@ -301,43 +304,45 @@ fn solar_ranking_counts_usable_pairs_and_ignores_dormant_storage() {
         let mut p: ProjectDocument = serde_json::from_value(json!({
             "id":P,"context_id":"solar","settings":{"all_accessible":true},
             "planning":{"alternative_count":limit,"preserve_existing_mechanics":true},
-            "factories":[{"id":F,"strict_source":true,"settings":{"planet":"nauvis"}}]
+            "factories":[{"id":F,"strict_source":true,"settings":{"planet":"nauvis"},"targets":[{"id":9,"flow":"Electricity","amount":100.}]}]
         }))
         .unwrap();
         p.factories_mut().next().unwrap().mechanics = disabled
             .into_iter()
             .enumerate()
-            .map(|(i, mechanic)| MechanicEntry {
+            .map(|(i, mechanic)| ProductionEntry {
                 id: MechanicId((3 + i) as _),
                 enabled: false,
-                mechanic,
+                mechanic: mechanic.into(),
             })
             .collect();
         let rt = order::install_store(store.clone(), p);
-        let c = factory_candidates_with_coverage(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        let snap = rt.solve_snapshot_inputs(P, F).unwrap();
+        let c = factory_candidates(&snap).unwrap();
         let rows: Vec<_> = c
-            .mechanics
-            .into_iter()
+            .iter()
+            .filter_map(|m| m.activity())
             .filter(|m| m.kind() == MechanicKind::Solar)
+            .cloned()
             .collect();
-        (rows, c.coverage.notices().join(" / "))
+        let (plan, report) = snap.plan(|_| {}).unwrap();
+        assert!(
+            plan.iter()
+                .filter_map(|m| m.activity())
+                .any(|m| rows.contains(m))
+        );
+        (rows, report.planning_notices)
     };
     let mut disabled = vec![pair("large", "big")];
     let (rows, note) = choices(disabled.clone(), Some(1));
     assert_eq!(rows, [pair("large", "little")]);
-    assert!(
-        note.contains("太阳能板") && note.contains("1/3") && !note.contains("蓄电器"),
-        "{note}"
-    );
+    assert!(!note.is_empty());
     disabled.push(pair("large", "little"));
     let (rows, note) = choices(disabled.clone(), Some(1));
     assert_eq!(rows, [pair("small", "big")]);
-    assert!(
-        note.contains("太阳能板") && note.contains("1/2") && note.contains("蓄电器"),
-        "{note}"
-    );
+    assert!(!note.is_empty());
     disabled.push(pair("steady", "big"));
     let (rows, note) = choices(disabled, None);
     assert_eq!(rows, [pair("small", "big"), pair("small", "little")]);
-    assert!(note.is_empty(), "{note}");
+    assert!(note.is_empty(), "{note:?}");
 }

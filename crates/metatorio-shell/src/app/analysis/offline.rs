@@ -1,7 +1,7 @@
 //! Read-only, one-shot inputs. A project file plus an explicit game dump
 //! never consults a user's cached contexts, preferences or save paths.
 
-use super::{AnalysisReport, AnalysisRequest, AnalysisSnapshot};
+use super::{AnalysisReport, AnalysisRequest};
 use metatorio_extensions::Distribution;
 use metatorio_runtime::{
     Diagnostic, ProjectImport,
@@ -114,10 +114,7 @@ pub fn analyze_window(
         .analysis_task(project.id(), project.scope())
         .and_then(|task| task.resolve())
         .map_err(|e| e.to_string())?;
-    let saved = match &snapshot {
-        AnalysisSnapshot::Factory(s) => &s.frame().budgets,
-        AnalysisSnapshot::Universe(s) => &s.frame().budgets,
-    };
+    let saved = &snapshot.frame().budgets;
     let replaces_budgets = matches!(&request.query,
         AnalysisQuery::Frontier {budgets, ..} if budgets != saved
     );
@@ -178,7 +175,7 @@ mod tests {
         write(&doc);
         let mut request: Value =
             serde_json::from_slice(&fs::read(root.join("factory.json")).unwrap()).unwrap();
-        request["scope"]["factory"] = json!(3);
+        request["scope"] = json!(3);
         let selected = analyze(
             metatorio_bundle::BUNDLED,
             &path,
@@ -187,48 +184,32 @@ mod tests {
         )
         .unwrap();
         assert!(
-            selected
+            !selected
                 .import_notices
                 .iter()
                 .any(|d| d.code == "remapped-scope")
         );
         let output = serde_json::to_value(selected).unwrap();
-        assert_eq!(output["request"]["scope"]["factory"], 3);
+        assert_eq!(output["request"]["scope"], 3);
         let point = &output["report"]["result"]["frontier"]["points"][0];
         assert!((point["cost"].as_f64().unwrap() - 182.).abs() < 1e-6);
 
-        let old = AnalysisScope::Factory(metatorio_runtime::FactoryId(3));
-        let remapped = read(metatorio_bundle::BUNDLED, &path, &dump, Some(1), Some(old))
-            .unwrap()
-            .scope();
-        assert_ne!(remapped, old);
-        assert!(
-            read(
-                metatorio_bundle::BUNDLED,
-                &path,
-                &dump,
-                Some(1),
-                Some(remapped)
-            )
-            .is_err()
+        let old = metatorio_runtime::FactoryId(3);
+        // An order and a factory can now have equal numbers. Only collisions in
+        // the scope list itself require repair.
+        assert_eq!(
+            read(metatorio_bundle::BUNDLED, &path, &dump, Some(1), Some(old))
+                .unwrap()
+                .scope(),
+            old
         );
         assert!(read(metatorio_bundle::BUNDLED, &path, &dump, Some(1), None).is_err());
 
-        // Universe and factory IDs live in distinct namespaces.
+        // A selection by file ID cannot silently choose between two older tables.
         doc["projects"][0]["universes"][0]["id"] = json!(3);
         write(&doc);
-        let universe = AnalysisScope::Universe(metatorio_runtime::UniverseId(3));
-        let selected = read(
-            metatorio_bundle::BUNDLED,
-            &path,
-            &dump,
-            Some(1),
-            Some(universe),
-        )
-        .unwrap();
-        assert!(matches!(selected.scope(), AnalysisScope::Universe(_)));
-        assert!(read(metatorio_bundle::BUNDLED, &path, &dump, Some(1), Some(old)).is_ok());
-
+        assert!(read(metatorio_bundle::BUNDLED, &path, &dump, Some(1), Some(old)).is_err());
+        doc["projects"][0]["universes"][0]["id"] = json!(99);
         doc["projects"][0]["factories"][0]["id"] = json!(3);
         write(&doc);
         let error = analyze(
@@ -238,10 +219,7 @@ mod tests {
             &request.to_string(),
         )
         .unwrap_err();
-        assert!(
-            error.contains("重复") && error.contains("factory"),
-            "{error}"
-        );
+        assert!(error.contains("重复") && error.contains("scope"), "{error}");
         let duplicate = doc["projects"][0].clone();
         doc["projects"].as_array_mut().unwrap().push(duplicate);
         write(&doc);

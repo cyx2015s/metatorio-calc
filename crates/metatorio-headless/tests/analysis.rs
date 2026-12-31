@@ -103,7 +103,7 @@ fn replacing_budgets_is_explicit_and_misspelled_or_unrepresentable_terms_are_not
         hard.replace(r#""max""#, r#""maximum""#),
         hard.replace(r#""max""#, r#""max":15,"max""#),
         hard.replace(r#""budget":"#, r#""ignore-limit":true,"budget":"#),
-        hard.replace(r#""factory":2"#, r#""factory":5"#),
+        hard.replace(r#""scope":2"#, r#""scope":99"#),
         hard.replace(r#""project":1"#, r#""project":2"#),
     ] {
         assert_ne!(bad, hard);

@@ -10,6 +10,7 @@ import { addProcessTerms, matchesProcess, type ProcessIndex } from './processes'
 
 export interface MechanicWorkspaceSource {
   scope: ProductionTable['id'] | undefined;
+  readonly ambient?: ProductionTable['default_location'];
   entries: MechanicEntry[];
   expanded: boolean;
   /** A view may request a full index even when the filter panel is closed. */
@@ -20,7 +21,7 @@ export interface MechanicWorkspaceSource {
   readonly processes?: ProcessIndex;
 }
 
-function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: string) => string, processes?: ProcessIndex): string[] {
+function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: string) => string, processes?: ProcessIndex, ambient?: ProductionTable['default_location']): string[] {
   const m = entry.mechanic;
   const parts: string[] = [m.type, mechanicKindLabels[m.type] ?? ''];
   const primary = mechanicPrimary(m, processes);
@@ -58,7 +59,7 @@ function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: s
       parts.push(mod.id, localize('module', mod.id));
     }
   }
-  for (const location of [entry.location, m.platform]) {
+  for (const location of [entry.location ?? ambient, m.platform]) {
     if (location) parts.push(locationKey(location), locationLabel(location, localize));
   }
   return parts;
@@ -110,7 +111,7 @@ export class MechanicWorkspaceState {
   /** Called by a host effect; its cleanup prevents stale batches from publishing. */
   loadIndex() {
     const {scope, entries, expanded, needsAllFlows, environmentKey} = this.source();
-    if (!scope || (!expanded && !this.flowFilterActive && !needsAllFlows)) return;
+    if (scope == null || (!expanded && !this.flowFilterActive && !needsAllFlows)) return;
     void environmentKey;
     void this.retry;
     // A reactive entry per row made every page rebuild the entire graph
@@ -153,7 +154,7 @@ export class MechanicWorkspaceState {
   readonly matchingIds = $derived.by(() => {
     const checkFlow = this.flowFilterActive;
     if (checkFlow && !this.index.size) return [];
-    const { entries, localize, processes } = this.source();
+    const { entries, localize, processes, ambient } = this.source();
     const resolve = localize ?? ((_kind: string, name: string) => name);
     const tokens = this.textQuery
       .trim()
@@ -162,7 +163,7 @@ export class MechanicWorkspaceState {
       .filter(Boolean);
     return entries.filter(entry => {
       if (tokens.length > 0) {
-        const haystack = normalizeSearch(entrySearchParts(entry, resolve, processes).join(' '));
+        const haystack = normalizeSearch(entrySearchParts(entry, resolve, processes, ambient).join(' '));
         if (!tokens.every(token => haystack.includes(token))) return false;
       }
       if (checkFlow) {

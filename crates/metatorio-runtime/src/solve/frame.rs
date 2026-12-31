@@ -2,11 +2,11 @@
 //! hierarchy or unresolved setting layers enter a model. Solvers receive only
 //! the compiled balances. Trials replace a row set without copying the order.
 use crate::{
-    FactoryId, MechanicEntry, UniverseId, UniverseMechanicEntry,
+    FactoryId, ProductionEntry,
     analysis::Budget,
     document::{ExternalInput, FlowTarget, MechanicRows, TargetExpression},
 };
-use metatorio_core::{DualVar, LocatedDualVar, Location};
+use metatorio_core::{Location, Resource};
 use std::{collections::BTreeSet, ops::Deref, sync::Arc};
 
 /// These vectors preserve order, including repeated direct demands. The
@@ -25,6 +25,8 @@ pub struct Requirements<F> {
 pub struct ProductionFrame<I, S, M, F> {
     pub id: I,
     pub environment: S,
+    pub discover_sites: bool,
+    pub(crate) retained: BTreeSet<Location>,
     pub mechanics: MechanicRows<M>,
     pub strict_source: bool,
     pub strict_sink: bool,
@@ -51,6 +53,8 @@ impl<I: Default, S: Default, M, F> Default for ProductionFrame<I, S, M, F> {
         Self {
             id: I::default(),
             environment: S::default(),
+            discover_sites: false,
+            retained: Default::default(),
             mechanics: Vec::new().into(),
             strict_source: false,
             strict_sink: false,
@@ -66,42 +70,26 @@ impl<I: Default, S: Default, M, F> Default for ProductionFrame<I, S, M, F> {
 
 pub use metatorio_core::planet::FactoryEnvironment;
 
-/// Physical sites that still exist at replay even though their establishing
-/// rows need not appear among the columns being priced (e.g. disabled rows).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct UniverseEnvironment {
-    pub(crate) retained: BTreeSet<Location>,
-}
+pub type FactoryFrame = ProductionFrame<FactoryId, FactoryEnvironment, ProductionEntry, Resource>;
 
-pub type FactoryFrame = ProductionFrame<FactoryId, FactoryEnvironment, MechanicEntry, DualVar>;
-pub type UniverseFrame =
-    ProductionFrame<UniverseId, UniverseEnvironment, UniverseMechanicEntry, LocatedDualVar>;
-
-impl UniverseFrame {
-    /// The published plan keeps existing rows only under the game's preserve
-    /// policy. In that case their planets remain explicit sites, including
-    /// rows with no active LP load. Trial rows contribute their own locations.
-    pub(crate) fn planned(
-        &self,
-        rows: MechanicRows<UniverseMechanicEntry>,
-        preserve: bool,
-    ) -> Self {
-        let mut environment = UniverseEnvironment::default();
+impl FactoryFrame {
+    /// Preserve the destination set of disabled or excluded activities
+    /// only when they will actually survive publication.
+    pub(crate) fn planned(&self, rows: MechanicRows<ProductionEntry>, preserve: bool) -> Self {
+        let mut retained = BTreeSet::new();
         if preserve {
-            environment.retained.clone_from(&self.environment.retained);
-            environment.retained.extend(
+            retained.clone_from(&self.retained);
+            retained.extend(
                 self.mechanics
                     .iter()
-                    .flat_map(|row| row.mechanic.sites().cloned()),
+                    .flat_map(|r| r.mechanic.sites().cloned()),
             );
         }
         Self {
-            id: self.id,
-            environment,
             mechanics: rows,
+            retained,
             strict_source: true,
-            strict_sink: self.strict_sink,
-            requirements: self.requirements.clone(),
+            ..self.clone()
         }
     }
 }
@@ -112,4 +100,44 @@ impl UniverseFrame {
 pub trait CapturedTable {
     fn scope(&self) -> crate::analysis::AnalysisScope;
     fn matches_source(&self, live: crate::state::read::ReadScope<'_>) -> bool;
+}
+
+impl FactoryFrame {
+    /// Resolve relative postings for this calculation only. The rows kept
+    /// in the World retain their original omission across edits and saves.
+    pub(crate) fn bound(&self) -> std::borrow::Cow<'_, Self> {
+        let Some(home) = self.environment.default_location() else {
+            return std::borrow::Cow::Borrowed(self);
+        };
+        let mut out = self.clone();
+        if self
+            .mechanics
+            .iter()
+            .any(|m| m.mechanic.location().is_none())
+        {
+            for row in &mut out.mechanics {
+                if let crate::analysis::PlanColumn::Local { location, .. } = &mut row.mechanic {
+                    location.get_or_insert_with(|| home.clone());
+                }
+            }
+        }
+        let r = Arc::make_mut(&mut out.requirements);
+        for flow in r
+            .targets
+            .iter_mut()
+            .map(|t| &mut t.flow)
+            .chain(
+                r.target_expressions
+                    .iter_mut()
+                    .flat_map(|x| x.terms.iter_mut().map(|t| &mut t.flow)),
+            )
+            .chain(r.external_inputs.iter_mut().map(|t| &mut t.flow))
+        {
+            flow.location.get_or_insert_with(|| home.clone());
+        }
+        for budget in &mut r.budgets {
+            budget.metric.bind_default(&home);
+        }
+        std::borrow::Cow::Owned(out)
+    }
 }

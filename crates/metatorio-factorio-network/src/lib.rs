@@ -1,6 +1,6 @@
 //! Factorio policy for the game-independent solved-flow network.
 //! Captions and prototype IDs do not determine partition costs.
-use metatorio_core::DualVar;
+use metatorio_core::Resource;
 use metatorio_factorio_output::{
     MechanicId, Solution,
     network::{
@@ -14,7 +14,7 @@ use std::sync::Arc;
 mod materials;
 pub use materials::extract_factory_graph;
 
-pub type FactoryGraph = Graph<FactoryNode, DualVar>;
+pub type FactoryGraph = Graph<FactoryNode, Resource>;
 
 #[derive(Debug, Clone)]
 pub struct FactoryNode {

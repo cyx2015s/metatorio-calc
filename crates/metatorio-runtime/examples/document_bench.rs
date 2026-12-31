@@ -12,40 +12,35 @@
 //! now pins a World for stamps, replacing the old cached generations table.
 //! --world exports only the final checksum after all timed operations.
 use metatorio_core::{
-    GeneratorMechanic, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedMechanic,
-    Location, ModuleConfig, RecipeMechanic,
+    GeneratorMechanic, IdWithQuality, LocalActivity, Location, ModuleConfig, PlanColumn,
+    RecipeMechanic,
 };
 use metatorio_runtime::settings::{SettingField as _, fields};
-use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
+use metatorio_runtime::*;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{hint::black_box, sync::Arc, time::Instant};
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+const SECOND: FactoryId = FactoryId(3);
 const Q: ProjectId = ProjectId(4);
 const G: FactoryId = FactoryId(5);
-const LOCAL: MechanicId = MechanicId(6);
+const PLACED: MechanicId = MechanicId(6);
 const OTHER: MechanicId = MechanicId(7);
 
 fn fixture(rows: usize) -> AppDocument {
-    let mut doc: AppDocument = serde_json::from_value(json!({"projects":[
-        {"id":P,"factories":[{"id":F}],"universes":[{"id":U}]},
-        {"id":Q,"factories":[{"id":G}]}
-    ]}))
-    .unwrap();
     let item = |id: &str| IdWithQuality::new(id, "normal");
     let generator = LocalActivity::generator(GeneratorMechanic {
         generator: item("steam-turbine"),
         fluid: "steam".into(),
         temperature: Some(165.into()),
     });
-    doc.projects[0].factories_mut().next().unwrap().mechanics = (0..rows)
-        .map(|i| MechanicEntry {
+    let mechanics = (0..rows)
+        .map(|i| ProductionEntry {
             id: MechanicId(100 + i as u64),
             enabled: true,
-            mechanic: if i % 8 == 0 || i + 1 == rows {
+            mechanic: (if i % 8 == 0 || i + 1 == rows {
                 generator.clone()
             } else {
                 LocalActivity::recipe(RecipeMechanic {
@@ -57,48 +52,48 @@ fn fixture(rows: usize) -> AppDocument {
                     },
                     fuel: None,
                 })
-            },
+            })
+            .into(),
         })
         .collect();
-    doc.projects[0]
-        .universes_mut()
-        .next()
-        .unwrap()
-        .mechanics
-        .push(UniverseMechanicEntry {
-            id: LOCAL,
+    let peer = |id, row, location| FactoryDocument {
+        id,
+        mechanics: vec![ProductionEntry {
+            id: row,
             enabled: true,
-            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                location: Location::planet("nauvis"),
-                mechanic: generator.clone(),
-            }),
-        });
-    doc.projects[1]
-        .factories_mut()
-        .next()
-        .unwrap()
-        .mechanics
-        .push(MechanicEntry {
-            id: OTHER,
-            enabled: true,
-            mechanic: generator,
-        });
-    doc
+            mechanic: PlanColumn::placed(generator.clone(), location),
+        }]
+        .into(),
+        ..Default::default()
+    };
+    AppDocument::from_projects(vec![
+        ProjectDocument {
+            id: P,
+            scopes: vec![
+                FactoryDocument {
+                    id: F,
+                    mechanics,
+                    ..Default::default()
+                },
+                peer(SECOND, PLACED, Some(Location::planet("nauvis"))),
+            ],
+            ..Default::default()
+        },
+        ProjectDocument {
+            id: Q,
+            scopes: vec![peer(G, OTHER, None)],
+            ..Default::default()
+        },
+    ])
 }
 
 fn temperature(row: MechanicId, input: i32) -> AppMessage {
     let action = MechanicAction::SetTemperature(TemperatureEdit::Input(Some(input.into())));
-    if row == LOCAL {
-        return AppMessage::edit(
-            P,
-            U,
-            ScopeAction::Mechanic {
-                mechanic: row,
-                action,
-            },
-        );
-    }
-    let (project, factory) = if row == OTHER { (Q, G) } else { (P, F) };
+    let (project, factory) = match row {
+        PLACED => (P, SECOND),
+        OTHER => (Q, G),
+        _ => (P, F),
+    };
     AppMessage::edit(
         project,
         factory,
@@ -113,7 +108,7 @@ fn list(edit: MechanicListAction) -> AppMessage {
     AppMessage::edit(P, F, ScopeAction::MechanicList(edit))
 }
 
-fn planning(target: Option<Scope>, count: usize) -> AppMessage {
+fn planning(target: Option<FactoryId>, count: usize) -> AppMessage {
     AppMessage::Settings {
         project: P,
         target,
@@ -132,11 +127,7 @@ fn checksum(value: &impl Serialize) -> String {
 }
 
 fn stamps(state: &RuntimeState, row: MechanicId) -> Value {
-    let scopes = [
-        (P, Scope::Factory(F), row),
-        (P, Scope::Universe(U), LOCAL),
-        (Q, Scope::Factory(G), OTHER),
-    ];
+    let scopes = [(P, F, row), (P, SECOND, PLACED), (Q, G, OTHER)];
     json!(scopes.map(|(p, s, id)| {
         let Some(scope) = state.read_scope(p, s) else {
             return [None; 3];
@@ -182,7 +173,7 @@ fn trace() -> Result<Value, RuntimeError> {
                 json!({"error":error.to_string()})
             }
         };
-        let scope = state.read_scope(P, Scope::Factory(F)).unwrap();
+        let scope = state.read_scope(P, F).unwrap();
         assert_eq!(
             scope.mechanic_version(row).is_none(),
             matches!(name, "remove" | "error-deleted" | "redo-remove")
@@ -206,15 +197,15 @@ fn trace() -> Result<Value, RuntimeError> {
     step("noop", temperature(row, 180));
     step("error-type", temperature(MechanicId(101), 180));
     step("other-project", temperature(OTHER, 211));
-    step("universe", temperature(LOCAL, 187));
+    step("other-factory", temperature(PLACED, 187));
     step(
         "location",
         AppMessage::edit(
             P,
-            U,
+            SECOND,
             ScopeAction::SetMechanicLocation {
-                mechanic: LOCAL,
-                location: Location::planet("vulcanus"),
+                mechanic: PLACED,
+                location: Some(Location::planet("vulcanus")),
             },
         ),
     );
@@ -224,7 +215,7 @@ fn trace() -> Result<Value, RuntimeError> {
         AppMessage::edit(P, F, ScopeAction::LocalizeSettings { fields: fields() }),
     );
     step("default", planning(None, 7));
-    step("local", planning(Some(Scope::Universe(U)), 8));
+    step("local", planning(Some(SECOND), 8));
     step(
         "inherit",
         AppMessage::edit(P, F, ScopeAction::InheritSettings { fields: fields() }),
@@ -297,11 +288,7 @@ fn run(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
 
     let frozen = state.read_snapshot();
     let pinned = frozen.export_document();
-    let old_stamp = frozen
-        .scope(P, Scope::Factory(F))
-        .unwrap()
-        .mechanic_version(row)
-        .unwrap();
+    let old_stamp = frozen.scope(P, F).unwrap().mechanic_version(row).unwrap();
     let old_doc = checksum(&pinned);
     batch("pinned", edits, &mut state, &mut |s, i| {
         s.dispatch(temperature(row, 220 + (i % 20) as i32)).unwrap()
@@ -309,15 +296,12 @@ fn run(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     assert_eq!(old_doc, checksum(&pinned));
     assert_eq!(frozen.export_document(), pinned);
     assert_eq!(
-        frozen
-            .scope(P, Scope::Factory(F))
-            .unwrap()
-            .mechanic_version(row),
+        frozen.scope(P, F).unwrap().mechanic_version(row),
         Some(old_stamp)
     );
     assert_ne!(
         state
-            .read_scope(P, Scope::Factory(F))
+            .read_scope(P, F)
             .unwrap()
             .mechanic_version(row)
             .unwrap(),
@@ -336,7 +320,7 @@ fn run(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
         let r = s.dispatch(temperature(row, 270 + i as i32)).unwrap();
         let sync = s.sync_document(Some(r.revision - 1));
         assert!(
-            matches!(sync.update,DocumentUpdate::Row { project: P, scope: Scope::Factory(F), ref entry, .. } if entry.id == row && entry.location.is_none())
+            matches!(sync.update,DocumentUpdate::Row { project: P, scope: F, ref entry, .. } if entry.id == row && entry.location.is_none())
         );
         drop(black_box(sync));
         r
@@ -355,22 +339,21 @@ fn run(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
         .unwrap()
     });
     batch("cross", 6, &mut state, &mut |s, i| {
-        let target = Scope::Factory(F);
         s.dispatch(match i {
-            0 => temperature(LOCAL, 219),
+            0 => temperature(PLACED, 219),
             1 => temperature(OTHER, 213),
             2 => AppMessage::edit(
                 P,
-                target,
+                F,
                 ScopeAction::LocalizeSettings {
                     fields: vec![fields::AlternativeCount::KEY],
                 },
             ),
             3 => planning(None, 6),
-            4 => planning(Some(Scope::Universe(U)), 9),
+            4 => planning(Some(SECOND), 9),
             _ => AppMessage::edit(
                 P,
-                target,
+                F,
                 ScopeAction::InheritSettings {
                     fields: vec![fields::AlternativeCount::KEY],
                 },
@@ -394,10 +377,7 @@ fn run(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     );
     sig["final"] = json!({"doc":checksum(&*final_doc), "sync":checksum(&full),
         "history":state.history_status(), "revision":rev});
-    assert_eq!(
-        final_doc.projects[0].factories().next().unwrap().mechanics[0].id,
-        row
-    );
+    assert_eq!(final_doc.projects[0].scopes[0].mechanics[0].id, row);
     Ok(json!({"signature":sig, "ns":ns}))
 }
 
@@ -445,7 +425,7 @@ fn online(rows: usize, edits: usize, path: String) -> Result<Value, RuntimeError
             })
         });
         measure("sibling", edits, &|i| {
-            temperature(LOCAL, 200 + (i % 20) as i32)
+            temperature(PLACED, 200 + (i % 20) as i32)
         });
         measure("undo", edits.min(12), &|_| AppMessage::History {
             project: None,
@@ -494,7 +474,7 @@ fn inspection_pages(rows: usize, pages: usize) -> Result<Value, RuntimeError> {
             })?;
         }
         let page = || {
-            let snapshot = r.settings_task(P, Some(Scope::Factory(F)))?.resolve()?;
+            let snapshot = r.settings_task(P, Some(F))?.resolve()?;
             Ok::<_, RuntimeError>(snapshot)
         };
         let initial = page()?;
@@ -515,7 +495,7 @@ fn inspection_pages(rows: usize, pages: usize) -> Result<Value, RuntimeError> {
 }
 
 // Exercise structural snapshots that don't touch a single production row.
-// Include both scope kinds and keep an older view pinned until the end.
+// Edit both factories and keep an older view pinned until the end.
 fn settings_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     let mut state = RuntimeState::new(fixture(rows))?;
     let original = state.read_snapshot();
@@ -537,7 +517,7 @@ fn settings_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
         });
     };
     measure("set", edits, &|i| {
-        let target = [None, Some(Scope::Factory(F)), Some(Scope::Universe(U))][i % 3];
+        let target = [None, Some(F), Some(SECOND)][i % 3];
         planning(target, 5 + i)
     });
     // The log includes the current document in its 128 slots.
@@ -561,13 +541,12 @@ fn settings_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
 /// Deletion in the last frame exercises repeated restoration past a rekey.
 fn world_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     let row = MechanicId(99 + rows as u64);
-    let scope = Scope::Factory(F);
     let steps = edits.min(127);
     let mut ns = json!({});
     let mut sig = json!({"rows": rows, "steps": steps});
     for case in ["value", "row", "factory"] {
         let mut state = RuntimeState::new(fixture(rows))?;
-        let f = state.scope_entity(P, scope).unwrap();
+        let f = state.scope_entity(P, F).unwrap();
         let id = state.child_entity(f, row).unwrap();
         let initial = state.read_snapshot();
         let start = Instant::now();
@@ -580,7 +559,7 @@ fn world_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
         let start = Instant::now();
         for i in 0..(steps - 1) {
             let frame = state.read_snapshot();
-            let table = frame.scope(P, scope).unwrap();
+            let table = frame.scope(P, F).unwrap();
             let index = table.index(row).unwrap();
             black_box(table.row(index));
             receipts.push(state.dispatch(temperature(row, 180 + (i % 20) as i32))?);
@@ -591,7 +570,7 @@ fn world_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
             "row" => list(MechanicListAction::Remove { mechanic: row }),
             "factory" => AppMessage::Project {
                 project: P,
-                action: ProjectAction::RemoveScope { target: F.into() },
+                action: ProjectAction::RemoveScope { target: F },
             },
             _ => temperature(row, 400),
         };
@@ -602,7 +581,7 @@ fn world_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
         let end = state.read_snapshot();
         let start = Instant::now();
         receipts.push(state.undo()?);
-        let owner = state.scope_entity(P, scope).unwrap();
+        let owner = state.scope_entity(P, F).unwrap();
         let restored = state.child_entity(owner, row).unwrap();
         assert_eq!(restored == id, case == "value");
         ns[case]["first_undo"] = json!(start.elapsed().as_nanos());
@@ -612,11 +591,8 @@ fn world_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
             assert!(state.world().contains(restored));
         }
         ns[case]["older_undo"] = json!(start.elapsed().as_nanos() / (steps - 1) as u128);
-        assert_eq!(state.read_snapshot().scope(P, scope).unwrap().len(), rows);
-        assert_eq!(
-            initial.scope(P, scope).unwrap().mechanic_version(row),
-            Some(0)
-        );
+        assert_eq!(state.read_snapshot().scope(P, F).unwrap().len(), rows);
+        assert_eq!(initial.scope(P, F).unwrap().mechanic_version(row), Some(0));
         assert!(initial.world().contains(id));
         assert!(state.history_status().workspace.undo.is_none());
         let start = Instant::now();
@@ -626,11 +602,11 @@ fn world_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
         ns[case]["redo"] = json!(start.elapsed().as_nanos() / steps as u128);
         assert_eq!(state.world().contains(restored), case == "value");
         assert_eq!(
-            end.scope(P, scope).map(|s| s.len()),
-            state.read_snapshot().scope(P, scope).map(|s| s.len())
+            end.scope(P, F).map(|s| s.len()),
+            state.read_snapshot().scope(P, F).map(|s| s.len())
         );
         assert!(receipts.iter().all(|r| r.changed));
-        let current = state.read_scope(P, scope);
+        let current = state.read_scope(P, F);
         assert_eq!(current.is_none(), case == "factory");
         assert_eq!(
             current.and_then(|s| s.mechanic_version(row)).is_some(),
@@ -647,7 +623,6 @@ fn world_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
 // of the undo/redo sequence even though it only edits one unrelated row.
 fn batch_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     let steps = edits.min(127);
-    let target = Scope::Factory(F);
     let mut state = RuntimeState::new(fixture(rows))?;
     let start_doc = state.read_snapshot();
     let last = MechanicId(99 + rows as u64);
@@ -667,7 +642,7 @@ fn batch_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     .unwrap();
     rt.install_context("bench".into(), store)?;
     rt.set_active_context(Some("bench".into()));
-    let review = rt.machine_review_snapshot(P, target)?.inspect()?;
+    let review = rt.machine_review_snapshot(P, F)?.inspect()?;
     let mechanics: Vec<_> = review.issues.iter().map(|i| i.mechanic).collect();
     assert!(mechanics.len() > rows / 2);
     let changed = mechanics.len();
@@ -675,7 +650,7 @@ fn batch_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
         &review.guard,
         AppMessage::DisableIncompatible {
             project: P,
-            target,
+            target: F,
             mechanics,
         },
     )
@@ -699,7 +674,7 @@ fn batch_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     }
     ns["redo_row"] = json!(start.elapsed().as_nanos() / (steps - 1) as u128);
     for snapshot in [&restored, &rt.state().read_snapshot()] {
-        let scope = snapshot.scope(P, target).unwrap();
+        let scope = snapshot.scope(P, F).unwrap();
         for issue in &review.issues {
             assert_eq!(scope.mechanic_version(issue.mechanic), Some(stamp));
         }
@@ -713,7 +688,7 @@ fn batch_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     assert!(receipts.iter().all(|r| r.changed));
     let mut sig = json!({"rows":rows,"changed":changed,"steps":steps,"receipts":checksum(&receipts),
         "file":checksum(&end.export_document()),"revision":rt.state().revision()});
-    let scope = end.scope(P, target).unwrap();
+    let scope = end.scope(P, F).unwrap();
     sig["versions"] = checksum(
         &scope
             .rows()
@@ -728,29 +703,14 @@ fn batch_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
 /// inherit every setting. File headers are needed only on full exports.
 fn many_scopes(scopes: usize, edits: usize) -> Result<Value, RuntimeError> {
     let mut doc = fixture(8);
-    for id in 0..scopes as u64 {
-        let p = &mut doc.projects[0];
-        if id % 2 == 0 {
-            p.scopes.push(
-                FactoryDocument {
-                    id: FactoryId(1_000 + id),
-                    ..Default::default()
-                }
-                .into(),
-            );
-        } else {
-            p.scopes.push(
-                UniverseDocument {
-                    id: UniverseId(1_000 + id),
-                    ..Default::default()
-                }
-                .into(),
-            );
-        }
-    }
+    doc.projects[0]
+        .scopes
+        .extend((0..scopes as u64).map(|id| FactoryDocument {
+            id: FactoryId(1_000 + id),
+            ..Default::default()
+        }));
     let mut state = RuntimeState::new(doc)?;
     let row = MechanicId(107);
-    let scope = Scope::Factory(F);
     let pin = state.read_snapshot();
     let start = Instant::now();
     for i in 0..edits {
@@ -759,10 +719,10 @@ fn many_scopes(scopes: usize, edits: usize) -> Result<Value, RuntimeError> {
         black_box(receipt);
     }
     let ns = start.elapsed().as_nanos() / edits as u128;
-    assert_eq!(pin.scope(P, scope).unwrap().mechanic_version(row), Some(0));
+    assert_eq!(pin.scope(P, F).unwrap().mechanic_version(row), Some(0));
     let current = state.read_snapshot();
     assert_eq!(
-        current.scope(P, scope).unwrap().mechanic_version(row),
+        current.scope(P, F).unwrap().mechanic_version(row),
         Some(edits as u64)
     );
     Ok(

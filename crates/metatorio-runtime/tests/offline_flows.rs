@@ -1,12 +1,13 @@
 //! A missing catalog postpones name lookup, not identity checks.
-use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location, dual_var::HeatTemperature};
+use metatorio_core::Resource;
+use metatorio_core::{DualVar, IdWithQuality, Location, dual_var::HeatTemperature};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
+use metatorio_runtime::*;
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 
 fn document() -> serde_json::Value {
     json!({"projects":[{"id":P, "context_id":"game",
@@ -21,8 +22,8 @@ fn factory(action: ScopeAction) -> AppMessage {
 fn universe(action: ScopeAction) -> AppMessage {
     AppMessage::edit(P, U, action)
 }
-fn space(flow: DualVar) -> LocatedDualVar {
-    LocatedDualVar::new(Location::space(), flow)
+fn space(flow: DualVar) -> Resource {
+    Resource::new(Location::space(), flow)
 }
 fn game() -> PrototypeStore {
     PrototypeStore::load(&json!({
@@ -35,17 +36,14 @@ fn game() -> PrototypeStore {
 #[test]
 fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
     fn check<T: serde::Serialize + Into<analysis::Resource>>(
-        scope: Scope,
+        scope: FactoryId,
         locate: impl Fn(DualVar) -> T,
     ) {
         use ScopeAction::{ExternalInput, Target, TargetExpression};
         let edit = |action| AppMessage::edit(P, scope, action);
         let unknown = locate(DualVar::default());
         let mut doc = document();
-        let key = match scope {
-            Scope::Factory(_) => "factories",
-            Scope::Universe(_) => "universes",
-        };
+        let key = if scope == F { "factories" } else { "universes" };
         let owner = &mut doc["projects"][0][key][0];
         owner["targets"] = json!([{"id":4,"flow":unknown,"amount":1}]);
         owner["target_expressions"] = json!([{"id":5,"terms":[{"id":6,"flow":unknown}]}]);
@@ -138,8 +136,8 @@ fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
             .unwrap();
         assert_eq!(receipt.created.targets, [TargetId(8)]);
     }
-    check(Scope::Factory(F), |flow| flow);
-    check(Scope::Universe(U), space);
+    check(F, |flow| flow);
+    check(U, space);
 }
 
 fn goals<T: Into<analysis::Resource>>(first: T, last: T) -> ScopeAction {
@@ -185,7 +183,7 @@ fn batch_rejects_invalid_final_key_with_or_without_a_catalog() {
                     Some(site.clone()),
                     universe(goals(
                         space(first.clone()),
-                        LocatedDualVar::new(site, bad.clone()),
+                        Resource::new(site, bad.clone()),
                     )),
                 ),
             ] {
@@ -194,13 +192,14 @@ fn batch_rejects_invalid_final_key_with_or_without_a_catalog() {
                 assert_eq!(
                     error.flows,
                     [analysis::Resource {
+                        dimensions: Default::default(),
                         location,
                         flow: bad.clone()
                     }]
                 );
             }
         }
-        let missing = LocatedDualVar::new(Location::planet(""), DualVar::heat());
+        let missing = Resource::new(Location::planet(""), DualVar::heat());
         assert!(
             runtime
                 .dispatch(universe(goals(space(first.clone()), missing)))

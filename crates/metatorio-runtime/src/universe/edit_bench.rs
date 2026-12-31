@@ -4,16 +4,16 @@
 //! and measures the solver-only part of the repeated solve.
 use super::*;
 use crate::{
-    AppDocument, AppMessage, ExternalInputId, LocatedExternalInput, LocatedTarget, ProjectSettings,
-    Runtime, TargetAction, TargetId, UniverseMechanicEntry,
+    AppDocument, AppMessage, ExternalInput, ExternalInputId, FlowTarget, ProductionEntry,
+    ProjectSettings, Runtime, TargetAction, TargetId,
 };
-use metatorio_core::{LocalActivity, LocalLocatedMechanic, RecipeMechanic};
+use metatorio_core::{LocalActivity, RecipeMechanic};
 use metatorio_production::BalanceModel;
 use metatorio_solver::{EditSession, LpSolver};
 use std::time::{Duration, Instant};
 
 const P: ProjectId = ProjectId(1);
-const U: UniverseId = UniverseId(2);
+const U: FactoryId = FactoryId(2);
 const TARGET: TargetId = TargetId(3);
 
 fn item(name: &str) -> IdWithQuality {
@@ -21,20 +21,21 @@ fn item(name: &str) -> IdWithQuality {
 }
 
 fn seed(product: &str, sites: &[Location]) -> AppDocument {
-    let universe = UniverseDocument {
+    let universe = FactoryDocument {
+        discover_sites: true,
         id: U,
         strict_source: true,
-        targets: vec![LocatedTarget {
+        targets: vec![FlowTarget {
             id: TARGET,
-            flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::item(item(product))),
+            flow: Resource::new(Location::planet("nauvis"), DualVar::item(item(product))),
             amount: 0.5,
         }],
         external_inputs: sites
             .iter()
             .enumerate()
-            .map(|(i, site)| LocatedExternalInput {
+            .map(|(i, site)| ExternalInput {
                 id: ExternalInputId(4 + i as u64),
-                flow: LocatedDualVar::new(site.clone(), DualVar::electricity()),
+                flow: Resource::new(site.clone(), DualVar::electricity()),
                 penalty: 1e-6,
             })
             .collect(),
@@ -43,7 +44,7 @@ fn seed(product: &str, sites: &[Location]) -> AppDocument {
     AppDocument {
         origin: Default::default(),
         projects: vec![ProjectDocument {
-            scopes: vec![universe.into()],
+            scopes: vec![universe],
             id: P,
             context_id: Some("edit-bench".into()),
             settings: ProjectSettings {
@@ -77,11 +78,11 @@ fn planned(store: &PrototypeStore) -> AppDocument {
     let plan = rt.auto_plan(P, U).unwrap();
     assert!(matches!(plan.status, SolveStatus::Solved { .. }));
     let doc = rt.state().read_snapshot().export_document();
-    let rows = &doc.projects[0].universes().next().unwrap().mechanics;
+    let rows = &doc.projects[0].factories().next().unwrap().mechanics;
     assert!(rows.iter().any(|r| r.enabled
         && matches!(
             r.mechanic,
-            LocatedMechanic::Cargo(metatorio_core::OrbitalCargoMechanic {
+            PlanColumn::Cargo(metatorio_core::OrbitalCargoMechanic {
                 transport: metatorio_core::Transport::RocketExport,
                 ..
             })
@@ -89,7 +90,7 @@ fn planned(store: &PrototypeStore) -> AppDocument {
     assert!(rows.iter().any(|r| r.enabled
         && matches!(
             r.mechanic,
-            LocatedMechanic::Cargo(metatorio_core::OrbitalCargoMechanic {
+            PlanColumn::Cargo(metatorio_core::OrbitalCargoMechanic {
                 transport: metatorio_core::Transport::OrbitalDrop,
                 ..
             })
@@ -99,31 +100,31 @@ fn planned(store: &PrototypeStore) -> AppDocument {
 
 fn smelter(disabled: u64) -> AppDocument {
     let mut doc = seed("iron-plate", &[Location::planet("nauvis")]);
-    let u = doc.projects[0].universes_mut().next().unwrap();
-    u.external_inputs.push(LocatedExternalInput {
+    let u = doc.projects[0].factories_mut().next().unwrap();
+    u.external_inputs.push(ExternalInput {
         id: ExternalInputId(5),
-        flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::item(item("iron-ore"))),
+        flow: Resource::new(Location::planet("nauvis"), DualVar::item(item("iron-ore"))),
         penalty: 1.0,
     });
     u.mechanics = (0..=disabled)
-        .map(|i| UniverseMechanicEntry {
+        .map(|i| ProductionEntry {
             id: MechanicId(10 + i),
             enabled: i == 0,
-            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                location: Location::planet(if i == 0 { "nauvis" } else { "vulcanus" }),
-                mechanic: LocalActivity::recipe(RecipeMechanic {
+            mechanic: PlanColumn::placed(
+                LocalActivity::recipe(RecipeMechanic {
                     recipe: item("iron-plate"),
                     machine: item("electric-furnace"),
                     module_config: Default::default(),
                     fuel: None,
                 }),
-            }),
+                Some(Location::planet(if i == 0 { "nauvis" } else { "vulcanus" })),
+            ),
         })
         .collect();
     doc
 }
 
-fn model(snapshot: &crate::solve::UniverseSnapshot) -> BalanceModel<LocatedDualVar, ExpandedVarId> {
+fn model(snapshot: &crate::solve::SolveSnapshot) -> BalanceModel<Resource, ExpandedVarId> {
     let doc = snapshot.frame();
     assert!(doc.budgets.is_empty());
     build_universe_problem(
@@ -144,7 +145,7 @@ fn timed<T>(body: impl FnOnce() -> T) -> (T, Duration) {
     (value, start.elapsed())
 }
 
-fn edit(rt: &mut Runtime, amount: f64, target: &LocatedDualVar) -> (f64, Duration) {
+fn edit(rt: &mut Runtime, amount: f64, target: &Resource) -> (f64, Duration) {
     let (result, elapsed) = timed(|| {
         let receipt = rt
             .dispatch(AppMessage::edit(
@@ -178,7 +179,7 @@ fn edit(rt: &mut Runtime, amount: f64, target: &LocatedDualVar) -> (f64, Duratio
 fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
     const WARMUP: usize = 5;
     const SAMPLES: usize = 30;
-    let target = doc.projects[0].universes().next().unwrap().targets[0]
+    let target = doc.projects[0].factories().next().unwrap().targets[0]
         .flow
         .clone();
     // Identical independent edit sessions, each sees the same RHS sequence.
@@ -190,17 +191,16 @@ fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
     let rows = |rt: &Runtime| {
         rt.state()
             .read_snapshot()
-            .scope(P, crate::analysis::AnalysisScope::Universe(U))
+            .scope(P, U)
             .unwrap()
-            .universe_frame()
-            .unwrap()
+            .factory_frame()
             .mechanics
     };
     let pin = rows(&shared);
     let rebuilt_session = EditSession::default();
     let rhs_session = EditSession::default();
     let template = {
-        let snapshot = plain.universe_snapshot_inputs(P, U).unwrap();
+        let snapshot = plain.solve_snapshot_inputs(P, U).unwrap();
         let problem = model(&snapshot);
         assert_eq!(problem.target.len(), 1);
         assert_eq!(problem.target[0].coefficients.get(&target), Some(&1.0));
@@ -224,18 +224,13 @@ fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
             (live(), hold)
         };
         let view = projection_control.state().read_snapshot();
-        let read = || {
-            view.scope(P, crate::analysis::AnalysisScope::Universe(U))
-                .unwrap()
-                .universe_frame()
-                .unwrap()
-        };
+        let read = || view.scope(P, U).unwrap().factory_frame();
         let (cold, projection) = timed(read);
         let (hot, reuse) = timed(read);
         assert!(cold.mechanics.same_storage(&hot.mechanics));
         assert!(pin.same_storage(&rows(&shared)));
         assert!(!pin.same_storage(&cold.mechanics));
-        let snapshot = plain.universe_snapshot_inputs(P, U).unwrap();
+        let snapshot = plain.solve_snapshot_inputs(P, U).unwrap();
         snapshot.resolve_accessibility();
         let (problem, expansion) = timed(|| model(&snapshot));
         assert_eq!(problem.target[0].constant, amount);
@@ -307,13 +302,13 @@ fn universe_rhs_timings() {
     // Check the entire source table, column count and all sampled costs.
     let control = |n| {
         let rt = mount(store, smelter(n));
-        let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
+        let snapshot = rt.solve_snapshot_inputs(P, U).unwrap();
         let problem = model(&snapshot);
         assert_eq!(
             problem
                 .sources
                 .keys()
-                .any(|f| f.location == Location::planet("vulcanus")),
+                .any(|f| f.location == Some(Location::planet("vulcanus"))),
             n > 0
         );
         (problem.sources, problem.flows.len())

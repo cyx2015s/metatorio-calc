@@ -1,8 +1,14 @@
+use metatorio_core::Resource;
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::FactoryDocument;
+use metatorio_runtime::FactoryId;
+use metatorio_runtime::FlowTarget;
+use metatorio_runtime::ProductionEntry;
 use metatorio_runtime::ScopeAction;
+use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::{
-    AppDocument, ProjectDocument, ProjectId, UniverseDocument, UniverseId, analysis::AnalysisScope,
-    message::AppMessage, solve::Runtime, state::read::ReadContent,
+    AppDocument, ProjectDocument, ProjectId, message::AppMessage, solve::Runtime,
+    state::read::ReadContent,
 };
 use serde_json::{Value, json};
 
@@ -12,29 +18,29 @@ fn dispatch(runtime: &mut Runtime, value: Value) {
         .unwrap();
 }
 
-fn add_universe(runtime: &mut Runtime, p: ProjectId) -> UniverseId {
+fn add_factory(runtime: &mut Runtime, p: ProjectId) -> FactoryId {
     dispatch(
         runtime,
-        json!({"scope":"project","action":{"project":p,"action":{"add-universe":{"name":"宇宙"}}}}),
+        json!({"scope":"project","action":{"project":p,"action":{"add-factory":{"name":"宇宙"}}}}),
     );
     runtime
         .state()
         .read_project(p)
         .unwrap()
-        .universes()
-        .next()
+        .factories()
+        .last()
         .unwrap()
         .0
 }
 
 const P: ProjectId = ProjectId(1);
-const U: UniverseId = UniverseId(2);
+const U: FactoryId = FactoryId(2);
 
-fn installed(store: PrototypeStore, mut universe: UniverseDocument) -> Runtime {
+fn installed(store: PrototypeStore, mut universe: FactoryDocument) -> Runtime {
     universe.id = U;
     let mut runtime = Runtime::from_document(AppDocument {
         projects: vec![ProjectDocument {
-            scopes: vec![universe.into()],
+            scopes: vec![universe],
             id: P,
             context_id: Some("test".into()),
             ..Default::default()
@@ -61,8 +67,8 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         json!({"scope":"application","action":{"new-project":{"name":"test"}}}),
     );
     let p = runtime.state().project_rows().next().unwrap().id();
-    let u = add_universe(&mut runtime, p);
-    let scope = AnalysisScope::Universe(u);
+    let u = add_factory(&mut runtime, p);
+    let scope = u;
     let send = |runtime: &mut Runtime, action: Value| {
         dispatch(
             runtime,
@@ -106,7 +112,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
     let before = runtime.state().read_snapshot();
     let original = before.scope(p, scope).unwrap();
     assert_eq!(original.external_input_id(0), Some(id));
-    assert_eq!(original.external_input(0).2, 2.0);
+    assert_eq!(original.external_input(0).1, 2.0);
     let invalid = AppMessage::edit(
         p,
         u,
@@ -125,19 +131,24 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         &mut runtime,
         json!({"external-input":{"set-flow":{"input":id,"resource":{"location":{"kind":"space"},"flow":"Heat"}}}}),
     );
-    let (location, flow, _) = runtime
+    let (resource, _) = runtime
         .state()
         .read_scope(p, scope)
         .unwrap()
         .external_input(0);
-    assert_eq!(location, Some(&metatorio_core::Location::space()));
-    assert_eq!(flow, &metatorio_core::DualVar::heat());
+    assert_eq!(
+        resource,
+        &metatorio_core::Resource::new(
+            metatorio_core::Location::space(),
+            metatorio_core::DualVar::heat()
+        )
+    );
     dispatch(
         &mut runtime,
-        json!({"scope":"project","action":{"project":p,"action":{"clone-scope":{"target":{"universe":u}}}}}),
+        json!({"scope":"project","action":{"project":p,"action":{"clone-scope":{"target":u}}}}),
     );
     let frame = runtime.state().read_snapshot();
-    let (_, cloned) = frame.project(p).unwrap().universes().nth(1).unwrap();
+    let (_, cloned) = frame.project(p).unwrap().factories().last().unwrap();
     assert_ne!(cloned.external_input_id(0).unwrap(), id);
     let mut imported = Runtime::new();
     imported
@@ -153,8 +164,8 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         .project_rows()
         .next()
         .unwrap()
-        .universes()
-        .next()
+        .factories()
+        .last()
         .unwrap();
     let imported_id = first.external_input_id(0).unwrap();
     assert_eq!(first.external_input(0), cloned.external_input(0));
@@ -175,35 +186,31 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
 
 #[test]
 fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery() {
-    use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
-    use metatorio_runtime::{LocatedTarget, SolveStatus, TargetId};
+    use metatorio_core::{DualVar, IdWithQuality, Location};
+    use metatorio_runtime::{SolveStatus, TargetId};
     let store=PrototypeStore::load(&json!({"item":{"chunk":{"stack_size":50}},"asteroid-chunk":{"direct":{"minable":{"mining_time":1,"result":"chunk"}}}})).unwrap();
     let flow = DualVar::item(IdWithQuality {
         id: "chunk".into(),
         quality: "normal".into(),
     });
     // Old files have no external_inputs field and still load normally.
-    let mut universe: UniverseDocument = serde_json::from_value(json!({"targets":[]})).unwrap();
+    let mut universe: FactoryDocument = serde_json::from_value(json!({"targets":[]})).unwrap();
     universe.strict_source = true;
-    universe.targets.push(LocatedTarget {
+    universe.targets.push(FlowTarget {
         id: TargetId(1),
-        flow: LocatedDualVar::new(Location::planet("nauvis"), flow.clone()),
+        flow: Resource::new(Location::planet("nauvis"), flow.clone()),
         amount: 2.0,
     });
-    universe
-        .mechanics
-        .push(metatorio_runtime::document::UniverseMechanicEntry {
-            id: metatorio_runtime::MechanicId(3),
-            enabled: true,
-            mechanic: metatorio_core::LocatedMechanic::Cargo(
-                metatorio_core::OrbitalCargoMechanic {
-                    platform: metatorio_core::Location::space(),
-                    transport: metatorio_core::Transport::OrbitalDrop,
-                    location: Location::planet("nauvis"),
-                    item: IdWithQuality::new("chunk", "normal"),
-                },
-            ),
-        });
+    universe.mechanics.push(ProductionEntry {
+        id: metatorio_runtime::MechanicId(3),
+        enabled: true,
+        mechanic: PlanColumn::Cargo(metatorio_core::OrbitalCargoMechanic {
+            platform: metatorio_core::Location::space(),
+            transport: metatorio_core::Transport::OrbitalDrop,
+            location: Location::planet("nauvis"),
+            item: IdWithQuality::new("chunk", "normal"),
+        }),
+    });
     assert!(universe.external_inputs.is_empty());
     let mut runtime = installed(store, universe);
     let solve_cost = |rt: &Runtime| match rt.solve(P, U).unwrap().into_result().status {
@@ -211,7 +218,7 @@ fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery()
         status => panic!("{status:?}"),
     };
     assert!((solve_cost(&runtime) - 2.56).abs() < 1e-6);
-    let delivery = LocatedDualVar::new(Location::space(), flow);
+    let delivery = Resource::new(Location::space(), flow);
     runtime
         .dispatch(AppMessage::edit(
             P,
@@ -234,8 +241,8 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
     );
     let p = runtime.state().project_rows().next().unwrap().id();
     let initial = runtime.state().export_project(p).unwrap();
-    let u = add_universe(&mut runtime, p);
-    let scope = AnalysisScope::Universe(u);
+    let u = add_factory(&mut runtime, p);
+    let scope = u;
     let send = |runtime: &mut Runtime, action: Value| {
         dispatch(
             runtime,
@@ -304,8 +311,8 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
         json!({"scope":"application","action":{"new-project":{"name":"test"}}}),
     );
     let p = runtime.state().project_rows().next().unwrap().id();
-    let u = add_universe(&mut runtime, p);
-    let scope = AnalysisScope::Universe(u);
+    let u = add_factory(&mut runtime, p);
+    let scope = u;
     let send = |runtime: &mut Runtime, action: Value| {
         dispatch(
             runtime,
@@ -363,37 +370,37 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
 #[test]
 fn universe_preview_preserves_locations_disabled_entries_and_individual_errors() {
     use metatorio_core::{
-        IdWithQuality, ItemFuelMechanic, LocalActivity, LocalLocatedMechanic, LocatedMechanic,
-        Location, OrbitalCargoMechanic,
+        IdWithQuality, ItemFuelMechanic, LocalActivity, Location, OrbitalCargoMechanic,
     };
-    use metatorio_runtime::UniverseMechanicEntry;
+
     use metatorio_runtime::id::MechanicId;
     let store=PrototypeStore::load(&json!({"item":{"coal":{"stack_size":50,"weight":1000,"fuel_value":"1MJ","fuel_categories":["chemical"]}}})).unwrap();
     let item = IdWithQuality::new("coal", "normal");
-    let universe = UniverseDocument {
+    let universe = FactoryDocument {
+        discover_sites: true,
         mechanics: vec![
-            UniverseMechanicEntry {
+            ProductionEntry {
                 id: MechanicId(1),
                 enabled: false,
-                mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                    location: Location::planet("nauvis"),
-                    mechanic: LocalActivity::item_fuel(ItemFuelMechanic { item: item.clone() }),
-                }),
+                mechanic: PlanColumn::placed(
+                    LocalActivity::item_fuel(ItemFuelMechanic { item: item.clone() }),
+                    Some(Location::planet("nauvis")),
+                ),
             },
-            UniverseMechanicEntry {
+            ProductionEntry {
                 id: MechanicId(2),
                 enabled: true,
-                mechanic: LocatedMechanic::Cargo(OrbitalCargoMechanic {
+                mechanic: PlanColumn::Cargo(OrbitalCargoMechanic {
                     platform: metatorio_core::Location::space(),
                     transport: metatorio_core::Transport::RocketExport,
                     location: Location::planet("nauvis"),
                     item,
                 }),
             },
-            UniverseMechanicEntry {
+            ProductionEntry {
                 id: MechanicId(3),
                 enabled: true,
-                mechanic: LocatedMechanic::Cargo(OrbitalCargoMechanic {
+                mechanic: PlanColumn::Cargo(OrbitalCargoMechanic {
                     platform: metatorio_core::Location::space(),
                     transport: metatorio_core::Transport::RocketExport,
                     location: Location::space(),
@@ -405,7 +412,7 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
         ..Default::default()
     };
     let preview = installed(store, universe)
-        .universe_snapshot_inputs(P, U)
+        .solve_snapshot_inputs(P, U)
         .unwrap()
         .preview();
     assert_eq!(preview.mechanics.len(), 3);
@@ -424,27 +431,24 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
             .as_ref()
             .unwrap()
             .iter()
-            .all(|f| f.0 == Some(Location::planet("nauvis")))
+            .all(|f| f.0.location == Some(Location::planet("nauvis")))
     );
     let transfer = preview.mechanics[1].expansion.flows.as_ref().unwrap();
     assert_eq!(transfer.len(), 3);
     assert!(
         transfer
             .iter()
-            .any(|f| f.0 == Some(Location::space()) && f.2 == 1.0)
+            .any(|f| f.0.location == Some(Location::space()) && f.1 == 1.0)
     );
-    assert!(transfer.iter().any(|f| f.2 == -1000.0));
+    assert!(transfer.iter().any(|f| f.1 == -1000.0));
     assert!(preview.mechanics[2].expansion.error.is_some());
     assert!(preview.mechanics[2].expansion.flows.is_none());
 }
 
 #[test]
 fn universe_solar_preview_matches_the_same_location_expansion() {
-    use metatorio_core::{
-        DualVar, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedMechanic, Location,
-        SolarMechanic,
-    };
-    use metatorio_runtime::UniverseMechanicEntry;
+    use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location, SolarMechanic};
+
     use metatorio_runtime::id::MechanicId;
     let store = PrototypeStore::load(&json!({
         "planet":{"home":{"surface_properties":{"solar-power":100,"day-night-cycle":25200}}},
@@ -455,26 +459,27 @@ fn universe_solar_preview_matches_the_same_location_expansion() {
     let mechanics = [Location::planet("home"), Location::space()]
         .into_iter()
         .enumerate()
-        .map(|(i, location)| UniverseMechanicEntry {
+        .map(|(i, location)| ProductionEntry {
             id: MechanicId(i as u64 + 1),
             enabled: true,
-            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                location,
-                mechanic: LocalActivity::solar(SolarMechanic {
+            mechanic: PlanColumn::placed(
+                LocalActivity::solar(SolarMechanic {
                     solar_panel: IdWithQuality::from("panel"),
                     accumulator: IdWithQuality::from("storage"),
                 }),
-            }),
+                Some(location),
+            ),
         })
         .collect();
     let preview = installed(
         store,
-        UniverseDocument {
+        FactoryDocument {
+            discover_sites: true,
             mechanics,
             ..Default::default()
         },
     )
-    .universe_snapshot_inputs(P, U)
+    .solve_snapshot_inputs(P, U)
     .unwrap()
     .preview();
     assert_eq!(preview.mechanics.len(), 2);
@@ -487,9 +492,9 @@ fn universe_solar_preview_matches_the_same_location_expansion() {
             .as_ref()
             .unwrap()
             .iter()
-            .find(|f| f.1 == DualVar::electricity())
+            .find(|f| f.0.flow == DualVar::electricity())
             .unwrap()
-            .2;
+            .1;
         assert!((balance.average_power - power).abs() < 1e-6);
     }
 }

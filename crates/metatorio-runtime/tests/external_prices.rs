@@ -1,20 +1,21 @@
 //! Price uniqueness is a document invariant, including for non-GUI writers.
+use metatorio_core::Resource;
 #[path = "support/edit_project.rs"]
 mod edit_project;
 use edit_project::{F, P};
-use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
+use metatorio_core::{DualVar, IdWithQuality, Location};
 use metatorio_runtime::*;
 use serde_json::json;
 
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 
 fn base() -> AppDocument {
     let mut project = edit_project::project("game", U, []);
     project.settings.all_accessible = true;
     project.factories_mut().next().unwrap().name = "factory".into();
     project.factories_mut().next().unwrap().strict_source = true;
-    project.universes_mut().next().unwrap().name = "universe".into();
-    project.universes_mut().next().unwrap().strict_source = true;
+    project.factories_mut().last().unwrap().name = "universe".into();
+    project.factories_mut().last().unwrap().strict_source = true;
     AppDocument::from_projects(vec![project])
 }
 
@@ -37,15 +38,12 @@ fn price(flow: impl Into<metatorio_runtime::analysis::Resource>, penalty: f64) -
     }
 }
 
-fn space(flow: DualVar) -> LocatedDualVar {
-    LocatedDualVar::new(Location::space(), flow)
+fn space(flow: DualVar) -> Resource {
+    Resource::new(Location::space(), flow)
 }
 
-const FACTORY: analysis::AnalysisScope = analysis::AnalysisScope::Factory(F);
-const UNIVERSE: analysis::AnalysisScope = analysis::AnalysisScope::Universe(U);
-
 fn assert_prices(state: &RuntimeState, expected: &state::read::ReadSnapshot) {
-    for target in [FACTORY, UNIVERSE] {
+    for target in [F, U] {
         let rows = state.read_scope(P, target).unwrap();
         let saved = expected.scope(P, target).unwrap();
         assert_eq!(rows.external_input_count(), saved.external_input_count());
@@ -102,13 +100,7 @@ fn duplicate_add_reuses_id_preserves_price_and_does_not_consume_an_id_or_history
     state.undo().unwrap();
     assert_prices(&state, &before);
     state.undo().unwrap();
-    assert_eq!(
-        state
-            .read_scope(P, UNIVERSE)
-            .unwrap()
-            .external_input_count(),
-        0
-    );
+    assert_eq!(state.read_scope(P, U).unwrap().external_input_count(), 0);
 }
 
 #[test]
@@ -130,14 +122,14 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
     assert_eq!(receipt.created.external_inputs.len(), 1);
     let electricity = receipt.created.external_inputs[0];
     assert!(!s.dispatch(update).unwrap().changed);
-    let rows = s.read_scope(P, FACTORY).unwrap();
+    let rows = s.read_scope(P, F).unwrap();
     assert_eq!(rows.external_input_count(), 2);
     assert_eq!(rows.external_input_id(0), Some(id));
-    assert_eq!(rows.external_input(0), (None, &DualVar::heat(), 5.));
+    assert_eq!(rows.external_input(0), (&DualVar::heat().into(), 5.));
     assert_eq!(rows.external_input_id(1), Some(electricity));
-    assert_eq!(rows.external_input(1), (None, &DualVar::electricity(), 3.));
+    assert_eq!(rows.external_input(1), (&DualVar::electricity().into(), 3.));
     let middle = s.read_snapshot();
-    let other = LocatedDualVar::new(Location::planet("nauvis"), DualVar::heat());
+    let other = Resource::new(Location::planet("nauvis"), DualVar::heat());
     let receipt = s
         .dispatch(located(ScopeAction::ExternalInput(
             ExternalInputAction::SetPrices {
@@ -151,18 +143,24 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
         .unwrap();
     assert!(receipt.commands.contains(&RuntimeCommand::Recompute {
         project: P,
-        target: U.into()
+        target: U
     }));
     assert_eq!(receipt.created.external_inputs.len(), 2);
     let after = s.read_snapshot();
-    let rows = after.scope(P, UNIVERSE).unwrap();
+    let rows = after.scope(P, U).unwrap();
     assert_eq!(
         rows.external_input(0),
-        (Some(&Location::space()), &DualVar::heat_supply(), 2.)
+        (
+            &metatorio_core::Resource::new(Location::space(), DualVar::heat_supply()),
+            2.
+        )
     );
     assert_eq!(
         rows.external_input(1),
-        (Some(&Location::planet("nauvis")), &DualVar::heat(), 3.)
+        (
+            &metatorio_core::Resource::new(Location::planet("nauvis"), DualVar::heat()),
+            3.
+        )
     );
     let planet = receipt.created.external_inputs[1];
     for collision in [
@@ -241,12 +239,12 @@ fn overlapping_temperature_ranges_and_distinct_qualities_keep_independent_prices
         .unwrap();
     assert_eq!(result.created.external_inputs.len(), flows.len());
     for (i, flow) in flows.into_iter().enumerate() {
-        let rows = s.read_scope(P, FACTORY).unwrap();
+        let rows = s.read_scope(P, F).unwrap();
         assert_eq!(
             rows.external_input_id(i),
             Some(result.created.external_inputs[i])
         );
-        assert_eq!(rows.external_input(i), (None, &flow, i as f64));
+        assert_eq!(rows.external_input(i), (&flow.clone().into(), i as f64));
         let reused = s
             .dispatch(add(flow, 100.0))
             .unwrap()
@@ -262,7 +260,11 @@ fn overlapping_temperature_ranges_and_distinct_qualities_keep_independent_prices
 #[test]
 #[cfg(feature = "highs")]
 fn old_conflicting_prices_are_migrated_once_preserving_the_pre_migration_objective() {
-    let mut doc = serde_json::to_value(base()).unwrap();
+    let mut doc = json!({"schema_version":{"game":"factorio","requires":[]},"projects":[{
+        "id":P,"context_id":"game","settings":{"all_accessible":true},
+        "factories":[{"id":F,"name":"factory","strict_source":true}],
+        "universes":[{"id":U,"name":"universe","strict_source":true}]
+    }]});
     for (name, flow, offset) in [
         ("factories", json!("Electricity"), 0),
         ("universes", json!(space(DualVar::electricity())), 10),
@@ -300,13 +302,20 @@ fn assert_merged_prices(source: AppDocument) {
                 .any(|m| m.message.contains(name) && m.message.contains("价格 3"))
         );
     }
-    for (scope, id, place) in [(FACTORY, 5, None), (UNIVERSE, 15, Some(Location::space()))] {
+    for (scope, id, place) in [(F, 5, None), (U, 15, Some(Location::space()))] {
         let rows = r.state().read_scope(P, scope).unwrap();
         assert_eq!(rows.external_input_count(), 1);
         assert_eq!(rows.external_input_id(0), Some(ExternalInputId(id)));
         assert_eq!(
             rows.external_input(0),
-            (place.as_ref(), &DualVar::electricity(), 3.)
+            (
+                &metatorio_core::Resource {
+                    location: place.clone(),
+                    flow: DualVar::electricity(),
+                    ..Default::default()
+                },
+                3.
+            )
         );
     }
     let clean = RuntimeState::new(r.state().read_snapshot().export_document()).unwrap();
@@ -323,25 +332,22 @@ fn assert_merged_prices(source: AppDocument) {
 
 #[test]
 fn mass_import_bounds_notices_but_still_keeps_the_final_effective_price() {
-    let mut doc = base();
-    doc.projects[0]
-        .factories_mut()
-        .next()
-        .unwrap()
-        .external_inputs = (0..10_000)
-        .map(|i| ExternalInput {
-            id: ExternalInputId(i + 4),
-            flow: DualVar::electricity(),
-            penalty: i as f64,
-        })
-        .collect();
+    let prices = (0..10_000)
+        .map(|i| json!({"id":i+4,"flow":"Electricity","penalty":i}))
+        .collect::<Vec<_>>();
+    let doc = ProjectImport::parse(
+        &json!({"projects":[{"id":P,"factories":[{"id":F,"external_inputs":prices}]}]}).to_string(),
+    )
+    .unwrap()
+    .into_document()
+    .unwrap();
     let state = RuntimeState::new(doc).unwrap();
-    let rows = state.read_scope(P, FACTORY).unwrap();
+    let rows = state.read_scope(P, F).unwrap();
     assert_eq!(rows.external_input_count(), 1);
     assert_eq!(rows.external_input_id(0), Some(ExternalInputId(4)));
     assert_eq!(
         rows.external_input(0),
-        (None, &DualVar::electricity(), 9999.)
+        (&DualVar::electricity().into(), 9999.)
     );
     let notices = state.import_notices(P);
     assert!(notices.len() < 100);
@@ -360,23 +366,23 @@ fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
             .external_inputs
             .push(ExternalInput {
                 id: input,
-                flow: flow.clone(),
+                flow: flow.clone().into(),
                 penalty,
             });
-        p.universes_mut()
-            .next()
+        p.factories_mut()
+            .last()
             .unwrap()
             .external_inputs
-            .push(LocatedExternalInput {
+            .push(ExternalInput {
                 id: input,
-                flow: space(flow),
+                flow: space(flow).into(),
                 penalty,
             });
     }
     let mut state = RuntimeState::new(doc).unwrap();
     // The old address still means electricity. The error must point to the
     // repaired heat row in the same scope, not to the original shared ID.
-    let repaired = [FACTORY, UNIVERSE].map(|scope| {
+    let repaired = [F, U].map(|scope| {
         let id = state
             .read_scope(P, scope)
             .unwrap()
@@ -423,7 +429,7 @@ fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
         assert_eq!(result.revision, 0);
     }
     let check = |state: &RuntimeState, heat| {
-        for ((scope, place), id) in [(FACTORY, None), (UNIVERSE, Some(Location::space()))]
+        for ((scope, place), id) in [(F, None), (U, Some(Location::space()))]
             .into_iter()
             .zip(repaired)
         {
@@ -433,11 +439,25 @@ fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
             assert_eq!(rows.external_input_id(1), Some(id));
             assert_eq!(
                 rows.external_input(0),
-                (place.as_ref(), &DualVar::electricity(), 3.)
+                (
+                    &metatorio_core::Resource {
+                        location: place.clone(),
+                        flow: DualVar::electricity(),
+                        ..Default::default()
+                    },
+                    3.
+                )
             );
             assert_eq!(
                 rows.external_input(1),
-                (place.as_ref(), &DualVar::heat(), heat)
+                (
+                    &metatorio_core::Resource {
+                        location: place.clone(),
+                        flow: DualVar::heat(),
+                        ..Default::default()
+                    },
+                    heat
+                )
             );
         }
     };
@@ -475,27 +495,27 @@ fn prices_for_order(first: u64) -> Runtime {
             .external_inputs
             .push(ExternalInput {
                 id,
-                flow: flow.clone(),
+                flow: flow.clone().into(),
                 penalty,
             });
-        p.universes_mut()
-            .next()
+        p.factories_mut()
+            .last()
             .unwrap()
             .external_inputs
-            .push(LocatedExternalInput {
+            .push(ExternalInput {
                 id,
-                flow: space(flow),
+                flow: space(flow).into(),
                 penalty: penalty + 10.,
             });
     }
     Runtime::from_document(doc).unwrap()
 }
 
-fn price_order(scope: analysis::AnalysisScope, inputs: &[u64]) -> AppMessage {
+fn price_order(scope: FactoryId, inputs: &[u64]) -> AppMessage {
     let action = json!({"set-order":{"inputs":inputs}});
     match scope {
-        FACTORY => ordinary(serde_json::from_value(action).unwrap()),
-        UNIVERSE => located(ScopeAction::ExternalInput(
+        F => ordinary(serde_json::from_value(action).unwrap()),
+        U => located(ScopeAction::ExternalInput(
             serde_json::from_value(action).unwrap(),
         )),
         _ => unreachable!(),
@@ -504,7 +524,7 @@ fn price_order(scope: analysis::AnalysisScope, inputs: &[u64]) -> AppMessage {
 
 #[test]
 fn price_permutation_is_one_guarded_undo_without_repricing_or_solving() {
-    for (scope, sibling) in [(FACTORY, UNIVERSE), (UNIVERSE, FACTORY)] {
+    for (scope, sibling) in [(F, U), (U, F)] {
         let mut rt = prices_for_order(11);
         let guard = rt.edit_guard(P).unwrap();
         let before = rt.state().read_snapshot();
@@ -552,7 +572,7 @@ fn price_permutation_is_one_guarded_undo_without_repricing_or_solving() {
 
 #[test]
 fn price_permutation_requires_each_current_id_exactly_once_before_writing() {
-    for scope in [FACTORY, UNIVERSE] {
+    for scope in [F, U] {
         for (first, ids) in [
             (11, &[14, 13, 12][..]),
             (11, &[14, 13, 12, 99]),
@@ -577,7 +597,7 @@ fn a_free_deposit_can_be_quoted_without_changing_the_requested_quantity() {
     let mut doc = base();
     let project = &mut doc.projects[0];
     let mine = DualVar::entity(IdWithQuality::from("deposit"));
-    let here = LocatedDualVar::new(Location::planet("home"), mine.clone());
+    let here = Resource::new(Location::planet("home"), mine.clone());
     project.factories_mut().next().unwrap().settings.planet = Some("home".into());
     project
         .factories_mut()
@@ -586,17 +606,17 @@ fn a_free_deposit_can_be_quoted_without_changing_the_requested_quantity() {
         .targets
         .push(FlowTarget {
             id: TargetId(1),
-            flow: mine.clone(),
+            flow: mine.clone().into(),
             amount: 2.,
         });
     project
-        .universes_mut()
-        .next()
+        .factories_mut()
+        .last()
         .unwrap()
         .targets
         .push(FlowTarget {
             id: TargetId(1),
-            flow: here.clone(),
+            flow: here.clone().into(),
             amount: 2.,
         });
     let mut runtime = Runtime::from_document(doc).unwrap();

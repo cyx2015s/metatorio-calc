@@ -1,10 +1,10 @@
 //! Whole-list commands are one order edit, including rows that don't participate in a solve.
-use metatorio_runtime::{analysis::AnalysisScope, *};
+use metatorio_runtime::*;
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
-const F: AnalysisScope = AnalysisScope::Factory(FactoryId(2));
-const U: AnalysisScope = AnalysisScope::Universe(UniverseId(3));
+const F: FactoryId = FactoryId(2);
+const U: FactoryId = FactoryId(3);
 const ORIGINAL: [u64; 4] = [10, 20, 30, 40];
 const MOVED: [u64; 4] = [30, 40, 10, 20];
 
@@ -29,7 +29,7 @@ fn fixture(first: u64) -> Runtime {
     Runtime::from_document(serde_json::from_value(doc).unwrap()).unwrap()
 }
 
-fn order(scope: AnalysisScope, ids: &[u64]) -> AppMessage {
+fn order(scope: FactoryId, ids: &[u64]) -> AppMessage {
     let action = json!({"mechanic-list":{"set-order":{"mechanics":ids}}});
     serde_json::from_value(
         json!({"scope":"edit","action":{"project":P,"target":scope,"action":action}}),
@@ -37,7 +37,7 @@ fn order(scope: AnalysisScope, ids: &[u64]) -> AppMessage {
     .unwrap()
 }
 
-fn assert_order(rt: &Runtime, original: &ProjectDocument, moved: Option<AnalysisScope>) {
+fn assert_order(rt: &Runtime, original: &ProjectDocument, moved: Option<FactoryId>) {
     let frame = rt.state().read_snapshot();
     let saved = frame.export_project(P).unwrap();
     for target in [F, U] {
@@ -54,16 +54,9 @@ fn assert_order(rt: &Runtime, original: &ProjectDocument, moved: Option<Analysis
             assert_eq!(rows.row(i).id, MechanicId(id));
             assert_eq!(rows.index(MechanicId(id)), Some(i));
             assert_eq!(rows.mechanic_version(MechanicId(id)), Some(0));
-            match target {
-                AnalysisScope::Factory(_) => assert_eq!(
-                    saved.factories().next().unwrap().mechanics[i],
-                    original.factories().next().unwrap().mechanics[j]
-                ),
-                AnalysisScope::Universe(_) => assert_eq!(
-                    saved.universes().next().unwrap().mechanics[i],
-                    original.universes().next().unwrap().mechanics[j]
-                ),
-            }
+            let table = saved.factories().find(|f| f.id == target).unwrap();
+            let prior = original.factories().find(|f| f.id == target).unwrap();
+            assert_eq!(table.mechanics[i], prior.mechanics[j]);
         }
     }
 }

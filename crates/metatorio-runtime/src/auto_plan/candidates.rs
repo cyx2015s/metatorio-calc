@@ -102,23 +102,6 @@ impl<'a> Source<'a> {
             },
         }
     }
-
-    pub(crate) fn factory(
-        snapshot: &'a crate::solve::SolveSnapshot,
-        measured: crate::analysis::metrics::MeasuredGrades<'_>,
-    ) -> Result<Self, crate::RuntimeError> {
-        let inputs = super::fluids::LocalInputs::factory(
-            &snapshot.store,
-            snapshot.frame(),
-            snapshot.selected.planning.preserve_existing_mechanics,
-        )
-        .requesting(measured.at(None));
-        Ok(Self {
-            inputs,
-            selections: None,
-            providers: selected(snapshot)?,
-        })
-    }
 }
 
 impl Default for Source<'_> {

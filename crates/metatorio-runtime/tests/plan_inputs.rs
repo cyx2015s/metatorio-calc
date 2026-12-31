@@ -2,19 +2,15 @@
 //! before any row, identifier, strict-source flag or undo edge is published.
 #![cfg(feature = "highs")]
 
-use metatorio_core::{
-    BeaconConfig, BoilerMechanic, LocalActivity, LocalLocatedMechanic, LocatedMechanic, Location,
-    RecipeMechanic,
-};
+use metatorio_core::{BeaconConfig, BoilerMechanic, LocalActivity, Location, RecipeMechanic};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{
-    AppDocument, FactoryId, MechanicEntry, MechanicId, ProjectId, Runtime, UniverseId,
-};
+use metatorio_runtime::analysis::PlanColumn;
+use metatorio_runtime::{AppDocument, FactoryId, MechanicId, ProductionEntry, ProjectId, Runtime};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(2);
+const U: FactoryId = FactoryId(3);
 
 fn document() -> AppDocument {
     serde_json::from_value(json!({"projects":[{
@@ -31,10 +27,10 @@ fn check_invalid(row: LocalActivity, field: &str) {
         .next()
         .unwrap()
         .mechanics
-        .push(MechanicEntry {
+        .push(ProductionEntry {
             id: MechanicId(3),
             enabled: true,
-            mechanic: row.clone(),
+            mechanic: row.clone().into(),
         });
     assert!(Runtime::from_document(invalid).is_err());
 
@@ -42,16 +38,11 @@ fn check_invalid(row: LocalActivity, field: &str) {
     runtime
         .install_context("game".into(), PrototypeStore::load(&json!({})).unwrap())
         .unwrap();
-    let factory = runtime.analysis_snapshot(P, F.into()).unwrap();
-    let universe = runtime.analysis_snapshot(P, U.into()).unwrap();
+    let factory = runtime.analysis_snapshot(P, F).unwrap();
+    let universe = runtime.analysis_snapshot(P, U).unwrap();
     let before = runtime.state().read_snapshot();
     let history = runtime.state().history_status();
-    let local = |mechanic| {
-        LocatedMechanic::Local(LocalLocatedMechanic {
-            location: Location::space(),
-            mechanic,
-        })
-    };
+    let local = |mechanic| PlanColumn::placed(mechanic, Some(Location::space()));
     let rows = [LocalActivity::recipe(RecipeMechanic::default()), row];
     let err = factory.publish(&mut runtime, &rows).unwrap_err();
     assert!(err.to_string().contains(field), "{err}");

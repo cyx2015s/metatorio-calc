@@ -28,11 +28,9 @@ fn project() -> ProjectDocument {
 
 #[test]
 fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
-    use metatorio_runtime::{
-        AppMessage, FactoryId, ProjectId, Runtime, SettingAction, analysis::AnalysisScope,
-    };
+    use metatorio_runtime::{AppMessage, FactoryId, ProjectId, Runtime, SettingAction};
     let p = ProjectId(1);
-    let target = AnalysisScope::Factory(FactoryId(2));
+    let target = FactoryId(2);
     let document = project();
     let planning = json!(document.planning);
     let settings = json!(document.settings);
@@ -440,9 +438,7 @@ fn independent_plugin_field_requires_explicit_registration() {
     assert_eq!(r.overrides(&world, child).unwrap(), layer);
     let mut file = metatorio_runtime::AppDocument::default();
     let mut project = doc;
-    project
-        .scopes
-        .push(metatorio_runtime::StoredScope::Factory(Default::default()));
+    project.scopes.push(Default::default());
     project.factories_mut().next_back().unwrap().overrides = layer;
     file.projects.push(project);
     let temp = tempfile::tempdir().unwrap();
@@ -594,7 +590,7 @@ fn foreign_settings_are_rejected_before_an_import_starts() {
         ]}))
         .unwrap();
         if universe {
-            batch.projects[1].universes_mut().next().unwrap().overrides = foreign.clone();
+            batch.projects[1].factories_mut().last().unwrap().overrides = foreign.clone();
         } else {
             batch.projects[1].factories_mut().next().unwrap().overrides = foreign.clone();
         }
@@ -629,10 +625,7 @@ fn foreign_settings_are_rejected_before_an_import_starts() {
 
 #[test]
 fn resetting_and_detaching_fields_reject_unregistered_keys_atomically() {
-    use metatorio_runtime::{
-        AppMessage, FactoryId, ProjectId, RuntimeState, ScopeAction, UniverseId,
-        analysis::AnalysisScope,
-    };
+    use metatorio_runtime::{AppMessage, FactoryId, ProjectId, RuntimeState, ScopeAction};
     let mut state = RuntimeState::new(
         serde_json::from_value(json!({"projects":[{
             "id":1, "factories":[{"id":2}], "universes":[{"id":3}]
@@ -640,10 +633,7 @@ fn resetting_and_detaching_fields_reject_unregistered_keys_atomically() {
         .unwrap(),
     )
     .unwrap();
-    for target in [
-        AnalysisScope::Factory(FactoryId(2)),
-        AnalysisScope::Universe(UniverseId(3)),
-    ] {
+    for target in [FactoryId(2), FactoryId(3)] {
         let issue = |action| AppMessage::edit(ProjectId(1), target, action);
         let keys = vec![fields::TimeScale::KEY, StressLimit::KEY];
         let before = state.read_snapshot();
@@ -685,13 +675,9 @@ fn resetting_and_detaching_fields_reject_unregistered_keys_atomically() {
 fn offline_noop_preserves_the_link_but_explicit_equal_writes_pin_it() {
     use metatorio_runtime::{
         AppMessage, FactoryId, PlanningAction, ProjectId, RuntimeState, ScopeAction, SettingAction,
-        UniverseId, analysis::AnalysisScope,
     };
     let project = ProjectId(1);
-    for target in [
-        AnalysisScope::Factory(FactoryId(2)),
-        AnalysisScope::Universe(UniverseId(3)),
-    ] {
+    for target in [FactoryId(2), FactoryId(3)] {
         let doc = serde_json::from_value(json!({"projects":[{
             "id":1, "factories":[{"id":2}], "universes":[{"id":3}],
             "settings":{"mining_productivity":0.25},
@@ -758,7 +744,6 @@ fn offline_noop_preserves_the_link_but_explicit_equal_writes_pin_it() {
 fn offline_list_commands_obey_the_same_checks_before_changing_history() {
     use metatorio_runtime::{
         AppMessage, FactoryId, PlanningAction, ProjectId, RuntimeState, ScopeAction, SettingAction,
-        UniverseId, analysis::AnalysisScope,
     };
     let project = ProjectId(1);
     let mut state = RuntimeState::new(serde_json::from_value(json!({"projects":[{
@@ -795,11 +780,7 @@ fn offline_list_commands_obey_the_same_checks_before_changing_history() {
         },
         SettingAction::Planning(PlanningAction::SetEnumeratedBeacon { beacon: 0, plan }),
     ] {
-        for target in [
-            None,
-            Some(AnalysisScope::Factory(FactoryId(2))),
-            Some(AnalysisScope::Universe(UniverseId(3))),
-        ] {
+        for target in [None, Some(FactoryId(2)), Some(FactoryId(3))] {
             assert!(
                 state
                     .dispatch(AppMessage::Settings {
@@ -825,7 +806,7 @@ fn offline_list_commands_obey_the_same_checks_before_changing_history() {
         live.setting::<fields::EnumerateBeacons>().unwrap()
     ));
     state.redo().unwrap();
-    let target = AnalysisScope::Factory(FactoryId(2));
+    let target = FactoryId(2);
     state
         .dispatch(AppMessage::edit(
             project,
@@ -992,13 +973,13 @@ fn mounted_cleanup_matches_the_visible_key_even_after_a_mod_or_quality_disappear
     use metatorio_core::IdWithQuality;
     use metatorio_runtime::{
         AppMessage, FactoryId, InfiniteTechLevel, PlanningAction::*, ProjectId, RecipeProductivity,
-        SettingAction::*, UniverseId, analysis::AnalysisScope,
+        SettingAction::*,
     };
     let project = ProjectId(1);
     let machine = IdWithQuality::new("press", "lost");
     let module = IdWithQuality::new("speed", "lost");
-    let factory = AnalysisScope::Factory(FactoryId(2));
-    let universe = AnalysisScope::Universe(UniverseId(3));
+    let factory = FactoryId(2);
+    let universe = FactoryId(3);
     for target in [None, Some(factory), Some(universe)] {
         let mut r = mounted(serde_json::from_value(json!({"projects":[{
             "id":1, "context_id":"replacement", "factories":[{"id":2}], "universes":[{"id":3}],

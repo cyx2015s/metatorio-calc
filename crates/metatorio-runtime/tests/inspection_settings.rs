@@ -1,6 +1,5 @@
 //! An external inspector registers one field without editing any runtime list.
 use metatorio_runtime::{
-    analysis::AnalysisScope as Scope,
     message::InspectionAction as Action,
     settings::{Definition, InspectionRegistry, Setting, SettingField, SettingImpact},
     *,
@@ -9,8 +8,8 @@ use serde_json::json;
 
 const KEY: &str = "example.top@1";
 const P: ProjectId = ProjectId(1);
-const F: Scope = Scope::Factory(FactoryId(2));
-const U: Scope = Scope::Universe(UniverseId(3));
+const F: FactoryId = FactoryId(2);
+const U: FactoryId = FactoryId(3);
 const BIG: u64 = 9_007_199_254_740_993;
 
 struct Top;
@@ -48,13 +47,18 @@ fn registered() -> InspectionRegistry {
     r
 }
 fn doc() -> AppDocument {
-    serde_json::from_value(json!({
-        "schema_version":{"game":"factorio","requires":[]},
-        "projects":[{"id":1,"factories":[{"id":2}],"universes":[{"id":3}]}]
-    }))
-    .unwrap()
+    AppDocument::from_projects(vec![ProjectDocument {
+        id: P,
+        scopes: [F, U]
+            .map(|id| FactoryDocument {
+                id,
+                ..Default::default()
+            })
+            .into(),
+        ..Default::default()
+    }])
 }
-fn message(target: Option<Scope>, action: Action) -> AppMessage {
+fn message(target: Option<FactoryId>, action: Action) -> AppMessage {
     AppMessage::Inspection {
         project: P,
         target,
@@ -62,7 +66,7 @@ fn message(target: Option<Scope>, action: Action) -> AppMessage {
         action,
     }
 }
-fn set(target: Option<Scope>, n: u64) -> AppMessage {
+fn set(target: Option<FactoryId>, n: u64) -> AppMessage {
     message(
         target,
         Action::Set {
@@ -84,7 +88,7 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
     .unwrap();
     r.set_active_context(Some("game".into()));
     let a = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let u = r.universe_snapshot_inputs(P, UniverseId(3)).unwrap();
+    let u = r.solve_snapshot_inputs(P, FactoryId(3)).unwrap();
     assert_eq!(values(&r), [5, 5, 5]);
     let base = r.state().read_snapshot();
     r.dispatch(set(None, 12)).unwrap();
@@ -136,7 +140,7 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
     let wire: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(
         wire["schema_version"],
-        json!({"game":"factorio","requires":["extension-records","ordered-scopes"]})
+        json!({"game":"factorio","requires":["extension-records","ordered-scopes","unified-factories"]})
     );
     assert_eq!(
         wire["projects"][0]["inspection_settings"][KEY],
@@ -195,8 +199,8 @@ fn malformed_or_uninstalled_options_never_partially_publish() {
     let mut later = doc();
     later.projects.push(later.projects[0].clone());
     later.projects[1]
-        .universes_mut()
-        .next()
+        .factories_mut()
+        .last()
         .unwrap()
         .inspection_settings = serde_json::from_value(json!({KEY:"0"})).unwrap();
     assert!(r.import_projects(later.clone()).is_err());
@@ -221,7 +225,7 @@ fn malformed_or_uninstalled_options_never_partially_publish() {
         );
     }
     let mut raw = serde_json::to_value(later).unwrap();
-    raw["schema_version"]["requires"] = json!(["ordered-scopes"]);
+    raw["schema_version"]["requires"] = json!(["ordered-scopes", "unified-factories"]);
     assert!(r.import_document_value(raw).is_err());
     assert_eq!(r.state().checkpoint(), old);
 }
@@ -258,7 +262,11 @@ fn binding_a_prepared_runtime_invalidates_old_guards_and_normalized_row_bases() 
         .next()
         .unwrap()
         .mechanics
-        .push(MechanicEntry::new(MechanicId(4), MechanicKind::Generator).unwrap());
+        .push(ProductionEntry {
+            id: MechanicId(4),
+            mechanic: MechanicKind::Generator.default_activity().unwrap().into(),
+            ..Default::default()
+        });
     let mut r = Runtime::from_document(initial).unwrap();
     let toggle = |enabled| {
         AppMessage::edit(
@@ -355,8 +363,8 @@ fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
     let child = state.scope_entity(P, F).unwrap();
     let mut invalid = doc();
     invalid.projects[0]
-        .universes_mut()
-        .next()
+        .factories_mut()
+        .last()
         .unwrap()
         .inspection_settings = serde_json::from_value(json!({KEY:"0"})).unwrap();
     state.import_projects(invalid).unwrap();
@@ -566,7 +574,7 @@ fn explicit_default_and_negative_zero_survive_inheritance_and_history() {
     let explicit = r.state().read_snapshot().export_document();
     assert_eq!(
         json!(explicit)["schema_version"],
-        json!({"game":"factorio","requires":["extension-records","ordered-scopes"]})
+        json!({"game":"factorio","requires":["extension-records","ordered-scopes","unified-factories"]})
     );
     assert!(!explicit.projects[0].inspection_settings.is_empty());
     assert!(
@@ -659,7 +667,7 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
         assert_eq!(r.state().setting::<Other>(P, target).unwrap(), &Counter(2));
     }
     let f = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let u = r.universe_snapshot_inputs(P, UniverseId(3)).unwrap();
+    let u = r.solve_snapshot_inputs(P, FactoryId(3)).unwrap();
     assert!(f.current(&r) && u.current(&r));
     let local = &r.state().read_scope(P, F).unwrap().inspection_settings();
     assert_eq!(local.get::<Counter>(), Some(&Counter(BIG)));
@@ -678,16 +686,8 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
             Some(&Counter(BIG))
         );
     }
-    let job = r
-        .calculation(P, FactoryId(2).into())
-        .unwrap()
-        .resolve()
-        .unwrap();
-    let located = r
-        .calculation(P, UniverseId(3).into())
-        .unwrap()
-        .resolve()
-        .unwrap();
+    let job = r.calculation(P, FactoryId(2)).unwrap().resolve().unwrap();
+    let located = r.calculation(P, FactoryId(3)).unwrap().resolve().unwrap();
     assert!(std::ptr::eq(
         located.selected.extensions.value::<Counter>().unwrap(),
         r.state().setting::<Counter>(P, None).unwrap()

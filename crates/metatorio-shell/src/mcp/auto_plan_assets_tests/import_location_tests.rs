@@ -213,7 +213,7 @@ async fn run_case(
             .unwrap();
         let (_, factory) = project.factories().next().unwrap();
         assert_eq!(
-            factory.factory_environment().unwrap().planet.as_deref(),
+            factory.factory_environment().planet.as_deref(),
             Some(item.planet.as_str())
         );
         assert_eq!(
@@ -221,7 +221,7 @@ async fn run_case(
             config.major
         );
         assert_eq!(
-            factory.target(0).1,
+            &factory.target(0).0.flow,
             &DualVar::item(IdWithQuality::new(&item.item, config.target))
         );
         let plans = project.setting::<fields::EnumerateBeacons>().unwrap();
@@ -563,7 +563,8 @@ async fn fulgora_strict_quality_comparison() {
             factory.target_expressions.clear();
             factory.targets = vec![FlowTarget {
                 id: TargetId(10000),
-                flow: DualVar::item(IdWithQuality::new("electromagnetic-science-pack", quality)),
+                flow: DualVar::item(IdWithQuality::new("electromagnetic-science-pack", quality))
+                    .into(),
                 amount: 240.0,
             }];
         }

@@ -1,13 +1,11 @@
 //! A cost ceiling can be checked against the complete minimum, including
 //! the price of a soft limit. Rejecting a seed before pricing is unsound.
 use super::*;
-use metatorio_runtime::column_gen::{
-    solve_autoplan_column_gen, solve_universe_autoplan_column_gen,
-};
+use metatorio_runtime::column_gen::solve_autoplan_column_gen;
 use metatorio_runtime::solve::{FailureReason, PlanMethod};
 
 pub(super) fn install(rt: &mut Runtime, budgets: Vec<Budget>) {
-    for target in [F.into(), U.into()] {
+    for target in [F, U] {
         rt.dispatch(AppMessage::Edit {
             project: P,
             target,
@@ -46,7 +44,7 @@ fn a_tight_cost_ceiling_includes_later_soft_limits_and_survives_publication() {
         solve_autoplan_column_gen(&rt.solve_snapshot_inputs(P, F).unwrap(), |_, _| {})
             .map(|(_, cost, stats)| (cost, stats))
             .unwrap(),
-        solve_universe_autoplan_column_gen(&rt.universe_snapshot_inputs(P, U).unwrap(), |_, _| {})
+        solve_autoplan_column_gen(&rt.solve_snapshot_inputs(P, U).unwrap(), |_, _| {})
             .map(|(_, cost, stats)| (cost, stats))
             .unwrap(),
     ] {
@@ -122,11 +120,8 @@ fn infeasible_without_reenumerating(budgets: Vec<Budget>) {
         // Count one direct CG search as the baseline. This deliberately
         // makes no assumption about the number of sites or closure passes.
         if universe {
-            solve_universe_autoplan_column_gen(
-                &rt.universe_snapshot_inputs(P, U).unwrap(),
-                |_, _| {},
-            )
-            .unwrap_err();
+            solve_autoplan_column_gen(&rt.solve_snapshot_inputs(P, U).unwrap(), |_, _| {})
+                .unwrap_err();
         } else {
             solve_autoplan_column_gen(&rt.solve_snapshot_inputs(P, F).unwrap(), |_, _| {})
                 .unwrap_err();

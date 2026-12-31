@@ -24,7 +24,6 @@
   };
 
   export type FactoryTarget = { scope: ScopeAddress; name: string; expected: EditGuard };
-  export type NewFactoryState = { kind: "factory" | "universe"; expected: EditGuard };
   export type RenameTargetState =
     | { kind: "project"; name: string; expected: EditGuard }
     | ({ kind: "factory" } & FactoryTarget);
@@ -43,7 +42,7 @@
 
   let {
     newProjectOpen = $bindable(false),
-    newFactory = $bindable<NewFactoryState | null>(null),
+    newFactory = $bindable<EditGuard | null>(null),
     onNotice,
     confirmState = $bindable<ConfirmState | null>(null),
     renameCtx = $bindable<RenameContextState | null>(null),
@@ -51,7 +50,7 @@
     closeProjectState = $bindable<CloseProjectState | null>(null),
   }: {
     newProjectOpen: boolean;
-    newFactory: NewFactoryState | null;
+    newFactory: EditGuard | null;
     onNotice: (message: string, tone: "warn") => void;
     confirmState: ConfirmState | null;
     renameCtx: RenameContextState | null;
@@ -60,7 +59,7 @@
   } = $props();
 
   let newProjectName = $state("新项目");
-  const factoryNames = $state({ factory: "新工厂", universe: "新宇宙工厂" });
+  let factoryName = $state("新工厂");
   let renameCtxName = $state("");
   let renameTargetName = $state("");
 
@@ -92,15 +91,12 @@
 
   function createFactory() {
     if (!newFactory) return;
-    const { kind, expected } = newFactory;
-    const name = factoryNames[kind].trim();
+    const expected = newFactory;
+    const name = factoryName.trim();
     if (!name) return;
     newFactory = null;
     if (!stillSelected(expected)) return;
-    const created = kind === "universe"
-      ? runtime.addUniverse(name, expected)
-      : runtime.addFactory(name, expected);
-    created.catch(() => {});
+    runtime.addFactory(name, expected).catch(() => {});
   }
 
   function closeProject(decision: "save" | "discard") {
@@ -175,13 +171,12 @@
 {/if}
 
 {#if newFactory}
-  {@const adding = newFactory}
   <div class="backdrop" role="button" tabindex="0" {...newFactoryBackdrop}>
     <div class="mini-modal">
-      <div class="mini-title">{adding.kind === "universe" ? "新建宇宙工厂" : "新建工厂"}</div>
+      <div class="mini-title">新建工厂</div>
       <input
         use:autoSelect
-        bind:value={factoryNames[adding.kind]}
+        bind:value={factoryName}
         onkeydown={(event) => {
           if (event.key === "Enter" && !event.isComposing) createFactory();
         }}
@@ -240,7 +235,7 @@
 {#if renameTarget}
   <div class="backdrop" role="button" tabindex="0" {...renameTargetBackdrop}>
     <div class="mini-modal">
-      <div class="mini-title">{renameTarget.kind === "project" ? "重命名项目" : renameTarget.scope.target.universe != null ? "重命名宇宙工厂" : "重命名工厂"}</div>
+      <div class="mini-title">{renameTarget.kind === "project" ? "重命名项目" : "重命名工厂"}</div>
       <input
         use:autoSelect
         bind:value={renameTargetName}

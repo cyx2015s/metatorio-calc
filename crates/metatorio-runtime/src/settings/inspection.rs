@@ -348,10 +348,7 @@ impl InspectionRegistry {
     pub(crate) fn bind_project(&self, project: &mut ProjectDocument) -> Result<(), RuntimeError> {
         self.bind(&mut project.inspection_settings)?;
         for scope in &mut project.scopes {
-            self.bind(match scope {
-                crate::document::StoredScope::Factory(f) => &mut f.inspection_settings,
-                crate::document::StoredScope::Universe(u) => &mut u.inspection_settings,
-            })?;
+            self.bind(&mut scope.inspection_settings)?;
         }
         Ok(())
     }

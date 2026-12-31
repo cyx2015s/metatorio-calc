@@ -1,6 +1,7 @@
 //! The visible receipt is part of the computed point. No activity, linked
 //! shipment, or target expression should be necessary to reconstruct it.
 use super::*;
+use metatorio_core::Resource;
 use metatorio_runtime::ScopeAction;
 use metatorio_runtime::{
     SolveStatus,
@@ -91,7 +92,14 @@ fn check(
     let [receipt] = report.supplies.as_slice() else {
         panic!("{report:?}")
     };
-    assert_eq!(receipt.resource, Resource { location, flow });
+    assert_eq!(
+        receipt.resource,
+        Resource {
+            dimensions: Default::default(),
+            location,
+            flow
+        }
+    );
     close(receipt.amount, amount);
     close(receipt.cost, cost);
     let json = serde_json::to_string(&report).unwrap();
@@ -106,7 +114,7 @@ fn purchases_follow_the_optimal_point_on_both_sides_of_an_rhs_edit() {
     let mut rt = empty();
     let f = add_order(&mut rt, ordinary, item);
     let u = add_order(&mut rt, located, |name| {
-        LocatedDualVar::new(Location::space(), item(name))
+        Resource::new(Location::space(), item(name))
     });
     for amount in [3., 1., 4.5] {
         if amount != 3. {
@@ -165,11 +173,11 @@ fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
             2.5e6,
         ))),
         located(ScopeAction::ExternalInput(ExternalInputAction::add(
-            LocatedDualVar::new(Location::planet("nauvis"), DualVar::heat()),
+            Resource::new(Location::planet("nauvis"), DualVar::heat()),
             0.,
         ))),
         located(ScopeAction::Target(TargetAction::add(
-            LocatedDualVar::new(Location::planet("nauvis"), DualVar::heat_at(550.)),
+            Resource::new(Location::planet("nauvis"), DualVar::heat_at(550.)),
             2.5e6,
         ))),
     ] {
@@ -181,17 +189,14 @@ fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
         let [edge] = r.transfers.as_slice() else {
             panic!("{r:?}")
         };
-        assert_eq!(edge.from, DualVar::heat_supply());
-        assert_eq!(edge.to, DualVar::heat_at(550.));
+        assert_eq!(edge.from.flow, DualVar::heat_supply());
+        assert_eq!(edge.to.flow, DualVar::heat_at(550.));
         close(edge.amount, 2.5e6);
     }
     let f = rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();
-    let u = rt.universe_snapshot_inputs(PROJECT, UNIVERSE).unwrap();
-    let settle = |answer: &_| {
-        u.frame()
-            .settlement(answer, &u.store, u.resolve_accessibility())
-    };
-    let planet_port = |flow| LocatedDualVar::new(Location::planet("nauvis"), flow);
+    let u = rt.solve_snapshot_inputs(PROJECT, UNIVERSE).unwrap();
+    let settle = |answer: &_| u.settlement(answer);
+    let planet_port = |flow| Resource::new(Location::planet("nauvis"), flow);
     let at = settle(&planet).unwrap();
     close(
         at.get(&planet_port(DualVar::heat_supply()))
@@ -208,11 +213,11 @@ fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
         2.5e6,
     );
     let mut swapped = planet.clone().into_result();
-    swapped.report.transfers[0].location = Some(Location::space());
+    swapped.report.transfers[0].from.location = Some(Location::space());
     assert!(settle(&swapped).is_err());
     let mut billed = local.clone().into_result();
     billed.report.supplies[0].cost = 1.;
-    assert!(f.frame().settlement(&billed, &f.store).is_err());
+    assert!(f.settlement(&billed).is_err());
     check(&local, DualVar::heat(), None, 2.5e6, 0.);
     check(
         &planet,
@@ -228,7 +233,7 @@ fn an_implicit_asteroid_source_needs_no_user_price_row() {
     let mut rt = empty();
     let chunk = item("gear");
     rt.dispatch(located(ScopeAction::Target(TargetAction::add(
-        LocatedDualVar::new(Location::space(), chunk.clone()),
+        Resource::new(Location::space(), chunk.clone()),
         2.,
     ))))
     .unwrap();
@@ -247,6 +252,7 @@ fn a_legacy_heat_quote_and_a_current_meter_share_one_purchase() {
     }
     let heat = |flow| {
         Indicator::Supply(Resource {
+            dimensions: Default::default(),
             location: None,
             flow,
         })
@@ -283,7 +289,7 @@ fn a_legacy_heat_quote_and_a_current_meter_share_one_purchase() {
     assert_untouched(&rt, &point);
 
     let query = frontier(meter, vec![limit]);
-    let run = start(&rt, AnalysisScope::Factory(FACTORY), false, query);
+    let run = start(&rt, FACTORY, false, query);
     assert!(run.apply(&mut rt, 0).unwrap().changed);
     let frame = rt.state().read_snapshot();
     let [saved] = super::ordinary(&frame).budgets() else {

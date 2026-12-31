@@ -19,7 +19,7 @@ const localize = (kind, name) => dict[`${kind}:${name}`] ?? name;
 const graded = (id, quality = 'normal') => ({id, quality});
 
 test('cluster anchors distinguish literal @, quality and fluid grades in the same namespace', () => {
-  const show = flow => clusterZone({name:'target:gear@rare', anchor:{flow}}, new Map(), localize);
+  const show = (flow, location=null, dimensions) => clusterZone({name:'target:gear@rare', anchor:{flow:{flow, location, dimensions}}}, new Map(), localize);
   const literal = show({Item:graded('gear@rare')});
   const rare = show({Item:graded('gear', 'rare')});
   assert.equal(literal.label, '带标记齿轮');
@@ -29,6 +29,11 @@ test('cluster anchors distinguish literal @, quality and fluid grades in the sam
   assert.equal(rare.quality, 'rare');
   assert.match(rare.fullLabel, /稀有/);
   const oil = show({Fluid:{name:'gear',temperature:[15,200]}});
+  const lane = member => [{axis:{namespace:'logistics',id:'line',revision:1},member}];
+  const fuel = {Fluid:{name:'gear',temperature:[15,200]}};
+  const north = show(fuel, {kind:'space'}, lane('north'));
+  assert.notEqual(north.fullLabel, show(fuel, {kind:'space'}, lane('south')).fullLabel);
+  assert.notEqual(north.fullLabel, show(fuel, null, lane('north')).fullLabel);
   assert.equal(oil.iconType, 'fluid');
   assert.equal(oil.label, '齿轮油');
   assert.match(oil.fullLabel, /15～200℃/);

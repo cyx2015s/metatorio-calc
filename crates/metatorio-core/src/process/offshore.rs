@@ -124,6 +124,8 @@ impl Physical for Choice {
             title: String::new(),
             facets: Box::new([]),
             research: None,
+            required_site: None,
+            addressed: Box::new([]),
             net: net.into(),
             items_per_second: 0.,
             terrain: Some(Terrain {

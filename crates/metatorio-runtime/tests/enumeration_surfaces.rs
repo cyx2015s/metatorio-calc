@@ -4,8 +4,7 @@ use metatorio_core::{AccessibilityOptions, Accessible, Context, GameState, Local
 use metatorio_data::store::PrototypeStore;
 #[cfg(feature = "highs")]
 use metatorio_runtime::SelectionEdit;
-#[cfg(feature = "highs")]
-use metatorio_runtime::analysis::AnalysisScope;
+
 use metatorio_runtime::{
     auto_plan::{EnumerateOptions, enumerate_all},
     *,
@@ -384,7 +383,7 @@ fn disposal_covers_the_quality_range_without_duplicating_equivalent_tiles() {
 #[cfg(feature = "highs")]
 #[test]
 fn strict_sink_disposes_the_coproduct_at_its_own_quality_in_both_scopes() {
-    use metatorio_core::{DualVar, LocatedDualVar, Location};
+    use metatorio_core::{DualVar, Location};
     let dump = json!({
         "quality":{"normal":{"level":0, "next":"legendary"}, "legendary":{"level":5}},
         "tile":{"lava":{"destroys_dropped_items":true}},
@@ -414,24 +413,21 @@ fn strict_sink_disposes_the_coproduct_at_its_own_quality_in_both_scopes() {
             "external_inputs":[{"id":4,"flow":ore,"penalty":2.}],
             "targets":[{"id":5,"flow":gear,"amount":1.}]}],
         "universes":[{"id":3, "strict_sink":true,
-            "external_inputs":[{"id":6,"flow":LocatedDualVar::new(here.clone(),ore),"penalty":2.}],
-            "targets":[{"id":7,"flow":LocatedDualVar::new(here.clone(),gear),"amount":1.}]}]
+            "external_inputs":[{"id":6,"flow":metatorio_core::Resource::new(here.clone(),ore),"penalty":2.}],
+            "targets":[{"id":7,"flow":metatorio_core::Resource::new(here.clone(),gear),"amount":1.}]}]
     }]})).unwrap())
     .unwrap();
     rt.install_context("tiles".into(), PrototypeStore::load(&dump).unwrap())
         .unwrap();
     let p = ProjectId(1);
     let f = FactoryId(2);
-    let u = UniverseId(3);
+    let u = FactoryId(3);
     // One legendary ore, a normal 1x1 press and two legendary slag per second.
     let expected = 2. + 1. + 2. / 16.;
     rt.auto_plan(p, f).unwrap();
     rt.auto_plan(p, u).unwrap();
     let slag = IdWithQuality::new("slag", "legendary");
-    for (scope, location) in [
-        (AnalysisScope::Factory(f), None),
-        (AnalysisScope::Universe(u), Some(&here)),
-    ] {
+    for (scope, location) in [(f, None), (u, Some(&here))] {
         assert!(rt.state().read_scope(p, scope).unwrap().rows().any(|row| {
             row.enabled
                 && row.location == location
@@ -519,7 +515,7 @@ fn locking_the_seed_recipe_still_allows_imports_but_locking_the_plant_stops_grow
         let mut rt = order::install(&data, project.clone());
         mode.install(&mut rt);
         let check = |rt: &mut Runtime, rows: usize, expected: &[(&DualVar, f64)]| {
-            for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+            for scope in [F, U] {
                 let solved = rt.auto_plan(P, scope).unwrap();
                 assert_eq!(rt.state().read_scope(P, scope).unwrap().len(), rows);
                 let supplies: Vec<_> = solved
@@ -644,7 +640,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
             action: SettingAction::replace::<settings::fields::IgnoreSurfaceConditions>(true),
         })
         .unwrap();
-    let snapshot = runtime.analysis_snapshot(project, factory.into()).unwrap();
+    let snapshot = runtime.analysis_snapshot(project, factory).unwrap();
     let (mechanics, _) = snapshot.plan(|_| {}).unwrap();
     assert!(mechanics.iter().any(|row| {
         row.local()
@@ -726,7 +722,10 @@ fn only_a_platform_generates_edge_disposal_but_manual_previews_can_be_hypothetic
         );
         assert_eq!(
             preview.expansion.flows,
-            Some(vec![(Some(location), DualVar::item(item), -1.)])
+            Some(vec![(
+                metatorio_core::Resource::new(location, DualVar::item(item)),
+                -1.
+            )])
         );
     }
 }
@@ -778,7 +777,7 @@ fn a_named_tile_fluid_remains_reachable_but_needs_physical_data_to_generate_a_pu
     rt.install_context("tiles".into(), store).unwrap();
     let row = rt
         .state()
-        .read_scope(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+        .read_scope(ProjectId(1), FactoryId(2))
         .unwrap()
         .row(0)
         .local()
@@ -1213,10 +1212,7 @@ fn fourth_machine_restores_feasibility_without_an_electricity_source() {
     let solved = runtime.auto_plan(project, factory).unwrap();
     assert!(matches!(solved.status, SolveStatus::Solved { .. }));
     assert!(solved.report.planning_notices.is_empty());
-    let scope = runtime
-        .state()
-        .read_scope(project, AnalysisScope::Factory(factory))
-        .unwrap();
+    let scope = runtime.state().read_scope(project, factory).unwrap();
     let recipe = scope.row(0).local().unwrap();
     assert_eq!(recipe.kind, MechanicKind::Recipe);
     assert_eq!(recipe.machine.unwrap().id, "manual");
@@ -1428,10 +1424,7 @@ fn explicitly_selected_second_grade_is_available_to_a_hard_machine_budget() {
         ))
         .unwrap();
     let check = |r: &Runtime, quality: &str| {
-        let scope = r
-            .state()
-            .read_scope(project, AnalysisScope::Factory(factory))
-            .unwrap();
+        let scope = r.state().read_scope(project, factory).unwrap();
         assert_eq!(scope.len(), 1);
         let recipe = scope.row(0).local().unwrap();
         assert_eq!(recipe.kind, MechanicKind::Recipe);

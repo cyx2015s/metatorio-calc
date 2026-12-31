@@ -41,7 +41,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5201) }, async (browser, 
       try { await waitFor(async()=>JSON.stringify(await rowIds())===JSON.stringify(ids)); }
       catch { throw Error(JSON.stringify({expected:ids,actual:await rowIds(),errors,selection:await page.evaluate(async()=>{
         const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
-        return {factory:runtime.selectedTarget?.factory,scopes:runtime.document.projects[0].scopes.map(f=>({id:f.id,count:f.mechanics.length}))};
+        return {factory:runtime.selectedTarget,scopes:runtime.document.projects[0].scopes.map(f=>({id:f.id,count:f.mechanics.length}))};
       })})); }
     };
     async function choose(side,name){
@@ -121,18 +121,18 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5201) }, async (browser, 
     await page.evaluate(async()=>{
       const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
       const factory=JSON.parse(JSON.stringify(runtime.document.projects[0].scopes[0]));
-      factory.id={factory:99}; factory.name='另一个工厂'; factory.mechanics=factory.mechanics.slice(0,2);
+      factory.id=99; factory.name='另一个工厂'; factory.mechanics=factory.mechanics.slice(0,2);
       // Switching to an uncached factory recomputes and refreshes the document;
       // keep the mock backend snapshot consistent with the new factory too.
       window.__layoutDocument.projects[0].scopes.push(structuredClone(factory));
       await runtime.refresh();
-      await runtime.selectScope({project:1,target:{factory:99}});
+      await runtime.selectScope({project:1,target:99});
     });
     await expectIds([1,2]);
     assert.equal(await panel.getByRole('button',{name:'选择产出对象'}).textContent(),'不限 · 选择对象','new factory starts without inherited criteria');
     await page.evaluate(async()=>{
       const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
-      await runtime.selectScope({project:1,target:{factory:2}});
+      await runtime.selectScope({project:1,target:2});
     });
     await expectIds(Array.from({length:96},(_,i)=>i+1));
     assert.deepEqual(errors,[]);
@@ -166,7 +166,7 @@ async function checkCardDiagnostics(browser, url) {
         if (id === 3) return null;
         if (id === 2) return {id, flows:[]};
         if (!game.revision) return {id, flows:[], error:'配方不支持已装的品质插件'};
-        return {id, flows:[[null, 'Electricity', -500]]};
+        return {id, flows:[[{location:null,flow:'Electricity'},-500]]};
       });
       if (game.delay && !game.revision) {
         game.retryRows = args.rows;

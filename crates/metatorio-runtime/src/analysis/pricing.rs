@@ -785,6 +785,7 @@ mod tests {
                 Resource {
                     location: Some(Location::planet("other")),
                     flow: batch.clone(),
+                    dimensions: Default::default(),
                 },
                 100.,
             ),

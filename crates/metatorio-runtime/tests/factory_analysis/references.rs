@@ -1,4 +1,5 @@
 use super::*;
+use metatorio_core::Resource;
 
 #[test]
 fn new_analysis_requests_require_named_bounds_without_changing_old_projects() {
@@ -13,7 +14,7 @@ fn new_analysis_requests_require_named_bounds_without_changing_old_projects() {
     let old = &doc.projects[0].factories().next().unwrap().budgets[0];
     assert_eq!((old.min, old.max), (Some(13.), None));
     let req = json!({
-        "project":1, "scope":{"factory":2}, "candidates":false,
+        "project":1, "scope":2, "candidates":false,
         "query":frontier(Indicator::Machines,vec![old.clone()])
     });
     AnalysisRequest::parse(&req.to_string()).unwrap();
@@ -53,10 +54,7 @@ fn check_axes_and_caps_before_any_enumeration_or_commit() {
     let mut rt = fixture_with_budgets(vec![invalid.clone()]);
     let before = rt.state().read_snapshot();
     let name = "assembler-typo";
-    for scope in [
-        AnalysisScope::Factory(FACTORY),
-        AnalysisScope::Universe(UNIVERSE),
-    ] {
+    for scope in [FACTORY, UNIVERSE] {
         let inputs = rt.analysis_snapshot(PROJECT, scope).unwrap();
         for candidates in [false, true] {
             for q in [
@@ -87,6 +85,7 @@ fn emissions(name: &str) -> Indicator {
         unit: "/s".into(),
         assumptions: vec![],
         terms: vec![LinearTerm {
+            dimensions: Default::default(),
             measure: Measure::NetOutput(DualVar::pollution(name.into())),
             factor: 1.,
             location: None,
@@ -121,6 +120,7 @@ fn a_known_unused_quality_is_zero_but_a_typo_never_is() {
         (emissions("msit"), "msit"),
         (
             Indicator::Supply(Resource {
+                dimensions: Default::default(),
                 flow: item("iron-roe"),
                 location: None,
             }),

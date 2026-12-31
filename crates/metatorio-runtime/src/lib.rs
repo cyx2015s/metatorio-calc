@@ -40,14 +40,12 @@ pub mod validate;
 pub use diagnostic::Diagnostic;
 pub use document::{
     AppDocument, AutoBeaconPlan, BeaconLayoutStrategy, ExternalInput, FactoryDocument,
-    FactorySettings, FlowTarget, InfiniteTechLevel, LocatedExternalInput, LocatedTarget,
-    MechanicEntry, MechanicKind, MechanicRows, Milestone, PlanningPreferences, ProcessFilter,
-    ProjectDocument, ProjectSettings, RecipeProductivity, StoredScope, TargetExpression,
-    TargetTerm, TimeScale, UniverseDocument, UniverseMechanicEntry,
+    FactorySettings, FlowTarget, InfiniteTechLevel, MechanicEntry, MechanicKind, MechanicRows,
+    Milestone, PlanningPreferences, ProcessFilter, ProductionEntry, ProjectDocument,
+    ProjectSettings, RecipeProductivity, TargetExpression, TargetTerm, TimeScale,
 };
 pub use id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
-    UniverseId,
 };
 pub use message::*;
 pub use metatorio_solver::LpSolver;
@@ -56,7 +54,7 @@ pub use solve::{
     CommandEffect, EditGuard, ExpandedVarId, FactoryEnvironment, FactoryFrame, InputVersion,
     MechanicSolution, ProductivityView, ProjectImport, ProjectSnapshot, RecipeProductivityView,
     ResourceBalance, Runtime, ScopedSolution, SolveResult, SolveSnapshot, SolveStatus,
-    UniverseFrame, ordered_milestones, parse_document_file, productivity_view, solve_snapshot,
+    ordered_milestones, parse_document_file, productivity_view, solve_snapshot,
     stage_document_file, write_document_file,
 };
 pub use state::mechanism::{ActivityKind, Transport};

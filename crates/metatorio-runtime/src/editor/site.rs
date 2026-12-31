@@ -25,12 +25,12 @@ impl ReadScope<'_> {
         mode: &FrozenProcess,
         location: Option<&Location>,
     ) -> Result<ProcessSite, String> {
-        let (planet, surface) = match (self.factory_environment(), location) {
-            (Some(at), None) => (at.planet.as_deref(), at.surface.as_deref()),
-            (None, Some(location)) => location.environment(),
-            (Some(_), Some(_)) => return Err("普通工厂的工作地点由工厂设置决定".into()),
-            (None, None) => return Err("请指定宇宙工厂的工作地点".into()),
-        };
+        let env = self.factory_environment();
+        let home = env.default_location();
+        mode.check_site(location.or(home.as_ref()))?;
+        let (planet, surface) = location
+            .map(Location::environment)
+            .unwrap_or_else(|| (env.planet.as_deref(), env.surface.as_deref()));
         let machine = store
             .entity(&mode.machine().id)
             .ok_or_else(|| format!("找不到设备 {}", mode.machine().id))?;

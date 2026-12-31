@@ -1,9 +1,11 @@
 import type { Localize } from "./display-labels.ts";
+import { dimensionLabel } from "./resource-id.ts";
+import { locationLabel } from "./mechanics/located.ts";
 import { presentFlow } from "./dual-var.ts";
-import { machineKind, mechanicPrimary, mechanicUnit } from "./mechanics/presentation.ts";
+import { mechanicPlace, machineKind, mechanicPrimary, mechanicUnit } from "./mechanics/presentation.ts";
 import type { ProcessIndex } from "./mechanics/processes.ts";
 import type {
-  DualVar, FactoryClusterMember, FactoryClusterZone, MechanicEntry,
+  DualVar, Location, FactoryClusterMember, FactoryClusterZone, MechanicEntry,
 } from "./runtime/types";
 import { iconTypeForKind } from "./ui/icon-types.ts";
 
@@ -36,12 +38,14 @@ interface ClusterDisplay {
 
 /** A provider caption is opaque even if it resembles a prototype or contains @. */
 export function clusterRow(
-  name: string, entry: MechanicEntry | undefined, localize: Localize, processes?: ProcessIndex,
+  name: string, entry: MechanicEntry | undefined, localize: Localize, processes?: ProcessIndex, ambient?: Location,
 ): ClusterDisplay {
   if (!entry) return { label: name, fullLabel: name };
   const m = entry.mechanic;
   const primary = mechanicPrimary(m, processes);
-  const label = primary.mode ?? (primary.name ? localize(primary.prototypeKind, primary.name) : name);
+  const where = mechanicPlace(m, entry.location ?? ambient, localize);
+  const title = primary.mode ?? (primary.name ? localize(primary.prototypeKind, primary.name) : name);
+  const label = where ? where + " · " + title : title;
   const quality = primary.quality && primary.quality !== "normal" ? primary.quality : undefined;
   const machine = primary.role !== "machine" && m.machine?.id;
   return {
@@ -58,21 +62,22 @@ export function clusterRow(
 
 export function clusterZone(
   { name, anchor }: FactoryClusterZone, rows: ReadonlyMap<number, MechanicEntry>,
-  localize: Localize, processes?: ProcessIndex,
+  localize: Localize, processes?: ProcessIndex, ambient?: Location,
 ): ClusterDisplay {
   if (anchor?.flow != null) {
-    const info = presentFlow(anchor.flow, localize);
+    const {flow, location, dimensions} = anchor.flow;
+    const info = presentFlow(flow, localize);
     return {
       label: info.label,
-      fullLabel: info.description,
+      fullLabel: [location && locationLabel(location, localize), info.description, dimensionLabel(dimensions)].filter(Boolean).join(" · "),
       quality: info.quality,
       iconType: info.type,
       iconName: info.name,
       detailKind: info.detailKind,
-      flow: anchor.flow,
+      flow,
     };
   }
-  return clusterRow(name, anchor?.mechanic != null ? rows.get(anchor.mechanic) : undefined, localize, processes);
+  return clusterRow(name, anchor?.mechanic != null ? rows.get(anchor.mechanic) : undefined, localize, processes, ambient);
 }
 
 /** 汇总一个功能区（或公共边界区）的机台与拆分指标。 */

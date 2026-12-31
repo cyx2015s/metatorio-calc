@@ -168,10 +168,7 @@ impl ProjectImport {
         for project in &document.projects {
             RowBindings::check(project)?;
             for scope in &project.scopes {
-                crate::analysis::Budget::validate_persisted(
-                    scope.budgets(),
-                    scope.id().requires_location(),
-                )?;
+                crate::analysis::Budget::validate_persisted(&scope.budgets)?;
             }
         }
         Ok(Self(Contents::Current(document)))
@@ -404,7 +401,7 @@ mod tests {
         let path = dir.path().join("safe.metatorio");
         let mut document = AppDocument {
             projects: vec![crate::ProjectDocument {
-                scopes: vec![crate::UniverseDocument::default().into()],
+                scopes: vec![crate::FactoryDocument::default().into()],
                 ..Default::default()
             }],
             ..Default::default()
@@ -414,7 +411,7 @@ mod tests {
         // An internal caller bypassing message validation must not let
         // serde_json serialize NaN as null in an otherwise readable project.
         document.projects[0]
-            .universes_mut()
+            .factories_mut()
             .next()
             .unwrap()
             .overrides

@@ -1,11 +1,14 @@
-import type { AnalysisScope, DocumentSync_Serialize as DocumentSync } from './bindings';
+import type { FactoryId, DocumentSync_Serialize as DocumentSync } from './bindings';
 import type { AppDocument } from './types';
-import { validScope } from './scope.ts';
-type Version = { key: string; since: number };
+import { validScope, type ScopeAddress } from './scope.ts';
+// A published table keeps its view across edits, including changes to the
+// solve generation. Dropping it or replacing the session ends that lifetime.
+export type ScopeOwner = ScopeAddress & { readonly session: string };
+type Version = { owner: ScopeOwner; since: number };
 export type ScopeVersions = Map<string, Version>;
 
 /** Opaque map key. Keep addresses typed everywhere else. */
-export function scopeKey(project: number, target: AnalysisScope): string {
+export function scopeKey(project: number, target: FactoryId): string {
   return JSON.stringify([project, target]);
 }
 
@@ -22,12 +25,12 @@ export function solveVersions(document: AppDocument, reply: DocumentSync, old: S
         || since < 0 || since > reply.revision) return;
     const id = scopeKey(project, target);
     if (next.has(id)) return;
-    const key = `${reply.session}:${since}`;
     const previous = old.get(id);
-    if (previous?.key === key) next.set(id, previous);
+    const owner = previous?.owner.session === reply.session ? previous.owner : {project, target, session:reply.session};
+    if (previous?.owner === owner && previous.since === since) next.set(id, previous);
     else {
       changed = true;
-      next.set(id, {key, since});
+      next.set(id, {owner, since});
     }
   }
   let count = 0;

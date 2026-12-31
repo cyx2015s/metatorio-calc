@@ -63,8 +63,8 @@ test('negative steam orders cool without a machine and only the delivered heat r
   const hot = fluid('bio:steam',500,500), cold=fluid('bio:steam',165,165);
   const named = {FluidHeat:{filter:'bio:steam'}}, heat = {FluidHeat:{filter:''}};
   const report = {transfers:[
-    {from:hot,to:cold,amount:1,heat:[named,67_000]},
-    {from:named,to:heat,amount:67_000},
+    {from:resource(hot),to:resource(cold),amount:1,heat:[resource(named),67_000]},
+    {from:resource(named),to:resource(heat),amount:67_000},
   ],boundary:[order(hot,-1), order(cold,1), order(heat,67_000)]};
   const build = extra => buildNetwork(base({solved:true,showUtilities:false,report,...extra}));
   const model = build();
@@ -83,8 +83,8 @@ test('negative steam orders cool without a machine and only the delivered heat r
 
 test('two cooling allocations into the same interval keep distinct heat yields and a single debit each', () => {
   const hot = fluid('f',0.9,0.9), cold = fluid('f',0.2,0.3), heat = {FluidHeat:{filter:'f'}};
-  const report = {transfers:[{from:hot,to:cold,amount:0.53,heat:[heat,318]},
-    {from:hot,to:cold,amount:0.47,heat:[heat,329]}],
+  const report = {transfers:[{from:resource(hot),to:resource(cold),amount:0.53,heat:[resource(heat),318]},
+    {from:resource(hot),to:resource(cold),amount:0.47,heat:[resource(heat),329]}],
     boundary:[order(hot,-1), order(cold,1), order(heat,647)]};
   const model = buildNetwork(base({solved:true,report}));
   const releases = model.nodes.filter(n=>n.kind==='transfer');
@@ -109,7 +109,7 @@ test('only the unrestricted heat actually billed can reach this graded heater', 
   const inputs = [{id:4,flow:'Heat',penalty:1},{id:5,flow:heat(1000),penalty:1}];
   const index = new Map([[1,[{flow:heat(5000),amount:-560e6}]]]);
   const report = {supplies:[{resource:resource('Heat'),amount:560e6,cost:560e6}],
-    transfers:[{from:'HeatSupply',to:heat(5000),amount:560e6}]};
+    transfers:[{from:resource('HeatSupply'),to:resource(heat(5000)),amount:560e6}]};
   const graph = buildNetwork(base({entries:[entry(1)], index, timeScale:'minutes',
     externalInputs:inputs, solved:true,solutions:new Map([[1,{amount:1}]]),report}));
   const sources = graph.nodes.filter(n => n.kind==='external');
@@ -126,7 +126,7 @@ test('metered groups cannot leak across ordered burner ports or a quoted but idl
   const index = new Map(entries.map(({id})=>[id,[{flow:id<3?supply:demand,amount:id<3?75_000:-75_000}]]));
   const solutions = mechanicLoads(entries.map(({id})=>({mechanic:id,amount:1,
     channels:[[id<3?supply:demand,{fuel:id}]]})));
-  const transfers = [1,2].map(id=>({from:supply, to:demand, from_channel:{fuel:id}, to_channel:{fuel:id+2},amount:75_000}));
+  const transfers = [1,2].map(id=>({from:resource(supply), to:resource(demand), from_channel:{fuel:id}, to_channel:{fuel:id+2},amount:75_000}));
   const build = visibleIds => buildNetwork(base({entries,index,solved:true,solutions,visibleIds,mergeRecipes:true,
     report:{transfers},externalInputs:[{flow:supply,penalty:1,id:99}]}));
   const all = build(null);
@@ -134,7 +134,7 @@ test('metered groups cannot leak across ordered burner ports or a quoted but idl
   for (const source of [1,2]) for (const sink of [3,4]) {
     assert.equal(path(all,byEntry(all,source),byEntry(all,sink)),sink===source+2);
   }
-  const focus = (model, row) => networkFlowTarget(model, demand, undefined, row);
+  const focus = (model, row) => networkFlowTarget(model, resource(demand), row);
   assert.equal(focus(all), undefined, 'a total cannot single out either private fuel group');
   const selected = all.nodes.find(n => n.id === focus(all, 4));
   assert.ok(path(all, selected, byEntry(all, 4)));
@@ -152,8 +152,8 @@ test('a spent small rocket cannot start a heavy shipment even at the same port',
   const channels = [{batch:500},{batch:2000},{freight:2000}];
   const solutions = mechanicLoads(entries.map(({id},i)=>({mechanic:id,amount:1,channels:[[lift,channels[i]]]})));
   const index = new Map(entries.map(({id},i)=>[id,[{flow:lift,amount:[500,2000,-2000][i]}]]));
-  const transfers = [{from:lift,to:lift,from_channel:channels[0],to_channel:'outlet',amount:500},
-    {from:lift,to:lift,from_channel:channels[1],to_channel:channels[2],amount:2000}];
+  const transfers = [{from:resource(lift),to:resource(lift),from_channel:channels[0],to_channel:'outlet',amount:500},
+    {from:resource(lift),to:resource(lift),from_channel:channels[1],to_channel:channels[2],amount:2000}];
   const model = buildNetwork(base({entries,index,solutions,solved:true,report:{transfers,boundary:[order(lift,500)]}}));
   const loaded = byEntry(model,9), small = byEntry(model,7);
   assert.ok(path(model,byEntry(model,8),loaded));
@@ -162,9 +162,9 @@ test('a spent small rocket cannot start a heavy shipment even at the same port',
   assert.equal(deliveries.length,1);
   assert.ok(path(model,small,deliveries[0]));
   assert.ok(!path(model,loaded,deliveries[0]));
-  assert.equal(networkFlowTarget(model, lift), deliveries[0].id);
+  assert.equal(networkFlowTarget(model, resource(lift)), deliveries[0].id);
   for (const nodes of [model.nodes, [...model.nodes].reverse()]) {
-    const focus = networkFlowTarget({...model, nodes}, lift, undefined, 9);
+    const focus = networkFlowTarget({...model, nodes}, resource(lift), 9);
     const selected = nodes.find(n => n.id === focus);
     assert.ok(path(model, selected, loaded));
     assert.ok(!path(model, small, selected));
@@ -231,7 +231,7 @@ test('a collapsed view retains the surplus between an active producer and consum
     report:{boundary:[{resource:resource(ore),role:'surplus',amount:1}]},
     index:new Map([[1,[{flow:ore,amount:3}]], [2,[{flow:ore,amount:-2}]]]),
   }));
-  const port = graph.nodes.find(n => n.id === networkFlowTarget(graph, ore));
+  const port = graph.nodes.find(n => n.id === networkFlowTarget(graph, resource(ore)));
   assert.ok(path(graph, byEntry(graph,1), port) && path(graph, port, byEntry(graph,2)));
   assert.match(port.detail, /1\/s/);
 });

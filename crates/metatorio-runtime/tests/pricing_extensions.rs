@@ -9,7 +9,7 @@ use order::{F, P, U};
 use planner::PlanMode;
 
 use ecs_app::App;
-use metatorio_core::{DualVar, LocalActivity, LocatedDualVar, Location};
+use metatorio_core::{DualVar, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult, Budget, Indicator};
@@ -156,12 +156,12 @@ fn verify(rt: &mut Runtime, machine: &str, expected: f64) {
     let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert_eq!(
         rows.iter()
-            .filter(|m| m.kind() == MechanicKind::Recipe
-                && m.components().machine.unwrap().id == machine)
+            .filter(|m| m.local().unwrap().kind == MechanicKind::Recipe
+                && m.local().unwrap().machine.unwrap().id == machine)
             .count(),
         3
     );
-    for target in [F.into(), U.into()] {
+    for target in [F, U] {
         let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, target).unwrap().status else {
             panic!("{target:?}")
         };
@@ -193,7 +193,7 @@ fn verify(rt: &mut Runtime, machine: &str, expected: f64) {
 // Every extra module raises throughput by 1/64, so First has one real
 // improvement per page. The optimum meets 12/s on four full presses.
 // With the machine cap even the 127-module column is still infeasible.
-fn check_single_column_pages(scope: analysis::AnalysisScope, cap: bool) {
+fn check_single_column_pages(scope: FactoryId, cap: bool) {
     let pricer = Arc::new(First::default());
     let mut rt = fixture_slots(custom(pricer.clone()), cap, false, 128);
     PlanMode::Physical.install(&mut rt);
@@ -238,22 +238,22 @@ fn check_single_column_pages(scope: analysis::AnalysisScope, cap: bool) {
 
 #[test]
 fn single_column_pages_factory_cost() {
-    check_single_column_pages(F.into(), false);
+    check_single_column_pages(F, false);
 }
 
 #[test]
 fn single_column_pages_factory_feasibility() {
-    check_single_column_pages(F.into(), true);
+    check_single_column_pages(F, true);
 }
 
 #[test]
 fn single_column_pages_universe_cost() {
-    check_single_column_pages(U.into(), false);
+    check_single_column_pages(U, false);
 }
 
 #[test]
 fn single_column_pages_universe_feasibility() {
-    check_single_column_pages(U.into(), true);
+    check_single_column_pages(U, true);
 }
 
 #[test]
@@ -318,7 +318,7 @@ fn registered_families_feed_both_scopes_quotes_and_both_phases() {
 #[test]
 fn candidate_service_is_optional_and_captured_per_snapshot() {
     let mut rt = fixture(custom(Arc::new(First::default())), false, false);
-    let frozen = [F.into(), U.into()].map(|scope| rt.analysis_snapshot(P, scope).unwrap());
+    let frozen = [F, U].map(|scope| rt.analysis_snapshot(P, scope).unwrap());
     let previous = rt.games().clone();
     let revision = rt.state().revision();
     rt.install_games(factorio::bundled()).unwrap();
@@ -357,7 +357,7 @@ fn candidate_service_is_optional_and_captured_per_snapshot() {
         rt.solve(P, U).unwrap().status,
         SolveStatus::Solved { .. }
     ));
-    for target in [F.into(), U.into()] {
+    for target in [F, U] {
         let snap = rt.analysis_snapshot(P, target).unwrap();
         assert!(
             snap.analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {})
@@ -386,16 +386,8 @@ fn purchasing_an_entire_order_needs_no_equipment_pricing_in_either_scope() {
     let mut rt = order::install(&data, project);
     rt.install_games(custom(Arc::new(First::default())))
         .unwrap();
-    let one = rt.auto_plan(P, F);
-    let many = rt.auto_plan(P, U);
-    assert!(one.is_ok() && many.is_ok(), "{one:?} {many:?}");
-    for (receipt, site) in [
-        (one.unwrap().into_result().report, None),
-        (
-            many.unwrap().into_result().report,
-            Some(Location::planet("nauvis")),
-        ),
-    ] {
+    for scope in [F, U] {
+        let receipt = rt.auto_plan(P, scope).unwrap().into_result().report;
         let plan = receipt.plan.unwrap();
         assert!(
             matches!(&plan.method, solve::PlanMethod::ColumnGeneration { pricing, .. } if pricing == "other"),
@@ -407,7 +399,7 @@ fn purchasing_an_entire_order_needs_no_equipment_pricing_in_either_scope() {
             panic!("{:?}", receipt.supplies);
         };
         assert_eq!(purchase.resource.flow, flow);
-        assert_eq!(purchase.resource.location, site);
+        assert_eq!(purchase.resource.location, Some(Location::planet("nauvis")));
         assert_eq!(purchase.amount, 3.);
         assert_eq!(purchase.cost, 6.);
     }
@@ -494,11 +486,7 @@ fn third_party_can_propose_only_the_full_speed_load_from_an_independent_formula(
     struct TwoSlotPress(AtomicUsize);
     impl Algorithm for TwoSlotPress {
         fn price<'a>(&self, round: &'a Round<'_>) -> Result<Decision<'a>, String> {
-            let plate = round
-                .prices()
-                .get(&DualVar::item("plate".into()))
-                .copied()
-                .unwrap_or_default();
+            let plate = round.price(&DualVar::item("plate".into())).output;
             let cost = round.cost_factor();
             let mut selected = Vec::new();
             for family in 0..round.family_count() {

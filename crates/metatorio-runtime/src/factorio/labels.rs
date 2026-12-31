@@ -20,11 +20,17 @@ pub fn unit(flow: &DualVar) -> &'static str {
 }
 
 pub fn resource(row: &crate::analysis::Resource) -> String {
+    use std::fmt::Write;
+
     let text = flow(&row.flow);
-    match &row.location {
+    let mut label = match &row.location {
         Some(site) => format!("{site} · {text}"),
         None => text,
+    };
+    for d in row.dimensions.iter() {
+        write!(&mut label, " · {}={}", d.axis, d.member).unwrap();
     }
+    label
 }
 
 /// A row and an unpublished planner choice have the same presentation.

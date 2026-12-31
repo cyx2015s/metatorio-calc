@@ -5,7 +5,7 @@ use metatorio_factorio_output::{FlowChannel, Port, Settlement, SolvedActivity, f
 use metatorio_games::{Capability, Empty, Operation, Provider, ReportView, Selected, Service};
 use metatorio_runtime::{
     MechanicId, SolveStatus,
-    analysis::{AnalysisSnapshot, Resource},
+    analysis::Resource,
     factorio::{self, Project, labels},
 };
 use serde::Serialize;
@@ -148,28 +148,16 @@ impl Report {
 }
 
 fn analyze(doc: &Project) -> Result<Report, String> {
-    match doc
+    let snapshot = doc
         .runtime()
-        .analysis_snapshot(doc.id(), doc.scope())
-        .map_err(|e| e.to_string())?
-    {
-        AnalysisSnapshot::Factory(snapshot) => {
-            let result = metatorio_runtime::solve_snapshot(&snapshot).map_err(|e| e.to_string())?;
-            if let SolveStatus::NotSolved { description, .. } = &result.status {
-                return Err(description.clone());
-            }
-            let point = snapshot.delivery(&result)?;
-            Ok(inspect(&point.activities, &point.settlement))
-        }
-        AnalysisSnapshot::Universe(snapshot) => {
-            let result = snapshot.solve().map_err(|e| e.to_string())?;
-            if let SolveStatus::NotSolved { description, .. } = &result.status {
-                return Err(description.clone());
-            }
-            let point = snapshot.delivery(&result)?;
-            Ok(inspect(&point.activities, &point.settlement))
-        }
+        .solve_snapshot_inputs(doc.id(), doc.scope())
+        .map_err(|e| e.to_string())?;
+    let result = snapshot.solve().map_err(|e| e.to_string())?;
+    if let SolveStatus::NotSolved { description, .. } = &result.status {
+        return Err(description.clone());
     }
+    let point = snapshot.delivery(&result)?;
+    Ok(inspect(&point.activities, &point.settlement))
 }
 
 fn split<'a, K: FlowKey>(

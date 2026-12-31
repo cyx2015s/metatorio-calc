@@ -58,6 +58,7 @@ impl<'a> TableRead<'a> {
                 let key = part::<Resource>(w, e);
                 SiteRow {
                     location: key.location.clone(),
+                    dimensions: key.dimensions.clone(),
                     row: FlowTarget {
                         id: *part(w, e),
                         flow: key.flow.clone(),
@@ -75,6 +76,7 @@ impl<'a> TableRead<'a> {
                 let key = part::<Resource>(w, e);
                 SiteRow {
                     location: key.location.clone(),
+                    dimensions: key.dimensions.clone(),
                     row: ExternalInput {
                         id: *part(w, e),
                         flow: key.flow.clone(),
@@ -96,6 +98,7 @@ impl<'a> TableRead<'a> {
                         let key = part::<Resource>(w, e);
                         SiteRow {
                             location: key.location.clone(),
+                            dimensions: key.dimensions.clone(),
                             row: TargetTerm {
                                 id: *part(w, e),
                                 flow: key.flow.clone(),
@@ -111,6 +114,7 @@ impl<'a> TableRead<'a> {
     fn editor(&self) -> ProductionTable {
         let (w, id) = (self.world, self.owner);
         let c = part::<rows::Constraints>(w, id);
+        let settings = part::<crate::FactoryEnvironment>(w, id);
         ProductionTable {
             id: *part(w, id),
             name: part::<Title>(w, id).0.clone(),
@@ -118,7 +122,9 @@ impl<'a> TableRead<'a> {
                 .overrides(w, id)
                 .expect("committed settings"),
             inspection_settings: InspectionSettings::read(w, id),
-            settings: w.get(id).cloned(),
+            settings: settings.clone(),
+            default_location: settings.default_location(),
+            discover_sites: c.discover_sites,
             strict_source: c.strict_source,
             strict_sink: c.strict_sink,
             budgets: c.budgets.clone(),
@@ -152,7 +158,7 @@ impl DocumentWorld {
         let table = |id| TableRead::full(w, id);
         let projects = nodes::<ProjectId>(w, self.root)
             .map(|id| {
-                let scopes = nodes::<AnalysisScope>(w, id)
+                let scopes = nodes::<FactoryId>(w, id)
                     .map(table)
                     .map(|t| t.editor())
                     .collect();

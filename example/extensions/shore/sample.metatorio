@@ -1,20 +1,20 @@
 {
-  "schema_version": {"game": "factorio", "requires": []},
+  "schema_version": {"game": "factorio", "requires": ["ordered-scopes", "unified-factories", "prototype-milestones"]},
   "projects": [{
     "id": 1,
     "name": "沿岸渔场",
     "settings": {
       "solver": "highs",
-      "milestones": [{"node":{"Entity":"shore-basket"},"unlocked":true}]
+      "milestones": [{"node":{"Prototype":{"group":"entity","name":"shore-basket"}},"unlocked":true}]
     },
     "planning": {"ignore_surface_conditions":false,"preserve_existing_mechanics":false},
-    "factories": [{
+    "scopes": [{
       "id": 2,
       "name": "浅水养殖",
       "settings": {"planet":"nauvis"},
       "strict_source": true,
       "strict_sink": true,
-      "targets": [{"id":3,"flow":{"Item":{"id":"raw-fish","quality":"normal"}},"amount":6}]
+      "targets": [{"id":3,"flow":{"flow":{"Item":{"id":"raw-fish","quality":"normal"}}},"amount":6}]
     }]
   }]
 }

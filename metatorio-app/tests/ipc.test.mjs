@@ -4,7 +4,7 @@ import { webcrypto } from 'node:crypto';
 import { mockIPC, clearMocks } from '@tauri-apps/api/mocks';
 import { emit } from '@tauri-apps/api/event';
 import * as client from '../src/lib/runtime/client.ts';
-import { scopeMessage, scopeResource } from '../src/lib/runtime/scope.ts';
+import { scopeMessage } from '../src/lib/runtime/scope.ts';
 import { compactNumber } from '../src/lib/format.ts';
 import { formatStat } from '../src/lib/ui/hover-model.ts';
 
@@ -18,9 +18,9 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
   assert.deepEqual(await client.prototypeDetail('ctx', 'item', 'iron-plate', 'detail-plugin'),
     ['prototype_detail', { contextId: 'ctx', kind: 'item', name: 'iron-plate', provider: 'detail-plugin' }]);
   const pin = { session: 'app', context_id: 'ctx', stamp: { installation: 8, locale: 17 } };
-  assert.deepEqual(await client.suggest(pin, flow, 'recipe-plugin', 'rare', 40),
-    ['suggest', { pin, flow, provider: 'recipe-plugin', search: 'rare', offset: 40 }]);
-  const request = {session: 'app', revision: 7, project: 1, scope: {factory: 2}, context_generation: 19};
+  assert.deepEqual(await client.suggest(pin, {flow, location:null}, 'recipe-plugin', 'rare', 40),
+    ['suggest', { pin, resource:{flow, location:null}, provider: 'recipe-plugin', search: 'rare', offset: 40 }]);
+  const request = {session: 'app', revision: 7, project: 1, scope: 2, context_generation: 19};
   assert.deepEqual(await client.mechanicOptions(request, 12, {'beacon-module': {beacon: 3}}),
     ['mechanic_options', {request, mechanic: 12, field: {'beacon-module': {beacon: 3}}}]);
   assert.deepEqual(await client.loadGameContext('factorio.exe'),
@@ -30,13 +30,13 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
   assert.deepEqual(JSON.parse(JSON.stringify(await client.dispatch(message))), ['dispatch', {message}]);
   assert.deepEqual(await client.dispatch(message, null, null), ['dispatch', { message, expected: null, runId:null }]);
   const expected = { session: 'browser', project: 1, revision: 12, context_generation: 9 };
-  const owner = {project:1, target:{factory:2}};
-  const prices = [{resource:scopeResource(owner, 'Electricity'), penalty:0}, {resource:scopeResource(owner, flow), penalty:4.5}];
+  const owner = {project:1, target:2};
+  const prices = [{resource:{flow:'Electricity',location:null}, penalty:0}, {resource:{flow,location:null}, penalty:4.5}];
   const edit = scopeMessage(owner, {'external-input':{'set-prices':{prices}}});
   assert.deepEqual(await client.dispatch(edit, expected, null), ['dispatch', { message: edit, expected, runId:null }]);
   const plan = scopeMessage(owner, {solve:'auto-plan'});
   assert.deepEqual(await client.dispatch(plan, expected, 'local'), ['dispatch', {message:plan, expected, runId:'local'}]);
-  const universe = {...request, scope:{universe: 3}};
+  const universe = {...request, scope:3};
   assert.deepEqual(await client.mechanicOptions(universe, 19, {prototype:'machine'}),
     ['mechanic_options', {request: universe, mechanic: 19, field: {prototype:'machine'}}]);
   const template = {kind:'plant'}, location = {kind:'planet',name:'nauvis'};
@@ -60,7 +60,7 @@ test('generated dispatch preserves both nulls when clearing the project quality 
 test('a local edit trial sends the exact guarded command and propagates stale rejection', async () => {
   const calls = [];
   const expected = {session:'browser', project:1, revision:12, context_generation:9};
-  const message = {scope:'edit', action:{project:1, target:{universe:2}, action:{
+  const message = {scope:'edit', action:{project:1, target:12, action:{
     mechanic:{mechanic:7, action:{select:{role:'resource',value:'petroleum'}}},
   }}};
   const effect = {machine:{id:'pumpjack', quality:'rare'}, removed_modules:2,
@@ -85,10 +85,10 @@ test('string and structured command errors still reject without result wrapping'
 test('typed event subscriptions retain payloads and support unlisten', async () => {
   mockIPC(() => {}, { shouldMockEvents: true });
   const cases = [
-    ['auto-plan-progress', client.onAutoPlanProgress, { session: 's', project: 1, target: {factory: 2}, run_id: 3, running: true, stage: 'solving', variables: 10, constraints: 4 }],
-    ...[{factory:2},{universe:2}].map(scope=>['solve-result', client.onSolveResult, {session:'s',scope,project:1,revision:3,
+    ['auto-plan-progress', client.onAutoPlanProgress, { session: 's', project: 1, target: 2, run_id: 3, running: true, stage: 'solving', variables: 10, constraints: 4 }],
+    ...[2,12].map(scope=>['solve-result', client.onSolveResult, {session:'s',scope,project:1,revision:3,
       status: {status: 'solved', cost: 4, mechanics: [], flows: [] }, report: {} }]),
-    ...[{factory:2},{universe:2}].map(target=>['solve-error', client.onSolveError, {session:'s',project:1,target,revision:3,
+    ...[2,12].map(target=>['solve-error', client.onSolveError, {session:'s',project:1,target,revision:3,
       diagnostic:{code:'solver',message:'failure',no_provider:[],no_consumer:[],flows:[]}}]),
     ['command-error', client.onCommandError, ['failure', { code: 'invalid', message: 'failure' }]],
     ['document-changed', client.onDocumentChanged, 42],

@@ -38,7 +38,7 @@ impl ReadSnapshot {
     pub(crate) fn plan_scope(
         &self,
         project: ProjectId,
-        scope: AnalysisScope,
+        scope: FactoryId,
         store: &PrototypeStore,
         captured: &crate::ResolvedSettings,
     ) -> Option<ReadScope<'_>> {
@@ -54,7 +54,7 @@ impl ReadSnapshot {
     pub(crate) fn inspections_match(
         &self,
         project: ProjectId,
-        scope: AnalysisScope,
+        scope: FactoryId,
         captured: &crate::LocalSettings,
     ) -> bool {
         self.0
@@ -71,44 +71,69 @@ impl ReadSnapshot {
 impl<'a> ReadScope<'a> {
     /// Extract a single committed row when an API needs the owned domain
     /// type rather than the borrowed component roles in ReadScope::row.
-    pub fn factory_entry(self, index: usize) -> Option<MechanicEntry> {
-        self.factory_environment()?;
-        Some(MechanicEntry::read(self.w, *self.rows.get(index)?))
-    }
-
-    /// Read only the location and flow columns. Disabled rows still
-    /// establish locations, as for a full solve. Keep budget-only sites
-    /// separate until the worker has computed this scope's reachability.
-    pub fn universe_sites(self) -> Option<crate::universe::SourceSites> {
-        self.key().universe()?;
-        let place = self.w.reader::<Location>();
-        let platform = self.w.reader::<mechanism::CargoPlatform>();
-        let locations = self
-            .rows
-            .iter()
-            .flat_map(|&e| {
-                std::iter::once(place(e).expect("committed location"))
-                    .chain(platform(e).map(|p| &p.0))
-            })
-            .chain(
-                flows::balance_keys(self.w, self.id)
-                    .map(|r| r.location.as_ref().expect("located resource")),
-            );
-        Some(crate::universe::SourceSites::collect(
-            locations,
-            self.budgets().iter().map(|b| &b.metric),
-        ))
-    }
-
-    pub fn universe_entry(self, index: usize) -> Option<crate::UniverseMechanicEntry> {
-        self.key().universe()?;
-        Some(crate::UniverseMechanicEntry::read(
+    pub fn factory_entry(self, index: usize) -> Option<crate::document::ProductionEntry> {
+        Some(crate::document::ProductionEntry::read(
             self.w,
             *self.rows.get(index)?,
         ))
     }
 
-    pub fn factory_environment(self) -> Option<&'a crate::FactoryEnvironment> {
-        self.w.get(self.id)
+    pub(in crate::state::world) fn processes<'s>(
+        self,
+        store: &'s PrototypeStore,
+    ) -> impl Iterator<Item = (Entity, &'s metatorio_core::process::FrozenProcess)> {
+        let process = self.w.reader::<mechanism::Process>();
+        let modes = metatorio_core::Processes::active(store);
+        self.rows
+            .iter()
+            .filter_map(move |&e| Some((e, modes.by_key(process(e)?.value())?)))
+    }
+
+    /// A disabled device still mentions its warehouses. The picker reads
+    /// every endpoint; the compact numerical frame only needs the ones it
+    /// would lose along with disabled configurations.
+    pub(super) fn row_sites<'s>(
+        self,
+        store: &'s PrototypeStore,
+        include: impl Fn(Entity) -> bool + 's,
+    ) -> impl Iterator<Item = &'s Location> + 's
+    where
+        'a: 's,
+    {
+        let world: &'s World = self.w;
+        let place = world.reader::<Location>();
+        let platform = world.reader::<mechanism::CargoPlatform>();
+        let process = world.reader::<mechanism::Process>();
+        let modes = metatorio_core::Processes::active(store);
+        self.rows
+            .iter()
+            .copied()
+            .filter(move |&id| include(id))
+            .flat_map(move |id| {
+                let ports = process(id)
+                    .and_then(|p| modes.by_key(p.value()))
+                    .into_iter()
+                    .flat_map(|mode| mode.addressed_ports())
+                    .filter_map(|(resource, ..)| resource.location.as_ref());
+                place(id)
+                    .into_iter()
+                    .chain(platform(id).map(|p| &p.0))
+                    .chain(ports)
+            })
+    }
+
+    pub fn source_sites(self, store: &PrototypeStore) -> crate::universe::SourceSites {
+        let locations = self
+            .row_sites(store, |_| true)
+            .chain(self.balance_keys().filter_map(|r| r.location.as_ref()));
+        crate::universe::SourceSites::collect(
+            self.factory_environment(),
+            locations,
+            self.budgets().iter().map(|b| &b.metric),
+        )
+    }
+
+    pub fn factory_environment(self) -> &'a crate::FactoryEnvironment {
+        part(self.w, self.id)
     }
 }

@@ -1,13 +1,18 @@
 //! A zero-load machine can introduce the only legal outlet for a category
 //! balance. Its conversion remains necessary even if no burner is operating.
 use super::*;
-use metatorio_core::{LocalLocatedMechanic, LocatedMechanic};
-use metatorio_runtime::{
-    CleanupAction, CommandEffect, RuntimeCommand, SolveResult, UniverseMechanicEntry,
-};
+use metatorio_core::Resource;
+use metatorio_runtime::ExternalInput;
+use metatorio_runtime::FactoryDocument;
+use metatorio_runtime::FactoryId;
+use metatorio_runtime::FlowTarget;
+use metatorio_runtime::ProductionEntry;
+use metatorio_runtime::analysis::PlanColumn;
+
+use metatorio_runtime::{CleanupAction, CommandEffect, RuntimeCommand, SolveResult};
 
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 const STANDBY: &str = "without-ash-slot";
 
 fn installation(multiplier: f64, product: f64) -> Runtime {
@@ -36,7 +41,7 @@ fn configured(multiplier: f64, product: f64, cleanup: bool) -> Runtime {
     ] {
         f.targets.push(FlowTarget {
             id: TargetId(id),
-            flow,
+            flow: flow.into(),
             amount,
         });
     }
@@ -45,6 +50,7 @@ fn configured(multiplier: f64, product: f64, cleanup: bool) -> Runtime {
     let soil = |location| {
         cap(
             Indicator::Supply(Resource {
+                dimensions: Default::default(),
                 flow: item("soil"),
                 location,
             }),
@@ -56,45 +62,52 @@ fn configured(multiplier: f64, product: f64, cleanup: bool) -> Runtime {
         f.budgets.clear();
         let mut spare = f.mechanics[0].clone();
         spare.id = MechanicId(27);
-        assert_eq!(spare.mechanic.kind(), MechanicKind::Recipe);
-        *spare.mechanic.components_mut().machine.unwrap() = STANDBY.into();
+        assert_eq!(spare.mechanic.local().unwrap().kind, MechanicKind::Recipe);
+        *spare
+            .mechanic
+            .activity_mut()
+            .unwrap()
+            .components_mut()
+            .machine
+            .unwrap() = STANDBY.into();
         f.mechanics.push(spare);
     } else {
         f.budgets = vec![soil(None)];
     }
     let site = Location::planet("nauvis");
-    let at = |flow: &DualVar| LocatedDualVar::new(site.clone(), flow.clone());
-    let u = UniverseDocument {
+    let at = |flow: &DualVar| Resource::new(site.clone(), flow.clone());
+    let u = FactoryDocument {
+        discover_sites: true,
         id: U,
         strict_source: true,
         targets: f
             .targets
             .iter()
-            .map(|r| LocatedTarget {
+            .map(|r| FlowTarget {
                 id: TargetId(r.id.0 + 100),
-                flow: at(&r.flow),
+                flow: at(&r.flow.flow).into(),
                 amount: r.amount,
             })
             .collect(),
         external_inputs: f
             .external_inputs
             .iter()
-            .map(|r| LocatedExternalInput {
+            .map(|r| ExternalInput {
                 id: ExternalInputId(r.id.0 + 100),
-                flow: at(&r.flow),
+                flow: at(&r.flow.flow).into(),
                 penalty: r.penalty,
             })
             .collect(),
         mechanics: f
             .mechanics
             .iter()
-            .map(|r| UniverseMechanicEntry {
+            .map(|r| ProductionEntry {
                 id: MechanicId(r.id.0 + 100),
                 enabled: true,
-                mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                    location: site.clone(),
-                    mechanic: r.mechanic.clone(),
-                }),
+                mechanic: PlanColumn::placed(
+                    r.mechanic.activity().unwrap().clone(),
+                    Some(site.clone()),
+                ),
             })
             .collect(),
         budgets: if cleanup {
@@ -105,7 +118,7 @@ fn configured(multiplier: f64, product: f64, cleanup: bool) -> Runtime {
         ..Default::default()
     };
     let mut p = ProjectDocument {
-        scopes: vec![f.into(), u.into()],
+        scopes: vec![f, u],
         id: P,
         context_id: Some("py".into()),
         ..Default::default()
@@ -124,11 +137,8 @@ fn configured(multiplier: f64, product: f64, cleanup: bool) -> Runtime {
     rt
 }
 
-fn standby(rt: &Runtime, scope: AnalysisScope) -> MechanicId {
-    let expected_site = match scope {
-        AnalysisScope::Factory(_) => None,
-        AnalysisScope::Universe(_) => Some(Location::planet("nauvis")),
-    };
+fn standby(rt: &Runtime, scope: FactoryId) -> MechanicId {
+    let expected_site = (scope == U).then(|| Location::planet("nauvis"));
     rt.state()
         .read_scope(P, scope)
         .unwrap()
@@ -176,7 +186,7 @@ fn verify_written(rt: &Runtime, result: &SolveResult, product: f64, multiplier: 
     };
     let id = standby(rt, result.scope);
     let row = mechanics.iter().find(|r| r.mechanic == id).unwrap();
-    let home = result.scope.universe().map(|_| Location::planet("nauvis"));
+    let home = Some(Location::planet("nauvis"));
     assert_eq!(row.location, home);
     verify(
         product,
@@ -192,12 +202,7 @@ fn verify_written(rt: &Runtime, result: &SolveResult, product: f64, multiplier: 
 
 #[test]
 fn a_standby_converter_survives_planning_in_both_modes_and_scopes() {
-    for (scope, multiplier, product) in [
-        (AnalysisScope::Factory(F), 3.5, 1.),
-        (AnalysisScope::Factory(F), 1., 0.),
-        (AnalysisScope::Universe(U), 3.5, 0.),
-        (AnalysisScope::Universe(U), 1., 1.),
-    ] {
+    for (scope, multiplier, product) in [(F, 3.5, 1.), (F, 1., 0.), (U, 3.5, 0.), (U, 1., 1.)] {
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = installation(multiplier, product);
             mode.install(&mut rt);
@@ -215,7 +220,7 @@ fn a_standby_converter_survives_planning_in_both_modes_and_scopes() {
 
 fn check_command(
     rt: &Runtime,
-    target: AnalysisScope,
+    target: FactoryId,
     effect: CommandEffect,
     multiplier: f64,
     product: f64,
@@ -231,7 +236,7 @@ fn check_command(
 
 #[test]
 fn candidate_frontier_exposes_the_outlet_and_its_point_replays() {
-    for target in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+    for target in [F, U] {
         for multiplier in [1., 3.5] {
             let mut rt = installation(multiplier, 1.);
             let run = rt
@@ -264,13 +269,7 @@ fn candidate_frontier_exposes_the_outlet_and_its_point_replays() {
                 .iter()
                 .find(|r| r.amount == 0.)
                 .expect("the supported point must include its zero-load outlet");
-            assert_eq!(
-                idle.column.location(),
-                target
-                    .requires_location()
-                    .then(|| Location::planet("nauvis"))
-                    .as_ref()
-            );
+            assert_eq!(idle.column.location(), Some(&Location::planet("nauvis")));
             let row = idle.column.local().unwrap();
             assert!(row.recipe.is_some());
             assert_eq!(row.machine.unwrap().id, STANDBY);
@@ -285,7 +284,7 @@ fn candidate_frontier_exposes_the_outlet_and_its_point_replays() {
 
 #[test]
 fn cleanup_without_budgets_removes_only_the_redundant_idle_row() {
-    for target in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+    for target in [F, U] {
         for multiplier in [1., 3.5] {
             let mut rt = configured(multiplier, 0., true);
             let spare_id = standby(&rt, target);

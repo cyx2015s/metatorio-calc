@@ -477,6 +477,8 @@ pub struct CatalogIndex {
     /// 包含分组、燃料/插件/配方/资源类别、表面属性等辅助原型，严格保留所属命名空间。
     pub names: std::collections::BTreeMap<String, String>,
     pub entries: Vec<IndexEntry>,
+    pub logistics_sites: Vec<metatorio_core::ResourceId>,
+    pub dimensions: Vec<metatorio_core::dimensions::DimensionValue>,
 }
 
 /// Physical identity of a desktop catalog. An installation may acquire a
@@ -3269,7 +3271,7 @@ mod tests {
         ApplicationAction, MechanicAction, NewMechanic, ProjectAction, SettingAction,
     };
     use metatorio_runtime::settings::fields;
-    use metatorio_runtime::{AppDocument, SolveStatus, analysis::AnalysisScope};
+    use metatorio_runtime::{AppDocument, SolveStatus};
 
     use super::*;
 
@@ -3459,7 +3461,7 @@ mod tests {
 
     async fn check_quality_limit() {
         let project = ProjectId(1);
-        let scope = Some(AnalysisScope::Factory(FactoryId(2)));
+        let scope = Some(FactoryId(2));
         let doc = || {
             AppDocument::from_projects(serde_json::from_value(serde_json::json!([{
                 "id":1,"context_id":"game","settings":{"all_accessible":true},"scopes":[{"factory":{"id":2}}]
@@ -3660,11 +3662,11 @@ mod tests {
 
     #[test]
     fn planning_report_can_cross_metadata_but_not_another_context_or_preference_aba() {
-        use metatorio_runtime::{FactoryDocument, ProjectDocument, UniverseDocument, UniverseId};
+        use metatorio_runtime::{FactoryDocument, ProjectDocument};
 
         let project = ProjectId(1);
         let factory = FactoryId(2);
-        let universe = UniverseId(3);
+        let universe = FactoryId(3);
         let runtime = Runtime::from_document(AppDocument {
             projects: vec![ProjectDocument {
                 id: project,
@@ -3674,7 +3676,7 @@ mod tests {
                         ..Default::default()
                     }
                     .into(),
-                    UniverseDocument {
+                    FactoryDocument {
                         id: universe,
                         ..Default::default()
                     }
@@ -3692,10 +3694,7 @@ mod tests {
         };
         let edit = |message| state.runtime.lock().unwrap().dispatch(message).unwrap();
         let accepts = |revision, context, expected| {
-            for scope in [
-                AnalysisScope::Factory(factory),
-                AnalysisScope::Universe(universe),
-            ] {
+            for scope in [factory, universe] {
                 let runtime = state.runtime.lock().unwrap();
                 let solved = SolveOrigin {
                     revision,
@@ -3833,12 +3832,12 @@ mod tests {
                         strict_source: true,
                         targets: vec![FlowTarget {
                             id: TargetId(3),
-                            flow: ore.clone(),
+                            flow: ore.clone().into(),
                             amount: 2.,
                         }],
                         external_inputs: vec![ExternalInput {
                             id: ExternalInputId(4),
-                            flow: ore,
+                            flow: ore.into(),
                             penalty: 3.,
                         }],
                         ..Default::default()
@@ -3880,12 +3879,10 @@ mod tests {
     #[cfg(any(feature = "highs", feature = "microlp"))]
     #[test]
     fn cleanup_witnesses_are_bound_to_the_scope_and_catalog_of_the_write() {
-        use metatorio_runtime::{
-            FactoryDocument, ProjectDocument, UniverseDocument, UniverseId, analysis::AnalysisScope,
-        };
+        use metatorio_runtime::{FactoryDocument, ProjectDocument};
         let project = ProjectId(1);
         let factory = FactoryId(2);
-        let universe = UniverseId(3);
+        let universe = FactoryId(3);
         let mut runtime = Runtime::from_document(AppDocument {
             projects: vec![ProjectDocument {
                 id: project,
@@ -3896,7 +3893,7 @@ mod tests {
                         ..Default::default()
                     }
                     .into(),
-                    UniverseDocument {
+                    FactoryDocument {
                         id: universe,
                         ..Default::default()
                     }
@@ -3924,10 +3921,7 @@ mod tests {
         let replacement = runtime.state().clone();
         runtime.replace_workspace(replacement).unwrap();
         let fresh = SolveOrigin::capture(&runtime, project);
-        for scope in [
-            AnalysisScope::Factory(factory),
-            AnalysisScope::Universe(universe),
-        ] {
+        for scope in [factory, universe] {
             let mut solution = runtime.solve(project, scope).unwrap();
             let newer_edit = SolveOrigin {
                 revision: fresh.revision + 1,
@@ -3941,10 +3935,7 @@ mod tests {
                 );
                 assert_eq!(solution.report.conversion_witnesses, None);
             }
-            let sibling = match scope {
-                AnalysisScope::Factory(_) => AnalysisScope::Factory(FactoryId(4)),
-                AnalysisScope::Universe(_) => AnalysisScope::Universe(UniverseId(4)),
-            };
+            let sibling = FactoryId(4);
             assert!(
                 production::Publication::Cleanup(fresh, 7)
                     .attach((project, sibling), fresh, &mut solution)
@@ -3964,9 +3955,7 @@ mod tests {
     #[tokio::test]
     async fn factory_analysis_previews_are_read_only_cancelable_and_single_use() {
         use metatorio_core::{DualVar, IdWithQuality};
-        use metatorio_runtime::analysis::{
-            AnalysisQuery, AnalysisRequest, AnalysisScope, Indicator,
-        };
+        use metatorio_runtime::analysis::{AnalysisQuery, AnalysisRequest, Indicator};
         use metatorio_runtime::{
             ExternalInput, ExternalInputId, FactoryDocument, FlowTarget, ProjectDocument, TargetId,
         };
@@ -3986,12 +3975,12 @@ mod tests {
                         strict_source: true,
                         targets: vec![FlowTarget {
                             id: TargetId(3),
-                            flow: flow.clone(),
+                            flow: flow.clone().into(),
                             amount: 1.,
                         }],
                         external_inputs: vec![ExternalInput {
                             id: ExternalInputId(4),
-                            flow,
+                            flow: flow.into(),
                             penalty: 1.,
                         }],
                         ..Default::default()
@@ -4011,7 +4000,7 @@ mod tests {
         *state.runtime.lock().unwrap() = runtime;
         let request = AnalysisRequest {
             project,
-            scope: AnalysisScope::Factory(factory),
+            scope: factory,
             candidates: false,
             query: AnalysisQuery::Frontier {
                 x: Indicator::Cost,
@@ -4063,7 +4052,7 @@ mod tests {
         assert!(inspect_frontier(state, "old", &old, 0).is_err());
         assert!(
             frame()
-                .scope(project, AnalysisScope::Factory(factory))
+                .scope(project, factory)
                 .unwrap()
                 .budgets()
                 .is_empty()
@@ -4095,11 +4084,7 @@ mod tests {
         );
         assert!(inspect_frontier(state, "chosen", &chosen, 0).is_err());
         assert_eq!(
-            frame()
-                .scope(project, AnalysisScope::Factory(factory))
-                .unwrap()
-                .budgets()[0]
-                .max,
+            frame().scope(project, factory).unwrap().budgets()[0].max,
             Some(1.)
         );
         // Another open editor was still showing an empty budget list when
@@ -4117,12 +4102,12 @@ mod tests {
 
     #[test]
     fn universe_preview_publishes_only_live_completed_local_accessibility() {
-        use metatorio_runtime::UniverseId;
+        use metatorio_runtime::FactoryId;
         use serde_json::json;
         use std::future::Future;
 
         let project = ProjectId(1);
-        let universe = UniverseId(2);
+        let universe = FactoryId(2);
         let host = memory(AppState::default());
         let projects = serde_json::from_value(json!([{
             "id":1,"context_id":"demo","scopes":[{"universe":{"id":2,
@@ -4150,7 +4135,7 @@ mod tests {
                 .runtime
                 .lock()
                 .unwrap()
-                .universe_task(project, universe)
+                .factory_task(project, universe)
                 .unwrap();
             task.resolve().unwrap()
         };
@@ -4617,12 +4602,8 @@ mod tests {
                         action: SettingAction::replace::<fields::AllAccessible>(true),
                     })
                     .unwrap();
-                let universe=runtime.dispatch(serde_json::from_value(serde_json::json!({"scope":"project","action":{"project":project,"action":{"add-universe":{"name":"test"}}}})).unwrap()).unwrap().created.single_universe().unwrap();
-                let target = if universe_mode {
-                    AnalysisScope::Universe(universe)
-                } else {
-                    AnalysisScope::Factory(factory)
-                };
+                let universe=runtime.dispatch(serde_json::from_value(serde_json::json!({"scope":"project","action":{"project":project,"action":{"add-factory":{"name":"test"}}}})).unwrap()).unwrap().created.single_factory().unwrap();
+                let target = if universe_mode { universe } else { factory };
                 let location = universe_mode.then(|| metatorio_core::Location::planet("nauvis"));
                 let mechanic = runtime
                     .dispatch(AppMessage::edit(
@@ -4836,7 +4817,7 @@ mod tests {
             .unwrap();
         let mechanic = runtime
             .state()
-            .read_scope(project, AnalysisScope::Factory(factory))
+            .read_scope(project, factory)
             .unwrap()
             .row_id(0)
             .unwrap();
@@ -4863,7 +4844,7 @@ mod tests {
         let flow = mechanic_flow_from_snapshot(&snapshot, mechanic).expect("机制流");
         let amount = |id: &str| {
             flow.iter()
-                .find(|(flow, _)| *flow == DualVar::item(IdWithQuality::new(id, "normal")))
+                .find(|(flow, _)| flow.flow == DualVar::item(IdWithQuality::new(id, "normal")))
                 .map(|(_, amount)| *amount)
         };
         let iron = amount("iron-plate").expect("消耗铁板");
@@ -5705,7 +5686,7 @@ mod tests {
             serde_json::to_value(&commands).unwrap(),
             serde_json::json!([
                 serde_json::json!({"save-project":{"project":1}}),
-                serde_json::json!({"recompute":{"project":1,"target":{"factory":2}}}),
+                serde_json::json!({"recompute":{"project":1,"target":2}}),
             ]),
             "失败与成功命令均按原顺序保留"
         );
@@ -5713,7 +5694,7 @@ mod tests {
         let mut sibling = solve;
         let primary = RuntimeCommand::Recompute {
             project: ProjectId(1),
-            target: metatorio_runtime::UniverseId(2).into(),
+            target: FactoryId(3),
         };
         let reply = run_commands(&[primary.clone(), commands[1].clone()], |command| {
             std::future::ready(if command == &primary {
@@ -5729,7 +5710,7 @@ mod tests {
         assert!(sibling.is_none(), "the sibling still runs and can publish");
         assert!(
             reply.solve.is_none(),
-            "same numerical ID is not the primary scope"
+            "the sibling cannot answer for the primary table"
         );
         assert_eq!(reply.errors, ["failed to read universe"]);
     }
@@ -5764,7 +5745,7 @@ mod tests {
             },
             RuntimeCommand::AutoPlan {
                 project,
-                target: metatorio_runtime::UniverseId(2).into(),
+                target: metatorio_runtime::FactoryId(3).into(),
             },
         ] {
             let runtime = Runtime::from_document(AppDocument::from_projects(
@@ -5773,7 +5754,7 @@ mod tests {
                     "scopes":[{"factory":{"id":2,"mechanics":[
                         {"id":7,"enabled":false,"mechanic":{"type":"recipe"}}
                     ]}},
-                    {"universe":{"id":2}}]
+                    {"universe":{"id":3}}]
                 }]))
                 .unwrap(),
             ))
@@ -5839,7 +5820,7 @@ mod tests {
     async fn a_delayed_failure_or_cancel_cannot_end_a_replacement_poll() {
         let mut runtime = Runtime::from_document(AppDocument::from_projects(
             serde_json::from_value(serde_json::json!([{
-                "id":1, "context_id":"game", "scopes":[{"factory":{"id":2}},{"universe":{"id":2}}]
+                "id":1, "context_id":"game", "scopes":[{"factory":{"id":2}},{"universe":{"id":3}}]
             }]))
             .unwrap(),
         ))
@@ -5867,7 +5848,7 @@ mod tests {
         }
         let abandoned = queue();
         let current = queue();
-        let universe = metatorio_runtime::UniverseId(f.0).into();
+        let universe = FactoryId(3);
         let guard = host.state.runtime.lock().unwrap().edit_guard(p).unwrap();
         let other = queued_auto_plan(host.clone(), universe, guard);
         // Drive the old, now stale request to completion after the new one
@@ -5990,7 +5971,7 @@ mod tests {
                 .unwrap()
                 .context_generation(project)
         );
-        assert_eq!(payload["target"]["factory"], factory.0);
+        assert_eq!(payload["target"], factory.0);
         assert_eq!(
             serde_json::from_value::<metatorio_runtime::Diagnostic>(payload["diagnostic"].clone())
                 .unwrap(),

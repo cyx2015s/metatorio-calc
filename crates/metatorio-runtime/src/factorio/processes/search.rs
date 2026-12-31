@@ -6,7 +6,8 @@ use crate::{
     suggestion::Suggestion,
 };
 use metatorio_core::{
-    Fuel, IdWithQuality, ProcessKey, Processes, dual_var::role, process::FrozenProcess,
+    Fuel, IdWithQuality, Location, ProcessKey, Processes, ResourceId, dual_var::role,
+    process::FrozenProcess,
 };
 use metatorio_data::locale::{self as rich_text, normalize_for_match};
 use std::collections::HashMap;
@@ -51,6 +52,19 @@ impl<'s> Term<'s> {
         hit
     }
 
+    fn contract(&self, id: &ResourceId) -> bool {
+        self.text(id.namespace()) || self.text(id.id())
+    }
+
+    fn site(&mut self, labels: &HashMap<String, String>, site: &'s Location) -> bool {
+        site.custom_id().is_some_and(|id| self.contract(id))
+            || site.site().is_some_and(|name| self.text(name))
+            || site
+                .environment()
+                .0
+                .is_some_and(|name| self.reference(labels, "space-location", name))
+    }
+
     fn point(
         &mut self,
         labels: &HashMap<String, String>,
@@ -80,6 +94,19 @@ impl<'s> Term<'s> {
             || mode
                 .required_technology()
                 .is_some_and(|v| self.reference(labels, "technology", v))
+            || mode
+                .required_site()
+                .is_some_and(|site| self.site(labels, site))
+            || mode.addressed_ports().iter().any(|(resource, ..)| {
+                resource
+                    .location
+                    .as_ref()
+                    .is_some_and(|site| self.site(labels, site))
+                    || resource
+                        .dimensions
+                        .iter()
+                        .any(|v| self.contract(&v.axis) || self.text(&v.member))
+            })
             || mode.facets().any(|f| {
                 [&f.key, &f.value, &f.label, &f.text]
                     .into_iter()
@@ -94,9 +121,7 @@ impl<'s> Term<'s> {
                     || port
                         .get::<role::Pollution>()
                         .is_some_and(|p| self.reference(labels, "airborne-pollutant", &p.name))
-                    || port
-                        .resource_id()
-                        .is_some_and(|id| self.text(id.namespace()) || self.text(id.id()))
+                    || port.resource_id().is_some_and(|id| self.contract(id))
             })
     }
 }

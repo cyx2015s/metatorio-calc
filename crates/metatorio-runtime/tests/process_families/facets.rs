@@ -112,7 +112,8 @@ fn compiled_modes_and_typed_choices_share_identity_physics_and_effective_plans()
         check_replay(&rt);
     }
     let saved = serde_json::to_value(rt.document_for_save(P).unwrap()).unwrap();
-    check_saved_modes(&saved);
+    let reopened = reopen(saved, installed(Sorter::default(), 3), raw());
+    check_replay(&reopened);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
 

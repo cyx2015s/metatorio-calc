@@ -2,17 +2,15 @@
 //! prices are all zero. A site with generation does not get a net-power cap.
 #![cfg(feature = "highs")]
 
+use metatorio_core::Resource;
 #[path = "support/planner.rs"]
 mod planner;
 use ecs_app::App;
-use metatorio_core::{DualVar, LocatedDualVar, Location};
+use metatorio_core::{DualVar, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::analysis::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
-use metatorio_runtime::column_gen::{
-    Algorithm, Decision, Pricing, Round, solve_autoplan_column_gen,
-    solve_universe_autoplan_column_gen,
-};
+use metatorio_runtime::column_gen::{Algorithm, Decision, Pricing, Round};
 use metatorio_runtime::solve::PlanMethod;
 use metatorio_runtime::*;
 use metatorio_solver::matrix::Phase;
@@ -22,7 +20,7 @@ use std::sync::Arc;
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 
 fn cap(max: f64, penalty: Option<f64>) -> Budget {
     Budget {
@@ -62,7 +60,7 @@ fn inputs(mut budget: Budget, drain: &str, surplus: bool) -> (serde_json::Value,
     } else {
         home.clone()
     };
-    let located = LocatedDualVar::new(site, order.clone());
+    let located = Resource::new(site, order.clone());
     let mut doc: AppDocument = serde_json::from_value(json!({
         "projects":[{"id":P,"context_id":"bench",
             "settings":{"all_accessible":true,"solver":LpSolver::Highs},
@@ -72,7 +70,7 @@ fn inputs(mut budget: Budget, drain: &str, surplus: bool) -> (serde_json::Value,
                 "external_inputs":[{"id":5,"flow":DualVar::electricity(),"penalty":0}]}],
             "universes":[{"id":U,"strict_source":true,"strict_sink":false,
                 "targets":[{"id":6,"flow":located,"amount":1}],
-                "external_inputs":[{"id":7,"flow":LocatedDualVar::new(home.clone(),DualVar::electricity()),"penalty":0}]}]
+                "external_inputs":[{"id":7,"flow":Resource::new(home.clone(),DualVar::electricity()),"penalty":0}]}]
         }]
     })).unwrap();
     let p = &mut doc.projects[0];
@@ -90,12 +88,12 @@ fn inputs(mut budget: Budget, drain: &str, surplus: bool) -> (serde_json::Value,
         let (local, universe) = crate::planner::paired(p);
         local.external_inputs.push(ExternalInput {
             id: ExternalInputId(8),
-            flow: order,
+            flow: order.into(),
             penalty: 0.,
         });
-        universe.external_inputs.push(LocatedExternalInput {
+        universe.external_inputs.push(ExternalInput {
             id: ExternalInputId(9),
-            flow: located,
+            flow: located.into(),
             penalty: 0.,
         });
     }
@@ -119,7 +117,7 @@ fn fixture(budget: Budget, drain: &str, surplus: bool) -> Runtime {
 struct Meter;
 impl Algorithm for Meter {
     fn price<'a>(&self, round: &'a Round<'_>) -> Result<Decision<'a>, String> {
-        let pi = |k| round.prices().get(&k).copied().unwrap_or_default();
+        let pi = |k| round.price(&k);
         let mut selected = Vec::new();
         for family in 0..round.family_count() {
             let mut predicted = None;
@@ -130,14 +128,14 @@ impl Algorithm for Meter {
                     let cost = round.cost_factor();
                     // A paired outlet and absorber have signed rates.
                     // No budget exposed to the replacement pricer.
-                    let emission = (pi(DualVar::pollution("mist".into()))
-                        - pi(DualVar::pollution("spores".into())))
+                    let emission = (pi(DualVar::pollution("mist".into())).output
+                        - pi(DualVar::pollution("spores".into())).input)
                         * (1. + eff.consumption)
                         * (1. + eff.pollution);
                     predicted = Some(
                         cost + proposal.budget_adjustment - emission
-                            + pi(DualVar::electricity()) * 1e6 * (1. + eff.consumption)
-                            - pi(DualVar::item("plate".into())) * (1. + eff.speed),
+                            + pi(DualVar::electricity()).input * 1e6 * (1. + eff.consumption)
+                            - pi(DualVar::item("plate".into())).output * (1. + eff.speed),
                     );
                     true
                 },
@@ -175,7 +173,7 @@ fn near(actual: f64, expected: f64) {
 fn compare(mut rt: Runtime, expected: f64, usage: f64, charge: f64, phase: Option<Phase>) {
     // Freeze both physical references before either planning action publishes.
     PlanMode::Physical.install(&mut rt);
-    let scopes = [F.into(), U.into()];
+    let scopes = [F, U];
     for scope in scopes {
         let (_, report) = rt
             .analysis_snapshot(P, scope)
@@ -196,7 +194,7 @@ fn compare(mut rt: Runtime, expected: f64, usage: f64, charge: f64, phase: Optio
         let plan = report.plan.unwrap();
         near(cost, expected);
         near(plan.objective, expected);
-        near(report.budgets[0].value / usage, 1.);
+        near(report.budgets[0].value, usage);
         near(report.budgets[0].charge, charge);
         let PlanMethod::ColumnGeneration {
             pricing,
@@ -320,6 +318,7 @@ fn linear(terms: impl IntoIterator<Item = (Measure, f64)>) -> Indicator {
         terms: terms
             .into_iter()
             .map(|(measure, factor)| LinearTerm {
+                dimensions: Default::default(),
                 location: None,
                 measure,
                 factor,
@@ -362,7 +361,7 @@ fn fuel_generation_does_not_cancel_local_electric_load() {
     let p = &mut doc.projects[0];
     let fuel = DualVar::item("fuel".into());
     let (local, universe) = crate::planner::paired(p);
-    local.external_inputs[0].flow = fuel.clone();
+    local.external_inputs[0].flow = fuel.clone().into();
     universe.external_inputs[0].flow.flow = fuel;
     // Generation matches demand in both plans. A net-grid cap would
     // incorrectly allow the cheap 1 MW press and one full generator.
@@ -392,19 +391,6 @@ fn a_signed_meter_can_mix_actual_draw_with_equipment_and_drains() {
     );
 }
 
-fn rejected_before_master(rt: &Runtime, expected: &str) {
-    let f = rt.solve_snapshot_inputs(P, F).unwrap();
-    let u = rt.universe_snapshot_inputs(P, U).unwrap();
-    for error in [
-        solve_autoplan_column_gen(&f, |_, _| panic!("unsupported model")).unwrap_err(),
-        solve_universe_autoplan_column_gen(&u, |_, _| panic!("unsupported model")).unwrap_err(),
-    ] {
-        let diagnostic = metatorio_runtime::Diagnostic::from(error);
-        assert!(diagnostic.message.contains(expected), "{diagnostic:?}");
-        assert!(diagnostic.no_provider.is_empty() && diagnostic.no_provider.is_empty());
-    }
-}
-
 #[test]
 fn a_mixed_indicator_must_not_silently_drop_a_non_electrical_rate() {
     let budget = Budget {
@@ -414,36 +400,21 @@ fn a_mixed_indicator_must_not_silently_drop_a_non_electrical_rate() {
         ]),
         ..cap(1.5, None)
     };
-    let mut rt = fixture(budget, "0W", false);
-    rejected_before_master(&rt, "自定义预算");
     // Ignoring the item term would wrongly admit the 1 MW bare press.
-    for result in [
-        rt.auto_plan(P, F).unwrap().into_result().report,
-        rt.auto_plan(P, U).unwrap().into_result().report,
-    ] {
-        near(result.budgets[0].value, 1.5);
-        let plan = result.plan.unwrap();
-        near(plan.objective, 2.);
-        assert!(!matches!(plan.method, PlanMethod::ColumnGeneration { .. }));
-    }
+    compare(
+        fixture(budget, "0W", false),
+        2.,
+        1.5,
+        0.,
+        Some(Phase::Feasibility),
+    );
 }
 
 #[test]
 fn a_generating_press_cannot_receive_a_consumption_only_price() {
     // The permissive dump reader accepts a negative drain. Both press
     // variants now export electricity. A consumption cap is still zero.
-    let mut rt = fixture(cap(0., None), "-2MW", false);
-    rejected_before_master(&rt, "用电");
-    for result in [
-        rt.auto_plan(P, F).unwrap().into_result().report,
-        rt.auto_plan(P, U).unwrap().into_result().report,
-    ] {
-        assert_eq!(result.budgets[0].value, 0.);
-        let plan = result.plan.unwrap();
-        near(plan.objective, 1.);
-        assert!(!matches!(plan.method, PlanMethod::ColumnGeneration { .. }));
-        assert!(result.planning_notices.iter().any(|m| m.contains("用电")));
-    }
+    compare(fixture(cap(0., None), "-2MW", false), 1., 0., 0., None);
 }
 
 #[test]
@@ -473,16 +444,24 @@ fn a_meter_minimum_can_be_the_only_requirement_without_inventing_an_order() {
 fn no_requirements_cannot_erase_the_factory_or_commit_an_empty_replacement() {
     let (data, mut doc) = inputs(cap(2., None), "0W", false);
     let p = &mut doc.projects[0];
-    let press = json!({"type":"recipe","machine":{"id":"press","quality":"normal"},"recipe":{"id":"make","quality":"normal"}});
-    let f = p.factories_mut().next().unwrap();
-    f.targets.clear();
-    f.budgets.clear();
-    f.mechanics =
-        serde_json::from_value(json!([{"id":30,"enabled":true,"mechanic":press}])).unwrap();
-    let u = p.universes_mut().next().unwrap();
-    u.targets.clear();
-    u.budgets.clear();
-    u.mechanics=serde_json::from_value(json!([{"id":31,"enabled":true,"mechanic":{"type":"local","location":Location::planet("nauvis"),"mechanic":press}}])).unwrap();
+    let press = metatorio_core::LocalActivity::recipe(metatorio_core::RecipeMechanic {
+        machine: "press".into(),
+        recipe: "make".into(),
+        ..Default::default()
+    });
+    for (table, (id, site)) in p
+        .factories_mut()
+        .zip([(30, None), (31, Some(Location::planet("nauvis")))])
+    {
+        table.targets.clear();
+        table.budgets.clear();
+        table.mechanics = vec![ProductionEntry {
+            id: MechanicId(id),
+            enabled: true,
+            mechanic: metatorio_core::PlanColumn::placed(press.clone(), site),
+        }]
+        .into();
+    }
     let mut r = install(data, doc);
     let before = r.state().read_snapshot();
     let before_rev = r.state().revision();

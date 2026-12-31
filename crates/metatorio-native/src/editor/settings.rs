@@ -5,7 +5,6 @@ use egui::{Align, Button, Color32, Context, Label, Layout, RichText, ScrollArea,
 use metatorio_runtime::{
     AppMessage, Diagnostic, EditGuard, ResolvedSettings, Runtime, ScopeAction, SettingAction,
     SettingKey as Key,
-    analysis::AnalysisScope,
     settings::{SettingField as _, fields},
 };
 
@@ -153,10 +152,7 @@ impl Panel {
         let stale = !owner
             || self.base.session.is_empty()
             || state.guard(self.scope.project) != Some(&self.base);
-        let owner_id = match self.scope.target {
-            AnalysisScope::Factory(id) => (false, id.0),
-            AnalysisScope::Universe(id) => (true, id.0),
-        };
+        let owner_id = self.scope.target;
         let mut close = false;
         let mut command = None;
         let id = egui::Id::new("factory-settings");

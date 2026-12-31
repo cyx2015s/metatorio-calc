@@ -1,9 +1,9 @@
 //! History stores an address. The value always comes from the committed
 //! frame, even when an undo crosses several edits to the same cell.
-use super::{AnalysisScope, DocumentCell, DocumentUpdate, MechanicId, ProjectId, read::ReadScope};
+use super::{DocumentCell, DocumentUpdate, FactoryId, MechanicId, ProjectId, read::ReadScope};
 
-pub(super) type Address = (ProjectId, AnalysisScope, Row);
-pub(super) type Key = (ProjectId, AnalysisScope, MechanicId);
+pub(super) type Address = (ProjectId, FactoryId, Row);
+pub(super) type Key = (ProjectId, FactoryId, MechanicId);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Row {
@@ -58,10 +58,10 @@ pub(super) fn update(
         Row::Scalar(cell) => {
             let value = match cell {
                 DocumentCell::Amount { index, id } if rows.target_id(index)? == id => {
-                    rows.target(index).2
+                    rows.target(index).1
                 }
                 DocumentCell::Penalty { index, id } if rows.external_input_id(index)? == id => {
-                    rows.external_input(index).2
+                    rows.external_input(index).1
                 }
                 DocumentCell::Constant { index, id } if rows.expression_id(index)? == id => {
                     rows.expression_constant(index)?
@@ -74,7 +74,7 @@ pub(super) fn update(
                 } if rows.expression_id(index)? == id
                     && rows.term_id(index, term_index)? == term =>
                 {
-                    rows.terms(index).nth(term_index)?.2
+                    rows.terms(index).nth(term_index)?.1
                 }
                 _ => return None,
             };

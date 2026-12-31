@@ -1,13 +1,18 @@
 //! Exercise the complete LP outside the delayed pricing path. Keep an
 //! independent physical comparison small enough to run without a Py dump.
 use super::*;
+use metatorio_core::Resource;
+use metatorio_runtime::ExternalInput;
+use metatorio_runtime::FactoryDocument;
+use metatorio_runtime::FactoryId;
+use metatorio_runtime::FlowTarget;
+use metatorio_runtime::analysis::PlanColumn;
 #[path = "enumerated/candidate_prices.rs"]
 mod candidate_prices;
-use metatorio_core::{LocalActivity, LocatedDualVar, LocatedMechanic, Location, RecipeMechanic};
+use metatorio_core::{LocalActivity, Location, RecipeMechanic};
 use metatorio_runtime::{
-    MechanicEntry, MechanicId, MechanicKind, UniverseId,
-    analysis::{AnalysisQuery, AnalysisResult, AnalysisScope, Budget, Indicator},
-    document::{LocatedExternalInput, LocatedTarget, UniverseDocument},
+    MechanicId, MechanicKind, ProductionEntry,
+    analysis::{AnalysisQuery, AnalysisResult, Budget, Indicator},
 };
 use serde_json::json;
 
@@ -30,35 +35,36 @@ pub(super) fn with_cap_and_universe(doc: &mut AppDocument, cap: f64) {
         max: Some(cap),
         penalty: None,
     }];
-    let located = |v: &DualVar| LocatedDualVar::new(Location::planet("nauvis"), v.clone());
-    let sibling = UniverseDocument {
-        id: UniverseId(3),
+    let located = |v: &DualVar| Resource::new(Location::planet("nauvis"), v.clone());
+    let sibling = FactoryDocument {
+        discover_sites: true,
+        id: FactoryId(3),
         strict_source: true,
         budgets: f.budgets.clone(),
         targets: f
             .targets
             .iter()
-            .map(|t| LocatedTarget {
+            .map(|t| FlowTarget {
                 id: t.id,
-                flow: located(&t.flow),
+                flow: located(&t.flow.flow).into(),
                 amount: t.amount,
             })
             .collect(),
         external_inputs: f
             .external_inputs
             .iter()
-            .map(|i| LocatedExternalInput {
+            .map(|i| ExternalInput {
                 id: i.id,
-                flow: located(&i.flow),
+                flow: located(&i.flow.flow).into(),
                 penalty: i.penalty,
             })
             .collect(),
         ..Default::default()
     };
-    p.scopes.push(sibling.into());
+    p.scopes.push(sibling);
 }
 
-pub(super) fn frontier(rt: &Runtime, scope: AnalysisScope, expected: f64, slots: usize) {
+pub(super) fn frontier(rt: &Runtime, scope: FactoryId, expected: f64, slots: usize) {
     let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
     let q = AnalysisQuery::Frontier {
         x: Indicator::Cost,
@@ -104,8 +110,8 @@ fn press(slots: usize) -> serde_json::Value {
     })
 }
 
-fn saved(id: u64, enabled: bool, recipe: &str, n: usize) -> MechanicEntry {
-    MechanicEntry {
+fn saved(id: u64, enabled: bool, recipe: &str, n: usize) -> ProductionEntry {
+    ProductionEntry {
         id: MechanicId(id),
         enabled,
         mechanic: LocalActivity::recipe(RecipeMechanic {
@@ -116,7 +122,8 @@ fn saved(id: u64, enabled: bool, recipe: &str, n: usize) -> MechanicEntry {
                 modules: vec!["b".into(); n],
                 beacons: vec![],
             },
-        }),
+        })
+        .into(),
     }
 }
 
@@ -169,17 +176,14 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
         let mut rt = Runtime::from_document(d).unwrap();
         disable_pricing(&mut rt);
         rt.install_context("bench".into(), store).unwrap();
-        frontier(&rt, AnalysisScope::Factory(FactoryId(2)), 1., S);
-        frontier(&rt, AnalysisScope::Universe(UniverseId(3)), 1., S);
-        let result = rt.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
+        frontier(&rt, FactoryId(2), 1., S);
+        frontier(&rt, FactoryId(3), 1., S);
+        let result = rt.auto_plan(ProjectId(1), FactoryId(3)).unwrap();
         let metatorio_runtime::SolveStatus::Solved { cost, .. } = result.status else {
             panic!()
         };
         assert!((cost - 1.).abs() < 1e-8);
-        let universe = rt
-            .state()
-            .read_scope(ProjectId(1), AnalysisScope::Universe(UniverseId(3)))
-            .unwrap();
+        let universe = rt.state().read_scope(ProjectId(1), FactoryId(3)).unwrap();
         assert!(universe.rows().any(|r| {
             r.location == Some(&Location::planet("nauvis"))
                 && r.local()
@@ -226,10 +230,7 @@ fn lazy_ranges_keep_the_interior_optimum_and_manual_ids() {
         };
         assert!((cost - 1.).abs() < 1e-8);
         assert_eq!(result.report.plan.as_ref().unwrap().candidates, 1201 - 3);
-        candidate_prices::interior(
-            rt.analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
-                .unwrap(),
-        );
+        candidate_prices::interior(rt.analysis_snapshot(ProjectId(1), FactoryId(2)).unwrap());
         let scope = bench_factory(&rt);
         assert_eq!(
             scope.factory_entry(scope.index(MechanicId(65)).unwrap()),
@@ -264,12 +265,12 @@ fn only_a_required_steam_producer_gets_a_real_module_loadout_after_apply() {
         let f = p.factories_mut().next().unwrap();
         f.targets.push(FlowTarget {
             id: TargetId(2),
-            flow: steam([120, 200]),
+            flow: steam([120, 200]).into(),
             amount: 1.,
         });
         f.external_inputs = vec![ExternalInput {
             id: ExternalInputId(8),
-            flow: steam([500, 500]),
+            flow: steam([500, 500]).into(),
             penalty: 0.,
         }];
         // A hot supply can serve the interval directly. A colder one needs
@@ -277,13 +278,14 @@ fn only_a_required_steam_producer_gets_a_real_module_loadout_after_apply() {
         // extractor are both explicitly disabled.
         f.mechanics = vec![
             saved(81, false, "witness", 0),
-            MechanicEntry {
+            ProductionEntry {
                 id: MechanicId(82),
                 enabled: false,
                 mechanic: LocalActivity::fluid_heat(metatorio_core::mechanic::FluidHeatMechanic {
                     fluid: "steam".into(),
                     temperature: Some(165.into()),
-                }),
+                })
+                .into(),
             },
         ]
         .into();
@@ -296,13 +298,13 @@ fn only_a_required_steam_producer_gets_a_real_module_loadout_after_apply() {
                     .next()
                     .unwrap()
                     .external_inputs[0]
-                    .flow = steam([100, 100]);
+                    .flow = steam([100, 100]).into();
             }
             for apply in [false, true] {
                 let mut rt = Runtime::from_document(d.clone()).unwrap();
                 rt.install_context("bench".into(), store.clone()).unwrap();
                 if apply {
-                    let scope = AnalysisScope::Factory(FactoryId(2));
+                    let scope = FactoryId(2);
                     let snap = rt
                         .analysis_task(ProjectId(1), scope)
                         .unwrap()
@@ -404,7 +406,14 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
         let factory = p.factories_mut().next().unwrap();
         factory.external_inputs.clear();
         let mut disabled = saved(70, false, "stamp", 200);
-        disabled.mechanic.components_mut().modules.unwrap().modules = vec!["m19".into(); 200];
+        disabled
+            .mechanic
+            .activity_mut()
+            .unwrap()
+            .components_mut()
+            .modules
+            .unwrap()
+            .modules = vec!["m19".into(); 200];
         factory.mechanics = vec![disabled].into();
         with_cap_and_universe(&mut d, 1.01);
         {
@@ -437,21 +446,17 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
             // Exact costing is representable. A distinct ID per physical
             // configuration is not. Never walk the catalyst product on the
             // way to reporting this limitation.
-            let snap = rt
-                .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
-                .unwrap();
+            let snap = rt.analysis_snapshot(ProjectId(1), FactoryId(2)).unwrap();
             let Err(error) = snap.recipe_quotes(|_, _| {}) else {
                 panic!("expected overflow")
             };
             assert!(error.to_string().contains("可编号范围"), "{error}");
-            let snap = rt
-                .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
-                .unwrap();
+            let snap = rt.analysis_snapshot(ProjectId(1), FactoryId(2)).unwrap();
             let Err(error) = snap.candidate_recipe_prices(|_, _| {}) else {
                 panic!("expected price index overflow")
             };
             assert!(error.to_string().contains("可编号范围"), "{error}");
-            let result = rt.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
+            let result = rt.auto_plan(ProjectId(1), FactoryId(3)).unwrap();
             assert!(
                 matches!(result.status,metatorio_runtime::SolveStatus::Solved{cost,..}
             if (cost-1.).abs()<1e-8)
@@ -505,7 +510,7 @@ fn a_cold_mine_cannot_exhaust_the_thermal_recipe_quote_index() {
         );
 
         let book = rt
-            .analysis_snapshot(project, AnalysisScope::Factory(factory))
+            .analysis_snapshot(project, factory)
             .unwrap()
             .recipe_quotes(|_, _| {})
             .unwrap();
@@ -540,7 +545,7 @@ fn quote_index_can_jump_to_the_last_physical_fill_without_pricing_the_prefix() {
         let mut rt = Runtime::from_document(d).unwrap();
         rt.install_context("bench".into(), store).unwrap();
         let book = rt
-            .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+            .analysis_snapshot(ProjectId(1), FactoryId(2))
             .unwrap()
             .recipe_quotes(|_, _| {})
             .unwrap();
@@ -592,7 +597,7 @@ fn quote_index_can_jump_to_the_last_physical_fill_without_pricing_the_prefix() {
         // Optimizing all candidates still includes the installed row. Only the
         // disabled fill is missing. The identical last fill now has zero loss.
         let full = rt
-            .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+            .analysis_snapshot(ProjectId(1), FactoryId(2))
             .unwrap()
             .candidate_recipe_prices(|_, _| {})
             .unwrap();
@@ -616,8 +621,8 @@ fn quote_index_can_jump_to_the_last_physical_fill_without_pricing_the_prefix() {
 
 #[test]
 fn mixed_front_and_tail_match_unpaged_quotes() {
-    use metatorio_core::{Fuel, LocalLocatedMechanic};
-    use metatorio_runtime::document::UniverseMechanicEntry;
+    use metatorio_core::Fuel;
+
     column_generation_session(|| {
         let mut data = press(7);
         data["planet"]["cold"] = json!({});
@@ -663,18 +668,18 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
             f.external_inputs = vec![
                 ExternalInput {
                     id: ExternalInputId(1),
-                    flow: DualVar::item("blank".into()),
+                    flow: DualVar::item("blank".into()).into(),
                     penalty: 0.2,
                 },
                 ExternalInput {
                     id: ExternalInputId(2),
-                    flow: DualVar::fluid("steam".into(), [165.into(); 2]),
+                    flow: DualVar::fluid("steam".into(), [165.into(); 2]).into(),
                     penalty: 0.1,
                 },
             ];
             let mut heated = saved(8, false, "second", 7);
-            assert_eq!(heated.mechanic.kind(), MechanicKind::Recipe);
-            let m = heated.mechanic.components_mut();
+            assert_eq!(heated.mechanic.local().unwrap().kind, MechanicKind::Recipe);
+            let m = heated.mechanic.activity_mut().unwrap().components_mut();
             *m.machine.unwrap() = "thermal".into();
             m.recipe.unwrap().quality = "rare".into();
             *m.fuel.unwrap() = Some(Fuel::Fluid {
@@ -687,12 +692,18 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
             let mut first = heated.clone();
             first.id = MechanicId(9);
             first.enabled = true;
-            let m = first.mechanic.components_mut();
+            let m = first.mechanic.activity_mut().unwrap().components_mut();
             *m.recipe.unwrap() = "stamp".into();
             m.modules.unwrap().modules = vec!["a".into(), "b".into()];
             let mut unsorted = saved(11, true, "stamp", 2);
-            unsorted.mechanic.components_mut().modules.unwrap().modules =
-                vec!["b".into(), "a".into()];
+            unsorted
+                .mechanic
+                .activity_mut()
+                .unwrap()
+                .components_mut()
+                .modules
+                .unwrap()
+                .modules = vec!["b".into(), "a".into()];
             f.mechanics = vec![
                 saved(4, true, "stamp", 0),
                 saved(5, false, "stamp", 0),
@@ -709,22 +720,26 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
             let (f, u) = crate::planner::paired(p);
             u.mechanics = rows
                 .drain(..)
-                .map(|r| UniverseMechanicEntry {
+                .map(|r| ProductionEntry {
                     id: r.id,
                     enabled: r.enabled,
-                    mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                        location: Location::planet("nauvis"),
-                        mechanic: r.mechanic,
-                    }),
+                    mechanic: PlanColumn::placed(
+                        r.mechanic.activity().unwrap().clone(),
+                        Some(Location::planet("nauvis")),
+                    ),
                 })
                 .collect();
-            u.mechanics.push(UniverseMechanicEntry {
+            u.mechanics.push(ProductionEntry {
                 id: MechanicId(19),
                 enabled: true,
-                mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                    location: Location::planet("cold"),
-                    mechanic: saved(19, true, "second", 2).mechanic,
-                }),
+                mechanic: PlanColumn::placed(
+                    saved(19, true, "second", 2)
+                        .mechanic
+                        .activity()
+                        .unwrap()
+                        .clone(),
+                    Some(Location::planet("cold")),
+                ),
             });
             for budgets in [&mut f.budgets, &mut u.budgets] {
                 budgets.push(Budget {
@@ -736,10 +751,7 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
             }
             let mut rt = Runtime::from_document(d).unwrap();
             rt.install_context("bench".into(), store.clone()).unwrap();
-            for scope in [
-                AnalysisScope::Factory(FactoryId(2)),
-                AnalysisScope::Universe(UniverseId(3)),
-            ] {
+            for scope in [FactoryId(2), FactoryId(3)] {
                 let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
                 candidate_prices::compare_ordinary_layout(
                     rt.analysis_snapshot(ProjectId(1), scope).unwrap(),
@@ -774,12 +786,7 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
                 // The other planet and orbit have only the 500 °C inlet.
                 assert_eq!(
                     old.recipes.len(),
-                    match scope {
-                        AnalysisScope::Factory(_) if preserve => 859,
-                        AnalysisScope::Factory(_) => 861,
-                        AnalysisScope::Universe(_) if preserve => 2010,
-                        AnalysisScope::Universe(_) => 2012,
-                    }
+                    (if scope == FactoryId(2) { 861 } else { 2012 }) - if preserve { 2 } else { 0 }
                 );
                 let mut used = std::collections::HashSet::new();
                 assert!(old.recipes.iter().all(|r| used.insert(r.id)));

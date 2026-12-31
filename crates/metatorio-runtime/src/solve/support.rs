@@ -3,12 +3,12 @@
 //! for unspent energy. Removing that row can change the feasible set.
 
 use super::{ExpandedVarId, RuntimeError, check_solve_cancelled};
-use crate::document::UniverseMechanicEntry;
+use crate::analysis::PlanColumn;
+use crate::document::ProductionEntry;
 use crate::flow::FlowKey as Key;
 use crate::id::MechanicId;
 use metatorio_core::dual_var::role as port;
-use metatorio_core::{LocalActivity, LocatedMechanic};
-use metatorio_production::{BalanceModel, ProductionSolution};
+use metatorio_production::BalanceModel;
 use metatorio_solver::{AIndexMap, Sparse as Flow};
 
 /// Each edge points to an observed resource and one real candidate
@@ -185,19 +185,11 @@ fn missing(id: MechanicId) -> RuntimeError {
     RuntimeError::InvalidValue(format!("无法定位规划器使用的候选 #{}", id.0))
 }
 
-/// Local candidates are dense and zero-based. Located candidates also carry
-/// the one-based physical IDs used by budgets, quoting and compact expansion.
-pub(crate) fn local_candidate<T>(rows: &[T], id: MechanicId) -> Result<&T, RuntimeError> {
-    usize::try_from(id.0)
-        .ok()
-        .and_then(|index| rows.get(index))
-        .ok_or_else(|| missing(id))
-}
-
+/// A candidate's physical ID must identify its exact enabled row.
 pub(crate) fn located_candidate(
-    rows: &[UniverseMechanicEntry],
+    rows: &[ProductionEntry],
     id: MechanicId,
-) -> Result<&LocatedMechanic, RuntimeError> {
+) -> Result<&PlanColumn, RuntimeError> {
     id.0.checked_sub(1)
         .and_then(|index| usize::try_from(index).ok())
         .and_then(|index| rows.get(index))
@@ -290,52 +282,10 @@ pub(crate) struct Expected {
     pub verify_support: bool,
 }
 
-pub(crate) fn factory<'a>(
-    plan: &super::FactoryPlan<'a>,
-    used: &mut Vec<LocalActivity>,
-    witnesses: impl Iterator<Item = &'a LocalActivity>,
-    expected: Expected,
-) -> Result<usize, RuntimeError> {
-    let snapshot = plan.snapshot;
-    let frame = snapshot.frame();
-    let budgets = &frame.budgets;
-    let retained = frame
-        .mechanics
-        .iter()
-        .filter(|e| snapshot.selected.planning.preserve_existing_mechanics && e.enabled)
-        .map(|e| &e.mechanic);
-    // Order can affect the numerical basis. Keep any necessary zero-load
-    // witnesses at the end, in the same order as their successful probe.
-    used.sort_by_key(|m| m.kind() as u8);
-    certify(
-        used,
-        retained,
-        witnesses,
-        expected.verify_support || !budgets.is_empty(),
-        |entries| {
-            let (probe, mut routing) =
-                plan.candidates(entries, &crate::auto_plan::Enumeration::Physical, true)?;
-            let result = super::planning::solve_support(
-                probe,
-                &mut routing,
-                budgets,
-                |id| local_candidate(entries, id).map(crate::analysis::PlanEntry::candidate),
-                |_| {},
-            )?;
-            match result {
-                ProductionSolution::Solved { cost, .. } => check_cost(cost, expected.cost),
-                ProductionSolution::NotSolved { description, .. } => Err(
-                    RuntimeError::InvalidValue(format!("规划的回写配置无法重解：{description}")),
-                ),
-            }
-        },
-    )
-}
-
 pub(crate) fn universe<'a>(
-    inputs: &crate::universe::UniverseInputs<'a>,
-    used: &mut Vec<LocatedMechanic>,
-    witnesses: impl Iterator<Item = &'a LocatedMechanic>,
+    inputs: &'a crate::universe::UniverseInputs<'_>,
+    used: &mut Vec<PlanColumn>,
+    witnesses: impl Iterator<Item = &'a PlanColumn>,
     expected: Expected,
 ) -> Result<usize, RuntimeError> {
     use crate::SolveStatus;
@@ -355,7 +305,7 @@ pub(crate) fn universe<'a>(
                 entries
                     .iter()
                     .enumerate()
-                    .map(|(i, mechanic)| UniverseMechanicEntry {
+                    .map(|(i, mechanic)| ProductionEntry {
                         id: MechanicId(i as u64 + 1),
                         enabled: true,
                         mechanic: mechanic.clone(),
@@ -389,7 +339,13 @@ mod tests {
         // 没用到的变量精确为 0，支撑集本身就是干净的——不需要再筛。
         //
         // 辅助转换与物理索引 0 互不冲突。
-        let candidates = vec!["zero-id", "kept", "tiny", "tail", "zero"];
+        let candidates = ["zero-id", "kept", "tiny", "tail", "zero"];
+        let select = |n: usize, id: MechanicId| {
+            candidates[..n]
+                .get(id.0 as usize)
+                .copied()
+                .ok_or_else(|| missing(id))
+        };
         let prim: Flow<_> = [
             (ExpandedVarId::Conversion(0), 5.0),
             (ExpandedVarId::Mechanic(MechanicId(0)), 1e-18),
@@ -408,26 +364,23 @@ mod tests {
             )],
         };
         let (filtered, witnesses) = conversions
-            .select(&prim, |id| local_candidate(&candidates, id).copied())
+            .select(&prim, |id| select(candidates.len(), id))
             .unwrap();
         assert_eq!(witnesses, ["zero"]);
-        assert!(
-            conversions
-                .select(&prim, |id| local_candidate(&candidates[..4], id).copied())
-                .is_err()
-        );
+        assert!(conversions.select(&prim, |id| select(4, id)).is_err());
         assert_eq!(filtered, vec!["zero-id", "kept", "tiny", "tail"]);
     }
 
     #[test]
     fn located_selection_requires_the_exact_enabled_row() {
-        let mut rows: Vec<UniverseMechanicEntry> = serde_json::from_value(serde_json::json!([{
-            "id":1, "enabled":true, "mechanic":{
-                "type":"local", "location":{"kind":"planet","name":"nauvis"},
-                "mechanic":{"type":"fluid-heat","fluid":"steam","temperature":165}
-            }
-        }]))
-        .unwrap();
+        let mut rows = [ProductionEntry {
+            id: MechanicId(1),
+            enabled: true,
+            mechanic: PlanColumn::placed(
+                metatorio_core::LocalActivity::recipe(Default::default()),
+                Some(metatorio_core::Location::planet("nauvis")),
+            ),
+        }];
         assert_eq!(
             located_candidate(&rows, MechanicId(1)).unwrap(),
             &rows[0].mechanic

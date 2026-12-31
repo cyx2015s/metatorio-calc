@@ -54,8 +54,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, 
           const project = structuredClone(template);
           project.id = nextId++;
           project.name = file;
-          project.scopes.forEach(factory => factory.id = {factory:nextId++});
-          project.scopes.push({...structuredClone(project.scopes[0]), id: {factory:nextId++}});
+          project.scopes.forEach(factory => factory.id = nextId++);
+          project.scopes.push({...structuredClone(project.scopes[0]), id: nextId++});
           project.context_id = file.includes('缺失') ? 'missing-context' : file.includes('延迟目录') ? 'late-context' : 'test';
           doc.projects.push(project);
           opened.set(file, [project.id]);
@@ -72,7 +72,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, 
     await page.goto(url);
     const state = () => page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      return {project: runtime.selectedProjectId, factory: runtime.selectedTarget?.factory, name: runtime.selectedProject?.name,
+      return {project: runtime.selectedProjectId, factory: runtime.selectedTarget, name: runtime.selectedProject?.name,
         count: runtime.document?.projects.length ?? 0, opening: runtime.openingProjectPath, catalog: runtime.catalogIndex?.context_id, error: runtime.lastError};
     });
     await waitFor(async () => (await state()).name === 'C:/工程/启动 文件.metatorio' && !(await state()).opening, 600);
@@ -82,7 +82,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, 
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
       const {id:project, scopes} = runtime.selectedProject;
       await runtime.selectScope({project, target:scopes[1].id});
-      return scopes[1].id.factory;
+      return scopes[1].id;
     });
     await page.evaluate(() => window.__queueFiles(['C:/工程/启动 文件.metatorio']));
     await waitFor(async () => await page.getByText(/此工程已打开，已切换到现有项目/).count() > 0);
@@ -207,8 +207,8 @@ async function protectedImports(browser, url) {
     assert.equal((await current()).dirty, false);
     assert.equal(await fs.readFile(damaged, 'utf8'), original);
     const document = JSON.parse(await fs.readFile(copy, 'utf8'));
-    assert.ok(document.schema_version.requires.includes('ordered-scopes'));
-    const saved = document.projects[0].scopes[0].factory;
+    assert.ok(document.schema_version.requires.includes('unified-factories'));
+    const saved = document.projects[0].scopes[0];
     assert.deepEqual(saved.external_inputs.map(i => i.penalty), [3]);
     assert.deepEqual(saved.mechanics.map(m => [m.id, m.enabled]), reopened.rows);
     assert.deepEqual(errors, []);
@@ -238,7 +238,7 @@ async function hiddenProjectRequests(browser, url, clean) {
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
       window.editor = runtime;
-      await runtime.setFactoryName('恢复后的名称',{project:1,target:{factory:2}});
+      await runtime.setFactoryName('恢复后的名称',{project:1,target:2});
       await runtime.undo();
     });
     const workspace = () => page.evaluate(() => {

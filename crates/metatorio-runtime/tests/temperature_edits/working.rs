@@ -1,6 +1,7 @@
 //! Changing either half of the machine/medium pair changes the window.
 //! The old numerical choices must not silently disappear at expansion.
 use super::*;
+use metatorio_runtime::FactoryId;
 
 fn heating(row: Value) -> Runtime {
     let mut rt = runtime(row);
@@ -45,7 +46,7 @@ fn select(machine: &str) -> MechanicAction {
     MechanicAction::Select(SelectionEdit::Machine(machine.into()))
 }
 
-fn valid(rt: &Runtime, scope: AnalysisScope) -> bool {
+fn valid(rt: &Runtime, scope: FactoryId) -> bool {
     let store = rt.context_store(P).unwrap();
     let rows = rt.state().read_scope(P, scope).unwrap();
     let fields = local(rows);
@@ -66,7 +67,7 @@ fn changing_machine_previews_a_conflict_and_preserves_the_explicit_grade_for_rep
         json!({"type":"boiler","boiler":{"id":"wide","quality":"normal"},
                              "temperature":20,"output_temperature":150}),
     );
-    for (scope, id) in [(FACTORY, 3), (UNIVERSE, 5)] {
+    for (scope, id) in [(F, 3), (U, 5)] {
         assert!(valid(&rt, scope));
         let preview = rt
             .state()
@@ -108,7 +109,7 @@ fn a_fixed_outlet_ignores_the_retained_output_control_but_rejects_a_nonpositive_
         json!({"type":"boiler","boiler":{"id":"fixed","quality":"normal"},
                              "temperature":20,"output_temperature":5}),
     );
-    for (scope, id) in [(FACTORY, 3), (UNIVERSE, 5)] {
+    for (scope, id) in [(F, 3), (U, 5)] {
         assert!(valid(&rt, scope));
         reject(
             &mut rt,
@@ -133,7 +134,7 @@ fn a_new_working_fluid_changes_the_window_not_the_turbines_power_rating() {
         json!({"type":"generator","generator":{"id":"open","quality":"normal"},
                               "fluid":"water","temperature":110}),
     );
-    for (scope, id) in [(FACTORY, 3), (UNIVERSE, 5)] {
+    for (scope, id) in [(F, 3), (U, 5)] {
         assert!(valid(&rt, scope));
         let choose = MechanicAction::Select(SelectionEdit::Fluid("low".into()));
         let preview = rt
@@ -165,10 +166,7 @@ fn a_new_working_fluid_changes_the_window_not_the_turbines_power_rating() {
 #[test]
 fn an_unresolved_inlet_can_be_completed_but_an_explicit_bad_preset_rolls_back() {
     let mut rt = heating(json!({"type":"boiler"}));
-    for (scope, location) in [
-        (FACTORY, None),
-        (UNIVERSE, Some(metatorio_core::Location::space())),
-    ] {
+    for (scope, location) in [(F, None), (U, Some(metatorio_core::Location::space()))] {
         let before = rt.state().read_snapshot();
         let submit = |new: NewMechanic| AppMessage::edit(P, scope, new.at(location.clone()));
         let new = NewMechanic::new(MechanicKind::Boiler).with(select("narrow"));
@@ -227,7 +225,7 @@ fn a_device_and_selected_medium_share_controls_between_live_rows_and_ipc() {
     );
     let low = open(Some("low"));
     assert_eq!(low.working.unwrap().grades[1].degrees(), 80.5);
-    for scope in [FACTORY, UNIVERSE] {
+    for scope in [F, U] {
         let row = local(rt.state().read_scope(P, scope).unwrap());
         assert_eq!(json!(DeviceControls::for_row(store, row)), json!(low));
     }

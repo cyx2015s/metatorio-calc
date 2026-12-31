@@ -5,8 +5,7 @@
 use crate::RuntimeError;
 use crate::state::{ChildOf, DisplayAnnotation, Entity, RowAnnotation, read::ReadSnapshot};
 use crate::{
-    Diagnostic, FactoryId, MechanicId, ProjectId, ProjectImport, Runtime, UniverseId,
-    analysis::AnalysisScope,
+    Diagnostic, FactoryId, MechanicId, ProjectId, ProjectImport, Runtime, analysis::AnalysisScope,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_games::{Document, Empty, Games, Source, Writable};
@@ -31,11 +30,7 @@ pub struct ScopePath {
 
 impl std::fmt::Display for ScopePath {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (kind, id) = match self.scope {
-            AnalysisScope::Factory(id) => ("factory", id.0),
-            AnalysisScope::Universe(id) => ("universe", id.0),
-        };
-        write!(f, "project/{}/{kind}/{id}", self.project.0)
+        write!(f, "project/{}/factory/{}", self.project.0, self.scope.0)
     }
 }
 
@@ -51,15 +46,9 @@ pub(super) fn path_id(raw: &str) -> Option<u64> {
 impl ScopePath {
     pub fn split(key: &str) -> Option<(Self, &str)> {
         let (project, rest) = key.strip_prefix("project/")?.split_once('/')?;
-        let (kind, rest) = rest.split_once('/')?;
-        let (id, suffix) = rest.split_once('/')?;
+        let (id, suffix) = rest.strip_prefix("factory/")?.split_once('/')?;
         let project = ProjectId(path_id(project)?);
-        let id = path_id(id)?;
-        let scope = match kind {
-            "factory" => AnalysisScope::Factory(FactoryId(id)),
-            "universe" => AnalysisScope::Universe(UniverseId(id)),
-            _ => return None,
-        };
+        let scope = FactoryId(path_id(id)?);
         Some((Self { project, scope }, suffix))
     }
 
@@ -252,8 +241,12 @@ impl Project {
             let doc = file.into_document().map_err(|e| e.to_string())?;
             let i = unique(doc.projects.iter().map(|p| p.id), project, "project")?;
             let p = &doc.projects[i];
-            let j = unique(p.scopes.iter().map(crate::StoredScope::id), scope, "scope")?;
-            let file_scope = p.scopes[j].id();
+            // The legacy reader can reassign a duplicate table ID when merging
+            // the old lists. Select by the ID the caller can actually see in
+            // the source, before either migration or workspace import.
+            let archived = |j: usize| doc.origin.archived_factory_id(i, j, p.scopes[j].id);
+            let j = unique((0..p.scopes.len()).map(archived), scope, "scope")?;
+            let file_scope = archived(j);
             let file_id = p.id;
             runtime.import_projects(doc).map_err(|e| e.to_string())?;
             Some((i, j, file_id, file_scope))
@@ -435,9 +428,10 @@ fn scope_choices(text: &str) -> Result<Vec<(String, Selection)>, String> {
             },
         )]);
     }
+    let doc = file.into_document().map_err(|e| e.to_string())?;
     let mut choices = Vec::new();
     let mut projects = std::collections::HashSet::new();
-    for project in file.into_document().map_err(|e| e.to_string())?.projects {
+    for (i, project) in doc.projects.into_iter().enumerate() {
         if !projects.insert(project.id) {
             return Err(format!(
                 "工程中存在重复项目编号 #{}，请先导入工作区修复编号",
@@ -445,24 +439,19 @@ fn scope_choices(text: &str) -> Result<Vec<(String, Selection)>, String> {
             ));
         }
         let mut existing = std::collections::HashSet::new();
-        for table in project.scopes {
-            let id = table.id();
-            let (kind, name) = match table {
-                crate::StoredScope::Factory(f) => ("普通工厂", f.name),
-                crate::StoredScope::Universe(u) => ("宇宙工厂", u.name),
-            };
+        for (j, table) in project.scopes.into_iter().enumerate() {
+            // Opening a choice rereads the original file, before ID repair.
+            let id = doc.origin.archived_factory_id(i, j, table.id);
+            let name = table.name;
             if !existing.insert(id) {
                 return Err(format!(
-                    "项目「{}」中{kind}编号 #{} 重复，请先导入工作区修复编号",
-                    project.name,
-                    id.number()
+                    "项目「{}」中工厂编号 #{} 重复，请先导入工作区修复编号",
+                    project.name, id.0
                 ));
             }
             let label = format!(
-                "{} #{} · {kind} #{}  {name}",
-                project.name,
-                project.id.0,
-                id.number()
+                "{} #{} · 工厂 #{}  {name}",
+                project.name, project.id.0, id.0
             );
             choices.push((
                 label,

@@ -26,7 +26,7 @@
   import type {
     DualVar,
     FlowTarget,
-    Location,
+    Resource,
     MechanicEntry,
     ResourceBalance,
     RuntimeDiagnostic,
@@ -99,8 +99,8 @@
     onRevealInList?: (mechanicId: number) => void;
     onRevealInNetwork?: (mechanicId: number) => void;
     onTraceFlow: FlowTraceHandler;
-    onAddExternalInput?: (flow: DualVar, location?: Location) => void;
-    onAddTarget?: (flow: DualVar, location?: Location) => void;
+    onAddExternalInput?: (resource: Resource) => void;
+    onAddTarget?: (resource: Resource) => void;
     onDisableStrictSink?: () => void;
   } = $props();
 
@@ -114,7 +114,7 @@
 
   const solution = $derived(solve?.status.status === "solved" ? solve.status : null);
   const failure = $derived(solve?.status.status === "not-solved" ? solve.status : null);
-  const clusterScope = $derived(solution && runtime.selectedAddress?.target.factory != null ? runtime.selectedAddress : null);
+  const clusterScope = $derived(solution ? runtime.selectedAddress : null);
   const budgets = $derived(runtime.selectedScope?.budgets ?? []);
   const budgetUsage = $derived(solve?.report?.budgets ?? []);
   const budgetName = (kind: string, id: string) => richTextPlain(runtime.localizedName(kind, id));
@@ -219,8 +219,8 @@
   );
 
   const canSuggest = $derived(factorioSelectable("recommend"));
-  function showSuggestions(flow: DualVar, location?: Location) {
-    if (canSuggest) onTraceFlow(flow, "suggest", location);
+  function showSuggestions(resource: Resource) {
+    if (canSuggest) onTraceFlow(resource, "suggest");
   }
 </script>
 
@@ -237,13 +237,13 @@
       disabled={!canSuggest}
       aria-label={(canSuggest ? "查看供需建议 · " : "") + info.description + " " + rate}
       aria-haspopup={canSuggest ? "dialog" : undefined}
-      onclick={() => showSuggestions(flow, location)}
+      onclick={() => showSuggestions(row.resource)}
       oncontextmenu={(event) => {
         event.preventDefault();
-        showSuggestions(flow, location);
+        showSuggestions(row.resource);
       }}
     >
-      <FlowRef
+      <FlowRef dimensions={row.resource.dimensions}
         {flow}
         grow
         nested
@@ -259,7 +259,7 @@
         class:amount-neg={row.amount < 0}
       >{rate}</strong>
     </button>
-    <QuickMenu label={`更多流量操作 · ${info.label}`} actions={() => flowTraceActions(onTraceFlow, flow, location, canSuggest)} />
+    <QuickMenu label={`更多流量操作 · ${info.label}`} actions={() => flowTraceActions(onTraceFlow, row.resource, canSuggest)} />
   </div>
 {/snippet}
 
@@ -364,7 +364,7 @@
           {#each budgets as budget, i}
             {@const usage = budgetUsage[i]}
             <div class:over={usage.charge! > 0}>
-              <span>{budgetText(budget, budgetName)}</span>
+              <span>{budgetText(budget, budgetName, runtime.defaultLocation)}</span>
               <strong>{fmt(usage.value)}{usage.tight ? " · 紧" : ""}</strong>
               {#if usage.charge! > 0}
                 <span>超限 {fmt(usage.excess)} · 罚值 {fmt(usage.charge)}</span>
@@ -444,7 +444,7 @@
       <div class="tab-body">
         <FactoryClusterSummary
           projectId={clusterScope.project}
-          factoryId={clusterScope.target.factory ?? null}
+          factoryId={clusterScope.target}
           bind:provider={clusterProvider}
           {solveKey}
           {mechanics}
@@ -486,7 +486,7 @@
             </button>
             {#if open}
               <div class="rows compact">
-                {#each group.rows as row (balanceKey(row.resource.flow, row.resource.location))}
+                {#each group.rows as row (balanceKey(row.resource))}
                   {@render flowRow(row)}
                 {/each}
               </div>

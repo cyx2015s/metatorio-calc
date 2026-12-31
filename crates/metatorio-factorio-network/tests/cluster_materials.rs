@@ -1,10 +1,15 @@
 //! Fixed solves, real physical columns and their activated transfer diagnostics.
-use metatorio_core::{DualVar, IdWithQuality, Temperature, dual_var::role as port};
+use metatorio_core::{
+    DualVar, IdWithQuality, LocalActivity, Location, RecipeMechanic, Resource, SpoilMechanic,
+    Temperature, dual_var::role as port,
+};
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_network::{FactoryGraph, extract_factory_graph, partition};
+use metatorio_factorio_output::Settlement;
 use metatorio_network::{FlowEdge, Graph, Node, Role, SplitCostConfig, fafp_ns_partition};
 use metatorio_runtime::{
-    FactoryId, MechanicId, ProjectId, Runtime, ScopedSolution, SolveSnapshot, SolveStatus,
+    AppDocument, FactoryDocument, FactoryId, MechanicId, ProductionEntry, ProjectDocument,
+    ProjectId, Runtime, ScopedSolution, SolveResult, SolveSnapshot, SolveStatus,
     factorio::network::{FactoryClusterAnchor, FactoryClusterMember, Network},
 };
 use serde_json::{Value, json};
@@ -18,9 +23,10 @@ fn runtime(recipes: Value, factory: Value) -> Runtime {
     runtime_with_machine(recipes, factory, "mill")
 }
 
-fn runtime_with_machine(recipes: Value, mut factory: Value, machine: &str) -> Runtime {
+fn runtime_with_machine(recipes: Value, factory: Value, machine: &str) -> Runtime {
     let dump = json!({
         "quality":{"normal":{"level":0,"next":"rare","next_probability":1.0},"rare":{"level":2}},
+        "planet":{"nauvis":{}},
         "item":{"ore":{"stack_size":100},"wire":{"stack_size":100},"wire@rare":{"stack_size":100}},
         "fluid":{"water":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"}},
         "assembling-machine":{(machine):{
@@ -31,24 +37,41 @@ fn runtime_with_machine(recipes: Value, mut factory: Value, machine: &str) -> Ru
         }},
         "recipe":recipes
     });
-    let rows = recipes.as_object().unwrap().keys().enumerate().map(|(i, name)| {
-        json!({"id":3+i,"enabled":true,"mechanic":{
-            "type":"recipe","recipe":IdWithQuality::from(name.as_str()),"machine":IdWithQuality::from(machine)
-        }})
-    }).collect::<Vec<_>>();
-    factory["mechanics"] = json!(rows);
-    configured(dump, factory)
+    let rows = recipes.as_object().unwrap().keys().map(|name| {
+        LocalActivity::recipe(RecipeMechanic {
+            recipe: name.as_str().into(),
+            machine: machine.into(),
+            ..Default::default()
+        })
+    });
+    configured(dump, factory, rows)
 }
 
-fn configured(dump: Value, mut factory: Value) -> Runtime {
-    factory["id"] = json!(2);
+fn configured(
+    dump: Value,
+    mut factory: Value,
+    rows: impl IntoIterator<Item = LocalActivity>,
+) -> Runtime {
     if factory.get("strict_source").is_none() {
         factory["strict_source"] = json!(true);
     }
-    let doc = serde_json::from_value(json!({"projects":[{
-        "id":1,"context_id":"test","factories":[factory]
-    }]}))
-    .unwrap();
+    let mut factory: FactoryDocument = serde_json::from_value(factory).unwrap();
+    factory.id = FactoryId(2);
+    factory.mechanics = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, activity)| ProductionEntry {
+            id: MechanicId(3 + i as u64),
+            enabled: true,
+            mechanic: activity.into(),
+        })
+        .collect();
+    let doc = AppDocument::from_projects(vec![ProjectDocument {
+        id: ProjectId(1),
+        context_id: Some("test".into()),
+        scopes: vec![factory],
+        ..Default::default()
+    }]);
     let mut rt = Runtime::from_document(doc).unwrap();
     // No stock network is installed by the Factorio document reader.
     assert!(rt.games().select::<Network>(None).is_err());
@@ -71,6 +94,10 @@ fn snapshot(rt: &Runtime) -> SolveSnapshot {
         .unwrap()
 }
 
+fn settlement(s: &SolveSnapshot, result: &SolveResult) -> Result<Settlement, String> {
+    s.settlement(result)
+}
+
 fn solved_graph(snapshot: &SolveSnapshot, result: &ScopedSolution) -> Result<FactoryGraph, String> {
     extract_factory_graph(&snapshot.delivery(result)?, 45.)
 }
@@ -84,11 +111,19 @@ fn graph(input: &SolveSnapshot) -> FactoryGraph {
     solved_graph(input, &result).unwrap()
 }
 
-fn wire() -> Value {
-    json!({"Item":IdWithQuality::from("wire")})
+fn item(name: impl Into<IdWithQuality>) -> Resource {
+    DualVar::item(name.into()).into()
 }
 
-fn shipment(g: &FactoryGraph, material: DualVar) -> &FlowEdge<DualVar> {
+fn wire() -> Resource {
+    item("wire")
+}
+
+fn water(lo: f64, hi: f64) -> Resource {
+    DualVar::fluid("water".into(), Temperature::range([lo, hi]).unwrap()).into()
+}
+
+fn shipment(g: &FactoryGraph, material: Resource) -> &FlowEdge<Resource> {
     g.edges.iter().find(|e| *e.material == material).unwrap()
 }
 
@@ -113,7 +148,7 @@ fn opposite_orders_are_one_net_shipment_not_an_extra_import() {
 
 #[test]
 fn returned_catalyst_and_a_cancelled_order_need_no_transport() {
-    let ore = json!({"Item":IdWithQuality::from("ore")});
+    let ore = item("ore");
     let rt = runtime(
         json!({"press":recipe(
             json!([{"type":"item","name":"ore","amount":2}]),
@@ -125,13 +160,13 @@ fn returned_catalyst_and_a_cancelled_order_need_no_transport() {
     let g = graph(&snapshot(&rt));
     assert_eq!(g.nodes.len(), 2);
     assert_eq!(g.edges.len(), 1);
-    assert_eq!(shipment(&g, DualVar::item("wire".into())).rate, 1.);
+    assert_eq!(shipment(&g, wire()).rate, 1.);
 }
 
 #[test]
 fn purchased_rare_wire_cannot_supply_the_normal_order() {
-    let rare = json!({"Item":IdWithQuality::new("wire","rare")});
-    let literal = json!({"Item":IdWithQuality::from("wire@rare")});
+    let rare = item(IdWithQuality::new("wire", "rare"));
+    let literal = item("wire@rare");
     let rt = runtime(
         json!({"press":recipe(json!([]),one_wire())}),
         json!({
@@ -142,18 +177,86 @@ fn purchased_rare_wire_cannot_supply_the_normal_order() {
     );
     let g = graph(&snapshot(&rt));
     assert_eq!(g.edges.len(), 3, "{:?}", g.edges);
-    let normal = shipment(&g, DualVar::item("wire".into()));
-    let imported = shipment(&g, DualVar::item(IdWithQuality::new("wire", "rare")));
+    let normal = shipment(&g, wire());
+    let imported = shipment(&g, rare);
     assert_eq!(
         (g.nodes[normal.from].data.name.as_str(), normal.rate),
         ("press", 1.)
     );
     assert!(g.nodes[imported.from].role == Role::Boundary);
     assert_eq!(imported.rate, 2.);
-    let tagged = shipment(&g, DualVar::item("wire@rare".into()));
+    let tagged = shipment(&g, literal);
     assert_eq!(tagged.rate, 3.);
     assert_ne!(tagged.to, imported.to);
     assert_ne!(g.nodes[tagged.to].data.name, g.nodes[imported.to].data.name);
+}
+
+#[test]
+fn identical_presses_do_not_pool_shipments_across_two_sites_on_one_planet() {
+    use metatorio_runtime::{AppMessage, MechanicListAction, ScopeAction, TargetAction};
+    let planet = Location::planet("nauvis");
+    let dock = planet.clone().named("dock");
+    let here = Resource::new(planet.clone(), wire().flow);
+    let there = Resource::new(dock.clone(), wire().flow);
+    let mut rt = runtime(
+        json!({"press":recipe(json!([]),one_wire())}),
+        json!({"settings":{"planet":"nauvis"}}),
+    );
+    let edit = |action| AppMessage::edit(ProjectId(1), FactoryId(2), action);
+    let first = rt
+        .state()
+        .read_scope(ProjectId(1), FactoryId(2))
+        .unwrap()
+        .row(0)
+        .id;
+    let second = rt
+        .dispatch(edit(ScopeAction::MechanicList(MechanicListAction::Clone {
+            mechanic: first,
+        })))
+        .unwrap()
+        .created
+        .mechanics[0];
+    // The first press inherits the factory site. Order the two outputs in
+    // reverse order to catch any positional pairing of the identical cargo.
+    for action in [
+        ScopeAction::SetMechanicLocation {
+            mechanic: second,
+            location: Some(dock),
+        },
+        ScopeAction::Target(TargetAction::add(there.clone(), 3.)),
+        ScopeAction::Target(TargetAction::add(here.clone(), 2.)),
+    ] {
+        rt.dispatch(edit(action)).unwrap();
+    }
+    let s = snapshot(&rt);
+    let solved = metatorio_runtime::solve_snapshot(&s).unwrap();
+    let delivery = s.delivery(&solved).unwrap();
+    let g = extract_factory_graph(&delivery, 45.).unwrap();
+    assert_eq!(g.edges.len(), 2);
+    for (key, source, rate) in [(here.clone(), first, 2.), (there, second, 3.)] {
+        let edge = shipment(&g, key);
+        assert_eq!(
+            (g.nodes[edge.from].data.mechanic_id(), edge.rate),
+            (Some(source), rate)
+        );
+        assert!(
+            matches!(&g.nodes[edge.to].data.anchor,FactoryClusterAnchor::Flow(k) if k==edge.material.as_ref())
+        );
+    }
+    let mut report = partition(&delivery, &SplitCostConfig::default(), true).unwrap();
+    assert_eq!(report.zones.len(), 2);
+    let zone = report
+        .zones
+        .iter()
+        .position(|z| z.members.iter().any(|m| m.mechanic == first))
+        .unwrap();
+    report.zones[zone].anchor = Some(FactoryClusterAnchor::Flow(here.clone()));
+    report.validate(&delivery).unwrap();
+    report.zones[zone].anchor = Some(FactoryClusterAnchor::Flow(Resource::new(
+        planet.named("other"),
+        here.flow,
+    )));
+    assert!(report.validate(&delivery).is_err());
 }
 
 #[test]
@@ -172,7 +275,7 @@ fn expression_uses_observed_exports_once_not_the_weighted_rhs() {
 
 #[test]
 fn overlapping_weighted_targets_use_each_observed_export_once() {
-    let ore = json!({"Item":IdWithQuality::from("ore")});
+    let ore = item("ore");
     let rt = runtime(
         json!({"press":recipe(json!([]),json!([
             {"type":"item","name":"ore","amount":2},{"type":"item","name":"wire","amount":1}
@@ -187,8 +290,8 @@ fn overlapping_weighted_targets_use_each_observed_export_once() {
     );
     let g = graph(&snapshot(&rt));
     assert_eq!(g.edges.len(), 2, "{:?}", g.edges);
-    assert_eq!(shipment(&g, DualVar::item("ore".into())).rate, 2.);
-    assert_eq!(shipment(&g, DualVar::item("wire".into())).rate, 1.);
+    assert_eq!(shipment(&g, item("ore")).rate, 2.);
+    assert_eq!(shipment(&g, wire()).rate, 1.);
 }
 
 #[test]
@@ -211,7 +314,7 @@ fn the_heater_cannot_be_bypassed_by_pooling_cold_and_hot_water() {
     let mut paths: Vec<_> = g
         .edges
         .iter()
-        .filter(|e| e.material.is::<port::Fluid>())
+        .filter(|e| e.material.flow.is::<port::Fluid>())
         .map(|e| {
             (
                 g.nodes[e.from].data.name.as_str(),
@@ -226,18 +329,17 @@ fn the_heater_cannot_be_bypassed_by_pooling_cold_and_hot_water() {
 
 #[test]
 fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
-    let water = |lo, hi| json!({"Fluid":{"name":"water","temperature":[lo,hi]}});
     // No physical machine. Force the two intermediate grades above the
     // receiving interval. The last edge delivers and cools at once.
     let rt = runtime(
         json!({}),
         json!({
             "strict_sink":false,
-            "external_inputs":[{"id":10,"flow":water(200,200),"penalty":1}],
-            "targets":[{"id":11,"flow":water(165,165),"amount":0},
-                       {"id":12,"flow":water(50,50),"amount":0}],
+            "external_inputs":[{"id":10,"flow":water(200.,200.),"penalty":1}],
+            "targets":[{"id":11,"flow":water(165.,165.),"amount":0},
+                       {"id":12,"flow":water(50.,50.),"amount":0}],
             "target_expressions":[{"id":13,"constant":2,"terms":[
-                {"id":14,"flow":water(15,30),"coefficient":2}
+                {"id":14,"flow":water(15.,30.),"coefficient":2}
             ]}]
         }),
     );
@@ -260,7 +362,7 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
     for reversed in [false, true] {
         if reversed {
             result.report.transfers.reverse();
-            delivery.settlement = s.frame().settlement(&result, &s.store).unwrap();
+            delivery.settlement = settlement(&s, &result).unwrap();
         }
         let g = extract_factory_graph(&delivery, 45.).unwrap();
         assert_eq!(g.nodes.len(), 2);
@@ -268,10 +370,7 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
         let edge = &g.edges[0];
         assert!(g.nodes[edge.from].role == Role::Boundary);
         assert!(g.nodes[edge.to].role == Role::Demand);
-        assert_eq!(
-            *edge.material,
-            DualVar::fluid("water".into(), Temperature::range([15., 30.]).unwrap())
-        );
+        assert_eq!(*edge.material, water(15., 30.));
         assert!(matches!(
             &g.nodes[edge.to].data.anchor,
             FactoryClusterAnchor::Flow(flow) if flow == edge.material.as_ref()
@@ -282,19 +381,14 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
     // A valid material route cannot authenticate two fictitious heat
     // yields, even when every rate and the total heat are unchanged.
     let mut crossed = result.clone();
-    crossed.report.transfers[0]
-        .transfer
-        .heat
-        .as_mut()
-        .unwrap()
-        .0 = DualVar::fluid_heat("steam".into());
-    assert!(s.frame().settlement(&crossed, &s.store).is_err());
-    result.report.transfers[0].transfer.heat.as_mut().unwrap().1 += 1.;
-    result.report.transfers[1].transfer.heat.as_mut().unwrap().1 -= 1.;
-    assert!(s.frame().settlement(&result, &s.store).is_err());
+    crossed.report.transfers[0].heat.as_mut().unwrap().0.flow = DualVar::fluid_heat("steam".into());
+    assert!(settlement(&s, &crossed).is_err());
+    result.report.transfers[0].heat.as_mut().unwrap().1 += 1.;
+    result.report.transfers[1].heat.as_mut().unwrap().1 -= 1.;
+    assert!(settlement(&s, &result).is_err());
     // Clearing a receipt must not re-enable an implicit name-only join.
     result.report.transfers.clear();
-    delivery.settlement = s.frame().settlement(&result, &s.store).unwrap();
+    delivery.settlement = settlement(&s, &result).unwrap();
     assert!(extract_factory_graph(&delivery, 45.).is_err());
 }
 
@@ -316,10 +410,10 @@ fn purchases_and_production_mix_only_after_cooling_and_the_provider_replays_the_
         }),
         json!({
             "strict_sink":false,
-            "external_inputs":[{"id":10,"flow":{"Fluid":{"name":"water","temperature":[200,200]}},"penalty":1}],
+            "external_inputs":[{"id":10,"flow":water(200.,200.),"penalty":1}],
             "targets":[{"id":11,"flow":wire(),"amount":1},
-                       {"id":12,"flow":{"Item":IdWithQuality::from("ore")},"amount":1},
-                       {"id":13,"flow":{"Fluid":{"name":"water","temperature":[15,30]}},"amount":10}]
+                       {"id":12,"flow":item("ore"),"amount":1},
+                       {"id":13,"flow":water(15.,30.),"amount":10}]
         }),
     );
     let s = snapshot(&rt);
@@ -336,7 +430,7 @@ fn purchases_and_production_mix_only_after_cooling_and_the_provider_replays_the_
     let mut paths: Vec<_> = g
         .edges
         .iter()
-        .filter(|e| e.material.is::<port::Fluid>())
+        .filter(|e| e.material.flow.is::<port::Fluid>())
         .map(|e| {
             assert!(g.nodes[e.to].role == Role::Demand);
             (g.nodes[e.from].data.name.as_str(), e.rate)
@@ -358,7 +452,7 @@ fn purchases_and_production_mix_only_after_cooling_and_the_provider_replays_the_
         paths,
         [
             ("cold", 3.),
-            ("ext:water (200 °C)", purchase.amount),
+            ("ext · water (200 °C)", purchase.amount),
             ("hot", 6.)
         ]
     );
@@ -395,7 +489,7 @@ fn paths(g: &FactoryGraph) -> Vec<(&str, &str, f64)> {
 #[test]
 fn overlapping_orders_settle_once_per_material_even_with_only_purchases() {
     // 2 wire + ore = 8, wire - ore = -2. No activity or conversion at all.
-    let ore = json!({"Item":IdWithQuality::from("ore")});
+    let ore = item("ore");
     let rt = runtime(
         json!({}),
         json!({
@@ -432,25 +526,29 @@ fn overlapping_orders_settle_once_per_material_even_with_only_purchases() {
     for reversed in [false, true] {
         if reversed {
             result.report.supplies.reverse();
-            delivery.settlement = s.frame().settlement(&result, &s.store).unwrap();
+            delivery.settlement = settlement(&s, &result).unwrap();
         }
         let g = extract_factory_graph(&delivery, 45.).unwrap();
         assert_eq!(
             paths(&g),
             [
-                ("ext:ore", "target:ore", 4.),
-                ("ext:wire", "target:wire", 2.),
+                ("ext · ore", "target · ore", 4.),
+                ("ext · wire", "target · wire", 2.),
             ]
         );
     }
     // An empty activity vector also describes a *failed* delivery if a
     // receipt is lost. Rechecking the two equations must catch this even
     // when there would otherwise be no port at all to route.
-    let mut stale = s.frame().clone();
-    stale.external_inputs.clear();
-    assert!(stale.settlement(&result, &s.store).is_err());
+    let mut stale = rt.state().read_snapshot().export_document();
+    stale.projects[0].scopes[0].external_inputs.clear();
+    let mut stale = Runtime::from_document(stale).unwrap();
+    stale
+        .install_context("test".into(), (*s.store).clone())
+        .unwrap();
+    assert!(snapshot(&stale).settlement(&result).is_err());
     result.report.supplies.clear();
-    assert!(s.frame().settlement(&result, &s.store).is_err());
+    assert!(settlement(&s, &result).is_err());
 }
 
 #[test]
@@ -469,7 +567,7 @@ fn equal_local_revisions_do_not_authorize_a_foreign_solution() {
     assert!(!graph(&b).nodes.is_empty());
     let wire: ScopedSolution =
         serde_json::from_value(serde_json::to_value(&answer).unwrap()).unwrap();
-    assert!(a.frame().settlement(&wire, &a.store).is_ok());
+    assert!(settlement(&a, &wire).is_ok());
     assert!(a.delivery(&wire).is_err());
     assert!(
         a.delivery(&ScopedSolution::detached(answer.into_result()))
@@ -483,7 +581,7 @@ fn press() -> Value {
 
 #[test]
 fn a_negative_order_supplies_only_its_share_and_cannot_replace_a_missing_purchase() {
-    let ore = json!({"Item":IdWithQuality::from("ore")});
+    let ore = item("ore");
     let rt = runtime(
         press(),
         json!({
@@ -500,19 +598,19 @@ fn a_negative_order_supplies_only_its_share_and_cannot_replace_a_missing_purchas
     assert_eq!(
         paths(&g),
         [
-            ("ext:ore", "press", 1.),
-            ("press", "target:wire", 1.),
-            ("reverse:ore", "press", 2.),
+            ("ext · ore", "press", 1.),
+            ("press", "target · wire", 1.),
+            ("reverse · ore", "press", 2.),
         ]
     );
     let mut missing = result.into_result();
     missing.report.supplies.clear();
-    assert!(s.frame().settlement(&missing, &s.store).is_err());
+    assert!(settlement(&s, &missing).is_err());
 }
 
 #[test]
 fn a_zero_weight_member_obeys_the_same_supply_policy_as_an_omitted_one() {
-    let ore = json!({"Item":IdWithQuality::from("ore")});
+    let ore = item("ore");
     for factory in [
         json!({"strict_source":false,"targets":[{"id":10,"amount":1,"flow":wire()}]}),
         json!({"strict_source":false, "target_expressions":[{"id":10,"constant":1,"terms":[
@@ -525,7 +623,7 @@ fn a_zero_weight_member_obeys_the_same_supply_policy_as_an_omitted_one() {
         let g = solved_graph(&s, &result).unwrap();
         assert_eq!(
             paths(&g),
-            [("open:ore", "press", 3.), ("press", "target:wire", 1.),]
+            [("open · ore", "press", 3.), ("press", "target · wire", 1.),]
         );
     }
     let mut closed = json!({"strict_source":true, "target_expressions":[{"id":10,"constant":1,"terms":[
@@ -544,7 +642,7 @@ fn a_zero_weight_member_obeys_the_same_supply_policy_as_an_omitted_one() {
     let g = graph(&snapshot(&runtime(press(), closed)));
     assert_eq!(
         paths(&g),
-        [("ext:ore", "press", 3.), ("press", "target:wire", 1.)]
+        [("ext · ore", "press", 3.), ("press", "target · wire", 1.)]
     );
     // A declared input remains a real purchase even with loose balances.
     let s = snapshot(&runtime(
@@ -559,11 +657,11 @@ fn a_zero_weight_member_obeys_the_same_supply_policy_as_an_omitted_one() {
     let g = solved_graph(&s, &result).unwrap();
     assert_eq!(
         paths(&g),
-        [("ext:ore", "press", 3.), ("press", "target:wire", 1.)]
+        [("ext · ore", "press", 3.), ("press", "target · wire", 1.)]
     );
     let mut missing = result.into_result();
     missing.report.supplies.clear();
-    assert!(s.frame().settlement(&missing, &s.store).is_err());
+    assert!(settlement(&s, &missing).is_err());
 }
 
 #[test]
@@ -575,13 +673,13 @@ fn surplus_is_not_a_disposal_receipt() {
         json!({"strict_sink":false,"targets":[{"id":10,"amount":1,"flow":wire()}]}),
     );
     let g = graph(&snapshot(&rt));
-    assert_eq!(paths(&g), [("press", "target:wire", 1.)]);
+    assert_eq!(paths(&g), [("press", "target · wire", 1.)]);
 }
 
 #[test]
 fn an_explicit_sale_is_a_separate_shipment_even_at_a_purchase_port() {
     use metatorio_production::{BalanceModel, ProductionSolution, Trade, analysis::Model};
-    use metatorio_runtime::analysis::{Resource, SupplyUsage};
+    use metatorio_runtime::analysis::SupplyUsage;
 
     // The editor has no sale command. Use the production adapter to settle
     // the same order under a contract to buy at least 5 and sell any excess.
@@ -595,7 +693,7 @@ fn an_explicit_sale_is_a_separate_shipment_even_at_a_purchase_port() {
     let point = metatorio_runtime::solve_snapshot(&s).unwrap();
     let mut delivery = s.delivery(&point).unwrap();
     let mut result = point.clone().into_result();
-    let item = DualVar::item(IdWithQuality::from("wire"));
+    let item = wire();
     let data = BalanceModel::<_, u64>::new_simple(
         [(item.clone(), 3.)].into_iter().collect(),
         Default::default(),
@@ -615,11 +713,8 @@ fn an_explicit_sale_is_a_separate_shipment_even_at_a_purchase_port() {
     else {
         panic!()
     };
-    let receipt = |t: Trade<DualVar>| SupplyUsage {
-        resource: Resource {
-            flow: t.resource,
-            location: None,
-        },
+    let receipt = |t: Trade<Resource>| SupplyUsage {
+        resource: t.resource,
         amount: t.amount,
         cost: t.cost,
     };
@@ -630,18 +725,18 @@ fn an_explicit_sale_is_a_separate_shipment_even_at_a_purchase_port() {
     result.report.supplies = purchases.into_iter().map(receipt).collect();
     result.report.disposals = disposals.into_iter().map(receipt).collect();
     assert_eq!(cost, 8.);
-    delivery.settlement = s.frame().settlement(&result, &s.store).unwrap();
+    delivery.settlement = settlement(&s, &result).unwrap();
     let g = extract_factory_graph(&delivery, 45.).unwrap();
     assert_eq!(
         paths(&g),
         [
-            ("ext:wire", "dispose:wire", 2.),
-            ("ext:wire", "target:wire", 3.),
+            ("ext · wire", "dispose · wire", 2.),
+            ("ext · wire", "target · wire", 3.),
         ]
     );
     let sale = result.report.disposals[0].clone();
     result.report.disposals.push(sale);
-    assert!(s.frame().settlement(&result, &s.store).is_err());
+    assert!(settlement(&s, &result).is_err());
 }
 
 fn large_batch() -> Runtime {
@@ -654,7 +749,7 @@ fn large_batch() -> Runtime {
         )}),
         json!({
             "targets":[{"id":10,"amount":5e-6,"flow":wire()}],
-            "external_inputs":[{"id":11,"penalty":1,"flow":{"Item":IdWithQuality::from("ore")}}]
+            "external_inputs":[{"id":11,"penalty":1,"flow":item("ore")}]
         }),
     )
 }
@@ -670,7 +765,7 @@ fn large_batches_keep_the_real_fraction_of_a_machine_and_small_purchases() {
         .find(|(_, n)| n.data.mechanic_id() == Some(MechanicId(3)))
         .unwrap();
     assert!((row.units / 5e-10 - 1.).abs() < 1e-12);
-    let ore = shipment(&g, DualVar::item("ore".into()));
+    let ore = shipment(&g, item("ore"));
     assert!(g.nodes[ore.from].role == Role::Boundary);
     assert_eq!(ore.to, id);
     assert!((ore.rate / 5e-7 - 1.).abs() < 1e-12);
@@ -729,9 +824,7 @@ fn a_provider_cannot_round_a_positive_share_down_to_zero() {
 
 #[test]
 fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
-    use metatorio_runtime::{
-        AppMessage, RecipeProductivity, SettingAction, analysis::AnalysisScope,
-    };
+    use metatorio_runtime::{AppMessage, RecipeProductivity, SettingAction};
     let mut press = recipe(json!([]), one_wire());
     press["allow_productivity"] = json!(true);
     press["maximum_productivity"] = json!(3.);
@@ -744,7 +837,7 @@ fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
     let (p, f) = (ProjectId(1), FactoryId(2));
     let adjust = |productivity| AppMessage::Settings {
         project: p,
-        target: Some(AnalysisScope::Factory(f)),
+        target: Some(f),
         action: SettingAction::SetRecipeProductivity {
             productivity: RecipeProductivity {
                 recipe: "press".into(),
@@ -781,15 +874,11 @@ fn an_unconfigured_row_cannot_supply_a_network_member() {
         json!({"targets":[{"id":10,"amount":1,"flow":wire()}]}),
     );
     let mut doc = rt.state().read_snapshot().export_document();
-    doc.projects[0]
-        .factories_mut()
-        .next()
-        .unwrap()
-        .mechanics
-        .push(
-            serde_json::from_value(json!({"id":4,"enabled":true,"mechanic":{"type":"recipe"}}))
-                .unwrap(),
-        );
+    doc.projects[0].scopes[0].mechanics.push(ProductionEntry {
+        id: MechanicId(4),
+        enabled: true,
+        ..Default::default()
+    });
     rt.replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
         .unwrap();
     let capture = snapshot(&rt);
@@ -798,7 +887,7 @@ fn an_unconfigured_row_cannot_supply_a_network_member() {
     let delivery = capture.delivery(&solved).unwrap();
     assert!(delivery.enabled.contains_key(&MechanicId(4)));
     let g = extract_factory_graph(&delivery, 45.).unwrap();
-    assert_eq!(paths(&g), [("press", "target:wire", 1.)]);
+    assert_eq!(paths(&g), [("press", "target · wire", 1.)]);
     assert!(
         !g.nodes
             .iter()
@@ -825,13 +914,13 @@ fn disabled_alias_cannot_relabel_the_active_graph_node() {
         json!({"targets":[{"id":10,"amount":1,"flow":wire()}]}),
     );
     let mut doc = rt.state().read_snapshot().export_document();
-    let rows = &mut doc.projects[0].factories_mut().next().unwrap().mechanics;
+    let rows = &mut doc.projects[0].scopes[0].mechanics;
     for row in rows.iter_mut() {
         row.id = MechanicId(0);
         row.enabled = row
             .mechanic
-            .components()
-            .recipe
+            .local()
+            .and_then(|row| row.recipe)
             .is_some_and(|recipe| recipe.id == "cheap");
     }
     rt.replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
@@ -864,6 +953,7 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
 
     let raw = json!({
         "quality":{"normal":{"level":0}},
+        "planet":{"nauvis":{}},
         "tile":{"lake":{"fluid":"water"}},
         "fluid":{"water":{"default_temperature":15,"max_temperature":100}},
         "item":{"wire":{"stack_size":50}},
@@ -966,7 +1056,7 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
     ));
     let supply = shipment(
         &g,
-        DualVar::fluid("water".into(), Temperature::from(15).point()),
+        Resource::new(Location::planet("nauvis"), water(15., 15.).flow),
     );
     assert_eq!((supply.from, supply.to), (source_id, processor_id));
     assert!((supply.rate - 2.).abs() < 1e-9);
@@ -974,7 +1064,11 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
 
 #[test]
 fn parallel_links_share_only_identical_receiving_materials() {
-    let mut g: Graph<usize, DualVar> = Graph {
+    use metatorio_core::{
+        ResourceId,
+        dimensions::{DimensionValue, Dimensions},
+    };
+    let mut g: Graph<usize, Resource> = Graph {
         nodes: (0..8)
             .map(|i| Node {
                 data: i,
@@ -991,19 +1085,28 @@ fn parallel_links_share_only_identical_receiving_materials() {
                     to: (from + 1) % 8,
                     rate,
                     logistics_weight: rate,
-                    material: DualVar::item(format!("product-{from}").into()).into(),
+                    material: item(format!("product-{from}")).into(),
                 }
             })
             .collect(),
     };
-    let literal = DualVar::item("gear@rare".into());
+    let literal = item("gear@rare");
     g.edges[3].material = literal.clone().into();
-    let water =
-        |lo: f64, hi: f64| DualVar::fluid("water".into(), Temperature::range([lo, hi]).unwrap());
+    let channel = |member: &str| Resource {
+        dimensions: Dimensions::new([DimensionValue {
+            axis: ResourceId::new("transport", 1, "lane").unwrap(),
+            member: member.into(),
+        }])
+        .unwrap(),
+        ..item("gear@rare")
+    };
     for material in [
         literal, // Same value in another allocation shares its interface.
-        DualVar::item(IdWithQuality::new("gear", "rare")),
-        DualVar::item("water".into()),
+        item(IdWithQuality::new("gear", "rare")),
+        item("water"),
+        channel("north"),
+        channel("south"),
+        channel("north"),
         water(15., 15.),
         water(15., 200.),
         water(200., 200.),
@@ -1020,9 +1123,9 @@ fn parallel_links_share_only_identical_receiving_materials() {
     for split in [false, true] {
         let p = fafp_ns_partition(&g, &SplitCostConfig::default(), split).unwrap();
         assert_ne!(p.placements[3], p.placements[4]);
-        // Three item flows, three receiving intervals, one reverse link.
-        assert_eq!(p.inter_zone_distinct_links, 7);
-        assert!((p.inter_zone_transport - 0.27).abs() < 1e-12);
+        // Three unqualified items, two lanes, three intervals, one reverse link.
+        assert_eq!(p.inter_zone_distinct_links, 9);
+        assert!((p.inter_zone_transport - 0.30).abs() < 1e-12);
     }
 }
 
@@ -1037,15 +1140,15 @@ fn two_items_spoiling_in_inventory_are_not_two_installed_machines() {
             }
         }),
         json!({
-            "external_inputs":[{"id":4,"flow":{"Item":IdWithQuality::from("ore")},"penalty":1}],
-            "mechanics":[{"id":3,"enabled":true,"mechanic":{"type":"spoil","item":IdWithQuality::from("ore")}}],
+            "external_inputs":[{"id":4,"flow":item("ore"),"penalty":1}],
             "targets":[{"id":5,"amount":1,"flow":wire()}]
         }),
+        [LocalActivity::spoil(SpoilMechanic { item: "ore".into() })],
     );
     let s = snapshot(&rt);
     let g = graph(&s);
-    let ore = shipment(&g, DualVar::item("ore".into()));
-    let wire = shipment(&g, DualVar::item("wire".into()));
+    let ore = shipment(&g, item("ore"));
+    let wire = shipment(&g, wire());
     assert_eq!((ore.rate, wire.rate), (1., 1.));
     assert_eq!(ore.to, wire.from);
     let inventory = &g.nodes[ore.to];
@@ -1081,7 +1184,7 @@ fn renaming_identical_hardware_cannot_change_split_costs() {
             }),
             json!({"targets":[
                 {"id":10,"amount":1,"flow":wire()},
-                {"id":11,"amount":1,"flow":{"Item":IdWithQuality::from("wire@rare")}}
+                {"id":11,"amount":1,"flow":item("wire@rare")}
             ]}),
             machine,
         );

@@ -1,5 +1,9 @@
 use super::*;
-use metatorio_core::{FusionGeneratorMechanic, GeneratorMechanic, LocalLocatedMechanic};
+use metatorio_core::{FusionGeneratorMechanic, GeneratorMechanic};
+use metatorio_runtime::ProductionEntry;
+use metatorio_runtime::TargetExpression;
+use metatorio_runtime::TargetTerm;
+use metatorio_runtime::analysis::PlanColumn;
 
 fn turbine(fusion: bool) -> Value {
     let mut d = json!({
@@ -52,18 +56,15 @@ fn thermal_generators_can_use_a_local_grade_absent_from_the_dump() {
         let mut manual = p.clone();
         let expected = unit(fusion, 120);
         let (factory, universe) = crate::planner::paired(&mut manual);
-        factory.mechanics.push(MechanicEntry {
+        factory.mechanics.push(ProductionEntry {
             id: MechanicId(62),
             enabled: true,
-            mechanic: expected.clone(),
+            mechanic: expected.clone().into(),
         });
-        universe.mechanics.push(UniverseMechanicEntry {
+        universe.mechanics.push(ProductionEntry {
             id: MechanicId(68),
             enabled: true,
-            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                location: Location::planet("nauvis"),
-                mechanic: expected.clone(),
-            }),
+            mechanic: PlanColumn::placed(expected.clone(), Some(Location::planet("nauvis"))),
         });
         let rt = install(&d, manual);
         let SolveStatus::Solved { cost, .. } = rt.solve(P, F).unwrap().status else {
@@ -77,7 +78,13 @@ fn thermal_generators_can_use_a_local_grade_absent_from_the_dump() {
 
         let mut rt = install(&d, p);
         let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-        assert_eq!(candidates.iter().filter(|m| **m == expected).count(), 1);
+        assert_eq!(
+            candidates
+                .iter()
+                .filter(|m| m.activity() == Some(&expected))
+                .count(),
+            1
+        );
         let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, F).unwrap().status else {
             panic!()
         };
@@ -109,7 +116,7 @@ fn supplied_grades_neither_duplicate_catalog_points_nor_bypass_inlet_limits() {
             assert_eq!(
                 candidates
                     .iter()
-                    .filter(|m| **m == unit(fusion, temp))
+                    .filter(|m| m.activity() == Some(&unit(fusion, temp)))
                     .count(),
                 expected
             );
@@ -131,40 +138,41 @@ fn signed_fluid_balances_can_feed_turbines_without_a_purchase_row() {
 
 #[test]
 fn explicit_pricing_sees_the_same_signed_expression_in_both_scopes() {
-    use metatorio_runtime::column_gen::{
-        solve_autoplan_column_gen, solve_universe_autoplan_column_gen,
-    };
+    use metatorio_runtime::column_gen::solve_autoplan_column_gen;
 
     let key = fluid("steam", 120);
     let mut p = signed_project(key.clone(), 1., (DualVar::electricity(), 105.));
     // As in the located case, the expression is the only mention of 120°C.
     let f = p.factories_mut().next().unwrap();
-    f.targets.retain(|t| t.flow != key);
+    f.targets.retain(|t| t.flow.flow != key);
     f.target_expressions.push(TargetExpression {
         id: TargetExpressionId(15),
         constant: 2.,
         terms: vec![TargetTerm {
             id: TargetTermId(16),
-            flow: key,
+            flow: key.into(),
             coefficient: -2.,
         }],
     });
     let rt = install(&turbine(false), p);
     let factory = rt.solve_snapshot_inputs(P, F).unwrap();
-    let universe = rt.universe_snapshot_inputs(P, U).unwrap();
+    let universe = rt.solve_snapshot_inputs(P, U).unwrap();
     assert!(factory.frame().external_inputs.is_empty());
     assert!(universe.frame().external_inputs.is_empty());
     let (selected, cost, _) = solve_autoplan_column_gen(&factory, |_, _| {}).unwrap();
     close(cost, 1.);
-    assert!(selected.contains(&unit(false, 120)));
-    let (selected, cost, _) = solve_universe_autoplan_column_gen(&universe, |_, _| {}).unwrap();
-    close(cost, 1.);
     assert!(
-        selected.contains(&LocatedMechanic::Local(LocalLocatedMechanic {
-            location: Location::planet("nauvis"),
-            mechanic: unit(false, 120),
-        }))
+        selected
+            .iter()
+            .filter_map(|m| m.activity())
+            .any(|m| m == &unit(false, 120))
     );
+    let (selected, cost, _) = solve_autoplan_column_gen(&universe, |_, _| {}).unwrap();
+    close(cost, 1.);
+    assert!(selected.contains(&PlanColumn::placed(
+        unit(false, 120),
+        Some(Location::planet("nauvis"))
+    )));
 }
 
 fn open_engine(burns: bool) -> Value {
@@ -203,9 +211,9 @@ fn unfiltered_limits_are_diagnosed_without_bypassing_the_filter_or_fuel_value() 
         factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
             .unwrap()
             .into_iter()
-            .filter(|m| m.kind() == MechanicKind::Generator)
+            .filter(|m| m.local().unwrap().kind == MechanicKind::Generator)
             .map(|m| {
-                let g = m.components();
+                let g = m.local().unwrap();
                 (g.fluid.unwrap().clone(), *g.input.unwrap())
             })
             .collect::<std::collections::BTreeSet<_>>()
@@ -225,7 +233,7 @@ fn unfiltered_limits_are_diagnosed_without_bypassing_the_filter_or_fuel_value() 
     );
     let notes = |d: &Value| {
         let rt = make_runtime(d, fluid("steam", 15), &[(fluid("steam", 15), 1.)]);
-        rt.analysis_snapshot(P, AnalysisScope::Factory(F))
+        rt.analysis_snapshot(P, F)
             .unwrap()
             .candidate_recipe_prices(|_, _| {})
             .unwrap()
@@ -262,7 +270,10 @@ fn only_generators_that_destroy_inert_fluid_offer_a_disposal_column() {
                 temperature: (!burns).then_some(15.into()),
             });
             assert_eq!(
-                candidates.iter().filter(|c| **c == sink).count(),
+                candidates
+                    .iter()
+                    .filter(|c| c.activity() == Some(&sink))
+                    .count(),
                 usize::from(destroy),
                 "{burns} {destroy}"
             );
@@ -294,17 +305,14 @@ fn only_retained_local_outlets_can_supply_a_turbine_at_a_non_catalog_grade() {
         output_temperature: Some(120.into()),
         ..Default::default()
     });
-    local.mechanics.push(MechanicEntry {
+    local.mechanics.push(ProductionEntry {
         id: MechanicId(70),
-        mechanic: heater.clone(),
+        mechanic: heater.clone().into(),
         ..Default::default()
     });
-    universe.mechanics.push(UniverseMechanicEntry {
+    universe.mechanics.push(ProductionEntry {
         id: MechanicId(71),
-        mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-            location: Location::planet("nauvis"),
-            mechanic: heater,
-        }),
+        mechanic: PlanColumn::placed(heater, Some(Location::planet("nauvis"))),
         ..Default::default()
     });
     let turbine = unit(false, 120);
@@ -316,7 +324,9 @@ fn only_retained_local_outlets_can_supply_a_turbine_at_a_non_catalog_grade() {
         assert!(
             !factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
                 .unwrap()
-                .contains(&turbine)
+                .iter()
+                .filter_map(|m| m.activity())
+                .any(|m| m == &turbine)
         );
     }
     check_column(&d, p, turbine, 2.);

@@ -2,6 +2,8 @@
 //! A comparison of the two planners alone would miss a shared enumeration bug.
 
 use super::*;
+use metatorio_runtime::ExternalInput;
+use metatorio_runtime::FactoryId;
 use metatorio_runtime::MechanicKind;
 
 #[test]
@@ -39,12 +41,12 @@ fn vanilla_gears_can_prefer_partial_modules_or_an_empty_beaconed_machine() {
             p.factories_mut().next().unwrap().external_inputs = vec![
                 ExternalInput {
                     id: ExternalInputId(1),
-                    flow: DualVar::item(id("iron-plate")),
+                    flow: DualVar::item(id("iron-plate")).into(),
                     penalty: plates,
                 },
                 ExternalInput {
                     id: ExternalInputId(2),
-                    flow: DualVar::electricity(),
+                    flow: DualVar::electricity().into(),
                     penalty: 0.,
                 },
             ];

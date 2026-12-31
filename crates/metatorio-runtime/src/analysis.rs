@@ -21,8 +21,8 @@ pub use pricing::{
 pub use quotes::{QuoteWindow, RecipeQuotes};
 
 use crate::ExpandedVarId;
-use crate::solve::{SolveSnapshot, UniverseSnapshot, check_solve_cancelled};
-use crate::{FactoryId, MechanicEntry, MechanicId, ProjectId, Runtime, RuntimeError, UniverseId};
+use crate::solve::{SolveSnapshot, check_solve_cancelled};
+use crate::{MechanicId, ProjectId, Runtime, RuntimeError};
 mod selection;
 use metatorio_production::analysis::{FrontierOptions, Model};
 use metatorio_solver::{LpSolution, lp_model::ResolutionError};
@@ -31,56 +31,9 @@ use schemars::JsonSchema;
 pub use selection::{Candidate, PlanColumn, PlanEntry};
 use serde::{Deserialize, Serialize};
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum AnalysisScope {
-    Factory(FactoryId),
-    Universe(UniverseId),
-}
-
-impl AnalysisScope {
-    /// The numeric portion alone is not an identity. It is used only by
-    /// file ID allocation, where both coordinate systems share a counter.
-    pub(crate) fn number(self) -> u64 {
-        match self {
-            Self::Factory(f) => f.0,
-            Self::Universe(u) => u.0,
-        }
-    }
-
-    pub fn factory(self) -> Option<FactoryId> {
-        if let Self::Factory(id) = self {
-            Some(id)
-        } else {
-            None
-        }
-    }
-    pub fn universe(self) -> Option<UniverseId> {
-        if let Self::Universe(id) = self {
-            Some(id)
-        } else {
-            None
-        }
-    }
-
-    /// A resource in this scope must carry a site on each balance.
-    pub fn requires_location(self) -> bool {
-        matches!(self, Self::Universe(_))
-    }
-}
-
-impl From<FactoryId> for AnalysisScope {
-    fn from(id: FactoryId) -> Self {
-        Self::Factory(id)
-    }
-}
-
-impl From<UniverseId> for AnalysisScope {
-    fn from(id: UniverseId) -> Self {
-        Self::Universe(id)
-    }
-}
+// A table has one identity regardless of how many sites its ports use.
+pub use crate::FactoryId as AnalysisScope;
+pub(crate) use selection::{present_rows, saved};
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -201,6 +154,7 @@ pub struct BudgetUsage {
 pub struct PlanUsage {
     pub id: MechanicId,
     #[cfg_attr(feature = "specta", specta(type = crate::editor::PlanSelection))]
+    #[serde(serialize_with = "selection::present")]
     pub column: PlanColumn,
     /// Which parts of the original selection were actually in use. Keep the
     /// unmodified choice available for adoption and later editing.
@@ -220,10 +174,7 @@ pub struct SupplyUsage {
     pub cost: f64,
 }
 
-pub enum AnalysisSnapshot {
-    Factory(SolveSnapshot),
-    Universe(UniverseSnapshot),
-}
+pub type AnalysisSnapshot = SolveSnapshot;
 
 fn analysis_error(e: ResolutionError) -> RuntimeError {
     use ResolutionError::*;
@@ -323,9 +274,27 @@ impl AnalysisSnapshot {
         }
         // Frontier requests replace the saved budgets for this query. Check
         // the actual definitions against this snapshot, including reloads.
-        let (store, saved, located) = match self {
-            Self::Factory(s) => (&s.store, &s.frame().budgets, false),
-            Self::Universe(s) => (&s.store, &s.frame().budgets, true),
+        let store = &self.store;
+        let inputs = self.universe_inputs();
+        let current = inputs.parts().2;
+        let saved = &current.budgets;
+        // A preview is evaluated at the same resolved addresses as a solve.
+        // AnalysisRun retains the original request for editing and publication.
+        let mut request;
+        let query = if let Some(home) = current.environment.default_location()
+            && matches!(query, AnalysisQuery::Frontier { .. })
+        {
+            request = query.clone();
+            if let AnalysisQuery::Frontier { x, y, budgets, .. } = &mut request {
+                x.bind_default(&home);
+                y.bind_default(&home);
+                for row in budgets {
+                    row.metric.bind_default(&home);
+                }
+            }
+            &request
+        } else {
+            query
         };
         let (axes, limits) = match query {
             AnalysisQuery::Frontier {
@@ -364,141 +333,65 @@ impl AnalysisSnapshot {
         if axes.is_some() {
             linear::validate_definitions(metrics.clone())?;
         }
-        crate::validate::indicators(store, metrics.clone(), located)?;
+        crate::validate::indicators(store, metrics.clone())?;
         let mut search = AnalysisSearch {
             store,
             candidates,
             pricing,
             planning_notices: Vec::new(),
         };
-        let result = match self {
-            Self::Factory(snapshot) => {
-                let store = &snapshot.store;
-                let project = &snapshot.selected;
-                let mut factory = std::borrow::Cow::Borrowed(snapshot.frame());
-                let game = snapshot.game_state();
-                if candidates || quote {
-                    let options = crate::solve::factory_options(snapshot, &game);
-                    let context = metatorio_core::Context::new(store, &game);
-                    let all = crate::solve::enumerate_factory_candidates(
-                        snapshot,
-                        &context,
-                        &options,
-                        MeasuredGrades::new(metrics.clone()),
-                        enumeration,
-                        |_, _| {},
-                    )?;
-                    search.planning_notices = all.coverage.notices();
-                    search.planning_notices.extend(if candidates {
-                        snapshot.planning_notices(&[])
-                    } else {
-                        snapshot.module_notices()
-                    });
-                    let factory = factory.to_mut();
-                    factory.mechanics = all
-                        .mechanics
-                        .into_iter()
-                        .filter(|mechanic| !quote || mechanic.references().recipe.is_some())
-                        .enumerate()
-                        .map(|(i, mechanic)| MechanicEntry {
-                            id: MechanicId(i as u64),
-                            mechanic,
-                            enabled: true,
-                        })
-                        .collect();
-                    factory.strict_source = true;
-                }
-                check_solve_cancelled()?;
-                let base = if candidates {
-                    factory.as_ref()
-                } else {
-                    snapshot.frame()
-                };
-                let build = |doc: &crate::FactoryFrame| {
-                    crate::solve::build_enumerated_factory_problem(
-                        store,
-                        project,
-                        doc,
-                        &game,
-                        doc.direct_targets(),
-                        enumeration,
-                        None,
-                    )
-                };
-                let (problem, routing) = build(base)?;
-                let mut report = analyze(
-                    snapshot.revision,
-                    Model::new(problem).map_err(|e| search.error(e))?,
-                    (Columns::of(base), routing),
-                    search,
-                    &base.budgets,
-                    query,
-                    &mut progress,
+        let result = {
+            let snapshot = self;
+            let expanded = if candidates || quote {
+                let (document, notices) = crate::solve::universe_candidates(
+                    &inputs,
+                    MeasuredGrades::new(metrics.clone()),
+                    enumeration,
                 )?;
-                if quote {
-                    check_solve_cancelled()?;
-                    progress(2, 2);
-                    pricing::quote_additional(
-                        &mut report,
-                        &build(&factory)?.0,
-                        &Columns::of(&factory),
-                    )?;
-                }
-                Ok(report)
-            }
-            Self::Universe(snapshot) => {
-                let inputs = snapshot.universe_inputs();
-                let expanded = if candidates || quote {
-                    let (document, notices) = crate::solve::universe_candidates(
-                        &inputs,
-                        MeasuredGrades::new(metrics.clone()),
-                        enumeration,
-                    )?;
-                    search.planning_notices = notices;
-                    search.planning_notices.extend(if candidates {
-                        snapshot.planning_notices(&[])
-                    } else {
-                        snapshot.module_notices()
-                    });
-                    Some(document)
+                search.planning_notices = notices;
+                search.planning_notices.extend(if candidates {
+                    snapshot.planning_notices(&[])
                 } else {
-                    None
-                };
-                let doc = if candidates {
-                    expanded.as_ref().unwrap()
-                } else {
-                    snapshot.frame()
-                };
+                    snapshot.module_notices()
+                });
+                Some(document)
+            } else {
+                None
+            };
+            let doc = if candidates {
+                expanded.as_ref().unwrap()
+            } else {
+                current
+            };
+            check_solve_cancelled()?;
+            let build = |doc: &crate::FactoryFrame| {
+                crate::universe::build_universe_problem(
+                    &inputs,
+                    doc,
+                    metrics.clone(),
+                    enumeration,
+                    None,
+                    None,
+                )
+            };
+            let (problem, routing) = build(doc)?;
+            let mut report = analyze(
+                snapshot.revision,
+                Model::new(problem).map_err(|e| search.error(e))?,
+                (Columns::of(doc), routing),
+                search,
+                &doc.budgets,
+                query,
+                &mut progress,
+            )?;
+            if quote {
                 check_solve_cancelled()?;
-                let build = |doc: &crate::UniverseFrame| {
-                    crate::universe::build_universe_problem(
-                        &inputs,
-                        doc,
-                        metrics.clone(),
-                        enumeration,
-                        None,
-                        None,
-                    )
-                };
-                let (problem, routing) = build(doc)?;
-                let mut report = analyze(
-                    snapshot.revision,
-                    Model::new(problem).map_err(|e| search.error(e))?,
-                    (Columns::of(doc), routing),
-                    search,
-                    &doc.budgets,
-                    query,
-                    &mut progress,
-                )?;
-                if quote {
-                    check_solve_cancelled()?;
-                    progress(2, 2);
-                    let expanded = expanded.as_ref().unwrap();
-                    let (problem, _) = build(expanded)?;
-                    pricing::quote_additional(&mut report, &problem, &Columns::of(expanded))?;
-                }
-                Ok(report)
+                progress(2, 2);
+                let expanded = expanded.as_ref().unwrap();
+                let (problem, _) = build(expanded)?;
+                pricing::quote_additional(&mut report, &problem, &Columns::of(expanded))?;
             }
+            Ok::<_, RuntimeError>(report)
         };
         check_solve_cancelled()?;
         let mut report = result?;

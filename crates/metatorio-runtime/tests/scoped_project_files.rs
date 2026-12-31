@@ -22,7 +22,7 @@ fn assert_requires(file: &Value, extra: &[&str]) {
         .map(|value| value.as_str().unwrap())
         .collect();
     let mut expected = extra.to_vec();
-    expected.push("ordered-scopes");
+    expected.extend(["ordered-scopes", "unified-factories"]);
     actual.sort_unstable();
     expected.sort_unstable();
     assert_eq!(actual, expected);
@@ -100,9 +100,7 @@ fn individual_saves_and_collections_always_write_the_current_format() {
 
 #[test]
 fn explicit_machine_limit_and_local_unlimited_survive_save_and_reopen() {
-    use metatorio_runtime::{
-        AppMessage, FactoryId, SettingAction, UniverseId, analysis::AnalysisScope,
-    };
+    use metatorio_runtime::{AppMessage, FactoryId, SettingAction};
 
     let unrestricted = json!([{"field":"alternative_count","value":null}]);
     let old = parse(
@@ -122,10 +120,10 @@ fn explicit_machine_limit_and_local_unlimited_survive_save_and_reopen() {
         };
         assert_eq!(value(None), Some(limit));
         for (scope, expected) in [
-            (AnalysisScope::Factory(FactoryId(2)), Some(limit)),
-            (AnalysisScope::Factory(FactoryId(3)), None),
-            (AnalysisScope::Universe(UniverseId(4)), Some(limit)),
-            (AnalysisScope::Universe(UniverseId(5)), None),
+            (FactoryId(2), Some(limit)),
+            (FactoryId(3), None),
+            (FactoryId(4), Some(limit)),
+            (FactoryId(5), None),
         ] {
             assert_eq!(value(Some(scope)), expected, "{scope:?}");
         }
@@ -140,8 +138,8 @@ fn explicit_machine_limit_and_local_unlimited_survive_save_and_reopen() {
     assert_requires(&file, &["scoped-settings"]);
     assert_eq!(file["projects"][0]["planning"]["alternative_count"], 3);
     let scopes = &file["projects"][0]["scopes"];
-    assert_eq!(scopes[1]["factory"]["overrides"], unrestricted);
-    assert_eq!(scopes[3]["universe"]["overrides"], unrestricted);
+    assert_eq!(scopes[1]["overrides"], unrestricted);
+    assert_eq!(scopes[3]["overrides"], unrestricted);
     assert_eq!(parse(&file), current(old));
     let mut reopened = Runtime::new();
     reopened.load_document_file(&path).unwrap();
@@ -178,7 +176,7 @@ fn raw_checked_document_keeps_original_ids_and_explicit_empty_or_null_values() {
     assert_eq!(p.settings.milestones.len(), 1);
     assert_eq!(p.id.0, 51);
     assert_eq!(local.id.0, 52);
-    assert_eq!(doc.projects[2].universes().next().unwrap().id.0, 62);
+    assert_eq!(doc.projects[2].factories().last().unwrap().id.0, 62);
 
     assert_eq!(r.document_for_save(ProjectId(51)).unwrap().projects[0], *p);
     assert!(
@@ -222,7 +220,7 @@ fn every_setting_round_trips_in_an_unordered_sparse_layer() {
     );
     let project = &doc.projects[0];
     let layer = &project.factories().next().unwrap().overrides;
-    assert_eq!(layer, &project.universes().next().unwrap().overrides);
+    assert_eq!(layer, &project.factories().last().unwrap().overrides);
     assert!(SettingKey::ALL.iter().all(|key| layer.contains(*key)));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("all.metatorio");
@@ -243,6 +241,36 @@ fn reject_both(text: &str) {
         "accepted value {text}"
     );
     assert_eq!(rt.state().checkpoint(), before);
+}
+
+#[test]
+fn old_per_kind_milestones_are_protected_but_new_addresses_require_a_declaration() {
+    let legacy = json!({"schema_version":{"game":"factorio","requires":[]},"projects":[{
+        "id":1,"settings":{"milestones":[{"node":{"Entity":"shore-basket"},"unlocked":true}]},
+        "factories":[{"id":2}]
+    }]});
+    let runtime = Runtime::from_document(parse(&legacy)).unwrap();
+    assert!(
+        runtime
+            .state()
+            .import_notices(ProjectId(1))
+            .iter()
+            .any(|n| n.code == "prototype-milestones")
+    );
+    let mut copy = json!(runtime.document_for_save(ProjectId(1)).unwrap());
+    assert_requires(&copy, &["prototype-milestones"]);
+    let reopened = parse(&copy);
+    let milestone = &reopened.projects[0].settings.milestones[0];
+    assert_eq!(
+        milestone.node,
+        metatorio_core::Accessible::entity("shore-basket".into())
+    );
+    assert!(milestone.unlocked);
+    copy["schema_version"]["requires"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|name| name != "prototype-milestones");
+    reject_both(&copy.to_string());
 }
 
 #[test]
@@ -340,7 +368,8 @@ fn gross_item_flow_is_required_even_if_a_default_is_temporarily_shadowed() {
             assert_requires(&wire, &["scoped-settings"]);
         } else {
             assert_requires(&wire, &["scoped-settings", "gross-item-flow"]);
-            wire["schema_version"]["requires"] = json!(["scoped-settings", "ordered-scopes"]);
+            wire["schema_version"]["requires"] =
+                json!(["scoped-settings", "ordered-scopes", "unified-factories"]);
             reject_both(&wire.to_string());
         }
     }
@@ -480,7 +509,7 @@ fn positional_documents_keep_the_old_indices_and_check_reordered_tags() {
         3
     );
     assert_eq!(
-        doc.projects[0].universes().next().unwrap().mechanics[0]
+        doc.projects[0].factories().last().unwrap().mechanics[0]
             .id
             .0,
         5
@@ -532,7 +561,7 @@ fn old_factory_quality_differences_migrate_once_and_never_shadow_a_local_setting
     );
     let mut encoded = serde_json::to_value(&choices).unwrap();
     assert_eq!(parse(&encoded), current(choices));
-    encoded["projects"][0]["scopes"][1]["factory"]["settings"]["major_quality"] = json!("rare");
+    encoded["projects"][0]["scopes"][1]["settings"]["major_quality"] = json!("rare");
     assert!(ProjectImport::parse(&encoded.to_string()).is_err());
     let mut explicit = legacy("rare", "epic");
     explicit["projects"][0]["settings"] = json!({"major_quality":"legendary"});
@@ -592,7 +621,7 @@ fn launch_choice_migrates_in_the_file_reader_and_survives_world_export() {
         assert_eq!(parse(&current), saved);
 
         let mut missing = current.clone();
-        missing["schema_version"]["requires"] = json!(["ordered-scopes"]);
+        missing["schema_version"]["requires"] = json!(["ordered-scopes", "unified-factories"]);
         reject_both(&missing.to_string());
         for val in [
             json!(true),

@@ -32,10 +32,10 @@
 {#if !flows.length}
   <p>所有流均已抵消</p>
 {:else}
-  {#each flows as [location, flow, amount]}
+  {#each flows as [{location, flow, dimensions}, amount]}
     <div>
       {#if location}<span class="place">{locationLabel(location, (k,n) => runtime.localizedName(k,n))}</span>{/if}
-      <FlowRef {flow} size={18} />
+      <FlowRef {flow} {dimensions} size={18} />
       {#if amount === null}
         <span role="alert">无效净流量</span>
       {:else}
@@ -46,9 +46,10 @@
 {/if}
 {#if returns.length}
   <strong>同时输入和返还的流</strong>
-  {#each returns as [flow, input, output]}
+  {#each returns as [{location, flow, dimensions}, input, output]}
     <div>
-      <FlowRef {flow} size={18} />
+      {#if location}<span class="place">{locationLabel(location, (k,n) => runtime.localizedName(k,n))}</span>{/if}
+      <FlowRef {flow} {dimensions} size={18} />
       {#if input !== null && input < 0 && output !== null && output > 0}
         {@const unit = isEnergyFlow(flow) ? " W" : "/s"}
         <span class="mono">输入 {-input}{unit} · 返还 {output}{unit}</span>

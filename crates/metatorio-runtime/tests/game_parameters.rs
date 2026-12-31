@@ -2,6 +2,7 @@
 //! an external host. No desktop, auto-plan, file writer or background jobs.
 use ecs_app::App;
 use metatorio_games::{Games, Preference, Provider, Session};
+use metatorio_runtime::FactoryId;
 use metatorio_runtime::factorio::{self, Parameter, Parameters, Project};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use std::sync::Arc;
 mod purchases;
 use purchases::{LOCAL, ORBIT, ORDERS};
 const FACTORY: &str = "project/1/factory/2";
-const UNIVERSE: &str = "project/1/universe/5";
+const UNIVERSE: &str = "project/1/factory/5";
 
 fn open(games: &Games, document: &str, selection: &str) -> Session {
     games
@@ -53,7 +54,7 @@ fn both_scopes_share_one_atomic_form_and_keep_the_original_catalog() {
         assert_eq!(original.warnings.len(), 1);
         assert_eq!(
             serde_json::from_str::<Value>(&original.document).unwrap()["schema_version"],
-            json!({"game":"factorio","requires":["ordered-scopes"]})
+            json!({"game":"factorio","requires":["ordered-scopes","unified-factories"]})
         );
         let old = native(&source).runtime().state().read_snapshot();
         let amount = format!("{prefix}/target/{target}/amount");
@@ -146,21 +147,17 @@ fn field_identity_and_numeric_syntax_are_checked_even_without_a_form_read() {
     let games = factorio::bundled();
     let mut file: Value = serde_json::from_str(ORDERS).unwrap();
     let peer = &mut file["projects"][0]["universes"][0];
-    peer["id"] = json!(2);
     peer["targets"][0]["id"] = json!(3);
     let input = file.to_string();
     let source = open(&games, &input, LOCAL);
-    let peer = open(&games, &input, r#"{"scope":{"universe":2}}"#);
+    let peer = open(&games, &input, ORBIT);
     let peer_selection = peer.save().unwrap().selection;
-    assert_eq!(
-        native(&peer).scope().universe(),
-        Some(metatorio_runtime::UniverseId(2))
-    );
+    assert_eq!(native(&peer).scope(), FactoryId(5));
     let original = source.save().unwrap().document;
     let key = "project/1/factory/2/target/3/amount";
     let strict = "project/1/factory/2/strict-sink";
     for invalid in [
-        json!({(key): "3", "project/1/universe/2/target/3/amount": "5"}),
+        json!({(key): "3", "project/1/factory/5/target/3/amount": "5"}),
         json!({(key): "3", "project/1/factory/2/target/03/amount": "5"}),
         json!({"project/+1/factory/2/target/3/amount": "5"}),
         json!({"project/2/factory/2/target/3/amount": "3"}),
@@ -218,7 +215,7 @@ fn the_writer_keeps_offline_projects_and_surfaces_their_price_repairs() {
     );
     let key = format!(
         "project/{}/factory/{}/target/3/amount",
-        selection["project"], selection["scope"]["factory"]
+        selection["project"], selection["scope"]
     );
     let changed = source
         .edited("parameters", None, &json!({(&key):"3"}).to_string())
@@ -229,20 +226,17 @@ fn the_writer_keeps_offline_projects_and_surfaces_their_price_repairs() {
     let exported: Value = serde_json::from_str(&copy.document).unwrap();
     assert_eq!(
         exported["schema_version"],
-        json!({"game":"factorio","requires":["extension-records","ordered-scopes"]})
+        json!({"game":"factorio","requires":["extension-records","ordered-scopes","unified-factories"]})
     );
     let projects = exported["projects"].as_array().unwrap();
     assert_eq!(projects.len(), 2);
-    assert_eq!(
-        projects[0]["scopes"][1]["universe"]["targets"][0]["amount"],
-        2.
-    );
+    assert_eq!(projects[0]["scopes"][1]["targets"][0]["amount"], 2.);
     assert_eq!(projects[1]["context_id"], "offline");
     assert_eq!(
         projects[1]["inspection_settings"]["example.float@1"],
         "9007199254740993"
     );
-    let inputs = projects[1]["scopes"][0]["factory"]["external_inputs"]
+    let inputs = projects[1]["scopes"][0]["external_inputs"]
         .as_array()
         .unwrap();
     assert_eq!(inputs.len(), 1);
@@ -304,7 +298,7 @@ fn a_host_can_replace_disable_or_omit_the_editor_without_losing_the_writer() {
         .edited(
             "parameters",
             None,
-            r#"{"project/1/universe/5/external-input/11/penalty":"8"}"#,
+            r#"{"project/1/factory/5/external-input/11/penalty":"8"}"#,
         )
         .unwrap()
         .unwrap();
@@ -336,9 +330,7 @@ fn a_host_can_replace_disable_or_omit_the_editor_without_losing_the_writer() {
 mod shifts {
     use super::*;
     use metatorio_games::{Capability, Editable, Editor, Service};
-    use metatorio_runtime::{
-        AppMessage, ProjectId, RuntimeError, ScopeAction, TargetAction, analysis::AnalysisScope,
-    };
+    use metatorio_runtime::{AppMessage, ProjectId, RuntimeError, ScopeAction, TargetAction};
 
     struct Shift;
     impl Capability for Shift {
@@ -432,7 +424,7 @@ mod shifts {
                 .read_scope(project.id(), project.scope())
                 .unwrap();
             assert_eq!(selected.name(), "shift A");
-            assert_eq!(selected.target(0).2, 4.);
+            assert_eq!(selected.target(0).1, 4.);
             assert_cost(&reopened, expected);
 
             let other = open(&games, &saved.document, peer);
@@ -443,7 +435,7 @@ mod shifts {
                     .unwrap()
                     .scopes
                     .into_iter()
-                    .find(|s| s.id() == native(&other).scope())
+                    .find(|s| s.id == native(&other).scope())
                     .unwrap()
             };
             assert_eq!(preserved(project), preserved(native(&source)));
@@ -455,7 +447,7 @@ mod shifts {
     fn a_late_or_ignored_failure_cannot_publish_a_partial_proposal() {
         use metatorio_runtime::{
             ApplicationAction, CleanupAction, HistoryAction, ProjectAction, SettingAction,
-            SolveAction, TargetId, TimeScale, UniverseId, settings::fields,
+            SolveAction, TargetId, TimeScale, settings::fields,
         };
         let games = installation();
         let source = open(&games, ORDERS, LOCAL);
@@ -471,12 +463,9 @@ mod shifts {
                 },
             )
         };
-        let AnalysisScope::Factory(factory) = scope else {
-            panic!()
-        };
         let missing = AppMessage::edit(
             project,
-            factory,
+            scope,
             ScopeAction::Target(TargetAction::Remove {
                 target: TargetId(404),
             }),
@@ -489,11 +478,11 @@ mod shifts {
         for bad in [
             missing.clone(),
             setting(None),
-            setting(Some(AnalysisScope::Universe(UniverseId(factory.0)))),
-            setting(Some(AnalysisScope::Universe(UniverseId(5)))),
+            setting(Some(FactoryId(901))),
+            setting(Some(FactoryId(5))),
             rename(ProjectId(901), scope),
-            rename(project, AnalysisScope::Universe(UniverseId(factory.0))),
-            rename(project, AnalysisScope::Universe(UniverseId(5))),
+            rename(project, FactoryId(901)),
+            rename(project, FactoryId(5)),
             AppMessage::History {
                 project: None,
                 action: HistoryAction::Undo,
@@ -535,7 +524,6 @@ fn notes_belong_to_the_current_draft_and_scope_even_when_file_ids_are_equal() {
     use metatorio_games::Editable;
     use metatorio_runtime::{
         AppMessage, ScopeAction,
-        analysis::AnalysisScope,
         state::{DisplayAnnotation, RowAnnotation, read::ReadSnapshot},
     };
     #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
@@ -545,7 +533,7 @@ fn notes_belong_to_the_current_draft_and_scope_even_when_file_ids_are_equal() {
     }
     let text=json!({"projects":[{"id":1,
         "factories":[{"id":2,"mechanics":[{"id":3,"mechanic":{"type":"generator","temperature":165}}]}],
-        "universes":[{"id":2,"mechanics":[{"id":3,"mechanic":{"type":"rocket-export","location":{"kind":"planet","name":"a"}}}]}]
+        "universes":[{"id":5,"mechanics":[{"id":3,"mechanic":{"type":"rocket-export","location":{"kind":"planet","name":"a"}}}]}]
     }]}).to_string();
     let game = App::new()
         .add(factorio::install_game)
@@ -555,8 +543,8 @@ fn notes_belong_to_the_current_draft_and_scope_even_when_file_ids_are_equal() {
     let doc = native(&document);
     let p = doc.id();
     let f = doc.scope();
-    assert_eq!(f, AnalysisScope::Factory(metatorio_runtime::FactoryId(2)));
-    let u = AnalysisScope::Universe(metatorio_runtime::UniverseId(2));
+    assert_eq!(f, metatorio_runtime::FactoryId(2));
+    let u = metatorio_runtime::FactoryId(5);
     let entity = |s: &ReadSnapshot, scope| s.scope(p, scope).unwrap().row_entity(0).unwrap();
     let source = doc.runtime().state().read_snapshot();
     let rename = || {

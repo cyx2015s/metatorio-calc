@@ -1,6 +1,7 @@
 <script lang="ts">
   import { isEnergyFlow } from "../../dual-var";
-  import { mechanicPrimary } from "../../mechanics/presentation";
+  import { resourceOf } from "../../flow-key";
+  import { mechanicPlace, mechanicPrimary } from "../../mechanics/presentation";
   import { runtime } from "../../runtime/store.svelte";
   import type {
     ActivityBound_Serialize as Bound, ActivityConstraint_Serialize as Row,
@@ -18,18 +19,21 @@
 
   const name = (kind: string, id: string) => runtime.localizedName(kind, id);
   const factory = $derived(runtime.selectedScope);
-  const machines = $derived(new Map(factory?.mechanics.map(m => [m.id, m.mechanic])));
+  const machines = $derived(new Map(factory?.mechanics.map(m => [m.id, m])));
   const report = $derived(output?.report);
   function mechanicLabel(id: number) {
-    const m = machines.get(id);
-    if (!m) return "#" + id;
+    const entry = machines.get(id);
+    if (!entry) return "#" + id;
+    const m = entry.mechanic;
+    const address = mechanicPlace(m, entry.location ?? factory?.default_location, name);
     const r = mechanicPrimary(m, runtime.processes);
-    return ["#" + id, qualityName(r.prototypeKind, { id: r.name, quality: r.quality }, name),
+    return ["#" + id, address, qualityName(r.prototypeKind, { id: r.name, quality: r.quality }, name),
       r.mode || (m.machine && qualityName("machine", m.machine, name))].filter(Boolean).join(" · ");
   }
 
-  function portLabel(flow: Port["flow"]) {
-    const label = resourceLabel({ flow, location: null }, name);
+  function portLabel(port: Port) {
+    const {flow} = port;
+    const label = resourceLabel(resourceOf(port, factory?.default_location), name);
     // Keep prototype IDs visible, even when localized names collide.
     if (typeof flow !== "string" && flow.Item) {
       const { id, quality } = flow.Item;
@@ -50,9 +54,10 @@
       label: "交换端口", count: ports.length,
       columns: ["模型行", "方向", "工厂资源", "行单位", ...(report ? ["交换量"] : [])],
       cells(i) {
-        const { row, direction, flow } = report?.ports[i].port ?? ports[i];
+        const port = report?.ports[i].port ?? ports[i];
+        const {row, direction} = port;
         return [row, direction === "from-factory" ? "工厂 → 模型" : "模型 → 工厂",
-          portLabel(flow), rowUnits.get(row) ?? "未声明", ...(report ? [report.ports[i].amount] : [])];
+          portLabel(port), rowUnits.get(row) ?? "未声明", ...(report ? [report.ports[i].amount] : [])];
       },
     }];
     if (!output) return all;
@@ -87,7 +92,7 @@
       cells(i) {
         const b = factory?.budgets?.[i];
         const u = r.limits[i];
-        return [b ? budgetText(b, name) : "#" + (i + 1), u.value, u.excess, u.charge, u.tight ? "是" : "否"];
+        return [b ? budgetText(b, name, factory?.default_location) : "#" + (i + 1), u.value, u.excess, u.charge, u.tight ? "是" : "否"];
       },
     }, {
       label: "模型约束", count: r.rows.length,

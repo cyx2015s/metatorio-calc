@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 
 #[derive(Clone, Copy, Debug)]
 enum Case {
@@ -147,9 +147,8 @@ fn edits(case: Case) -> [AppMessage; 2] {
 }
 
 fn generations(r: &Runtime) -> [u64; 2] {
-    use analysis::AnalysisScope::{Factory, Universe};
     let versions = r.sync_document(None).solve_generations;
-    let [(P, Factory(F), local), (P, Universe(U), remote)] = versions.as_slice() else {
+    let [(P, F, local), (P, U, remote)] = versions.as_slice() else {
         panic!("unexpected scope keys: {versions:?}")
     };
     [*local, *remote]
@@ -159,11 +158,11 @@ fn commands(result: &DispatchResult) -> [bool; 2] {
     [
         result.commands.contains(&RuntimeCommand::Recompute {
             project: P,
-            target: F.into(),
+            target: F,
         }),
         result.commands.contains(&RuntimeCommand::Recompute {
             project: P,
-            target: U.into(),
+            target: U,
         }),
     ]
 }
@@ -211,9 +210,9 @@ fn unchanged_effective_values_only_move_in_the_document() {
                 let focus = result.history.focus.unwrap();
                 assert_eq!(focus.project, P);
                 if matches!(result.revision, 3 | 6) {
-                    assert_eq!(focus.target, Some(U.into()));
+                    assert_eq!(focus.target, Some(U));
                 } else {
-                    assert_eq!(focus.target, Some(F.into()));
+                    assert_eq!(focus.target, Some(F));
                 }
             }
             assert_eq!(commands(&result), [false, false], "{case:?}");

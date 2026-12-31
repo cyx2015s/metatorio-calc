@@ -3,8 +3,12 @@
 //! plan. A disabled leg blocks regeneration of that exact direction, planet,
 //! item and quality. An explicitly enabled duplicate still participates.
 use super::*;
-use metatorio_core::{LocatedDualVar, LocatedMechanic, Location, OrbitalCargoMechanic};
-use metatorio_runtime::{MechanicId, SolveStatus, UniverseId, UniverseMechanicEntry};
+use metatorio_core::Resource;
+use metatorio_core::{Location, OrbitalCargoMechanic};
+use metatorio_runtime::FactoryId;
+use metatorio_runtime::ProductionEntry;
+use metatorio_runtime::analysis::PlanColumn;
+use metatorio_runtime::{MechanicId, SolveStatus};
 use serde_json::json;
 
 fn cargo_catalog() -> serde_json::Value {
@@ -15,7 +19,7 @@ fn cargo_catalog() -> serde_json::Value {
     })
 }
 
-fn route(from: &str, to: &str) -> [LocatedMechanic; 2] {
+fn route(from: &str, to: &str) -> [PlanColumn; 2] {
     let cargo = |transport, planet| OrbitalCargoMechanic {
         platform: metatorio_core::Location::space(),
         transport,
@@ -23,25 +27,24 @@ fn route(from: &str, to: &str) -> [LocatedMechanic; 2] {
         item: IdWithQuality::new("ore", "rare"),
     };
     [
-        LocatedMechanic::Cargo(cargo(metatorio_core::Transport::RocketExport, from)),
-        LocatedMechanic::Cargo(cargo(metatorio_core::Transport::OrbitalDrop, to)),
+        PlanColumn::Cargo(cargo(metatorio_core::Transport::RocketExport, from)),
+        PlanColumn::Cargo(cargo(metatorio_core::Transport::OrbitalDrop, to)),
     ]
 }
 
-fn project(from: &str, to: &str, enabled: &[LocatedMechanic]) -> AppDocument {
-    let source = |flow| LocatedDualVar::new(Location::planet(from), flow);
+fn project(from: &str, to: &str, enabled: &[PlanColumn]) -> AppDocument {
+    let source = |flow| Resource::new(Location::planet(from), flow);
     let ore = DualVar::item(IdWithQuality::new("ore", "rare"));
-    let target = LocatedDualVar::new(Location::planet(to), ore.clone());
-    let mut doc: AppDocument = serde_json::from_value(json!({
-        "schema_version": {"game":"factorio","requires":["scoped-settings"]},
-        "projects": [{
+    let target = Resource::new(Location::planet(to), ore.clone());
+    let mut doc = AppDocument::from_projects(
+        serde_json::from_value(json!([{
             "id":1, "context_id":"bench",
             "settings":{
                 "all_accessible":true, "solver":"highs",
                 "orbital_transport_costs":{"rocket_export_per_kg":3, "orbital_drop_per_stack":10}
             },
             "planning":{"preserve_existing_mechanics":false},
-            "universes":[{
+            "scopes":[{"discover_sites":true,
                 "id":2, "strict_source":true,
                 "overrides":[{"field":"preserve_existing_mechanics","value":true}],
                 "targets":[{"id":3, "flow":target, "amount":5}],
@@ -50,17 +53,17 @@ fn project(from: &str, to: &str, enabled: &[LocatedMechanic]) -> AppDocument {
                     {"id":5, "flow":source(DualVar::rocket_weight()), "penalty":0}
                 ]
             }]
-        }]
-    }))
-    .unwrap();
+        }]))
+        .unwrap(),
+    );
     let disabled = route("a", "b");
     for (i, leg) in disabled.iter().chain(enabled).enumerate() {
         doc.projects[0]
-            .universes_mut()
-            .next()
+            .factories_mut()
+            .last()
             .unwrap()
             .mechanics
-            .push(UniverseMechanicEntry {
+            .push(ProductionEntry {
                 id: MechanicId(10 + i as u64),
                 enabled: i >= disabled.len(),
                 mechanic: leg.clone(),
@@ -89,12 +92,12 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
             let doc = project(from, to, enabled);
             let required = route(from, to);
             let complete = enabled.len() == required.len();
-            let initial = doc.projects[0].universes().next().unwrap();
+            let initial = doc.projects[0].factories().last().unwrap();
             let run = |mode: PlanMode| {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
                 mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone()).unwrap();
-                let manual = rt.solve(ProjectId(1), UniverseId(2)).unwrap();
+                let manual = rt.solve(ProjectId(1), FactoryId(2)).unwrap();
                 match manual.status {
                     SolveStatus::Solved { .. } => assert!(complete),
                     SolveStatus::NotSolved { reason, .. } => {
@@ -145,12 +148,9 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                         .any(|f| f.resource.is_balance(&initial.targets[0].flow)
                             && (f.amount - 5.).abs() < 1e-8)
                 );
-                let saved = rt
-                    .state()
-                    .read_scope(ProjectId(1), AnalysisScope::Universe(UniverseId(2)))
-                    .unwrap();
+                let saved = rt.state().read_scope(ProjectId(1), FactoryId(2)).unwrap();
                 for (i, existing) in expected.iter().enumerate() {
-                    assert_eq!(saved.universe_entry(i).as_ref(), Some(existing));
+                    assert_eq!(saved.factory_entry(i).as_ref(), Some(existing));
                 }
                 let generated = from == "b";
                 assert_eq!(saved.len(), expected.len() + if generated { 2 } else { 0 });
@@ -167,7 +167,7 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                                 && match (e.content, leg) {
                                     (
                                         ReadContent::Cargo(direction, actual, _),
-                                        LocatedMechanic::Cargo(expected),
+                                        PlanColumn::Cargo(expected),
                                     ) => {
                                         direction == expected.transport
                                             && e.location == Some(&expected.location)
@@ -187,7 +187,7 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                 let after = rt.state().read_snapshot().export_document();
                 let revision = before + u64::from(generated);
                 assert_eq!(rt.state().revision(), revision);
-                rt.auto_plan(ProjectId(1), UniverseId(2)).unwrap();
+                rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
                 assert_eq!(rt.state().revision(), revision);
                 assert_eq!(rt.state().read_snapshot().export_document(), after);
                 if generated {
@@ -214,15 +214,15 @@ fn replacement_ignores_drafts_and_other_qualities_are_still_possible() {
 
     column_generation_session(|| {
         let store = PrototypeStore::load(&cargo_catalog()).unwrap();
-        let draft = UniverseMechanicEntry {
+        let draft = ProductionEntry {
             id: MechanicId(12),
             enabled: true,
-            mechanic: LocatedMechanic::Local(Default::default()),
+            mechanic: ProductionEntry::default().mechanic,
         };
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             for replace in [false, true] {
                 let mut doc = project("a", "b", &[]);
-                let u = doc.projects[0].universes_mut().next().unwrap();
+                let u = doc.projects[0].factories_mut().last().unwrap();
                 u.mechanics.push(draft.clone());
                 if replace {
                     u.overrides = Default::default();
@@ -238,7 +238,7 @@ fn replacement_ignores_drafts_and_other_qualities_are_still_possible() {
                 mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone()).unwrap();
                 let plan = rt
-                    .auto_plan(ProjectId(1), UniverseId(2))
+                    .auto_plan(ProjectId(1), FactoryId(2))
                     .unwrap()
                     .into_result();
                 let SolveStatus::Solved {
@@ -264,13 +264,10 @@ fn replacement_ignores_drafts_and_other_qualities_are_still_possible() {
                     }
                     other => panic!("unexpected planner {other:?}"),
                 }
-                let saved = rt
-                    .state()
-                    .read_scope(ProjectId(1), AnalysisScope::Universe(UniverseId(2)))
-                    .unwrap();
+                let saved = rt.state().read_scope(ProjectId(1), FactoryId(2)).unwrap();
                 assert_eq!(saved.len(), if replace { 2 } else { 5 });
                 if !replace {
-                    assert_eq!(saved.universe_entry(2).as_ref(), Some(&draft));
+                    assert_eq!(saved.factory_entry(2).as_ref(), Some(&draft));
                 }
                 assert_eq!(
                     saved.rows().filter(|e| !e.enabled).count(),
@@ -291,14 +288,14 @@ fn delayed_transport_cannot_conceal_invalid_unpriced_routes() {
             for blocked in [false, true] {
                 let mut doc = project("b", "a", &[]);
                 if blocked {
-                    let u = doc.projects[0].universes_mut().next().unwrap();
+                    let u = doc.projects[0].factories_mut().last().unwrap();
                     for planet in ["a", "b"] {
                         for quality in ["normal", "rare"] {
                             let id = MechanicId(100 + u.mechanics.len() as u64);
-                            u.mechanics.push(UniverseMechanicEntry {
+                            u.mechanics.push(ProductionEntry {
                                 id,
                                 enabled: false,
-                                mechanic: LocatedMechanic::Cargo(OrbitalCargoMechanic {
+                                mechanic: PlanColumn::Cargo(OrbitalCargoMechanic {
                                     platform: metatorio_core::Location::space(),
                                     transport: metatorio_core::Transport::OrbitalDrop,
                                     location: Location::planet(planet),
@@ -312,7 +309,7 @@ fn delayed_transport_cannot_conceal_invalid_unpriced_routes() {
                 mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone()).unwrap();
                 let before = rt.state().read_snapshot();
-                let result = rt.auto_plan(ProjectId(1), UniverseId(2));
+                let result = rt.auto_plan(ProjectId(1), FactoryId(2));
                 if blocked {
                     assert!(
                         matches!(result.unwrap().status,SolveStatus::Solved{cost,..} if (cost-31.).abs()<1e-8)

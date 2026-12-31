@@ -5,7 +5,7 @@ use super::{
     ExpandedVarId, MechanicId, MechanicSolution, ResourceBalance, RuntimeError, SolveDiagnostics,
     SolveResult, SolveStatus, stocks::StockBook,
 };
-use crate::flow::FlowKey as Key;
+use crate::flow::{FlowKey as Key, FlowView};
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{DualVar, Flow, FlowId, Location, Temperature};
 use metatorio_data::{
@@ -30,8 +30,8 @@ pub(crate) fn bind_transfers<K: Key>(
 ) -> Result<Vec<BalanceTransfer<K>>, String> {
     let mut grades = SiteGrades::new();
     for edge in transfers {
-        if let Some(port::Fluid { name, .. }) = edge.from.get() {
-            grades.entry((edge.location.as_ref(), name)).or_default();
+        if let Some(port::Fluid { name, .. }) = edge.from.flow.get() {
+            grades.entry((edge.from.domain(), name)).or_default();
         }
     }
     if !grades.is_empty() {
@@ -41,8 +41,7 @@ pub(crate) fn bind_transfers<K: Key>(
                 temperature: [a, b],
             }) = row.resource.flow.get()
                 && a == b
-                && let Some(points) =
-                    grades.get_mut(&(row.resource.location.as_ref(), name.as_str()))
+                && let Some(points) = grades.get_mut(&(row.resource.domain(), name.as_str()))
             {
                 points.push(*a);
             }
@@ -55,15 +54,16 @@ pub(crate) fn bind_transfers<K: Key>(
         .iter()
         .map(|edge| {
             let invalid = || format!("工厂的资源转换无效 {edge:?}");
-            let from = K::from_site(edge.location.as_ref(), &edge.from).ok_or_else(invalid)?;
-            let to = from.at_site(edge.to.clone());
+            let from = K::from_port(&edge.from).ok_or_else(invalid)?;
+            let to = K::from_port(&edge.to).ok_or_else(invalid)?;
             if !observed(&from) || !observed(&to) || !valid_at_site(edge, prototype, &grades) {
                 return Err(invalid());
             }
             let heat = edge
                 .heat
                 .as_ref()
-                .map(|(flow, watts)| (from.at_site(flow.clone()), *watts));
+                .map(|(flow, watts)| K::from_port(flow).map(|k| (k, *watts)).ok_or_else(invalid))
+                .transpose()?;
             if heat.as_ref().is_some_and(|(port, _)| !observed(port)) {
                 return Err(invalid());
             }
@@ -79,7 +79,11 @@ pub(crate) fn bind_transfers<K: Key>(
         .collect()
 }
 
-type SiteGrades<'a> = HashMap<(Option<&'a Location>, &'a str), Vec<Temperature>>;
+type Domain<'a> = (
+    Option<&'a Location>,
+    &'a metatorio_core::dimensions::Dimensions,
+);
+type SiteGrades<'a> = HashMap<(Domain<'a>, &'a str), Vec<Temperature>>;
 
 /// Check one activated column without rebuilding the site's entire
 /// graph. A mixture of endpoints must carry two independent receipts.
@@ -88,6 +92,16 @@ fn valid_at_site(
     prototype: &PrototypeStore,
     grades: &SiteGrades<'_>,
 ) -> bool {
+    // Only a physical activity may move a balance across domains. The
+    // inferred conversions conserve *all* independent coordinates.
+    if edge.from.domain() != edge.to.domain()
+        || edge
+            .heat
+            .as_ref()
+            .is_some_and(|(key, _)| key.domain() != edge.from.domain())
+    {
+        return false;
+    }
     if !edge.amount.is_finite() || edge.amount <= 0. {
         return false;
     }
@@ -96,7 +110,7 @@ fn valid_at_site(
         // supply can simultaneously cross a compatibility bridge.
         return edge.heat.is_none()
             && edge.from_channel != edge.to_channel
-            && (edge.from == edge.to || edge.from.supplies_burner(&edge.to));
+            && (edge.from == edge.to || edge.from.flow.supplies_burner(&edge.to.flow));
     }
     if edge.from == edge.to {
         return false;
@@ -104,12 +118,12 @@ fn valid_at_site(
     if let Some(port::Fluid {
         name,
         temperature: a,
-    }) = edge.from.get()
+    }) = edge.from.flow.get()
     {
         let Some(port::Fluid {
             name: other,
             temperature: b,
-        }) = edge.to.get()
+        }) = edge.to.flow.get()
         else {
             return false;
         };
@@ -119,6 +133,7 @@ fn valid_at_site(
                 if watts.is_finite()
                     && *watts > 0.
                     && heat
+                        .flow
                         .get::<port::FluidHeat>()
                         .is_some_and(|h| h.filter == *name) =>
             {
@@ -142,7 +157,7 @@ fn valid_at_site(
             return false;
         };
         let capacity = fluid.heat_capacity().amount;
-        let fixed = &grades[&(edge.location.as_ref(), name.as_str())];
+        let fixed = &grades[&(edge.from.domain(), name.as_str())];
         // Origins::diagnostics multiplies this same native yield by
         // the same unscaled activity. No feasibility tolerance or
         // division by a tiny rate belongs in this identity.
@@ -160,17 +175,19 @@ fn valid_at_site(
     if edge.heat.is_some() {
         return false;
     }
-    if edge.from.is::<port::HeatSupply>() {
-        return edge.to.is_heat();
+    if edge.from.flow.is::<port::HeatSupply>() {
+        return edge.to.flow.is_heat();
     }
-    if let Some(from) = edge.from.get::<port::HeatAt>() {
-        return edge.to.is::<port::Heat>()
+    if let Some(from) = edge.from.flow.get::<port::HeatAt>() {
+        return edge.to.flow.is::<port::Heat>()
             || edge
                 .to
+                .flow
                 .get::<port::HeatAt>()
                 .is_some_and(|to| from.temperature.0 > to.temperature.0);
     }
-    edge.from.supplies_burner(&edge.to) || unfiltered(&edge.from) == Some(&edge.to)
+    edge.from.flow.supplies_burner(&edge.to.flow)
+        || unfiltered(&edge.from.flow) == Some(&edge.to.flow)
 }
 
 /// A named fuel or heat stream may discharge into its own wildcard only.
@@ -395,7 +412,7 @@ fn infer<'a, K: Key + 'a>(
     mut record: Option<&mut Vec<(ExpandedVarId, ResourceTransfer)>>,
     mut allocate: impl FnMut() -> ExpandedVarId,
 ) -> Result<Vec<(ExpandedVarId, Sparse<K>)>, RuntimeError> {
-    let mut sites = BTreeMap::<Option<&Location>, (&K, Ports)>::new();
+    let mut sites = BTreeMap::<Domain<'_>, (&K, Ports)>::new();
     for key in target {
         observe(stocks, &mut sites, key, Origin::Target)?;
     }
@@ -414,22 +431,19 @@ fn infer<'a, K: Key + 'a>(
     for (site, ports) in sites.into_values() {
         ports.emit(stocks, |stocks, from, to, amount, heat| {
             let id = allocate();
-            let from = stocks.key(from).clone();
-            let to = stocks.key(to).clone();
-            let heat = heat.map(|(port, value)| (stocks.key(port).clone(), value));
+            let from = site.at_site(stocks.key(from).clone());
+            let to = site.at_site(stocks.key(to).clone());
+            let heat = heat.map(|(port, value)| (site.at_site(stocks.key(port).clone()), value));
             if let Some(entries) = record.as_deref_mut() {
                 entries.push((
                     id,
                     ResourceTransfer {
-                        location: site.location().cloned(),
-                        transfer: BalanceTransfer {
-                            from_channel: FlowChannel::Shared,
-                            to_channel: FlowChannel::Shared,
-                            from: from.clone(),
-                            to: to.clone(),
-                            amount,
-                            heat: heat.clone(),
-                        },
+                        from_channel: FlowChannel::Shared,
+                        to_channel: FlowChannel::Shared,
+                        from: from.resource(),
+                        to: to.resource(),
+                        amount,
+                        heat: heat.as_ref().map(|(key, v)| (key.resource(), *v)),
                     },
                 ));
             }
@@ -437,10 +451,10 @@ fn infer<'a, K: Key + 'a>(
                 2 + usize::from(heat.is_some()),
                 Default::default(),
             );
-            flow.insert(site.at_site(from), -amount);
-            flow.insert(site.at_site(to), amount);
+            flow.insert(from, -amount);
+            flow.insert(to, amount);
             if let Some((port, value)) = heat {
-                flow.insert(site.at_site(port), value);
+                flow.insert(port, value);
             }
             columns.push((id, flow));
         })?;
@@ -470,7 +484,7 @@ struct Directions {
 
 fn observe<'a, K: Key>(
     stocks: &mut StockBook,
-    sites: &mut BTreeMap<Option<&'a Location>, (&'a K, Ports)>,
+    sites: &mut BTreeMap<Domain<'a>, (&'a K, Ports)>,
     key: &'a K,
     origin: Origin,
 ) -> Result<(), RuntimeError> {
@@ -480,7 +494,7 @@ fn observe<'a, K: Key>(
     }
     let id = stocks.bind(flow)?;
     let (_, ports) = sites
-        .entry(key.location())
+        .entry(key.domain())
         .or_insert_with(|| (key, Ports::default()));
     if flow.is::<port::HeatSupply>() {
         if matches!(origin, Origin::Source) {

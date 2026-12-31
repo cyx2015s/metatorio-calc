@@ -9,8 +9,8 @@ mod planner;
 use order::{F, P, U, install};
 use planner::PlanMode;
 
-use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
-use metatorio_runtime::{analysis::AnalysisScope, *};
+use metatorio_core::{DualVar, IdWithQuality, Location};
+use metatorio_runtime::*;
 use serde_json::{Value, json};
 
 #[path = "burner_generator/metered.rs"]
@@ -83,7 +83,7 @@ fn both_scopes_dispatch_by_prototype_and_pay_for_the_fuel() {
                 panic!("{f:?}")
             };
             check_cost(cost, expected_cost);
-            let factory = rt.state().read_scope(P, AnalysisScope::Factory(F)).unwrap();
+            let factory = rt.state().read_scope(P, F).unwrap();
             assert_eq!(factory.len(), 2);
             for row in factory.rows() {
                 let amount = mechanics
@@ -109,10 +109,7 @@ fn both_scopes_dispatch_by_prototype_and_pay_for_the_fuel() {
                 panic!("{u:?}")
             };
             check_cost(cost, expected_cost);
-            let universe = rt
-                .state()
-                .read_scope(P, AnalysisScope::Universe(U))
-                .unwrap();
+            let universe = rt.state().read_scope(P, U).unwrap();
             assert_eq!(universe.len(), factory.len());
             for row in factory.rows() {
                 assert!(universe.rows().any(|m| {

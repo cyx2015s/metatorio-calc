@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { DualVar, Location, Resource, RuntimeDiagnostic } from "$lib/runtime/types";
+  import type { Resource, RuntimeDiagnostic } from "$lib/runtime/types";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { presentFlow } from "$lib/dual-var";
   import { normalizeSearch } from "$lib/rich-text";
@@ -15,9 +15,9 @@
     onDisableStrictSink,
   }: {
     diagnostic: RuntimeDiagnostic;
-    onFlowClick?: (flow: DualVar, location?: Location) => void;
-    onAddExternalInput?: (flow: DualVar, location?: Location) => void;
-    onAddTarget?: (flow: DualVar, location?: Location) => void;
+    onFlowClick?: (resource: Resource) => void;
+    onAddExternalInput?: (resource: Resource) => void;
+    onAddTarget?: (resource: Resource) => void;
     onDisableStrictSink?: () => void;
   } = $props();
 
@@ -42,12 +42,7 @@
   let total = $derived(sections.reduce((sum, section) => sum + section.flows.length, 0));
   let needle = $derived(normalizeSearch(query));
 
-  // A diagnostic can outlive its originating view. Never substitute the
-  // current destination for a missing site, or discard a site on a factory.
-  function actionable(row: Resource) {
-    const target = runtime.selectedTarget;
-    return target != null && (target.universe != null) === (row.location != null);
-  }
+  const canAct = $derived(runtime.selectedAddress !== null);
 
   function matches(row: Resource) {
     if (!needle) return true;
@@ -71,7 +66,7 @@
               <span>{section.label}</span>
               <small>{visibleFlows.length}/{section.flows.length}</small>
             </strong>
-            {#if section.kind === "no_consumer" && onDisableStrictSink && section.flows.some(actionable)}
+            {#if section.kind === "no_consumer" && onDisableStrictSink && canAct}
               <button
                 type="button"
                 class="diag-btn warn"
@@ -84,13 +79,12 @@
             {#each visibleFlows as row, i (i)}
               {@const {flow} = row}
               {@const location = row.location ?? undefined}
-              {@const canAct = actionable(row)}
               <div class="located-row">
                 {#if location}<LocationIcon {location} size={22} />{/if}
                 <FlowRef
-                  {flow}
+                  {flow} dimensions={row.dimensions}
                   grow
-                  onClick={canAct && onFlowClick ? () => onFlowClick?.(flow, location) : undefined}
+                  onClick={canAct && onFlowClick ? () => onFlowClick?.(row) : undefined}
                   title={canAct && onFlowClick ? "查看供给与消耗建议" : undefined}
                 />
                 {#if canAct && ((section.kind === "no_provider" && (onAddExternalInput || onFlowClick)) || (section.kind === "no_consumer" && (onAddTarget || onFlowClick)))}
@@ -100,7 +94,7 @@
                         type="button"
                         class="diag-btn"
                         title="添加到外部输入"
-                        onclick={() => onAddExternalInput(flow, location)}
+                        onclick={() => onAddExternalInput(row)}
                       >+ 输入</button>
                     {/if}
                     {#if section.kind === "no_consumer" && onAddTarget}
@@ -108,7 +102,7 @@
                         type="button"
                         class="diag-btn"
                         title="添加到生产目标"
-                        onclick={() => onAddTarget(flow, location)}
+                        onclick={() => onAddTarget(row)}
                       >+ 目标</button>
                     {/if}
                     {#if onFlowClick}
@@ -116,7 +110,7 @@
                         type="button"
                         class="diag-btn"
                         title="查看供给与消耗建议"
-                        onclick={() => onFlowClick(flow, location)}
+                        onclick={() => onFlowClick(row)}
                       >建议</button>
                     {/if}
                   </span>

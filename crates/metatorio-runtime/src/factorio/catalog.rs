@@ -111,19 +111,16 @@ impl CatalogPasses {
         {
             return Ok(());
         }
-        // Extra production changes the feasible set even for an otherwise
-        // empty installation. Never inherit disabled or replaced providers.
+        // A disabled provider must not leave behind inventory coordinates,
+        // even when it contributes no production modes.
         let changed = match (
             &self.0.processes,
             catalog.resource::<metatorio_core::Processes>(),
         ) {
             (None, None) => false,
-            (Some(providers), None) if providers.is_empty() => {
+            (Some(providers), _) if providers.is_empty() => {
                 !metatorio_core::Processes::active(catalog).is_empty()
             }
-            // An explicitly empty, independently assembled installation can
-            // never smuggle in behavior from an old configured provider.
-            (Some(providers), Some(bound)) if providers.is_empty() => !bound.is_empty(),
             _ => true,
         };
         if changed {

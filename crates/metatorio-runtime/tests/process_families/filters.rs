@@ -1,12 +1,9 @@
 //! A provider can publish several indivisible configurations of a machine.
 //! Project and factory preferences restrict generation, never saved physics.
 use super::*;
-use metatorio_runtime::{
-    analysis::AnalysisScope,
-    settings::{
-        SettingField,
-        fields::{PreserveExistingMechanics, ProcessFilters},
-    },
+use metatorio_runtime::settings::{
+    SettingField,
+    fields::{PreserveExistingMechanics, ProcessFilters},
 };
 
 fn rule(drive: &str, screen: &str) -> ProcessFilter {
@@ -21,7 +18,7 @@ fn rule(drive: &str, screen: &str) -> ProcessFilter {
     }
 }
 
-fn edit(target: Option<AnalysisScope>, filters: Vec<ProcessFilter>) -> AppMessage {
+fn edit(target: Option<FactoryId>, filters: Vec<ProcessFilter>) -> AppMessage {
     AppMessage::Settings {
         project: P,
         target,
@@ -34,7 +31,7 @@ fn modes(rt: &Runtime) -> Vec<(String, String)> {
         .unwrap()
         .iter()
         .filter_map(|row| {
-            row.components()
+            row.local()?
                 .process
                 .map(|k| (k.provider.clone(), k.id.clone()))
         })
@@ -52,9 +49,9 @@ fn inherited_restrictions_change_both_searches_but_never_the_manual_matrix() {
         for scope in SCOPES {
             rt.auto_plan(P, scope).unwrap();
         }
-        rt.dispatch(edit(Some(U.into()), vec![])).unwrap();
-        let f = rt.analysis_snapshot(P, F.into()).unwrap();
-        let u = rt.analysis_snapshot(P, U.into()).unwrap();
+        rt.dispatch(edit(Some(U), vec![])).unwrap();
+        let f = rt.analysis_snapshot(P, F).unwrap();
+        let u = rt.analysis_snapshot(P, U).unwrap();
         let numeric = rt.factory_task(P, F).unwrap().numerical_key().unwrap();
         rt.dispatch(edit(None, vec![rule("quiet", "fine")]))
             .unwrap();
@@ -71,11 +68,11 @@ fn inherited_restrictions_change_both_searches_but_never_the_manual_matrix() {
 
         rt.dispatch(AppMessage::Settings {
             project: P,
-            target: Some(F.into()),
+            target: Some(F),
             action: SettingAction::replace::<PreserveExistingMechanics>(true),
         })
         .unwrap();
-        close(plan(&mut rt, F.into()).objective, 10.);
+        close(plan(&mut rt, F).objective, 10.);
         check_replay(&rt);
         rt.dispatch(AppMessage::edit(
             P,
@@ -92,7 +89,7 @@ fn inherited_restrictions_change_both_searches_but_never_the_manual_matrix() {
         let saved = serde_json::to_value(rt.document_for_save(P).unwrap()).unwrap();
         let mut rt = reopen(saved, batch(calls.clone(), "sparse"), raw());
         assert_eq!(modes(&rt), [("sorter".into(), "quiet".into())]);
-        let u = rt.universe_snapshot_inputs(P, U).unwrap();
+        let u = rt.solve_snapshot_inputs(P, U).unwrap();
         rt.dispatch(AppMessage::edit(
             P,
             U,
@@ -104,7 +101,7 @@ fn inherited_restrictions_change_both_searches_but_never_the_manual_matrix() {
         assert!(!u.current(&rt));
         rt.undo().unwrap();
         assert!(
-            rt.universe_snapshot_inputs(P, U)
+            rt.solve_snapshot_inputs(P, U)
                 .unwrap()
                 .selected
                 .planning
@@ -113,7 +110,7 @@ fn inherited_restrictions_change_both_searches_but_never_the_manual_matrix() {
         );
         rt.redo().unwrap();
         mode.install(&mut rt);
-        close(plan(&mut rt, U.into()).objective, 12.);
+        close(plan(&mut rt, U).objective, 12.);
         assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 }
@@ -215,7 +212,7 @@ fn edits_can_repair_a_filter_at_a_time_but_planning_never_ignores_the_rest() {
     let second = stale("removed");
     doc["projects"][0]["planning"]["process_filters"] = json!([first, second]);
     let mut rt = setup(doc, batch(Default::default(), ""), raw());
-    let local = Some(F.into());
+    let local = Some(F);
     let before = rt.state().read_snapshot();
     let changed = ProcessFilter {
         revision: 99,

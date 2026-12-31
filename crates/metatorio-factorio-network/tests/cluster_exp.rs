@@ -28,7 +28,7 @@ use metatorio_solver::LpSolver;
 
 fn cluster_doc(project: &str, factory: FactoryDocument) -> AppDocument {
     AppDocument::from_projects(vec![ProjectDocument {
-        scopes: vec![factory.into()],
+        scopes: vec![factory],
         id: ProjectId(1),
         name: project.into(),
         context_id: Some("real".into()),
@@ -79,8 +79,8 @@ fn build_fulgora_doc(name: &str, amount: f64) -> AppDocument {
 
 fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
     let project_id = doc.projects[0].id;
-    let factory_id = doc.projects[0].factories().next().unwrap().id;
-    let name = doc.projects[0].factories().next().unwrap().name.clone();
+    let factory_id = doc.projects[0].scopes[0].id;
+    let name = doc.projects[0].scopes[0].name.clone();
 
     let mut rt = Runtime::from_document(doc).unwrap();
     rt.install_context("real".to_string(), store.clone())
@@ -90,7 +90,7 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
     let res = rt
         .auto_plan(project_id, factory_id)
         .expect("auto_plan 调用失败");
-    assert_eq!(res.scope, factory_id.into());
+    assert_eq!(res.scope, factory_id);
     let plan_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     assert!(
@@ -99,11 +99,7 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
         res.status
     );
 
-    let snapshot = rt
-        .factory_task(project_id, factory_id)
-        .unwrap()
-        .resolve()
-        .unwrap();
+    let snapshot = rt.solve_snapshot_inputs(project_id, factory_id).unwrap();
     let solved = snapshot.delivery(&res).expect("求解回执校验失败");
     let g = extract_factory_graph(&solved, 45.0).expect("流图抽取失败");
     let internal_count = g.nodes.iter().filter(|n| n.role == Role::Activity).count();

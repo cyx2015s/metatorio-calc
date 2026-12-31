@@ -1,5 +1,5 @@
 import type { IdWithQuality, Location, Mechanic, MechanicEntry, Suggestion } from "../runtime/types";
-import { locationKey, locationLabel } from "./located.ts";
+import { cargoLabel, locationKey, locationLabel } from "./located.ts";
 import { processCaption, processKey, type ProcessIndex } from "./processes.ts";
 
 import { isCargoKind, selectors, selected } from "./editor.ts";
@@ -16,6 +16,13 @@ export function mechanicPrimary(mechanic: Mechanic, processes?: ProcessIndex) {
     name: typeof value === "string" ? value : value?.id ?? "",
     quality: typeof value === "object" ? value.quality : "normal",
   };
+}
+
+export function mechanicPlace(mechanic: Mechanic, site: Location | null | undefined,
+  localize: (kind: string, name: string) => string) {
+  if (!site) return "";
+  return mechanic.platform && isCargoKind(mechanic.type)
+    ? cargoLabel(mechanic.type, site, mechanic.platform, localize) : locationLabel(site, localize);
 }
 
 type Slot = Exclude<keyof Mechanic, "type">;
@@ -89,7 +96,8 @@ function describeModules(op: ModuleEdit, graded: (kind: string, value: IdWithQua
 /** Keep display and comparison on the same typed fields. A suggestion is
  * an ordered edit sequence, not a bag of defaults. Never replay a partial
  * configuration in the UI or claim a match for such a sequence. */
-export function suggestionView({preset: {kind, fields}}: Suggestion, processes: ProcessIndex | undefined, localize: Localize) {
+export function suggestionView({preset: {kind, fields}}: Suggestion, processes: ProcessIndex | undefined, localize: Localize,
+  requested?: Location, ambient?: Location) {
   const form = selectors(kind);
   const primary = form.find(s => fields.some(f => f.select?.role === s.role));
   const repeated = primary && fields.filter(f => f.select?.role === primary.role).length > 1;
@@ -109,6 +117,7 @@ export function suggestionView({preset: {kind, fields}}: Suggestion, processes: 
   const grade = (value: number | null) => value === null ? "自动" : value + " ℃";
   let selected: {value: string | IdWithQuality; mode?: string} | undefined;
   let unavailable = false;
+  let location = requested ?? (isCargoKind(kind) ? ambient : undefined);
   for (const field of fields) {
     const choice = field.select;
     if (choice) {
@@ -123,6 +132,11 @@ export function suggestionView({preset: {kind, fields}}: Suggestion, processes: 
         const mode = processes?.lookup(choice.value);
         if (!mode) unavailable = true;
         else {
+          // A remote output may be sold at a different site from the producing machine.
+          // Keep an inherited address when it already resolves to the required site.
+          if (mode.required_site) {
+            if (locationKey(requested ?? ambient) !== locationKey(mode.required_site)) location = mode.required_site;
+          } else if (requested?.kind === "custom") location = undefined;
           remember("machine", mode.machine);
           selected = {value: mode.machine, mode: mode.caption};
         }
@@ -178,36 +192,39 @@ export function suggestionView({preset: {kind, fields}}: Suggestion, processes: 
   const slots = [...wanted.keys()].sort();
   const shape = JSON.stringify([kind, slots]);
   const selection = primary && selected && !unavailable ? {
-    kind, slots, shape, complete, field: primary.role, catalog: primary.catalog,
+    kind, location, slots, shape, complete, field: primary.role, catalog: primary.catalog,
     label: primary.role === "machine" || primary.role === "process" ? "设备" : primary.label,
     mode: selected.mode,
     key: JSON.stringify([shape, slots.map(s => identity(wanted.get(s)))]),
     name: typeof selected.value === "string" ? selected.value : selected.value.id,
     quality: typeof selected.value === "string" ? undefined : selected.value.quality,
   } : undefined;
-  return { selection, details: details.join(" · "), unavailable };
+  return { selection, details: details.join(" · "), unavailable, location };
 }
 
 /** One probe per row and requested set of slots, independent of the
  * number of names or of offers for both ports of the same machine. */
 export function existingSelections(entries: readonly MechanicEntry[],
-  choices: ReadonlyArray<ReturnType<typeof suggestionView>["selection"]>, location?: Location) {
-  const shapes = new Map<string, Map<string, Slot[]>>();
+  choices: ReadonlyArray<ReturnType<typeof suggestionView>["selection"]>, ambient?: Location) {
+  const shapes = new Map<string, Map<string, Map<string, Slot[]>>>();
   const wanted = new Set<string>();
   for (const choice of choices) {
     if (!choice?.complete) continue;
     wanted.add(choice.key);
-    const byShape = shapes.get(choice.kind) ?? new Map<string, Slot[]>();
+    const key = locationKey(choice.location ?? ambient);
+    const kinds = shapes.get(key) ?? new Map<string, Map<string, Slot[]>>();
+    const byShape = kinds.get(choice.kind) ?? new Map<string, Slot[]>();
     byShape.set(choice.shape, choice.slots);
-    shapes.set(choice.kind, byShape);
+    kinds.set(choice.kind, byShape);
+    shapes.set(key, kinds);
   }
   const existing = new Set<string>();
   if (!wanted.size) return existing;
-  const target = locationKey(location);
+  const home = locationKey(ambient);
   for (const entry of entries) {
     const m = entry.mechanic;
-    const group = shapes.get(m.type);
-    if (!group || (target && locationKey(entry.location) !== target)) continue;
+    const group = shapes.get(entry.location ? locationKey(entry.location) : home)?.get(m.type);
+    if (!group) continue;
     for (const [shape, slots] of group) {
       const values = slots.map(slot => identity(m[slot]));
       if (values.includes(undefined)) continue; // Absent and automatic (null) differ.

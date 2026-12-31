@@ -96,12 +96,7 @@ fn runtime(row: Value, enabled: bool) -> Runtime {
 }
 
 fn first_row(rt: &Runtime) -> metatorio_core::mechanic::MechanicComponents<'_> {
-    rt.state()
-        .read_scope(P, analysis::AnalysisScope::Factory(F))
-        .unwrap()
-        .row(0)
-        .local()
-        .unwrap()
+    rt.state().read_scope(P, F).unwrap().row(0).local().unwrap()
 }
 
 fn expanded(rt: &Runtime) -> bool {
@@ -172,7 +167,7 @@ fn no_phantom_output_and_no_preserved_plan_commit_for_invalid_active_rows() {
 #[test]
 fn explicit_machine_choices_and_manual_picker_share_the_same_physical_pairs() {
     use MechanicKind::{Mining, Recipe};
-    use analysis::AnalysisScope::{Factory, Universe};
+
     let crafting = &["assembler", "legacy", "oven", "preset"][..];
     for (role, work, expected) in [
         (Recipe, "", crafting),
@@ -189,7 +184,7 @@ fn explicit_machine_choices_and_manual_picker_share_the_same_physical_pairs() {
         } else {
             json!({"type":"mining","resource":work})
         };
-        for (target, mechanic) in [(Factory(F), MechanicId(4)), (Universe(U), MechanicId(5))] {
+        for (target, mechanic) in [(F, MechanicId(4)), (U, MechanicId(5))] {
             let mut rt = runtime(row.clone(), true);
             let mut offered = validate::allowed_machines(
                 rt.context_store(P).unwrap(),
@@ -250,7 +245,7 @@ fn disabled_incompatible_row_rejects_an_invalid_reselection_and_can_be_repaired(
     assert!(before.is_current(rt.state()));
     rt.dispatch(pick("assembler")).unwrap();
     assert_eq!(first_row(&rt).machine.unwrap().id, "assembler");
-    assert!(!rt.state().read_scope(P, F.into()).unwrap().row(0).enabled);
+    assert!(!rt.state().read_scope(P, F).unwrap().row(0).enabled);
     rt.undo().unwrap();
     assert_eq!(first_row(&rt).machine.unwrap().id, "preset");
 }
@@ -321,7 +316,7 @@ fn fixed_recipe_and_partial_legacy_prototypes_do_not_turn_into_blanket_exclusion
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let pair = |id: &str, name: &str| {
         candidates.iter().any(|m| {
-            let r = m.components();
+            let r = m.local().unwrap();
             r.recipe.is_some_and(|recipe| recipe.id == name) && r.machine.unwrap().id == id
         })
     };

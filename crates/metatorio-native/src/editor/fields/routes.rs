@@ -1,14 +1,11 @@
-//! A local row has a site. Cargo has a ground site and a platform.
+//! A local row or a balance may inherit the factory site. Cargo names two endpoints.
 //! Selecting a site changes only this row, never the site's other users.
 use super::{
     AppMessage, ComboBox, Content, MechanicAction, PrototypeStore, Row, Rows, Scope, Ui, WARN,
 };
-use metatorio_core::{LaunchChoice, Location, OrbitalLink};
+use metatorio_core::{LaunchChoice, Location, OrbitalLink, Processes};
 use metatorio_data::store::PrototypeGroup;
-use metatorio_runtime::{
-    analysis::AnalysisScope,
-    validate::{MechanicOptions, MechanicPicker},
-};
+use metatorio_runtime::validate::{MechanicOptions, MechanicPicker};
 
 fn launch_title(choice: &LaunchChoice) -> &str {
     match choice {
@@ -20,8 +17,8 @@ fn launch_title(choice: &LaunchChoice) -> &str {
 
 #[derive(Default)]
 pub(in crate::editor) struct Sites {
-    location_name: String,
-    platform_name: String,
+    name: String,
+    naming: Option<egui::Id>,
     choices: Option<(u64, Vec<Location>)>,
 }
 
@@ -33,35 +30,50 @@ impl Sites {
         ui: &mut Ui,
         store: &PrototypeStore,
         rows: Rows<'_>,
-        location: &Location,
+        location: Option<&Location>,
         partner: Option<&Location>,
-    ) -> Option<Location> {
+    ) -> Option<Option<Location>> {
         let platform = partner.is_some_and(|other| !other.is_space());
-        let (label, name) = if platform {
-            ("货运平台", &mut self.platform_name)
-        } else {
-            ("地点", &mut self.location_name)
+        let label = if platform { "货运平台" } else { "地点" };
+        let caption = match location {
+            Some(site) => format!("{label} · {site}"),
+            None => format!("{label} · 跟随工厂"),
         };
+        let id = ui.make_persistent_id(label);
         let response = ComboBox::from_id_salt(label)
             .width(ui.available_width())
             .truncate()
-            .selected_text(format!("{label} · {location}"))
+            .selected_text(&caption)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
-                let apply = ui
-                    .horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(name)
-                                .desired_width((ui.available_width() - 90.).max(80.))
-                                .hint_text("当前环境中的站点名"),
-                        );
-                        ui.add_enabled(!name.trim().is_empty(), egui::Button::new("使用站点"))
-                            .on_hover_text("在当前环境中使用此站点，仅更改这一行")
-                            .clicked()
-                    })
-                    .inner;
-                if apply {
-                    return Some(location.clone().named(std::mem::take(name)));
+                if partner.is_none()
+                    && ui
+                        .selectable_label(location.is_none(), "跟随工厂")
+                        .clicked()
+                {
+                    return Some(None);
+                }
+                if let Some(location) = location.filter(|at| at.custom_id().is_none()) {
+                    if self.naming != Some(id) {
+                        self.name.clear();
+                        self.naming = Some(id);
+                    }
+                    let name = &mut self.name;
+                    let apply = ui
+                        .horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(name)
+                                    .desired_width((ui.available_width() - 90.).max(80.))
+                                    .hint_text("当前环境中的站点名"),
+                            );
+                            ui.add_enabled(!name.trim().is_empty(), egui::Button::new("使用站点"))
+                                .on_hover_text("在当前环境中使用此站点，仅更改这一行")
+                                .clicked()
+                        })
+                        .inner;
+                    if apply {
+                        return Some(Some(location.clone().named(std::mem::take(name))));
+                    }
                 }
                 ui.separator();
                 if self
@@ -77,9 +89,18 @@ impl Sites {
                     for p in store.group(PrototypeGroup::SpaceLocation) {
                         choices.insert(Location::orbit(&p.name));
                     }
-                    if let Some(sites) = rows.universe_sites() {
-                        choices.extend(sites.mentioned().filter(|at| at.site().is_some()).cloned());
-                    }
+                    choices.extend(
+                        Processes::active(store)
+                            .sites()
+                            .cloned()
+                            .map(Location::custom),
+                    );
+                    choices.extend(
+                        rows.source_sites(store)
+                            .mentioned()
+                            .filter(|at| at.site().is_some())
+                            .cloned(),
+                    );
                     self.choices = Some((rows.solve_version(), choices.into_iter().collect()));
                 }
                 let (_, choices) = self.choices.as_ref()?;
@@ -95,21 +116,27 @@ impl Sites {
                     } else {
                         at.to_string()
                     };
-                    if ui.selectable_label(at == location, text).clicked() {
-                        return Some(at.clone());
+                    if ui.selectable_label(Some(at) == location, text).clicked() {
+                        return Some(Some(at.clone()));
                     }
                 }
                 None
             });
-        response
-            .response
-            .on_hover_text(format!("{label} · {location}"));
-        if response.inner.is_none() {
-            name.clear();
+        response.response.on_hover_ui(|ui| {
+            ui.label(caption);
+            if location.is_none()
+                && let Some(at) = rows.factory_environment().default_location()
+            {
+                ui.weak(format!("当前工厂地点 · {at}"));
+            }
+        });
+        if response.inner.is_none() && self.naming == Some(id) {
+            self.naming = None;
         }
         let chosen = response.inner.flatten()?;
+        self.naming = None;
         ui.memory_mut(|m| m.close_popup());
-        (chosen != *location).then_some(chosen)
+        (chosen.as_ref() != location).then_some(chosen)
     }
 }
 
@@ -121,26 +148,26 @@ pub(super) fn show(
     row: Row<'_>,
     sites: &mut Sites,
 ) -> Option<AppMessage> {
-    if let (AnalysisScope::Universe(universe), Some(location)) = (scope.target, row.location) {
-        let platform = match row.content {
-            Content::Cargo(_, _, platform) => Some(platform),
-            Content::Local(_) => None,
-        };
-        if let Some(chosen) = sites.choose(ui, store, rows, location, platform) {
-            return Some(AppMessage::edit(
-                scope.project,
-                universe,
-                metatorio_runtime::ScopeAction::SetMechanicLocation {
-                    mechanic: row.id,
-                    location: chosen,
-                },
-            ));
-        }
-        if let Some(platform) = platform
-            && let Some(chosen) = sites.choose(ui, store, rows, platform, Some(location))
-        {
-            return Some(scope.edit(row.id, MechanicAction::SetPlatform(chosen)));
-        }
+    let platform = match row.content {
+        Content::Cargo(_, _, platform) => Some(platform),
+        Content::Local(_) => None,
+    };
+    if let Some(chosen) = sites.choose(ui, store, rows, row.location, platform) {
+        return Some(AppMessage::edit(
+            scope.project,
+            scope.target,
+            metatorio_runtime::ScopeAction::SetMechanicLocation {
+                mechanic: row.id,
+                location: chosen,
+            },
+        ));
+    }
+    if let Some(platform) = platform
+        && let Some(chosen) = sites
+            .choose(ui, store, rows, Some(platform), row.location)
+            .flatten()
+    {
+        return Some(scope.edit(row.id, MechanicAction::SetPlatform(chosen)));
     }
     let initial = row.local()?.launch?;
     let choice = ComboBox::from_id_salt("launch")

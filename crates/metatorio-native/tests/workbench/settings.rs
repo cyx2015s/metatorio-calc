@@ -5,7 +5,7 @@ use serde_json::json;
 fn scopes() -> [Scope; 2] {
     [
         Scope::new(ProjectId(1), FactoryId(2)),
-        Scope::new(ProjectId(1), UniverseId(21)),
+        Scope::new(ProjectId(1), FactoryId(21)),
     ]
 }
 
@@ -52,22 +52,22 @@ fn quality_runtime(project: serde_json::Value) -> Runtime {
 fn saved_limits_and_computed_limits_follow_the_selected_owner_without_writing() {
     let runtime = quality_runtime(json!({
         "id": 1, "settings": {"quality_limit": "removed"},
-        "factories": [{"id": 2, "overrides": [{"field": "all_accessible", "value": true}]}],
-        "universes": [{"id": 21, "overrides": [
+        "scopes": [{"id": 2, "overrides": [{"field": "all_accessible", "value": true}]},
+        {"id": 21, "overrides": [
             {"field": "quality_limit", "value": null},
             {"field": "major_quality", "value": "rare"}
         ]}]
     }));
     let before = runtime.state().read_snapshot();
-    let [factory, universe] = scopes();
-    let mut ui = opened(&runtime, universe);
+    let [factory, remote_scope] = scopes();
+    let mut ui = opened(&runtime, remote_scope);
     ui.click("品质上限");
     let raised = "已有引用提高了品质上限，计算上限为「rare」。存档设置未改动。";
     let missing = "当前游戏数据缺少所选品质，计算上限为「normal」。存档设置未改动。";
     for (tab, target, saved, expected, notice, absent) in [
         (
             "当前工厂",
-            Some(universe.target),
+            Some(remote_scope.target),
             "默认（最低品质）",
             "rare",
             raised,
@@ -79,7 +79,7 @@ fn saved_limits_and_computed_limits_follow_the_selected_owner_without_writing() 
         let frame = ui.events(vec![]);
         assert_eq!(
             runtime
-                .effective_quality_limit(universe.project, target)
+                .effective_quality_limit(remote_scope.project, target)
                 .unwrap()
                 .as_deref(),
             Some(expected)
@@ -99,7 +99,9 @@ fn saved_limits_and_computed_limits_follow_the_selected_owner_without_writing() 
         runtime.state().read_snapshot().export_document(),
         before.export_document()
     );
-    let local = before.scope(universe.project, universe.target).unwrap();
+    let local = before
+        .scope(remote_scope.project, remote_scope.target)
+        .unwrap();
     assert!(matches!(
         before
             .world()
@@ -112,7 +114,7 @@ fn saved_limits_and_computed_limits_follow_the_selected_owner_without_writing() 
 fn quality_receipts_explain_both_partial_lowering_and_an_unchanged_limit() {
     let runtime = quality_runtime(json!({
         "id": 1, "settings": {"major_quality": "rare", "quality_limit": "epic"},
-        "factories": [{"id": 2}]
+        "scopes": [{"id": 2}]
     }));
     let workers = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -211,7 +213,7 @@ fn both_scopes_can_copy_every_field_and_rejoin_without_touching_their_sibling() 
 fn process_settings(saved: serde_json::Value) -> Runtime {
     let project = serde_json::from_value(json!({
         "id":1,"context_id":"demo","planning":{"process_filters":saved},
-        "factories":[{"id":2}],"universes":[{"id":21}]
+        "scopes":[{"id":2},{"id":21}]
     }))
     .unwrap();
     Runtime::from_document(metatorio_runtime::AppDocument::from_projects(vec![project])).unwrap()
@@ -221,7 +223,7 @@ fn process_settings(saved: serde_json::Value) -> Runtime {
 fn process_filters_require_a_real_tuple_and_follow_the_selected_owner() {
     let mut runtime = process_settings(json!([]));
     super::production::install_stir(&mut runtime, "third");
-    let [factory, universe] = scopes();
+    let [factory, remote_scope] = scopes();
     let mut ui = opened(&runtime, factory);
     for label in [
         "项目默认",
@@ -259,7 +261,7 @@ fn process_filters_require_a_real_tuple_and_follow_the_selected_owner() {
     );
     assert!(runtime.dispatch_checked(&base, message).unwrap().changed);
 
-    let mut ui = opened(&runtime, universe);
+    let mut ui = opened(&runtime, remote_scope);
     ui.click("工作点限制");
     ui.click("参数 · feed · B");
     ui.click("全部");
@@ -280,15 +282,15 @@ fn process_filters_require_a_real_tuple_and_follow_the_selected_owner() {
     assert_eq!(settings(factory), [rule.clone()]);
     let mut local = rule.clone();
     local.facets.remove("feed");
-    assert_eq!(settings(universe), [local]);
-    let mut ui = opened(&runtime, universe);
+    assert_eq!(settings(remote_scope), [local]);
+    let mut ui = opened(&runtime, remote_scope);
     ui.click("工作点限制");
     ui.click("恢复跟随");
     ui.click("确认恢复");
     submit(&mut ui, &mut runtime);
     let scope = runtime
         .state()
-        .read_scope(universe.project, universe.target)
+        .read_scope(remote_scope.project, remote_scope.target)
         .unwrap();
     assert_eq!(
         scope
@@ -360,14 +362,14 @@ fn process_filters_can_clear_multiple_retired_sources_even_offline() {
 #[test]
 fn local_and_project_settings_use_real_prototypes_and_distinct_commands() {
     let mut runtime = loaded();
-    let [factory, universe] = scopes();
-    let mut ui = opened(&runtime, universe);
+    let [factory, remote_scope] = scopes();
+    let mut ui = opened(&runtime, remote_scope);
     ui.click("rare");
     assert_eq!(
         submit(&mut ui, &mut runtime),
         AppMessage::Settings {
-            project: universe.project,
-            target: Some(universe.target),
+            project: remote_scope.project,
+            target: Some(remote_scope.target),
             action: SettingAction::replace::<fields::MajorQuality>("rare".into()),
         }
     );
@@ -393,7 +395,9 @@ fn local_and_project_settings_use_real_prototypes_and_distinct_commands() {
     };
     assert!(runtime.dispatch_checked(&base, message).unwrap().changed);
     let view = runtime.state().read_snapshot();
-    let local = view.scope(universe.project, universe.target).unwrap();
+    let local = view
+        .scope(remote_scope.project, remote_scope.target)
+        .unwrap();
     assert_eq!(local.setting::<fields::MajorQuality>().unwrap(), "rare");
     assert_eq!(
         local.setting::<fields::QualityLimit>().unwrap().as_deref(),
@@ -419,7 +423,7 @@ fn local_and_project_settings_use_real_prototypes_and_distinct_commands() {
             .next()
             .is_none()
     );
-    let mut ui = opened(&runtime, universe);
+    let mut ui = opened(&runtime, remote_scope);
     ui.click("项目默认");
     ui.click("uncommon");
     assert!(matches!(
@@ -428,11 +432,11 @@ fn local_and_project_settings_use_real_prototypes_and_distinct_commands() {
             project,
             target: None,
             action: SettingAction::SetValue(value),
-        } if project == universe.project && value.get::<fields::MajorQuality>().map(String::as_str) == Some("uncommon")
+        } if project == remote_scope.project && value.get::<fields::MajorQuality>().map(String::as_str) == Some("uncommon")
     ));
     let p = runtime.state().read_project(factory.project).unwrap();
     let ordinary = p.scope(factory.target).unwrap();
-    let located = p.scope(universe.target).unwrap();
+    let located = p.scope(remote_scope.target).unwrap();
     assert_eq!(
         ordinary.setting::<fields::MajorQuality>().unwrap(),
         "uncommon"
@@ -449,15 +453,15 @@ fn local_and_project_settings_use_real_prototypes_and_distinct_commands() {
     assert_eq!(
         submit(&mut ui, &mut runtime),
         AppMessage::edit(
-            universe.project,
-            universe.target,
+            remote_scope.project,
+            remote_scope.target,
             ScopeAction::InheritSettings {
                 fields: vec![fields::MajorQuality::KEY],
             },
         )
     );
     let p = runtime.state().read_project(factory.project).unwrap();
-    let located = p.scope(universe.target).unwrap();
+    let located = p.scope(remote_scope.target).unwrap();
     assert_eq!(
         located.setting::<fields::MajorQuality>().unwrap(),
         "uncommon"
@@ -470,7 +474,7 @@ fn local_and_project_settings_use_real_prototypes_and_distinct_commands() {
 
 #[test]
 fn settings_and_rows_cannot_replace_each_others_drafts_or_follow_stale_guards() {
-    let [factory, universe] = scopes();
+    let [factory, remote_scope] = scopes();
     for reinstall in [false, true] {
         let mut r = Runtime::from_document(scenario::demo()).unwrap();
         let mut ui = Frame::new(&r);
@@ -488,7 +492,7 @@ fn settings_and_rows_cannot_replace_each_others_drafts_or_follow_stale_guards() 
         ui.type_in("0", "7");
         ui.click("关闭设置");
         ui.click("项目默认");
-        ui.editor.select(universe);
+        ui.editor.select(remote_scope);
         assert_eq!(ui.editor.current(), Some(factory));
         assert!(ui.editor.has_draft());
         if reinstall {
@@ -550,7 +554,7 @@ fn a_settings_receipt_only_advances_its_own_panel_and_keeps_the_selected_row() {
     tap(&mut session, "保留已启用的手动机制并追加规划结果");
     run_worker(&workers);
     tick(&mut session, &ctx);
-    let [factory, universe] = scopes();
+    let [factory, remote_scope] = scopes();
     let view = published(&session);
     let selected = view.scope(factory.project, factory.target).unwrap();
     assert_eq!(
@@ -563,15 +567,15 @@ fn a_settings_receipt_only_advances_its_own_panel_and_keeps_the_selected_row() {
             .unwrap()
     );
     assert_eq!(
-        view.resolved_settings(universe.project, Some(universe.target))
+        view.resolved_settings(remote_scope.project, Some(remote_scope.target))
             .unwrap()
             .planning,
-        view.resolved_settings(universe.project, None)
+        view.resolved_settings(remote_scope.project, None)
             .unwrap()
             .planning
     );
     assert!(
-        view.scope(universe.project, universe.target)
+        view.scope(remote_scope.project, remote_scope.target)
             .unwrap()
             .local_fields()
             .next()
@@ -720,7 +724,7 @@ fn clearing_a_machine_limit_is_a_local_unlimited_setting_and_can_be_undone() {
 #[test]
 fn offline_number_edit_preserves_value_and_never_rounds_an_invalid_input_to_zero() {
     let mut runtime = Runtime::from_document(scenario::demo()).unwrap();
-    let [factory, universe] = scopes();
+    let [factory, remote_scope] = scopes();
     let mut ui = opened(&runtime, factory);
     ui.click("采矿产能");
     ui.click("修改");
@@ -739,7 +743,7 @@ fn offline_number_edit_preserves_value_and_never_rounds_an_invalid_input_to_zero
     runtime.dispatch_checked(&base, message).unwrap();
     let p = runtime.state().read_project(factory.project).unwrap();
     let edited = p.scope(factory.target).unwrap();
-    let sibling = p.scope(universe.target).unwrap();
+    let sibling = p.scope(remote_scope.target).unwrap();
     assert_eq!(
         *edited.setting::<fields::MiningProductivity>().unwrap(),
         0.125
@@ -757,8 +761,8 @@ fn offline_number_edit_preserves_value_and_never_rounds_an_invalid_input_to_zero
 
 #[test]
 fn removing_a_scope_keeps_the_input_visible_but_never_applies_it_to_the_surviving_scope() {
-    let [factory, universe] = scopes();
-    for (removed, remaining) in [(factory, universe), (universe, factory)] {
+    let [factory, remote_scope] = scopes();
+    for (removed, remaining) in [(factory, remote_scope), (remote_scope, factory)] {
         let mut runtime = Runtime::from_document(scenario::demo()).unwrap();
         let mut ui = opened(&runtime, removed);
         ui.click("候选机器数量");

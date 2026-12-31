@@ -279,10 +279,11 @@ pub(crate) fn enumerate_with_inputs(
                 }
             }
         })?;
+    let industry = !environment.logistics_only();
     set.coverage.merge(environment.fixed_search);
     set.mechanics.extend(fixed);
     local.filter_generated(ctx, &mut set.mechanics);
-    if !recipes_only {
+    if !recipes_only && industry {
         local.add_converters(ctx, &mut set.mechanics);
     }
     Ok(set)
@@ -311,9 +312,19 @@ pub(crate) fn prepare_candidates<'a, 's: 'a>(
         mut inputs,
         selections,
     } = source;
-    let processes = providers.processes.clone();
-    let mut environment = SurfaceEnvironment::new(store, options, providers);
-    environment.exclusions = inputs.exclusions.clone();
+    let (mut environment, access) =
+        point_environment(store, options, accessibility, providers, &inputs);
+    if environment.logistics_only() {
+        let mut fixed = vec![];
+        if !enumeration.recipes_only() {
+            visit_processes(store, options, &environment, &access, |point| {
+                if !defer(point) {
+                    fixed.push(point.materialize());
+                }
+            })?;
+        }
+        return Ok((environment, fixed, inputs, selections));
+    }
     // A pinned user outlet may have no corresponding prototype temperature.
     // It must be visible before building the fixed columns or quoting recipes.
     inputs.observe_retained(ctx)?;
@@ -343,12 +354,6 @@ pub(crate) fn prepare_candidates<'a, 's: 'a>(
         );
         environment.fixed_aliases = batches.map_or(0, |b| b.aliases);
         let energy_position = fixed.len();
-        let access = ProcessAccess {
-            processes,
-            // Standalone callers can supply recipe progression separately
-            // from equipment availability. A mode unlock is work-specific.
-            progression: accessibility.or(options.accessibility.as_ref()),
-        };
         visit_processes(store, options, &environment, &access, |point| {
             if quote {
                 // Recipe quotes need the operating point's fluid temperatures,
@@ -396,6 +401,24 @@ pub(crate) fn prepare_candidates<'a, 's: 'a>(
         fuels.compile(store, &inputs, &mut environment.fuels);
     }
     Ok((environment, fixed, inputs, selections))
+}
+
+fn point_environment<'a: 'q, 'q>(
+    store: &'a PrototypeStore,
+    options: &'q EnumerateOptions,
+    accessibility: Option<&'q Accessibility>,
+    providers: candidates::Providers<'a>,
+    inputs: &fluids::LocalInputs<'a>,
+) -> (SurfaceEnvironment<'a>, ProcessAccess<'q>) {
+    let processes = providers.processes.clone();
+    let mut environment = SurfaceEnvironment::new(store, options, providers);
+    environment.exclusions = inputs.exclusions.clone();
+    environment.placement = inputs.placement.clone();
+    let access = ProcessAccess {
+        processes,
+        progression: accessibility.or(options.accessibility.as_ref()),
+    };
+    (environment, access)
 }
 
 struct ProcessAccess<'a> {
@@ -448,9 +471,16 @@ fn visit_processes<'s>(
     // Only placement and the entity unlock are constant across modes of
     // the same device on the same tile. Borrow the keys for this site only.
     let mut available = std::collections::HashMap::new();
-    for (key, mode) in access.processes.modes(store)? {
+    for (key, mode) in access
+        .processes
+        .modes(store, environment.placement.as_ref())?
+    {
         metatorio_tasks::check_cancelled()?;
         if mode.intake_rate().is_some()
+            || access.progression.is_some_and(|a| {
+                mode.declared_sites()
+                    .any(|site| !crate::universe::available(store, a, site))
+            })
             || !access.allows(environment, key, mode)
             || !mode.grades().all(|q| {
                 environment
@@ -677,7 +707,16 @@ pub(crate) struct SurfaceEnvironment<'a> {
     pub(crate) fixed_search: CandidateCoverage,
     /// Equivalent physical columns represented by another tile or silo.
     pub(crate) fixed_aliases: usize,
+    placement: Option<metatorio_core::Location>,
     pub(crate) site: metatorio_core::planet::BuildSite<'a>,
+}
+
+impl SurfaceEnvironment<'_> {
+    pub(crate) fn logistics_only(&self) -> bool {
+        self.placement
+            .as_ref()
+            .is_some_and(|s| s.custom_id().is_some())
+    }
 }
 
 fn allowed_qualities(
@@ -751,6 +790,7 @@ impl<'a> SurfaceEnvironment<'a> {
             preferred_qualities: Vec::new(),
             fixed_search: Default::default(),
             fixed_aliases: 0,
+            placement: None,
             site: metatorio_core::planet::BuildSite::new(store, planet, surface, ignore),
         }
     }

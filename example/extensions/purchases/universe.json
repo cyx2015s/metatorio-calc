@@ -1,6 +1,6 @@
 {
   "project": 1,
-  "scope": { "universe": 5 },
+  "scope": 5,
   "candidates": false,
   "query": {
     "frontier": {

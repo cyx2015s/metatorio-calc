@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     analysis::{AnalysisScope, AnalysisSnapshot, PlanColumn},
-    state::read::ReadSnapshot,
+    state::{PlacementPolicy, read::ReadSnapshot},
 };
 
 enum Check {
@@ -83,14 +83,7 @@ impl<F: CapturedTable> ScopeSnapshot<F> {
 impl AnalysisSnapshot {
     /// Installed game, resolved settings and scope form one publication.
     pub fn inputs(&self) -> (&ProjectSnapshot, AnalysisScope) {
-        match self {
-            Self::Factory(f) => (f, f.frame().scope()),
-            Self::Universe(u) => (u, u.frame().scope()),
-        }
-    }
-
-    pub fn current(&self, runtime: &Runtime) -> bool {
-        self.report_check(runtime, false)()
+        (self, self.frame().id)
     }
 
     /// Pin the report's read version in the critical section. Inspection
@@ -108,11 +101,7 @@ impl AnalysisSnapshot {
                 view,
                 compare_table,
             } => {
-                (!compare_table
-                    || match self {
-                        Self::Factory(f) => f.same_inputs(&view),
-                        Self::Universe(u) => u.same_inputs(&view),
-                    })
+                (!compare_table || self.same_inputs(&view))
                     && (!inspections || self.inspections_match(&view))
             }
         }
@@ -139,9 +128,14 @@ impl AnalysisSnapshot {
             ));
         }
         let (input, scope) = self.inputs();
-        runtime
-            .state
-            .commit_plan(input.project, scope, rows, &input.store, None)
+        runtime.state.commit_plan(
+            input.project,
+            scope,
+            rows,
+            &input.store,
+            None,
+            PlacementPolicy::Preserve,
+        )
     }
 }
 
@@ -221,9 +215,14 @@ impl PreparedAutoPlan {
             ));
         }
         runtime.cache_accessibility_if_current(input);
-        let written = runtime
-            .state
-            .commit_plan(input.project, scope, &rows, &input.store, None)?;
+        let written = runtime.state.commit_plan(
+            input.project,
+            scope,
+            &rows,
+            &input.store,
+            None,
+            PlacementPolicy::FollowDefault,
+        )?;
         Ok((
             CommittedAutoPlan {
                 source,
@@ -253,10 +252,7 @@ impl AnalysisSnapshot {
         let (snapshot, scope) = self.inputs();
         let project = snapshot.project;
         if rows.is_some() {
-            match self {
-                Self::Factory(f) => f.check_replacement()?,
-                Self::Universe(u) => u.check_replacement()?,
-            }
+            self.check_replacement()?;
         }
         Ok(move |runtime: &mut Runtime| {
             if !self.current(runtime) {
@@ -271,6 +267,7 @@ impl AnalysisSnapshot {
                     plan,
                     &snapshot.store,
                     Some(edit),
+                    PlacementPolicy::FollowDefault,
                 );
             }
             runtime.dispatch(AppMessage::edit(

@@ -2,16 +2,16 @@
 //! The same offer must survive planning, World projection and a fresh solve.
 #![cfg(feature = "highs")]
 
+use metatorio_runtime::analysis::PlanColumn;
 #[path = "../../../tests/support/order.rs"]
 mod order;
 #[path = "support/planner.rs"]
 mod planner;
 
-use metatorio_core::{Accessible, DualVar, LaunchChoice, LocalActivity, LocatedMechanic, Location};
+use metatorio_core::{Accessible, DualVar, LaunchChoice, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     SelectionEdit,
-    analysis::AnalysisScope,
     solve::{PlanMethod, factory_candidates},
     *,
 };
@@ -99,7 +99,7 @@ fn replay(rt: &Runtime, expected: f64) {
 fn check(store: &PrototypeStore, project: &ProjectDocument, site: &str, capacity: f64) {
     let price = project.factories().next().unwrap().external_inputs[1].penalty;
     let port = &project.factories().next().unwrap().external_inputs[1].flow;
-    let by_weight = *port == DualVar::rocket_weight();
+    let by_weight = port.flow == DualVar::rocket_weight();
     let count = if by_weight {
         (capacity / 500.).floor()
     } else {
@@ -121,10 +121,7 @@ fn check(store: &PrototypeStore, project: &ProjectDocument, site: &str, capacity
             panic!("{u:?}")
         };
         near(cost, expected);
-        for (target, report) in [
-            (AnalysisScope::Factory(F), f.report),
-            (AnalysisScope::Universe(U), u.report),
-        ] {
+        for (target, report) in [(F, f.report), (U, u.report)] {
             let plan = report.plan.as_ref().unwrap();
             match mode {
                 PlanMode::Optimized => {
@@ -142,7 +139,10 @@ fn check(store: &PrototypeStore, project: &ProjectDocument, site: &str, capacity
                 0,
                 "{report:?}"
             );
-            near(order::purchased(target, &report, port), times * capacity);
+            near(
+                order::purchased(target, &report, &port.flow),
+                times * capacity,
+            );
             let payload = DualVar::item("payload".into());
             near(order::purchased(target, &report, &payload), 2.);
             let scope = rt.state().read_scope(P, target).unwrap();
@@ -242,7 +242,7 @@ fn exclusions_precede_alias_selection_and_legacy_rows_block_the_whole_mode() {
     let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert_eq!(
         rows.iter()
-            .filter(|m| m.kind() == MechanicKind::ItemLaunch)
+            .filter(|m| m.local().unwrap().kind == MechanicKind::ItemLaunch)
             .count(),
         3
     );
@@ -266,10 +266,7 @@ fn mode_changes_unbind_only_the_selected_row_and_undo_restores_it() {
     let mut project = project(DualVar::rocket_weight(), 0.01);
     row(&mut project, true, Some("heavy"), true);
     let mut rt = installed(&catalog, project, PlanMode::Physical);
-    for (scope, mechanic) in [
-        (AnalysisScope::Factory(F), MechanicId(11)),
-        (AnalysisScope::Universe(U), MechanicId(12)),
-    ] {
+    for (scope, mechanic) in [(F, MechanicId(11)), (U, MechanicId(12))] {
         let edit = |value| {
             AppMessage::edit(
                 P,
@@ -316,9 +313,9 @@ fn a_rocket_cannot_lift_half_an_item_or_rebind_an_incompatible_pin() {
         let mut rt = installed(&catalog, p.clone(), mode);
         let offers = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         assert!(
-            !offers
-                .iter()
-                .any(|m| m.components().launch.and_then(LaunchChoice::silo) == Some("too-small"))
+            !offers.iter().any(
+                |m| m.local().unwrap().launch.and_then(LaunchChoice::silo) == Some("too-small")
+            )
         );
         assert!(rt.auto_plan(P, F).is_err());
         assert!(rt.auto_plan(P, U).is_err());
@@ -347,15 +344,15 @@ fn each_planet_has_its_own_batch_and_legacy_exclusion() {
     let catalog = PrototypeStore::load(&data).unwrap();
     let distant = Location::planet("distant");
     let mut p = project(DualVar::rocket_slots(), 1.);
-    let u = p.universes_mut().next().unwrap();
+    let u = p.factories_mut().last().unwrap();
     let mut order = u.targets[0].clone();
     order.id = TargetId(24);
-    order.flow.location = distant.clone();
+    order.flow.location = Some(distant.clone());
     u.targets.push(order);
     for i in 0..2 {
         let mut src = u.external_inputs[i].clone();
         src.id = ExternalInputId(25 + i as u64);
-        src.flow.location = distant.clone();
+        src.flow.location = Some(distant.clone());
         u.external_inputs.push(src);
     }
     for mode in MODES {
@@ -376,7 +373,7 @@ fn each_planet_has_its_own_batch_and_legacy_exclusion() {
         };
         near(cost, 24. + 16.);
         assert_eq!(mechanics.len(), 2);
-        let rows = rt.state().read_scope(P, U.into()).unwrap();
+        let rows = rt.state().read_scope(P, U).unwrap();
         for (site, silo, count) in [
             (Location::planet("nauvis"), "west", 1.),
             (distant.clone(), "east", 0.5),
@@ -393,7 +390,7 @@ fn each_planet_has_its_own_batch_and_legacy_exclusion() {
             );
         }
         let mut local = p.clone();
-        local.universes_mut().next().unwrap().targets.remove(0);
+        local.factories_mut().last().unwrap().targets.remove(0);
         row(&mut local, false, None, false);
         let mut rt = installed(&catalog, local, mode);
         let solved = rt.auto_plan(P, U).unwrap().into_result();
@@ -418,14 +415,14 @@ fn an_item_field_only_checks_the_launch_role_when_installed() {
     let catalog = PrototypeStore::load(&data).unwrap();
     let mut p = project(DualVar::rocket_weight(), 0.);
     row(&mut p, true, Some("fits"), true);
-    p.universes_mut()
-        .next()
+    p.factories_mut()
+        .last()
         .unwrap()
         .mechanics
-        .push(UniverseMechanicEntry {
+        .push(ProductionEntry {
             id: MechanicId(13),
             enabled: true,
-            mechanic: LocatedMechanic::Cargo(OrbitalCargoMechanic {
+            mechanic: PlanColumn::Cargo(OrbitalCargoMechanic {
                 platform: metatorio_core::Location::space(),
                 transport: metatorio_core::Transport::OrbitalDrop,
                 location: Location::planet("nauvis"),
@@ -445,16 +442,13 @@ fn an_item_field_only_checks_the_launch_role_when_installed() {
     };
     // Cargo carries an item role but has no Local MechanicKind.
     let update = edit(
-        AnalysisScope::Universe(U),
+        U,
         13,
         MechanicAction::Select(SelectionEdit::Item("science".into())),
     );
     assert!(rt.dispatch(update).unwrap().changed);
     let before = rt.state().read_snapshot();
-    for (scope, id) in [
-        (AnalysisScope::Factory(F), 11),
-        (AnalysisScope::Universe(U), 12),
-    ] {
+    for (scope, id) in [(F, 11), (U, 12)] {
         let local = before.scope(P, scope).unwrap().row(0).local().unwrap();
         assert_eq!(
             MechanicPicker::LaunchSilo.options(&catalog, local).unwrap(),

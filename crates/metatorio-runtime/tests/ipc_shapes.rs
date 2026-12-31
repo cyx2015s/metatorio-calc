@@ -3,8 +3,8 @@
 //! serde mismatch between frontend and backend fails here, not in the GUI.
 
 use metatorio_runtime::message::{AppMessage, RuntimeCommand};
+use metatorio_runtime::settings::fields;
 use metatorio_runtime::solve::{Runtime, SolveStatus};
-use metatorio_runtime::{analysis::AnalysisScope, settings::fields};
 use serde_json::json;
 
 const DEMO_DUMP: &str = include_str!("../../../assets/demo_dump.json");
@@ -42,7 +42,7 @@ fn frontend_json_new_project_selects_the_project() {
     let (factory, _) = project.factories().next().unwrap();
     assert_eq!(
         serde_json::to_value(&result).unwrap()["created"]["scopes"],
-        json!([{"factory":factory}])
+        json!([factory])
     );
     assert_eq!(project.name(), "Demo project");
 }
@@ -71,12 +71,7 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
     let default_factory = r.created.single_factory().unwrap();
     let owner = runtime.state().read_project(project).unwrap();
     assert_eq!(owner.factories().count(), 1);
-    assert!(
-        owner
-            .scope(AnalysisScope::Factory(default_factory))
-            .unwrap()
-            .is_empty()
-    );
+    assert!(owner.scope(default_factory).unwrap().is_empty());
 
     // 2. Add factory (struct variant: fields are wrapped under "action").
     let r = dispatch(
@@ -104,20 +99,17 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
             "scope": "edit",
             "action": {
                 "project": project,
-                "target": {"factory":factory},
+                "target": factory,
                 "action": { "add-mechanic": { "mechanic": { "kind": "recipe" } } }
             }
         }),
     );
     assert!(added.commands.contains(&RuntimeCommand::Recompute {
         project,
-        target: factory.into()
+        target: factory
     }));
     let mechanic = added.created.mechanics[0];
-    let scope = runtime
-        .state()
-        .read_scope(project, AnalysisScope::Factory(factory))
-        .unwrap();
+    let scope = runtime.state().read_scope(project, factory).unwrap();
     assert_eq!(scope.row_id(0), Some(mechanic));
 
     // 4. Set recipe + machine (exact TS shape; actions are kind-tagged).
@@ -127,7 +119,7 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
             "scope": "edit",
             "action": {
                 "project": project,
-                "target": {"factory": factory},
+                "target": factory,
                 "action": {
                     "mechanic": {
                         "mechanic": mechanic,
@@ -143,7 +135,7 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
             "scope": "edit",
             "action": {
                 "project": project,
-                "target": {"factory": factory},
+                "target": factory,
                 "action": {
                     "mechanic": {
                         "mechanic": mechanic,
@@ -157,7 +149,7 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
     // 5. Add target.
     dispatch(
         &mut runtime,
-        json!({"scope":"edit","action":{"project":project,"target":{"factory":factory},
+        json!({"scope":"edit","action":{"project":project,"target":factory,
     "action":{"target":{"add":{"resource":{"location":null,"flow":{"Item":{"id":"iron-gear-wheel","quality":"normal"}}},"amount":1}}}}}),
     );
 
@@ -168,14 +160,14 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
             "scope": "edit",
             "action": {
                 "project": project,
-                "target": {"factory": factory},
+                "target": factory,
                 "action": { "solve": "recompute" }
             }
         }),
     );
     assert!(r.commands.contains(&RuntimeCommand::Recompute {
         project,
-        target: factory.into()
+        target: factory
     }));
 
     let solve = runtime.solve(project, factory).unwrap().into_result();
@@ -337,18 +329,15 @@ fn frontend_json_external_price_shortcut_sets_explicit_prices() {
     let factory = added.created.single_factory().unwrap();
     let result = dispatch(
         &mut runtime,
-        json!({"scope":"edit","action":{"project":project,"target":{"factory":factory},
+        json!({"scope":"edit","action":{"project":project,"target":factory,
     "action":{"external-input":{"set-prices":{"prices":[{"resource":{"location":null,"flow":"Electricity"},"penalty":7}]}}}}}),
     );
     assert_eq!(result.revision, added.revision + 1);
-    let scope = runtime
-        .state()
-        .read_scope(project, AnalysisScope::Factory(factory))
-        .unwrap();
+    let scope = runtime.state().read_scope(project, factory).unwrap();
     assert_eq!(scope.external_input_count(), 1);
     assert_eq!(
         scope.external_input(0),
-        (None, &metatorio_core::DualVar::electricity(), 7.)
+        (&metatorio_core::DualVar::electricity().into(), 7.)
     );
 }
 
@@ -419,35 +408,35 @@ fn frontend_json_supports_all_dual_var_flow_kinds() {
     // 流体目标（单点温度）
     dispatch(
         &mut runtime,
-        json!({"scope":"edit","action":{"project":project,"target":{"factory":factory},
+        json!({"scope":"edit","action":{"project":project,"target":factory,
     "action":{"target":{"add":{"resource":{"location":null,"flow":{"Fluid":{"name":"water","temperature":[15,15]}}},"amount":100}}}}}),
     );
     // 电外部输入（unit 变体 = 裸字符串）
     dispatch(
         &mut runtime,
-        json!({"scope":"edit","action":{"project":project,"target":{"factory":factory},
+        json!({"scope":"edit","action":{"project":project,"target":factory,
     "action":{"external-input":{"add":{"resource":{"location":null,"flow":"Electricity"},"penalty":1}}}}}),
     );
     // 火箭运力目标
     dispatch(
         &mut runtime,
-        json!({"scope":"edit","action":{"project":project,"target":{"factory":factory},
+        json!({"scope":"edit","action":{"project":project,"target":factory,
     "action":{"target":{"add":{"resource":{"location":null,"flow":"RocketWeightCapacity"},"amount":10}}}}}),
     );
 
     use metatorio_core::DualVar;
-    let scope = runtime
-        .state()
-        .read_scope(project, AnalysisScope::Factory(factory))
-        .unwrap();
+    let scope = runtime.state().read_scope(project, factory).unwrap();
     assert_eq!(scope.target_count(), 2);
     assert_eq!(
         scope.target(0),
-        (None, &DualVar::fluid("water".into(), [15.into(); 2]), 100.)
+        (&DualVar::fluid("water".into(), [15.into(); 2]).into(), 100.)
     );
-    assert_eq!(scope.target(1), (None, &DualVar::rocket_weight(), 10.));
+    assert_eq!(scope.target(1), (&DualVar::rocket_weight().into(), 10.));
     assert_eq!(scope.external_input_count(), 1);
-    assert_eq!(scope.external_input(0), (None, &DualVar::electricity(), 1.));
+    assert_eq!(
+        scope.external_input(0),
+        (&DualVar::electricity().into(), 1.)
+    );
 }
 
 #[test]
@@ -557,12 +546,12 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
 
 #[test]
 fn frontend_settings_keep_explicit_null_distinct_from_following_the_project() {
-    use metatorio_runtime::{FactoryId, ProjectId, UniverseId, settings::fields::QualityLimit};
+    use metatorio_runtime::{FactoryId, ProjectId, settings::fields::QualityLimit};
     let document = json!({"projects":[{"id":1, "factories":[{"id":2}], "universes":[{"id":3}]}]});
     let mut runtime = Runtime::from_document(serde_json::from_value(document).unwrap()).unwrap();
     let project = ProjectId(1);
-    let factory = AnalysisScope::Factory(FactoryId(2));
-    let universe = AnalysisScope::Universe(UniverseId(3));
+    let factory = FactoryId(2);
+    let universe = FactoryId(3);
     let message = |scope: &str, target, action: serde_json::Value| {
         json!({
             "scope":scope,"action":{"project":1,"target":target,"action":action}
@@ -572,15 +561,11 @@ fn frontend_settings_keep_explicit_null_distinct_from_following_the_project() {
     let explicit_null = json!({"field":"quality_limit","value":null});
     let set = message("settings", json!(null), json!({"set-value":project_value}));
     dispatch(&mut runtime, set);
-    let local = message(
-        "settings",
-        json!({"factory":2}),
-        json!({"set-value":explicit_null}),
-    );
+    let local = message("settings", json!(2), json!({"set-value":explicit_null}));
     dispatch(&mut runtime, local);
     let copy = message(
         "edit",
-        json!({"universe":3}),
+        json!(3),
         json!({"localize-settings":{"fields":["quality_limit"]}}),
     );
     dispatch(&mut runtime, copy);
@@ -604,13 +589,13 @@ fn frontend_settings_keep_explicit_null_distinct_from_following_the_project() {
     // A missing payload must never become a request to clear this field.
     let absent = message(
         "settings",
-        json!({"factory":2}),
+        json!(2),
         json!({"set-value":{"field":"quality_limit"}}),
     );
     assert!(serde_json::from_value::<AppMessage>(absent).is_err());
     let reset = message(
         "edit",
-        json!({"factory":2}),
+        json!(2),
         json!({"inherit-settings":{"fields":["quality_limit"]}}),
     );
     dispatch(&mut runtime, reset);

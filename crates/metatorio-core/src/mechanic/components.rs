@@ -129,7 +129,7 @@ macro_rules! define_mechanics {
             /// Sparse editor keys, including automatic and inherited values.
             /// No catalog lookup or serialization of a placeholder choice.
             pub fn component_names(&self) -> impl Iterator<Item = &'static str> {
-                [$( self.$slot.as_ref().map(|_| stringify!($slot)), )+]
+                [self.platform.as_ref().map(|_| "platform"),$( self.$slot.as_ref().map(|_| stringify!($slot)), )+]
                     .into_iter().flatten()
             }
 

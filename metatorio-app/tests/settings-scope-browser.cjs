@@ -90,7 +90,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
       }
       if (['accessibility', 'milestones_ordered', 'productivity'].includes(cmd)) {
         probe.reads.push({ cmd, ...args });
-        const id = args.target?.factory ?? args.target?.universe ?? 0;
+        const id = args.target ?? 0;
         const result = cmd === 'productivity' ? { recipes: [], auto_mining: id / 100, mining: id }
           : cmd === 'milestones_ordered' ? [{ node: { Prototype: { group: 'item', name: 'mark-' + id } }, unlocked: true }]
             : { item: ['scope-' + id, ...(id ? [] : ['mark-0'])], quality: ['legendary', 'normal'],
@@ -98,7 +98,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
         if (probe.hold === id) await new Promise(resolve => probe.delayed.push(resolve));
         return result;
       }
-      if (cmd === 'solve_scope' && 'universe' in args.target) {
+      if (cmd === 'solve_scope' && args.target === 9) {
         const guard = probe.runtime.captureEdit(args.project);
         return {session:guard.session,scope:args.target,
           project:args.project, revision:guard.revision,
@@ -127,7 +127,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   const scale = page.locator('#time-scale');
   const active = () => page.locator('.scale-btn[aria-pressed=true]').innerText();
   const settings = (target, action) => ({ scope: 'settings', action: { project: 1, target, action } });
-  const factory = action => settings({ factory: 2 }, action);
+  const factory = action => settings(2, action);
   const ownership = (target, action) => ({ scope: 'edit', action: { project: 1, target, action } });
   // Let the composition key bubble through the dialog, backdrop and global shortcuts.
   const compose = async (input, key, modifiers = {}) => {
@@ -143,7 +143,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   const project = () => page.evaluate(() => window.probe.runtime.document.projects.find(p => p.id === 1));
   const overrides = async (universe = false) => {
     const p = await project();
-    const owner = p.scopes.find(({id}) => (universe ? id.universe === 9 : id.factory === 2));
+    const owner = p.scopes.find(({id}) => id === (universe ? 9 : 2));
     return Object.fromEntries(owner.overrides.map(({ field, value }) => [field, value]));
   };
   const write = async (run, message, { draft, failure } = {}) => {
@@ -172,7 +172,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   // factory masks this setting, so its physical preview must be reusable.
   const signatures = () => page.evaluate(async () => {
     const r = window.probe.runtime;
-    const scopes = [{ factory: 2 }, { factory: 3 }, { universe: 9 }].map(target => ({ project: 1, target }));
+    const scopes = [2, 3, 9].map(target => ({ project: 1, target }));
     const row = r.selectedScope.mechanics[0];
     await r.loadMechanicPreview(scopes[0], row);
     return {
@@ -218,9 +218,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
     window.probe.reads.filter(read => read.cmd === 'accessibility' && read.target === null).length), 1);
   await button('当前工厂').click();
   assert.equal(await scale.inputValue(), 'hours');
-  await page.waitForFunction(() => window.probe.limits.at(-1)?.target?.factory === 2);
+  await page.waitForFunction(() => window.probe.limits.at(-1)?.target === 2);
   assert.deepEqual(await page.evaluate(() => window.probe.limits.at(-1)), {
-    expected: await guard(), target: { factory: 2 },
+    expected: await guard(), target: 2,
   });
   assert.equal(await page.locator('#quality-limit').inputValue(), '');
   assert.equal(await page.getByLabel('采矿产能加成百分比').inputValue(), '40');
@@ -246,12 +246,12 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   const fields = ['solver', 'machine_preferences'];
   const initial = Object.fromEntries(local.map(({field, value}) => [field, value]));
   await write(() => button('复制当前值 (2)').click(),
-    ownership({ factory: 2 }, { 'localize-settings': { fields } }));
+    ownership(2, { 'localize-settings': { fields } }));
   assert.deepEqual(await overrides(), { ...initial, solver: 'highs', machine_preferences: [] });
   await choose('线性规划后端');
   await choose('机器偏好');
   await write(() => button('恢复继承 (2)').click(),
-    ownership({ factory: 2 }, { 'inherit-settings': { fields } }));
+    ownership(2, { 'inherit-settings': { fields } }));
   assert.deepEqual(await overrides(), initial);
   await page.setViewportSize({ width: 1420, height: 880 });
   await page.locator('summary').filter({ hasText: '管理继承' }).click();
@@ -327,7 +327,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   await choose(await page.evaluate(async () =>
     (await import('/src/lib/runtime/project-settings.ts')).settingLabels.alternative_count));
   await write(() => button('恢复继承 (1)').click(),
-    ownership({ factory: 2 }, { 'inherit-settings': { fields: ['alternative_count'] } }));
+    ownership(2, { 'inherit-settings': { fields: ['alternative_count'] } }));
   assert.equal(Object.hasOwn(await overrides(), 'alternative_count'), false);
   assert.match(await summary.innerText(), /自动补选至 7 种机型/);
   await page.locator('summary').filter({ hasText: '管理继承' }).click();
@@ -361,8 +361,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   assert.deepEqual(await page.evaluate(() => window.probe.writes), []);
   await page.evaluate(async () => {
     const { runtime } = window.probe;
-    await runtime.selectScope({project:runtime.selectedProjectId,target:{factory:3}});
-    await runtime.selectScope({project:runtime.selectedProjectId,target:{factory:2}});
+    await runtime.selectScope({project:runtime.selectedProjectId,target:3});
+    await runtime.selectScope({project:runtime.selectedProjectId,target:2});
   });
   await search.press('Enter');
   await picker.waitFor({ state: 'detached' });
@@ -380,7 +380,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   await page.evaluate(async () => {
     const probe = window.probe, r = probe.runtime;
     probe.hold = null;
-    await r.selectScope({project:r.selectedProjectId,target:{universe:9}});
+    await r.selectScope({project:r.selectedProjectId,target:9});
     await r.ensureAccessibility();
     for (const release of probe.delayed) release();
     await probe.old;
@@ -391,7 +391,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   }), ['scope-9', 'mark-9', 9]);
   assert.equal(await scale.inputValue(), 'minutes');
   await write(() => scale.selectOption('hours'),
-    settings({ universe: 9 }, { 'set-value': { field: 'time_scale', value: 'hours' } }));
+    settings(9, { 'set-value': { field: 'time_scale', value: 'hours' } }));
   assert.equal(await active(), '/h');
 
   // Selecting a word must not execute the highlighted universe setting.
@@ -407,21 +407,21 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   assert.deepEqual(await page.evaluate(() => window.probe.writes), []);
   assert.equal(await active(), '/h');
   await write(() => query.press('Enter'),
-    settings({ universe: 9 }, { 'set-value': { field: 'time_scale', value: 'minutes' } }));
+    settings(9, { 'set-value': { field: 'time_scale', value: 'minutes' } }));
   await palette.waitFor({ state: 'detached' });
   assert.equal(await active(), '/m');
   // An edit creates a local list. Dropping that list is an operation on the
   // universe itself, and must leave the separate time-scale override alone.
   const module = { id: 'speed-module-3', quality: 'rare' };
   await write(() => page.evaluate(m => window.probe.runtime.addEnumeratedModule(m.id, m.quality), module),
-    settings({ universe: 9 }, { planning: { 'add-enumerated-module': { module } } }));
+    settings(9, { planning: { 'add-enumerated-module': { module } } }));
   const modules = () => page.evaluate(() => window.probe.runtime.selectedProject.planning.enumerate_modules);
   assert.deepEqual(await modules(), [module]);
   assert.deepEqual(await overrides(true), { time_scale: 'minutes', enumerate_modules: [module] });
   await page.locator('summary').filter({ hasText: '管理继承' }).click();
   await choose('枚举插件');
   await write(() => button('恢复继承 (1)').click(),
-    ownership({ universe: 9 }, { 'inherit-settings': { fields: ['enumerate_modules'] } }));
+    ownership(9, { 'inherit-settings': { fields: ['enumerate_modules'] } }));
   assert.deepEqual(await modules(), []);
   assert.deepEqual(await overrides(true), { time_scale: 'minutes' });
   assert.equal(await active(), '/m');
@@ -430,8 +430,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   const reads = await page.evaluate(() => window.probe.reads);
   for (const cmd of ['milestones_ordered', 'productivity']) {
     assert.ok(reads.some(r => r.cmd === cmd && r.target === null));
-    assert.ok(reads.some(r => r.cmd === cmd && r.target?.factory === 2));
-    assert.ok(reads.some(r => r.cmd === cmd && r.target?.universe === 9));
+    assert.ok(reads.some(r => r.cmd === cmd && r.target === 2));
+    assert.ok(reads.some(r => r.cmd === cmd && r.target === 9));
   }
   await checkResearchCounts(page, button, write, settings, project, overrides);
   await checkQualityHint(page, button, qualityHint, guard);
@@ -479,7 +479,7 @@ async function checkResearchCounts(page, button, write, settings, project, overr
 
   await button('当前工厂').click();
   const zero = { ...mining, level: 0 };
-  await write(() => enter('0'), set({ universe: 9 }, zero));
+  await write(() => enter('0'), set(9, zero));
   assert.deepEqual(await overrides(true), { time_scale: 'minutes', infinite_levels: [zero, { ...finite, level: 8 }] });
   assert.equal(await number.inputValue(), '0');
   await button('项目默认').click();
@@ -498,7 +498,7 @@ async function checkQualityHint(page, button, hint, guard) {
   const select = id => page.evaluate(async id => {
     const r = window.probe.runtime;
     await r.selectProject(id);
-    await r.selectScope({project:id,target:{factory:2}});
+    await r.selectScope({project:id,target:2});
     r.editSettingsLocally(false);
   }, id);
   const setting = (target, field, value) => ({ scope: 'settings', action: {
@@ -539,11 +539,11 @@ async function checkQualityHint(page, button, hint, guard) {
   assert.equal(await limit.inputValue(), 'normal');
   await button('当前工厂').click();
   await hint.filter({ hasText: /已有引用.*传说/ }).waitFor();
-  assert.deepEqual(await latest(), { expected, target: { factory: 2 } });
+  assert.deepEqual(await latest(), { expected, target: 2 });
   assert.equal(await limit.inputValue(), '');
-  await page.evaluate(() => window.probe.runtime.selectScope({project:window.probe.runtime.selectedProjectId,target:{universe:9}}));
+  await page.evaluate(() => window.probe.runtime.selectScope({project:window.probe.runtime.selectedProjectId,target:9}));
   await hint.filter({ hasText: /已有引用.*传说/ }).waitFor();
-  assert.deepEqual(await latest(), { expected, target: { universe: 9 } });
+  assert.deepEqual(await latest(), { expected, target: 9 });
   assert.equal(await limit.inputValue(), 'rare');
   assert.equal(await limit.getAttribute('aria-describedby'), 'quality-limit-hint');
 
@@ -552,8 +552,8 @@ async function checkQualityHint(page, button, hint, guard) {
   // Removing the last reference may persist the old implicit limit. The
   // user must be able to lower it explicitly after removing the target.
   await peerEdit(page,
-    { scope: 'edit', action: { project: 41, target: { universe: 9 }, action: { target: { remove: { target: 101 } } } } },
-    setting({ universe: 9 }, 'quality_limit', 'rare'));
+    { scope: 'edit', action: { project: 41, target: 9, action: { target: { remove: { target: 101 } } } } },
+    setting(9, 'quality_limit', 'rare'));
   await visibleReply();
   await release();
   assert.equal(await limit.inputValue(), 'rare');
@@ -593,7 +593,7 @@ async function checkInspectionSettings(browser, url, errors) {
   await seed(page, 1);
   await page.addInitScript(() => {
     const document = window.__layoutDocument, project = document.projects[0];
-    project.scopes.push({ id: {universe: 9}, name: '星港', targets: [], target_expressions: [], mechanics: [], external_inputs: [] });
+    project.scopes.push({ id: 9, discover_sites:true, settings:{planet:null,surface:null}, name: '星港', targets: [], target_expressions: [], mechanics: [], external_inputs: [] });
     const probe = window.probe = { writes: [], revision: 0 };
     let history = window.__layoutEdits.history;
     const ipc = window.__TAURI_INTERNALS__, base = ipc.invoke;
@@ -603,7 +603,7 @@ async function checkInspectionSettings(browser, url, errors) {
         ...await base(cmd, args), revision: probe.revision, history,
         inspection_catalog: probe.controls, context_generations: [[1, 1]],
       };
-      if (cmd === 'solve_scope' && 'universe' in args.target) return { session:'inspections', scope:{universe:9},
+      if (cmd === 'solve_scope' && args.target === 9) return { session:'inspections', scope:9,
         project: 1, revision: probe.revision, report: { context_generation: 1 },
         status: { status:'solved', cost:0, mechanics:[], flows:[] },
       };
@@ -656,7 +656,7 @@ async function checkInspectionSettings(browser, url, errors) {
     ++p.revision;
     await p.runtime.refresh();
     await p.runtime.selectProject(1);
-    await p.runtime.selectScope({project:p.runtime.selectedProjectId,target:{universe:9}});
+    await p.runtime.selectScope({project:p.runtime.selectedProjectId,target:9});
     p.runtime.editSettingsLocally(false);
   }, { catalog, unavailable });
   const groups = panel.getByRole('group', { name: '显示分组' });
@@ -738,7 +738,7 @@ async function checkInspectionSettings(browser, url, errors) {
   await button('当前工厂').click();
   await open();
   assert.equal(await checkbox.isChecked(), false, 'universe inherits false');
-  await send({ universe: 9 }, flag, 'localize', { inspections: { universe: { [flag]: 'false' } } }, click('复制到本厂'));
+  await send(9, flag, 'localize', { inspections: { universe: { [flag]: 'false' } } }, click('复制到本厂'));
   await button('项目默认').click();
   await open();
   await send(null, flag, 'reset', { inspections: { project: { ...unavailable, [config]: saved[config] } } }, click('恢复插件默认'));
@@ -746,19 +746,19 @@ async function checkInspectionSettings(browser, url, errors) {
   await button('当前工厂').click();
   await open();
   assert.equal(await checkbox.isChecked(), false, 'a local copy no longer follows the project');
-  await send({ universe: 9 }, flag, 'reset', { inspections: { universe: {} } }, click('恢复继承'));
+  await send(9, flag, 'reset', { inspections: { universe: {} } }, click('恢复继承'));
   assert.ok(await checkbox.isChecked());
   await edit();
   await editor.fill('unsaved');
-  await page.evaluate(() => window.probe.runtime.selectScope({project:window.probe.runtime.selectedProjectId,target:{factory:2}}));
+  await page.evaluate(() => window.probe.runtime.selectScope({project:window.probe.runtime.selectedProjectId,target:2}));
   await open();
   assert.equal(await editor.count(), 0, 'do not transfer a draft from a different target');
-  await send({ factory: 2 }, flag, set('false'), { inspections: { factory: { [flag]: 'false' } } }, toggle);
+  await send(2, flag, set('false'), { inspections: { factory: { [flag]: 'false' } } }, toggle);
 
   // Same numeric addresses in a new workspace, but no plugin installed.
   await edit();
   await editor.fill(text);
-  await send({ factory: 2 }, config, set(text), { hold: true, reject: 'old response' }, async () => {
+  await send(2, config, set(text), { hold: true, reject: 'old response' }, async () => {
     await submit();
     await page.waitForFunction(() => !!window.probe.release);
     assert.ok(await editor.isDisabled());

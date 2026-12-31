@@ -27,8 +27,8 @@
   const other = $derived(points[compare]);
   const ax = $derived(chartAxis(points.map(p => p.x!)));
   const ay = $derived(chartAxis(points.map(p => p.y!)));
-  const xLabel = $derived(metricLabel(x, name));
-  const yLabel = $derived(metricLabel(y, name));
+  const xLabel = $derived(metricLabel(x, name, runtime.defaultLocation));
+  const yLabel = $derived(metricLabel(y, name, runtime.defaultLocation));
   let width = $state(400);
   let height = $state(156);
   const positions = $derived(points.map(p => ({ x: ax.position(p.x!), y: ay.position(p.y!) })));
@@ -142,7 +142,7 @@
 {/if}
 {#each point.limits as limit, i}
   <div class="limit" class:warn={limit.excess! > 0}>
-    {budgetText(budgets[i], name)} · 实际 {fmt(limit.value)}
+    {budgetText(budgets[i], name, runtime.defaultLocation)} · 实际 {fmt(limit.value)}
     {#if other}（对比 {fmt(other.limits[i].value)}）{/if}
     {limit.tight ? " · 紧约束" : ""}
     {#if limit.excess! > 0} · 超限 {fmt(limit.excess)} · 罚值 {fmt(limit.charge)}{/if}

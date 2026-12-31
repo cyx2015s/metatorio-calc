@@ -2,50 +2,56 @@
   import { runtime, type EditGuard } from '$lib/runtime/store.svelte';
   import type { Location, ProjectId } from '$lib/runtime/types';
   import { locationKey, locationLabel } from '$lib/mechanics/located';
-  import { cargoPartner, inEnvironment, type Destination } from '$lib/mechanics/universe-locations';
+  import { cargoPartner, inEnvironment, type Destination } from '$lib/mechanics/locations';
   import LocationIcon from './LocationIcon.svelte';
   import SecondaryMenu from './SecondaryMenu.svelte';
   type Picker =
-    | { forNew: Destination; project?: never; value?: never; onChange?: never }
-    | { forNew?: never; project: ProjectId; value: Location; onChange: (value: Location, expected: EditGuard) => void };
-  let picker: Picker & { partner?: Location; candidates?: Location[]; label?: string; showName?: boolean } = $props();
+    | { forNew: Destination; partner?:never; project?: never; value?: never; onChange?: never }
+    | { forNew?: never; partner?:never; project: ProjectId; value?: Location; onChange: (value: Location | undefined, expected: EditGuard) => void }
+    | { forNew?: never; partner: Location; project: ProjectId; value: Location; onChange: (value: Location, expected: EditGuard) => void };
+  let picker: Picker & { candidates?: Location[]; label?: string; showName?: boolean } = $props();
   const label = $derived(picker.label ?? '地点');
-  const value = $derived(picker.forNew ? runtime.universeLocations[picker.forNew] : picker.value);
+  const value = $derived(picker.forNew ? runtime.locations[picker.forNew] : picker.value);
   const name = (location: Location) => locationLabel(location, (k,n) => runtime.localizedName(k,n));
+  const caption = $derived(value ? name(value) : runtime.defaultLocation ? "跟随默认 · " + name(runtime.defaultLocation) : "跟随默认 · 本地");
   const accepts = (location: Location) => !picker.partner || cargoPartner(location, picker.partner);
-  const environments = $derived(runtime.universeLocations.choices.filter(accepts));
+  const environments = $derived(runtime.locations.choices.filter(p => p.kind !== "custom" && accepts(p)));
   const choices = $derived((picker.candidates ?? runtime.selectableSites).filter(accepts));
   let environment = $state.raw<Location>();
   let site = $state('');
 
   // Only the default for new rows is local. Bind a persisted edit to the
   // publication shown when the user opened this menu, including across undo.
-  let choose: (location: Location) => void;
+  let choose: (location?: Location) => void;
   function beginChoice() {
-    environment = environments.find(p => inEnvironment(value, p)) ?? environments[0];
+    const current = value ?? runtime.defaultLocation;
+    environment = environments.find(p => current && inEnvironment(current, p)) ?? environments[0];
     site = '';
     if (picker.forNew) {
-      const destination = picker.forNew, owner = runtime.universeLocations;
-      return (location: Location) => {
-        if (owner !== runtime.universeLocations) return;
-        runtime.selectUniverseLocation(destination === "inputs" ? { inputs: location } : { entries: location });
+      const destination = picker.forNew, owner = runtime.locations;
+      return (location?: Location) => {
+        if (owner !== runtime.locations) return;
+        runtime.selectLocation(destination === "inputs" ? { inputs: location } : { entries: location });
       };
     }
     const expected = runtime.captureEdit(picker.project);
-    const apply = picker.onChange;
-    return (location: Location) => apply(location, expected);
+    const apply = picker;
+    return (location?: Location) => {
+      if (apply.partner) { if (location) apply.onChange(location, expected); }
+      else apply.onChange(location, expected);
+    };
   }
 
 </script>
 <SecondaryMenu title={label}>
   {#snippet trigger(toggle,open)}
-    <button type="button" class="location-picker" aria-label={label} title={`${label}：${name(value)}`} aria-haspopup="dialog" aria-expanded={open}
+    <button type="button" class="location-picker" aria-label={label} title={`${label}：${caption}`} aria-haspopup="dialog" aria-expanded={open}
       onclick={() => {
         if (!open) choose = beginChoice();
         toggle();
       }}>
-      <LocationIcon location={value} caption={!picker.showName} />
-      {#if picker.showName}<span class="name">{name(value)}</span>{/if}
+      {#if value}<LocationIcon location={value} caption={!picker.showName} />{:else}<span aria-hidden="true">⌂</span>{/if}
+      {#if picker.showName || (picker.forNew && !value)}<span class="name">{caption}</span>{/if}
     </button>
   {/snippet}
   {#snippet children(close)}
@@ -54,8 +60,12 @@
     {:else if picker.partner?.kind === 'planet'}
       <p>可选地面星球的轨道，或能连接多颗星球的太空站点。</p>
     {/if}
-    {#if !choices.some(p => locationKey(p) === locationKey(value))}
+    {#if value && !choices.some(p => locationKey(p) === locationKey(value))}
       <p role="status">「{name(value)}」不在当前可选地点中。可选择下方地点替换。</p>
+    {/if}
+    {#if !picker.partner}
+      <button class="location-choice" class:selected={!value} aria-pressed={!value}
+        onclick={() => { choose(); close(); }}>跟随默认 · {runtime.defaultLocation ? name(runtime.defaultLocation) : "本地"}</button>
     {/if}
     <div class="location-grid">
       {#each choices as location (locationKey(location))}

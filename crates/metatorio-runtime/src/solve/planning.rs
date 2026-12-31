@@ -3,19 +3,12 @@
 //! supports and return one. The host keeps ownership of the physical rows,
 //! objective, budgets, verification and publication guard.
 use super::*;
-use crate::MechanicEntry;
 use crate::analysis::{AnalysisScope, AnalysisSnapshot, Budget, Candidate, PlanColumn, PlanEntry};
-use crate::state::read::ReadRow;
 use metatorio_games::{Capability, Games, Provider, Service};
 use metatorio_solver::IndexKey;
 use std::marker::PhantomData;
 
-impl<I, S, M, F> ScopeSnapshot<ProductionFrame<I, S, MechanicEntry<M>, F>>
-where
-    F: crate::flow::FlowKey,
-    I: Copy + Into<AnalysisScope>,
-    for<'a> ReadRow<'a>: From<&'a MechanicEntry<M>>,
-{
+impl SolveSnapshot {
     /// The explicit CG entry and the registered planner validate the same
     /// immutable frame. An empty order cannot hide duplicate purchase prices.
     pub(crate) fn check_automatic(&self) -> Result<(), RuntimeError> {
@@ -32,7 +25,6 @@ where
         crate::validate::validate_budgets(
             &self.store,
             &frame.budgets,
-            frame.id.into().requires_location(),
         )?;
         crate::validate::frame_profile(&self.store, frame, false)?;
         self.check_replacement()
@@ -364,22 +356,8 @@ impl<'a> Job<'a> {
     }
 
     fn evaluate(&mut self, search: Search<'_>) -> Result<Verified<'a>, RuntimeError> {
-        let (rows, report) = match self.source {
-            AnalysisSnapshot::Factory(f) => {
-                let (rows, report) =
-                    with_planning_notices(plan_factory(f, &mut *self.progress, search), |rows| {
-                        f.planning_notices(rows)
-                    })?;
-                (rows.into_iter().map(PlanColumn::from).collect(), report)
-            }
-            AnalysisSnapshot::Universe(u) => {
-                let (rows, report) =
-                    with_planning_notices(plan_universe(u, &mut *self.progress, search), |rows| {
-                        u.planning_notices(rows)
-                    })?;
-                (rows.into_iter().map(PlanColumn::from).collect(), report)
-            }
-        };
+        let source=self.source;
+        let (rows,report)=with_planning_notices(plan_factory(source,&mut *self.progress,search),|rows|source.planning_notices(rows))?;
         Ok(Verified {
             request: PhantomData,
             rows,
@@ -404,28 +382,10 @@ impl Search<'_> {
         }
     }
 
-    pub(super) fn factory(
+    pub(super) fn filter(
         self,
-        rows: &mut Vec<LocalActivity>,
+        rows: &mut Vec<crate::ProductionEntry>,
         snapshot: &SolveSnapshot,
-        ctx: &Context<'_>,
-        notes: &mut Vec<String>,
-    ) -> Result<(), RuntimeError> {
-        if let Self::Select(select) = self {
-            let indices = select(&mut rows.iter().map(PlanEntry::candidate))
-                .map_err(RuntimeError::InvalidValue)?;
-            restrict(rows, indices, notes)?;
-            if snapshot.selected.planning.preserve_existing_mechanics {
-                include_existing_candidates(ctx, rows, snapshot.frame());
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn universe(
-        self,
-        rows: &mut Vec<crate::UniverseMechanicEntry>,
-        snapshot: &UniverseSnapshot,
         ctx: &Context<'_>,
         notes: &mut Vec<String>,
     ) -> Result<(), RuntimeError> {
@@ -437,7 +397,7 @@ impl Search<'_> {
                 for mechanic in
                     crate::auto_plan::existing::additional_located(ctx, snapshot.frame(), rows)
                 {
-                    rows.push(crate::UniverseMechanicEntry {
+                    rows.push(crate::ProductionEntry {
                         id: MechanicId(0),
                         enabled: true,
                         mechanic,
@@ -506,10 +466,7 @@ pub(super) fn run_with(
     mut progress: impl FnMut(AutoPlanProgress),
 ) -> Result<(Vec<PlanColumn>, AutoPlanReport), RuntimeError> {
     check_solve_cancelled()?;
-    match source {
-        AnalysisSnapshot::Factory(f) => f.check_automatic()?,
-        AnalysisSnapshot::Universe(u) => u.check_automatic()?,
-    }
+    source.check_automatic()?;
     // Planner::plan must work for every lifetime of this local borrow,
     // independent of both the provider and the longer-lived snapshot.
     let verified = planner.plan(Job {

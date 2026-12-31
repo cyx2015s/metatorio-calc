@@ -1,25 +1,24 @@
-//! The same order and purchases in a factory and at one site in a universe.
+//! One order expressed relative to the factory and at an explicit site.
+use metatorio_core::Resource;
+use metatorio_runtime::analysis::PlanColumn;
 #[path = "pair.rs"]
 mod pair;
 pub use pair::paired as tables;
 
-use metatorio_core::{
-    DualVar, LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
-};
+use metatorio_core::{DualVar, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppDocument, ExternalInput, ExternalInputId, FactoryDocument, FactoryId, FlowTarget,
-    LocatedExternalInput, LocatedTarget, MechanicEntry, MechanicId, ProjectDocument, ProjectId,
-    ProjectSettings, Runtime, TargetId, UniverseDocument, UniverseId, UniverseMechanicEntry,
-    analysis::AnalysisScope, solve::SolveDiagnostics,
+    MechanicId, ProductionEntry, ProjectDocument, ProjectId, ProjectSettings, Runtime, TargetId,
+    solve::SolveDiagnostics,
 };
 
 pub const P: ProjectId = ProjectId(1);
 pub const F: FactoryId = FactoryId(2);
-pub const U: UniverseId = UniverseId(3);
+pub const U: FactoryId = FactoryId(3);
 const HOME: &str = "nauvis";
 
-/// Keep each caller's row IDs in [factory, universe] order for subsequent edits.
+/// Keep each caller's row IDs in [ambient, explicit] order for subsequent edits.
 #[allow(dead_code)]
 pub fn project(
     context: &str,
@@ -35,44 +34,41 @@ pub fn project_at(
     targets: impl IntoIterator<Item = ([TargetId; 2], DualVar, f64)>,
     supplies: impl IntoIterator<Item = ([ExternalInputId; 2], DualVar, f64)>,
 ) -> ProjectDocument {
-    let mut factory = FactoryDocument {
-        id: F,
-        strict_source: true,
-        ..Default::default()
-    };
-    factory.settings.planet = location.planet_name().map(str::to_owned);
-    let mut universe = UniverseDocument {
-        id: U,
-        strict_source: true,
-        ..Default::default()
-    };
-    let located = |flow| LocatedDualVar::new(location.clone(), flow);
-    for ([local, site], flow, amount) in targets {
-        factory.targets.push(FlowTarget {
-            id: local,
-            flow: flow.clone(),
-            amount,
-        });
-        universe.targets.push(LocatedTarget {
-            id: site,
-            flow: located(flow),
-            amount,
-        });
+    let mut scopes = vec![
+        FactoryDocument {
+            id: F,
+            strict_source: true,
+            ..Default::default()
+        },
+        FactoryDocument {
+            id: U,
+            strict_source: true,
+            discover_sites: true,
+            ..Default::default()
+        },
+    ];
+    scopes[0].settings.planet = location.planet_name().map(str::to_owned);
+    let forms = |flow: DualVar| [flow.clone().into(), Resource::new(location.clone(), flow)];
+    for (ids, flow, amount) in targets {
+        for ((table, id), flow) in scopes.iter_mut().zip(ids).zip(forms(flow)) {
+            table.targets.push(FlowTarget {
+                id,
+                flow: flow.into(),
+                amount,
+            });
+        }
     }
-    for ([local, site], flow, penalty) in supplies {
-        factory.external_inputs.push(ExternalInput {
-            id: local,
-            flow: flow.clone(),
-            penalty,
-        });
-        universe.external_inputs.push(LocatedExternalInput {
-            id: site,
-            flow: located(flow),
-            penalty,
-        });
+    for (ids, flow, penalty) in supplies {
+        for ((table, id), flow) in scopes.iter_mut().zip(ids).zip(forms(flow)) {
+            table.external_inputs.push(ExternalInput {
+                id,
+                flow: flow.into(),
+                penalty,
+            });
+        }
     }
     ProjectDocument {
-        scopes: vec![factory.into(), universe.into()],
+        scopes,
         id: P,
         context_id: Some(context.into()),
         settings: ProjectSettings {
@@ -92,35 +88,31 @@ pub fn add_local(
     enabled: bool,
 ) {
     let (f, u) = tables(project);
-    f.mechanics.push(MechanicEntry {
+    let location = f
+        .settings
+        .environment()
+        .default_location()
+        .unwrap_or_else(Location::space);
+    f.mechanics.push(ProductionEntry {
         id: local,
         enabled,
-        mechanic: mechanic.clone(),
+        mechanic: mechanic.clone().into(),
     });
-    u.mechanics.push(UniverseMechanicEntry {
+    u.mechanics.push(ProductionEntry {
         id: site,
         enabled,
-        mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-            location: f
-                .settings
-                .planet
-                .as_ref()
-                .map_or(Location::space(), |planet| {
-                    Location::planet(planet.as_str())
-                }),
-            mechanic,
-        }),
+        mechanic: PlanColumn::placed(mechanic, Some(location)),
     });
 }
 
-/// The same local purchase has no location in a factory and a named site in a universe.
+/// On Nauvis the authored keys differ but both ledgers settle the same resource.
 #[allow(dead_code)]
-pub fn purchased(scope: AnalysisScope, report: &SolveDiagnostics, flow: &DualVar) -> f64 {
-    let location = matches!(scope, AnalysisScope::Universe(_)).then(|| Location::planet(HOME));
+pub fn purchased(scope: FactoryId, report: &SolveDiagnostics, flow: &DualVar) -> f64 {
+    let key = Resource::new(Location::planet(HOME), flow.clone());
     let paid = report
         .supplies
         .iter()
-        .find(|p| p.resource.location == location && &p.resource.flow == flow)
+        .find(|p| p.resource == key)
         .unwrap_or_else(|| panic!("missing {flow:?} at {scope:?}: {:?}", report.supplies));
     paid.amount
 }

@@ -1,6 +1,8 @@
 //! Cross-check frozen book windows against the eager physical model.
 use super::*;
+use metatorio_core::Resource;
 use metatorio_core::dual_var::role as port;
+use metatorio_runtime::FactoryId;
 use metatorio_runtime::ScopeAction;
 use metatorio_runtime::document::OrbitalTransportCosts;
 
@@ -59,7 +61,7 @@ fn model() -> Runtime {
         PROJECT,
         UNIVERSE,
         ScopeAction::ExternalInput(ExternalInputAction::add(
-            LocatedDualVar::new(Location::planet("nauvis"), DualVar::electricity()),
+            Resource::new(Location::planet("nauvis"), DualVar::electricity()),
             1e-6,
         )),
     ))
@@ -67,10 +69,7 @@ fn model() -> Runtime {
     rt
 }
 
-const SCOPES: [AnalysisScope; 2] = [
-    AnalysisScope::Factory(FACTORY),
-    AnalysisScope::Universe(UNIVERSE),
-];
+const SCOPES: [FactoryId; 2] = [FACTORY, UNIVERSE];
 
 #[test]
 fn a_trace_order_stays_used_in_candidate_prices_and_after_adoption() {
@@ -176,7 +175,7 @@ fn pages_keep_local_emissions_budget_values_and_activity_costs() {
                 close(pollution.amount, 1.);
                 assert!(!pollution.missing);
             }
-            if !candidates && matches!(scope, AnalysisScope::Universe(_)) {
+            if !candidates && scope == UNIVERSE {
                 let other = p
                     .recipes
                     .iter()
@@ -200,7 +199,7 @@ fn repeated_price_edits_leave_both_quote_sources_pinned() {
     let before = rt.state().read_snapshot();
     for (scope, edit) in [
         (
-            AnalysisScope::Factory(FACTORY),
+            FACTORY,
             AppMessage::edit(
                 PROJECT,
                 FACTORY,
@@ -208,12 +207,12 @@ fn repeated_price_edits_leave_both_quote_sources_pinned() {
             ),
         ),
         (
-            AnalysisScope::Universe(UNIVERSE),
+            UNIVERSE,
             AppMessage::edit(
                 PROJECT,
                 UNIVERSE,
                 ScopeAction::ExternalInput(ExternalInputAction::add(
-                    LocatedDualVar::new(Location::planet("nauvis"), DualVar::electricity()),
+                    Resource::new(Location::planet("nauvis"), DualVar::electricity()),
                     999.,
                 )),
             ),
@@ -244,21 +243,12 @@ fn measure_thermal_quote_windows() {
             let mut rt = model();
             for i in 0..n {
                 let flow = DualVar::fluid("steam".into(), [(15 + i).into(); 2]);
-                rt.dispatch(match scope {
-                    AnalysisScope::Factory(factory) => AppMessage::edit(
-                        PROJECT,
-                        factory,
-                        ScopeAction::ExternalInput(ExternalInputAction::add(flow, 1.)),
-                    ),
-                    AnalysisScope::Universe(universe) => AppMessage::edit(
-                        PROJECT,
-                        universe,
-                        ScopeAction::ExternalInput(ExternalInputAction::add(
-                            LocatedDualVar::new(Location::planet("nauvis"), flow),
-                            1.,
-                        )),
-                    ),
-                })
+                let key = Resource::new(Location::planet("nauvis"), flow);
+                rt.dispatch(AppMessage::edit(
+                    PROJECT,
+                    scope,
+                    ScopeAction::ExternalInput(ExternalInputAction::add(key, 1.)),
+                ))
                 .unwrap();
             }
             let s = rt.analysis_snapshot(PROJECT, scope).unwrap();

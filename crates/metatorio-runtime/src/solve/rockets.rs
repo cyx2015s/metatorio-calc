@@ -26,7 +26,7 @@ use metatorio_core::{
     expand::{launch::batch_port, launch_capacity},
 };
 use metatorio_data::{RocketSiloComponent, store::PrototypeStore};
-use metatorio_factorio_output::{BalanceTransfer, FlowChannel, ResourceTransfer};
+use metatorio_factorio_output::{FlowChannel, ResourceTransfer};
 use metatorio_production::{BalanceModel, FlowSpec};
 use metatorio_solver::{AIndexSet, Sparse};
 
@@ -62,7 +62,7 @@ pub(crate) enum Lifts {
 }
 
 impl Lifts {
-    pub(crate) fn compile(store: &PrototypeStore, frame: &crate::UniverseFrame) -> Self {
+    pub(crate) fn compile(store: &PrototypeStore, frame: &crate::FactoryFrame) -> Self {
         let lifts = classes(store, true);
         if let [capacity] = lifts.as_slice()
             && frame.strict_source
@@ -174,16 +174,12 @@ pub(super) fn lower<K: Key>(
                 entries.push((
                     id,
                     ResourceTransfer {
-                        location: port.location().cloned(),
-                        transfer: BalanceTransfer {
-                            from: port.flow().clone(),
-                            to: port.flow().clone(),
-                            from_channel: from,
-                            to_channel: to,
-                            amount: 1.,
-
-                            heat: None,
-                        },
+                        from: port.resource(),
+                        to: port.resource(),
+                        from_channel: from,
+                        to_channel: to,
+                        amount: 1.,
+                        heat: None,
                     },
                 ));
             }

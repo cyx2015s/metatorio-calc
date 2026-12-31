@@ -1,17 +1,18 @@
 //! Two independent binding limits in the full Space Age catalog.
 use super::PlanMode;
+use metatorio_core::Resource;
+use metatorio_runtime::FactoryId;
 use std::time::Instant;
 
-use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
+use metatorio_core::{DualVar, IdWithQuality, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    AppDocument, LpSolver, ProjectId, Runtime, SolveResult, SolveStatus, UniverseId,
-    analysis::AnalysisScope, state::read::ReadContent,
+    AppDocument, LpSolver, ProjectId, Runtime, SolveResult, SolveStatus, state::read::ReadContent,
 };
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
-const U: UniverseId = UniverseId(2);
+const U: FactoryId = FactoryId(2);
 const PACK: &str = "electromagnetic-science-pack";
 const SPEED: &str = "speed-module-3";
 
@@ -21,16 +22,16 @@ fn id(name: &str) -> IdWithQuality {
 fn item(name: &str) -> DualVar {
     DualVar::item(id(name))
 }
-fn at(location: Location, flow: DualVar) -> LocatedDualVar {
-    LocatedDualVar::new(location, flow)
+fn at(location: Location, flow: DualVar) -> Resource {
+    Resource::new(location, flow)
 }
-fn fulgora(flow: DualVar) -> LocatedDualVar {
+fn fulgora(flow: DualVar) -> Resource {
     at(Location::planet("fulgora"), flow)
 }
-fn orbit() -> LocatedDualVar {
+fn orbit() -> Resource {
     at(Location::space(), item(PACK))
 }
-fn nauvis() -> LocatedDualVar {
+fn nauvis() -> Resource {
     at(Location::planet("nauvis"), item(PACK))
 }
 
@@ -122,15 +123,12 @@ fn verify(rt: &Runtime, result: &SolveResult, n_caps: usize) -> f64 {
     };
     assert_eq!(result.report.solver, LpSolver::Highs);
     near(*cost, optimum);
-    let rows = rt
-        .state()
-        .read_scope(P, AnalysisScope::Universe(U))
-        .unwrap();
+    let rows = rt.state().read_scope(P, U).unwrap();
     assert_eq!(
         rows.budgets(),
         document(n_caps).projects[0]
-            .universes()
-            .next()
+            .factories()
+            .last()
             .unwrap()
             .budgets
             .as_slice()
@@ -145,7 +143,7 @@ fn verify(rt: &Runtime, result: &SolveResult, n_caps: usize) -> f64 {
 
     // Recover the purchases independently of the objective and budget rows.
     // ResourceBalance is net production by physical activities, excluding purchases.
-    let net = |key: LocatedDualVar| {
+    let net = |key: Resource| {
         flows
             .iter()
             .filter(|v| v.resource.is_balance(&key))
@@ -207,7 +205,7 @@ fn timed(store: &PrototypeStore, mode: PlanMode) -> (f64, usize) {
     let mut rt = installed(store, document(2));
     mode.install(&mut rt);
     let start = Instant::now();
-    let snapshot = rt.analysis_snapshot(P, U.into()).unwrap();
+    let snapshot = rt.analysis_snapshot(P, U).unwrap();
     let prepared = start.elapsed();
     let mut matrices = vec![];
     let (rows, report) = snapshot
@@ -327,7 +325,7 @@ fn compare_plans() {
         plan.report
     );
     let mut low = document(3);
-    low.projects[0].universes_mut().next().unwrap().budgets[2].max = Some(60.34);
+    low.projects[0].factories_mut().last().unwrap().budgets[2].max = Some(60.34);
     let mut rt = installed(&store, low);
     let rev = rt.state().revision();
     let error = metatorio_runtime::Diagnostic::from(rt.auto_plan(P, U).unwrap_err());
@@ -342,7 +340,7 @@ fn compare_plans() {
     // lower bound proves optimality, but does not force this particular
     // shipment mix. The committed physical plan must meet it as well.
     let mut floor = document(3);
-    let spend = &mut floor.projects[0].universes_mut().next().unwrap().budgets[2];
+    let spend = &mut floor.projects[0].factories_mut().last().unwrap().budgets[2];
     spend.min = Some(67.25);
     spend.max = None;
     let mut rt = installed(&store, floor);

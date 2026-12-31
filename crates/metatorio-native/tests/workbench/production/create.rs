@@ -3,6 +3,19 @@
 use super::*;
 use metatorio_core::{Location, ProcessKey};
 
+// The row and its properties behind the dialog already display the
+// same payload and platform. Hit the frontmost painted match.
+fn in_dialog(f: &mut Frame, label: &str) {
+    click(
+        |events| {
+            let mut frame = f.events(events);
+            frame.shapes.reverse();
+            frame
+        },
+        label,
+    );
+}
+
 fn open(rt: &Runtime, scope: Scope) -> Frame {
     let mut f = Frame::new(rt);
     f.editor.select(scope);
@@ -74,7 +87,7 @@ fn assert_insert(
 
 const LAST: &str = "batch-18446744073709551615";
 
-fn empty() -> (Runtime, [Scope; 2]) {
+fn empty() -> (Runtime, Scope) {
     let mut rt = Runtime::new();
     install_stir(&mut rt, LAST);
     rt.set_active_context(Some("demo".into()));
@@ -85,24 +98,7 @@ fn empty() -> (Runtime, [Scope; 2]) {
         .unwrap()
         .created;
     let project = new.projects[0];
-    let universe = rt
-        .dispatch(AppMessage::Project {
-            project,
-            action: ProjectAction::AddUniverse {
-                name: "stars".into(),
-            },
-        })
-        .unwrap()
-        .created
-        .single_universe()
-        .unwrap();
-    (
-        rt,
-        [
-            Scope::new(project, new.single_factory().unwrap()),
-            Scope::new(project, universe),
-        ],
-    )
+    (rt, Scope::new(project, new.single_factory().unwrap()))
 }
 
 fn stage(f: &mut Frame, submit: &str) {
@@ -134,33 +130,25 @@ fn stage(f: &mut Frame, submit: &str) {
 }
 
 #[test]
-fn installed_choice_creates_a_complete_first_row_in_both_scopes_and_round_trips() {
-    let (mut rt, scopes) = empty();
-    for (scope, location) in scopes
+fn installed_choices_mix_inherited_and_explicit_sites_in_the_same_factory() {
+    let (mut rt, scope) = empty();
+    for (index, location) in [None, Some(Location::planet("vulcanus"))]
         .into_iter()
-        .zip([None, Some(Location::planet("vulcanus"))])
+        .enumerate()
     {
-        let rows = |rt: &Runtime| {
-            rt.state()
-                .read_scope(scope.project, scope.target)
-                .unwrap()
-                .len()
-        };
-        assert_eq!(rows(&rt), 0);
         let mut f = open(&rt, scope);
         if location.is_some() {
-            f.click("地点 · nauvis");
+            in_dialog(&mut f, "地点 · 跟随工厂");
             f.click("vulcanus");
-        } else {
-            assert!(!visible(&mut f, "火箭发运"));
         }
         stage(&mut f, "添加到工厂");
         f.click("添加到工厂");
         let id = create(&mut f, &mut rt);
         let verify = |rt: &Runtime| {
             let rows = rt.state().read_scope(scope.project, scope.target).unwrap();
-            assert_eq!(rows.len(), 1);
-            let row = rows.row(0);
+            assert_eq!(rows.len(), index + 1);
+            assert_eq!(rows.row(0).location, None);
+            let row = rows.row(index);
             assert_eq!(row.id, id);
             assert_eq!(row.location, location.as_ref());
             let fields = row.local().unwrap();
@@ -172,15 +160,74 @@ fn installed_choice_creates_a_complete_first_row_in_both_scopes_and_round_trips(
         };
         verify(&rt);
         rt.undo().unwrap();
-        assert_eq!(rows(&rt), 0);
+        assert_eq!(
+            rt.state()
+                .read_scope(scope.project, scope.target)
+                .unwrap()
+                .len(),
+            index
+        );
         rt.redo().unwrap();
         verify(&rt);
     }
 }
 
 #[test]
+fn order_and_purchase_keep_their_other_coordinates_and_price_on_reopen() {
+    use metatorio_core::dimensions::Dimensions;
+    let (mut rt, scope) = empty();
+    let expected = stirred("A", "X");
+    let mut target = expected.clone();
+    target.location = None;
+    target.dimensions = Dimensions::new(
+        target
+            .dimensions
+            .iter()
+            .filter(|d| d.axis.id() == "feed")
+            .cloned(),
+    )
+    .unwrap();
+    for action in [
+        ScopeAction::SetStrictSource { strict: true },
+        ScopeAction::Target(TargetAction::add(target, 4.)),
+        ScopeAction::ExternalInput(ExternalInputAction::add(stirred("B", "X"), 3.)),
+    ] {
+        rt.dispatch(AppMessage::edit(scope.project, scope.target, action))
+            .unwrap();
+    }
+    for (field, choice) in [
+        ("地点 · 跟随工厂", "stir · dock · v7"),
+        ("维度 2", "stir · feed · v7 = A"),
+        ("维度 1", "stir · heat · v7 = X"),
+    ] {
+        let mut f = Frame::new(&rt);
+        f.click("订单与外供");
+        f.click(field);
+        f.click(choice);
+        let Some(Intent::Adjust { message, base }) = f.action else {
+            panic!("missing edit for {choice}")
+        };
+        assert!(rt.dispatch_checked(&base, message).unwrap().changed);
+    }
+    let bytes = serde_json::to_vec(&rt.document_for_save(scope.project).unwrap()).unwrap();
+    rt.replace_workspace(RuntimeState::new(serde_json::from_slice(&bytes).unwrap()).unwrap())
+        .unwrap();
+    let rows = rt.state().read_scope(scope.project, scope.target).unwrap();
+    assert_eq!(rows.target(0), (&expected, 4.));
+    assert_eq!(rows.external_input(0), (&expected, 3.));
+    if LpSolver::default().is_available() {
+        let solved = rt.solve(scope.project, scope.target).unwrap();
+        let [purchase] = solved.report.supplies.as_slice() else {
+            panic!("{:?}", solved.status)
+        };
+        assert_eq!(purchase.resource, expected);
+        assert!((purchase.amount - 4.).abs() < 1e-8 && (purchase.cost - 12.).abs() < 1e-8);
+    }
+}
+
+#[test]
 fn catalog_reinstall_invalidates_a_staged_first_row_even_if_the_same_key_returns() {
-    let (mut rt, [scope, _]) = empty();
+    let (mut rt, scope) = empty();
     let mut f = open(&rt, scope);
     stage(&mut f, "添加到工厂");
     let old = rt.context_arc(scope.project).unwrap();
@@ -204,13 +251,17 @@ fn first_selection_is_one_guarded_insert_and_one_history_step() {
     for (scope, location) in [
         (Scope::new(P, FactoryId(2)), None),
         (
-            Scope::new(P, UniverseId(2)),
+            Scope::new(P, FactoryId(3)),
             Some(Location::planet("nauvis")),
         ),
     ] {
         let mut rt = press();
         let before = rt.state().read_snapshot();
         let mut f = open(&rt, scope);
+        if location.is_some() {
+            in_dialog(&mut f, "地点 · 跟随工厂");
+            f.click("nauvis");
+        }
         f.click("种植");
         f.events(vec![]);
         assert!(!visible(&mut f, "plain"));
@@ -309,20 +360,20 @@ fn back_and_cancel_discard_only_the_picker_and_an_empty_list_never_means_all() {
 }
 
 #[test]
-fn equal_scope_ids_do_not_leak_drafts_and_orbital_routes_require_a_planet() {
+fn drafts_stay_in_the_selected_factory_and_orbital_routes_require_a_planet() {
     let factory = Scope::new(P, FactoryId(2));
-    let universe = Scope::new(P, UniverseId(2));
+    let remote_scope = Scope::new(P, FactoryId(3));
     let mut rt = press();
     rt.dispatch(AppMessage::edit(
         P,
-        universe.target,
+        remote_scope.target,
         ScopeAction::MechanicList(MechanicListAction::Remove { mechanic: M }),
     ))
     .unwrap();
     let mut f = open(&rt, factory);
-    for absent in ["生产方式", "火箭发运", "轨道投送"] {
-        assert!(!visible(&mut f, absent));
-    }
+    assert!(!visible(&mut f, "生产方式"));
+    f.click("火箭发运");
+    assert!(!visible(&mut f, "选择物品后添加货运。"));
     f.click("采矿");
     f.events(vec![]);
     assert!(f.action.is_none());
@@ -335,14 +386,17 @@ fn equal_scope_ids_do_not_leak_drafts_and_orbital_routes_require_a_planet() {
     let mining = rows.row(1).local().unwrap();
     assert_eq!(mining.resource.map(String::as_str), Some("petroleum"));
     assert_eq!(mining.machine, Some(&IdWithQuality::from("pump")));
-    assert_eq!(rt.state().read_scope(P, universe.target).unwrap().len(), 0);
+    assert_eq!(
+        rt.state().read_scope(P, remote_scope.target).unwrap().len(),
+        0
+    );
 
     for (direction, transport) in [
         ("火箭发运", Transport::RocketExport),
         ("轨道投送", Transport::OrbitalDrop),
     ] {
-        let mut f = open(&rt, universe);
-        f.click("地点 · nauvis");
+        let mut f = open(&rt, remote_scope);
+        in_dialog(&mut f, "地点 · 跟随工厂");
         f.click("太空");
         f.click(direction);
         assert!(f.action.is_none());
@@ -355,13 +409,17 @@ fn equal_scope_ids_do_not_leak_drafts_and_orbital_routes_require_a_planet() {
         f.click("payload");
         assert_insert(
             &f,
-            universe,
+            remote_scope,
             Some(Location::planet("vulcanus")),
             ActivityKind::Cargo(transport),
             SelectionEdit::Item(IdWithQuality::new("payload", "rare")),
         );
         let id = create(&mut f, &mut rt);
-        let row = rt.state().read_scope(P, universe.target).unwrap().row(0);
+        let row = rt
+            .state()
+            .read_scope(P, remote_scope.target)
+            .unwrap()
+            .row(0);
         assert_eq!(row.id, id);
         assert_eq!(row.location, Some(&Location::planet("vulcanus")));
         let item = match (direction, row.content) {
@@ -374,8 +432,8 @@ fn equal_scope_ids_do_not_leak_drafts_and_orbital_routes_require_a_planet() {
         assert_eq!(item, &IdWithQuality::new("payload", "rare"));
         rt.undo().unwrap();
     }
-    let mut f = open(&rt, universe);
-    f.click("地点 · nauvis");
+    let mut f = open(&rt, remote_scope);
+    in_dialog(&mut f, "地点 · 跟随工厂");
     f.click("太空");
     f.click("太阳能");
     f.events(vec![]);
@@ -383,14 +441,18 @@ fn equal_scope_ids_do_not_leak_drafts_and_orbital_routes_require_a_planet() {
     f.click("rare");
     f.click("panel");
     create(&mut f, &mut rt);
-    let row = rt.state().read_scope(P, universe.target).unwrap().row(0);
+    let row = rt
+        .state()
+        .read_scope(P, remote_scope.target)
+        .unwrap()
+        .row(0);
     assert_eq!(row.location, Some(&Location::space()));
     assert_eq!(row.local().unwrap().kind, MechanicKind::Solar);
     assert_eq!(
         row.local().unwrap().machine,
         Some(&IdWithQuality::new("panel", "rare"))
     );
-    let mut f = changing(&rt, universe);
+    let mut f = changing(&rt, remote_scope);
     assert!(visible(&mut f, "固定地点 · space"));
     for direction in ["火箭发运", "轨道投送"] {
         assert!(!visible(&mut f, direction));
@@ -399,20 +461,8 @@ fn equal_scope_ids_do_not_leak_drafts_and_orbital_routes_require_a_planet() {
 
 #[test]
 fn reversing_cargo_keeps_the_named_platform_until_the_user_selects_shared_space() {
-    use metatorio_core::{DualVar, LocatedDualVar};
+    use metatorio_core::{DualVar, Resource};
 
-    // The row and its properties behind the dialog already display the
-    // same payload and platform. Hit the frontmost painted match.
-    let in_dialog = |f: &mut Frame, label: &str| {
-        click(
-            |events| {
-                let mut frame = f.events(events);
-                frame.shapes.reverse();
-                frame
-            },
-            label,
-        );
-    };
     let submit = |mut f: Frame, rt: &mut Runtime| {
         in_dialog(&mut f, "payload");
         f.click("确认替换");
@@ -422,7 +472,7 @@ fn reversing_cargo_keeps_the_named_platform_until_the_user_selects_shared_space(
         assert!(rt.dispatch_checked(&base, message).unwrap().changed);
     };
     let mut rt = press();
-    let scope = Scope::new(P, UniverseId(2));
+    let scope = Scope::new(P, FactoryId(3));
     let ground = Location::planet("nauvis");
     let platform = Location::orbit("nauvis").named("Dock");
     let shared = Location::space();
@@ -443,7 +493,7 @@ fn reversing_cargo_keeps_the_named_platform_until_the_user_selects_shared_space(
     }
 
     let payload = DualVar::item(IdWithQuality::from("payload"));
-    let at = |site: &Location| LocatedDualVar::new(site.clone(), payload.clone());
+    let at = |site: &Location| Resource::new(site.clone(), payload.clone());
     for action in [
         ScopeAction::SetStrictSource { strict: true },
         ScopeAction::Target(TargetAction::add(at(&ground), 3.)),
@@ -486,7 +536,7 @@ fn reversing_cargo_keeps_the_named_platform_until_the_user_selects_shared_space(
 #[test]
 fn planetary_replacements_keep_the_row_not_its_configuration_in_both_directions() {
     let mut rt = press();
-    let scope = Scope::new(P, UniverseId(2));
+    let scope = Scope::new(P, FactoryId(3));
     let edit = |op| AppMessage::edit(P, scope.target, op);
     rt.dispatch(edit(ScopeAction::MechanicList(
         MechanicListAction::SetEnabled {
@@ -532,11 +582,7 @@ fn planetary_replacements_keep_the_row_not_its_configuration_in_both_directions(
         assert!(
             matches!(row.content, ReadContent::Cargo(Transport::RocketExport, item,_) if item == &cargo)
         );
-        let ordinary = rt
-            .state()
-            .read_scope(P, FactoryId(2).into())
-            .unwrap()
-            .row(0);
+        let ordinary = rt.state().read_scope(P, FactoryId(2)).unwrap().row(0);
         assert_eq!(ordinary.id, M);
         assert_eq!(ordinary.local().unwrap().kind, MechanicKind::Recipe);
     };
@@ -675,7 +721,7 @@ fn offline_replacement_requires_explicit_draft_and_rejects_a_race_after_confirma
 
 #[test]
 fn replacing_with_a_published_mode_requires_the_complete_previewed_choice() {
-    let (mut rt, [scope, _]) = empty();
+    let (mut rt, scope) = empty();
     let id = rt
         .dispatch(AppMessage::edit(
             scope.project,

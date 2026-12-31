@@ -7,7 +7,7 @@ use crate::document::OrbitalTransportCosts;
 use metatorio_core::{Context, DualVar, IdWithQuality, LocalActivity};
 use metatorio_data::types::Effect;
 use metatorio_games::Capability;
-use metatorio_solver::{AIndexMap, matrix::Phase};
+use metatorio_solver::matrix::Phase;
 use rayon::prelude::*;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -135,11 +135,14 @@ impl Round<'_> {
     pub fn family_count(&self) -> usize {
         self.groups.len()
     }
-    /// Local effective prices for the current proposals, in physical units.
-    /// Electricity includes the shadow charge per watt drawn under power
-    /// limits. Do not apply it to generation or purchases outside this round.
-    pub fn prices(&self) -> &AIndexMap<DualVar, f64> {
+    /// Local balance prices including activity limits. Multiply each net
+    /// coefficient by the price for its own direction. Purchases and other
+    /// locations are separate columns.
+    pub fn prices(&self) -> &super::Bids {
         self.prices.duals
+    }
+    pub fn price(&self, key: &DualVar) -> super::PortPrice {
+        self.prices.duals.get(key).copied().unwrap_or_default()
     }
     pub fn costs(&self) -> &OrbitalTransportCosts {
         self.prices.costs
@@ -309,7 +312,7 @@ pub(in crate::column_gen) fn price_using(
     groups: &[PricingGroup],
     ctx: &Context,
     costs: &OrbitalTransportCosts,
-    duals: &AIndexMap<DualVar, f64>,
+    duals: &super::Bids,
     objective: super::Objective,
     adjustments: &[f64],
 ) -> Result<Vec<(usize, usize, f64)>, String> {

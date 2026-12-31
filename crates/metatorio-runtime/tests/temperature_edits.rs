@@ -1,22 +1,18 @@
 //! Editing contracts shared by the desktop and MCP dispatchers.
+use metatorio_runtime::analysis::PlanColumn;
 #[path = "support/edit_project.rs"]
 mod edit_project;
 use edit_project::{F, P};
 use metatorio_core::{
-    Context, DualVar, Fuel, GameState, LocalActivity, LocatedMechanic, Location, ReactorMechanic,
+    Context, DualVar, Fuel, GameState, LocalActivity, Location, ReactorMechanic,
     expand::expand_components,
 };
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::state::read::{ReadContent, ReadScope, ReadSnapshot};
 use metatorio_runtime::*;
-use metatorio_runtime::{
-    analysis::AnalysisScope,
-    state::read::{ReadContent, ReadScope, ReadSnapshot},
-};
 use serde_json::{Value, json};
 
-const U: UniverseId = UniverseId(4);
-const FACTORY: AnalysisScope = AnalysisScope::Factory(F);
-const UNIVERSE: AnalysisScope = AnalysisScope::Universe(U);
+const U: FactoryId = FactoryId(4);
 
 fn runtime(mechanic: Value) -> Runtime {
     let activity = serde_json::from_value(mechanic).unwrap();
@@ -27,14 +23,14 @@ fn initial_document(activity: LocalActivity) -> AppDocument {
     let rows = [([MechanicId(3), MechanicId(5)], activity)];
     let mut project = edit_project::project("game", U, rows);
     project
-        .universes_mut()
-        .next()
+        .factories_mut()
+        .last()
         .unwrap()
         .mechanics
-        .push(UniverseMechanicEntry {
+        .push(ProductionEntry {
             id: MechanicId(6),
             enabled: true,
-            mechanic: LocatedMechanic::Cargo(
+            mechanic: PlanColumn::Cargo(
                 Transport::OrbitalDrop.at(&Location::planet("nauvis"), Default::default()),
             ),
         });
@@ -44,7 +40,7 @@ fn initial_document(activity: LocalActivity) -> AppDocument {
 fn message(id: u64, action: MechanicAction) -> AppMessage {
     AppMessage::edit(
         P,
-        if id == 3 { FACTORY } else { UNIVERSE },
+        if id == 3 { F } else { U },
         ScopeAction::Mechanic {
             mechanic: MechanicId(id),
             action,
@@ -64,13 +60,13 @@ fn local(scope: ReadScope<'_>) -> metatorio_core::mechanic::MechanicComponents<'
 }
 
 fn assert_rows(state: &RuntimeState, expected: &ReadSnapshot) {
-    for scope in [FACTORY, UNIVERSE] {
+    for scope in [F, U] {
         let live = state.read_scope(P, scope).unwrap();
         let saved = expected.scope(P, scope).unwrap();
         assert_eq!(live.len(), saved.len());
         assert_eq!(live.row_entity(0), saved.row_entity(0));
         assert_eq!(local(live), local(saved));
-        if scope == UNIVERSE {
+        if scope == U {
             let (
                 ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, a, _),
                 ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, b, _),
@@ -174,25 +170,21 @@ fn temperature_roles_match_independent_file_values_in_both_scopes() {
                 .unwrap();
             assert!(result.changed, "{kind} {field}");
             let after = current.state().read_snapshot();
-            let target = if id == 3 { FACTORY } else { UNIVERSE };
+            let target = if id == 3 { F } else { U };
             let mut file = before.export_document();
             let project = &mut file.projects[0];
-            if id == 3 {
-                project.factories_mut().next().unwrap().mechanics[0].mechanic = expected.clone();
-            } else {
-                let LocatedMechanic::Local(row) =
-                    &mut project.universes_mut().next().unwrap().mechanics[0].mechanic
-                else {
-                    unreachable!()
-                };
-                row.mechanic = expected.clone();
-            }
+            let row = &mut project
+                .factories_mut()
+                .find(|f| f.id == target)
+                .unwrap()
+                .mechanics[0];
+            *row.mechanic.activity_mut().unwrap() = expected.clone();
             assert_eq!(file, after.export_document());
             assert_eq!(
                 local(after.scope(P, target).unwrap()),
                 expected.components()
             );
-            for scope in [FACTORY, UNIVERSE] {
+            for scope in [F, U] {
                 let saved = before.scope(P, scope).unwrap();
                 let next = after.scope(P, scope).unwrap();
                 assert_eq!(next.row_entity(0), saved.row_entity(0));
@@ -325,8 +317,8 @@ fn prototype_gates_follow_the_project_after_refresh_and_preserve_history() {
     rt.import_projects(saved).unwrap();
     let copy = rt.state().project_rows().nth(1).unwrap();
     for (scope, cloned) in [
-        (FACTORY, copy.factories().next().unwrap().1),
-        (UNIVERSE, copy.universes().next().unwrap().1),
+        (F, copy.factories().next().unwrap().1),
+        (U, copy.factories().last().unwrap().1),
     ] {
         let source = first.scope(P, scope).unwrap();
         assert_ne!(cloned.row_id(0), source.row_id(0));
@@ -448,7 +440,7 @@ fn a_fluid_powered_reactor_uses_the_same_fuel_edit_in_actual_expansion() {
     for (t, rate) in [(115, 10.), (215, 5.)] {
         rt.dispatch(edit(3, TemperatureEdit::Fuel(Some(t.into()))))
             .unwrap();
-        let components = local(rt.state().read_scope(P, FACTORY).unwrap());
+        let components = local(rt.state().read_scope(P, F).unwrap());
         assert_eq!(components.kind, MechanicKind::Reactor);
         let ctx = Context::new(rt.context_store(P).unwrap(), &game);
         let result = expand_components([(0, components)], &ctx);
@@ -480,25 +472,26 @@ fn direct_thermal_fuel_requires_just_the_declared_fluid() {
         factory.strict_source = true;
         factory.targets.push(FlowTarget {
             id: TargetId(7),
-            flow: DualVar::heat_at(1000.),
+            flow: DualVar::heat_at(1000.).into(),
             amount: 1e6,
         });
         let input = DualVar::fluid("steam".into(), [115.into(); 2]);
         if supply {
             factory.external_inputs.push(ExternalInput {
                 id: ExternalInputId(8),
-                flow: input.clone(),
+                flow: input.clone().into(),
                 penalty: 1.,
             });
         }
         if converter {
-            factory.mechanics.push(MechanicEntry {
+            factory.mechanics.push(ProductionEntry {
                 id: MechanicId(9),
                 enabled: true,
                 mechanic: LocalActivity::fluid_heat(metatorio_core::FluidHeatMechanic {
                     fluid: "steam".to_string(),
                     temperature: Some(115.into()),
-                }),
+                })
+                .into(),
             });
         }
         let mut rt = thermal_reactor(doc);

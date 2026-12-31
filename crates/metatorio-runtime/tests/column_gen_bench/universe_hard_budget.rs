@@ -3,15 +3,18 @@
 //! service, and the platform cannot do pressure-dependent manufacturing.
 
 use super::*;
-use metatorio_core::{
-    LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
-    OrbitalCargoMechanic, RecipeMechanic,
-};
-use metatorio_runtime::{SolveStatus, UniverseId, column_gen::solve_universe_autoplan_column_gen};
+use metatorio_core::Resource;
+use metatorio_core::{LocalActivity, Location, OrbitalCargoMechanic, RecipeMechanic};
+use metatorio_runtime::ExternalInput;
+use metatorio_runtime::FactoryDocument;
+use metatorio_runtime::FactoryId;
+use metatorio_runtime::FlowTarget;
+use metatorio_runtime::analysis::PlanColumn;
+use metatorio_runtime::{SolveStatus, column_gen::solve_autoplan_column_gen};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
-const U: UniverseId = UniverseId(2);
+const U: FactoryId = FactoryId(2);
 
 fn id(name: &str) -> IdWithQuality {
     IdWithQuality::new(name, "normal")
@@ -40,7 +43,7 @@ fn fixture() -> (PrototypeStore, AppDocument) {
     .unwrap();
 
     let ore = DualVar::item(id("ore"));
-    let located = |site: &str, flow| LocatedDualVar::new(Location::planet(site), flow);
+    let located = |site: &str, flow| Resource::new(Location::planet(site), flow);
     let doc: AppDocument = serde_json::from_value(json!({
         "projects":[{"id":P,"context_id":"bench",
             "settings":{"all_accessible":true,"solver":LpSolver::Highs,
@@ -94,9 +97,8 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
         // cost is at least 3 presses + 4x + 6z + 5(6-x-z) = 33-x+z.
         // Only x=4, z=1 attains 30. A buys 5 ore and 6000 g/s of capacity.
         let press = |site: &str| {
-            LocatedMechanic::Local(LocalLocatedMechanic {
-                location: Location::planet(site),
-                mechanic: LocalActivity::recipe(RecipeMechanic {
+            PlanColumn::placed(
+                LocalActivity::recipe(RecipeMechanic {
                     machine: id("press"),
                     recipe: id("stamp"),
                     fuel: None,
@@ -105,7 +107,8 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
                         ..Default::default()
                     },
                 }),
-            })
+                Some(Location::planet(site)),
+            )
         };
         let cargo = |transport, site: &str, item: &str| OrbitalCargoMechanic {
             platform: metatorio_core::Location::space(),
@@ -118,22 +121,22 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
             (press("a"), 2., 1.),
             (press("b"), 1., 1.),
             (
-                LocatedMechanic::Cargo(cargo(metatorio_core::Transport::RocketExport, "a", "gear")),
+                PlanColumn::Cargo(cargo(metatorio_core::Transport::RocketExport, "a", "gear")),
                 4.,
                 1.,
             ),
             (
-                LocatedMechanic::Cargo(cargo(metatorio_core::Transport::OrbitalDrop, "b", "gear")),
+                PlanColumn::Cargo(cargo(metatorio_core::Transport::OrbitalDrop, "b", "gear")),
                 4.,
                 1.,
             ),
             (
-                LocatedMechanic::Cargo(cargo(metatorio_core::Transport::RocketExport, "a", "ore")),
+                PlanColumn::Cargo(cargo(metatorio_core::Transport::RocketExport, "a", "ore")),
                 1.,
                 2.,
             ),
             (
-                LocatedMechanic::Cargo(cargo(metatorio_core::Transport::OrbitalDrop, "b", "ore")),
+                PlanColumn::Cargo(cargo(metatorio_core::Transport::OrbitalDrop, "b", "ore")),
                 1.,
                 1.,
             ),
@@ -144,15 +147,12 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
             mode.install(&mut rt);
             let plan = rt.auto_plan(P, U).unwrap();
             assert_eq!(rt.state().revision(), 1);
-            let rows = rt
-                .state()
-                .read_scope(P, AnalysisScope::Universe(U))
-                .unwrap();
+            let rows = rt.state().read_scope(P, U).unwrap();
             assert_eq!(
                 rows.budgets(),
                 doc.projects[0]
-                    .universes()
-                    .next()
+                    .factories()
+                    .last()
                     .unwrap()
                     .budgets
                     .as_slice()
@@ -174,7 +174,7 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
             near(plan.report.budgets[1].value, 1.);
             assert_eq!(mechanics.len(), expected.len());
             let published: Vec<_> = (0..rows.len())
-                .map(|i| rows.universe_entry(i).unwrap())
+                .map(|i| rows.factory_entry(i).unwrap())
                 .collect();
             for (kind, amount, unit_cost) in &expected {
                 let row = published
@@ -182,7 +182,7 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
                     .find(|e| e.enabled && e.mechanic == *kind)
                     .unwrap_or_else(|| panic!("missing {kind:?}"));
                 let solved = mechanics.iter().find(|m| m.mechanic == row.id).unwrap();
-                assert_eq!(solved.location.as_ref(), Some(kind.location()));
+                assert_eq!(solved.location.as_ref(), kind.location());
                 near(solved.amount, *amount);
                 near(solved.cost, *unit_cost);
             }
@@ -193,11 +193,11 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
         };
         let physical = run(PlanMode::Physical);
 
-        let basis = runtime().universe_task(P, U).unwrap().resolve().unwrap();
+        let basis = runtime().factory_task(P, U).unwrap().resolve().unwrap();
         // Without cargo B can buy at most 1 ore/s. Even with cargo, the
         // empty-slot seeds need >=6 capacity points. Phase I needs delayed
         // production and transport columns before any feasible solution exists.
-        let (used, cost, stats) = solve_universe_autoplan_column_gen(&basis, |_, _| {}).unwrap();
+        let (used, cost, stats) = solve_autoplan_column_gen(&basis, |_, _| {}).unwrap();
         assert!(
             stats.phase1_rounds > 0 && stats.added_columns >= 6,
             "{stats:?}"
@@ -220,14 +220,10 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
 }
 
 fn located_side(weight: f64, cap: Option<f64>, needs_ore: bool) -> (PrototypeStore, AppDocument) {
-    use metatorio_runtime::{
-        UniverseDocument, analysis::Indicator, document::LocatedExternalInput,
-    };
+    use metatorio_runtime::analysis::Indicator;
     let (store, mut doc) = super::budgets::with_side_recipe(weight, cap, needs_ore);
     let project = &mut doc.projects[0];
-    let metatorio_runtime::StoredScope::Factory(f) = project.scopes.pop().unwrap() else {
-        panic!("fixture needs a factory")
-    };
+    let f = project.scopes.pop().unwrap();
     let home = Location::planet("nauvis");
     let mut budgets = f.budgets;
     for budget in &mut budgets {
@@ -253,18 +249,19 @@ fn located_side(weight: f64, cap: Option<f64>, needs_ore: bool) -> (PrototypeSto
         (Location::space(), DualVar::item(id("gear")), 0.)
     };
     project.scopes.push(
-        UniverseDocument {
+        FactoryDocument {
+            discover_sites: true,
             id: U,
             strict_source: true,
             budgets,
             targets: vec![FlowTarget {
                 id: TargetId(3),
-                flow: LocatedDualVar::new(target.clone(), DualVar::item(id("gear"))),
+                flow: Resource::new(target.clone(), DualVar::item(id("gear"))),
                 amount: 1.,
             }],
-            external_inputs: vec![LocatedExternalInput {
+            external_inputs: vec![ExternalInput {
                 id: ExternalInputId(4),
-                flow: LocatedDualVar::new(target, source),
+                flow: Resource::new(target, source),
                 penalty,
             }],
             ..Default::default()
@@ -282,7 +279,7 @@ fn installed(store: &PrototypeStore, doc: &AppDocument) -> Runtime {
 
 fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool, price: Option<f64>) {
     let (store, mut doc) = located_side(weight, cap, needs_ore);
-    doc.projects[0].universes_mut().next().unwrap().budgets[0].penalty =
+    doc.projects[0].factories_mut().last().unwrap().budgets[0].penalty =
         price.map(|p| p / weight.abs());
     let expected = if needs_ore { 3. } else { 2. };
     let run = |mode: PlanMode| {
@@ -305,10 +302,7 @@ fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool, price: Option<f64>
         if cap.is_some() {
             near(plan.report.budgets[1].value, 1.);
         }
-        let rows = rt
-            .state()
-            .read_scope(P, AnalysisScope::Universe(U))
-            .unwrap();
+        let rows = rt.state().read_scope(P, U).unwrap();
         assert!(rows.rows().any(|r| {
             r.location == Some(&Location::planet("nauvis"))
                 && r.local().is_some_and(|m| {
@@ -319,11 +313,11 @@ fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool, price: Option<f64>
     };
     let full = run(PlanMode::Physical);
     let basis = installed(&store, &doc)
-        .universe_task(P, U)
+        .factory_task(P, U)
         .unwrap()
         .resolve()
         .unwrap();
-    let (_, cost, stats) = solve_universe_autoplan_column_gen(&basis, |_, _| {}).unwrap();
+    let (_, cost, stats) = solve_autoplan_column_gen(&basis, |_, _| {}).unwrap();
     near(cost, expected);
     assert!(stats.added_columns > 0, "{stats:?}");
     assert_eq!(stats.phase1_rounds > 0, cap.is_some(), "{stats:?}");
@@ -365,7 +359,7 @@ fn a_soft_limit_alone_can_price_a_planet_without_material_duals() {
 fn a_soft_import_cap_changes_the_route_without_relaxing_press_capacity() {
     column_generation_session(|| {
         let (store, mut doc) = fixture();
-        doc.projects[0].universes_mut().next().unwrap().budgets[1].penalty = Some(0.5);
+        doc.projects[0].factories_mut().last().unwrap().budgets[1].penalty = Some(0.5);
         // Same x <= 4 and cost 33 - x + z as the hard case above.
         // Adding 0.5 * max(0,5 - x - z) makes x=4,z=0 uniquely optimal.
         // Local ore now beats shipping ore, but the gear route is required.
@@ -398,10 +392,7 @@ fn a_soft_import_cap_changes_the_route_without_relaxing_press_capacity() {
 
 #[test]
 fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_source() {
-    use metatorio_runtime::{
-        analysis::{Budget, Indicator, Resource},
-        document::LocatedExternalInput,
-    };
+    use metatorio_runtime::analysis::{Budget, Indicator, Resource};
     column_generation_session(|| {
         let (store, mut doc) = located_side(1., None, false);
         let project = &mut doc.projects[0];
@@ -409,17 +400,18 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
             .settings
             .orbital_transport_costs
             .orbital_drop_per_stack = 0.;
-        let u = project.universes_mut().next().unwrap();
+        let u = project.factories_mut().last().unwrap();
         let home = Location::planet("nauvis");
-        u.targets[0].flow.location = home.clone();
-        u.external_inputs.push(LocatedExternalInput {
+        u.targets[0].flow.location = Some(home.clone());
+        u.external_inputs.push(ExternalInput {
             id: ExternalInputId(5),
-            flow: u.targets[0].flow.clone(),
+            flow: u.targets[0].flow.clone().into(),
             penalty: 0.,
         });
         u.strict_sink = true;
         u.budgets = vec![Budget {
             metric: Indicator::Supply(Resource {
+                dimensions: Default::default(),
                 location: Some(Location::space()),
                 flow: DualVar::item(id("gear")),
             }),
@@ -427,18 +419,18 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
             max: None,
             penalty: None,
         }];
-        let drop = LocatedMechanic::Cargo(OrbitalCargoMechanic {
+        let drop = PlanColumn::Cargo(OrbitalCargoMechanic {
             platform: metatorio_core::Location::space(),
             transport: metatorio_core::Transport::OrbitalDrop,
             location: home,
             item: id("gear"),
         });
         let basis = installed(&store, &doc)
-            .universe_task(P, U)
+            .factory_task(P, U)
             .unwrap()
             .resolve()
             .unwrap();
-        let (used, cost, stats) = solve_universe_autoplan_column_gen(&basis, |_, _| {}).unwrap();
+        let (used, cost, stats) = solve_autoplan_column_gen(&basis, |_, _| {}).unwrap();
         near(cost, 0.);
         assert_eq!(used, vec![drop.clone()]);
         let run = |mode: PlanMode| {
@@ -447,12 +439,9 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
             let plan = rt.auto_plan(P, U).unwrap();
             near(plan.report.budgets[0].value, 1.);
             assert!(matches!(plan.status, SolveStatus::Solved { cost: 0., .. }));
-            let rows = rt
-                .state()
-                .read_scope(P, AnalysisScope::Universe(U))
-                .unwrap();
+            let rows = rt.state().read_scope(P, U).unwrap();
             assert_eq!(rows.len(), 1);
-            assert_eq!(rows.universe_entry(0).unwrap().mechanic, drop);
+            assert_eq!(rows.factory_entry(0).unwrap().mechanic, drop);
             plan.report.plan.as_ref().unwrap().model.columns.total
         };
         run(PlanMode::Physical);
@@ -467,7 +456,7 @@ fn a_soft_cap_keeps_pricing_but_tiny_deferred_prices_require_the_full_objective(
             let (store, mut doc) = located_side(1., Some(if soft { 0.5 } else { 1.5 }), true);
             let project = &mut doc.projects[0];
             if soft {
-                project.universes_mut().next().unwrap().budgets[1].penalty = Some(2.);
+                project.factories_mut().last().unwrap().budgets[1].penalty = Some(2.);
             } else {
                 project
                     .settings
@@ -475,21 +464,19 @@ fn a_soft_cap_keeps_pricing_but_tiny_deferred_prices_require_the_full_objective(
                     .orbital_drop_per_stack = 1e-12;
             }
             let basis = installed(&store, &doc)
-                .universe_task(P, U)
+                .factory_task(P, U)
                 .unwrap()
                 .resolve()
                 .unwrap();
             let priced = if soft {
-                let (_, cost, stats) =
-                    solve_universe_autoplan_column_gen(&basis, |_, _| {}).unwrap();
+                let (_, cost, stats) = solve_autoplan_column_gen(&basis, |_, _| {}).unwrap();
                 near(cost, 4.);
                 assert!(stats.added_columns > 0, "{stats:?}");
                 Some(stats.candidate_cols)
             } else {
-                let rejected = solve_universe_autoplan_column_gen(&basis, |_, _| {
-                    panic!("must reject before solving")
-                })
-                .unwrap_err();
+                let rejected =
+                    solve_autoplan_column_gen(&basis, |_, _| panic!("must reject before solving"))
+                        .unwrap_err();
                 let diagnostic = metatorio_runtime::Diagnostic::from(rejected);
                 assert_eq!(
                     diagnostic.reason,
@@ -536,10 +523,10 @@ fn a_soft_cap_keeps_pricing_but_tiny_deferred_prices_require_the_full_objective(
 }
 
 #[test]
-fn located_pricing_requires_explicit_valid_origins_and_keeps_expression_only_targets() {
+fn expression_only_pricing_resolves_relative_budget_terms_and_rejects_unknown_sites() {
     use metatorio_runtime::analysis::Indicator;
     let (store, mut doc) = located_side(1., Some(1.5), true);
-    let u = doc.projects[0].universes_mut().next().unwrap();
+    let u = doc.projects[0].factories_mut().last().unwrap();
     let target = u.targets.pop().unwrap();
     u.target_expressions.push(
         serde_json::from_value(json!({
@@ -548,41 +535,42 @@ fn located_pricing_requires_explicit_valid_origins_and_keeps_expression_only_tar
         .unwrap(),
     );
     let input = installed(&store, &doc)
-        .universe_task(P, U)
+        .factory_task(P, U)
         .unwrap()
         .resolve()
         .unwrap();
     assert!(input.frame().targets.is_empty());
     assert_eq!(input.frame().target_expressions.len(), 1);
-    let (_, cost, stats) = solve_universe_autoplan_column_gen(&input, |_, _| {}).unwrap();
+    let (_, cost, stats) = solve_autoplan_column_gen(&input, |_, _| {}).unwrap();
     near(cost, 3.);
     assert!(stats.added_columns > 0);
-    // A missing origin is a structural error, rejected even before a World
-    // exists. An explicit but unknown planet needs the snapshot's catalog.
+    // The project can be opened offline. An unknown planet still prevents
+    // pricing once the game's catalog is available.
     let Indicator::Linear(metric) =
-        &mut doc.projects[0].universes_mut().next().unwrap().budgets[0].metric
+        &mut doc.projects[0].factories_mut().last().unwrap().budgets[0].metric
     else {
         unreachable!()
     };
     metric.terms[0].location = Some(Location::planet("missing"));
-    let malformed = installed(&store, &doc)
-        .universe_snapshot_inputs(P, U)
-        .unwrap();
-    let error = solve_universe_autoplan_column_gen(&malformed, |_, _| {
+    let malformed = installed(&store, &doc).solve_snapshot_inputs(P, U).unwrap();
+    let error = solve_autoplan_column_gen(&malformed, |_, _| {
         panic!("an invalid origin cannot enter pricing")
     })
     .unwrap_err();
-    let invalid = metatorio_runtime::Diagnostic::from(error);
-    assert!(invalid.reason.is_none(), "{invalid:?}");
-    assert!(invalid.message.contains("missing"), "{invalid:?}");
-    let Indicator::Linear(metric) =
-        &mut doc.projects[0].universes_mut().next().unwrap().budgets[0].metric
-    else {
+    assert!(
+        matches!(error, metatorio_runtime::RuntimeError::InvalidValue(_)),
+        "{error:?}"
+    );
+
+    // One term follows the factory, the other stays fixed on Nauvis.
+    // Both are needed to meet the side-production minimum under the ore cap.
+    let u = doc.projects[0].factories_mut().last().unwrap();
+    u.settings.planet = Some("nauvis".into());
+    let Indicator::Linear(metric) = &mut u.budgets[0].metric else {
         unreachable!()
     };
     metric.terms[0].location = None;
-    let error = Runtime::from_document(doc)
-        .err()
-        .expect("a located term requires an origin");
-    assert!(error.to_string().contains("地点"), "{error}");
+    let relative = installed(&store, &doc).solve_snapshot_inputs(P, U).unwrap();
+    let (_, relative_cost, _) = solve_autoplan_column_gen(&relative, |_, _| {}).unwrap();
+    near(relative_cost, cost);
 }

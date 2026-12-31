@@ -429,7 +429,7 @@ async function verifyGameTools(browser, url) {
   assert.doesNotMatch(original,/900719925474099[23]/);
   assert.equal(opened.at(-1).document,source);
   assert.equal(opened.at(-1).selection,menu.choices[0].selection);
-  const peer = 'project/1/universe/4/row/5';
+  const peer = 'project/1/factory/4/row/5';
   assert.match(await related.locator('option').allTextContents().then(v => v.join(' ')),/运输/);
   await row.selectOption(original);
   await status.selectOption('pending');
@@ -447,7 +447,7 @@ async function verifyGameTools(browser, url) {
   await dialog.getByText('已应用修改',{exact:true}).waitFor();
   assert.deepEqual(JSON.parse(edits.at(-1).input),{row:original,status:'pending',note:'复核卸货点',related:peer});
   const title = () => row.locator('option:not([disabled])').first().textContent({timeout:6000});
-  assert.match(await title(),/待复核.*universe\/4\/row\/5.*复核卸货点/);
+  assert.match(await title(),/待复核.*factory\/4\/row\/5.*复核卸货点/);
   assert.ok(await fields.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
   await button('撤销').click();
   await dialog.getByText('已撤销',{exact:true}).waitFor();
@@ -469,7 +469,7 @@ async function verifyGameTools(browser, url) {
   const project = JSON.parse(await fs.readFile(await marked.path(),'utf8')).projects[0];
   const mark = project.row_annotations.find(item => item.key === 'review.status@1');
   assert.deepEqual(JSON.parse(mark.json),{status:'pending',note:'复核卸货点'});
-  assert.deepEqual(mark.links,[{target:{universe:4},mechanic:5,occurrence:0}]);
+  assert.deepEqual(mark.links,[{target:4,mechanic:5,occurrence:0}]);
 
   // An absent key preserves existing information. An explicitly empty
   // value requests deletion. The same widget must support both.
@@ -497,7 +497,7 @@ async function verifyGameTools(browser, url) {
   await apply.click();
   await dialog.getByText('已应用修改',{exact:true}).waitFor();
   assert.deepEqual(JSON.parse(edits.at(-1).input),{row:original,status:'reviewed'});
-  assert.match(await title(),/已复核.*universe\/4\/row\/5.*复核卸货点/);
+  assert.match(await title(),/已复核.*factory\/4\/row\/5.*复核卸货点/);
   await row.selectOption(original);
   await status.selectOption('pending');
   await related.selectOption('');

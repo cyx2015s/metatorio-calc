@@ -1,35 +1,54 @@
 //! File-only identity. A released reader expects an integer at
 //! `schema_version`. Writing the contract at the same key makes that reader
 //! reject a new document even if it ignores all other unknown fields.
+mod legacy;
+pub(super) mod production;
 use super::{
-    AppDocument, DualVar, ExternalInput, FactoryDocument, FlowTarget, LocatedMechanic,
-    PlanningPreferences, ProjectDocument, ProjectId, ProjectSettings, SavedRowAnnotation,
-    StoredScope, TargetExpression, UniverseDocument, default_project_name, fields,
+    AppDocument, BTreeMap, DualVar, FactoryId, PlanningPreferences, ProjectDocument, ProjectId,
+    ProjectSettings, default_project_name, fields,
 };
-use crate::{
-    analysis::{Budget, Indicator, Measure},
-    flow::FlowKey,
-};
+use crate::analysis::{Indicator, Measure, PlanColumn};
 use metatorio_games::{FileContract, FileFeatures};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 /// Kept only until import, so an old file can warn about changed semantics
 /// even when passed through `ProjectImport::into_document`. Never saved.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct FileOrigin {
     released: Option<u8>,
     pub(crate) ordered_fuels: bool,
+    pub(crate) legacy_milestones: bool,
+    pub(crate) legacy_lists: bool,
+    /// Positions, as project numbers are themselves subject to import repair.
+    pub(crate) remapped: BTreeMap<usize, legacy::ArchivedIds>,
 }
 
 impl FileOrigin {
     pub(crate) const LEGACY: Self = Self {
         released: Some(2),
         ordered_fuels: true,
+        legacy_milestones: false,
+        legacy_lists: true,
+        remapped: BTreeMap::new(),
     };
-    pub(crate) fn first(self) -> bool {
+    /// Resolve a selection against the authored IDs, before the two old
+    /// namespaces were merged and conflicting numbers repaired.
+    pub(crate) fn archived_factory_id(
+        &self,
+        project_index: usize,
+        table_index: usize,
+        live: FactoryId,
+    ) -> FactoryId {
+        self.remapped
+            .get(&project_index)
+            .and_then(|tables| tables.get(&table_index))
+            .copied()
+            .unwrap_or(live)
+    }
+    pub(crate) fn first(&self) -> bool {
         self.released == Some(1)
     }
-    pub fn is_legacy(self) -> bool {
+    pub fn is_legacy(&self) -> bool {
         self.released.is_some()
     }
 }
@@ -84,13 +103,13 @@ struct IncomingProject {
     planning: PlanningPreferences,
     context_id: Option<String>,
     #[serde(deserialize_with = "present")]
-    factories: Option<Vec<FactoryDocument>>,
+    factories: Option<Vec<legacy::Factory>>,
     #[serde(deserialize_with = "present")]
-    universes: Option<Vec<UniverseDocument>>,
-    row_annotations: Vec<SavedRowAnnotation>,
+    universes: Option<Vec<legacy::Universe>>,
+    row_annotations: Vec<legacy::Annotation>,
     inspection_settings: crate::settings::InspectionSettings,
     #[serde(deserialize_with = "present")]
-    scopes: Option<Vec<StoredScope>>,
+    scopes: Option<Vec<legacy::Table>>,
 }
 
 // Missing and explicitly empty lists have different wire contracts. A
@@ -100,36 +119,50 @@ fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(de: D) -> Result<Opti
 }
 
 impl IncomingProject {
-    fn finish<E: de::Error>(self, ordered: bool) -> Result<ProjectDocument, E> {
+    fn unified(&self) -> bool {
+        self.scopes
+            .as_ref()
+            .is_some_and(|tables| tables.iter().any(legacy::Table::unified))
+    }
+
+    fn finish<E: de::Error>(
+        self,
+        ordered: bool,
+        unified: bool,
+    ) -> Result<(ProjectDocument, legacy::ArchivedIds), E> {
         if ordered && (self.factories.is_some() || self.universes.is_some()) {
             return Err(E::custom(
                 "同一工程文件不能混用 scopes 和 factories、universes",
             ));
         }
-        // Released documents displayed every factory before every universe.
-        let scopes = self.scopes.unwrap_or_else(|| {
+        let tables = self.scopes.unwrap_or_else(|| {
             self.factories
                 .unwrap_or_default()
                 .into_iter()
-                .map(StoredScope::Factory)
+                .map(legacy::Table::from)
                 .chain(
                     self.universes
                         .unwrap_or_default()
                         .into_iter()
-                        .map(StoredScope::Universe),
+                        .map(legacy::Table::from),
                 )
                 .collect()
         });
-        Ok(ProjectDocument {
-            id: self.id,
-            name: self.name,
-            settings: self.settings,
-            planning: self.planning,
-            context_id: self.context_id,
-            scopes,
-            row_annotations: self.row_annotations,
-            inspection_settings: self.inspection_settings,
-        })
+        let (scopes, row_annotations, remapped) =
+            legacy::collect(tables, self.row_annotations, unified)?;
+        Ok((
+            ProjectDocument {
+                id: self.id,
+                name: self.name,
+                settings: self.settings,
+                planning: self.planning,
+                context_id: self.context_id,
+                scopes,
+                row_annotations,
+                inspection_settings: self.inspection_settings,
+            },
+            remapped,
+        ))
     }
 }
 
@@ -137,19 +170,18 @@ impl<'de> Deserialize<'de> for ProjectDocument {
     fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
         let project = IncomingProject::deserialize(de)?;
         let ordered = project.scopes.is_some();
-        project.finish(ordered)
+        let unified = project.unified();
+        project.finish(ordered, unified).map(|(project, _)| project)
     }
 }
 
 fn local_rows(p: &ProjectDocument) -> impl Iterator<Item = &metatorio_core::LocalActivity> {
-    p.factories()
-        .flat_map(|f| f.mechanics.iter().map(|r| &r.mechanic))
-        .chain(p.universes().flat_map(|u| {
-            u.mechanics.iter().filter_map(|r| match &r.mechanic {
-                LocatedMechanic::Local(r) => Some(&r.mechanic),
-                LocatedMechanic::Cargo(_) => None,
-            })
-        }))
+    p.factories().flat_map(|f| {
+        f.mechanics.iter().filter_map(|r| match &r.mechanic {
+            PlanColumn::Local { activity, .. } => Some(activity),
+            PlanColumn::Cargo(_) => None,
+        })
+    })
 }
 
 impl ProjectDocument {
@@ -167,21 +199,14 @@ impl ProjectDocument {
                     .item_flow_penalty_per_sec
                     > 0.,
             ),
-            (
-                "普通工厂覆盖",
-                self.factories().any(|f| local(&f.overrides)),
-            ),
-            (
-                "宇宙工厂覆盖",
-                self.universes().any(|u| local(&u.overrides)),
-            ),
+            ("工厂覆盖", self.factories().any(|f| local(&f.overrides))),
         ]
         .into_iter()
         .filter_map(|(label, active)| active.then_some(label))
     }
 
     fn uses_mode_limits(&self) -> bool {
-        self.scopes.iter().flat_map(StoredScope::budgets).any(|b| {
+        self.factories().flat_map(|f| &f.budgets).any(|b| {
             matches!(&b.metric, Indicator::Linear(d)
                 if d.terms.iter().any(|t| matches!(t.measure, Measure::Mode(_))))
         })
@@ -190,24 +215,18 @@ impl ProjectDocument {
     // Include *saved* terms, even if a zero coefficient keeps them out
     // of the current LP. A device alone persists only its ProcessKey.
     fn any_saved_flow(&self, matches: fn(&DualVar) -> bool) -> bool {
-        fn table<F: FlowKey>(
-            matches: fn(&DualVar) -> bool,
-            targets: &[FlowTarget<F>],
-            inputs: &[ExternalInput<F>],
-            expressions: &[TargetExpression<F>],
-            budgets: &[Budget],
-        ) -> bool {
-            targets
+        self.factories().any(|f| {
+            f.targets
                 .iter()
-                .map(|row| &row.flow)
-                .chain(inputs.iter().map(|row| &row.flow))
+                .map(|r| &r.flow)
+                .chain(f.external_inputs.iter().map(|r| &r.flow))
                 .chain(
-                    expressions
+                    f.target_expressions
                         .iter()
-                        .flat_map(|row| row.terms.iter().map(|term| &term.flow)),
+                        .flat_map(|e| e.terms.iter().map(|t| &t.flow)),
                 )
-                .any(|key| matches(key.flow()))
-                || budgets.iter().any(|budget| match &budget.metric {
+                .any(|key| matches(&key.flow))
+                || f.budgets.iter().any(|budget| match &budget.metric {
                     Indicator::Supply(r) => matches(&r.flow),
                     Indicator::Linear(d) => d.terms.iter().any(|t| match &t.measure {
                         Measure::Supply(flow)
@@ -217,30 +236,18 @@ impl ProjectDocument {
                     }),
                     _ => false,
                 })
-        }
-        self.scopes.iter().any(|scope| match scope {
-            StoredScope::Factory(f) => table(
-                matches,
-                &f.targets,
-                &f.external_inputs,
-                &f.target_expressions,
-                &f.budgets,
-            ),
-            StoredScope::Universe(u) => table(
-                matches,
-                &u.targets,
-                &u.external_inputs,
-                &u.target_expressions,
-                &u.budgets,
-            ),
         })
+    }
+
+    pub(crate) fn prototype_milestones(&self) -> bool {
+        self.milestones().any(|m| m.node.prototype().is_some())
     }
 
     fn milestones(&self) -> impl Iterator<Item = &super::Milestone> {
         self.settings.milestones.iter().chain(
             self.scopes
                 .iter()
-                .filter_map(|scope| scope.overrides().value::<fields::Milestones>())
+                .filter_map(|scope| scope.overrides.value::<fields::Milestones>())
                 .flatten(),
         )
     }
@@ -259,17 +266,21 @@ impl ProjectDocument {
             || self
                 .scopes
                 .iter()
-                .any(|s| s.overrides().value::<fields::OrbitalLinks>().is_some())
-            || self.universes().any(|u| {
+                .any(|s| s.overrides.value::<fields::OrbitalLinks>().is_some())
+            || self.factories().any(|u| {
                 u.mechanics
                     .iter()
                     .flat_map(|r| r.mechanic.sites())
-                    .chain(u.targets.iter().map(|r| &r.flow.location))
-                    .chain(u.external_inputs.iter().map(|r| &r.flow.location))
+                    .chain(u.targets.iter().filter_map(|r| r.flow.location.as_ref()))
+                    .chain(
+                        u.external_inputs
+                            .iter()
+                            .filter_map(|r| r.flow.location.as_ref()),
+                    )
                     .chain(
                         u.target_expressions
                             .iter()
-                            .flat_map(|r| r.terms.iter().map(|t| &t.flow.location)),
+                            .flat_map(|r| r.terms.iter().filter_map(|t| t.flow.location.as_ref())),
                     )
                     .chain(u.budgets.iter().flat_map(|b| b.metric.locations()))
                     .any(metatorio_core::Location::is_specific)
@@ -278,8 +289,9 @@ impl ProjectDocument {
 
     fn uses_filters(&self) -> bool {
         !self.planning.process_filters.is_empty()
-            || self.scopes.iter().map(StoredScope::overrides).any(|l| {
-                l.value::<fields::ProcessFilters>()
+            || self.factories().any(|f| {
+                f.overrides
+                    .value::<fields::ProcessFilters>()
                     .is_some_and(|v| !v.is_empty())
             })
     }
@@ -287,10 +299,7 @@ impl ProjectDocument {
     fn extensions(&self) -> bool {
         !self.row_annotations.is_empty()
             || !self.inspection_settings.is_empty()
-            || self.scopes.iter().any(|scope| match scope {
-                StoredScope::Factory(f) => !f.inspection_settings.is_empty(),
-                StoredScope::Universe(u) => !u.inspection_settings.is_empty(),
-            })
+            || self.factories().any(|f| !f.inspection_settings.is_empty())
     }
 }
 
@@ -332,9 +341,10 @@ pub(super) fn milestone_address<'de, D: Deserializer<'de>>(
     })
 }
 
+const PROTOTYPE_MILESTONES: &str = "prototype-milestones";
 const FUEL_SETS: &str = "fuel-category-sets";
 
-fn features(projects: &[ProjectDocument], ordered: bool, origin: FileOrigin) -> FileFeatures {
+fn features(projects: &[ProjectDocument], ordered: bool, origin: &FileOrigin) -> FileFeatures {
     let mut launch = false;
     let mut process = false;
     for row in projects.iter().flat_map(local_rows) {
@@ -365,11 +375,8 @@ fn features(projects: &[ProjectDocument], ordered: bool, origin: FileOrigin) -> 
         .uses("launch-selection", launch)
         .uses("process-keys", process)
         .uses(
-            "prototype-milestones",
-            projects
-                .iter()
-                .flat_map(ProjectDocument::milestones)
-                .any(|m| m.node.prototype().is_some()),
+            PROTOTYPE_MILESTONES,
+            !origin.legacy_milestones && projects.iter().any(ProjectDocument::prototype_milestones),
         )
         .uses(
             "resource-keys",
@@ -388,6 +395,7 @@ fn features(projects: &[ProjectDocument], ordered: bool, origin: FileOrigin) -> 
             projects.iter().any(|p| p.rate_scopes().next().is_some()),
         )
         .uses("ordered-scopes", ordered)
+        .uses("unified-factories", ordered && !origin.legacy_lists)
         .uses(
             FUEL_SETS,
             !origin.ordered_fuels && projects.iter().any(ProjectDocument::uses_fuel_ports),
@@ -407,9 +415,24 @@ impl<'de> Deserialize<'de> for AppDocument {
             projects,
         } = File::deserialize(de)?;
         let ordered = projects.iter().any(|p| p.scopes.is_some());
+        // Empty lists have no rows to distinguish the two layouts.
+        let unified = projects.iter().any(IncomingProject::unified)
+            || (ordered
+                && projects
+                    .iter()
+                    .all(|p| p.scopes.as_ref().is_none_or(Vec::is_empty))
+                && matches!(&schema_version,Header::Declared(h) if h.requires.iter().any(|v| v=="unified-factories")));
+        let mut remapped = BTreeMap::new();
         let projects = projects
             .into_iter()
-            .map(|p| p.finish(ordered))
+            .enumerate()
+            .map(|(i, p)| {
+                let (project, changed) = p.finish::<D::Error>(ordered, unified)?;
+                if !changed.is_empty() {
+                    remapped.insert(i, changed);
+                }
+                Ok(project)
+            })
             .collect::<Result<Vec<_>, D::Error>>()?;
         let origin = match schema_version {
             Header::Released(n) => {
@@ -429,6 +452,7 @@ impl<'de> Deserialize<'de> for AppDocument {
                 }
                 FileOrigin {
                     released: Some(n),
+                    remapped,
                     ..FileOrigin::LEGACY
                 }
             }
@@ -439,9 +463,18 @@ impl<'de> Deserialize<'de> for AppDocument {
                 let origin = FileOrigin {
                     ordered_fuels: !header.requires.iter().any(|id| id == FUEL_SETS)
                         && projects.iter().any(ProjectDocument::uses_fuel_ports),
+                    // Before ordered tables, per-kind milestone names such
+                    // as Entity were stored without a capability. They now
+                    // deserialize to Prototype. Do not infer that the source
+                    // already knew this encoding from the converted node.
+                    legacy_milestones: !ordered
+                        && !header.requires.iter().any(|id| id == PROTOTYPE_MILESTONES)
+                        && projects.iter().any(ProjectDocument::prototype_milestones),
+                    legacy_lists: !unified && !projects.is_empty(),
+                    remapped,
                     ..FileOrigin::default()
                 };
-                features(&projects, ordered, origin)
+                features(&projects, ordered, &origin)
                     .check(&header)
                     .map_err(de::Error::custom)?;
                 origin
@@ -472,7 +505,7 @@ impl Serialize for AppDocument {
             schema_version: features(
                 &self.projects,
                 !self.projects.is_empty(),
-                FileOrigin::default(),
+                &FileOrigin::default(),
             )
             .contract(),
             projects: &self.projects,

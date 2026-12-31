@@ -137,10 +137,11 @@ fn check_scripted_beacon(restrict: Option<&str>) {
         }
         group.added.fill(false);
         for phase_one in [true, false] {
+            let bids = unmetered(&duals);
             let prices = Prices::new(
                 &ctx,
                 &costs,
-                &duals,
+                &bids,
                 crate::column_gen::limits::Objective::uncapped(phase_one),
             );
             let mut fast = Vec::new();
@@ -227,10 +228,11 @@ fn private_tower_changes_the_drill_shortlist_and_the_price_of_the_remaining_load
             ..Default::default()
         };
         let duals = [(item_var("ore"), 8.)].into_iter().collect();
+        let bids = unmetered(&duals);
         let prices = Prices::new(
             &ctx,
             &costs,
-            &duals,
+            &bids,
             crate::column_gen::limits::Objective::uncapped(false),
         );
         let mut quotes = Vec::new();

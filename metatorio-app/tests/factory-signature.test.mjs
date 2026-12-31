@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import { scopeKey, solveVersions } from '../src/lib/runtime/solve-versions.ts';
 import { inventoryKey, unpricedSources } from '../src/lib/mechanics/sources.ts';
 
-const site = project => inventoryKey(project, {factory:2}, 'original');
+const site = project => inventoryKey(project, 2, 0, true);
 
 const fixture = () => ({projects:[{id:1,context_id:'test',settings:{time_scale:'seconds',reactor_neighbours:{}},scopes:[{
-  id:{factory:2},name:'factory',settings:{planet:'nauvis',surface:null},strict_source:true,strict_sink:false,
+  id:2, discover_sites:false,name:'factory',settings:{planet:'nauvis',surface:null},strict_source:true,strict_sink:false,
   mechanics:[{id:3,enabled:true,mechanic:{type:'recipe',recipe:{id:'iron',quality:'normal'}}},{id:4,enabled:true,mechanic:{type:'solar'}}],
   targets:[{id:5,flow:'Electricity',amount:1}],external_inputs:[],target_expressions:[],
 }]}]});
 function read(document, stamp = 0, old = new Map()) {
-  const reply = { session: 'editor', revision: 10, solve_generations: [[1, {factory:2}, stamp]] };
+  const reply = { session: 'editor', revision: 10, solve_generations: [[1, 2, stamp]] };
   return solveVersions(document, reply, old);
 }
 
@@ -23,8 +23,8 @@ test('only the published generation decides whether a solve stays current', () =
   assert.equal(read(doc, 0, before), before);
   // Even a byte-identical undo or a hidden inherited change invalidates it.
   const updated = read(doc, 8, before);
-  assert.notEqual(updated.get(scopeKey(1,{factory:2})), before.get(scopeKey(1,{factory:2})));
-  assert.equal(updated.get(scopeKey(1,{factory:2})).since, 8);
+  assert.notEqual(updated.get(scopeKey(1,2)), before.get(scopeKey(1,2)));
+  assert.equal(updated.get(scopeKey(1,2)).since, 8);
 });
 
 test('building stamps never serializes mechanisms, flows or solver inputs', () => {
@@ -33,7 +33,7 @@ test('building stamps never serializes mechanisms, flows or solver inputs', () =
   for (const field of ['targets', 'settings', 'mechanics', 'budgets', 'external_inputs', 'target_expressions']) {
     Object.defineProperty(factory, field, {get() { throw Error(field + ' should not be read'); }});
   }
-  assert.equal(read(doc, 4).get(scopeKey(1,{factory:2})).since, 4);
+  assert.equal(read(doc, 4).get(scopeKey(1,2)).since, 4);
 });
 
 test('the ambient inventory survives numeric edits while quotes hide only exact resources', () => {
@@ -44,7 +44,7 @@ test('the ambient inventory survives numeric edits while quotes hide only exact 
   table.external_inputs.push({id:6,...stock[0],penalty:0});
   for (const penalty of [0,100]) {
     table.external_inputs[0].penalty = penalty;
-    assert.equal(site(before),inventoryKey(next,{factory:2},'newer'));
+    assert.equal(site(before),inventoryKey(next, 2, 1, true));
     assert.deepEqual(unpricedSources(stock, table.external_inputs),[stock[1]]);
   }
   table.external_inputs.pop();
@@ -58,7 +58,7 @@ test('the catalog binding, planet, arbitrary surfaces belong to the selected fac
     {id:6,flow:{Entity:{id:'ore',quality:'normal'}},penalty:1},
     {id:7,flow:{Fluid:{name:'coolant',temperature:[-0.5,0]}},penalty:0},
   ];
-  project.scopes.push({...structuredClone(owner),id:{factory:0}}, {id:{universe:2}});
+  project.scopes.push({...structuredClone(owner),id:0}, {id:12});
   const same = change => {
     const copy = structuredClone(project);
     change(copy.scopes[0],copy);

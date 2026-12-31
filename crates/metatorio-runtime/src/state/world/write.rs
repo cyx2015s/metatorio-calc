@@ -16,7 +16,7 @@ impl Edit<'_> {
     pub(in crate::state) fn setting<F: SettingField>(
         &self,
         p: ProjectId,
-        s: Option<AnalysisScope>,
+        s: Option<FactoryId>,
     ) -> Result<&F::Value, RuntimeError> {
         Setting::<F>::resolve(self.ecs(), self.world.owner(p, s)?)
     }
@@ -68,12 +68,12 @@ impl Edit<'_> {
     pub(in crate::state) fn remove_scope(
         &mut self,
         p: ProjectId,
-        s: AnalysisScope,
+        s: FactoryId,
     ) -> Result<(), RuntimeError> {
         self.world.owner(p, Some(s))?;
         let owner = self.world.owner(p, None)?;
         let (i, _) = lookup(&self.world.w, owner, s).unwrap();
-        erase::<AnalysisScope>(&mut self.world.w, owner, i);
+        erase::<FactoryId>(&mut self.world.w, owner, i);
         self.touch(owner);
         Ok(())
     }
@@ -81,13 +81,13 @@ impl Edit<'_> {
     pub(in crate::state) fn reorder_scope(
         &mut self,
         p: ProjectId,
-        s: AnalysisScope,
+        s: FactoryId,
         pos: usize,
     ) -> Result<bool, RuntimeError> {
         self.world.owner(p, Some(s))?;
         let owner = self.world.owner(p, None)?;
         let (i, _) = lookup(&self.world.w, owner, s).unwrap();
-        let changed = move_child::<AnalysisScope>(&mut self.world.w, owner, i, pos);
+        let changed = move_child::<FactoryId>(&mut self.world.w, owner, i, pos);
         if changed {
             self.touch(owner);
         }
@@ -97,7 +97,7 @@ impl Edit<'_> {
     pub(in crate::state) fn rename(
         &mut self,
         p: ProjectId,
-        s: Option<AnalysisScope>,
+        s: Option<FactoryId>,
         name: String,
     ) -> Result<bool, RuntimeError> {
         let id = self.world.owner(p, s)?;
@@ -126,20 +126,40 @@ impl Edit<'_> {
     pub(in crate::state) fn change_context(
         &mut self,
         p: ProjectId,
-        scope: AnalysisScope,
+        scope: FactoryId,
         action: FactoryContextAction,
+        store: Option<&PrototypeStore>,
     ) -> Result<bool, RuntimeError> {
         let e = self.world.owner(p, Some(scope))?;
         let settings = self
             .world
             .w
             .get_mut::<crate::FactoryEnvironment>(e)
-            .ok_or(RuntimeError::InvalidOperation("该工厂没有单一环境"))?;
+            .expect("factory environment");
+        let previous = settings.default_location();
         let changed = match action {
             FactoryContextAction::SetPlanet { planet } => replace(&mut settings.planet, planet),
             FactoryContextAction::SetSurface { surface } => replace(&mut settings.surface, surface),
         };
         if changed {
+            let default = settings.default_location();
+            if default != previous {
+                if default.is_some() {
+                    flows::check_default(self.ecs(), e, default.as_ref())?;
+                }
+                let w = self.ecs();
+                if let Some(store) = store
+                    && w.iter::<mechanism::Process>().next().is_some()
+                {
+                    let site = w.reader::<Location>();
+                    for (row, mode) in read::ReadScope::at(&self.world, e).processes(store) {
+                        if site(row).is_none() {
+                            mode.check_site(default.as_ref())
+                                .map_err(RuntimeError::InvalidValue)?;
+                        }
+                    }
+                }
+            }
             invalidate(&mut self.world.w, e, self.rev);
             self.touch(e);
         }
@@ -149,7 +169,7 @@ impl Edit<'_> {
     pub(in crate::state) fn constraints(
         &self,
         p: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
     ) -> Result<&Constraints, RuntimeError> {
         Ok(part(self.ecs(), self.world.owner(p, Some(target))?))
     }
@@ -157,7 +177,7 @@ impl Edit<'_> {
     pub(in crate::state) fn change_constraints(
         &mut self,
         p: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
         edit: impl FnOnce(&mut Constraints) -> bool,
     ) -> Result<bool, RuntimeError> {
         let e = self.world.owner(p, Some(target))?;
@@ -183,7 +203,7 @@ impl Edit<'_> {
         for change in &defaults {
             set_default_revision(w, project, change.key, self.rev);
         }
-        let scopes = nodes::<AnalysisScope>(w, project).collect::<Vec<_>>();
+        let scopes = nodes::<FactoryId>(w, project).collect::<Vec<_>>();
         let mut inherited = Vec::new();
         for id in scopes {
             if !old.contains(id) {

@@ -2,8 +2,8 @@
 //! beside their components. Entity handles and revision stamps are local
 //! to one session and never enter a project file or a worker snapshot.
 use super::*;
+use crate::settings::builtin_settings;
 use crate::settings::{InspectionRegistry, InspectionSettings};
-use crate::{UniverseId, settings::builtin_settings};
 use metatorio_ecs::{Entity, EntityLinks, EntityMap, World};
 use std::collections::BTreeMap;
 
@@ -11,6 +11,7 @@ mod annotations;
 pub use annotations::{DisplayAnnotation, RowAnnotation, RowAnnotations};
 pub(super) mod flows;
 mod plan;
+pub(crate) use plan::PlacementPolicy;
 mod production;
 mod proposal;
 pub mod read;
@@ -80,7 +81,7 @@ fn invalidate_inputs(w: &mut World, id: Entity, rev: u64) {
 fn set_default_revision(w: &mut World, id: Entity, key: crate::SettingKey, rev: u64) {
     stored::<Defaults>(w, id).0.insert(key, rev);
 }
-fn scope_key(w: &World, scope: Entity) -> AnalysisScope {
+fn scope_key(w: &World, scope: Entity) -> FactoryId {
     *part(w, scope)
 }
 
@@ -89,11 +90,11 @@ fn scope_key(w: &World, scope: Entity) -> AnalysisScope {
 fn scope_nodes(
     w: &World,
     project: Entity,
-) -> impl ExactSizeIterator<Item = (AnalysisScope, Entity)> + '_ {
-    let keys = w.reader::<AnalysisScope>();
-    nodes::<AnalysisScope>(w, project).map(move |e| (*keys(e).expect("scope key"), e))
+) -> impl ExactSizeIterator<Item = (FactoryId, Entity)> + '_ {
+    let keys = w.reader::<FactoryId>();
+    nodes::<FactoryId>(w, project).map(move |e| (*keys(e).expect("scope key"), e))
 }
-fn scope_id(w: &World, project: Entity, scope: AnalysisScope) -> Option<Entity> {
+fn scope_id(w: &World, project: Entity, scope: FactoryId) -> Option<Entity> {
     Some(lookup(w, project, scope)?.1)
 }
 
@@ -150,24 +151,22 @@ impl DocumentWorld {
     pub(super) fn owner(
         &self,
         project: ProjectId,
-        scope: Option<AnalysisScope>,
+        scope: Option<FactoryId>,
     ) -> Result<Entity, RuntimeError> {
         let p = self
             .project(project)
             .ok_or(RuntimeError::ProjectNotFound(project))?;
         let Some(s) = scope else { return Ok(p) };
-        scope_id(&self.w, p, s).ok_or_else(|| match s {
-            AnalysisScope::Factory(factory) => RuntimeError::FactoryNotFound { project, factory },
-            AnalysisScope::Universe(universe) => {
-                RuntimeError::UniverseNotFound { project, universe }
-            }
+        scope_id(&self.w, p, s).ok_or(RuntimeError::FactoryNotFound {
+            project,
+            factory: s,
         })
     }
 
     pub(super) fn resolve(
         &self,
         project: ProjectId,
-        scope: Option<AnalysisScope>,
+        scope: Option<FactoryId>,
         store: Option<&PrototypeStore>,
     ) -> Result<crate::ResolvedSettings, RuntimeError> {
         let (owner, mut effective) = self.production_inputs(project, scope, store)?;
@@ -180,7 +179,7 @@ impl DocumentWorld {
     fn production_inputs(
         &self,
         project: ProjectId,
-        scope: Option<AnalysisScope>,
+        scope: Option<FactoryId>,
         store: Option<&PrototypeStore>,
     ) -> Result<(Entity, crate::ResolvedSettings), RuntimeError> {
         let owner = self.owner(project, scope)?;
@@ -198,7 +197,7 @@ impl DocumentWorld {
     fn raised_limit<'a>(
         &self,
         project: ProjectId,
-        scope: Option<AnalysisScope>,
+        scope: Option<FactoryId>,
         owner: Entity,
         store: &'a PrototypeStore,
     ) -> Result<Option<&'a str>, RuntimeError> {
@@ -216,7 +215,7 @@ impl DocumentWorld {
     fn project(&self, id: ProjectId) -> Option<Entity> {
         Some(lookup(&self.w, self.root, id)?.1)
     }
-    fn scope(&self, p: ProjectId, s: AnalysisScope) -> Option<Entity> {
+    fn scope(&self, p: ProjectId, s: FactoryId) -> Option<Entity> {
         scope_id(&self.w, self.project(p)?, s)
     }
 
@@ -290,10 +289,10 @@ impl RuntimeState {
         self.world.instance
     }
 
-    pub fn planning_version(&self, p: ProjectId, s: AnalysisScope) -> Option<u64> {
+    pub fn planning_version(&self, p: ProjectId, s: FactoryId) -> Option<u64> {
         self.world.planning(p, s)
     }
-    pub(crate) fn solve_version(&self, p: ProjectId, s: AnalysisScope) -> Option<u64> {
+    pub(crate) fn solve_version(&self, p: ProjectId, s: FactoryId) -> Option<u64> {
         self.world.solve(p, s)
     }
     /// Live document storage. Mutations are exclusive to transactions.
@@ -303,14 +302,14 @@ impl RuntimeState {
     pub fn project_entity(&self, project: ProjectId) -> Option<Entity> {
         self.world.project(project)
     }
-    pub fn scope_entity(&self, project: ProjectId, scope: AnalysisScope) -> Option<Entity> {
+    pub fn scope_entity(&self, project: ProjectId, scope: FactoryId) -> Option<Entity> {
         self.world.scope(project, scope)
     }
 
     fn settings_owner(
         &self,
         project: ProjectId,
-        scope: Option<AnalysisScope>,
+        scope: Option<FactoryId>,
     ) -> Result<Entity, RuntimeError> {
         self.world.owner(project, scope)
     }
@@ -320,7 +319,7 @@ impl RuntimeState {
     pub fn setting<F: crate::settings::SettingField>(
         &self,
         project: ProjectId,
-        scope: Option<AnalysisScope>,
+        scope: Option<FactoryId>,
     ) -> Result<&F::Value, RuntimeError> {
         crate::settings::Setting::<F>::resolve(self.world(), self.settings_owner(project, scope)?)
     }
@@ -328,7 +327,7 @@ impl RuntimeState {
     pub fn resolved_settings(
         &self,
         project: ProjectId,
-        scope: Option<AnalysisScope>,
+        scope: Option<FactoryId>,
     ) -> Result<crate::ResolvedSettings, RuntimeError> {
         self.world.resolve(project, scope, None)
     }
@@ -345,7 +344,7 @@ impl RuntimeState {
     pub(super) fn ordered_mechanic_ids(
         &self,
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
     ) -> Result<impl Iterator<Item = MechanicId> + '_, RuntimeError> {
         let parent = self.settings_owner(project, Some(target))?;
         let id = self.world().reader::<MechanicId>();

@@ -2,7 +2,7 @@
 //! frozen gross ports mention "rare": no machine, target or net LP row does.
 use super::*;
 use metatorio_core::Accessible;
-use metatorio_runtime::{analysis::AnalysisScope as Scope, settings::fields::QualityLimit};
+use metatorio_runtime::settings::fields::QualityLimit;
 
 fn scenario(unlocked: bool) -> (Runtime, ProcessKey) {
     let (games, data) = rare_die();
@@ -29,8 +29,8 @@ fn scenario(unlocked: bool) -> (Runtime, ProcessKey) {
     (rt, key)
 }
 
-fn add(rt: &mut Runtime, scope: Scope, row: NewMechanic) -> MechanicId {
-    let location = matches!(scope, Scope::Universe(_)).then(|| Location::planet("nauvis"));
+fn add(rt: &mut Runtime, scope: FactoryId, row: NewMechanic) -> MechanicId {
+    let location = (scope == U).then(|| Location::planet("nauvis"));
     let message = AppMessage::edit(P, scope, row.at(location));
     rt.dispatch(message).unwrap().created.mechanics[0]
 }
@@ -44,15 +44,11 @@ fn candidate(rt: &Runtime, key: &ProcessKey) -> bool {
     solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
         .unwrap()
         .iter()
-        .any(|r| r.components().process == Some(key))
+        .any(|r| r.local().and_then(|m| m.process) == Some(key))
 }
 
 fn ceilings(rt: &Runtime, shared: &str, local: &str) {
-    for (scope, expected) in [
-        (None, shared),
-        (Some(F.into()), shared),
-        (Some(U.into()), local),
-    ] {
+    for (scope, expected) in [(None, shared), (Some(F), shared), (Some(U), local)] {
         assert_eq!(
             rt.effective_quality_limit(P, scope).unwrap().as_deref(),
             Some(expected),
@@ -95,10 +91,10 @@ fn returned_die_raises_only_its_quality_owner_and_survives_replanning() {
             add(&mut rt, scope, press);
         }
         ceilings(&rt, "normal", "normal");
-        add(&mut rt, U.into(), sorter(&key));
+        add(&mut rt, U, sorter(&key));
         ceilings(&rt, "normal", "rare");
         assert!(!candidate(&rt, &key));
-        add(&mut rt, F.into(), sorter(&key));
+        add(&mut rt, F, sorter(&key));
         ceilings(&rt, "rare", "rare");
         assert!(candidate(&rt, &key));
         replay(&rt, &key);
@@ -113,7 +109,7 @@ fn returned_die_raises_only_its_quality_owner_and_survives_replanning() {
 #[test]
 fn disabled_die_reference_blocks_lowering_but_cannot_bypass_a_technology_ban() {
     let (mut rt, key) = scenario(false);
-    let mechanic = add(&mut rt, F.into(), sorter(&key));
+    let mechanic = add(&mut rt, F, sorter(&key));
     ceilings(&rt, "rare", "normal");
     assert!(!candidate(&rt, &key));
     let edit = |action| AppMessage::edit(P, F, ScopeAction::MechanicList(action));

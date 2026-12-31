@@ -15,10 +15,14 @@ use metatorio_solver::{IndexKey, Sparse};
 pub(crate) struct Port<'a> {
     pub location: Option<&'a Location>,
     pub flow: &'a DualVar,
+    pub dimensions: &'a metatorio_core::dimensions::Dimensions,
 }
 impl FlowView for Port<'_> {
     fn location(&self) -> Option<&Location> {
         self.location
+    }
+    fn dimensions(&self) -> &metatorio_core::dimensions::Dimensions {
+        self.dimensions
     }
     fn flow(&self) -> &DualVar {
         self.flow
@@ -35,6 +39,7 @@ impl<K: FlowView> Lookup<K> for () {
         Port {
             location: k.location(),
             flow: k.flow(),
+            dimensions: k.dimensions(),
         }
     }
 }
@@ -55,6 +60,7 @@ impl Lookup<Stock> for StockBook {
         Port {
             location: balance.dimension::<Location>(),
             flow: balance.flow,
+            dimensions: balance.dimensions,
         }
     }
 }
@@ -81,7 +87,7 @@ impl StockBook {
 
     pub fn expose<K: FlowKey>(&self, k: &Stock) -> K {
         let port = self.read(k);
-        K::from_site(port.location, port.flow).expect("same physical scope")
+        K::from_port(&port).expect("same physical scope")
     }
     fn site(&mut self, site: Option<&Location>) -> Result<Domain, RuntimeError> {
         let Some(site) = site else {
@@ -98,12 +104,19 @@ impl StockBook {
         Ok(domain)
     }
     pub fn stock(&mut self, key: &impl FlowView) -> Result<Stock, RuntimeError> {
-        let domain = self.site(key.location())?;
+        let domain = if key.dimensions().is_empty() {
+            self.site(key.location())?
+        } else {
+            self.bindings
+                .address(key.location(), key.dimensions())
+                .map_err(RuntimeError::InvalidValue)?
+        };
         self.bindings
             .stock(key.flow(), domain)
             .map_err(RuntimeError::InvalidValue)
     }
 
+    #[cfg(feature = "highs")]
     pub fn local(
         &mut self,
         location: Option<&Location>,

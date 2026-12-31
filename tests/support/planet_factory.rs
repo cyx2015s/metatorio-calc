@@ -24,13 +24,13 @@ pub fn with_resources(
         .enumerate()
         .map(|(i, &resource)| ExternalInput {
             id: ExternalInputId(i as u64 + 1),
-            flow: DualVar::entity(IdWithQuality::new(resource, "normal")),
+            flow: DualVar::entity(IdWithQuality::new(resource, "normal")).into(),
             penalty: 1.0,
         })
         .collect();
     external_inputs.push(ExternalInput {
         id: ExternalInputId(resources.len() as u64 + 1),
-        flow: DualVar::electricity(),
+        flow: DualVar::electricity().into(),
         penalty: 1e-6,
     });
     FactoryDocument {
@@ -47,7 +47,7 @@ pub fn with_resources(
             .enumerate()
             .map(|(i, (flow, amount))| FlowTarget {
                 id: TargetId(i as u64 + 1),
-                flow,
+                flow: flow.into(),
                 amount,
             })
             .collect(),

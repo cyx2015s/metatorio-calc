@@ -1415,7 +1415,7 @@ mod bundled_plugins {
         click(&mut panel, &ctx, "读取当前字段与可选值");
         let rows =
             |panel: &GamesPanel| answer(panel)["result"]["properties"]["row"]["oneOf"].clone();
-        assert_eq!(rows(&panel)[0]["const"], "project/1/universe/5/row/6");
+        assert_eq!(rows(&panel)[0]["const"], "project/1/factory/5/row/6");
         click(&mut panel, &ctx, "继承项目");
         click(&mut panel, &ctx, "仅启用行");
         assert_eq!(
@@ -1425,13 +1425,13 @@ mod bundled_plugins {
         click(&mut panel, &ctx, "应用修改");
         assert!(answer(&panel)["result"]["properties"].get("row").is_none());
         click(&mut panel, &ctx, "撤销");
-        assert_eq!(rows(&panel)[0]["const"], "project/1/universe/5/row/6");
+        assert_eq!(rows(&panel)[0]["const"], "project/1/factory/5/row/6");
         click(&mut panel, &ctx, "使用完整 JSON");
         replace(
             &mut panel,
             &ctx,
             "{}",
-            r#"{"row":"project/1/universe/5/row/6","status":"pending"}"#,
+            r#"{"row":"project/1/factory/5/row/6","status":"pending"}"#,
         );
         click(&mut panel, &ctx, "使用表单");
         assert!(!panel.input.is_form());

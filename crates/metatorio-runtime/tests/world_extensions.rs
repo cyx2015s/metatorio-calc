@@ -1,7 +1,6 @@
 //! A third party needs no serde, IPC type, registration list or built-in
 //! message variant to participate in the session's transaction history.
 use metatorio_runtime::{
-    analysis::AnalysisScope,
     state::{Entity, EntityMap, SessionComponent},
     *,
 };
@@ -40,7 +39,7 @@ fn change(action: MechanicListAction) -> AppMessage {
 
 fn entities(s: &RuntimeState) -> (Entity, Entity, Entity) {
     let p = s.project_entity(P).unwrap();
-    let f = s.scope_entity(P, AnalysisScope::Factory(F)).unwrap();
+    let f = s.scope_entity(P, F).unwrap();
     (p, f, s.child_entity(f, M).unwrap())
 }
 
@@ -110,7 +109,7 @@ fn a_tab_follows_its_own_history_even_when_another_project_uses_the_vacated_slot
         })
         .unwrap()
         .created;
-    let scope = AnalysisScope::Factory(created.single_factory().unwrap());
+    let scope = created.single_factory().unwrap();
     let other = s.scope_entity(peer, scope).unwrap();
     let guard = s.project_revision(peer).unwrap();
     let peer_file = s.export_project(peer).unwrap();
@@ -121,7 +120,7 @@ fn a_tab_follows_its_own_history_even_when_another_project_uses_the_vacated_slot
         verify(&s);
         assert_eq!(entities(&s).2, revived);
         assert_eq!(
-            s.read_scope(P, F.into()).unwrap().mechanic_version(M),
+            s.read_scope(P, F).unwrap().mechanic_version(M),
             Some(revision)
         );
     }
@@ -141,7 +140,7 @@ fn metadata_is_undoable_without_dirtying_files_or_invalidating_solve() {
     let mut s = session();
     let stale = s.read_snapshot();
     let versions = |view: &state::read::ReadSnapshot| {
-        let scope = view.scope(P, AnalysisScope::Factory(F)).unwrap();
+        let scope = view.scope(P, F).unwrap();
         (
             scope.solve_version(),
             scope.planning_version(),
@@ -221,7 +220,7 @@ fn session_history_omits_focus_but_document_removals_keep_the_affected_project()
         },
         AppMessage::Project {
             project: P,
-            action: ProjectAction::RemoveScope { target: F.into() },
+            action: ProjectAction::RemoveScope { target: F },
         },
         AppMessage::Application(ApplicationAction::CloseProject {
             project: P,
@@ -377,7 +376,7 @@ fn restoring_a_deleted_subtree_rebinds_extension_links_in_every_snapshot() {
         let (p, first_f, first_m) = entities(s);
         s.dispatch(AppMessage::Project {
             project: P,
-            action: ProjectAction::RemoveScope { target: F.into() },
+            action: ProjectAction::RemoveScope { target: F },
         })
         .unwrap();
         assert!(!s.world().contains(first_m));
@@ -454,13 +453,13 @@ fn old_display_flags_and_migrated_preferences_do_not_enter_frozen_environments()
         surface: Some("storm".into()),
     };
     let check = |s: &RuntimeState, key| {
-        let scope = AnalysisScope::Factory(key);
+        let scope = key;
         let owner = s.scope_entity(P, scope).unwrap();
         let view = s.read_scope(P, scope).unwrap();
         assert!(s.world().get::<FactorySettings>(owner).is_none());
         assert_eq!(s.world().get::<FactoryEnvironment>(owner), Some(&site));
-        assert_eq!(view.factory_environment(), Some(&site));
-        assert_eq!(view.factory_frame().unwrap().environment, site);
+        assert_eq!(view.factory_environment(), &site);
+        assert_eq!(view.factory_frame().environment, site);
         let exported = s.export_project(P).unwrap();
         assert_eq!(exported.settings.major_quality, "rare");
         let f = exported.factories().find(|f| f.id == key).unwrap();
@@ -481,7 +480,7 @@ fn old_display_flags_and_migrated_preferences_do_not_enter_frozen_environments()
     let copy = s
         .dispatch(AppMessage::Project {
             project: P,
-            action: ProjectAction::CloneScope { target: F.into() },
+            action: ProjectAction::CloneScope { target: F },
         })
         .unwrap()
         .created
@@ -609,9 +608,7 @@ fn duplicating_subtrees_rekeys_files_and_remaps_only_internal_pins() {
             TargetTermId(6),
         )
         .unwrap();
-    let u = s
-        .scope_entity(P, AnalysisScope::Universe(UniverseId(8)))
-        .unwrap();
+    let u = s.scope_entity(P, FactoryId(8)).unwrap();
     let located = s.child_entity(u, MechanicId(9)).unwrap();
     annotate(&mut s);
     s.edit_components(&s.read_snapshot(), "关联行", |edit| {
@@ -627,12 +624,12 @@ fn duplicating_subtrees_rekeys_files_and_remaps_only_internal_pins() {
     let receipt = s
         .dispatch(AppMessage::Project {
             project: P,
-            action: ProjectAction::CloneScope { target: F.into() },
+            action: ProjectAction::CloneScope { target: F },
         })
         .unwrap();
     let cloned = receipt.created.single_factory().unwrap();
     let inspect = |s: &RuntimeState| {
-        let view = s.read_scope(P, AnalysisScope::Factory(cloned)).unwrap();
+        let view = s.read_scope(P, cloned).unwrap();
         assert_eq!(view.name(), "Solar copy");
         let expression = view.expression_id(0).unwrap();
         let term_id = view.term_id(0, 0).unwrap();
@@ -647,7 +644,7 @@ fn duplicating_subtrees_rekeys_files_and_remaps_only_internal_pins() {
             ],
             [10, 11, 12, 13, 14, 15]
         );
-        let scope = s.scope_entity(P, AnalysisScope::Factory(cloned)).unwrap();
+        let scope = s.scope_entity(P, cloned).unwrap();
         let new_row = s.child_entity(scope, view.row_id(0).unwrap()).unwrap();
         let new_term = s
             .child_entity(s.child_entity(scope, expression).unwrap(), term_id)
@@ -682,19 +679,15 @@ fn duplicating_subtrees_rekeys_files_and_remaps_only_internal_pins() {
         .dispatch(AppMessage::Project {
             project: P,
             action: ProjectAction::CloneScope {
-                target: UniverseId(8).into(),
+                target: FactoryId(8),
             },
         })
         .unwrap()
         .created
-        .single_universe()
+        .single_factory()
         .unwrap();
-    let scope = s.scope_entity(P, AnalysisScope::Universe(cloned)).unwrap();
-    let row = s
-        .read_scope(P, AnalysisScope::Universe(cloned))
-        .unwrap()
-        .row_id(0)
-        .unwrap();
+    let scope = s.scope_entity(P, cloned).unwrap();
+    let row = s.read_scope(P, cloned).unwrap().row_id(0).unwrap();
     let new_row = s.child_entity(scope, row).unwrap();
     assert_eq!(s.world().get::<Pin>(scope), Some(&Pin(new_row)));
     assert_eq!(s.world().get::<Pin>(new_row), Some(&Pin(scope)));

@@ -1,7 +1,9 @@
 //! The dump has no intermediate water grade. Only a physical-column
 //! measurement can distinguish 15→200 from 15→115→200 in this fixture.
 use super::*;
-use metatorio_core::{BoilerMechanic, LocalLocatedMechanic};
+use metatorio_core::BoilerMechanic;
+use metatorio_runtime::ProductionEntry;
+use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::analysis::{
     AnalysisQuery, AnalysisResult, Budget, Indicator, LinearIndicator, LinearTerm, Measure,
 };
@@ -32,6 +34,7 @@ fn meter(site: Option<Location>, temperature: i32, input: bool, factor: f64) -> 
         unit: "/s".into(),
         assumptions: vec![],
         terms: vec![LinearTerm {
+            dimensions: Default::default(),
             location: site,
             measure: if input {
                 Measure::NetInput(key)
@@ -85,17 +88,14 @@ fn a_saved_intermediate_output_minimum_survives_planning_and_replay() {
     let mut manual = p.clone();
     for (i, stage) in expected.iter().enumerate() {
         let (factory, universe) = crate::planner::paired(&mut manual);
-        factory.mechanics.push(MechanicEntry {
+        factory.mechanics.push(ProductionEntry {
             id: MechanicId(51 + i as u64),
-            mechanic: stage.clone(),
+            mechanic: stage.clone().into(),
             enabled: true,
         });
-        universe.mechanics.push(UniverseMechanicEntry {
+        universe.mechanics.push(ProductionEntry {
             id: MechanicId(61 + i as u64),
-            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                location: Location::planet("nauvis"),
-                mechanic: stage.clone(),
-            }),
+            mechanic: PlanColumn::placed(stage.clone(), Some(Location::planet("nauvis"))),
             enabled: true,
         });
     }
@@ -136,16 +136,17 @@ fn both_price_books_use_only_the_measured_sites_local_outlets() {
     let mut rt = install(&fixture(), project(115));
     let cs = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     for stage in [step(15, 115), step(115, 200), step(15, 200)] {
-        assert_eq!(cs.iter().filter(|m| **m == stage).count(), 1);
+        assert_eq!(
+            cs.iter().filter(|m| m.activity() == Some(&stage)).count(),
+            1
+        );
     }
     expect_unit_cost(
         rt.auto_plan(P, F).unwrap().into_result().status,
         rt.auto_plan(P, U).unwrap().into_result().status,
     );
-    for (scope, site) in [
-        (AnalysisScope::Factory(F), None),
-        (AnalysisScope::Universe(U), Some(Location::planet("nauvis"))),
-    ] {
+    let site = Some(Location::planet("nauvis"));
+    for scope in [F, U] {
         for quotes in [false, true] {
             let s = rt.analysis_snapshot(P, scope).unwrap();
             let book = if quotes {
@@ -184,10 +185,7 @@ fn frontier_replaces_saved_measurements_and_both_axes_can_request_steps() {
     universe.budgets.clear();
     let a = install(&d, clean);
     let b = install(&d, project(165));
-    for (scope, site) in [
-        (AnalysisScope::Factory(F), None),
-        (AnalysisScope::Universe(U), Some(Location::planet("nauvis"))),
-    ] {
+    for (scope, site) in [(F, None), (U, Some(Location::planet("nauvis")))] {
         // Minimize negative throughputs. One boiler's heat budget rules
         // out any reheating loop. Both maxima are reached by the same
         // 15→90→115→145→200 path, with no extra 165°C observation.
@@ -280,7 +278,7 @@ fn a_metered_thermal_inlet_can_use_a_hotter_supply_via_cooling() {
     // Pricing recomputes the candidates from the empty factory, not
     // from a committed row that might itself introduce the missing grade.
     let rt = install(&d, p);
-    for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+    for scope in [F, U] {
         let page = rt
             .analysis_snapshot(P, scope)
             .unwrap()

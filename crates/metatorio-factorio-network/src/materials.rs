@@ -5,7 +5,7 @@
 
 use super::{FactoryGraph, FactoryNode};
 use metatorio_core::{
-    DualVar, IdWithQuality, NORMAL_QUALITY, dual_var::role as port, mechanic::MechanicComponents,
+    IdWithQuality, NORMAL_QUALITY, Resource, dual_var::role as port, mechanic::MechanicComponents,
     process::FrozenProcess,
 };
 use metatorio_factorio_output::{Solution, network::FactoryClusterAnchor};
@@ -34,11 +34,11 @@ pub fn extract_factory_graph(
         if row.amount == 0. {
             continue;
         }
-        let fields = activity.definition.components();
+        let fields = activity.definition.local();
         let mut terms = activity
             .ports
             .iter()
-            .filter(|(flow, rate)| flow.is_material() && *rate != 0.)
+            .filter(|(flow, rate)| flow.flow.is_material() && *rate != 0.)
             .map(|(flow, rate)| (flow.clone(), rate))
             .peekable();
         if terms.peek().is_none() {
@@ -47,9 +47,13 @@ pub fn extract_factory_graph(
         // Batches, inventories and conversion rates do not count as
         // buildings. Keep both material sides even without equipment.
         let units = activity.machines().unwrap_or_default();
-        let mode = fields.process.map(|p| p.get(solved.store)).transpose()?;
+        let mode = fields
+            .and_then(|f| f.process)
+            .map(|p| p.get(solved.store))
+            .transpose()?;
         // A terrain requirement alone doesn't imply a natural intake.
-        let fixed = fields.resource.is_some() || mode.is_some_and(|m| m.intake_rate().is_some());
+        let fixed = fields.is_some_and(|f| f.resource.is_some())
+            || mode.is_some_and(|m| m.intake_rate().is_some());
         let role = if units == 0. || fixed {
             Role::Boundary
         } else {
@@ -57,7 +61,17 @@ pub fn extract_factory_graph(
         };
         routes.node(
             FactoryNode {
-                name: caption(fields, mode),
+                name: match activity.definition {
+                    metatorio_core::PlanColumn::Local { activity, .. } => {
+                        caption(activity.components(), mode)
+                    }
+                    metatorio_core::PlanColumn::Cargo(cargo) => format!(
+                        "{} → {} · {}",
+                        cargo.link().endpoints(cargo.transport).0,
+                        cargo.link().endpoints(cargo.transport).1,
+                        cargo.item
+                    ),
+                },
                 anchor: FactoryClusterAnchor::Mechanic(row.mechanic),
                 amount: row.amount,
             },
@@ -69,14 +83,14 @@ pub fn extract_factory_graph(
     }
 
     for transfer in &solved.settlement.transfers {
-        if transfer.from.is_material() {
+        if transfer.from.flow.is_material() {
             routes.transfer(transfer.from.clone(), transfer.to.clone(), transfer.amount)?;
         }
     }
     for (key, balance) in solved
         .settlement
         .ports()
-        .filter(|(key, _)| key.is_material())
+        .filter(|(key, _)| key.flow.is_material())
     {
         let e = balance.exchange;
         let order = balance.goal.unwrap_or_default();
@@ -111,7 +125,7 @@ pub fn extract_factory_graph(
     // Both weights are Factorio display conventions. No layout or
     // throughput constraint is added to the solved model.
     routes.finish(|key, rate| {
-        rate / if key.item_id().is_some() {
+        rate / if key.flow.item_id().is_some() {
             belt_speed
         } else {
             4800.
@@ -119,14 +133,15 @@ pub fn extract_factory_graph(
     })
 }
 
-fn boundary(key: &DualVar, label: &str, amount: f64) -> FactoryNode {
-    let item = if let Some(item) = key.item_id() {
+fn boundary(key: &Resource, label: &str, amount: f64) -> FactoryNode {
+    let item = if let Some(item) = key.flow.item_id() {
         qualified_name(item)
     } else {
         let port::Fluid {
             name,
             temperature: [lo, hi],
         } = key
+            .flow
             .get::<port::Fluid>()
             .expect("only material ports have a transport boundary");
         if lo == hi {
@@ -137,7 +152,17 @@ fn boundary(key: &DualVar, label: &str, amount: f64) -> FactoryNode {
     };
     FactoryNode {
         anchor: FactoryClusterAnchor::Flow(key.clone()),
-        name: format!("{label}:{item}"),
+        name: {
+            use std::fmt::Write;
+            let mut name = format!("{label} · {item}");
+            if let Some(place) = &key.location {
+                write!(&mut name, " · {place}").unwrap();
+            }
+            for axis in key.dimensions.iter() {
+                write!(&mut name, " · {}={}", axis.axis, axis.member).unwrap();
+            }
+            name
+        },
         amount,
     }
 }

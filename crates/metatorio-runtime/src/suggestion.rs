@@ -2,7 +2,7 @@
 //! selected prototype catalog and a flow, never an editable workspace.
 
 use crate::{MechanicAction, MechanicKind, NewMechanic, SelectionEdit};
-use metatorio_core::{DualVar, ProcessKey};
+use metatorio_core::{ProcessKey, Resource};
 use metatorio_data::store::PrototypeStore;
 use serde::Serialize;
 
@@ -19,7 +19,7 @@ impl metatorio_games::Capability for Recommendations {
     const GAME: &'static str = crate::factorio::ID;
     const ID: &'static str = "recommend";
     type Provider =
-        dyn Fn(&PrototypeStore, DualVar, &mut dyn Suggestions) -> Result<(), String> + Send + Sync;
+        dyn Fn(&PrototypeStore, Resource, &mut dyn Suggestions) -> Result<(), String> + Send + Sync;
 }
 
 impl Recommendations {
@@ -27,10 +27,10 @@ impl Recommendations {
     pub fn collect(
         provider: &<Self as metatorio_games::Capability>::Provider,
         store: &PrototypeStore,
-        flow: DualVar,
+        resource: impl Into<Resource>,
     ) -> Result<Vec<Suggestion>, String> {
         let mut rows = Vec::new();
-        provider(store, flow, &mut |row| rows.push(row))?;
+        provider(store, resource.into(), &mut |row| rows.push(row))?;
         Ok(rows)
     }
 }
@@ -41,8 +41,16 @@ impl metatorio_games::Operation for Recommendations {
     fn invoke<'a>(
         document: &'a Self::Document,
         recommend: metatorio_games::Selected<'a, Self>,
-        query: RecommendationQuery,
+        mut query: RecommendationQuery,
     ) -> Result<impl metatorio_games::Response + 'a, String> {
+        if query.resource.location.is_none() {
+            let scope = document
+                .runtime()
+                .state()
+                .read_scope(document.id(), document.scope())
+                .ok_or("已选择的工厂不存在")?;
+            query.resource.location = scope.factory_environment().default_location();
+        }
         Ok(document.answer(query.page(recommend.provider, document.store(), None, PAGE)?))
     }
 }
@@ -61,8 +69,8 @@ pub fn install_service(app: &mut ecs_app::App) {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct Suggestion {
-    /// The exact same command body for either factory. Only the target
-    /// scope and, for a universe, its site are supplied by the caller.
+    /// The activity can be inserted into any matching table. Its host
+    /// may differ from the queried inventory (e.g. remote production).
     pub preset: NewMechanic,
     pub name: String,
     /// 目录中 producer 产出该流，consumer 消耗该流，return 仅表示内部回流。

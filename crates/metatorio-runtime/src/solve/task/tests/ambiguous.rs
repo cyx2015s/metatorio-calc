@@ -3,33 +3,32 @@
 use super::*;
 use crate::{
     ExternalInputId, TargetExpression, TargetExpressionId, TargetTerm, TargetTermId,
-    analysis::AnalysisSnapshot,
-    document::{ExternalInput, LocatedExternalInput, LocatedTargetExpression, LocatedTargetTerm},
+    document::ExternalInput,
 };
-use metatorio_core::{DualVar, LocatedDualVar, Location};
+use metatorio_core::{DualVar, Location, Resource};
 
-fn space(flow: DualVar) -> LocatedDualVar {
-    LocatedDualVar::new(Location::space(), flow)
+fn space(flow: DualVar) -> Resource {
+    Resource::new(Location::space(), flow)
 }
 
-fn snapshots() -> (SolveSnapshot, UniverseSnapshot) {
+fn snapshots() -> (SolveSnapshot, SolveSnapshot) {
     let rt = runtime();
     (
         rt.solve_snapshot_inputs(P, F).unwrap(),
-        rt.universe_snapshot_inputs(P, U).unwrap(),
+        rt.solve_snapshot_inputs(P, U).unwrap(),
     )
 }
 
-fn reject(f: SolveSnapshot, u: UniverseSnapshot, code: &str) {
+fn reject(f: SolveSnapshot, u: SolveSnapshot, code: &str) {
     for error in [
         crate::solve_snapshot(&f).unwrap_err(),
         u.solve().unwrap_err(),
         #[cfg(feature = "highs")]
         crate::column_gen::solve_autoplan_column_gen(&f, |_, _| {}).unwrap_err(),
         #[cfg(feature = "highs")]
-        crate::column_gen::solve_universe_autoplan_column_gen(&u, |_, _| {}).unwrap_err(),
-        AnalysisSnapshot::Factory(f).plan(|_| {}).unwrap_err(),
-        AnalysisSnapshot::Universe(u).plan(|_| {}).unwrap_err(),
+        crate::column_gen::solve_autoplan_column_gen(&u, |_, _| {}).unwrap_err(),
+        f.plan(|_| {}).unwrap_err(),
+        u.plan(|_| {}).unwrap_err(),
     ] {
         let diagnostic = crate::Diagnostic::from(error);
         assert_eq!(diagnostic.code, code, "{diagnostic:?}");
@@ -42,10 +41,10 @@ fn forged_snapshots_cannot_bypass_the_unique_price_rule() {
     for (id, flow, penalty) in [(8, DualVar::heat(), 2.0), (9, DualVar::heat_supply(), 3.0)] {
         f.frame.external_inputs.push(ExternalInput {
             id: ExternalInputId(id),
-            flow: flow.clone(),
+            flow: flow.clone().into(),
             penalty,
         });
-        u.frame.external_inputs.push(LocatedExternalInput {
+        u.frame.external_inputs.push(ExternalInput {
             id: ExternalInputId(id),
             flow: space(flow),
             penalty,
@@ -61,16 +60,16 @@ fn a_bad_price_fails_before_either_book_is_exposed() {
         for id in [ExternalInputId(8), ExternalInputId(9)] {
             f.frame.external_inputs.push(ExternalInput {
                 id,
-                flow: DualVar::electricity(),
+                flow: DualVar::electricity().into(),
                 penalty: 2.,
             });
-            u.frame.external_inputs.push(LocatedExternalInput {
+            u.frame.external_inputs.push(ExternalInput {
                 id,
                 flow: space(DualVar::electricity()),
                 penalty: 2.,
             });
         }
-        for s in [AnalysisSnapshot::Factory(f), AnalysisSnapshot::Universe(u)] {
+        for s in [f, u] {
             let err = if candidates {
                 s.candidate_recipe_prices(|_, _| {})
             } else {
@@ -96,16 +95,16 @@ fn solver_and_planning_reject_duplicate_expression_flows() {
         terms: [8, 9]
             .map(|i| TargetTerm {
                 id: TargetTermId(i),
-                flow: DualVar::electricity(),
+                flow: DualVar::electricity().into(),
                 coefficient: 1.,
             })
             .into(),
     });
-    u.frame.target_expressions.push(LocatedTargetExpression {
+    u.frame.target_expressions.push(TargetExpression {
         id,
         constant: 6.,
         terms: [8, 9]
-            .map(|i| LocatedTargetTerm {
+            .map(|i| TargetTerm {
                 id: TargetTermId(i),
                 flow: space(DualVar::electricity()),
                 coefficient: 1.,

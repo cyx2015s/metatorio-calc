@@ -1,11 +1,10 @@
-//! Mutate both versions of a test order regardless of layout or numeric IDs.
-use metatorio_runtime::{FactoryDocument, ProjectDocument, StoredScope, UniverseDocument};
+//! The paired fixtures use ambient and explicit addressing, in that order.
+use metatorio_runtime::{FactoryDocument, ProjectDocument};
 
 #[allow(dead_code)]
-pub fn paired(project: &mut ProjectDocument) -> (&mut FactoryDocument, &mut UniverseDocument) {
-    use StoredScope::{Factory, Universe};
-    match project.scopes.as_mut_slice() {
-        [Factory(f), Universe(u)] | [Universe(u), Factory(f)] => (f, u),
-        _ => panic!("expected a factory and a universe"),
-    }
+pub fn paired(project: &mut ProjectDocument) -> (&mut FactoryDocument, &mut FactoryDocument) {
+    let [local, placed] = project.scopes.as_mut_slice() else {
+        panic!("expected two factory orders");
+    };
+    (local, placed)
 }

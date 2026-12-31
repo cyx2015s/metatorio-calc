@@ -1,8 +1,8 @@
 <script module lang="ts">
-  import type { AnalysisScope } from "$lib/runtime/bindings";
+  import type { FactoryId } from "$lib/runtime/bindings";
 
   export interface PaletteCommand {
-    id: string | AnalysisScope;
+    id: string | FactoryId;
     group: string;
     label: string;
     detail?: string;

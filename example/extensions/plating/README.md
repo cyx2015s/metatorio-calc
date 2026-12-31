@@ -19,7 +19,7 @@ games.set_preference(
 )?;
 ```
 
-可执行宿主见[定价与工程回放](../../../crates/metatorio-runtime/tests/process_pricing.rs)和[桌面编辑会话](../../../crates/metatorio-shell/tests/support/edit_session.rs)。前者用普通工厂和宇宙工厂各下同一张订单，后者可以在工作区按作者字段挑选完整设置。文件里记录 `plating`、修订 `1` 和由作者的 `Setting` 生成的选择键。手工选择、规划采用、指定档位的[设备额度](limit.json)与重开都认这个键。不能从显示文字、声明顺序或某一页的序号恢复键。更新会改变旧选择含义时，请更换修订。
+可执行宿主见[定价与工程回放](../../../crates/metatorio-runtime/tests/process_pricing.rs)和[桌面编辑会话](../../../crates/metatorio-shell/tests/support/edit_session.rs)。前者分别用默认地点和显式地点下同一张订单，后者可以在工作区按作者字段挑选完整设置。文件里记录 `plating`、修订 `1` 和由作者的 `Setting` 生成的选择键。手工选择、规划采用、指定档位的[设备额度](limit.json)与重开都认这个键。不能从显示文字、声明顺序或某一页的序号恢复键。更新会改变旧选择含义时，请更换修订。
 
 从工作区根目录用 nightly 运行以下命令。最后两项是大目录的单独测量。
 

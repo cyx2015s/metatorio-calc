@@ -2,55 +2,44 @@
 //! Check the borrowed file payload before installing entities or replacing a
 //! file. Keep placeholders, disabled drafts and opaque inspector text intact.
 use super::*;
-use crate::{
-    analysis::Budget, document::annotations::RowBindings, flow::FlowKey, validate::persisted_flow,
-};
+use crate::{analysis::Budget, document::annotations::RowBindings, validate::persisted_flow};
 
 impl ProjectDocument {
     pub(crate) fn validate_persisted(&self) -> Result<RowBindings, RuntimeError> {
+        self.check_import(false)
+    }
+
+    pub(in crate::state) fn check_import(
+        &self,
+        legacy_lists: bool,
+    ) -> Result<RowBindings, RuntimeError> {
         builtin_settings().check_persisted_defaults(self)?;
         for scope in &self.scopes {
-            let checked = match scope {
-                StoredScope::Factory(f) => {
-                    f.table_data().check_storage(false, |m| Some(&m.mechanic))
-                }
-                StoredScope::Universe(u) => {
-                    u.table_data().check_storage(true, |m| match &m.mechanic {
-                        LocatedMechanic::Local(local) => Some(&local.mechanic),
-                        LocatedMechanic::Cargo(_) => None,
-                    })
-                }
-            };
-            checked.map_err(|e| {
-                RuntimeError::InvalidValue(format!(
-                    "项目 #{} 工厂 #{}：{e}",
-                    self.id.0,
-                    scope.id().number()
-                ))
+            scope.check_storage(legacy_lists).map_err(|e| {
+                RuntimeError::InvalidValue(format!("项目 #{} 工厂 #{}：{e}", self.id.0, scope.id.0))
             })?;
         }
         RowBindings::check(self)
     }
 }
 
-impl<M, F: FlowKey> Contents<'_, M, F> {
-    fn check_storage(
-        &self,
-        located: bool,
-        local: impl Fn(&M) -> Option<&LocalActivity>,
-    ) -> Result<(), RuntimeError> {
-        builtin_settings().validate_layer(self.overrides)?;
-        Budget::validate_persisted(self.budgets, located)?;
+impl FactoryDocument {
+    fn check_storage(&self, legacy_lists: bool) -> Result<(), RuntimeError> {
+        builtin_settings().validate_layer(&self.overrides)?;
+        Budget::validate_persisted(&self.budgets)?;
+        if !legacy_lists {
+            self.check_unique_resources()?;
+        }
         let at = |table: &str, i: usize, error: RuntimeError| {
             RuntimeError::InvalidValue(format!("{table}[{i}]：{error}"))
         };
         for (i, row) in self.targets.iter().enumerate() {
-            persisted_flow(row.flow.flow())
+            persisted_flow(&row.flow.flow)
                 .and_then(|_| validate_finite("amount", row.amount))
                 .map_err(|e| at("targets", i, e))?;
         }
         for (i, row) in self.external_inputs.iter().enumerate() {
-            persisted_flow(row.flow.flow())
+            persisted_flow(&row.flow.flow)
                 .and_then(|_| validate_finite("penalty", row.penalty))
                 .map_err(|e| at("external_inputs", i, e))?;
         }
@@ -58,14 +47,15 @@ impl<M, F: FlowKey> Contents<'_, M, F> {
             validate_finite("constant", expr.constant)
                 .map_err(|e| at("target_expressions", i, e))?;
             for (j, term) in expr.terms.iter().enumerate() {
-                persisted_flow(term.flow.flow())
+                persisted_flow(&term.flow.flow)
                     .and_then(|_| validate_finite("coefficient", term.coefficient))
                     .map_err(|e| at("target_expressions", i, at("terms", j, e)))?;
             }
         }
         for (i, row) in self.mechanics.iter().enumerate() {
-            let Some(row) = local(row) else { continue };
-            check_numbers(row.components()).map_err(|e| at("mechanics", i, e))?;
+            if let Some(local) = row.mechanic.local() {
+                check_numbers(local).map_err(|e| at("mechanics", i, e))?;
+            }
         }
         Ok(())
     }

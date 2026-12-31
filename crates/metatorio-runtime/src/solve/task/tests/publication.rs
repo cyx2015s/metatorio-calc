@@ -95,7 +95,7 @@ fn rename_sibling(rt: &mut Runtime) {
     .unwrap();
 }
 
-const TARGETS: [AnalysisScope; 2] = [AnalysisScope::Factory(F), AnalysisScope::Universe(U)];
+const TARGETS: [AnalysisScope; 2] = [F, U];
 
 #[test]
 fn quality_limit_skips_the_inspection_projection() {
@@ -221,11 +221,7 @@ fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
     for online in [true, false] {
         let mut rt = runtime();
         let factory = rt.factory_task(P, F).unwrap().resolve().unwrap();
-        let local = rt
-            .analysis_task(P, AnalysisScope::Universe(U))
-            .unwrap()
-            .resolve()
-            .unwrap();
+        let local = rt.analysis_task(P, U).unwrap().resolve().unwrap();
         assert_eq!(
             factory.selected.settings.quality_limit.as_deref(),
             Some("rare")
@@ -257,10 +253,7 @@ fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
         assert_ne!(key(&rt), original);
         assert_eq!(independent(&rt) == own, online);
         assert_eq!(
-            rt.effective_settings(P, AnalysisScope::Factory(F))
-                .unwrap()
-                .settings
-                .quality_limit,
+            rt.effective_settings(P, F).unwrap().settings.quality_limit,
             None
         );
         assert!(!factory.current(&rt));
@@ -285,7 +278,7 @@ fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
 #[test]
 fn sync_and_worker_captures_agree_for_reorders_and_inheritance() {
     let mut rt = tables();
-    let target = AnalysisScope::Factory(F);
+    let target = F;
     let original = rt.analysis_task(P, target).unwrap().resolve().unwrap();
     let direct = rt.solve_snapshot_inputs(P, F).unwrap();
     let check = |rt: &Runtime, expected| {
@@ -376,16 +369,17 @@ fn detached_comparison_keeps_exact_rows_terms_and_orbital_roles() {
     check(|d| d.target_expressions[0].terms.swap(0, 1));
     check(|d| d.target_expressions[0].terms[1].coefficient = 1.);
     check(|d| d.target_expressions[0].terms[1].id = crate::TargetTermId(22));
-    let mut u = rt.universe_snapshot_inputs(P, U).unwrap();
+    let mut u = rt.solve_snapshot_inputs(P, U).unwrap();
     touch_header(&mut rt, U.into());
     u.frame.mechanics.swap(0, 1);
     assert!(!u.current(&rt));
     u.frame.mechanics.swap(0, 1);
     assert!(u.current(&rt), "equal detached rows");
-    let metatorio_core::LocatedMechanic::Local(row) = &mut u.frame.mechanics[2].mechanic else {
+    let metatorio_core::PlanColumn::Local { location, .. } = &mut u.frame.mechanics[2].mechanic
+    else {
         panic!()
     };
-    row.location = metatorio_core::Location::space();
+    *location = Some(metatorio_core::Location::space());
     assert!(!u.current(&rt));
 }
 
@@ -393,7 +387,7 @@ fn detached_comparison_keeps_exact_rows_terms_and_orbital_roles() {
 fn comparing_extracted_plans_does_not_clone_unrelated_inspector_values() {
     let mut rt = tables();
     let mut f = rt.solve_snapshot_inputs(P, F).unwrap();
-    let mut u = rt.universe_snapshot_inputs(P, U).unwrap();
+    let mut u = rt.solve_snapshot_inputs(P, U).unwrap();
     touch_header(&mut rt, F.into());
     touch_header(&mut rt, U.into());
     reset_probes();
@@ -486,10 +480,7 @@ fn synchronous_planning_reads_settings_for_planning_and_replay_only() {
 
         let revision = rt.state.revision();
         reset_probes();
-        let report = match target {
-            AnalysisScope::Factory(id) => rt.auto_plan(P, id).unwrap().into_result().report,
-            AnalysisScope::Universe(id) => rt.auto_plan(P, id).unwrap().into_result().report,
-        };
+        let report = rt.auto_plan(P, target).unwrap().into_result().report;
         assert_eq!(InspectionRegistry::take_reads(), 2, "{target:?}");
         assert_eq!(COPIES.get(), 0, "{target:?}");
         assert_eq!(rt.state.revision(), revision + 1);

@@ -70,16 +70,13 @@ fn validate_edit(
     action: &ScopeAction,
 ) -> Result<(), RuntimeError> {
     use ScopeAction::*;
-    let located = target.requires_location();
-    let resource = |r: &Resource| check_resource(store, located, r);
+    let resource = |r: &Resource| validate_resource(store, r);
     match action {
         Target(edit) => check_target(edit, resource),
         TargetExpression(edit) => check_expression(edit, resource),
         ExternalInput(edit) => check_input(edit, resource),
-        SetBudgets(edit) => {
-            check_indicators(store, edit.budgets.iter().map(|b| &b.metric), located)
-        }
-        Context(_) if located => Err(RuntimeError::InvalidOperation("跨地点工厂没有单一环境")),
+        SetBudgets(edit) => check_indicators(store, edit.budgets.iter().map(|b| &b.metric)),
+        SetDiscoverSites(_) => Ok(()),
         Context(context) => {
             let Some(store) = store else { return Ok(()) };
             match context {
@@ -92,12 +89,15 @@ fn validate_edit(
                 _ => Ok(()),
             }
         }
-        SetMechanicLocation { location, .. } => check_site(store, located, Some(location)),
+        SetMechanicLocation { location, .. } => check_site(store, location.as_ref()),
         AddMechanic { location, mechanic } => {
             validate_initial(store, target, location.as_ref(), mechanic)
         }
         Mechanic { action, .. } => store.map_or(Ok(()), |s| validate_mechanic(s, action)),
-        ReplaceMechanic(row) => validate_preset(store, target, &row.with),
+        ReplaceMechanic(row) => {
+            check_site(store, row.location.as_ref())?;
+            validate_preset(store, &row.with)
+        }
         InheritSettings { .. }
         | LocalizeSettings { .. }
         | MechanicList(_)
@@ -109,28 +109,68 @@ fn validate_edit(
     }
 }
 
-fn check_site(
-    store: Option<&PrototypeStore>,
-    located: bool,
-    site: Option<&metatorio_core::Location>,
-) -> Result<(), RuntimeError> {
-    match (located, site) {
-        (true, Some(site)) => validate_location(store, site),
-        (true, None) => Err(RuntimeError::InvalidOperation("宇宙工厂需要指定地点")),
-        (false, Some(_)) => Err(RuntimeError::InvalidOperation("普通工厂不能单独指定地点")),
-        (false, None) => Ok(()),
-    }
+fn check_site(store: Option<&PrototypeStore>, site: Option<&Location>) -> Result<(), RuntimeError> {
+    site.map_or(Ok(()), |l| validate_location(store, l))
 }
 
-fn check_resource(
+/// A change to the default can join previously separate price lists.
+/// Compare by resolved coordinates without changing either authoring row.
+pub(crate) fn unique_prices<'a>(
+    default: Option<&'a Location>,
+    prices: impl IntoIterator<Item = &'a Resource>,
+) -> Result<(), RuntimeError> {
+    let mut seen = metatorio_solver::AIndexSet::default();
+    for key in prices {
+        if !seen.insert(key.supply_key_at(default)) {
+            return Err(crate::supply::duplicate_price(
+                "同一地点和结算维度下的资源只能有一条外供价格。".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+pub(crate) fn unique_terms<'a>(
+    default: Option<&'a Location>,
+    terms: impl IntoIterator<Item = &'a Resource>,
+) -> Result<(), RuntimeError> {
+    let mut seen = metatorio_solver::AIndexSet::default();
+    for key in terms {
+        if !seen.insert(key.balance_key_at(default)) {
+            return Err(RuntimeError::DuplicateExpressionFlow);
+        }
+    }
+    Ok(())
+}
+
+fn check_dimensions(
     store: Option<&PrototypeStore>,
-    located: bool,
+    dimensions: &metatorio_core::dimensions::Dimensions,
+) -> Result<(), RuntimeError> {
+    if let Some(store) = store {
+        for assignment in dimensions.iter() {
+            if !metatorio_core::Processes::active(store).knows_dimension(assignment) {
+                return Err(RuntimeError::InvalidValue(format!(
+                    "目录未声明结算维度 {} 的成员 {}",
+                    assignment.axis, assignment.member
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_resource(
+    store: Option<&PrototypeStore>,
     resource: &Resource,
 ) -> Result<(), RuntimeError> {
-    check_site(store, located, resource.location.as_ref())?;
-    check_flow(store, resource.location.as_ref(), &resource.flow)
+    if resource.flow.internal() {
+        return persisted_flow(&resource.flow);
+    }
+    check_site(store, resource.location.as_ref())
+        .and_then(|_| check_dimensions(store, &resource.dimensions))
+        .and_then(|_| valid_reference(store, &resource.flow))
+        .map_err(|error| invalid_flow(resource, error.to_string()))
 }
-
 /// Empty names are invalid even without a catalog. A nonempty name
 /// may be an unavailable mod planet and is preserved offline.
 pub(crate) fn validate_location(
@@ -139,7 +179,14 @@ pub(crate) fn validate_location(
 ) -> Result<(), RuntimeError> {
     location.check().map_err(RuntimeError::InvalidValue)?;
     if let Some(store) = store {
-        if let Some(name) = location.planet_name() {
+        if let Some(id) = location.custom_id() {
+            if !metatorio_core::Processes::active(store).knows_site(id) || location.site().is_some()
+            {
+                return Err(RuntimeError::InvalidValue(format!(
+                    "目录未声明物流地点 {location}"
+                )));
+            }
+        } else if let Some(name) = location.planet_name() {
             require(store, PrototypeGroup::Planet, "星球", name)?;
         } else if let Some(name) = location.orbit_name()
             && store.get(PrototypeGroup::Planet, name).is_none()
@@ -153,9 +200,8 @@ pub(crate) fn validate_location(
 pub(crate) fn validate_budgets(
     store: &PrototypeStore,
     budgets: &[crate::analysis::Budget],
-    located: bool,
 ) -> Result<(), RuntimeError> {
-    indicators(store, budgets.iter().map(|b| &b.metric), located)
+    indicators(store, budgets.iter().map(|b| &b.metric))
 }
 
 fn require_pollutant(store: &PrototypeStore, name: &str) -> Result<(), RuntimeError> {
@@ -173,15 +219,13 @@ fn require_pollutant(store: &PrototypeStore, name: &str) -> Result<(), RuntimeEr
 pub(crate) fn indicators<'a>(
     store: &PrototypeStore,
     metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
-    located: bool,
 ) -> Result<(), RuntimeError> {
-    check_indicators(Some(store), metrics, located)
+    check_indicators(Some(store), metrics)
 }
 
 fn check_indicators<'a>(
     store: Option<&PrototypeStore>,
     metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
-    located: bool,
 ) -> Result<(), RuntimeError> {
     use crate::analysis::{Indicator, Measure};
 
@@ -210,7 +254,7 @@ fn check_indicators<'a>(
                 continue;
             }
             Indicator::Supply(resource) => {
-                check_resource(store, located, resource)?;
+                validate_resource(store, resource)?;
                 continue;
             }
             Indicator::Cost | Indicator::ExternalCost | Indicator::Power | Indicator::Machines => {
@@ -218,7 +262,6 @@ fn check_indicators<'a>(
             }
         };
         definition.validate()?;
-        definition.validate_scope(located)?;
         let check = |group, kind, id| {
             check_id(group, kind, id).map_err(|error| {
                 RuntimeError::InvalidValue(format!(
@@ -248,7 +291,14 @@ fn check_indicators<'a>(
                     check(PrototypeGroup::Recipe, "配方", recipe)?;
                 }
                 Measure::NetInput(flow) | Measure::NetOutput(flow) | Measure::Supply(flow) => {
-                    check_flow(store, term.location.as_ref(), flow)?;
+                    validate_resource(
+                        store,
+                        &Resource {
+                            location: term.location.clone(),
+                            flow: flow.clone(),
+                            dimensions: term.dimensions.clone(),
+                        },
+                    )?;
                     let Some(store) = store else { continue };
                     // Legacy virtual flows use open names. New indicator
                     // definitions also check their prototype-backed filters.
@@ -873,7 +923,7 @@ pub(crate) fn validate_beacon_plan(
 /// Check one new game flow against the active catalog. IPC hosts doing
 /// preflight validation must use the same rules as a World transaction.
 pub fn require_flow(store: &PrototypeStore, flow: &DualVar) -> Result<(), RuntimeError> {
-    check_flow(Some(store), None, flow)
+    validate_resource(Some(store), &Resource::from(flow.clone()))
 }
 
 /// Even a draft that cannot currently be solved must round-trip its key.
@@ -922,25 +972,10 @@ fn resource_issue(store: &PrototypeStore, id: &ResourceId) -> Option<String> {
         .then(|| format!("当前生产方式未声明资源 {id}，请核对已启用的扩展和资源契约版本"))
 }
 
-fn invalid_flow(location: Option<&Location>, flow: &DualVar, message: String) -> RuntimeError {
+fn invalid_flow(key: &Resource, message: String) -> RuntimeError {
     let mut diagnostic = crate::Diagnostic::new("invalid-flow", message);
-    diagnostic.flows.push(Resource {
-        location: location.cloned(),
-        flow: flow.clone(),
-    });
+    diagnostic.flows.push(key.clone());
     RuntimeError::Diagnostic(Box::new(diagnostic))
-}
-
-fn check_flow(
-    store: Option<&PrototypeStore>,
-    location: Option<&Location>,
-    flow: &DualVar,
-) -> Result<(), RuntimeError> {
-    // This private key must never end up in a serializable diagnostic.
-    if flow.internal() {
-        return persisted_flow(flow);
-    }
-    valid_reference(store, flow).map_err(|error| invalid_flow(location, flow, error.to_string()))
 }
 
 // A name can remain unresolved while no catalog is selected. Bounds and
@@ -1071,24 +1106,31 @@ pub(crate) fn validate_initial(
     new: &crate::NewMechanic,
 ) -> Result<(), RuntimeError> {
     validate_destination(store, target, location, new.kind)?;
-    validate_preset(store, target, new)
+    validate_preset(store, new)
 }
 
 /// The first picker already knows whether the destination can accept
 /// this layout, even when its required payload has not been selected.
 pub(crate) fn validate_destination(
     store: Option<&PrototypeStore>,
-    target: AnalysisScope,
+    _target: AnalysisScope,
     location: Option<&metatorio_core::Location>,
     kind: crate::ActivityKind,
 ) -> Result<(), RuntimeError> {
-    check_site(store, target.requires_location(), location)?;
+    check_site(store, location)?;
     if let Some(site) = location {
         if matches!(kind, crate::ActivityKind::Cargo(_)) {
             cargo_site(site)?;
+        } else if !matches!(
+            kind,
+            crate::ActivityKind::Local(crate::MechanicKind::Process)
+        ) && let Some(catalog) = store
+        {
+            metatorio_core::expand::installation(catalog, None, Some(site))
+                .map_err(RuntimeError::InvalidValue)?;
         }
     } else if matches!(kind, crate::ActivityKind::Cargo(_)) {
-        return Err(RuntimeError::InvalidOperation("普通工厂不能添加轨道货运"));
+        return Err(RuntimeError::InvalidOperation("轨道货运需要指定地面站点"));
     }
     Ok(())
 }
@@ -1097,7 +1139,6 @@ pub(crate) fn validate_destination(
 // destination from the original World row, under the same edit guard.
 fn validate_preset(
     store: Option<&PrototypeStore>,
-    target: AnalysisScope,
     new: &crate::NewMechanic,
 ) -> Result<(), RuntimeError> {
     let kind = new.kind;
@@ -1128,9 +1169,6 @@ fn validate_preset(
             ));
         }
         if let (crate::ActivityKind::Cargo(_), SelectionEdit::Item(item)) = (kind, selection) {
-            if !matches!(target, AnalysisScope::Universe(_)) {
-                return Err(RuntimeError::InvalidOperation("普通工厂不能添加轨道货运"));
-            }
             cargo_item(item)?;
         }
     }
@@ -1919,10 +1957,7 @@ mod tests {
                 if allowed {
                     let rows = runtime
                         .state()
-                        .read_scope(
-                            crate::ProjectId(1),
-                            crate::analysis::AnalysisScope::Factory(crate::FactoryId(2)),
-                        )
+                        .read_scope(crate::ProjectId(1), crate::FactoryId(2))
                         .unwrap();
                     let row = rows.row((id - 3) as usize).local().unwrap();
                     if id == 3 {

@@ -1,17 +1,13 @@
 //! Bind a complete solve to its own World before sharing it with providers.
 //! Settlement can also be checked offline. Binding live entities cannot.
 use crate::{
-    MechanicId, ScopedSolution, SolveSnapshot, SolveStatus,
-    flow::FlowKey,
-    solve::{ScopeSnapshot, UniverseSnapshot},
+    MechanicId, ScopedSolution, SolveResult, SolveSnapshot, SolveStatus, analysis::PlanColumn,
+    flow::FlowKey, solve::ScopeSnapshot,
 };
 use metatorio_core::dual_var::role as port;
-use metatorio_core::{
-    Context, DualVar, GameState, LocalActivity, LocatedDualVar, LocatedMechanic, Location,
-    expand::physical_flows_components,
-};
+use metatorio_core::{Context, DualVar, LocalActivity, Location, Resource, expand::physical_at};
 use metatorio_factorio_output::{
-    ActivityPorts, FlowChannel, MechanicSolution, Solution, SolvedActivity, UniverseSolution,
+    ActivityPorts, FlowChannel, MechanicSolution, Settlement, Solution, SolvedActivity,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -36,55 +32,23 @@ impl<T> ScopeSnapshot<T> {
 impl SolveSnapshot {
     /// Read a cached result with the production rules captured by this snapshot.
     pub fn delivery<'a>(&'a self, result: &'a ScopedSolution) -> Result<Solution<'a>, String> {
-        self.bind_solution(result, self.game_state())
+        self.check_delivery(result)?;
+        self.replay_point(result)
     }
 
-    /// A fresh computation can move its exact game state directly into
-    /// the handoff. Callers outside the runtime cannot substitute another.
-    pub(crate) fn bind_solution<'a>(
-        &'a self,
-        result: &'a ScopedSolution,
-        game: GameState,
-    ) -> Result<Solution<'a>, String> {
-        self.check_delivery(result)?;
+    /// Check a detached result against the current physical rows and
+    /// boundary receipts. This cannot certify edits, budgets or provenance,
+    /// and never grants a provider a live activity binding.
+    pub fn settlement(&self, result: &SolveResult) -> Result<Settlement<Resource>, String> {
+        Ok(self.replay_point(result)?.settlement)
+    }
+
+    fn replay_point<'a>(&'a self, result: &'a SolveResult) -> Result<Solution<'a>, String> {
         let SolveStatus::Solved { mechanics, .. } = &result.status else {
             return Err("工厂未求解成功。".into());
         };
         let frame = self.frame();
-        let settlement = frame.settlement(result, &self.store)?;
-        let enabled = frame.enabled_by_id().map_err(|e| e.to_string())?;
-        let ctx = Context::new(&self.store, &game);
-        let activities = bind(
-            &enabled,
-            mechanics,
-            |_| None,
-            |local, rate| local_ports(local, &ctx, rate, std::convert::identity),
-        )?;
-        replay::check(&activities, &settlement)?;
-        Ok(Solution {
-            factory: frame.id,
-            label: self.name(),
-            environment: &frame.environment,
-            store: &self.store,
-            game,
-            activities,
-            enabled,
-            settlement,
-        })
-    }
-}
-
-impl UniverseSnapshot {
-    pub fn delivery<'a>(
-        &'a self,
-        result: &'a ScopedSolution,
-    ) -> Result<UniverseSolution<'a>, String> {
-        self.check_delivery(result)?;
-        let SolveStatus::Solved { mechanics, .. } = &result.status else {
-            return Err("宇宙工厂未求解成功。".into());
-        };
-        let frame = self.frame();
-        let settlement = frame.settlement(result, &self.store, self.resolve_accessibility())?;
+        let home = frame.environment.default_location();
         let enabled = frame.enabled_by_id().map_err(|e| e.to_string())?;
         let inputs = self.universe_inputs();
         let mut games = HashMap::new();
@@ -92,17 +56,14 @@ impl UniverseSnapshot {
         let activities = bind(
             &enabled,
             mechanics,
-            |m| Some(m.location()),
+            |m, reported| m.location().or(home.as_ref()) == reported,
             |m, rate| match m {
-                LocatedMechanic::Local(local) => {
-                    let site = &local.location;
+                PlanColumn::Local { activity, location } => {
+                    let site = location.as_ref().or(home.as_ref());
                     let game = inputs.cached(&mut games, site);
-                    let ctx = Context::new(&self.store, game);
-                    local_ports(&local.mechanic, &ctx, rate, |f| {
-                        LocatedDualVar::new(site.clone(), f)
-                    })
+                    local_ports(activity, &Context::new(&self.store, game), rate, site)
                 }
-                LocatedMechanic::Cargo(cargo) => {
+                PlanColumn::Cargo(cargo) => {
                     // Public grams, not the private LP grade used to match a lift.
                     let (ports, _) = crate::universe::transport_column(
                         &self.store,
@@ -119,9 +80,12 @@ impl UniverseSnapshot {
                 }
             },
         )?;
+        let (store, _, bound, access) = inputs.parts();
+        let settlement = bound.receipts(result, store, access)?;
         replay::check(&activities, &settlement)?;
-        Ok(UniverseSolution {
-            universe: frame.id,
+        Ok(Solution {
+            factory: frame.id,
+            environment: &frame.environment,
             label: self.name(),
             store: &self.store,
             activities,
@@ -131,26 +95,24 @@ impl UniverseSnapshot {
     }
 }
 
-fn local_ports<K>(
+fn local_ports(
     local: &LocalActivity,
     ctx: &Context<'_>,
     amount: f64,
-    locate: impl Fn(DualVar) -> K,
-) -> Result<ActivityPorts<K>, String> {
-    let ports = physical_flows_components(local.components(), ctx).ok_or("无法展开为有效生产列")?;
-    let scale = |(flow, rate): (DualVar, f64)| (locate(flow), rate * amount);
+    site: Option<&Location>,
+) -> Result<ActivityPorts<Resource>, String> {
+    let ports = physical_at(local.components(), ctx, site)?.ok_or("无法展开为有效生产列")?;
+    let scale = |(key, v): (Resource, f64)| (key, v * amount);
     Ok(ActivityPorts {
-        working: ports.working.into_iter().flatten().map(&scale).collect(),
+        working: ports.working.into_iter().map(scale).collect(),
         fuel: ports.fuel.into_iter().map(scale).collect(),
     })
 }
 
-/// This is on-demand work on the selected support only. Idle rows can be
-/// incomplete configuration drafts. Any positive load must be reproducible.
 fn bind<'a, D, K: FlowKey>(
     enabled: &HashMap<MechanicId, &'a D>,
     rows: impl IntoIterator<Item = &'a MechanicSolution, IntoIter: ExactSizeIterator>,
-    location: impl Fn(&D) -> Option<&Location>,
+    matches_site: impl Fn(&D, Option<&Location>) -> bool,
     mut expand: impl FnMut(&'a D, f64) -> Result<ActivityPorts<K>, String>,
 ) -> Result<Vec<SolvedActivity<'a, D, K>>, String> {
     let rows = rows.into_iter();
@@ -161,7 +123,7 @@ fn bind<'a, D, K: FlowKey>(
         let Some(&definition) = enabled.get(&id) else {
             return Err(format!("已求解的机制 #{} 不存在或未启用。", id.0));
         };
-        if location(definition) != row.location.as_ref() {
+        if !matches_site(definition, row.location.as_ref()) {
             return Err(format!("机制 #{} 的求解位置与配置不符。", id.0));
         }
         if !seen.insert(id) {
@@ -234,7 +196,7 @@ fn check_draws<D, K: FlowKey>(activities: &[SolvedActivity<'_, D, K>]) -> Result
             let Some((key, supply, used)) = sources.get_mut(&draw.source) else {
                 return Err(format!("燃料来源 #{} 无有效供给。", draw.source.0));
             };
-            if key.location() != demand.location()
+            if key.domain() != demand.domain()
                 || !key.flow().supplies_burner(demand.flow())
                 || !draw.watts.is_finite()
                 || draw.watts <= 0.

@@ -4,13 +4,13 @@ use ecs_app::{App, order::Node};
 use metatorio_runtime::{
     FactoryId,
     analysis::{
-        AnalysisReport, AnalysisResult, AnalysisScope, FrontierReport, PlanPoint,
+        AnalysisReport, AnalysisResult, FrontierReport, PlanPoint,
         inspection::{Findings, Inspector, Inspectors, NamedInspector, PointViewV1},
     },
 };
 use metatorio_tasks::CancellationToken;
 
-const SCOPE: AnalysisScope = AnalysisScope::Factory(FactoryId(11));
+const SCOPE: FactoryId = FactoryId(11);
 
 fn report() -> AnalysisReport {
     let point = |cost| PlanPoint {

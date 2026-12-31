@@ -1,6 +1,7 @@
 //! Inlet endpoints may fall between integer degrees. A productive
 //! burner still needs to draw oil within its declared interval.
 use super::*;
+use metatorio_runtime::ProductionEntry;
 
 fn source(kind: &str, lower: f64, upper: f64) -> (Value, DualVar, f64) {
     let mut d = data();
@@ -45,10 +46,8 @@ fn check_oil(kind: &str, temperature: f64, inlet: [f64; 2], f: ScopedSolution, u
     expect_cost(f.status, u.status, cost);
     let source = fluid("oil", temperature);
     let destination = DualVar::fluid("oil".into(), inlet.map(at));
-    for (report, site) in [
-        (&f.report, None),
-        (&u.report, Some(Location::planet("nauvis"))),
-    ] {
+    let site = Some(Location::planet("nauvis"));
+    for report in [&f.report, &u.report] {
         let [purchase] = report.supplies.as_slice() else {
             panic!("{kind}: {:?}", report.supplies)
         };
@@ -58,9 +57,10 @@ fn check_oil(kind: &str, temperature: f64, inlet: [f64; 2], f: ScopedSolution, u
         let transfer = report
             .transfers
             .iter()
-            .find(|step| step.from == source && step.to == destination)
+            .find(|step| step.from.flow == source && step.to.flow == destination)
             .unwrap_or_else(|| panic!("{kind} {temperature} → {inlet:?}: {:?}", report.transfers));
-        assert_eq!(transfer.location, site);
+        assert_eq!(transfer.from, purchase.resource);
+        assert_eq!(transfer.to.location, site);
         close(transfer.amount, amount);
     }
 }
@@ -93,7 +93,12 @@ fn fractional_limits_must_not_admit_a_colder_supply() {
         assert_eq!(
             candidates
                 .iter()
-                .filter(|m| m.references().machine.is_some_and(|id| id.id == name))
+                .filter(|m| m
+                    .local()
+                    .unwrap()
+                    .references()
+                    .machine
+                    .is_some_and(|id| id.id == name))
                 .count(),
             1,
             "the burner needs one interval candidate"
@@ -188,7 +193,7 @@ fn manual_anonymous_energy_does_not_remove_a_narrow_inlet_from_physical_planning
         .next()
         .unwrap()
         .mechanics
-        .push(MechanicEntry {
+        .push(ProductionEntry {
             id: MechanicId(50),
             enabled: true,
             mechanic: LocalActivity::recipe(metatorio_core::RecipeMechanic {
@@ -196,7 +201,8 @@ fn manual_anonymous_energy_does_not_remove_a_narrow_inlet_from_physical_planning
                 machine: IdWithQuality::new("plant", "normal"),
                 fuel: None,
                 ..Default::default()
-            }),
+            })
+            .into(),
         });
     let mut rt = install(&d, p);
     let manual = rt.solve(P, F).unwrap();

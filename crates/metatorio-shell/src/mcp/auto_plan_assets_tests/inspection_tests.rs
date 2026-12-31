@@ -34,7 +34,7 @@ fn fixture(state: AppState) -> (MetatorioMcp, AnalysisRequest, AppDocument) {
             .unwrap();
     }
     let request = serde_json::from_value(json!({
-        "project":1,"scope":{"factory":2},"candidates":false,
+        "project":1,"scope":2,"candidates":false,
         "query":{"frontier":{"x":{"supply":{"flow":item}},"y":"cost","budget":12,"tolerance":1e-6,"budgets":[]}}
     })).unwrap();
     (
@@ -301,7 +301,7 @@ async fn a_slow_inspector_holds_no_host_lock_and_cannot_publish_stale_or_cancell
 #[tokio::test]
 #[ignore = "requires a Space Exploration dump and the matching example output"]
 async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
-    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult, AnalysisScope, Indicator};
+    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult, Indicator};
     use std::{env, fs, path::PathBuf};
     let ctx = PathBuf::from(env::var_os("METATORIO_SE_CONTEXT").unwrap());
     let out = PathBuf::from(env::var_os("METATORIO_SE_RESULTS").unwrap());
@@ -328,7 +328,7 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
     assert_eq!(factory.target_count(), 28);
     let request = AnalysisRequest {
         project: project.id(),
-        scope: AnalysisScope::Factory(factory_id),
+        scope: factory_id,
         candidates: false,
         query: AnalysisQuery::Frontier {
             x: Indicator::Cost,
@@ -409,7 +409,7 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
     metatorio_bundle::BUNDLED
         .inspectors([se_exposure()])
         .unwrap()
-        .inspect(AnalysisScope::Factory(factory_id), false, &mut published)
+        .inspect(factory_id, false, &mut published)
         .unwrap();
     let AnalysisResult::Frontier(scripted) = &published.result else {
         unreachable!()
@@ -477,17 +477,14 @@ async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loade
     assert_eq!(script["facts"][1]["value"], 14.);
     assert_eq!(script["facts"][2]["value"], 1.);
     assert_eq!(script["facts"][3]["value"], 100.);
-    assert!(script["notes"][0].as_str().unwrap().contains("本厂"));
+    assert!(script["notes"][0].as_str().unwrap().contains("nauvis"));
     assert_eq!(export_for_comparison(mcp.host.state()), before);
 
     // A different snapshot has the same purchase across two sites plus
     // a much larger non-matching quality. Never infer that a shared item
     // implies a shared purchase or that cost is a unit price.
     use metatorio_core::{DualVar, Location};
-    use metatorio_runtime::{
-        UniverseId,
-        analysis::{AnalysisResult, AnalysisScope},
-    };
+    use metatorio_runtime::{FactoryId, analysis::AnalysisResult};
     let AnalysisResult::Frontier(frontier) = &mut report.result else {
         unreachable!()
     };
@@ -507,7 +504,7 @@ async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loade
     metatorio_bundle::BUNDLED
         .inspectors(paths)
         .unwrap()
-        .inspect(AnalysisScope::Universe(UniverseId(3)), false, &mut report)
+        .inspect(FactoryId(3), false, &mut report)
         .unwrap();
     let AnalysisResult::Frontier(frontier) = &report.result else {
         unreachable!()
@@ -622,11 +619,7 @@ async fn mcp_discovers_inspection_fields_and_preserves_the_wire_text_on_a_guarde
         assert!(items.next().is_none());
     }
     assert!(before.get("inspection_settings").is_none());
-    let initial = payload(
-        read(json!({"project":1,"target":{"factory":2}}))
-            .await
-            .unwrap(),
-    );
+    let initial = payload(read(json!({"project":1,"target":2})).await.unwrap());
     assert_eq!(initial["effective"]["inspection_settings"][key], "false");
     let args = Parameters(serde_json::from_value(json!({
         "expected": before["edit_guard"],
@@ -635,11 +628,7 @@ async fn mcp_discovers_inspection_fields_and_preserves_the_wire_text_on_a_guarde
     let _receipt = payload(mcp.dispatch(args).await.unwrap());
     let project = payload(read(json!({"project":1})).await.unwrap());
     assert_eq!(project["inspection_settings"][key], "true");
-    let factory = payload(
-        read(json!({"project":1, "target":{"factory":2}}))
-            .await
-            .unwrap(),
-    );
+    let factory = payload(read(json!({"project":1, "target":2})).await.unwrap());
     assert_eq!(factory["effective"]["inspection_settings"][key], "true");
     assert_eq!(factory["effective"]["inspection_settings"][review], "true");
     assert!(project["inspection_settings"].get(review).is_none());

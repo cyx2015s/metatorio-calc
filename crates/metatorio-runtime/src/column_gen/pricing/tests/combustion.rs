@@ -30,7 +30,7 @@ fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
             &ctx,
             &options,
             &access,
-            Source::standalone(LocalInputs::factory(&store, doc, true)),
+            Source::standalone(LocalInputs::at(&store, doc, None, true)),
             &mut EffectCache(0),
             Site {
                 price_emissions: priced,
@@ -87,7 +87,7 @@ fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
         doc.mechanics.push(MechanicEntry {
             id: MechanicId(i as u64 + 1),
             enabled: false,
-            mechanic: m.clone(),
+            mechanic: m.clone().into(),
         });
     }
     assert!(delayed(make(&doc, true)));

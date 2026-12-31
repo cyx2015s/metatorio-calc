@@ -11,10 +11,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5298) }, async (browser, 
   await page.addInitScript(() => {
     const p = window.__layoutDocument.projects[0];
     p.scopes[0].name = '起点';
-    p.scopes.push({ ...structuredClone(p.scopes[0]), id: {factory: 4}, name: '物流用品与电路板生产基地' });
-    p.scopes.push({ ...structuredClone(p.scopes[0]), id: {factory: 3}, name: '齿轮' });
+    p.scopes.push({ ...structuredClone(p.scopes[0]), id: 4, name: '物流用品与电路板生产基地' });
+    p.scopes.push({ ...structuredClone(p.scopes[0]), id: 3, name: '齿轮' });
     // Same numeric id, distinct operation destinations.
-    p.scopes.push({ id: {universe: 3}, name: '轨道', mechanics: [], targets: [], external_inputs: [],
+    p.scopes.push({ id: 13, discover_sites:true, settings:{planet:null,surface:null}, name: '轨道', mechanics: [], targets: [], external_inputs: [],
       target_expressions: [], strict_source: true, strict_sink: false });
     p.settings.milestones = [{ node: { Item: 'iron-plate' }, unlocked: true }];
     const api = window.__TAURI_INTERNALS__, raw = api.invoke;
@@ -36,16 +36,16 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5298) }, async (browser, 
   await button('科技里程碑').waitFor({timeout:60000});
   await waitFor(() => button('新建工厂').innerText().then(text => text.includes('新建工厂')));
   await capture('wide');
-  for (const [name, label] of [['齿轮', '工厂'], ['轨道', '宇宙工厂']]) {
+  for (const name of ['齿轮','轨道']) {
     await button(name).click({ button: 'right' });
-    await menu.getByText('重命名' + label + '…').click();
+    await menu.getByText('重命名工厂…').click();
     const field = page.locator('.mini-modal input');
     assert.equal(await field.inputValue(), name);
     await field.fill(name + '二');
     await field.press('Enter');
     await waitFor(async () => JSON.stringify(await lastMessage() ?? {}).includes(name + '二'));
     assert.deepEqual(await lastMessage(), {scope: 'edit', action: {
-      project: 1, target: name === '轨道' ? {universe: 3} : {factory: 3}, action: {'set-name': {name: name + '二'}},
+      project: 1, target: name === '轨道' ? 13 : 3, action: {'set-name': {name: name + '二'}},
     }});
     await button(name + '二').waitFor();
     await button(name === '齿轮' ? '轨道' : '齿轮二').waitFor();

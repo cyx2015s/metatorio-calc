@@ -1,7 +1,7 @@
 import { unpricedSources } from '../src/lib/mechanics/sources.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {cargoPartner, chooseLocation, environments, initialLocations, selectableSites, tableSites} from '../src/lib/mechanics/universe-locations.ts';
+import {cargoPartner, chooseLocation, environments, initialLocations, selectableSites, tableSites} from '../src/lib/mechanics/locations.ts';
 import {mergeDocument} from '../src/lib/runtime/snapshot.ts';
 import {buildNetwork} from '../src/lib/mechanics/network.ts';
 import {isCargoKind,mechanicPrimary,mechanicUnit} from '../src/lib/mechanics/presentation.ts';
@@ -11,41 +11,44 @@ const planet=name=>({kind:'planet',name}), space={kind:'space'};
 test('input location overrides cannot redirect a filtered target, activity or cargo', () => {
   const fulgora = planet('fulgora'), nauvis = planet('nauvis');
   const defaults = initialLocations(environments({entries: [fulgora, nauvis]}));
-  assert.deepEqual(defaults.entries, nauvis);
+  assert.equal(defaults.entries, undefined);
   const filtered = chooseLocation(defaults, {filter: planet('fulgora')});
   const split = chooseLocation(filtered, {inputs: space});
   assert.deepEqual(split.inputs, space);
   assert.deepEqual(split.entries, fulgora);
   assert.deepEqual(split.filter, fulgora);
-  const all = chooseLocation(split, {filter: null});
-  assert.equal(all.filter, null);
+  const all = chooseLocation(split, {filter: undefined});
+  assert.equal(all.filter, undefined);
+  const local = chooseLocation(split,{filter:null});
+  assert.equal(local.filter,null);
+  assert.equal(local.entries,undefined);
   assert.deepEqual(all.entries, fulgora);
   assert.deepEqual(all.inputs, space);
   const moved = chooseLocation(split, {entries: nauvis});
   assert.deepEqual(moved.entries, nauvis);
   assert.deepEqual(moved.inputs, space, 'switching entry sites preserves an explicit supply override');
-  assert.equal(moved.filter, null, 'an explicit move must not leave the destination hidden');
+  assert.equal(moved.filter, undefined, 'an explicit move must not leave the destination hidden');
   assert.deepEqual(chooseLocation(split, {filter: space}).entries, space);
-  assert.equal(defaults.filter, null);
+  assert.equal(defaults.filter, undefined);
 });
 
 test('only catalog planets can be landed on, both planets and space locations can be orbited', () => {
   const catalog = {entries: [planet('fulgora'), {kind:'recipe', name:'nauvis'}, planet('fulgora'), {kind:'space-location',name:'edge'}]};
   const choice = initialLocations(environments(catalog));
   assert.deepEqual(choice.choices, [planet('fulgora'), space, {...space,orbit:'fulgora'}, {...space,orbit:'edge'}]);
-  assert.deepEqual(choice.entries, planet('fulgora'));
+  assert.equal(choice.entries, undefined);
   assert.equal(chooseLocation(choice, {filter: planet('nauvis')}), choice);
   assert.equal(chooseLocation(choice, {entries: planet('nauvis')}), choice);
   assert.equal(chooseLocation(choice, {inputs: planet('nauvis')}), choice);
   assert.equal(chooseLocation(choice, {inputs: planet('edge')}), choice);
   assert.equal(chooseLocation(choice, {inputs: {...space,orbit:'nauvis'}}), choice);
-  assert.deepEqual(initialLocations(environments(null)).entries, space);
+  assert.equal(initialLocations(environments(null)).entries, undefined);
 });
 
 const item={Item:{id:'iron',quality:'normal'}};
 const local=(id,location)=>({id,enabled:true,location,mechanic:{type:'recipe',fuel:null,modules:{modules:[],beacons:[]},recipe:{id:'iron',quality:'normal'},machine:{id:'furnace',quality:'normal'}}});
 const universe = {
-  id:{universe:7}, name:'宇宙', strict_source:true, strict_sink:false,
+  id:7, discover_sites:true, settings:{planet:null,surface:null}, name:'宇宙', strict_source:true, strict_sink:false,
   mechanics:[local(1,planet('nauvis')),local(2,planet('fulgora')),
     {id:3,enabled:true,location:planet('nauvis'),mechanic:{type:'rocket-export',platform:space,item:item.Item}}],
   external_inputs:[],
@@ -162,7 +165,7 @@ test('scalar, single row and full replies retain precisely the unchanged univers
   };
 
   const before = project();
-  const amount = accept({kind: 'scalar', scope: {universe: 7}, cell: {kind: 'amount', id: 4, index: 0}, value: 42});
+  const amount = accept({kind: 'scalar', scope: 7, cell: {kind: 'amount', id: 4, index: 0}, value: 42});
   assert.equal(amount.mechanics, before.mechanics);
   assert.equal(amount.external_inputs, before.external_inputs);
   assert.equal(amount.target_expressions, before.target_expressions);
@@ -171,7 +174,7 @@ test('scalar, single row and full replies retain precisely the unchanged univers
   assert.equal(amount.targets[0].location, before.targets[0].location);
   assert.equal(before.targets[0].amount, 1);
 
-  const term = accept({kind: 'scalar', scope: {universe: 7},
+  const term = accept({kind: 'scalar', scope: 7,
     cell: {kind: 'coefficient', id: 5, index: 0, term_index: 1, term: 9}, value: -2});
   assert.equal(term.targets, amount.targets);
   assert.equal(term.target_expressions[0].terms[0], amount.target_expressions[0].terms[0]);
@@ -179,7 +182,7 @@ test('scalar, single row and full replies retain precisely the unchanged univers
   assert.equal(term.target_expressions[0].terms[1].location, amount.target_expressions[0].terms[1].location);
   assert.equal(amount.target_expressions[0].terms[1].coefficient, 3);
 
-  const moved = accept({kind: 'row', scope:{universe: 7}, index: 1, entry: local(2, space)});
+  const moved = accept({kind: 'row', scope:7, index: 1, entry: local(2, space)});
   assert.notEqual(moved.mechanics, term.mechanics);
   assert.equal(moved.mechanics[0], term.mechanics[0]);
   assert.equal(moved.mechanics[2], term.mechanics[2]);

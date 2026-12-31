@@ -1,6 +1,5 @@
 //! Third-party file metadata uses only the public World and project APIs.
 use metatorio_runtime::{
-    analysis::AnalysisScope,
     state::{DisplayAnnotation, Entity, RowAnnotation, RowAnnotations},
     *,
 };
@@ -8,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
-const F: AnalysisScope = AnalysisScope::Factory(FactoryId(2));
-const U: AnalysisScope = AnalysisScope::Universe(UniverseId(2));
+const F: FactoryId = FactoryId(2);
+const U: FactoryId = FactoryId(3);
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 struct Review {
@@ -30,7 +29,7 @@ fn note(links: Vec<Option<Entity>>) -> RowAnnotation<Review> {
     }
 }
 
-// Same scope and row numbers in two namespaces. The second local row is
+// Same row numbers in two factories. The second local row is
 // deliberately a different configuration even when its file ID repeats.
 fn fixture(second: u64) -> AppDocument {
     AppDocument::from_projects(serde_json::from_value(json!([
@@ -39,7 +38,7 @@ fn fixture(second: u64) -> AppDocument {
                 {"id":3,"mechanic":{"type":"generator","temperature":165}},
                 {"id":second,"mechanic":{"type":"generator","temperature":500}}
             ]}},
-            {"universe":{"id":2,"mechanics":[
+            {"universe":{"id":3,"mechanics":[
                 {"id":3,"mechanic":{"type":"rocket-export","location":{"kind":"planet","name":"a"}}},
                 {"id":second,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"a"}}}
             ]}}
@@ -48,7 +47,7 @@ fn fixture(second: u64) -> AppDocument {
     ])).unwrap())
 }
 
-fn row(s: &RuntimeState, scope: AnalysisScope, i: usize) -> Entity {
+fn row(s: &RuntimeState, scope: FactoryId, i: usize) -> Entity {
     s.read_scope(P, scope).unwrap().row_entity(i).unwrap()
 }
 
@@ -60,7 +59,7 @@ fn save(s: &RuntimeState) -> AppDocument {
     s.read_snapshot().document_for_save(P).unwrap()
 }
 
-fn list(scope: AnalysisScope, action: MechanicListAction) -> AppMessage {
+fn list(scope: FactoryId, action: MechanicListAction) -> AppMessage {
     AppMessage::edit(P, scope, ScopeAction::MechanicList(action))
 }
 
@@ -117,7 +116,7 @@ fn a_note_is_one_persistent_edit_without_a_numerical_invalidation() {
             receipt.history.focus,
             Some(HistoryFocus {
                 project: P,
-                target: Some(FactoryId(2).into()),
+                target: Some(FactoryId(2)),
             })
         );
         assert!(matches!(
@@ -308,7 +307,7 @@ fn failed_writes_do_not_consume_history_or_project_addresses() {
     let owner = row(&s, F, 0);
     let pinned = s.read_snapshot();
     let outside = s
-        .read_scope(ProjectId(8), FactoryId(9).into())
+        .read_scope(ProjectId(8), FactoryId(9))
         .unwrap()
         .row_entity(0)
         .unwrap();
@@ -506,7 +505,7 @@ fn no_decoder_round_trip_duplicate_legacy_leaves_and_conflicting_import() {
     // legacy file, including links to *both* occurrences of the old key.
     let project = &mut doc.projects[0];
     project.factories_mut().next().unwrap().mechanics[1].id = MechanicId(3);
-    project.universes_mut().next().unwrap().mechanics[1].id = MechanicId(3);
+    project.factories_mut().last().unwrap().mechanics[1].id = MechanicId(3);
     let annotation = &mut project.row_annotations[0];
     annotation.json = raw.into();
     for r in [&mut annotation.owner, annotation.links[0].as_mut().unwrap()] {
@@ -521,12 +520,12 @@ fn no_decoder_round_trip_duplicate_legacy_leaves_and_conflicting_import() {
     assert_eq!(stored.links[0].unwrap().occurrence, 1);
     assert_eq!(stored.links[1].unwrap().occurrence, 0);
 
-    // Import repairs duplicate rows without confusing the two scope kinds.
+    // Import repairs duplicate rows without changing the linked factory.
     let mut fresh = RuntimeState::default();
     fresh.import_projects(reloaded.clone()).unwrap();
     let project = fresh.read_project(P).unwrap();
     let local = project.factories().next().unwrap().1;
-    let remote = project.universes().next().unwrap().1;
+    let remote = project.factories().last().unwrap().1;
     assert_eq!(fresh.import_notices(P)[0].code, "remapped-duplicate-id");
     assert_eq!(read(&fresh, local.row_entity(0).unwrap()), None);
     assert_eq!(
@@ -564,7 +563,7 @@ fn no_decoder_round_trip_duplicate_legacy_leaves_and_conflicting_import() {
     let project = fresh.project_rows().last().unwrap();
     assert_ne!(project.id(), P);
     let one = project.factories().next().unwrap().1.row_entity(0).unwrap();
-    let two = project.universes().next().unwrap().1.row_entity(1).unwrap();
+    let two = project.factories().last().unwrap().1.row_entity(1).unwrap();
     assert_eq!(read(&s, one), Some(note(vec![Some(two), None])));
     assert_eq!(
         read(&s, owner),
@@ -591,7 +590,7 @@ fn invalid_or_semantically_unknown_records_never_mount_or_replace_a_file() {
     let json = serde_json::to_value(&good).unwrap();
     assert_eq!(
         json["schema_version"]["requires"],
-        json!(["extension-records", "ordered-scopes"])
+        json!(["extension-records", "ordered-scopes", "unified-factories"])
     );
     assert_eq!(
         ProjectImport::parse(&json.to_string())
@@ -601,7 +600,7 @@ fn invalid_or_semantically_unknown_records_never_mount_or_replace_a_file() {
         good
     );
     let mut undeclared = json.clone();
-    undeclared["schema_version"]["requires"] = json!(["ordered-scopes"]);
+    undeclared["schema_version"]["requires"] = json!(["ordered-scopes", "unified-factories"]);
     assert!(ProjectImport::parse(&undeclared.to_string()).is_err());
     for kind in [
         json!(null),
@@ -742,7 +741,7 @@ fn a_new_annotation_invalidates_pending_cleanup_and_frontier_apply_but_not_the_s
             "targets":[{"id":10,"flow":"Electricity","amount":1}],
             "external_inputs":[{"id":11,"flow":"Electricity","penalty":2}],
             "mechanics":[{"id":3,"enabled":false,"mechanic":{"type":"solar"}}]}],
-        "universes":[{"id":2,"strict_source":true,
+        "universes":[{"id":3,"strict_source":true,
             "targets":[{"id":20,"flow":power,"amount":1}],
             "external_inputs":[{"id":21,"flow":power,"penalty":3}],
             "mechanics":[{"id":3,"enabled":false,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":{"type":"solar"}}}]}]
@@ -821,7 +820,7 @@ fn plan_publication_guards_both_ends_and_retains_only_the_selected_occurrence() 
     let stored = save(rt.state()).projects[0].row_annotations[0].owner;
     assert_eq!(stored.mechanic, key);
     assert_eq!(stored.occurrence, 0);
-    let cargo = pinned.scope(P, U).unwrap().universe_entry(0).unwrap();
+    let cargo = pinned.scope(P, U).unwrap().factory_entry(0).unwrap();
     rt.analysis_snapshot(P, U)
         .unwrap()
         .publish(&mut rt, &[cargo.mechanic])

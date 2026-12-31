@@ -3,8 +3,10 @@
 //! A flow already identifies a role on a subject at an exact state. A
 //! dimension tells us *where* to settle that state. We only compile tuples
 //! actually requested by an expansion. There is no per-role list of axes.
+mod declared;
 use super::PrototypeWorld;
 use crate::{AIndexMap, DualVar, FlowId};
+pub use declared::{DimensionValue, Dimensions};
 use metatorio_ecs::Entity;
 use metatorio_sparse::AIndexSet;
 use std::{
@@ -27,12 +29,14 @@ struct Members<D>(AIndexMap<D, Entity>);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Axis {
     kind: TypeId,
+    declaration: Option<Entity>,
     subject: Entity,
 }
 impl Axis {
     pub(crate) fn of<T: 'static>(subject: Entity) -> Self {
         Self {
             kind: TypeId::of::<T>(),
+            declaration: None,
             subject,
         }
     }
@@ -108,7 +112,7 @@ pub struct Balances {
     compilation: Compilation,
     world: PrototypeWorld,
     states: AIndexMap<DualVar, FlowId>,
-    domains: AIndexSet<Box<[Axis]>>,
+    domains: AIndexMap<Box<[Axis]>, Dimensions>,
     coordinates: AIndexSet<Coordinate>,
 }
 
@@ -149,17 +153,57 @@ impl Balances {
     /// Axis order never carries meaning. Supplying two assignments on
     /// the same dimension is an error, even if they contain equal values.
     pub fn domain<const N: usize>(&mut self, mut axes: [Axis; N]) -> Result<Domain, String> {
-        axes.sort_unstable_by_key(|a| a.kind);
-        if axes.windows(2).any(|w| w[0].kind == w[1].kind) {
+        self.intern(&mut axes, Dimensions::empty())
+    }
+
+    /// Script-defined axes share a Rust value type. Their versioned
+    /// declarations, interned once in the World, differentiate the axes.
+    pub fn address(
+        &mut self,
+        site: Option<&crate::Location>,
+        values: &Dimensions,
+    ) -> Result<Domain, String> {
+        if values.is_empty() {
+            return match site {
+                Some(loc) => self.site(loc),
+                None => self.domain([]),
+            };
+        }
+        #[derive(Debug, Clone, Eq, PartialEq, Hash)]
+        struct AxisName(crate::ResourceId);
+        let mut axes = Vec::with_capacity(values.iter().len() + usize::from(site.is_some()));
+        if let Some(site) = site {
+            axes.push(self.world.bind_site(site)?.axis());
+        }
+        for value in values.iter() {
+            let (definition, _) = self.world.member(&AxisName(value.axis.clone()));
+            let (subject, _) = self.world.member(value);
+            axes.push(Axis {
+                kind: TypeId::of::<DimensionValue>(),
+                declaration: Some(definition),
+                subject,
+            });
+        }
+        self.intern(&mut axes, values)
+    }
+
+    fn intern(&mut self, axes: &mut [Axis], values: &Dimensions) -> Result<Domain, String> {
+        axes.sort_unstable_by_key(|a| (a.kind, a.declaration));
+        if axes
+            .windows(2)
+            .any(|w| w[0].kind == w[1].kind && w[0].declaration == w[1].declaration)
+        {
             return Err("同一个结算维度出现多次".into());
         }
-        let i = if let Some(i) = self.domains.get_index_of(axes.as_slice()) {
+        let i = if let Some(i) = self.domains.get_index_of(&*axes) {
             i
         } else {
             if axes.iter().any(|a| !self.world.world().contains(a.subject)) {
                 return Err("结算维度不属于当前原型世界".into());
             }
-            self.domains.insert_full(Box::new(axes)).0
+            self.domains
+                .insert_full(Box::from(&*axes), values.clone())
+                .0
         };
         Ok(Domain {
             slot: u32::try_from(i).map_err(|_| "结算维度组合超过索引上限")?,
@@ -190,11 +234,13 @@ impl Balances {
         }
         let pair = self.coordinates[stock.slot as usize];
         let (flow, port) = self.states.get_index(pair.state as usize).unwrap();
+        let (axes, dimensions) = self.domains.get_index(pair.domain as usize).unwrap();
         Some(Balance {
             world: &self.world,
             flow,
             port: *port,
-            axes: &self.domains[pair.domain as usize],
+            axes,
+            dimensions,
         })
     }
 
@@ -212,6 +258,7 @@ pub struct Balance<'a> {
     pub flow: &'a DualVar,
     pub port: FlowId,
     axes: &'a [Axis],
+    pub dimensions: &'a Dimensions,
 }
 impl<'a> Balance<'a> {
     pub fn subject<D: 'static>(&self) -> Option<Entity> {

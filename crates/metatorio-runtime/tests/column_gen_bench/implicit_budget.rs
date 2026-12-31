@@ -1,9 +1,11 @@
 //! A free deposit contributes to a volume floor, never to a spend floor.
 //! Distinguish it from an explicit quote when pricing deferred routes.
 use super::*;
-use metatorio_core::{LocatedDualVar, Location};
+use metatorio_core::Location;
+use metatorio_core::Resource;
+use metatorio_runtime::FactoryId;
 use metatorio_runtime::{
-    SolveStatus, UniverseId,
+    SolveStatus,
     analysis::{Budget, Indicator},
     state::read::ReadContent,
 };
@@ -13,7 +15,7 @@ use serde_json::json;
 fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor() {
     column_generation_session(|| {
         let gear = IdWithQuality::from("gear");
-        let home = |key| LocatedDualVar::new(Location::planet("nauvis"), key);
+        let home = |key| Resource::new(Location::planet("nauvis"), key);
         let power = home(DualVar::electricity());
         let mut doc: AppDocument = serde_json::from_value(json!({
             "projects":[{"id":1, "context_id":"bench",
@@ -25,7 +27,7 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
                                {"id":4,"flow":home(DualVar::item(gear.clone())),"amount":0}],
                     "target_expressions":[{"id":5,"constant":1,"terms":[{
                         "id":6,"coefficient":-1,
-                        "flow":LocatedDualVar::new(Location::space(), DualVar::item(gear.clone()))
+                        "flow":Resource::new(Location::space(), DualVar::item(gear.clone()))
                     }]}],
                     "external_inputs":[{"id":7,"flow":power,"penalty":1}]
                 }]
@@ -33,8 +35,8 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
         }))
         .unwrap();
         doc.projects[0]
-            .universes_mut()
-            .next()
+            .factories_mut()
+            .last()
             .unwrap()
             .budgets
             .push(Budget {
@@ -44,7 +46,7 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
                 penalty: None,
             });
 
-        let patch = LocatedDualVar::new(
+        let patch = Resource::new(
             Location::planet("remote"),
             DualVar::entity(IdWithQuality::from("patch")),
         );
@@ -73,14 +75,14 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
             ),
         ] {
             let mut doc = doc.clone();
-            let table = doc.projects[0].universes_mut().next().unwrap();
+            let table = doc.projects[0].factories_mut().last().unwrap();
             table.budgets[0].metric = metric;
             if let Some(penalty) = price {
                 table
                     .external_inputs
                     .push(metatorio_runtime::ExternalInput {
                         id: ExternalInputId(8),
-                        flow: patch.clone(),
+                        flow: patch.clone().into(),
                         penalty,
                     });
             }
@@ -108,7 +110,7 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
                 mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone()).unwrap();
-                let (p, u) = (ProjectId(1), UniverseId(2));
+                let (p, u) = (ProjectId(1), FactoryId(2));
                 let plan = rt.auto_plan(p, u).unwrap().into_result();
                 let SolveStatus::Solved {
                     cost, mechanics, ..
@@ -117,10 +119,7 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
                     panic!("unsolved: {:?}", plan.status);
                 };
                 assert!((plan.report.budgets[0].value - 1.).abs() < 1e-9);
-                let rows = rt
-                    .state()
-                    .read_scope(p, AnalysisScope::Universe(u))
-                    .unwrap();
+                let rows = rt.state().read_scope(p, u).unwrap();
                 assert!(mechanics.iter().any(|m| {
                     let row = rows.row(rows.index(m.mechanic).unwrap());
                     row.location == Some(&Location::planet(destination))

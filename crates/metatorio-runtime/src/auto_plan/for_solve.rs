@@ -20,9 +20,7 @@ use super::families::{
 use super::fluids::LocalInputs;
 use crate::id::MechanicId;
 use metatorio_core::mechanic::{ModuleEffectKey, module_effect};
-use metatorio_core::{
-    Context, IdWithQuality, LocalActivity, LocatedMechanic, Location, ModuleConfig,
-};
+use metatorio_core::{Context, IdWithQuality, LocalActivity, Location, ModuleConfig};
 use metatorio_tasks as control;
 use std::{borrow::Cow, ops::Range, sync::Arc};
 
@@ -309,11 +307,7 @@ impl Enumeration {
         }
         for (location, template, witnesses) in packed.pending.drain(..) {
             let n = witnesses.ordinals.len();
-            let entry_bytes = if location.is_some() {
-                size_of::<crate::document::UniverseMechanicEntry>()
-            } else {
-                size_of::<LocalActivity>()
-            };
+            let entry_bytes = size_of::<crate::ProductionEntry>();
             if (next as usize).saturating_add(n) > isize::MAX as usize / entry_bytes {
                 return Err(crate::RuntimeError::InvalidValue(
                     "候选列表超出本机可寻址范围，无法完整展开。请减少参与枚举的插件种类。"
@@ -360,44 +354,10 @@ impl Enumeration {
         }
     }
 
-    pub fn restore_located(&self, id: MechanicId, row: &mut LocatedMechanic) {
-        if let LocatedMechanic::Local(local) = row {
-            self.restore(id, &mut local.mechanic);
+    pub fn restore_located(&self, id: MechanicId, row: &mut crate::analysis::PlanColumn) {
+        if let crate::analysis::PlanColumn::Local { activity, .. } = row {
+            self.restore(id, activity);
         }
-    }
-
-    /// Keep the original batch expansion for normal-sized enumerations.
-    /// A packed witness is materialized only for validation and expansion.
-    pub fn expand<'a>(
-        &self,
-        rows: impl Iterator<Item = (MechanicId, &'a LocalActivity)> + Clone,
-        ctx: &Context,
-        validate: bool,
-    ) -> Result<metatorio_core::Expansion<MechanicId>, crate::RuntimeError> {
-        use metatorio_core::expand::expand;
-        if !self.compact() {
-            if validate {
-                for (id, row) in rows.clone() {
-                    crate::validate::configured_machine(ctx.prototype, id, row)?;
-                }
-            }
-            return Ok(expand(rows, ctx));
-        }
-        let mut out = metatorio_core::Expansion::default();
-        for (id, row) in rows {
-            if id.0 % 256 == 0 {
-                crate::solve::check_solve_cancelled()?;
-            }
-            let actual = self.physical(id, row);
-            if validate {
-                crate::validate::configured_machine(ctx.prototype, id, &actual)?;
-            }
-            if let Some(variable) = metatorio_core::expand::expand_one(id, actual.components(), ctx)
-            {
-                out.variables.push(variable);
-            }
-        }
-        Ok(out)
     }
 
     pub fn compact(&self) -> bool {

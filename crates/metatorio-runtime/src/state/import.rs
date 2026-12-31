@@ -1,10 +1,7 @@
 //! Historical maps kept the first position and last value. Reproduce that
 //! rule exactly once, before entities are allocated. Every repair protects
 //! the source file from automatic saves. Ordinary targets are additive.
-use crate::{
-    Diagnostic, ExternalInput, ProjectDocument, TargetExpression, document::StoredScope,
-    flow::FlowKey,
-};
+use crate::{Diagnostic, ExternalInput, ProjectDocument, TargetExpression, flow::FlowKey};
 use std::{borrow::Cow, collections::HashMap, hash::Hash};
 
 #[derive(Default)]
@@ -111,20 +108,15 @@ fn item_flow_notice(project: &ProjectDocument) -> Option<Diagnostic> {
 
 pub(super) fn normalize_flows(
     project: &mut ProjectDocument,
-    origin: crate::document::FileOrigin,
+    origin: &crate::document::FileOrigin,
+    index: usize,
 ) -> Vec<Diagnostic> {
     let mut prices = Merges::default();
     let mut terms = Merges::default();
-    for scope in &mut project.scopes {
-        match scope {
-            StoredScope::Factory(f) => {
-                prices.prices(&mut f.external_inputs, &f.name);
-                terms.expressions(&mut f.target_expressions, &f.name);
-            }
-            StoredScope::Universe(u) => {
-                prices.prices(&mut u.external_inputs, &u.name);
-                terms.expressions(&mut u.target_expressions, &u.name);
-            }
+    if origin.legacy_lists {
+        for scope in &mut project.scopes {
+            prices.prices(&mut scope.external_inputs, &scope.name);
+            terms.expressions(&mut scope.target_expressions, &scope.name);
         }
     }
     let inactive = (origin.is_legacy() && project.has_zero_terms())
@@ -147,6 +139,14 @@ pub(super) fn normalize_flows(
                 .flatten(),
         )
         .collect();
+    if origin.remapped.contains_key(&index) {
+        notices.push(Diagnostic::new("remapped-duplicate-id",format!("项目「{}」有同号工厂，已按原顺序重新分配冲突编号并同步行标记。请核对后另存，原文件保留。",project.name)));
+    }
+    if origin.legacy_milestones && project.prototype_milestones() {
+        notices.push(Diagnostic::new("prototype-milestones", format!(
+            "项目「{}」使用旧式里程碑，已转换为按原型分组的地址。请核对解锁条件后另存，原文件保留。", project.name
+        )));
+    }
     if notices.is_empty() && origin.is_legacy() {
         notices.push(Diagnostic::new("format-upgrade", format!(
             "项目「{}」来自旧版工程。新工程将声明所需能力，旧软件无法打开。已保护原件，请另存副本。", project.name

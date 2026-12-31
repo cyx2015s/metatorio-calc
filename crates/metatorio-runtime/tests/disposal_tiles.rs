@@ -2,18 +2,16 @@
 //! Real Vulcanus has both lava and lava-hot. Neither represents a disabled row.
 #![cfg(feature = "highs")]
 
+use metatorio_core::Resource;
+use metatorio_runtime::analysis::PlanColumn;
 #[path = "support/planner.rs"]
 mod planner;
 
 use ecs_app::App;
-use metatorio_core::{
-    DualVar, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic,
-    Location, TileDisposeMechanic,
-};
+use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location, TileDisposeMechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::{
-    analysis::AnalysisScope,
     solve::{
         PlanMethod,
         planning::{Job, Planner, Planning, Verified},
@@ -26,7 +24,7 @@ use std::sync::Arc;
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 const HOME: &str = "vulcanus";
 const OTHER: &str = "twin";
 // One ore, one 1x1 press and two units of slag disposed per second.
@@ -71,15 +69,15 @@ fn runtime(disabled: &[&str]) -> Runtime {
     let project = &mut doc.projects[0];
     let (factory, universe) = planner::paired(project);
     for (id, site) in [(1, HOME), (2, OTHER)] {
-        let at = |v| LocatedDualVar::new(Location::planet(site), v);
-        universe.external_inputs.push(LocatedExternalInput {
+        let at = |v| Resource::new(Location::planet(site), v);
+        universe.external_inputs.push(ExternalInput {
             id: ExternalInputId(id),
-            flow: at(ore.clone()),
+            flow: at(ore.clone()).into(),
             penalty: 2.,
         });
-        universe.targets.push(LocatedTarget {
+        universe.targets.push(FlowTarget {
             id: TargetId(id),
-            flow: at(gear.clone()),
+            flow: at(gear.clone()).into(),
             amount: 1.,
         });
     }
@@ -91,22 +89,19 @@ fn runtime(disabled: &[&str]) -> Runtime {
         })
     };
     for (i, &tile) in disabled.iter().enumerate() {
-        factory.mechanics.push(MechanicEntry {
+        factory.mechanics.push(ProductionEntry {
             id: MechanicId(10 + i as u64),
             enabled: false,
-            mechanic: slag(tile),
+            mechanic: slag(tile).into(),
         });
         // Opposite exclusions for the same slag at the two sites. There is
         // no rocket capacity, and no off-site workaround for either leg.
         let opposite = if tile == "lava" { "lava-hot" } else { "lava" };
         for (offset, site, sink) in [(10, HOME, tile), (20, OTHER, opposite)] {
-            universe.mechanics.push(UniverseMechanicEntry {
+            universe.mechanics.push(ProductionEntry {
                 id: MechanicId(offset + i as u64),
                 enabled: false,
-                mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                    location: Location::planet(site),
-                    mechanic: slag(sink),
-                }),
+                mechanic: PlanColumn::placed(slag(sink), Some(Location::planet(site))),
             });
         }
     }
@@ -115,13 +110,7 @@ fn runtime(disabled: &[&str]) -> Runtime {
     rt
 }
 
-fn check_disposal(
-    rt: &Runtime,
-    scope: AnalysisScope,
-    site: Option<&str>,
-    enabled: bool,
-    tile: &str,
-) {
+fn check_disposal(rt: &Runtime, scope: FactoryId, site: Option<&str>, enabled: bool, tile: &str) {
     let location = site.map(Location::planet);
     let slag = IdWithQuality::new("slag", "legendary");
     assert!(
@@ -155,8 +144,8 @@ fn factory_uses_an_eligible_sibling_after_the_first_tile_is_disabled() {
             mode.install(&mut rt);
             let result = rt.auto_plan(P, F).unwrap().into_result();
             check_method(&result.report.plan.unwrap().method, mode);
-            check_disposal(&rt, F.into(), None, false, blocked);
-            check_disposal(&rt, F.into(), None, true, eligible);
+            check_disposal(&rt, F, None, false, blocked);
+            check_disposal(&rt, F, None, true, eligible);
             assert!(
                 matches!(rt.solve(P,F).unwrap().status, SolveStatus::Solved {cost,..} if (cost-COST).abs()<1e-9)
             );
@@ -173,8 +162,8 @@ fn universe_resolves_the_representative_separately_at_each_site() {
         check_method(&result.report.plan.unwrap().method, mode);
         for (planet, blocked, eligible) in [(HOME, "lava", "lava-hot"), (OTHER, "lava-hot", "lava")]
         {
-            check_disposal(&rt, U.into(), Some(planet), false, blocked);
-            check_disposal(&rt, U.into(), Some(planet), true, eligible);
+            check_disposal(&rt, U, Some(planet), false, blocked);
+            check_disposal(&rt, U, Some(planet), true, eligible);
         }
         assert!(
             matches!(rt.solve(P,U).unwrap().status, SolveStatus::Solved {cost,..} if (cost-2.*COST).abs()<1e-9)
@@ -227,7 +216,7 @@ fn physical_catalog_and_column_counts_include_all_eligible_sinks() {
         );
         let mut tiles = physical
             .iter()
-            .map(LocalActivity::components)
+            .filter_map(|m| m.local())
             .filter(|m| {
                 m.item
                     .is_some_and(|i| i.id == "slag" && i.quality == "legendary")
@@ -261,8 +250,8 @@ fn third_party_selection_can_distinguish_equal_sinks() {
 
     rt.auto_plan(P, F).unwrap();
     rt.auto_plan(P, U).unwrap();
-    check_disposal(&rt, F.into(), None, true, "lava-hot");
+    check_disposal(&rt, F, None, true, "lava-hot");
     for site in [HOME, OTHER] {
-        check_disposal(&rt, U.into(), Some(site), true, "lava-hot");
+        check_disposal(&rt, U, Some(site), true, "lava-hot");
     }
 }

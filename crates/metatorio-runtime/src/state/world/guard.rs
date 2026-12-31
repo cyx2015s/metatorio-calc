@@ -7,7 +7,7 @@ use crate::settings::{SettingField as _, fields};
 /// Last publication that changed the numerical inputs of each live scope.
 /// A metadata edit or pure reorder keeps its previous solution. A round trip
 /// via undo, including two changes a client did not see, still invalidates it.
-pub type SolveGenerations = Vec<(ProjectId, AnalysisScope, u64)>;
+pub type SolveGenerations = Vec<(ProjectId, FactoryId, u64)>;
 
 fn expression_row(
     w: &World,
@@ -33,6 +33,7 @@ fn edit_row(w: &World, scope: Entity, action: &ScopeAction) -> Option<Entity> {
         | ScopeAction::ReplaceMechanic(crate::MechanicReplacement { mechanic, .. }) => *mechanic,
         ScopeAction::MechanicList(action) => action.row()?,
         ScopeAction::Context(_)
+        | ScopeAction::SetDiscoverSites(_)
         | ScopeAction::AddMechanic { .. }
         | ScopeAction::SetName { .. }
         | ScopeAction::LocalizeSettings { .. }
@@ -64,14 +65,14 @@ impl DocumentWorld {
             planning: solve.max(local.planning).max(base.planning),
         }
     }
-    fn scope_versions(&self, p: ProjectId, scope: AnalysisScope) -> Option<Dependencies> {
+    fn scope_versions(&self, p: ProjectId, scope: FactoryId) -> Option<Dependencies> {
         let project = self.project(p)?;
         Some(self.dependencies(project, scope_id(&self.w, project, scope)?))
     }
-    pub(in crate::state) fn solve(&self, p: ProjectId, s: AnalysisScope) -> Option<u64> {
+    pub(in crate::state) fn solve(&self, p: ProjectId, s: FactoryId) -> Option<u64> {
         Some(self.scope_versions(p, s)?.solve)
     }
-    pub(in crate::state) fn planning(&self, p: ProjectId, s: AnalysisScope) -> Option<u64> {
+    pub(in crate::state) fn planning(&self, p: ProjectId, s: FactoryId) -> Option<u64> {
         Some(self.scope_versions(p, s)?.planning)
     }
 
@@ -154,7 +155,7 @@ impl RuntimeState {
     pub(crate) fn settings_version(
         &self,
         project: ProjectId,
-        scope: Option<AnalysisScope>,
+        scope: Option<FactoryId>,
     ) -> Option<u64> {
         let world = &self.world;
         if let Some(scope) = scope {

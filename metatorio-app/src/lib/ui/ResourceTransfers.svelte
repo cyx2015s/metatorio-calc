@@ -1,7 +1,7 @@
 <script lang="ts">
   import { channelLabel } from "$lib/dual-var";
   import { rateMagnitude } from "$lib/flow-rate";
-  import type { SolveDiagnostics, TimeScale } from "$lib/runtime/types";
+  import type { SolveDiagnostics, TimeScale, Resource } from "$lib/runtime/types";
   import FlowRef from "./FlowRef.svelte";
   import LocationIcon from "./LocationIcon.svelte";
 
@@ -12,23 +12,27 @@
   let open = $state(false);
 </script>
 
+{#snippet endpoint(resource: Resource)}
+  {#if resource.location}<LocationIcon location={resource.location} size={18} />{/if}
+  <FlowRef flow={resource.flow} dimensions={resource.dimensions} size={18} />
+{/snippet}
+
 {#if transfers?.length}
   <details class="transfers" bind:open={open}>
     <summary>资源转换 · {transfers.length} 项</summary>
     {#if open}
       {#each transfers as transfer}
         <div class="transfer-row">
-          {#if transfer.location}<LocationIcon location={transfer.location} size={18} />{/if}
-          <FlowRef flow={transfer.from} size={18} />
-          {channelLabel(transfer.from, transfer.from_channel)}
+          {@render endpoint(transfer.from)}
+          {channelLabel(transfer.from.flow, transfer.from_channel)}
           <span>→</span>
-          <FlowRef flow={transfer.to} size={18} />
-          {channelLabel(transfer.to, transfer.to_channel)}
-          <strong>{rateMagnitude(transfer.from, transfer.amount ?? NaN, timeScale)}</strong>
+          {@render endpoint(transfer.to)}
+          {channelLabel(transfer.to.flow, transfer.to_channel)}
+          <strong>{rateMagnitude(transfer.from.flow, transfer.amount ?? NaN, timeScale)}</strong>
           {#if transfer.heat}
             {@const [port, watts] = transfer.heat}
-            <span>释放热量 {rateMagnitude(port, watts ?? NaN, timeScale)}</span>
-            <FlowRef flow={port} size={18} />
+            <span>释放热量 {rateMagnitude(port.flow, watts ?? NaN, timeScale)}</span>
+            {@render endpoint(port)}
           {/if}
         </div>
       {/each}

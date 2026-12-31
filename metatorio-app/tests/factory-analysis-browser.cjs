@@ -88,7 +88,7 @@ withBrowser({
         window.moveSibling = insert => {
           // Undo restores another factory before the selected owner, redo
           // removes it again. The selected solve generation is unchanged.
-          if (insert) project.scopes.unshift({ ...structuredClone(factory), id:{factory:9}, name:'另一个工厂',
+          if (insert) project.scopes.unshift({ ...structuredClone(factory), id:9, name:'另一个工厂',
             mechanics:[], targets:[], external_inputs:[], target_expressions:[],
             budgets:[{metric:'cost',min:null,max:90,penalty:null}] });
           else project.scopes.shift();
@@ -109,7 +109,7 @@ withBrowser({
         return committed();
       }
       if (cmd === 'dispatch' && args.message.action.action?.['set-budgets']) {
-        if (args.message.scope !== 'edit' || args.message.action.target.factory !== factory.id.factory)
+        if (args.message.scope !== 'edit' || args.message.action.target !== factory.id)
           throw Error('budget edit targeted a different owner');
         const request = structuredClone(args.message.action.action['set-budgets']);
         window.budgetWrites.push(request);
@@ -295,7 +295,7 @@ withBrowser({
     await button('确认应用并重算').click();
     await dialog.waitFor({state:'detached'});
     const calls=await page.evaluate(() => window.analysisCalls);
-    assert.deepEqual(calls.find(c=>c.cmd==='analyze_factory').args.request.scope,{factory:2});
+    assert.deepEqual(calls.find(c=>c.cmd==='analyze_factory').args.request.scope,2);
     const runs=calls.filter(c=>c.cmd==='analyze_factory');
     assert.equal(runs.find(c=>c.args.request.query==='recipe-quotes').args.request.candidates,false);
     assert.equal(runs.at(-2).args.request.query.frontier.budgets[0].max,600);
@@ -309,7 +309,7 @@ withBrowser({
     await dialog.getByText(/已验证/).waitFor();
     await dialog.locator('.settings > summary').click();
     const metric={version:1,id:'demo:load',label:'冶炼负载',unit:'点',assumptions:['按平均设备数计算'],
-      terms:[{location:null,measure:{machine:{id:'assembler',quality:'normal'}},factor:2.5}]};
+      terms:[{location:{kind:'space'},measure:{machine:{id:'assembler',quality:'normal'}},factor:2.5}]};
     const upload=definition => dialog.locator('input[type=file]').setInputFiles({
       name:'metric.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(definition))});
     const damaged = Buffer.from(JSON.stringify({...metric, assumptions:['bad encoding']}));
@@ -320,8 +320,6 @@ withBrowser({
     assert.equal(await dialog.getByText(/demo:load/).count(),0);
     await upload({...metric,version:2});
     await dialog.getByText(/不支持的版本/).waitFor();
-    await upload({...metric,terms:[{...metric.terms[0], location:{kind:'space'}}]});
-    await dialog.getByText(/普通工厂的指标不能指定地点/).waitFor();
     await page.evaluate(() => window.holdImport=true);
     await upload(metric);
     await page.waitForFunction(() => !!window.resumeImport);
@@ -334,7 +332,7 @@ withBrowser({
     assert.equal(await dialog.getByText('按平均设备数计算').count(),0);
     await upload(metric);
     await dialog.getByText('按平均设备数计算').waitFor();
-    assert.match(await dialog.getByLabel('冶炼负载 计算项').inputValue(),/2.5.*设备台数/);
+    assert.match(await dialog.getByLabel('冶炼负载 计算项').inputValue(),/2.5.*太空.*设备台数/);
     assert.deepEqual(JSON.parse(await dialog.getByLabel('纵轴指标').inputValue()),{linear:metric});
     assert.match(await dialog.getByLabel('纵轴指标').locator('option:checked').innerText(), /冶炼负载.*demo:load/);
     await upload({...metric,unit:'冲突'});
@@ -354,7 +352,7 @@ withBrowser({
         window.moveSibling(insert);
         await runtime.refresh();
         await new Promise(requestAnimationFrame);
-        return [runtime.selectedTarget.factory, runtime.selectedProject.scopes.length];
+        return [runtime.selectedTarget, runtime.selectedProject.scopes.length];
       }, insert);
       assert.deepEqual(selected,[2,insert ? 2 : 1]);
       assert.equal(await dialog.getByLabel('上限',{exact:true}).last().inputValue(),'750');

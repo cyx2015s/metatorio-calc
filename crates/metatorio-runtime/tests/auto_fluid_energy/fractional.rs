@@ -1,6 +1,7 @@
 //! Independent feasibility oracles for sub-degree grades. The gross
 //! catalyst ports and the paid objective are checked separately.
 use super::*;
+use metatorio_runtime::ProductionEntry;
 
 fn cycle(returned: f64) -> Value {
     json!({
@@ -83,7 +84,12 @@ fn an_impossible_catalog_inlet_invalidates_the_operation_not_just_the_fluid_leg(
             .is_err()
     );
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-    assert!(!candidates.contains(&press()));
+    assert!(
+        !candidates
+            .iter()
+            .filter_map(|m| m.activity())
+            .any(|m| m == &press())
+    );
 }
 
 #[test]
@@ -97,15 +103,13 @@ fn below_default_is_diagnosed_even_on_imported_and_signed_ports() {
     ] {
         let mut rt = install(&d, p);
         let before = rt.state().read_snapshot();
-        for (scope, location) in [
-            (AnalysisScope::Factory(F), None),
-            (AnalysisScope::Universe(U), Some(Location::planet("nauvis"))),
-        ] {
+        for (scope, location) in [(F, None), (U, Some(Location::planet("nauvis")))] {
             let issue = Diagnostic::from(rt.auto_plan(P, scope).unwrap_err());
             assert_eq!(issue.code, "invalid-flow", "{issue:?}");
             assert_eq!(
                 issue.flows,
                 [analysis::Resource {
+                    dimensions: Default::default(),
                     location,
                     flow: invalid.clone()
                 }]
@@ -139,10 +143,10 @@ fn explicit_burn_grade_and_automatic_interval_have_distinct_feasible_supplies() 
         .next()
         .unwrap()
         .mechanics
-        .push(MechanicEntry {
+        .push(ProductionEntry {
             id: MechanicId(70),
             enabled: true,
-            mechanic: setup(Some(at(35.))),
+            mechanic: setup(Some(at(35.))).into(),
         });
     let mut rt = install(&d, p);
     assert!(matches!(
@@ -152,7 +156,7 @@ fn explicit_burn_grade_and_automatic_interval_have_distinct_feasible_supplies() 
     let edit = |t| {
         AppMessage::edit(
             P,
-            AnalysisScope::Factory(F),
+            F,
             ScopeAction::Mechanic {
                 mechanic: MechanicId(70),
                 action: MechanicAction::SetTemperature(TemperatureEdit::Fuel(Some(at(t)))),

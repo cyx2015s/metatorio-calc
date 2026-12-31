@@ -6,7 +6,7 @@ mod heap;
 pub mod support;
 
 use fixture::plating;
-use metatorio_core::{DualVar, IdWithQuality, Location, ProcessKey, ProcessMechanic};
+use metatorio_core::{DualVar, IdWithQuality, Location, ProcessKey, ProcessMechanic, Resource};
 use metatorio_runtime::{
     AppMessage, DocumentUpdate, EditGuard, MechanicAction, MechanicKind, NewMechanic,
     SelectionEdit, analysis::AnalysisScope, editor::EditorDocument,
@@ -25,7 +25,7 @@ fn project(racks: u16) -> metatorio_runtime::document::ProjectDocument {
             "provider": plating::ID, "revision": plating::REVISION,
             "facets": {"current": "4", "rack": (racks - 1).to_string()}
         }]},
-        "scopes": [{"factory":{"id": 2, "settings": {"planet": "nauvis"}}}, {"universe":{"id": 3}}]
+        "scopes": [{"id": 2, "settings": {"planet": "nauvis"}}, {"id": 3}]
     }))
     .unwrap()
 }
@@ -70,9 +70,9 @@ async fn add_and_preview_rated(
     host: &Arc<dyn Host>,
     guard: EditGuard,
     target: AnalysisScope,
+    location: Option<Location>,
     preset: NewMechanic,
 ) -> Result<ProcessMechanic, String> {
-    let location = matches!(target, AnalysisScope::Universe(_)).then(|| Location::planet("nauvis"));
     let message = AppMessage::Edit {
         project: guard.project,
         target,
@@ -122,11 +122,9 @@ async fn add_and_preview_rated(
     .await?;
     assert_eq!(preview.site.planet.as_deref(), Some("nauvis"));
     assert_eq!(preview.machine, focus.machine);
-    assert!(preview.net.contains(&(DualVar::item("plated".into()), 1.)));
-    assert_eq!(
-        preview.returns,
-        [(DualVar::item("hanger".into()), -2.25, 2.25)]
-    );
+    let item = |name: &str| Resource::new(Location::planet("nauvis"), DualVar::item(name.into()));
+    assert!(preview.net.contains(&(item("plated"), 1.)));
+    assert_eq!(preview.returns, [(item("hanger"), -2.25, 2.25)]);
     Ok(focus)
 }
 
@@ -139,7 +137,7 @@ async fn the_game_contract_and_desktop_page_the_same_gross_returns() -> Result<(
     let target = document.projects[0]
         .scopes
         .iter()
-        .find(|s| s.id.universe().is_some())
+        .find(|s| s.default_location.is_none())
         .unwrap()
         .id;
     let file = metatorio_runtime::AppDocument::from_projects(vec![project(65)]);
@@ -155,17 +153,17 @@ async fn the_game_contract_and_desktop_page_the_same_gross_returns() -> Result<(
         },
         &json!({"scope": target}).to_string(),
     )?;
-    let flow = DualVar::item("hanger".into());
+    let resource = Resource::from(DualVar::item("hanger".into()));
     let mut offset = 0;
     // Every current and rack requires and returns the hanger. Its zero
     // net balance should not hide it in an independent game workspace.
     while offset < 455 {
-        let request = json!({"flow": flow, "search":"hanger", "offset":offset});
+        let request = json!({"resource":resource, "search":"hanger", "offset":offset});
         let reply = session.run(Some("recommend"), None, &request.to_string())?;
         let page = app::suggest_page(
             state,
             pin.clone(),
-            flow.clone(),
+            resource.clone(),
             None,
             "hanger".into(),
             offset,
@@ -195,14 +193,21 @@ async fn the_game_contract_and_desktop_page_the_same_gross_returns() -> Result<(
         }
     }
     assert_eq!(offset, 455);
-    let request = json!({"flow":flow,"search":"hanger 64","offset":3});
+    let request = json!({"resource":resource,"search":"hanger 64","offset":3});
     let tail = session.run(Some("recommend"), None, &request.to_string())?;
     let entries = tail.result["result"]["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 4);
     assert_eq!(entries[0]["ordinal"], 3 * 65 + 64);
     let preset = serde_json::from_value(entries[0]["suggestion"]["preset"].clone())
         .map_err(|error| error.to_string())?;
-    add_and_preview_rated(&host, guard, target, preset).await?;
+    add_and_preview_rated(
+        &host,
+        guard,
+        target,
+        Some(Location::planet("nauvis")),
+        preset,
+    )
+    .await?;
     Ok(())
 }
 
@@ -273,10 +278,10 @@ async fn saved_rack_and_paged_offer_address_the_same_installed_point() -> Result
     let target = project
         .scopes
         .iter()
-        .find(|s| s.id.factory().is_some())
+        .find(|s| s.default_location == Some(Location::planet("nauvis")))
         .unwrap()
         .id;
-    let focus = add_and_preview_rated(&host, guard, target, offer.suggestion.preset).await?;
+    let focus = add_and_preview_rated(&host, guard, target, None, offer.suggestion.preset).await?;
     let reopened = app::process_page(
         state,
         pin.clone(),

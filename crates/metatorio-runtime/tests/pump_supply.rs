@@ -11,10 +11,10 @@ mod sparse;
 use metatorio_runtime::SelectionEdit;
 use planner::PlanMode;
 
-use metatorio_core::{DualVar, LocalActivity, LocalLocatedMechanic, LocatedMechanic, Location};
+use metatorio_core::{DualVar, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    analysis::{AnalysisScope, Budget, Indicator},
+    analysis::{Budget, Indicator},
     *,
 };
 use order::{F, P, U};
@@ -81,37 +81,14 @@ fn fixed(rt: &mut Runtime) -> (SolveStatus, SolveStatus) {
 }
 
 fn paid((f, u): (SolveStatus, SolveStatus)) {
-    let SolveStatus::Solved { cost, flows, .. } = f else {
-        panic!("{f:?}")
-    };
-    let SolveStatus::Solved {
-        cost: other,
-        flows: remote,
-        ..
-    } = u
-    else {
-        panic!("{u:?}")
-    };
-    // 4 tiles + 0.0003 * 50,000 W (no implicit drain).
-    for c in [cost, other] {
-        assert!((c - 19.).abs() < 1e-8, "{c}");
-    }
-    let here = Location::planet("nauvis");
-    for load in [
-        flows
-            .iter()
-            .find(|f| f.resource.is_balance(&DualVar::electricity()))
-            .unwrap()
-            .amount,
-        remote
-            .iter()
-            .find(|f| {
-                f.resource.location.as_ref() == Some(&here)
-                    && f.resource.flow == DualVar::electricity()
-            })
-            .unwrap()
-            .amount,
-    ] {
+    let grid = metatorio_core::Resource::new(Location::planet("nauvis"), DualVar::electricity());
+    for status in [f, u] {
+        let SolveStatus::Solved { cost, flows, .. } = status else {
+            panic!("{status:?}")
+        };
+        // 4 tiles + 0.0003 * 50,000 W (no implicit drain).
+        assert!((cost - 19.).abs() < 1e-8, "{cost}");
+        let load = flows.iter().find(|f| f.resource == grid).unwrap().amount;
         assert!((load + 50_000.).abs() < 1e-7, "{load}");
     }
 }
@@ -135,6 +112,94 @@ fn the_grid_is_required_and_charged_after_writeback_in_both_scopes() {
         paid((f.status, u.status));
         paid(fixed(&mut rt));
     }
+}
+
+#[test]
+fn moving_a_planned_pump_rebinds_only_relative_orders_and_natural_sources() {
+    let mut dump = data();
+    dump["planet"]["colony"] = dump["planet"]["nauvis"].clone();
+    dump["planet"]["nauvis"]["map_gen_settings"]["autoplace_controls"] = json!({"ore":{}});
+    dump["item"] = json!({"ore":{"stack_size":10}});
+    dump["resource"] = json!({"deposit":{"autoplace":{"control":"ore"},"minable":{"mining_time":1,"result":"ore"}}});
+    let deposit = DualVar::entity("deposit".into());
+    let here = Location::planet("nauvis");
+    let mut project = pump_order(true, None);
+    for table in project.factories_mut() {
+        table.mechanics.clear();
+        table.settings.planet = Some("nauvis".into());
+        // Both planets have water. Only the original site has a free deposit.
+        // Give it the same relative or fixed placement as the water order.
+        let mut key = table.targets[0].flow.clone();
+        key.flow = deposit.clone();
+        table.targets.push(FlowTarget {
+            id: TargetId(10),
+            flow: key,
+            amount: 1.,
+        });
+    }
+    let mut rt = order::install(&dump, project);
+    for (scope, authored) in [(F, None), (U, Some(&here))] {
+        rt.auto_plan(P, scope).unwrap();
+        assert_eq!(
+            rt.state().read_scope(P, scope).unwrap().row(0).location,
+            authored
+        );
+    }
+    paid(fixed(&mut rt));
+    let pending = rt
+        .analysis_snapshot(P, F)
+        .unwrap()
+        .prepare_auto_plan(|_| {})
+        .unwrap();
+    for scope in [F, U] {
+        rt.dispatch(AppMessage::edit(
+            P,
+            scope,
+            ScopeAction::Context(FactoryContextAction::SetPlanet {
+                planet: Some("colony".into()),
+            }),
+        ))
+        .unwrap();
+    }
+    let moved = rt.state().read_snapshot();
+    assert!(pending.publish(&mut rt).is_err());
+    assert!(moved.is_current(rt.state()));
+    let (relative, fixed_site) = fixed(&mut rt);
+    assert!(matches!(
+        relative,
+        SolveStatus::NotSolved {
+            reason: solve::FailureReason::Infeasible,
+            ..
+        }
+    ));
+    assert!(matches!(fixed_site, SolveStatus::Solved { cost, .. } if (cost - 19.).abs() < 1e-8));
+
+    rt.dispatch(AppMessage::edit(
+        P,
+        F,
+        ScopeAction::ExternalInput(ExternalInputAction::add(deposit, 4.)),
+    ))
+    .unwrap();
+    let result = rt.solve(P, F).unwrap();
+    let SolveStatus::Solved {
+        cost,
+        ref mechanics,
+        ..
+    } = result.status
+    else {
+        panic!("{result:?}")
+    };
+    assert!((cost - 23.).abs() < 1e-8);
+    let colony = Some(Location::planet("colony"));
+    assert_eq!(mechanics[0].location, colony);
+    assert!(
+        result
+            .report
+            .supplies
+            .iter()
+            .all(|p| p.resource.location == colony)
+    );
+    assert_eq!(result.report.supplies.len(), 2);
 }
 
 #[test]
@@ -177,7 +242,7 @@ fn unsupported_energy_is_explained_and_cannot_take_the_only_machine_slot() {
             );
         }
         paid(fixed(&mut rt));
-        for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+        for scope in [F, U] {
             let rows = rt.state().read_scope(P, scope).unwrap();
             assert_eq!(rows.len(), 1);
             assert_eq!(
@@ -294,7 +359,7 @@ fn a_replacement_intake_keeps_its_own_key_through_edits_and_both_planners() {
     assert!(rt.solve(P, F).is_err());
     assert!(rt.auto_plan(P, U).is_err());
     let assert_choices = |rt: &Runtime| {
-        for scope in [F.into(), U.into()] {
+        for scope in [F, U] {
             let rows = rt.state().read_scope(P, scope).unwrap();
             assert_eq!(rows.len(), 1);
             let local = rows.row(0).local().unwrap();
@@ -302,8 +367,8 @@ fn a_replacement_intake_keeps_its_own_key_through_edits_and_both_planners() {
             assert_eq!(local.machine.unwrap().id, "pump");
         }
     };
-    for (scope, mechanic) in [(F.into(), MechanicId(6)), (U.into(), MechanicId(7))] {
-        let scope: analysis::AnalysisScope = scope;
+    for (scope, mechanic) in [(F, MechanicId(6)), (U, MechanicId(7))] {
+        let scope: FactoryId = scope;
         rt.dispatch(AppMessage::edit(
             P,
             scope,

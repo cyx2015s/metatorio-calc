@@ -7,43 +7,58 @@ use crate::flow::FlowView;
 use crate::solve::rockets::freight_capacity;
 use crate::solve::stocks::Lookup;
 use crate::universe::cargo::{CargoRoutes, LinkId, Parcel};
+#[cfg(test)]
 use metatorio_core::DualVar;
 use metatorio_core::dual_var::role as port;
 #[cfg(test)]
-use metatorio_core::{IdWithQuality, LocatedDualVar, OrbitalLink};
+use metatorio_core::{IdWithQuality, OrbitalLink, Resource};
 use metatorio_core::{Location, OrbitalCargoMechanic, Transport};
 use metatorio_solver::AIndexMap;
 
-/// Preserve master trigger order. Local and transport pricing borrow one
-/// partition of the exact same dual vector. Only AFTER pricing routes may
-/// a site take its prices and fold in its own activity meters.
-pub(super) struct Prices<'a, K, B> {
-    book: &'a B,
-    ordered: &'a AIndexMap<K, f64>,
-    sites: std::collections::HashMap<&'a Location, AIndexMap<DualVar, f64>>,
+use super::pricing::{Bids, PortPrice};
+
+/// The sparse price surface is shared by all local and orbital families.
+/// Extension axes are independently priced against full Stock keys. They
+/// cannot be used as bids on otherwise identical unqualified resources.
+#[derive(Default)]
+pub(super) struct Prices<'a> {
+    sites: AIndexMap<Option<&'a Location>, Bids>,
 }
-impl<'a, K, B: Lookup<K>> Prices<'a, K, B> {
-    pub fn new(book: &'a B, ordered: &'a AIndexMap<K, f64>) -> Self {
-        let mut prices = Self {
-            book,
-            ordered,
-            sites: Default::default(),
-        };
-        for (k, &v) in ordered {
-            if v != 0. {
-                let k = book.read(k);
-                let site = k.location.expect("located master");
-                prices
-                    .sites
-                    .entry(site)
-                    .or_default()
-                    .insert(k.flow.clone(), v);
+
+impl<'a> Prices<'a> {
+    pub fn new<K>(book: &'a impl Lookup<K>, ordered: &'a AIndexMap<K, f64>) -> Self {
+        let mut all = Self::default();
+        for (k, &p) in ordered {
+            if p == 0. {
+                continue;
+            }
+            let port = book.read(k);
+            if port.dimensions.is_empty() {
+                all.at(port.location)
+                    .insert(port.flow.clone(), PortPrice::balance(p));
             }
         }
-        prices
+        all
     }
-    pub fn take(&mut self, site: &Location) -> AIndexMap<DualVar, f64> {
-        self.sites.remove(site).unwrap_or_default()
+    pub fn at(&mut self, site: Option<&'a Location>) -> &mut Bids {
+        self.sites.entry(site).or_default()
+    }
+    pub fn take(&mut self, site: Option<&'a Location>) -> Bids {
+        self.sites.swap_remove(&site).unwrap_or_default()
+    }
+    fn ports(&self) -> impl Iterator<Item = (crate::solve::stocks::Port<'_>, PortPrice)> {
+        self.sites.iter().flat_map(|(&location, prices)| {
+            prices.iter().map(move |(flow, &price)| {
+                (
+                    crate::solve::stocks::Port {
+                        location,
+                        flow,
+                        dimensions: metatorio_core::dimensions::Dimensions::empty(),
+                    },
+                    price,
+                )
+            })
+        })
     }
 }
 
@@ -51,8 +66,8 @@ impl<'a, K, B: Lookup<K>> Prices<'a, K, B> {
 /// without a second structural comparison of sites, names or grade data.
 #[derive(Default)]
 struct Rates {
-    material: AIndexMap<Parcel, (usize, f64)>,
-    lift: AIndexMap<Option<u64>, (usize, f64)>,
+    material: AIndexMap<Parcel, (usize, PortPrice)>,
+    lift: AIndexMap<Option<u64>, (usize, PortPrice)>,
 }
 
 impl CargoRoutes {
@@ -77,7 +92,12 @@ impl CargoRoutes {
         supplies: bool,
         mut offer: impl FnMut(LinkId, Parcel, Transport) -> Result<(), String>,
     ) -> Result<(), String> {
-        let site = trigger.location().expect("located trigger");
+        let Some(site) = trigger
+            .location()
+            .filter(|_| trigger.dimensions().is_empty())
+        else {
+            return Ok(());
+        };
         if let Some(material) = trigger.flow().item_id() {
             if let Some(item) = self.parcel(material) {
                 for lane in self.incident(site) {
@@ -127,21 +147,22 @@ impl CargoRoutes {
         Ok(())
     }
 
-    pub(super) fn price_candidates<K>(
+    pub(super) fn price_candidates(
         &self,
-        duals: &Prices<'_, K, impl Lookup<K>>,
+        duals: &Prices<'_>,
         objective: super::limits::Objective,
     ) -> Result<Vec<(OrbitalCargoMechanic, f64)>, String> {
         if self.is_empty() {
             return Ok(Vec::new());
         }
         let mut rates = AIndexMap::<&Location, Rates>::default();
-        for (n, (key, &price)) in duals.ordered.iter().enumerate() {
-            if price == 0. {
+        for (n, (key, price)) in duals.ports().enumerate() {
+            if price == PortPrice::default() {
                 continue;
             }
-            let key = duals.book.read(key);
-            let site = key.location.expect("located master");
+            let Some(site) = key.location else {
+                continue;
+            };
             let flow = key.flow;
             if let Some(item) = flow.item_id() {
                 if let Some(item) = self.parcel(item) {
@@ -194,7 +215,7 @@ impl CargoRoutes {
                 let Some(&(index, price)) = price else {
                     continue;
                 };
-                let value = price * coefficient;
+                let value = price.at(coefficient) * coefficient;
                 if value > 0. && owner.take().is_some_and(|k| k != index) {
                     return Ok(None);
                 }
@@ -234,17 +255,22 @@ impl CargoRoutes {
                 }
             }
         } else {
-            for (n, (trigger, &pi)) in duals.ordered.iter().enumerate() {
+            for (n, (trigger, price)) in duals.ports().enumerate() {
                 metatorio_tasks::check_cancelled()?;
-                if pi == 0. {
-                    continue;
-                }
-                self.visit_direction(&duals.book.read(trigger), pi > 0., |lane, item, route| {
+                let mut bid = |lane, item, route| {
                     if let Some(rc) = quote(Some(n), lane, item, route)? {
                         winners.push((self.manifest(lane, route, item), rc));
                     }
                     Ok(())
-                })?;
+                };
+                // Either, neither or both signs may pay even if the
+                // inventory itself has no nonzero shadow price.
+                if price.input < 0. {
+                    self.visit_direction(&trigger, false, &mut bid)?;
+                }
+                if price.output > 0. {
+                    self.visit_direction(&trigger, true, bid)?;
+                }
             }
         }
         Ok(winners)
@@ -268,7 +294,7 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
     };
     let planets = [Location::planet("a"), Location::planet("b")];
     let qualities = ["normal".to_owned(), "rare".to_owned()];
-    let lifts = crate::solve::rockets::Lifts::compile(&store, &crate::UniverseFrame::default());
+    let lifts = crate::solve::rockets::Lifts::compile(&store, &crate::FactoryFrame::default());
     let mut pool = CargoRoutes::new(
         &store,
         planets.iter().cloned().map(OrbitalLink::shared).collect(),
@@ -292,11 +318,11 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
 
     let sample = || DualVar::item(IdWithQuality::new("sample", "normal"));
     let rows = [
-        LocatedDualVar::new(Location::space(), sample()),
-        LocatedDualVar::new(planets[0].clone(), sample()),
-        LocatedDualVar::new(planets[1].clone(), sample()),
-        LocatedDualVar::new(planets[0].clone(), DualVar::rocket_weight()),
-        LocatedDualVar::new(planets[1].clone(), DualVar::rocket_weight()),
+        Resource::new(Location::space(), sample()),
+        Resource::new(planets[0].clone(), sample()),
+        Resource::new(planets[1].clone(), sample()),
+        Resource::new(planets[0].clone(), DualVar::rocket_weight()),
+        Resource::new(planets[1].clone(), DualVar::rocket_weight()),
     ];
     // 3^5 assignments. Missing rows (including every rare item) have zero dual.
     check_sparse_prices(&pool, &columns, &rows);
@@ -314,7 +340,7 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
         data["item"][format!("part-{i}")] = serde_json::json!({"weight":1000,"stack_size":1});
     }
     let store = PrototypeStore::load(&data).unwrap();
-    let lifts = crate::solve::rockets::Lifts::compile(&store, &crate::UniverseFrame::default());
+    let lifts = crate::solve::rockets::Lifts::compile(&store, &crate::FactoryFrame::default());
     let site = Location::planet("test");
     let mut pool = CargoRoutes::new(
         &store,
@@ -335,7 +361,7 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
     while seen < 4 * count - 1 {
         let batch = pool
             .price_candidates(
-                &Prices::new(&(), &AIndexMap::<LocatedDualVar, f64>::default()),
+                &Prices::new(&(), &AIndexMap::<Resource, f64>::default()),
                 objective,
             )
             .unwrap();
@@ -350,7 +376,7 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
     assert!(pool.at(&site).next().is_none());
     assert!(
         pool.price_candidates(
-            &Prices::new(&(), &AIndexMap::<LocatedDualVar, f64>::default()),
+            &Prices::new(&(), &AIndexMap::<Resource, f64>::default()),
             objective
         )
         .unwrap()
@@ -386,7 +412,7 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
     let a = Location::planet("a");
     let b = Location::planet("b");
     let qualities = ["normal".to_owned(), "rare".to_owned()];
-    let lifts = crate::solve::rockets::Lifts::compile(&store, &crate::UniverseFrame::default());
+    let lifts = crate::solve::rockets::Lifts::compile(&store, &crate::FactoryFrame::default());
     let mut pool = CargoRoutes::new(
         &store,
         vec![
@@ -405,7 +431,7 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
     // debit on cargo beyond every installed class and a class boundary.
     let mut columns = Vec::new();
     for planet in [&a, &b] {
-        let key = |flow| LocatedDualVar::new(planet.clone(), flow);
+        let key = |flow| Resource::new(planet.clone(), flow);
         for (name, weight, class) in [
             ("light", 1000., Some(1000.)),
             ("heavy", 1250., Some(2500.)),
@@ -437,7 +463,7 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
     }
 
     // Neither the public capacity nor any item needs a nonzero dual.
-    let big_a = LocatedDualVar::new(a.clone(), freight(2500.));
+    let big_a = Resource::new(a.clone(), freight(2500.));
     let prices = [(big_a.clone(), -0.005)].into_iter().collect();
     for phase_one in [true, false] {
         let winners = pool
@@ -453,11 +479,11 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
     // cancellation, both weight coordinates and the other planet.
     let rows = [
         big_a,
-        LocatedDualVar::new(a.clone(), freight(1000.)),
-        LocatedDualVar::new(b, freight(2500.)),
-        LocatedDualVar::new(a.clone(), DualVar::rocket_weight()),
-        LocatedDualVar::new(a, DualVar::item(heavy.clone())),
-        LocatedDualVar::new(Location::space(), DualVar::item(heavy)),
+        Resource::new(a.clone(), freight(1000.)),
+        Resource::new(b, freight(2500.)),
+        Resource::new(a.clone(), DualVar::rocket_weight()),
+        Resource::new(a, DualVar::item(heavy.clone())),
+        Resource::new(Location::space(), DualVar::item(heavy)),
     ];
     check_sparse_prices(&pool, &columns, &rows);
 }
@@ -467,10 +493,10 @@ fn check_sparse_prices(
     pool: &CargoRoutes,
     columns: &[(
         OrbitalCargoMechanic,
-        metatorio_solver::Sparse<LocatedDualVar>,
+        metatorio_solver::Sparse<Resource>,
         f64,
     )],
-    rows: &[LocatedDualVar],
+    rows: &[Resource],
 ) {
     for mut sample in 0..3usize.pow(rows.len() as u32) {
         let mut duals = AIndexMap::default();

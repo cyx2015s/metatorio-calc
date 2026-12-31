@@ -5,13 +5,13 @@
   import { dndzone } from 'svelte-dnd-action';
   import { dragOrigin } from './drag';
   import { runtime, type EditGuard } from '$lib/runtime/store.svelte';
-  import { scopeResource } from '$lib/runtime/scope';
-  import type { FlowTarget, TargetExpression, DualVar, Location, ScopeAction } from '$lib/runtime/types';
+  import { resourceOf } from '$lib/flow-key';
+  import type { FlowTarget, TargetExpression, Resource, ScopeAction } from '$lib/runtime/types';
   import type { PlanningInputs } from '$lib/planning-inputs.svelte';
   import { underflowed } from './input';
   import FlowRef from './FlowRef.svelte';
   import FlowRangeEditor from './FlowRangeEditor.svelte';
-  import LocationPicker from './LocationPicker.svelte';
+  import ResourceSite from './ResourceSite.svelte';
   import type { FlowSelection } from '$lib/mechanics/flow-selection';
   let {
     inputs, targets, expressions, selectFlow, onSuggest, onAddTarget,
@@ -23,7 +23,7 @@
     targetsOpen?: boolean;
     onAddTarget: () => void;
     selectFlow: (request: FlowSelection) => void;
-    onSuggest?: (flow: DualVar, location?: Location) => void;
+    onSuggest?: (resource: Resource) => void;
   } = $props();
   const scope = $derived(inputs.scope);
   const key = $props.id();
@@ -41,15 +41,15 @@
     const destination = scope;
     return () => runtime.productionTable(destination);
   }
-  function editTerm(expression: number, term: TargetExpression['terms'][number], next?: DualVar,
-      expected = runtime.captureEdit(scope.project), location = term.location) {
-    const { scope: owner, writeTarget } = inputs;
+  function editTerm(expression: number, term: TargetExpression['terms'][number], next?: Resource,
+      expected = runtime.captureEdit(scope.project)) {
+    const { writeTarget } = inputs;
     const id = term.id;
-    const apply = (flow: DualVar) => writeTarget({
-      'target-expression': {'set-term-flow': {expression, term: id, resource: scopeResource(owner, flow, location)}},
+    const apply = (resource: Resource) => writeTarget({
+      'target-expression': {'set-term-flow': {expression, term: id, resource}},
     }, expected);
     if (next) return apply(next);
-    selectFlow({title: '更改目标表达式的流', initialFlow: term.flow, onSelectFlow: apply});
+    selectFlow({title: '更改目标表达式的流', initialFlow: term.flow, onSelectFlow: flow => apply(resourceOf({...term, flow}))});
   }
   function addTerm(expression: number) {
     const { scope: owner, writeTarget } = inputs;
@@ -57,7 +57,7 @@
     selectFlow({
       title: '添加目标表达式项',
       onSelectFlow: flow => writeTarget({
-        'target-expression': {'add-term': {expression, resource: scopeResource(owner, flow, location), coefficient: 1}},
+        'target-expression': {'add-term': {expression, resource: resourceOf({flow, location}), coefficient: 1}},
       }, expected),
     });
   }
@@ -105,9 +105,9 @@
       })}>
       {#each rows as target (target.id)}
         <div class="row-item target-row">
-          {#if target.location}<LocationPicker project={scope.project} value={target.location} label="目标地点" onChange={(location, expected)=>inputs.setTargetFlow(target.id,target.flow,expected,location)} />{/if}
-          <FlowRef flow={target.flow} title={onSuggest ? "左键更改流 · 右键查看建议" : "左键更改流"} grow showQualifiers={false} showBadge={!(typeof target.flow==='object' && 'Fluid' in target.flow)} size={26} onClick={()=>inputs.editTarget(target)} onContextMenu={onSuggest ? ()=>onSuggest?.(target.flow,target.location) : undefined} />
-          <FlowRangeEditor {inputs} flow={target.flow} onChange={(flow, expected)=>inputs.setTargetFlow(target.id,flow,expected,target.location)} />
+          <ResourceSite project={scope.project} row={target} label="目标地点" onChange={(resource, expected)=>inputs.setTargetFlow(target.id,resource,expected)} />
+          <FlowRef flow={target.flow} title={onSuggest ? "左键更改流 · 右键查看建议" : "左键更改流"} grow showQualifiers={false} showBadge={!(typeof target.flow==='object' && 'Fluid' in target.flow)} size={26} onClick={()=>inputs.editTarget(target)} onContextMenu={onSuggest ? ()=>onSuggest?.(resourceOf(target)) : undefined} />
+          <FlowRangeEditor {inputs} flow={target.flow} onChange={(flow, expected)=>inputs.setTargetFlow(target.id,resourceOf({...target,flow}),expected)} />
           <span class="target-value">
             <TargetAmount {target} {inputs} />
             <button class="icon-btn danger" aria-label="移除目标" title="移除目标" onclick={()=>inputs.writeTarget({target:{remove:{target:target.id}}})}>×</button>
@@ -157,9 +157,9 @@
           })}>
         {#each expression.terms as term (term.id)}
           <div class="row-item expr-term">
-            {#if term.location}<LocationPicker project={scope.project} value={term.location} label="表达式项地点" onChange={(location, expected)=>editTerm(expression.id,term,term.flow,expected,location)} />{/if}
+            <ResourceSite project={scope.project} row={term} label="表达式项地点" onChange={(resource, expected)=>editTerm(expression.id,term,resource,expected)} />
             <FlowRef flow={term.flow} grow size={20} hint="点击更改表达式流" onClick={()=>editTerm(expression.id,term)} />
-            <FlowRangeEditor {inputs} flow={term.flow} onChange={(flow, expected)=>editTerm(expression.id,term,flow,expected)} />
+            <FlowRangeEditor {inputs} flow={term.flow} onChange={(flow, expected)=>editTerm(expression.id,term,resourceOf({...term,flow}),expected)} />
             <input class="num" type="number" aria-label="表达式系数"
               use:inputs.numeric={{ value: term.coefficient, write: (input, expected) => setNumber(input, expected, coefficient => ({
                 'target-expression': {'set-term-coefficient': {expression: expression.id, term: term.id, coefficient}},

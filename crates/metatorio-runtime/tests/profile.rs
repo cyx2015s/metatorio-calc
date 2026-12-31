@@ -14,15 +14,12 @@ use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::analysis::{
     AnalysisQuery, Budget, Indicator, LinearIndicator, LinearTerm, Measure,
 };
-use metatorio_runtime::{
-    analysis::AnalysisScope::{self, Factory, Universe},
-    *,
-};
+use metatorio_runtime::*;
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 const F_ROW: MechanicId = MechanicId(4);
 const U_ROW: MechanicId = MechanicId(5);
 
@@ -85,13 +82,10 @@ fn factory(action: ScopeAction) -> AppMessage {
 fn universe(action: ScopeAction) -> AppMessage {
     AppMessage::edit(P, U, action)
 }
-fn row_id(scope: AnalysisScope) -> MechanicId {
-    match scope {
-        Factory(_) => F_ROW,
-        Universe(_) => U_ROW,
-    }
+fn row_id(scope: FactoryId) -> MechanicId {
+    if scope == F { F_ROW } else { U_ROW }
 }
-fn edit(scope: AnalysisScope, action: MechanicAction) -> AppMessage {
+fn edit(scope: FactoryId, action: MechanicAction) -> AppMessage {
     AppMessage::edit(
         P,
         scope,
@@ -102,7 +96,7 @@ fn edit(scope: AnalysisScope, action: MechanicAction) -> AppMessage {
     )
 }
 #[cfg(feature = "highs")]
-fn enable(scope: AnalysisScope) -> AppMessage {
+fn enable(scope: FactoryId) -> AppMessage {
     AppMessage::edit(
         P,
         scope,
@@ -172,7 +166,7 @@ fn enabled_conflicts_fail_before_planning_and_are_repairable_in_sync() {
             MechanicListAction::Clone { mechanic: U_ROW },
         ))));
         assert_eq!(rt.state().checkpoint(), before);
-        for (scope, id) in [(Factory(F), F_ROW), (Universe(U), U_ROW)] {
+        for (scope, id) in [(F, F_ROW), (U, U_ROW)] {
             let review = rt
                 .machine_review_snapshot(P, scope)
                 .unwrap()
@@ -266,7 +260,7 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
         );
     }
     let before = rt.state().checkpoint();
-    for scope in [Factory(F), Universe(U)] {
+    for scope in [F, U] {
         rejected(rt.dispatch(edit(
             scope,
             MechanicAction::Select(SelectionEdit::Recipe("basic".into())),
@@ -278,41 +272,27 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
     }
     let obsolete = runtime("basic", "oil-refinery", true, false);
     let saved = obsolete.state().read_project(P).unwrap();
-    let old = saved
-        .scope(Factory(F))
-        .unwrap()
-        .factory_entry(0)
-        .unwrap()
-        .mechanic;
-    let located = saved
-        .scope(Universe(U))
-        .unwrap()
-        .universe_entry(0)
-        .unwrap()
-        .mechanic;
+    let old = saved.scope(F).unwrap().factory_entry(0).unwrap().mechanic;
+    let located = saved.scope(U).unwrap().factory_entry(0).unwrap().mechanic;
     rejected(
         rt.dispatch(universe(
             NewMechanic {
                 kind: MechanicKind::Recipe.into(),
                 fields: vec![
                     MechanicAction::Select(SelectionEdit::Recipe(
-                        old.components().recipe.unwrap().clone(),
+                        old.local().unwrap().recipe.unwrap().clone(),
                     )),
                     MechanicAction::Select(SelectionEdit::Machine(
-                        old.components().machine.unwrap().clone(),
+                        old.local().unwrap().machine.unwrap().clone(),
                     )),
                 ],
             }
             .replace(U_ROW),
         )),
     );
+    rejected(rt.analysis_snapshot(P, F).unwrap().publish(&mut rt, &[old]));
     rejected(
-        rt.analysis_snapshot(P, Factory(F))
-            .unwrap()
-            .publish(&mut rt, &[old]),
-    );
-    rejected(
-        rt.analysis_snapshot(P, Universe(U))
+        rt.analysis_snapshot(P, U)
             .unwrap()
             .publish(&mut rt, &[located]),
     );
@@ -368,6 +348,7 @@ fn cap(location: Option<Location>) -> Budget {
             unit: "台".into(),
             assumptions: vec![],
             terms: vec![LinearTerm {
+                dimensions: Default::default(),
                 location,
                 measure: Measure::Recipe("basic".into()),
                 factor: 1.0,
@@ -400,7 +381,7 @@ fn a_hard_cap_cannot_disappear_or_migrate_to_the_replacement() {
     // Imported project bypasses editor validation, but execution must still fail.
     let mut doc = rt.state().read_snapshot().export_document();
     doc.projects[0].factories_mut().next().unwrap().budgets = ordinary;
-    doc.projects[0].universes_mut().next().unwrap().budgets = located;
+    doc.projects[0].factories_mut().last().unwrap().budgets = located;
     let saved = serde_json::to_vec(&doc).unwrap();
     rt.replace_workspace(RuntimeState::new(serde_json::from_slice(&saved).unwrap()).unwrap())
         .unwrap();
@@ -410,7 +391,7 @@ fn a_hard_cap_cannot_disappear_or_migrate_to_the_replacement() {
     }
     rejected(rt.auto_plan(P, F));
     rejected(rt.auto_plan(P, U));
-    for scope in [Factory(F), Universe(U)] {
+    for scope in [F, U] {
         let snapshot = rt.analysis_snapshot(P, scope).unwrap();
         rejected(snapshot.analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {}));
     }
@@ -423,13 +404,15 @@ fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_rout
     let mut rt = runtime("basic", "fixed", false, true);
     let previous = rt.state().read_snapshot();
     let all = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-    assert!(
-        all.iter()
-            .any(|m| m.components().recipe.is_some_and(|r| r.id == "advanced"))
-    );
+    assert!(all.iter().any(|m| {
+        m.local()
+            .unwrap()
+            .recipe
+            .is_some_and(|r| r.id == "advanced")
+    }));
     assert!(
         !all.iter()
-            .any(|m| m.components().recipe.is_some_and(|r| r.id == "basic"))
+            .any(|m| m.local().unwrap().recipe.is_some_and(|r| r.id == "basic"))
     );
     assert!(matches!(
         rt.auto_plan(P, F).unwrap().status,
@@ -439,12 +422,12 @@ fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_rout
         rt.auto_plan(P, U).unwrap().status,
         SolveStatus::Solved { .. }
     ));
-    let ordinary = rt.state().read_scope(P, Factory(F)).unwrap();
-    let located = rt.state().read_scope(P, Universe(U)).unwrap();
+    let ordinary = rt.state().read_scope(P, F).unwrap();
+    let located = rt.state().read_scope(P, U).unwrap();
     assert_eq!(ordinary.len(), 2);
     assert_eq!(located.len(), 2);
-    let original = previous.scope(P, Factory(F)).unwrap();
-    let joint = previous.scope(P, Universe(U)).unwrap();
+    let original = previous.scope(P, F).unwrap();
+    let joint = previous.scope(P, U).unwrap();
     assert_eq!(ordinary.row(0).editor_row(), original.row(0).editor_row());
     assert_eq!(located.row(0).editor_row(), joint.row(0).editor_row());
     assert!(ordinary.row(1).enabled && located.row(1).enabled);
@@ -458,7 +441,7 @@ fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_rout
 #[test]
 fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
     let mut rt = runtime("basic", "oil-refinery", true, false);
-    let ordinary = rt.state().read_scope(P, Factory(F)).unwrap();
+    let ordinary = rt.state().read_scope(P, F).unwrap();
     let old = ordinary.row(0).local().unwrap();
     let store = rt.context_arc(P).unwrap();
     let game = GameState::default();
@@ -467,7 +450,7 @@ fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let recipes: Vec<_> = candidates
         .iter()
-        .filter(|m| m.kind() == MechanicKind::Recipe)
+        .filter(|m| m.local().unwrap().kind == MechanicKind::Recipe)
         .collect();
     assert_eq!(recipes.len(), 1);
     let valid = |m: metatorio_core::mechanic::MechanicComponents<'_>| {
@@ -475,8 +458,8 @@ fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
             && m.recipe.unwrap().id == "advanced"
             && m.machine.unwrap().id == "oil-refinery"
     };
-    assert!(valid(recipes[0].components()));
-    let expanded = expand_components([((), recipes[0].components())], &ctx);
+    assert!(valid(recipes[0].local().unwrap()));
+    let expanded = expand_components([((), recipes[0].local().unwrap())], &ctx);
     let flow = &expanded.variables[0].flow;
     // 2 products every 2 s at +25% speed. The old machine had +10%.
     assert_eq!(flow[&DualVar::item("resin".into())], 1.25);
@@ -487,7 +470,7 @@ fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
     };
     assert_eq!(mechanics.len(), 1);
     assert!((mechanics[0].amount - 4.).abs() < 1e-6);
-    let ordinary = rt.state().read_scope(P, Factory(F)).unwrap();
+    let ordinary = rt.state().read_scope(P, F).unwrap();
     assert!(valid(ordinary.row(0).local().unwrap()));
     let SolveStatus::Solved { mechanics, .. } = rt.auto_plan(P, U).unwrap().into_result().status
     else {
@@ -495,6 +478,6 @@ fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
     };
     assert_eq!(mechanics.len(), 1);
     assert!((mechanics[0].amount - 4.).abs() < 1e-6);
-    let located = rt.state().read_scope(P, Universe(U)).unwrap();
+    let located = rt.state().read_scope(P, U).unwrap();
     assert!(valid(located.row(0).local().unwrap()));
 }

@@ -1,10 +1,12 @@
 use super::*;
-use metatorio_core::{
-    GeneratorMechanic, ItemFuelMechanic, LocalActivity, LocalLocatedMechanic, LocatedMechanic,
-};
+use metatorio_core::Resource;
+use metatorio_core::{GeneratorMechanic, ItemFuelMechanic, LocalActivity};
+use metatorio_runtime::FlowTarget;
+use metatorio_runtime::ProductionEntry;
+use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::{
     analysis::{Budget, Indicator},
-    column_gen::solve_universe_autoplan_column_gen,
+    column_gen::solve_autoplan_column_gen,
 };
 
 fn air() -> DualVar {
@@ -55,18 +57,15 @@ fn scenario(fuel: Option<&str>, cap: bool) -> Runtime {
             }),
         ),
     ] {
-        f.mechanics.push(MechanicEntry {
+        f.mechanics.push(ProductionEntry {
             id: MechanicId(id),
             enabled: true,
-            mechanic: mechanic.clone(),
+            mechanic: mechanic.clone().into(),
         });
-        u.mechanics.push(UniverseMechanicEntry {
+        u.mechanics.push(ProductionEntry {
             id: MechanicId(id + 10),
             enabled: true,
-            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                location: here.clone(),
-                mechanic,
-            }),
+            mechanic: PlanColumn::placed(mechanic, Some(here.clone())),
         });
     }
     if cap {
@@ -83,12 +82,12 @@ fn scenario(fuel: Option<&str>, cap: bool) -> Runtime {
         // pollution budgets intentionally use the full model.
         f.targets.push(FlowTarget {
             id: TargetId(8),
-            flow: air(),
+            flow: air().into(),
             amount: 1.,
         });
-        u.targets.push(LocatedTarget {
+        u.targets.push(FlowTarget {
             id: TargetId(9),
-            flow: LocatedDualVar::new(here, air()),
+            flow: Resource::new(here, air()),
             amount: 1.,
         });
     }
@@ -132,41 +131,30 @@ fn check(rt: &Runtime, (f, u): &Pair, generator: &str, fuel: Option<&str>, emitt
         (air(), emitted),
         (DualVar::item("spent".into()), cells),
     ] {
-        check_cost(
-            flows
-                .iter()
-                .find(|x| x.resource.is_balance(&flow))
-                .map_or(0., |x| x.amount),
-            expected,
-        );
-        check_cost(
-            u_flows
-                .iter()
-                .find(|x| x.resource.location.as_ref() == Some(&here) && x.resource.flow == flow)
-                .map_or(0., |x| x.amount),
-            expected,
-        );
+        let key = Resource::new(here.clone(), flow);
+        for ledger in [flows, u_flows] {
+            check_cost(
+                ledger
+                    .iter()
+                    .find(|x| x.resource == key)
+                    .map_or(0., |x| x.amount),
+                expected,
+            );
+        }
     }
 
-    for (scope, report) in [
-        (AnalysisScope::Factory(F), &f.report),
-        (AnalysisScope::Universe(U), &u.report),
-    ] {
+    for (scope, report, loads) in [(F, &f.report, &mechanics), (U, &u.report, &u_mechanics)] {
         assert!(report.planning_notices.is_empty(), "{report:?}");
         if emitted == 0.5 {
             // All capped cases bind at 0.5/s.
             assert_eq!(report.budgets.len(), 1);
             check_cost(report.budgets[0].value, emitted);
         }
-        let usage = |id| match scope {
-            AnalysisScope::Factory(_) => mechanics
-                .iter()
-                .find(|m| m.mechanic == id)
-                .map(|m| (m.amount, m.fuel_draws.as_deref())),
-            AnalysisScope::Universe(_) => u_mechanics
+        let usage = |id| {
+            loads
                 .iter()
                 .find(|m| m.mechanic == id && m.location.as_ref() == Some(&here))
-                .map(|m| (m.amount, m.fuel_draws.as_deref())),
+                .map(|m| (m.amount, m.fuel_draws.as_deref()))
         };
         // Read back the actual committed IDs, including any renumbered
         // converter. A receipt for the temporary candidate ID is not enough.
@@ -204,8 +192,8 @@ fn generated_and_physical_plans_pay_the_same_actual_generator_emissions() {
     let mut rt = scenario(fuel, false);
     let manual = fixed(&mut rt);
     check(&rt, &manual, "wheel", fuel, 1.);
-    let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
-    let (_, cg_cost, stats) = solve_universe_autoplan_column_gen(&snapshot, |_, _| {}).unwrap();
+    let snapshot = rt.solve_snapshot_inputs(P, U).unwrap();
+    let (_, cg_cost, stats) = solve_autoplan_column_gen(&snapshot, |_, _| {}).unwrap();
     check_cost(cg_cost, 31.);
     PlanMode::Physical.install(&mut rt);
     let full = plan(&mut rt);

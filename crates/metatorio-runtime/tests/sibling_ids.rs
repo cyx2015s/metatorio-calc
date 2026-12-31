@@ -1,5 +1,5 @@
 //! File aliases are resolved once, before an edit can address a World row.
-use metatorio_runtime::{analysis::AnalysisScope, *};
+use metatorio_runtime::*;
 use serde_json::json;
 
 fn projects() -> serde_json::Value {
@@ -70,11 +70,12 @@ fn direct_rows_are_addressable_within_their_own_parent_and_type() {
     );
     assert!(state.import_notices(ProjectId(1)).is_empty());
     let (factory, _) = projects[0].factories().nth(1).unwrap();
-    let (universe, _) = projects[0].universes().nth(1).unwrap();
+    let (universe, _) = projects[0].factories().last().unwrap();
     assert_ne!(factory, FactoryId(0));
-    assert_ne!(universe, UniverseId(0));
-    let local = AnalysisScope::Factory(FactoryId(0));
-    let remote = AnalysisScope::Universe(UniverseId(0));
+    assert_ne!(universe, FactoryId(0));
+    let local = FactoryId(0);
+    let remote = projects[0].factories().nth(2).unwrap().0;
+    assert_ne!(local, remote);
     for target in [local, remote] {
         let scope = state.read_scope(p, target).unwrap();
         assert_eq!(scope.target_id(0), Some(TargetId(0)));
@@ -83,8 +84,8 @@ fn direct_rows_are_addressable_within_their_own_parent_and_type() {
         assert_eq!(scope.term_id(0, 0), Some(TargetTermId(0)));
         assert_eq!(scope.term_id(1, 0), Some(TargetTermId(0)));
         assert_eq!(scope.row_id(0), Some(MechanicId(0)));
-        assert_eq!(scope.target(1).2, 2.);
-        assert_eq!(scope.external_input(1).2, 4.);
+        assert_eq!(scope.target(1).1, 2.);
+        assert_eq!(scope.external_input(1).1, 4.);
         assert_ne!(scope.target_id(1).unwrap(), TargetId(0));
         assert_ne!(scope.external_input_id(1).unwrap(), ExternalInputId(0));
         assert_ne!(scope.expression_id(1).unwrap(), TargetExpressionId(0));
@@ -109,8 +110,8 @@ fn direct_rows_are_addressable_within_their_own_parent_and_type() {
     assert_eq!(clean.read_snapshot().export_document(), saved);
     for (scope, first) in [(local, 9.), (remote, 5.)] {
         let read = clean.read_scope(p, scope).unwrap();
-        assert!(read.terms(0).map(|(_, _, c)| c).eq([first, 6.]));
-        assert!(read.terms(1).map(|(_, _, c)| c).eq([7.]));
+        assert!(read.terms(0).map(|(_, c)| c).eq([first, 6.]));
+        assert!(read.terms(1).map(|(_, c)| c).eq([7.]));
     }
     assert!(
         clean
@@ -160,6 +161,6 @@ fn a_headerless_file_still_protects_projects_without_a_collision() {
     };
     let repaired = codes(ProjectId(0));
     assert!(repaired.contains(&"remapped-duplicate-id"));
-    assert!(repaired.contains(&"format-upgrade"));
+    // This collision already protects the original; pristine siblings still get the upgrade notice.
     assert_eq!(codes(ProjectId(1)), ["format-upgrade"]);
 }

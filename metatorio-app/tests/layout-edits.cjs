@@ -77,16 +77,17 @@ function installLayoutEdits(host = globalThis) {
     if (list.reorder) return move(rows, list.reorder.mechanic, list.reorder.position);
     if (list['set-order']) return reorder(rows, list['set-order'].mechanics);
   }
-  function editTable(owner, action, created, universe) {
+  function editTable(owner, action, created) {
     const rows = owner.external_inputs;
     const input = action['external-input'];
     const target = action.target;
-    // Writes always pass a resource. Published rows have separate fields
-    // and omit the location entirely for a local factory.
-    function setFlow(row, {flow, location}) {
-      if (flow == null || (universe ? !location : location !== null)) throw Error('Resource does not match its scope');
-      const moved = universe && set(row, 'location', location);
-      return set(row, 'flow', flow) || moved;
+    // Document rows omit optional coordinates, while commands include null.
+    function setFlow(row, {flow, location, dimensions}) {
+      if (flow == null || location === undefined) throw Error('Incomplete resource');
+      const assign = (key, value) => value == null ? Object.hasOwn(row,key) && delete row[key] : set(row,key,value);
+      const moved = assign('location', location);
+      const resized = assign('dimensions', dimensions);
+      return set(row, 'flow', flow) || moved || resized;
     }
     function insert(key, {resource, ...entry}) {
       const list = owner[key];
@@ -146,7 +147,7 @@ function installLayoutEdits(host = globalThis) {
       const project = structuredClone(template);
       project.id = id;
       project.name = address['new-project'].name;
-      project.scopes = [{...project.scopes[0], id:{factory:id+1}, mechanics:[], targets:[], external_inputs:[], target_expressions:[]}];
+      project.scopes = [{...project.scopes[0], id:id+1, mechanics:[], targets:[], external_inputs:[], target_expressions:[]}];
       projects.push(project);
       created.projects = [id];
       created.scopes = project.scopes.map(table => table.id);
@@ -181,7 +182,7 @@ function installLayoutEdits(host = globalThis) {
       const input = action['external-input'];
       if (input || action.target) {
         const orderOnly = action.target?.reorder || input?.reorder || input?.['set-order'];
-        return publish(project, editTable(owner, action, created, 'universe' in target), orderOnly ? [] : [owner]);
+        return publish(project, editTable(owner, action, created), orderOnly ? [] : [owner]);
       }
       if (action['set-name']) return publish(project, set(owner, 'name', action['set-name'].name));
       if (action['mechanic-list']) {
@@ -196,7 +197,7 @@ function installLayoutEdits(host = globalThis) {
     return publish(project);
   }
   function findScope(project, target) {
-    return project?.scopes.find(table => same(table.id, target));
+    return project?.scopes.find(table => table.id === target);
   }
   host.__layoutEdits = {
     findScope,

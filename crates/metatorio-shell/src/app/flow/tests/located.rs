@@ -1,10 +1,8 @@
 //! Compare the World-backed selectors with the independent full-snapshot
 //! reader, including references which contribute no production rows.
 use super::*;
-use metatorio_core::LocatedDualVar;
-use metatorio_runtime::UniverseId;
 
-const U: UniverseId = UniverseId(3);
+const MIXED: FactoryId = FactoryId(3);
 
 fn located(size: usize) -> Arc<dyn Host> {
     let planet = json!({"map_gen_settings":{"autoplace_controls":{"ores":{}}},"surface_properties":{"solar-power":20,"day-night-cycle":10800}});
@@ -17,16 +15,16 @@ fn located(size: usize) -> Arc<dyn Host> {
         "resource":{"patch":{"autoplace":{"control":"ores"},"minable":{"result":"ore","mining_time":1}}},
         "asteroid-chunk":{"flake":{"minable":{"result":"chunk","mining_time":1}}}
     });
-    let at = |loc| LocatedDualVar::new(Location::planet(loc), DualVar::electricity());
+    let at = |loc| Resource::new(Location::planet(loc), DualVar::electricity());
     let mut doc = AppDocument::from_projects(serde_json::from_value(json!([{
-        "id":1,"context_id":"demo","scopes":[{"factory":{"id":2}},
-        {"universe":{"id":3,
+        "id":1,"context_id":"demo","scopes":[{"id":2},
+        {"id":3,
             "overrides":[{"field":"all_accessible","value":true}],
             "mechanics":[
                 {"id":10,"enabled":false,"mechanic":{"type":"local","location":Location::planet("panel"),
-                 "mechanic":{"type":"solar","solar_panel":IdWithQuality::from("collector"),"accumulator":IdWithQuality::from("cell")}}},
-                {"id":11,"mechanic":{"type":"orbital-drop","location":Location::space(),
-                 "item":IdWithQuality::from("ore")}}],
+                 "activity":{"type":"solar","solar_panel":IdWithQuality::from("collector"),"accumulator":IdWithQuality::from("cell")}}},
+                {"id":11,"mechanic":{"type":"cargo","shipment":{"type":"orbital-drop","location":Location::space(),
+                 "item":IdWithQuality::from("ore")}}}],
             "external_inputs":[{"id":20,"flow":at("price"),"penalty":5}],
             "targets":[{"id":21,"flow":at("goal"),"amount":0}],
             "target_expressions":[{"id":22,"constant":1,"terms":[
@@ -34,9 +32,9 @@ fn located(size: usize) -> Arc<dyn Host> {
                 {"id":24,"flow":at("other"),"coefficient":0}
             ]}],
             "budgets":[{"metric":{"supply":at("axis")},"max":2}]
-        }}]
+        }]
     }])).unwrap());
-    let entries = &mut doc.projects[0].universes_mut().next().unwrap().mechanics;
+    let entries = &mut doc.projects[0].scopes[1].mechanics;
     for index in entries.len()..size {
         let mut row = entries[0].clone();
         row.id = MechanicId(100 + index as u64);
@@ -57,7 +55,7 @@ fn full(host: &Arc<dyn Host>) -> universe::UniversePreview {
         .runtime
         .lock()
         .unwrap()
-        .universe_task(PROJECT, U)
+        .factory_task(PROJECT, MIXED)
         .unwrap();
     snapshot.resolve().unwrap().preview()
 }
@@ -66,21 +64,14 @@ fn full(host: &Arc<dyn Host>) -> universe::UniversePreview {
 async fn only_referenced_sites_contribute_sources_including_disabled_rows_and_budget_only_planets()
 {
     let host = located(4);
-    let sites = natural_sources(&host, at(&host, U, 0)).await.unwrap();
-    assert_eq!(
-        sites,
-        full(&host)
-            .sources
-            .into_iter()
-            .map(Resource::from)
-            .collect::<Vec<_>>()
-    );
+    let sites = natural_sources(&host, at(&host, MIXED, 0)).await.unwrap();
+    assert_eq!(sites, full(&host).sources);
     for planet in ["panel", "price", "goal", "term", "axis"] {
         assert!(
-            sites.contains(&Resource {
-                location: Some(Location::planet(planet)),
-                flow: DualVar::entity(IdWithQuality::from("patch"))
-            }),
+            sites.contains(&Resource::new(
+                Location::planet(planet),
+                DualVar::entity(IdWithQuality::from("patch"))
+            )),
             "{planet} missing in {sites:?}"
         );
     }
@@ -98,7 +89,7 @@ async fn only_referenced_sites_contribute_sources_including_disabled_rows_and_bu
             let mut rt = host.state().runtime.lock().unwrap();
             rt.dispatch(AppMessage::edit(
                 PROJECT,
-                U,
+                MIXED,
                 ScopeAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
                     expression: TargetExpressionId(22),
                     term: TargetTermId(24),
@@ -108,17 +99,10 @@ async fn only_referenced_sites_contribute_sources_including_disabled_rows_and_bu
             .unwrap()
             .revision
         };
-        let sources = natural_sources(&host, at(&host, U, revision))
+        let sources = natural_sources(&host, at(&host, MIXED, revision))
             .await
             .unwrap();
-        assert_eq!(
-            sources,
-            full(&host)
-                .sources
-                .into_iter()
-                .map(Resource::from)
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(sources, full(&host).sources);
         assert_eq!(
             sources
                 .iter()
@@ -131,14 +115,11 @@ async fn only_referenced_sites_contribute_sources_including_disabled_rows_and_bu
                 .any(|v| v.location == Some(Location::planet("goal")))
         );
     }
-    let state = host.state().runtime.lock().unwrap();
     assert!(
-        state
-            .state()
-            .read_scope(PROJECT, FACTORY.into())
+        natural_sources(&host, request(host.state(), PROJECT, FACTORY))
+            .await
             .unwrap()
-            .universe_sites()
-            .is_none()
+            .is_empty()
     );
 }
 
@@ -153,7 +134,7 @@ async fn page_keeps_order_repeated_positions_missing_and_per_row_errors_separate
         (1, MechanicId(11)),
         (2, MechanicId(102)),
     ];
-    let result = mechanic_preview_batch(&host, at(&host, U, 0), rows)
+    let result = mechanic_preview_batch(&host, at(&host, MIXED, 0), rows)
         .await
         .unwrap();
     let baseline = full(&host);
@@ -177,7 +158,7 @@ async fn page_keeps_order_repeated_positions_missing_and_per_row_errors_separate
     assert!(result[4].as_ref().unwrap().expansion.error.is_some());
     for n in [0, MECHANIC_FLOW_BATCH_LIMIT, MECHANIC_FLOW_BATCH_LIMIT + 1] {
         let batch =
-            mechanic_preview_batch(&host, at(&host, U, 0), vec![(0, MechanicId(10)); n]).await;
+            mechanic_preview_batch(&host, at(&host, MIXED, 0), vec![(0, MechanicId(10)); n]).await;
         if n > MECHANIC_FLOW_BATCH_LIMIT {
             assert!(batch.is_err());
         } else {
@@ -186,16 +167,20 @@ async fn page_keeps_order_repeated_positions_missing_and_per_row_errors_separate
     }
     for stale in [1, u64::MAX] {
         assert!(
-            mechanic_preview_batch(&host, at(&host, U, stale), vec![])
+            mechanic_preview_batch(&host, at(&host, MIXED, stale), vec![])
                 .await
                 .is_err()
         );
-        assert!(natural_sources(&host, at(&host, U, stale)).await.is_err());
+        assert!(
+            natural_sources(&host, at(&host, MIXED, stale))
+                .await
+                .is_err()
+        );
     }
 }
 
 #[tokio::test]
-async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() {
+async fn empty_net_column_is_distinct_from_a_missing_operation_with_or_without_placement() {
     let store = PrototypeStore::load(&json!({
         "item":{"die":{},"sample":{},
             "cell":{"fuel_categories":["chemical"],"fuel_value":"60kJ","burnt_result":"case"},
@@ -221,14 +206,18 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() 
     let refill = json!({"type":"recipe","recipe":IdWithQuality::from("refill"),
         "machine":IdWithQuality::from("charger"),"fuel":{"kind":"item","item":IdWithQuality::from("cell")}});
     let draft = json!({"type":"fluid-heat"});
-    let here =
-        |mechanic: &Value| json!({"type":"local","location":Location::space(),"mechanic":mechanic});
+    let table = |id, location: Option<Location>| {
+        let entry = |row, activity: &Value| {
+            json!({
+                "id":row,
+                "mechanic":{"type":"local","location":location,"activity":activity}
+            })
+        };
+        json!({"id":id,"mechanics":[entry(7,&cycle),entry(8,&draft),entry(9,&trace),entry(10,&refill)]})
+    };
     let input = json!([{
         "id":1,"context_id":"demo","settings":{"all_accessible":true},
-        "scopes":[{"factory":{"id":2,"mechanics":[{"id":7,"mechanic":cycle},{"id":8,"mechanic":draft},
-            {"id":9,"mechanic":trace},{"id":10,"mechanic":refill}]}},
-        {"universe":{"id":3,"mechanics":[{"id":7,"mechanic":here(&cycle)},{"id":8,"mechanic":here(&draft)},
-            {"id":9,"mechanic":here(&trace)},{"id":10,"mechanic":here(&refill)}]}}]
+        "scopes":[table(2, None),table(3, Some(Location::space()))]
     }]);
     let mut runtime = Runtime::from_document(AppDocument::from_projects(
         serde_json::from_value(input).unwrap(),
@@ -239,7 +228,8 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() 
     let state = AppState::default();
     *state.runtime.lock().unwrap() = runtime;
     let host: Arc<dyn Host> = Arc::new(MemoryHost(state));
-    for scope in [AnalysisScope::Factory(FACTORY), AnalysisScope::Universe(U)] {
+    for (scope, site) in [(FACTORY, None), (MIXED, Some(Location::space()))] {
+        let item = |id: &str| Resource::from(DualVar::item(id.into())).at_default(site.as_ref());
         let request =
             |index, id| mechanic_preview(&host, PROJECT, scope, version, index, MechanicId(id));
         let zero = request(0, 7).await.unwrap();
@@ -247,39 +237,23 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() 
         let trace = request(2, 9).await.unwrap();
         let refill = request(3, 10).await.unwrap();
         assert_eq!(zero.expansion.flows, Some(MechanicColumn::new()));
-        assert_eq!(
-            zero.expansion.returns,
-            [(DualVar::item("die".into()), -1., 1.)]
-        );
+        assert_eq!(zero.expansion.returns, [(item("die"), -1., 1.)]);
         assert!(zero.expansion.error.is_none());
         assert!(unfinished.expansion.flows.is_none() && unfinished.expansion.error.is_none());
         assert!(request(0, 8).await.is_err());
-        let expected_location =
-            matches!(scope, AnalysisScope::Universe(_)).then_some(Location::space());
-        assert_eq!(
-            trace.expansion.flows,
-            Some(vec![(
-                expected_location.clone(),
-                DualVar::item("sample".into()),
-                5e-13
-            )])
-        );
+        assert_eq!(trace.expansion.flows, Some(vec![(item("sample"), 5e-13)]));
         // The charger burns exactly the cell it produces. The sample is the
         // only net input and the expected case return is 0.1/s. Subtracting
         // already-rounded gross rates 1.1 - 1.0 would alter the net column.
-        let case = DualVar::item("case".into());
+        let case = item("case");
         let net = refill.expansion.flows.as_ref().unwrap();
         assert_eq!(net.len(), 2);
-        assert!(net.contains(&(
-            expected_location.clone(),
-            DualVar::item("sample".into()),
-            -1.
-        )));
-        assert!(net.contains(&(expected_location, case.clone(), 0.1)));
+        assert!(net.contains(&(item("sample"), -1.)));
+        assert!(net.contains(&(case.clone(), 0.1)));
         let ports = &refill.expansion.returns;
         assert_eq!(ports.len(), 2);
         assert!(ports.contains(&(case, -1., 1.1)));
-        assert!(ports.contains(&(DualVar::item("cell".into()), -1., 1.)));
+        assert!(ports.contains(&(item("cell"), -1., 1.)));
         let values = mechanic_preview_batch(
             &host,
             at(&host, scope, 0),
@@ -297,10 +271,7 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() 
             [Some(zero), Some(unfinished), Some(trace), Some(refill)]
         );
         assert_eq!(json!(values[0])["flows"], json!([]));
-        assert_eq!(
-            json!(values[0])["returns"],
-            json!([[DualVar::item("die".into()), -1., 1.]])
-        );
+        assert_eq!(json!(values[0])["returns"], json!([[item("die"), -1., 1.]]));
         assert_eq!(json!(values[1])["flows"], Value::Null);
         assert!(json!(values[1]).get("returns").is_none());
         assert!(json!(values[2]).get("returns").is_none());
@@ -326,7 +297,7 @@ async fn universe_preview_10k() {
     let page = || {
         mechanic_preview_batch(
             &host,
-            at(&host, U, 0),
+            at(&host, MIXED, 0),
             (0..48)
                 .map(|i| {
                     (
@@ -337,21 +308,14 @@ async fn universe_preview_10k() {
                 .collect(),
         )
     };
-    let sources = || natural_sources(&host, at(&host, U, 0));
+    let sources = || natural_sources(&host, at(&host, MIXED, 0));
     let reference = full(&host);
     let entries = page().await.unwrap();
     assert_eq!(entries.len(), 48);
     for (actual, expected) in entries.iter().zip(&reference.mechanics) {
         assert_eq!(actual.as_ref().unwrap(), expected);
     }
-    assert_eq!(
-        sources().await.unwrap(),
-        reference
-            .sources
-            .into_iter()
-            .map(Resource::from)
-            .collect::<Vec<_>>()
-    );
+    assert_eq!(sources().await.unwrap(), reference.sources);
     let mut samples = [vec![], vec![], vec![]];
     let mut bytes = [0; 3];
     for i in 0..9 {

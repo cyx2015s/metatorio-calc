@@ -3,6 +3,9 @@
 //! cheapest one in the other case. Its regular outputs have zero price.
 
 use super::*;
+use metatorio_runtime::ExternalInput;
+use metatorio_runtime::FactoryId;
+use metatorio_runtime::FlowTarget;
 use metatorio_runtime::analysis::{
     Budget, Indicator, LinearIndicator, LinearTerm, Measure, Resource,
 };
@@ -53,7 +56,7 @@ pub(super) fn with_side_recipe(
     let f = project.factories_mut().next().unwrap();
     f.external_inputs = vec![ExternalInput {
         id: ExternalInputId(1),
-        flow: DualVar::item(id("ore")),
+        flow: DualVar::item(id("ore")).into(),
         penalty: 1.,
     }];
     f.budgets.push(Budget {
@@ -66,6 +69,7 @@ pub(super) fn with_side_recipe(
             terms: [Measure::Machine(id("side")), Measure::Recipe(id("side"))]
                 .into_iter()
                 .map(|measure| LinearTerm {
+                    dimensions: Default::default(),
                     location: None,
                     measure,
                     factor: weight / 2.,
@@ -79,6 +83,7 @@ pub(super) fn with_side_recipe(
     if let Some(max) = cap {
         f.budgets.push(Budget {
             metric: Indicator::Supply(Resource {
+                dimensions: Default::default(),
                 flow: DualVar::item(id("ore")),
                 location: None,
             }),
@@ -142,7 +147,7 @@ fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
 #[test]
 fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
     use metatorio_runtime::solve::AutoPlanStage;
-    use metatorio_runtime::{MechanicEntry, MechanicId, MechanicKind};
+    use metatorio_runtime::{MechanicId, MechanicKind, ProductionEntry};
 
     let (store, mut doc) = side_project(1., Some(1.5));
     doc.projects[0].settings.solver = ProjectSettings::default().solver;
@@ -152,10 +157,7 @@ fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
         rt
     };
     let mut rt = runtime(&doc);
-    let snapshot = |rt: &Runtime| {
-        rt.analysis_snapshot(ProjectId(1), FactoryId(2).into())
-            .unwrap()
-    };
+    let snapshot = |rt: &Runtime| rt.analysis_snapshot(ProjectId(1), FactoryId(2)).unwrap();
     let optimized = snapshot(&rt);
     PlanMode::Physical.install(&mut rt);
     let physical = snapshot(&rt);
@@ -204,7 +206,11 @@ fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
     ore.max = Some(0.5);
     ore.penalty = Some(2.);
     // An enabled editor draft survives publication but has no process column.
-    let draft = MechanicEntry::new(MechanicId(75), MechanicKind::Recipe).unwrap();
+    let draft = ProductionEntry {
+        id: MechanicId(75),
+        mechanic: MechanicKind::Recipe.default_activity().unwrap().into(),
+        ..Default::default()
+    };
     doc.projects[0].planning.preserve_existing_mechanics = true;
     doc.projects[0]
         .factories_mut()
@@ -340,7 +346,7 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
         let planned = entries.clone();
         entries
             .iter_mut()
-            .find(|e| e.mechanic.references().machine == Some(&id("side")))
+            .find(|e| e.mechanic.local().unwrap().references().machine == Some(&id("side")))
             .unwrap()
             .enabled = false;
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
@@ -373,13 +379,14 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
 #[test]
 fn low_level_universe_pricing_cannot_drop_independent_rows() {
     let (store, doc) = side_project(1., None);
-    let id = metatorio_runtime::UniverseId(3);
+    let id = metatorio_runtime::FactoryId(3);
     // With no purchase ports only the main machine can run. Two units
     // of work cost two, unless there is nowhere to put the gears.
     let solve = |min, max, strict_sink| {
         let mut doc = doc.clone();
         doc.projects[0].scopes.push(
-            metatorio_runtime::UniverseDocument {
+            metatorio_runtime::FactoryDocument {
+                discover_sites: true,
                 id,
                 strict_sink,
                 budgets: vec![Budget {
@@ -396,8 +403,8 @@ fn low_level_universe_pricing_cannot_drop_independent_rows() {
         runtime
             .install_context("bench".into(), store.clone())
             .unwrap();
-        let snapshot = runtime.universe_snapshot_inputs(ProjectId(1), id).unwrap();
-        metatorio_runtime::column_gen::solve_universe_autoplan_column_gen(&snapshot, |_, _| {})
+        let snapshot = runtime.solve_snapshot_inputs(ProjectId(1), id).unwrap();
+        metatorio_runtime::column_gen::solve_autoplan_column_gen(&snapshot, |_, _| {})
     };
     let (idle, cost, _) = solve(None, Some(0.), false).unwrap();
     assert!(idle.is_empty());
@@ -432,11 +439,13 @@ fn processing_units_with_a_binding_linear_budget() {
                     assumptions: vec![],
                     terms: vec![
                         LinearTerm {
+                            dimensions: Default::default(),
                             measure: Measure::Supply(DualVar::electricity()),
                             location: None,
                             factor: 1.,
                         },
                         LinearTerm {
+                            dimensions: Default::default(),
                             measure: Measure::Recipe(IdWithQuality::new("processing-unit", "rare")),
                             location: None,
                             factor: 1.,
@@ -544,7 +553,10 @@ fn an_epic_circuit_keeps_its_unit_cost_across_disparate_bounds() {
             let mut doc = base.clone();
             let f = doc.projects[0].factories_mut().next().unwrap();
             f.targets[0].amount = amount;
-            let product = f.targets[0].flow.clone();
+            let product = Resource::new(
+                metatorio_core::Location::planet("nauvis"),
+                DualVar::item(IdWithQuality::new("electronic-circuit", "epic")),
+            );
             if shared {
                 f.budgets.push(Budget {
                     metric: Indicator::Machines,
@@ -556,12 +568,12 @@ fn an_epic_circuit_keeps_its_unit_cost_across_disparate_bounds() {
                 let flow = DualVar::custom("independent".into());
                 f.targets.push(FlowTarget {
                     id: TargetId(999),
-                    flow: flow.clone(),
+                    flow: flow.clone().into(),
                     amount: 1e12,
                 });
                 f.external_inputs.push(ExternalInput {
                     id: ExternalInputId(998),
-                    flow,
+                    flow: flow.into(),
                     penalty: 0.,
                 });
             }
@@ -582,11 +594,7 @@ fn an_epic_circuit_keeps_its_unit_cost_across_disparate_bounds() {
                     reply.status
                 );
             };
-            let delivered = flows
-                .iter()
-                .find(|f| f.resource.is_balance(&product))
-                .unwrap()
-                .amount;
+            let delivered = flows.iter().find(|f| f.resource == product).unwrap().amount;
             assert!((delivered / amount - 1.).abs() < 1e-8);
             assert!(mechanics.iter().all(|m| m.amount >= 0.));
             for f in flows {
@@ -611,12 +619,12 @@ fn an_epic_circuit_keeps_its_unit_cost_across_disparate_bounds() {
 
 #[test]
 fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget() {
-    use metatorio_core::{LocatedDualVar, Location};
-    use metatorio_runtime::{SolveStatus, UniverseId};
+    use metatorio_core::Location;
+    use metatorio_runtime::SolveStatus;
     column_generation_session(|| {
         let (store, _) = side_project(1., None);
         let key = DualVar::custom("water-credit".into());
-        let site = LocatedDualVar::new(Location::planet("nauvis"), key.clone());
+        let site = Resource::new(Location::planet("nauvis"), key.clone());
         for (cap, penalty) in [
             (None, None),
             (Some(3.), None),
@@ -630,6 +638,7 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
             let budgets = |location| {
                 cap.map(|max| Budget {
                     metric: Indicator::Supply(Resource {
+                        dimensions: Default::default(),
                         flow: key.clone(),
                         location,
                     }),
@@ -649,7 +658,7 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
                "universes":[{"id":5,"strict_source":true,"strict_sink":false,
                     "targets":[{"id":6,"flow":site,"amount":3}],
                     "external_inputs":[{"id":7,"flow":site,"penalty":0}],
-                    "budgets":budgets(Some(site.location.clone()))}]
+                    "budgets":budgets(site.location.clone())}]
             }]})).unwrap();
             for mode in [PlanMode::Optimized, PlanMode::Physical] {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
@@ -657,11 +666,11 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
                 rt.install_context("bench".into(), store.clone()).unwrap();
                 if cap == Some(2.) && penalty.is_none() {
                     assert_infeasible_plan(&mut rt, ProjectId(1), FactoryId(2));
-                    assert_infeasible_plan(&mut rt, ProjectId(1), UniverseId(5));
+                    assert_infeasible_plan(&mut rt, ProjectId(1), FactoryId(5));
                     continue;
                 }
                 let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-                let located = rt.auto_plan(ProjectId(1), UniverseId(5)).unwrap();
+                let located = rt.auto_plan(ProjectId(1), FactoryId(5)).unwrap();
                 let expected = penalty.unwrap_or(0.);
                 assert!(
                     matches!(local.status,SolveStatus::Solved{cost,ref mechanics,..} if cost==expected && mechanics.is_empty())
@@ -671,7 +680,7 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
                 );
                 for (report, location) in [
                     (&local.report, None),
-                    (&located.report, Some(&site.location)),
+                    (&located.report, site.location.as_ref()),
                 ] {
                     let [purchase] = report.supplies.as_slice() else {
                         panic!("expected one water credit purchase: {:?}", report.supplies);

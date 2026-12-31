@@ -4,7 +4,13 @@
 use super::*;
 #[cfg(feature = "highs")]
 use metatorio_core::Accessible;
+use metatorio_core::Resource;
+use metatorio_runtime::ExternalInput;
+use metatorio_runtime::FactoryDocument;
+use metatorio_runtime::FlowTarget;
+use metatorio_runtime::ProductionEntry;
 use metatorio_runtime::SolveStatus;
+use metatorio_runtime::analysis::PlanColumn;
 use metatorio_solver::LpSolver;
 
 fn setup(
@@ -29,7 +35,7 @@ fn setup(
             "energy_usage":"100W","energy_source":{"type":"electric"},"collision_box":[[0,0],[1,1]]}}
     })).unwrap();
     let site = Location::planet("nauvis");
-    let located = |flow| LocatedDualVar::new(site.clone(), flow);
+    let located = |flow| Resource::new(site.clone(), flow);
     let mut targets = vec![item("plate")];
     let mut inputs = vec![DualVar::electricity()];
     if cooling {
@@ -42,7 +48,8 @@ fn setup(
         ..Default::default()
     };
     factory.settings.planet = Some("nauvis".into());
-    let mut universe = UniverseDocument {
+    let mut universe = FactoryDocument {
+        discover_sites: true,
         id: UNIVERSE,
         strict_source: true,
         ..Default::default()
@@ -51,28 +58,28 @@ fn setup(
         factory.targets.push(FlowTarget {
             id: TargetId(10 + i as u64),
             amount: 1.,
-            flow: flow.clone(),
+            flow: flow.clone().into(),
         });
-        universe.targets.push(LocatedTarget {
+        universe.targets.push(FlowTarget {
             id: TargetId(20 + i as u64),
             amount: 1.,
-            flow: located(flow),
+            flow: located(flow).into(),
         });
     }
     for (i, flow) in inputs.into_iter().enumerate() {
         factory.external_inputs.push(ExternalInput {
             id: ExternalInputId(30 + i as u64),
             penalty: 0.,
-            flow: flow.clone(),
+            flow: flow.clone().into(),
         });
-        universe.external_inputs.push(LocatedExternalInput {
+        universe.external_inputs.push(ExternalInput {
             id: ExternalInputId(40 + i as u64),
             penalty: 0.,
-            flow: located(flow),
+            flow: located(flow).into(),
         });
     }
     let mut project = ProjectDocument {
-        scopes: vec![factory.into(), universe.into()],
+        scopes: vec![factory, universe],
         id: PROJECT,
         settings: ProjectSettings {
             all_accessible: true,
@@ -113,13 +120,18 @@ fn resource_metric(linear: bool) -> Indicator {
             unit: "/s".into(),
             assumptions: vec![],
             terms: vec![LinearTerm {
+                dimensions: Default::default(),
                 location,
                 measure: Measure::Supply(flow),
                 factor: 2.,
             }],
         }))
     } else {
-        Indicator::Supply(Resource { location, flow })
+        Indicator::Supply(Resource {
+            dimensions: Default::default(),
+            location,
+            flow,
+        })
     }
 }
 
@@ -132,15 +144,16 @@ fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
             let f = p.factories_mut().next().unwrap();
             f.strict_source = false;
             f.targets.remove(0);
-            f.targets[0].flow = DualVar::fluid("steam".into(), destination.map(Into::into));
+            f.targets[0].flow = DualVar::fluid("steam".into(), destination.map(Into::into)).into();
             f.external_inputs.clear();
-            f.mechanics.push(MechanicEntry {
+            f.mechanics.push(ProductionEntry {
                 id: MechanicId(77),
                 enabled: true,
                 mechanic: LocalActivity::fluid_heat(metatorio_core::mechanic::FluidHeatMechanic {
                     fluid: "steam".into(),
                     temperature: Some(temperature.into()),
-                }),
+                })
+                .into(),
             });
         });
         let revision = rt.state().revision();
@@ -148,7 +161,7 @@ fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
         let outcome = rt
             .run_command(&RuntimeCommand::Cleanup {
                 project: PROJECT,
-                target: FACTORY.into(),
+                target: FACTORY,
                 action: CleanupAction::RemoveUnused,
             })
             .unwrap();
@@ -199,30 +212,27 @@ fn cleanup_removes_all_idle_grade_rows_while_replaying_the_interval_order() {
         for (i, name) in ["witness", "smelt", "witness"].into_iter().enumerate() {
             let mechanic = recipe(name);
             let (local, remote) = crate::planner::paired(p);
-            local.mechanics.push(MechanicEntry {
+            local.mechanics.push(ProductionEntry {
                 id: MechanicId(50 + i as u64),
                 enabled: true,
-                mechanic: mechanic.clone(),
+                mechanic: mechanic.clone().into(),
             });
-            remote.mechanics.push(UniverseMechanicEntry {
+            remote.mechanics.push(ProductionEntry {
                 id: MechanicId(60 + i as u64),
                 enabled: true,
-                mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                    location: Location::planet("nauvis"),
-                    mechanic,
-                }),
+                mechanic: PlanColumn::placed(mechanic, Some(Location::planet("nauvis"))),
             });
         }
         p.factories_mut().next().unwrap().budgets = vec![budget(Indicator::Machines)];
     });
     let f = RuntimeCommand::Cleanup {
         project: PROJECT,
-        target: FACTORY.into(),
+        target: FACTORY,
         action,
     };
     let u = RuntimeCommand::Cleanup {
         project: PROJECT,
-        target: UNIVERSE.into(),
+        target: UNIVERSE,
         action,
     };
     let before = rt.state().read_snapshot();
@@ -266,10 +276,10 @@ fn stale_or_cancelled_cleanup_cannot_remove_later_edits() {
             .next()
             .unwrap()
             .mechanics
-            .push(MechanicEntry {
+            .push(ProductionEntry {
                 id: MechanicId(81),
                 enabled: true,
-                mechanic: recipe("smelt"),
+                mechanic: recipe("smelt").into(),
             });
     });
     let stale = snapshot(&rt)
@@ -300,14 +310,11 @@ fn unused_remote_cards_can_be_removed_without_invalidating_natural_supply_budget
     for linear in [false, true] {
         for enabled in [false, true] {
             let mut rt = setup(LpSolver::Highs, false, false, |project| {
-                let doc = project.universes_mut().next().unwrap();
-                doc.mechanics.push(UniverseMechanicEntry {
+                let doc = project.factories_mut().last().unwrap();
+                doc.mechanics.push(ProductionEntry {
                     id: MechanicId(88),
                     enabled,
-                    mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                        location: Location::planet("remote"),
-                        mechanic: recipe("smelt"),
-                    }),
+                    mechanic: PlanColumn::placed(recipe("smelt"), Some(Location::planet("remote"))),
                 });
                 doc.budgets = vec![budget(resource_metric(linear))];
             });
@@ -317,9 +324,9 @@ fn unused_remote_cards_can_be_removed_without_invalidating_natural_supply_budget
             close(result.report.budgets[0].value, 0.);
             assert_eq!(located_rows(&rt.state().read_snapshot()).len(), 1);
             check_history(&mut rt, before);
-            let snapshot = rt.universe_snapshot_inputs(PROJECT, UNIVERSE).unwrap();
+            let snapshot = rt.solve_snapshot_inputs(PROJECT, UNIVERSE).unwrap();
             let preview = snapshot.preview();
-            assert!(preview.sources.contains(&LocatedDualVar::new(
+            assert!(preview.sources.contains(&Resource::new(
                 Location::planet("remote"),
                 DualVar::entity(id("patch"))
             )));
@@ -347,18 +354,18 @@ fn automatic_plans_do_not_install_idle_rows_to_reach_a_fluid_range() {
                     }
                     if existing {
                         let (local, universe) = crate::planner::paired(p);
-                        local.mechanics.push(MechanicEntry {
+                        local.mechanics.push(ProductionEntry {
                             id: MechanicId(78),
                             enabled: true,
-                            mechanic: recipe("witness"),
+                            mechanic: recipe("witness").into(),
                         });
-                        universe.mechanics.push(UniverseMechanicEntry {
+                        universe.mechanics.push(ProductionEntry {
                             id: MechanicId(79),
                             enabled: true,
-                            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                                location: Location::planet("nauvis"),
-                                mechanic: recipe("witness"),
-                            }),
+                            mechanic: PlanColumn::placed(
+                                recipe("witness"),
+                                Some(Location::planet("nauvis")),
+                            ),
                         });
                     }
                 });
@@ -421,18 +428,18 @@ fn disabled_candidate_is_not_resurrected_to_supply_a_temperature_in_either_scope
         for budgeted in [false, true] {
             let mut rt = setup(LpSolver::Highs, true, true, |p| {
                 let (factory, universe) = crate::planner::paired(p);
-                factory.mechanics.push(MechanicEntry {
+                factory.mechanics.push(ProductionEntry {
                     id: MechanicId(99),
                     enabled: false,
-                    mechanic: recipe("witness"),
+                    mechanic: recipe("witness").into(),
                 });
-                universe.mechanics.push(UniverseMechanicEntry {
+                universe.mechanics.push(ProductionEntry {
                     id: MechanicId(100),
                     enabled: false,
-                    mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                        location: Location::planet("nauvis"),
-                        mechanic: recipe("witness"),
-                    }),
+                    mechanic: PlanColumn::placed(
+                        recipe("witness"),
+                        Some(Location::planet("nauvis")),
+                    ),
                 });
                 if budgeted {
                     let (factory, universe) = crate::planner::paired(p);
@@ -474,7 +481,7 @@ fn a_target_already_naming_its_grade_needs_no_temperature_witness() {
     for mode in [PlanMode::Optimized, PlanMode::Physical] {
         let mut rt = setup(LpSolver::Highs, false, true, |p| {
             p.factories_mut().next().unwrap().targets[1].flow =
-                DualVar::fluid("steam".into(), [165.into(); 2]);
+                DualVar::fluid("steam".into(), [165.into(); 2]).into();
         });
         mode.install(&mut rt);
         let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
@@ -487,10 +494,7 @@ fn a_target_already_naming_its_grade_needs_no_temperature_witness() {
 #[cfg(feature = "highs")]
 #[test]
 fn applying_a_candidate_vertex_replays_its_interval_without_idle_producers() {
-    for scope in [
-        AnalysisScope::Factory(FACTORY),
-        AnalysisScope::Universe(UNIVERSE),
-    ] {
+    for scope in [FACTORY, UNIVERSE] {
         let mut rt = setup(vertex_solvers().next().unwrap(), false, true, |_| {});
         let before = rt.state().read_snapshot();
         let query = frontier(Indicator::Machines, vec![]);
@@ -506,14 +510,12 @@ fn applying_a_candidate_vertex_replays_its_interval_without_idle_producers() {
         close(point.cost, 1.);
         run.apply(&mut rt, 0).unwrap();
         check_history(&mut rt, before);
-        match scope {
-            AnalysisScope::Factory(_) => close(cost(&mut rt), 1.),
-            AnalysisScope::Universe(_) => {
-                let u = rt.solve(PROJECT, UNIVERSE).unwrap();
-                assert!(matches!(u.status, SolveStatus::Solved { .. }));
-                close(u.report.budgets[0].value, 1.);
-            }
-        }
+        let solved = rt.solve(PROJECT, scope).unwrap();
+        let SolveStatus::Solved { cost, .. } = solved.status else {
+            panic!("{solved:?}")
+        };
+        close(cost, 1.);
+        close(solved.report.budgets[0].value, 1.);
     }
 }
 
@@ -522,22 +524,19 @@ fn applying_a_candidate_vertex_replays_its_interval_without_idle_producers() {
 fn an_axis_can_measure_a_real_remote_source_before_any_budget_has_been_saved() {
     let mut rt = setup(vertex_solvers().next().unwrap(), false, false, |project| {
         project
-            .universes_mut()
-            .next()
+            .factories_mut()
+            .last()
             .unwrap()
             .mechanics
-            .push(UniverseMechanicEntry {
+            .push(ProductionEntry {
                 id: MechanicId(88),
                 enabled: true,
-                mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                    location: Location::planet("nauvis"),
-                    mechanic: recipe("smelt"),
-                }),
+                mechanic: PlanColumn::placed(recipe("smelt"), Some(Location::planet("nauvis"))),
             });
     });
     let before = rt.state().read_snapshot();
     let query = frontier(resource_metric(true), vec![]);
-    start(&rt, AnalysisScope::Universe(UNIVERSE), false, query)
+    start(&rt, UNIVERSE, false, query)
         .apply(&mut rt, 0)
         .unwrap();
     check_history(&mut rt, before);
@@ -571,11 +570,12 @@ fn measuring_a_supply_never_unlocks_a_planet_or_creates_a_nonexistent_source() {
                 resource_metric(false)
             } else {
                 Indicator::Supply(Resource {
+                    dimensions: Default::default(),
                     location: Some(Location::planet("remote")),
                     flow: item("ore"),
                 })
             };
-            project.universes_mut().next().unwrap().budgets = vec![budget(metric)];
+            project.factories_mut().last().unwrap().budgets = vec![budget(metric)];
         });
         let before = rt.state().read_snapshot();
         let revision = rt.state().revision();
@@ -592,15 +592,12 @@ fn measuring_a_supply_never_unlocks_a_planet_or_creates_a_nonexistent_source() {
 fn locked_site(preserve: bool, linear: bool) -> Runtime {
     setup(LpSolver::Highs, preserve, false, |project| {
         lock_remote(project);
-        let u = project.universes_mut().next().unwrap();
+        let u = project.factories_mut().last().unwrap();
         for (site, enabled, key) in [("nauvis", true, 87), ("remote", false, 88)] {
-            u.mechanics.push(UniverseMechanicEntry {
+            u.mechanics.push(ProductionEntry {
                 id: MechanicId(key),
                 enabled,
-                mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                    location: Location::planet(site),
-                    mechanic: recipe("smelt"),
-                }),
+                mechanic: PlanColumn::placed(recipe("smelt"), Some(Location::planet(site))),
             });
         }
         u.budgets = vec![budget(resource_metric(linear))];
@@ -659,7 +656,7 @@ fn physical_plan_tracks_disabled_locked_site() {
 fn candidate_prices_track_disabled_locked_site() {
     let rt = locked_site(true, true);
     let before = rt.state().read_snapshot();
-    let run = start(&rt, UNIVERSE.into(), true, AnalysisQuery::RecipeLoss);
+    let run = start(&rt, UNIVERSE, true, AnalysisQuery::RecipeLoss);
     let AnalysisResult::RecipeLoss(prices) = &run.report().result else {
         panic!()
     };
@@ -674,13 +671,13 @@ fn only_the_source_at_the_receiving_site_can_cool_to_its_order() {
         for budgeted in [true, false] {
             for local in [false, true] {
                 let mut rt = setup(LpSolver::Highs, false, true, |p| {
-                    let u = p.universes_mut().next().unwrap();
+                    let u = p.factories_mut().last().unwrap();
                     // The 165° recipe is only available on the pressurized planet.
                     // A remote [120,200] order needs the 500° source there,
                     // even though the 165° recipe itself is never needed.
-                    u.targets[1].flow.location = Location::planet("remote");
+                    u.targets[1].flow.location = Some(Location::planet("remote"));
                     if local {
-                        u.external_inputs[1].flow.location = Location::planet("remote");
+                        u.external_inputs[1].flow.location = Some(Location::planet("remote"));
                     }
                     if budgeted {
                         u.budgets = vec![budget(resource_metric(false))];
@@ -702,7 +699,7 @@ fn only_the_source_at_the_receiving_site_can_cool_to_its_order() {
                             .report
                             .transfers
                             .iter()
-                            .any(|t| t.location == Some(Location::planet("remote"))
+                            .any(|t| t.from.location == Some(Location::planet("remote"))
                                 && t.heat.as_ref().is_some_and(|(_, w)| *w > 0.))
                     );
                 } else {
@@ -726,21 +723,18 @@ fn strict_sink_cooling_delivers_the_exact_enthalpy_without_an_intermediate_devic
             local.strict_sink = true;
             local.targets.push(FlowTarget {
                 id: TargetId(70),
-                flow: heat.clone(),
+                flow: heat.clone().into(),
                 amount: released,
             });
             universe.strict_sink = true;
-            universe.targets.push(LocatedTarget {
+            universe.targets.push(FlowTarget {
                 id: TargetId(71),
-                flow: LocatedDualVar::new(Location::planet("nauvis"), heat.clone()),
+                flow: Resource::new(Location::planet("nauvis"), heat.clone()),
                 amount: released,
             });
         });
         mode.install(&mut rt);
-        for scope in [
-            AnalysisScope::Factory(FACTORY),
-            AnalysisScope::Universe(UNIVERSE),
-        ] {
+        for scope in [FACTORY, UNIVERSE] {
             let plan = rt.auto_plan(PROJECT, scope).unwrap();
             let SolveStatus::Solved { cost, flows, .. } = &plan.status else {
                 panic!("{plan:?}")
@@ -764,13 +758,13 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
             let f = p.factories_mut().next().unwrap();
             f.targets.push(FlowTarget {
                 id: TargetId(87),
-                flow: f.external_inputs.pop().unwrap().flow,
+                flow: f.external_inputs.pop().unwrap().flow.into(),
                 amount: missing - 1.,
             });
-            let u = p.universes_mut().next().unwrap();
-            u.targets.push(LocatedTarget {
+            let u = p.factories_mut().last().unwrap();
+            u.targets.push(FlowTarget {
                 id: TargetId(88),
-                flow: u.external_inputs.pop().unwrap().flow,
+                flow: u.external_inputs.pop().unwrap().flow.into(),
                 amount: missing - 1.,
             });
             if budgeted {
@@ -792,8 +786,8 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
         let frame = rt.state().read_snapshot();
         let entries = ordinary(&frame);
         assert!(
-            (0..entries.len())
-                .any(|i| entries.factory_entry(i).unwrap().mechanic == recipe("witness"))
+            (0..entries.len()).any(|i| entries.factory_entry(i).unwrap().mechanic.activity()
+                == Some(&recipe("witness")))
         );
         assert_eq!(
             entries.len(),
@@ -813,8 +807,8 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
         close(objective, 1. + missing);
         let frame = rt.state().read_snapshot();
         let entries = located_rows(&frame);
-        assert!((0..entries.len()).any(|i|matches!(entries.universe_entry(i).unwrap().mechanic,
-            LocatedMechanic::Local(local) if local.location==Location::planet("nauvis") && local.mechanic==recipe("witness")
+        assert!((0..entries.len()).any(|i|matches!(entries.factory_entry(i).unwrap().mechanic,
+PlanColumn::Local{activity,location:Some(site)} if site==Location::planet("nauvis") && activity==recipe("witness")
         )));
         assert_eq!(
             entries.len(),

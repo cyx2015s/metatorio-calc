@@ -36,7 +36,7 @@ async function verifyWindowExit(browser, url) {
         // confirmation and the installer's unconditional process exit.
         window.competitor = JSON.stringify({command:'dispatch', args:{
           expected:window.editor.captureEdit(3),
-          message:{scope:'edit',action:{project:3,target:{factory:4}, action:{'set-name':{name:'同行修改'}}}},
+          message:{scope:'edit',action:{project:3,target:4, action:{'set-name':{name:'同行修改'}}}},
         }});
         window.duringInstall = await window.editSessionInvoke(window.competitor);
         throw Error('Installation declined');
@@ -141,7 +141,7 @@ async function verifyWindowExit(browser, url) {
     await confirm.getByRole('listitem').filter({hasText:'项目乙'}).waitFor();
     assert.equal(await confirm.getByRole('listitem').count(),2);
     await button('继续编辑').click();
-    await peerEdit(page,{scope:'edit',action:{project:3,target:{factory:4},action:{'set-name':{name:'继续编辑后'}}}});
+    await peerEdit(page,{scope:'edit',action:{project:3,target:4,action:{'set-name':{name:'继续编辑后'}}}});
     await close();
     await button('放弃并退出').click();
     await page.waitForFunction(() => window.gameWindow.closed);

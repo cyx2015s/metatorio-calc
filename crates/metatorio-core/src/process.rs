@@ -10,9 +10,11 @@
 //! resume an uninstalled producer, or borrow a same-named mode from a
 //! different family. Each catalog is validated before its World is shared.
 
+use crate::dimensions::DimensionValue;
 use crate::dual_var::role;
 use crate::{
-    AIndexMap, Accessibility, Accessible, DualVar, Flow, IdWithQuality, NORMAL_QUALITY, ResourceId,
+    AIndexMap, Accessibility, Accessible, DualVar, Flow, IdWithQuality, Location, NORMAL_QUALITY,
+    Resource, ResourceId,
 };
 use metatorio_data::{
     ContainerComponent, EntityComponent, SimpleEntityWithForceComponent,
@@ -27,7 +29,17 @@ use std::sync::Arc;
 
 pub mod offshore;
 mod registry;
-pub use registry::{Declaration, Family, standard};
+pub use registry::{Declaration, Family, Manifest, standard};
+
+/// Additional inventory coordinates, independent of the installed devices.
+/// Declaring a warehouse grants no stock, production, power or technology.
+/// Several allowed members of the same axis can be declared here.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Inventory {
+    pub sites: Vec<ResourceId>,
+    pub dimensions: Vec<DimensionValue>,
+}
 
 /// Produce a complete finite manifest. Each choice is the author's own type.
 /// Its versioned key is sufficient to replay it on the same installation.
@@ -35,6 +47,10 @@ pub use registry::{Declaration, Family, standard};
 pub trait Mechanism: Send + Sync + 'static {
     type Choice: Serialize + serde::de::DeserializeOwned + PartialEq;
     type Output: Physical;
+
+    fn inventory(&self, _catalog: &PrototypeCatalog) -> Result<Inventory, String> {
+        Ok(Inventory::default())
+    }
 
     fn generate(&self, catalog: &PrototypeCatalog) -> Result<Vec<Self::Choice>, String>;
     fn expand(
@@ -110,6 +126,52 @@ impl<P: Physical> Physical for WithTechnology<P> {
                 return Err("工作点重复声明科技要求".into());
             }
             mode.research = Some(Accessible::technology(name));
+        }
+        Ok(support)
+    }
+}
+
+/// Check a physical address while compiling a provider. Custom addresses
+/// are declared by the provider itself. Consumers of an installed catalog
+/// additionally check membership with [`Processes::knows_site`].
+pub fn check_site(catalog: &PrototypeCatalog, site: &Location) -> Result<(), String> {
+    site.check()?;
+    if site.custom_id().is_some() && site.site().is_some() {
+        return Err(format!("自定义地点 {site} 已有唯一标识，不能再指定站点名"));
+    }
+    if let Some(name) = site.planet_name()
+        && catalog.get(PrototypeGroup::Planet, name).is_none()
+    {
+        return Err(format!("找不到星球 {name:?}"));
+    }
+    if let Some(name) = site.orbit_name()
+        && catalog.get(PrototypeGroup::Planet, name).is_none()
+        && catalog.get(PrototypeGroup::SpaceLocation, name).is_none()
+    {
+        return Err(format!("找不到轨道 {name:?}"));
+    }
+    Ok(())
+}
+
+/// A fixed installation point for the device, including its power draw and
+/// every port without an explicit location. Independent of terrain and tech.
+pub struct WithSite<P = Process<Resource>> {
+    pub required_site: Option<Location>,
+    pub physical: P,
+}
+
+impl<P: Physical> Physical for WithSite<P> {
+    fn freeze(self, catalog: &PrototypeCatalog) -> Result<Support, String> {
+        let Some(site) = self.required_site else {
+            return self.physical.freeze(catalog);
+        };
+        check_site(catalog, &site)?;
+        let mut support = self.physical.freeze(catalog)?;
+        if let Support::Ready(mode) = &mut support {
+            if mode.required_site.is_some() {
+                return Err("工作点重复声明安装地点".into());
+            }
+            mode.required_site = Some(site);
         }
         Ok(support)
     }
@@ -227,15 +289,18 @@ pub struct ProcessMechanic {
 /// catalyst can occur on both sides, once on each. Working power must
 /// be specified even for a passive script (0 W). Additional costs or
 /// internally priced fuels cannot be smuggled into material ports.
+///
+/// Use `Process<Resource>` for per-port placement or settlement dimensions.
+/// A plain `DualVar` always refers to the device's own location.
 #[derive(Debug)]
-pub struct Process {
+pub struct Process<P = DualVar> {
     pub machine: IdWithQuality,
     /// A terrain prerequisite for discovery and automatic planning. Like
     /// other surface conditions it can be relaxed by the planner. A tile
     /// does not imply a particular fluid, product or ranking policy.
     pub required_tile: Option<String>,
     pub watts: f64,
-    pub ports: Vec<(DualVar, f64)>,
+    pub ports: Vec<(P, f64)>,
 }
 
 /// A checked resource contract is a declaration, not a prototype reference.
@@ -261,14 +326,15 @@ pub(crate) fn quality(store: &PrototypeCatalog, q: &str) -> bool {
 }
 
 /// Read-only physical inputs to recommendations and other extensions.
-/// A returned port occurs once in returns (input negative, output positive).
-/// Both the solver and diagnostics use the per-device net balance.
+/// Local and addressed ports remain separate until the device is placed.
+/// Gross input rates are negative, outputs positive.
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct FrozenProcess {
     pub(crate) title: String,
     facets: Box<[Arc<Facet>]>,
     terrain: Option<Terrain>,
+    required_site: Option<Location>,
     // Borrow the same typed node for every site. Never rebuild a technology
     // name inside the planning or pricing loops.
     research: Option<Accessible>,
@@ -279,6 +345,7 @@ pub struct FrozenProcess {
     // only the exceptions, with the original rates (never reconstruct a
     // small return by subtracting two almost equal gross quantities).
     pub(crate) returns: Box<[(DualVar, f64, f64)]>,
+    addressed: Box<[(Resource, f64, f64)]>,
 }
 
 impl FrozenProcess {
@@ -302,9 +369,30 @@ impl FrozenProcess {
     pub fn machine(&self) -> &IdWithQuality {
         &self.machine
     }
+    /// Only relative ports without dimensions, including the device load.
     pub fn net(&self) -> &Flow {
         &self.net
     }
+    /// One entry per other declared address. Missing directions are zero.
+    /// Bind relative locations before combining with [`Self::net`].
+    pub fn addressed_ports(&self) -> &[(Resource, f64, f64)] {
+        &self.addressed
+    }
+
+    pub fn required_site(&self) -> Option<&Location> {
+        self.required_site.as_ref()
+    }
+
+    /// The fixed host and every absolute inventory endpoint. Relative
+    /// ports follow placement. Repeated sites are yielded without a scratch set.
+    pub fn declared_sites(&self) -> impl Iterator<Item = &Location> {
+        self.required_site().into_iter().chain(
+            self.addressed_ports()
+                .iter()
+                .filter_map(|(key, ..)| key.location.as_ref()),
+        )
+    }
+
     /// Gross item traffic per device, including both legs of each return.
     pub fn items_per_second(&self) -> f64 {
         self.items_per_second
@@ -333,21 +421,25 @@ impl FrozenProcess {
         self.terrain.as_ref()?.intake_rate
     }
 
-    /// Each declared flow exactly once, including the keys of perfectly
-    /// balanced returns that are absent from the net column.
+    /// One flow per declared coordinate, including balanced returns.
+    /// The same item can occur at several sites or on different axes.
     pub fn port_keys(&self) -> impl Iterator<Item = &DualVar> {
-        self.net.keys().chain(
-            self.returns
-                .iter()
-                .map(|(k, ..)| k)
-                .filter(|&k| !self.net.contains_key(k)),
-        )
+        self.net
+            .keys()
+            .chain(
+                self.returns
+                    .iter()
+                    .map(|(k, ..)| k)
+                    .filter(|&k| !self.net.contains_key(k)),
+            )
+            .chain(self.addressed_ports().iter().map(|(key, ..)| &key.flow))
     }
 
     /// Only items and fluids participate in material dependencies.
     pub fn materials(&self) -> impl Iterator<Item = &DualVar> {
         self.port_keys().filter(|k| k.is_material())
     }
+    /// Both legs of relative, unqualified ports present in both directions.
     pub fn returns(&self) -> &[(DualVar, f64, f64)] {
         &self.returns
     }
@@ -362,7 +454,7 @@ impl FrozenProcess {
     }
 }
 
-impl Physical for Process {
+impl<P: Into<Resource>> Physical for Process<P> {
     fn freeze(self, store: &PrototypeCatalog) -> Result<Support, String> {
         let Process {
             machine,
@@ -409,9 +501,13 @@ impl Physical for Process {
         if !watts.is_finite() || watts < 0. {
             return Err("工作功率必须有限且非负".into());
         }
-        let mut gross = AIndexMap::<DualVar, [f64; 2]>::default();
+        let mut gross = AIndexMap::<Resource, [f64; 2]>::default();
         for (key, rate) in ports {
-            check_port(store, &key, rate)?;
+            let key = key.into();
+            check_port(store, &key.flow, rate)?;
+            if let Some(site) = &key.location {
+                check_site(store, site)?;
+            }
             let previous = &mut gross.entry(key.clone()).or_default()[usize::from(rate > 0.)];
             if *previous != 0. {
                 return Err(format!("重复指定同一方向的端口 {key:?}"));
@@ -420,11 +516,17 @@ impl Physical for Process {
         }
         let mut net = Flow::default();
         let mut returns = Vec::new();
+        let mut addressed = Vec::new();
         let mut items_per_second = 0.;
         for (key, [input, output]) in gross {
-            if key.item_id().is_some() {
+            if key.flow.item_id().is_some() {
                 items_per_second += output - input;
             }
+            if !key.local_only() {
+                addressed.push((key, input, output));
+                continue;
+            }
+            let key = key.flow;
             if input != 0. && output != 0. {
                 returns.push((key.clone(), input, output));
             }
@@ -435,7 +537,11 @@ impl Physical for Process {
         if !items_per_second.is_finite() {
             return Err("工作点的物品总周转量溢出".into());
         }
-        if net.is_empty() {
+        if net.is_empty()
+            && !addressed
+                .iter()
+                .any(|(_, input, output)| input + output != 0.)
+        {
             return Err("生产方式没有物料、资源或排放净变化".into());
         }
         if watts > 0. {
@@ -446,6 +552,8 @@ impl Physical for Process {
             title: String::new(),
             facets: Box::new([]),
             research: None,
+            required_site: None,
+            addressed: addressed.into_boxed_slice(),
             terrain: required_tile.map(|tile| Terrain {
                 tile,
                 intake_rate: None,
@@ -462,9 +570,16 @@ impl Physical for Process {
 #[derive(Default)]
 pub struct Processes {
     modes: AIndexMap<ProcessKey, FrozenProcess>,
+    // Only materialize the placement index when at least one family
+    // actually restricts its host. Offsets preserve declaration order.
+    anchors: AIndexMap<Location, Vec<usize>>,
+    portable: Vec<usize>,
+    remote_fluids: bool,
     unavailable: AIndexMap<ProcessKey, (String, String)>,
     intakes: AIndexMap<String, AIndexMap<String, Equipment>>,
     resources: metatorio_sparse::AIndexSet<ResourceId>,
+    sites: metatorio_sparse::AIndexSet<ResourceId>,
+    dimensions: metatorio_sparse::AIndexSet<DimensionValue>,
 }
 
 /// Compact offsets into this catalog's modes. No names or rates are ever
@@ -512,6 +627,9 @@ pub struct ProcessOption {
     /// Technology checked by automatic discovery, independent of the machine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required_technology: Option<String>,
+    /// Fixed device location, regardless of the locations of its ports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_site: Option<Location>,
     /// Localized search uses actual ports. An item's grade is independent
     /// of the device, and two grades of a single item can both be present.
     /// Rates and temperature intervals stay in the keyed physical preview.
@@ -546,6 +664,7 @@ impl From<(&ProcessKey, &FrozenProcess)> for ProcessOption {
             facets: def.facets().cloned().collect(),
             tile: def.required_tile().map(str::to_owned),
             required_technology: def.required_technology().map(str::to_owned),
+            required_site: def.required_site().cloned(),
             items: items
                 .into_iter()
                 .map(|(id, quality)| IdWithQuality::new(id, quality))
@@ -564,9 +683,12 @@ impl Processes {
     }
 
     /// An empty compiled installation and a detached raw catalog can
-    /// interoperate only when neither contributes choices or limitations.
+    /// interoperate only when neither contributes choices, limitations or stock addresses.
     pub fn is_empty(&self) -> bool {
-        self.modes.is_empty() && self.unavailable.is_empty()
+        self.modes.is_empty()
+            && self.unavailable.is_empty()
+            && self.sites.is_empty()
+            && self.dimensions.is_empty()
     }
 
     pub fn limitations(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -583,6 +705,24 @@ impl Processes {
 
     pub fn knows_resource(&self, id: &ResourceId) -> bool {
         self.resources.contains(id)
+    }
+
+    /// Custom sites declared independently or by installed devices and ports.
+    pub fn sites(&self) -> impl ExactSizeIterator<Item = &ResourceId> {
+        self.sites.iter()
+    }
+
+    pub fn knows_site(&self, id: &ResourceId) -> bool {
+        self.sites.contains(id)
+    }
+
+    /// Only declared axis/member pairs exist in this installation.
+    pub fn dimensions(&self) -> impl ExactSizeIterator<Item = &DimensionValue> {
+        self.dimensions.iter()
+    }
+
+    pub fn knows_dimension(&self, value: &DimensionValue) -> bool {
+        self.dimensions.contains(value)
     }
 
     pub fn options(store: &PrototypeStore) -> impl ExactSizeIterator<Item = ProcessOption> + '_ {
@@ -657,6 +797,26 @@ impl Processes {
         }
         self.resources
             .extend(mode.port_keys().filter_map(DualVar::resource_id).cloned());
+        self.sites.extend(
+            mode.declared_sites()
+                .filter_map(Location::custom_id)
+                .cloned(),
+        );
+        for (resource, ..) in mode.addressed_ports() {
+            self.dimensions.extend(resource.dimensions.iter().cloned());
+            self.remote_fluids |= resource.location.is_some()
+                && resource.dimensions.is_empty()
+                && resource.flow.is::<role::Fluid>();
+        }
+        let row = self.modes.len();
+        if let Some(site) = mode.required_site() {
+            if self.anchors.is_empty() {
+                self.portable.extend(0..row);
+            }
+            self.anchors.entry(site.clone()).or_default().push(row);
+        } else if !self.anchors.is_empty() {
+            self.portable.push(row);
+        }
         self.modes.insert(key, mode);
         Ok(())
     }
@@ -680,6 +840,37 @@ impl Processes {
         store: &PrototypeStore,
     ) -> impl ExactSizeIterator<Item = (&ProcessKey, &FrozenProcess)> {
         Self::active(store).modes.iter()
+    }
+
+    /// Iterate catalog offsets that can physically be installed at the host.
+    /// Do not scan every fixed shipment at every logistics site.
+    pub fn at_host<'a>(&'a self, site: Option<&Location>) -> impl Iterator<Item = usize> + use<'a> {
+        let portable = !site.is_some_and(|s| s.custom_id().is_some());
+        let all = self.anchors.is_empty() && portable;
+        let mut mobile = portable
+            .then_some(&self.portable)
+            .into_iter()
+            .flatten()
+            .copied()
+            .peekable();
+        let mut fixed = site
+            .and_then(|s| self.anchors.get(s))
+            .into_iter()
+            .flatten()
+            .copied()
+            .peekable();
+        let merged = std::iter::from_fn(move || match (mobile.peek(), fixed.peek()) {
+            (Some(i), Some(j)) if i < j => mobile.next(),
+            (_, Some(_)) => fixed.next(),
+            _ => mobile.next(),
+        });
+        (0..if all { self.modes.len() } else { 0 }).chain(merged)
+    }
+
+    /// A prepass is needed only when a remote port can affect the
+    /// operating temperatures of a vanilla device.
+    pub fn has_remote_fluids(&self) -> bool {
+        self.remote_fluids
     }
 
     pub fn choices(store: &PrototypeStore) -> impl Iterator<Item = ProcessMechanic> + '_ {

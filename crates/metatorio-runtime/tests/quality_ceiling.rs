@@ -4,7 +4,7 @@ use metatorio_core::{Accessible, DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::settings::{SettingField as _, fields};
-use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
+use metatorio_runtime::*;
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
@@ -155,10 +155,10 @@ fn world_quality_inputs_match_the_original_file_without_changing_it() {
                 p.planning.enumerate_beacons.push(template);
             }
             "major"=>p.settings.major_quality="rare".into(),
-            "other-factory"=>p.scopes.push(metatorio_runtime::StoredScope::Factory(serde_json::from_value(json!({"id":44,
-                "targets":[{"id":45,"amount":1.0,"flow":{"Item":q("part","rare")}}]})).unwrap())),
-            "located"=>p.scopes.push(metatorio_runtime::StoredScope::Universe(serde_json::from_value(json!({"id":77,
-                "external_inputs":[{"id":78,"flow":{"location":{"kind":"space"},"flow":{"Item":q("ore","rare")}},"penalty":1.0}]})).unwrap())),
+            "other-factory"=>p.scopes.push(serde_json::from_value(json!({"id":44,
+                "targets":[{"id":45,"amount":1.0,"flow":{"flow":{"Item":q("part","rare")}}}]})).unwrap()),
+            "located"=>p.scopes.push(serde_json::from_value(json!({"id":77,
+                "external_inputs":[{"id":78,"flow":{"location":{"kind":"space"},"flow":{"Item":q("ore","rare")}},"penalty":1.0}]})).unwrap()),
             _=>unreachable!()
         }
         let mut r = Runtime::from_document(doc.clone()).unwrap();
@@ -242,30 +242,24 @@ fn prepared_project_never_publishes_against_a_replaced_store() {
 #[test]
 #[cfg(feature = "highs")]
 fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
-    use metatorio_runtime::analysis::AnalysisScope;
     for universe in [false, true] {
         for cleanup in [true, false] {
             let mut doc = base_document();
             let p = &mut doc.projects[0];
             let old = json!({"type":"recipe","machine":q("assembler","rare"),"recipe":q("part","normal")});
-            let scope = if universe {
-                p.scopes.push(metatorio_runtime::StoredScope::Universe(serde_json::from_value(json!({"id":44,"strict_source":true,
-                "targets":[{"id":46,"flow":{"location":{"kind":"space"},"flow":{"Item":q("ore","normal")}},"amount":1.0}],
-                "external_inputs":[{"id":47,"flow":{"location":{"kind":"space"},"flow":{"Item":q("ore","normal")}},"penalty":0.5}],
-                "mechanics":[{"id":45,"enabled":false,"mechanic":{"type":"local",
-                                    "location":{"kind":"space"},"mechanic":old}}]}))
-                    .unwrap()));
-                AnalysisScope::Universe(UniverseId(44))
-            } else {
-                p.scopes.push(metatorio_runtime::StoredScope::Factory(
-                    serde_json::from_value(json!({"id":44,"strict_source":true,
-                "targets":[{"id":46,"flow":{"Item":q("ore","normal")},"amount":1.0}],
-                "external_inputs":[{"id":47,"flow":{"Item":q("ore","normal")},"penalty":0.5}],
-                "mechanics":[{"id":45,"enabled":false,"mechanic":old}]}))
-                    .unwrap(),
-                ));
-                AnalysisScope::Factory(FactoryId(44))
-            };
+            let scope = FactoryId(44);
+            let location = universe.then(|| json!({"kind":"space"}));
+            let ore = json!({"location":location,"flow":{"Item":q("ore","normal")}});
+            p.scopes.push(
+                serde_json::from_value(json!({
+                    "id":scope,"strict_source":true,
+                    "targets":[{"id":46,"flow":ore,"amount":1.0}],
+                    "external_inputs":[{"id":47,"flow":ore,"penalty":0.5}],
+                    "mechanics":[{"id":45,"enabled":false,"mechanic":{"type":"local",
+                        "location":location,"activity":old}}]
+                }))
+                .unwrap(),
+            );
             let mut r = Runtime::from_document(doc.clone()).unwrap();
             r.install_context("game".into(), game()).unwrap();
             let effective = |r: &Runtime| {
@@ -286,7 +280,7 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
                     .unwrap();
                 assert!(result.changed);
             } else if universe {
-                r.auto_plan(P, UniverseId(44)).unwrap();
+                r.auto_plan(P, FactoryId(44)).unwrap();
             } else {
                 r.auto_plan(P, FactoryId(44)).unwrap();
             }
@@ -311,7 +305,7 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
     }
 }
 
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 const DETACHED: FactoryId = FactoryId(4);
 
 fn implicit_document(universe: bool, local: bool) -> AppDocument {
@@ -331,20 +325,13 @@ fn implicit_document(universe: bool, local: bool) -> AppDocument {
         .unwrap(),
     );
     let p = &mut doc.projects[0];
-    if universe {
-        p.scopes.push(metatorio_runtime::StoredScope::Universe(
-            serde_json::from_value(json!({"id":5,"overrides":owner,
-            "mechanics":[{"id":6,"enabled":false,"mechanic":{"type":"local",
-                "location":{"kind":"space"},"mechanic":row}}]}))
-            .unwrap(),
-        ));
-    } else {
-        p.scopes.push(metatorio_runtime::StoredScope::Factory(
-            serde_json::from_value(json!({"id":5,"overrides":owner,
-            "mechanics":[{"id":6,"enabled":false,"mechanic":row}]}))
-            .unwrap(),
-        ));
-    }
+    let location = universe.then(|| json!({"kind":"space"}));
+    p.scopes.push(
+        serde_json::from_value(json!({"id":5,"overrides":owner,
+        "mechanics":[{"id":6,"enabled":false,"mechanic":{"type":"local",
+            "location":location,"activity":row}}]}))
+        .unwrap(),
+    );
     doc
 }
 
@@ -362,12 +349,8 @@ fn stored_limit(r: &Runtime) -> Option<&str> {
 }
 
 fn assert_peers(r: &Runtime, result: &DispatchResult, expected: Option<&str>, advanced: bool) {
-    for scope in [
-        Scope::Factory(F),
-        Scope::Universe(U),
-        Scope::Factory(DETACHED),
-    ] {
-        let detached = scope == Scope::Factory(DETACHED);
+    for scope in [F, U, DETACHED] {
+        let detached = scope == DETACHED;
         let changed = advanced && !detached;
         assert_eq!(
             r.effective_settings(P, scope)
@@ -396,9 +379,10 @@ fn assert_peers(r: &Runtime, result: &DispatchResult, expected: Option<&str>, ad
 
 #[test]
 fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_plans() {
-    for target in [Scope::Factory(FactoryId(5)), Scope::Universe(UniverseId(5))] {
+    let target = FactoryId(5);
+    for located in [false, true] {
         for online in [false, true] {
-            let mut r = implicit_runtime(matches!(target, Scope::Universe(_)), false);
+            let mut r = implicit_runtime(located, false);
             let original = r.state().read_snapshot();
             if online {
                 r.install_context("game".into(), game()).unwrap();
@@ -413,7 +397,7 @@ fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_pla
             }
             assert_peers(&r, &receipt, None, online);
             let a = r.solve_snapshot_inputs(P, F).unwrap();
-            let b = r.universe_snapshot_inputs(P, U).unwrap();
+            let b = r.solve_snapshot_inputs(P, U).unwrap();
             let guard = r.edit_guard(P).unwrap();
             let undo = r
                 .dispatch(AppMessage::History {
@@ -471,12 +455,12 @@ fn remaining_requirement_keeps_shared_solutions_and_pending_plans_live() {
     r.install_context("game".into(), game()).unwrap();
     r.set_active_context(Some("game".into()));
     let a = r.solve_snapshot_inputs(P, F).unwrap();
-    let b = r.universe_snapshot_inputs(P, U).unwrap();
+    let b = r.solve_snapshot_inputs(P, U).unwrap();
     for action in [
         AppMessage::Project {
             project: P,
             action: ProjectAction::RemoveScope {
-                target: UniverseId(5).into(),
+                target: FactoryId(5),
             },
         },
         AppMessage::History {
@@ -504,7 +488,7 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
             let action = MechanicAction::Select(SelectionEdit::Machine(q("assembler", "normal")));
             let mechanic = MechanicId(6);
             let edit = if universe {
-                AppMessage::edit(P, UniverseId(5), ScopeAction::Mechanic { mechanic, action })
+                AppMessage::edit(P, FactoryId(5), ScopeAction::Mechanic { mechanic, action })
             } else {
                 AppMessage::edit(P, FactoryId(5), ScopeAction::Mechanic { mechanic, action })
             };
@@ -518,11 +502,7 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
                 })
                 .unwrap();
             let update = r.sync_document(Some(base)).update;
-            let expected = if universe {
-                Scope::Universe(UniverseId(5))
-            } else {
-                Scope::Factory(FactoryId(5))
-            };
+            let expected = if universe { FactoryId(5) } else { FactoryId(5) };
             let DocumentUpdate::Row {
                 project: P,
                 scope,
@@ -559,13 +539,9 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
             for receipt in [&undo, &redo] {
                 let first = receipt.commands.iter().find_map(|command| match command {
                     RuntimeCommand::Recompute {
-                        target: Scope::Factory(factory),
-                        ..
+                        target: factory, ..
                     } if !universe => Some(factory.0),
-                    RuntimeCommand::Recompute {
-                        target: Scope::Universe(id),
-                        ..
-                    } if universe => Some(id.0),
+                    RuntimeCommand::Recompute { target: id, .. } if universe => Some(id.0),
                     _ => None,
                 });
                 assert_eq!(first, Some(5));
@@ -576,7 +552,7 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
 
 #[test]
 fn localize_freezes_only_the_visible_shared_ceiling() {
-    for target in [Scope::Factory(F), Scope::Universe(U)] {
+    for target in [F, U] {
         for (online, local) in [(true, false), (false, false), (true, true)] {
             // The rare machine is in another universe. Its ceiling is
             // shared only with a loaded catalog and an inherited limit.
@@ -612,13 +588,13 @@ fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
         r.install_context("game".into(), game()).unwrap();
         let before = r.state().read_snapshot().export_document();
         let original = &before.projects[0];
-        let source = r.universe_snapshot_inputs(P, UniverseId(5)).unwrap();
+        let source = r.solve_snapshot_inputs(P, FactoryId(5)).unwrap();
         let key = fields::TimeScale::KEY;
         for edit in [
             AppMessage::edit(P, F, ScopeAction::LocalizeSettings { fields: vec![key] }),
             AppMessage::Settings {
                 project: P,
-                target: Some(Scope::Factory(F)),
+                target: Some(F),
                 action: SettingAction::replace::<fields::TimeScale>(TimeScale::Hours),
             },
             AppMessage::edit(P, F, ScopeAction::InheritSettings { fields: vec![key] }),
@@ -635,10 +611,7 @@ fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
             );
             let saved = r.state().export_project(P).unwrap();
             assert_eq!(saved.settings, original.settings);
-            assert_eq!(
-                saved.universes().collect::<Vec<_>>(),
-                original.universes().collect::<Vec<_>>()
-            );
+            assert_eq!(saved.scopes[1..], original.scopes[1..]);
             assert!(source.current(&r));
         }
         assert_eq!(r.state().read_snapshot().export_document(), before);
@@ -652,18 +625,12 @@ fn inspecting_an_old_quality_limit_matches_the_solve_and_never_repairs_the_file(
         let before = r.state().checkpoint();
         assert_eq!(r.effective_quality_limit(P, None).unwrap(), None);
         r.install_context("game".into(), game()).unwrap();
-        for scope in [
-            None,
-            Some(Scope::Factory(DETACHED)),
-            Some(Scope::Factory(F)),
-            Some(Scope::Universe(U)),
-            Some(Scope::Universe(UniverseId(5))),
-        ] {
+        for scope in [None, Some(DETACHED), Some(F), Some(U), Some(FactoryId(5))] {
             let snapshot = r.settings_snapshot(P, scope).unwrap();
             let game = snapshot.base_game_state();
             let quality = r.effective_quality_limit(P, scope).unwrap().unwrap();
             assert_eq!(quality, game.qualities[game.max_quality]);
-            if scope == Some(Scope::Universe(UniverseId(5))) {
+            if scope == Some(FactoryId(5)) {
                 assert_eq!(quality, "rare");
             }
         }
@@ -675,7 +642,7 @@ fn inspecting_an_old_quality_limit_matches_the_solve_and_never_repairs_the_file(
         })
         .unwrap();
         assert_eq!(
-            r.effective_quality_limit(P, Some(Scope::Factory(DETACHED)))
+            r.effective_quality_limit(P, Some(DETACHED))
                 .unwrap()
                 .as_deref(),
             Some("rare")
@@ -692,20 +659,20 @@ fn ceiling_read_pins_the_world_and_catalog_and_disambiguates_reused_ids() {
             "id":8,"context_id":"game",
             "settings":{"all_accessible":false,"quality_limit":"absent"},
             "factories":[{"id":2}],
-            "universes":[{"id":2,"overrides":[{"field":"all_accessible","value":true}]}]
+            "universes":[{"id":3,"overrides":[{"field":"all_accessible","value":true}]}]
         }))
         .unwrap(),
     );
     let mut r = Runtime::from_document(doc).unwrap();
-    let f = Some(Scope::Factory(F));
-    let u = Some(Scope::Universe(UniverseId(2)));
+    let f = Some(F);
+    let u = Some(FactoryId(3));
     let offline = r.quality_limit_task(P, f);
     r.install_context("game".into(), game()).unwrap();
     assert_eq!(offline().unwrap(), None);
     for (p, scope, expected) in [
         (P, f, "rare"),       // shared floor from a disabled sibling
         (other, f, "normal"), // unknown saved limit
-        (other, u, "rare"),   // same number, local all-accessible
+        (other, u, "rare"),   // sibling with local all-accessible
     ] {
         let full = r.settings_snapshot(p, scope).unwrap();
         let store = r.context_store(p).unwrap();
@@ -720,7 +687,7 @@ fn ceiling_read_pins_the_world_and_catalog_and_disambiguates_reused_ids() {
     }
     assert!(matches!(
         r.effective_quality_limit(P, u),
-        Err(RuntimeError::UniverseNotFound { .. })
+        Err(RuntimeError::FactoryNotFound { .. })
     ));
     let saved = r.quality_limit_task(other, f);
     r.dispatch(AppMessage::Settings {
@@ -754,17 +721,16 @@ fn ceiling_read_pins_the_world_and_catalog_and_disambiguates_reused_ids() {
 // universe. Give the two rows the same file ID to exercise scope ownership.
 fn quality_pair(local: bool) -> Runtime {
     let mut doc = implicit_document(true, local);
-    doc.projects[0]
-        .factories_mut()
-        .next()
-        .unwrap()
-        .mechanics
-        .push(
-            serde_json::from_value(json!({"id":6,"enabled":false,"mechanic":{
-                "type":"recipe","machine":q("assembler","normal"),"recipe":q("part","normal")
-            }}))
-            .unwrap(),
-        );
+    doc.projects[0].scopes[0].mechanics.push(ProductionEntry {
+        id: MechanicId(6),
+        enabled: false,
+        mechanic: metatorio_core::LocalActivity::recipe(metatorio_core::RecipeMechanic {
+            machine: q("assembler", "normal"),
+            recipe: q("part", "normal"),
+            ..Default::default()
+        })
+        .into(),
+    });
     Runtime::from_document(doc).unwrap()
 }
 
@@ -782,7 +748,7 @@ fn toggle(enabled: bool) -> AppMessage {
 #[test]
 fn comparing_quality_orders_uses_the_entire_chain() {
     let mut r = quality_pair(true);
-    let target = Scope::Universe(UniverseId(5));
+    let target = FactoryId(5);
     let limit = |r: &Runtime| {
         r.state()
             .resolved_settings(P, Some(target))
@@ -826,7 +792,7 @@ fn offline_rows_history_and_bulk_changes_invalidate_project_quality() {
     let machine = |quality| {
         AppMessage::edit(
             P,
-            UniverseId(5),
+            FactoryId(5),
             ScopeAction::Mechanic {
                 mechanic: MechanicId(6),
                 action: MechanicAction::Select(SelectionEdit::Machine(q("assembler", quality))),
@@ -872,7 +838,7 @@ fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
     // The card's own normal assembler is unchanged. Its recipe consumes
     // one grade higher ore, capped by the *shared* effective quality.
     fn ore_grade(r: &Runtime, expected: &str) {
-        let scope = Scope::Factory(F);
+        let scope = F;
         let inputs = r.settings_task(P, Some(scope)).unwrap().resolve().unwrap();
         let game = inputs.base_game_state();
         let row = r
@@ -882,7 +848,8 @@ fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
             .factory_entry(0)
             .unwrap();
         let ctx = metatorio_core::Context::new(&inputs.store, &game);
-        let expansion = metatorio_core::expand::expand([(row.id, &row.mechanic)], &ctx);
+        let expansion =
+            metatorio_core::expand::expand([(row.id, row.mechanic.activity().unwrap())], &ctx);
         assert_eq!(
             expansion.variables[0]
                 .flow
@@ -899,7 +866,7 @@ fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
         .dispatch(AppMessage::Project {
             project: P,
             action: ProjectAction::RemoveScope {
-                target: UniverseId(5).into(),
+                target: FactoryId(5),
             },
         })
         .unwrap();
@@ -918,7 +885,7 @@ fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
     r.remove_context("game");
     let field =
         |sync: DocumentSync| serde_json::to_value(sync).unwrap()["implicit_quality"].clone();
-    let expected = json!([[1, {"factory":2}, 1], [1, {"universe":3}, 1], [1, {"universe":5}, 1]]);
+    let expected = json!([[1, 2, 1], [1, 3, 1], [1, 5, 1]]);
     assert_eq!(field(before()), expected);
     assert_eq!(field(after()), serde_json::Value::Null);
     assert_eq!(field(restored), expected);
@@ -926,17 +893,13 @@ fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
     let mut local = quality_pair(true);
     local.install_context("game".into(), game()).unwrap();
     ore_grade(&local, "normal");
-    assert_eq!(
-        field(local.sync_document(None)),
-        json!([[1, {"universe":5}, 1]])
-    );
+    assert_eq!(field(local.sync_document(None)), json!([[1, 5, 1]]));
 }
 
 #[test]
-fn sparse_quality_sources_preserve_project_order_and_scope_kind() {
+fn sparse_quality_sources_preserve_project_and_factory_order() {
     let mut doc = implicit_document(true, true);
-    let mut sample = doc.projects.remove(0);
-    sample.universes_mut().next_back().unwrap().id = UniverseId(F.0);
+    let sample = doc.projects.remove(0);
     for (id, context) in [(8, "game"), (1, "offline"), (5, "flat"), (3, "game")] {
         let mut project = sample.clone();
         project.id = ProjectId(id);
@@ -951,13 +914,10 @@ fn sparse_quality_sources_preserve_project_order_and_scope_kind() {
     )
     .unwrap();
     let sync = r.sync_document(None);
-    assert_eq!(
-        json!(sync.implicit_quality),
-        json!([[8, {"universe":2}, 1], [3, {"universe":2}, 1]])
-    );
+    assert_eq!(json!(sync.implicit_quality), json!([[8, 5, 1], [3, 5, 1]]));
     let versions = json!(sync.solve_generations);
     for (i, p) in [8, 1, 5, 3].into_iter().enumerate() {
-        assert_eq!(versions[i * 4], json!([p, {"factory":2}, 0]));
-        assert_eq!(versions[i * 4 + 3], json!([p, {"universe":2}, 0]));
+        assert_eq!(versions[i * 4], json!([p, 2, 0]));
+        assert_eq!(versions[i * 4 + 3], json!([p, 5, 0]));
     }
 }

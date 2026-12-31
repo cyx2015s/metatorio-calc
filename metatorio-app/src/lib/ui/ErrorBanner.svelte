@@ -1,6 +1,6 @@
 <script lang="ts">
   import { runtime } from "$lib/runtime/store.svelte.ts";
-  import type { DualVar, Location } from "$lib/runtime/types";
+  import type { Resource } from "$lib/runtime/types";
   import DiagnosticView from "$lib/ui/DiagnosticView.svelte";
   import { diagnosticFrom, diagnosticText } from "$lib/diagnostic";
 
@@ -23,7 +23,7 @@
     resultsHidden: boolean;
     onShowResults: () => void;
     onOpenData: () => void;
-    onSuggest?: (flow: DualVar, location?: Location) => void;
+    onSuggest?: (resource: Resource) => void;
     onNotice: (message: string) => void;
     onDismissNotice?: () => void;
   } = $props();
@@ -143,7 +143,7 @@
             diagnostic={runtime.lastDiagnostic?.message === operationError
               ? runtime.lastDiagnostic
               : diagnosticFrom(operationError)}
-            onFlowClick={onSuggest}
+            onFlowClick={runtime.canFollowDiagnostic ? onSuggest : undefined}
           />
         </div>
       {/if}

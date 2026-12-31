@@ -41,7 +41,7 @@ fn inactive_fuels_can_be_cleared_and_restored_in_either_scope_even_offline() {
     let old = item("coal", "retired");
     for (scope, id) in [
         (Scope::new(project, FactoryId(2)), MechanicId(11)),
-        (Scope::new(project, UniverseId(21)), MechanicId(23)),
+        (Scope::new(project, FactoryId(21)), MechanicId(23)),
     ] {
         for online in [false, true] {
             let mut r = Runtime::from_document(scenario::demo()).unwrap();

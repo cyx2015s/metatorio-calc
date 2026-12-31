@@ -88,14 +88,14 @@ fn legacy_passthrough_flows_keep_known_fields_and_reject_unread_constraints() {
     let id = rt.state().project_rows().next().unwrap().id();
     let imported = rt.document_for_save(id).unwrap();
     let f = imported.projects[0].factories().nth(1).unwrap();
-    assert_eq!(f.targets[0].flow, DualVar::heat_at(200.));
+    assert_eq!(f.targets[0].flow, DualVar::heat_at(200.).into());
     assert_eq!(
         f.target_expressions[0].terms[0].flow,
-        DualVar::heat_at(200.)
+        DualVar::heat_at(200.).into()
     );
     assert_eq!(
         f.external_inputs[0].flow,
-        DualVar::item_fuel_supply(["chemical"].into(), false)
+        DualVar::item_fuel_supply(["chemical"].into(), false).into()
     );
     rt.save_document_file(id, &saved).unwrap();
     assert_eq!(fs::read_to_string(&source).unwrap(), raw);
@@ -113,14 +113,14 @@ fn legacy_passthrough_flows_keep_known_fields_and_reject_unread_constraints() {
             &legacy,
             "/factories/1/target_group/0/coefficients/0/0/HeatAt",
         ),
-        (&current, "/projects/0/factories/1/targets/0/flow/HeatAt"),
+        (&current, "/projects/0/scopes/1/targets/0/flow/flow/HeatAt"),
         (
             &current,
-            "/projects/0/factories/1/external_inputs/0/flow/ItemFuelSupply",
+            "/projects/0/scopes/1/external_inputs/0/flow/flow/ItemFuelSupply",
         ),
         (
             &current,
-            "/projects/0/factories/1/target_expressions/0/terms/0/flow/HeatAt",
+            "/projects/0/scopes/1/target_expressions/0/terms/0/flow/flow/HeatAt",
         ),
     ] {
         let mut bad = doc.clone();
@@ -161,11 +161,11 @@ fn legacy_references_cannot_discard_a_supplied_name_or_quality() {
         .unwrap();
     assert_eq!(
         factory.external_input(0),
-        (None, &DualVar::entity("furnace".into()), 7.)
+        (&DualVar::entity("furnace".into()).into(), 7.)
     );
     assert_eq!(
         factory.terms(0).next(),
-        Some((None, &DualVar::item(IdWithQuality::new("ore", "rare")), 2.))
+        Some((&DualVar::item(IdWithQuality::new("ore", "rare")).into(), 2.))
     );
     for i in 0..2 {
         assert_eq!(
@@ -287,7 +287,7 @@ fn legacy_sort_indices_and_both_expression_formats_are_accepted() {
     for (index, flow, weight) in [(0, DualVar::electricity(), -2.), (1, DualVar::heat(), 1.)] {
         let mut terms = f.terms(index);
         assert_eq!(terms.len(), 1);
-        assert_eq!(terms.next(), Some((None, &flow, weight)));
+        assert_eq!(terms.next(), Some((&flow.into(), weight)));
     }
 }
 
@@ -354,7 +354,7 @@ fn unresolved_legacy_quality_is_atomic_and_can_be_retried_with_the_matching_chai
     for (q, data) in [(&names[..], None), (&[][..], Some(&store))] {
         let doc = migrate_old_project(&old, None, q, data).unwrap();
         assert_eq!(
-            doc["projects"][0]["factories"][1]["targets"][0]["flow"]["Item"]["quality"],
+            doc["projects"][0]["scopes"][1]["targets"][0]["flow"]["flow"]["Item"]["quality"],
             "legendary"
         );
     }
@@ -365,8 +365,8 @@ fn unresolved_legacy_quality_is_atomic_and_can_be_retried_with_the_matching_chai
     assert_eq!(projects.len(), 2);
     let (_, factory) = projects.nth(1).unwrap().factories().nth(1).unwrap();
     assert_eq!(
-        factory.target(0).1,
-        &DualVar::item(IdWithQuality::new("gear", "legendary"))
+        factory.target(0).0,
+        &DualVar::item(IdWithQuality::new("gear", "legendary")).into()
     );
 }
 
@@ -478,7 +478,7 @@ fn legacy_quality_checks_do_not_guess_indices_or_replace_already_named_grades() 
     },1]]}]});
     let doc = migrate_old_project(&named, None, &[], None).unwrap();
     assert_eq!(
-        doc["projects"][0]["factories"][0]["targets"][0]["flow"]["Item"]["quality"],
+        doc["projects"][0]["scopes"][0]["targets"][0]["flow"]["flow"]["Item"]["quality"],
         "polished"
     );
 }

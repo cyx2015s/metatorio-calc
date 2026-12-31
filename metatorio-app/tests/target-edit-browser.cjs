@@ -33,11 +33,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       get rev() { return this.guard.revision; },
       owner(kind) {
         const project = this.runtime.document.projects[0];
-        return project.scopes.find(({id}) => kind in id);
+        return project.scopes.find(({id}) => id === (kind === 'factory' ? 2 : 9));
       },
       async aba(kind) {
         // Another editor changes and restores the unit between two UI reads.
-        const target = kind === 'factory' ? {factory:2} : {universe:9};
+        const target = kind === 'factory' ? 2 : 9;
         let expected = this.guard;
         for (const value of ['hours','minutes']) {
           const action = {'set-value':{field:'time_scale',value}};
@@ -93,9 +93,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
   const constant = page.getByLabel('目标表达式常数');
   const takeWrites = () => page.evaluate(() => window.probe.writes.splice(0));
   for (const kind of ['factory', 'universe']) {
-    if (kind === 'universe') await page.getByTitle('切换到宇宙工厂：星港').click();
+    if (kind === 'universe') await page.getByTitle('切换到工厂：星港').click();
     const normal = kind === 'factory';
-    const target = normal ? {factory: f.id} : {universe: u.id};
+    const target = normal ? f.id : u.id;
     const at = (flow, location = {kind:'planet', name:'nauvis'}) => ({flow, location:normal ? null : location});
     const checkWrite = async (action, expected) => {
       assert.deepEqual((await takeWrites()).at(-1), {
@@ -341,7 +341,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       {add:{constant:0, terms:[]}});
     const card = page.locator('.expr-card').nth(1);
     assert.equal(await card.getByLabel('目标表达式常数').inputValue(), '0');
-    const location = await page.evaluate(() => window.probe.runtime.universeAddLocation);
+    if (!normal) {
+      await page.getByRole('button',{name:'新增机制与目标地点',exact:true}).click();
+      await page.getByRole('dialog',{name:'新增机制与目标地点'}).getByRole('button',{name:'太空',exact:true}).click();
+    }
+    const location = normal ? null : {kind:'space'};
     const selectItem = async (name, replace = false) => {
       if (replace) await card.locator('.expr-term .flow-ref .hover-icon').last().click();
       else await card.getByRole('button', {name:'+ 添加项', exact:true}).click();

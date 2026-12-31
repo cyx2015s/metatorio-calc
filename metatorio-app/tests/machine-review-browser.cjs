@@ -48,7 +48,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
       }
       if (cmd === 'machine_review') {
         probe.reads.push(structuredClone(args));
-        const review = await base(cmd, probe.wrong ? { ...args, target: { factory: 3 } } : args);
+        const review = await base(cmd, probe.wrong ? { ...args, target: 3 } : args);
         probe.review = review;
         if (probe.hold) await pause();
         return review;
@@ -93,7 +93,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   assert.deepEqual(await page.evaluate(() => window.probe.reads), []);
   await start.click();
   await row(2210).waitFor();
-  assert.deepEqual(await page.evaluate(() => window.probe.reads), [{ project: 1, target: { factory: 2 } }]);
+  assert.deepEqual(await page.evaluate(() => window.probe.reads), [{ project: 1, target: 2 }]);
   const { issues } = await review();
   assert.deepEqual(issues.map(issue => issue.mechanic), [2210, 1842, 1850]);
   assert.deepEqual(await dialog.getByRole('listitem').evaluateAll(items => items.map(i => i.dataset.diagnosticCode)),
@@ -131,7 +131,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   // checked intent onto that newer receipt or issue one dispatch per row.
   const checked = (await review()).guard;
   await peerEdit(page, { scope: 'edit', action: {
-    project: 1, target: { factory: 3 }, action: { 'set-name': { name: '精炼 2' } },
+    project: 1, target: 3, action: { 'set-name': { name: '精炼 2' } },
   } });
   const renamed = await guard();
   assert.equal(renamed.revision, checked.revision + 1);
@@ -145,7 +145,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   await page.keyboard.press('Control+z');
   await close();
   assert.equal((await guard()).revision, renamed.revision + 1, 'modal shortcuts did not undo the submitted batch');
-  assert.deepEqual(await writes(), [{ message: disable({ factory: 2 }, [2210, 1842]), expected: checked }]);
+  assert.deepEqual(await writes(), [{ message: disable(2, [2210, 1842]), expected: checked }]);
   assert.deepEqual(await receipts(), [{ changed: true, revision: renamed.revision + 1 }]);
   const repaired = await rows();
   assert.deepEqual(repaired.map(m => m.enabled), [false, true, false, true, false]);
@@ -171,8 +171,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   await start.click();
   await row(2210).check();
   await page.evaluate(async () => {
-    await window.probe.runtime.selectScope({project:1,target:{factory:3}});
-    await window.probe.runtime.selectScope({project:1,target:{factory:2}});
+    await window.probe.runtime.selectScope({project:1,target:3});
+    await window.probe.runtime.selectScope({project:1,target:2});
   });
   await dialog.getByText(/游戏数据已变化/).waitFor();
   await close();
@@ -191,14 +191,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   await page.evaluate(() => { window.probe.hold = true; });
   await start.click();
   await pending();
-  await peerEdit(page, disable({ factory: 2 }, [2210]));
+  await peerEdit(page, disable(2, [2210]));
   await page.evaluate(() => { window.probe.hold = false; });
   await release();
   await dialog.getByText(/游戏数据已变化/).waitFor();
   assert.equal(await dialog.getByRole('checkbox').count(), 0);
   await close();
 
-  await page.getByTitle('切换到宇宙工厂：星港').click();
+  await page.getByTitle('切换到工厂：星港').click();
   await start.click();
   await row(31).check();
   assert.match(await dialog.innerText(), /星港/);
@@ -210,7 +210,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   await pending();
   // Advance the same scope after the button sent its request but before
   // Rust receives it. Its original guard must fail without disabling a row.
-  await peerEdit(page, { scope: 'settings', action: { project: 1, target: { universe: 9 },
+  await peerEdit(page, { scope: 'settings', action: { project: 1, target: 9,
     action: { 'set-value': { field: 'mining_productivity', value: 0.2 } } } });
   const newer = await guard();
   await release();
@@ -229,8 +229,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   await release();
   await page.waitForFunction(() => !window.probe.runtime.busy);
   assert.deepEqual((await writes()).slice(1), [
-    { message: disable({ universe: 9 }, [31]), expected: first.guard },
-    { message: disable({ universe: 9 }, [30, 31]), expected: newer },
+    { message: disable(9, [31]), expected: first.guard },
+    { message: disable(9, [30, 31]), expected: newer },
   ]);
   assert.deepEqual((await receipts()).at(-1), { changed: true, revision: newer.revision + 1 });
   const completed = await rows();
@@ -242,7 +242,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   await close();
 
   // Full selection and individual unchecked rows remain explicit across pages.
-  await page.evaluate(() => window.probe.runtime.selectScope({project:1,target:{universe:10}}));
+  await page.evaluate(() => window.probe.runtime.selectScope({project:1,target:10}));
   await start.click();
   await dialog.getByLabel('全选 52 条冲突').check();
   await page.setViewportSize({ width: 534, height: 400 });

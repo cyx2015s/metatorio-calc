@@ -1,24 +1,24 @@
-//! Evaluate the installed Space Exploration context, without modifying its cache.
+//! Compare science pack costs from an installed Space Exploration dump.
+//! These scenarios pool distant deposits on Nauvis and buy five scripted outputs.
+//! Site discovery adds the built-in orbital candidates, not SE's scripted transport.
+//! For a separate synthetic Lua model with explicit stocks see example/extensions/se-logistics.
 //! cargo run -p metatorio-runtime --example space_exploration -- <context directory> <output directory>
 
-use metatorio_core::{DualVar, IdWithQuality};
+use metatorio_core::{DualVar, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppDocument, AppMessage, ExternalInput, ExternalInputId, FactoryDocument, FactoryId,
     FactorySettings, FlowTarget, HistoryAction, ProjectDocument, ProjectId, ProjectSettings,
-    Runtime, SettingAction, SolveStatus, TargetId,
-    analysis::{
-        AnalysisQuery, AnalysisResult, AnalysisScope, AnalysisSnapshot, Indicator, RecipeStatus,
-        Resource,
-    },
+    Runtime, SettingAction, SolveResult, SolveStatus, TargetId,
+    analysis::{AnalysisQuery, AnalysisResult, Indicator, PlanPoint, RecipeStatus, Resource},
     settings::fields,
     write_document_file,
 };
 use serde_json::Value;
 use std::{env, fs, path::PathBuf};
 
-fn normal(name: &str) -> IdWithQuality {
-    IdWithQuality::new(name, "normal")
+fn iron_ore() -> Resource {
+    DualVar::entity("iron-ore".into()).into()
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -90,7 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             next += 1;
             doc.targets.push(FlowTarget {
                 id: TargetId(next),
-                flow: DualVar::item(normal(name)),
+                flow: DualVar::item(name.into()).into(),
                 amount: if i == 0 || i == 6 { 2. } else { 1. },
             });
         }
@@ -108,7 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 next += 1;
                 doc.external_inputs.push(ExternalInput {
                     id: ExternalInputId(next),
-                    flow: DualVar::entity(normal(name)),
+                    flow: DualVar::entity(name.as_str().into()).into(),
                     penalty: 1.,
                 });
             }
@@ -123,27 +123,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 next += 1;
                 doc.external_inputs.push(ExternalInput {
                     id: ExternalInputId(next),
-                    flow: DualVar::item(normal(name)),
+                    flow: DualVar::item(name.into()).into(),
                     penalty: import_cost,
                 });
             }
         }
-        project.scopes.push(doc.into());
+        project.scopes.push(doc);
     }
-    let document = AppDocument {
-        projects: vec![project],
-        ..Default::default()
-    };
-    let mut runtime = Runtime::from_document(document.clone())?;
+    let mut runtime = Runtime::from_document(AppDocument::from_projects(vec![project]))?;
     runtime.install_context(id, store)?;
     fs::create_dir_all(&output)?;
     let six = FactoryId(2);
-    let strict = runtime.analysis_snapshot(ProjectId(1), AnalysisScope::Factory(six))?;
+    let strict = runtime.analysis_snapshot(ProjectId(1), six)?;
     match strict.analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {}) {
         Ok(_) => println!("Nauvis with surface conditions: feasible"),
         Err(error) => println!("Nauvis with surface conditions: {error}"),
     }
-    let local = runtime.analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(6)))?;
+    let local = runtime.analysis_snapshot(ProjectId(1), FactoryId(6))?;
     let local = local.analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {})?;
     fs::write(
         output.join("prices-ground.json"),
@@ -151,21 +147,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let mut ground = runtime.document_for_save(ProjectId(1))?;
     ground.projects[0].name = "太空探索 · 本地四色与常规表面".into();
-    ground.projects[0]
-        .scopes
-        .retain(|s| s.id() == FactoryId(6).into());
+    ground.projects[0].scopes.retain(|s| s.id == FactoryId(6));
     write_document_file(&ground, &output.join("ground.metatorio"))?;
     runtime.dispatch(AppMessage::Settings {
         project: ProjectId(1),
         target: None,
         action: SettingAction::replace::<fields::IgnoreSurfaceConditions>(true),
     })?;
-    write_document_file(
-        &runtime.document_for_save(ProjectId(1))?,
-        &output.join("space-exploration.metatorio"),
-    )?;
-    for (i, doc) in document.projects[0].factories().enumerate() {
-        let snapshot = runtime.analysis_snapshot(ProjectId(1), AnalysisScope::Factory(doc.id))?;
+    let mut baseline = runtime.document_for_save(ProjectId(1))?;
+    write_document_file(&baseline, &output.join("space-exploration.metatorio"))?;
+    for (i, doc) in baseline.projects[0].scopes.iter().enumerate() {
+        let snapshot = runtime.analysis_snapshot(ProjectId(1), doc.id)?;
         let report = match snapshot.analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {}) {
             Ok(report) => report,
             Err(e) if i == 6 => {
@@ -203,12 +195,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             serde_json::to_vec(&report)?,
         )?;
     }
-    let snapshot = runtime.analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))?;
+    let snapshot = runtime.analysis_snapshot(ProjectId(1), six)?;
     let query = AnalysisQuery::Frontier {
-        x: Indicator::Supply(Resource {
-            location: None,
-            flow: DualVar::entity(normal("iron-ore")),
-        }),
+        x: Indicator::Supply(iron_ore()),
         y: Indicator::Power,
         budgets: vec![],
         budget: 64,
@@ -217,8 +206,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let report = snapshot.analyze(true, &query, |_, _| {})?;
     fs::write(output.join("frontier.json"), serde_json::to_vec(&report)?)?;
     // Compare the entire file after undo/redo, including unrelated factories.
-    let baseline = runtime.state().read_snapshot().export_document();
     if let AnalysisResult::Frontier(f) = &report.result {
+        let requested = baseline.projects[0]
+            .scopes
+            .iter()
+            .find(|f| f.id == six)
+            .unwrap();
         println!(
             "six science: {} points in {} LP solves, {} pending",
             f.points.len(),
@@ -232,52 +225,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             // Undo invalidates project caches. Never reuse a stale analysis token.
             runtime
-                .analysis_task(ProjectId(1), AnalysisScope::Factory(six))?
-                .resolve()?
+                .analysis_snapshot(ProjectId(1), six)?
                 .analyze_run(true, query.clone(), |_, _| {})?
                 .apply(&mut runtime, i)?;
             let selected = runtime.state().read_snapshot().export_document();
             let solved = runtime.solve(ProjectId(1), six)?;
-            if let SolveStatus::Solved { flows, cost, .. } = &solved.status {
-                let targets = &selected.projects[0].factories().next().unwrap().targets;
-                for target in targets {
-                    let delivered = flows
-                        .iter()
-                        .find(|f| f.resource.is_balance(&target.flow))
-                        .map(|f| f.amount)
-                        .unwrap_or_default();
-                    assert!(
-                        (delivered - target.amount).abs() < 1e-6,
-                        "{} delivered {delivered}",
-                        i
-                    );
-                }
-                let iron = flows
-                    .iter()
-                    .find(|f| f.resource.is_balance(&DualVar::entity(normal("iron-ore"))))
-                    .map(|f| -f.amount)
-                    .unwrap_or_default();
-                assert!((iron - p.x).abs() < 1e-5, "replay iron {iron} vs {}", p.x);
-                assert!(
-                    (cost - p.cost).abs() < 1e-6 * p.cost.abs().max(1.),
-                    "replay cost {cost} vs {}",
-                    p.cost
-                );
-                println!("     replay cost {cost:.8}, {} targets OK", targets.len());
-            } else {
-                return Err(format!("replay {i} failed: {:?}", solved.status).into());
-            }
-            let check = runtime
-                .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(six))?
-                .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})?;
+            let cost = verify_delivery(requested, &solved, p)?;
+            println!(
+                "     replay cost {cost:.8}, {} targets OK",
+                requested.targets.len()
+            );
+            let check = runtime.analysis_snapshot(ProjectId(1), six)?.analyze(
+                false,
+                &AnalysisQuery::RecipeLoss,
+                |_, _| {},
+            )?;
             let AnalysisResult::RecipeLoss(prices) = check.result else {
                 unreachable!()
             };
             assert_eq!(prices.budgets.len(), 2);
-            assert_eq!(solved.report.budgets.len(), 2);
-            for (b, v) in solved.report.budgets.iter().zip([p.x, p.y]) {
-                assert!((b.value - v).abs() < 1e-5 && b.excess < 1e-5);
-            }
             for (b, v) in prices.budgets.iter().zip([p.x, p.y]) {
                 assert!(
                     (b.usage.value - v).abs() < 1e-5,
@@ -286,9 +252,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             if i == 0 {
-                let quotes = runtime
-                    .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(six))?
-                    .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})?;
+                let quotes = runtime.analysis_snapshot(ProjectId(1), six)?.analyze(
+                    false,
+                    &AnalysisQuery::RecipeQuotes,
+                    |_, _| {},
+                )?;
                 let AnalysisResult::RecipeLoss(q) = &quotes.result else {
                     unreachable!()
                 };
@@ -319,7 +287,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )?;
             let mut point = selected.clone();
             point.projects[0].name = format!("太空探索 · 六色科研折点 {}", i + 1);
-            point.projects[0].scopes.retain(|s| s.id() == six.into());
+            point.projects[0].scopes.retain(|s| s.id == six);
             write_document_file(&point, &output.join(format!("point-{i}.metatorio")))?;
             runtime.dispatch(AppMessage::History {
                 project: None,
@@ -340,13 +308,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A second document opens with all columns already present. "Current"
     // and "all candidates" must give the same prices on that document.
     let full = FactoryId(3);
-    let source = runtime.factory_task(ProjectId(1), full)?.resolve()?;
+    let source = runtime.analysis_snapshot(ProjectId(1), full)?;
     let candidates = metatorio_runtime::solve::factory_candidates(&source)?;
     println!("Materialising {} mechanisms", candidates.len());
-    AnalysisSnapshot::Factory(source).publish(&mut runtime, &candidates)?;
-    let current = runtime
-        .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(full))?
-        .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})?;
+    source.publish(&mut runtime, &candidates)?;
+    let current = runtime.analysis_snapshot(ProjectId(1), full)?.analyze(
+        false,
+        &AnalysisQuery::RecipeLoss,
+        |_, _| {},
+    )?;
     let AnalysisResult::RecipeLoss(current) = &current.result else {
         unreachable!()
     };
@@ -369,9 +339,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let mut materialised = runtime.document_for_save(ProjectId(1))?;
-    materialised.projects[0]
-        .scopes
-        .retain(|s| s.id() == full.into());
+    materialised.projects[0].scopes.retain(|s| s.id == full);
     materialised.projects[0].name = "太空探索 · 全科研定价".into();
     write_document_file(&materialised, &output.join("current-factory.metatorio"))?;
     println!(
@@ -394,19 +362,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             action: SettingAction::replace::<fields::IgnoreSurfaceConditions>(ignore),
         })?;
         let factory = FactoryId(6); // Four science packs without imports.
-        let snapshot = runtime.factory_task(ProjectId(1), factory)?.resolve()?;
+        let snapshot = runtime.analysis_snapshot(ProjectId(1), factory)?;
         let candidates = metatorio_runtime::solve::factory_candidates(&snapshot)?;
         let ids = candidates
             .iter()
-            .filter_map(|m| m.references().recipe.map(|r| r.id.as_str()))
+            .filter_map(|m| m.local()?.recipe.map(|r| r.id.as_str()))
             .collect::<std::collections::BTreeSet<_>>();
         println!(
             "{tag}: {} mechanisms, {} distinct recipes",
             candidates.len(),
             ids.len()
         );
-        let query = runtime.analysis_snapshot(ProjectId(1), AnalysisScope::Factory(factory))?;
-        let error = match query.analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {}) {
+        let error = match snapshot.analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {}) {
             Ok(report) => {
                 fs::write(
                     output.join(format!("prices-{tag}.json")),
@@ -420,11 +387,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
         controls.push(serde_json::json!({"tag": tag, "error":error, "recipes":ids,"mechanisms":candidates.len()}));
-        AnalysisSnapshot::Factory(snapshot).publish(&mut runtime, &candidates)?;
+        snapshot.publish(&mut runtime, &candidates)?;
         let mut project = runtime.document_for_save(ProjectId(1))?;
-        project.projects[0]
-            .scopes
-            .retain(|s| s.id() == factory.into());
+        project.projects[0].scopes.retain(|s| s.id == factory);
         project.projects[0].name = if ignore {
             "太空探索 · 默认科技放宽表面"
         } else {
@@ -468,7 +433,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap()
             .scopes()
             .len(),
-        document.projects[0].scopes.len()
+        baseline.projects[0].scopes.len()
     );
     for (name, reference) in &exports {
         runtime.load_document_file(output.join(format!("{name}.metatorio")))?;
@@ -503,7 +468,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         exports.len() + 1,
         exports.len()
     );
-    verify_universe(&mut runtime, &output, query)?;
+    // Keep the report exporter's historical filenames. Only candidate discovery
+    // changes. Orders, supplies and the frontier metric still follow Nauvis.
+    let project = &mut baseline.projects[0];
+    project.name = "太空探索 · 六色科研与轨道候选".into();
+    project.scopes.retain(|f| f.id == six);
+    project.scopes[0].discover_sites = true;
+    write_document_file(&baseline, &output.join("universe.metatorio"))?;
+    verify_orbital_candidates(&mut runtime, &output, &query)?;
     Ok(())
 }
 
@@ -533,9 +505,11 @@ fn verify_script_inputs(
             }],
         }),
     ))?;
-    let report = runtime
-        .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(factory))?
-        .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})?;
+    let report = runtime.analysis_snapshot(ProjectId(1), factory)?.analyze(
+        false,
+        &AnalysisQuery::RecipeLoss,
+        |_, _| {},
+    )?;
     let AnalysisResult::RecipeLoss(actual) = &report.result else {
         unreachable!()
     };
@@ -563,7 +537,7 @@ fn verify_script_inputs(
     )?;
     let mut doc = runtime.document_for_save(ProjectId(1))?;
     doc.projects[0].name = "太空探索 · 脚本产物外供".into();
-    doc.projects[0].scopes.retain(|s| s.id() == factory.into());
+    doc.projects[0].scopes.retain(|s| s.id == factory);
     write_document_file(&doc, &output.join("script-inputs.metatorio"))?;
     runtime.dispatch(AppMessage::History {
         project: None,
@@ -577,71 +551,61 @@ fn verify_script_inputs(
     Ok(())
 }
 
-/// Retain the six targets and supplies on Nauvis while adding the orbital
-/// columns. This is a numerical regression, separate from the single-factory
-/// survey: large cargo penalties can destabilise the cost solve at a vertex.
-fn verify_universe(
+/// Compare physical deliveries after trade with the six science orders and
+/// the actual purchase of iron ore with the first coordinate of the frontier.
+fn verify_delivery(
+    factory: &FactoryDocument,
+    result: &SolveResult,
+    point: &PlanPoint,
+) -> Result<f64, Box<dyn std::error::Error>> {
+    let SolveStatus::Solved { cost, .. } = result.status else {
+        return Err(format!("{} 折点求解失败：{:?}", factory.name, result.status).into());
+    };
+    assert_eq!(result.scope, factory.id);
+    assert!((cost - point.cost).abs() <= 1e-6 * point.cost.abs().max(1.));
+    let home = factory.settings.environment().default_location();
+    assert_eq!(home, Some(Location::planet("nauvis")));
+    assert_eq!(factory.targets.len(), 6);
+    for target in &factory.targets {
+        let requested = target.flow.balance_key_at(home.as_ref());
+        let delivered = result
+            .report
+            .boundary
+            .iter()
+            .find(|entry| entry.resource.balance_key_at(None) == requested)
+            .ok_or("缺少科研包交付记录")?;
+        assert!((delivered.amount - target.amount).abs() < 1e-6);
+    }
+    let ore = iron_ore().at_default(home.as_ref());
+    let purchased: f64 = result
+        .report
+        .supplies
+        .iter()
+        .filter(|s| s.resource == ore)
+        .map(|s| s.amount)
+        .sum();
+    assert!((purchased - point.x).abs() < 1e-5);
+    assert_eq!(result.report.budgets.len(), 2);
+    for (b, v) in result.report.budgets.iter().zip([point.x, point.y]) {
+        assert!((b.value - v).abs() < 1e-5 && b.excess < 1e-5);
+    }
+    Ok(cost)
+}
+
+/// Large cargo penalties can destabilise a frontier vertex. Check the
+/// selected network both immediately after adoption and after reopening.
+fn verify_orbital_candidates(
     runtime: &mut Runtime,
     output: &std::path::Path,
-    mut query: AnalysisQuery,
+    query: &AnalysisQuery,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use metatorio_core::{LocatedDualVar, Location};
-    use metatorio_runtime::{UniverseDocument, UniverseId, document::LocatedExternalInput};
-
-    let mut document: AppDocument =
-        serde_json::from_slice(&fs::read(output.join("space-exploration.metatorio"))?)?;
-    let project = &mut document.projects[0];
-    let metatorio_runtime::StoredScope::Factory(six) = project.scopes.remove(0) else {
-        return Err("expected a local factory".into());
-    };
-    project.scopes.clear();
-    project.name = "太空探索 · 六色科研与轨道候选".into();
-    let planet = Location::planet("nauvis");
-    let located = |flow| LocatedDualVar::new(planet.clone(), flow);
-    project.scopes.push(
-        UniverseDocument {
-            id: UniverseId(six.id.0),
-            name: six.name,
-            strict_source: true,
-            targets: six
-                .targets
-                .into_iter()
-                .map(|t| FlowTarget {
-                    id: t.id,
-                    flow: located(t.flow),
-                    amount: t.amount,
-                })
-                .collect(),
-            external_inputs: six
-                .external_inputs
-                .into_iter()
-                .map(|s| LocatedExternalInput {
-                    id: s.id,
-                    flow: located(s.flow),
-                    penalty: s.penalty,
-                })
-                .collect(),
-            ..Default::default()
-        }
-        .into(),
-    );
-    let file = output.join("universe.metatorio");
-    write_document_file(&document, &file)?;
-    runtime.load_document_file(&file)?;
+    runtime.load_document_file(output.join("universe.metatorio"))?;
     let project = runtime.state().project_rows().last().unwrap();
-    let (uid, _) = project.universes().next().unwrap();
-    let scope = AnalysisScope::Universe(uid);
+    let (scope, factory) = project.scopes().next().unwrap();
+    assert!(factory.discover_sites());
     let pid = project.id();
-    let AnalysisQuery::Frontier {
-        x: Indicator::Supply(iron),
-        ..
-    } = &mut query
-    else {
-        unreachable!()
-    };
-    iron.location = Some(planet);
     let snapshot = runtime.analysis_snapshot(pid, scope)?;
-    let report = snapshot.analyze(true, &query, |_, _| {})?;
+    let report = snapshot.analyze(true, query, |_, _| {})?;
     fs::write(
         output.join("universe-frontier.json"),
         serde_json::to_vec(&report)?,
@@ -652,29 +616,15 @@ fn verify_universe(
     assert_eq!(curve.pending, 0);
     assert!(curve.points.len() >= 2);
     let baseline = runtime.state().read_snapshot().export_document();
+    let requested = &baseline.projects.last().unwrap().scopes[0];
     for (index, vertex) in curve.points.iter().enumerate() {
         runtime
-            .analysis_task(pid, scope)?
-            .resolve()?
+            .analysis_snapshot(pid, scope)?
             .analyze_run(true, query.clone(), |_, _| {})?
             .apply(runtime, index)?;
-        let result = runtime.solve(pid, uid)?;
-        let metatorio_runtime::SolveStatus::Solved { cost, flows, .. } = &result.status else {
-            return Err(format!("宇宙工厂折点 {} 求解失败：{:?}", index + 1, result.status).into());
-        };
-        assert!((*cost - vertex.cost).abs() <= 1e-6 * vertex.cost.abs().max(1.));
-        let targets = runtime
-            .state()
-            .read_scope(pid, scope)
-            .ok_or("找不到已导入的宇宙工厂")?;
-        for i in 0..targets.target_count() {
-            let (location, flow, amount) = targets.target(i);
-            let actual = flows
-                .iter()
-                .find(|f| f.resource.location.as_ref() == location && &f.resource.flow == flow)
-                .map_or(0., |f| f.amount);
-            assert!((actual - amount).abs() < 1e-6);
-        }
+        let result = runtime.solve(pid, scope)?;
+        let saved = runtime.document_for_save(pid)?;
+        let cost = verify_delivery(requested, &result, vertex)?;
         let replay = runtime.analysis_snapshot(pid, scope)?.analyze(
             false,
             &AnalysisQuery::RecipeLoss,
@@ -690,7 +640,6 @@ fn verify_universe(
         // Unlike the empty starting template, these snapshots contain the
         // selected production network and both applied constraints. Exercise
         // the same file and fresh runtime an independent host will open.
-        let saved = runtime.document_for_save(pid)?;
         let path = output.join(format!("universe-point-{index}.metatorio"));
         write_document_file(&saved, &path)?;
         let mut reopened = Runtime::new();
@@ -698,13 +647,11 @@ fn verify_universe(
         assert_eq!(reopened.document_for_save(pid)?, saved);
         let game = saved.projects[0].context_id.clone().ok_or("缺少上下文")?;
         reopened.install_context(game, runtime.context_store(pid)?.clone())?;
-        let restored = reopened.solve(pid, uid)?;
-        let metatorio_runtime::SolveStatus::Solved { cost: actual, .. } = restored.status else {
-            return Err(format!("重新打开宇宙工厂折点 {} 后求解失败", index + 1).into());
-        };
+        let restored = reopened.solve(pid, scope)?;
+        let actual = verify_delivery(requested, &restored, vertex)?;
         assert!((actual - cost).abs() <= 1e-6 * cost.abs().max(1.));
         println!(
-            "Universe #{}: replay cost {}, dual {}, 6 targets OK",
+            "With orbital candidates #{}: replay cost {}, dual {}, 6 targets OK",
             index + 1,
             prices.cost,
             prices.dual_cost

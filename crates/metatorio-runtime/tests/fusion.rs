@@ -1,8 +1,7 @@
 use metatorio_core::*;
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    FactoryId, MechanicKind, ProjectId, UniverseId,
-    analysis::AnalysisScope,
+    FactoryId, MechanicKind, ProjectId,
     message::{AppMessage, SettingAction},
     settings::fields::{self, ReactorNeighbours},
     solve::Runtime,
@@ -34,7 +33,7 @@ fn legacy_import_keeps_explicit_neighbours_and_inherits_when_missing() {
     let doc: metatorio_runtime::document::AppDocument = serde_json::from_value(migrated).unwrap();
     let entries = &doc.projects[0].factories().next().unwrap().mechanics;
     for (entry, expected) in entries.iter().zip([None, Some(0), Some(5)]) {
-        let reactor = entry.mechanic.components();
+        let reactor = entry.mechanic.local().unwrap();
         assert_eq!(reactor.kind, MechanicKind::Reactor);
         assert_eq!(reactor.neighbours, Some(&expected));
     }
@@ -56,9 +55,7 @@ fn setup() -> (Runtime, ProjectId, FactoryId) {
     );
     let frame = rt.state().read_snapshot();
     let (project, _) = frame.projects().next().unwrap();
-    let (AnalysisScope::Factory(factory), _) = frame.scopes(project).next().unwrap() else {
-        panic!("expected a starter factory");
-    };
+    let (factory, _) = frame.scopes(project).next().unwrap();
     rt.dispatch(AppMessage::Settings {
         project,
         target: None,
@@ -68,15 +65,25 @@ fn setup() -> (Runtime, ProjectId, FactoryId) {
     (rt, project, factory)
 }
 
-fn first_universe(rt: &Runtime, project: ProjectId) -> UniverseId {
-    rt.state()
-        .read_snapshot()
-        .scopes(project)
-        .find_map(|(scope, _)| match scope {
-            AnalysisScope::Universe(id) => Some(id),
-            _ => None,
+fn add_site_table(rt: &mut Runtime, project: ProjectId) -> FactoryId {
+    let target = rt
+        .dispatch(AppMessage::Project {
+            project,
+            action: metatorio_runtime::ProjectAction::AddFactory {
+                name: "Fusion".into(),
+            },
         })
         .unwrap()
+        .created
+        .single_factory()
+        .unwrap();
+    rt.dispatch(AppMessage::edit(
+        project,
+        target,
+        metatorio_runtime::ScopeAction::SetDiscoverSites(true),
+    ))
+    .unwrap();
+    target
 }
 
 fn assert_fusion_pair(scope: ReadScope<'_>) {
@@ -235,14 +242,20 @@ fn enumeration_uses_overridden_temperatures_and_major_quality() {
     );
 }
 #[cfg(feature = "highs")]
-fn fusion_order(rt: &mut Runtime, project: ProjectId, scope: AnalysisScope) {
+fn fusion_order(
+    rt: &mut Runtime,
+    project: ProjectId,
+    scope: FactoryId,
+    location: Option<Location>,
+) {
     use metatorio_runtime::{ExternalInputAction, ScopeAction, TargetAction, analysis::Resource};
     let mut edit = |action| {
         rt.dispatch(AppMessage::edit(project, scope, action))
             .unwrap()
     };
     let at = |flow| Resource {
-        location: scope.requires_location().then_some(Location::space()),
+        dimensions: Default::default(),
+        location: location.clone(),
         flow,
     };
     edit(ScopeAction::SetStrictSink { strict: false });
@@ -265,14 +278,14 @@ fn fusion_order(rt: &mut Runtime, project: ProjectId, scope: AnalysisScope) {
 #[test]
 fn automatic_planning_and_writeback_can_supply_net_fusion_electricity() {
     let (mut rt, p, f) = setup();
-    fusion_order(&mut rt, p, f.into());
+    fusion_order(&mut rt, p, f, None);
     let solved = rt.auto_plan(p, f).unwrap();
     assert!(
         matches!(solved.status, SolveStatus::Solved { .. }),
         "{solved:?}"
     );
     let frame = rt.state().read_snapshot();
-    assert_fusion_pair(frame.scope(p, AnalysisScope::Factory(f)).unwrap());
+    assert_fusion_pair(frame.scope(p, f).unwrap());
     assert!(matches!(
         rt.solve(p, f).unwrap().status,
         SolveStatus::Solved { .. }
@@ -284,37 +297,33 @@ fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
     for kind in ["fusion-reactor", "fusion-generator"] {
         send(
             &mut rt,
-            json!({"scope":"edit","action":{"project":p,"target":{"factory":f},"action":{"add-mechanic":{"mechanic":{"kind":kind}}}}}),
+            json!({"scope":"edit","action":{"project":p,"target":f,"action":{"add-mechanic":{"mechanic":{"kind":kind}}}}}),
         );
     }
     let frame = rt.state().read_snapshot();
-    let table = frame.scope(p, AnalysisScope::Factory(f)).unwrap();
+    let table = frame.scope(p, f).unwrap();
     let ids = [0, 1].map(|i| table.row_id(i).unwrap());
     assert_fusion_pair(table);
     send(
         &mut rt,
-        json!({"scope":"edit","action":{"project":p,"target": {"factory": f},"action":{"mechanic":{"mechanic":ids[0],"action":{"select":{"role":"machine","value":{"id":"r","quality":"rare"}}}}}}}),
+        json!({"scope":"edit","action":{"project":p,"target": f,"action":{"mechanic":{"mechanic":ids[0],"action":{"select":{"role":"machine","value":{"id":"r","quality":"rare"}}}}}}}),
     );
     send(
         &mut rt,
-        json!({"scope":"edit","action":{"project":p,"target": {"factory": f},"action":{"mechanic":{"mechanic":ids[1],"action":{"select":{"role":"machine","value":{"id":"g","quality":"normal"}}}}}}}),
+        json!({"scope":"edit","action":{"project":p,"target": f,"action":{"mechanic":{"mechanic":ids[1],"action":{"select":{"role":"machine","value":{"id":"g","quality":"normal"}}}}}}}),
     );
+    let u = add_site_table(&mut rt, p);
     send(
         &mut rt,
-        json!({"scope":"project","action":{"project":p,"action":{"add-universe":{"name":"fusion universe"}}}}),
-    );
-    let u = first_universe(&rt, p);
-    send(
-        &mut rt,
-        json!({"scope":"edit","action":{"project":p,"target":{"universe":u},"action":{"add-mechanic":{"location":{"kind":"space"},"mechanic":{"kind":"fusion-reactor"}}}}}),
+        json!({"scope":"edit","action":{"project":p,"target":u,"action":{"add-mechanic":{"location":{"kind":"space"},"mechanic":{"kind":"fusion-reactor"}}}}}),
     );
     let frame = rt.state().read_snapshot();
-    let row = frame.scope(p, AnalysisScope::Universe(u)).unwrap().row(0);
+    let row = frame.scope(p, u).unwrap().row(0);
     assert_eq!(row.location, Some(&Location::space()));
     let id = row.id;
     send(
         &mut rt,
-        json!({"scope":"edit","action":{"project":p,"target": {"universe": u},"action":{"mechanic":{"mechanic":id,"action":{"select":{"role":"machine","value":{"id":"r","quality":"normal"}}}}}}}),
+        json!({"scope":"edit","action":{"project":p,"target": u,"action":{"mechanic":{"mechanic":id,"action":{"select":{"role":"machine","value":{"id":"r","quality":"normal"}}}}}}}),
     );
 }
 
@@ -326,19 +335,15 @@ fn universe_auto_plan_uses_fusion_and_inherits_project_estimates() {
         &mut rt,
         json!({"scope":"settings","action":{"project":p,"target":null,"action":{"set-value":{"field":"reactor_neighbours","value":{"r":5}}}}}),
     );
-    send(
-        &mut rt,
-        json!({"scope":"project","action":{"project":p,"action":{"add-universe":{"name":"space fusion"}}}}),
-    );
-    let u = first_universe(&rt, p);
-    fusion_order(&mut rt, p, u.into());
+    let u = add_site_table(&mut rt, p);
+    fusion_order(&mut rt, p, u, Some(Location::space()));
     let solved = rt.auto_plan(p, u).unwrap();
     assert!(
         matches!(solved.status, metatorio_runtime::SolveStatus::Solved { .. }),
         "{solved:?}"
     );
     let frame = rt.state().read_snapshot();
-    let scope = AnalysisScope::Universe(u);
+    let scope = u;
     assert_fusion_pair(frame.scope(p, scope).unwrap());
     assert_eq!(
         rt.state()

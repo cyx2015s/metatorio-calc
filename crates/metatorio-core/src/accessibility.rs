@@ -557,44 +557,77 @@ impl DeviceOutputs {
     }
 
     fn compile(store: &PrototypeStore, world: &mut PrototypeWorld) -> Self {
+        use crate::planet::BuildSite;
+        use metatorio_sparse::{AIndexMap, CompensatedSum};
+
         let mut devices = DeviceOutputs::default();
         let mut devices_at_sites = AIndexSet::default();
         let mut routes = AIndexSet::default();
         let mut products = Vec::new();
+        let mut totals = AIndexMap::<&DualVar, CompensatedSum>::default();
         for (_, mode) in crate::Processes::modes(store) {
             // Compare typed prototype identities, independent of port order,
             // throughput and outlet temperature. Qualities are separate unlocks.
             let mut needs = Vec::new();
             needs.extend(mode.research_node().map(|key| bind(world, key)));
+            // Relaxing terrain cannot grant access to a named planet or orbit.
+            // Custom inventories and shared space have no celestial unlock.
+            let addressed = mode.addressed_ports();
+            for site in mode.declared_sites() {
+                if let Some(body) = site.environment().0 {
+                    needs.push(space_node(world, body));
+                }
+            }
             if !store.quality_order().is_empty() {
                 needs.extend(
                     mode.grades()
                         .map(|q| world.subject_id(PrototypeGroup::Quality, q)),
                 );
             }
+            // A shipment to another site or channel is not a crafting
+            // opportunity. Compare total production of each exact flow
+            // (including quality), retaining every input as a startup need.
+            // Ordinary single-site modes already have these totals.
             for (flow, &rate) in mode.net() {
-                if let Some(node) = flow_subject(world, flow) {
-                    if rate > 0. {
-                        products.push(node);
-                    } else {
-                        needs.push(node);
-                    }
+                if !addressed.is_empty() {
+                    totals.entry(flow).or_default().add(rate);
+                }
+                if rate < 0. {
+                    needs.extend(flow_subject(world, flow));
+                } else if addressed.is_empty() {
+                    products.extend(flow_subject(world, flow));
+                }
+            }
+            for (flow, input, output) in mode.returns() {
+                needs.extend(flow_subject(world, flow));
+                if !addressed.is_empty() {
+                    // Replace the rounded local difference with both legs.
+                    totals.insert(flow, [*input, *output].into_iter().sum());
+                }
+            }
+            for (key, input, output) in addressed {
+                if *input < 0. {
+                    needs.extend(flow_subject(world, &key.flow));
+                }
+                let sum = totals.entry(&key.flow).or_default();
+                sum.add(*input);
+                sum.add(*output);
+            }
+            for (flow, total) in totals.drain(..) {
+                if total.value() > 0. {
+                    products.extend(flow_subject(world, flow));
                 }
             }
             if products.is_empty() {
                 continue;
             }
-            // Even a net producer needs its first charge. A balanced return
-            // requires the same seed but supplies no downstream product.
-            needs.extend(
-                mode.returns
-                    .iter()
-                    .filter_map(|(flow, ..)| flow_subject(world, flow)),
-            );
             needs.sort_unstable();
             needs.dedup();
-            let (machine, _) =
-                devices_at_sites.insert_full((mode.machine.id.as_str(), mode.required_tile()));
+            let (machine, _) = devices_at_sites.insert_full((
+                mode.machine.id.as_str(),
+                mode.required_tile(),
+                mode.required_site().map(crate::Location::environment),
+            ));
             let (route, _) = routes.insert_full((machine, needs));
             for product in products.drain(..) {
                 devices.producers.entry(product).or_default().insert(route);
@@ -604,15 +637,23 @@ impl DeviceOutputs {
         // starting materials. Expand only the product being wired by Program.
         devices.startup = routes.into_iter().collect();
         let sites = std::cell::OnceCell::new();
-        for (device, tile) in devices_at_sites {
+        for (device, tile, anchor) in devices_at_sites {
             let id = world.subject_id(PrototypeGroup::Entity, device);
             let node = Requirement::Node(id);
             let gate = if let Some(machine) = store.record(id)
-                && (tile.is_some() || crate::planet::BuildSite::constrained(machine))
+                && (tile.is_some() || BuildSite::constrained(machine))
             {
-                let site = sites
-                    .get_or_init(|| Sites::new(store))
-                    .for_device(machine, tile);
+                let site = if let Some((body, surface)) = anchor {
+                    if BuildSite::new(store, body, surface, false).allows_on(machine, tile) {
+                        Requirement::All(Vec::new())
+                    } else {
+                        Requirement::Fact(AccessFact::RelaxPlacement)
+                    }
+                } else {
+                    sites
+                        .get_or_init(|| Sites::new(store))
+                        .for_device(machine, tile)
+                };
                 Requirement::All(vec![node, site])
             } else {
                 node

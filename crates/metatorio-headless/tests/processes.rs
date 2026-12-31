@@ -13,15 +13,17 @@ const DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../example/extensions/sorter"
 );
-const DOC: &str = include_str!("../../../example/extensions/sorter/sample.metatorio");
-
-fn run(args: &[&str], input: Option<&str>) -> Result<Value, Value> {
+fn sample(dir: &str, args: &[&str], input: Option<&str>) -> Result<Value, Value> {
     offline::run(
-        DIR,
+        dir,
         args,
         input,
-        &[(LUA_PROCESSES, Path::new(DIR).join("manifest.json"))],
+        &[(LUA_PROCESSES, Path::new(dir).join("manifest.json"))],
     )
+}
+
+fn run(args: &[&str], input: Option<&str>) -> Result<Value, Value> {
+    sample(DIR, args, input)
 }
 
 #[test]
@@ -68,14 +70,14 @@ fn broken_manifests_do_not_publish_partial_modes_or_abort_discovery() {
             "--data",
             "dump.json",
             "--selection",
-            r#"{"scope":{"factory":2}}"#,
+            r#"{"scope":2}"#,
         ])
         .unwrap_err();
         assert!(err["message"].as_str().unwrap().contains(reason), "{err}");
     }
 }
 
-fn propose(doc: &Value, scope: &Value, provider: &str) -> Value {
+fn propose(doc: &Value, scope: u64, provider: &str) -> Value {
     run(
         &[
             "game-edit",
@@ -97,17 +99,100 @@ fn propose(doc: &Value, scope: &Value, provider: &str) -> Value {
     .unwrap()
 }
 
-fn project(copy: &Value) -> Value {
-    serde_json::from_str(copy["saved"]["document"].as_str().unwrap()).unwrap()
+fn document(saved: &Value) -> Value {
+    serde_json::from_str(saved["document"].as_str().unwrap()).unwrap()
+}
+
+// The sample exercises import of both legacy layouts. Start all subsequent
+// edits from the game's own writable format, keeping the other table too.
+fn sorter_order() -> Value {
+    let saved = run(
+        &[
+            "game-copy",
+            "factorio",
+            "sample.metatorio",
+            "--data",
+            "dump.json",
+            "--selection",
+            r#"{"scope":2}"#,
+        ],
+        None,
+    )
+    .unwrap();
+    document(&saved)
+}
+
+fn table(doc: &mut Value, scope: u64) -> &mut Value {
+    doc["projects"][0]["scopes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["id"] == scope)
+        .unwrap()
+}
+
+#[test]
+fn moving_only_the_quote_to_orbit_eliminates_the_launch_in_the_saved_plan() {
+    let dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../example/extensions/se-logistics"
+    );
+    let planned = sample(
+        dir,
+        &[
+            "game-edit",
+            "factorio",
+            "sample.metatorio",
+            "--data",
+            "dump.json",
+            "--capability",
+            "plan",
+            "--provider",
+            "optimize",
+            "--input",
+            "{}",
+        ],
+        None,
+    )
+    .unwrap();
+    let plan = &planned["result"]["result"];
+    assert!((plan["report"]["plan"]["objective"].as_f64().unwrap() - 22.).abs() < 1e-8);
+    let saved = &planned["saved"];
+    let mut file = document(saved);
+    let quote = &mut table(&mut file, 2)["external_inputs"][0]["flow"];
+    assert_eq!(quote["location"]["id"]["id"], "ground");
+    quote["location"]["id"]["id"] = json!("orbit");
+    let orbit = quote.clone();
+    let reopened = sample(
+        dir,
+        &[
+            "game",
+            "factorio",
+            "-",
+            "--data",
+            "dump.json",
+            "--selection",
+            saved["selection"].as_str().unwrap(),
+        ],
+        Some(&file.to_string()),
+    )
+    .unwrap();
+    let solved = &reopened["result"]["result"];
+    assert!((solved["status"]["cost"].as_f64().unwrap() - 21.).abs() < 1e-8);
+    let [sale] = solved["report"]["supplies"].as_array().unwrap().as_slice() else {
+        panic!("expected a single orbital purchase: {solved}");
+    };
+    assert_eq!(sale["resource"], orbit);
+    assert!((sale["amount"].as_f64().unwrap() - 10.).abs() < 1e-8);
 }
 
 #[test]
 fn lua_equipment_is_installed_before_pricing_and_can_be_switched_off() {
-    for (scope, orders, index, kind) in [
-        (json!({"factory":2}), "factories", 0, "factory"),
-        (json!({"universe":3}), "universes", 1, "universe"),
-    ] {
+    let source = sorter_order();
+    for scope in [2, 3] {
         let selection = json!({"scope":scope}).to_string();
+        let mut doc = source.clone();
+        table(&mut doc, scope)["strict_source"] = json!(false);
         for (provider, method) in [
             ("physical", "enumerated"),
             ("optimize", "column-generation"),
@@ -143,11 +228,7 @@ fn lua_equipment_is_installed_before_pricing_and_can_be_switched_off() {
                     .unwrap();
                 assert_eq!(row["mechanic"]["machine"]["id"], "sorter");
                 assert!(row["mechanic"].get("facets").is_none());
-                if scope.get("universe").is_some() {
-                    assert_eq!(row["location"], json!({"kind":"planet","name":"nauvis"}));
-                } else {
-                    assert!(row.get("location").is_none());
-                }
+                assert_eq!(row["location"], json!({"kind":"planet","name":"nauvis"}));
             }
             let press = rows
                 .iter()
@@ -156,9 +237,7 @@ fn lua_equipment_is_installed_before_pricing_and_can_be_switched_off() {
             assert_eq!(press["mechanic"]["modules"]["modules"][0]["id"], "fast");
             // Request the exact reviewed copy with this provider. Reopen the
             // game's full file, including the machine's real module loadout.
-            let mut doc: Value = serde_json::from_str(DOC).unwrap();
-            doc["projects"][0][orders][0]["strict_source"] = json!(false);
-            let applied = propose(&doc, &scope, provider);
+            let applied = propose(&doc, scope, provider);
             assert_eq!(applied["changed"], true);
             assert_eq!(applied["provider"], provider);
             let actual = &applied["result"]["result"];
@@ -184,14 +263,11 @@ fn lua_equipment_is_installed_before_pricing_and_can_be_switched_off() {
                 .as_f64()
                 .unwrap();
             assert!((cost - 10.).abs() < 1e-8);
-            let doc = project(&applied);
-            assert_eq!(
-                doc["projects"][0]["scopes"][index][kind]["strict_source"],
-                true
-            );
-            let repeated = propose(&doc, &scope, provider);
+            let mut adopted = document(saved);
+            assert_eq!(table(&mut adopted, scope)["strict_source"], true);
+            let repeated = propose(&adopted, scope, provider);
             assert_eq!(repeated["changed"], false);
-            assert_eq!(project(&repeated), doc);
+            assert_eq!(document(&repeated["saved"]), adopted);
 
             let err = offline::run_configured(DIR, &args, None, |cmd| {
                 cmd.env(LUA_PROCESSES, Path::new(DIR).join("manifest.json"))
@@ -208,21 +284,21 @@ fn lua_equipment_is_installed_before_pricing_and_can_be_switched_off() {
 }
 
 fn fine_plate_order() -> Value {
-    let mut doc: Value = serde_json::from_str(DOC).unwrap();
-    let project = &mut doc["projects"][0];
-    project["factories"][0]["targets"][0]["flow"]["Item"]["id"] = json!("fine-plate");
-    project["universes"][0]["targets"][0]["flow"]["flow"]["Item"]["id"] = json!("fine-plate");
+    let mut doc = sorter_order();
+    for scope in [2, 3] {
+        table(&mut doc, scope)["targets"][0]["flow"]["flow"]["Item"]["id"] = json!("fine-plate");
+    }
     doc
 }
 
 #[test]
 fn a_complete_choice_replays_without_script_fields_or_invented_combinations() {
     let doc = fine_plate_order();
-    let plan = propose(&doc, &json!({"factory":2}), "optimize");
+    let plan = propose(&doc, 2, "optimize");
     let result = &plan["result"]["result"];
     let rows = result["mechanics"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
-    let mut expected = json!({"type":"process","machine":{"id":"sorter","quality":"normal"},
+    let expected = json!({"type":"process","machine":{"id":"sorter","quality":"normal"},
         "process":{"id":"quiet-fine","provider":"sorter","revision":3}});
     assert_eq!(rows[0]["mechanic"], expected);
     assert!((result["report"]["plan"]["objective"].as_f64().unwrap() - 11.).abs() < 1e-8);
@@ -235,10 +311,13 @@ fn a_complete_choice_replays_without_script_fields_or_invented_combinations() {
         "--selection",
         plan["saved"]["selection"].as_str().unwrap(),
     ];
-    let mut file = project(&plan);
+    let mut file = document(&plan["saved"]);
     let raw = file.to_string();
     let mut undeclared = file.clone();
-    undeclared["schema_version"]["requires"] = json!(["ordered-scopes"]);
+    undeclared["schema_version"]["requires"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|key| key != "process-keys");
     let undeclared = undeclared.to_string();
     let missing_header = run(&args, Some(&undeclared)).unwrap_err();
     assert!(
@@ -259,8 +338,8 @@ fn a_complete_choice_replays_without_script_fields_or_invented_combinations() {
             .unwrap()
             .contains("sorter/quiet-fine@3")
     );
-    expected["process"]["id"] = json!("fast-fine");
-    file["projects"][0]["scopes"][0]["factory"]["mechanics"][0]["mechanic"] = expected;
+    table(&mut file, 2)["mechanics"][0]["mechanic"]["activity"]["process"]["id"] =
+        json!("fast-fine");
     let unknown = run(&args, Some(&file.to_string())).unwrap_err();
     assert!(
         unknown["message"]

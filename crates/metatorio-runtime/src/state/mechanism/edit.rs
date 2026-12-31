@@ -7,6 +7,7 @@ use crate::state::*;
 pub(in crate::state) fn apply(
     world: &mut World,
     entity: Entity,
+    owner: Entity,
     id: MechanicId,
     action: MechanicAction,
     store: Option<&PrototypeStore>,
@@ -14,6 +15,7 @@ pub(in crate::state) fn apply(
     Production {
         world,
         entity,
+        owner,
         id,
         store,
     }
@@ -23,6 +25,7 @@ pub(in crate::state) fn apply(
 struct Production<'a> {
     world: &'a mut World,
     entity: Entity,
+    owner: Entity,
     id: MechanicId,
     store: Option<&'a PrototypeStore>,
 }
@@ -221,10 +224,15 @@ impl Production<'_> {
                 let store = self
                     .store
                     .ok_or(RuntimeError::InvalidOperation("选择生产方式需要游戏数据"))?;
-                let machine = key
-                    .machine(store)
-                    .map_err(RuntimeError::InvalidValue)?
-                    .clone();
+                let mode = super::installation(
+                    store,
+                    self.world,
+                    self.owner,
+                    Some(&key),
+                    self.world.get::<Location>(self.entity),
+                )?
+                .expect("installed process");
+                let machine = mode.machine().clone();
                 let changed = self.set(Process(key))?;
                 Ok(self.set(Machine(machine))? || changed)
             }

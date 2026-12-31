@@ -35,7 +35,6 @@
     onMilestones,
     onNewProject,
     onNewFactory,
-    onNewUniverse,
     onRenameProject,
     onRenameFactory,
     onCloseProject,
@@ -62,7 +61,6 @@
     onMilestones: () => void;
     onNewProject: () => void;
     onNewFactory: () => void;
-    onNewUniverse: () => void;
     onRenameProject: () => void;
     onRenameFactory: (tab: FactoryTarget) => void;
     onCloseProject: (state: CloseProjectState) => void;
@@ -121,9 +119,8 @@
 
   function confirmRemove(tab: FactoryTarget) {
     closeMenus();
-    const name = tab.scope.target.universe != null ? "宇宙工厂" : "工厂";
     onRequestConfirm({
-      message: `确定删除${name}「${tab.name}」？`,
+      message: `确定删除工厂「${tab.name}」？`,
       confirmLabel: "删除",
       danger: true,
       expected: tab.expected,
@@ -348,11 +345,10 @@
       <div class="factory-switch" bind:clientWidth={factorySpace}>
         <div class="factory-tabs" class:measuring={useFactoryPicker} bind:clientWidth={factoryTabWidth}>
           {#each tabs as tab (tab.id)}
-            {@const universe = tab.id.universe != null}
             {@const active = tab === currentTab}
             <button
-              class="ftab" class:universe class:active
-              title={`${active ? "当前" : "切换到"}${universe ? "宇宙工厂" : "工厂"}：${tab.name}`}
+              class="ftab" class:active
+              title={`${active ? "当前" : "切换到"}工厂：${tab.name}`}
               oncontextmenu={(event) => openFactoryMenu(event, tab, true)}
               onclick={() => selectFactoryTab(tab)}
             >{tab.name}</button>
@@ -367,7 +363,7 @@
             oncontextmenu={(event) => openFactoryMenu(event, currentTab, true)}
           >
             {#each tabs as tab (tab.id)}
-              <option value={tab}>{tab.id.universe != null ? "宇宙 · " : ""}{tab.name}</option>
+              <option value={tab}>{tab.name}</option>
             {/each}
           </select>
         {/if}
@@ -380,16 +376,7 @@
           </svg>
           {#if textActions || compactActions}新建工厂{/if}
         </button>
-        <button class="quick-action" title="新建宇宙工厂" aria-label="新建宇宙工厂"
-          onclick={() => { closeMenus(); onNewUniverse(); }}>
-          <svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true">
-            <circle cx="9" cy="11" r="5" />
-            <ellipse cx="9" cy="11" rx="8.6" ry="2.8" transform="rotate(-27 9 11)" />
-            <path d="M16 1v5m-2.5-2.5h5" stroke-linecap="round" />
-          </svg>
-          {#if textActions || compactActions}新建宇宙工厂{/if}
-        </button>
-        <button class="quick-action" data-guide="milestones" title={runtime.settingsOwner.target ? "科技里程碑 · 当前工厂" : "科技里程碑 · 项目默认"} aria-label="科技里程碑"
+        <button class="quick-action" data-guide="milestones" title={runtime.settingsOwner.target != null ? "科技里程碑 · 当前工厂" : "科技里程碑 · 项目默认"} aria-label="科技里程碑"
           onclick={() => { closeMenus(); onMilestones(); }}>
           <svg width="18" height="18" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" fill="none" aria-hidden="true">
             <path d="M4 18V3c4-4 7 3 13 0v9c-6 3-9-4-13 0" stroke-linecap="round" />
@@ -415,15 +402,14 @@
               {/if}
               {#if factoryTarget && factoryTarget.scope.project === projectId}
                 {@const tab = factoryTarget}
-                {@const noun = tab.scope.target.universe != null ? "宇宙工厂" : "工厂"}
                 <div class="menu-label" title={tab.name}>{tab.name}</div>
-                <button onclick={() => { closeMenus(); onRenameFactory(tab); }}>重命名{noun}…</button>
-                <button onclick={() => { closeMenus(); runtime.cloneScope(tab.scope, tab.expected).catch(() => {}); }}>克隆{noun}</button>
+                <button onclick={() => { closeMenus(); onRenameFactory(tab); }}>重命名工厂…</button>
+                <button onclick={() => { closeMenus(); runtime.cloneScope(tab.scope, tab.expected).catch(() => {}); }}>克隆工厂</button>
                 {#if tabs.length > 1}
                   <button disabled={tab.position <= 0} onclick={() => moveScope(tab, tab.position - 1)}>向前移动一位</button>
                   <button disabled={tab.position >= tabs.length - 1} onclick={() => moveScope(tab, tab.position + 1)}>向后移动一位</button>
                 {/if}
-                <button class="danger" onclick={() => confirmRemove(tab)}>删除{noun}…</button>
+                <button class="danger" onclick={() => confirmRemove(tab)}>删除工厂…</button>
               {/if}
             </div>
           {/if}
@@ -445,7 +431,7 @@
           class="scale-btn"
           class:active={project.settings.time_scale === opt.id}
           aria-pressed={project.settings.time_scale === opt.id}
-          title={`时间刻度：${opt.title} · ${runtime.shortcutTarget("time_scale") ? "仅当前工厂" : "项目默认"}`}
+          title={`时间刻度：${opt.title} · ${runtime.shortcutTarget("time_scale") != null ? "仅当前工厂" : "项目默认"}`}
           disabled={runtime.busy}
           onclick={() => runtime.setTimeScale(opt.id).catch(() => {})}
         >{opt.label}</button>
@@ -782,25 +768,6 @@
     border-color: var(--line-strong);
     box-shadow: inset 0 -2px 0 var(--accent);
     font-weight: 700;
-  }
-
-  .ftab.universe {
-    border-style: dashed;
-    border-color: var(--line);
-    background: color-mix(in srgb, var(--panel-elev) 65%, transparent);
-  }
-
-  .ftab.universe:hover {
-    border-style: solid;
-    border-color: var(--line-strong);
-    background: var(--card-hover);
-  }
-
-  .ftab.universe.active {
-    border-style: solid;
-    border-color: var(--line-strong);
-    background: var(--accent-dim);
-    box-shadow: inset 0 -2px 0 var(--accent);
   }
 
   .factory-add { gap: 5px; }

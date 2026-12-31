@@ -103,24 +103,24 @@ struct LocalEditParams {
 #[serde(deny_unknown_fields)]
 struct DispatchParams {
     /// 用 edit 修改工厂、生产行、目标、表达式和外部输入，或发起求解。target 指定工厂。
-    /// 资源写入 resource，包含 flow 和 location。普通工厂的 location 传 null，
-    /// 宇宙工厂填写实际地点，新增生产行时也在 add-mechanic 里附 location。
+    /// 资源写入 resource，包含 flow、可选的 location 和 dimensions。同一工厂可混合地点。
+    /// 省略 location 跟随工厂环境，显式地点独立结算。生产行可在 add-mechanic 指定 location。
     /// settings 修改默认值和规划偏好，必须显式提供 target。传 null 修改项目默认值，
     /// 传具体工厂写入本地覆盖。用 edit 复制当前值或恢复继承，可同时处理多项。
     ///
     /// - `{ "scope": "application", "action": { "new-project": { "name": "…" } } }`
     /// - `{ "scope": "settings", "action": { "project": 1, "target": null, "action": { "set-value": { "field": "quality_limit", "value": null } } } }`
-    /// - `{ "scope": "settings", "action": { "project": 1, "target": { "factory": 2 }, "action": { "set-value": { "field": "mining_productivity", "value": 0.5 } } } }`
-    /// - `{ "scope": "edit", "action": { "project": 1, "target": { "universe": 3 }, "action": { "localize-settings": { "fields": ["major_quality", "quality_limit"] } } } }`
-    /// - `{ "scope": "edit", "action": { "project": 1, "target": { "factory": 2 }, "action": { "inherit-settings": { "fields": ["mining_productivity"] } } } }`
+    /// - `{ "scope": "settings", "action": { "project": 1, "target": 2, "action": { "set-value": { "field": "mining_productivity", "value": 0.5 } } } }`
+    /// - `{ "scope": "edit", "action": { "project": 1, "target": 3, "action": { "localize-settings": { "fields": ["major_quality", "quality_limit"] } } } }`
+    /// - `{ "scope": "edit", "action": { "project": 1, "target": 2, "action": { "inherit-settings": { "fields": ["mining_productivity"] } } } }`
     /// - `{ "scope": "inspection", "action": { "project": 1, "target": null, "field": "equipment.details@1", "action": { "set": { "json": "true" } } } }`
     /// - `{ "scope": "project", "action": { "project": 1, "action": { "add-factory": { "name": "…" } } } }`
-    /// - `{ "scope": "edit", "action": { "project": 1, "target": { "universe": 3 }, "action": { "set-name": { "name": "Orbit" } } } }`
-    /// - `{ "scope": "edit", "action": { "project": 1, "target": { "factory": 2 }, "action": { "add-mechanic": { "mechanic": { "kind": "plant", "fields": [ { "select": { "role": "item", "value": { "id": "yumako-seed", "quality": "normal" } } } ] } } } } }`
-    /// - `{ "scope": "edit", "action": { "project": 1, "target": { "factory": 2 }, "action": { "solve": "recompute" } } }`
-    /// - `{ "scope": "edit", "action": { "project": 1, "target": { "factory": 2 }, "action": { "target": { "add": { "resource": { "location": null, "flow": { "Item": { "id": "iron-plate", "quality": "normal" } } }, "amount": 60.0 } } } } }`
-    /// - `{ "scope": "edit", "action": { "project": 1, "target": { "universe": 3 }, "action": { "external-input": { "add": { "resource": { "location": { "kind": "planet", "name": "nauvis" }, "flow": "Electricity" }, "penalty": 1.0 } } } } }`
-    /// - `{ "scope": "edit", "action": { "project": 1, "target": { "universe": 3 }, "action": { "target": { "set-amount": { "target": 4, "amount": 10.0 } } } } }`
+    /// - `{ "scope": "edit", "action": { "project": 1, "target": 3, "action": { "set-name": { "name": "Orbit" } } } }`
+    /// - `{ "scope": "edit", "action": { "project": 1, "target": 2, "action": { "add-mechanic": { "mechanic": { "kind": "plant", "fields": [ { "select": { "role": "item", "value": { "id": "yumako-seed", "quality": "normal" } } } ] } } } } }`
+    /// - `{ "scope": "edit", "action": { "project": 1, "target": 2, "action": { "solve": "recompute" } } }`
+    /// - `{ "scope": "edit", "action": { "project": 1, "target": 2, "action": { "target": { "add": { "resource": { "location": null, "flow": { "Item": { "id": "iron-plate", "quality": "normal" } } }, "amount": 60.0 } } } } }`
+    /// - `{ "scope": "edit", "action": { "project": 1, "target": 3, "action": { "external-input": { "add": { "resource": { "location": { "kind": "planet", "name": "nauvis" }, "flow": "Electricity" }, "penalty": 1.0 } } } } }`
+    /// - `{ "scope": "edit", "action": { "project": 1, "target": 3, "action": { "target": { "set-amount": { "target": 4, "amount": 10.0 } } } } }`
     ///
     /// 清空上下文、品质上限、星球、表面或插件槽时，字段值必须显式传 `null`。
     /// `action` 与界面走 IPC 时发的是同一个值；完整消息集见 `metatorio-runtime`
@@ -159,7 +159,7 @@ struct InspectPrototype {
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 struct SuggestFlow {
     context_id: Option<String>,
-    flow: DualVar,
+    resource: metatorio_core::Resource,
     provider: Option<String>,
     #[serde(flatten)]
     page: PageParams,
@@ -279,7 +279,7 @@ pub struct MetatorioMcp {
 #[tool_router(router = project_tools)]
 impl MetatorioMcp {
     #[tool(
-        description = "只读试算一次本地生产行字段修改，普通和宇宙工厂通用。传 get_planning_state 的 edit_guard 作为 expected。返回换用的机器、移除的机内插件数量、清空的字段和保留配置的首个冲突。不会修改工程或运行 LP。核对后用原凭据和同一字段动作调用 dispatch（scope=edit）。"
+        description = "只读试算一次本地生产行字段修改，支持混合地点。传 get_planning_state 的 edit_guard 作为 expected。返回换用的机器、移除的机内插件数量、清空的字段和保留配置的首个冲突。不会修改工程或运行 LP。核对后用原凭据和同一字段动作调用 dispatch（scope=edit）。"
     )]
     async fn preview_local_edit(
         &self,
@@ -302,7 +302,7 @@ impl MetatorioMcp {
     }
 
     #[tool(
-        description = "只读分析普通工厂网络分区。provider 可指定 factorio/network 下的实现。members 按分配记录分页，同一机制可拆至多区（zone_index 从 0 起，null 为公共设施或边界）。首次省略 run_id，从第 0 条开始。结果截断时，用返回的 run_id 和 offset 续读同一份分区，完成后可用 cancel_analysis 释放。宿主保留最近四份分页结果，失效时请重新分析。"
+        description = "只读分析工厂网络分区。provider 可指定 factorio/network 下的实现。members 按分配记录分页，同一机制可拆至多区（zone_index 从 0 起，null 为公共设施或边界）。首次省略 run_id，从第 0 条开始。结果截断时，用返回的 run_id 和 offset 续读同一份分区，完成后可用 cancel_analysis 释放。宿主保留最近四份分页结果，失效时请重新分析。"
     )]
     async fn analyze_factory_clusters(
         &self,
@@ -352,8 +352,8 @@ impl MetatorioMcp {
     /// 读取当前规划状态（共享文档快照）。它是 `dispatch` 的读取对应物：让 agent 在
     /// 动手前先看到项目 / 工厂 / 目标 / 机制以及它们分配到的 id。
     #[tool(description = "逐层读取当前规划的共享文档快照。  \
-        不给 `project` → 项目索引（含普通与宇宙工厂的合计行数）、共享历史 `history` 和 `history_cursor`。  \
-        给 `project` → 默认设置、规划偏好及按项目顺序分页的 `scopes` 索引。每行的 `id` 包含工厂类型与编号。\
+        不给 `project` → 项目索引（含所有工厂的合计行数）、共享历史 `history` 和 `history_cursor`。  \
+        给 `project` → 默认设置、规划偏好及按项目顺序分页的 `scopes` 索引。每行的 `id` 是工厂编号。\
         mechanics（含停用行）、targets、target_expressions、external_inputs、budgets 都是数量。  \
         再给 `target`（直接传入索引行的 `id`）→ `scope` 工厂文档，含各表的行明细。  \
         项目级 inspection_catalog 是已装分析插件的设置目录，inspection_settings 保存显式设置，值为 JSON 文本。  \
@@ -363,12 +363,12 @@ impl MetatorioMcp {
         `mechanic` 与表格中的行相同，`controls` 给出设备的生效字段与工作温区。\
         `expansion` 为空表示尚无生产列，error 表示配置有冲突，此时仍可用原配置与 edit_guard 修复。\
         `expansion.inputs` 和 `expansion.outputs` 为单位负荷每秒的净消耗和净产出，分别分页，\
-        数值均为正，宇宙工厂每条流含 location。两表总数都为零的生产列仍有效。实际燃料会修正基础排放。  \
+        数值均为正，每条流显示结算地点与附加维度（如有）。两表总数都为零的生产列仍有效。实际燃料会修正基础排放。  \
         索引、工厂表、设置和偏好中的列表及邻居数映射按相同 `offset` 和 `limit`（默认 50、上限 1000）\
         独立分页。查 `page.totals` 获取各集合总数，查 `page.truncated` 了解哪些集合被截断。\
         字段名清单、单行内的配置和表达式项保持完整。  \
         单独给 `forms=true` 分页读取模板。components 包含所有配置槽。selectors 按序列出可选引用，required_selection 为必选项。\
-        mechanic 也可为 {\"template\":{\"kind\":\"plant\",\"fields\":[]}}，宇宙工厂须同层提供 location。依照 add-mechanic 规则试配，\
+        mechanic 也可为 {\"template\":{\"kind\":\"plant\",\"fields\":[]}}，可在同层提供 location。依照 add-mechanic 规则试配，\
         不插入行、不求解。返回 configuration、controls 和 expansion。工作点另含 site。\
         试配和已保存的本地机制都用 returns 单独分页列出同时输入和产出的流，每项为 [流, 负输入, 正输出]，净额为零也保留。\
         `picker` 需要 project、target、mechanic。模板可用空 fields 查第一个选择器，或携已选字段查后续候选。\
@@ -728,7 +728,7 @@ impl MetatorioMcp {
         let poll = if self.tools.get("get_planning_state").is_some() {
             serde_json::json!({
                 "tool": "get_planning_state",
-                "arguments": { "project": project, "target": AnalysisScope::Factory(factory) },
+                "arguments": { "project": project, "target": factory },
                 "hint": "规划在后台跑：稍后（普通上下文 2~5s 起，py 这类大上下文要几分钟）\
                 用 get_planning_state 查这个 project + target，读 auto_plan.status\
                 （running/done/failed）；done 时求解结果在 auto_plan.result 里（已分页）。",
@@ -736,7 +736,7 @@ impl MetatorioMcp {
         } else {
             serde_json::json!({
                 "tool": null,
-                "arguments": { "project": project, "target": AnalysisScope::Factory(factory) },
+                "arguments": { "project": project, "target": factory },
                 "hint": "规划在后台跑，但本次启动**没有启用 get_planning_state**：\
                 auto_plan 自己的状态与结果没有查询入口。要读的话请重启并把它加进 \
                 --mcp-tools（或留空启用全部），或改用 dispatch 自己触发一次求解。",
@@ -773,7 +773,7 @@ impl MetatorioMcp {
     }
 
     #[tool(
-        description = "只读分析普通或宇宙工厂。query=recipe-loss 计算当前目标的影子价格、检验数和亏模度，用 recipe-quotes 且 candidates=false 以当前影子价格试算新增候选。recipe-loss 且 candidates=true 重算候选最优解。两种候选报价均按物理顺序分页，等效配置可能共用求解变量，用量只归入实际选中的配置。用相同 run_id 和 resume_quotes=true 在同一组影子价格下翻页或按 recipe 原型 ID 子串筛选，完成后调用 cancel_analysis。也可用 frontier 请求两项最小化指标。轴和预算可嵌入 linear 版本 1 指标，宇宙工厂每项需指定地点。candidates=true 展开自动规划候选并严格供给。流量为每秒，功率用 MW。前沿点索引从 0 起，指定 point 看明细。保留返回的 run_id 和 frontier_ticket 以查看或应用这份前沿。"
+        description = "只读分析工厂。query=recipe-loss 计算当前目标的影子价格、检验数和亏模度，用 recipe-quotes 且 candidates=false 以当前影子价格试算新增候选。recipe-loss 且 candidates=true 重算候选最优解。两种候选报价均按物理顺序分页，等效配置可能共用求解变量，用量只归入实际选中的配置。用相同 run_id 和 resume_quotes=true 在同一组影子价格下翻页或按 recipe 原型 ID 子串筛选，完成后调用 cancel_analysis。也可用 frontier 请求两项最小化指标。轴和预算可嵌入 linear 版本 1 指标，宇宙工厂每项需指定地点。candidates=true 展开自动规划候选并严格供给。流量为每秒，功率用 MW。前沿点索引从 0 起，指定 point 看明细。保留返回的 run_id 和 frontier_ticket 以查看或应用这份前沿。"
     )]
     async fn analyze_factory(
         &self,
@@ -956,7 +956,7 @@ impl MetatorioMcp {
 #[tool_router(router = context_tools)]
 impl MetatorioMcp {
     #[tool(
-        description = "联合试算严格供给的普通工厂与外部模型。仅使用已启用机制和外部完整有限目录，不写回。先用 evaluate_activity_catalog 预览假设，关联 item/s 或 W 的单向零平衡行。总成本含工厂外供和预算罚值。"
+        description = "联合试算严格供给的工厂与外部模型。仅使用已启用机制和外部完整有限目录，不写回。先用 evaluate_activity_catalog 预览假设，关联 item/s 或 W 的单向零平衡行。总成本含工厂外供和预算罚值。"
     )]
     async fn analyze_exchange(
         &self,
@@ -1045,7 +1045,7 @@ impl MetatorioMcp {
         let result = suggest(
             state,
             &id,
-            params.flow,
+            params.resource,
             params.provider.as_deref(),
             page.offset,
             page.limit,
@@ -2159,11 +2159,11 @@ struct PlanningStateParams {
     /// 项目 id。省略即返回项目索引。
     #[serde(default)]
     project: Option<u64>,
-    /// 项目索引返回的工厂地址，例如 {"factory":2} 或 {"universe":3}。需要 project。
+    /// 项目索引返回的工厂地址，例如 2 或 3。需要 project。
     #[serde(default)]
     target: Option<AnalysisScope>,
     /// 机制 id，或待试配的配置，例如 {"template":{"kind":"plant"}}。
-    /// 宇宙工厂的模板还需要 location。不带 picker 时返回生效配置及单位流量。
+    /// 可在模板同层指定 location。不带 picker 时返回生效配置及单位流量。
     #[serde(default)]
     mechanic: Option<PickerTarget>,
     /// 只读物理选择器。插件塔编号从 0 开始。不会执行展开、求解或按科技进度过滤。
@@ -2233,10 +2233,13 @@ fn production_detail(
             report.record(&format!("expansion.{name}"), total, slice.len());
             slice
                 .into_iter()
-                .map(|(location, flow, amount)| {
-                    let mut port = json!({"flow":flow,"amount":amount});
-                    if let Some(site) = location {
-                        port["location"] = json!(site)
+                .map(|(key, amount)| {
+                    let mut port = json!({"flow":key.flow,"amount":amount});
+                    if let Some(location) = key.location {
+                        port["location"] = json!(location);
+                    }
+                    if !key.dimensions.is_empty() {
+                        port["dimensions"] = json!(key.dimensions);
                     }
                     port
                 })
@@ -2266,8 +2269,8 @@ fn production_detail(
 /// but nonzero rate or merge inputs at different sites.
 fn split_mechanic_flow(flow: MechanicColumn) -> (MechanicColumn, MechanicColumn) {
     let (mut inputs, outputs): (MechanicColumn, MechanicColumn) =
-        flow.into_iter().partition(|(_, _, v)| *v < 0.);
-    for (_, _, amount) in &mut inputs {
+        flow.into_iter().partition(|(_, v)| *v < 0.);
+    for (_, amount) in &mut inputs {
         *amount = -*amount;
     }
     (inputs, outputs)
@@ -2524,7 +2527,7 @@ mod tests {
 
     #[test]
     fn factory_analysis_tools_publish_the_same_typed_queries_and_paginate_independently() {
-        use metatorio_runtime::analysis::{AnalysisQuery, AnalysisScope};
+        use metatorio_runtime::analysis::AnalysisQuery;
         let tools = MetatorioMcp::base_tool_router().list_all();
         for name in [
             "analyze_factory",
@@ -2536,15 +2539,16 @@ mod tests {
         }
         let params: AnalysisParams = serde_json::from_value(serde_json::json!({
             "run_id":"research",
-            "request":{"project":1, "scope":{"factory":2},"candidates":false,"query":"recipe-quotes"},
+            "request":{"project":1, "scope":2,"candidates":false,"query":"recipe-quotes"},
             "recipe":"iron", "limit":2, "offset":3,
-        })).unwrap();
-        assert_eq!(params.request.scope, AnalysisScope::Factory(FactoryId(2)));
+        }))
+        .unwrap();
+        assert_eq!(params.request.scope, FactoryId(2));
         assert!(matches!(params.request.query, AnalysisQuery::RecipeQuotes));
         assert_eq!(params.page.resolve().limit, 2);
         assert_eq!(params.page.resolve().offset, 3);
         let params: AnalysisParams = serde_json::from_value(serde_json::json!({
-            "run_id":"science","request":{"project":1,"scope":{"universe":3},"candidates":true,
+            "run_id":"science","request":{"project":1,"scope":3,"candidates":true,
             "query":{"frontier":{"x":"external-cost","y":"power","budget":48,"tolerance":1e-6,
                 "budgets":[{"metric":"machines","max":200}]}}}
         }))
@@ -2565,7 +2569,7 @@ mod tests {
         };
         factory.targets.push(FlowTarget {
             id: TargetId(3),
-            flow: DualVar::item(IdWithQuality::new("iron-plate", "normal")),
+            flow: DualVar::item(IdWithQuality::new("iron-plate", "normal")).into(),
             amount: 60.0,
         });
         let project = ProjectDocument {
@@ -2591,7 +2595,7 @@ mod tests {
         let scopes = project["scopes"].as_array().unwrap();
         assert_eq!(scopes.len(), 1);
         let summary = &scopes[0];
-        assert_eq!(summary["id"], serde_json::json!({"factory":2}));
+        assert_eq!(summary["id"], serde_json::json!(2));
         assert_eq!(summary["targets"], 1);
         assert_eq!(summary["mechanics"], 0);
         let target = serde_json::from_value(summary["id"].clone()).unwrap();
@@ -2820,22 +2824,28 @@ mod tests {
         let water = DualVar::fluid("water".to_string(), [15.into(); 2]);
 
         let (inputs, outputs) = split_mechanic_flow(vec![
-            (None, iron.clone(), -2.0),
-            (None, gear.clone(), 1.0),
-            (Some(metatorio_core::Location::space()), water.clone(), -0.5),
+            (iron.clone().into(), -2.0),
+            (gear.clone().into(), 1.0),
+            (
+                metatorio_core::Resource::new(metatorio_core::Location::space(), water.clone()),
+                -0.5,
+            ),
         ]);
         assert_eq!(inputs.len(), 2);
         assert_eq!(outputs.len(), 1);
         // 消耗是正数（方向由 inputs 数组承载）。
-        assert_eq!(inputs[0], (None, iron, 2.0));
+        assert_eq!(inputs[0], (iron.into(), 2.0));
         assert_eq!(
             inputs[1],
-            (Some(metatorio_core::Location::space()), water, 0.5)
+            (
+                metatorio_core::Resource::new(metatorio_core::Location::space(), water),
+                0.5
+            )
         );
-        assert_eq!(outputs[0], (None, gear, 1.0));
+        assert_eq!(outputs[0], (gear.into(), 1.0));
 
         // 只有消耗（例如采矿机吃电）或只有产出（例如太阳能）都不能丢。
-        let (inputs, outputs) = split_mechanic_flow(vec![(None, DualVar::electricity(), -0.09)]);
+        let (inputs, outputs) = split_mechanic_flow(vec![(DualVar::electricity().into(), -0.09)]);
         assert_eq!(inputs.len(), 1);
         assert!(outputs.is_empty());
     }
@@ -2977,9 +2987,7 @@ mod tests {
 
         // 工厂层：给细节，但重复集合按 page 截断且如实上报（3 条机制 → 2 条）。
         let mut report = PageReport::default();
-        let scope = view
-            .scope(project, AnalysisScope::Factory(factory))
-            .unwrap();
+        let scope = view.scope(project, factory).unwrap();
         let value =
             planning::scope_value(project, factory.into(), scope, page, &mut report).unwrap();
         assert_eq!(value["level"], "scope");
@@ -3018,7 +3026,7 @@ mod tests {
     #[test]
     fn dispatch_schema_is_inlined_in_full() {
         use metatorio_core::Location;
-        use metatorio_runtime::{RuntimeState, UniverseId};
+        use metatorio_runtime::RuntimeState;
         use serde_json::{Value, json};
 
         fn declares(node: &Value, key: &str) -> bool {
@@ -3081,20 +3089,29 @@ mod tests {
         }
         let project = state.read_project(ProjectId(1)).unwrap();
         let local = project.scope(FactoryId(2).into()).unwrap();
-        let remote = project.scope(UniverseId(3).into()).unwrap();
+        let remote = project.scope(FactoryId(3).into()).unwrap();
         assert_eq!(
             local.target(0),
-            (None, &DualVar::item(IdWithQuality::from("iron-plate")), 60.)
+            (
+                &DualVar::item(IdWithQuality::from("iron-plate")).into(),
+                60.
+            )
         );
         assert_eq!(local.external_input_count(), 0);
         let site = Location::planet("nauvis");
         assert_eq!(
             remote.target(0),
-            (Some(&site), &DualVar::electricity(), 10.)
+            (
+                &metatorio_core::Resource::new(site.clone(), DualVar::electricity()),
+                10.
+            )
         );
         assert_eq!(
             remote.external_input(0),
-            (Some(&site), &DualVar::electricity(), 1.)
+            (
+                &metatorio_core::Resource::new(site.clone(), DualVar::electricity()),
+                1.
+            )
         );
     }
 
@@ -3103,7 +3120,7 @@ mod tests {
         use serde_json::{from_value, json};
 
         let message = json!({"scope":"edit","action":{
-            "project":1,"target":{"factory":2},"action":{"set-name":{"name":"next"}}
+            "project":1,"target":2,"action":{"set-name":{"name":"next"}}
         }});
         let guard = json!({"project":1,"session":"host","revision":4,"context_generation":3});
         for request in [
@@ -3133,7 +3150,7 @@ mod tests {
     fn dispatch_rejects_ambiguous_settings_addresses_and_legacy_wrappers() {
         use serde_json::json;
         let limit = json!({"set-value":{"field":"quality_limit","value":null}});
-        let factory = json!({"factory":2});
+        let factory = json!(2);
         for message in [
             json!({"scope":"settings","action":{"project":1,"action":limit}}),
             json!({"scope":"settings","action":{"project":1,"target":null,
@@ -3169,7 +3186,7 @@ mod tests {
                 "location":{"kind":"space"},"penalty":1.
             }}}),
         ] {
-            let message = json!({"scope":"edit","action":{"project":1,"target":{"factory":2},"action":action}});
+            let message = json!({"scope":"edit","action":{"project":1,"target":2,"action":action}});
             let result = serde_json::from_value::<DispatchParams>(json!({"message":message}));
             assert!(result.is_err(), "unexpectedly accepted {message}");
         }
@@ -3230,9 +3247,6 @@ mod tests {
             serde_json::json!({"project":1,"target":universe["id"],"mechanic":9,"recompute":true}),
         )
         .unwrap();
-        assert_eq!(
-            params.target,
-            Some(AnalysisScope::Universe(metatorio_runtime::UniverseId(3)))
-        );
+        assert_eq!(params.target, Some(metatorio_runtime::FactoryId(3)));
     }
 }

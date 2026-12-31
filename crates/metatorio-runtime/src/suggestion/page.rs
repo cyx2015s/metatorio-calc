@@ -2,7 +2,7 @@
 //! roles. A skipped frozen point need not construct a command or notes.
 use super::{Recommendations, Suggestion, Suggestions};
 use crate::{MechanicAction as Edit, SelectionEdit, factorio::processes::ProcessSearch};
-use metatorio_core::{DualVar, ProcessKey, Processes, process::ProcessOption};
+use metatorio_core::{ProcessKey, Processes, Resource, process::ProcessOption};
 use metatorio_data::store::PrototypeStore;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -14,7 +14,7 @@ pub const PAGE: usize = 40;
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RecommendationQuery {
-    pub flow: DualVar,
+    pub resource: Resource,
     #[serde(default)]
     pub search: String,
     #[serde(default)]
@@ -37,7 +37,7 @@ impl RecommendationQuery {
             offset: self.offset,
             limit,
         };
-        provider(store, self.flow, &mut rows)?;
+        provider(store, self.resource, &mut rows)?;
         Ok(rows.page)
     }
 }

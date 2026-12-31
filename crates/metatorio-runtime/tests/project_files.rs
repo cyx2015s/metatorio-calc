@@ -1,8 +1,8 @@
 //! Boundaries shared by desktop and headless file operations.
 use metatorio_runtime::ScopeAction;
 use metatorio_runtime::{
-    AppDocument, ProjectDocument, ProjectId, Runtime, RuntimeState, analysis::AnalysisScope,
-    settings::fields, write_document_file,
+    AppDocument, ProjectDocument, ProjectId, Runtime, RuntimeState, settings::fields,
+    write_document_file,
 };
 use std::fs;
 
@@ -488,14 +488,7 @@ fn stable_ids(state: &RuntimeState) -> std::collections::HashSet<u64> {
     let mut used = HashSet::new();
     siblings(&mut used, doc.projects.iter().map(|p| p.id));
     for project in &doc.projects {
-        siblings(
-            &mut used,
-            project.scopes.iter().filter_map(|s| s.id.factory()),
-        );
-        siblings(
-            &mut used,
-            project.scopes.iter().filter_map(|s| s.id.universe()),
-        );
+        siblings(&mut used, project.scopes.iter().map(|s| s.id));
         for table in &project.scopes {
             siblings(&mut used, table.mechanics.iter().map(|r| r.id));
             siblings(&mut used, table.targets.iter().map(|r| r.row.id));
@@ -539,7 +532,7 @@ fn import_resolves_sibling_and_nested_collisions_before_recording_history() {
     assert_eq!(factory_id.0, 11);
     assert_eq!(p.scopes().len(), 5);
     assert_eq!(factories.next().unwrap().1.name(), "second");
-    let (universe_id, universe) = p.universes().next().unwrap();
+    let (universe_id, universe) = p.factories().nth(3).unwrap();
     assert_eq!(universe_id.0, 17);
     for scope in [factory, universe] {
         assert_eq!(scope.target_id(0).unwrap().0, 12);
@@ -697,7 +690,7 @@ fn automatic_terms_and_subsequent_edits_share_the_same_safe_id_space() {
     };
     let first_term = |state: &RuntimeState| {
         state
-            .read_scope(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+            .read_scope(ProjectId(1), FactoryId(2))
             .unwrap()
             .term_id(0, 0)
             .unwrap()
@@ -749,7 +742,7 @@ fn allocations_skip_reserved_ids_even_when_the_cursor_reaches_the_sparse_range()
         let mut projects = state.project_rows();
         let project = projects.next().unwrap();
         let (factory, _) = project.factories().nth(2).unwrap();
-        let (universe, _) = project.universes().next().unwrap();
+        let (universe, _) = project.factories().last().unwrap();
         assert_eq!(factory.0, pivot + 3);
         assert_eq!(universe.0, pivot + 4);
         assert_eq!(projects.next().unwrap().id().0, pivot + 5);
@@ -843,18 +836,15 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
 
 #[test]
 fn trusted_in_memory_documents_keep_internal_ids_outside_the_file_contract() {
-    let doc: AppDocument = serde_json::from_value(
-        serde_json::json!({"schema_version":{"game":"factorio","requires":[]},"projects":[
-            {"id":1,"factories":[{"id":2,"mechanics":[{"id":u64::MAX}]}]}
-        ]}),
-    )
-    .unwrap();
+    let doc = AppDocument::from_projects(
+        serde_json::from_value(serde_json::json!([
+            {"id":1,"scopes":[{"id":2,"mechanics":[{"id":u64::MAX}]}]}
+        ]))
+        .unwrap(),
+    );
     let mut state = RuntimeState::new(doc.clone()).unwrap();
     let factory = state
-        .read_scope(
-            ProjectId(1),
-            AnalysisScope::Factory(metatorio_runtime::FactoryId(2)),
-        )
+        .read_scope(ProjectId(1), metatorio_runtime::FactoryId(2))
         .unwrap();
     assert_eq!(
         factory.row_id(0),

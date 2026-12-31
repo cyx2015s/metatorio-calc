@@ -31,10 +31,10 @@ function freeze(value) {
 
 const kinds = new Set();
 const cells = new Set();
-const owners = new Set();
-const lists = {factory:new Set(), universe:new Set()};
+const fixedRows = new Set();
+const lists = new Map();
 const cargo = new Set();
-const collisions = new Set();
+
 const prefix = 'METATORIO_SYNC ';
 let samples = 0;
 for (const line of result.stdout.split(/\r?\n/)) {
@@ -47,42 +47,39 @@ for (const line of result.stdout.split(/\r?\n/)) {
   if (kind === 'scalar') cells.add(sync.update.cell.kind);
   if (kind === 'table') {
     const {scope, table} = sync.update;
-    assert.equal(Object.keys(scope).length, 1);
-    const [owner] = Object.keys(scope);
+    assert.ok(Number.isSafeInteger(scope));
     const [[name, rows]] = Object.entries(table);
     for (const row of rows) {
       for (const entry of name === 'target_expressions' ? row.terms : [row]) {
-        assert.equal(Object.hasOwn(entry, 'location'), owner === 'universe');
         assert.equal(Object.hasOwn(entry.flow, 'flow'), false);
-        lists[owner].add(name);
+        const fixed = entry.location != null;
+        if (!lists.has(fixed)) lists.set(fixed,new Set());
+        lists.get(fixed).add(name);
       }
     }
   }
   if (kind === 'row') {
     const { entry, index, project, scope } = sync.update;
-    const keys = Object.keys(scope);
-    assert.equal(keys.length, 1);
-    const [owner] = keys;
-    owners.add(owner);
-    assert.equal(Object.hasOwn(entry, 'location'), owner === 'universe');
+    assert.ok(Number.isSafeInteger(scope));
+    fixedRows.add(entry.location != null);
     assert.notEqual(entry.mechanic.type, 'local');
     if (['rocket-export', 'orbital-drop'].includes(entry.mechanic.type)) {
       cargo.add(entry.mechanic.type);
-      assert.deepEqual(Object.keys(entry.mechanic).sort(), ['item', 'type']);
+      assert.equal(entry.location.kind, 'planet');
+      assert.equal(entry.mechanic.platform.kind, 'space');
+      assert.ok(entry.mechanic.item);
     }
     const misdirect = patch => mergeDocument(previous, base, {
       ...sync, update: { ...sync.update, ...patch },
     });
     assert.equal(misdirect({ entry: { ...entry, id: entry.id + 1 } }), undefined);
-    // Change just the owner kind. The other table can have the very same
-    // numeric address and row key, so checking only IDs cannot catch this.
-    const other = owner === 'factory' ? 'universe' : 'factory';
+    assert.equal(misdirect({scope:{factory:scope}}), undefined);
+    assert.equal(misdirect({index:index + 1}), undefined);
+    // A sibling may have the same row key at the same index. Its identity must survive.
     const tables = previous.projects.find(p => p.id === project).scopes;
-    const opposite = tables.find(table => table.id[other] === scope[owner]);
-    if (opposite?.mechanics[index]?.id === entry.id) {
-      collisions.add(owner);
-      assert.equal(misdirect({ scope: { [other]: scope[owner] } }), undefined);
-      assert.equal(misdirect({ scope: { ...scope, [other]: scope[owner] } }), undefined);
+    const current = actual.projects.find(p => p.id === project).scopes;
+    for (const [i, table] of tables.entries()) {
+      if (table.id !== scope) assert.equal(current[i], table);
     }
   }
   samples++;
@@ -90,11 +87,10 @@ for (const line of result.stdout.split(/\r?\n/)) {
 assert.deepEqual(kinds, new Set([
   'full', 'current', 'revision-only', 'row', 'table', 'scalar',
 ]));
-assert.deepEqual(owners, new Set(['factory', 'universe']));
-for (const owner of owners) {
-  assert.deepEqual(lists[owner], new Set(['targets', 'external_inputs', 'target_expressions']));
+assert.deepEqual(fixedRows, new Set([false,true]));
+for (const fixed of fixedRows) {
+  assert.deepEqual(lists.get(fixed), new Set(['targets', 'external_inputs', 'target_expressions']));
 }
-assert.deepEqual(collisions, owners);
 assert.deepEqual(cargo, new Set(['rocket-export', 'orbital-drop']));
 assert.deepEqual(cells, new Set(['amount', 'constant', 'coefficient', 'penalty']));
 console.log(samples, 'World publications match the full document');

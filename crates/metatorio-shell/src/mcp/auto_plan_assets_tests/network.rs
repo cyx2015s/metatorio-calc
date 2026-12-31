@@ -315,7 +315,7 @@ async fn flow_anchors_belong_to_the_solved_factory_even_at_zero_net_flow() {
         ("die", true),
         ("spare", false),
     ] {
-        let flow = DualVar::item(IdWithQuality::from(name));
+        let flow: metatorio_core::Resource = DualVar::item(IdWithQuality::from(name)).into();
         let anchor = FactoryClusterAnchor::Flow(flow.clone());
         install(&mcp, move |input| {
             // The plate has 180/s on both sides. The die cancels before settlement.
@@ -334,7 +334,10 @@ async fn flow_anchors_belong_to_the_solved_factory_even_at_zero_net_flow() {
             .await;
         if valid {
             let result = payload(answer.unwrap());
-            assert_eq!(result["members"][0]["anchor"]["flow"]["Item"]["id"], name);
+            assert_eq!(
+                result["members"][0]["anchor"]["flow"]["flow"]["Item"]["id"],
+                name
+            );
         } else {
             assert!(answer.unwrap_err().message.contains("网络分区"));
         }
@@ -358,7 +361,9 @@ async fn provider_cannot_publish_invalid_members_or_race_a_reinstallation() {
                 }
                 3 => r.inter_zone_transport = f64::INFINITY,
                 4 => r.zones[0].anchor = Some(FactoryClusterAnchor::Mechanic(MechanicId(9))),
-                _ => r.zones[0].anchor = Some(FactoryClusterAnchor::Flow(DualVar::default())),
+                _ => {
+                    r.zones[0].anchor = Some(FactoryClusterAnchor::Flow(DualVar::default().into()))
+                }
             }
             Ok(r)
         });

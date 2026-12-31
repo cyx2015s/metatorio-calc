@@ -7,7 +7,10 @@
   // 能量流用功率文本（W/kW/MW）。
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { rateMagnitude } from "$lib/flow-rate";
-  import type { DualVar, Location } from "$lib/runtime/types";
+  import { dimensionLabel } from "$lib/resource-id";
+  import { locationLabel } from "$lib/mechanics/located";
+  import { resourceOf } from "$lib/flow-key";
+  import type { DualVar, Location, DimensionValue } from "$lib/runtime/types";
   import { factorioSelectable } from "$lib/runtime/games.svelte";
   import { flowTraceActions, type FlowTraceHandler } from "$lib/mechanics/workspace";
   import { dismissHover } from "./hover-controller";
@@ -19,7 +22,7 @@
     size = 22,
     showName = false,
     solved = false,
-    location,
+    location, dimensions,
     onTraceFlow,
   }: {
     flow: DualVar;
@@ -32,6 +35,7 @@
     showName?: boolean;
     solved?: boolean;
     location?: Location;
+    dimensions?: DimensionValue[];
     onTraceFlow?: FlowTraceHandler;
   } = $props();
 
@@ -41,22 +45,24 @@
   const isZero = $derived(actual === 0);
   const formattedQty = $derived(!Number.isFinite(actual) ? "—" : isZero ? "0" :
     (actual < 0 ? "-" : "+") + rateMagnitude(flow, actual, timeScale));
-  const chipLabel = $derived(
+  const chipLabel = $derived([
+    location && locationLabel(location, (k,n) => runtime.localizedName(k,n)),
+    dimensionLabel(dimensions),
     `${info.description} ${isZero ? "零流量" : amount > 0 ? "产出" : "消耗"} ${formattedQty}`,
-  );
+  ].filter(Boolean).join(" · "));
 
   const canSuggest = $derived(factorioSelectable("recommend"));
   function handleContextMenu(event: MouseEvent) {
     if (!onTraceFlow || !canSuggest) return;
     event.preventDefault();
     dismissHover();
-    onTraceFlow(flow, "suggest", location);
+    onTraceFlow(resourceOf({flow, location, dimensions}), "suggest");
   }
 
 </script>
 
 {#if onTraceFlow}
-  <QuickMenu label={`${info.label} 快捷操作`} actions={() => flowTraceActions(onTraceFlow, flow, location, canSuggest)}>
+  <QuickMenu label={`${info.label} 快捷操作`} actions={() => flowTraceActions(onTraceFlow, resourceOf({flow, location, dimensions}), canSuggest)}>
     {#snippet trigger(toggle, open)}
       <button
         type="button"
@@ -70,7 +76,7 @@
         onclick={toggle}
         oncontextmenu={handleContextMenu}
       >
-        <FlowRef {flow} {size} {showName} showQualifiers={showName} nested flowRate={amount * scale} rateBasis={solved ? "solution" : "unit"} hint={canSuggest ? "左键打开快捷操作 · 右键查看建议" : "左键打开快捷操作"} />
+        <FlowRef {flow} {dimensions} {size} {showName} showQualifiers={showName} nested flowRate={amount * scale} rateBasis={solved ? "solution" : "unit"} hint={canSuggest ? "左键打开快捷操作 · 右键查看建议" : "左键打开快捷操作"} />
         <span class="mono">{formattedQty}</span>
       </button>
     {/snippet}
@@ -82,7 +88,7 @@
     class:zero={isZero}
     aria-label={chipLabel}
   >
-    <FlowRef {flow} {size} {showName} showQualifiers={showName} flowRate={amount * scale} rateBasis={solved ? "solution" : "unit"} />
+    <FlowRef {flow} {dimensions} {size} {showName} showQualifiers={showName} flowRate={amount * scale} rateBasis={solved ? "solution" : "unit"} />
     <span class="mono">{formattedQty}</span>
   </span>
 {/if}

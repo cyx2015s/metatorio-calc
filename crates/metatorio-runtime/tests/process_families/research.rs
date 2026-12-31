@@ -68,7 +68,7 @@ fn one_catalog_two_milestone_scopes_and_no_script_calls_during_repricing() {
         };
         let bypass = |on| setting(SettingAction::replace::<AllAccessible>(on));
         rt.dispatch(bypass(true)).unwrap();
-        close(plan(&mut rt, F.into()).objective, 10.);
+        close(plan(&mut rt, F).objective, 10.);
         rt.dispatch(bypass(false)).unwrap();
         // A saved working point still has its physics. As with a native
         // recipe, only an explicit preserve policy may bring it back.
@@ -78,7 +78,7 @@ fn one_catalog_two_milestone_scopes_and_no_script_calls_during_repricing() {
                 SettingAction::replace::<PreserveExistingMechanics>(preserve),
             ))
             .unwrap();
-            close(plan(&mut rt, F.into()).objective, expected);
+            close(plan(&mut rt, F).objective, expected);
         }
         assert_eq!(calls.load(Ordering::Relaxed), 2);
     }

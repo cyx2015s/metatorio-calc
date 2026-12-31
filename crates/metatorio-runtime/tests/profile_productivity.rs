@@ -2,9 +2,7 @@
 //! of a recipe. Only one name is live for this force.
 use metatorio_data::profile::{context_id, prepare};
 use metatorio_runtime::{
-    AppMessage, FactoryId, ProjectId, Runtime, SettingAction, UniverseId,
-    analysis::AnalysisScope::{Factory, Universe},
-    productivity_view,
+    AppMessage, FactoryId, ProjectId, Runtime, SettingAction, productivity_view,
 };
 use serde_json::json;
 
@@ -55,11 +53,7 @@ fn inferred_productivity_tracks_live_variants_but_saved_overrides_remain_removab
         })
         .unwrap();
 
-        for scope in [
-            None,
-            Some(Factory(FactoryId(2))),
-            Some(Universe(UniverseId(3))),
-        ] {
+        for scope in [None, Some(FactoryId(2)), Some(FactoryId(3))] {
             let input = rt.settings_snapshot(project, scope).unwrap();
             let game = input.base_game_state();
             assert_eq!(
@@ -81,7 +75,7 @@ fn inferred_productivity_tracks_live_variants_but_saved_overrides_remain_removab
         // The force's active recipe is the same, but one local research
         // scenario disables its productivity tech. No access set travels
         // beside a stamped snapshot, even on a warm lookup.
-        let local = Factory(FactoryId(2));
+        let local = FactoryId(2);
         for action in [
             SettingAction::AddMilestone {
                 node: metatorio_core::Accessible::technology("microfilters".into()),

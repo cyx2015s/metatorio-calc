@@ -2,7 +2,7 @@
 use super::*;
 use metatorio_core::{BeaconConfig, ModuleConfig};
 use metatorio_data::profile;
-use metatorio_runtime::analysis::AnalysisScope::{Factory, Universe};
+
 use metatorio_runtime::beacon_strategy::resolve_auto_beacon_plan;
 
 fn fixture(machine: &str, towers: Vec<BeaconConfig>) -> Runtime {
@@ -94,7 +94,7 @@ fn saved_empty_towers_stop_production_preview_review_and_writeback() {
         let mut rt = fixture(machine, vec![tower("A", 1), tower("B", 1)]);
         let before = rt.state().checkpoint();
         assert!(!expanded(&rt));
-        for scope in [Factory(F), Universe(U)] {
+        for scope in [F, U] {
             let review = rt
                 .machine_review_snapshot(P, scope)
                 .unwrap()
@@ -103,22 +103,14 @@ fn saved_empty_towers_stop_production_preview_review_and_writeback() {
             assert_eq!(review.issues.len(), 1);
             assert!(review.issues[0].diagnostic.message.contains("AM1"));
             let source = rt.analysis_snapshot(P, scope).unwrap();
-            let rejected = match &source {
-                analysis::AnalysisSnapshot::Factory(f) => source.publish(
-                    &mut rt,
-                    std::slice::from_ref(&f.frame().mechanics[0].mechanic),
-                ),
-                analysis::AnalysisSnapshot::Universe(u) => {
-                    let preview = u.preview();
-                    let entry = &preview.mechanics[0];
-                    assert!(entry.expansion.flows.is_none());
-                    assert!(entry.expansion.error.as_deref().unwrap().contains("AM1"));
-                    source.publish(
-                        &mut rt,
-                        std::slice::from_ref(&u.frame().mechanics[0].mechanic),
-                    )
-                }
-            };
+            let preview = source.preview();
+            let entry = &preview.mechanics[0];
+            assert!(entry.expansion.flows.is_none());
+            assert!(entry.expansion.error.is_some());
+            let rejected = source.publish(
+                &mut rt,
+                std::slice::from_ref(&source.frame().mechanics[0].mechanic),
+            );
             for err in [rt.solve(P, scope).unwrap_err(), rejected.unwrap_err()] {
                 let message = err.to_string();
                 assert!(
@@ -134,7 +126,7 @@ fn saved_empty_towers_stop_production_preview_review_and_writeback() {
 #[test]
 fn picker_counts_channels_across_groups_and_can_repair_a_receiver_change() {
     use validate::beacon_options;
-    for (drill, scope) in [(false, Factory(F)), (true, Universe(U))] {
+    for (drill, scope) in [(false, F), (true, U)] {
         let host = if drill { "drill" } else { "press" };
         let options = |rt: &Runtime, at: Option<usize>| {
             let row = rt.state().read_scope(P, scope).unwrap().row(0);
@@ -240,9 +232,9 @@ fn dormant_channels_stay_editable_but_do_not_supply_speed_or_occupy_space() {
             &snapshot.game_state(),
             &snapshot.selected.settings.orbital_transport_costs,
         )
-        .row(rt.state().read_scope(P, Factory(F)).unwrap().row(0));
-        let universe = rt.universe_snapshot_inputs(P, U).unwrap().preview();
-        for (scope, row) in [(Factory(F), &local), (Universe(U), &universe.mechanics[0])] {
+        .row(rt.state().read_scope(P, F).unwrap().row(0));
+        let universe = rt.solve_snapshot_inputs(P, U).unwrap().preview();
+        for (scope, row) in [(F, &local), (U, &universe.mechanics[0])] {
             assert_eq!(row.expansion.reception, active);
             let result = rt
                 .analysis_snapshot(P, scope)
@@ -299,7 +291,7 @@ fn edit(drill: bool, action: ModuleAction) -> AppMessage {
 #[test]
 fn staged_repairs_preserve_undo_but_new_conflicts_never_commit() {
     use ModuleAction::*;
-    for (machine, scope) in [("press", Factory(F)), ("drill", Universe(U))] {
+    for (machine, scope) in [("press", F), ("drill", U)] {
         let mut rt = fixture(machine, vec![tower("A", 3), tower("B", 1)]);
         let msg = |action| edit(machine == "drill", action);
         let repair = [
@@ -412,8 +404,8 @@ fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let rows = candidates
         .iter()
-        .filter(|m| m.kind() == MechanicKind::Recipe)
-        .map(|m| &m.components().modules.unwrap().beacons)
+        .filter(|m| m.local().unwrap().kind == MechanicKind::Recipe)
+        .map(|m| &m.local().unwrap().modules.unwrap().beacons)
         .collect::<Vec<_>>();
     assert_eq!(rows.len(), 4); // empty or filled machine socket, bare or legal pair
     assert!(rows.into_iter().all(|b| b.is_empty() || b == &pair));
@@ -425,7 +417,7 @@ fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
         panic!()
     };
     assert!((cost - 11.).abs() < 1e-9, "{cost}");
-    for scope in [Factory(F), Universe(U)] {
+    for scope in [F, U] {
         let row = rt.state().read_scope(P, scope).unwrap().row(0);
         let installed = row.local().unwrap().references().modules.unwrap();
         assert_eq!(installed.beacons, pair);

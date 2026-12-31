@@ -1,9 +1,10 @@
 //! Deterministic input shared by both frame drivers. The desktop does not
 //! evaluate a second implementation of the edits or the undo/redo rules.
 use metatorio_core::{
-    BoilerMechanic, DualVar, Fuel, IdWithQuality, LocalActivity, RecipeMechanic, Temperature,
+    BoilerMechanic, DualVar, Fuel, IdWithQuality, LocalActivity, Location, OrbitalCargoMechanic,
+    RecipeMechanic, Resource, Temperature,
 };
-use metatorio_runtime::*;
+use metatorio_runtime::{analysis::PlanColumn, *};
 
 fn item(id: &str) -> IdWithQuality {
     IdWithQuality::new(id, "normal")
@@ -12,14 +13,9 @@ fn item(id: &str) -> IdWithQuality {
 /// A small, editable project, including a located recipe and a two-leg
 /// delivery. Source material and rocket capacity are explicit purchases.
 pub fn demo() -> AppDocument {
-    use metatorio_core::{
-        LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location, OrbitalCargoMechanic,
-    };
-    use metatorio_runtime::document::LocatedExternalInput;
-
     let mut document = document(7);
     let project = &mut document.projects[0];
-    let f = project.factories_mut().next().unwrap();
+    let f = &mut project.scopes[0];
     f.name = "冶炼与电路".into();
     for (row, (recipe, machine)) in f.mechanics[2..].iter_mut().zip([
         ("copper-plate", "electric-furnace"),
@@ -32,11 +28,12 @@ pub fn demo() -> AppDocument {
             recipe: item(recipe),
             machine: item(machine),
             ..Default::default()
-        });
+        })
+        .into();
     }
     f.external_inputs.push(ExternalInput {
         id: ExternalInputId(17),
-        flow: DualVar::item(item("copper-ore")),
+        flow: DualVar::item(item("copper-ore")).into(),
         penalty: 1.,
     });
     for (i, product) in ["steel-plate", "iron-gear-wheel", "electronic-circuit"]
@@ -45,7 +42,7 @@ pub fn demo() -> AppDocument {
     {
         f.targets.push(FlowTarget {
             id: TargetId(18 + i as u64),
-            flow: DualVar::item(item(product)),
+            flow: DualVar::item(item(product)).into(),
             amount: 2.,
         });
     }
@@ -58,30 +55,31 @@ pub fn demo() -> AppDocument {
         item: item("iron-plate"),
     };
     let local = |index: usize| {
-        LocatedMechanic::Local(LocalLocatedMechanic {
-            location: origin.clone(),
-            mechanic: f.mechanics[index].mechanic.clone(),
-        })
+        PlanColumn::placed(
+            f.mechanics[index].mechanic.activity().unwrap().clone(),
+            Some(origin.clone()),
+        )
     };
-    let mut u = UniverseDocument {
-        id: UniverseId(21),
+    let mut u = FactoryDocument {
+        id: FactoryId(21),
+        discover_sites: true,
         name: "Nauvis → Fulgora".into(),
         strict_source: true,
         mechanics: [
             local(0),
             local(1),
-            LocatedMechanic::Cargo(cargo(
+            PlanColumn::Cargo(cargo(
                 metatorio_core::Transport::RocketExport,
                 origin.clone(),
             )),
-            LocatedMechanic::Cargo(cargo(
+            PlanColumn::Cargo(cargo(
                 metatorio_core::Transport::OrbitalDrop,
                 destination.clone(),
             )),
         ]
         .into_iter()
         .enumerate()
-        .map(|(i, mechanic)| UniverseMechanicEntry {
+        .map(|(i, mechanic)| ProductionEntry {
             id: MechanicId(22 + i as u64),
             enabled: true,
             mechanic,
@@ -90,12 +88,12 @@ pub fn demo() -> AppDocument {
         targets: vec![
             FlowTarget {
                 id: TargetId(26),
-                flow: LocatedDualVar::new(destination, f.targets[0].flow.clone()),
+                flow: f.targets[0].flow.at_default(Some(&destination)),
                 amount: 1.,
             },
             FlowTarget {
                 id: TargetId(27),
-                flow: LocatedDualVar::new(origin.clone(), f.targets[1].flow.clone()),
+                flow: f.targets[1].flow.at_default(Some(&origin)),
                 amount: 60.,
             },
         ],
@@ -103,20 +101,20 @@ pub fn demo() -> AppDocument {
             .external_inputs
             .iter()
             .enumerate()
-            .map(|(i, input)| LocatedExternalInput {
+            .map(|(i, input)| ExternalInput {
                 id: ExternalInputId(28 + i as u64),
-                flow: LocatedDualVar::new(origin.clone(), input.flow.clone()),
+                flow: input.flow.at_default(Some(&origin)),
                 penalty: input.penalty,
             })
             .collect(),
         ..Default::default()
     };
-    u.external_inputs.push(LocatedExternalInput {
+    u.external_inputs.push(ExternalInput {
         id: ExternalInputId(34),
-        flow: LocatedDualVar::new(origin, DualVar::rocket_weight()),
+        flow: Resource::new(origin, DualVar::rocket_weight()),
         penalty: 0.,
     });
-    project.scopes.push(u.into());
+    project.scopes.push(u);
     document
 }
 
@@ -143,26 +141,27 @@ pub fn document(rows: usize) -> AppDocument {
             ..Default::default()
         },
         mechanics: (0..rows)
-            .map(|i| MechanicEntry {
+            .map(|i| ProductionEntry {
                 id: MechanicId(10 + i as u64),
                 enabled: true,
                 mechanic: if i == 0 {
                     boiler.clone()
                 } else {
                     furnace.clone()
-                },
+                }
+                .into(),
             })
             .collect(),
         strict_source: true,
         targets: vec![
             FlowTarget {
                 id: TargetId(3),
-                flow: DualVar::item(item("iron-plate")),
+                flow: DualVar::item(item("iron-plate")).into(),
                 amount: 10.,
             },
             FlowTarget {
                 id: TargetId(4),
-                flow: fluid("steam", 165.into()),
+                flow: fluid("steam", 165.into()).into(),
                 amount: 60.,
             },
         ],
@@ -177,7 +176,7 @@ pub fn document(rows: usize) -> AppDocument {
         .enumerate()
         .map(|(i, (flow, penalty))| ExternalInput {
             id: ExternalInputId(5 + i as u64),
-            flow,
+            flow: flow.into(),
             penalty,
         })
         .collect(),
@@ -185,7 +184,7 @@ pub fn document(rows: usize) -> AppDocument {
     };
     AppDocument {
         projects: vec![ProjectDocument {
-            scopes: vec![factory.into()],
+            scopes: vec![factory],
             id: ProjectId(1),
             name: "冶炼试验线".into(),
             settings: ProjectSettings {

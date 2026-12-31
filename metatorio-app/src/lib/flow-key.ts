@@ -1,5 +1,13 @@
-import type { DualVar, Location } from './runtime/types';
+import type { DualVar, FlowTarget, Location, Resource } from './runtime/types';
 import { locationKey } from './mechanics/located.ts';
+import { dimensionKey } from './resource-id.ts';
+
+export type ResourceRow = Pick<FlowTarget, "flow" | "location" | "dimensions"> | Resource;
+
+/** Pass the table default for physical reads only. Edits preserve inherited coordinates. */
+export function resourceOf({flow, location, dimensions}: ResourceRow, ambient?: Location): Resource {
+  return {flow, location: location ?? ambient ?? null, ...(dimensions?.length ? {dimensions} : {})};
+}
 
 /** 稳定的流对象身份键；品质与温度作为可选细化条件。 */
 export function flowObjectKey(flow: DualVar): string {
@@ -32,8 +40,12 @@ export function exactFlowKey(flow: DualVar): string {
   return flowObjectKey(flow);
 }
 
-export function balanceKey(flow: DualVar, location?: Location | null): string {
-  return location ? JSON.stringify([locationKey(location), exactFlowKey(flow)]) : exactFlowKey(flow);
+export function balanceKey({flow, location, dimensions}: ResourceRow, ambient?: Location): string {
+  const site = location ?? ambient;
+  if (dimensions?.length) {
+    return JSON.stringify([locationKey(site), exactFlowKey(flow), dimensionKey(dimensions)]);
+  }
+  return site ? JSON.stringify([locationKey(site), exactFlowKey(flow)]) : exactFlowKey(flow);
 }
 
 // The two spellings refer to one purchase, but remain distinct heat balances.
@@ -45,6 +57,6 @@ export function purchasePort(flow: DualVar): DualVar {
   return flow === 'Heat' ? 'HeatSupply' : flow;
 }
 
-export function sourceKey(flow: DualVar, location?: Location) {
-  return balanceKey(sourceFlow(flow), location);
+export function sourceKey(resource: ResourceRow, ambient?: Location) {
+  return balanceKey(resource.flow === 'HeatSupply' ? {...resource, flow: 'Heat'} : resource, ambient);
 }

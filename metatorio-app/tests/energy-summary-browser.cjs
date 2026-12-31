@@ -16,7 +16,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
     const local = (id,location) => ({id, enabled:true, location,
       mechanic:structuredClone(project.scopes[0].mechanics[0].mechanic),
     });
-    const u = {id:{universe:7},name:'分站供能', strict_source:false,strict_sink:false,
+    const u = {id:7, discover_sites:true, settings:{planet:null,surface:null},name:'分站供能', strict_source:false,strict_sink:false,
       mechanics:[local(101,a),local(102,b)],
       external_inputs:[{id:201,location:b,flow:'Electricity',penalty:12e-6},
         {id:204,location:b,flow:plate,penalty:1}],
@@ -26,7 +26,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
     const original = window.__TAURI_INTERNALS__.invoke;
     const net = (location, flow, amount) => ({resource:{location,flow},amount});
     window.__TAURI_INTERNALS__.invoke = async (cmd,args={}) => {
-      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:u.id,project:1,revision:0,
+      if (cmd === 'solve_scope' && args.target === 7) return {session:'browser',scope:u.id,project:1,revision:0,
         status:{status:'solved',cost:42,mechanics:u.mechanics.map(row=>({
           mechanic:row.id,location:row.location,amount:0.5,cost:4,
         })),flows:[
@@ -43,13 +43,13 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
           ],
           supplies:[{resource:{location:b,flow:'Electricity'},amount:5e5,cost:6},
             {resource:{location:a,flow:'Heat'},amount:3e6,cost:7}],
-          transfers:[{location:a, from:'HeatSupply',to:heat(500),amount:3e6}],
+          transfers:[{from:{location:a,flow:'HeatSupply'},to:{location:a,flow:heat(500)},amount:3e6}],
         },
       };
-      if (cmd === 'mechanic_preview_batch' && 'universe' in args.request.scope) {
+      if (cmd === 'mechanic_preview_batch' && args.request.scope === 7) {
         // Deliberately different from the physical net. Previews are estimates.
         return args.rows.map(([index,id]) => ({id, error:null, solar_balance:null,
-          flows:[[u.mechanics[index].location,'Electricity',id===101 ? 8e6 : -6e6]]}));
+          flows:[[{location:u.mechanics[index].location,flow:'Electricity'},id===101 ? 8e6 : -6e6]]}));
       }
       const result = await original(cmd,args);
       if (cmd === 'catalog_index') for (const name of ['nauvis','fulgora']) {

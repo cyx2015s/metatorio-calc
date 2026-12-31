@@ -1,15 +1,16 @@
 //! A display-only tool built against the public runtime. No prototype load,
 //! privileged World mutation, application registration or file sidecar.
-use metatorio_core::IdWithQuality;
-use metatorio_runtime::SelectionEdit;
+use metatorio_core::{
+    BoilerMechanic, GeneratorMechanic, IdWithQuality, LocalActivity, Location, PlanColumn,
+};
 use metatorio_runtime::{
-    AppMessage, FactoryId, MechanicAction, MechanicId, ProjectId, ProjectImport, RuntimeState,
-    ScopeAction, UniverseId,
+    AppDocument, AppMessage, FactoryDocument, FactoryId, MechanicAction, MechanicId,
+    ProductionEntry, ProjectDocument, ProjectId, ProjectImport, RuntimeState, ScopeAction,
+    SelectionEdit,
     state::{DisplayAnnotation, RowAnnotation, read::ReadSnapshot},
     write_document_file,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::{error::Error, path::Path};
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -28,8 +29,7 @@ impl DisplayAnnotation for Review {
 fn report(view: &ReadSnapshot) -> Result<(), Box<dyn Error>> {
     let mut count = 0;
     for p in view.project_rows() {
-        for (target, name) in view.scopes(p.id()) {
-            let scope = p.scope(target).unwrap();
+        for (target, scope) in p.scopes() {
             for i in 0..scope.len() {
                 let owner = scope.row_entity(i).unwrap();
                 let Some(review) = view.row_annotation::<Review>(owner)? else {
@@ -46,7 +46,7 @@ fn report(view: &ReadSnapshot) -> Result<(), Box<dyn Error>> {
                 println!(
                     "{} / {} {:?} 第 {} 行  {}  {}",
                     p.name(),
-                    name,
+                    scope.name(),
                     target,
                     i + 1,
                     review.value.ticket,
@@ -69,19 +69,44 @@ fn main() -> Result<(), Box<dyn Error>> {
         return report(&RuntimeState::new(document)?.read_snapshot());
     }
 
-    let mut state = RuntimeState::new(serde_json::from_value(json!({"projects":[{
-        "id":1,"name":"供热工程",
-        "factories":[{"id":2,"name":"热电厂","mechanics":[
-            {"id":3,"mechanic":{"type":"generator","generator":{"id":"steam-engine","quality":"normal"}}}
-        ]}],
-        "universes":[{"id":4,"name":"蒸汽来源","mechanics":[
-            {"id":5,"mechanic":{"type":"local","location":{"kind":"planet","name":"nauvis"},
-                "mechanic":{"type":"boiler","boiler":{"id":"boiler","quality":"normal"}}}}
-        ]}]
-    }]}))?)?;
+    let engine = LocalActivity::generator(GeneratorMechanic {
+        generator: "steam-engine".into(),
+        fluid: "steam".into(),
+        ..Default::default()
+    });
+    let boiler = LocalActivity::boiler(BoilerMechanic {
+        boiler: "boiler".into(),
+        fluid: "water".into(),
+        ..Default::default()
+    });
+    let factory = |id, name: &str, row, mechanic| FactoryDocument {
+        id,
+        name: name.into(),
+        mechanics: vec![ProductionEntry {
+            id: row,
+            enabled: true,
+            mechanic,
+        }]
+        .into(),
+        ..Default::default()
+    };
+    let mut state = RuntimeState::new(AppDocument::from_projects(vec![ProjectDocument {
+        id: ProjectId(1),
+        name: "供热工程".into(),
+        scopes: vec![
+            factory(FactoryId(2), "热电厂", MechanicId(3), engine.into()),
+            factory(
+                FactoryId(4),
+                "蒸汽来源",
+                MechanicId(5),
+                PlanColumn::placed(boiler, Some(Location::planet("nauvis"))),
+            ),
+        ],
+        ..Default::default()
+    }]))?;
     let base = state.read_snapshot();
-    let local = base.scope(ProjectId(1), FactoryId(2).into()).unwrap();
-    let network = base.scope(ProjectId(1), UniverseId(4).into()).unwrap();
+    let local = base.scope(ProjectId(1), FactoryId(2)).unwrap();
+    let source = base.scope(ProjectId(1), FactoryId(4)).unwrap();
     let inspected = local.row(0).local().unwrap().machine.unwrap().clone();
     state.set_row_annotation(
         &base,
@@ -91,7 +116,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 ticket: "EQ-721".into(),
                 inspected,
             },
-            links: vec![network.row_entity(0)],
+            links: vec![source.row_entity(0)],
         }),
     )?;
 

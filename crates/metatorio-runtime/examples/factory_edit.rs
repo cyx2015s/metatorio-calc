@@ -2,7 +2,7 @@
 //! The disabled rows and repeated demands intentionally separate World
 //! extraction costs from LP growth. No catalog install or input validation
 //! is included in the timings. Use --release --no-default-features --features highs.
-use metatorio_core::DualVar;
+use metatorio_core::{DualVar, LocalActivity, RecipeMechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::*;
 use serde_json::json;
@@ -21,19 +21,41 @@ fn scenario(idle: usize, extra: usize) -> Runtime {
             "ingredients":[{"type":"item","name":"ore","amount":2}],
             "results":[{"type":"item","name":"plate","amount":1}]}}
     });
-    let mut doc: AppDocument = serde_json::from_value(json!({"projects":[{
-        "id":P,"context_id":"bench","factories":[{"id":F,"strict_source":true,
-            "mechanics":[{"id":4,"enabled":true,"mechanic":{"type":"recipe",
-                "machine":{"id":"mill","quality":"normal"},"recipe":{"id":"press","quality":"normal"}}}],
-            "targets":[{"id":T,"flow":{"Item":{"id":"plate","quality":"normal"}},"amount":1}],
-            "external_inputs":[{"id":5,"flow":"Electricity","penalty":0},
-                {"id":6,"flow":{"Item":{"id":"ore","quality":"normal"}},"penalty":3}]
-        }]
-    }]})).unwrap();
-    let table = doc.projects[0].factories_mut().next().unwrap();
-    let first = table.mechanics[0].clone();
+    let first = ProductionEntry {
+        id: MechanicId(4),
+        enabled: true,
+        mechanic: LocalActivity::recipe(RecipeMechanic {
+            machine: "mill".into(),
+            recipe: "press".into(),
+            ..Default::default()
+        })
+        .into(),
+    };
+    let mut table = FactoryDocument {
+        id: F,
+        strict_source: true,
+        mechanics: vec![first.clone()].into(),
+        targets: vec![FlowTarget {
+            id: T,
+            flow: DualVar::item("plate".into()).into(),
+            amount: 1.,
+        }],
+        external_inputs: vec![
+            ExternalInput {
+                id: ExternalInputId(5),
+                flow: DualVar::electricity().into(),
+                penalty: 0.,
+            },
+            ExternalInput {
+                id: ExternalInputId(6),
+                flow: DualVar::item("ore".into()).into(),
+                penalty: 3.,
+            },
+        ],
+        ..Default::default()
+    };
     for n in 0..idle {
-        table.mechanics.push(MechanicEntry {
+        table.mechanics.push(ProductionEntry {
             id: MechanicId(7 + n as u64),
             enabled: false,
             ..first.clone()
@@ -42,10 +64,16 @@ fn scenario(idle: usize, extra: usize) -> Runtime {
     for n in 0..extra {
         table.targets.push(FlowTarget {
             id: TargetId(7 + (idle + n) as u64),
-            flow: DualVar::item("plate".into()),
+            flow: table.targets[0].flow.clone(),
             amount: 1. / 1024.,
         });
     }
+    let doc = AppDocument::from_projects(vec![ProjectDocument {
+        id: P,
+        context_id: Some("bench".into()),
+        scopes: vec![table],
+        ..Default::default()
+    }]);
     let mut rt = Runtime::from_document(doc).unwrap();
     rt.install_context("bench".into(), PrototypeStore::load(&dump).unwrap())
         .unwrap();

@@ -1,11 +1,9 @@
 use crate::{
-    analysis::AnalysisScope,
+    analysis::PlanColumn,
+    flow::Resource,
     settings::{SettingField as _, fields},
 };
-use metatorio_core::{
-    Accessible, DualVar, IdWithQuality, LocalActivity, LocatedDualVar, LocatedMechanic,
-    ModuleConfig,
-};
+use metatorio_core::{Accessible, DualVar, IdWithQuality, LocalActivity, ModuleConfig};
 use metatorio_solver::LpSolver;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -19,7 +17,6 @@ pub use rows::MechanicRows;
 
 use crate::id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
-    UniverseId,
 };
 
 mod format;
@@ -75,32 +72,12 @@ impl AppDocument {
 }
 
 impl ProjectDocument {
-    pub fn factories(&self) -> impl DoubleEndedIterator<Item = &FactoryDocument> {
-        self.scopes.iter().filter_map(|scope| match scope {
-            StoredScope::Factory(f) => Some(f),
-            StoredScope::Universe(_) => None,
-        })
+    pub fn factories(&self) -> std::slice::Iter<'_, FactoryDocument> {
+        self.scopes.iter()
     }
 
-    pub fn factories_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut FactoryDocument> {
-        self.scopes.iter_mut().filter_map(|scope| match scope {
-            StoredScope::Factory(f) => Some(f),
-            StoredScope::Universe(_) => None,
-        })
-    }
-
-    pub fn universes(&self) -> impl DoubleEndedIterator<Item = &UniverseDocument> {
-        self.scopes.iter().filter_map(|scope| match scope {
-            StoredScope::Factory(_) => None,
-            StoredScope::Universe(u) => Some(u),
-        })
-    }
-
-    pub fn universes_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut UniverseDocument> {
-        self.scopes.iter_mut().filter_map(|scope| match scope {
-            StoredScope::Factory(_) => None,
-            StoredScope::Universe(u) => Some(u),
-        })
+    pub fn factories_mut(&mut self) -> std::slice::IterMut<'_, FactoryDocument> {
+        self.scopes.iter_mut()
     }
 
     pub(crate) fn migrate_major_quality(&mut self) {
@@ -111,10 +88,7 @@ impl ProjectDocument {
         {
             self.settings.major_quality = factory.settings.legacy_major_quality.clone();
         }
-        for scope in &mut self.scopes {
-            let StoredScope::Factory(f) = scope else {
-                continue;
-            };
+        for f in &mut self.scopes {
             let quality = std::mem::take(&mut f.settings.legacy_major_quality);
             if !quality.is_empty()
                 && quality != self.settings.major_quality
@@ -137,7 +111,7 @@ pub struct ProjectContent<T> {
     pub planning: PlanningPreferences,
     /// 该项目使用的游戏上下文（缓存 id）。`None` = 使用应用当前激活的上下文。
     pub context_id: Option<String>,
-    /// Ordinary and multi-location tables share the user's ordering.
+    /// Factory order is the document order.
     pub scopes: Vec<T>,
     /// Display-only extensions. Addresses are local to this file's project.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -149,50 +123,7 @@ pub struct ProjectContent<T> {
     pub inspection_settings: crate::settings::InspectionSettings,
 }
 
-pub type ProjectDocument = ProjectContent<StoredScope>;
-
-/// Only the persisted payloads differ. A scope's kind is part of its ID.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum StoredScope {
-    Factory(FactoryDocument),
-    Universe(UniverseDocument),
-}
-
-impl From<FactoryDocument> for StoredScope {
-    fn from(factory: FactoryDocument) -> Self {
-        Self::Factory(factory)
-    }
-}
-
-impl From<UniverseDocument> for StoredScope {
-    fn from(universe: UniverseDocument) -> Self {
-        Self::Universe(universe)
-    }
-}
-
-impl StoredScope {
-    pub fn id(&self) -> AnalysisScope {
-        match self {
-            Self::Factory(f) => f.id.into(),
-            Self::Universe(u) => u.id.into(),
-        }
-    }
-
-    pub(crate) fn budgets(&self) -> &[crate::analysis::Budget] {
-        match self {
-            Self::Factory(f) => &f.budgets,
-            Self::Universe(u) => &u.budgets,
-        }
-    }
-
-    pub(crate) fn overrides(&self) -> &crate::LocalSettings {
-        match self {
-            Self::Factory(f) => &f.overrides,
-            Self::Universe(u) => &u.overrides,
-        }
-    }
-}
+pub type ProjectDocument = ProjectContent<FactoryDocument>;
 
 fn default_project_name() -> String {
     "Unnamed project".to_string()
@@ -239,7 +170,7 @@ pub struct ProjectSettings {
     pub mining_productivity: f64,
     pub all_accessible: bool,
     pub quality_limit: Option<String>,
-    /// 项目默认主品质，可在工厂或宇宙工厂单独指定。
+    /// 项目默认主品质，可在工厂单独指定。
     #[serde(default = "default_major_quality")]
     pub major_quality: String,
     #[serde(default, deserialize_with = "stored_solver")]
@@ -376,11 +307,14 @@ pub struct FactoryDocument {
     pub id: FactoryId,
     pub name: String,
     pub settings: FactorySettings,
-    pub targets: Vec<FlowTarget>,
-    pub target_expressions: Vec<TargetExpression>,
-    #[serde(deserialize_with = "saved_prices")]
-    pub external_inputs: Vec<ExternalInput>,
-    pub mechanics: MechanicRows<MechanicEntry>,
+    /// Include other reachable places when looking for production routes.
+    /// This never changes coordinates authored on individual rows.
+    pub discover_sites: bool,
+    pub targets: Vec<FlowTarget<Resource>>,
+    pub target_expressions: Vec<TargetExpression<Resource>>,
+    pub external_inputs: Vec<ExternalInput<Resource>>,
+    #[serde(with = "format::production")]
+    pub mechanics: MechanicRows<ProductionEntry>,
     pub strict_source: bool,
     pub strict_sink: bool,
     /// 用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。
@@ -404,6 +338,7 @@ impl Default for FactoryDocument {
             inspection_settings: Default::default(),
             name: "Unnamed factory".to_string(),
             settings: FactorySettings::default(),
+            discover_sites: false,
             targets: Vec::new(),
             target_expressions: Vec::new(),
             external_inputs: Vec::new(),
@@ -415,161 +350,29 @@ impl Default for FactoryDocument {
     }
 }
 
-/// Location and transport are part of a universe mechanism, never a
-/// second implementation of row metadata.
-pub type UniverseMechanicEntry = MechanicEntry<LocatedMechanic>;
-
-impl Default for UniverseMechanicEntry {
-    fn default() -> Self {
-        Self {
-            id: MechanicId::default(),
-            enabled: true,
-            mechanic: LocatedMechanic::default(),
+impl FactoryDocument {
+    pub(crate) fn check_unique_resources(&self) -> Result<(), crate::RuntimeError> {
+        let site = self.settings.environment().default_location();
+        crate::validate::unique_prices(
+            site.as_ref(),
+            self.external_inputs.iter().map(|p| &p.flow),
+        )?;
+        for expr in &self.target_expressions {
+            crate::validate::unique_terms(site.as_ref(), expr.terms.iter().map(|t| &t.flow))?;
         }
+        Ok(())
     }
 }
 
-// Only project records may omit part of a location. A newly issued
-// universe edit must supply both the site and its resource explicitly.
-#[derive(Deserialize)]
-#[serde(remote = "LocatedDualVar")]
-struct SavedCoordinate {
-    #[serde(default = "saved_location")]
-    location: metatorio_core::Location,
-    #[serde(default)]
-    flow: DualVar,
-}
+pub type ProductionEntry = MechanicEntry<PlanColumn>;
 
-fn saved_location() -> metatorio_core::Location {
-    LocatedDualVar::default().location
-}
-
-// Scope the fallback to the universe's file fields. The transparent wrapper
-// keeps serde_ignored on the original field paths, including inside terms.
-#[derive(Default, Deserialize)]
-#[serde(transparent)]
-struct SavedFlow(#[serde(deserialize_with = "SavedCoordinate::deserialize")] LocatedDualVar);
-
-fn saved_targets<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<LocatedTarget>, D::Error> {
-    Ok(Vec::<FlowTarget<SavedFlow>>::deserialize(d)?
-        .into_iter()
-        .map(|row| FlowTarget {
-            id: row.id,
-            flow: row.flow.0,
-            amount: row.amount,
-        })
-        .collect())
-}
-
-fn saved_expressions<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Vec<LocatedTargetExpression>, D::Error> {
-    Ok(Vec::<TargetExpression<SavedFlow>>::deserialize(d)?
-        .into_iter()
-        .map(|row| TargetExpression {
-            id: row.id,
-            constant: row.constant,
-            terms: row
-                .terms
-                .into_iter()
-                .map(|term| TargetTerm {
-                    id: term.id,
-                    flow: term.flow.0,
-                    coefficient: term.coefficient,
-                })
-                .collect(),
-        })
-        .collect())
-}
-
-/// 宇宙工厂目标：在流身份中保留所属空间位置。
-pub type LocatedTarget = FlowTarget<LocatedDualVar>;
-/// 目标表达式中的每一项可各自指向不同空间位置。
-pub type LocatedTargetExpression = TargetExpression<LocatedDualVar>;
-pub type LocatedTargetTerm = TargetTerm<LocatedDualVar>;
-
-pub type LocatedExternalInput = ExternalInput<LocatedDualVar>;
-
-// Old local prices allowed all fields to be omitted, while a universe
-// required a flow record and only defaulted fields *inside* a coordinate.
-fn saved_prices<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ExternalInput>, D::Error> {
-    #[derive(Deserialize)]
-    struct SavedPrice {
-        #[serde(default)]
-        id: ExternalInputId,
-        #[serde(default)]
-        flow: DualVar,
-        #[serde(default = "unit_price")]
-        penalty: f64,
-    }
-    fn unit_price() -> f64 {
-        1.
-    }
-    Ok(Vec::<SavedPrice>::deserialize(d)?
-        .into_iter()
-        .map(|row| ExternalInput {
-            id: row.id,
-            flow: row.flow,
-            penalty: row.penalty,
-        })
-        .collect())
-}
-
-fn saved_located_prices<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Vec<LocatedExternalInput>, D::Error> {
-    Ok(Vec::<ExternalInput<SavedFlow>>::deserialize(d)?
-        .into_iter()
-        .map(|row| ExternalInput {
-            id: row.id,
-            flow: row.flow.0,
-            penalty: row.penalty,
-        })
-        .collect())
-}
-
-/// 跨地点联合规划的宇宙工厂。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct UniverseDocument {
-    pub id: UniverseId,
-    pub name: String,
-    pub mechanics: MechanicRows<UniverseMechanicEntry>,
-    #[serde(deserialize_with = "saved_targets")]
-    pub targets: Vec<LocatedTarget>,
-    #[serde(deserialize_with = "saved_expressions")]
-    pub target_expressions: Vec<LocatedTargetExpression>,
-    #[serde(deserialize_with = "saved_located_prices")]
-    pub external_inputs: Vec<LocatedExternalInput>,
-    pub strict_source: bool,
-    pub strict_sink: bool,
-    /// 用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub budgets: Vec<crate::analysis::Budget>,
-    /// Only fields explicitly owned by this factory are saved here.
-    #[serde(default, skip_serializing_if = "crate::LocalSettings::is_empty")]
-    pub overrides: crate::LocalSettings,
-    #[serde(
-        default,
-        skip_serializing_if = "crate::settings::InspectionSettings::is_empty"
-    )]
-    pub inspection_settings: crate::settings::InspectionSettings,
-}
-
-impl Default for UniverseDocument {
+impl Default for ProductionEntry {
     fn default() -> Self {
+        let row: MechanicEntry = Default::default();
         Self {
-            id: UniverseId::default(),
-            overrides: Default::default(),
-            inspection_settings: Default::default(),
-            name: "Unnamed universe".to_string(),
-            mechanics: MechanicRows::default(),
-            targets: Vec::new(),
-            target_expressions: Vec::new(),
-            external_inputs: Vec::new(),
-            strict_source: false,
-            strict_sink: false,
-            budgets: Vec::new(),
+            id: row.id,
+            enabled: row.enabled,
+            mechanic: row.mechanic.into(),
         }
     }
 }
@@ -585,6 +388,15 @@ pub struct FactorySettings {
     pub legacy_major_quality: String,
     /// 仅用于往返保留旧版 metatorio-egui 工程中的值。
     pub debug: bool,
+}
+
+impl FactorySettings {
+    pub fn environment(&self) -> crate::FactoryEnvironment {
+        crate::FactoryEnvironment {
+            planet: self.planet.clone(),
+            surface: self.surface.clone(),
+        }
+    }
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -620,13 +432,11 @@ impl<F> TargetExpression<F> {
 
 impl ProjectDocument {
     pub(crate) fn has_zero_terms(&self) -> bool {
-        fn contains_zero<F>(rows: &[TargetExpression<F>]) -> bool {
-            rows.iter()
+        self.factories().any(|factory| {
+            factory
+                .target_expressions
+                .iter()
                 .any(|row| row.terms.iter().any(|t| t.active_flow().is_none()))
-        }
-        self.scopes.iter().any(|scope| match scope {
-            StoredScope::Factory(f) => contains_zero(&f.target_expressions),
-            StoredScope::Universe(u) => contains_zero(&u.target_expressions),
         })
     }
 }
@@ -799,63 +609,56 @@ mod tests {
             assert_eq!(serde_json::to_value(parsed).unwrap(), expected);
         }
         check::<FlowTarget>(json!({}), json!({"id":0,"flow":"Unknown","amount":0.0}));
-        check::<LocatedTarget>(
+        check::<FlowTarget<Resource>>(
             json!({}),
-            json!({"id":0,"flow":{"location":{"kind":"space"},"flow":"Unknown"},"amount":0.0}),
+            json!({"id":0,"flow":{"location":null,"flow":"Unknown"},"amount":0.0}),
         );
         check::<TargetExpression>(
             json!({"id":7,"terms":[{"id":8}]}),
             json!({"id":7,"constant":1.0,"terms":[{"id":8,"flow":"Unknown","coefficient":1.0}]}),
         );
-        check::<LocatedTargetExpression>(
+        check::<TargetExpression<Resource>>(
             json!({"id":7,"terms":[{"id":8}]}),
-            json!({"id":7,"constant":1.0,"terms":[{"id":8,"flow":{"location":{"kind":"space"},"flow":"Unknown"},"coefficient":1.0}]}),
+            json!({"id":7,"constant":1.0,"terms":[{"id":8,"flow":{"location":null,"flow":"Unknown"},"coefficient":1.0}]}),
         );
         let located = json!({"id":9,"constant":2.0,"terms":[
             {"id":10,"flow":{"location":{"kind":"space"},"flow":"Electricity"},"coefficient":3.0},
             {"id":11,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":"Electricity"},"coefficient":4.0}
         ]});
-        check::<LocatedTargetExpression>(located.clone(), located);
+        check::<TargetExpression<Resource>>(located.clone(), located);
     }
 
     #[test]
-    fn only_saved_factories_default_missing_prices_and_only_saved_universes_fill_coordinates() {
-        let f: FactoryDocument =
-            serde_json::from_str(r#"{"external_inputs":[{},{"id":9,"flow":"Heat"}]}"#).unwrap();
+    fn old_prices_keep_their_original_defaults() {
+        let p: ProjectDocument = serde_json::from_value(serde_json::json!({
+            "factories":[{"external_inputs":[{},{"id":9,"flow":"Heat"}]}],
+            "universes":[{"external_inputs":[{"id":1,"flow":{"flow":"Heat"},"penalty":2}]}]
+        }))
+        .unwrap();
         assert_eq!(
-            f.external_inputs,
+            p.scopes[0].external_inputs,
             [
-                ExternalInput::default(),
+                ExternalInput::<Resource>::default(),
                 ExternalInput {
                     id: ExternalInputId(9),
-                    flow: DualVar::heat(),
+                    flow: DualVar::heat().into(),
                     penalty: 1.
                 }
             ]
         );
-        let u: UniverseDocument = serde_json::from_str(
-            r#"{"external_inputs":[{"id":1,"flow":{"flow":"Heat"},"penalty":2}]}"#,
-        )
-        .unwrap();
+        assert!(!p.scopes[0].discover_sites);
+        assert!(p.scopes[1].discover_sites);
         assert_eq!(
-            u.external_inputs[0].flow,
-            LocatedDualVar::new(metatorio_core::Location::space(), DualVar::heat())
+            p.scopes[1].external_inputs[0].flow,
+            Resource::new(metatorio_core::Location::space(), DualVar::heat())
         );
         assert!(
-            serde_json::from_str::<UniverseDocument>(
-                r#"{"external_inputs":[{"id":1,"penalty":2}]}"#
+            serde_json::from_str::<ProjectDocument>(
+                r#"{"universes":[{"external_inputs":[{"id":1,"penalty":2}]}]}"#
             )
             .is_err()
         );
-        assert!(serde_json::from_str::<ExternalInput>("{}").is_err());
-        assert!(
-            serde_json::from_str::<LocatedExternalInput>(
-                r#"{"id":1,"flow":{"flow":"Heat"},"penalty":2}"#
-            )
-            .is_err()
-        );
-        assert!(serde_json::from_str::<LocatedExternalInput>("{}").is_err());
-        assert!(serde_json::from_str::<LocatedExternalInput>(r#"{"id":1,"penalty":2}"#).is_err());
+        assert!(serde_json::from_str::<ExternalInput<Resource>>("{}").is_err());
     }
 
     #[test]
@@ -917,7 +720,7 @@ mod tests {
         document.migrate_legacy_major_quality();
         assert_eq!(document.projects[0].settings.major_quality, "epic");
         let encoded = serde_json::to_value(&document).unwrap();
-        let settings = encoded["projects"][0]["scopes"][0]["factory"]["settings"]
+        let settings = encoded["projects"][0]["scopes"][0]["settings"]
             .as_object()
             .unwrap();
         assert!(!settings.contains_key("major_quality"));
@@ -940,28 +743,37 @@ mod tests {
     }
 
     #[test]
-    fn document_roundtrip_keeps_the_order_and_kind_of_same_numbered_tables() {
-        let id = 9_007_199_254_740_993;
-        let factory = FactoryDocument {
-            id: FactoryId(id),
-            mechanics: vec![MechanicEntry::new(MechanicId(12), MechanicKind::Mining).unwrap()]
-                .into(),
-            ..FactoryDocument::default()
+    fn old_table_ids_and_links_are_rebased_together_before_the_first_edit() {
+        use serde_json::json;
+        let id = 9_007_199_254_740_993u64;
+        let old = json!({
+            "schema_version":{"game":"factorio","requires":["ordered-scopes","extension-records"]},
+            "projects":[{"id":7,"scopes":[
+                {"universe":{"id":id,"mechanics":[{"id":12,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":{"type":"boiler"}}}]}},
+                {"factory":{"id":id,"mechanics":[{"id":12,"mechanic":{"type":"mining"}}]}},
+                {"factory":{"id":1}}
+            ],"row_annotations":[{"kind":"display","key":"test.notes@1","json":"{}",
+                "owner":{"target":{"factory":id},"mechanic":12,"occurrence":0},
+                "links":[{"target":{"universe":id},"mechanic":12,"occurrence":0},null]}]}]
+        });
+        let input: AppDocument = serde_json::from_value(old).unwrap();
+        let project = &input.projects[0];
+        let [first, second, other] = project.scopes.as_slice() else {
+            panic!()
         };
-        let universe = UniverseDocument {
-            id: UniverseId(id),
-            ..UniverseDocument::default()
-        };
-        let document = AppDocument::from_projects(vec![ProjectDocument {
-            id: ProjectId(7),
-            scopes: vec![universe.into(), factory.into()],
-            ..ProjectDocument::default()
-        }]);
+        assert_eq!((first.id, other.id), (FactoryId(id), FactoryId(1)));
+        assert_ne!(second.id, first.id);
+        assert_ne!(second.id, other.id);
+        assert_eq!(project.row_annotations[0].owner.target, second.id);
+        assert_eq!(
+            project.row_annotations[0].links[0].unwrap().target,
+            first.id
+        );
+        let document = crate::RuntimeState::new(input)
+            .unwrap()
+            .read_snapshot()
+            .export_document();
         let encoded = serde_json::to_value(&document).unwrap();
-        let project = &encoded["projects"][0];
-        assert_eq!(project["scopes"][0]["universe"]["id"], id);
-        assert_eq!(project["scopes"][1]["factory"]["id"], id);
-        assert!(project.get("factories").is_none() && project.get("universes").is_none());
         let decoded = crate::ProjectImport::parse(&encoded.to_string())
             .unwrap()
             .into_document()

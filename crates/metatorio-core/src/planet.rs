@@ -31,6 +31,18 @@ pub struct FactoryEnvironment {
 }
 
 impl FactoryEnvironment {
+    /// A surface override can describe a workshop that has no portable
+    /// address. In particular platform physics alone do not grant access
+    /// to asteroids in shared space.
+    pub fn default_location(&self) -> Option<crate::Location> {
+        let body = self.planet.as_ref()?;
+        match self.surface.as_deref() {
+            None => Some(crate::Location::planet(body)),
+            Some(DEFAULT_PLATFORM) => Some(crate::Location::orbit(body)),
+            Some(_) => None,
+        }
+    }
+
     pub fn natural_sources(&self, store: &PrototypeStore) -> NaturalSources {
         self.planet
             .as_deref()

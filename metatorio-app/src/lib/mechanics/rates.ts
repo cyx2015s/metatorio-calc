@@ -1,25 +1,25 @@
 import type { MechanicEntry, MechanicSolution } from '../runtime/types';
-import { exactFlowKey } from '../flow-key.ts';
-import type { ExpandedFlow, RowPreview } from '../mechanic-filter';
+import { balanceKey } from '../flow-key.ts';
+import { expandedFlow, type ExpandedFlow, type RowPreview } from '../mechanic-filter.ts';
 import { locationKey } from './located.ts';
 
 /** Use physical ports for the card, filter, graph and equipment summary.
  * A return replaces the net coefficient at the activity site, including
  * exact returns absent from the net. Pollution is a signed indicator: the
  * fuel allocation adjusts net emissions, not an inventory of pollutants. */
-export function physicalFlows({flows, returns}: RowPreview, location?: MechanicEntry['location']) {
+export function physicalFlows({flows, returns}: RowPreview) {
   if (!flows || !returns?.length) return flows;
   const replaced = new Set<string>();
   const result: ExpandedFlow[] = [];
-  for (const [flow, input, output] of returns) {
+  for (const [resource, input, output] of returns) {
+    const {flow} = resource;
     if (typeof flow === 'object' && flow.Pollution) continue;
-    replaced.add(exactFlowKey(flow));
-    result.push({flow, location, amount: input ?? NaN}, {flow, location, amount: output ?? NaN});
+    replaced.add(balanceKey(resource));
+    result.push(expandedFlow(resource, input), expandedFlow(resource, output));
   }
   if (!replaced.size) return flows;
-  const site = locationKey(location);
   for (const row of flows) {
-    if (locationKey(row.location ?? location) !== site || !replaced.has(exactFlowKey(row.flow))) {
+    if (!replaced.has(balanceKey(row))) {
       result.push(row);
     }
   }
@@ -44,6 +44,7 @@ function combine(a: number, b: number) {
  * return unit rates for the existing card, filter and graph renderers. */
 export function displayRates(preview: ExpandedFlow[], entry: MechanicEntry, load?: MechanicSolution | null) {
   if (!entry.enabled || !load?.fuel_draws?.length || load.amount == null || !(load.amount > 0)) return preview;
+  const location = load.location ?? entry.location;
   const changes = new Map<string, number>();
   for (const draw of load.fuel_draws) {
     for (const [name, delta] of draw.emission_delta ?? []) {
@@ -57,7 +58,7 @@ export function displayRates(preview: ExpandedFlow[], entry: MechanicEntry, load
     const name = typeof row.flow === 'object' ? row.flow.Pollution?.name : undefined;
     const delta = name === undefined ? undefined : changes.get(name);
     if (name === undefined || delta === undefined ||
-        locationKey(row.location ?? entry.location) !== locationKey(entry.location)) {
+        row.dimensions?.length || locationKey(row.location ?? location) !== locationKey(location)) {
       out.push(row);
       continue;
     }
@@ -68,7 +69,7 @@ export function displayRates(preview: ExpandedFlow[], entry: MechanicEntry, load
   // In particular, electric and burner emissions can cancel in the preview.
   for (const [name, delta] of changes) {
     if (delta !== 0) out.push({
-      location: entry.location, flow: { Pollution: { name } }, amount: delta / load.amount,
+      location, flow: { Pollution: { name } }, amount: delta / load.amount,
     });
   }
   return out;

@@ -1,14 +1,15 @@
 import { flowObjectKey } from './flow-key.ts';
-import type { DualVar, Location, ModuleReception, SolarBalance } from './runtime/types';
+import type { DualVar, Location, DimensionValue, Resource, ModuleReception, SolarBalance } from './runtime/types';
 import { MECHANIC_FLOW_BATCH_LIMIT as FLOW_PAGE_SIZE, type UnitExpansion_Serialize } from './runtime/bindings.ts';
+import { dimensionKey, validDimensions } from "./resource-id.ts";
 import { locationKey, validLocation } from './mechanics/located.ts';
 
-export interface ExpandedFlow { location?: Location; flow: DualVar; amount: number }
-export interface FlowFilter { flow: DualVar; location?: Location; quality?: string; temperature?: [number, number] }
+export interface ExpandedFlow { location?: Location; dimensions?: DimensionValue[]; flow: DualVar; amount: number }
+export interface FlowFilter { flow: DualVar; location?: Location | null; dimensions?: DimensionValue[]; quality?: string; temperature?: [number, number] }
 
 /** 追踪指定的流端口。手选对象仍从不限地点、品质和温度开始。 */
-export function traceFilter(flow: DualVar, location?: Location): FlowFilter {
-  const filter: FlowFilter = {flow, location};
+export function traceFilter(flow: DualVar, location?: Location | null, dimensions?: DimensionValue[]): FlowFilter {
+  const filter: FlowFilter = {flow, location, dimensions: dimensions ?? []};
   if (typeof flow !== 'string') {
     const material = flow.Item ?? flow.Entity;
     if (material?.quality) filter.quality = material.quality;
@@ -18,8 +19,9 @@ export function traceFilter(flow: DualVar, location?: Location): FlowFilter {
   return filter;
 }
 
-export function matchesFlow(flow: DualVar, filter: FlowFilter, location?: Location): boolean {
-  if (filter.location && locationKey(location) !== locationKey(filter.location)) return false;
+export function matchesFlow(flow: DualVar, filter: FlowFilter, location?: Location, dimensions?: DimensionValue[]): boolean {
+  if (filter.dimensions && dimensionKey(dimensions) !== dimensionKey(filter.dimensions)) return false;
+  if (filter.location !== undefined && locationKey(location) !== locationKey(filter.location)) return false;
   if (flowObjectKey(flow) !== flowObjectKey(filter.flow)) return false;
   if (typeof flow === 'string') return true;
   if (filter.quality !== undefined && (flow.Item ?? flow.Entity)?.quality !== filter.quality) return false;
@@ -30,8 +32,8 @@ export function matchesFlow(flow: DualVar, filter: FlowFilter, location?: Locati
 }
 
 export function matchesMechanic(flows: ExpandedFlow[], input: FlowFilter | null, output: FlowFilter | null): boolean {
-  return (!input || flows.some(entry => entry.amount < 0 && matchesFlow(entry.flow, input, entry.location))) &&
-    (!output || flows.some(entry => entry.amount > 0 && matchesFlow(entry.flow, output, entry.location)));
+  return (!input || flows.some(entry => entry.amount < 0 && matchesFlow(entry.flow, input, entry.location, entry.dimensions))) &&
+    (!output || flows.some(entry => entry.amount > 0 && matchesFlow(entry.flow, output, entry.location, entry.dimensions)));
 }
 
 /** Successful empty expansions are data; failures are retryable, not cached empties. */
@@ -79,6 +81,13 @@ export interface RowPreview {
 /** A diagnosis for this exact row, distinct from a stale address or unavailable page. */
 export class MechanicExpansionError extends Error {}
 
+export function expandedFlow(resource: Resource, value: number | null): ExpandedFlow {
+  if (resource?.flow == null || (resource.location !== null && !validLocation(resource.location)) || !validDimensions(resource.dimensions))
+    throw Error("机制流的资源或地点无效");
+  const {flow, location, dimensions} = resource;
+  return {flow, ...(location && {location}), ...(dimensions?.length && {dimensions}), amount:value ?? NaN};
+}
+
 /** Collect cache misses from the current microtask by scope and version. */
 export class MechanicFlowPages {
   private collecting = new Map<string, Page>();
@@ -111,16 +120,7 @@ export class MechanicFlowPages {
     // The row exists even if the current draft did not yield a
     // production column. An empty array is a real zero-net activity.
     if (row.flows === null) return {flows:null,solar:row.solar_balance ?? null};
-    const universe = 'universe' in request.scope;
-    const flows = row.flows.map(([location, flow, value]) => {
-      const amount = value ?? NaN;
-      if (!universe) {
-        if (location !== null || flow == null) throw Error('普通工厂的流或地点无效');
-        return { flow, amount };
-      }
-      if (!validLocation(location) || flow == null) throw Error('宇宙工厂的流或地点无效');
-      return { location, flow, amount };
-    });
+    const flows = row.flows.map(([resource, value]) => expandedFlow(resource, value));
     const preview: RowPreview = {flows, solar:row.solar_balance ?? null, reception:row.reception};
     if (row.returns?.length) preview.returns = row.returns;
     return preview;

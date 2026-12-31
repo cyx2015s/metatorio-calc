@@ -1,13 +1,13 @@
 //! The shell pins the installation and locale around an off-lock query.
 use super::*;
-use metatorio_core::DualVar;
+use metatorio_core::Resource;
 use metatorio_runtime::suggestion::{RecommendationQuery, Recommendations};
 pub use metatorio_runtime::suggestion::{SuggestionEntry, SuggestionPage};
 
 pub async fn suggest(
     state: &AppState,
     context_id: &str,
-    flow: DualVar,
+    resource: impl Into<Resource>,
     provider: Option<&str>,
     offset: usize,
     limit: usize,
@@ -18,7 +18,7 @@ pub async fn suggest(
         None,
         provider,
         RecommendationQuery {
-            flow,
+            resource: resource.into(),
             search: String::new(),
             offset,
         },
@@ -30,7 +30,7 @@ pub async fn suggest(
 pub async fn suggest_page(
     state: &AppState,
     pin: CatalogPin,
-    flow: DualVar,
+    resource: impl Into<Resource>,
     provider: Option<&str>,
     search: String,
     offset: usize,
@@ -41,7 +41,7 @@ pub async fn suggest_page(
         Some(&pin),
         provider,
         RecommendationQuery {
-            flow,
+            resource: resource.into(),
             search,
             offset,
         },

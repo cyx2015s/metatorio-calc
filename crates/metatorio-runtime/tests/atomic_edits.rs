@@ -11,13 +11,12 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::*;
 use metatorio_runtime::{
-    analysis::AnalysisScope,
     settings::fields::QualityLimit,
     state::read::{ReadContent, ReadScope, ReadSnapshot},
 };
 use serde_json::json;
 
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 const ROWS: [MechanicId; 2] = [MechanicId(4), MechanicId(5)];
 
 fn runtime() -> Runtime {
@@ -70,12 +69,8 @@ fn edit(universe: bool, action: MechanicAction) -> AppMessage {
     )
 }
 
-fn scope(universe: bool) -> AnalysisScope {
-    if universe {
-        AnalysisScope::Universe(U)
-    } else {
-        AnalysisScope::Factory(F)
-    }
+fn scope(universe: bool) -> FactoryId {
+    if universe { U } else { F }
 }
 
 fn row(s: ReadScope<'_>) -> MechanicComponents<'_> {
@@ -145,11 +140,11 @@ fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
         // The quality ceiling also affects the other scope.
         assert!(receipt.commands.contains(&RuntimeCommand::Recompute {
             project: P,
-            target: F.into()
+            target: F
         }));
         assert!(receipt.commands.contains(&RuntimeCommand::Recompute {
             project: P,
-            target: U.into()
+            target: U
         }));
         assert_eq!(
             receipt
@@ -252,10 +247,7 @@ fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
         factory.external_input_id(0),
         Some(result.created.external_inputs[0])
     );
-    assert_eq!(
-        factory.external_input(0),
-        (None, &price.resource.flow, price.penalty)
-    );
+    assert_eq!(factory.external_input(0), (&price.resource, price.penalty));
     assert_eq!(
         published
             .project(P)
@@ -268,7 +260,7 @@ fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
     assert_published(r.state(), &published);
     assert!(result.commands.contains(&RuntimeCommand::Recompute {
         project: P,
-        target: U.into()
+        target: U
     }));
     r.undo().unwrap();
     assert_published(r.state(), &before);

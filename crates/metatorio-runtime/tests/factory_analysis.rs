@@ -4,14 +4,10 @@ mod planner;
 #[cfg(feature = "highs")]
 use planner::PlanMode;
 
-use metatorio_core::{
-    DualVar, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic,
-    Location, RecipeMechanic,
-};
+use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location, RecipeMechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     analysis::*,
-    document::LocatedExternalInput,
     state::read::{ReadScope, ReadSnapshot},
     *,
 };
@@ -34,15 +30,11 @@ mod order;
 use order::{F as FACTORY, P as PROJECT, U as UNIVERSE};
 
 fn ordinary(frame: &ReadSnapshot) -> ReadScope<'_> {
-    frame
-        .scope(PROJECT, AnalysisScope::Factory(FACTORY))
-        .unwrap()
+    frame.scope(PROJECT, FACTORY).unwrap()
 }
 
 fn located_rows(frame: &ReadSnapshot) -> ReadScope<'_> {
-    frame
-        .scope(PROJECT, AnalysisScope::Universe(UNIVERSE))
-        .unwrap()
+    frame.scope(PROJECT, UNIVERSE).unwrap()
 }
 
 // Undo advances the session. Compare all persisted fields, including other
@@ -66,6 +58,7 @@ fn item(s: &str) -> DualVar {
 }
 fn supply(location: Option<Location>) -> Indicator {
     Indicator::Supply(Resource {
+        dimensions: Default::default(),
         flow: item("ore"),
         location,
     })
@@ -113,20 +106,6 @@ fn gear_order(amount: f64, budgets: Vec<Budget>) -> (serde_json::Value, ProjectD
             "lean":{"enabled":true,"energy_required":1,"ingredients":[{"type":"item","name":"ore","amount":1},{"type":"item","name":"copper","amount":5}],"results":[{"type":"item","name":"gear","amount":1}]}
         }
     });
-    let mechanics = ["cheap", "lean"]
-        .into_iter()
-        .enumerate()
-        .map(|(i, name)| MechanicEntry {
-            id: MechanicId(10 + i as u64),
-            enabled: true,
-            mechanic: LocalActivity::recipe(RecipeMechanic {
-                recipe: id(name),
-                machine: id("assembler"),
-                module_config: Default::default(),
-                fuel: None,
-            }),
-        })
-        .collect::<Vec<_>>();
     let mut project = order::project(
         "ctx",
         [([TargetId(30), TargetId(40)], item("gear"), amount)],
@@ -139,28 +118,27 @@ fn gear_order(amount: f64, budgets: Vec<Budget>) -> (serde_json::Value, ProjectD
             )
         }),
     );
-    let universe = project.universes_mut().next().unwrap();
-    universe.budgets = budgets.clone();
-    universe.mechanics = mechanics
-        .iter()
-        .map(|m| UniverseMechanicEntry {
-            id: MechanicId(50 + m.id.0),
-            enabled: true,
-            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                location: Location::planet("nauvis"),
-                mechanic: m.mechanic.clone(),
+    for (i, name) in ["cheap", "lean"].into_iter().enumerate() {
+        order::add_local(
+            &mut project,
+            [MechanicId(10 + i as u64), MechanicId(60 + i as u64)],
+            LocalActivity::recipe(RecipeMechanic {
+                recipe: id(name),
+                machine: id("assembler"),
+                ..Default::default()
             }),
-        })
-        .collect();
-    let factory = project.factories_mut().next().unwrap();
-    factory.budgets = budgets;
-    factory.mechanics = mechanics.into();
+            true,
+        );
+    }
+    for table in project.factories_mut() {
+        table.budgets = budgets.clone();
+    }
     (dump, project)
 }
 
 fn start(
     runtime: &Runtime,
-    scope: AnalysisScope,
+    scope: FactoryId,
     candidates: bool,
     query: AnalysisQuery,
 ) -> AnalysisRun {
@@ -174,12 +152,10 @@ fn start(
 }
 
 fn snapshot(runtime: &Runtime) -> AnalysisSnapshot {
-    runtime
-        .analysis_snapshot(PROJECT, AnalysisScope::Factory(FACTORY))
-        .unwrap()
+    runtime.analysis_snapshot(PROJECT, FACTORY).unwrap()
 }
 #[cfg(feature = "highs")]
-fn remove_cheap(rt: &mut Runtime, scope: AnalysisScope) {
+fn remove_cheap(rt: &mut Runtime, scope: FactoryId) {
     let mechanic = rt
         .state()
         .read_scope(PROJECT, scope)
@@ -311,7 +287,7 @@ fn frontier_caps_are_persistent_undoable_and_bound_to_the_input_snapshot() {
     let mut rt = fixture();
     let before = rt.state().read_snapshot();
     let query = frontier(supply(None), vec![cap(1.8)]);
-    let run = start(&rt, AnalysisScope::Factory(FACTORY), false, query);
+    let run = start(&rt, FACTORY, false, query);
     let report = run.report();
     let AnalysisResult::Frontier(f) = &report.result else {
         panic!()
@@ -355,7 +331,7 @@ fn auto_candidates_are_not_written_until_confirmation() {
         .unwrap();
     let before = rt.state().read_snapshot();
     let query = frontier(supply(None), vec![]);
-    let run = start(&rt, AnalysisScope::Factory(FACTORY), true, query);
+    let run = start(&rt, FACTORY, true, query);
     let report = run.report();
     let AnalysisResult::Frontier(f) = &report.result else {
         panic!()
@@ -376,7 +352,7 @@ fn auto_candidates_are_not_written_until_confirmation() {
 #[test]
 fn located_resource_prices_and_caps_do_not_leak_across_locations() {
     let mut rt = fixture();
-    let scope = AnalysisScope::Universe(UNIVERSE);
+    let scope = UNIVERSE;
     let s = rt.analysis_snapshot(PROJECT, scope).unwrap();
     assert!(
         s.analyze(
@@ -409,17 +385,8 @@ fn located_resource_prices_and_caps_do_not_leak_across_locations() {
             .all(|r| r.location == Some(Location::planet("nauvis")))
     );
     assert_eq!(
-        rt.state()
-            .read_snapshot()
-            .export_project(PROJECT)
-            .unwrap()
-            .factories()
-            .collect::<Vec<_>>(),
-        original
-            .export_project(PROJECT)
-            .unwrap()
-            .factories()
-            .collect::<Vec<_>>()
+        rt.state().export_project(PROJECT).unwrap().scopes[0],
+        original.export_project(PROJECT).unwrap().scopes[0]
     );
     rt.dispatch(AppMessage::History {
         project: None,
@@ -477,64 +444,85 @@ fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
     let mut rt = fixture();
     let before = rt.state().read_snapshot();
     let revision = rt.state().revision();
-    for budgets in [
-        vec![
-            cap(1.),
-            Budget {
-                min: Some(2.),
-                ..cap(3.)
-            },
-        ],
-        vec![Budget {
-            metric: supply(Some(Location::space())),
-            ..cap(4.)
-        }],
-        vec![Budget {
-            metric: Indicator::Machine(id("no-such-machine")),
-            ..cap(5.)
-        }],
-        vec![Budget {
-            metric: Indicator::Pollution("".into()),
-            ..cap(7.)
-        }],
-    ] {
-        assert!(
-            rt.dispatch(AppMessage::edit(
-                PROJECT,
-                FACTORY,
-                ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
-                    expected: None,
-                    budgets,
-                })
-            ))
-            .is_err()
-        );
-    }
-    for metric in [
-        supply(None),
-        supply(Some(Location::planet("no-such-planet"))),
-    ] {
-        assert!(
-            rt.dispatch(AppMessage::edit(
-                PROJECT,
-                UNIVERSE,
-                ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
-                    expected: None,
-                    budgets: vec![Budget { metric, ..cap(2.) }],
-                })
-            ))
-            .is_err()
-        );
+    let edit = |scope, budgets| {
+        AppMessage::edit(
+            PROJECT,
+            scope,
+            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+                expected: None,
+                budgets,
+            }),
+        )
+    };
+    for scope in [FACTORY, UNIVERSE] {
+        for budgets in [
+            vec![
+                cap(1.),
+                Budget {
+                    min: Some(2.),
+                    ..cap(3.)
+                },
+            ],
+            vec![Budget {
+                metric: supply(Some(Location::planet("no-such-planet"))),
+                ..cap(4.)
+            }],
+            vec![Budget {
+                metric: Indicator::Machine(id("no-such-machine")),
+                ..cap(5.)
+            }],
+            vec![Budget {
+                metric: Indicator::Pollution("".into()),
+                ..cap(7.)
+            }],
+        ] {
+            assert!(rt.dispatch(edit(scope, budgets)).is_err());
+        }
     }
     assert_untouched(&rt, &before);
     assert_eq!(rt.state().revision(), revision);
+
+    // Purchases made on Nauvis cannot count against a cap on space or
+    // an unlocated balance in a table with no default planet.
+    for (scope, place) in [(FACTORY, Some(Location::space())), (UNIVERSE, None)] {
+        let metric = supply(place);
+        rt.dispatch(edit(
+            scope,
+            vec![Budget {
+                metric: metric.clone(),
+                ..cap(0.)
+            }],
+        ))
+        .unwrap();
+        // A meter on a nonexistent purchase cannot stand in for a real one.
+        assert!(matches!(
+            rt.solve(PROJECT, scope),
+            Err(RuntimeError::InvalidValue(_))
+        ));
+        let Indicator::Supply(port) = metric else {
+            unreachable!()
+        };
+        rt.dispatch(AppMessage::edit(
+            PROJECT,
+            scope,
+            ScopeAction::ExternalInput(ExternalInputAction::add(port, 1.)),
+        ))
+        .unwrap();
+        let solved = rt.solve(PROJECT, scope).unwrap();
+        assert!(
+            matches!(solved.status, SolveStatus::Solved { .. }),
+            "{solved:?}"
+        );
+        close(solved.report.budgets[0].value, 0.);
+        close(order::purchased(scope, &solved.report, &item("ore")), 2.);
+    }
 }
 
 #[cfg(feature = "highs")]
 #[test]
 fn new_recipe_columns_use_the_current_dual_and_never_assume_unknown_inputs_are_free() {
     let mut rt = fixture();
-    remove_cheap(&mut rt, FACTORY.into());
+    remove_cheap(&mut rt, FACTORY);
     save(
         &mut rt,
         vec![Budget {
@@ -594,11 +582,9 @@ fn new_recipe_columns_use_the_current_dual_and_never_assume_unknown_inputs_are_f
 #[test]
 fn quotes_never_borrow_a_price_from_another_location() {
     let mut rt = fixture();
-    remove_cheap(&mut rt, UNIVERSE.into());
+    remove_cheap(&mut rt, UNIVERSE);
     let before = rt.state().read_snapshot();
-    let s = rt
-        .analysis_snapshot(PROJECT, AnalysisScope::Universe(UNIVERSE))
-        .unwrap();
+    let s = rt.analysis_snapshot(PROJECT, UNIVERSE).unwrap();
     let report = s
         .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})
         .unwrap();
@@ -626,8 +612,8 @@ fn quotes_never_borrow_a_price_from_another_location() {
 #[test]
 fn indexed_quotes_match_full_column_valuation_and_reject_replaced_inputs() {
     let mut rt = fixture();
-    remove_cheap(&mut rt, FACTORY.into());
-    remove_cheap(&mut rt, UNIVERSE.into());
+    remove_cheap(&mut rt, FACTORY);
+    remove_cheap(&mut rt, UNIVERSE);
     save(
         &mut rt,
         vec![Budget {
@@ -637,10 +623,7 @@ fn indexed_quotes_match_full_column_valuation_and_reject_replaced_inputs() {
         }],
     );
 
-    for scope in [
-        AnalysisScope::Factory(FACTORY),
-        AnalysisScope::Universe(UNIVERSE),
-    ] {
+    for scope in [FACTORY, UNIVERSE] {
         let s = rt.analysis_snapshot(PROJECT, scope).unwrap();
         let full = s
             .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})
@@ -676,12 +659,10 @@ fn indexed_quotes_match_full_column_valuation_and_reject_replaced_inputs() {
             serde_json::to_value(&rows).unwrap(),
             serde_json::to_value(&expected.recipes).unwrap()
         );
-        let sites = match scope {
-            AnalysisScope::Factory(_) => vec![None],
-            AnalysisScope::Universe(_) => {
-                vec![Some(Location::planet("nauvis")), Some(Location::space())]
-            }
-        };
+        let mut sites = vec![Some(Location::planet("nauvis"))];
+        if scope == UNIVERSE {
+            sites.push(Some(Location::space()));
+        }
         for (filter, n) in [("che", sites.len()), ("absent", 0)] {
             let q = book.page(0, 2, Some(filter)).unwrap();
             let AnalysisResult::RecipeLoss(q) = q.result else {
@@ -714,7 +695,7 @@ fn indexed_quotes_match_full_column_valuation_and_reject_replaced_inputs() {
 #[test]
 fn a_detached_frontier_cannot_replace_columns_or_redirect_the_commit() {
     let mut rt = fixture();
-    let scope = AnalysisScope::Factory(FACTORY);
+    let scope = FACTORY;
     let before = rt.state().read_snapshot();
     let run = start(&rt, scope, true, frontier(Indicator::Machines, vec![]));
     let mut detached = run.report().clone();
@@ -738,7 +719,7 @@ fn a_detached_frontier_cannot_replace_columns_or_redirect_the_commit() {
     assert!(result.changed);
     assert!(result.commands.contains(&RuntimeCommand::Recompute {
         project: PROJECT,
-        target: FACTORY.into()
+        target: FACTORY
     }));
     let next = rt.state().read_snapshot();
     assert!(!ordinary(&next).is_empty());
@@ -748,15 +729,8 @@ fn a_detached_frontier_cannot_replace_columns_or_redirect_the_commit() {
         located_rows(&before).solve_version()
     );
     assert_eq!(
-        next.export_project(PROJECT)
-            .unwrap()
-            .universes()
-            .collect::<Vec<_>>(),
-        before
-            .export_project(PROJECT)
-            .unwrap()
-            .universes()
-            .collect::<Vec<_>>()
+        next.export_project(PROJECT).unwrap().scopes[1],
+        before.export_project(PROJECT).unwrap().scopes[1]
     );
     rt.undo().unwrap();
     assert_saved_state(&rt, &before);
@@ -766,16 +740,11 @@ fn a_detached_frontier_cannot_replace_columns_or_redirect_the_commit() {
 #[test]
 fn a_failed_observation_pass_does_not_leave_a_partially_annotated_run() {
     let rt = fixture();
-    let mut run = start(
-        &rt,
-        AnalysisScope::Factory(FACTORY),
-        false,
-        frontier(supply(None), vec![]),
-    );
+    let mut run = start(&rt, FACTORY, false, frontier(supply(None), vec![]));
     let saved = serde_json::to_value(run.report()).unwrap();
     let mut count = 0;
     let result = run.inspect_points(|snapshot, candidates, _| {
-        assert!(matches!(snapshot,AnalysisSnapshot::Factory(f) if f.frame().id == FACTORY));
+        assert_eq!(snapshot.frame().id, FACTORY);
         assert!(!candidates);
         count += 1;
         if count == 2 {

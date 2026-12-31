@@ -17,12 +17,12 @@ $env:METATORIO_LUA_INSPECTORS = (Resolve-Path example/extensions/se-exposure.jso
 
 查看 `report.result.frontier.points[0]`。`inspections` 是该点所有检查器的结果，按 `id` 取 `se:supply-exposure`，不要依赖数组序号。每一项含 `title`、`facts` 和 `notes`。统计量的标签供展示使用。成本按该工厂成本模型记账，没有真实货币含义。
 
-| 请求 | 工厂总成本 | 普通品质球采购 | 普通品质球成本 | 物品与地点组合数 | 最大单项按数量占比 |
+| 请求 | 工厂总成本 | 普通品质球采购 | 普通品质球成本 | 物品与库存地址组合数 | 最大单项按数量占比 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | [本地](../example/extensions/purchases/factory.json) | 14 | 2/s | 14 | 1 | 100% |
-| [宇宙](../example/extensions/purchases/universe.json) | 117 | 8/s | 17 | 2 | 75% |
+| [跨地点](../example/extensions/purchases/universe.json) | 117 | 8/s | 17 | 2 | 75% |
 
-宇宙工厂在太空以 7 的单价采购 2 件，在 Nauvis 以 0.5 采购 6 件。另有一件稀有品质商品，价格 100。优化时需要全部 117，检查器按[指标定义](../example/extensions/se-script-inputs.json)只关注普通品质。列上的实际购买成本与软预算罚金分开。
+第二张表在太空以 7 的单价采购 2 件，在 Nauvis 以 0.5 采购 6 件。另有一件稀有品质商品，价格 100。优化时需要全部 117，检查器按[指标定义](../example/extensions/se-script-inputs.json)只关注普通品质。列上的实际购买成本与软预算罚金分开。
 
 ## 放进已有宿主
 
@@ -30,7 +30,7 @@ $env:METATORIO_LUA_INSPECTORS = (Resolve-Path example/extensions/se-exposure.jso
 - 从同一个环境启动桌面版，在游戏数据面板导入 `purchases/dump.json`，打开 `sample.metatorio`，核对绑定，进入「帕累托前沿」。本例只有外供需求，选择「当前启用」，将横轴设为总成本、纵轴设为外部输入成本，点击「开始分析」。本例的两个坐标都来自采购支出，只有一个折点。如应用已运行，请先正常退出，单实例转发不会重新读取环境。
 - 桌面和 MCP 调用同一份分析。MCP 的 `analyze_factory` 请求指定 `point` 时能看到该点的详细结果。只取概要时不重复携带统计，随后可将响应中的 `run_id` 和 `frontier_ticket` 一起传给 [`inspect_frontier`](mcp-design.md#查看和应用前沿) 分页查看。应用替换了工程或计算条件后，旧结果不可提交。
 - 离线命令的 `--request` 是 `analyze_factory` 的 `request` 对象。省去 `run_id` 与分页参数，使用 `-` 可从 UTF-8 标准输入读取。结果包含上下文 ID、请求、`replaces_budgets`、报告和存在时的 `import_notices`。传入与已绑定上下文 ID 不同的原型会失败。
-- `project` 与 `scope` 使用文件中的编号。匹配的项目、项目下指定类型的工厂都必须唯一。不同类型的对象允许在旧文件中重号，导入时会重新分配运行时编号。返回的 `request` 和检查器的 `point.id` 保留请求中的编号。若选中对象改号，`remapped-scope` 提示会列出新编号。报告里的机制行号只对本次导入有效。老式工程没有文档编号时，使用迁移后的编号。
+- `project` 与 `scope` 使用文件中的数字编号。例如第二张表的选择为 `{"project":1,"scope":5}`。项目及其下的工厂都必须能唯一定位。若旧文件中两张表同号，请先在工作区导入并另存副本。返回的 `request` 保留请求编号。若导入后选中对象改号，`remapped-scope` 提示会列出新编号。检查器的 `point.id` 和报告里的机制行号来自本次导入。老式工程没有文档编号时，使用迁移后的编号。
 - 前沿的 `budgets` 是**本次预览完整采用的约束**。每一项都须用对象写明 `metric` 以及 `min` 或 `max`。位置数组不能用于新请求。传空数组会在预览里清空已存预算，`replaces_budgets` 表示两者是否不同，不会写回。`budget` 是求解次数上限，检查 `pending` 确定是否仍有未细分的区间。`recipe-loss` 与 `recipe-quotes` 不执行折点检查器。
 
 ## 写自己的检查器
@@ -55,14 +55,16 @@ end
 
 | 字段 | 含义 |
 | --- | --- |
-| `point.scope` 和 `point.id` | `factory` 或 `universe`，以及该工厂的十进制字符串 ID |
+| `point.scope` 和 `point.id` | `factory` 和当前工厂的十进制字符串 ID |
 | `point.revision` | 本次分析使用的文档修订号，十进制字符串。不能跨进程做身份判断 |
 | `point.candidates` | `true` 表示本次采用自动枚举的候选，行 ID 仅对本次候选集有意义 |
 | `point.cost` | 该点总成本，可能包含预算罚金 |
-| `point.mechanic_count`、`point.mechanic(i)` | 该点返回的机制行。含 `id` 字符串、`amount` 与 `column`。`column.factory` 为普通机制，`column.universe` 为带地点或运输的机制。温度支持行的负荷可能为零 |
-| `point.supply_count`、`point.supply(i)` | 真正购买的外部输入。含 `resource`、`amount` 和 `cost`。`cost` 已乘数量，不再乘一次。`resource.location` 为 `api.null`、`{kind="space"}` 或 `{kind="planet", name=...}` |
+| `point.mechanic_count`、`point.mechanic(i)` | 该点返回的机制行。含 `id` 字符串、`amount` 与 `column`。从 `column.mechanic` 读取设备或运输方式，`column.location` 可省略。轨道货运的地面端在 `column.location`，平台端在 `column.mechanic.platform`。温度支持行的负荷可能为零 |
+| `point.supply_count`、`point.supply(i)` | 真正购买的外部输入。含 `resource`、`amount` 和 `cost`。`cost` 已乘数量，不再乘一次。库存地址由 `resource.flow`、`resource.location` 和可选的 `resource.dimensions` 组成 |
 | `api.fact(label, value, unit)` | 提交一个带单位的有限数值。避免以浮点保存大整数 ID |
 | `api.note(text)` | 提交一段说明。脚本没有观察结论时直接结束，不返回对象 |
+
+采购地点可能为 `api.null`、星球 `{kind="planet",name=...}`、太空 `{kind="space"}` 或[自定义站点](../example/extensions/se-logistics/README.md#给自己的设备写端口) `{kind="custom",id=...}`。星球和太空还可带 `site` 名称，太空可指定 `orbit`。同品同质的采购也可能分属不同通道。示例按实际采购行统计，显示最大一项时列出地点和各轴成员。不要从显示名反推库存身份。
 
 索引从 1 开始，必须是整数。每读一行都会产生独立副本，写入副本不会改变原解。只读少数行时无需把所有机制都复制给 Lua。机制明细与资源身份对应当前 [PlanUsage 与 SupplyUsage](../crates/metatorio-runtime/src/analysis.rs) 的 JSON 形状。新增机制可能带来新的类型，未识别的类型要么与统计明确定义无关，要么应报告无法判断。这里没有提供原型查询、工程编辑、任意文件访问、网络或求解器调用。
 

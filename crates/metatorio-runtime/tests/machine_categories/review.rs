@@ -1,35 +1,46 @@
 use super::*;
-use metatorio_runtime::analysis::AnalysisScope::{self, Factory, Universe};
+use metatorio_runtime::FactoryId;
 
-fn fixture(target: AnalysisScope) -> Runtime {
+fn fixture(target: FactoryId) -> Runtime {
     let mut rt = runtime(recipe("preset", "plain"), true);
-    let mut raw = serde_json::to_value(rt.state().read_snapshot().export_document()).unwrap();
-    let p = &mut raw["projects"][0];
-    p["settings"]["quality_limit"] = json!("normal");
-    let rows = match target {
-        Factory(_) => &mut p["scopes"][0]["factory"]["mechanics"],
-        Universe(_) => &mut p["scopes"][1]["universe"]["mechanics"],
-    };
-    let wrap = |row: Value| match target {
-        Factory(_) => row,
-        Universe(_) => json!({"type":"local","location":{"kind":"space"},"mechanic":row}),
-    };
-    *rows = json!([
-        {"id":21,"enabled":true,"mechanic":wrap(recipe("preset","plain"))},
-        {"id":22,"enabled":true,"mechanic":wrap(recipe("assembler","plain"))},
-        {"id":23,"enabled":true,"mechanic":wrap(recipe("oven","wet"))},
-        {"id":24,"enabled":false,"mechanic":wrap(recipe("assembler","alien"))},
-        {"id":25,"enabled":true,"mechanic":wrap(recipe("",""))}
-    ]);
-    if target == Universe(U) {
-        rows.as_array_mut().unwrap().push(json!({"id":26,"enabled":true,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}}));
+    let mut raw = rt.state().read_snapshot().export_document();
+    let p = &mut raw.projects[0];
+    p.settings.quality_limit = Some("normal".into());
+    let table = p.factories_mut().find(|f| f.id == target).unwrap();
+    let site = (target == U).then(metatorio_core::Location::space);
+    table.mechanics = [
+        (21, "preset", "plain"),
+        (22, "assembler", "plain"),
+        (23, "oven", "wet"),
+        (24, "assembler", "alien"),
+        (25, "", ""),
+    ]
+    .into_iter()
+    .map(|(id, m, r)| ProductionEntry {
+        id: MechanicId(id),
+        enabled: id != 24,
+        mechanic: analysis::PlanColumn::placed(
+            serde_json::from_value(recipe(m, r)).unwrap(),
+            site.clone(),
+        ),
+    })
+    .collect();
+    if target == U {
+        table.mechanics.push(ProductionEntry {
+            id: MechanicId(26),
+            enabled: true,
+            mechanic: analysis::PlanColumn::Cargo(
+                Transport::OrbitalDrop
+                    .at(&metatorio_core::Location::planet("nauvis"), "part".into()),
+            ),
+        });
     }
-    rt.replace_workspace(RuntimeState::new(serde_json::from_value(raw).unwrap()).unwrap())
+    rt.replace_workspace(RuntimeState::new(raw).unwrap())
         .unwrap();
     rt
 }
 
-fn command(target: AnalysisScope, ids: &[u64]) -> AppMessage {
+fn command(target: FactoryId, ids: &[u64]) -> AppMessage {
     AppMessage::DisableIncompatible {
         project: P,
         target,
@@ -39,7 +50,7 @@ fn command(target: AnalysisScope, ids: &[u64]) -> AppMessage {
 
 #[test]
 fn exact_machine_check_is_read_only_and_disabling_is_one_guarded_transaction() {
-    for target in [Factory(F), Universe(U)] {
+    for target in [F, U] {
         let mut rt = fixture(target);
         let before_view = rt.state().read_snapshot();
         let before = rt.state().checkpoint();
@@ -67,7 +78,7 @@ fn exact_machine_check_is_read_only_and_disabling_is_one_guarded_transaction() {
         for issue in &report.issues {
             assert_eq!(
                 issue.location,
-                (target == Universe(U)).then_some(metatorio_core::Location::space())
+                (target == U).then_some(metatorio_core::Location::space())
             );
         }
         let request = command(target, &[21, 23]);
@@ -103,32 +114,19 @@ fn exact_machine_check_is_read_only_and_disabling_is_one_guarded_transaction() {
         );
         let mut expected = before_view.export_document();
         let p = &mut expected.projects[0];
-        match target {
-            Factory(_) => {
-                for i in [0, 2] {
-                    p.factories_mut().next().unwrap().mechanics[i].enabled = false;
-                }
-                assert!(receipt.commands.iter().any(|c| matches!(
-                    c,
-                    RuntimeCommand::Recompute {
-                        project: P,
-                        target: metatorio_runtime::analysis::AnalysisScope::Factory(F)
-                    }
-                )));
-            }
-            Universe(_) => {
-                for i in [0, 2] {
-                    p.universes_mut().next().unwrap().mechanics[i].enabled = false;
-                }
-                assert!(receipt.commands.iter().any(|c| matches!(
-                    c,
-                    RuntimeCommand::Recompute {
-                        project: P,
-                        target: metatorio_runtime::analysis::AnalysisScope::Universe(U)
-                    }
-                )));
-            }
+        let rows = &mut p
+            .factories_mut()
+            .find(|f| f.id == target)
+            .unwrap()
+            .mechanics;
+        for i in [0, 2] {
+            rows[i].enabled = false;
         }
+        assert!(
+            receipt
+                .commands
+                .contains(&RuntimeCommand::Recompute { project: P, target })
+        );
         assert_eq!(rt.state().read_snapshot().export_document(), expected);
         assert!(
             rt.machine_review_snapshot(P, target)
@@ -166,7 +164,7 @@ fn exact_machine_check_is_read_only_and_disabling_is_one_guarded_transaction() {
 
 #[test]
 fn review_subsets_and_game_reload_use_the_guard_of_the_inspected_snapshot() {
-    let target = Factory(F);
+    let target = F;
     let mut rt = fixture(target);
     let first = rt.machine_review_snapshot(P, target).unwrap();
     let guard = rt.edit_guard(P).unwrap();

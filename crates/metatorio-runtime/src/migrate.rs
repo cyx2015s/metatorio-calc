@@ -673,8 +673,8 @@ mod tests {
         let doc: crate::AppDocument = serde_json::from_value(migrated).unwrap();
         let p = &doc.projects[0];
         let machinery = &p.factories().next().unwrap().mechanics;
-        let r = machinery[0].mechanic.components();
-        let m = machinery[1].mechanic.components();
+        let r = machinery[0].mechanic.local().unwrap();
+        let m = machinery[1].mechanic.local().unwrap();
         assert_eq!(r.kind, crate::MechanicKind::Recipe);
         assert_eq!(m.kind, crate::MechanicKind::Mining);
         for config in [
@@ -755,9 +755,7 @@ mod tests {
         let p = &app.projects[0];
         assert!(p.factories().next().unwrap().overrides.is_empty());
         let state = crate::RuntimeState::new(app.clone()).unwrap();
-        let local = state
-            .resolved_settings(p.id, Some(p.factories().nth(1).unwrap().id.into()))
-            .unwrap();
+        let local = state.resolved_settings(p.id, Some(p.scopes[1].id)).unwrap();
         assert_eq!(local.planning.alternative_count, Some(5));
         assert_eq!(
             local.planning.machine_preferences[0].id,
@@ -794,9 +792,7 @@ mod tests {
         assert_eq!(p.planning.enumerate_modules[0].id, "a");
         assert_eq!(p.planning.alternative_count, Some(2));
         let state = crate::RuntimeState::new(app.clone()).unwrap();
-        let local = state
-            .resolved_settings(p.id, Some(p.factories().nth(1).unwrap().id.into()))
-            .unwrap();
+        let local = state.resolved_settings(p.id, Some(p.scopes[1].id)).unwrap();
         assert_eq!(local.settings.major_quality, "normal");
         assert_eq!(local.planning.alternative_count, Some(4));
         assert!(local.planning.enumerate_modules.is_empty());

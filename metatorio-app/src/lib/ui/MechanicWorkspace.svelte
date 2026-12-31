@@ -4,6 +4,7 @@
   import { runtime } from "$lib/runtime/store.svelte";
   import { MechanicWorkspaceState } from "$lib/mechanics/workspace.svelte";
   import type { Location, ProductionTable } from '$lib/runtime/types';
+  import type { ScopeOwner } from '$lib/runtime/solve-versions';
   import { traceFilter } from '$lib/mechanic-filter';
   import type { MechanicActions } from '$lib/mechanics/actions';
   import {
@@ -81,18 +82,17 @@
   // 筛选条件保存在渲染器之外：切换列表/网络视图时保留当前筛选条件。
   const entries = $derived(table?.mechanics ?? []);
   const scope = $derived(table?.id);
-  // The reconciled ID belongs to one project and survives edits and moves.
-  // Dropping the table also releases its graph and scroll positions.
-  const views = new WeakMap<ProductionTable['id'], {
+  const views = new WeakMap<ScopeOwner, {
     scroll: Record<MechanicViewMode, MechanicScrollState>;
     network: NetworkViewState;
   }>();
   const memory = $derived.by(() => {
-    if (!scope) return null;
-    let saved = views.get(scope);
+    const owner = actions && runtime.analysisVersion(actions.commands.scope)?.owner;
+    if (!owner) return null;
+    let saved = views.get(owner);
     if (!saved) {
       saved = {scroll: {list: {top: 0}, network: {top: 0}}, network: createNetworkViewState()};
-      views.set(scope, saved);
+      views.set(owner, saved);
     }
     return saved;
   });
@@ -105,18 +105,19 @@
       needsAllFlows: view === 'network',
       // Read only by the display index, never by the preview loader.
       get solutions() { return solved ? solutions : undefined; },
+      get ambient() { return table?.default_location; },
       get processes() { return runtime.processes; },
       environmentKey,
       localize: (kind, name) => runtime.localizedName(kind, name),
     };
   }, entry => actions!.loadPorts(entry));
-  let prevWorkspaceScope = untrack(() => scope);
+  let prevWorkspaceScope = untrack(() => memory);
   let lastTraceSeq = 0;
   let lastFocusSeq = 0;
   let consumedNetworkFocusSeq = $state(0);
 
   $effect(() => {
-    const currentScope = scope;
+    const currentScope = memory;
     if (currentScope !== prevWorkspaceScope) {
       prevWorkspaceScope = currentScope;
       untrack(() => {
@@ -138,7 +139,7 @@
     if (!traceRequest || traceRequest.seq === lastTraceSeq) return;
     lastTraceSeq = traceRequest.seq;
     untrack(() => {
-      const filter = traceFilter(traceRequest.flow, traceRequest.location);
+      const filter = traceFilter(traceRequest.resource.flow, traceRequest.resource.location, traceRequest.resource.dimensions);
       workspace.textQuery = "";
       workspace.setFilter(traceRequest.side, filter);
       workspace.setFilter(traceRequest.side === "input" ? "output" : "input", null);
@@ -193,8 +194,8 @@
     if (visibleIds === null) return activeClusterZone.mechanicIds;
     return visibleIds.filter((id) => zoneSet.has(id));
   });
-  const listEntries = $derived(visibleRows(entries, listVisibleIds, locationFilter));
-  const listFiltered = $derived(listVisibleIds !== null || locationFilter != null);
+  const listEntries = $derived(visibleRows(entries, listVisibleIds, locationFilter, runtime.defaultLocation));
+  const listFiltered = $derived(listVisibleIds !== null || locationFilter !== undefined);
   const networkFocusRequest = $derived(
     focusRequest &&
       focusRequest.targetView !== "list" &&
@@ -206,7 +207,7 @@
 </script>
 
 {#if !start && memory && actions && view !== 'network'}
-  {#key scope}
+  {#key memory}
     <MechanicFilter
       {workspace}
       {entries}
@@ -243,7 +244,7 @@
 {#if start}
   {@render start()}
 {:else if memory && actions && view === 'network'}
-  {#key scope}
+  {#key memory}
     <MechanicNetworkView
       {entries}
       {visibleIds}
@@ -269,7 +270,7 @@
   {/key}
 {:else if memory && actions && listEntries.length > 0}
   {#if view === 'list'}
-    {#key scope}
+    {#key memory}
       <MechanicListView
         {entries}
         visibleMechanics={listEntries}
@@ -298,7 +299,7 @@
     {:else if filterActive}
       <strong>没有匹配的机制</strong>
       <span>可更换搜索关键词、消耗或产出条件，或清除筛选查看全部机制。读取进度见筛选栏。</span>
-    {:else if locationFilter && entries.length > 0}
+    {:else if locationFilter !== undefined && entries.length > 0}
       <strong>当前地点暂无机制</strong>
       <span>点击上方「全部」查看全部地点，或为当前地点添加机制。</span>
     {/if}

@@ -1,5 +1,6 @@
 //! Signed target rows are balances, including the ones on heat grades.
 use super::*;
+use metatorio_core::Resource;
 use metatorio_runtime::ScopeAction;
 use metatorio_runtime::solve::BoundaryRole;
 
@@ -38,11 +39,11 @@ fn a_signed_heat_target_needs_no_idle_reactor_or_external_input() {
             );
             joint(
                 &mut rt,
-                ScopeAction::Target(TargetAction::add(LocatedDualVar::new(home(), flow), amount)),
+                ScopeAction::Target(TargetAction::add(Resource::new(home(), flow), amount)),
             );
         }
         let f = rt.solve_snapshot_inputs(P, F).unwrap();
-        let u = rt.universe_snapshot_inputs(P, U).unwrap();
+        let u = rt.solve_snapshot_inputs(P, U).unwrap();
         let local = metatorio_runtime::solve_snapshot(&f).unwrap();
         let joint = u.solve().unwrap();
         assert!(f.delivery(&local).unwrap().activities.is_empty());
@@ -61,9 +62,10 @@ fn a_signed_heat_target_needs_no_idle_reactor_or_external_input() {
             let [step] = report.transfers.as_slice() else {
                 panic!("{report:?}")
             };
-            assert_eq!(step.location, site);
-            assert_eq!(step.from, heat(500.));
-            assert_eq!(step.to, heat(100.));
+            assert_eq!(step.from.location, site);
+            assert_eq!(step.to.location, site);
+            assert_eq!(step.from.flow, heat(500.));
+            assert_eq!(step.to.flow, heat(100.));
             close(step.amount, MW);
             assert!(step.heat.is_none());
         }
@@ -177,7 +179,7 @@ fn direct_and_expression_supply_reach_rated_and_part_load_boilers_in_both_planne
                     constant: 120. * MW,
                     terms: vec![ExpressionTerm {
                         id: None,
-                        resource: LocatedDualVar::new(home(), heat(t)).into(),
+                        resource: Resource::new(home(), heat(t)),
                         coefficient: -2.,
                     }],
                 }),
@@ -198,7 +200,7 @@ fn direct_and_expression_supply_reach_rated_and_part_load_boilers_in_both_planne
                 joint_cost(rt.solve(P, U).unwrap().into_result().status),
                 expected,
             );
-            for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+            for scope in [F, U] {
                 let rows = rt.state().read_scope(P, scope).unwrap();
                 assert!(rows.rows().any(|r| {
                     r.local().is_some_and(|m| {

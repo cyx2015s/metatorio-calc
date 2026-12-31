@@ -3,10 +3,11 @@
 
 use metatorio_core::{IdWithQuality, Location, Transport};
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::FactoryId;
 use metatorio_runtime::{
     AppMessage, MechanicAction, MechanicId, MechanicListAction, NewMechanic, ProjectId, Runtime,
-    ScopeAction, SelectionEdit, SolveStatus, UniverseId,
-    analysis::{AnalysisScope, PlanColumn},
+    ScopeAction, SelectionEdit, SolveStatus,
+    analysis::PlanColumn,
     document::AppDocument,
     state::{DisplayAnnotation, RowAnnotation, SessionComponent, read::ReadContent},
 };
@@ -14,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
-const U: UniverseId = UniverseId(3);
-const SCOPE: AnalysisScope = AnalysisScope::Universe(U);
+const U: FactoryId = FactoryId(3);
+const SCOPE: FactoryId = U;
 
 fn freight() -> Runtime {
     let store = PrototypeStore::load(&json!({
@@ -109,8 +110,8 @@ fn exact_cargo_replacement_keeps_order_ids_and_both_kinds_of_metadata() {
     assert!(mechanics.iter().any(|row| row.mechanic == MechanicId(7)));
     let mut expected = before.document_for_save(P).unwrap();
     expected.projects[0]
-        .universes_mut()
-        .next()
+        .factories_mut()
+        .last()
         .unwrap()
         .mechanics[0]
         .enabled = true;

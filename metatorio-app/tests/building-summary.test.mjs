@@ -158,10 +158,10 @@ test('one preview supplies electricity and the actual loadout, while inactive te
   const originals = structuredClone(saved);
   const pages = new MechanicFlowPages(async (_, batch) => batch.map(([i, id]) => {
     if (id === 4) return {id, flows: null};
-    return {id, flows: [[rows[i].location, 'Electricity', id === 2 ? -1000 : -500]],
+    return {id, flows: [[{location:rows[i].location,flow:'Electricity'},id === 2 ? -1000 : -500]],
       reception: {modules: id === 1, beacons: id === 2}};
   }));
-  const request = {session:'s', project:1, scope:{universe:2}, revision:1, context_generation:1};
+  const request = {session:'s', project:1, scope:2, revision:1, context_generation:1};
   const expansions = await Promise.all(rows.map((row, i) => pages.get(request, i, row.id)));
   const preview = summarizePreviews(rows, expansions);
   const bill = aggregateBomBucket(rows, preview);

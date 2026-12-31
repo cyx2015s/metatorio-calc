@@ -19,11 +19,11 @@ test('the registered toggles retain their typed messages and project projections
 });
 
 function table(id, overrides) {
-  return { id, name: String(id.factory ?? id.universe), overrides, targets: [], target_expressions: [], mechanics: [], external_inputs: [],
+  return { id, discover_sites:true, settings:{planet:null,surface:null}, name: String(id), overrides, targets: [], target_expressions: [], mechanics: [], external_inputs: [],
     strict_source: true, strict_sink: false };
 }
 function fixture(overrides) {
-  const factory = (id, values) => ({...table({factory:id}, values), settings: {planet: 'nauvis', surface: null}});
+  const factory = (id, values) => ({...table(id, values), settings: {planet: 'nauvis', surface: null}});
   return {
     id: 1, name: 'shop', context_id: 'game',
     settings: {
@@ -41,7 +41,7 @@ function fixture(overrides) {
       enumerate_modules: [{ id: 'speed-module', quality: 'normal' }],
       enumerate_beacons: [{ strategy: 'custom', module_config: { modules: [], beacons: [] } }],
     },
-    scopes: [factory(2, overrides), factory(3), table({universe:4}, structuredClone(overrides)), table({universe:5})],
+    scopes: [factory(2, overrides), factory(3), table(4, structuredClone(overrides)), table(5)],
   };
 }
 const local = [
@@ -68,7 +68,7 @@ test('each registered setting overrides only its own field and scope, leaving pe
     assert.notDeepEqual(project[owner][field], value, field);
     const edited = fixture([{ field, value }]);
     const expected = { ...project, [owner]: { ...project[owner], [field]: value } };
-    for (const [target, peer] of [[{ factory: 2 }, { factory: 3 }], [{ universe: 4 }, { universe: 5 }]]) {
+    for (const [target, peer] of [[2, 3], [4, 5]]) {
       const pinned = effectiveProject(edited, scopeDocument(edited, target).overrides);
       const inherited = effectiveProject(edited, scopeDocument(edited, peer).overrides);
       for (const section of ['settings', 'planning']) {
@@ -82,7 +82,7 @@ test('each registered setting overrides only its own field and scope, leaving pe
 test('explicit empty values mask defaults and factory edits do not mutate the project', () => {
   const project = fixture(local);
   const before = structuredClone(project);
-  for (const target of [{ factory: 2 }, { universe: 4 }]) {
+  for (const target of [2, 4]) {
     const { overrides } = scopeDocument(project, target);
     const actual = effectiveProject(project, overrides);
     assert.deepEqual(actual.settings, { ...before.settings, all_accessible: false, mining_productivity: 0, quality_limit: null });
@@ -99,7 +99,7 @@ test('explicit empty values mask defaults and factory edits do not mutate the pr
 test('a local unlimited candidate set masks later project limits in both factory kinds', () => {
   const project = fixture([{ field: 'alternative_count', value: null }]);
   const changed = { ...project, planning: { ...project.planning, alternative_count: 7 } };
-  for (const [local, inherited] of [[{ factory: 2 }, { factory: 3 }], [{ universe: 4 }, { universe: 5 }]]) {
+  for (const [local, inherited] of [[2, 3], [4, 5]]) {
     const pinned = scopeDocument(project, local).overrides;
     const before = effectiveProject(project, pinned);
     assert.equal(before.planning.alternative_count, null);
@@ -112,7 +112,7 @@ test('a local unlimited candidate set masks later project limits in both factory
 test('inherited productivity and local surface-condition policy change production, not natural source identities', () => {
   const project = fixture(local);
   const unchanged = next => [2,3].map(factory =>
-    inventoryKey(project,{factory},'old') === inventoryKey(next,{factory},'new'));
+    inventoryKey(project,factory,0,true) === inventoryKey(next,factory,1,true));
   const display = structuredClone(project);
   display.inspection_settings = { 'demo.layout@1': 'null' };
   display.scopes[0].inspection_settings = { 'demo.layout@1': 'false' };
@@ -135,14 +135,14 @@ test('local and inherited versions come only from the accepted host publication'
   const reply = { session: 'shared', revision: 2 };
   assert.equal(solveVersions(doc, reply, new Map()), undefined);
   const published = n => ({ ...reply, solve_generations: [
-    [1, {factory:2}, 0], [1, {factory:3}, n], [1, {universe:4}, 0], [1, {universe:5}, n],
+    [1, 2, 0], [1, 3, n], [1, 4, 0], [1, 5, n],
   ] });
   const before = solveVersions(doc, published(0), new Map());
   const after = solveVersions(doc, published(2), before);
-  for (const [type, localId, inheritedId] of [['factory', 2, 3], ['universe', 4, 5]]) {
-    const local = scopeKey(1,{[type]:localId});
+  for (const [localId, inheritedId] of [[2, 3], [4, 5]]) {
+    const local = scopeKey(1,localId);
     assert.equal(after.get(local), before.get(local));
-    assert.equal(after.get(scopeKey(1,{[type]:inheritedId})).since,2);
+    assert.equal(after.get(scopeKey(1,inheritedId)).since,2);
   }
   assert.equal(solveVersions(doc, {...published(2), session:''}, new Map()), undefined);
 });

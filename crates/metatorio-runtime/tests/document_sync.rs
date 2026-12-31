@@ -1,4 +1,5 @@
 //! Replay each delta against its captured editor snapshot and check wire roles independently.
+use metatorio_core::Resource;
 use metatorio_runtime::{state::read::ReadSnapshot, *};
 use serde_json::{Value, json};
 
@@ -67,7 +68,7 @@ fn background_file_and_ipc_readers_publish_exactly_their_captured_world() {
     let patch = r.sync_task(Some(initial));
     let changed = serde_json::to_value(r.sync_document(Some(initial))).unwrap();
     assert_eq!(changed["update"]["kind"], "row");
-    assert_eq!(changed["update"]["scope"], json!({"factory":2}));
+    assert_eq!(changed["update"]["scope"], json!(2));
     assert!(
         !changed["context_generations"]
             .as_array()
@@ -115,7 +116,7 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
         .solve_snapshot_inputs(ProjectId(1), FactoryId(2))
         .unwrap();
     let universe = runtime
-        .universe_snapshot_inputs(ProjectId(1), UniverseId(3))
+        .solve_snapshot_inputs(ProjectId(1), FactoryId(3))
         .unwrap();
     runtime.install_context("b".into(), store()).unwrap();
     assert_eq!(stamps(&runtime)[&ProjectId(4)], first[&ProjectId(4)]);
@@ -144,8 +145,7 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     assert_eq!(runtime.state().read_snapshot().export_document(), saved);
 }
 
-fn stamp(stamps: &state::SolveGenerations, scope: impl Into<analysis::AnalysisScope>) -> u64 {
-    let scope = scope.into();
+fn stamp(stamps: &state::SolveGenerations, scope: FactoryId) -> u64 {
     stamps
         .iter()
         .find_map(|&(project, s, v)| (project == ProjectId(1) && s == scope).then_some(v))
@@ -207,8 +207,7 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) -> Value {
         }
         "scalar" => {
             let scope = changed_scope(&mut actual, &update);
-            let target: analysis::AnalysisScope =
-                serde_json::from_value(update["scope"].clone()).unwrap();
+            let target: FactoryId = serde_json::from_value(update["scope"].clone()).unwrap();
             assert!(stamp(stamps, target) > old.revision());
             let cell = &update["cell"];
             let (list, field) = match cell["kind"].as_str().unwrap() {
@@ -257,23 +256,16 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) -> Value {
     update
 }
 
-fn verify_row(
-    state: &RuntimeState,
-    old: &ReadSnapshot,
-    scope: impl Into<analysis::AnalysisScope>,
-) -> Value {
+fn verify_row(state: &RuntimeState, old: &ReadSnapshot, scope: FactoryId) -> Value {
     let update = verify(state, old, "row");
-    let scope: analysis::AnalysisScope = scope.into();
     assert_eq!(update["scope"], json!(scope));
     update["entry"].clone()
 }
 
 #[test]
 fn editor_roles_and_addresses_are_independent_of_file_variants() {
-    use analysis::AnalysisScope::{Factory, Universe};
-
-    // Both kinds of owners deliberately share their numeric address, row ID
-    // and index. Neither a row key nor the presence of a machine picks a scope.
+    // The two rows share their number, index and recipe. Their owner
+    // determines which independent row is edited.
     let gear = json!({"id":"gear","quality":"rare"});
     let machine = json!({"id":"assembler","quality":"normal"});
     let modules = json!({"modules":[{"id":"speed-module","quality":"normal"}],"beacons":[]});
@@ -283,7 +275,7 @@ fn editor_roles_and_addresses_are_independent_of_file_variants() {
     let local_file = json!({"type":"local","location":{"kind":"space"},"mechanic":recipe});
     let mut state = RuntimeState::new(document(json!([{"id":1,"scopes":[
         {"factory":{"id":2,"mechanics":[{"id":10,"enabled":true,"mechanic":recipe}]}},
-        {"universe":{"id":2,"mechanics":[
+        {"universe":{"id":3,"mechanics":[
             {"id":10,"enabled":true,"mechanic":local_file},
             {"id":11,"enabled":true,"mechanic":{"type":"rocket-export","item":gear,"location":planet}},
             {"id":12,"enabled":true,"mechanic":{"type":"orbital-drop","item":gear,"location":planet}}
@@ -294,8 +286,14 @@ fn editor_roles_and_addresses_are_independent_of_file_variants() {
     // location, names the modules role, and keeps fuel:null only where legal.
     let saved = json!(state.read_snapshot().export_document());
     let saved = &saved["projects"][0]["scopes"];
-    assert_eq!(saved[0]["factory"]["mechanics"][0]["mechanic"], recipe);
-    assert_eq!(saved[1]["universe"]["mechanics"][0]["mechanic"], local_file);
+    assert_eq!(
+        saved[0]["mechanics"][0]["mechanic"],
+        json!({"type":"local","activity":recipe})
+    );
+    assert_eq!(
+        saved[1]["mechanics"][0]["mechanic"],
+        json!({"type":"local","location":{"kind":"space"},"activity":recipe})
+    );
     let ordinary = json!({"id":10,"enabled":true,"mechanic":{
         "type":"recipe","machine":machine,"recipe":gear,"modules":modules,"fuel":null
     }});
@@ -307,8 +305,8 @@ fn editor_roles_and_addresses_are_independent_of_file_variants() {
                       "mechanic":{"type":"orbital-drop","item":gear}});
     let full = json!(state.sync_document(None).update);
     let published = &full["document"]["projects"][0]["scopes"];
-    let factory = Factory(FactoryId(2));
-    let universe = Universe(UniverseId(2));
+    let factory = FactoryId(2);
+    let universe = FactoryId(3);
     assert_eq!(published[0]["id"], json!(factory));
     assert_eq!(published[1]["id"], json!(universe));
     assert_eq!(published[0]["mechanics"], json!([ordinary]));
@@ -366,7 +364,7 @@ fn scalar_state() -> RuntimeState {
 fn scalar_cells_match_full_publication_for_both_scopes_and_history() {
     let project = ProjectId(1);
     let here = |action| AppMessage::edit(project, FactoryId(2), action);
-    let there = |action| AppMessage::edit(project, UniverseId(3), action);
+    let there = |action| AppMessage::edit(project, FactoryId(3), action);
     let target = TargetId(8);
     let input = ExternalInputId(6);
     let expression = TargetExpressionId(12);
@@ -440,7 +438,7 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
     let price = |penalty| {
         AppMessage::edit(
             ProjectId(1),
-            UniverseId(3),
+            FactoryId(3),
             ScopeAction::ExternalInput(ExternalInputAction::SetPenalty {
                 input: ExternalInputId(6),
                 penalty,
@@ -474,7 +472,7 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
     verify(r.state(), &latest, "full"); // dropped branch
     r.dispatch(AppMessage::edit(
         ProjectId(1),
-        UniverseId(3),
+        FactoryId(3),
         ScopeAction::Target(TargetAction::SetAmount {
             target: TargetId(8),
             amount: 3.0,
@@ -485,7 +483,7 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
     let fresh = r.state().read_snapshot();
     r.dispatch(AppMessage::edit(
         ProjectId(1),
-        UniverseId(3),
+        FactoryId(3),
         ScopeAction::ExternalInput(ExternalInputAction::Reorder {
             input: ExternalInputId(6),
             position: 0,
@@ -497,18 +495,18 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
     r.dispatch(price(4.0)).unwrap();
     verify(r.state(), &fresh, "table");
     let pinned = pinned();
-    assert!(stamp(&pinned.solve_generations, UniverseId(3)) <= fresh.revision());
+    assert!(stamp(&pinned.solve_generations, FactoryId(3)) <= fresh.revision());
     let reordered = serde_json::to_value(pinned.update).unwrap();
     assert_eq!(reordered["table"]["external_inputs"][0]["penalty"], 11.0);
     let repriced = r.sync_document(Some(fresh.revision()));
-    assert!(stamp(&repriced.solve_generations, UniverseId(3)) > fresh.revision());
+    assert!(stamp(&repriced.solve_generations, FactoryId(3)) > fresh.revision());
 }
 
 #[test]
 fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
-    use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
+    use metatorio_core::{DualVar, IdWithQuality, Location};
     fn exercise<F: Clone + Into<metatorio_runtime::analysis::Resource>>(
-        scope: metatorio_runtime::analysis::AnalysisScope,
+        scope: FactoryId,
         item: F,
         power: F,
     ) {
@@ -581,17 +579,17 @@ fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
         }
     }
     let ore = DualVar::item(IdWithQuality::new("ore", "normal"));
-    exercise(FactoryId(2).into(), ore.clone(), DualVar::electricity());
+    exercise(FactoryId(2), ore.clone(), DualVar::electricity());
     exercise(
-        UniverseId(3).into(),
-        LocatedDualVar::new(Location::planet("nauvis"), ore),
-        LocatedDualVar::new(Location::space(), DualVar::electricity()),
+        FactoryId(3),
+        Resource::new(Location::planet("nauvis"), ore),
+        Resource::new(Location::space(), DualVar::electricity()),
     );
 }
 
 #[test]
 fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
-    use metatorio_core::{DualVar, LocatedDualVar, Location};
+    use metatorio_core::{DualVar, Location};
     let here = |action| AppMessage::edit(ProjectId(1), FactoryId(2), action);
     let mut s = scalar_state();
     let aba = s.read_snapshot();
@@ -610,7 +608,7 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
     // A scalar on a removed row must not transfer to the sibling taking its
     // position. The later scalar explicitly names the repaired ID.
     let repaired = start
-        .scope(ProjectId(1), FactoryId(2).into())
+        .scope(ProjectId(1), FactoryId(2))
         .unwrap()
         .target_id(2)
         .unwrap();
@@ -637,9 +635,9 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
     }
     verify(&s, &start, "table");
     let end = s.read_snapshot();
-    let rows = end.scope(ProjectId(1), FactoryId(2).into()).unwrap();
+    let rows = end.scope(ProjectId(1), FactoryId(2)).unwrap();
     assert_eq!(rows.target_id(1), Some(repaired));
-    assert_eq!(rows.target(1).2, 9.);
+    assert_eq!(rows.target(1).1, 9.);
     for _ in 0..4 {
         s.undo().unwrap();
     }
@@ -665,9 +663,9 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
     .unwrap();
     s.dispatch(AppMessage::edit(
         ProjectId(1),
-        UniverseId(3),
+        FactoryId(3),
         ScopeAction::Target(TargetAction::add(
-            LocatedDualVar::new(Location::space(), DualVar::heat()),
+            Resource::new(Location::space(), DualVar::heat()),
             2.0,
         )),
     ))
@@ -705,7 +703,7 @@ fn raising_the_shared_quality_ceiling_cannot_be_reported_as_a_table_only_edit() 
         .unwrap();
     verify(runtime.state(), &before, "full");
     let sync = runtime.sync_document(Some(before.revision()));
-    assert!(stamp(&sync.solve_generations, UniverseId(3)) > before.revision());
+    assert!(stamp(&sync.solve_generations, FactoryId(3)) > before.revision());
     assert_eq!(
         serde_json::to_value(sync.update).unwrap()["document"]["projects"][0]["settings"]["quality_limit"],
         "rare"
@@ -732,17 +730,17 @@ fn either_scope_and_history_navigation_match_fresh_snapshots() {
     let redone = s.read_snapshot();
     s.dispatch(AppMessage::edit(
         ProjectId(1),
-        UniverseId(3),
+        FactoryId(3),
         ScopeAction::MechanicList(MechanicListAction::SetEnabled {
             mechanic: MechanicId(4),
             enabled: false,
         }),
     ))
     .unwrap();
-    verify_row(&s, &redone, UniverseId(3));
+    verify_row(&s, &redone, FactoryId(3));
     let old_branch = s.read_snapshot();
     s.undo().unwrap();
-    verify_row(&s, &old_branch, UniverseId(3));
+    verify_row(&s, &old_branch, FactoryId(3));
     s.dispatch(enabled(10, false)).unwrap();
     verify(&s, &old_branch, "full");
     assert!(s.history_status().workspace.redo.is_none());
@@ -778,7 +776,7 @@ fn filling_empty_module_slots_is_one_edit_and_can_be_replayed() {
             .iter()
             .any(|c| matches!(c, RuntimeCommand::Recompute { .. }))
     );
-    let target = analysis::AnalysisScope::Factory(FactoryId(2));
+    let target = FactoryId(2);
     let current = s.read_scope(ProjectId(1), target).unwrap();
     let previous = original.scope(ProjectId(1), target).unwrap();
     assert_eq!(current.row_id(1), Some(MechanicId(11)));
@@ -830,7 +828,7 @@ fn structural_changes_and_simultaneous_edits_cannot_be_lost() {
         enabled(10, false),
         AppMessage::edit(
             ProjectId(1),
-            UniverseId(3),
+            FactoryId(3),
             ScopeAction::MechanicList(MechanicListAction::SetEnabled {
                 mechanic: MechanicId(4),
                 enabled: false,
@@ -859,7 +857,7 @@ fn structural_changes_and_simultaneous_edits_cannot_be_lost() {
 fn immutable_views_survive_replay_and_history_eviction() {
     let mut s = state(1);
     let p = ProjectId(1);
-    let f = analysis::AnalysisScope::Factory(FactoryId(2));
+    let f = FactoryId(2);
     let first = s.read_snapshot();
     s.dispatch(enabled(10, false)).unwrap();
     let second = s.read_snapshot();
@@ -1048,7 +1046,7 @@ fn session_edits_can_bridge_one_row_but_not_a_different_row_or_structure() {
     annotate(&mut s, 5);
     s.dispatch(AppMessage::edit(
         ProjectId(1),
-        UniverseId(3),
+        FactoryId(3),
         ScopeAction::MechanicList(MechanicListAction::SetEnabled {
             mechanic: MechanicId(4),
             enabled: false,
@@ -1056,7 +1054,7 @@ fn session_edits_can_bridge_one_row_but_not_a_different_row_or_structure() {
     ))
     .unwrap();
     annotate(&mut s, 6);
-    verify_row(&s, &mixed, UniverseId(3));
+    verify_row(&s, &mixed, FactoryId(3));
     s.dispatch(factory(MechanicListAction::Remove {
         mechanic: MechanicId(10),
     }))
@@ -1080,7 +1078,7 @@ fn document_sync_10k() {
     assert!(matches!(
         s.sync_document(Some(base)).update,
         DocumentUpdate::Row {
-            scope: analysis::AnalysisScope::Factory(FactoryId(2)),
+            scope: FactoryId(2),
             index: 9999,
             ..
         }
@@ -1117,7 +1115,6 @@ fn document_sync_10k() {
 /// every change. It must never pin the live snapshot for the unshared path.
 #[test]
 fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
-    use metatorio_runtime::analysis::AnalysisScope;
     for pin_interval in [0, 1, 17] {
         let mut s = state(6);
         let mut history = vec![(s.read_snapshot().export_document(), None)];
@@ -1153,8 +1150,8 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
                 _ => {
                     let view = s.read_snapshot();
                     let p = ProjectId(1);
-                    let rows = view.scope(p, AnalysisScope::Factory(FactoryId(2))).unwrap();
-                    let universe = UniverseId(3);
+                    let rows = view.scope(p, FactoryId(2)).unwrap();
+                    let universe = FactoryId(3);
                     let row = rows.row((seed as usize >> 8) % rows.len());
                     let mechanic = row.id;
                     let message = match op {
@@ -1172,11 +1169,7 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
                             universe,
                             ScopeAction::MechanicList(MechanicListAction::SetEnabled {
                                 mechanic: MechanicId(4),
-                                enabled: !view
-                                    .scope(p, AnalysisScope::Universe(universe))
-                                    .unwrap()
-                                    .row(0)
-                                    .enabled,
+                                enabled: !view.scope(p, universe).unwrap().row(0).enabled,
                             }),
                         ),
                         _ => enabled(mechanic.0, !row.enabled),
@@ -1275,8 +1268,8 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
             .solve_generations;
         [
             stamp(&v, FactoryId(2)),
-            stamp(&v, UniverseId(3)),
-            stamp(&v, UniverseId(7)),
+            stamp(&v, FactoryId(3)),
+            stamp(&v, FactoryId(7)),
         ]
     };
     let mut edit = |message: AppMessage, affected: [bool; 3]| {
@@ -1299,7 +1292,7 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
         action,
     };
     let here = |action| AppMessage::edit(ProjectId(1), FactoryId(2), action);
-    let there = |action| AppMessage::edit(ProjectId(1), UniverseId(3), action);
+    let there = |action| AppMessage::edit(ProjectId(1), FactoryId(3), action);
     let [none, all] = [[false; 3], [true; 3]];
     let local = [true, false, false];
     let remote = [false, true, false];
@@ -1314,7 +1307,7 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
     edit(
         AppMessage::edit(
             ProjectId(1),
-            UniverseId(3),
+            FactoryId(3),
             ScopeAction::SetName { name: "u".into() },
         ),
         none,
@@ -1377,7 +1370,7 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
     edit(
         AppMessage::edit(
             ProjectId(1),
-            UniverseId(3),
+            FactoryId(3),
             ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
                 budgets: budgets(),
                 expected: None,
@@ -1438,9 +1431,9 @@ fn project_setting_stamps_follow_only_the_scopes_that_inherit_the_field() {
             assert_eq!(
                 v,
                 [
-                    (project, FactoryId(2).into(), 0),
-                    (project, FactoryId(3).into(), since),
-                    (project, UniverseId(9).into(), since),
+                    (project, FactoryId(2), 0),
+                    (project, FactoryId(3), since),
+                    (project, FactoryId(9), since),
                 ]
             );
         }

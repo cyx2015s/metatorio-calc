@@ -6,14 +6,14 @@
   import type { PlanningInputs } from "$lib/planning-inputs.svelte";
   import SupplyActions from "./SupplyActions.svelte";
   import FlowRef from "./FlowRef.svelte";
-  import { sourceKey } from "$lib/flow-key";
+  import { sourceKey, resourceOf } from "$lib/flow-key";
   import { DISABLED_RESOURCE_PENALTY } from "$lib/external-input-shortcuts";
   import type { FlowSelection } from "$lib/mechanics/flow-selection";
   import { presentFlow } from "$lib/dual-var";
   import FlowRangeEditor from "./FlowRangeEditor.svelte";
   import ExternalCost from "./ExternalCost.svelte";
   import LocationIcon from "./LocationIcon.svelte";
-  import LocationPicker from "./LocationPicker.svelte";
+  import ResourceSite from "./ResourceSite.svelte";
 
   let {
     table,
@@ -28,13 +28,13 @@
   } = $props();
 
   type Input = ProductionTable["external_inputs"][number];
-  type Source = Pick<Input, "flow" | "location">;
+  type Source = Pick<Input, "flow" | "location" | "dimensions">;
   const project = $derived(inputs.scope.project);
-  const compact = $derived(inputs.scope.target.universe != null);
+  const compact = $derived(!runtime.localStock || !!runtime.catalogIndex?.dimensions?.length);
   const zone = $props.id();
   const externalInputs = $derived(table.external_inputs);
 
-  const keyOf = ({ flow, location }: Source) => sourceKey(flow, location);
+  const keyOf = (source: Source) => sourceKey(source, table.default_location);
   const implicitInputs = $derived(runtime.implicitSources);
   const pending = $state<Record<string, boolean>>({});
   async function promote(source: Source, penalty: number, expected?: EditGuard) {
@@ -42,7 +42,7 @@
     if (pending[key] || !implicitInputs.includes(source)) return false;
     pending[key] = true;
     try {
-      return await inputs.setCost(source.flow, penalty, source.location, expected);
+      return await inputs.setCost(resourceOf(source), penalty, expected);
     } finally {
       delete pending[key];
     }
@@ -56,13 +56,13 @@
     return presentFlow(flow, (kind, name) => runtime.localizedName(kind, name)).description;
   }
 
-  function editExternalInput({ id, flow, location }: Input) {
+  function editExternalInput(input: Input) {
     const commands = inputs, expected = runtime.captureEdit(project);
     selectFlow({
       title: "更改外部输入流",
       respectAccessibility: false,
-      initialFlow: flow,
-      onSelectFlow: next => { void commands.setInputFlow(id, next, expected, location); },
+      initialFlow: input.flow,
+      onSelectFlow: next => { void commands.setInputFlow(input.id, resourceOf({...input, flow:next}), expected); },
     });
   }
 </script>
@@ -102,10 +102,8 @@
         {@const label = flowLabel(input.flow)}
         {@const disabled = input.penalty === DISABLED_RESOURCE_PENALTY}
         <div class="row-item input-row" data-external-input-id={input.id}>
-          {#if input.location}
-            <LocationPicker {project} value={input.location} label="外部输入地点"
-              onChange={(location, expected) => inputs.setInputFlow(input.id, input.flow, expected, location)} />
-          {/if}
+          <ResourceSite {project} row={input} label="外部输入地点"
+            onChange={(resource, expected) => inputs.setInputFlow(input.id, resource, expected)} />
           <FlowRef
             flow={input.flow}
             grow
@@ -118,7 +116,7 @@
           {#if disabled}<span class="chip" title="使用极高成本抑制该来源">已禁用</span>{/if}
           {#if fluidRange}
             <FlowRangeEditor flow={input.flow} {inputs}
-              onChange={(flow, expected) => inputs.setInputFlow(input.id, flow, expected, input.location)} />
+              onChange={(flow, expected) => inputs.setInputFlow(input.id, resourceOf({...input, flow}), expected)} />
             {#if !compact}<span class="cost-inline" aria-hidden="true">成本</span>{/if}
           {/if}
           <ExternalCost {inputs} {compact} flow={input.flow} {label} penalty={input.penalty}

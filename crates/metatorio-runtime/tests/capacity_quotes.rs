@@ -9,7 +9,7 @@ use metatorio_core::{
 };
 use metatorio_factorio_output::SolvedActivity;
 use metatorio_runtime::{
-    analysis::{AnalysisQuery, AnalysisResult, AnalysisScope, PriceReport, RecipeStatus},
+    analysis::{AnalysisQuery, AnalysisResult, PriceReport, RecipeStatus},
     *,
 };
 use order::{F, P, U};
@@ -85,7 +85,9 @@ fn near(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
 }
 
-fn verify(report: &PriceReport, site: Option<&Location>, candidates: bool) {
+fn verify(report: &PriceReport, candidates: bool) {
+    let home = Location::planet("nauvis");
+    let site = Some(&home);
     // 1 small (1 + 2) covers the extra 500. Only a 1000 rocket can lift
     // the 800 payload: two large (1 + 8) plus one payload and a launch.
     near(report.cost, 3. + 2. * 9. + 1. + 16.);
@@ -142,10 +144,7 @@ fn verify(report: &PriceReport, site: Option<&Location>, candidates: bool) {
 #[test]
 fn equal_throughput_does_not_merge_launch_grades_in_prices_or_pages() {
     let rt = workshop(false);
-    for (scope, site) in [
-        (AnalysisScope::Factory(F), None),
-        (AnalysisScope::Universe(U), Some(Location::planet("nauvis"))),
-    ] {
+    for scope in [F, U] {
         for (candidates, query) in [
             (false, AnalysisQuery::RecipeLoss),
             (false, AnalysisQuery::RecipeQuotes),
@@ -160,7 +159,7 @@ fn equal_throughput_does_not_merge_launch_grades_in_prices_or_pages() {
                 panic!()
             };
             assert_eq!(full.quotes, matches!(query, AnalysisQuery::RecipeQuotes));
-            verify(&full, site.as_ref(), candidates);
+            verify(&full, candidates);
             if !candidates && !full.quotes {
                 continue;
             }
@@ -188,13 +187,13 @@ fn sparse_manual_ids_survive_a_disabled_silo_in_delivery_and_prices() {
     // the silos must never claim a load or the next recipe's price.
     let rt = workshop(true);
     let factory = rt.solve_snapshot_inputs(P, F).unwrap();
-    let universe = rt.universe_snapshot_inputs(P, U).unwrap();
+    let universe = rt.solve_snapshot_inputs(P, U).unwrap();
     let f = solve_snapshot(&factory).unwrap();
     let u = universe.solve().unwrap();
     let local = factory.delivery(&f).unwrap();
     let remote = universe.delivery(&u).unwrap();
 
-    fn delivered<D, K: flow::FlowKey>(rows: &[SolvedActivity<'_, D, K>]) -> [MechanicId; 3] {
+    fn delivered(rows: &[SolvedActivity<'_>]) -> [MechanicId; 3] {
         let [small, large, launch] = rows else {
             panic!("expected two silos and one launch");
         };
@@ -205,7 +204,7 @@ fn sparse_manual_ids_survive_a_disabled_silo_in_delivery_and_prices() {
             let weight = activity
                 .ports
                 .iter()
-                .filter(|(key, _)| key.flow() == &DualVar::rocket_weight())
+                .filter(|(key, _)| key.flow == DualVar::rocket_weight())
                 .map(|(_, rate)| rate)
                 .sum();
             near(weight, grams);
@@ -216,10 +215,7 @@ fn sparse_manual_ids_survive_a_disabled_silo_in_delivery_and_prices() {
     let there = delivered(&remote.activities);
     assert_eq!(here, [29, 13, 22].map(MechanicId));
     assert_eq!(there, [41, 0, 17].map(MechanicId));
-    for (scope, [small, large, _]) in [
-        (AnalysisScope::Factory(F), here),
-        (AnalysisScope::Universe(U), there),
-    ] {
+    for (scope, [small, large, _]) in [(F, here), (U, there)] {
         let report = rt
             .analysis_snapshot(P, scope)
             .unwrap()
@@ -228,8 +224,7 @@ fn sparse_manual_ids_survive_a_disabled_silo_in_delivery_and_prices() {
         let AnalysisResult::RecipeLoss(prices) = report.result else {
             panic!()
         };
-        let site = matches!(scope, AnalysisScope::Universe(_)).then(|| Location::planet("nauvis"));
-        verify(&prices, site.as_ref(), false);
+        verify(&prices, false);
         assert_eq!(prices.recipes.len(), 2);
         for (id, recipe) in [(small, "light"), (large, "heavy")] {
             let quote = prices.recipes.iter().find(|r| r.id == id).unwrap();

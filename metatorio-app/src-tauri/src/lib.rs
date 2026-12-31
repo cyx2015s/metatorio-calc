@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use metatorio_core::DualVar;
+use metatorio_core::Resource;
 use metatorio_runtime::id::{FactoryId, MechanicId, ProjectId};
 use metatorio_runtime::message::AppMessage;
 use metatorio_runtime::state::DispatchResult;
@@ -161,7 +161,7 @@ async fn natural_sources(
 async fn suggest(
     host: HostState<'_>,
     pin: metatorio_shell::app::CatalogPin,
-    flow: DualVar,
+    resource: Resource,
     provider: Option<String>,
     search: String,
     offset: usize,
@@ -169,7 +169,7 @@ async fn suggest(
     metatorio_shell::app::suggest_page(
         host_of(&host).state(),
         pin,
-        flow,
+        resource,
         provider.as_deref(),
         search,
         offset,

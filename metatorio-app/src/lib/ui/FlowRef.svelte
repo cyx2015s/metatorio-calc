@@ -2,18 +2,19 @@
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { presentFlow, type FlowMatch } from "$lib/dual-var";
   import { flowName } from "$lib/display-labels";
-  import type { DualVar } from "$lib/runtime/types";
+  import { dimensionLabel } from "$lib/resource-id";
+  import type { DualVar, DimensionValue } from "$lib/runtime/types";
   import HoverIcon from "./HoverIcon.svelte";
   import RichText from "./RichText.svelte";
-  let { flow, match, size = 22, showName = true, showQualifiers = true, showBadge = true, grow = false, nested = false,
+  let { flow, dimensions, match, size = 22, showName = true, showQualifiers = true, showBadge = true, grow = false, nested = false,
     title, hint, onClick, onContextMenu, flowRate, rateBasis }: {
-    flow: DualVar; match?: FlowMatch; size?: number; showName?: boolean; showQualifiers?: boolean; showBadge?: boolean; grow?: boolean; nested?: boolean;
+    flow: DualVar; dimensions?: DimensionValue[]; match?: FlowMatch; size?: number; showName?: boolean; showQualifiers?: boolean; showBadge?: boolean; grow?: boolean; nested?: boolean;
     title?: string; hint?: string; onClick?: (event: MouseEvent) => void; onContextMenu?: (event: MouseEvent) => void;
     flowRate?: number; rateBasis?: "solution" | "unit";
   } = $props();
   const info = $derived(presentFlow(flow, (kind, name) => runtime.localizedName(kind, name), match));
   const richLabel = $derived(flowName(flow, (kind, name) => runtime.richName(kind, name)));
-  const tip = $derived(title ? `${info.description} · ${title}` : info.description);
+  const tip = $derived([info.description, dimensionLabel(dimensions), title].filter(Boolean).join(" · "));
   const hoverHint = $derived(hint ?? title);
   const visibleQualifiers = $derived(info.qualifiers.filter(value => !showBadge || value !== info.badge));
 </script>
@@ -26,6 +27,7 @@
   </span>
   {#if showBadge && info.badge && !(showName && info.kind === "HeatAt")}<span class="semantic-badge">{info.badge}</span>{/if}
   {#if showName}<span class="flow-name">{#if info.literal}{info.label}{:else}<RichText text={richLabel} />{/if}</span>{/if}
+  {#if dimensions?.length}<span class="semantic-badge" title={dimensionLabel(dimensions)}>{dimensions.map(v => v.member).join(" · ")}</span>{/if}
   {#if showName && showQualifiers && visibleQualifiers.length > 0}
     <span class="qualifiers">{visibleQualifiers.join(" · ")}</span>
   {/if}

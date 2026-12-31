@@ -92,7 +92,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
         {id:18,enabled:true,mechanic:{type:'fusion-generator',machine,input:null}},
       );
       const guard = {session: 'browser', revision: 0, context_generation: 0};
-      const owner = {project: 1, target: {factory: 2}};
+      const owner = {project: 1, target: 2};
       let selected = owner.target;
       const host = {
         document, selectedProjectId: owner.project, effectiveContextId: 'test',
@@ -115,7 +115,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       const processPickers = requests.length;
       await actions.pick(16, 'tile');
       const dispose = requests.at(-1);
-      selected = {factory: 999};
+      selected = 999;
       await dispose.onSelect('lava', 'normal');
       selected = owner.target;
       const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
@@ -130,7 +130,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       const choose = async (id, invalidate, failure) => {
         release = undefined;
         const pending = actions.pick(id, 'machine');
-        if (!release || addressed.mechanic !== id || addressed.request.scope.factory !== 2 ||
+        if (!release || addressed.mechanic !== id || addressed.request.scope !== 2 ||
             addressed.request.project !== 1 || addressed.request.revision !== guard.revision ||
             addressed.request.context_generation !== guard.context_generation ||
             addressed.request.session !== guard.session)
@@ -142,8 +142,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       };
       try {
         for (const id of devices) for (const invalidate of [
-          () => { selected = {factory: 999}; },
-          () => { selected = {universe: 2}; },
+          () => { selected = 999; },
+          () => { selected = 12; },
           () => { guard.revision++; },
           () => { guard.context_generation++; }, // Same context ID, new data.
           () => { guard.session += '-reopened'; },
@@ -169,7 +169,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     assert.equal(shared.requests, 1, 'a stale asynchronous picker must not open');
     assert.deepEqual(shared.notices, [], 'a retired device query cannot post an error on a new context');
     assert.deepEqual(shared.machines, deviceCatalogs.map(([id, catalog]) => [catalog, ['allowed-' + id]]));
-    assert.ok(shared.messages.every(message => message.scope === 'edit' && message.action.project === 1 && message.action.target.factory === 2));
+    assert.ok(shared.messages.every(message => message.scope === 'edit' && message.action.project === 1 && message.action.target === 2));
     assert.deepEqual(shared.messages.map(message => message.action.action.mechanic), [
       {mechanic: 16, action: {select:{role:'tile',value:'lava'}}},
     ]);
@@ -179,19 +179,19 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
       const project = window.__layoutDocument.projects[0];
       project.scopes[0].external_inputs = [{id: 700, flow: 'Electricity', penalty: 1}];
-      project.scopes.push({...structuredClone(project.scopes[0]), id: {factory: 99}, name: 'Other factory'});
+      project.scopes.push({...structuredClone(project.scopes[0]), id: 99, name: 'Other factory'});
       await runtime.refresh();
     });
     const inputPanel = page.getByRole('region', {name: '外部输入', exact: true});
     const inputs = () => page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      return Object.fromEntries(runtime.selectedProject.scopes.map(f => [f.id.factory, f.external_inputs]));
+      return Object.fromEntries(runtime.selectedProject.scopes.map(f => [f.id, f.external_inputs]));
     });
     await inputPanel.locator('.rows .flow-ref').first().locator('.hover-icon').click();
     assert.equal(await modal.locator('.kind-tabs .active').textContent(), '电');
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      await runtime.selectScope({project:1,target:{factory:99}});
+      await runtime.selectScope({project:1,target:99});
     });
     await modal.locator('.kind-tabs').getByRole('button', {name: '热', exact: true}).click();
     await modal.getByRole('button', {name: '确定', exact: true}).click();
@@ -199,7 +199,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     await inputPanel.getByRole('button', {name: '+ 添加外部输入', exact: true}).click();
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      await runtime.selectScope({project:1,target:{factory:2}});
+      await runtime.selectScope({project:1,target:2});
     });
     await modal.locator('.kind-tabs').getByRole('button', {name: '热', exact: true}).click();
     await modal.getByRole('button', {name: '添加', exact: true}).click();
@@ -211,7 +211,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     // Full keyboard loop in Selector: Space in search box does not close modal, ArrowDown + Enter confirms selection.
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      await runtime.selectScope({project:1,target:{factory:2}});
+      await runtime.selectScope({project:1,target:2});
     });
     await page.locator('[data-mechanic-id="1"] .primary').click();
     await modal.waitFor();
@@ -282,7 +282,7 @@ async function checkInitialChoices(browser, url) {
   await page.waitForFunction(() => first.writes.length === 1);
   const {writes,requests} = await page.evaluate(() => ({writes:first.writes,requests:first.requests}));
   assert.equal(requests.length,2, 'an explicit empty draft needs no catalog query');
-  assert.deepEqual(writes[0].message,{scope:'edit',action:{project:1,target:{factory:2},action:{
+  assert.deepEqual(writes[0].message,{scope:'edit',action:{project:1,target:2,action:{
     'add-mechanic':{mechanic:{kind:'plant'}},
   }}});
   await page.locator('[data-mechanic-id="50"]').waitFor();
@@ -303,7 +303,7 @@ async function checkProcessEdits(browser, url) {
     const project = window.__layoutDocument.projects[0];
     const row = project.scopes[0].mechanics[14];
     const placed = {id:101,enabled:true,location:{kind:'planet',name:'fulgora'}, mechanic:structuredClone(row.mechanic)};
-    project.scopes.push({id:{universe:7},name:'外星',external_inputs:[],targets:[],target_expressions:[],
+    project.scopes.push({id:7, discover_sites:true, settings:{planet:null,surface:null},name:'外星',external_inputs:[],targets:[],target_expressions:[],
       strict_source:true,strict_sink:false,mechanics:[placed]});
     const game = window.game = {revision:3, writes:[], reads:[], row, placed};
     const [water,brine,boiler,high,closed] = window.__testProcesses;
@@ -326,7 +326,7 @@ async function checkProcessEdits(browser, url) {
       if (command === 'preview_template') {
         game.trial = structuredClone(args);
         return {configuration:{type:'process',machine:{id:'sorter',quality:'normal'}},controls:null,
-          site:null,expansion:{flows:[[args.location,'Electricity',-500000]]}};
+          site:null,expansion:{flows:[[{location:args.location,flow:'Electricity'},-500000]]}};
       }
       if (command === 'process_preview') {
         game.reads.push(structuredClone(args));
@@ -340,8 +340,9 @@ async function checkProcessEdits(browser, url) {
             machine_allowed:true, ignore_surface_conditions:true}
           : {planet:'aquilo', surface:null, heating_watts:1500, missing_tile:null,
             machine_allowed:false, ignore_surface_conditions:false};
-        const result = {site,machine:mode.machine,net:[[plate,-1],['Electricity',-25]],
-          returns:key.id === 'cycle' ? [[plate,-20,19],[water,-2,2]] : []};
+        const port = flow => ({location:args.location,flow});
+        const result = {site,machine:mode.machine,net:[[port(plate),-1],[port('Electricity'),-25]],
+          returns:key.id === 'cycle' ? [[port(plate),-20,19],[port(water),-2,2]] : []};
         if (game.hold) {
           const pending = game.hold;
           game.hold = null;
@@ -366,7 +367,7 @@ async function checkProcessEdits(browser, url) {
       const created = {mechanics:[]};
       if (edit) owner.mechanics.find(entry => entry.id === edit.mechanic).mechanic = mechanic;
       else {
-        owner.mechanics.push({id:102, enabled:true, location:add.location, mechanic});
+        owner.mechanics.push({id:102, enabled:true, ...(add.location && {location:add.location}), mechanic});
         created.mechanics.push(102);
       }
       return {revision:++game.revision,changed:true,commands:[],created,history:window.__layoutEdits.history};
@@ -403,7 +404,7 @@ async function checkProcessEdits(browser, url) {
   await page.keyboard.press('Enter');
   await point.getByText('-25 W',{exact:true}).waitFor();
   assert.match(await point.textContent(), /aquilo.*不满足设备.*手工可试算.*每台还需供暖\s*1500 W/s);
-  assert.deepEqual(await reads(), [{request:{...guard(3),scope:{factory:2}},location:null,
+  assert.deepEqual(await reads(), [{request:{...guard(3),scope:2},location:null,
     process:{provider:'field/test',revision:3,id:'{"serial":9007199254740992}'}}]);
   await dialog.getByLabel('设备').selectOption('boiler');
   await point.waitFor({state:'detached'});
@@ -416,7 +417,7 @@ async function checkProcessEdits(browser, url) {
   await choices.filter({hasText:'盐湖'}).click();
   await committed(1);
   assert.deepEqual((await writes())[0],{expected:guard(3),message:{scope:'edit',action:{
-    project:1,target:{factory:2},action:{mechanic:{mechanic:15,action:{
+    project:1,target:2,action:{mechanic:{mechanic:15,action:{
       select:{role:'process',value:{provider:'field/test',revision:3,id:'{"serial":9007199254740993}'}},
     }}},
   }}});
@@ -472,8 +473,8 @@ async function checkProcessEdits(browser, url) {
     game.runtime.catalogIndex = {...game.catalog, entries: [...game.catalog.entries,
       ...['nauvis', 'fulgora'].map(name => ({kind:'planet', name, localized_name:name, categories:[]}))
     ]};
-    await game.runtime.selectScope({project:1,target:{universe:7}});
-    game.runtime.selectUniverseLocation({entries:{kind:'planet',name:'fulgora'}});
+    await game.runtime.selectScope({project:1,target:7});
+    game.runtime.selectLocation({entries:{kind:'planet',name:'fulgora'}});
   });
   await add.click();
   await chooseProcess.waitFor();
@@ -488,7 +489,7 @@ async function checkProcessEdits(browser, url) {
   await choices.filter({hasText:'传说'}).click();
   await committed(2);
   assert.deepEqual((await writes())[1],{expected:guard(5),message:{scope:'edit',action:{
-    project:1,target:{universe:7},action:{mechanic:{mechanic:101,action:{
+    project:1,target:7,action:{mechanic:{mechanic:101,action:{
       select:{role:'process',value:{provider:'field/test',revision:3,id:'high'}},
     }}},
   }}});
@@ -501,14 +502,14 @@ async function checkProcessEdits(browser, url) {
   await point.getByText('-1/s',{exact:true}).waitFor();
   assert.match(await point.textContent(), /fulgora.*缺少地格 deepwater.*已放宽地表条件/s);
   assert.doesNotMatch(await point.textContent(), /供暖/);
-  assert.deepEqual((await reads()).at(-1), {request:{...guard(6),scope:{universe:7}},
+  assert.deepEqual((await reads()).at(-1), {request:{...guard(6),scope:7},
     location:{kind:'planet',name:'fulgora'},
     process:{provider:'external',revision:4,id:'closed'}});
   assert.equal((await writes()).length,2,'a preview does not add a row');
-  await page.evaluate(() => game.runtime.selectUniverseLocation({entries:{kind:'space'}}));
+  await page.evaluate(() => game.runtime.selectLocation({entries:{kind:'space'}}));
   await page.locator('.picker').waitFor({state:'detached'});
   assert.equal((await writes()).length, 2, 'changing the site cancels an uncommitted operating point');
-  await page.evaluate(() => game.runtime.selectUniverseLocation({entries:{kind:'planet',name:'fulgora'}}));
+  await page.evaluate(() => game.runtime.selectLocation({entries:{kind:'planet',name:'fulgora'}}));
   await add.click();
   await chooseProcess.click();
   await page.getByRole('searchbox',{name:'搜索生产方式'}).fill('external 回收');
@@ -518,13 +519,13 @@ async function checkProcessEdits(browser, url) {
   assert.deepEqual(await page.evaluate(() => game.runtime.selectedScope.mechanics.map(row => row.mechanic.process.id)),
     ['high', 'closed']);
   assert.deepEqual((await writes())[2],{expected:guard(6),message:{scope:'edit',action:{
-    project:1,target:{universe:7},action:{'add-mechanic':{
+    project:1,target:7,action:{'add-mechanic':{
       location:{kind:'planet',name:'fulgora'},mechanic:{kind:'process',fields:[{
         select:{role:'process',value:{provider:'external',revision:4,id:'closed'}},
       }]},
     }},
   }}});
-  await page.evaluate(() => game.runtime.selectUniverseLocation({entries:{kind:'space'}}));
+  await page.evaluate(() => game.runtime.selectLocation({entries:{kind:'space'}}));
   await open(101);
   await dialog.getByLabel('品质').selectOption('rare');
   await choices.filter({hasText:'稀有'}).waitFor();
@@ -606,7 +607,7 @@ async function checkProcessEdits(browser, url) {
   await choices.filter({hasText:'驱动 静音 · 筛网 细筛'}).click();
   await committed(5);
   assert.deepEqual((await writes())[4],{expected:guard(8),message:{scope:'edit',action:{
-    project:1,target:{universe:7},action:{mechanic:{mechanic:101,action:{
+    project:1,target:7,action:{mechanic:{mechanic:101,action:{
       select:{role:'process',value:{provider:'script/sorter',revision:3,id:'quiet-fine'}},
     }}},
   }}});
@@ -722,12 +723,12 @@ async function checkProcessEdits(browser, url) {
   await confirm.getByText(/驱动 静音 · 筛网 细筛/).first().waitFor();
   await confirm.getByText('-500000 W',{exact:true}).waitFor();
   const trial = await page.evaluate(() => game.trial);
-  assert.deepEqual(trial.request,{...captured,scope:{universe:7}});
+  assert.deepEqual(trial.request,{...captured,scope:7});
   assert.deepEqual(trial.location,{kind:'planet',name:'fulgora'});
   await confirm.getByRole('button',{name:'确认替换'}).click();
   await committed(7);
   assert.deepEqual((await writes())[6],{expected:captured,message:{scope:'edit',action:{
-    project:1,target:{universe:7},action:{'replace-mechanic':{mechanic:101,
+    project:1,target:7,action:{'replace-mechanic':{mechanic:101,
       with:{kind:'process',fields:[{select:{role:'process',value:{provider:'script/sorter',revision:3,id:'quiet-fine'}}}]},
     }},
   }}});
@@ -763,7 +764,7 @@ async function checkMechanicEdits(browser, url) {
       }
       if (command === 'mechanic_options' && ['item','fluid'].includes(args.field?.prototype) && game.conversions) {
         const {request, mechanic, field} = args;
-        if (request.scope.factory !== 2 || request.project !== 1 || request.context_generation !== 20 ||
+        if (request.scope !== 2 || request.project !== 1 || request.context_generation !== 20 ||
             request.session !== 'browser' || request.revision !== game.revision)
           throw Error('conversion picker queried the wrong frame');
         if (field.prototype === 'item' && mechanic === 1) return {kind:'prototype',role:'item', names:['iron-plate','steel-plate']};
@@ -774,7 +775,7 @@ async function checkMechanicEdits(browser, url) {
         throw Error('wrong conversion role');
       }
       if (command === 'mechanic_options' && args.field === 'fuel') {
-        if (args.mechanic !== 1 || args.request.scope.factory !== 2 || args.request.project !== 1 ||
+        if (args.mechanic !== 1 || args.request.scope !== 2 || args.request.project !== 1 ||
             args.request.context_generation !== 20 || args.request.revision !== game.revision ||
             args.request.session !== 'browser') throw Error('wrong fuel inlet or frame');
         if (game.holdFuel) {
@@ -875,7 +876,7 @@ async function checkMechanicEdits(browser, url) {
   await committed(4);
   const trial = await page.evaluate(() => window.game.preview);
   assert.deepEqual(trial.expected, guard(4));
-  assert.deepEqual(trial.message.action.target, {factory:2});
+  assert.deepEqual(trial.message.action.target, 2);
   assert.deepEqual(trial.message.action.action.mechanic, (await writes())[3].edit);
   assert.deepEqual((await writes())[3].expected, guard(4));
   assert.equal(await page.evaluate(() => window.game.rows[0].mechanic.machine.quality), 'rare');
@@ -996,7 +997,7 @@ async function checkMechanicEdits(browser, url) {
   await modal.getByRole('button', {name:'钢材', exact:true}).click();
   await page.waitForFunction(() => !!window.game.releaseAdd);
   assert.deepEqual((await writes())[6], {expected:guard(7),message:{scope:'edit',action:{
-    project:1, target:{factory:2}, action:{'add-mechanic':{mechanic:{kind:'recipe',fields:[
+    project:1, target:2, action:{'add-mechanic':{mechanic:{kind:'recipe',fields:[
       {select:{role:'recipe',value:{id:'steel-plate',quality:'rare'}}},
     ]}}},
   }}});

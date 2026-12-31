@@ -1,20 +1,21 @@
 //! A zero multiplier is not a heat inlet. Even the zero-cost 600→500
 //! conversion needs a real source for the 0.06 MW consumed at its hot end.
-use metatorio_core::{DualVar, LocatedDualVar, Location};
+use metatorio_core::Resource;
+use metatorio_core::{DualVar, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{solve::FailureReason, *};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 
 fn runtime(with_zero: bool) -> Runtime {
     let expression = |id: u64, located: bool| {
         let heat = |temperature| {
             let flow = DualVar::heat_at(temperature);
             if located {
-                json!(LocatedDualVar::new(Location::space(), flow))
+                json!(Resource::new(Location::space(), flow))
             } else {
                 json!(flow)
             }

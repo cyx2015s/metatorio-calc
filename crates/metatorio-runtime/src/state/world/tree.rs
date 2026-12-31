@@ -13,10 +13,10 @@ pub(in crate::state) trait Key: Copy + Eq + Hash + Send + Sync + 'static {
 
 impl Key for ProjectId {
     fn children(w: &World, id: Entity, out: &mut Vec<Entity>) {
-        collect::<AnalysisScope>(w, id, out);
+        collect::<FactoryId>(w, id, out);
     }
 }
-impl Key for AnalysisScope {
+impl Key for FactoryId {
     fn children(w: &World, id: Entity, out: &mut Vec<Entity>) {
         collect::<MechanicId>(w, id, out);
         collect::<ExternalInputId>(w, id, out);

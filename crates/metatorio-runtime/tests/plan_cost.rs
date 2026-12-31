@@ -6,30 +6,30 @@
     any(windows, target_os = "linux")
 ))]
 
+use metatorio_core::Resource;
+use metatorio_runtime::FactoryDocument;
+use metatorio_runtime::FactoryId;
 #[path = "support/plan_meter.rs"]
 mod meter;
 #[path = "support/planner.rs"]
 mod planner;
 
 use metatorio_core::dual_var::role as port;
-use metatorio_core::{AIndexMap, DualVar, LocatedDualVar};
+use metatorio_core::{AIndexMap, DualVar};
 use metatorio_data::dump::Source;
-use metatorio_runtime::{
-    LpSolver, ProjectId, ProjectImport, Runtime, SolveResult, SolveStatus, UniverseDocument,
-    UniverseId, analysis::AnalysisScope,
-};
+use metatorio_runtime::{LpSolver, ProjectId, ProjectImport, Runtime, SolveResult, SolveStatus};
 use meter::measure;
 use planner::PlanMode;
 use serde_json::{Value, json};
 use std::env;
 use std::time::Instant;
 
-fn selection(rt: &Runtime, context: &str) -> (ProjectId, UniverseId) {
+fn selection(rt: &Runtime, context: &str) -> (ProjectId, FactoryId) {
     let view = rt.state().read_snapshot();
     let mut selected = None;
     for (project, _) in view.projects() {
-        for (scope, _) in view.scopes(project) {
-            if let AnalysisScope::Universe(id) = scope {
+        for (id, table) in view.project(project).unwrap().scopes() {
+            if table.discover_sites() {
                 assert!(
                     selected.replace((project, id)).is_none(),
                     "expected exactly one universe across all projects"
@@ -48,7 +48,7 @@ fn selection(rt: &Runtime, context: &str) -> (ProjectId, UniverseId) {
 // actual positive boundary trades. Target equations replace material rows.
 // Keep the summands so the driver and offline readers can recompute each
 // residual, including direct orders split across several document rows.
-fn ledger(rt: &Runtime, result: &SolveResult, doc: &UniverseDocument) -> Value {
+fn ledger(rt: &Runtime, result: &SolveResult, doc: &FactoryDocument) -> Value {
     let SolveStatus::Solved {
         cost,
         mechanics,
@@ -71,14 +71,11 @@ fn ledger(rt: &Runtime, result: &SolveResult, doc: &UniverseDocument) -> Value {
         expression: bool,
         terms: Vec<f64>,
     }
-    let mut rows = AIndexMap::<LocatedDualVar, Row>::default();
+    let mut rows = AIndexMap::<Resource, Row>::default();
     for flow in flows {
         assert!(
             rows.insert(
-                LocatedDualVar::new(
-                    flow.resource.location.clone().unwrap(),
-                    flow.resource.flow.clone()
-                ),
+                flow.resource.clone(),
                 Row {
                     physical: flow.amount,
                     ..Default::default()
@@ -89,13 +86,10 @@ fn ledger(rt: &Runtime, result: &SolveResult, doc: &UniverseDocument) -> Value {
     }
     for (supply, trades) in [(true, &report.supplies), (false, &report.disposals)] {
         for trade in trades {
-            let r = &trade.resource;
-            let flow = if supply && r.flow.is::<port::Heat>() {
-                DualVar::heat_supply()
-            } else {
-                r.flow.clone()
-            };
-            let key = LocatedDualVar::new(r.location.clone().unwrap(), flow);
+            let mut key = trade.resource.clone();
+            if supply && key.flow.is::<port::Heat>() {
+                key.flow = DualVar::heat_supply();
+            }
             let row = rows.entry(key).or_default();
             if supply {
                 row.bought += trade.amount;
@@ -104,8 +98,9 @@ fn ledger(rt: &Runtime, result: &SolveResult, doc: &UniverseDocument) -> Value {
             }
         }
     }
+    let default = doc.settings.environment().default_location();
     for t in &doc.targets {
-        rows.entry(t.flow.clone())
+        rows.entry(t.flow.at_default(default.as_ref()))
             .or_default()
             .demand
             .push(t.amount);
@@ -114,8 +109,9 @@ fn ledger(rt: &Runtime, result: &SolveResult, doc: &UniverseDocument) -> Value {
     for t in &doc.target_expressions {
         let mut terms = Vec::new();
         for term in t.active_terms() {
-            rows.entry(term.flow.clone()).or_default().expression = true;
-            terms.push((rows.get_index_of(&term.flow).unwrap(), term.coefficient));
+            let key = term.flow.at_default(default.as_ref());
+            rows.entry(key.clone()).or_default().expression = true;
+            terms.push((rows.get_index_of(&key).unwrap(), term.coefficient));
         }
         equations.push((terms, t.constant));
     }
@@ -124,7 +120,7 @@ fn ledger(rt: &Runtime, result: &SolveResult, doc: &UniverseDocument) -> Value {
     // many GW. The published net alone gives no measure of this volume.
     // Re-expand after all timings, from the actual World of each answer.
     let input = rt
-        .universe_snapshot_inputs(result.project, result.scope.universe().unwrap())
+        .solve_snapshot_inputs(result.project, result.scope)
         .unwrap();
     let game = input.base_game_state();
     let scope = rt.state().read_scope(result.project, result.scope).unwrap();
@@ -133,7 +129,7 @@ fn ledger(rt: &Runtime, result: &SolveResult, doc: &UniverseDocument) -> Value {
         &game,
         &input.selected.settings.orbital_transport_costs,
     );
-    let mut record = |key: &LocatedDualVar, amount: f64| {
+    let mut record = |key: &Resource, amount: f64| {
         // Public launch previews and burner emissions can project private
         // allocation rows differently. No guessed volumes for those ports.
         if amount == 0.
@@ -159,17 +155,15 @@ fn ledger(rt: &Runtime, result: &SolveResult, doc: &UniverseDocument) -> Value {
                 preview.expansion.error
             )
         });
-        for (location, key, coefficient) in flow {
-            let port = LocatedDualVar::new(location.expect("universe port"), key);
+        for (port, coefficient) in flow {
             record(&port, m.amount * coefficient);
         }
     }
     for edge in &report.transfers {
-        let at = |flow| LocatedDualVar::new(edge.location.clone().unwrap(), flow);
-        record(&at(edge.from.clone()), -edge.amount);
-        record(&at(edge.to.clone()), edge.amount);
+        record(&edge.from, -edge.amount);
+        record(&edge.to, edge.amount);
         if let Some((heat, watts)) = &edge.heat {
-            record(&at(heat.clone()), *watts);
+            record(heat, *watts);
         }
     }
     let mut observed = Vec::with_capacity(rows.len());
@@ -245,9 +239,9 @@ fn plan_cost() {
         selection(&rt, &context)
     });
     let original = rt.state().read_snapshot();
-    // Same task, single-use publish and numerical replay as auto_plan_universe.
+    // Same task, single-use publish and numerical replay as auto_plan.
     let snapshot = measure(&mut stages, "snapshot", || {
-        rt.analysis_task(project, universe.into())
+        rt.analysis_task(project, universe)
             .unwrap()
             .resolve()
             .unwrap()
@@ -294,9 +288,15 @@ fn plan_cost() {
     // Keep serialization, cross-checks and diagnostic allocations outside
     // the measured runs. Drop the first answer separately to isolate the
     // net Rust memory retained by the first solve (template + edit caches).
-    let doc = saved.projects[0].universes().next().unwrap();
+    let doc = saved.projects[0]
+        .factories()
+        .find(|f| f.id == universe)
+        .unwrap();
     let before = original.document_for_save(project).unwrap();
-    let src = before.projects[0].universes().next().unwrap();
+    let src = before.projects[0]
+        .factories()
+        .find(|f| f.id == universe)
+        .unwrap();
     assert_eq!(src.targets, doc.targets);
     assert_eq!(src.target_expressions, doc.target_expressions);
     assert_eq!(src.budgets, doc.budgets);

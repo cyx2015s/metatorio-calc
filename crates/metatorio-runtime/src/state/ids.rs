@@ -2,7 +2,6 @@
 //! own ID schemes and never pass through this file or edit boundary.
 
 use super::{AppDocument, DocumentWorld, Edit, ProjectDocument, RuntimeError, RuntimeState};
-use crate::StoredScope;
 use std::collections::{BTreeSet, HashSet};
 use std::iter::once;
 
@@ -16,24 +15,18 @@ const SPARSE: u64 = 1 << 52;
 // Only the file decoder needs to reserve externally chosen numbers. A
 // generated key must not occupy a later sibling's still-unread number.
 fn project_ids(project: &ProjectDocument) -> impl Iterator<Item = u64> + '_ {
-    macro_rules! keys {
-        ($scopes:expr) => {
-            $scopes.flat_map(|table| {
-                once(table.id.0)
-                    .chain(table.targets.iter().map(|r| r.id.0))
-                    .chain(
-                        table.target_expressions.iter().flat_map(|expr| {
-                            once(expr.id.0).chain(expr.terms.iter().map(|t| t.id.0))
-                        }),
-                    )
-                    .chain(table.external_inputs.iter().map(|r| r.id.0))
-                    .chain(table.mechanics.iter().map(|r| r.id.0))
-            })
-        };
-    }
-    once(project.id.0)
-        .chain(keys!(project.factories()))
-        .chain(keys!(project.universes()))
+    once(project.id.0).chain(project.factories().flat_map(|table| {
+        once(table.id.0)
+            .chain(table.targets.iter().map(|r| r.id.0))
+            .chain(
+                table
+                    .target_expressions
+                    .iter()
+                    .flat_map(|expr| once(expr.id.0).chain(expr.terms.iter().map(|t| t.id.0))),
+            )
+            .chain(table.external_inputs.iter().map(|r| r.id.0))
+            .chain(table.mechanics.iter().map(|r| r.id.0))
+    }))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,27 +121,15 @@ impl Siblings {
                 }
             }};
         }
-        macro_rules! contents {
-            ($scope:ident, $name:literal, $duplicate:ident) => {{
-                if let Some(new) = repair($name, $scope.id.0, $duplicate) {
-                    $scope.id.0 = new;
-                }
-                table!($scope.targets, "目标");
-                table!($scope.target_expressions, "目标表达式");
-                for expression in &mut $scope.target_expressions {
-                    table!(expression.terms, "目标项");
-                }
-                table!($scope.external_inputs, "外供");
-                table!($scope.mechanics, "生产单元");
-            }};
-        }
-        let mut scopes = HashSet::with_capacity(project.scopes.len());
-        for stored in &mut project.scopes {
-            let duplicate = !scopes.insert(stored.id());
-            match stored {
-                StoredScope::Factory(f) => contents!(f, "工厂", duplicate),
-                StoredScope::Universe(u) => contents!(u, "宇宙工厂", duplicate),
+        table!(project.scopes, "工厂");
+        for scope in &mut project.scopes {
+            table!(scope.targets, "目标");
+            table!(scope.target_expressions, "目标表达式");
+            for expression in &mut scope.target_expressions {
+                table!(expression.terms, "目标项");
             }
+            table!(scope.external_inputs, "外供");
+            table!(scope.mechanics, "生产单元");
         }
         if importing.is_some_and(|host| host.issued(project.id)) {
             project.id = ids.allocate();
@@ -205,19 +186,21 @@ impl RuntimeState {
         }
         let mut annotations = Vec::with_capacity(imported.projects.len());
         for p in &mut imported.projects {
-            annotations.push(p.validate_persisted()?);
+            annotations.push(p.check_import(imported.origin.legacy_lists)?);
             self.inspection_registry().bind_project(p)?;
         }
         let mut edit = self.transaction();
         edit.ids.reserve_document(&imported);
         let mut siblings = Siblings::default();
-        for (mut project, bindings) in imported.projects.into_iter().zip(annotations) {
+        for (index, (mut project, bindings)) in
+            imported.projects.into_iter().zip(annotations).enumerate()
+        {
             let warning = siblings.check(&mut project, &mut edit.ids, Some(&edit.world));
             bindings.rebase(&mut project);
             if migrate {
                 project.migrate_major_quality();
             }
-            let mut notices = super::import::normalize_flows(&mut project, imported.origin);
+            let mut notices = super::import::normalize_flows(&mut project, &imported.origin, index);
             if let Some(warning) = warning {
                 notices.insert(0, warning);
             }
@@ -288,7 +271,7 @@ mod tests {
             .overrides
             .set(crate::SettingValue::new::<Other>(true));
         let project = ProjectDocument {
-            scopes: vec![factory.into()],
+            scopes: vec![factory],
             ..Default::default()
         };
         let mut state = RuntimeState::default();
@@ -305,7 +288,7 @@ mod tests {
             |project, f| {
                 vec![crate::AppMessage::Settings {
                     project,
-                    target: Some(f.into()),
+                    target: Some(f),
                     action: crate::SettingAction::replace::<Other>(true),
                 }]
             },

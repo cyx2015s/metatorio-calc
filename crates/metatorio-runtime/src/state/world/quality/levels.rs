@@ -105,7 +105,7 @@ impl<'a> Scan<'a> {
 
     pub(super) fn scope(
         &mut self,
-        scope: AnalysisScope,
+        scope: FactoryId,
         layer: &Layer<'_>,
         rows: impl FnOnce() -> usize,
     ) {

@@ -8,11 +8,10 @@ use metatorio_data::store::{PrototypeGroup, PrototypeRecord};
 use metatorio_data::{MiningDrillComponent, RecipeComponent};
 
 impl Edit<'_> {
-    /// The same controls edit an ordinary row and a local row in a universe.
     pub(super) fn edit_mechanic(
         &mut self,
         project: ProjectId,
-        scope: AnalysisScope,
+        scope: FactoryId,
         mechanic: MechanicId,
         action: MechanicAction,
         store: Option<&PrototypeStore>,
@@ -62,16 +61,16 @@ pub(super) fn configure(
         )
     })?;
     if let Some(device) = device {
-        mechanism::apply(w, id, mechanic, device, store)?;
+        mechanism::apply(w, id, owner, mechanic, device, store)?;
         if let Some(work) = work {
             // Keep the supplied pairing. An incompatible pair must fail.
-            mechanism::apply(w, id, mechanic, work, store)?;
+            mechanism::apply(w, id, owner, mechanic, work, store)?;
         }
     } else if let Some(work) = work {
         apply_field(w, id, owner, mechanic, work, store)?;
     }
     for field in fields {
-        mechanism::apply(w, id, mechanic, field, store)?;
+        mechanism::apply(w, id, owner, mechanic, field, store)?;
     }
     // The required cargo item and location were checked before insertion.
     if let Some(store) = store
@@ -106,7 +105,7 @@ pub(super) fn apply_field(
         action,
         MechanicAction::Select(ref choice) if choice.role().selects_work()
     );
-    if !mechanism::apply(w, id, mechanic, action, store)? {
+    if !mechanism::apply(w, id, owner, mechanic, action, store)? {
         return Ok(false);
     }
     if grade_edit && let Some(store) = store {
@@ -133,6 +132,7 @@ pub(super) fn apply_field(
         mechanism::apply(
             w,
             id,
+            owner,
             mechanic,
             MechanicAction::Select(SelectionEdit::Machine(machine)),
             Some(store),
@@ -251,7 +251,7 @@ pub fn mechanic_quality_level(qualities: &[String], mechanic: &LocalActivity) ->
 #[derive(Default)]
 pub(super) struct Increases {
     pub shared: usize,
-    pub local: Vec<(AnalysisScope, usize)>,
+    pub local: Vec<(FactoryId, usize)>,
 }
 
 impl Increases {
@@ -259,7 +259,7 @@ impl Increases {
         self.shared == 0 && self.local.is_empty()
     }
 
-    pub(super) fn floor(&self, local: Option<AnalysisScope>) -> usize {
+    pub(super) fn floor(&self, local: Option<FactoryId>) -> usize {
         let Some(scope) = local else {
             return self.shared;
         };
@@ -275,7 +275,7 @@ impl Increases {
 #[derive(Default, PartialEq)]
 pub(super) struct ImplicitQuality {
     pub shared: usize,
-    pub levels: std::collections::HashMap<AnalysisScope, usize>,
+    pub levels: std::collections::HashMap<FactoryId, usize>,
 }
 
 impl RuntimeState {
@@ -284,7 +284,7 @@ impl RuntimeState {
     pub fn resolved_inputs(
         &self,
         project: ProjectId,
-        scope: Option<AnalysisScope>,
+        scope: Option<FactoryId>,
         store: &PrototypeStore,
     ) -> Result<crate::ResolvedSettings, RuntimeError> {
         self.world.resolve(project, scope, Some(store))

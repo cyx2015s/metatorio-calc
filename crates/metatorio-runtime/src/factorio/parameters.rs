@@ -6,7 +6,7 @@ use crate::{
     state::read::ReadScope,
 };
 use ecs_app::App;
-use metatorio_core::{DualVar, Location};
+use metatorio_core::Resource;
 use metatorio_games::{Capability, Editor, Provider, Service};
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, sync::Arc};
@@ -42,8 +42,8 @@ pub(super) fn install_provider(app: &mut App) {
 
 #[derive(Clone, Copy)]
 pub enum Parameter<'a> {
-    Target(TargetId, Option<&'a Location>, &'a DualVar, f64),
-    ExternalInput(ExternalInputId, Option<&'a Location>, &'a DualVar, f64),
+    Target(TargetId, &'a Resource, f64),
+    ExternalInput(ExternalInputId, &'a Resource, f64),
     StrictSource(bool),
     StrictSink(bool),
 }
@@ -51,14 +51,14 @@ pub enum Parameter<'a> {
 impl<'a> Parameter<'a> {
     fn target(scope: ReadScope<'a>, index: usize) -> Self {
         let id = scope.target_id(index).expect("target in bounds");
-        let (site, flow, amount) = scope.target(index);
-        Self::Target(id, site, flow, amount)
+        let (flow, amount) = scope.target(index);
+        Self::Target(id, flow, amount)
     }
 
     fn input(scope: ReadScope<'a>, index: usize) -> Self {
         let id = scope.external_input_id(index).expect("input in bounds");
-        let (site, flow, penalty) = scope.external_input(index);
-        Self::ExternalInput(id, site, flow, penalty)
+        let (flow, penalty) = scope.external_input(index);
+        Self::ExternalInput(id, flow, penalty)
     }
 
     /// Resolve only submitted fields. Positions restore the original form
@@ -89,16 +89,15 @@ impl<'a> Parameter<'a> {
     }
 
     pub fn title(self) -> String {
-        let (label, id, location, flow) = match self {
-            Self::Target(id, place, flow, _) => ("目标速率", id.0, place, flow),
-            Self::ExternalInput(id, place, flow, _) => ("外供单价", id.0, place, flow),
+        let (label, id, flow) = match self {
+            Self::Target(id, flow, _) => ("目标速率", id.0, flow),
+            Self::ExternalInput(id, flow, _) => ("外供单价", id.0, flow),
             Self::StrictSource(_) => return "严格供给".into(),
             Self::StrictSink(_) => return "严格消耗".into(),
         };
-        let site = location.map_or_else(String::new, |p| format!(" · {p}"));
-        let resource = flow.label();
+        let resource = super::labels::resource(flow);
         let unit = if matches!(self, Self::Target(..)) {
-            if flow.is_energy() {
+            if flow.flow.is_energy() {
                 "（W）"
             } else {
                 "（/s）"
@@ -106,12 +105,12 @@ impl<'a> Parameter<'a> {
         } else {
             ""
         };
-        format!("{label} #{id}{site} · {resource}{unit}")
+        format!("{label} #{id} · {resource}{unit}")
     }
 
     fn property(self, title: String) -> Value {
         match self {
-            Self::Target(_, _, _, value) | Self::ExternalInput(_, _, _, value) => {
+            Self::Target(_, _, value) | Self::ExternalInput(_, _, value) => {
                 json!({"type":"string", "title":title, "default":value.to_string()})
             }
             Self::StrictSource(value) | Self::StrictSink(value) => {

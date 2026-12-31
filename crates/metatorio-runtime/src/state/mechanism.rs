@@ -5,7 +5,7 @@
 //! works directly with its native candidate representation.
 
 use super::ChildOf;
-use crate::{MechanicId, ProjectId, analysis::AnalysisScope};
+use crate::{FactoryId, MechanicId, ProjectId};
 #[cfg(test)]
 use metatorio_core::LocalActivity;
 use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
@@ -17,6 +17,27 @@ mod edit;
 pub(super) use edit::apply;
 
 pub use metatorio_core::Transport;
+
+/// Template previews have a real factory but no parent link on the temporary
+/// row. Check the effective site without writing it onto the authored row.
+pub(super) fn installation<'s>(
+    store: &'s metatorio_data::store::PrototypeStore,
+    world: &World,
+    owner: Entity,
+    key: Option<&metatorio_core::ProcessKey>,
+    site: Option<&metatorio_core::Location>,
+) -> Result<Option<&'s metatorio_core::process::FrozenProcess>, crate::RuntimeError> {
+    let fallback = if site.is_none() && key.is_some() {
+        world
+            .get::<crate::FactoryEnvironment>(owner)
+            .expect("factory environment")
+            .default_location()
+    } else {
+        None
+    };
+    metatorio_core::expand::installation(store, key, site.or(fallback.as_ref()))
+        .map_err(crate::RuntimeError::InvalidValue)
+}
 
 /// Other end of an orbital transfer. A row's own Location is its ground
 /// endpoint; changing an item or direction does not redraw the connection.
@@ -75,18 +96,18 @@ impl ActivityKind {
 
 /// Borrow one sparse column together with each row's stable address.
 /// Includes disabled rows. Iteration order is not document order.
-/// Both kinds of factory can have the same mechanic ID. A shared
+/// Different factories can have the same mechanic ID. A shared
 /// component like [super::Enabled] also includes transport rows.
 ///
 /// For joins that need the session entity use [World::iter] and
 /// [World::reader] on the same read-only world.
 pub fn rows<T: Send + Sync + 'static>(
     world: &World,
-) -> impl Iterator<Item = (ProjectId, AnalysisScope, MechanicId, &T)> {
+) -> impl Iterator<Item = (ProjectId, FactoryId, MechanicId, &T)> {
     let key = world.reader::<MechanicId>();
     let parent = world.reader::<ChildOf>();
     let project = world.reader::<ProjectId>();
-    let scope_key = world.reader::<AnalysisScope>();
+    let scope_key = world.reader::<FactoryId>();
     world.iter::<T>().filter_map(move |(entity, value)| {
         let id = *key(entity)?;
         let scope = parent(entity)?.0;

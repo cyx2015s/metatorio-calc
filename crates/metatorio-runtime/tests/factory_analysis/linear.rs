@@ -1,4 +1,5 @@
 use super::*;
+use metatorio_runtime::analysis::PlanColumn;
 
 fn definition() -> LinearIndicator {
     // Each machine produces 1 gear/s. Per gear: cheap = 2+4+2+1.5+0.5 = 10,
@@ -18,6 +19,7 @@ fn definition() -> LinearIndicator {
         ]
         .into_iter()
         .map(|(measure, factor)| LinearTerm {
+            dimensions: Default::default(),
             location: None,
             measure,
             factor,
@@ -81,20 +83,20 @@ fn same_definition_drives_solve_prices_and_auto_plan() {
     let hard = bound(definition(), 7.5);
     save(&mut rt, vec![hard.clone()]);
     let p = prices(&rt);
-    constrained_prices(&p, base, None);
+    constrained_prices(&p, base, Some(Location::planet("nauvis")));
     let manual = rt.solve(PROJECT, FACTORY).unwrap();
     let SolveStatus::Solved { cost: initial, .. } = manual.status else {
         panic!("{manual:?}")
     };
     close(initial, p.cost);
-    constrained_purchases(&manual.report, None);
+    constrained_purchases(&manual.report, Some(Location::planet("nauvis")));
     snapshot(&rt)
         .publish(&mut rt, &[] as &[LocalActivity])
         .unwrap();
     let applied = rt.auto_plan(PROJECT, FACTORY).unwrap();
-    constrained_purchases(&applied.report, None);
+    constrained_purchases(&applied.report, Some(Location::planet("nauvis")));
     close(cost(&mut rt), p.cost);
-    constrained_prices(&prices(&rt), base, None);
+    constrained_prices(&prices(&rt), base, Some(Location::planet("nauvis")));
     assert_eq!(ordinary(&rt.state().read_snapshot()).len(), 2);
     save(
         &mut rt,
@@ -123,7 +125,7 @@ fn same_definition_drives_solve_prices_and_auto_plan() {
 #[test]
 fn signed_coefficient_prices_a_column_missing_from_the_current_factory() {
     let mut rt = fixture();
-    remove_cheap(&mut rt, FACTORY.into());
+    remove_cheap(&mut rt, FACTORY);
     let mut d = definition();
     d.terms.truncate(1);
     // A floor on -2 * cheap with a positive penalty. The existing single
@@ -162,7 +164,7 @@ fn frontier_apply_reload_undo_redo_and_store_replacement() {
     let mut rt = fixture();
     let before = rt.state().read_snapshot();
     let q = frontier(Indicator::Linear(Box::new(definition())), vec![]);
-    let run = start(&rt, AnalysisScope::Factory(FACTORY), false, q);
+    let run = start(&rt, FACTORY, false, q);
     let report = run.report();
     let AnalysisResult::Frontier(f) = &report.result else {
         panic!()
@@ -228,10 +230,10 @@ fn frontier_rejects_edits_that_predate_its_snapshot_in_both_scopes() {
                 }),
             ))
             .unwrap();
-            AnalysisScope::Universe(UNIVERSE)
+            UNIVERSE
         } else {
             save(&mut rt, vec![bound(metric.clone(), 7.5)]);
-            AnalysisScope::Factory(FACTORY)
+            FACTORY
         };
         let edited = rt.state().read_snapshot();
         let revision = rt.state().revision();
@@ -280,7 +282,12 @@ fn located_terms_are_validated_and_used_in_universe_planning() {
             }),
         )
     };
-    assert!(rt.dispatch(set(d.clone())).is_err());
+    let mut invalid = d.clone();
+    invalid.terms[0].location = Some(Location::planet(""));
+    let before = rt.state().read_snapshot();
+    assert!(rt.dispatch(set(invalid)).is_err());
+    assert_untouched(&rt, &before);
+    rt.dispatch(set(d.clone())).unwrap();
     for t in &mut d.terms {
         t.location = Some(Location::planet("nauvis"));
     }
@@ -299,9 +306,7 @@ fn located_terms_are_validated_and_used_in_universe_planning() {
     };
     close(price, base + 4.5);
     constrained_purchases(&planned.report, here.clone());
-    let s = rt
-        .analysis_snapshot(PROJECT, AnalysisScope::Universe(UNIVERSE))
-        .unwrap();
+    let s = rt.analysis_snapshot(PROJECT, UNIVERSE).unwrap();
     let AnalysisResult::RecipeLoss(report) = s
         .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
         .unwrap()
@@ -389,7 +394,7 @@ fn unknown_fields_versions_and_conflicting_definitions_cannot_change_history() {
             2 => invalid.terms.push(invalid.terms[0].clone()),
             3 => invalid.terms[0].factor = f64::NAN,
             4 => invalid.terms[0].measure = Measure::Recipe(id("nonexistent")),
-            5 => invalid.terms[0].location = Some(Location::space()),
+            5 => invalid.terms[0].location = Some(Location::planet("no-such-planet")),
             6 => invalid.terms[0].measure = Measure::NetInput(DualVar::default()),
             7 => invalid.terms.clear(),
             _ => invalid.terms[0].factor = 0.,
@@ -442,16 +447,16 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
     let mut rt = Runtime::from_document(doc.clone()).unwrap();
     let b = bound(definition(), 7.5);
     let mut incoming = serde_json::to_value(&doc).unwrap();
-    incoming["projects"][0]["scopes"][0]["factory"]["budgets"] = json!([b]);
+    incoming["projects"][0]["scopes"][0]["budgets"] = json!([b]);
     // A legal minimum does not make a misspelled maximum or penalty optional.
     for field in ["max", "penalty"] {
         let mut invalid = incoming.clone();
-        let budget = &mut invalid["projects"][0]["scopes"][0]["factory"]["budgets"][0];
+        let budget = &mut invalid["projects"][0]["scopes"][0]["budgets"][0];
         budget["min"] = json!(0);
         budget.as_object_mut().unwrap().remove(field);
         budget[format!("{field}_typo")] = json!(1);
         let wire = json!({"set-budgets":{"budgets":[budget]}});
-        for target in [json!({"factory":2}), json!({"universe":3})] {
+        for target in [json!(2), json!(3)] {
             assert!(
                 serde_json::from_value::<AppMessage>(json!({
                    "scope":"edit","action":{"project":1,"target":target,"action":wire}
@@ -465,21 +470,24 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
         assert_eq!(rt.state().revision(), revision);
     }
     let mut unsupported = incoming.clone();
-    unsupported["projects"][0]["scopes"][0]["factory"]["budgets"][0]["metric"]["linear"]["version"] =
-        json!(2);
+    unsupported["projects"][0]["scopes"][0]["budgets"][0]["metric"]["linear"]["version"] = json!(2);
     assert!(rt.import_document_value(unsupported).is_err());
     assert_eq!(rt.state().read_snapshot().export_document(), doc);
-    assert!(
-        rt.dispatch(AppMessage::edit(
-            PROJECT,
-            UNIVERSE,
-            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
-                expected: None,
-                budgets: vec![b.clone()],
-            })
-        ))
-        .is_err()
+    // Relative indicators can also be authored in a table with explicit sites.
+    rt.dispatch(AppMessage::edit(
+        PROJECT,
+        UNIVERSE,
+        ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+            expected: None,
+            budgets: vec![b.clone()],
+        }),
+    ))
+    .unwrap();
+    assert_eq!(
+        rt.state().read_scope(PROJECT, UNIVERSE).unwrap().budgets(),
+        std::slice::from_ref(&b)
     );
+    rt.undo().unwrap();
     assert_eq!(rt.state().read_snapshot().export_document(), doc);
     let commit = |expected, budgets| {
         AppMessage::edit(
@@ -508,7 +516,6 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
     let frame = rt.state().read_snapshot();
     let (imported, _) = frame.projects().nth(1).unwrap();
     let (scope, _) = frame.scopes(imported).next().unwrap();
-    assert!(matches!(scope, AnalysisScope::Factory(_)));
     assert_eq!(frame.scope(imported, scope).unwrap().budgets(), &[b]);
 }
 
@@ -581,6 +588,7 @@ fn opposing_term_weights_preserve_the_net_cost_of_one_recipe() {
     ]
     .into_iter()
     .map(|(measure, factor)| LinearTerm {
+        dimensions: Default::default(),
         location: None,
         measure,
         factor,
@@ -609,10 +617,10 @@ fn duplicate_rows(enabled: bool, maximum: f64) -> Runtime {
     f.mechanics[1].enabled = enabled;
     u.mechanics[1].enabled = enabled;
     if !enabled {
-        let LocatedMechanic::Local(draft) = &mut u.mechanics[1].mechanic else {
+        let PlanColumn::Local { location, .. } = &mut u.mechanics[1].mechanic else {
             unreachable!()
         };
-        draft.location = Location::space();
+        *location = Some(Location::space());
     }
     let mut limit = definition();
     limit.terms.truncate(1); // 2 * cheap, with gear demand 1/s
@@ -644,7 +652,7 @@ fn a_disabled_alias_cannot_relabel_the_planet_or_recipe_in_a_solution() {
     let rows = snapshot.frame().enabled_by_id().unwrap();
     assert!(
         rows.get(&MechanicId(0))
-            .and_then(|m| m.components().recipe)
+            .and_then(|m| m.local().unwrap().recipe)
             .is_some_and(|r| r.id == "cheap")
     );
     let u = rt.solve(PROJECT, UNIVERSE).unwrap();
@@ -654,10 +662,7 @@ fn a_disabled_alias_cannot_relabel_the_planet_or_recipe_in_a_solution() {
     assert_eq!(mechanics.len(), 1);
     assert_eq!(mechanics[0].location, Some(Location::planet("nauvis")));
     close(u.report.budgets[0].value, 2.);
-    for target in [
-        AnalysisScope::Factory(FACTORY),
-        AnalysisScope::Universe(UNIVERSE),
-    ] {
+    for target in [FACTORY, UNIVERSE] {
         let snapshot = rt.analysis_snapshot(PROJECT, target).unwrap();
         let report = snapshot
             .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
@@ -698,10 +703,7 @@ fn repaired_aliases_have_the_same_solver_and_price_owners_on_both_entry_paths() 
         close(f.report.budgets[0].value, 2.);
         close(u.report.budgets[0].value, 2.);
         assert_eq!(remote.location, Some(Location::planet("nauvis")));
-        for (target, used) in [
-            (AnalysisScope::Factory(FACTORY), local.mechanic),
-            (AnalysisScope::Universe(UNIVERSE), remote.mechanic),
-        ] {
+        for (target, used) in [(FACTORY, local.mechanic), (UNIVERSE, remote.mechanic)] {
             let rows = before.scope(PROJECT, target).unwrap();
             assert_eq!(rows.row_id(0), Some(used));
             assert_ne!(rows.row_id(1).unwrap(), used);

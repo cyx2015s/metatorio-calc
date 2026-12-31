@@ -113,13 +113,7 @@ fn invalid_burner_choices_cannot_change_document_history_or_revision() {
                 .changed
         );
     }
-    let row = r
-        .state()
-        .read_scope(P, analysis::AnalysisScope::Factory(F))
-        .unwrap()
-        .row(0)
-        .local()
-        .unwrap();
+    let row = r.state().read_scope(P, F).unwrap().row(0).local().unwrap();
     let fields = vec![
         MechanicAction::Select(SelectionEdit::Recipe(row.recipe.unwrap().clone())),
         MechanicAction::Select(SelectionEdit::Machine(row.machine.unwrap().clone())),

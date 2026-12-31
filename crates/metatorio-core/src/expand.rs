@@ -17,6 +17,7 @@ use crate::prim_var::{ExpandedVariable, Expansion, Flow};
 use crate::quality::calc_quality_distribution;
 use crate::temp_flow::{ActivityFlow, Balance, FlowSink};
 pub use crate::temp_flow::{PhysicalFlows, PreviewFlows};
+mod ports;
 use crate::{NORMAL_QUALITY, Temperature};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore, SciencePack};
 use metatorio_data::types::{BoilerMode, Effect, EnergyAmount, EnergySource, Ingredient, Product};
@@ -25,6 +26,9 @@ use metatorio_data::{
     FusionGeneratorComponent, FusionReactorComponent, GeneratorComponent, ItemComponent,
     MinableProperties, MiningDrillComponent, PlantComponent, ReactorComponent, RecipeComponent,
     RocketSiloComponent, SolarPanelComponent, TileComponent,
+};
+pub use ports::{
+    AddressedFlows, AddressedPreview, expand_at, installation, physical_at, post, preview_at,
 };
 
 /// Batch expansion of frozen rows. No serialization or World lookup.
@@ -61,6 +65,9 @@ pub fn expand_one<C>(
     fields: MechanicComponents<'_>,
     ctx: &Context,
 ) -> Option<ExpandedVariable<C>> {
+    // This API exposes DualVar only. Never return an incomplete projection
+    // of an addressed activity to local-only consumers (e.g. pricing).
+    ports::unqualified(fields, ctx)?;
     let (balance, cost) = expand_row::<Balance>(fields, ctx)?;
     Some(ExpandedVariable {
         config,
@@ -496,6 +503,7 @@ pub fn preview_flows_components(
     fields: MechanicComponents<'_>,
     ctx: &Context,
 ) -> Option<PreviewFlows> {
+    ports::unqualified(fields, ctx)?;
     Some(expand_row(fields, ctx)?.0)
 }
 
@@ -510,6 +518,7 @@ pub fn physical_flows_components(
     fields: MechanicComponents<'_>,
     ctx: &Context,
 ) -> Option<PhysicalFlows> {
+    ports::unqualified(fields, ctx)?;
     Some(expand_row(fields, ctx)?.0)
 }
 

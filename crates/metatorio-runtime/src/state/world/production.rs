@@ -5,15 +5,6 @@ use metatorio_core::{IdWithQuality, mechanic::MechanicComponents};
 use read::{ReadContent, ReadRow};
 
 impl<'a> ReadRow<'a> {
-    pub(super) fn local_row(id: MechanicId, enabled: bool, fields: MechanicComponents<'a>) -> Self {
-        Self {
-            id,
-            enabled,
-            location: None,
-            content: ReadContent::Local(fields),
-        }
-    }
-
     /// Install on a fresh, keyed entity.
     pub(super) fn put(self, w: &mut World, entity: Entity) {
         w.insert(entity, Enabled(self.enabled));
@@ -258,13 +249,14 @@ impl Edit<'_> {
     pub(in crate::state) fn replace_mechanic(
         &mut self,
         project: ProjectId,
-        scope: AnalysisScope,
+        scope: FactoryId,
         replacement: crate::MechanicReplacement,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         let crate::MechanicReplacement {
             mechanic,
             with: new,
+            location,
         } = replacement;
         let changed =
             self.edit_production((project, scope, mechanic), |w, id, owner, previous| {
@@ -283,11 +275,19 @@ impl Edit<'_> {
                     _ => content,
                 };
                 if matches!(content, ReadContent::Cargo(..)) {
-                    let site = before
-                        .location
-                        .ok_or(RuntimeError::InvalidOperation("普通工厂不能添加轨道货运"))?;
+                    let site = location
+                        .as_ref()
+                        .or(before.location)
+                        .ok_or(RuntimeError::InvalidOperation("轨道货运必须指定地面地点"))?;
                     crate::validate::cargo_site(site)?;
                     crate::validate::validate_location(store, site)?;
+                    if let Some(site) = location {
+                        w.insert(id, site);
+                    }
+                } else if location.is_some() {
+                    return Err(RuntimeError::InvalidOperation(
+                        "替换本地机制时保留原地点，改动地点请使用 SetMechanicLocation",
+                    ));
                 }
                 // Local and cargo templates share Item, but the role can
                 // disappear entirely (e.g. orbital drop -> generator).
@@ -304,36 +304,89 @@ impl Edit<'_> {
                 }
                 content.install(w, id);
                 consistency::configure(w, id, owner, mechanic, new.fields, store)?;
-                Ok(before.content != read::row_reader(w)(id).content)
+                let after = read::row_reader(w)(id);
+                if let Some(store) = store
+                    && let ReadContent::Local(row) = after.content
+                    && row.process.is_none()
+                {
+                    mechanism::installation(store, w, owner, None, after.location)?;
+                }
+                if let ReadContent::Cargo(_, _, platform) = after.content {
+                    metatorio_core::OrbitalLink {
+                        ground: after.location.expect("validated cargo position"),
+                        platform,
+                    }
+                    .check()
+                    .map_err(RuntimeError::InvalidValue)?;
+                }
+                Ok(before.content != after.content || before.location != after.location)
             })?;
         Ok(Outcome::solve_if(changed, project, scope))
+    }
+
+    // An unresolved old process stays editable if its plugin is missing.
+    fn check_process_site(
+        &self,
+        store: &PrototypeStore,
+        owner: Entity,
+        id: Entity,
+        site: Option<&Location>,
+    ) -> Result<(), RuntimeError> {
+        let key = self
+            .ecs()
+            .get::<mechanism::Process>(id)
+            .map(mechanism::Process::value);
+        if key.is_none_or(|k| metatorio_core::Processes::active(store).by_key(k).is_some()) {
+            mechanism::installation(store, self.ecs(), owner, key, site)?;
+        }
+        Ok(())
     }
 
     pub(in crate::state) fn set_location(
         &mut self,
         key: row::Key,
-        location: Location,
+        location: Option<Location>,
+        store: Option<&PrototypeStore>,
     ) -> Result<bool, RuntimeError> {
         let (owner, index, id) = self.row_owner(key)?;
         if let Some(platform) = self.ecs().get::<mechanism::CargoPlatform>(id) {
             metatorio_core::OrbitalLink {
-                ground: &location,
+                ground: location
+                    .as_ref()
+                    .ok_or(RuntimeError::InvalidOperation("轨道货运必须指定地面地点"))?,
                 platform: &platform.0,
             }
             .check()
             .map_err(RuntimeError::InvalidValue)?;
         }
-        if self
-            .ecs()
-            .get::<Location>(id)
-            .ok_or(RuntimeError::InvalidOperation("该生产行没有独立地点"))?
-            == &location
-        {
+        if self.ecs().get::<Location>(id) == location.as_ref() {
             return Ok(false);
         }
-        self.world.w.insert(id, location);
+        if let Some(store) = store
+            && self.ecs().get::<Transport>(id).is_none()
+        {
+            self.check_process_site(store, owner, id, location.as_ref())?;
+        }
+        if let Some(location) = location {
+            self.world.w.insert(id, location);
+        } else {
+            self.world.w.remove::<Location>(id);
+        }
         self.row_changed(key, owner, index, id);
         Ok(true)
+    }
+
+    fn check_active_row(
+        &self,
+        store: &PrototypeStore,
+        owner: Entity,
+        id: Entity,
+    ) -> Result<(), RuntimeError> {
+        let row = read::row_reader(self.ecs())(id);
+        if row.local().is_some() {
+            self.check_process_site(store, owner, id, row.location)?;
+        }
+        crate::validate::check_profile_content(store, row)
     }
 
     pub(in crate::state) fn set_enabled(
@@ -347,10 +400,7 @@ impl Edit<'_> {
             return Ok(false);
         }
         if enabled && let Some(store) = store {
-            crate::validate::check_profile_content(
-                store,
-                read::ReadScope::at(&self.world, scope).row(index),
-            )?;
+            self.check_active_row(store, scope, e)?;
         }
         self.world.w.insert(e, Enabled(enabled));
         self.row_changed(key, scope, index, e);
@@ -366,13 +416,8 @@ impl Edit<'_> {
         if part::<Enabled>(self.ecs(), source).0
             && let Some(store) = store
         {
-            crate::validate::check_profile_content(
-                store,
-                read::ReadScope::at(&self.world, owner).row(index),
-            )?;
+            self.check_active_row(store, owner, source)?;
         }
-        // Ordinary clones follow the source. Located clones append.
-        let at = matches!(key.1, AnalysisScope::Factory(_)).then_some(index + 1);
         let next: MechanicId = self.allocate_id();
         let w = &mut self.world.w;
         let id = w
@@ -382,7 +427,7 @@ impl Edit<'_> {
             .unwrap();
         w.insert(id, next);
         w.insert(id, Changed(self.rev));
-        link::<MechanicId>(w, owner, id, at);
+        link::<MechanicId>(w, owner, id, Some(index + 1));
         quality::add_row(w, owner, id);
         self.rows_changed(owner, true);
         Ok(next)
@@ -391,7 +436,7 @@ impl Edit<'_> {
     pub(in crate::state) fn insert_mechanic(
         &mut self,
         p: ProjectId,
-        s: AnalysisScope,
+        s: FactoryId,
         location: Option<&Location>,
         new: crate::NewMechanic,
         store: Option<&PrototypeStore>,
@@ -444,7 +489,7 @@ impl Edit<'_> {
     pub(in crate::state) fn set_mechanic_order(
         &mut self,
         project: ProjectId,
-        scope: AnalysisScope,
+        scope: FactoryId,
         mechanics: Vec<MechanicId>,
     ) -> Result<bool, RuntimeError> {
         let owner = self.world.owner(project, Some(scope))?;
@@ -460,7 +505,7 @@ impl Edit<'_> {
     pub(in crate::state) fn filter_rows(
         &mut self,
         p: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
         apply: impl FnOnce(&mut Vec<(Entity, MechanicId)>),
     ) -> Result<(), RuntimeError> {
         let owner = self.world.owner(p, Some(target))?;

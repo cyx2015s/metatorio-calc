@@ -3,19 +3,19 @@
 //! signed physical units per second, independent of internal LP scaling.
 
 use crate::{
-    FactoryFrame, MechanicEntry, SolveResult, SolveStatus, UniverseFrame,
+    FactoryFrame, MechanicEntry, SolveResult, SolveStatus,
     flow::{FlowKey, Resource},
     solve::{
-        ProductionFrame, ResourceBalance, SolveDiagnostics, conversion, factory_source_prices,
-        inputs::append_expressions, unconstrained_flow,
+        ProductionFrame, ResourceBalance, SolveDiagnostics, conversion, inputs::append_expressions,
+        unconstrained_flow,
     },
 };
-use metatorio_core::{Accessibility, LocatedDualVar};
+use metatorio_core::Accessibility;
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::Delivery;
 use metatorio_solver::{AIndexMap, CompensatedSum};
 
-use metatorio_factorio_output::{BoundaryExchange, BoundaryPort, Settlement};
+use metatorio_factorio_output::{BoundaryPort, Settlement};
 
 /// The model assigns exactly one of these roles to a material balance.
 /// Unlike a purchase, an open input depends on the complete support.
@@ -88,23 +88,29 @@ impl<I, E, M, F: FlowKey> ProductionFrame<I, E, M, F> {
     /// Direct equations form the prefix in first-occurrence order. The
     /// remaining RHS entries are expression constants and private routing
     /// equations, neither of which sets a per-resource target.
-    pub(crate) fn boundary(&self, mut rhs: impl Iterator<Item = f64>) -> Boundary<'_, F> {
+    pub(crate) fn boundary(&self, rhs: impl Iterator<Item = f64>) -> Boundary<'_, F> {
+        Boundary::of(&self.requirements, self.strict_sink, rhs)
+    }
+}
+impl<'a, F: FlowKey> Boundary<'a, F> {
+    pub(crate) fn of(
+        order: &'a crate::solve::Requirements<F>,
+        strict_sink: bool,
+        mut rhs: impl Iterator<Item = f64>,
+    ) -> Self {
         let mut ports = AIndexMap::default();
-        for row in &self.targets {
+        for row in &order.targets {
             ports.entry(&row.flow).or_insert_with(|| Amounts {
                 direct_target: Some(rhs.next().expect("direct target RHS")),
                 ..Default::default()
             });
         }
-        for row in &self.target_expressions {
+        for row in &order.target_expressions {
             for term in row.active_terms() {
                 ports.entry(&term.flow).or_default();
             }
         }
-        Boundary {
-            ports,
-            strict_sink: self.strict_sink,
-        }
+        Boundary { ports, strict_sink }
     }
 }
 
@@ -166,37 +172,19 @@ impl<'a, K: FlowKey> Boundary<'a, K> {
 }
 
 impl FactoryFrame {
-    /// Settle the complete answer returned by the host for this factory.
-    /// The solver owns the catalogue of zero-load columns. This validates
-    /// the answer's internal consistency, not the provenance of arbitrary JSON.
-    pub fn settlement(
-        &self,
-        result: &SolveResult,
-        store: &PrototypeStore,
-    ) -> Result<Settlement, String> {
-        if result.scope != self.id.into() {
-            return Err("求解结果来自另一座工厂。".into());
-        }
-        let SolveStatus::Solved { flows, .. } = &result.status else {
-            return Err("工厂未求解成功。".into());
-        };
-        let prices = factory_source_prices(store, self).map_err(|e| e.to_string())?;
-        self.settle_flows(flows, &result.report, store, &prices)
-    }
-}
-
-impl UniverseFrame {
-    pub fn settlement(
+    /// Match the public receipts to the bound frame. Settlement is only
+    /// complete after physical replay supplies the scale of cancelling flows.
+    pub(crate) fn receipts(
         &self,
         result: &SolveResult,
         store: &PrototypeStore,
         accessibility: &Accessibility,
-    ) -> Result<Settlement<LocatedDualVar>, String> {
-        if result.scope != self.id.into() {
-            return Err("求解结果来自另一座宇宙工厂。".into());
+    ) -> Result<Settlement<Resource>, String> {
+        if result.scope != self.id {
+            return Err("求解结果来自另一座工厂。".into());
         }
         let SolveStatus::Solved { flows, .. } = &result.status else {
-            return Err("宇宙工厂未求解成功。".into());
+            return Err("工厂未求解成功。".into());
         };
         let prices = self
             .source_prices(
@@ -219,8 +207,7 @@ impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
         prices: &metatorio_solver::Sparse<F>,
     ) -> Result<Settlement<F>, String> {
         let port_key = |r: &crate::analysis::Resource| {
-            F::from_site(r.location.as_ref(), &r.flow)
-                .ok_or_else(|| format!("资源位置与工厂范围不符 {r:?}"))
+            F::from_port(r).ok_or_else(|| format!("资源位置与工厂范围不符 {r:?}"))
         };
         let mut expressions = Vec::new();
         append_expressions(&mut expressions, &self.target_expressions)
@@ -341,17 +328,6 @@ impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
                 .settle(actual + e.open_input)
                 .map_err(|e| e.to_string())?;
             e.surplus = receipt.surplus;
-            if !settled(receipt.residual, delivery.target, e) {
-                if let Some(order) = direct {
-                    return Err(format!(
-                        "直接目标 {key:?} 要求 {order}，净产出 {physical} 加外购 {} 减处置 {} 实得 {actual}。",
-                        e.purchase, e.disposal
-                    ));
-                }
-                return Err(format!(
-                    "工厂 {key:?} 尚有 {actual} 未配平，请核对外购与处置记录。"
-                ));
-            }
         }
         for (row, spec) in self.target_expressions.iter().zip(expressions) {
             let mut sum = CompensatedSum::default();
@@ -377,11 +353,37 @@ impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
     }
 }
 
-// Do not erase a small order or trade. Only a zero balance with no
-// transactions lacks a gross scale for estimating cancellation error.
-fn settled(residual: f64, expected: f64, e: &BoundaryExchange) -> bool {
+/// Check in physical units, after measuring throughput at this exact address.
+/// An order or trade has its own scale, even if it is tiny compared with
+/// activity on the same bus. Closed balances can cancel much larger rates.
+pub(crate) fn check_balance<F: FlowKey>(
+    key: &F,
+    port: &BoundaryPort,
+    gross: f64,
+) -> Result<(), String> {
+    if port.goal.is_none() && unconstrained_flow(key.flow()) {
+        return Ok(());
+    }
+    let e = &port.exchange;
+    let physical = port.solved.unwrap_or_default();
+    let actual = net(physical, e.purchase, e.disposal);
+    let expected = port.goal.unwrap_or_default();
+    let residual = (actual + e.open_input - expected) - e.surplus;
     let scale = expected.abs().max(e.purchase).max(e.disposal);
-    residual.abs() <= if scale == 0. { 1e-8 } else { 2e-7 * scale }
+    let tolerance = if scale == 0. {
+        // A solved circulation includes the numerical error of the LP
+        // basis, even when the final summation is compensated.
+        1e-10 * gross
+    } else {
+        2e-7 * scale
+    };
+    if residual.abs() <= tolerance {
+        return Ok(());
+    }
+    Err(format!(
+        "工厂 {key:?} 目标 {expected}，净产出 {physical} 加外购 {} 减处置 {} 实得 {actual}，未配平 {residual}（吞吐 {gross}）。",
+        e.purchase, e.disposal
+    ))
 }
 
 #[cfg(all(test, feature = "highs"))]
@@ -425,13 +427,13 @@ fn loose_inputs_keep_the_actual_model_boundary_after_serialization() {
     let snapshot = runtime
         .solve_snapshot_inputs(ProjectId(1), FactoryId(2))
         .unwrap();
-    let (point, _) = snapshot.solve_with_environment().unwrap();
+    let point = snapshot.solve().unwrap();
     assert!(snapshot.delivery(&point).is_ok());
     let point: crate::ScopedSolution =
         serde_json::from_value(serde_json::to_value(point).unwrap()).unwrap();
     assert!(snapshot.delivery(&point).is_err());
     let mut point = point.into_result();
-    let settle = |result: &SolveResult| snapshot.frame().settlement(result, &snapshot.store);
+    let settle = |result: &SolveResult| snapshot.settlement(result);
     let external = |key: DualVar| {
         point
             .report
@@ -444,9 +446,20 @@ fn loose_inputs_keep_the_actual_model_boundary_after_serialization() {
     assert_eq!(external(item("plate")), None);
     assert_eq!(external(item("wire")), Some((BoundaryRole::Order, 1.)));
     let boundary = settle(&point).unwrap();
-    assert_eq!(boundary.get(&item("ore")).unwrap().exchange.open_input, 1.);
     assert_eq!(
-        boundary.get(&item("plate")).unwrap().exchange.open_input,
+        boundary
+            .get(&item("ore").into())
+            .unwrap()
+            .exchange
+            .open_input,
+        1.
+    );
+    assert_eq!(
+        boundary
+            .get(&item("plate").into())
+            .unwrap()
+            .exchange
+            .open_input,
         0.
     );
     // Neither a missing declaration nor an extraneous one can be

@@ -66,6 +66,8 @@ fn payload(result: CallToolResult) -> Value {
 #[test]
 fn desktop_and_mcp_keep_the_exact_fluid_interval() {
     let index = CatalogIndex {
+        logistics_sites: Vec::new(),
+        dimensions: Vec::new(),
         context_id: "fixture".into(),
         qualities: vec!["normal".into()],
         names: Default::default(),
@@ -165,7 +167,7 @@ async fn poll(mcp: &MetatorioMcp, ids: &Value, limit: usize, offset: usize) -> V
     payload(
         mcp.get_planning_state(Parameters(
             serde_json::from_value(json!({
-                "project": ids["project"], "target": {"factory":ids["factory"]},
+                "project": ids["project"], "target":ids["factory"],
                 "limit": limit, "offset": offset
             }))
             .unwrap(),
@@ -226,12 +228,18 @@ fn assert_solved(mcp: &MetatorioMcp, ids: &Value, state: &Value) -> f64 {
         "auto_plan must enforce strict supply"
     );
     for mechanic in mechanics {
-        assert!(mechanic.location.is_none());
+        assert_eq!(
+            mechanic.location,
+            scope.factory_environment().default_location()
+        );
         assert!(mechanic.amount.is_finite() && mechanic.amount >= -1e-9);
         assert!(scope.index(mechanic.mechanic).is_some());
     }
     for flow in flows {
-        assert!(flow.resource.location.is_none());
+        assert_eq!(
+            flow.resource.location,
+            scope.factory_environment().default_location()
+        );
         assert!(flow.amount.is_finite());
     }
     let inputs = runtime.factory_task(project, factory).unwrap();
@@ -246,8 +254,7 @@ fn assert_solved(mcp: &MetatorioMcp, ids: &Value, state: &Value) -> f64 {
     let snapshot = inputs.resolve().unwrap();
     for point in [&result, &rechecked] {
         snapshot
-            .frame()
-            .settlement(point, &snapshot.store)
+            .settlement(point)
             .expect("solved balances and trades must fulfill the written orders");
     }
     let SolveStatus::Solved { cost: new_cost, .. } = rechecked.status else {
@@ -527,7 +534,7 @@ async fn dispatch_new_project_returns_its_empty_factory_and_replays_ids() {
     );
     assert_eq!(project.scopes().len(), 1);
     let (id, factory) = project.factories().next().unwrap();
-    assert_eq!(id.0, a["created"]["scopes"][0]["factory"].as_u64().unwrap());
+    assert_eq!(id.0, a["created"]["scopes"][0].as_u64().unwrap());
     assert!(factory.is_empty());
     assert_eq!(factory.target_count(), 0);
     assert_eq!(factory.external_input_count(), 0);
@@ -574,7 +581,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
         Parameters(
             serde_json::from_value(json!({
                 "request_id":"temperature-attempt",
-                "message":{"scope":"edit", "action":{"project":1,"target":{"factory":2},"action":{
+                "message":{"scope":"edit", "action":{"project":1,"target":2,"action":{
                     "mechanic":{"mechanic":3,"action":{"set-temperature":{"heat":value}}}
                 }}}
             }))
@@ -587,14 +594,16 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     let saved = payload(mcp.dispatch(args(500.01)).await.unwrap());
     assert_eq!(saved["changed"], true);
     let edited = read();
-    let saved_row =
-        serde_json::to_value(&edited.projects[0].factories().next().unwrap().mechanics[0]).unwrap();
-    assert_eq!(saved_row["mechanic"]["heat_temperature"], 500.01);
+    let saved_row = &serde_json::to_value(&edited.projects[0].scopes[0]).unwrap()["mechanics"][0];
+    assert_eq!(
+        saved_row["mechanic"]["activity"]["heat_temperature"],
+        500.01
+    );
     // File keys are independent of editor roles. Automatic temperatures are
     // editable slots even after undo, so they must survive as explicit nulls.
     let editor_delta = |base: u64, heat: Option<f64>| {
         json!({
-            "kind":"row", "project":1, "scope":{"factory":2}, "base":base, "index":0,
+            "kind":"row", "project":1, "scope":2, "base":base, "index":0,
             "entry":{"id":3,"enabled":true,"mechanic":{
                 "type":"boiler","machine":{"id":"heat-exchanger","quality":"normal"},
                 "fluid":"water","input":null,"output":null,"heat":heat,"fuel":null
@@ -611,7 +620,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
         &mcp.host,
         Some(base),
         serde_json::from_value(json!({
-            "scope":"edit","action":{"project":1,"target":{"factory":2},"action":{
+            "scope":"edit","action":{"project":1,"target":2,"action":{
                 "mechanic":{"mechanic":3,"action":{"set-temperature":{"heat":515.0}}}
             }}
         }))
@@ -705,7 +714,7 @@ async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
     crate::app::prepare_test_destination(&mcp.host, ProjectId(1), &path).await;
     let analyze = |id, budgets: Value| {
         Parameters(serde_json::from_value(json!({
-        "run_id":id,"point":0,"request":{"project":1,"scope":{"factory":2},"candidates":false,
+        "run_id":id,"point":0,"request":{"project":1,"scope":2,"candidates":false,
             "query":{"frontier":{"x":metric,"y":"cost","budget":12,"tolerance":1e-6,"budgets":budgets}}}
     })).unwrap())
     };
@@ -985,18 +994,18 @@ async fn auto_plan_draft_publishes_ordered_resources_and_project_defaults() {
     let factory = project.scope(ids.single_factory().unwrap().into()).unwrap();
     assert_eq!(project.scopes().len(), 1);
     assert_eq!(
-        factory.factory_environment().unwrap().planet.as_deref(),
+        factory.factory_environment().planet.as_deref(),
         Some("vulcanus")
     );
     assert_eq!(factory.target_count(), 2);
-    assert_eq!(factory.target(0), (None, &iron, 60.));
-    assert_eq!(factory.target(1), (None, &copper, 30.));
+    assert_eq!(factory.target(0), (&iron.clone().into(), 60.));
+    assert_eq!(factory.target(1), (&copper.clone().into(), 30.));
     assert_eq!(
         ids.targets,
         [factory.target_id(0).unwrap(), factory.target_id(1).unwrap()]
     );
     assert_eq!(factory.external_input_count(), 1);
-    assert_eq!(factory.external_input(0), (None, &iron, 1.));
+    assert_eq!(factory.external_input(0), (&iron.clone().into(), 1.));
     assert_eq!(ids.external_inputs, [factory.external_input_id(0).unwrap()]);
     assert_eq!(
         project.setting::<fields::MajorQuality>().unwrap(),
@@ -1279,7 +1288,7 @@ async fn fulgora_legendary_plant_auto_plan_scale_invariance() {
     assert!(unit > 0.);
     let project = ProjectId(ids["project"].as_u64().unwrap());
     let factory = FactoryId(ids["factory"].as_u64().unwrap());
-    let site = AnalysisScope::Factory(factory);
+    let site = factory;
     let runtime = &mcp.host.state().runtime;
     let target = runtime
         .lock()
@@ -1305,7 +1314,7 @@ async fn fulgora_legendary_plant_auto_plan_scale_invariance() {
         let scope = runtime.state().read_scope(project, site).unwrap();
         assert_eq!(scope.target_count(), 1);
         assert_eq!(scope.target_id(0), Some(target));
-        assert_eq!(scope.target(0).2, amount);
+        assert_eq!(scope.target(0).1, amount);
         runtime.edit_guard(project).unwrap()
     };
     spawn_auto_plan(mcp.host.clone(), site, guard);

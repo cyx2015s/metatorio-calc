@@ -42,12 +42,12 @@
       {/if}
       {#key current}
         <div class="entries">
-          {#each entries.slice(current * pageSize, (current + 1) * pageSize) as entry (balanceKey(entry.resource.flow, entry.resource.location))}
+          {#each entries.slice(current * pageSize, (current + 1) * pageSize) as entry (balanceKey(entry.resource))}
             {@const { flow, location } = entry.resource}
             {@const order = "role" in entry && entry.role === "order"}
             <div class="entry" class:transaction={"cost" in entry} class:target-result={order}>
               <div>
-                <FlowRef {flow} size={18} grow flowRate={entry.amount ?? undefined} rateBasis="solution" />
+                <FlowRef {flow} dimensions={entry.resource.dimensions} size={18} grow flowRate={entry.amount ?? undefined} rateBasis="solution" />
                 <strong>{order ? "实交 " : ""}{rate(flow, entry.amount)}</strong>
               </div>
               <div>

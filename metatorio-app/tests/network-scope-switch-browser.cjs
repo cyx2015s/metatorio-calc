@@ -12,16 +12,16 @@ withBrowser({ port: 5224 }, async (browser, url) => {
    doc.projects[0].settings.time_scale='seconds';
    window.__additions=[];
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
-    if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:args.target,project:args.project,revision:edits.revision,status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{}};
+    if (command === 'solve_scope' && args.target === doc.projects.find(p=>p.id===args.project)?.scopes[1]?.id) return {session:'browser',scope:args.target,project:args.project,revision:edits.revision,status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{}};
     if(command==='dispatch'&&args.message.action?.action){
      const {project:p,target,action:a}=args.message.action,project=doc.projects.find(pj=>pj.id===p);
      const created={};
-     if(args.message.scope==='project' && a['add-universe']) {
+     if(args.message.scope==='project' && a['add-factory']) {
       const id=next++;
-      const universe={id:{universe:id},name:a['add-universe'].name,mechanics:[],targets:[],external_inputs:[],target_expressions:[],strict_source:true,strict_sink:false};
-      project.scopes.push(universe);
-      created.scopes=[universe.id];
-      edits.publishChange(project,[universe]);
+      const other={id, discover_sites:false, settings:{planet:null,surface:null},name:a['add-factory'].name,mechanics:[],targets:[],external_inputs:[],target_expressions:[],strict_source:true,strict_sink:false};
+      project.scopes.push(other);
+      created.scopes=[other.id];
+      edits.publishChange(project,[other]);
      }
      else if(args.message.scope==='edit' && a['add-mechanic']?.mechanic?.kind==='item-fuel'){
       const factory=edits.findScope(project,target);
@@ -40,18 +40,18 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   });
   await page.goto(url);
   await waitFor(async()=>page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.ready}));
-  await page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.newProject('new project');await r.addUniverse('new universe');});
+  await page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.newProject('new project');await r.addFactory('new factory');});
   await page.getByRole('button',{name:'网络',exact:true}).click();
   await waitFor(async()=>await page.getByRole('region',{name:'机制网络视图'}).getAttribute('data-network-ready')==='true');
   await page.getByLabel('网络显示大小').selectOption('1.5');
   await page.getByLabel('能量与污染').check();
-  await page.getByLabel('搜索网络节点').fill('universe marker');
-  const select = kind => page.evaluate(async kind => {
+  await page.getByLabel('搜索网络节点').fill('other marker');
+  const select = index => page.evaluate(async index => {
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
     const {id:project, scopes} = runtime.selectedProject;
-    runtime.selectScope({project, target:scopes.find(({id}) => kind in id).id});
-  }, kind);
-  await select('factory');
+    runtime.selectScope({project, target:scopes[index].id});
+  }, index);
+  await select(0);
   await waitFor(async()=>await page.getByRole('region',{name:'机制网络视图'}).getAttribute('data-network-ready')==='true');
   assert.equal(await page.getByLabel('网络显示大小').inputValue(),'1');
   assert.equal(await page.getByLabel('搜索网络节点').inputValue(),'');
@@ -96,7 +96,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   });
   await page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.addTargetFlow({Item:{id:'iron-plate',quality:'normal'}},2);});
   await waitFor(async()=>await page.locator('.targets-panel .row-item').count()===1);
-  await page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.addExternalInputFlow('Electricity',3);});
+  await page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.addExternalInputFlow({flow:'Electricity',location:null},3);});
   await waitFor(async()=>await page.getByRole('region',{name:'外部输入',exact:true}).getByRole('spinbutton').count()===1);
   const targetAmount=page.locator('.targets-panel .row-item input').first();
   await targetAmount.fill('5');await targetAmount.press('Tab');
@@ -105,12 +105,12 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   await waitFor(async()=>page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.selectedScope.targets[0].amount===5&&r.selectedScope.external_inputs[0].penalty===7e-6}));
   assert.equal(await page.locator('.targets-panel .row-item input').first().inputValue(),'5');
   assert.equal(await page.getByRole('region',{name:'外部输入',exact:true}).getByRole('spinbutton').inputValue(),'7');
-  await select('universe');
+  await select(1);
   await waitFor(async()=>await page.getByRole('region',{name:'机制网络视图'}).getAttribute('data-network-ready')==='true');
   assert.equal(await page.getByLabel('网络显示大小').inputValue(),'1.5');
-  assert.equal(await page.getByLabel('搜索网络节点').inputValue(),'universe marker');
+  assert.equal(await page.getByLabel('搜索网络节点').inputValue(),'other marker');
   assert.equal(await page.getByLabel('能量与污染').isChecked(),true);
-  await select('factory');
+  await select(0);
   await waitFor(async()=>await page.getByRole('region',{name:'机制网络视图'}).getAttribute('data-network-ready')==='true');
   assert.equal(await page.getByLabel('网络显示大小').inputValue(),'0.75');
   assert.equal(await page.getByLabel('搜索网络节点').inputValue(),'ordinary marker');
@@ -120,5 +120,5 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   });
   await waitFor(async()=>canvas.evaluate(el=>el._cyreg.cy.nodes('[kind="mechanic"]').length===2));
   assert.deepEqual(errors,[]);
-  console.log('Network scope switch passed: immediate mechanism/target/external-input edits and independent view settings across repeated universe/factory switches.');
+  console.log('Network scope switch passed: immediate mechanism/target/external-input edits and independent view settings across repeated factory switches.');
 }).catch(error=>{console.error(error);process.exitCode=1;});

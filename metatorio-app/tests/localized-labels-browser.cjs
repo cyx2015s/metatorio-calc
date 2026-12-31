@@ -63,7 +63,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5199) }, async (browser, 
     assert.deepEqual(labels, {old: '稀有', updated: '刷新后的稀有', location: '星系边缘', wrongCategory: 'iron-plate', icon: '电力'});
     await waitFor(async () => (await page.locator('#quality-limit option[value="rare"]').textContent()) === '刷新后的稀有');
     await page.evaluate(() => window.__publishSolve({
-      revision: 0, project: 1, scope: {factory: 2}, report: {}, status: {status: 'not-solved', reason: 'infeasible',
+      revision: 0, project: 1, scope: 2, report: {}, status: {status: 'not-solved', reason: 'infeasible',
         description: '测试无解',
         no_provider: [{location:null, flow:{Item: {id: 'iron-plate', quality: 'rare'}}}],
         no_consumer: [{location:null, flow:{Fluid: {name: 'steam', temperature: [165, 500]}}}],

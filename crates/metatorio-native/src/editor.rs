@@ -5,7 +5,7 @@ use crate::{
     solution::{ResultView, number},
 };
 use egui::{Align, Button, Color32, Context, Key, Layout, RichText, ScrollArea, TextEdit};
-use metatorio_runtime::{analysis::AnalysisScope, solve::WorkspaceId, *};
+use metatorio_runtime::{solve::WorkspaceId, *};
 use std::ops::Range;
 
 mod catalog;
@@ -44,10 +44,7 @@ enum Panel {
 }
 
 fn scope_title(state: &View, scope: Scope) -> Option<String> {
-    let kind = match scope.target {
-        AnalysisScope::Factory(id) => format!("工厂 #{}", id.0),
-        AnalysisScope::Universe(id) => format!("宇宙工厂 #{}", id.0),
-    };
+    let kind = format!("工厂 #{}", scope.target.0);
     Some(format!(
         "{}   /   {}  ·  {kind}",
         state.document.project_name(scope.project)?,
@@ -74,6 +71,7 @@ pub struct Editor {
     results: Vec<ResultView>,
     pub(crate) preview: Option<Preview>,
     show_flows: bool,
+    orders: Option<(InputVersion, fields::routes::Sites)>,
     pub(crate) visible: Range<usize>,
     pub(crate) displayed: usize,
     scroll_to: Option<usize>,
@@ -95,6 +93,7 @@ impl Editor {
         self.search.clear();
         self.scroll_to = Some(0);
         self.show_flows = false;
+        self.orders = None;
     }
 
     pub fn current(&self) -> Option<Scope> {
@@ -322,14 +321,8 @@ impl Editor {
                             ui.add_enabled_ui(!blocked, |ui| {
                                 for (target, name) in scopes {
                                     let scope = Scope { project, target };
-                                    let label = match target {
-                                        AnalysisScope::Factory(_) => egui::WidgetText::from(name),
-                                        AnalysisScope::Universe(_) => {
-                                            format!("星际 · {name}").into()
-                                        }
-                                    };
                                     if ui
-                                        .selectable_label(self.scope == Some(scope), label)
+                                        .selectable_label(self.scope == Some(scope), name)
                                         .clicked()
                                     {
                                         self.select(scope);
@@ -645,16 +638,24 @@ impl Editor {
         let editable = !self.has_draft() && !self.submitting && self.panel.is_none();
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(5.);
-            let kind = if matches!(scope.target, AnalysisScope::Universe(_)) {
-                "宇宙工厂"
-            } else {
-                "工厂"
-            };
             ui.horizontal(|ui| {
                 ui.heading(rows.name());
-                ui.weak(format!("{kind} · {} 条机制", rows.len()));
+                ui.weak(format!("工厂 · {} 条机制", rows.len()));
             });
-            list::summary(ui, rows);
+            if let Some(action) = ui
+                .add_enabled_ui(editable, |ui| {
+                    ui.push_id((scope.project, scope.target), |ui| {
+                        list::summary(ui, rows, store, state.version, &mut self.orders)
+                    })
+                    .inner
+                })
+                .inner
+            {
+                intent = Some(Intent::Adjust {
+                    message: AppMessage::edit(scope.project, scope.target, action),
+                    base: guard.clone(),
+                });
+            }
             ui.add_space(5.);
             ui.horizontal(|ui| {
                 if ui.add_enabled(editable, Button::new("添加机制…")).clicked()

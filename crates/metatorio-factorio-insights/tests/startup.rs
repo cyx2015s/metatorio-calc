@@ -7,8 +7,8 @@ mod paired;
 mod rocket;
 
 use metatorio_core::{
-    DualVar, Fuel, ItemFuelMechanic, ItemLaunchMechanic, LaunchChoice, LocalActivity,
-    LocatedDualVar, Location, RecipeMechanic, dual_var::role as port,
+    DualVar, Fuel, ItemFuelMechanic, ItemLaunchMechanic, LaunchChoice, LocalActivity, Location,
+    RecipeMechanic, Resource, dual_var::role as port,
 };
 use metatorio_factorio_insights::startup;
 use metatorio_factorio_output::{FlowChannel, ResourceTransfer, Settlement, SolvedActivity};
@@ -50,7 +50,7 @@ fn two_launches(tokens: u32) -> Runtime {
     let (f, u) = paired::tables(&mut project);
     f.targets.push(FlowTarget {
         id: TargetId(18),
-        flow: item("heavy"),
+        flow: item("heavy").into(),
         amount: 1.,
     });
     u.targets.push(FlowTarget {
@@ -92,7 +92,7 @@ fn a_small_rocket_cannot_start_a_large_launch_that_returns_its_own_parts() {
     for (tokens, purchased, blocked) in [(5, 1., 0), (4, 0., 2)] {
         let rt = two_launches(tokens);
         let factory = rt.solve_snapshot_inputs(P, F).unwrap();
-        let universe = rt.universe_snapshot_inputs(P, U).unwrap();
+        let universe = rt.solve_snapshot_inputs(P, U).unwrap();
         let f = solve_snapshot(&factory).unwrap();
         let u = universe.solve().unwrap();
         let here = factory.delivery(&f).unwrap();
@@ -120,8 +120,9 @@ fn freight_can_start_with_purchased_lift_or_a_larger_physical_rocket() {
     let weight = DualVar::rocket_weight();
     let mut purchased = heavy();
     purchased
-        .universes_mut()
-        .next()
+        .scopes
+        .iter_mut()
+        .find(|s| s.id == U)
         .unwrap()
         .external_inputs
         .push(supply(21, at(HOME, weight.clone()), 0.01));
@@ -132,10 +133,10 @@ fn freight_can_start_with_purchased_lift_or_a_larger_physical_rocket() {
     // 2000 g batch launches locally and a quarter batch carries 500 g.
     for (p, cargo, active, grams) in [(purchased, "heavy", 1, 1500.), (physical, "light", 3, 0.)] {
         let rt = runtime(&catalog(true), p);
-        let universe = rt.universe_snapshot_inputs(P, U).unwrap();
+        let universe = rt.solve_snapshot_inputs(P, U).unwrap();
         let result = universe.solve().unwrap();
         let point = universe.delivery(&result).unwrap();
-        let landed = LocatedDualVar::new(Location::space(), item(cargo));
+        let landed = Resource::new(Location::space(), item(cargo));
         assert_eq!(point.settlement.get(&landed).unwrap().solved, Some(1.));
         let report = startup::inspect(&point.activities, &point.settlement);
         assert_eq!((report.active, report.blocked), (active, 0), "{cargo}");
@@ -255,7 +256,7 @@ fn purchased_carbon_cannot_bootstrap_the_other_burners_assigned_wood() {
         let (data, p) = two_burners(named, (item("brick"), 1.), 7.);
         let rt = paired::install(&data, p);
         let factory = rt.solve_snapshot_inputs(paired::P, paired::F).unwrap();
-        let universe = rt.universe_snapshot_inputs(paired::P, paired::U).unwrap();
+        let universe = rt.solve_snapshot_inputs(paired::P, paired::U).unwrap();
         let f = solve_snapshot(&factory).unwrap();
         let u = universe.solve().unwrap();
         let here = factory.delivery(&f).unwrap();
@@ -281,13 +282,13 @@ fn check_startup(
     u.strict_sink = true;
     let rt = paired::install(data, p);
     let factory = rt.solve_snapshot_inputs(paired::P, paired::F).unwrap();
-    let universe = rt.universe_snapshot_inputs(paired::P, paired::U).unwrap();
+    let universe = rt.solve_snapshot_inputs(paired::P, paired::U).unwrap();
     let f = solve_snapshot(&factory).unwrap();
     let u = universe.solve().unwrap();
     let here = factory.delivery(&f).unwrap();
     let there = universe.delivery(&u).unwrap();
     for port in [
-        here.settlement.get(&item(PRODUCT)),
+        here.settlement.get(&item(PRODUCT).into()),
         there.settlement.get(&at(HOME, item(PRODUCT))),
     ] {
         assert_eq!(port.unwrap().solved, Some(1.));
@@ -352,7 +353,7 @@ fn a_neutral_burn_and_an_energy_order_on_the_same_ports_keep_their_sources() {
         for transfers in check_startup(&data, p, 1., (3, blocked)) {
             let edges: Vec<_> = transfers
                 .iter()
-                .filter(|t| t.from.is::<port::ItemFuelSupply>() && t.to == demand)
+                .filter(|t| t.from.flow.is::<port::ItemFuelSupply>() && t.to.flow == demand)
                 .collect();
             assert_eq!(edges.len(), 2, "{transfers:?}");
             assert_eq!(edges[0].from, edges[1].from);

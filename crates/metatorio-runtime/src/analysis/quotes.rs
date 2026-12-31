@@ -5,13 +5,11 @@ use super::{
     metrics::MeasuredGrades, pricing,
 };
 use crate::{
-    MechanicEntry, MechanicId, Runtime, RuntimeError, UniverseMechanicEntry,
+    MechanicId, ProductionEntry, Runtime, RuntimeError,
     auto_plan::{Enumeration, RecipeIndex, RecipeValues},
     solve::{self, check_solve_cancelled},
 };
-use metatorio_core::{
-    Context, LocalActivity, LocalLocatedMechanic, LocatedMechanic, RecipeMechanic,
-};
+use metatorio_core::{LocalActivity, RecipeMechanic};
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, serde::Serialize)]
@@ -38,7 +36,7 @@ impl AnalysisSnapshot {
         self,
         progress: impl FnMut(usize, usize),
     ) -> Result<RecipeQuotes, RuntimeError> {
-        let rows = RecipeIndex::for_candidates(matches!(self, Self::Universe(_)));
+        let rows = RecipeIndex::for_candidates(true);
         let mut enumeration = Enumeration::for_prices(rows);
         let mut values = RecipeValues::default();
         let report = self.analyze_with(
@@ -72,7 +70,7 @@ impl AnalysisSnapshot {
             unreachable!()
         };
         prices.quotes = true;
-        let mut rows = RecipeIndex::new(matches!(self, Self::Universe(_)));
+        let mut rows = RecipeIndex::new(true);
         for row in std::mem::take(&mut prices.recipes) {
             rows.exclude(
                 row.location,
@@ -86,31 +84,15 @@ impl AnalysisSnapshot {
             );
         }
         let mut enumeration = Enumeration::Index(Box::new(rows));
-        match &self {
-            Self::Factory(s) => {
-                let game = s.game_state();
-                let ctx = Context::new(&s.store, &game);
-                let options = solve::factory_options(s, &game);
-                let set = solve::enumerate_factory_candidates(
-                    s,
-                    &ctx,
-                    &options,
-                    MeasuredGrades::saved(&s.frame().budgets),
-                    &mut enumeration,
-                    |_, _| {},
-                )?;
-                report.planning_notices.extend(set.coverage.notices());
-                report.planning_notices.extend(s.module_notices());
-            }
-            Self::Universe(s) => {
-                let (_, notices) = solve::enumerate_universe_rows(
-                    &s.universe_inputs(),
-                    MeasuredGrades::saved(&s.frame().budgets),
-                    &mut enumeration,
-                )?;
-                report.planning_notices.extend(notices);
-                report.planning_notices.extend(s.module_notices());
-            }
+        {
+            let inputs = self.universe_inputs();
+            let (_, notices) = solve::enumerate_universe_rows(
+                &inputs,
+                MeasuredGrades::saved(&inputs.parts().2.budgets),
+                &mut enumeration,
+            )?;
+            report.planning_notices.extend(notices);
+            report.planning_notices.extend(self.module_notices());
         }
         check_solve_cancelled()?;
         let Enumeration::Index(index) = enumeration else {
@@ -179,63 +161,32 @@ impl RecipeQuotes {
         // The immutable book has already validated targets, budgets and
         // sources when solving the base LP. Validate each new configuration
         // with the very same expansion as a solve, using its physical rank.
-        let total = match &self.snapshot {
-            AnalysisSnapshot::Factory(s) => {
-                let game = s.game_state();
-                let ctx = Context::new(&s.store, &game);
-                self.batches(
-                    recipe,
-                    offset,
-                    limit,
-                    |id, _, mechanic| MechanicEntry {
-                        id,
-                        mechanic,
-                        enabled: true,
-                    },
-                    |rows| {
-                        solve::visit_factory_columns(
-                            &ctx,
-                            &s.selected.settings.orbital_transport_costs,
-                            &rows,
-                            &Enumeration::Physical,
-                            |id, row, flow, cost| {
-                                values.append(&mut prices.recipes, id, row.candidate(), flow, cost)
-                            },
-                        )?;
-                        validate(prices)
-                    },
-                )?
-            }
-            AnalysisSnapshot::Universe(s) => {
-                let inputs = s.universe_inputs();
-                self.batches(
-                    recipe,
-                    offset,
-                    limit,
-                    |id, site, mechanic| UniverseMechanicEntry {
-                        id,
-                        enabled: true,
-                        mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                            location: site.expect("a universe family has a location").clone(),
-                            mechanic,
-                        }),
-                    },
-                    |rows| {
-                        // Preserve the duplicate-ID check that normally
-                        // accompanies the universe's LP-to-origin mapping.
-                        solve::inputs::enabled_by_id(&rows)?;
-                        crate::universe::visit_universe_columns(
-                            &inputs,
-                            &rows,
-                            &Enumeration::Physical,
-                            |id, row, flow, cost| {
-                                values.append(&mut prices.recipes, id, row.candidate(), flow, cost)
-                            },
-                        )?;
-                        validate(prices)
-                    },
-                )?
-            }
+        let total = {
+            let inputs = self.snapshot.universe_inputs();
+            self.batches(
+                recipe,
+                offset,
+                limit,
+                |id, site, mechanic| ProductionEntry {
+                    id,
+                    enabled: true,
+                    mechanic: super::PlanColumn::placed(mechanic, site.cloned()),
+                },
+                |rows| {
+                    // Preserve the duplicate-ID check that normally
+                    // accompanies the universe's LP-to-origin mapping.
+                    solve::inputs::enabled_by_id(&rows)?;
+                    crate::universe::visit_universe_columns(
+                        &inputs,
+                        &rows,
+                        &Enumeration::Physical,
+                        |id, row, flow, cost| {
+                            values.append(&mut prices.recipes, id, row.candidate(), flow, cost)
+                        },
+                    )?;
+                    validate(prices)
+                },
+            )?
         };
         check_solve_cancelled()?;
         if prices.recipes.len() != total.saturating_sub(offset).min(limit) {

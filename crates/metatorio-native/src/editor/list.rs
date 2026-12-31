@@ -1,63 +1,167 @@
-use super::{ACCENT, number};
+use super::{ACCENT, fields::routes::Sites, number};
 use crate::{
     project::{Row, RowText, Rows},
-    solution::{label, unit},
+    solution::{resource, unit},
 };
 use egui::{Color32, FontId, Response, Sense, Ui, Vec2, pos2, text::LayoutJob};
+use metatorio_core::{Processes, Resource, dimensions::Dimensions};
+use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::{ExternalInputAction, InputVersion, ScopeAction, TargetAction};
 
-/// Display the primary output(s) without materializing all objectives on
-/// every frame. Additional targets are still visible in the dropdown.
-pub(super) fn summary(ui: &mut Ui, rows: Rows<'_>) {
+/// Address selectors leave the material, quality, temperature and numeric value intact.
+fn coordinates(
+    ui: &mut Ui,
+    rows: Rows<'_>,
+    store: &PrototypeStore,
+    sites: &mut Sites,
+    key: &Resource,
+) -> Option<Resource> {
+    let values = Processes::active(store);
+    if !key.dimensions.is_empty() || values.dimensions().len() > 0 {
+        let picked = egui::ComboBox::from_id_salt("dimensions")
+            .width(74.)
+            .selected_text(format!("维度 {}", key.dimensions.iter().len()))
+            .show_ui(ui, |ui| {
+                ui.weak("再次选择可清除此维度");
+                // Keep retired values removable without offering them for new assignments.
+                for d in key
+                    .dimensions
+                    .iter()
+                    .filter(|d| !values.knows_dimension(d))
+                    .chain(values.dimensions())
+                {
+                    let active = key.dimensions.iter().any(|v| v == d);
+                    if ui
+                        .selectable_label(active, format!("{} = {}", d.axis, d.member))
+                        .clicked()
+                    {
+                        let keep = key.dimensions.iter().filter(|v| v.axis != d.axis);
+                        return Some(
+                            Dimensions::new(keep.chain((!active).then_some(d)).cloned())
+                                .expect("one validated member per axis"),
+                        );
+                    }
+                }
+                None
+            })
+            .inner
+            .flatten();
+        if let Some(dimensions) = picked {
+            return Some(Resource {
+                dimensions,
+                ..key.clone()
+            });
+        }
+    }
+    let location = sites.choose(ui, store, rows, key.location.as_ref(), None)?;
+    Some(Resource {
+        location,
+        ..key.clone()
+    })
+}
+
+pub(super) fn summary(
+    ui: &mut Ui,
+    rows: Rows<'_>,
+    store: Option<&PrototypeStore>,
+    version: InputVersion,
+    opened: &mut Option<(InputVersion, Sites)>,
+) -> Option<ScopeAction> {
     let count = rows.target_count();
     let external = rows.external_input_count();
-    let expressions = rows.expression_count();
     let budgets = rows.budgets().len();
-    let target = |i: usize| {
-        let (location, flow, amount) = rows.target(i);
-        let location = location.map_or_else(String::new, |at| format!("{at} · "));
-        format!(
-            "{location}{}  {} {}",
-            label(flow),
-            number(amount),
-            unit(flow)
-        )
+    let target = |(key, amount): (&Resource, f64)| {
+        format!("{}  {} {}", resource(key), number(amount), unit(&key.flow))
     };
     let title = match count {
         0 => "无单项流量目标".to_owned(),
-        1 => format!("目标   {}", target(0)),
-        _ => format!("目标   {}   等 {count} 项", target(0)),
+        1 => format!("目标   {}", target(rows.target(0))),
+        _ => format!("目标   {}   等 {count} 项", target(rows.target(0))),
     };
     ui.horizontal(|ui| {
-        let w = (ui.available_width() - 165.).max(135.);
-        egui::ComboBox::from_id_salt("targets")
-            .width(w)
-            .truncate()
-            .selected_text(title)
-            .show_ui(ui, |ui| {
-                ui.set_max_width(w);
-                ui.strong("目标流量");
-                egui::ScrollArea::vertical().max_height(200.).show_rows(
-                    ui,
-                    24.,
-                    count,
-                    |ui, range| {
-                        for i in range {
-                            let t = target(i);
-                            ui.add_sized([w, 24.], egui::Label::new(&t).truncate())
-                                .on_hover_text(t);
-                        }
-                    },
-                );
-                ui.separator();
-                ui.label(format!("目标表达式 {expressions}    预算 {budgets}"));
-                ui.label(format!(
-                    "严格供给 {}    严格消耗 {}",
-                    if rows.strict_source() { "开" } else { "关" },
-                    if rows.strict_sink() { "开" } else { "关" }
-                ));
-            });
+        if ui
+            .selectable_label(opened.is_some(), "订单与外供")
+            .clicked()
+        {
+            *opened = opened.is_none().then(|| (version, Sites::default()));
+        }
+        let w = (ui.available_width() - 155.).max(80.);
+        ui.add_sized([w, 24.], egui::Label::new(&title).truncate())
+            .on_hover_text(title);
         ui.weak(format!("外部输入 {external}    预算 {budgets}"));
     });
+    let (last, sites) = opened.as_mut()?;
+    if *last != version {
+        *last = version;
+        *sites = Sites::default();
+    }
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.weak(format!(
+            "目标表达式 {}    严格供给 {}    严格消耗 {}",
+            rows.expression_count(),
+            if rows.strict_source() { "开" } else { "关" },
+            if rows.strict_sink() { "开" } else { "关" }
+        ));
+        let mut discover = rows.discover_sites();
+        if ui.checkbox(&mut discover, "自动规划探索其他地点").changed() {
+            action = Some(ScopeAction::SetDiscoverSites(discover));
+        }
+    });
+    egui::ScrollArea::vertical()
+        .id_salt("orders")
+        .max_height(172.)
+        .show_rows(ui, 24., count + external, |ui, range| {
+            for i in range {
+                let (key, label) = if i < count {
+                    let item = rows.target(i);
+                    (item.0, format!("目标 · {}", target(item)))
+                } else {
+                    let (key, price) = rows.external_input(i - count);
+                    (
+                        key,
+                        format!("外供 · {}  单价 {}", resource(key), number(price)),
+                    )
+                };
+                ui.push_id(
+                    (
+                        version.workspace_id(),
+                        version.revision,
+                        version.accessibility_epoch,
+                        i,
+                    ),
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            let w = ui.available_width();
+                            let width = if store.is_some() {
+                                (w * 0.5).max(64.)
+                            } else {
+                                w
+                            };
+                            ui.add_sized([width, 24.], egui::Label::new(&label).truncate())
+                                .on_hover_text(label);
+                            let Some(store) = store else {
+                                return;
+                            };
+                            if let Some(resource) = coordinates(ui, rows, store, sites, key) {
+                                action = Some(if i < count {
+                                    ScopeAction::Target(TargetAction::SetFlow {
+                                        target: rows.target_id(i).unwrap(),
+                                        resource,
+                                    })
+                                } else {
+                                    ScopeAction::ExternalInput(ExternalInputAction::SetFlow {
+                                        input: rows.external_input_id(i - count).unwrap(),
+                                        resource,
+                                    })
+                                });
+                            }
+                        })
+                    },
+                );
+            }
+        });
+    action
 }
 
 /// Each line has its own ellipsis. Truncating a two-line button as one

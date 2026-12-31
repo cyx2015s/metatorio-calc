@@ -27,6 +27,11 @@ mod address {
     )]
     #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
     pub(super) enum Location {
+        Custom {
+            id: crate::ResourceId,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            site: Option<String>,
+        },
         Planet {
             name: String,
             #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,6 +60,15 @@ impl std::fmt::Debug for Location {
 }
 
 impl Location {
+    pub fn custom(id: crate::ResourceId) -> Self {
+        Self(Arc::new(address::Location::Custom { id, site: None }))
+    }
+    pub fn custom_id(&self) -> Option<&crate::ResourceId> {
+        match &*self.0 {
+            address::Location::Custom { id, .. } => Some(id),
+            _ => None,
+        }
+    }
     pub fn planet(name: impl Into<String>) -> Self {
         Self(Arc::new(address::Location::Planet {
             name: name.into(),
@@ -85,22 +99,24 @@ impl Location {
     }
 
     pub fn named(mut self, name: impl Into<String>) -> Self {
-        let (address::Location::Planet { site, .. } | address::Location::Space { site, .. }) =
-            Arc::make_mut(&mut self.0);
+        let (address::Location::Planet { site, .. }
+        | address::Location::Space { site, .. }
+        | address::Location::Custom { site, .. }) = Arc::make_mut(&mut self.0);
         *site = Some(name.into());
         self
     }
 
     pub fn site(&self) -> Option<&str> {
-        let (address::Location::Planet { site, .. } | address::Location::Space { site, .. }) =
-            &*self.0;
+        let (address::Location::Planet { site, .. }
+        | address::Location::Space { site, .. }
+        | address::Location::Custom { site, .. }) = &*self.0;
         site.as_deref()
     }
     pub fn is_space(&self) -> bool {
-        self.planet_name().is_none()
+        matches!(*self.0, address::Location::Space { .. })
     }
     pub fn is_specific(&self) -> bool {
-        self.site().is_some() || self.orbit_name().is_some()
+        self.site().is_some() || self.orbit_name().is_some() || self.custom_id().is_some()
     }
     pub fn is_shared_space(&self) -> bool {
         matches!(
@@ -148,6 +164,9 @@ impl Location {
         &self,
         store: &metatorio_data::store::PrototypeStore,
     ) -> crate::planet::NaturalSources {
+        if self.custom_id().is_some() {
+            return Default::default();
+        }
         let (body, surface) = self.environment();
         if let Some(body) = body {
             crate::planet::implicit_source_flows(store, body, surface)
@@ -161,6 +180,7 @@ impl std::fmt::Display for Location {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &*self.0 {
             address::Location::Planet { name, .. } => f.write_str(name)?,
+            address::Location::Custom { id, .. } => write!(f, "{id}")?,
             address::Location::Space {
                 orbit: Some(body), ..
             } => write!(f, "{body} (orbit)")?,

@@ -1,6 +1,6 @@
 use super::{CargoRoutes, PricingGroup, pricing::pricing_group_io};
 use crate::flow::FlowKey as Key;
-use metatorio_core::{Context, DualVar, LocatedDualVar};
+use metatorio_core::{Context, DualVar, Resource};
 use metatorio_production::{BalanceModel, FailureReason};
 use metatorio_solver::{AIndexSet, Error, IndexKey, Sparse};
 
@@ -165,12 +165,12 @@ impl<I: Key> Gaps<I> {
     }
 }
 
-impl Gaps<LocatedDualVar> {
+impl Gaps<Resource> {
     pub(super) fn exclude_routes(
         &mut self,
         routes: &CargoRoutes,
-        prices: &Sparse<LocatedDualVar>,
-    ) -> Result<(), Failure<LocatedDualVar>> {
+        prices: &Sparse<Resource>,
+    ) -> Result<(), Failure<Resource>> {
         for (key, &price) in prices {
             let gaps = if price > 0. {
                 &mut self.providers

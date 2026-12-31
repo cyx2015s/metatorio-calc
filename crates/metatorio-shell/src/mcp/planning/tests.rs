@@ -2,7 +2,7 @@
 //! The reference serializes every row before trimming.
 use super::*;
 use metatorio_runtime::{
-    AppDocument, FactoryDocument, FactoryId, ProjectDocument, RuntimeState, StoredScope,
+    AppDocument, FactoryDocument, FactoryId, ProjectDocument, RuntimeState,
     analysis::{Budget, Indicator},
 };
 
@@ -43,12 +43,12 @@ fn example(n: usize) -> RuntimeState {
         penalty: None,
     };
     factory.budgets.push(budget.clone());
-    project.universes_mut().next().unwrap().budgets.push(budget);
+    project.factories_mut().nth(1).unwrap().budgets.push(budget);
     RuntimeState::new(doc).unwrap()
 }
 
 #[test]
-fn indexes_count_both_kinds_and_leave_target_rows_to_the_selected_scope() {
+fn indexes_count_both_tables_and_leave_target_rows_to_the_selected_scope() {
     let mut doc = example(5).read_snapshot().export_document();
     let project = &mut doc.projects[0];
     let factory = project.factories_mut().next().unwrap();
@@ -58,9 +58,7 @@ fn indexes_count_both_kinds_and_leave_target_rows_to_the_selected_scope() {
         extra.amount = (i + 2) as f64;
         factory.targets.push(extra.clone());
     }
-    // The two scopes share a numeric ID. Their ordering and content differ.
-    let universe = project.universes_mut().next().unwrap();
-    universe.id.0 = 2;
+    let universe = project.factories_mut().nth(1).unwrap();
     universe.strict_source = true;
     universe.target_expressions = serde_json::from_value(json!([{
         "id":30, "constant":7.0, "terms":[
@@ -75,7 +73,7 @@ fn indexes_count_both_kinds_and_leave_target_rows_to_the_selected_scope() {
     };
     project.scopes.push(
         FactoryDocument {
-            id: FactoryId(3),
+            id: FactoryId(4),
             ..Default::default()
         }
         .into(),
@@ -117,11 +115,11 @@ fn indexes_count_both_kinds_and_leave_target_rows_to_the_selected_scope() {
         index["scopes"][0].clone()
     };
     let [f, u, tail] = [0, 1, 2].map(page);
-    assert_eq!(f["id"], json!({"factory":2}));
-    assert_eq!(u["id"], json!({"universe":2}));
-    assert_eq!(tail["id"], json!({"factory":3}));
+    assert_eq!(f["id"], json!(2));
+    assert_eq!(u["id"], json!(3));
+    assert_eq!(tail["id"], json!(4));
     assert_eq!(tail["targets"], 0);
-    assert!(f.get("planet").is_some() && u.get("planet").is_none());
+    assert_eq!(f.get("planet"), u.get("planet"));
     assert_eq!(f["strict_sink"], true);
     assert_eq!(u["strict_source"], true);
     assert_eq!(f["mechanics"], 5);
@@ -137,7 +135,7 @@ fn indexes_count_both_kinds_and_leave_target_rows_to_the_selected_scope() {
         assert_eq!(rows["targets"].as_array().unwrap().len(), 1);
         let row = &rows["targets"][0];
         assert_eq!(row["flow"], "Electricity");
-        if target == AnalysisScope::Factory(FactoryId(2)) {
+        if target == FactoryId(2) {
             assert!(row.get("location").is_none());
             let end = Page {
                 offset: 2_048,
@@ -167,11 +165,7 @@ fn settings_windows_keep_defaults_effective_and_local_collections_distinct() {
         {"id":"first","quality":"normal"}, {"id":"second","quality":"rare"}
     ]))
     .unwrap();
-    let [
-        StoredScope::Factory(factory),
-        StoredScope::Universe(universe),
-    ] = project.scopes.as_mut_slice()
-    else {
+    let [factory, universe] = project.scopes.as_mut_slice() else {
         panic!("expected local and orbital tables")
     };
     factory.overrides = serde_json::from_value(json!([
@@ -196,7 +190,7 @@ fn settings_windows_keep_defaults_effective_and_local_collections_distinct() {
     };
     let mut report = PageReport::default();
     let index = project_index(&view, id, page, &mut report).unwrap();
-    assert_eq!(index["scopes"][0]["id"], json!({"universe":3}));
+    assert_eq!(index["scopes"][0]["id"], json!(3));
     assert_eq!(
         index["settings"]["infinite_levels"],
         json!([{"tech":"m2","level":0}])
@@ -216,10 +210,7 @@ fn settings_windows_keep_defaults_effective_and_local_collections_distinct() {
         assert_eq!(report.totals[path], total);
         assert!(report.truncated.iter().any(|p| p == path));
     }
-    for target in [
-        AnalysisScope::Factory(FactoryId(2)),
-        AnalysisScope::Universe(metatorio_runtime::UniverseId(3)),
-    ] {
+    for target in [FactoryId(2), metatorio_runtime::FactoryId(3)] {
         let scope = view.scope(id, target).unwrap();
         let mut report = PageReport::default();
         let settings = view.resolved_settings(id, Some(target)).unwrap();

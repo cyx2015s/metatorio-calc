@@ -13,7 +13,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5371)}, async (browser, ur
     const p = window.__layoutDocument.projects[0], f = p.scopes[0];
     const location = {kind: 'planet', name: 'nauvis'}, air = {Pollution: {name: 'pollution'}};
     f.mechanics[1].mechanic = {type: 'item-fuel', item: {id: 'coal', quality: 'normal'}};
-    p.scopes.push({id: {universe: f.id.factory}, name: '燃料复核', strict_source: f.strict_source, strict_sink: f.strict_sink,
+    p.scopes.push({id: 12, discover_sites:true, settings:{planet:null,surface:null}, name: '燃料复核', strict_source: f.strict_source, strict_sink: f.strict_sink,
       targets: [], external_inputs: [], target_expressions: [], mechanics: f.mechanics.map(row => ({
       ...row, location,
     }))});
@@ -36,12 +36,12 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5371)}, async (browser, ur
         }});
         return 901;
       }
-      if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:args.target,
+      if (command === 'solve_scope' && args.target === 12) return {session:'browser',scope:args.target,
         project: p.id, revision: 0, status: {status: 'solved', cost: 9,
           mechanics: [{...mix(1, 0.5), location}], flows: [{resource: {flow: air, location}, amount: 0.7}]},
       };
-      if (command === 'mechanic_preview_batch' && 'universe' in args.request.scope) {
-        return args.rows.map(([, id]) => ({id, flows: id === 1 ? [[location, air, 0.2]] : []}));
+      if (command === 'mechanic_preview_batch' && args.request.scope === 12) {
+        return args.rows.map(([, id]) => ({id, flows: id === 1 ? [[{location,flow:air},0.2]] : []}));
       }
       return invoke(command, args);
     };
@@ -71,7 +71,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5371)}, async (browser, ur
   await cardRate('+24/min');
   await page.evaluate(async () => {
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-    await runtime.selectScope({project:1,target:{universe:2}});
+    await runtime.selectScope({project:1,target:12});
   });
   await cardRate('+42/min');
   assert.deepEqual(errors, []);

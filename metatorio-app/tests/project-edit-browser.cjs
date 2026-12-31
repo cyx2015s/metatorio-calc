@@ -9,8 +9,8 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   await seed(page, 160);
   await page.addInitScript(() => {
     const doc = window.__layoutDocument, p = doc.projects[0];
-    p.scopes.push({ ...structuredClone(p.scopes[0]), id: {factory: 3}, name: 'empty', mechanics: [] });
-    p.scopes.push({ id: {universe: 9}, name: 'universe', mechanics: [], targets: [], external_inputs: [], target_expressions: [], strict_source: true, strict_sink: false });
+    p.scopes.push({ ...structuredClone(p.scopes[0]), id: 3, name: 'empty', mechanics: [] });
+    p.scopes.push({ id: 9, discover_sites:true, settings:{planet:null,surface:null}, name: 'universe', mechanics: [], targets: [], external_inputs: [], target_expressions: [], strict_source: true, strict_sink: false });
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__sourceCalls = [];
     window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
@@ -122,7 +122,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
     pending[1].resolve([{location:null, flow:ore('iron-ore')}]);
     await paint();
     const active = state();
-    const added = await r.addExternalInputFlow(ore('iron-ore'), 0);
+    const added = await r.addExternalInputFlow({flow:ore('iron-ore'),location:null}, 0);
     await paint();
     const priced = state();
     await r.removeExternalInput(added.created.external_inputs[0]);
@@ -131,7 +131,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
 
     // An old failure must not end the new read or suppress a successful
     // empty result. A display-only refresh must keep that empty result.
-    await r.selectScope({project:1,target:{universe:9}});
+    await r.selectScope({project:1,target:9});
     await paint();
     await r.setValue({field:'mining_productivity',value:1});
     await paint();
@@ -154,7 +154,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   assert.deepEqual(sources.empty, [4,false,false,[]]);
   const base = sources.requests[0].revision;
   assert.deepEqual(sources.requests, [0,2,4,5].map((offset, i) => ({
-    session:'browser', project:1, scope:i < 2 ? {factory:2} : {universe:9},
+    session:'browser', project:1, scope:i < 2 ? 2 : 9,
     revision:base+offset, context_generation:null,
   })));
   assert.deepEqual(errors, []);

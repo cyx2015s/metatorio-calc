@@ -144,10 +144,11 @@ fn ranged_catalyst_gross_ports_net_column_and_pricing_match_hand_calculation() {
         }
         let costs = OrbitalTransportCosts::default();
         let duals = [(extract, 1.)].into_iter().collect();
+        let bids = unmetered(&duals);
         let prices = Prices::new(
             &ctx,
             &costs,
-            &duals,
+            &bids,
             crate::column_gen::limits::Objective::uncapped(true),
         );
         let mut quotes = vec![];
@@ -223,10 +224,11 @@ fn cancellations_must_not_hide_the_only_improving_column() {
         .into_iter()
         .collect();
         for phase_one in [false, true] {
+            let bids = unmetered(&duals);
             let prices = Prices::new(
                 &ctx,
                 &costs,
-                &duals,
+                &bids,
                 crate::column_gen::limits::Objective::uncapped(phase_one),
             );
             let expected = if phase_one { -2. } else { -1. };
@@ -255,10 +257,11 @@ fn cancellations_must_not_hide_the_only_improving_column() {
     let credit = -2048. * big;
     for (price, expected) in [(-0.75, -0.5), (-0.25, 0.5)] {
         let duals = [(a.clone(), big), (b.clone(), price)].into_iter().collect();
+        let bids = unmetered(&duals);
         let prices = Prices::new(
             &ctx,
             &costs,
-            &duals,
+            &bids,
             crate::column_gen::limits::Objective::uncapped(false),
         );
         let mut quotes = vec![];
@@ -443,10 +446,11 @@ fn a_downgraded_output_can_be_the_only_priced_provider() {
     let upper = DualVar::item(IdWithQuality::new("plate", "epic"));
     let costs = OrbitalTransportCosts::default();
     let duals = [(target.clone(), 1000.)].into_iter().collect();
+    let bids = unmetered(&duals);
     let prices = Prices::new(
         &ctx,
         &costs,
-        &duals,
+        &bids,
         crate::column_gen::limits::Objective::uncapped(true),
     );
     let mut quoted = vec![None; group.added.len()];
@@ -522,10 +526,11 @@ fn fuels_share_module_templates_but_never_column_identity_or_prices() {
         let duals = [(spent.clone(), 13.), (mist.clone(), 4.), (fuel, -1.)]
             .into_iter()
             .collect();
+        let bids = unmetered(&duals);
         let prices = Prices::new(
             &ctx,
             &costs,
-            &duals,
+            &bids,
             crate::column_gen::limits::Objective::uncapped(true),
         );
         let mut empty = None;
@@ -629,11 +634,12 @@ fn worker_observes_cancellation_and_no_partial_scan_is_accepted() {
     let costs = OrbitalTransportCosts::default();
     let duals = [(item_var("plate"), 1e6)].into_iter().collect();
     let token = control::CancellationToken::default();
+    let bids = unmetered(&duals);
     let prices = token.scope(|| {
         Prices::new(
             &ctx,
             &costs,
-            &duals,
+            &bids,
             crate::column_gen::limits::Objective::uncapped(false),
         )
     });
@@ -739,7 +745,8 @@ fn reduced_costs_match_direct_matrix_products_in_both_phases() {
                     let mut quotes = vec![None; vars.len()];
                     let mut objective = Objective::uncapped(phase_one);
                     objective.factor += shadow;
-                    let prices = Prices::new(&ctx, &costs, &duals, objective);
+                    let bids = unmetered(&duals);
+                    let prices = Prices::new(&ctx, &costs, &bids, objective);
                     scan_prices(group, &prices, adjustment, |i, rc, _, _| {
                         assert!(quotes[i].replace(rc).is_none());
                         if group.scalable_recipe().is_some() {

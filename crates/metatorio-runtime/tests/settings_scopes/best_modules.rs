@@ -1,14 +1,14 @@
 //! Simulate the gap between a host's lock sections without sleeps.
 use super::*;
 
-fn best(target: Option<Scope>) -> AppMessage {
+fn best(target: Option<FactoryId>) -> AppMessage {
     let action = SettingAction::Planning(PlanningAction::UseBestModules {
         quality: "rare".into(),
     });
     message(target, action)
 }
 
-fn task(r: &Runtime, target: Option<Scope>) -> solve::BestModulesTask {
+fn task(r: &Runtime, target: Option<FactoryId>) -> solve::BestModulesTask {
     r.best_modules_task(&best(target)).unwrap().unwrap()
 }
 

@@ -2,6 +2,7 @@
 //! without requiring a legacy configuration to be repaired in one step.
 use super::*;
 use ModuleAction::*;
+use metatorio_runtime::FactoryId;
 use metatorio_runtime::SelectionEdit;
 
 fn slot(index: usize, name: Option<&str>) -> ModuleAction {
@@ -280,7 +281,7 @@ fn stale_zero_count_cannot_bypass_the_tower_when_reactivated() {
 #[test]
 fn planning_names_and_scalar_templates_use_typed_prototypes() {
     let mut r = runtime();
-    for target in [None, Some(analysis::AnalysisScope::Universe(UniverseId(4)))] {
+    for target in [None, Some(FactoryId(4))] {
         let plan = |action| AppMessage::Settings {
             project: ProjectId(1),
             target,

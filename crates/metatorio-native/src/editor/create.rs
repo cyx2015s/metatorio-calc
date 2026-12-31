@@ -10,10 +10,9 @@ use super::{
 use crate::project::{Content, RowText, Rows};
 use egui::{Button, Context, Label, ScrollArea, Ui};
 use metatorio_core::{Location, Processes};
-use metatorio_data::store::{PrototypeGroup as Group, PrototypeStore};
+use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppMessage, EditGuard, MechanicAction, MechanicId, NewMechanic,
-    analysis::AnalysisScope,
     editor::{Form, PrototypeRole, form, forms},
 };
 
@@ -62,12 +61,6 @@ impl Panel {
             let kind = form(row.content.activity_kind()).map_or("机制", |f| f.label);
             title = format!("#{} · {kind} · {}  /  {title}", id.0, row.title());
             row.location.cloned()
-        } else if matches!(scope.target, AnalysisScope::Universe(_)) {
-            let planet = state.context_store(scope.project).and_then(|s| {
-                s.get(Group::Planet, "nauvis")
-                    .or_else(|| s.group(Group::Planet).next())
-            });
-            Some(planet.map_or(Location::space(), |p| Location::planet(p.name.clone())))
         } else {
             None
         };
@@ -167,20 +160,21 @@ impl Panel {
                     if let Some(at) = &self.location {
                         ui.strong(format!("固定地点 · {at}"));
                     }
-                } else if let Some(at) = &mut self.location {
-                    if let Some(store) = store {
-                        if let Some(chosen) = self.sites.choose(ui, store, rows, at, platform) {
-                            *at = chosen;
-                        }
-                    } else {
-                        ui.weak("没有可用的行星目录，只能在太空添加空白机制。");
-                    }
+                } else if let Some(store) = store
+                    && let Some(chosen) =
+                        self.sites
+                            .choose(ui, store, rows, self.location.as_ref(), platform)
+                {
+                    self.location = chosen;
+                    self.error = None;
                 }
                 if let (Some(store), Some(at), Some(platform)) = (store, &self.location, platform) {
                     if self.review.is_some() {
                         ui.strong(format!("货运平台 · {platform}"));
-                    } else if let Some(chosen) =
-                        self.sites.choose(ui, store, rows, platform, Some(at))
+                    } else if let Some(chosen) = self
+                        .sites
+                        .choose(ui, store, rows, Some(platform), Some(at))
+                        .flatten()
                     {
                         self.platform = Some(chosen);
                     }
@@ -346,7 +340,9 @@ fn menu(
             .iter()
             .filter(|f| {
                 f.group == first.group
-                    && (!f.cargo || location.is_some_and(|at| !replacing || !at.is_space()))
+                    && (!f.cargo
+                        || !replacing
+                        || location.is_some_and(|at| at.planet_name().is_some()))
                     && (store.is_some() || f.required_selection.is_none())
                     && (has_modes || f.required_selection != Some(PrototypeRole::Process))
             })
@@ -359,7 +355,7 @@ fn menu(
         }
         ui.horizontal_wrapped(|ui| {
             for form in group {
-                let allowed = !form.cargo || location.as_ref().is_some_and(|l| !l.is_space());
+                let allowed = !form.cargo || location.is_some_and(|l| l.planet_name().is_some());
                 if ui
                     .add_enabled(allowed, Button::new(form.label))
                     .on_disabled_hover_text("轨道货运需要选择行星地点。")

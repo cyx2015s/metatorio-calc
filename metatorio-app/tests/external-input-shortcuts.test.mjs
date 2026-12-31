@@ -1,20 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scopeResource } from '../src/lib/runtime/scope.ts';
+import { resourceOf } from '../src/lib/flow-key.ts';
 import { createExternalInputShortcuts, DISABLED_RESOURCE_PENALTY, displayedCost, internalCost } from '../src/lib/external-input-shortcuts.ts';
 import { sourceKey } from '../src/lib/flow-key.ts';
 
 const free = [{flow: 'Electricity', penalty: 0}, {flow: 'Heat', penalty: 0}];
 const freePrices = location => free.map(({flow, penalty}) => ({resource:{flow, location}, penalty}));
 
-function harness(inputs = [], kind = 'factory') {
+function harness(inputs = []) {
   const factory = {external_inputs: inputs}, calls = [];
-  const scope = {project: 1, target: {[kind]: 2}};
+  const scope = {project: 1, target: 2};
   const host = {
-    getFactory: ({project, target}) => project === 1 && target[kind] === 2 ? factory : null,
+    getFactory: ({project, target}) => project === 1 && target === 2 ? factory : null,
     async send(message, expected) {
       assert.equal(message.scope, 'edit');
-      assert.deepEqual(message.action.target, {[kind]: 2});
+      assert.deepEqual(message.action.target, 2);
       assert.equal(message.action.project, 1);
       const {prices} = message.action.action['external-input']['set-prices'];
       calls.push({prices, expected});
@@ -42,20 +42,20 @@ test('prices use heat grades, fuel category sets and burnt slots', async () => {
   await h.commands.addFreeEnergy();
   assert.equal(h.commands.hasFreeEnergy(), true);
   assert.deepEqual(h.calls, []);
-  const fuel = (category, has_burnt_result = true) => sourceKey({ItemFuel: {category, has_burnt_result}});
+  const fuel = (category, has_burnt_result = true) => sourceKey({flow:{ItemFuel: {category, has_burnt_result}}});
   assert.equal(fuel(['a', 'b']), fuel(['b', 'a', 'b']));
   assert.notEqual(fuel(['a']), fuel(['b', 'a']));
   assert.notEqual(fuel(['a', 'b']), fuel(['a', 'b'], false));
 });
 
-test('a universe price change is atomic, guarded and bound to exactly one location', async () => {
+test('a fixed-site price change is atomic, guarded and bound to exactly one location', async () => {
   const location = {kind: 'planet', name: 'nauvis'}, elsewhere = {kind: 'space'};
-  const h = harness(free.map((input, id) => ({...input, location: elsewhere, id})), 'universe');
+  const h = harness(free.map((input, id) => ({...input, location: elsewhere, id})));
   const {commands} = h;
   const guard = {project: 1, revision: 9, session: 'test', context_generation: 1};
   assert.equal(commands.hasFreeEnergy(elsewhere), true);
   assert.equal(commands.hasFreeEnergy(location), false);
-  await assert.rejects(commands.addFreeEnergy(), /地点/);
+  assert.equal(commands.hasFreeEnergy(), false);
   await commands.addFreeEnergy(location, guard);
   assert.deepEqual(h.calls, [{prices: freePrices(location), expected: guard}]);
 });
@@ -79,9 +79,9 @@ test('resource suppression uses a finite internal cost and exact quality/tempera
     {id: 4, flow: water([15, 15]), penalty: DISABLED_RESOURCE_PENALTY},
   ]);
   const flow = {Item: {id: 'ice', quality: 'normal'}};
-  await h.commands.setCost(flow, DISABLED_RESOURCE_PENALTY);
-  await h.commands.setCost(water([15, 15]), DISABLED_RESOURCE_PENALTY);
-  await h.commands.setCost(water([15, 100]), DISABLED_RESOURCE_PENALTY);
+  await h.commands.setCost({flow:flow,location:null}, DISABLED_RESOURCE_PENALTY);
+  await h.commands.setCost({flow:water([15, 15]),location:null}, DISABLED_RESOURCE_PENALTY);
+  await h.commands.setCost({flow:water([15, 100]),location:null}, DISABLED_RESOURCE_PENALTY);
   assert.deepEqual(h.calls.flatMap(c => c.prices), [flow, water([15, 100])].map(flow =>
     ({resource:{flow, location:null}, penalty:1e12})));
 });
@@ -89,10 +89,10 @@ test('resource suppression uses a finite internal cost and exact quality/tempera
 test('shortcuts keep the original scope across asynchronous UI selection changes', async () => {
   const {commands, scope, host, calls} = harness();
   const send = host.send;
-  host.send = async message => { await send(message); scope.target.factory = 999; };
+  host.send = async message => { await send(message); scope.target = 999; };
   await commands.addFreeEnergy();
-  assert.equal(scope.target.factory, 999);
-  await commands.setCost('Electricity', 5);
+  assert.equal(scope.target, 999);
+  await commands.setCost({flow:'Electricity',location:null}, 5);
   assert.deepEqual(calls.at(-1).prices, [{resource:{flow:'Electricity', location:null}, penalty:5}]);
 });
 
@@ -104,12 +104,15 @@ test('failed dispatch or removed factory stops further writes', async () => {
   await assert.rejects(h.commands.addFreeEnergy(), /不存在/);
 });
 
-test('resources require a location exactly in a universe, even when both owners share an ID', () => {
-  const factory = {project:4, target:{factory:9}}, universe = {project:4, target:{universe:9}};
+test('editing an inherited price keeps the address and dimensions while matching the current physical stock', async () => {
   const planet = {kind:'planet', name:'vulcanus'};
-  const fluid = {Fluid:{name:'water', temperature:[15,100]}};
-  assert.deepEqual(scopeResource(factory, fluid), {flow:fluid, location:null});
-  assert.deepEqual(scopeResource(universe, fluid, planet), {flow:fluid, location:planet});
-  assert.throws(() => scopeResource(universe, 'Heat'), /地点/);
-  assert.throws(() => scopeResource(factory, 'Heat', planet), /地点/);
+  const dimensions = [{axis:{namespace:'test', id:'batch', revision:1}, member:'north'}];
+  const h = harness([{id:7, location:planet, flow:'Heat', penalty:1},
+    {id:8, location:planet, flow:'Heat', dimensions, penalty:2}]);
+  h.factory.default_location = planet;
+  const raw = resourceOf({flow:'Heat', dimensions});
+  await h.commands.setCost(raw, 2);
+  assert.equal(h.calls.length, 0);
+  await h.commands.setCost(raw, 1);
+  assert.deepEqual(h.calls[0].prices, [{resource:{flow:'Heat',location:null,dimensions},penalty:1}]);
 });

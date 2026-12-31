@@ -1,6 +1,5 @@
 //! Exercise the actual session, not a separately populated test world.
 use metatorio_runtime::{
-    analysis::AnalysisScope,
     settings::{Setting, fields::QualityLimit},
     state::{Changed, ChildOf, Enabled},
     *,
@@ -9,10 +8,8 @@ use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 const M: MechanicId = MechanicId(4);
-const HERE: AnalysisScope = AnalysisScope::Factory(F);
-const THERE: AnalysisScope = AnalysisScope::Universe(U);
 
 fn project_input() -> serde_json::Value {
     let generator = json!({"type":"generator","temperature":165});
@@ -20,8 +17,8 @@ fn project_input() -> serde_json::Value {
         "id":1,"settings":{"quality_limit":"rare"},
         "scopes":[{"factory":{"id":2,
             "mechanics":[{"id":4,"mechanic":generator},{"id":5,"mechanic":{"type":"solar"}}],
-            "targets":[{"id":4,"amount":1.0}],
-            "target_expressions":[{"id":7,"constant":4,"terms":[{"id":8,"coefficient":2}]}]}},
+            "targets":[{"id":4,"flow":"Electricity","amount":1.0}],
+            "target_expressions":[{"id":7,"constant":4.0,"terms":[{"id":8,"flow":"Electricity","coefficient":2.0}]}]}},
         {"universe":{"id":3,"mechanics":[
             {"id":4,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":generator}},
             {"id":6,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}}]}}]
@@ -43,7 +40,7 @@ fn toggle(enabled: bool) -> AppMessage {
 fn local(action: SettingAction) -> AppMessage {
     AppMessage::Settings {
         project: P,
-        target: Some(HERE),
+        target: Some(F),
         action,
     }
 }
@@ -55,7 +52,7 @@ fn setting_edits_and_row_history_keep_the_other_scope_intact() {
     let base = s.read_snapshot();
     let pinned = base.export_document();
     for i in 0..128 {
-        let target = [None, Some(HERE), Some(THERE)][i % 3];
+        let target = [None, Some(F), Some(U)][i % 3];
         let count = Some(i + 5);
         let change = AppMessage::Settings {
             project: P,
@@ -74,8 +71,8 @@ fn setting_edits_and_row_history_keep_the_other_scope_intact() {
     );
     factory.mechanics[0].enabled = false;
     assert_eq!(
-        expected.projects[0].universes().next().unwrap().mechanics,
-        pinned.projects[0].universes().next().unwrap().mechanics
+        expected.projects[0].factories().last().unwrap().mechanics,
+        pinned.projects[0].factories().last().unwrap().mechanics
     );
     assert!(s.dispatch(toggle(false)).unwrap().changed);
     assert_eq!(s.read_snapshot().export_document(), expected);
@@ -87,7 +84,7 @@ fn setting_edits_and_row_history_keep_the_other_scope_intact() {
     );
     while s.history_status().workspace.undo.is_some() {
         assert!(s.undo().unwrap().changed);
-        for scope in [HERE, THERE] {
+        for scope in [F, U] {
             assert!(s.read_scope(P, scope).unwrap().row(0).enabled);
         }
     }
@@ -101,7 +98,7 @@ fn setting_edits_and_row_history_keep_the_other_scope_intact() {
 #[test]
 fn handles_follow_stable_keys_but_do_not_resurrect() {
     let mut state = session();
-    let scope = state.scope_entity(P, HERE).unwrap();
+    let scope = state.scope_entity(P, F).unwrap();
     let row = state.child_entity(scope, M).unwrap();
     let other_table = state.child_entity(scope, TargetId(M.0)).unwrap();
     let expression = state.child_entity(scope, TargetExpressionId(7)).unwrap();
@@ -127,8 +124,8 @@ fn handles_follow_stable_keys_but_do_not_resurrect() {
         state.world().get::<Changed>(row),
         Some(&Changed(state.revision()))
     );
-    assert!(pinned.scope(P, HERE).unwrap().row(0).enabled);
-    assert_eq!(state.read_scope(P, HERE).unwrap().row_id(1), Some(M));
+    assert!(pinned.scope(P, F).unwrap().row(0).enabled);
+    assert_eq!(state.read_scope(P, F).unwrap().row_id(1), Some(M));
     let serialized = serde_json::to_string(&state.read_snapshot().export_document()).unwrap();
     state
         .dispatch(list(MechanicListAction::Remove { mechanic: M }))
@@ -152,7 +149,7 @@ fn handles_follow_stable_keys_but_do_not_resurrect() {
         assert!(!state.world().contains(old));
     }
     state.undo().unwrap();
-    assert_ne!(state.scope_entity(P, HERE), Some(scope));
+    assert_ne!(state.scope_entity(P, F), Some(scope));
     assert_eq!(
         serialized,
         serde_json::to_string(&state.read_snapshot().export_document()).unwrap()
@@ -162,8 +159,8 @@ fn handles_follow_stable_keys_but_do_not_resurrect() {
 #[test]
 fn local_and_located_roles_are_queryable_and_history_tracks_the_real_components() {
     let mut s = session();
-    let here = s.scope_entity(P, HERE).unwrap();
-    let there = s.scope_entity(P, THERE).unwrap();
+    let here = s.scope_entity(P, F).unwrap();
+    let there = s.scope_entity(P, U).unwrap();
     let a = s.child_entity(here, M).unwrap();
     let b = s.child_entity(there, M).unwrap();
     let drop = s.child_entity(there, MechanicId(6)).unwrap();
@@ -183,12 +180,12 @@ fn local_and_located_roles_are_queryable_and_history_tracks_the_real_components(
     assert_eq!(input(&s, a), Some(165.into()));
     assert_eq!(input(&s, b), Some(500.into()));
     let frame = s.read_snapshot();
-    assert_eq!(frame.scope(P, HERE).unwrap().solve_version(), 0);
-    assert_eq!(frame.scope(P, THERE).unwrap().mechanic_version(M), Some(1));
+    assert_eq!(frame.scope(P, F).unwrap().solve_version(), 0);
+    assert_eq!(frame.scope(P, U).unwrap().mechanic_version(M), Some(1));
     s.undo().unwrap();
     assert_eq!(input(&s, b), Some(165.into()));
-    assert_eq!(s.read_scope(P, THERE).unwrap().mechanic_version(M), Some(2));
-    assert_eq!(frame.scope(P, THERE).unwrap().mechanic_version(M), Some(1));
+    assert_eq!(s.read_scope(P, U).unwrap().mechanic_version(M), Some(2));
+    assert_eq!(frame.scope(P, U).unwrap().mechanic_version(M), Some(1));
     s.redo().unwrap();
     assert_eq!(input(&s, b), Some(500.into()));
     assert_eq!(s.child_entity(there, M), Some(b));
@@ -199,9 +196,9 @@ fn local_and_located_roles_are_queryable_and_history_tracks_the_real_components(
         independent.read_snapshot().export_document()
     );
     assert_eq!(s.history_status(), independent.history_status());
-    let other = independent.read_scope(P, THERE).unwrap();
+    let other = independent.read_scope(P, U).unwrap();
     assert_eq!(
-        s.read_scope(P, THERE).unwrap().mechanic_version(M),
+        s.read_scope(P, U).unwrap().mechanic_version(M),
         other.mechanic_version(M)
     );
     assert_eq!(
@@ -229,8 +226,8 @@ fn sparse_roles_keep_scope_and_borrow_the_live_values() {
     s.dispatch(toggle(false)).unwrap();
     let before = read(&s);
     assert_eq!(before.len(), 2);
-    assert_eq!(before[&(P, HERE, M)], Some(165.into()));
-    assert_eq!(before[&(P, THERE, M)], Some(165.into()));
+    assert_eq!(before[&(P, F, M)], Some(165.into()));
+    assert_eq!(before[&(P, U, M)], Some(165.into()));
     assert_eq!(mechanism::rows::<Enabled>(s.world()).count(), 4);
     {
         let world = s.world();
@@ -241,17 +238,14 @@ fn sparse_roles_keep_scope_and_borrow_the_live_values() {
             .filter(|(e, _)| enabled(*e).unwrap().0 && inlet(*e).is_some());
         let (e, machine) = active.next().unwrap();
         assert!(active.next().is_none());
-        assert_eq!(
-            s.child_entity(s.scope_entity(P, THERE).unwrap(), M),
-            Some(e)
-        );
+        assert_eq!(s.child_entity(s.scope_entity(P, U).unwrap(), M), Some(e));
         assert_eq!(machine.value(), s.production(e).unwrap().machine.unwrap());
     }
     s.dispatch(list(MechanicListAction::Remove { mechanic: M }))
         .unwrap();
     assert_eq!(
         read(&s),
-        std::collections::HashMap::from([((P, THERE, M), Some(165.into()))])
+        std::collections::HashMap::from([((P, U, M), Some(165.into()))])
     );
     s.undo().unwrap();
     assert_eq!(read(&s), before);
@@ -261,21 +255,21 @@ fn sparse_roles_keep_scope_and_borrow_the_live_values() {
 fn owner_switches_and_copies_rebind_even_with_equal_payloads() {
     let mut s = session();
     let p = s.project_entity(P).unwrap();
-    let a = s.scope_entity(P, HERE).unwrap();
-    let b = s.scope_entity(P, THERE).unwrap();
+    let a = s.scope_entity(P, F).unwrap();
+    let b = s.scope_entity(P, U).unwrap();
     type Limit = Setting<QualityLimit>;
     assert!(matches!(s.world().get::<Limit>(a),Some(Setting::Inherit(parent)) if *parent==p));
     let key = SettingKey::of::<QualityLimit>();
     s.dispatch(AppMessage::edit(
         P,
-        HERE,
+        F,
         ScopeAction::LocalizeSettings { fields: vec![key] },
     ))
     .unwrap();
     assert!(
         matches!(s.world().get::<Limit>(a),Some(Setting::Own(v)) if v.as_deref()==Some("rare"))
     );
-    assert_eq!(s.read_scope(P, HERE).map(|r| r.solve_version()), Some(0));
+    assert_eq!(s.read_scope(P, F).map(|r| r.solve_version()), Some(0));
     s.dispatch(AppMessage::Settings {
         project: P,
         target: None,
@@ -290,8 +284,8 @@ fn owner_switches_and_copies_rebind_even_with_equal_payloads() {
         Limit::resolve(s.world(), b).unwrap().as_deref(),
         Some("epic")
     );
-    assert_eq!(s.read_scope(P, HERE).map(|r| r.solve_version()), Some(0));
-    assert_eq!(s.read_scope(P, THERE).map(|r| r.solve_version()), Some(2));
+    assert_eq!(s.read_scope(P, F).map(|r| r.solve_version()), Some(0));
+    assert_eq!(s.read_scope(P, U).map(|r| r.solve_version()), Some(2));
     let file = serde_json::to_value(s.read_snapshot().export_document()).unwrap();
     let saved: AppDocument = serde_json::from_value(file.clone()).unwrap();
     let reopened = RuntimeState::new(saved).unwrap();
@@ -301,13 +295,13 @@ fn owner_switches_and_copies_rebind_even_with_equal_payloads() {
     );
     let new_project = reopened.project_entity(P).unwrap();
     assert_ne!(p, new_project);
-    let new_child = reopened.scope_entity(P, THERE).unwrap();
+    let new_child = reopened.scope_entity(P, U).unwrap();
     assert!(
         matches!(reopened.world().get::<Limit>(new_child),Some(Setting::Inherit(owner)) if *owner==new_project)
     );
     s.dispatch(AppMessage::edit(
         P,
-        HERE,
+        F,
         ScopeAction::InheritSettings { fields: vec![key] },
     ))
     .unwrap();
@@ -352,6 +346,7 @@ fn ordered_world_windows_match_slicing_the_boundary_value() {
 
     // Keep the input independent of both world projections. A field omitted
     // by both the full editor publication and its pages must still fail.
+    let input_local = input["scopes"][0]["factory"].clone();
     let mut expected = AppDocument::from_projects(vec![serde_json::from_value(input).unwrap()]);
     let mut s = RuntimeState::new(expected.clone()).unwrap();
     assert_eq!(s.read_snapshot().export_document(), expected);
@@ -371,10 +366,10 @@ fn ordered_world_windows_match_slicing_the_boundary_value() {
     let project = view.project_rows().next().unwrap();
     assert_eq!(project.id(), P);
     assert_eq!(project.entity(), s.project_entity(P).unwrap());
-    assert!(project.scopes().map(|(id, _)| id).eq([HERE, THERE]));
-    let f = view.scope(P, HERE).unwrap();
+    assert!(project.scopes().map(|(id, _)| id).eq([F, U]));
+    let f = view.scope(P, F).unwrap();
     let factory = expected.factories().next().unwrap();
-    let universe = expected.universes().next().unwrap();
+    let universe = expected.factories().last().unwrap();
     assert_eq!(f.row_entity(0), s.child_entity(f.entity(), M));
     assert_eq!(f.target_id(0), Some(TargetId(4)));
     assert_eq!(f.expression_id(0), Some(TargetExpressionId(7)));
@@ -400,13 +395,14 @@ fn ordered_world_windows_match_slicing_the_boundary_value() {
     let [local, across] = editor.projects[0].scopes.as_slice() else {
         panic!()
     };
-    assert_eq!((local.id, across.id), (HERE, THERE));
+    assert_eq!((local.id, across.id), (F, U));
     // A legacy display preference survives export but is not an environment.
     assert_eq!(
         json!(local.settings),
         json!({"planet":"vulcanus","surface":"foundry"})
     );
-    assert!(across.settings.is_none());
+    assert_eq!(across.settings, universe.settings.environment());
+    assert!(!local.discover_sites && across.discover_sites);
     assert_eq!(local.mechanics[0].mechanic, across.mechanics[0].mechanic);
     assert_eq!(json!(local.mechanics[0])["mechanic"]["input"], 165);
     assert!(!local.mechanics[0].enabled && across.mechanics[0].enabled);
@@ -414,12 +410,10 @@ fn ordered_world_windows_match_slicing_the_boundary_value() {
     assert_eq!(json!(across.mechanics[0].location), orbit["location"]);
     assert_eq!(json!(across.mechanics[1].location), ground["location"]);
 
-    assert_eq!(json!(local.targets), json!(factory.targets));
-    assert_eq!(json!(local.external_inputs), json!(factory.external_inputs));
-    assert_eq!(
-        json!(local.target_expressions),
-        json!(factory.target_expressions)
-    );
+    let raw = &input_local;
+    assert_eq!(json!(local.targets), raw["targets"]);
+    assert_eq!(json!(local.external_inputs), raw["external_inputs"]);
+    assert_eq!(json!(local.target_expressions), raw["target_expressions"]);
     assert_eq!(
         json!(across.targets),
         json!([{"id":4,"location":orbit["location"],"flow":"Electricity","amount":8.0}])
@@ -490,7 +484,7 @@ fn ordered_world_windows_match_slicing_the_boundary_value() {
         }
     }
     assert!(!f.row(0).enabled);
-    assert!(s.read_scope(P, HERE).unwrap().row(0).enabled);
+    assert!(s.read_scope(P, F).unwrap().row(0).enabled);
 }
 
 #[test]
@@ -507,10 +501,9 @@ fn duplicated_scope_ids_in_a_dto_keep_all_owners_and_guard_the_first() {
         {"field":"ignore_productivity","value":true}
     ]))
     .unwrap();
-    // Valid cross-kind and cross-project numbers are not collisions.
-    let mut other = p.clone();
-    other.universes_mut().next().unwrap().id = UniverseId(F.0);
-    p.scopes.push(second.into());
+    // Only collisions among siblings are remapped.
+    let other = p.clone();
+    p.scopes.push(second);
     p.scopes.push(p.scopes[1].clone());
     d.projects.push(other);
     let mut r = Runtime::from_document(d).unwrap();
@@ -521,30 +514,20 @@ fn duplicated_scope_ids_in_a_dto_keep_all_owners_and_guard_the_first() {
     };
     assert_eq!(a.id, P);
     assert_ne!(b.id, P);
-    let other = a.factories().nth(1).unwrap().id;
-    let remote = a.universes().nth(1).unwrap().id;
+    let other = a.scopes[2].id;
+    let remote = a.factories().last().unwrap().id;
     assert_ne!(other, F);
     assert_ne!(remote, U);
-    assert!(
-        a.scopes
-            .iter()
-            .map(StoredScope::id)
-            .eq([HERE, THERE, other.into(), remote.into()])
-    );
-    assert!(
-        b.scopes
-            .iter()
-            .map(StoredScope::id)
-            .eq([HERE, UniverseId(F.0).into()])
-    );
+    assert!(a.scopes.iter().map(|s| s.id).eq([F, U, other, remote]));
+    assert!(b.factories().map(|s| s.id).eq([F, U]));
     assert!(
         !*r.state()
-            .setting::<settings::fields::IgnoreProductivity>(P, Some(HERE))
+            .setting::<settings::fields::IgnoreProductivity>(P, Some(F))
             .unwrap()
     );
     assert!(
         *r.state()
-            .setting::<settings::fields::IgnoreProductivity>(P, Some(other.into()))
+            .setting::<settings::fields::IgnoreProductivity>(P, Some(other))
             .unwrap()
     );
     let guard = r.edit_guard(P).unwrap();
@@ -552,13 +535,11 @@ fn duplicated_scope_ids_in_a_dto_keep_all_owners_and_guard_the_first() {
     let changed = r.dispatch(local(set)).unwrap();
     assert!(changed.changed);
     assert_eq!(
-        r.state().read_scope(P, HERE).map(|r| r.solve_version()),
+        r.state().read_scope(P, F).map(|r| r.solve_version()),
         Some(changed.revision)
     );
     assert_eq!(
-        r.state()
-            .read_scope(P, AnalysisScope::Factory(other))
-            .map(|r| r.solve_version()),
+        r.state().read_scope(P, other).map(|r| r.solve_version()),
         Some(0)
     );
     assert!(r.dispatch_checked(&guard, toggle(false)).is_err());
@@ -592,9 +573,9 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
     rt.set_active_context(Some("game".into()));
     let first = rt
         .state()
-        .child_entity(rt.state().scope_entity(P, HERE).unwrap(), M)
+        .child_entity(rt.state().scope_entity(P, F).unwrap(), M)
         .unwrap();
-    let rows = rt.state().read_scope(P, HERE).unwrap();
+    let rows = rt.state().read_scope(P, F).unwrap();
     let repaired = rows.row_id(1).unwrap();
     assert_ne!(repaired, M);
     assert_eq!(rows.row_id(0), Some(M));
@@ -605,31 +586,31 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
     doc.projects[0].factories_mut().next().unwrap().mechanics[1].id = repaired;
     assert_eq!(rt.state().read_snapshot().export_document(), doc);
     let base = rt.state().revision();
-    rt.analysis_snapshot(P, HERE)
+    rt.analysis_snapshot(P, F)
         .unwrap()
         .publish(&mut rt, &plan)
         .unwrap();
     assert!(matches!(
         rt.state().sync_document(Some(base)).update,
-        state::DocumentUpdate::Row { project:P, scope:HERE, index: 1, entry, .. }
+        state::DocumentUpdate::Row { project:P, scope:F, index: 1, entry, .. }
             if entry.id == repaired && entry.enabled && entry.location.is_none()
                 && entry.mechanic.kind == editor::ActivityKind::Local(MechanicKind::Solar)
-                && entry == rt.state().read_scope(P,HERE).unwrap().row(1).editor_row()
+                && entry == rt.state().read_scope(P,F).unwrap().row(1).editor_row()
     ));
-    let rows = rt.state().read_scope(P, HERE).unwrap();
-    assert_eq!(rows.row(1).local(), Some(plan[1].components()));
+    let rows = rt.state().read_scope(P, F).unwrap();
+    assert_eq!(rows.row(1).local(), Some(plan[1].local().unwrap()));
     assert!(rows.rows().all(|r| r.enabled));
     assert!(rt.state().world().get::<Changed>(first).is_none());
     rt.undo().unwrap();
     assert_eq!(rt.state().read_snapshot().export_document(), doc);
     rt.redo().unwrap();
     assert_eq!(
-        rt.state().read_scope(P, HERE).unwrap().row_id(1),
+        rt.state().read_scope(P, F).unwrap().row_id(1),
         Some(repaired)
     );
     assert_eq!(
-        rt.state().read_scope(P, HERE).unwrap().row(1).local(),
-        Some(plan[1].components())
+        rt.state().read_scope(P, F).unwrap().row(1).local(),
+        Some(plan[1].local().unwrap())
     );
     assert_eq!(
         rt.state().world().get::<Enabled>(first),
@@ -639,12 +620,12 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
 
 #[test]
 fn reordering_repaired_rows_keeps_the_same_address_and_solution() {
-    for scope in [HERE, THERE] {
+    for scope in [F, U] {
         for duplicate in [false, true] {
             let mut d = session().read_snapshot().export_document();
             if duplicate {
                 d.projects[0].factories_mut().next().unwrap().mechanics[1].id = M;
-                d.projects[0].universes_mut().next().unwrap().mechanics[1].id = M;
+                d.projects[0].factories_mut().last().unwrap().mechanics[1].id = M;
             }
             let mut s = RuntimeState::new(d).unwrap();
             let rows = s.read_scope(P, scope).unwrap();
@@ -690,7 +671,7 @@ fn removing_then_restoring_a_repaired_key_invalidates_pending_edits() {
     let mut d = session().read_snapshot().export_document();
     d.projects[0].factories_mut().next().unwrap().mechanics[1].id = M;
     let mut runtime = Runtime::from_document(d).unwrap();
-    let rows = runtime.state().read_scope(P, HERE).unwrap();
+    let rows = runtime.state().read_scope(P, F).unwrap();
     let first = rows.row_entity(0).unwrap();
     let second = rows.row_entity(1).unwrap();
     let key = rows.row_id(1).unwrap();
@@ -700,7 +681,7 @@ fn removing_then_restoring_a_repaired_key_invalidates_pending_edits() {
         .dispatch(list(MechanicListAction::Remove { mechanic: M }))
         .unwrap();
     assert!(changed.changed);
-    let rows = runtime.state().read_scope(P, HERE).unwrap();
+    let rows = runtime.state().read_scope(P, F).unwrap();
     assert_eq!(rows.solve_version(), changed.revision);
     assert_eq!(rows.row_entity(0), Some(second));
     assert_eq!(rows.row_id(0), Some(key));
@@ -708,7 +689,7 @@ fn removing_then_restoring_a_repaired_key_invalidates_pending_edits() {
     assert!(runtime.dispatch_checked(&old, toggle(false)).is_err());
     let next = runtime.edit_guard(P).unwrap();
     let undo = runtime.undo().unwrap();
-    let rows = runtime.state().read_scope(P, HERE).unwrap();
+    let rows = runtime.state().read_scope(P, F).unwrap();
     assert_eq!(rows.solve_version(), undo.revision);
     assert_eq!(rows.row_id(0), Some(M));
     assert_ne!(rows.row_entity(0).unwrap(), first);
@@ -718,7 +699,7 @@ fn removing_then_restoring_a_repaired_key_invalidates_pending_edits() {
     let restored = runtime.edit_guard(P).unwrap();
     runtime.redo().unwrap();
     assert!(runtime.dispatch_checked(&restored, toggle(false)).is_err());
-    let rows = runtime.state().read_scope(P, HERE).unwrap();
+    let rows = runtime.state().read_scope(P, F).unwrap();
     assert_eq!(rows.row_id(0), Some(key));
     assert!(rows.row(0).enabled);
 }
@@ -741,7 +722,7 @@ fn inheriting_a_project_setting_updates_inputs_without_stealing_focus() {
             .unwrap();
         let focus = r.history.focus.unwrap();
         assert_eq!((focus.project, focus.target), (P, None));
-        for scope in [HERE, THERE] {
+        for scope in [F, U] {
             assert_eq!(
                 s.read_scope(P, scope).map(|r| r.solve_version()),
                 Some(r.revision)
@@ -799,7 +780,7 @@ fn mixed_history_branches_keep_the_world_and_read_model_identical() {
         random ^= random << 13;
         random ^= random >> 7;
         random ^= random << 17;
-        let rows = s.read_scope(P, HERE).unwrap();
+        let rows = s.read_scope(P, F).unwrap();
         let row = rows.row((random >> 20) as usize % rows.len());
         let fields = vec![SettingKey::of::<QualityLimit>()];
         let msg = match random % 14 {
@@ -817,8 +798,8 @@ fn mixed_history_branches_keep_the_world_and_read_model_identical() {
                 mechanic: row.id,
                 position: (random >> 40) as usize % rows.len(),
             }),
-            6 => AppMessage::edit(P, HERE, ScopeAction::LocalizeSettings { fields }),
-            7 => AppMessage::edit(P, HERE, ScopeAction::InheritSettings { fields }),
+            6 => AppMessage::edit(P, F, ScopeAction::LocalizeSettings { fields }),
+            7 => AppMessage::edit(P, F, ScopeAction::InheritSettings { fields }),
             8 => AppMessage::Settings {
                 project: P,
                 target: None,
@@ -851,32 +832,36 @@ fn mixed_history_branches_keep_the_world_and_read_model_identical() {
         };
         let pinned = (random & 16 != 0).then(|| {
             let previous = s.read_snapshot();
-            let row = previous.scope(P, HERE).unwrap().row(0);
+            let row = previous.scope(P, F).unwrap().row(0);
             let saved = (row.id, row.enabled);
             (previous, saved)
         });
         s.dispatch(msg).unwrap();
         let current = s.read_snapshot();
         let exported = current.export_project(P).unwrap();
-        let local = current.scope(P, HERE).unwrap();
-        let located = current.scope(P, THERE).unwrap();
+        let local = current.scope(P, F).unwrap();
+        let located = current.scope(P, U).unwrap();
         let factory = exported.factories().next().unwrap();
-        let universe = exported.universes().next().unwrap();
+        let universe = exported.factories().last().unwrap();
         assert_eq!(factory.mechanics.len(), local.len(), "step {step}");
         for (i, saved) in factory.mechanics.iter().enumerate() {
             let row = local.row(i);
             assert_eq!(
                 (row.id, row.enabled, row.local()),
-                (saved.id, saved.enabled, Some(saved.mechanic.components())),
+                (
+                    saved.id,
+                    saved.enabled,
+                    Some(saved.mechanic.local().unwrap())
+                ),
                 "step {step}"
             );
         }
         assert_eq!(universe.mechanics.len(), located.len());
         for (i, saved) in universe.mechanics.iter().enumerate() {
-            assert_eq!(&located.universe_entry(i).unwrap(), saved, "step {step}");
+            assert_eq!(&located.factory_entry(i).unwrap(), saved, "step {step}");
         }
         let restored = RuntimeState::new(current.export_document()).unwrap();
-        for target in [HERE, THERE] {
+        for target in [F, U] {
             let resolved = s.resolved_settings(P, Some(target)).unwrap();
             assert_eq!(
                 resolved,
@@ -888,7 +873,7 @@ fn mixed_history_branches_keep_the_world_and_read_model_identical() {
             );
         }
         if let Some((previous, saved)) = pinned {
-            let row = previous.scope(P, HERE).unwrap().row(0);
+            let row = previous.scope(P, F).unwrap().row(0);
             assert_eq!((row.id, row.enabled), saved, "step {step}");
         }
     }
@@ -900,7 +885,7 @@ fn backtracking_past_a_deletion_keeps_the_new_incarnation_and_its_links() {
     r.dispatch(toggle(false)).unwrap();
     r.dispatch(AppMessage::edit(
         P,
-        HERE,
+        F,
         ScopeAction::LocalizeSettings {
             fields: vec![SettingKey::of::<QualityLimit>()],
         },
@@ -909,14 +894,14 @@ fn backtracking_past_a_deletion_keeps_the_new_incarnation_and_its_links() {
     let draft = r.edit_guard(P).unwrap();
     let held = r.state().read_snapshot();
     let p = r.state().project_entity(P).unwrap();
-    let f = r.state().scope_entity(P, HERE).unwrap();
+    let f = r.state().scope_entity(P, F).unwrap();
     let row = r.state().child_entity(f, M).unwrap();
     r.close_project(P).unwrap();
     r.mark_saved(P);
     r.undo().unwrap();
     assert!(r.state().dirty_projects().contains(&P));
     let owner = r.state().project_entity(P).unwrap();
-    let scope = r.state().scope_entity(P, HERE).unwrap();
+    let scope = r.state().scope_entity(P, F).unwrap();
     let renewed = r.state().child_entity(scope, M).unwrap();
     assert_eq!(
         r.state().read_snapshot().export_document(),
@@ -933,7 +918,7 @@ fn backtracking_past_a_deletion_keeps_the_new_incarnation_and_its_links() {
             assert!(!w.contains(expired));
         }
         assert_eq!(r.state().project_entity(P), Some(owner));
-        assert_eq!(r.state().scope_entity(P, HERE), Some(scope));
+        assert_eq!(r.state().scope_entity(P, F), Some(scope));
         assert_eq!(r.state().child_entity(scope, M), Some(renewed));
         assert_eq!(w.get::<ChildOf>(renewed), Some(&ChildOf(scope)));
         assert_eq!(w.get::<Enabled>(renewed), Some(&Enabled(enabled)));

@@ -10,7 +10,7 @@ mod planner;
 use metatorio_core::{
     Context, DualVar, GameState, LocalActivity, RecipeMechanic, expand::expand_components,
 };
-use metatorio_runtime::{analysis::AnalysisScope, solve::factory_candidates_with_coverage, *};
+use metatorio_runtime::{solve::factory_candidates, *};
 use order::{F, P, U};
 use planner::PlanMode;
 use serde_json::json;
@@ -81,22 +81,20 @@ fn both_planners_skip_incomplete_machines_before_ranking() {
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let mut rt = fixture("works");
         mode.install(&mut rt);
-        let set =
-            factory_candidates_with_coverage(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        let set = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         let machines: Vec<_> = set
-            .mechanics
             .iter()
             .filter_map(|m| {
-                let fields = m.components();
+                let fields = m.local()?;
                 fields.recipe?;
                 Some(fields.machine.unwrap().id.as_str())
             })
             .collect();
         assert_eq!(machines, ["works"]);
-        assert!(set.coverage.notices().is_empty());
-        for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+        for scope in [F, U] {
             let planned = rt.auto_plan(P, scope).unwrap();
             assert_eq!(planned.report.plan.as_ref().unwrap().objective, 3.);
+            assert!(planned.report.planning_notices.is_empty());
             check_inputs(&planned);
         }
     }
@@ -106,20 +104,11 @@ fn both_planners_skip_incomplete_machines_before_ranking() {
 fn imported_rows_and_atomic_edits_use_the_same_slot_check() {
     for machine in ["short", "sealed"] {
         let mut rt = fixture(machine);
-        let fields = rt
-            .state()
-            .read_scope(P, F.into())
-            .unwrap()
-            .row(0)
-            .local()
-            .unwrap();
+        let fields = rt.state().read_scope(P, F).unwrap().row(0).local().unwrap();
         let game = GameState::default();
         let ctx = Context::new(rt.context_store_by_id("wash").unwrap(), &game);
         assert!(expand_components([((), fields)], &ctx).variables.is_empty());
-        for (scope, mechanic) in [
-            (AnalysisScope::Factory(F), MechanicId(4)),
-            (AnalysisScope::Universe(U), MechanicId(5)),
-        ] {
+        for (scope, mechanic) in [(F, MechanicId(4)), (U, MechanicId(5))] {
             let select = |name: &str| {
                 AppMessage::edit(
                     P,

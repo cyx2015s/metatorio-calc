@@ -1,5 +1,5 @@
 <script module lang="ts">
-  import type { DualVar, Location, Suggestion } from "$lib/runtime/types";
+  import type { Resource, Suggestion } from "$lib/runtime/types";
   import type { ScopeAddress } from "$lib/runtime/scope";
 
   import type { EditGuard, runtime as Store } from "$lib/runtime/store.svelte";
@@ -7,8 +7,7 @@
     owner: typeof Store.settingsOwner;
     expected: EditGuard;
     contextId: string;
-    flow: DualVar;
-    location?: Location;
+    resource: Resource;
     scope: ScopeAddress;
   };
 </script>
@@ -20,6 +19,8 @@
   import ReferenceProvider from "./ReferenceProvider.svelte";
   import { existingSelections, mechanicKindLabels, suggestionView } from "$lib/mechanics/presentation";
   import TemplatePreview from "./TemplatePreview.svelte";
+  import { resourceOf } from "$lib/flow-key";
+  import { locationKey, locationLabel } from "$lib/mechanics/located";
   import { placementIssue } from "$lib/mechanics/editor";
   import { indexProcesses, processLabel } from "$lib/mechanics/processes";
   import CatalogPages, { type Position } from "./CatalogPages.svelte";
@@ -42,7 +43,8 @@
 
   let query = $state("");
   const provider = $derived(factorioService("recommend").selected);
-  const flow = $derived(suggestions?.flow);
+  const resource = $derived(suggestions?.resource);
+  const resolved = $derived(resource && resourceOf(resource, runtime.defaultLocation));
   const contextId = $derived(suggestions?.contextId);
   let page = $state.raw<Awaited<ReturnType<typeof suggest>>>();
   let position = $state.raw<Position>({ offset: 0 });
@@ -50,16 +52,17 @@
   let error = $state<string>();
   const names = $derived(indexProcesses(page?.processes ?? [], (kind, id) => runtime.localizedName(kind, id)));
   const rows = $derived((page?.entries ?? []).map(({ordinal, suggestion: candidate}) => {
-    const {selection, details, unavailable} = suggestionView(candidate, names, (kind, id) => runtime.localizedName(kind, id));
+    const {selection, details, unavailable, location} = suggestionView(candidate, names,
+      (kind, id) => runtime.localizedName(kind, id), resource?.location ?? undefined, runtime.defaultLocation);
     const label = selection
       ? [selection.mode, runtime.localizedName(selection.catalog, selection.name)].filter(Boolean).join(" · ")
       : candidate.name;
     const choice = candidate.preset.fields.find(f => f.select?.role === "process")?.select;
     const process = choice?.role === "process" ? choice.value : undefined;
     const named = candidate.name !== selection?.name && (!process || candidate.name !== processLabel(process));
-    return { ordinal, candidate, selection, label, named, details, unavailable };
+    return { ordinal, candidate, selection, label, named, details, unavailable, location };
   }));
-  const existing = $derived(existingSelections(existingMechanics, rows.map(row => row.selection), suggestions?.location));
+  const existing = $derived(existingSelections(existingMechanics, rows.map(row => row.selection), runtime.defaultLocation));
   const searchable = $derived(!!query || (page?.total ?? 0) > 10);
 
   // The ordinal identifies one occurrence even when roles, names or
@@ -76,7 +79,7 @@
   // Advancing the edit guard after an insertion keeps this list intact.
   // Replacing the query or provider discards even late replies from A → B → A.
   $effect(() => {
-    void flow;
+    void resource;
     void contextId;
     void provider;
     void runtime.catalogPin;
@@ -91,7 +94,7 @@
     error = undefined;
     loading = false;
     const pin = runtime.catalogPin;
-    const source = provider?.id, requested = flow;
+    const source = provider?.id, requested = resolved;
     if (!requested || !contextId || !source || !pin || pin.context_id !== contextId) {
       page = undefined;
       return;
@@ -118,14 +121,14 @@
     }
   });
 
-  async function addCandidate(ordinal: number, candidate: Suggestion) {
+  async function addCandidate({ordinal, candidate, location}: (typeof rows)[number]) {
     const request = suggestions;
     if (!request || loading || !page?.entries.some(e => e.suggestion === candidate)
         || pendingItem != null || addedItems.has(ordinal)) return;
     pendingItem = ordinal;
     try {
       const commands = runtime.mechanicCommands(request.scope, request.expected);
-      const id = await commands.addMechanic(candidate.preset, request.location);
+      const id = await commands.addMechanic(candidate.preset, location);
       if (suggestions !== request) return;
       const now = runtime.captureEdit(request.scope.project);
       if (id == null || !sameCatalog(request, now) || now.revision !== request.expected.revision + 1) {
@@ -149,8 +152,8 @@
     <div class="prefs-modal" class:searchable role="dialog" aria-modal="true" aria-label="供需建议" use:focusDialog>
       <div class="mini-title">
         供需建议
-        {#if suggestions.location}<LocationIcon location={suggestions.location} size={22} />{/if}
-        <FlowRef flow={suggestions.flow} grow nested />
+        {#if resolved?.location}<LocationIcon location={resolved.location} size={22} />{/if}
+        <FlowRef flow={suggestions.resource.flow} dimensions={suggestions.resource.dimensions} grow nested />
         <button class="btn ghost" onclick={() => (suggestions = null)}>关闭</button>
       </div>
       <ReferenceProvider capability="recommend" label="推荐来源" disabled={pendingItem != null} />
@@ -189,7 +192,7 @@
                   {@const { ordinal, candidate, selection, label, named, details, unavailable } = row}
                   {@const added = addedItems.has(ordinal)}
                   {@const pending = pendingItem === ordinal}
-                  {@const issue = placementIssue(candidate.preset.kind, suggestions.scope.target.universe != null, suggestions.location)}
+                  {@const issue = placementIssue(candidate.preset.kind, row.location)}
                   <div class="prefs-item">
                     {#if selection}
                       <HoverIcon type={iconTypeForKind(selection.catalog)} detailKind={selection.catalog}
@@ -215,6 +218,9 @@
                       {#if selection?.quality}
                         <div class="grade">{selection.label}品质 · {runtime.localizedName("quality", selection.quality)}</div>
                       {/if}
+                      {#if locationKey(row.location ?? runtime.defaultLocation) !== locationKey(resolved?.location)}
+                        <div class="catalog-note">添加地点 · {row.location ? locationLabel(row.location, (k,n) => runtime.localizedName(k,n)) : "跟随默认"}</div>
+                      {/if}
                       {#if candidate.note}
                         <div class="muted catalog-note">{candidate.note}</div>
                       {/if}
@@ -231,12 +237,12 @@
                       class:on={added}
                       disabled={!!issue || unavailable || added || pendingItem != null}
                       title={issue || (added ? "已添加到当前工厂" : "添加该机制")}
-                      onclick={() => addCandidate(ordinal, candidate)}
+                      onclick={() => addCandidate(row)}
                     >{pending ? "添加中…" : added ? "✓ 已添加" : "添加"}</button>
                   </div>
                   {#if trial === candidate}
                     <TemplatePreview template={candidate.preset} scope={suggestions.scope}
-                      expected={suggestions.expected} location={suggestions.location} />
+                      expected={suggestions.expected} location={row.location} />
                   {/if}
                 {/each}
               </div>

@@ -201,7 +201,7 @@ fn scan_scopes(
     w: &World,
     project: Entity,
     store: Option<&PrototypeStore>,
-    mut visit: impl FnMut(AnalysisScope, Entity),
+    mut visit: impl FnMut(FactoryId, Entity),
 ) -> consistency::Increases {
     let mut scan = store.map(|s| (s, Scan::new(s.quality_order(), &Layer(w, project))));
     for (scope, id) in scope_nodes(w, project) {
@@ -221,7 +221,7 @@ fn emit_floors(
     w: &World,
     project: Entity,
     required: consistency::Increases,
-    mut emit: impl FnMut(AnalysisScope, usize),
+    mut emit: impl FnMut(FactoryId, usize),
 ) {
     use crate::settings::fields::QualityLimit;
     if required.shared > 0 {
@@ -318,7 +318,7 @@ impl DocumentWorld {
     pub(in crate::state) fn scope_metadata(
         &self,
         qualities: Vec<(ProjectId, Arc<PrototypeStore>)>,
-    ) -> (SolveGenerations, Vec<(ProjectId, AnalysisScope, usize)>) {
+    ) -> (SolveGenerations, Vec<(ProjectId, FactoryId, usize)>) {
         let mut stores = qualities.into_iter().peekable();
         let mut versions = SolveGenerations::new();
         let mut floors = Vec::new();

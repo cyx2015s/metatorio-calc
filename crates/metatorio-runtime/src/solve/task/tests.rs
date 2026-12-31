@@ -4,7 +4,7 @@ use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 
 fn reject_stale(runtime: &mut Runtime, source: AnalysisSnapshot) {
     let before = runtime.state().checkpoint();
@@ -49,7 +49,7 @@ fn runtime() -> Runtime {
 fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     let mut r = runtime();
     let first = r.factory_task(P, F).unwrap();
-    let second = r.universe_task(P, U).unwrap();
+    let second = r.factory_task(P, U).unwrap();
     let settings = r.settings_task(P, None).unwrap();
     let pinned_catalog = first.source.installed.store.clone();
     let graph = metatorio_core::build_graph(&pinned_catalog);
@@ -71,11 +71,11 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     let settings = settings.resolve().unwrap();
     assert_eq!(first.frame().id, F);
     assert!(first.frame().strict_source);
-    assert_eq!(first.selected, effective(AnalysisScope::Factory(F)));
+    assert_eq!(first.selected, effective(F));
     assert_eq!(first.solve_generation, Some(0));
     assert_eq!(second.frame().id, U);
     assert!(second.frame().strict_sink);
-    assert_eq!(second.selected, effective(AnalysisScope::Universe(U)));
+    assert_eq!(second.selected, effective(U));
     assert_eq!(
         first.selected.settings.quality_limit.as_deref(),
         Some("rare")
@@ -96,8 +96,8 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     let _ = first.resolve_accessibility();
     assert!(graph.is_initialized());
     assert!(!r.contexts["game"].graph().is_initialized());
-    reject_stale(&mut r, AnalysisSnapshot::Factory(first));
-    reject_stale(&mut r, AnalysisSnapshot::Universe(second));
+    reject_stale(&mut r, first);
+    reject_stale(&mut r, second);
     let new = r.factory_task(P, F).unwrap().resolve().unwrap();
     assert!(!new.frame.strict_source);
     assert!(!new.graph().shares_index(graph));
@@ -131,13 +131,13 @@ fn replacing_an_identical_workspace_changes_only_the_document_lifetime() {
         assert!(r.edit_components(&base, "stale", |_| panic!()).is_err());
     }
     assert!(current.current(&r));
-    reject_stale(&mut r, AnalysisSnapshot::Factory(original));
+    reject_stale(&mut r, original);
 }
 
 #[test]
 fn delayed_work_keeps_its_world_and_never_seeds_a_replaced_workspace() {
     let mut r = runtime();
-    let task = r.analysis_task(P, AnalysisScope::Factory(F)).unwrap();
+    let task = r.analysis_task(P, F).unwrap();
     let before = r.solve_snapshot_inputs(P, F).unwrap();
     let published = r.state.read_snapshot();
     let mut next = published.export_document();
@@ -151,14 +151,12 @@ fn delayed_work_keeps_its_world_and_never_seeds_a_replaced_workspace() {
     r.replace_workspace(workspace).unwrap();
     assert!(!detached.is_current(r.state()));
     assert!(!published.is_current(&r.state));
-    let target = AnalysisScope::Factory(F);
+    let target = F;
     assert!(published.scope(P, target).unwrap().strict_source());
     assert!(!r.state.read_scope(P, target).unwrap().strict_source());
     let job = task.resolve().unwrap();
     assert!(!job.current(&r));
-    let AnalysisSnapshot::Factory(old) = &job else {
-        panic!()
-    };
+    let old = &job;
     assert!(old.frame.strict_source);
     assert_eq!(r.state.revision(), before.revision);
     old.resolve_accessibility();
@@ -200,11 +198,8 @@ fn pinned_plans_tolerate_sibling_edits_but_keep_the_full_source_check() {
         },
     ))
     .unwrap();
-    assert_eq!(
-        r.state.solve_version(P, AnalysisScope::Factory(F)),
-        factory.solve_generation
-    );
-    reject_stale(&mut r, AnalysisSnapshot::Factory(factory));
+    assert_eq!(r.state.solve_version(P, F), factory.solve_generation);
+    reject_stale(&mut r, factory);
 }
 
 #[test]
@@ -218,13 +213,13 @@ fn a_detached_plan_cannot_be_redirected_to_an_identical_sibling() {
     let mut rt = Runtime::from_document(doc).unwrap();
     rt.install_context("game".into(), catalog()).unwrap();
     let mut factory = rt.solve_snapshot_inputs(P, F).unwrap();
-    let mut universe = rt.universe_snapshot_inputs(P, U).unwrap();
+    let mut universe = rt.solve_snapshot_inputs(P, U).unwrap();
     assert!(factory.current(&rt));
     assert!(universe.current(&rt));
     factory.frame.id = FactoryId(4);
-    universe.frame.id = UniverseId(5);
-    reject_stale(&mut rt, AnalysisSnapshot::Factory(factory));
-    reject_stale(&mut rt, AnalysisSnapshot::Universe(universe));
+    universe.frame.id = FactoryId(5);
+    reject_stale(&mut rt, factory);
+    reject_stale(&mut rt, universe);
     assert_eq!(rt.state.revision(), 0);
 }
 
@@ -249,8 +244,8 @@ fn a_touched_scope_rechecks_the_complete_planning_frame() {
     touch_header(&mut r, F.into());
     assert!(ordinary.current(&r));
     ordinary.frame.strict_source = false;
-    reject_stale(&mut r, AnalysisSnapshot::Factory(ordinary));
-    let mut universe = r.universe_snapshot_inputs(P, U).unwrap();
+    reject_stale(&mut r, ordinary);
+    let mut universe = r.solve_snapshot_inputs(P, U).unwrap();
     touch_header(&mut r, U.into());
     assert!(universe.current(&r));
     // Forge the inconsistent settings from inside this private test.
@@ -260,7 +255,7 @@ fn a_touched_scope_rechecks_the_complete_planning_frame() {
         .selected
         .settings
         .quality_limit = Some("rare".into());
-    reject_stale(&mut r, AnalysisSnapshot::Universe(universe));
+    reject_stale(&mut r, universe);
     assert_eq!(r.state.revision(), 4);
 }
 
@@ -280,7 +275,7 @@ fn a_delayed_worker_prices_the_captured_ordinary_and_located_rows() {
     r.install_context("game".into(), catalog()).unwrap();
     r.set_active_context(Some("game".into()));
     let f = r.factory_task(P, F).unwrap();
-    let u = r.universe_task(P, U).unwrap();
+    let u = r.factory_task(P, U).unwrap();
     r.remove_context("game");
     let f = f.resolve().unwrap();
     let u = u.resolve().unwrap();
@@ -292,8 +287,8 @@ fn a_delayed_worker_prices_the_captured_ordinary_and_located_rows() {
         panic!()
     };
     assert!((cost - 28.).abs() < 1e-6, "{cost}");
-    reject_stale(&mut r, AnalysisSnapshot::Factory(f));
-    reject_stale(&mut r, AnalysisSnapshot::Universe(u));
+    reject_stale(&mut r, f);
+    reject_stale(&mut r, u);
 }
 
 #[test]
@@ -340,7 +335,7 @@ fn provider_reinstallation_rejects_stale_work_even_if_the_original_plugin_return
     let original = runtime.games().clone();
     let revision = runtime.state().revision();
     let f = runtime.factory_task(P, F).unwrap();
-    let u = runtime.universe_task(P, U).unwrap();
+    let u = runtime.factory_task(P, U).unwrap();
     let key = f.numerical_key().unwrap();
     runtime.install_games(original.clone()).unwrap();
     assert_eq!(

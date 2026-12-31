@@ -36,9 +36,9 @@
 
   // 每个控件独立提交。对话框只固定项目，不能让第一次成功编辑使其余字段失效。
   const owner = $derived(prefsOpen ? untrack(() => project?.id) : undefined);
-  const selection = $derived(prefsOpen ? untrack(() => runtime.selectedTarget) : undefined);
+  const selection = $derived(prefsOpen ? untrack(() => runtime.selectedAddress) : undefined);
   $effect(() => {
-    if (prefsOpen && (owner !== project?.id || selection !== runtime.selectedTarget)) {
+    if (prefsOpen && (owner !== project?.id || selection !== runtime.selectedAddress)) {
       prefsOpen = false;
       onNotice("当前项目或工厂已切换，请重新打开规划偏好。", "warn");
     }
@@ -50,7 +50,7 @@
 
   type Edit = PlanningAction | DirectSetting;
   async function submit(action: Edit, expected = capture()) {
-    if (!expected || !prefsOpen || expected.project !== runtime.selectedProjectId || selection !== runtime.selectedTarget) {
+    if (!expected || !prefsOpen || expected.project !== runtime.selectedProjectId || selection !== runtime.selectedAddress) {
       onNotice("原项目的规划偏好已关闭，请重新选择。", "warn");
       return false;
     }
@@ -175,7 +175,7 @@
       <ProcessFilters saved={planning.process_filters ?? []}
         commit={(value, expected) => submit({ field: "process_filters", value }, expected)} />
 
-      {#if project && (projectDefaults || runtime.settingsOwner.target?.universe != null)}
+      {#if project}
         <OrbitalLinks project={project.id} saved={planning.orbital_links ?? null}
           commit={(value, expected) => submit({ field: "orbital_links", value }, expected)} />
       {/if}

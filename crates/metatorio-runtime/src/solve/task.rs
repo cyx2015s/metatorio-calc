@@ -3,7 +3,6 @@
 //! Only a graph query needs to compile the shared dependencies.
 use super::*;
 use crate::{
-    UniverseId,
     analysis::{AnalysisScope, AnalysisSnapshot},
     state::read::ReadSnapshot,
 };
@@ -156,7 +155,6 @@ pub struct ScopeSnapshot<T> {
 }
 
 pub type SolveSnapshot = ScopeSnapshot<FactoryFrame>;
-pub type UniverseSnapshot = ScopeSnapshot<UniverseFrame>;
 
 impl<T> ScopeSnapshot<T> {
     fn capture(
@@ -219,10 +217,7 @@ impl<T> std::ops::Deref for ScopeSnapshot<T> {
 }
 
 fn missing_scope(project: ProjectId, target: AnalysisScope) -> RuntimeError {
-    match target {
-        AnalysisScope::Factory(factory) => RuntimeError::FactoryNotFound { project, factory },
-        AnalysisScope::Universe(universe) => RuntimeError::UniverseNotFound { project, universe },
-    }
+    RuntimeError::FactoryNotFound {project,factory:target}
 }
 
 impl Runtime {
@@ -285,20 +280,8 @@ impl Runtime {
     ) -> Result<SnapshotTask<SolveSnapshot>, RuntimeError> {
         self.capture(
             project,
-            Some(AnalysisScope::Factory(factory)),
+            Some(factory),
             move |view, inputs| view.factory(inputs, factory),
-        )
-    }
-
-    pub fn universe_task(
-        &self,
-        project: ProjectId,
-        universe: UniverseId,
-    ) -> Result<SnapshotTask<UniverseSnapshot>, RuntimeError> {
-        self.capture(
-            project,
-            Some(AnalysisScope::Universe(universe)),
-            move |view, inputs| view.universe(inputs, universe),
         )
     }
 
@@ -307,16 +290,7 @@ impl Runtime {
         project: ProjectId,
         target: AnalysisScope,
     ) -> Result<SnapshotTask<AnalysisSnapshot>, RuntimeError> {
-        self.capture(project, Some(target), move |view, inputs| {
-            Ok(match target {
-                AnalysisScope::Factory(factory) => {
-                    AnalysisSnapshot::Factory(view.factory(inputs, factory)?)
-                }
-                AnalysisScope::Universe(universe) => {
-                    AnalysisSnapshot::Universe(view.universe(inputs, universe)?)
-                }
-            })
-        })
+        self.factory_task(project,target)
     }
 
     pub fn settings_task(
@@ -349,21 +323,10 @@ impl ReadSnapshot {
         Ok(ScopeSnapshot::capture(
             inputs,
             scope,
-            scope.factory_frame().expect("factory"),
+            scope.factory_frame(),
         ))
     }
-    fn universe(
-        &self,
-        inputs: ProjectSnapshot,
-        universe: UniverseId,
-    ) -> Result<UniverseSnapshot, RuntimeError> {
-        let scope = self.required_scope(inputs.project, universe.into())?;
-        Ok(ScopeSnapshot::capture(
-            inputs,
-            scope,
-            scope.universe_frame().expect("universe"),
-        ))
-    }
+
 }
 
 #[cfg(test)]

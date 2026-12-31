@@ -190,7 +190,7 @@ async function variants(browser, url) {
   const guard = () => page.evaluate(() => window.game.runtime.captureEdit(1));
   const saved = id => page.evaluate(id => window.game.runtime.selectedScope.mechanics
     .find(row => row.id === id).mechanic.modules,id);
-  const other = (mechanic,module,target = {factory:2}) => ({scope:'edit',action:{project:1,
+  const other = (mechanic,module,target = 2) => ({scope:'edit',action:{project:1,
     target,action:{mechanic:{mechanic,action:{module}}}}});
   const share = value => other(1,{'set-beacon-share':{beacon:0,share:value}});
   const reload = context => peerEdit(page,{scope:'project',action:{project:1,action:{'set-context':{context}}}});
@@ -231,7 +231,7 @@ async function variants(browser, url) {
   const confirm = picker.locator('.foot-actions .primary');
   const choices = () => picker.locator('.sg-items > button').evaluateAll(buttons => buttons.map(b => b.getAttribute('aria-label')));
   assert.deepEqual(await page.evaluate(() => window.game.towerReads), [{
-    request: {...initial, scope:{factory:2}},
+    request: {...initial, scope:2},
     mechanic: 1, field: {beacon: {beacon: 0}},
   }]);
   assert.deepEqual(await choices(), ['插件塔']);
@@ -398,7 +398,7 @@ async function variants(browser, url) {
   const writes = await attempts();
   assert.equal(writes.length, before + 4);
   assert.deepEqual(writes.at(-1).message, { scope: 'edit', action: {
-    project: 1, target: { universe: 7 }, action: { mechanic: { mechanic: 101, action: {
+    project: 1, target: 7, action: { mechanic: { mechanic: 101, action: {
       module: { 'replace-config': { config: filled } },
     } } },
   } }, 'original clipboard survives a separately approved adjustment and later edits');
@@ -501,7 +501,7 @@ async function variants(browser, url) {
   ]);
   const reads = await page.evaluate(() => window.game.towerReads.slice(-3));
   assert.deepEqual(reads, towerWrites.map(({expected}, i) => ({
-    request:{...expected, scope:{universe:7}}, mechanic:102, field:{beacon:{beacon:[0,null,1][i]}},
+    request:{...expected, scope:7}, mechanic:102, field:{beacon:{beacon:[0,null,1][i]}},
   })));
   const kept = await saved(102);
   assert.deepEqual(kept.beacons.map(b => b.beacon),[same,q('compact','legendary')]);
@@ -512,7 +512,7 @@ async function variants(browser, url) {
   await page.evaluate(() => { game.holdTower = new Promise(resolve => game.releaseTower = resolve); });
   await button('+ 添加插件塔').click();
   await page.waitForFunction(() => window.game.waiting);
-  await peerEdit(page,other(102,{'set-beacon-share':{beacon:0,share:6}},{universe:7}));
+  await peerEdit(page,other(102,{'set-beacon-share':{beacon:0,share:6}},7));
   await page.evaluate(async () => {
     game.releaseTower();
     await new Promise(requestAnimationFrame);
@@ -523,7 +523,7 @@ async function variants(browser, url) {
   // Keep the final slot addressable without constructing a control per slot.
   await page.keyboard.press('Escape');
   await reload('maximum');
-  await page.evaluate(() => window.game.runtime.selectScope({project:1,target:{factory:2}}));
+  await page.evaluate(() => window.game.runtime.selectScope({project:1,target:2}));
   await open(3);
   await label.filter({hasText:'0/131070'}).waitFor();
   assert.ok(await button('填满剩余槽').isDisabled());

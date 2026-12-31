@@ -14,9 +14,8 @@ export function isCargoKind(kind: Mechanic["type"]): kind is CargoKind {
 
 /** Structural placement only. Surface conditions, inlets, equipment and
  * detailed eligibility are inspected on the original World snapshot. */
-export function placementIssue(kind: Mechanic["type"], universe: boolean, site?: Location) {
+export function placementIssue(kind: Mechanic["type"], site?: Location) {
   if (!isCargoKind(kind)) return undefined;
-  if (!universe) return "普通工厂不能添加轨道货运";
   return site?.kind === "planet" ? undefined : "轨道货运需要在星球上选择物品";
 }
 

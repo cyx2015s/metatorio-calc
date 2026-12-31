@@ -1,7 +1,6 @@
 //! An inspector can accept open JSON, so typed deserialization alone cannot
 //! reject a number which was rounded before the provider saw it.
 use metatorio_runtime::{
-    analysis::AnalysisScope,
     message::InspectionAction,
     settings::{Definition, InspectionRegistry, SettingField, SettingImpact, SettingRegistry},
     *,
@@ -67,8 +66,8 @@ fn registered_inspector_cannot_round_an_integer_before_validation() {
 fn an_opaque_redo_cannot_be_rounded_by_installing_the_provider() {
     let mut extra = document();
     extra.projects[0]
-        .universes_mut()
-        .next()
+        .factories_mut()
+        .last()
         .unwrap()
         .inspection_settings = serde_json::from_value(json!({FIELD: OVERFLOW})).unwrap();
     let mut state = RuntimeState::new(document()).unwrap();
@@ -81,8 +80,8 @@ fn an_opaque_redo_cannot_be_rounded_by_installing_the_provider() {
         .unwrap();
     assert_eq!(
         saved.projects[1]
-            .universes()
-            .next()
+            .factories()
+            .last()
             .unwrap()
             .inspection_settings
             .raw(FIELD),
@@ -111,10 +110,7 @@ fn native_integer_limits_and_signed_zero_survive_inheritance_and_reopen() {
         .into_document()
         .unwrap();
     let reopened = Runtime::with_document_and_inspectors(restored, registry()).unwrap();
-    for scope in [
-        AnalysisScope::Factory(FactoryId(2)),
-        AnalysisScope::Universe(UniverseId(3)),
-    ] {
+    for scope in [FactoryId(2), FactoryId(3)] {
         let value = reopened
             .state()
             .setting::<Samples>(PROJECT, Some(scope))

@@ -49,7 +49,7 @@ impl RuntimeState {
     pub(crate) fn apply_cleanup_retaining(
         &mut self,
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
         action: CleanupAction,
         used: &HashMap<MechanicId, f64>,
         witnesses: &[MechanicId],
@@ -68,10 +68,6 @@ impl RuntimeState {
             CleanupAction::RemoveUnused => entries.retain(|(_, id)| cleanup.keep(*id)),
             CleanupAction::SortBySolutionRate => entries.sort_by(|a, b| cleanup.compare(a.1, b.1)),
         })?;
-        let label = match target {
-            AnalysisScope::Factory(_) => "清理机制",
-            AnalysisScope::Universe(_) => "清理宇宙机制",
-        };
-        edit.commit_edit(Outcome::solve(project, target), label, store)
+        edit.commit_edit(Outcome::solve(project, target), "清理机制", store)
     }
 }

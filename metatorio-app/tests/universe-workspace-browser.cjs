@@ -23,6 +23,78 @@ async function moveFirstDown(page,rows) {
   for(const key of ['Space','ArrowDown','Space']) await page.keyboard.press(key);
 }
 
+// The same item at a different depot or on a different channel cannot pay an order.
+async function checkLogistics(browser, url) {
+  const extension = require('node:path').resolve(__dirname, '../../example/extensions/se-logistics');
+  const read = file => JSON.parse(require('node:fs').readFileSync(require('node:path').join(extension, file), 'utf8'));
+  const {projects} = read('sample.metatorio');
+  const [north, south] = projects[0].scopes[0].targets;
+  projects[0].settings.time_scale = 'seconds';
+  const page = await browser.newPage({viewport:{width:1600, height:1000}});
+  await editSession(page, projects, {extension, prototypes:read('dump.json'), solve:true});
+  await page.goto(url);
+  const inputs = page.getByRole('region',{name:'外部输入',exact:true});
+  const toggle = inputs.locator('button.panel-toggle');
+  await toggle.waitFor();
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  const supply = inputs.locator('[data-external-input-id]');
+  const second = page.locator('.targets-panel .target-row').nth(1);
+  await supply.waitFor();
+  await page.evaluate(async () => { window.editor = (await import('/src/lib/runtime/store.svelte.ts')).runtime; });
+  const idle = () => page.waitForFunction(() => !window.editor.busy && !window.editor.isSolvingCurrent);
+  const solve = async () => {
+    await idle();
+    return page.evaluate(async () => { await window.editor.recompute(); return window.editor.solve; });
+  };
+  async function channel(row, value) {
+    await row.getByRole('button',{name:'资源维度'}).click();
+    await page.getByRole('dialog',{name:'资源维度'}).getByRole('combobox',{name:/channel/}).selectOption({label:value});
+    await idle();
+  }
+  await supply.getByRole('button',{name:'外部输入地点'}).click();
+  await page.getByRole('dialog',{name:'外部输入地点'}).getByRole('button',{name:/^depot/}).click();
+  await idle();
+  await channel(supply, 'north');
+  const before = await solve();
+  assert.deepEqual(before.status.no_provider, [south.flow]);
+  await channel(second, 'north');
+  const price = supply.getByRole('spinbutton');
+  await price.fill('3');
+  await price.press('Tab');
+  const bought = await solve();
+  assert.equal(bought.status.cost, 30);
+  assert.deepEqual(bought.report.supplies, [{resource:north.flow, amount:10, cost:30}]);
+  await page.evaluate(() => window.editor.undo());
+  assert.deepEqual((await solve()).report.supplies, [{resource:north.flow, amount:10, cost:20}]);
+  await page.evaluate(() => window.editor.undo());
+  assert.deepEqual((await solve()).status.no_provider, [south.flow]);
+
+  // Restore ground supply. Ask for depot stock, then for the orbital input
+  // of its producer. Both machines must be added at their own terminal.
+  await page.evaluate(async () => { await window.editor.undo(); await window.editor.undo(); });
+  const modal = page.getByRole('dialog',{name:'供需建议'});
+  const offer = title => modal.locator('.prefs-item').filter({hasText:title});
+  async function add(title) {
+    await offer(title).getByRole('button',{name:'添加',exact:true}).click();
+    await offer(title).getByText('✓ 已添加').waitFor();
+    await modal.getByRole('button',{name:'关闭',exact:true}).click();
+  }
+  await second.locator('.flow-ref .hover-icon').click({button:'right'});
+  const full = '轨道分发（全速）';
+  await offer(full).getByRole('button',{name:'试配'}).click();
+  const preview = modal.getByRole('region',{name:'试配结果'});
+  for (const [member,amount] of [['north','+6/s'], ['south','+4/s']])
+    await preview.locator('div').filter({has:page.getByText(member,{exact:true})}).getByText(amount,{exact:true}).waitFor();
+  await add(full);
+  await page.getByRole('region',{name:'输入流量，可横向滚动'}).locator('.flow-chip').click({button:'right'});
+  await offer(full).getByText('已存在',{exact:true}).waitFor();
+  await add('地面发往轨道');
+  const delivered = await solve();
+  assert.deepEqual(delivered.report.supplies, [{resource:projects[0].scopes[0].external_inputs[0].flow,amount:10,cost:20}]);
+  assert.deepEqual(delivered.status.mechanics.map(row => [row.location.id.id,row.amount]).sort(), [['ground',1],['orbit',1]]);
+  await page.close();
+}
+
 // The editor host supplies the real resource list, guard, document updates and history.
 async function checkEditing(browser,url) {
   const page=await browser.newPage({viewport:{width:1600,height:1000}});
@@ -42,20 +114,19 @@ async function checkEditing(browser,url) {
   }});
   await editSession(page,[{
     id:1,name:'宇宙外供',settings:{time_scale:'minutes',all_accessible:true},
-    scopes:[
-      {factory:{id:7,name:'本地',settings:{planet:'nauvis'},strict_source:true,
-        targets:[{id:1,flow:deposit,amount:2}],external_inputs:[{id:10,flow:'Heat',penalty:5}]}},
-      {universe:{id:7,name:'星港',strict_source:true,targets:[{id:1,flow:vulcanus,amount:2}],
-        target_expressions:[{id:301,constant:8,terms}]}},
-      {universe:{id:8,name:'生产线',mechanics:[
+    factories:[{id:17,name:'本地',settings:{planet:'nauvis'},strict_source:true,
+        targets:[{id:1,flow:deposit,amount:2}],external_inputs:[{id:10,flow:'Heat',penalty:5}]}],
+    universes:[{id:7,name:'星港',strict_source:true,targets:[{id:1,flow:vulcanus,amount:2}],
+        target_expressions:[{id:301,constant:8,terms}]},
+      {id:8,name:'生产线',mechanics:[
         assembly(101,'nauvis',false),assembly(102,'fulgora',true),
         {id:103,enabled:true,mechanic:{type:'rocket-export',location:planet('nauvis'),item:normal('iron-plate')}},
-      ]}},
+      ]},
     ],
   }],{solve:true});
   await addPlanetLabels(page,[...planets,'fulgora']);
   await page.goto(url,{timeout:60000});
-  const harbor=page.getByTitle('切换到宇宙工厂：星港');
+  const harbor=page.getByTitle('切换到工厂：星港');
   await harbor.waitFor({timeout:60000});
   await page.evaluate(async()=>{
     window.editor=(await import('/src/lib/runtime/store.svelte.ts')).runtime;
@@ -63,10 +134,10 @@ async function checkEditing(browser,url) {
   const snapshot=()=>page.evaluate(()=>{
     const editor=window.editor;
     return {
-      inputs:editor.document.projects[0].scopes.find(({id})=>id.universe===7).external_inputs,
+      inputs:editor.document.projects[0].scopes.find(({id})=>id===7).external_inputs,
       revision:editor.captureEdit(1).revision,diagnostic:editor.lastDiagnostic?.code??null,
-      localSolve:editor.analysisVersion({project:1,target:{factory:7}}).since,
-      universeSolve:editor.analysisVersion({project:1,target:{universe:7}}).since,
+      localSolve:editor.analysisVersion({project:1,target:17}).since,
+      universeSolve:editor.analysisVersion({project:1,target:7}).since,
       history:editor.history,
     };
   });
@@ -95,9 +166,34 @@ async function checkEditing(browser,url) {
   const purchases=(amount,cost)=>checkPurchases(cost,[
     {resource:nauvis,amount,cost},{resource:vulcanus,amount:2,cost:0},
   ]);
-  const ordinaryTable=()=>page.evaluate(()=>window.editor.document.projects[0].scopes.find(({id})=>id.factory===7));
+  const ordinaryTable=()=>page.evaluate(()=>window.editor.document.projects[0].scopes.find(({id})=>id===17));
   const ordinary=await ordinaryTable();
-  await checkPurchases(0,[{resource:{location:null,flow:deposit},amount:2,cost:0}]);
+  assert.deepEqual(ordinary.default_location,nauvis.location);
+  assert.equal(ordinary.targets[0].location,undefined);
+  await checkPurchases(0,[{resource:nauvis,amount:2,cost:0}]);
+  // A single explicit exception changes the actual supply, not the table default.
+  const chooseSite = async name => {
+    await page.getByRole('button',{name:'目标地点',exact:true}).click();
+    await page.getByRole('dialog',{name:'目标地点',exact:true}).getByRole('button',{name}).click();
+    await idle();
+  };
+  await chooseSite(/^vulcanus$/);
+  assert.deepEqual((await ordinaryTable()).targets[0],{...ordinary.targets[0],location:vulcanus.location});
+  await checkPurchases(0,[{resource:vulcanus,amount:2,cost:0}]);
+  await chooseSite(/^跟随默认/);
+  assert.deepEqual(await ordinaryTable(),ordinary);
+  await checkPurchases(0,[{resource:nauvis,amount:2,cost:0}]);
+  const environment=page.locator('summary').filter({hasText:'环境与约束'});
+  await environment.click();
+  const explore=page.getByLabel('自动规划可探索所有已解锁地点');
+  assert.equal(await explore.isChecked(),false);
+  await explore.check();
+  await idle();
+  assert.deepEqual(await ordinaryTable(),{...ordinary,discover_sites:true});
+  await page.getByRole('button',{name:'撤销',exact:true}).click();
+  await idle();
+  assert.deepEqual(await ordinaryTable(),ordinary);
+  await environment.click();
   await harbor.click();
   const inputsPanel=page.getByRole('region',{name:'外部输入',exact:true});
   const implicit=inputsPanel.locator('.implicit');
@@ -193,11 +289,17 @@ async function checkEditing(browser,url) {
   await inputsPanel.getByRole('button',{name:'外部输入地点',exact:true}).click();
   await page.getByRole('dialog',{name:'外部输入地点',exact:true}).getByRole('button',{name:'太空',exact:true}).click();
   await waitFor(async()=>(await readInputs())[0]?.location.kind==='space');
-  await waitFor(async()=>await implicit.count()===count);
+  const orbit=implicit.filter({has:page.getByTitle('太空',{exact:true})});
+  await waitFor(async()=>await orbit.count()>0);
+  assert.equal(await implicit.count(),count+await orbit.count());
   assert.equal(await coal('nauvis').count(),1);
   await purchases(2,0);
   await inputsPanel.getByRole('button',{name:'移除外部输入',exact:true}).click();
   await waitFor(async()=>(await readInputs()).length===0 && await implicit.count()===count);
+  assert.equal(await orbit.count(),0);
+  const defaults=inputsPanel.getByRole('button',{name:'外部输入默认地点',exact:true});
+  await defaults.click();
+  await page.getByRole('dialog',{name:'外部输入默认地点'}).getByRole('button',{name:'nauvis',exact:true}).click();
   await inputsPanel.getByRole('button',{name:'+ 免费电力与热量',exact:true}).click();
   await waitFor(async()=>(await readInputs()).length===2);
   const free=location=>['Electricity','Heat'].map(flow=>({location,flow,penalty:0}));
@@ -239,7 +341,6 @@ async function checkEditing(browser,url) {
   await page.getByText(/已保留原价 2\.5（每 MW）/).waitFor();
   await waitFor(()=>heatCost.evaluate(el=>el===document.activeElement));
   assert.deepEqual(await readInputs(),localInputs);
-  const defaults=inputsPanel.getByRole('button',{name:'外部输入默认地点',exact:true});
   const beforeDefault=await snapshot();
   await defaults.click();
   await page.getByRole('dialog',{name:'外部输入默认地点'}).getByRole('button',{name:'太空',exact:true}).click();
@@ -267,7 +368,7 @@ async function checkEditing(browser,url) {
   for (const ordered of [[...allInputs].reverse(),allInputs]) {
     await page.evaluate(async ids=>{
       const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
-      await runtime.reorderExternalInputs(ids,{project:1,target:{universe:7}});
+      await runtime.reorderExternalInputs(ids,{project:1,target:7});
     },ordered.map(row=>row.id));
     assert.deepEqual(await readInputs(),ordered);
   }
@@ -277,7 +378,7 @@ async function checkEditing(browser,url) {
   // not offer a repair at the harbor's current default site.
   const unchanged=await snapshot();
   const failure=page.locator('.err-strip [data-diagnostic-code="invalid-flow"]');
-  for (const [target,location] of [[{factory:7},null],[{universe:7},north.location]]) {
+  for (const [target,location] of [[17,null],[7,north.location]]) {
     const resource={location,flow:{HeatAt:{temperature:15}}};
     const rejected=await page.evaluate(async({target,resource})=>{
       const action={target:{add:{resource,amount:1}}};
@@ -299,26 +400,25 @@ async function checkEditing(browser,url) {
     await suggestions.getByRole('button',{name:'关闭',exact:true}).click();
   }
   await checkMechanicMenus(page);
-  // Both tables are #7. Moving the inactive harbor past the local factory
-  // crosses namespaces without selecting it or changing either table's inputs.
-  const tabs = page.getByTitle(/^(当前|切换到)(宇宙)?工厂：/);
+  // Reorder an inactive mixed factory without selecting it or moving any of its stock.
+  const tabs = page.getByTitle(/^(当前|切换到)工厂：/);
   await harbor.click({button:'right'});
   await page.getByRole('button',{name:'向前移动一位'}).click();
-  await page.waitForFunction(()=>!window.editor.busy && window.editor.selectedProject.scopes[0].id.universe===7);
+  await page.waitForFunction(()=>!window.editor.busy && window.editor.selectedProject.scopes[0].id===7);
   assert.deepEqual(await tabs.allInnerTexts(), ['星港','本地','生产线']);
-  assert.deepEqual(await page.evaluate(()=>window.editor.selectedTarget), {universe:8});
+  assert.deepEqual(await page.evaluate(()=>window.editor.selectedTarget), 8);
   assert.deepEqual(await readInputs(),allInputs);
   assert.deepEqual(await ordinaryTable(),ordinary);
   await page.getByRole('button',{name:'撤销',exact:true}).click();
-  await page.waitForFunction(()=>!window.editor.busy && window.editor.selectedProject.scopes[0].id.factory===7);
+  await page.waitForFunction(()=>!window.editor.busy && window.editor.selectedProject.scopes[0].id===17);
   assert.deepEqual(await tabs.allInnerTexts(), ['本地','星港','生产线']);
   assert.deepEqual(errors,[]);
   await page.close();
-  console.log('Universe desktop edits passed: purchases, expressions, prices, ordering, locations and stale row menus after undo.');
+  console.log('Factory edits passed: defaults, explicit sites, discovery, purchases, reorder, transport and stale menus.');
 }
 
 async function checkMechanicMenus(page) {
-  await page.getByTitle('切换到宇宙工厂：生产线').click();
+  await page.getByTitle('切换到工厂：生产线').click();
   const card=page.locator('[data-mechanic-id="101"]');
   await card.waitFor();
   const place=card.getByRole('button',{name:'机制地点',exact:true});
@@ -329,7 +429,7 @@ async function checkMechanicMenus(page) {
     rows:window.editor.selectedScope.mechanics,
     guard:window.editor.captureEdit(1),
     history:window.editor.activeHistory,
-    generation:window.editor.analysisVersion({project:1,target:{universe:8}}).since,
+    generation:window.editor.analysisVersion({project:1,target:8}).since,
   }));
   const writes=()=>page.evaluate(()=>window.__layoutCalls.filter(c=>c.command==='dispatch').map(c=>c.args));
   // A second editor enables the row and undoes that exact write before
@@ -337,7 +437,7 @@ async function checkMechanicMenus(page) {
   async function rejectOldMenu(choice) {
     const before=await snapshot();
     const expected=await peerEdit(page,{
-      scope:'edit',action:{project:1,target:{universe:8},action:{
+      scope:'edit',action:{project:1,target:8,action:{
         'mechanic-list':{'set-enabled':{mechanic:101,enabled:true}},
       }},
     },{scope:'history',action:{project:1,action:'undo'}});
@@ -378,8 +478,8 @@ async function checkMechanicMenus(page) {
     await menuItem('克隆机制').click();
     await page.waitForFunction(n=>!window.editor.busy && window.editor.selectedScope.mechanics.length===n+1,initial.length);
     const rows=(await snapshot()).rows;
-    const copy=rows.at(-1);
-    assert.deepEqual(rows.slice(0,-1),initial);
+    const copy=rows[1];
+    assert.deepEqual([rows[0], ...rows.slice(2)],initial);
     assert.ok(!initial.some(row=>row.id===copy.id));
     assert.deepEqual(copy,{...initial[0],id:copy.id});
     const clone=page.locator('[data-mechanic-id="'+copy.id+'"]');
@@ -394,7 +494,16 @@ async function checkMechanicMenus(page) {
   assert.deepEqual((await snapshot()).rows,initial);
   await card.getByRole('switch').click();
   await page.waitForFunction(()=>!window.editor.busy && window.editor.selectedScope.mechanics[0].enabled);
-  assert.equal((await cloneRow()).copy.enabled,true);
+  const active=await cloneRow();
+  assert.equal(active.copy.enabled,true);
+  // Remove only the clone's site component, leaving its recipe intact.
+  await active.clone.getByRole('button',{name:'机制地点',exact:true}).click();
+  await page.getByRole('dialog',{name:'机制地点'}).getByRole('button',{name:/^跟随默认/}).click();
+  await waitFor(async()=>!(await snapshot()).rows[1].location);
+  const {location, ...inherited}=active.copy;
+  assert.deepEqual((await snapshot()).rows[1],inherited);
+  await page.evaluate(()=>window.editor.undo());
+  assert.deepEqual((await snapshot()).rows[1],active.copy);
 
   // A platform referenced by a single transport is already reusable
   // for production. Choosing it binds the ground end to that orbit.
@@ -426,6 +535,7 @@ async function checkMechanicMenus(page) {
   const transports=(await snapshot()).rows;
   await page.locator('[data-guide="manual"]').click();
   const add=page.getByRole('dialog',{name:'选择要添加的机制'});
+  await add.getByLabel('货运地面').selectOption({label:'nauvis'});
   await add.getByLabel('货运平台').selectOption({label:'nauvis轨道 · 前哨'});
   await add.getByRole('button',{name:'轨道投送',exact:true}).click();
   const item=page.getByRole('dialog',{name:'选择轨道投送物品',exact:true}).getByLabel('搜索原型');
@@ -488,7 +598,8 @@ async function checkOrbitalLinks(page,link) {
   }
 }
 
-withBrowser({ port: 5214 }, async (browser, url) => {
+withBrowser({ port: Number(process.env.UI_TEST_PORT || 5214) }, async (browser, url) => {
+  await checkLogistics(browser,url);
   await checkEditing(browser,url);
   // Keep delayed solve events and network rendering on a separate page with a controlled clock.
   const page=await browser.newPage({viewport:{width:1600,height:1000}});page.setDefaultTimeout(15000);
@@ -498,7 +609,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await page.addInitScript(()=>{
    const doc=window.__layoutDocument,p=doc.projects[0],planet=name=>({kind:'planet',name}),q=id=>({id,quality:'normal'}),flow={Item:q('iron-plate')};
    const local=(id,location)=>({id,enabled:true,location,mechanic:structuredClone(p.scopes[0].mechanics[0].mechanic)});
-   const u={id:{universe:7},name:'宇宙工厂',external_inputs:[],strict_source:true,strict_sink:false,
+   const u={id:7, discover_sites:true, settings:{planet:null,surface:null},name:'宇宙工厂',external_inputs:[],strict_source:true,strict_sink:false,
     mechanics:[local(101,planet('nauvis')),local(102,planet('fulgora')),
      {id:103,enabled:true,location:planet('nauvis'),mechanic:{type:'rocket-export',platform:{kind:'space'},item:q('iron-plate')}}],
     targets:[{id:201,location:planet('nauvis'),flow:{Fluid:{name:'water',temperature:[15,15]}},amount:1},
@@ -512,7 +623,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      const snapshot=await raw(command,args);
      window.__universeRevision=()=>revision;
      snapshot.revision=revision;
-     snapshot.solve_generations.find(([id,t])=>id===p.id && t.universe===u.id.universe)[2]=inputs;
+     snapshot.solve_generations.find(([id,t])=>id===p.id && t===u.id)[2]=inputs;
      return snapshot;
     }
     if(command==='cancel_analysis') return;
@@ -534,7 +645,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     }
     if(command==='suggest')return window.__suggestions([{name:'iron-plate',role:'producer',preset:{kind:'recipe',fields:[{select:{role:'recipe',value:{id:'iron-plate',quality:'normal'}}}]}}]);
     const plan=command==='dispatch' && args.message.scope==='edit' && args.message.action.action.solve==='auto-plan';
-    if((command==='solve_scope' && 'universe' in args.target) || plan) {
+    if((command==='solve_scope' && args.target===u.id) || plan) {
      window.__universeSolves++;
       const changed=plan && !u.mechanics.some(e=>e.id===104);
       if(plan) {
@@ -553,19 +664,19 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      await window.__publishSolve(solution);
      return {revision,changed,created:{},commands:[],history:window.__layoutEdits.history};
     }
-    if(command==='mechanic_preview_batch' && 'universe' in args.request.scope)return args.rows.map(([index,id])=>{
+    if(command==='mechanic_preview_batch' && args.request.scope===u.id)return args.rows.map(([index,id])=>{
      const row=u.mechanics[index];
      if (row?.id!==id) return null;
      const {location,mechanic:{type}}=row;
-     const at=(location,amount)=>[location,flow,amount];
+     const at=(location,amount)=>[{location,flow},amount];
      const space=row.mechanic.platform;
      const flows=type==='rocket-export'?[at(location,-1),at(space,1)]
        :type==='orbital-drop'?[at(space,-1),at(location,1)]
        :[at(location,id===102?-1:1)];
      return {id,flows,error:null,solar_balance:null};
     });
-    if(command==='dispatch' && args.message.scope==='edit' && args.message.action.target.universe != null){
-     if(args.message.action.target.universe!==u.id.universe || args.message.action.project!==1)throw Error('wrong universe');
+    if(command==='dispatch' && args.message.scope==='edit' && args.message.action.target === u.id){
+     if(args.message.action.project!==1)throw Error('wrong universe');
      const message=JSON.parse(JSON.stringify(args.message)),a=message.action.action;
      window.__universeWrites.push(message);
      const list=a['mechanic-list'];
@@ -583,8 +694,13 @@ withBrowser({ port: 5214 }, async (browser, url) => {
       if(!location || args.expected?.revision!==revision)
        throw Error('missing location or stale insertion');
       if(!['recipe','rocket-export','orbital-drop'].includes(kind))throw Error('unexpected network insertion');
-      const entry=kind==='recipe'?local(next++,location):{id:next++,enabled:true,location,mechanic:{type:kind,platform:{kind:'space'}}};
-      for(const {select} of fields)entry.mechanic[select.role]=select.value;
+      const entry=kind==='recipe'?local(next++,location):{id:next++,enabled:true,location,mechanic:{type:kind}};
+      for (const field of fields) {
+        if (field.select) entry.mechanic[field.select.role]=field.select.value;
+        else if (field['set-platform']) entry.mechanic.platform=field['set-platform'];
+        else throw Error('Unexpected field in fixture');
+      }
+      if(kind!=='recipe' && !entry.mechanic.platform) throw Error('Missing cargo endpoint');
       created.mechanics.push(entry.id);
       u.mechanics.push(entry);
      } else if(a['set-mechanic-location']){
@@ -660,7 +776,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     await rocket.getByRole('button',{name:`更换火箭发运：${label}`,exact:true}).waitFor();
     const edit=await page.evaluate(()=>window.__universeWrites.at(-1));
     await waitFor(async()=>await trades.count()===0);
-    assert.deepEqual(edit,{scope:'edit',action:{project:1,target:{universe:7},action:{
+    assert.deepEqual(edit,{scope:'edit',action:{project:1,target:7,action:{
       mechanic:{mechanic:103,action:{select:{role:'item',value:{id,quality:'normal'}}}},
     }}});
   }
@@ -670,7 +786,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await page.getByTitle('移除塔内插件',{exact:true}).click();
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].scopes[1].mechanics[0].mechanic.modules.beacons[0].modules.length===0));
   const moduleWrite=await page.evaluate(()=>window.__universeWrites.find(w=>w.action.action.mechanic?.action.module?.['remove-beacon-module']));
-  assert.deepEqual(moduleWrite,{scope:'edit',action:{project:1,target:{universe:7},action:{mechanic:{mechanic:101,action:{module:{'remove-beacon-module':{beacon:0,module:0}}}}}}});
+  assert.deepEqual(moduleWrite,{scope:'edit',action:{project:1,target:7,action:{mechanic:{mechanic:101,action:{module:{'remove-beacon-module':{beacon:0,module:0}}}}}}});
   assert.equal(await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].scopes[0])),ordinaryBeforeModuleEdit);
   await page.keyboard.press('Escape');
   await waitFor(async()=>page.evaluate(()=>!!window.__publishedUniverse()));
@@ -701,7 +817,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await page.getByRole('button',{name:'自动规划',exact:true}).click();
   await waitFor(async()=>(await page.locator('.mech-card').count())===5);
   assert.deepEqual(await page.evaluate(()=>window.__planArgs), {
-   message:{scope:'edit',action:{project:1,target:{universe:7},action:{solve:'auto-plan'}}},
+   message:{scope:'edit',action:{project:1,target:7,action:{solve:'auto-plan'}}},
    expected:{session:'browser',project:1,revision:planRevision,context_generation:0},
   });
   await waitFor(async()=>(await page.locator('.cost-value').textContent())==='12.345');
@@ -782,7 +898,9 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   assert.deepEqual(await page.evaluate(()=>window.__layoutDocument.projects[0].scopes[1].mechanics.map(e=>e.id)),originalOrder);
   for(const label of ['火箭发运','轨道投送']) {
    await page.locator('[data-guide="manual"]').click();
-   await page.getByRole('dialog',{name:'选择要添加的机制'}).getByRole('button',{name:label,exact:true}).click();
+   const add=page.getByRole('dialog',{name:'选择要添加的机制'});
+   await add.getByLabel('货运地面').selectOption({label:'nauvis'});
+   await add.getByRole('button',{name:label,exact:true}).click();
    const dialog=page.getByRole('dialog',{name:`选择${label}物品`,exact:true});await dialog.waitFor();
    await dialog.getByLabel('搜索原型').fill('iron-plate');
    await dialog.getByRole('button',{name:'铁板',exact:true}).dblclick();
@@ -811,7 +929,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   })), 'ordinary mode restores transport connections');
   await page.getByRole('button',{name:'列表',exact:true}).click();
   assert.equal(await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].scopes[0])),before);
-  const scopeStrip = page.getByRole('group', { name: '宇宙星球快速筛选', exact: true });
+  const scopeStrip = page.getByRole('group', { name: '地点快速筛选', exact: true });
   await scopeStrip.getByRole('button',{name:/fulgora/}).click();
   await page.locator('.targets-panel .row-item').first().locator('.hover-icon').first().click({button:'right'});
   const beforeSuggestion=await page.evaluate(()=>window.__universeWrites.length);
@@ -819,8 +937,8 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await waitFor(async()=>page.evaluate(()=>window.__universeWrites.some(w=>w.action.action['add-mechanic']?.mechanic.fields?.length)));
   assert.equal(await page.evaluate(()=>window.__layoutDocument.projects[0].scopes[1].mechanics.at(-1).location.kind),'space');
   await page.getByRole('button',{name:'✓ 已添加',exact:true}).waitFor();
-  const insertion=(location,kind,role,quality)=>({scope:'edit',action:{project:1,target:{universe:7},action:{
-    'add-mechanic':{location,mechanic:{kind,fields:[{select:{role,value:{id:'iron-plate',quality}}}]}},
+  const insertion=(location,kind,role,quality,...fields)=>({scope:'edit',action:{project:1,target:7,action:{
+    'add-mechanic':{location,mechanic:{kind,fields:[{select:{role,value:{id:'iron-plate',quality}}},...fields]}},
   }}});
   assert.deepEqual(await page.evaluate(n=>window.__universeWrites.slice(n),beforeSuggestion),
     [insertion({kind:'space'},'recipe','recipe','normal')]);
@@ -839,7 +957,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await solvePanel.getByRole('button',{name:/帕累托前沿/}).click();
   const analysis=page.getByRole('dialog',{name:'工厂优化分析'});
   await analysis.getByText('两个指标在容差内同优').waitFor();
-  assert.deepEqual(await page.evaluate(()=>window.__requestedScope),{universe:7});
+  assert.deepEqual(await page.evaluate(()=>window.__requestedScope),7);
   await analysis.getByRole('button',{name:/^外供 /}).click();
   await analysis.locator('.list').getByText(/铁板|iron-plate/).first().waitFor();
   await analysis.getByRole('button',{name:'关闭工厂分析'}).click();
@@ -924,27 +1042,27 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   assert.deepEqual(cargo.location,{kind:'planet',name:'fulgora'});
   assert.deepEqual(cargo.mechanic,{type:'orbital-drop',platform:{kind:'space'},item:{id:'iron-plate',quality:'rare'}});
   assert.deepEqual(await page.evaluate(n=>window.__universeWrites.slice(n),beforeCargo),
-    [insertion(cargo.location,'orbital-drop','item','rare')]);
+    [insertion(cargo.location,'orbital-drop','item','rare',{'set-platform':cargo.mechanic.platform})]);
   await page.locator('[data-mechanic-id="'+cargo.id+'"]').waitFor();
   assert.equal(await scopeStrip.getByRole('button',{name:/fulgora/}).getAttribute('aria-pressed'),'true');
   await page.getByRole('button',{name:'65 机制 · 混合品质',exact:true}).click();await page.getByRole('button',{name:'列表',exact:true}).click();await page.locator('.mech-card').first().waitFor();
-  assert.equal(await page.getByLabel('机制地点').count(),0);
+  assert.match(await page.getByRole('button',{name:'机制地点',exact:true}).first().getAttribute('title'),/跟随默认/);
   await page.getByRole('button',{name:'宇宙工厂',exact:true}).click();
-  assert.match(await site.getAttribute('title'),/nauvis/);
-  assert.match(await defaults.getAttribute('title'),/nauvis/);
+  assert.match(await site.getAttribute('title'),/跟随默认/);
+  assert.match(await defaults.getAttribute('title'),/跟随默认/);
   // Same context ID, a new catalog without the old default planet.
   await page.evaluate(async()=>{
     const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
     const catalog=runtime.catalogIndex;
     runtime.catalogIndex={...catalog,entries:catalog.entries.filter(e=>e.kind!=='planet'||e.name!=='nauvis')};
   });
-  assert.match(await site.getAttribute('title'),/fulgora/);
-  assert.match(await defaults.getAttribute('title'),/fulgora/);
+  assert.match(await site.getAttribute('title'),/跟随默认/);
+  assert.match(await defaults.getAttribute('title'),/跟随默认/);
   await site.click();
   const choices=page.getByRole('dialog',{name:'新增机制与目标地点',exact:true});
   await choices.getByRole('button',{name:'fulgora',exact:true}).waitFor();
   assert.equal(await choices.getByRole('button',{name:'nauvis',exact:true}).count(),0);
   await page.keyboard.press('Escape');
   assert.deepEqual(errors,[]);
-  console.log('Universe shared workspace passed: tabs, targets/temperature/selector, scoped edits/clone/location, solved panel, network editor and ordinary factory isolation.');
+  console.log('Mixed workshop passed: tabs, temperature, cargo, solved panels, graph export and sibling isolation.');
 }).catch(e=>{console.error(e);process.exitCode=1});

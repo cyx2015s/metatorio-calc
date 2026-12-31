@@ -1,6 +1,7 @@
-import type { AnalysisScope, DocumentSync_Serialize as DocumentSync } from './bindings';
-import type { AppDocument, DualVar, Location, ProductionTable } from './types';
-import { sameScope, validScope } from './scope.ts';
+import type { DocumentSync_Serialize as DocumentSync } from './bindings';
+import type { AppDocument, DimensionValue, DualVar, Location, ProductionTable } from './types';
+import { validScope } from './scope.ts';
+import { validDimensions } from '../resource-id.ts';
 import { validLocation } from '../mechanics/located.ts';
 
 // Only these lists have a World identity. An ID belongs to one parent and
@@ -15,31 +16,24 @@ const documentRows: ListsById = new Map([
   ['projects', new Map([['scopes', scopeRows]])],
 ]);
 
-// A scope is the only composite sibling ID. Index it by value on reorder,
-// while keeping the much larger lists of production rows numeric.
-type RowId = number | AnalysisScope;
-const rowKey = (id: RowId) => typeof id === 'number' ? id : JSON.stringify(id);
-const sameId = (a: RowId, b: RowId) => a === b ||
-  (typeof a !== 'number' && typeof b !== 'number' && sameScope(a, b));
-
 // Moving a factory or removing a sibling must preserve unchanged references
 // such as its budgets. A matching ID only selects the object to compare.
 // Numerical freshness still comes from the host's solve stamps.
-function reconcileRows<T extends {id: RowId}>(before: T[], rows: T[], children: ListsById): T[] {
+function reconcileRows<T extends {id: number}>(before: T[], rows: T[], children: ListsById): T[] {
   if (before === rows) return before;
   let equal = before.length === rows.length;
-  let index: Map<number | string, T> | undefined;
+  let index: Map<number, T> | undefined;
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     if (!row) return rows; // rejected by uniqueIds
     let old: T | undefined = before[i];
-    if (!old || !sameId(old.id, row.id)) {
+    if (!old || old.id !== row.id) {
       equal = false;
       if (!index) {
         index = new Map();
-        for (const entry of before) index.set(rowKey(entry.id), entry);
+        for (const entry of before) index.set(entry.id, entry);
       }
-      old = index.get(rowKey(row.id));
+      old = index.get(row.id);
     }
     if (!old) { equal = false; continue; }
     rows[i] = reconcileSnapshot(old, row, children.size ? children : undefined);
@@ -134,56 +128,50 @@ function uniqueIds<T extends Sibling>(rows: readonly T[], valid?: (row: T) => bo
   return true;
 }
 
-function validSite(entry: {location?: Location}, located: boolean) {
+function validSite(entry: {location?: Location}) {
   if (!entry || typeof entry !== 'object') return false;
-  return located ? validLocation(entry.location) : !('location' in entry);
+  return !('location' in entry) || validLocation(entry.location);
 }
 
 // Full frames and single-list replies have the same flat coordinates.
 // Check the envelope only. Unknown prototypes must remain editable.
-function validFlow(row: {flow: DualVar; location?: Location}, located: boolean): boolean {
-  if (!validSite(row, located)) return false;
+function validFlow(row: {flow: DualVar; location?: Location; dimensions?: DimensionValue[]}): boolean {
+  if (!validSite(row) || !validDimensions(row.dimensions)) return false;
   const {flow} = row;
   if (typeof flow === 'string') return flow.length > 0;
   return !!flow && typeof flow === 'object' && !Array.isArray(flow)
     && !('location' in flow) && !('flow' in flow) && Object.keys(flow).length === 1;
 }
 
-function validTargets(rows: Lists['targets'], located: boolean) {
-  return uniqueIds(rows, row => validFlow(row, located) && Number.isFinite(row.amount));
+function validTargets(rows: Lists['targets']) {
+  return uniqueIds(rows, row => validFlow(row) && Number.isFinite(row.amount));
 }
 
-function validInputs(rows: Lists['external_inputs'], located: boolean) {
-  return uniqueIds(rows, row => validFlow(row, located) && Number.isFinite(row.penalty));
+function validInputs(rows: Lists['external_inputs']) {
+  return uniqueIds(rows, row => validFlow(row) && Number.isFinite(row.penalty));
 }
 
-function validExpressions(rows: Lists['target_expressions'], located: boolean) {
+function validExpressions(rows: Lists['target_expressions']) {
   return uniqueIds(rows, row => Number.isFinite(row.constant) &&
-    uniqueIds(row.terms, term => validFlow(term, located) && Number.isFinite(term.coefficient)));
+    uniqueIds(row.terms, term => validFlow(term) && Number.isFinite(term.coefficient)));
 }
 
 function validScopes(scopes: ProductionTable[], previous?: ProductionTable[]): boolean {
   if (!Array.isArray(scopes)) return false;
   if (scopes === previous) return true;
-  const seen = new Set<string>();
-  let moved: Map<AnalysisScope, ProductionTable> | undefined;
+  if (!uniqueIds(scopes)) return false;
+  let moved: Map<number, ProductionTable> | undefined;
   return scopes.every((scope, i) => {
-    if (!scope || !validScope(scope.id)) return false;
-    const key = JSON.stringify(scope.id);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    const located = scope.id.universe != null;
-    // Reconciliation already shared equal IDs, including across a move.
     let prior = previous?.[i];
     if (previous && prior?.id !== scope.id) {
       moved ??= new Map(previous.map(table => [table.id, table]));
       prior = moved.get(scope.id);
     }
     return scope === prior ||
-      ((prior && scope.mechanics === prior.mechanics) || uniqueIds(scope.mechanics, row => validSite(row, located))) &&
-      ((prior && scope.targets === prior.targets) || validTargets(scope.targets, located)) &&
-      ((prior && scope.external_inputs === prior.external_inputs) || validInputs(scope.external_inputs, located)) &&
-      ((prior && scope.target_expressions === prior.target_expressions) || validExpressions(scope.target_expressions, located));
+      ((prior && scope.mechanics === prior.mechanics) || uniqueIds(scope.mechanics, validSite)) &&
+      ((prior && scope.targets === prior.targets) || validTargets(scope.targets)) &&
+      ((prior && scope.external_inputs === prior.external_inputs) || validInputs(scope.external_inputs)) &&
+      ((prior && scope.target_expressions === prior.target_expressions) || validExpressions(scope.target_expressions));
   });
 }
 
@@ -221,10 +209,9 @@ function writeTable(
 ): ProductionTable | undefined {
   const {table} = update;
   if (!table || typeof table !== 'object' || Object.keys(table).length !== 1) return;
-  const located = before.id.universe != null;
   if (!Array.isArray(versions)) return;
   const stamp = versions.find(row => row?.[0] === update.project &&
-    sameScope(row[1], update.scope))?.[2];
+    row[1] === update.scope)?.[2];
   if (stamp === undefined || !validIndex(stamp)) return;
   const orderOnly = stamp <= update.base;
   function install<K extends keyof Lists>(key: K, list: Lists[K]) {
@@ -236,9 +223,9 @@ function writeTable(
     if (old === replacement) return before;
     return { ...before, [key]: replacement };
   }
-  if (table.targets && validTargets(table.targets, located)) return install('targets', table.targets);
-  if (table.external_inputs && validInputs(table.external_inputs, located)) return install('external_inputs', table.external_inputs);
-  if (table.target_expressions && validExpressions(table.target_expressions, located)) {
+  if (table.targets && validTargets(table.targets)) return install('targets', table.targets);
+  if (table.external_inputs && validInputs(table.external_inputs)) return install('external_inputs', table.external_inputs);
+  if (table.target_expressions && validExpressions(table.target_expressions)) {
     return install('target_expressions', table.target_expressions);
   }
 }
@@ -272,12 +259,12 @@ export function mergeDocument(previous: AppDocument | null, base: number | null,
     const {scope} = update;
     if (!validScope(scope)) return;
     const tables = project.scopes;
-    const j = tables.findIndex(table => sameScope(table.id, scope));
+    const j = tables.findIndex(table => table.id === scope);
     if (j < 0) return;
     let replacement: ProductionTable | undefined;
     if (update.kind === 'row') {
       const {index, entry} = update;
-      if (!entry || !validIndex(index) || !validSite(entry, scope.universe != null)) return;
+      if (!entry || !validIndex(index) || !validSite(entry)) return;
       const previousRow = tables[j].mechanics[index];
       if (!previousRow || entry.id !== previousRow.id) return;
       const mechanics = tables[j].mechanics.slice();

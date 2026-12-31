@@ -1,7 +1,12 @@
 use super::*;
-use metatorio_runtime::column_gen::{
-    solve_autoplan_column_gen, solve_universe_autoplan_column_gen,
-};
+use metatorio_core::Resource;
+use metatorio_runtime::ExternalInput;
+use metatorio_runtime::FactoryDocument;
+use metatorio_runtime::FactoryId;
+use metatorio_runtime::FlowTarget;
+use metatorio_runtime::TargetExpression;
+use metatorio_runtime::TargetTerm;
+use metatorio_runtime::column_gen::solve_autoplan_column_gen;
 
 #[test]
 fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
@@ -30,19 +35,19 @@ fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
     f.budgets.clear();
     f.external_inputs.push(ExternalInput {
         id: ExternalInputId(24),
-        flow: DualVar::electricity(),
+        flow: DualVar::electricity().into(),
         penalty: 0.,
     });
     for (id, flow, amount) in [(25, item("wire"), 1.), (26, air(), 0.45)] {
         f.targets.push(FlowTarget {
             id: TargetId(id),
-            flow,
+            flow: flow.into(),
             amount,
         });
     }
     let u = on_nauvis(&f);
     let mut p = ProjectDocument {
-        scopes: vec![f.clone().into(), u.clone().into()],
+        scopes: vec![f.clone(), u.clone()],
         id: P,
         context_id: Some("py".into()),
         ..Default::default()
@@ -64,9 +69,8 @@ fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
     // their error cannot silently turn this test into a full reference LP.
     let factory = rt.solve_snapshot_inputs(P, f.id).unwrap();
     let (_, cost, single) = solve_autoplan_column_gen(&factory, |_, _| {}).unwrap();
-    let snapshot = rt.universe_snapshot_inputs(P, u.id).unwrap();
-    let (_, located_cost, located) =
-        solve_universe_autoplan_column_gen(&snapshot, |_, _| {}).unwrap();
+    let snapshot = rt.solve_snapshot_inputs(P, u.id).unwrap();
+    let (_, located_cost, located) = solve_autoplan_column_gen(&snapshot, |_, _| {}).unwrap();
     for (value, stats) in [(cost, &single), (located_cost, &located)] {
         near(value, 10.5);
         assert!(
@@ -91,18 +95,19 @@ fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
     );
 }
 
-fn on_nauvis(f: &FactoryDocument) -> UniverseDocument {
+fn on_nauvis(f: &FactoryDocument) -> FactoryDocument {
     assert!(f.budgets.is_empty());
-    let at = |k: &DualVar| LocatedDualVar::new(Location::planet("nauvis"), k.clone());
-    UniverseDocument {
-        id: UniverseId(3),
+    let at = |k: &DualVar| Resource::new(Location::planet("nauvis"), k.clone());
+    FactoryDocument {
+        discover_sites: true,
+        id: FactoryId(3),
         strict_source: true,
         targets: f
             .targets
             .iter()
-            .map(|t| LocatedTarget {
+            .map(|t| FlowTarget {
                 id: TargetId(100 + t.id.0),
-                flow: at(&t.flow),
+                flow: at(&t.flow.flow).into(),
                 amount: t.amount,
             })
             .collect(),
@@ -117,7 +122,7 @@ fn on_nauvis(f: &FactoryDocument) -> UniverseDocument {
                     .iter()
                     .map(|t| TargetTerm {
                         id: TargetTermId(100 + t.id.0),
-                        flow: at(&t.flow),
+                        flow: at(&t.flow.flow).into(),
                         coefficient: t.coefficient,
                     })
                     .collect(),
@@ -126,9 +131,9 @@ fn on_nauvis(f: &FactoryDocument) -> UniverseDocument {
         external_inputs: f
             .external_inputs
             .iter()
-            .map(|s| LocatedExternalInput {
+            .map(|s| ExternalInput {
                 id: ExternalInputId(100 + s.id.0),
-                flow: at(&s.flow),
+                flow: at(&s.flow.flow).into(),
                 penalty: s.penalty,
             })
             .collect(),
@@ -141,12 +146,12 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
     f.budgets.clear();
     f.targets.push(FlowTarget {
         id: TargetId(98),
-        flow: air(),
+        flow: air().into(),
         amount: pollution,
     });
     let u = on_nauvis(&f);
     let mut p = ProjectDocument {
-        scopes: vec![f.clone().into(), u.clone().into()],
+        scopes: vec![f.clone(), u.clone()],
         id: P,
         context_id: Some("py".into()),
         ..Default::default()
@@ -162,8 +167,8 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
 
     let factory = rt.solve_snapshot_inputs(P, f.id).unwrap();
     let ordinary = solve_autoplan_column_gen(&factory, |_, _| {});
-    let snapshot = rt.universe_snapshot_inputs(P, u.id).unwrap();
-    let columns = solve_universe_autoplan_column_gen(&snapshot, |_, _| {});
+    let snapshot = rt.solve_snapshot_inputs(P, u.id).unwrap();
+    let columns = solve_autoplan_column_gen(&snapshot, |_, _| {});
     let master_columns = columns.as_ref().ok().map(|(_, _, stats)| stats.final_cols);
     if mixed_goal {
         for error in [ordinary.unwrap_err(), columns.unwrap_err()] {
@@ -260,7 +265,7 @@ fn direct_energy_goals_keep_generated_pricing_for_either_direction() {
             let mut f = line(2, 1., false, false);
             f.targets.push(FlowTarget {
                 id: TargetId(97),
-                flow: key.clone(),
+                flow: key.clone().into(),
                 amount,
             });
             check_direction(f, pollution, cost, false);

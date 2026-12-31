@@ -14,9 +14,8 @@ export const nodeLayoutSize = (node: NetworkModel['nodes'][number]) => ({id:node
 
 /** Lay out each location, then arrange whole locations using their visible edges. */
 export async function layoutLocations(model:NetworkModel, layout:(graph:ElkNode)=>Promise<ElkNode>) {
-  const groups=new Map<string,{id:string;location:Location;nodes:typeof model.nodes}>();
+  const groups=new Map<string,{id:string;location?:Location;nodes:typeof model.nodes}>();
   for(const node of model.nodes) {
-    if(!node.location) continue;
     const key=locationKey(node.location);
     if(!groups.has(key)) groups.set(key,{id:`location:${key}`,location:node.location,nodes:[]});
     groups.get(key)!.nodes.push(node);

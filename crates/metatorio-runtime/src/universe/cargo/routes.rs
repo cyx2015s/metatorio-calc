@@ -4,9 +4,7 @@
 //! eagerly populated table of products, stations and qualities.
 use super::{CargoItem, spoil_multiplier};
 use crate::{document::OrbitalTransportCosts, universe::UniverseInputs};
-use metatorio_core::{
-    IdWithQuality, LocatedMechanic, Location, OrbitalCargoMechanic, OrbitalLink, Transport,
-};
+use metatorio_core::{IdWithQuality, Location, OrbitalCargoMechanic, OrbitalLink, Transport};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_solver::{AIndexMap, AIndexSet};
 use std::collections::HashSet;
@@ -33,23 +31,25 @@ pub(crate) struct CargoRoutes {
 }
 
 impl CargoRoutes {
-    pub(crate) fn for_sites(inputs: &UniverseInputs<'_>, sites: &[Location]) -> Self {
+    pub(crate) fn for_sites(inputs: &UniverseInputs<'_>, sites: &[Option<Location>]) -> Self {
         let (store, effective, doc, _) = inputs.parts();
         let links = match &effective.planning.orbital_links {
             Some(links) => {
-                let unlocked: AIndexSet<_> = sites.iter().collect();
+                let unlocked: AIndexSet<_> = sites.iter().flatten().collect();
                 links
                     .iter()
                     .filter(|l| unlocked.contains(&l.ground) && unlocked.contains(&l.platform))
                     .cloned()
                     .collect()
             }
-            None => sites
+            None if sites.iter().flatten().any(|l| l == &Location::space()) => sites
                 .iter()
+                .flatten()
                 .filter(|p| p.planet_name().is_some() && !p.is_specific())
                 .cloned()
                 .map(OrbitalLink::shared)
                 .collect(),
+            None => vec![],
         };
         let mut this = Self::new(
             store,
@@ -60,7 +60,7 @@ impl CargoRoutes {
         );
         if effective.planning.preserve_existing_mechanics {
             for row in doc.mechanics.iter().filter(|m| !m.enabled) {
-                if let LocatedMechanic::Cargo(cargo) = &row.mechanic {
+                if let crate::analysis::PlanColumn::Cargo(cargo) = &row.mechanic {
                     this.remove(cargo);
                 }
             }

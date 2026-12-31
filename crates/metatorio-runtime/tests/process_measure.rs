@@ -7,8 +7,7 @@ mod planner;
 use planner::PlanMode;
 
 use metatorio_core::{
-    DualVar, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic,
-    Location, ModuleConfig, RecipeMechanic,
+    DualVar, IdWithQuality, LocalActivity, Location, ModuleConfig, RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{analysis::*, solve::PlanMethod, *};
@@ -16,11 +15,8 @@ use serde_json::json;
 
 const PROJECT: ProjectId = ProjectId(1);
 const FACTORY: FactoryId = FactoryId(2);
-const UNIVERSE: UniverseId = UniverseId(3);
-const SCOPES: [AnalysisScope; 2] = [
-    AnalysisScope::Factory(FACTORY),
-    AnalysisScope::Universe(UNIVERSE),
-];
+const UNIVERSE: FactoryId = FactoryId(3);
+const SCOPES: [FactoryId; 2] = [FACTORY, UNIVERSE];
 
 fn id(name: &str) -> IdWithQuality {
     IdWithQuality::new(name, "normal")
@@ -47,6 +43,7 @@ fn limit(measure: Measure) -> LinearIndicator {
         unit: "points".into(),
         assumptions: vec![],
         terms: vec![LinearTerm {
+            dimensions: Default::default(),
             location: None,
             measure,
             factor: 2.,
@@ -93,7 +90,8 @@ fn fixture(pairs: &[(&str, &str)], budgets: Vec<Budget>, buy_x: bool) -> Runtime
         budgets,
         ..Default::default()
     };
-    let mut universe = UniverseDocument {
+    let mut universe = FactoryDocument {
+        discover_sites: true,
         id: UNIVERSE,
         strict_source: true,
         strict_sink: true,
@@ -107,6 +105,7 @@ fn fixture(pairs: &[(&str, &str)], budgets: Vec<Budget>, buy_x: bool) -> Runtime
             }
             // The same pair in space must not set the weight on Nauvis.
             metric.terms.push(LinearTerm {
+                dimensions: Default::default(),
                 location: Some(Location::space()),
                 measure: metric.terms[0].measure.clone(),
                 factor: 19.,
@@ -123,30 +122,27 @@ fn fixture(pairs: &[(&str, &str)], budgets: Vec<Budget>, buy_x: bool) -> Runtime
             },
             fuel: None,
         });
-        factory.mechanics.push(MechanicEntry {
+        factory.mechanics.push(ProductionEntry {
             id: MechanicId(10 + i as u64),
             enabled: true,
-            mechanic: mechanic.clone(),
+            mechanic: mechanic.clone().into(),
         });
-        universe.mechanics.push(UniverseMechanicEntry {
+        universe.mechanics.push(ProductionEntry {
             id: MechanicId(20 + i as u64),
             enabled: true,
-            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                location: site.clone(),
-                mechanic,
-            }),
+            mechanic: PlanColumn::placed(mechanic, Some(site.clone())),
         });
     }
     for (i, name) in ["x", "y"].into_iter().enumerate() {
         let flow = DualVar::item(id(name));
         factory.targets.push(FlowTarget {
             id: TargetId(30 + i as u64),
-            flow: flow.clone(),
+            flow: flow.clone().into(),
             amount: 1.,
         });
-        universe.targets.push(LocatedTarget {
+        universe.targets.push(FlowTarget {
             id: TargetId(40 + i as u64),
-            flow: LocatedDualVar::new(site.clone(), flow),
+            flow: Resource::new(site.clone(), flow),
             amount: 1.,
         });
     }
@@ -154,18 +150,18 @@ fn fixture(pairs: &[(&str, &str)], budgets: Vec<Budget>, buy_x: bool) -> Runtime
         let flow = DualVar::item(id("x"));
         factory.external_inputs.push(ExternalInput {
             id: ExternalInputId(50),
-            flow: flow.clone(),
+            flow: flow.clone().into(),
             penalty: 7.,
         });
-        universe.external_inputs.push(LocatedExternalInput {
+        universe.external_inputs.push(ExternalInput {
             id: ExternalInputId(51),
-            flow: LocatedDualVar::new(site, flow),
+            flow: Resource::new(site, flow),
             penalty: 7.,
         });
     }
     let mut runtime = Runtime::from_document(AppDocument {
         projects: vec![ProjectDocument {
-            scopes: vec![factory.into(), universe.into()],
+            scopes: vec![factory, universe],
             id: PROJECT,
             context_id: Some("press".into()),
             settings: ProjectSettings {
@@ -211,36 +207,18 @@ fn the_pair_breaks_equal_marginals_for_manual_physical_and_delayed_columns() {
                 mode.install(&mut rt);
             }
             for scope in SCOPES {
-                let report = match scope {
-                    AnalysisScope::Factory(f) => {
-                        let result = if mode.is_some() {
-                            rt.auto_plan(PROJECT, f)
-                        } else {
-                            rt.solve(PROJECT, f)
-                        }
-                        .unwrap()
-                        .into_result();
-                        assert!(
-                            matches!(result.status, SolveStatus::Solved { .. }),
-                            "{result:?}"
-                        );
-                        result.report
-                    }
-                    AnalysisScope::Universe(u) => {
-                        let result = if mode.is_some() {
-                            rt.auto_plan(PROJECT, u)
-                        } else {
-                            rt.solve(PROJECT, u)
-                        }
-                        .unwrap()
-                        .into_result();
-                        assert!(
-                            matches!(result.status, SolveStatus::Solved { .. }),
-                            "{result:?}"
-                        );
-                        result.report
-                    }
-                };
+                let result = if mode.is_some() {
+                    rt.auto_plan(PROJECT, scope)
+                } else {
+                    rt.solve(PROJECT, scope)
+                }
+                .unwrap()
+                .into_result();
+                assert!(
+                    matches!(result.status, SolveStatus::Solved { .. }),
+                    "{result:?}"
+                );
+                let report = result.report;
                 assert_eq!(report.budgets.len(), 3);
                 for (b, value) in report.budgets.iter().zip([1., 1., 0.]) {
                     near(b.value, value);
@@ -291,6 +269,7 @@ fn only_the_exact_pair_pays_its_shadow_price_even_in_another_loadout() {
         process(id("m1"), IdWithQuality::new("r1", "uncommon")),
     ] {
         d.terms.push(LinearTerm {
+            dimensions: Default::default(),
             location: None,
             measure,
             factor: 11.,
@@ -352,7 +331,7 @@ fn an_invalid_half_of_a_pair_never_becomes_a_zero_weight() {
     ] {
         for scope in SCOPES {
             let mut d = limit(measure.clone());
-            if scope == AnalysisScope::Universe(UNIVERSE) {
+            if scope == UNIVERSE {
                 d.terms[0].location = Some(Location::planet("nauvis"));
             }
             let budget = cap(Indicator::Linear(Box::new(d)), 1.);

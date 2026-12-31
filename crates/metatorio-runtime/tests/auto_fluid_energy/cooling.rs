@@ -1,5 +1,7 @@
 //! Cooling releases usable heat even when no explicit heat extractor survives.
 use super::*;
+use metatorio_core::Resource;
+use metatorio_runtime::FlowTarget;
 
 const RELEASED: f64 = (500. - 165.) * 200.;
 
@@ -26,14 +28,14 @@ fn cooling(filter: &str, site: &str) -> ProjectDocument {
     f.strict_sink = true;
     f.targets.push(FlowTarget {
         id: TargetId(15),
-        flow: heat(filter),
+        flow: heat(filter).into(),
         amount: RELEASED,
     });
-    let u = p.universes_mut().next().unwrap();
+    let u = p.factories_mut().last().unwrap();
     u.strict_sink = true;
-    u.targets.push(LocatedTarget {
+    u.targets.push(FlowTarget {
         id: TargetId(25),
-        flow: LocatedDualVar::new(Location::planet(site), heat(filter)),
+        flow: Resource::new(Location::planet(site), heat(filter)),
         amount: RELEASED,
     });
     p
@@ -46,22 +48,20 @@ fn cooling_alone_can_supply_named_or_unfiltered_heat() {
         assert!(factory_scope(&rt).is_empty() && universe_scope(&rt).is_empty());
         let local = rt.solve(P, F).unwrap().into_result();
         let global = rt.solve(P, U).unwrap().into_result();
-        let mut normalized = global.report.transfers.clone();
-        for step in &mut normalized {
-            assert_eq!(step.location.take(), Some(Location::planet("nauvis")));
-        }
-        assert_eq!(normalized, local.report.transfers);
+        let normalized = &global.report.transfers;
+        assert_eq!(normalized, &local.report.transfers);
+        let at = |flow| Resource::new(Location::planet("nauvis"), flow);
         let release = &normalized[0];
-        assert_eq!(release.from, fluid("steam", 500));
-        assert_eq!(release.to, fluid("steam", 165));
+        assert_eq!(release.from, at(fluid("steam", 500)));
+        assert_eq!(release.to, at(fluid("steam", 165)));
         close(release.amount, 1.);
         let (port, watts) = release.heat.as_ref().unwrap();
-        assert_eq!(*port, heat("steam"));
+        assert_eq!(*port, at(heat("steam")));
         close(*watts, RELEASED);
         if filter.is_empty() {
             let merge = &normalized[1];
-            assert_eq!(merge.from, heat("steam"));
-            assert_eq!(merge.to, heat(""));
+            assert_eq!(merge.from, at(heat("steam")));
+            assert_eq!(merge.to, at(heat("")));
             close(merge.amount, RELEASED);
             assert!(merge.heat.is_none());
         }
@@ -79,7 +79,7 @@ fn cooling_alone_can_supply_named_or_unfiltered_heat() {
         close(
             flows
                 .iter()
-                .find(|f| f.resource.is_balance(&heat(filter)))
+                .find(|f| f.resource.is_balance(&at(heat(filter))))
                 .unwrap()
                 .amount,
             RELEASED,
@@ -95,7 +95,7 @@ fn cooling_alone_can_supply_named_or_unfiltered_heat() {
         };
         close(cost, 0.);
         assert!(mechanics.is_empty());
-        let key = LocatedDualVar::new(Location::planet("nauvis"), heat(filter));
+        let key = Resource::new(Location::planet("nauvis"), heat(filter));
         close(
             flows
                 .iter()
@@ -131,13 +131,13 @@ fn different_fluids_merge_only_once_and_only_at_their_own_site() {
         ("remote", RELEASED + 10_000., false),
     ] {
         let mut p = cooling("", "nauvis");
-        let u = p.universes_mut().next().unwrap();
+        let u = p.factories_mut().last().unwrap();
         u.targets[1].amount = wanted;
         // 125 -> 25 at 100 J/K supplies another 10 kW at this site.
         for (id, temperature, amount) in [(26, 125, -1.), (27, 25, 1.)] {
-            u.targets.push(LocatedTarget {
+            u.targets.push(FlowTarget {
                 id: TargetId(id),
-                flow: LocatedDualVar::new(Location::planet(site), fluid("brine", temperature)),
+                flow: Resource::new(Location::planet(site), fluid("brine", temperature)),
                 amount,
             });
         }

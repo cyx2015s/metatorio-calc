@@ -5,11 +5,13 @@ use ecs_app::App;
 use metatorio_core::{Accessible, IdWithQuality, ProcessKey, ProcessMechanic, process::offshore};
 use metatorio_data::store::PrototypeCatalog;
 use metatorio_games::{Games, Preference, Provider};
+use metatorio_runtime::ProductionEntry;
+use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::{
     auto_plan::candidates::{Equipment, Variants},
     document::Milestone,
     factorio::{self, processes},
-    solve::factory_candidates_with_coverage,
+    solve::factory_candidates,
 };
 
 struct Permits(Vec<offshore::Choice>);
@@ -67,18 +69,15 @@ fn block(doc: &mut AppDocument, grade: &str) {
     });
     let p = &mut doc.projects[0];
     let (local, universe) = crate::planner::paired(p);
-    local.mechanics.push(MechanicEntry {
+    local.mechanics.push(ProductionEntry {
         id: MechanicId(6),
         enabled: false,
-        mechanic: row.clone(),
+        mechanic: row.clone().into(),
     });
-    universe.mechanics.push(UniverseMechanicEntry {
+    universe.mechanics.push(ProductionEntry {
         id: MechanicId(7),
         enabled: false,
-        mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-            location: Location::planet("nauvis"),
-            mechanic: row,
-        }),
+        mechanic: PlanColumn::placed(row, Some(Location::planet("nauvis"))),
     });
 }
 
@@ -148,12 +147,12 @@ fn research_filters_operating_points_before_reserving_a_ranked_slot() {
 }
 
 fn check(rt: &Runtime, expected: &[&str], omitted: bool) {
-    let set = factory_candidates_with_coverage(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let snap = rt.solve_snapshot_inputs(P, F).unwrap();
+    let set = factory_candidates(&snap).unwrap();
     let mut actual = set
-        .mechanics
         .iter()
         .filter_map(|row| {
-            let fields = row.components();
+            let fields = row.local()?;
             assert_eq!(fields.process?.provider, "permits");
             let m = fields.machine.unwrap();
             Some(format!("{}@{}", m.id, m.quality))
@@ -161,12 +160,16 @@ fn check(rt: &Runtime, expected: &[&str], omitted: bool) {
         .collect::<Vec<_>>();
     actual.sort();
     assert_eq!(actual, expected);
-    assert_eq!(
-        !set.coverage.notices().is_empty(),
-        omitted,
-        "{:?}",
-        set.coverage
-    );
+    if !expected.is_empty() {
+        let (rows, report) = snap.plan(|_| {}).unwrap();
+        assert!(
+            rows.iter()
+                .any(|row| row.local().is_some_and(|m| m.process.is_some()))
+        );
+        assert_eq!(!report.planning_notices.is_empty(), omitted, "{report:?}");
+    } else {
+        assert!(snap.plan(|_| {}).is_err());
+    }
 }
 
 #[test]
@@ -187,7 +190,7 @@ fn a_rare_only_license_works_with_and_without_a_preference_at_both_sites() {
                 // 1200/1800 machines at 4 tiles + 50 kW * 0.0003 each.
                 assert!((report.plan.unwrap().objective - 19. * 2. / 3.).abs() < 1e-8);
             }
-            for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+            for scope in [F, U] {
                 let rows = rt.state().read_scope(P, scope).unwrap();
                 assert_eq!(rows.len(), 1);
                 let fields = rows.row(0).local().unwrap();
@@ -251,7 +254,7 @@ fn no_fallback_around_an_exclusion_a_locked_default_or_a_quality_ceiling() {
     check(&open(doc, &["normal", "rare"], false), &[], false);
     let mut doc = project();
     doc.projects[0].settings.quality_limit = Some("normal".into());
-    let limit = |rt: &Runtime| rt.effective_quality_limit(P, Some(F.into())).unwrap();
+    let limit = |rt: &Runtime| rt.effective_quality_limit(P, Some(F)).unwrap();
     let rt = open(doc.clone(), &["rare"], true);
     assert_eq!(limit(&rt).as_deref(), Some("normal"));
     check(&rt, &expected, false);

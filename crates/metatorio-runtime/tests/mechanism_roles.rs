@@ -3,7 +3,6 @@
 use metatorio_core::{IdWithQuality, Location};
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
-    analysis::AnalysisScope,
     state::{
         Enabled, SessionComponent,
         mechanism::{FuelSlot, InstalledModules, Machine},
@@ -14,7 +13,7 @@ use serde_json::json;
 
 const PROJECT: ProjectId = ProjectId(1);
 const FACTORY: FactoryId = FactoryId(2);
-const UNIVERSE: UniverseId = UniverseId(3);
+const UNIVERSE: FactoryId = FactoryId(3);
 const ROW: MechanicId = MechanicId(4);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,10 +39,7 @@ fn session() -> RuntimeState {
     let frame = state.read_snapshot();
     state
         .edit_components(&frame, "标注", |edit| {
-            for (target, label) in [
-                (AnalysisScope::Factory(FACTORY), "ground"),
-                (AnalysisScope::Universe(UNIVERSE), "orbit"),
-            ] {
+            for (target, label) in [(FACTORY, "ground"), (UNIVERSE, "orbit")] {
                 let row = frame.scope(PROJECT, target).unwrap().row_entity(0).unwrap();
                 edit.set(row, Caption(label))?;
             }
@@ -59,18 +55,7 @@ fn universe(action: ScopeAction) -> AppMessage {
 
 #[test]
 fn disabled_scalar_edits_do_not_republish_the_rest_of_the_row() {
-    for (target, other, title) in [
-        (
-            AnalysisScope::Factory(FACTORY),
-            AnalysisScope::Universe(UNIVERSE),
-            "ground",
-        ),
-        (
-            AnalysisScope::Universe(UNIVERSE),
-            AnalysisScope::Factory(FACTORY),
-            "orbit",
-        ),
-    ] {
+    for (target, other, title) in [(FACTORY, UNIVERSE, "ground"), (UNIVERSE, FACTORY, "orbit")] {
         let mut state = session();
         let frame = state.read_snapshot();
         let old = frame.scope(PROJECT, target).unwrap();
@@ -143,14 +128,14 @@ fn disabled_scalar_edits_do_not_republish_the_rest_of_the_row() {
 #[test]
 fn changing_place_and_replacing_a_disabled_local_keep_the_same_entity() {
     let mut state = session();
-    let target = AnalysisScope::Universe(UNIVERSE);
+    let target = UNIVERSE;
     let before = state.read_snapshot();
     let row = before.scope(PROJECT, target).unwrap();
     let e = row.row_entity(0).unwrap();
     let location = Location::planet("nauvis");
     let move_to = universe(ScopeAction::SetMechanicLocation {
         mechanic: ROW,
-        location: location.clone(),
+        location: Some(location.clone()),
     });
     assert!(state.dispatch(move_to.clone()).unwrap().changed);
     assert!(!state.dispatch(move_to).unwrap().changed);
@@ -207,8 +192,8 @@ fn changing_place_and_replacing_a_disabled_local_keep_the_same_entity() {
 fn only_the_modified_loadout_is_detached_from_a_pinned_page() {
     let mut state = session();
     let frame = state.read_snapshot();
-    let target = AnalysisScope::Factory(FACTORY);
-    let peer = AnalysisScope::Universe(UNIVERSE);
+    let target = FACTORY;
+    let peer = UNIVERSE;
     let original = frame
         .scope(PROJECT, target)
         .unwrap()
@@ -255,11 +240,7 @@ fn only_the_modified_loadout_is_detached_from_a_pinned_page() {
     );
 }
 
-fn replace_local(
-    target: AnalysisScope,
-    kind: MechanicKind,
-    fields: Vec<MechanicAction>,
-) -> AppMessage {
+fn replace_local(target: FactoryId, kind: MechanicKind, fields: Vec<MechanicAction>) -> AppMessage {
     AppMessage::edit(
         PROJECT,
         target,
@@ -271,10 +252,7 @@ fn replace_local(
     )
 }
 
-const BOTH: [AnalysisScope; 2] = [
-    AnalysisScope::Factory(FACTORY),
-    AnalysisScope::Universe(UNIVERSE),
-];
+const BOTH: [FactoryId; 2] = [FACTORY, UNIVERSE];
 
 #[test]
 fn creation_publishes_only_the_final_roles_in_one_guarded_step() {
@@ -282,7 +260,7 @@ fn creation_publishes_only_the_final_roles_in_one_guarded_step() {
         let mut runtime = Runtime::new();
         runtime.replace_workspace(session()).unwrap();
         let submit = |field| {
-            let location = matches!(scope, AnalysisScope::Universe(_)).then_some(Location::space());
+            let location = (scope == UNIVERSE).then_some(Location::space());
             AppMessage::edit(
                 PROJECT,
                 scope,
@@ -345,7 +323,7 @@ fn new_factories_are_empty_and_explicit_drafts_round_trip_all_roles() {
         })
         .unwrap();
     let factory = receipt.created.single_factory().unwrap();
-    let target = AnalysisScope::Factory(factory);
+    let target = factory;
     assert!(receipt.created.mechanics.is_empty());
     assert!(state.read_scope(PROJECT, target).unwrap().is_empty());
     let mut drafts = Vec::new();
@@ -398,7 +376,7 @@ fn unbound_legacy_processes_survive_until_the_user_supplies_a_real_selection() {
         assert!(fresh.dispatch(message).is_err());
         assert!(snapshot.is_current(&fresh));
     }
-    let target = AnalysisScope::Factory(FACTORY);
+    let target = FACTORY;
     let row = reopened.read_scope(PROJECT, target).unwrap().row(0);
     assert_eq!(row.local(), Some(old.components()));
     reopened
@@ -411,7 +389,7 @@ fn unbound_legacy_processes_survive_until_the_user_supplies_a_real_selection() {
 fn offline_shipments_preserve_direction_without_acquiring_local_roles() {
     use metatorio_runtime::state::read::ReadContent;
     let mut state = session();
-    let scope = AnalysisScope::Universe(UNIVERSE);
+    let scope = UNIVERSE;
     let planet = Location::planet("coast");
     let item = IdWithQuality::new("cargo", "rare");
     for direction in [Transport::RocketExport, Transport::OrbitalDrop] {
@@ -446,7 +424,7 @@ fn offline_shipments_preserve_direction_without_acquiring_local_roles() {
         let move_to = |location| {
             universe(ScopeAction::SetMechanicLocation {
                 mechanic: id,
-                location,
+                location: Some(location),
             })
         };
         let change = |item| {
@@ -500,7 +478,7 @@ fn offline_shipments_preserve_direction_without_acquiring_local_roles() {
 fn offline_item_drafts_can_still_select_and_clear_the_same_role_as_cargo() {
     let mut state = session();
     for scope in BOTH {
-        let site = matches!(scope, AnalysisScope::Universe(_)).then_some(Location::space());
+        let site = (scope == UNIVERSE).then_some(Location::space());
         let draft = NewMechanic::new(MechanicKind::ItemFuel).at(site);
         let id = state
             .dispatch(AppMessage::edit(PROJECT, scope, draft))
@@ -689,7 +667,7 @@ fn changing_between_cargo_and_local_reseeds_only_owned_columns() {
     use metatorio_runtime::state::{mechanism::Item, read::ReadContent};
     let mut runtime = Runtime::new();
     runtime.replace_workspace(session()).unwrap();
-    let scope = AnalysisScope::Universe(UNIVERSE);
+    let scope = UNIVERSE;
     let edit = |new: NewMechanic| AppMessage::edit(PROJECT, scope, new.replace(ROW));
     let payload = IdWithQuality::new("cargo", "rare");
     let drop = NewMechanic::new(Transport::OrbitalDrop)
@@ -712,7 +690,7 @@ fn changing_between_cargo_and_local_reseeds_only_owned_columns() {
     runtime
         .dispatch(universe(ScopeAction::SetMechanicLocation {
             mechanic: ROW,
-            location: location.clone(),
+            location: Some(location.clone()),
         }))
         .unwrap();
     let old = runtime.state().read_snapshot();
@@ -772,16 +750,8 @@ fn changing_between_cargo_and_local_reseeds_only_owned_columns() {
     assert!(after.world().get::<Item>(entity).is_none());
     assert!(after.world().get::<Machine>(entity).is_some());
     assert_eq!(
-        after
-            .scope(PROJECT, FACTORY.into())
-            .unwrap()
-            .row(0)
-            .editor_row(),
-        initial
-            .scope(PROJECT, FACTORY.into())
-            .unwrap()
-            .row(0)
-            .editor_row()
+        after.scope(PROJECT, FACTORY).unwrap().row(0).editor_row(),
+        initial.scope(PROJECT, FACTORY).unwrap().row(0).editor_row()
     );
     let visible = |runtime: &Runtime| {
         runtime

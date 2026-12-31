@@ -13,15 +13,15 @@ const recipePreset = () => ({
   kind:'recipe', fields:[{select:{role:'recipe',value:{id:'iron-plate',quality:'normal'}}}],
 });
 
-function fixture(kind = 'factory') {
-  const factory = {id: {factory: 20}, mechanics: [
+function fixture(target = 20) {
+  const factory = {id: 20, mechanics: [
     {id: 1, mechanic: {type: 'recipe'}},
     {id: 2, mechanic: {type: 'mining'}},
     {id: 3, mechanic: {type: 'tile-dispose'}},
   ]};
   const projects = {
-    10: {scopes: [factory, {...structuredClone(factory), id: {universe: 20}}]},
-    11: {scopes: [{id: {factory: 20}, mechanics: [{id: 1, mechanic: {type: 'boiler'}}]}]},
+    10: {scopes: [factory, {...structuredClone(factory), id: 30}]},
+    11: {scopes: [{id: 20, mechanics: [{id: 1, mechanic: {type: 'boiler'}}]}]},
   };
   const messages = [];
   const host = {
@@ -33,7 +33,7 @@ function fixture(kind = 'factory') {
       return {created:{mechanics:added ? [42] : []}};
     },
   };
-  const scope = {project: 10, target: {[kind]: 20}};
+  const scope = {project: 10, target};
   return {first: host.getFactory(scope), projects, messages, host, scope, commands: new MechanicCommands(host, scope)};
 }
 
@@ -43,7 +43,7 @@ test('the captured scope does not follow later selection or caller mutation', as
   await commands.prototypeEdit(1, selector('machine'), 'assembler', 'rare').apply();
   assert.equal(messages[0].scope, 'edit');
   assert.equal(messages[0].action.project, 10);
-  assert.deepEqual(messages[0].action.target, {factory: 20});
+  assert.deepEqual(messages[0].action.target, 20);
   assert.deepEqual(messages[0].action.action.mechanic.action,
     {select:{role:'machine',value:{id: 'assembler', quality: 'rare'}}});
   assert.ok(Object.isFrozen(commands.scope));
@@ -52,18 +52,18 @@ test('the captured scope does not follow later selection or caller mutation', as
 test('a trial creates no write and commits its exact original message once requested', async () => {
   const {commands, scope, messages} = fixture();
   const proposed = commands.prototypeEdit(1, selector('recipe'), 'iron-plate', 'rare');
-  scope.target.factory = 33;
+  scope.target = 33;
   assert.equal(messages.length, 0);
   await proposed.apply();
   assert.equal(messages[0], proposed.message);
-  assert.deepEqual(messages[0].action.target, {factory: 20});
+  assert.deepEqual(messages[0].action.target, 20);
   const canceled = commands.prototypeEdit(2, selector('resource'), 'uranium-ore');
   assert.deepEqual(canceled.message.action.action.mechanic.action, {select:{role:'resource',value:'uranium-ore'}});
   assert.equal(messages.length, 1);
 });
 
-test('a trial belongs to one published row including its universe location', () => {
-  const {first, commands, messages} = fixture('universe');
+test('a trial belongs to one published row including its fixed location', () => {
+  const {first, commands, messages} = fixture(30);
   const row = first.mechanics[0] = {...first.mechanics[0], location: {kind:'planet', name:'nauvis'}};
   const unchanged = commands.prototypeEdit(1, selector('machine'), 'assembler').watchSource();
   first.mechanics.reverse();
@@ -97,22 +97,21 @@ test('one guarded list write per gesture, including a merged group permutation',
     {'mechanic-list': {reorder: {mechanic: 1, position: 2}}},
     {'mechanic-list': {'set-order': {mechanics: [3, 2, 1]}}},
   ]);
-  assert.ok(messages.every(message => message.scope === 'edit' && message.action.project === 10 && message.action.target.factory === 20));
+  assert.ok(messages.every(message => message.scope === 'edit' && message.action.project === 10 && message.action.target === 20));
 });
 
 test('accepting a suggestion uses its typed selection and original location in the insertion', async () => {
   const {commands, scope, host, messages} = fixture();
-  const universe = new MechanicCommands(host, {project: scope.project, target: {universe: 20}});
-  host.universeAddLocation = () => { throw new Error('location must already be bound'); };
+  const universe = new MechanicCommands(host, {project: scope.project, target: 30});
   const initial = {select:{role:'resource',value:'iron-ore'}};
   const location = {kind: 'planet', name: 'fulgora'};
   assert.equal(await commands.addMechanic({kind: 'mining', fields:[initial]}), 42);
   assert.equal(await universe.addMechanic({kind: 'mining', fields:[initial]}, location), 42);
   assert.deepEqual(messages, [
-    {scope: 'edit', action: {project: 10, target: {factory: 20}, action: {
+    {scope: 'edit', action: {project: 10, target: 20, action: {
       'add-mechanic': {mechanic: {kind: 'mining', fields:[initial]}},
     }}},
-    {scope: 'edit', action: {project: 10, target: {universe: 20}, action: {
+    {scope: 'edit', action: {project: 10, target: 30, action: {
       'add-mechanic': {location, mechanic: {kind: 'mining', fields:[initial]}},
     }}},
   ]);
@@ -164,19 +163,19 @@ test('fusion edits preserve the device, fuel, temperature and inherited neighbou
 });
 
 test('temperatures do not need a type lookup and resolve one captured scope per write', async () => {
-  const {commands, scope, host, messages} = fixture('universe');
+  const {commands, scope, host, messages} = fixture(30);
   let resolutions = 0;
   host.getFactory = () => {
     resolutions++;
     return {get mechanics() { throw new Error('temperature must not scan the document'); }};
   };
-  scope.target.universe = 42;
+  scope.target = 42;
   const edits = [{input: 4000000}, {output: 250}, {fuel: null}, {heat: 5000.01}];
   for (const edit of edits) await commands.setTemperature(1, edit);
   assert.equal(resolutions, edits.length);
   assert.deepEqual(messages, edits.map(edit => ({
     scope: 'edit',
-    action: {project: 10, target: {universe: 20}, action: {mechanic: {mechanic: 1, action: {'set-temperature': edit}}}},
+    action: {project: 10, target: 30, action: {mechanic: {mechanic: 1, action: {'set-temperature': edit}}}},
   })));
   await assert.rejects(commands.setTemperature(1, {input: NaN}), /有限数值/);
   await assert.rejects(commands.setTemperature(1, {heat: Infinity}), /有限数值/);
@@ -217,8 +216,8 @@ test('field commands do not scan the document or wrap null, zero and launch pres
   ]);
 });
 
-test('universe lists retain their operations while local and orbital cargo share the item edit', async () => {
-  const {commands, host, messages} = fixture('universe');
+test('mixed factories retain their operations while local and orbital cargo share the item edit', async () => {
+  const {commands, host, messages} = fixture(30);
   host.getFactory = () => ({
     mechanics: [
       {id: 1, location: {kind: 'space'}, mechanic: {type:'item-launch'}},
@@ -227,9 +226,8 @@ test('universe lists retain their operations while local and orbital cargo share
     ],
     get targets() { throw new Error('unrelated targets projected'); },
   });
-  host.universeAddLocation = () => ({kind: 'space'});
   const field = {select:{role:'machine',value:{id:'steam-engine',quality:'rare'}}};
-  assert.equal(await commands.addMechanic({kind: 'generator', fields:[field]}), 42);
+  assert.equal(await commands.addMechanic({kind: 'generator', fields:[field]}, {kind:'space'}), 42);
   await commands.cloneMechanic(1);
   await commands.reorderMechanic(1, 1);
   await commands.setMechanicEnabled(1, false);
@@ -245,7 +243,7 @@ test('universe lists retain their operations while local and orbital cargo share
     {mechanic: {mechanic:1, action:{select:{role:'item',value:{id:'steel-plate', quality:'normal'}}}}},
     {'mechanic-list': {remove: {mechanic:1}}},
   ]);
-  assert.ok(messages.every(m => m.scope === 'edit' && m.action.target.universe === 20));
+  assert.ok(messages.every(m => m.scope === 'edit' && m.action.target === 30));
 });
 
 test('new mechanism selection uses the receipt even when the list grows again', async () => {
@@ -263,13 +261,13 @@ test('a process selection is one keyed edit, with no separately supplied device 
   const selected = { provider:'wet', id:'recycle', revision:1 };
   const initial = { select:{role:'process',value:selected} };
   const location = { kind:'planet', name:'nauvis' };
-  for (const kind of ['factory', 'universe']) {
-    const { commands, messages } = fixture(kind);
-    const id = await commands.addMechanic({kind: 'process', fields:[initial]}, location);
+  for (const site of [undefined, location]) {
+    const { commands, messages } = fixture();
+    const id = await commands.addMechanic({kind: 'process', fields:[initial]}, site);
     const mechanic = {kind:'process', fields:[initial]};
     assert.deepEqual(messages[0], {scope:'edit', action:{
-      project:10, target:{[kind]:20},
-      action:{'add-mechanic':kind === 'universe' ? { location, mechanic } : {mechanic}},
+      project:10, target:20,
+      action:{'add-mechanic':site ? { location, mechanic } : {mechanic}},
     }});
     const second = { ...selected, id:'{"serial":18446744073709551615,"literal":"}"}' };
     await commands.setProcess(id, second);
@@ -278,18 +276,18 @@ test('a process selection is one keyed edit, with no separately supplied device 
   }
 });
 
-test('replacement uses the insertion template but never reads a new cargo destination', async () => {
+test('replacement keeps the existing location unless the caller specifies a cargo destination', async () => {
   const {commands, scope, host, messages} = fixture();
-  const universe = new MechanicCommands(host, {project: scope.project, target: {universe: 20}});
-  host.universeAddLocation = () => { throw new Error('the row owns its location'); };
+  const universe = new MechanicCommands(host, {project: scope.project, target: 30});
   const cargo = {kind:'orbital-drop',fields:[{select:{role:'item',value:{id:'gear',quality:'rare'}}}]};
   const process = {kind:'process',fields:[{select:{role:'process',value:{provider:'third',revision:3,id:'left'}}}]};
   await commands.replaceMechanic(1,process);
-  await universe.replaceMechanic(2,cargo);
+  const location = {kind:'planet',name:'nauvis'};
+  await universe.replaceMechanic(2,cargo,location);
   await universe.replaceMechanic(2,process);
   assert.deepEqual(messages.map(m=>m.action),[
-    {project:10, target:{factory:20}, action:{'replace-mechanic':{mechanic:1,with:process}}},
-    {project:10, target:{universe:20}, action:{'replace-mechanic':{mechanic:2,with:cargo}}},
-    {project:10, target:{universe:20}, action:{'replace-mechanic':{mechanic:2,with:process}}},
+    {project:10, target:20, action:{'replace-mechanic':{mechanic:1,with:process}}},
+    {project:10, target:30, action:{'replace-mechanic':{mechanic:2,with:cargo,location}}},
+    {project:10, target:30, action:{'replace-mechanic':{mechanic:2,with:process}}},
   ]);
 });

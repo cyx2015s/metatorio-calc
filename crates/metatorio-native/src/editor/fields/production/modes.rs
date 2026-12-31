@@ -2,8 +2,9 @@
 //! A filter is a query. Only a click on a result can stage a guarded edit.
 use super::{Edit, PrototypeStore, Row, Rows, Trial, Ui, WARN};
 use crate::{editor::catalog::show_results, project::matches_process};
-use metatorio_core::Location;
-use metatorio_core::{ProcessKey, Processes, process::FrozenProcess};
+use metatorio_core::{
+    Location, ProcessKey, Processes, expand::AddressedPreview, process::FrozenProcess,
+};
 use metatorio_runtime::{SelectionEdit, editor::ProcessSite, factorio::processes::ProcessCatalog};
 use metatorio_shell::app::{CatalogLabels, CatalogStamp};
 
@@ -26,7 +27,7 @@ pub(in crate::editor) struct Modes {
 struct Inspection {
     location: Option<Location>,
     revision: u64,
-    site: Result<ProcessSite, String>,
+    site: Result<(ProcessSite, AddressedPreview), String>,
 }
 
 #[derive(Clone, Copy)]
@@ -45,6 +46,9 @@ fn caption(mode: &FrozenProcess) -> String {
         text.push_str(" · ");
         text.push_str(tile);
     }
+    if let Some(at) = mode.required_site() {
+        text.push_str(&format!(" · 限定地点 {at}"));
+    }
     format!("{text} · {} · {}", machine.id, machine.quality)
 }
 
@@ -60,45 +64,43 @@ fn details(ui: &mut Ui, key: &ProcessKey, mode: &FrozenProcess) {
     }
 }
 
-fn operating_point(ui: &mut Ui, mode: &FrozenProcess, site: &Result<ProcessSite, String>) {
-    use crate::solution::{label, unit};
+fn operating_point(ui: &mut Ui, site: &Result<(ProcessSite, AddressedPreview), String>) {
+    use crate::solution::{resource, unit};
 
-    match site {
-        Ok(site) => {
-            if let Some(tile) = &site.missing_tile {
-                ui.colored_label(WARN, format!("此地点缺少地格 {tile}。"));
-            }
-            if !site.machine_allowed {
-                ui.colored_label(WARN, "此地点不满足设备的建造条件。");
-            }
-            if site.missing_tile.is_some() || !site.machine_allowed {
-                ui.weak(if site.ignore_surface_conditions {
-                    "自动规划已放宽地表条件。"
-                } else {
-                    "手工可试算，自动规划不会在此新增这个工作点。"
-                });
-            }
-            if site.heating_watts > 0. {
-                ui.label(format!("每台还需供暖 {} W", site.heating_watts));
-            }
-        }
+    let (site, rated) = match site {
+        Ok(pair) => pair,
         Err(error) => {
             ui.colored_label(WARN, error);
+            return;
         }
+    };
+    if let Some(tile) = &site.missing_tile {
+        ui.colored_label(WARN, format!("此地点缺少地格 {tile}。"));
+    }
+    if !site.machine_allowed {
+        ui.colored_label(WARN, "此地点不满足设备的建造条件。");
+    }
+    if site.missing_tile.is_some() || !site.machine_allowed {
+        ui.weak(if site.ignore_surface_conditions {
+            "自动规划已放宽地表条件。"
+        } else {
+            "手工可试算，自动规划不会在此新增这个工作点。"
+        });
+    }
+    if site.heating_watts > 0. {
+        ui.label(format!("每台还需供暖 {} W", site.heating_watts));
     }
     ui.collapsing("候选工艺 · 每台流量", |ui| {
         ui.weak("额定净流量");
-        for (flow, rate) in mode.net() {
-            ui.label(format!("{}  {rate:+} {}", label(flow), unit(flow)));
+        for (port, rate) in &rated.net {
+            ui.label(format!("{}  {rate:+} {}", resource(port), unit(&port.flow)));
         }
-        for (flow, input, output) in mode.returns() {
+        for (port, input, output) in &rated.returns {
+            let unit = unit(&port.flow);
             ui.label(format!(
-                "{}  输入 {} {} · 返还 {} {}",
-                label(flow),
-                -input,
-                unit(flow),
-                output,
-                unit(flow)
+                "{}  输入 {} {unit} · 返还 {output} {unit}",
+                resource(port),
+                -input
             ));
         }
     });
@@ -218,19 +220,27 @@ impl Modes {
             let current_site = self.site.get_or_insert_with(|| Inspection {
                 location: location.cloned(),
                 revision,
-                site: rows.process_site(store, mode, location),
+                site: rows.process_site(store, mode, location).and_then(|site| {
+                    let home = rows.factory_environment().default_location();
+                    let rated = mode.rated_at(location.or(home.as_ref()))?;
+                    Ok((site, rated))
+                }),
             });
-            operating_point(ui, mode, &current_site.site);
+            operating_point(ui, &current_site.site);
+            let valid = current_site.site.is_ok();
             let select = || Edit::Select(SelectionEdit::Process(key.clone()));
             match target {
                 ModeTarget::Edit(row) => {
                     let changed = current != Some(key) || mode.machine() != row.local()?.machine?;
-                    if let Some(edit) = self.trial.apply(ui, store, rows, row, changed, select) {
+                    if let Some(edit) =
+                        self.trial
+                            .apply(ui, store, rows, row, valid && changed, select)
+                    {
                         return Some(edit);
                     }
                 }
                 ModeTarget::New { confirm, .. } => {
-                    if ui.button(confirm).clicked() {
+                    if ui.add_enabled(valid, egui::Button::new(confirm)).clicked() {
                         return Some(select());
                     }
                 }

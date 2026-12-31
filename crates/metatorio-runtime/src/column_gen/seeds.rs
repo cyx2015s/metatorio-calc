@@ -1,19 +1,29 @@
 //! Decide which empty loadouts can wait for pricing. This is a search
 //! heuristic, never a rule for physically deleting an operation. Both
 //! scopes use the same balance keys. Only a cargo pool adds transfer edges.
-use super::{CargoRoutes, LocationPricing, PricingGroup};
+use super::{CargoRoutes, LocationPricing};
 use crate::{flow::FlowKey, id::MechanicId, solve::ExpandedVarId};
-use metatorio_core::{DualVar, LocalActivity, LocatedDualVar, LocatedMechanic, Location};
+#[cfg(test)]
+use metatorio_core::DualVar;
+use metatorio_core::{LocalActivity, Location, Resource};
 use metatorio_data::store::PrototypeGroup;
 use metatorio_production::BalanceModel;
 use metatorio_solver::{AIndexMap, AIndexSet, IndexKey, Sparse};
 
 // The layering collapses quality and temperature, never site or namespace.
 // No owned prototype name is copied per nonzero or per route.
-type Node<'a> = (Option<&'a Location>, (PrototypeGroup, &'a str));
+type Node<'a> = (
+    Option<&'a Location>,
+    (PrototypeGroup, &'a str),
+    &'a metatorio_core::dimensions::Dimensions,
+);
 
 fn node(key: &impl FlowKey) -> Option<Node<'_>> {
-    Some((key.location(), key.flow().access_prototype()?))
+    Some((
+        key.location(),
+        key.flow().access_prototype()?,
+        key.dimensions(),
+    ))
 }
 
 // A self-propagating field has no purchase column for its initial seed.
@@ -87,9 +97,12 @@ fn classifier<'a, I: FlowKey, V: IndexKey>(
 /// can take one step only from an endpoint it has actually reached.
 fn shipments<'a>(
     routes: Option<&'a CargoRoutes>,
-    (site, material): Node<'a>,
+    (site, material, dimensions): Node<'a>,
 ) -> impl Iterator<Item = Node<'a>> {
     let departure = routes.and_then(|routes| {
+        if !dimensions.is_empty() {
+            return None;
+        }
         let site = site?;
         let (PrototypeGroup::Item, name) = material else {
             return None;
@@ -105,7 +118,7 @@ fn shipments<'a>(
         routes.incident(site).map(move |lane| {
             let link = routes.link(lane);
             let (_, to) = link.endpoints(link.direction(site, false));
-            (Some(to), material)
+            (Some(to), material, dimensions)
         })
     })
 }
@@ -151,26 +164,10 @@ fn defer<I: FlowKey, G>(
     );
 }
 
-pub(super) fn factory(
-    problem: &mut BalanceModel<DualVar, ExpandedVarId>,
-    groups: &mut Vec<PricingGroup>,
-    rows: &[LocalActivity],
-    links: &[(usize, usize)],
-) {
-    defer(
-        problem,
-        links.iter().map(|&(row, i)| (MechanicId(row as u64), i)),
-        |m| rows.get(m.0 as usize).is_some_and(is_crop),
-        None,
-        |i| groups[i].defer_seed(),
-    );
-    groups.retain(|g| g.has_pending());
-}
-
 pub(super) fn universe(
-    problem: &mut BalanceModel<LocatedDualVar, ExpandedVarId>,
+    problem: &mut BalanceModel<Resource, ExpandedVarId>,
     locations: &mut [LocationPricing],
-    rows: &[crate::document::UniverseMechanicEntry],
+    rows: &[crate::document::ProductionEntry],
     links: Vec<(MechanicId, (usize, usize))>,
     cargo: &CargoRoutes,
 ) {
@@ -180,7 +177,7 @@ pub(super) fn universe(
         |id| {
             matches!(
                 crate::solve::support::located_candidate(rows, id),
-                Ok(LocatedMechanic::Local(local)) if is_crop(&local.mechanic)
+                Ok(crate::analysis::PlanColumn::Local{activity,..}) if is_crop(activity)
             )
         },
         Some(cargo),
@@ -552,35 +549,49 @@ mod tests {
             .into(),
             &["normal".into()],
             Default::default(),
-            &crate::solve::rockets::Lifts::compile(&store, &crate::UniverseFrame::default()),
+            &crate::solve::rockets::Lifts::compile(&store, &crate::FactoryFrame::default()),
         );
         let mk_steel = (PrototypeGroup::Item, "steel-plate");
         let mk_barrel = (PrototypeGroup::Item, "cold-fluid-barrel");
         let mk_fluid = (PrototypeGroup::Fluid, "cold-fluid");
+        let bare = &metatorio_core::dimensions::Dimensions::default();
         let a = Some(&aquilo);
         let n = Some(&nauvis);
         let depths = compute_forward_depths(
-            [(a, mk_steel), (a, mk_fluid), (n, mk_steel)],
             [
-                (vec![(a, mk_steel), (a, mk_fluid)], vec![(a, mk_barrel)]),
-                (vec![(a, mk_barrel)], vec![(a, mk_steel), (a, mk_fluid)]),
-                (vec![(n, mk_barrel)], vec![(n, mk_steel), (n, mk_fluid)]),
+                (a, mk_steel, bare),
+                (a, mk_fluid, bare),
+                (n, mk_steel, bare),
+            ],
+            [
+                (
+                    vec![(a, mk_steel, bare), (a, mk_fluid, bare)],
+                    vec![(a, mk_barrel, bare)],
+                ),
+                (
+                    vec![(a, mk_barrel, bare)],
+                    vec![(a, mk_steel, bare), (a, mk_fluid, bare)],
+                ),
+                (
+                    vec![(n, mk_barrel, bare)],
+                    vec![(n, mk_steel, bare), (n, mk_fluid, bare)],
+                ),
             ],
             |node| shipments(Some(&routes), node),
         )
         .unwrap();
-        assert_eq!(depths[&(a, mk_fluid)], 0);
-        assert_eq!(depths[&(a, mk_barrel)], 1);
-        assert_eq!(depths[&(Some(&pier), mk_barrel)], 2);
-        assert_eq!(depths[&(n, mk_barrel)], 3);
-        assert_eq!(depths[&(n, mk_fluid)], 4);
-        assert_eq!(depths[&(Some(&factory), mk_barrel)], 5);
-        assert!(!depths.contains_key(&(Some(&isolated), mk_barrel)));
-        assert!(!depths.contains_key(&(Some(&pier), mk_fluid)));
+        assert_eq!(depths[&(a, mk_fluid, bare)], 0);
+        assert_eq!(depths[&(a, mk_barrel, bare)], 1);
+        assert_eq!(depths[&(Some(&pier), mk_barrel, bare)], 2);
+        assert_eq!(depths[&(n, mk_barrel, bare)], 3);
+        assert_eq!(depths[&(n, mk_fluid, bare)], 4);
+        assert_eq!(depths[&(Some(&factory), mk_barrel, bare)], 5);
+        assert!(!depths.contains_key(&(Some(&isolated), mk_barrel, bare)));
+        assert!(!depths.contains_key(&(Some(&pier), mk_fluid, bare)));
 
         let unconstrained = AIndexSet::default();
         let target = AIndexSet::default();
-        let lookup = |located: &LocatedDualVar| match node(located) {
+        let lookup = |located: &Resource| match node(located) {
             Some(key) => (true, depths.get(&key).copied()),
             None => (false, None),
         };
@@ -588,17 +599,11 @@ mod tests {
         // Aquilo 本地拆桶：depth 1 -> depth 0，纯回边，应延迟。
         let local_unbarrel = flow_from(vec![
             (
-                LocatedDualVar::new(aquilo.clone(), item_var("cold-fluid-barrel")),
+                Resource::new(aquilo.clone(), item_var("cold-fluid-barrel")),
                 -1.0,
             ),
-            (
-                LocatedDualVar::new(aquilo.clone(), item_var("steel-plate")),
-                1.0,
-            ),
-            (
-                LocatedDualVar::new(aquilo.clone(), fluid_var("cold-fluid")),
-                50.0,
-            ),
+            (Resource::new(aquilo.clone(), item_var("steel-plate")), 1.0),
+            (Resource::new(aquilo.clone(), fluid_var("cold-fluid")), 50.0),
         ]);
         assert!(is_back_edge_seed_flow(
             &local_unbarrel,
@@ -611,17 +616,11 @@ mod tests {
         // Nauvis receives the barrel at depth 3. Its fluid first appears at depth 4.
         let remote_unbarrel = flow_from(vec![
             (
-                LocatedDualVar::new(nauvis.clone(), item_var("cold-fluid-barrel")),
+                Resource::new(nauvis.clone(), item_var("cold-fluid-barrel")),
                 -1.0,
             ),
-            (
-                LocatedDualVar::new(nauvis.clone(), item_var("steel-plate")),
-                1.0,
-            ),
-            (
-                LocatedDualVar::new(nauvis.clone(), fluid_var("cold-fluid")),
-                50.0,
-            ),
+            (Resource::new(nauvis.clone(), item_var("steel-plate")), 1.0),
+            (Resource::new(nauvis.clone(), fluid_var("cold-fluid")), 50.0),
         ]);
         assert!(!is_back_edge_seed_flow(
             &remote_unbarrel,

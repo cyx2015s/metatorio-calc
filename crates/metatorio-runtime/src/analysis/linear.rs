@@ -4,6 +4,7 @@
 
 use super::{Indicator, RuntimeError};
 use crate::flow::FlowView as Key;
+use metatorio_core::dimensions::Dimensions;
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{DualVar, IdWithQuality, Location, ProcessKey, mechanic::MechanicRefs};
 use metatorio_solver::CompensatedSum;
@@ -31,10 +32,12 @@ pub struct LinearIndicator {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LinearTerm {
-    /// Required in a universe. An ordinary factory has no location component.
+    /// An omitted address follows the default inventory of this table.
     #[serde(default, deserialize_with = "metatorio_json::reject_unknown")]
     #[cfg_attr(feature = "specta", specta(type = Option<Location>))]
     pub location: Option<Location>,
+    #[serde(default, skip_serializing_if = "Dimensions::is_empty")]
+    pub dimensions: Dimensions,
     #[serde(deserialize_with = "metatorio_json::reject_unknown")]
     #[cfg_attr(feature = "specta", specta(type = Measure))]
     pub measure: Measure,
@@ -47,6 +50,7 @@ impl PartialEq for LinearTerm {
     fn eq(&self, other: &Self) -> bool {
         self.factor.to_bits() == other.factor.to_bits()
             && self.location == other.location
+            && self.dimensions == other.dimensions
             && self.measure == other.measure
     }
 }
@@ -54,6 +58,7 @@ impl Eq for LinearTerm {}
 impl Hash for LinearTerm {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.location.hash(state);
+        self.dimensions.hash(state);
         self.measure.hash(state);
         self.factor.to_bits().hash(state);
     }
@@ -84,16 +89,6 @@ pub enum Measure {
 }
 
 impl LinearIndicator {
-    pub(crate) fn validate_scope(&self, located: bool) -> Result<(), RuntimeError> {
-        if self.terms.iter().any(|t| t.location.is_some() != located) {
-            return Err(RuntimeError::InvalidValue(format!(
-                "指标 {}：普通工厂的计量项不带地点，宇宙工厂每项都需指定地点",
-                self.id
-            )));
-        }
-        Ok(())
-    }
-
     pub fn parse(json: &str) -> Result<Self, RuntimeError> {
         let metric: Self = serde_json::from_str(json.trim_start_matches('\u{feff}'))
             .map_err(|e| RuntimeError::InvalidValue(format!("无法读取线性指标：{e}")))?;
@@ -130,7 +125,15 @@ impl LinearIndicator {
             if !term.factor.is_finite() || term.factor == 0. {
                 return Err(error("权重必须是非零有限数"));
             }
-            if !seen.insert((&term.location, &term.measure)) {
+            if !term.dimensions.is_empty()
+                && !matches!(
+                    term.measure,
+                    Measure::Supply(_) | Measure::NetInput(_) | Measure::NetOutput(_)
+                )
+            {
+                return Err(error("设备计量不能指定物资的结算维度"));
+            }
+            if !seen.insert((&term.location, &term.dimensions, &term.measure)) {
                 return Err(error("重复计量，请先合并同一地点同一项的权重"));
             }
             if let Measure::NetInput(flow) | Measure::NetOutput(flow) | Measure::Supply(flow) =
@@ -186,6 +189,7 @@ pub(super) fn validate_definitions<'a>(
     Ok(())
 }
 
+type PortWeights<'a> = HashMap<(Option<&'a Location>, &'a DualVar, &'a Dimensions), f64>;
 type Weights<'a, T> = HashMap<(Option<&'a Location>, T), f64>;
 
 /// Index once per query, not once per activity. Large mod tables should
@@ -196,9 +200,9 @@ pub(super) struct WeightsByKind<'a> {
     recipes: Weights<'a, &'a IdWithQuality>,
     processes: Weights<'a, (&'a IdWithQuality, &'a IdWithQuality)>,
     modes: Weights<'a, &'a ProcessKey>,
-    inputs: Weights<'a, &'a DualVar>,
-    outputs: Weights<'a, &'a DualVar>,
-    supplies: Weights<'a, &'a DualVar>,
+    inputs: PortWeights<'a>,
+    outputs: PortWeights<'a>,
+    supplies: PortWeights<'a>,
 }
 
 fn in_display_units(flow: &DualVar, factor: f64) -> f64 {
@@ -222,15 +226,15 @@ impl<'a> WeightsByKind<'a> {
                 Measure::Process { machine, recipe } => {
                     weights.processes.insert((loc, (machine, recipe)), f)
                 }
-                Measure::NetInput(key) => {
-                    weights.inputs.insert((loc, key), in_display_units(key, f))
-                }
-                Measure::NetOutput(key) => {
-                    weights.outputs.insert((loc, key), in_display_units(key, f))
-                }
+                Measure::NetInput(key) => weights
+                    .inputs
+                    .insert((loc, key, &term.dimensions), in_display_units(key, f)),
+                Measure::NetOutput(key) => weights
+                    .outputs
+                    .insert((loc, key, &term.dimensions), in_display_units(key, f)),
                 Measure::Supply(key) => weights
                     .supplies
-                    .insert((loc, key), in_display_units(key, f)),
+                    .insert((loc, key, &term.dimensions), in_display_units(key, f)),
             };
         }
         weights
@@ -241,8 +245,8 @@ impl<'a> WeightsByKind<'a> {
     /// on an absorbing column. Keep both until the family signs are known.
     #[cfg(feature = "highs")]
     pub(super) fn slopes(&self, loc: Option<&Location>, key: &DualVar) -> Option<[f64; 2]> {
-        let input = self.inputs.get(&(loc, key)).copied();
-        let output = self.outputs.get(&(loc, key)).copied();
+        let input = self.inputs.get(&(loc, key, Dimensions::empty())).copied();
+        let output = self.outputs.get(&(loc, key, Dimensions::empty())).copied();
         (input.is_some() || output.is_some())
             .then_some([-input.unwrap_or_default(), output.unwrap_or_default()])
     }
@@ -288,7 +292,7 @@ impl<'a> WeightsByKind<'a> {
     pub(super) fn activity<'f>(
         &self,
         local: Option<(MechanicRefs<'_>, Option<&Location>)>,
-        flows: impl Iterator<Item = (Option<&'f Location>, &'f DualVar, f64)>,
+        flows: impl Iterator<Item = (crate::solve::stocks::Port<'f>, f64)>,
     ) -> Result<f64, RuntimeError> {
         let mut result = if let Some((fields, loc)) = local {
             self.equipment(loc, fields)
@@ -296,13 +300,13 @@ impl<'a> WeightsByKind<'a> {
             CompensatedSum::default()
         };
         if !self.inputs.is_empty() || !self.outputs.is_empty() {
-            for (location, key, rate) in flows {
+            for (port, rate) in flows {
                 let weights = if rate < 0. {
                     &self.inputs
                 } else {
                     &self.outputs
                 };
-                if let Some(&factor) = weights.get(&(location, key)) {
+                if let Some(&factor) = weights.get(&(port.location, port.flow, port.dimensions)) {
                     let contribution = factor * rate.abs();
                     if contribution == 0. && rate != 0. {
                         return Err(RuntimeError::InvalidValue(

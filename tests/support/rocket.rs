@@ -1,9 +1,11 @@
-//! Two rocket grades and matching factory and universe orders.
+//! Two rocket grades and matching ambient and placed orders.
 
+use metatorio_core::Resource;
 use metatorio_core::{
-    DualVar, ItemLaunchMechanic, LaunchChoice, LocalActivity, LocalLocatedMechanic, LocatedDualVar,
-    LocatedMechanic, Location, OrbitalCargoMechanic, RecipeMechanic,
+    DualVar, ItemLaunchMechanic, LaunchChoice, LocalActivity, Location, OrbitalCargoMechanic,
+    RecipeMechanic,
 };
+use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::*;
 use serde_json::{Value, json};
 
@@ -51,31 +53,28 @@ pub fn item(name: &str) -> DualVar {
     DualVar::item(name.into())
 }
 
-pub fn at(site: &str, flow: DualVar) -> LocatedDualVar {
-    LocatedDualVar::new(Location::planet(site), flow)
+pub fn at(site: &str, flow: DualVar) -> Resource {
+    Resource::new(Location::planet(site), flow)
 }
 
-pub fn supply<F>(id: u64, flow: F, penalty: f64) -> ExternalInput<F> {
+pub fn supply(id: u64, flow: impl Into<Resource>, penalty: f64) -> ExternalInput<Resource> {
     ExternalInput {
         id: ExternalInputId(id),
-        flow,
+        flow: flow.into(),
         penalty,
     }
 }
 
-pub fn row<M>(id: u64, mechanic: M) -> MechanicEntry<M> {
-    MechanicEntry {
+pub fn row(id: u64, mechanic: impl Into<PlanColumn>) -> ProductionEntry {
+    ProductionEntry {
         id: MechanicId(id),
         enabled: true,
-        mechanic,
+        mechanic: mechanic.into(),
     }
 }
 
-pub fn on(site: &str, mechanic: LocalActivity) -> LocatedMechanic {
-    LocatedMechanic::Local(LocalLocatedMechanic {
-        location: Location::planet(site),
-        mechanic,
-    })
+pub fn on(site: &str, mechanic: LocalActivity) -> PlanColumn {
+    PlanColumn::placed(mechanic, Some(Location::planet(site)))
 }
 
 pub fn parts(machine: &str) -> LocalActivity {
@@ -101,7 +100,7 @@ fn launch_project(mut p: ProjectDocument) -> ProjectDocument {
 
 pub fn order() -> ProjectDocument {
     let mut p = paired::project("launch", [], []);
-    p.scopes.retain(|s| s.id().universe().is_some());
+    p.scopes.retain(|s| s.id == U);
     launch_project(p)
 }
 
@@ -131,18 +130,18 @@ pub fn local(rows: impl IntoIterator<Item = LocalActivity>) -> ProjectDocument {
 }
 
 pub fn ship(p: &mut ProjectDocument, site: &str, name: &str, amount: f64) {
-    let u = p.universes_mut().next().unwrap();
+    let u = p.factories_mut().last().unwrap();
     let next = 100 + 3 * u.targets.len() as u64;
     u.targets.push(FlowTarget {
         id: TargetId(next),
-        flow: LocatedDualVar::new(Location::space(), item(name)),
+        flow: Resource::new(Location::space(), item(name)),
         amount,
     });
     u.external_inputs
         .push(supply(next + 1, at(site, item(name)), 0.));
     u.mechanics.push(row(
         next + 2,
-        LocatedMechanic::Cargo(OrbitalCargoMechanic {
+        PlanColumn::Cargo(OrbitalCargoMechanic {
             platform: metatorio_core::Location::space(),
             transport: metatorio_core::Transport::RocketExport,
             location: Location::planet(site),
@@ -154,7 +153,7 @@ pub fn ship(p: &mut ProjectDocument, site: &str, name: &str, amount: f64) {
 pub fn heavy() -> ProjectDocument {
     let mut p = order();
     ship(&mut p, HOME, "heavy", 1.);
-    let u = p.universes_mut().next().unwrap();
+    let u = p.factories_mut().last().unwrap();
     u.external_inputs
         .push(supply(10, at(HOME, item("plate")), 1.));
     u.mechanics.push(row(11, on(HOME, parts("small"))));

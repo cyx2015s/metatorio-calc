@@ -1,6 +1,8 @@
 //! One typed-to-erased adapter at the import boundary. The default assembly
 //! is also used by detached physical readers. No author code in a catalog.
-use super::{Facet, Mechanism, Physical, Process, ProcessKey, Processes, Support, offshore};
+use super::{
+    Facet, Inventory, Mechanism, Physical, Process, ProcessKey, Processes, Support, offshore,
+};
 use crate::{AIndexMap, DualVar, Flow};
 use metatorio_data::store::PrototypeCatalog;
 use std::collections::{HashMap, HashSet};
@@ -14,6 +16,31 @@ pub struct Declaration<P = Process> {
     pub title: String,
     pub facets: Vec<Facet>,
     pub process: P,
+}
+
+/// One compiler result, frozen atomically. A family can return just its
+/// declarations or just its inventory when it has only one of the two.
+pub struct Manifest<P = Process> {
+    pub inventory: Inventory,
+    pub modes: Vec<Declaration<P>>,
+}
+
+impl<P> From<Vec<Declaration<P>>> for Manifest<P> {
+    fn from(modes: Vec<Declaration<P>>) -> Self {
+        Self {
+            inventory: Inventory::default(),
+            modes,
+        }
+    }
+}
+
+impl From<Inventory> for Manifest {
+    fn from(inventory: Inventory) -> Self {
+        Self {
+            inventory,
+            modes: Vec::new(),
+        }
+    }
 }
 
 type Compile = dyn Fn(&mut Import<'_>) -> Result<(), String> + Send + Sync;
@@ -58,6 +85,19 @@ struct Import<'a> {
 }
 
 impl Import<'_> {
+    fn inventory(&mut self, inventory: Inventory) -> Result<(), String> {
+        for site in inventory.sites {
+            (self.check)()?;
+            self.output.sites.insert(site);
+        }
+        for value in inventory.dimensions {
+            (self.check)()?;
+            value.check()?;
+            self.output.dimensions.insert(value);
+        }
+        Ok(())
+    }
+
     /// The validation table owns the first spelling of each (key, value).
     /// Unsupported choices must agree too, even though they retain no facets.
     fn freeze_facets(
@@ -156,6 +196,7 @@ impl Family {
             label: label.into(),
             description: description.into(),
             compile: Box::new(move |import| {
+                import.inventory(family.inventory(import.catalog)?)?;
                 for choice in family.generate(import.catalog)? {
                     import.record(
                         &choice,
@@ -169,15 +210,12 @@ impl Family {
         }
     }
 
-    pub fn compiled<P: Physical>(
+    pub fn compiled<P: Physical, Batch: Into<Manifest<P>>>(
         id: impl Into<String>,
         revision: u32,
         label: impl Into<String>,
         description: impl Into<String>,
-        compile: impl Fn(&PrototypeCatalog) -> Result<Vec<Declaration<P>>, String>
-        + Send
-        + Sync
-        + 'static,
+        compile: impl Fn(&PrototypeCatalog) -> Result<Batch, String> + Send + Sync + 'static,
     ) -> Self {
         Self {
             id: id.into(),
@@ -185,12 +223,14 @@ impl Family {
             label: label.into(),
             description: description.into(),
             compile: Box::new(move |import| {
+                let manifest = compile(import.catalog)?.into();
+                import.inventory(manifest.inventory)?;
                 for Declaration {
                     id,
                     title,
                     facets,
                     process,
-                } in compile(import.catalog)?
+                } in manifest.modes
                 {
                     import.record(&id, Some(title), facets, |_| Ok(process))?;
                 }

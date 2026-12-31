@@ -2,10 +2,8 @@
 //! registered sorters need one permit per plate. Neither plugin owns a
 //! Factorio item, and only the contract, not the device revisions, is shared.
 use super::*;
-use metatorio_factorio_output::SolvedActivity;
 use metatorio_runtime::ScopeAction;
 use metatorio_runtime::analysis::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
-use metatorio_runtime::flow::FlowKey;
 use processes::{Declaration, ResourceId};
 
 fn permit() -> ResourceId {
@@ -56,29 +54,23 @@ fn equipment(required: Option<&'static str>) -> (Games, Value) {
                         },
                     },
                 })
-                .collect())
+                .collect::<Vec<_>>())
         },
     ));
     (app.try_finish(Games::assemble).unwrap(), data)
 }
 
-fn quote(flow: DualVar, site: Option<Location>, penalty: f64) -> AppMessage {
-    if let Some(location) = site {
-        AppMessage::edit(
-            P,
-            U,
-            ScopeAction::ExternalInput(ExternalInputAction::add(
-                LocatedDualVar::new(location, flow),
-                penalty,
-            )),
-        )
-    } else {
-        AppMessage::edit(
-            P,
-            F,
-            ScopeAction::ExternalInput(ExternalInputAction::add(flow, penalty)),
-        )
-    }
+fn quote(scope: FactoryId, flow: DualVar, site: Option<Location>, penalty: f64) -> AppMessage {
+    let resource = Resource {
+        location: site,
+        flow,
+        ..Default::default()
+    };
+    AppMessage::edit(
+        P,
+        scope,
+        ScopeAction::ExternalInput(ExternalInputAction::add(resource, penalty)),
+    )
 }
 
 #[test]
@@ -91,16 +83,16 @@ fn a_saved_order_can_buy_a_declared_contract_but_cannot_rebind_it_by_name() {
     doc["projects"][0]["universes"][0]["targets"][0]["flow"]["flow"] = json!(key);
     let mut rt = setup(doc, installed(sorter(), 4), raw());
     let purchases = SCOPES.map(|scope| {
-        let site = scope
-            .requires_location()
-            .then(|| Location::planet("nauvis"));
-        rt.dispatch(quote(key.clone(), site.clone(), 0.25)).unwrap();
+        let site = (scope == U).then(|| Location::planet("nauvis"));
+        rt.dispatch(quote(scope, key.clone(), site, 0.25)).unwrap();
         let solved = rt.solve(P, scope).unwrap();
         let [trade] = solved.report.supplies.as_slice() else {
             panic!("{solved:?}")
         };
-        assert_eq!(trade.resource.flow, key);
-        assert_eq!(trade.resource.location, site);
+        assert_eq!(
+            trade.resource,
+            Resource::new(Location::planet("nauvis"), key.clone())
+        );
         close(trade.amount, 6.);
         close(trade.cost, 1.5);
         trade.resource.clone()
@@ -119,50 +111,28 @@ fn a_saved_order_can_buy_a_declared_contract_but_cannot_rebind_it_by_name() {
 }
 
 fn check(rt: &Runtime, solved: &ScopedSolution, bought: f64, expected: f64) {
-    fn ports<D, K: FlowKey>(
-        rows: &[SolvedActivity<'_, D, K>],
-        site: Option<&Location>,
-        bought: f64,
-    ) {
-        let wanted = DualVar::resource(permit());
-        let (mut cabinets, mut issued, mut used) = (0., 0., 0.);
-        for row in rows {
-            for (key, rate) in row.ports.iter().filter(|(k, _)| k.flow() == &wanted) {
-                assert_eq!(key.location(), site);
-                if rate > 0. {
-                    cabinets += row.row.amount;
-                    issued += rate;
-                } else {
-                    used -= rate;
-                }
-            }
-        }
-        close(cabinets, (6. - bought) / 2.);
-        close(issued, 6. - bought);
-        close(used, 6.);
-    }
     let SolveStatus::Solved { cost, .. } = solved.status else {
         panic!("{solved:?}")
     };
     close(cost, expected);
-    let site = solved
-        .scope
-        .requires_location()
-        .then(|| Location::planet("nauvis"));
-    match solved.scope {
-        AnalysisScope::Factory(id) => {
-            let snapshot = rt.solve_snapshot_inputs(P, id).unwrap();
-            ports(&snapshot.delivery(solved).unwrap().activities, None, bought);
-        }
-        AnalysisScope::Universe(id) => {
-            let snapshot = rt.universe_snapshot_inputs(P, id).unwrap();
-            ports(
-                &snapshot.delivery(solved).unwrap().activities,
-                site.as_ref(),
-                bought,
-            );
+    let wanted = Resource::new(Location::planet("nauvis"), DualVar::resource(permit()));
+    let snapshot = rt.solve_snapshot_inputs(P, solved.scope).unwrap();
+    let delivery = snapshot.delivery(solved).unwrap();
+    let (mut cabinets, mut issued, mut used) = (0., 0., 0.);
+    for row in &delivery.activities {
+        for (key, rate) in row.ports.iter().filter(|(k, _)| k.flow == wanted.flow) {
+            assert_eq!(key, &wanted);
+            if rate > 0. {
+                cabinets += row.row.amount;
+                issued += rate;
+            } else {
+                used -= rate;
+            }
         }
     }
+    close(cabinets, (6. - bought) / 2.);
+    close(issued, 6. - bought);
+    close(used, 6.);
     let purchases = &solved.report.supplies;
     close(
         purchases
@@ -177,15 +147,14 @@ fn check(rt: &Runtime, solved: &ScopedSolution, bought: f64, expected: f64) {
         .filter(|p| p.resource.flow.resource_id().is_some());
     if bought > 0. {
         let receipt = imported.next().unwrap();
-        assert_eq!(receipt.resource.flow, DualVar::resource(permit()));
-        assert_eq!(receipt.resource.location, site);
+        assert_eq!(receipt.resource, wanted);
         close(receipt.amount, bought);
         close(receipt.cost, bought * 0.25);
     }
     assert!(imported.next().is_none());
 }
 
-fn local_quota(rt: &mut Runtime, scope: AnalysisScope, location: Option<Location>) {
+fn local_quota(rt: &mut Runtime, scope: FactoryId, location: Option<Location>) {
     let mut budgets = rt.state().read_scope(P, scope).unwrap().budgets().to_vec();
     budgets.push(Budget {
         metric: Indicator::Linear(Box::new(LinearIndicator {
@@ -195,6 +164,7 @@ fn local_quota(rt: &mut Runtime, scope: AnalysisScope, location: Option<Location
             unit: "/s".into(),
             assumptions: vec![],
             terms: vec![LinearTerm {
+                dimensions: Default::default(),
                 location,
                 factor: 1.,
                 measure: Measure::NetOutput(DualVar::resource(permit())),
@@ -224,11 +194,11 @@ fn independent_devices_share_only_the_selected_local_contract() {
         let store = rt.context_store_by_id("book").unwrap();
         assert_eq!(Processes::active(store).resources().len(), 3);
         let here = Some(Location::planet("nauvis"));
-        for site in [None, here.clone()] {
+        for (scope, site) in SCOPES.into_iter().zip([None, here.clone()]) {
             let before = rt.input_version();
             let unknown = ResourceId::new("分拣/质检", 3, "验收@1").unwrap();
             assert!(
-                rt.dispatch(quote(DualVar::resource(unknown), site.clone(), 0.))
+                rt.dispatch(quote(scope, DualVar::resource(unknown), site.clone(), 0.))
                     .is_err()
             );
             assert_eq!(rt.input_version(), before);
@@ -239,10 +209,11 @@ fn independent_devices_share_only_the_selected_local_contract() {
                 .into_iter()
                 .chain([custom])
             {
-                rt.dispatch(quote(key, site.clone(), 0.)).unwrap();
+                rt.dispatch(quote(scope, key, site.clone(), 0.)).unwrap();
             }
         }
         rt.dispatch(quote(
+            U,
             DualVar::resource(permit()),
             Some(Location::space()),
             0.,
@@ -263,8 +234,13 @@ fn independent_devices_share_only_the_selected_local_contract() {
         let mut rt = reopen(saved, games.clone(), data.clone());
         for (scope, site) in SCOPES.into_iter().zip([None, here]) {
             check(&rt, &rt.solve(P, scope).unwrap(), 0., 13.);
-            rt.dispatch(quote(DualVar::resource(permit()), site.clone(), 0.25))
-                .unwrap();
+            rt.dispatch(quote(
+                scope,
+                DualVar::resource(permit()),
+                site.clone(),
+                0.25,
+            ))
+            .unwrap();
             check(&rt, &rt.solve(P, scope).unwrap(), 6., 11.5);
             // A cheap import meets the order but cannot count as local output.
             local_quota(&mut rt, scope, site);

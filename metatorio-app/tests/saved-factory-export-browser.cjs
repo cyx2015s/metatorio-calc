@@ -1,6 +1,6 @@
 const {createPngNativeBridge}=require('./png-native-bridge.cjs');
 // Opt-in end-to-end PNG rendering of real saved-project expansion/solve fixtures.
-// Prepare with external_universe_export.rs; no fixture contents are printed.
+// Prepare with external_factory_export.rs; no fixture contents are printed.
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const {seed,waitFor}=require('./mechanic-layout.cjs');
 const assert=require('node:assert/strict');
@@ -11,18 +11,18 @@ const {spawn}=require('node:child_process');
 const fixturePath=process.env.METATORIO_NETWORK_FIXTURE;
 assert.ok(fixturePath,'METATORIO_NETWORK_FIXTURE is required');
 const fixture=JSON.parse(fs.readFileSync(fixturePath,'utf8'));
-const selected=fixture.universes.filter(e=>!process.env.METATORIO_FIXTURE_UNIVERSE||String(e.universe)===process.env.METATORIO_FIXTURE_UNIVERSE);
-assert.ok(selected.length, 'The fixture has no matching universe');
+const selected=fixture.factories.filter(e=>!process.env.METATORIO_FIXTURE_FACTORY||String(e.factory)===process.env.METATORIO_FIXTURE_FACTORY);
+assert.ok(selected.length, 'The fixture has no matching factory');
 // With recipe merging and intermediate collapsing disabled, each distinct
 // nonzero input/output port of a row should produce one directed flow edge.
-function topology(rows, preview, clustered) {
+function topology({mechanics:rows,default_location}, preview, clustered) {
  const ports={input:0,output:0};
  for(const [index,row] of preview.entries()) {
   const seen=new Set();
-  for(const [location,flow,amount] of row.flows??[]) {
-   if(!amount || clustered && !isDeepStrictEqual(location,rows[index].location))continue;
+  for(const [resource,amount] of row.flows??[]) {
+   if(!amount || clustered && !isDeepStrictEqual(resource.location,rows[index].location ?? default_location ?? null))continue;
    const direction=amount<0?'input':'output';
-   const key=JSON.stringify([location,flow,direction]);
+   const key=JSON.stringify([resource,direction]);
    if(!seen.has(key))ports[direction]++;
    seen.add(key);
   }
@@ -39,8 +39,7 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
   await waitFor(async()=>{try{return(await fetch(url)).ok}catch{return false}},600);
   browser=await chromium.launch({headless:true,...(process.env.METATORIO_DEBUG_PORT?{args:[`--remote-debugging-port=${process.env.METATORIO_DEBUG_PORT}`]}:{}),...(process.env.BROWSER_EXECUTABLE?{executablePath:process.env.BROWSER_EXECUTABLE}:{})});
   for(const entry of selected) {
-   const workspace=fixture.document.projects.find(p=>p.id===entry.project).scopes.find(table=>table.id.universe===entry.universe);
-   assert.ok(workspace.mechanics.every(row=>row.location), 'Regenerate the editor document with external_universe_export');
+   const workspace=fixture.document.projects.find(p=>p.id===entry.project).scopes.find(table=>table.id===entry.factory);
    assert.deepEqual(entry.preview.mechanics.map(row=>row.id), workspace.mechanics.map(row=>row.id));
    const page=await browser.newPage({viewport:{width:1600,height:1000}});page.setDefaultTimeout(600000);
    const errors=[];page.on('pageerror',e=>{errors.push(String(e));console.error(String(e));});
@@ -52,7 +51,7 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
     }
     if(command==='write_network_png_tile'){
      await bridge.call({cmd:'tile',id:args.exportId,x:args.x,y:args.y,imageBase64:args.imageBase64});
-     const p=progress.get(args.exportId);p.done++;if(p.done===1||p.done%10===0||p.done===p.total)console.log(JSON.stringify({universe:entry.universe,tiles:p.done,total:p.total}));return;
+     const p=progress.get(args.exportId);p.done++;if(p.done===1||p.done%10===0||p.done===p.total)console.log(JSON.stringify({factory:entry.factory,tiles:p.done,total:p.total}));return;
     }
     if(command==='abort_network_png')return bridge.call({cmd:'abort',id:args.exportId});
     const dest=await bridge.call({cmd:'finish',id:args.exportId});
@@ -64,7 +63,7 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
    await page.addInitScript(({document:doc,entry})=>{
     doc.projects=doc.projects.filter(p=>p.id===entry.project);
     const project=doc.projects[0];
-    project.scopes=project.scopes.filter(table=>table.id.universe===entry.universe);
+    project.scopes=project.scopes.filter(table=>table.id===entry.factory);
     const raw=window.__TAURI_INTERNALS__.invoke;
     window.__catalogSource = () => ({active:doc.projects[0].context_id ?? 'test', installation:entry.solved.report.context_generation ?? null});
     window.__realFixtureExports=[];
@@ -79,21 +78,21 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
       const original=await raw(command,args),id=doc.projects[0].context_id||'test';
       return {active:id,contexts:[{...original.contexts[0],id,name:id}]};
      }
-     if(command==='natural_sources')return args.request.scope.universe == null ? [] : entry.preview.sources;
-     if(command==='mechanic_preview_batch' && 'universe' in args.request.scope)return args.rows.map(([index,id])=>{
-      if(args.request.project!==entry.project || args.request.scope.universe!==entry.universe)throw Error('wrong preview owner');
+     if(command==='natural_sources')return args.request.scope !== entry.factory ? [] : entry.preview.sources;
+     if(command==='mechanic_preview_batch' && args.request.scope === entry.factory)return args.rows.map(([index,id])=>{
+      if(args.request.project!==entry.project || args.request.scope!==entry.factory)throw Error('wrong preview owner');
       const row=entry.preview.mechanics[index];
-      if(row?.id!==id) throw Error('saved universe row address mismatch');
+      if(row?.id!==id) throw Error('saved factory row address mismatch');
       return row;
      });
-     if(command==='solve_scope' && 'universe' in args.target)return {session:'browser',...entry.solved};
+     if(command==='solve_scope' && args.target===entry.factory)return {session:'browser',...entry.solved};
      if(command==='icon') {
       const canvas=document.createElement('canvas');canvas.width=canvas.height=32;
       const ctx=canvas.getContext('2d');ctx.fillStyle=args.ty==='planet'?'#4b9cbd':'#8b9b65';ctx.fillRect(0,0,32,32);
       return Array.from(atob(canvas.toDataURL().split(',')[1]),c=>c.charCodeAt(0));
      }
      if(command==='begin_network_png') {
-      return window.__nativePng(command,{...args,fileName:`fixture-${entry.universe}-${window.__realFixtureExports.length}.png`});
+      return window.__nativePng(command,{...args,fileName:`fixture-${entry.factory}-${window.__realFixtureExports.length}.png`});
      }
      if(command==='write_network_png_tile'||command==='abort_network_png')return window.__nativePng(command,args);
      if(command==='finish_network_png') {
@@ -109,13 +108,13 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
    if(await merge.evaluate(button=>button.classList.contains('active')))await merge.click();
    await page.locator('.menu-catcher').click({position:{x:2,y:2}});
    await page.getByRole('button',{name:'网络',exact:true}).click();
-   console.log(JSON.stringify({universe:entry.universe,phase:'layout'}));
+   console.log(JSON.stringify({factory:entry.factory,phase:'layout'}));
    const graph=page.getByRole('region',{name:'机制网络视图',exact:true});
    await graph.getByLabel('仅启用').uncheck();
    await graph.getByLabel('折叠中间流').uncheck();
    await graph.getByLabel('能量与污染').check();
    await waitFor(async()=>{const failure=await graph.getByRole('alert').allTextContents();if(failure.some(Boolean))throw Error(failure.join('\n'));return await graph.getAttribute('data-network-ready')==='true'},12000);
-   for(const clustered of [false,true]) {
+   for(const clustered of await page.getByLabel('按地点聚类').count() ? [false,true] : [false]) {
     if(clustered){await page.getByLabel('按地点聚类').check();await waitFor(async()=>await graph.locator('.network-canvas').evaluate(el=>el._cyreg?.cy.nodes('[kind="location"]').length>0),12000);}
     await waitFor(async()=>{const failure=await graph.getByRole('alert').allTextContents();if(failure.some(Boolean))throw Error(failure.join('\n'));return await graph.getAttribute('data-network-ready')==='true'},12000);
     const bounds=await graph.locator('.network-canvas').evaluate(el=>{
@@ -126,13 +125,13 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
        output:flows.filter(edge=>edge.source().data('kind')==='mechanic'&&edge.target().data('kind')==='flow').length};
      return {width:b.w,height:b.h,nodes:cy.nodes().length,edges:cy.edges().length,topology};
     });
-    assert.deepEqual(bounds.topology,topology(workspace.mechanics,entry.preview.mechanics,clustered));
+    assert.deepEqual(bounds.topology,topology(workspace,entry.preview.mechanics,clustered));
     if(!clustered)assert.ok(bounds.topology.input+bounds.topology.output>1,'Expected a connected production network');
     assert.equal(await graph.getByRole('button',{name:'重试展开'}).count(),0,'All saved preview rows were read');
     const noColumn=entry.preview.mechanics.filter(row=>row.flows===null).length;
     if(noColumn)assert.equal(await graph.getByText(noColumn+' 个机制未展开出生产列',{exact:true}).count(),1);
     const count=await page.evaluate(()=>window.__realFixtureExports.length);
-    console.log(JSON.stringify({universe:entry.universe,clustered,phase:'export',...bounds}));
+    console.log(JSON.stringify({factory:entry.factory,clustered,phase:'export',...bounds}));
     await graph.getByRole('button',{name:'导出 PNG',exact:true}).click();
     try {
       await waitFor(async()=>await graph.getByRole('button',{name:'导出 PNG',exact:true}).isEnabled(),12000);
@@ -145,7 +144,7 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
     assert.equal(await page.evaluate(()=>window.__realFixtureExports.length),count+1);
     assert.equal(saved.width,Math.ceil(bounds.width));
     assert.equal(saved.height,Math.ceil(bounds.height));
-    console.log(JSON.stringify({universe:entry.universe,clustered,mechanics:entry.preview.mechanics.length,...bounds,pngWidth:saved.width,pngHeight:saved.height}));
+    console.log(JSON.stringify({factory:entry.factory,clustered,mechanics:entry.preview.mechanics.length,...bounds,pngWidth:saved.width,pngHeight:saved.height}));
    }
    assert.deepEqual(errors,[]);await page.close();
   }

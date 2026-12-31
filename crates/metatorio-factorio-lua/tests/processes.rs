@@ -2,6 +2,8 @@
 //! boundaries, including HiGHS planning for the independent shore example.
 //! No game installation or operating-system settings.
 
+#[path = "processes/logistics.rs"]
+mod logistics;
 #[path = "processes/shore.rs"]
 mod shore;
 
@@ -12,6 +14,7 @@ use metatorio_games::{Games, select_providers};
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     MechanicAction::Select,
+    ProjectImport, Runtime,
     factorio::{
         self, ProjectLoader,
         processes::{DualVar, IdWithQuality, ResourceId, Temperature},
@@ -50,6 +53,24 @@ fn load(games: &Games, dump: &Value) -> Result<PrototypeStore, String> {
     let loader = ProjectLoader::for_games(games)?;
     PrototypeStore::load_with(dump, |b| loader.catalog_passes().attach(b))
         .map_err(|e| e.to_string())
+}
+
+fn import(games: &Games, data: &str, project: &str) -> Runtime {
+    let mut runtime = Runtime::new();
+    runtime.install_games(games.clone()).unwrap();
+    let dump = metatorio_data::dump::Source::new(data.as_bytes());
+    let context = dump.id().to_owned();
+    let parsed = dump
+        .parse_with(|b| runtime.catalog_passes().attach(b))
+        .unwrap();
+    runtime
+        .install_context(context.clone(), parsed.store)
+        .unwrap();
+    runtime.set_active_context(Some(context));
+    runtime
+        .import_project_file(ProjectImport::parse(project).unwrap())
+        .unwrap();
+    runtime
 }
 
 fn selection(provider: &str, revision: u32, id: &str) -> metatorio_runtime::MechanicAction {
@@ -162,8 +183,8 @@ fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
 }
 
 #[test]
-fn technology_is_a_runtime_prerequisite_for_discovery_and_for_downstream_unlocks() {
-    use metatorio_runtime::{FactoryId, ProjectId, Runtime, solve::factory_candidates};
+fn technology_and_both_sites_gate_discovery_and_downstream_unlocks() {
+    use metatorio_runtime::{FactoryId, ProjectId, solve::factory_candidates};
     let dir = tempfile::tempdir().unwrap();
     let path = script(
         dir.path(),
@@ -176,30 +197,46 @@ fn technology_is_a_runtime_prerequisite_for_discovery_and_for_downstream_unlocks
              ports=api.array{{kind="item", name="ore", rate=1}}},
             {id="foil", title="Precision", machine="sorter", watts=0,
              required_technology="precision",
+             required_site={kind="planet", name="forge"},
              ports=api.array{{kind="item", name="ore", rate=-1},
-                             {kind="item", name="plate", rate=1}}}
+                             {kind="item", name="plate", rate=1,
+                              location={kind="space", orbit="relay"}}}}
         }
     "#,
     );
     let games = install(&path).unwrap();
     let mut dump = fixture();
-    // This project has no planet. Isolate the technology gate from terrain.
-    dump["container"]["sorter"]
-        .as_object_mut()
-        .unwrap()
-        .remove("surface_conditions");
+    dump["space-location"] = json!({"relay":{}});
     dump["technology"] = json!({"precision":{"prerequisites":["metallurgy"]}, "metallurgy":{}});
     dump["item"]["plate"]["place_result"] = json!("press");
     let project = ProjectId(1);
-    for unlocked in [false, true] {
-        let doc = json!({"projects":[{"id":project,"context_id":"book","settings":{
+    for (tech, forge, relay, pressure, relax) in [
+        (false, true, true, 1, false),
+        (true, false, true, 1, true),
+        (true, true, false, 1, true),
+        (true, true, true, 0, false),
+        (true, true, true, 0, true),
+        (true, true, true, 1, false),
+    ] {
+        // Another planet with adequate pressure cannot host a fixed device.
+        dump["planet"]["forge"] = json!({"surface_properties":{"pressure":pressure}});
+        let unlocked = tech && forge && relay && (pressure == 1 || relax);
+        // A default environment remains in the search even if its planet is
+        // locked. A device anchored there must still respect the lock.
+        let home = (!forge).then_some("forge");
+        let doc = json!([{"id":project,"context_id":"book","planning":{"ignore_surface_conditions":relax},"settings":{
             "all_accessible":false,
             "milestones":[
                 {"node":{"Entity":"sorter"},"unlocked":true},
-                {"node":{"Tech":"metallurgy"},"unlocked":unlocked}
+                {"node":{"Tech":"metallurgy"},"unlocked":tech},
+                {"node":{"Planet":"forge"},"unlocked":forge},
+                {"node":{"Space":"relay"},"unlocked":relay}
             ]
-        },"factories":[{"id":2}]}]});
-        let mut rt = Runtime::from_document(serde_json::from_value(doc).unwrap()).unwrap();
+        },"scopes":[{"id":2,"settings":{"planet":home},"discover_sites":true}]}]);
+        let mut rt = Runtime::from_document(metatorio_runtime::AppDocument::from_projects(
+            serde_json::from_value(doc).unwrap(),
+        ))
+        .unwrap();
         rt.install_games(games.clone()).unwrap();
         let store = PrototypeStore::load_with(&dump, |b| rt.catalog_passes().attach(b)).unwrap();
         let Select(SelectionEdit::Process(key)) = selection("trial", 7, "foil") else {
@@ -220,10 +257,57 @@ fn technology_is_a_runtime_prerequisite_for_discovery_and_for_downstream_unlocks
         let rows =
             factory_candidates(&rt.solve_snapshot_inputs(project, FactoryId(2)).unwrap()).unwrap();
         assert_eq!(
-            rows.iter().any(|r| r.components().process == Some(&key)),
+            rows.iter()
+                .any(|r| r.local().and_then(|m| m.process) == Some(&key)),
             unlocked
         );
     }
+}
+
+#[test]
+fn a_new_inventory_balance_does_not_prove_a_craft_without_growth_or_a_new_grade() {
+    use metatorio_data::store::PrototypeGroup;
+    let dir = tempfile::tempdir().unwrap();
+    let path = script(
+        dir.path(),
+        r#"
+        local api = ...
+        local axis = {namespace="trial", revision=1, id="lane"}
+        local function split(name, amount, quality)
+            return {id=name, title=name, machine="sorter", watts=0,
+                ports=api.array{
+                    {kind="item",name=name,rate=-10},
+                    {kind="item",name=name,rate=amount,quality=quality,
+                     dimensions=api.array{{axis=axis,member="north"}}},
+                    {kind="item",name=name,rate=4,
+                     dimensions=api.array{{axis=axis,member="south"}}}
+                }}
+        end
+        return api.array{split("die",6), split("plate",7), split("ore",6,"rare")}
+    "#,
+    );
+    let games = install(&path).unwrap();
+    let mut dump = trial_catalog();
+    dump["technology"] = json!({
+        "transfer":{"research_trigger":{"type":"craft-item","item":"die"}},
+        "growth":{"research_trigger":{"type":"craft-item","item":"plate"}},
+        "upgrade":{"research_trigger":{"type":"craft-item","item":"ore"}}
+    });
+    let project = json!({"projects":[{"id":1,"settings":{"all_accessible":false,"milestones":[
+        {"node":{"Entity":"sorter"},"unlocked":true},
+        {"node":{"Quality":"rare"},"unlocked":true},
+        {"node":{"Item":"die"},"unlocked":true},
+        {"node":{"Item":"plate"},"unlocked":true},
+        {"node":{"Item":"ore"},"unlocked":true}
+    ]},"factories":[{"id":2}]}]});
+    let rt = import(&games, &dump.to_string(), &project.to_string());
+    let access = rt
+        .project_accessibility(metatorio_runtime::ProjectId(1))
+        .unwrap();
+    let tech = |id| access.is_prototype_accessible(PrototypeGroup::Technology, id);
+    assert!(!tech("transfer"));
+    assert!(tech("growth"));
+    assert!(tech("upgrade"));
 }
 
 #[test]
@@ -322,6 +406,7 @@ fn malformed_or_unsupported_declarations_reject_the_entire_catalog() {
         end
         local rows = api.array{mode("ok"), mode("test")}
         local bad = rows[2]
+        local axis = {namespace="test", id="lane", revision=1}
     "#;
     let dump = trial_catalog();
     let compile = |change: &str| {
@@ -351,11 +436,22 @@ fn malformed_or_unsupported_declarations_reject_the_entire_catalog() {
         "bad.required_technology='ore'",
         "bad.required_technology=api.lookup('technology','missing')",
         "bad.required_technology=false",
+        "bad.required_site=api.null",
+        "bad.required_site={kind='planet', name='missing'}",
+        "bad.required_site={kind='custom', id=axis, site='extra'}",
+        "bad.inventory={sites=api.array{axis}}",
+        "rows[2]={inventory={sites=api.array{{namespace='test',id='dock',revision=0}}}}",
+        "rows[2]={inventory={dimensions=api.array{{axis=axis,member=' '}}}}",
         "bad.watts=-1",
         "bad.watts=0/0",
         "bad.watts=9007199254740993",
         "bad.watts=nil",
         "bad.ports[1].rate=0",
+        "bad.ports[1].location=api.null",
+        "bad.ports[1].location={kind='space', orbit='missing'}",
+        "bad.ports[1].location={kind='custom', id={namespace='test',id='lane',revision=0}}",
+        "bad.ports[1].dimensions=api.array{{axis=axis,member=''}}",
+        "bad.ports[1].dimensions=api.array{{axis=axis,member='a'}, {axis=axis,member='b'}}",
         "bad.ports[1].kind='electricity'",
         "bad.ports[1]={kind='resource',resource={namespace='a',id='air',revision=0},rate=1}",
         "bad.ports[1]={kind='resource',resource={namespace='a',id='',revision=1},rate=1}",

@@ -9,7 +9,6 @@
   import { diagnosticFrom } from "$lib/diagnostic";
   import { locationLabel } from "$lib/mechanics/located";
   import { machineReview, projectSavePath } from "$lib/runtime/client";
-  import { sameScope } from "$lib/runtime/scope";
   import { runtime } from "$lib/runtime/store.svelte";
 
   let { owner, close, onReveal }: { owner: ReviewOwner; close: () => void; onReveal: (id: number) => void } = $props();
@@ -59,7 +58,7 @@
       }
       if (disposed || stale) return;
       const current = runtime.captureEdit(project);
-      if (guard.project !== project || !sameScope(result.target, target)
+      if (guard.project !== project || result.target !== target
         || !guard.session || guard.session !== current.session || guard.context_generation !== current.context_generation
         || guard.revision > current.revision || guard.revision < (origin.version?.since ?? 0)) {
         throw Error("检查结果与当前工厂版本不符，请重新检查。");

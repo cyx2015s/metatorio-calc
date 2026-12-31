@@ -53,14 +53,14 @@
   const grouped = $derived.by(() => {
     const byKey = new Map<string, MechanicGroup>();
     for (const entry of visibleMechanics) {
-      const key = productionGroup(entry, mergeRecipes);
+      const key = productionGroup(entry, mergeRecipes, runtime.defaultLocation);
       const group = byKey.get(key);
       if (group) group.entries.push(entry);
       else byKey.set(key, { key, entries: [entry] });
     }
     const groups = Array.from(byKey.values());
     if (groupLocations) {
-      groups.sort((a, b) => locationKey(a.entries[0].location).localeCompare(locationKey(b.entries[0].location)));
+      groups.sort((a, b) => locationKey(a.entries[0].location ?? runtime.defaultLocation).localeCompare(locationKey(b.entries[0].location ?? runtime.defaultLocation)));
     }
     return { byKey, groups };
   });
@@ -270,11 +270,11 @@
       >
         {#each dragGroups as item, i (item.id)}
           {@const group = contents.get(item.key)!}
-          {@const location = group.entries[0].location}
+          {@const location = group.entries[0].location ?? runtime.defaultLocation}
           {#if groupLocations}
           <div class="mechanic-list-item">
-          {#if groupLocations && location && (i === 0 || locationKey(contents.get(dragGroups[i-1].key)!.entries[0].location) !== locationKey(location))}
-            <div class="location-heading"><LocationIcon {location} size={24} caption={false}/><strong>{locationLabel(location,(k,n)=>runtime.localizedName(k,n))}</strong></div>
+          {#if groupLocations && (i === 0 || locationKey(contents.get(dragGroups[i-1].key)!.entries[0].location ?? runtime.defaultLocation) !== locationKey(location))}
+            <div class="location-heading">{#if location}<LocationIcon {location} size={24} caption={false}/>{/if}<strong>{locationLabel(location,(k,n)=>runtime.localizedName(k,n))}</strong></div>
           {/if}
           {@render renderGroup(group)}
           </div>

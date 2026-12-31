@@ -1,9 +1,7 @@
 //! Solve and certify deletion against one immutable snapshot. The reducer
 //! receives real rates and a separate list of protected zero-load IDs.
 
-use super::{
-    Runtime, RuntimeError, SolveStatus, check_solve_cancelled, mechanic_usage, solve_frame, support,
-};
+use super::{Runtime, RuntimeError, SolveStatus, check_solve_cancelled, support};
 use crate::{
     DispatchResult, MechanicId,
     analysis::AnalysisSnapshot,
@@ -64,93 +62,46 @@ impl AnalysisSnapshot {
         check_solve_cancelled()?;
         let removing = action != CleanupAction::SortBySolutionRate;
         let mut hints = Vec::new();
-        let (usage, witnesses) = match &self {
-            Self::Factory(snapshot) => {
-                let game = snapshot.game_state();
-                let result = solve_frame(
-                    snapshot,
-                    snapshot.frame(),
-                    std::borrow::Cow::Borrowed(&game),
-                    Some(&snapshot.edit_sessions.factory),
-                    None,
-                    removing.then_some(&mut hints),
-                )?;
-                let usage = mechanic_usage(&result).ok_or_else(unsolved)?;
-                let SolveStatus::Solved { cost, .. } = result.status else {
-                    return Err(unsolved());
-                };
-                let doc = snapshot.frame();
-                let mut trial = None;
-                let witnesses = verify_deletion(
-                    &usage,
-                    doc.mechanics.iter().map(|e| e.id),
-                    &hints,
-                    removing && !doc.budgets.is_empty(),
-                    cost,
-                    |ids| {
-                        let probe = trial.get_or_insert_with(|| doc.clone());
-                        probe.mechanics = doc.mechanics.clone();
-                        probe.mechanics.retain(|e| ids.contains(&e.id));
-                        match solve_frame(
-                            snapshot,
-                            probe,
-                            std::borrow::Cow::Borrowed(&game),
-                            None,
-                            None,
-                            None,
-                        )?
-                        .status
-                        {
-                            SolveStatus::Solved { cost, .. } => Ok(cost),
-                            SolveStatus::NotSolved { description, .. } => {
-                                Err(invalid_cleanup(description))
-                            }
+        let (usage, witnesses) = {
+            let inputs = self.universe_inputs();
+            let doc = inputs.parts().2;
+            let result = solve_universe_inner(
+                &inputs,
+                doc,
+                Some(&self.edit_sessions.factory),
+                removing.then_some(&mut hints),
+                None,
+            )?;
+            let SolveStatus::Solved {
+                mechanics, cost, ..
+            } = result.status
+            else {
+                return Err(unsolved());
+            };
+            let usage = mechanics
+                .into_iter()
+                .map(|m| (m.mechanic, m.amount))
+                .collect();
+            let mut trial = None;
+            let witnesses = verify_deletion(
+                &usage,
+                doc.mechanics.iter().map(|e| e.id),
+                &hints,
+                removing && !doc.budgets.is_empty(),
+                cost,
+                |ids| {
+                    let probe = trial.get_or_insert_with(|| doc.clone());
+                    probe.mechanics = doc.mechanics.clone();
+                    probe.mechanics.retain(|e| ids.contains(&e.id));
+                    match solve_universe_probe(&inputs, probe)?.status {
+                        SolveStatus::Solved { cost, .. } => Ok(cost),
+                        SolveStatus::NotSolved { description, .. } => {
+                            Err(invalid_cleanup(description))
                         }
-                    },
-                )?;
-                (usage, witnesses)
-            }
-            Self::Universe(snapshot) => {
-                let doc = snapshot.frame();
-                let inputs = snapshot.universe_inputs();
-                let result = solve_universe_inner(
-                    &inputs,
-                    doc,
-                    Some(&snapshot.edit_sessions.universe),
-                    removing.then_some(&mut hints),
-                    None,
-                )?;
-                let SolveStatus::Solved {
-                    mechanics, cost, ..
-                } = result.status
-                else {
-                    return Err(unsolved());
-                };
-                let usage = mechanics
-                    .into_iter()
-                    .map(|m| (m.mechanic, m.amount))
-                    .collect();
-                let mut trial = None;
-                let witnesses = verify_deletion(
-                    &usage,
-                    doc.mechanics.iter().map(|e| e.id),
-                    &hints,
-                    removing && !doc.budgets.is_empty(),
-                    cost,
-                    |ids| {
-                        let probe = trial.get_or_insert_with(|| doc.clone());
-                        probe.mechanics = doc.mechanics.clone();
-                        probe.mechanics.retain(|e| ids.contains(&e.id));
-                        match solve_universe_probe(&inputs, probe)?.status {
-                            SolveStatus::Solved { cost, .. } => Ok(cost),
-                            SolveStatus::NotSolved { description, .. } => {
-                                Err(invalid_cleanup(description))
-                            }
-                        }
-                    },
-                )?;
-                (usage, witnesses)
-            }
+                    }
+                },
+            )?;
+            (usage, witnesses)
         };
         check_solve_cancelled()?;
         Ok(PreparedCleanup {

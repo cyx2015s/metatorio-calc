@@ -21,17 +21,18 @@ export function signedWatts(value: number) {
 export function summarizeEnergy(rows: readonly ResourceBalance[]) {
   const byPort = new Map<string, ExpandedFlow & {key: string}>();
   let pollution = 0;
-  for (const {resource: {location, flow}, amount} of rows) {
+  for (const {resource, amount} of rows) {
+    const {location, flow, dimensions} = resource;
     if (!Number.isFinite(amount) || !amount) continue;
     if (flow !== 'Electricity' && !isHeatFlow(flow)) {
       if (typeof flow === 'object' && 'Pollution' in flow) pollution++;
       continue;
     }
     // HeatSupply、Heat 和各 HeatAt 是不同的守恒行。保留原始温度精度。
-    const key = balanceKey(flow, location);
+    const key = balanceKey(resource);
     const existing = byPort.get(key);
     if (existing) existing.amount += amount;
-    else byPort.set(key, {key, location: location ?? undefined, flow, amount});
+    else byPort.set(key, {key, location: location ?? undefined, flow, amount, ...(dimensions && {dimensions})});
   }
   const ports = [...byPort.values()].filter(row => row.amount !== 0);
   let supply = 0, demand = 0;
@@ -57,7 +58,7 @@ export function summarizePreviews(entries: readonly ActiveMechanic[], previews: 
   let generated = 0, consumed = 0, missing = 0, restricted = 0;
   for (const [i, entry] of entries.entries()) {
     const preview = previews[i];
-    const ports = preview && physicalFlows(preview, entry.location);
+    const ports = preview && physicalFlows(preview);
     if (!preview || !ports) { missing++; continue; }
     if (preview.solar) solar[entry.id] = preview.solar;
     if (preview.reception) restricted++;

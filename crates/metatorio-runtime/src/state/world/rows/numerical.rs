@@ -3,10 +3,13 @@
 //! re-created under an old file ID. Neither revision nor IDs prove equality.
 use super::*;
 
-impl<I, S, M: Send + Sync + 'static, F: FlowKey> ProductionFrame<I, S, M, F> {
+impl FactoryFrame {
     fn live_values(&self, live: read::ReadScope<'_>) -> Option<Vec<f64>> {
         let (w, id) = (live.w, live.id);
-        if !w.get::<FrozenRows<M>>(id)?.shares(&self.mechanics) {
+        if !w
+            .get::<FrozenRows<ProductionEntry>>(id)?
+            .shares(&self.mechanics)
+        {
             return None;
         }
         if !self.supports_rhs_only(live.strict_source(), live.strict_sink(), live.budgets())
@@ -19,7 +22,7 @@ impl<I, S, M: Send + Sync + 'static, F: FlowKey> ProductionFrame<I, S, M, F> {
         }
         let mut values = Vec::with_capacity(self.targets.len() + self.target_expressions.len());
         for (e, t) in nodes::<TargetId>(w, id).zip(&self.targets) {
-            if !matches_resource(w, e, &t.flow) {
+            if part::<Resource>(w, e) != &t.flow {
                 return None;
             }
             values.push(part::<Amount>(w, e).0);
@@ -79,22 +82,17 @@ impl<I, S, M: Send + Sync + 'static, F: FlowKey> ProductionFrame<I, S, M, F> {
 
 impl FactoryFrame {
     pub(crate) fn world_values(&self, scope: read::ReadScope<'_>) -> Option<Vec<f64>> {
-        (scope.factory_environment()? == &self.environment).then_some(())?;
+        (scope.factory_environment() == &self.environment
+            && scope.discover_sites() == self.discover_sites)
+            .then_some(())?;
         self.live_values(scope)
     }
 
     pub(crate) fn draft_values(&self, draft: &Self) -> Option<Vec<f64>> {
-        (draft.environment == self.environment).then_some(())?;
-        self.rhs_for(draft)
-    }
-}
-
-impl UniverseFrame {
-    pub(crate) fn world_values(&self, scope: read::ReadScope<'_>) -> Option<Vec<f64>> {
-        self.live_values(scope)
-    }
-
-    pub(crate) fn draft_values(&self, draft: &Self) -> Option<Vec<f64>> {
+        (draft.environment == self.environment
+            && draft.discover_sites == self.discover_sites
+            && draft.retained == self.retained)
+            .then_some(())?;
         self.rhs_for(draft)
     }
 }

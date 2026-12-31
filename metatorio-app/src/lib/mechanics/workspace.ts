@@ -1,4 +1,4 @@
-import type { DualVar, Location, MechanicEntry, MechanicSolution } from '../runtime/types';
+import type { Resource, MechanicEntry, MechanicSolution } from '../runtime/types';
 import type { MechanicActions } from './actions';
 import type { MechanicWorkspaceState } from './workspace.svelte';
 import type { MechanicScrollState } from './view-scroll';
@@ -8,27 +8,25 @@ export type MechanicViewMode = 'list' | 'network';
 export const DEFAULT_MECHANIC_VIEW: MechanicViewMode = 'list';
 export type MechanicSolutionMap = ReadonlyMap<number, MechanicSolution>;
 export type FlowTraceMode = 'producers' | 'consumers' | 'network' | 'suggest';
-export type FlowTraceHandler = (flow: DualVar, mode: FlowTraceMode, location?: Location, mechanicId?: number) => void;
+export type FlowTraceHandler = (resource: Resource, mode: FlowTraceMode, mechanicId?: number) => void;
 
-export function flowTraceActions(trace: FlowTraceHandler, flow: DualVar, location: Location | undefined, canSuggest: boolean) {
+export function flowTraceActions(trace: FlowTraceHandler, resource: Resource, canSuggest: boolean) {
   return [
-    { label: '筛选产出机制', run: () => trace(flow, 'producers', location) },
-    { label: '筛选消耗机制', run: () => trace(flow, 'consumers', location) },
-    { label: '在网络中定位', run: () => trace(flow, 'network', location) },
-    ...(canSuggest ? [{ label: '查看建议', run: () => trace(flow, 'suggest', location) }] : []),
+    { label: '筛选产出机制', run: () => trace(resource, 'producers') },
+    { label: '筛选消耗机制', run: () => trace(resource, 'consumers') },
+    { label: '在网络中定位', run: () => trace(resource, 'network') },
+    ...(canSuggest ? [{ label: '查看建议', run: () => trace(resource, 'suggest') }] : []),
   ];
 }
 
 export interface MechanicFocusRequest {
   mechanicId?: number;
-  flow?: DualVar;
-  location?: Location;
+  resource?: Resource;
   targetView?: 'list' | 'network';
   seq: number;
 }
 export interface FlowTraceRequest {
-  flow: DualVar;
-  location?: Location;
+  resource: Resource;
   side: 'input' | 'output';
   seq: number;
 }

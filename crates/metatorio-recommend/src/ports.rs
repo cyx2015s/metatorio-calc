@@ -199,18 +199,56 @@ impl<'a> Ports<'a> {
 // Known, fixed execution modes can distinguish a net change from an
 // internal return. Use the same directional temperature matching as native
 // devices. A balanced catalyst is neither a source nor a disposal route.
-pub(super) fn fixed(store: &PrototypeStore, wanted: &DualVar, emit: &mut dyn Suggestions) {
+pub(super) fn fixed(
+    store: &PrototypeStore,
+    resource: &metatorio_core::Resource,
+    emit: &mut dyn Suggestions,
+) {
+    let wanted = &resource.flow;
     let fluid = wanted.is::<port::Fluid>();
+    let logistics = resource
+        .location
+        .as_ref()
+        .is_some_and(|p| p.custom_id().is_some());
     for (key, mode) in metatorio_core::Processes::modes(store) {
         let mut ports = Ports::default();
-        if fluid {
-            for (flow, &rate) in mode.net() {
-                ports.flow(flow, rate, wanted, Point::default());
+        let returning = if mode.addressed_ports().is_empty() {
+            if !resource.dimensions.is_empty()
+                || mode.check_site(resource.location.as_ref()).is_err()
+            {
+                continue;
             }
-        } else if let Some(&rate) = mode.net().get(wanted) {
-            ports.flow(wanted, rate, wanted, Point::default());
-        }
-        let returning = mode.returns().iter().find(|(flow, ..)| flow == wanted);
+            if fluid {
+                for (flow, &rate) in mode.net() {
+                    ports.flow(flow, rate, wanted, Point::default());
+                }
+            } else if let Some(&rate) = mode.net().get(wanted) {
+                ports.flow(wanted, rate, wanted, Point::default());
+            }
+            mode.returns()
+                .iter()
+                .find(|(flow, ..)| flow == wanted)
+                .map(|(_, i, o)| (*i, *o))
+        } else {
+            // A remote delivery can be discoverable at its endpoint even
+            // when its machine is installed at a different station.
+            let at = mode
+                .required_site()
+                .or(resource.location.as_ref().filter(|_| !logistics));
+            let Ok(rated) = mode.rated_at(at) else {
+                continue;
+            };
+            for (port, rate) in rated.net {
+                if port.location == resource.location && port.dimensions == resource.dimensions {
+                    ports.flow(&port.flow, rate, wanted, Point::default());
+                }
+            }
+            rated
+                .returns
+                .into_iter()
+                .find(|(p, ..)| p == resource)
+                .map(|(_, i, o)| (i, o))
+        };
         if ports.producer.is_none() && ports.consumer.is_none() && returning.is_none() {
             continue;
         }
@@ -219,7 +257,7 @@ pub(super) fn fixed(store: &PrototypeStore, wanted: &DualVar, emit: &mut dyn Sug
             if let Some(tech) = mode.required_technology() {
                 write!(note, "自动发现需要科技 {tech}。").unwrap();
             }
-            if let Some((_, input, output)) = returning {
+            if let Some((input, output)) = returning {
                 write!(note, "每秒输入 {}、返还 {}。", -input, output).unwrap();
             }
             note.push_str(reason);

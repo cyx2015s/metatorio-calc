@@ -9,6 +9,8 @@ mod domains;
 mod facets;
 #[path = "support/planner.rs"]
 mod planner;
+#[path = "process_families/ports.rs"]
+mod ports;
 #[path = "process_families/quality.rs"]
 mod quality;
 #[path = "process_families/research.rs"]
@@ -20,8 +22,8 @@ mod terrain;
 
 use ecs_app::App;
 use metatorio_core::{
-    Context, DualVar, GameState, IdWithQuality, LocalActivity, LocatedDualVar, Location, Process,
-    ProcessKey, Processes,
+    Context, DualVar, GameState, IdWithQuality, LocalActivity, Location, Process, ProcessKey,
+    Processes, Resource,
     expand::{expand, port_flows, port_flows_components},
 };
 use metatorio_data::store::{PrototypeCatalog, PrototypeStore};
@@ -45,8 +47,8 @@ use std::sync::{
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
-const SCOPES: [AnalysisScope; 2] = [AnalysisScope::Factory(F), AnalysisScope::Universe(U)];
+const U: FactoryId = FactoryId(3);
+const SCOPES: [AnalysisScope; 2] = [F, U];
 
 // The Rust provider and the Lua example work against the same customer order.
 const DUMP: &[u8] = include_bytes!("../../../example/extensions/sorter/dump.json");
@@ -204,9 +206,7 @@ fn check_plans(rt: &mut Runtime, mode: PlanMode, costs: [f64; 2]) {
 }
 
 fn check_loads(rt: &Runtime, scope: AnalysisScope, loads: &[MechanicSolution]) {
-    let site = scope
-        .requires_location()
-        .then(|| Location::planet("nauvis"));
+    let site = Some(Location::planet("nauvis"));
     let rows = rt.state().read_scope(P, scope).unwrap();
     let mut expected =
         std::collections::BTreeMap::from([("fast", 1.), ("quiet", 3.), ("gear", 3.)]);
@@ -216,7 +216,12 @@ fn check_loads(rt: &Runtime, scope: AnalysisScope, loads: &[MechanicSolution]) {
         let row = rows.rows().find(|row| row.id == id).unwrap();
         assert_eq!(load.location, site);
         assert!(row.enabled);
-        assert_eq!(row.location, site.as_ref());
+        assert_eq!(
+            row.location
+                .cloned()
+                .or_else(|| rows.factory_environment().default_location()),
+            site
+        );
         let local = row.local().unwrap();
         let key = match (local.process, local.recipe) {
             (Some(process), None) => {
@@ -259,10 +264,8 @@ fn check_replay(rt: &Runtime) {
 fn check_prices(rt: &Runtime) {
     // Near q=6 gears/s and B=4.5 MW, 3x+y=q and 3x+y/2=B.
     // Presses and ore each cost q/2, so x+y+q = (8q-4B)/3.
-    for (scope, site) in [
-        (F.into(), None),
-        (U.into(), Some(Location::planet("nauvis"))),
-    ] {
+    for scope in SCOPES {
+        let site = Some(Location::planet("nauvis"));
         let result = rt
             .analysis_snapshot(P, scope)
             .unwrap()
@@ -293,39 +296,6 @@ fn check_prices(rt: &Runtime) {
     }
 }
 
-fn check_saved_modes(file: &Value) {
-    let [factory, universe] = file["projects"][0]["scopes"].as_array().unwrap().as_slice() else {
-        panic!("expected both saved scopes")
-    };
-    for (scope, table) in SCOPES
-        .into_iter()
-        .zip([&factory["factory"], &universe["universe"]])
-    {
-        let rows = table["mechanics"].as_array().unwrap();
-        let mut expected = std::collections::BTreeSet::from(["fast", "quiet"]);
-        for row in rows {
-            let mut machine = &row["mechanic"];
-            if scope.requires_location() {
-                assert_eq!(machine["type"], "local");
-                assert_eq!(machine["location"], json!(Location::planet("nauvis")));
-                machine = &machine["mechanic"];
-            }
-            if machine["type"] == "process" {
-                let id = machine["process"]["id"].as_str().unwrap();
-                assert!(expected.remove(id), "{scope:?}: {machine}");
-                assert_eq!(
-                    *machine,
-                    json!({
-                        "type":"process", "machine":{"id":"sorter","quality":"normal"},
-                        "process":{"provider":"sorter","revision":3,"id":id}
-                    })
-                );
-            }
-        }
-        assert!(expected.is_empty(), "{scope:?} missing modes: {expected:?}");
-    }
-}
-
 #[test]
 fn installed_processes_survive_planning_pricing_and_document_round_trip() {
     // 3x + y = 6 at minimum cost. The 4.5 MW cap implies x <= 1,
@@ -347,7 +317,6 @@ fn installed_processes_survive_planning_pricing_and_document_round_trip() {
         let path = dir.path().join("order.metatorio");
         let saved = rt.document_for_save(P).unwrap();
         write_document_file(&saved, &path).unwrap();
-        check_saved_modes(&parse_document_file(&path).unwrap());
         let loaded = ProjectImport::read(&path).unwrap().into_document().unwrap();
         assert_eq!(loaded, saved);
         assert_eq!(
@@ -356,6 +325,20 @@ fn installed_processes_survive_planning_pricing_and_document_round_trip() {
             "exactly one physical expansion per key"
         );
         let reloaded = mount(loaded.clone(), games.clone(), raw());
+        for id in SCOPES {
+            let rows = reloaded.state().read_scope(P, id).unwrap();
+            let mut keys = rows
+                .rows()
+                .filter_map(|row| row.local()?.process)
+                .collect::<Vec<_>>();
+            keys.sort_by_key(|p| &p.id);
+            assert_eq!(
+                keys.iter()
+                    .map(|p| (&*p.provider, p.revision, &*p.id))
+                    .collect::<Vec<_>>(),
+                [("sorter", 3, "fast"), ("sorter", 3, "quiet")]
+            );
+        }
         check_replay(&reloaded);
         check_prices(&reloaded);
         assert_eq!(calls.load(Ordering::Relaxed), 4);
@@ -718,7 +701,11 @@ fn standalone_plan_and_committed_rows_publish_the_same_selections() {
         for row in rows.rows() {
             let saved = row.editor_row();
             let expected = json!(editor::PlanSelection {
-                location: saved.location,
+                // The result reports the actual site. A committed row can
+                // continue following the table's default after publication.
+                location: saved
+                    .location
+                    .or_else(|| rows.factory_environment().default_location()),
                 mechanic: saved.mechanic,
             });
             let index = published
@@ -761,11 +748,7 @@ fn preferences_and_receipts_bind_the_actual_provider_set_in_both_hosts() {
     };
     for (games, expected) in [(games, 2), (disabled, 0)] {
         let open = games
-            .open(
-                "factorio",
-                source,
-                &json!({"scope": AnalysisScope::Factory(F)}).to_string(),
-            )
+            .open("factorio", source, &json!({"scope": F}).to_string())
             .unwrap();
         let project = open.read::<factorio::Project>().unwrap();
         assert_eq!(Processes::choices(project.store()).count(), expected);
@@ -869,7 +852,7 @@ fn thermal_press() -> Value {
 fn sees_grade(rt: &Runtime) -> bool {
     solve::factory_candidates(&rt.solve_snapshot_inputs(P,F).unwrap()).unwrap().iter()
             .any(|row| {
-                let r=row.references();
+                let Some(activity)=row.activity() else{return false};let r=activity.references();
                 r.recipe.is_some() && r.machine.unwrap().id == "press"
                   && matches!(r.fuel,Some(metatorio_core::Fuel::Fluid{fluid,temperature:Some(t)}) if fluid=="steam" && f64::from(*t)==165.)
             })
@@ -895,7 +878,7 @@ fn recipe_quotes_observe_only_enabled_net_ports_at_the_selected_site() {
         serde_json::from_value(document()["projects"][0].take()).unwrap();
     project.planning.preserve_existing_mechanics = true;
     let (local, universe) = crate::planner::paired(&mut project);
-    local.external_inputs[0].flow = item("gear");
+    local.external_inputs[0].flow.flow = item("gear");
     universe.external_inputs[0].flow.flow = item("gear");
     local.mechanics.push(MechanicEntry {
         id: MechanicId(10),
@@ -903,17 +886,16 @@ fn recipe_quotes_observe_only_enabled_net_ports_at_the_selected_site() {
         mechanic: LocalActivity::process(metatorio_core::ProcessMechanic {
             process: ProcessKey::new("heat", 1, &"vapor".to_owned()).unwrap(),
             machine: "sorter".into(),
-        }),
+        })
+        .into(),
     });
     let rt = mount(
         AppDocument::from_projects(vec![project]),
         heaters(),
         thermal_press(),
     );
-    for (scope, site) in [
-        (AnalysisScope::Factory(F), None),
-        (AnalysisScope::Universe(U), Some(Location::planet("nauvis"))),
-    ] {
+    for scope in SCOPES {
+        let site = Some(Location::planet("nauvis"));
         let snapshot = rt.analysis_snapshot(P, scope).unwrap();
         let eager = snapshot
             .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})
@@ -937,7 +919,7 @@ fn recipe_quotes_observe_only_enabled_net_ports_at_the_selected_site() {
                     r.location == site && r.machine.id == "press" && r.fuel.as_ref() == Some(&fuel)
                 })
             };
-            assert_eq!(has(165), site.is_some(), "disabled heater in {scope:?}");
+            assert_eq!(has(165), scope == U, "disabled heater in {scope:?}");
             assert!(
                 has(175) && has(185),
                 "missing requested endpoints in {scope:?}"
@@ -1028,7 +1010,7 @@ fn the_catalog_owns_device_physics_and_gate_checks_include_balanced_returns() {
         solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
             .unwrap()
             .iter()
-            .any(|row| row.kind() == MechanicKind::Process)
+            .any(|row| row.local().is_some_and(|m| m.process.is_some()))
     };
     assert!(includes(&rt));
     assert!(!includes(&restricted));
@@ -1153,7 +1135,7 @@ fn native_and_declared_returns_have_the_same_bootstrap_and_steady_state() {
                     if scope == "factories" {
                         json!(item(name))
                     } else {
-                        json!(LocatedDualVar::new(Location::planet("nauvis"), item(name)))
+                        json!(Resource::new(Location::planet("nauvis"), item(name)))
                     }
                 };
                 let targets = project[scope][0]["targets"].as_array_mut().unwrap();

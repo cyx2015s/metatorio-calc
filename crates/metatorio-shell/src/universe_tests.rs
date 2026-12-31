@@ -4,7 +4,7 @@ use crate::{
     solve_jobs::SolveJobs,
 };
 use metatorio_runtime::{
-    ProjectId, Runtime, SolveResult, SolveStatus, UniverseId, document::AppDocument,
+    FactoryId, ProjectId, Runtime, SolveResult, SolveStatus, document::AppDocument,
     solve::Calculation,
 };
 use serde_json::{Value, json};
@@ -31,7 +31,7 @@ impl TestHost {
         assert_eq!(result.revision, revision);
         assert_eq!(
             (result.project, result.scope),
-            (ProjectId(1), UniverseId(3).into())
+            (ProjectId(1), FactoryId(3).into())
         );
         result
     }
@@ -79,13 +79,13 @@ fn host(doc: AppDocument) -> Arc<TestHost> {
     host
 }
 fn add_configured(doc: &mut AppDocument) {
-    let entry=serde_json::from_value(json!({"id":20,"enabled":true,"mechanic":{"type":"local","location":{"kind":"planet","name":"nauvis"},"mechanic":{"type":"recipe","recipe":{"id":"smelt","quality":"normal"},"machine":{"id":"big","quality":"normal"},"module_config":{"modules":[{"id":"speed","quality":"normal"},{"id":"speed","quality":"normal"}]}}}})).unwrap();
+    let table:metatorio_runtime::FactoryDocument=serde_json::from_value(json!({"mechanics":[{"id":20,"enabled":true,"mechanic":{"type":"local","location":{"kind":"planet","name":"nauvis"},"activity":{"type":"recipe","recipe":{"id":"smelt","quality":"normal"},"machine":{"id":"big","quality":"normal"},"module_config":{"modules":[{"id":"speed","quality":"normal"},{"id":"speed","quality":"normal"}]}}}}]})).unwrap();
     doc.projects[0]
-        .universes_mut()
-        .next()
+        .factories_mut()
+        .nth(1)
         .unwrap()
         .mechanics
-        .push(entry);
+        .push(table.mechanics[0].clone());
 }
 #[cfg(feature = "highs")]
 mod plan_persist;
@@ -94,8 +94,7 @@ mod plan_persist;
 #[tokio::test]
 async fn cleanup_publishes_one_complete_result_and_does_not_annotate_the_cache() {
     use metatorio_runtime::{
-        AppMessage, FactoryId, ScopeAction, SolveAction, analysis::AnalysisScope,
-        message::CleanupAction,
+        AppMessage, FactoryId, ScopeAction, SolveAction, message::CleanupAction,
     };
     // In relaxed supply mode the idle row is the only declaration of 165°C
     // steam that can be borrowed and converted to the requested interval.
@@ -108,7 +107,7 @@ async fn cleanup_publishes_one_complete_result_and_does_not_annotate_the_cache()
             "scopes":[{"factory":{"id":2,"strict_source":false,"settings":{"planet":"nauvis"},
                 "mechanics":[{"id":3,"mechanic":row}],
                 "targets":[{"id":4,"flow":steam,"amount":1}]}},
-            {"universe":{"id":2,"strict_source":false,
+            {"universe":{"id":9,"strict_source":false,
                 "mechanics":[{"id":5,"mechanic":{"type":"local","location":site,"mechanic":row}}],
                 "targets":[{"id":6,"flow":{"location":site,"flow":steam},"amount":1}]}}]
         }]))
@@ -134,10 +133,7 @@ async fn cleanup_publishes_one_complete_result_and_does_not_annotate_the_cache()
         .workspace_id()
         .wire_session();
     let app: Arc<dyn Host> = host.clone();
-    for scope in [
-        AnalysisScope::Factory(FactoryId(2)),
-        AnalysisScope::Universe(UniverseId(2)),
-    ] {
+    for scope in [FactoryId(2), FactoryId(9)] {
         for (action, expected) in [
             (ScopeAction::Cleanup(CleanupAction::RemoveUnused), Some(1)),
             (ScopeAction::Solve(SolveAction::Recompute), None),
@@ -173,7 +169,7 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
         None,
         metatorio_runtime::AppMessage::edit(
             ProjectId(1),
-            UniverseId(3),
+            FactoryId(3),
             metatorio_runtime::ScopeAction::Solve(metatorio_runtime::SolveAction::AutoPlan),
         ),
     )
@@ -184,7 +180,7 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
     assert_eq!(result.report.solver, metatorio_solver::LpSolver::Highs);
     assert!(result.report.plan.as_ref().unwrap().candidates > 0);
     let disk: AppDocument = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let universe = disk.projects[0].universes().next().unwrap();
+    let universe = disk.projects[0].factories().nth(1).unwrap();
     assert!(universe.strict_source);
     assert!(!universe.mechanics.is_empty());
     let events = concrete.events.lock().unwrap();
@@ -194,7 +190,7 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
             .any(|(name, p, unlocked)| name == "auto-plan-progress"
                 && p["stage"] == "enumerating"
                 && *unlocked
-                && p["target"] == json!({"universe":3}))
+                && p["target"] == json!(3))
     );
     assert!(
         events
@@ -243,7 +239,7 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
         let app: Arc<dyn Host> = concrete.clone();
         let message = serde_json::from_value(json!({
             "scope":"edit", "action":{
-                "project":1, "target":{"universe":3},
+                "project":1, "target":3,
                 "action":{"mechanic":{"mechanic":20,"action":action}}
             }
         }))
@@ -256,10 +252,7 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
         let runtime = concrete.state.runtime.lock().unwrap();
         let factory = runtime
             .state()
-            .read_scope(
-                ProjectId(1),
-                metatorio_runtime::analysis::AnalysisScope::Universe(UniverseId(3)),
-            )
+            .read_scope(ProjectId(1), FactoryId(3))
             .unwrap();
         let metatorio_runtime::state::read::ReadContent::Local(recipe) = factory.row(0).content
         else {
@@ -275,20 +268,18 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
 }
 #[tokio::test]
 async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_lock() {
-    use metatorio_runtime::{
-        AppMessage, ScopeAction, TargetAction, TargetId, analysis::AnalysisScope,
-    };
+    use metatorio_runtime::{AppMessage, ScopeAction, TargetAction, TargetId};
 
     let project = ProjectId(1);
-    let universe = UniverseId(3);
-    let key = (project, AnalysisScope::Universe(universe));
+    let universe = FactoryId(3);
+    let key = (project, universe);
     // Keep coverage of revision-based jobs and also drive the scheduling
     // path used by a live universe solve.
     for numerical in [false, true] {
         // Price one unit of ore explicitly so the numeric answer
         // proves which frozen RHS the worker read. No access to a DTO.
         let mut doc = scenario();
-        let table = doc.projects[0].universes_mut().next().unwrap();
+        let table = doc.projects[0].factories_mut().nth(1).unwrap();
         table.strict_source = true;
         table.external_inputs[0].penalty = 1.;
         table.targets[0].flow = table.external_inputs[0].flow.clone();
@@ -328,7 +319,7 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
                 }
                 let live = runtime.state().read_scope(project, key.1).unwrap();
                 assert_eq!(live.target_id(0), Some(TargetId(10)));
-                assert_eq!(live.target(0).2, 2.);
+                assert_eq!(live.target(0).1, 2.);
                 drop(runtime);
                 let result = snapshot.solve().map_err(|e| e.to_string())?;
                 assert_eq!(result.scope_key(), key);
@@ -359,9 +350,9 @@ fn quality_limit_covers_ordinary_expressions_and_universe_sources() {
         project.settings.all_accessible = false;
         project.settings.quality_limit = Some("normal".into());
         if universe {
-            project.universes_mut().next().unwrap().external_inputs.push(serde_json::from_value(json!({"id":99,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"plate","quality":"rare"}}},"penalty":0})).unwrap());
+            project.factories_mut().nth(1).unwrap().external_inputs.push(serde_json::from_value(json!({"id":99,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"plate","quality":"rare"}}},"penalty":0})).unwrap());
         } else {
-            project.factories_mut().next().unwrap().target_expressions.push(serde_json::from_value(json!({"id":98,"constant":1,"terms":[{"id":99,"flow":{"Item":{"id":"plate","quality":"rare"}},"coefficient":1}]})).unwrap());
+            project.factories_mut().next().unwrap().target_expressions.push(serde_json::from_value(json!({"id":98,"constant":1,"terms":[{"id":99,"flow":{"flow":{"Item":{"id":"plate","quality":"rare"}}},"coefficient":1}]})).unwrap());
         }
         let concrete = host(doc);
         let mut runtime = concrete.state.runtime.lock().unwrap();

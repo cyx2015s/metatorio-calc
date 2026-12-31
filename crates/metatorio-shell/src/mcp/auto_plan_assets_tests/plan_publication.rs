@@ -1,10 +1,7 @@
 //! Force a real edit between publication and the read-only re-solve.
 //! The numerical job and the planner use independent per-factory queues.
 use super::*;
-use metatorio_runtime::{
-    Runtime, ScopeAction, SettingAction, SolveAction, TargetAction, TargetId,
-    analysis::AnalysisScope,
-};
+use metatorio_runtime::{Runtime, ScopeAction, SettingAction, SolveAction, TargetAction, TargetId};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -61,10 +58,7 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
         loop {
             {
                 let mut runtime = queued.state().runtime.lock().unwrap();
-                let factory = runtime
-                    .state()
-                    .read_scope(P, AnalysisScope::Factory(F))
-                    .unwrap();
+                let factory = runtime.state().read_scope(P, F).unwrap();
                 if factory.strict_source() {
                     assert!(!factory.is_empty());
                     let receipt = runtime.dispatch(edit).unwrap();
@@ -124,8 +118,7 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
     // including when the plan response itself was superseded.
     let rechecked = payload(
         mcp.get_planning_state(Parameters(
-            serde_json::from_value(json!({"project":P,"target":{"factory":F},"recompute":true}))
-                .unwrap(),
+            serde_json::from_value(json!({"project":P,"target":F,"recompute":true})).unwrap(),
         ))
         .await
         .unwrap(),
@@ -191,7 +184,7 @@ async fn changed_target_cannot_replace_the_requested_plan() {
 async fn planning_only_edit_also_supersedes_the_report() {
     let (status, _) = after_write(AppMessage::Settings {
         project: P,
-        target: Some(AnalysisScope::Factory(F)),
+        target: Some(F),
         action: SettingAction::replace::<fields::AlternativeCount>(Some(7)),
     })
     .await;

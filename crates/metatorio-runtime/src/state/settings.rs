@@ -54,7 +54,7 @@ impl RuntimeState {
     pub(crate) fn assign_prepared<F: SettingField>(
         &mut self,
         project: ProjectId,
-        target: Option<AnalysisScope>,
+        target: Option<FactoryId>,
         value: F::Value,
         store: &PrototypeStore,
         label: &'static str,
@@ -78,7 +78,7 @@ impl Edit<'_> {
     pub(super) fn apply_inspection(
         &mut self,
         project: ProjectId,
-        target: Option<AnalysisScope>,
+        target: Option<FactoryId>,
         name: &str,
         action: crate::message::InspectionAction,
     ) -> Result<Outcome, RuntimeError> {
@@ -97,7 +97,7 @@ impl Edit<'_> {
     pub(super) fn localize(
         &mut self,
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
         keys: Vec<SettingKey>,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
@@ -125,7 +125,7 @@ impl Edit<'_> {
     pub(super) fn inherit(
         &mut self,
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
         keys: Vec<SettingKey>,
     ) -> Result<Outcome, RuntimeError> {
         let id = self.world.owner(project, Some(target))?;
@@ -176,7 +176,7 @@ impl Edit<'_> {
     pub(super) fn apply_setting(
         &mut self,
         p: ProjectId,
-        target: Option<AnalysisScope>,
+        target: Option<FactoryId>,
         action: SettingAction,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {

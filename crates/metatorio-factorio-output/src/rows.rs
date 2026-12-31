@@ -1,5 +1,5 @@
 use crate::{BalanceTransfer, FlowChannel};
-use metatorio_core::{DualVar, LocalActivity, LocatedMechanic, Location};
+use metatorio_core::{DualVar, Location, PlanColumn, Resource};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -38,7 +38,6 @@ macro_rules! id_type {
 }
 
 id_type!(FactoryId);
-id_type!(UniverseId);
 id_type!(MechanicId);
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -82,31 +81,15 @@ pub struct ResourceBalance {
     pub amount: f64,
 }
 
-/// A nonzero transfer at one site. A movement between channels of the
-/// same resource does not change its total.
-/// Amounts use the native per-second balance units, independent of the
-/// scaling chosen for LP columns. Cooling can additionally release heat.
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ResourceTransfer {
-    pub location: Option<Location>,
-    #[serde(flatten)]
-    pub transfer: BalanceTransfer<DualVar>,
-}
-
-impl std::ops::Deref for ResourceTransfer {
-    type Target = BalanceTransfer<DualVar>;
-    fn deref(&self) -> &Self::Target {
-        &self.transfer
-    }
-}
+/// Preserve both full resource addresses across publication and replay.
+pub type ResourceTransfer = BalanceTransfer<Resource>;
 
 impl ResourceTransfer {
     /// Scale a physical assignment and all its outputs together.
     pub fn scaled(&self, load: f64) -> Self {
         let mut out = self.clone();
-        out.transfer.amount *= load;
-        if let Some((_, w)) = &mut out.transfer.heat {
+        out.amount *= load;
+        if let Some((_, w)) = &mut out.heat {
             *w *= load;
         }
         out
@@ -135,7 +118,7 @@ impl<K> ActivityPorts<K> {
 
 /// One bound result row. Its scalar can denote machine equivalents, an
 /// inventory, a conversion rate or a delivery rate, depending on the activity.
-pub struct SolvedActivity<'a, D = LocalActivity, K = DualVar> {
+pub struct SolvedActivity<'a, D = PlanColumn, K = Resource> {
     pub row: &'a MechanicSolution,
     pub definition: &'a D,
     pub ports: ActivityPorts<K>,
@@ -143,20 +126,6 @@ pub struct SolvedActivity<'a, D = LocalActivity, K = DualVar> {
 
 impl SolvedActivity<'_> {
     pub fn machines(&self) -> Option<f64> {
-        self.definition
-            .components()
-            .machine
-            .map(|_| self.row.amount)
-    }
-}
-
-impl SolvedActivity<'_, LocatedMechanic, metatorio_core::LocatedDualVar> {
-    pub fn machines(&self) -> Option<f64> {
-        match self.definition {
-            LocatedMechanic::Local(local) => {
-                local.mechanic.components().machine.map(|_| self.row.amount)
-            }
-            LocatedMechanic::Cargo(_) => None,
-        }
+        self.definition.local()?.machine.map(|_| self.row.amount)
     }
 }

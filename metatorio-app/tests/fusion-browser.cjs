@@ -48,7 +48,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5222)}, async (browser, url
   await page.evaluate(async () => { window.editor = (await import('/src/lib/runtime/store.svelte.ts')).runtime; });
   const preview = id => page.evaluate(async id => {
     const row = window.editor.selectedScope.mechanics.find(row => row.id === id);
-    const result = await window.editor.loadMechanicPreview({project:1, target:{factory:2}}, row);
+    const result = await window.editor.loadMechanicPreview({project:1, target:2}, row);
     return result.flows;
   }, id);
 

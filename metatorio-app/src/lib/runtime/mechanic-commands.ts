@@ -26,7 +26,6 @@ export interface FieldChange {
 export interface MechanicCommandHost {
   send(message: AppMessage): Promise<DispatchResult>;
   getFactory(scope: ScopeAddress): ProductionTable | null;
-  universeAddLocation(): Location;
 }
 
 /** All mechanism writes bind their destination once, independently of UI selection. */
@@ -56,14 +55,12 @@ export class MechanicCommands {
   }
 
   async addMechanic(mechanic: NewMechanic, location?: Location): Promise<MechanicId | undefined> {
-    const destination = this.scope.target.universe != null
-      ? { location: location ?? this.host.universeAddLocation() } : {};
-    const result = await this.send({ "add-mechanic": { ...destination, mechanic } });
+    const result = await this.send({ "add-mechanic": { ...(location && {location}), mechanic } });
     return result.created.mechanics[0];
   }
 
-  async replaceMechanic(mechanic: MechanicId, template: NewMechanic): Promise<void> {
-    await this.send({ "replace-mechanic": { mechanic, with: template } });
+  async replaceMechanic(mechanic: MechanicId, template: NewMechanic, location?: Location): Promise<void> {
+    await this.send({ "replace-mechanic": { mechanic, with: template, ...(location && {location}) } });
   }
 
   async removeMechanic(mechanic: MechanicId): Promise<void> {

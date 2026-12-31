@@ -3,9 +3,7 @@
 use super::{
     Arc, DispatchResult, InstalledContext, PrototypeStore, Runtime, RuntimeError, WorkspaceId,
 };
-use crate::{
-    AppMessage, FactoryId, ProjectAction, ProjectId, RuntimeCommand, analysis::AnalysisScope,
-};
+use crate::{AppMessage, FactoryId, ProjectAction, ProjectId, RuntimeCommand};
 
 /// A named installation, pinned before name resolution and before the
 /// preparation worker is scheduled. No project exists at capture time.
@@ -63,12 +61,12 @@ impl NewProjectTask {
         // Reuse the installed graph, never silently install the default
         // providers in a worker belonging to a different host.
         let mut draft = Runtime::empty(games, passes, Default::default());
-        draft.contexts.insert(context_id.clone(), installed);
-        draft.set_active_context(Some(context_id));
         let (project, factory) =
             draft
                 .state
-                .create_project(name, factory_name, draft.active_context.as_deref());
+                .create_project(name, factory_name, &context_id, &installed.store);
+        draft.contexts.insert(context_id.clone(), installed);
+        draft.set_active_context(Some(context_id));
         for message in configure(project, factory) {
             // Unlike an editor of an existing scope, a new project can
             // establish its own defaults. It cannot swap or replace the
@@ -96,11 +94,7 @@ impl NewProjectTask {
             for command in &receipt.commands {
                 if !matches!(
                     command,
-                    RuntimeCommand::Persist { path: None, .. }
-                        | RuntimeCommand::Recompute {
-                            target: AnalysisScope::Factory(_),
-                            ..
-                        }
+                    RuntimeCommand::Persist { path: None, .. } | RuntimeCommand::Recompute { .. }
                 ) {
                     return Err(RuntimeError::InvalidValue(format!(
                         "新项目草稿不能执行外部命令 {command:?}"

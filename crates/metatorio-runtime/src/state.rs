@@ -5,13 +5,10 @@ use std::{
     sync::Arc,
 };
 
-use metatorio_core::{
-    BeaconConfig, LocalActivity, LocalLocatedMechanic, LocatedMechanic, Location, ModuleConfig,
-};
+use metatorio_core::{BeaconConfig, LocalActivity, Location, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
 
 use crate::ScopeAction;
-use crate::analysis::AnalysisScope;
 use crate::validate::ModuleSite;
 
 mod consistency;
@@ -20,6 +17,7 @@ use transaction::Edit;
 mod world;
 pub use consistency::mechanic_quality_level;
 use world::DocumentWorld;
+pub(crate) use world::PlacementPolicy;
 pub(crate) use world::ProjectDraft;
 mod cleanup;
 mod components;
@@ -46,8 +44,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use crate::document::FactoryDocument;
 use crate::document::{
-    AppDocument, AutoBeaconPlan, ExternalInput, FlowTarget, MechanicEntry, ProjectDocument,
-    TargetExpression, TargetTerm,
+    AppDocument, AutoBeaconPlan, ExternalInput, FlowTarget, ProjectDocument, TargetExpression,
+    TargetTerm,
 };
 use crate::id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
@@ -175,15 +173,15 @@ impl RuntimeState {
         ids.reserve_document(&document);
         let mut siblings = ids::Siblings::default();
         let mut import_notices = HashMap::new();
-        for p in &mut document.projects {
-            let bindings = p.validate_persisted()?;
+        for (index, p) in document.projects.iter_mut().enumerate() {
+            let bindings = p.check_import(document.origin.legacy_lists)?;
             registry.bind_project(p)?;
             if migrate {
                 p.migrate_major_quality();
             }
             let warning = siblings.check(p, &mut ids, None);
             bindings.rebase(p);
-            let mut notices = import::normalize_flows(p, document.origin);
+            let mut notices = import::normalize_flows(p, &document.origin, index);
             if let Some(warning) = warning {
                 notices.insert(0, warning);
             }
@@ -254,8 +252,10 @@ impl RuntimeState {
                     "请先检查设备并使用原 edit_guard 提交",
                 ));
             }
-            AppMessage::Application(action) => edit.apply_application(action, active)?,
-            AppMessage::Project { project, action } => edit.apply_project(project, action)?,
+            AppMessage::Application(action) => edit.apply_application(action, active, store)?,
+            AppMessage::Project { project, action } => {
+                edit.apply_project(project, action, store)?
+            }
             AppMessage::Settings {
                 project,
                 target,
@@ -382,7 +382,7 @@ impl RuntimeState {
         self.session.revision
     }
 
-    fn solve_inputs_changed(&self, project: ProjectId, scope: AnalysisScope) -> bool {
+    fn solve_inputs_changed(&self, project: ProjectId, scope: FactoryId) -> bool {
         self.world
             .solve(project, scope)
             .is_none_or(|r| r == self.session.revision)
@@ -445,10 +445,11 @@ impl RuntimeState {
         &mut self,
         name: String,
         factory_name: String,
-        active: Option<&str>,
+        active: &str,
+        store: &PrototypeStore,
     ) -> (ProjectId, FactoryId) {
         let mut edit = self.transaction();
-        let ids = edit.create_project(name, factory_name, active);
+        let ids = edit.create_project(name, factory_name, Some(active), Some(store));
         edit.record("新建项目", None);
         ids
     }
@@ -516,6 +517,7 @@ impl Edit<'_> {
         name: String,
         factory_name: String,
         active: Option<&str>,
+        store: Option<&PrototypeStore>,
     ) -> (ProjectId, FactoryId) {
         let id = self.allocate_id();
         let factory_id = self.allocate_id();
@@ -524,7 +526,7 @@ impl Edit<'_> {
             non_empty(name, "Unnamed project"),
             active.map(str::to_owned),
         );
-        self.new_factory(project, factory_id, factory_name);
+        self.new_factory(project, factory_id, factory_name, store);
         (id, factory_id)
     }
 
@@ -532,11 +534,13 @@ impl Edit<'_> {
         &mut self,
         action: ApplicationAction,
         active: Option<&str>,
+        store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         match action {
             ApplicationAction::NewProject { name } => {
-                let (id, factory_id) = self.create_project(name, "新工厂".to_string(), active);
-                let mut outcome = Outcome::created_scope(id, factory_id.into());
+                let (id, factory_id) =
+                    self.create_project(name, "新工厂".to_string(), active, store);
+                let mut outcome = Outcome::created_scope(id, factory_id);
                 outcome.created.project(id);
                 Ok(outcome)
             }
@@ -626,6 +630,7 @@ impl Edit<'_> {
         &mut self,
         project_id: ProjectId,
         action: ProjectAction,
+        store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         let owner = self.world.owner(project_id, None)?;
 
@@ -636,13 +641,8 @@ impl Edit<'_> {
             }
             ProjectAction::AddFactory { name } => {
                 let factory_id = self.allocate_id();
-                self.new_factory(owner, factory_id, name);
-                Ok(Outcome::created_scope(project_id, factory_id.into()))
-            }
-            ProjectAction::AddUniverse { name } => {
-                let universe_id = self.allocate_id();
-                self.new_universe(owner, universe_id, name);
-                Ok(Outcome::created_scope(project_id, universe_id.into()))
+                self.new_factory(owner, factory_id, name, store);
+                Ok(Outcome::created_scope(project_id, factory_id))
             }
             ProjectAction::CloneScope { target } => {
                 let copy = self.clone_scope(project_id, target)?;
@@ -671,7 +671,7 @@ impl Edit<'_> {
     fn apply_scope(
         &mut self,
         project_id: ProjectId,
-        scope: AnalysisScope,
+        scope: FactoryId,
         action: ScopeAction,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
@@ -686,12 +686,19 @@ impl Edit<'_> {
                 .table(project_id, scope, row::Table::ExternalInputs)?
                 .edit_input(edit),
             ScopeAction::Context(action) => Ok(Outcome::solve_if(
-                self.change_context(project_id, scope, action)?,
+                self.change_context(project_id, scope, action, store)?,
+                project_id,
+                scope,
+            )),
+            ScopeAction::SetDiscoverSites(discover) => Ok(Outcome::solve_if(
+                self.change_constraints(project_id, scope, |c| {
+                    replace(&mut c.discover_sites, discover)
+                })?,
                 project_id,
                 scope,
             )),
             ScopeAction::SetMechanicLocation { mechanic, location } => Ok(Outcome::solve_if(
-                self.set_location((project_id, scope, mechanic), location)?,
+                self.set_location((project_id, scope, mechanic), location, store)?,
                 project_id,
                 scope,
             )),
@@ -705,17 +712,8 @@ impl Edit<'_> {
                 scope,
             )),
             ScopeAction::SetName { name } => {
-                let changed = self.rename(
-                    project_id,
-                    Some(scope),
-                    non_empty(
-                        name,
-                        match scope {
-                            AnalysisScope::Factory(_) => "Unnamed factory",
-                            AnalysisScope::Universe(_) => "Unnamed universe",
-                        },
-                    ),
-                )?;
+                let changed =
+                    self.rename(project_id, Some(scope), non_empty(name, "Unnamed factory"))?;
                 // 改名是纯元数据：只落盘，不必重解。
                 Ok(Outcome::meta_if(changed, project_id))
             }
@@ -770,7 +768,7 @@ impl Edit<'_> {
     fn set_budgets(
         &mut self,
         project: ProjectId,
-        scope: AnalysisScope,
+        scope: FactoryId,
         edit: crate::BudgetEdit,
     ) -> Result<bool, RuntimeError> {
         crate::analysis::Budget::validate_edit(
@@ -784,7 +782,7 @@ impl Edit<'_> {
     fn apply_mechanic_list(
         &mut self,
         project_id: ProjectId,
-        scope: AnalysisScope,
+        scope: FactoryId,
         action: MechanicListAction,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
@@ -861,7 +859,7 @@ pub struct HistoryStatus {
 pub struct HistoryFocus {
     pub project: ProjectId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<AnalysisScope>,
+    pub target: Option<FactoryId>,
 }
 
 /// 一步编辑的动作标签（供撤销/重做菜单显示）。
@@ -896,7 +894,6 @@ fn message_label(message: &AppMessage) -> &'static str {
         AppMessage::Project { action, .. } => match action {
             ProjectAction::SetName { .. } => "重命名项目",
             ProjectAction::AddFactory { .. } => "新建工厂",
-            ProjectAction::AddUniverse { .. } => "新建宇宙工厂",
             ProjectAction::CloneScope { .. } => "克隆工厂",
             ProjectAction::RemoveScope { .. } => "删除工厂",
             ProjectAction::ReorderScope { .. } => "重排工厂",
@@ -915,14 +912,9 @@ fn message_label(message: &AppMessage) -> &'static str {
             ..
         } => "应用工厂预算与前沿方案",
         AppMessage::Edit {
-            target: AnalysisScope::Universe(_),
             action: ScopeAction::SetName { .. },
             ..
-        } => "重命名宇宙工厂",
-        AppMessage::Edit {
-            target: AnalysisScope::Universe(_),
-            ..
-        } => "宇宙工厂操作",
+        } => "重命名工厂",
         AppMessage::Edit { .. } => "工厂操作",
         AppMessage::History { .. } => "撤销/重做",
     }
@@ -934,7 +926,7 @@ fn message_label(message: &AppMessage) -> &'static str {
 #[serde(default)]
 pub struct CreatedIds {
     pub projects: Vec<ProjectId>,
-    pub scopes: Vec<AnalysisScope>,
+    pub scopes: Vec<FactoryId>,
     pub mechanics: Vec<MechanicId>,
     pub targets: Vec<TargetId>,
     pub target_expressions: Vec<TargetExpressionId>,
@@ -959,14 +951,7 @@ impl CreatedIds {
 
     pub fn single_factory(&self) -> Option<FactoryId> {
         match self.scopes.as_slice() {
-            [AnalysisScope::Factory(id)] => Some(*id),
-            _ => None,
-        }
-    }
-
-    pub fn single_universe(&self) -> Option<crate::UniverseId> {
-        match self.scopes.as_slice() {
-            [AnalysisScope::Universe(id)] => Some(*id),
+            [id] => Some(*id),
             _ => None,
         }
     }
@@ -1000,13 +985,9 @@ pub enum RuntimeError {
         project: ProjectId,
         factory: FactoryId,
     },
-    UniverseNotFound {
-        project: ProjectId,
-        universe: crate::id::UniverseId,
-    },
     MechanicNotFound {
         project: ProjectId,
-        scope: AnalysisScope,
+        scope: FactoryId,
         mechanic: MechanicId,
     },
     TargetNotFound(TargetId),
@@ -1033,22 +1014,15 @@ impl fmt::Display for RuntimeError {
             Self::FactoryNotFound { project, factory } => {
                 write!(f, "项目 {} 里找不到工厂 {}", project.0, factory.0)
             }
-            Self::UniverseNotFound { project, universe } => {
-                write!(f, "项目 {} 里找不到宇宙工厂 {}", project.0, universe.0)
-            }
             Self::MechanicNotFound {
                 project,
                 scope,
                 mechanic,
             } => {
-                let (kind, id) = match scope {
-                    AnalysisScope::Factory(id) => ("工厂", id.0),
-                    AnalysisScope::Universe(id) => ("宇宙工厂", id.0),
-                };
                 write!(
                     f,
-                    "项目 {} 的{kind} {id} 里找不到机制 {}",
-                    project.0, mechanic.0
+                    "项目 {} 的工厂 {} 里找不到机制 {}",
+                    project.0, scope.0, mechanic.0
                 )
             }
             Self::TargetNotFound(id) => write!(f, "找不到目标 {}", id.0),
@@ -1087,8 +1061,8 @@ struct Outcome {
     existing_external_input: Option<ExistingExternalInput>,
     changed: bool,
     project: Option<ProjectId>,
-    primary: Option<AnalysisScope>,
-    reordered: Option<AnalysisScope>,
+    primary: Option<FactoryId>,
+    reordered: Option<FactoryId>,
     removed_scope: bool,
     recompute_all: bool,
     commands: Vec<RuntimeCommand>,
@@ -1136,20 +1110,20 @@ impl Outcome {
 
     // A new blank scope has no result to refresh. A clone, by contrast,
     // inherits a complete model and the runtime schedules it on creation.
-    fn created_scope(project: ProjectId, scope: AnalysisScope) -> Self {
+    fn created_scope(project: ProjectId, scope: FactoryId) -> Self {
         let mut outcome = Self::meta(project);
         outcome.created.scopes.push(scope);
         outcome
     }
 
-    fn solve(project: ProjectId, scope: AnalysisScope) -> Self {
+    fn solve(project: ProjectId, scope: FactoryId) -> Self {
         Self {
             primary: Some(scope),
             ..Self::meta(project)
         }
     }
 
-    fn solve_if(changed: bool, project: ProjectId, scope: AnalysisScope) -> Self {
+    fn solve_if(changed: bool, project: ProjectId, scope: FactoryId) -> Self {
         if changed {
             Self::solve(project, scope)
         } else {
@@ -1183,7 +1157,7 @@ impl Outcome {
     }
 
     /// 重排后同一流的累计目标或表达式系数可能改变。由发布时的求解版本决定是否重解。
-    fn reorder_if(changed: bool, project: ProjectId, scope: AnalysisScope) -> Self {
+    fn reorder_if(changed: bool, project: ProjectId, scope: FactoryId) -> Self {
         Self {
             reordered: Some(scope),
             ..Self::meta_if(changed, project)
@@ -1433,12 +1407,9 @@ mod tests {
     use crate::{MechanicKind, SelectionEdit};
     use metatorio_core::{DualVar, IdWithQuality};
     use read::{ReadContent, ReadScope};
-    use std::collections::HashSet;
 
     fn factory_rows(state: &RuntimeState, project: ProjectId, factory: FactoryId) -> ReadScope<'_> {
-        state
-            .read_scope(project, AnalysisScope::Factory(factory))
-            .unwrap()
+        state.read_scope(project, factory).unwrap()
     }
 
     fn row_ids(rows: ReadScope<'_>) -> Vec<MechanicId> {
@@ -1451,6 +1422,51 @@ mod tests {
         };
         assert_eq!(row.kind, MechanicKind::Recipe);
         row.modules.unwrap()
+    }
+
+    #[test]
+    fn new_factories_use_their_project_catalog_for_the_starting_planet() {
+        let mut runtime = crate::Runtime::new();
+        for name in ["vulcanus", "nauvis"] {
+            let store = PrototypeStore::load(&serde_json::json!({"planet":{(name):{}}})).unwrap();
+            runtime.install_context(name.into(), store).unwrap();
+        }
+        runtime.set_active_context(Some("vulcanus".into()));
+        let create = || AppMessage::Application(ApplicationAction::NewProject { name: "p".into() });
+        let remote = runtime.dispatch(create()).unwrap().created.projects[0];
+        runtime.set_active_context(Some("nauvis".into()));
+        let home = runtime.dispatch(create()).unwrap().created.projects[0];
+        let draft = runtime
+            .new_project_task("vulcanus")
+            .unwrap()
+            .build("draft".into(), "first".into(), |_, _| vec![])
+            .unwrap()
+            .publish(&mut runtime)
+            .unwrap()
+            .created
+            .projects[0];
+        for (project, expected) in [(remote, None), (home, Some("nauvis")), (draft, None)] {
+            runtime
+                .dispatch(AppMessage::Project {
+                    project,
+                    action: ProjectAction::AddFactory {
+                        name: "second".into(),
+                    },
+                })
+                .unwrap();
+            let owner = runtime
+                .state()
+                .project_rows()
+                .find(|p| p.id() == project)
+                .unwrap();
+            assert_eq!(
+                owner
+                    .factories()
+                    .map(|(_, f)| f.factory_environment().planet.as_deref())
+                    .collect::<Vec<_>>(),
+                [expected, expected]
+            );
+        }
     }
 
     #[test]
@@ -1582,13 +1598,13 @@ mod tests {
         assert_eq!(result.created.projects, vec![project]);
         assert_eq!(owner.factories().count(), 1);
         let (factory_id, factory) = owner.factories().next().unwrap();
-        assert_eq!(result.created.scopes, [AnalysisScope::Factory(factory_id)]);
+        assert_eq!(result.created.scopes, [factory_id]);
         assert!(factory.is_empty());
         assert_eq!(factory.target_count(), 0);
         assert_eq!(factory.external_input_count(), 0);
         assert_eq!(factory.expression_count(), 0);
         assert_eq!(
-            factory.factory_environment().unwrap().planet.as_deref(),
+            factory.factory_environment().planet.as_deref(),
             Some("nauvis")
         );
         assert_ne!(project.0, factory_id.0);
@@ -1699,7 +1715,7 @@ mod tests {
     }
 
     #[test]
-    fn import_remaps_every_nested_id_and_reserves_later_projects() {
+    fn importing_a_second_copy_preserves_child_addresses_and_reserves_later_projects() {
         use serde_json::json;
         let project: ProjectDocument = serde_json::from_value(json!({
             "id": 1,
@@ -1729,32 +1745,12 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        // Inspect serialized IDs independently of the allocator's inventory helper.
-        fn ids(value: &serde_json::Value, out: &mut Vec<u64>) {
-            match value {
-                serde_json::Value::Object(map) => {
-                    if let Some(id) = map.get("id").and_then(serde_json::Value::as_u64) {
-                        out.push(id);
-                    }
-                    for value in map.values() {
-                        ids(value, out);
-                    }
-                }
-                serde_json::Value::Array(values) => {
-                    for value in values {
-                        ids(value, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut all_ids = Vec::new();
         let imported = state.read_snapshot().export_document();
-        ids(&serde_json::to_value(&imported).unwrap(), &mut all_ids);
-        assert_eq!(all_ids.len(), 27);
-        assert_eq!(all_ids.iter().copied().collect::<HashSet<_>>().len(), 27);
         assert_eq!(imported.projects[0], original.projects[0]);
-        assert!(state.allocate_id::<ProjectId>().0 > *all_ids.iter().max().unwrap());
+        assert_eq!(imported.projects[1].scopes, original.projects[0].scopes);
+        assert_eq!(imported.projects[2].id, ProjectId(14));
+        assert!(imported.projects[1].id.0 > 14);
+        assert!(state.allocate_id::<ProjectId>().0 > imported.projects[1].id.0);
         state.undo().unwrap();
         assert_eq!(state.read_snapshot().export_document(), original);
         state.redo().unwrap();
@@ -1762,44 +1758,22 @@ mod tests {
     }
 
     #[test]
-    fn import_reserves_ids_for_all_incoming_universes() {
-        let (mut state, _project, _factory) = state_with_factory();
-        state.session.ids.next = 11;
-        let imported = AppDocument {
-            origin: Default::default(),
-            projects: vec![ProjectDocument {
-                scopes: vec![
-                    crate::document::UniverseDocument {
-                        id: crate::id::UniverseId(2),
-                        ..Default::default()
-                    }
-                    .into(),
-                    crate::document::UniverseDocument {
-                        id: crate::id::UniverseId(11),
-                        ..Default::default()
-                    }
-                    .into(),
-                ],
-                id: ProjectId(100),
-                name: "imported".to_string(),
-                ..ProjectDocument::default()
-            }],
-        };
-        state.import_projects(imported).unwrap();
-        let ids: Vec<u64> = state
-            .project_rows()
-            .flat_map(|p| p.universes().map(|(id, _)| id.0))
-            .collect();
-        let unique: std::collections::BTreeSet<u64> = ids.iter().copied().collect();
-        assert_eq!(ids.len(), 2);
-        assert_eq!(
-            unique.len(),
-            ids.len(),
-            "导入后 universe id 必须唯一: {ids:?}"
-        );
+    fn a_later_factory_keeps_its_number_when_old_lists_overlap() {
+        let document = serde_json::from_value(serde_json::json!({
+            "projects":[{"id":10,"factories":[{"id":2}],"universes":[{"id":2},{"id":1}]}]
+        }))
+        .unwrap();
+        let mut s = RuntimeState::default();
+        s.import_projects(document).unwrap();
+        let table = s.read_snapshot().export_document().projects.remove(0);
+        assert_eq!(table.scopes[0].id, FactoryId(2));
+        assert_eq!(table.scopes[2].id, FactoryId(1));
+        assert!(![1, 2].contains(&table.scopes[1].id.0));
+        assert!(!table.scopes[0].discover_sites);
+        assert!(table.scopes[1].discover_sites);
     }
     #[test]
-    fn universe_mechanic_edits_do_not_resolve_ids_from_another_universe() {
+    fn located_edits_do_not_resolve_ids_from_another_factory() {
         let document = serde_json::from_value(serde_json::json!({
             "projects": [{"id": 1, "universes": [
                 {"id": 2, "mechanics": [{"id": 3}]},
@@ -1810,7 +1784,7 @@ mod tests {
         let mut state = RuntimeState::new(document).unwrap();
         let before = state.checkpoint();
         let mechanic = MechanicId(5);
-        let edit = |action| AppMessage::edit(ProjectId(1), crate::UniverseId(2), action);
+        let edit = |action| AppMessage::edit(ProjectId(1), FactoryId(2), action);
         let actions = [
             edit(crate::ScopeAction::MechanicList(
                 MechanicListAction::SetEnabled {
@@ -1820,10 +1794,10 @@ mod tests {
             )),
             AppMessage::edit(
                 ProjectId(1),
-                crate::UniverseId(2),
+                FactoryId(2),
                 ScopeAction::SetMechanicLocation {
                     mechanic,
-                    location: Location::space(),
+                    location: Some(Location::space()),
                 },
             ),
             edit(crate::ScopeAction::Mechanic {
@@ -1842,7 +1816,7 @@ mod tests {
                 error,
                 RuntimeError::MechanicNotFound {
                     project: ProjectId(1),
-                    scope: AnalysisScope::Universe(crate::UniverseId(2)),
+                    scope: FactoryId(2),
                     mechanic,
                 }
             );
@@ -2019,7 +1993,7 @@ mod tests {
         assert!(
             outcome.commands.contains(&RuntimeCommand::Recompute {
                 project,
-                target: factory.into()
+                target: factory
             }),
             "改目标量必须重解：{:?}",
             outcome.commands
@@ -2031,11 +2005,18 @@ mod tests {
         state: &mut RuntimeState,
         project: ProjectId,
         factory: FactoryId,
-        rows: Vec<LocalActivity>,
+        rows: Vec<impl crate::analysis::PlanEntry>,
     ) -> DispatchResult {
         let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
         state
-            .commit_plan(project, factory.into(), &rows, &store, None)
+            .commit_plan(
+                project,
+                factory,
+                &rows,
+                &store,
+                None,
+                PlacementPolicy::Preserve,
+            )
             .unwrap()
     }
 
@@ -2064,7 +2045,7 @@ mod tests {
         }));
         assert!(outcome.commands.contains(&RuntimeCommand::Recompute {
             project,
-            target: factory.into()
+            target: factory
         }));
         let mechanics = factory_rows(&state, project, factory);
         assert_eq!(mechanics.len(), 2);
@@ -2108,9 +2089,7 @@ mod tests {
             ))
             .unwrap();
         let initial = state.read_snapshot();
-        let before = initial
-            .scope(project, AnalysisScope::Factory(factory))
-            .unwrap();
+        let before = initial.scope(project, factory).unwrap();
         let toggled = state
             .dispatch(AppMessage::Settings {
                 target: None,
@@ -2145,7 +2124,14 @@ mod tests {
         }
         assert_eq!(result.created.mechanics.len(), 1);
         assert!(after.strict_source());
-        let result = install_plan(&mut state, project, factory, vec![original, added]);
+        // A solved plan may carry the concrete planet even for a row
+        // authored without a location. Preserve its ID and relative location.
+        let home = crate::analysis::PlanColumn::placed(original, Some(Location::planet("nauvis")));
+        let result = install_plan(&mut state, project, factory, vec![home, added.into()]);
+        assert_eq!(
+            factory_rows(&state, project, factory).factory_entry(0),
+            before.factory_entry(0)
+        );
         assert!(!result.changed);
         assert!(result.commands.is_empty());
         let old: crate::PlanningPreferences = serde_json::from_str("{}").unwrap();
@@ -2188,12 +2174,14 @@ mod tests {
         }));
         assert!(outcome.commands.contains(&RuntimeCommand::Recompute {
             project,
-            target: factory.into()
+            target: factory
         }));
 
         // 2) 机制等价 + 已严格供给：无变化、无副作用命令。
         let without = factory_rows(&state, project, factory).len();
-        let outcome = install_plan(&mut state, project, factory, vec![recipe.clone()]);
+        let home =
+            crate::analysis::PlanColumn::placed(recipe.clone(), Some(Location::planet("nauvis")));
+        let outcome = install_plan(&mut state, project, factory, vec![home]);
         assert!(!outcome.changed, "计划与标记都没变时不应报 changed");
         assert!(outcome.commands.is_empty(), "{:?}", outcome.commands);
 
@@ -2244,7 +2232,7 @@ mod tests {
         let outcome = state
             .apply_cleanup_retaining(
                 project,
-                AnalysisScope::Factory(factory),
+                factory,
                 CleanupAction::RemoveUnused,
                 &used,
                 &[],
@@ -2264,13 +2252,13 @@ mod tests {
         }));
         assert!(outcome.commands.contains(&RuntimeCommand::Recompute {
             project,
-            target: factory.into()
+            target: factory
         }));
 
         let outcome = state
             .apply_cleanup_retaining(
                 project,
-                AnalysisScope::Factory(factory),
+                factory,
                 CleanupAction::SortBySolutionRate,
                 &used,
                 &[],
@@ -2394,7 +2382,7 @@ mod tests {
         }));
         assert!(result.commands.contains(&RuntimeCommand::Recompute {
             project,
-            target: factory.into()
+            target: factory
         }));
         assert_eq!(factory_rows(&state, project, factory).len(), 1);
     }
@@ -2413,8 +2401,11 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(
-            factory_rows(&state, project, factory).target(0).1,
-            &DualVar::item(IdWithQuality::new("iron-plate", "uncommon"))
+            factory_rows(&state, project, factory).target(0).0,
+            &crate::flow::Resource::from(DualVar::item(IdWithQuality::new(
+                "iron-plate",
+                "uncommon"
+            )))
         );
         assert_eq!(
             result.commands,
@@ -2425,7 +2416,7 @@ mod tests {
                 },
                 RuntimeCommand::Recompute {
                     project,
-                    target: factory.into()
+                    target: factory
                 },
             ]
         );
@@ -2564,7 +2555,10 @@ mod tests {
             .unwrap();
         let edited = factory_rows(&state, project, factory);
         assert_eq!(edited.target_id(0), Some(target));
-        assert_eq!(edited.target(0), (None, &DualVar::electricity(), 200.0));
+        assert_eq!(
+            edited.target(0),
+            (&crate::flow::Resource::from(DualVar::electricity()), 200.0)
+        );
 
         state
             .dispatch(AppMessage::edit(
@@ -2795,112 +2789,105 @@ mod tests {
     }
 
     #[test]
-    fn undo_and_redo_universe_edit_emit_recompute_universe() {
-        let (mut state, project, _factory) = state_with_factory();
-        let added = state
-            .dispatch(AppMessage::Project {
-                project,
-                action: ProjectAction::AddUniverse {
-                    name: "u".to_string(),
-                },
-            })
+    fn default_location_cannot_silently_merge_an_explicit_quote() {
+        let (mut state, project, factory) = state_with_factory();
+        let edit = |operation| AppMessage::edit(project, factory, operation);
+        let paid = crate::flow::Resource::new(Location::planet("vulcanus"), DualVar::electricity());
+        for (resource, amount) in [(DualVar::electricity().into(), 1.), (paid.clone(), 3.)] {
+            state
+                .dispatch(edit(ScopeAction::ExternalInput(ExternalInputAction::add(
+                    resource, amount,
+                ))))
+                .unwrap();
+        }
+        let before = state.read_snapshot();
+        let move_site = || {
+            edit(ScopeAction::Context(FactoryContextAction::SetPlanet {
+                planet: Some("vulcanus".into()),
+            }))
+        };
+        let error = crate::Diagnostic::from(state.dispatch(move_site()).unwrap_err());
+        assert_eq!(error.code, "duplicate-external-price");
+        assert!(before.is_current(&state));
+        let row = factory_rows(&state, project, factory)
+            .external_input_id(1)
             .unwrap();
-        let universe = added.created.single_universe().unwrap();
-
         state
-            .dispatch(AppMessage::edit(
-                project,
-                universe,
-                ScopeAction::Target(TargetAction::add(
-                    metatorio_core::LocatedDualVar {
-                        location: metatorio_core::Location::planet("nauvis".to_string()),
-                        flow: DualVar::item(IdWithQuality::new("iron-plate", "normal")),
-                    },
-                    10.0,
-                )),
-            ))
+            .dispatch(edit(ScopeAction::ExternalInput(
+                ExternalInputAction::Remove { input: row },
+            )))
             .unwrap();
-
-        let undone = state.undo().unwrap();
-        assert!(
-            undone.commands.iter().any(|c| matches!(
-                c,
-                RuntimeCommand::Recompute {project:p,target:t} if *p==project && *t==universe.into()
-            )),
-            "撤销宇宙工厂编辑应触发 重解， {:?}",
-            undone.commands
+        state.dispatch(move_site()).unwrap();
+        let active = factory_rows(&state, project, factory);
+        assert_eq!(active.external_input(0).0.location, None);
+        assert_eq!(
+            active.factory_environment().default_location(),
+            paid.location
         );
-
-        let redone = state.redo().unwrap();
-        assert!(
-            redone.commands.iter().any(|c| matches!(
-                c,
-                RuntimeCommand::Recompute {project:p,target:t} if *p==project && *t==universe.into()
-            )),
-            "重做宇宙工厂编辑应触发 重解， {:?}",
-            redone.commands
+        let command = RuntimeCommand::Recompute {
+            project,
+            target: factory,
+        };
+        assert!(state.undo().unwrap().commands.contains(&command));
+        assert!(state.undo().unwrap().commands.contains(&command));
+        assert_eq!(
+            factory_rows(&state, project, factory).external_input(1),
+            (&paid, 3.)
+        );
+        assert!(state.redo().unwrap().commands.contains(&command));
+        assert!(state.redo().unwrap().commands.contains(&command));
+        assert_eq!(
+            factory_rows(&state, project, factory)
+                .factory_environment()
+                .default_location(),
+            paid.location
         );
     }
 
     #[test]
-    fn import_projects_remaps_duplicate_factory_ids_and_preserves_next_id() {
-        let (mut state, project, _factory) = state_with_factory();
-        // 先新建再撤销，确保 next_id 高水位高于当前文档最大 ID
-        state
-            .dispatch(AppMessage::Project {
-                project,
-                action: ProjectAction::AddFactory {
-                    name: "temp".to_string(),
-                },
-            })
+    fn factory_numbers_are_local_to_their_project() {
+        let (mut state, project, _) = state_with_factory();
+        let add = || AppMessage::Project {
+            project,
+            action: ProjectAction::AddFactory {
+                name: "temp".into(),
+            },
+        };
+        let discarded = state
+            .dispatch(add())
+            .unwrap()
+            .created
+            .single_factory()
             .unwrap();
         state.undo().unwrap();
-        let high_water_before = state.session.ids.next;
 
-        // 导入包含两个项目且各自含有相同 factory id 的文档
-        let imported = AppDocument {
-            origin: Default::default(),
-            projects: vec![
-                ProjectDocument {
-                    scopes: vec![
-                        FactoryDocument {
-                            id: FactoryId(200),
-                            name: "f1".to_string(),
-                            ..Default::default()
-                        }
-                        .into(),
-                    ],
-                    id: ProjectId(100),
-                    name: "p1".to_string(),
+        let shared = FactoryId(200);
+        let owners = [(ProjectId(100), "f1"), (ProjectId(101), "f2")];
+        let projects = owners
+            .into_iter()
+            .map(|(id, name)| ProjectDocument {
+                id,
+                scopes: vec![FactoryDocument {
+                    id: shared,
+                    name: name.into(),
                     ..Default::default()
-                },
-                ProjectDocument {
-                    scopes: vec![
-                        FactoryDocument {
-                            id: FactoryId(200),
-                            name: "f2".to_string(),
-                            ..Default::default()
-                        }
-                        .into(),
-                    ],
-                    id: ProjectId(101),
-                    name: "p2".to_string(),
-                    ..Default::default()
-                },
-            ],
-        };
-        state.import_projects(imported).unwrap();
-
-        let f_ids: Vec<FactoryId> = state
-            .project_rows()
-            .flat_map(|p| p.factories().map(|(id, _)| id))
+                }],
+                ..Default::default()
+            })
             .collect();
-        let unique_f_ids: HashSet<FactoryId> = f_ids.iter().copied().collect();
-        assert_eq!(
-            f_ids.len(),
-            unique_f_ids.len(),
-            "工厂 ID 不应重复: {f_ids:?}"
-        );
-        assert!(state.session.ids.next >= high_water_before);
+        state
+            .import_projects(AppDocument::from_projects(projects))
+            .unwrap();
+        for (owner, name) in owners {
+            assert_eq!(factory_rows(&state, owner, shared).name(), name);
+        }
+        let fresh = state
+            .dispatch(add())
+            .unwrap()
+            .created
+            .single_factory()
+            .unwrap();
+        assert_ne!(fresh, discarded);
+        assert_ne!(fresh, shared);
     }
 }

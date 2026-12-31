@@ -1,12 +1,13 @@
 //! Target rows are an ordered list, unlike the external price table.
-use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
+use metatorio_core::Resource;
+use metatorio_core::{DualVar, IdWithQuality, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{analysis::AnalysisScope as Scope, settings::fields, *};
+use metatorio_runtime::{settings::fields, *};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 
 fn setup() -> Runtime {
     let doc = AppDocument::from_projects(
@@ -29,7 +30,12 @@ fn setup() -> Runtime {
     r
 }
 
-fn exercise<T: Clone + Into<analysis::Resource>>(scope: Scope, first: T, rare: T, invalid: &[T]) {
+fn exercise<T: Clone + Into<analysis::Resource>>(
+    scope: FactoryId,
+    first: T,
+    rare: T,
+    invalid: &[T],
+) {
     let edit = |action| AppMessage::edit(P, scope, ScopeAction::Target(action));
     let mut r = setup();
     let mut serial = setup();
@@ -136,14 +142,18 @@ fn factory_and_universe_append_atomically_and_preserve_id_order() {
     let item = |quality| DualVar::item(IdWithQuality::new("part", quality));
     let unknown = DualVar::item(IdWithQuality::new("unknown", "normal"));
     exercise(
-        Scope::Factory(F),
+        F,
         item("normal"),
         item("rare"),
         &[unknown.clone(), item("unknown")],
     );
-    let at = |location, flow| LocatedDualVar { location, flow };
+    let at = |location, flow| Resource {
+        dimensions: Default::default(),
+        location: Some(location),
+        flow,
+    };
     exercise(
-        Scope::Universe(U),
+        U,
         at(Location::space(), item("normal")),
         at(Location::planet("nauvis"), item("rare")),
         &[

@@ -1,6 +1,9 @@
 //! Side prices beyond ordinary material demand. Cross-check each
 //! independent physical optimum with the fully enumerated model.
 use super::*;
+use metatorio_core::Resource;
+use metatorio_runtime::ExternalInput;
+use metatorio_runtime::FlowTarget;
 
 #[test]
 fn cost_floor_needs_an_expensive_loadout_even_with_no_material_price() {
@@ -41,8 +44,8 @@ fn cost_floor_can_require_a_rare_drop_when_both_suppliers_are_free() {
     // With no residue outlet, strict sink rules out buying extra packs
     // just to run a spoilage activity to meet the spend floor.
     let rare = DualVar::item(metatorio_core::IdWithQuality::new("pack", "rare"));
-    let ground = LocatedDualVar::new(Location::planet("nauvis"), rare.clone());
-    let orbit = LocatedDualVar::new(Location::space(), rare);
+    let ground = Resource::new(Location::planet("nauvis"), rare.clone());
+    let orbit = Resource::new(Location::space(), rare);
     let data = json!({
         "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2,"spoil_ticks_multiplier":2}},
         "planet":{"nauvis":{}},
@@ -125,15 +128,15 @@ fn site_local_positive_parts_do_not_cancel_when_global_emissions_vanish() {
         machines["scrubber"]["surface_conditions"][0]["min"] = json!(2);
         let home = Location::planet("nauvis");
         let remote = Location::planet("remote");
-        let u = doc.projects[0].universes_mut().next().unwrap();
-        u.targets.push(LocatedTarget {
+        let u = doc.projects[0].factories_mut().last().unwrap();
+        u.targets.push(FlowTarget {
             id: TargetId(10),
-            flow: LocatedDualVar::new(remote.clone(), DualVar::item("plate".into())),
+            flow: Resource::new(remote.clone(), DualVar::item("plate".into())),
             amount: 1.,
         });
-        u.external_inputs.push(LocatedExternalInput {
+        u.external_inputs.push(ExternalInput {
             id: ExternalInputId(11),
-            flow: LocatedDualVar::new(remote.clone(), DualVar::electricity()),
+            flow: Resource::new(remote.clone(), DualVar::electricity()),
             penalty: 0.,
         });
         let mut metric = linear([
@@ -197,7 +200,7 @@ fn site_local_positive_parts_do_not_cancel_when_global_emissions_vanish() {
 }
 
 #[test]
-fn opposite_directions_at_one_site_can_share_only_a_signed_price() {
+fn gross_and_signed_meters_price_opposite_directions_at_one_site() {
     // At least 0.5 presses. A 0.125 gross cap forces exactly 0.5 slow
     // presses, making 0.25 plates. The remaining 0.75 need 0.75 bare
     // scrubbers. A signed cap instead allows a 50:50 bare split.
@@ -223,9 +226,6 @@ fn opposite_directions_at_one_site_can_share_only_a_signed_price() {
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = install(data.clone(), doc.clone());
             mode.install(&mut rt);
-            if !signed && mode == PlanMode::Optimized {
-                rejected_before_master(&rt, "分向计量");
-            }
             for report in [
                 rt.auto_plan(P, F).unwrap().into_result().report,
                 rt.auto_plan(P, U).unwrap().into_result().report,
@@ -238,18 +238,10 @@ fn opposite_directions_at_one_site_can_share_only_a_signed_price() {
                 }
                 assert_eq!(
                     matches!(plan.method, PlanMethod::ColumnGeneration { .. }),
-                    mode == PlanMode::Optimized && signed,
+                    mode == PlanMode::Optimized,
                     "{plan:?} {:?}",
                     report.planning_notices
                 );
-                if !signed && mode == PlanMode::Optimized {
-                    assert!(
-                        report
-                            .planning_notices
-                            .iter()
-                            .any(|s| s.contains("分向计量"))
-                    );
-                }
             }
         }
     }
@@ -282,7 +274,7 @@ fn gross_pollutant_meter_keeps_the_actual_load_on_a_non_neutral_fuel() {
         let cell = DualVar::item("cell".into());
         let p = &mut doc.projects[0];
         let (local, universe) = crate::planner::paired(p);
-        local.external_inputs[0].flow = cell.clone();
+        local.external_inputs[0].flow = cell.clone().into();
         universe.external_inputs[0].flow.flow = cell;
         compare(install(data, doc), 2., 1., 0., None);
     }

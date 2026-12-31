@@ -48,7 +48,8 @@ fn the_same_parameter_name_can_describe_different_sources_and_revisions() {
                             ports: vec![(DualVar::item("plate".into()), 1.)],
                         },
                     })
-                    .into())
+                    .into_iter()
+                    .collect::<Vec<_>>())
             });
             modes = family.bind(builder.catalog(), modes, || Ok(()))?;
         }
@@ -163,7 +164,7 @@ fn single_source_creation_exposes_only_real_tuples_and_keeps_aliases() {
                         ports: vec![(DualVar::item("plate".into()), 1.)],
                     },
                 })
-                .collect())
+                .collect::<Vec<_>>())
         });
         family
             .bind(builder.catalog(), Processes::default(), || Ok(()))?

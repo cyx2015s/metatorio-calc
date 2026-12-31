@@ -38,7 +38,7 @@ fn a_preferred_drill_without_the_required_port_cannot_crowd_out_a_working_one() 
         let choices = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         let drills: Vec<_> = choices
             .iter()
-            .map(LocalActivity::components)
+            .filter_map(|m| m.local())
             .filter(|row| row.resource.is_some())
             .map(|row| row.machine.unwrap().id.as_str())
             .collect();
@@ -116,8 +116,8 @@ fn mixing_fuels_does_not_merge_distinct_capacities_or_enable_non_fuels() {
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let mut names: Vec<_> = candidates
         .iter()
-        .filter(|m| m.kind() == MechanicKind::Recipe)
-        .map(|m| match m.references().fuel {
+        .filter(|m| m.local().unwrap().kind == MechanicKind::Recipe)
+        .map(|m| match m.local().unwrap().references().fuel {
             Some(Fuel::Fluid {
                 fluid,
                 temperature: None,

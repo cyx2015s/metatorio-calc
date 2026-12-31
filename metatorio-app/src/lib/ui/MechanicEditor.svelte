@@ -3,8 +3,8 @@
   import ProcessChoices from "./ProcessChoices.svelte";
   import LocationPicker from "./LocationPicker.svelte";
   import { iconTypeForKind } from "./icon-types";
-  // 跨普通/宇宙工作区共享的机制配置与编辑动作；不负责流展开或流量区渲染。
-  import { runtime } from "$lib/runtime/store.svelte.ts";
+  // 行内配置与编辑动作；流展开由宿主负责。
+  import { runtime, type EditGuard } from "$lib/runtime/store.svelte.ts";
   import { untrack } from 'svelte';
   import HoverIcon from "./HoverIcon.svelte";
   import Icon from "./Icon.svelte";
@@ -19,7 +19,7 @@
   import type { MechanicActions, MechanicPickKind, Replacement } from "$lib/mechanics/actions";
   import { controls, selected } from "$lib/mechanics/editor";
   import type { TemperatureEdit_Serialize as TemperatureEdit } from "$lib/runtime/bindings";
-  import type { DispatchResult, MechanicEntry, MechanicSolution, EditorFacts } from "$lib/runtime/types";
+  import type { DispatchResult, Location, MechanicEntry, MechanicSolution, EditorFacts } from "$lib/runtime/types";
 
 
 
@@ -38,6 +38,9 @@
   } = $props();
 
   const project = $derived(actions.commands.scope.project);
+  function setLocation(location: Location | undefined, expected: EditGuard) {
+    actions.setLocation(entry.id, location, expected).catch(() => {});
+  }
   const onPick = (kind: MechanicPickKind, a?: number, b?: number) => actions.pick(entry.id, kind, a, b);
   const onToggleEnabled = () => actions.commands.setMechanicEnabled(entry.id, !entry.enabled).catch(() => {});
   const onPickFuel = () => actions.pickFuel(entry.id);
@@ -241,15 +244,14 @@
       <span class="kind-label" title={kindText}>{(primary.role !== "machine") && machineLabel ? machineLabel : kindText}</span>
     </div>
     <div class="configuration">
-      {#if entry.location}
-        <LocationPicker {project} value={entry.location} partner={entry.mechanic.platform} label="机制地点"
-          onChange={(location, expected) => actions.setLocation(entry.id, location, expected).catch(() => {})} />
-        {#if entry.mechanic.platform}
-          <span aria-hidden="true">{kind === "rocket-export" ? "→" : "←"}</span>
-          <LocationPicker {project} value={entry.mechanic.platform} partner={entry.location} label="货运平台"
-            onChange={(platform, expected) => runtime.mechanicCommands(actions.commands.scope, expected)
-              .setPlatform(entry.id, platform).catch(() => {})} />
-        {/if}
+      {#if entry.location && entry.mechanic.platform}
+        <LocationPicker {project} value={entry.location} partner={entry.mechanic.platform} label="机制地点" onChange={setLocation} />
+        <span aria-hidden="true">{kind === "rocket-export" ? "→" : "←"}</span>
+        <LocationPicker {project} value={entry.mechanic.platform} partner={entry.location} label="货运平台"
+          onChange={(platform, expected) => runtime.mechanicCommands(actions.commands.scope, expected)
+            .setPlatform(entry.id, platform).catch(() => {})} />
+      {:else}
+        <LocationPicker {project} value={entry.location} label="机制地点" onChange={setLocation} />
       {/if}
       {#each fields.pickers as picker, index (picker.role)}
         {#if picker.role === "process"}

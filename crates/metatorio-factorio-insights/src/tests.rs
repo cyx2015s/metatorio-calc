@@ -4,13 +4,14 @@ use metatorio_core::{
     DualVar, IdWithQuality, LocalActivity, Location, OrbitalCargoMechanic, SolarMechanic,
 };
 use metatorio_runtime::analysis::inspection::{Findings, Inspector, Inspectors, PointViewV1};
-use metatorio_runtime::{MechanicId, UniverseId, analysis::*};
+use metatorio_runtime::{FactoryId, MechanicId, analysis::*};
 
-const SCOPE: AnalysisScope = AnalysisScope::Universe(UniverseId(2));
+const SCOPE: AnalysisScope = FactoryId(2);
 
 fn report() -> AnalysisReport {
     let site = |amount, quality: &str, location| SupplyUsage {
         resource: Resource {
+            dimensions: Default::default(),
             location: Some(location),
             flow: DualVar::item(IdWithQuality {
                 id: "se-arcosphere".into(),

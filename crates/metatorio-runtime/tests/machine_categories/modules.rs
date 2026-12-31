@@ -208,7 +208,7 @@ fn incompatible_preferences_keep_bare_machines_and_valid_alternatives() {
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let (mut bare, mut legal, mut tower) = (false, false, false);
     for candidate in &candidates {
-        let r = candidate.components();
+        let r = candidate.local().unwrap();
         let Some(recipe) = r.recipe else { continue };
         let modules = r.modules.unwrap();
         if r.machine.unwrap().id == "restricted" || recipe.id != "plain" {
@@ -348,11 +348,15 @@ fn invalid_legacy_tower_types_are_reported_without_removing_bare_candidates() {
         }
     });
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-    assert!(candidates.iter().any(|m| m.kind() == MechanicKind::Recipe));
     assert!(
         candidates
             .iter()
-            .filter_map(|m| m.references().modules)
+            .any(|m| m.local().unwrap().kind == MechanicKind::Recipe)
+    );
+    assert!(
+        candidates
+            .iter()
+            .filter_map(|m| m.local().unwrap().references().modules)
             .all(|m| m.beacons.is_empty())
     );
     let result = rt.auto_plan(P, F).unwrap();
@@ -381,7 +385,7 @@ fn world_picker_uses_the_committed_recipient_and_real_quality_capacity() {
     row["machine"]["quality"] = json!("rare");
     let rt = installed(row, config(1, vec![tower]));
     let store = rt.context_store(P).unwrap();
-    for target in [F.into(), U.into()] {
+    for target in [F, U] {
         let row = rt
             .state()
             .read_scope(P, target)

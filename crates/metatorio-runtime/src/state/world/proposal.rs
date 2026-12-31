@@ -11,7 +11,7 @@ impl RuntimeState {
         &self,
         base: &Self,
         project: ProjectId,
-        scope: AnalysisScope,
+        scope: FactoryId,
     ) -> Result<bool, RuntimeError> {
         // A single successful command has already passed the reducer's
         // no-op check. Only compositions can cancel across publications.

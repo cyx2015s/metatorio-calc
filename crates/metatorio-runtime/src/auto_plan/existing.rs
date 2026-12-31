@@ -9,7 +9,7 @@ use crate::{
 use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
 use std::collections::HashMap;
 
-use metatorio_core::{Context, GameState, IdWithQuality, LocalActivity, LocatedMechanic, Location};
+use metatorio_core::{Context, GameState, IdWithQuality, LocalActivity, Location};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 
 // Ranking and fuel discovery can run while the site's thermal grades are
@@ -444,9 +444,9 @@ pub(crate) fn assignments<'a, M: PlanEntry + 'a>(
 /// An enabled twin is still a valid manual input. It keeps its entity on commit.
 pub(crate) fn additional_located<'a>(
     ctx: &Context<'a>,
-    universe: &'a crate::UniverseFrame,
-    generated: &[crate::document::UniverseMechanicEntry],
-) -> impl Iterator<Item = LocatedMechanic> + use<'a> {
+    universe: &'a crate::FactoryFrame,
+    generated: &[crate::document::ProductionEntry],
+) -> impl Iterator<Item = crate::analysis::PlanColumn> + use<'a> {
     let store = ctx.prototype;
     additions(
         ctx,
@@ -459,20 +459,19 @@ pub(crate) fn additional_located<'a>(
     )
     .into_iter()
     .map(move |row| match row {
-        LocatedMechanic::Local(m) => LocatedMechanic::Local(metatorio_core::LocalLocatedMechanic {
-            location: m.location.clone(),
-            mechanic: manual(store, &m.mechanic),
-        }),
-        LocatedMechanic::Cargo(_) => row.clone(),
+        crate::analysis::PlanColumn::Local { activity, location } => {
+            crate::analysis::PlanColumn::placed(manual(store, activity), location.clone())
+        }
+        crate::analysis::PlanColumn::Cargo(_) => row.clone(),
     })
 }
 
 #[cfg(all(test, feature = "highs"))]
 mod tests {
     use super::*;
-    use metatorio_core::{BeaconConfig, LocalLocatedMechanic, RecipeMechanic};
+    use metatorio_core::{BeaconConfig, PlanColumn, RecipeMechanic};
 
-    fn row(n: u32) -> LocatedMechanic {
+    fn row(n: u32) -> PlanColumn {
         let mut r = RecipeMechanic {
             recipe: IdWithQuality::new(format!("item-{}", n % 2), "normal"),
             ..Default::default()
@@ -482,10 +481,10 @@ mod tests {
             ..Default::default()
         };
         r.module_config.beacons.push(beacon);
-        LocatedMechanic::Local(LocalLocatedMechanic {
-            location: Location::planet(if n % 16 < 8 { "a" } else { "b" }),
-            mechanic: LocalActivity::recipe(r),
-        })
+        PlanColumn::placed(
+            LocalActivity::recipe(r),
+            Some(Location::planet(if n % 16 < 8 { "a" } else { "b" })),
+        )
     }
 
     #[test]

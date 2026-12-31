@@ -1,0 +1,48 @@
+{
+  "schema_version": {
+    "game": "factorio",
+    "requires": ["ordered-scopes", "unified-factories", "inventory-sites"]
+  },
+  "projects": [{
+    "id": 1,
+    "name": "地面发货与轨道分发",
+    "settings": {"all_accessible": true, "solver": "highs"},
+    "scopes": [{
+      "id": 2,
+      "name": "同品跨站分流",
+      "discover_sites": true,
+      "strict_source": true,
+      "strict_sink": true,
+      "budgets": [{"metric": "machines", "max": 2}],
+      "mechanics": [],
+      "targets": [
+        {
+          "id": 3,
+          "flow": {
+            "location": {"kind": "custom", "id": {"namespace": "se-logistics", "id": "depot", "revision": 1}},
+            "flow": {"Item": {"id": "se-cargo", "quality": "normal"}},
+            "dimensions": [{"axis": {"namespace": "se-logistics", "id": "channel", "revision": 1}, "member": "north"}]
+          },
+          "amount": 6
+        },
+        {
+          "id": 4,
+          "flow": {
+            "location": {"kind": "custom", "id": {"namespace": "se-logistics", "id": "depot", "revision": 1}},
+            "flow": {"Item": {"id": "se-cargo", "quality": "normal"}},
+            "dimensions": [{"axis": {"namespace": "se-logistics", "id": "channel", "revision": 1}, "member": "south"}]
+          },
+          "amount": 4
+        }
+      ],
+      "external_inputs": [{
+        "id": 5,
+        "flow": {
+          "location": {"kind": "custom", "id": {"namespace": "se-logistics", "id": "ground", "revision": 1}},
+          "flow": {"Item": {"id": "se-cargo", "quality": "normal"}}
+        },
+        "penalty": 2
+      }]
+    }]
+  }]
+}

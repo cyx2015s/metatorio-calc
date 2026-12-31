@@ -2,7 +2,8 @@
 
 | 想做的事 | 打开什么文件 | 去哪里用 |
 | --- | --- | --- |
-| 给 Factorio 增加脚本设备、工作点、编辑和规划 | [Lua 分拣机](sorter/README.md) | 用合成目录验证普通工厂和宇宙工厂，不需要游戏安装 |
+| 给 Factorio 增加脚本设备、工作点、编辑和规划 | [Lua 分拣机](sorter/README.md) | 用合成目录验证默认地点和显式地点，不需要游戏安装 |
+| 用 Lua 声明仓库、同品搬运和分区收货 | [地面发货与轨道分发](se-logistics/README.md) | 比较完整枚举和列生成，核对跨站报价、设备上限和分区订单 |
 | 给戴森球计划增加可保存的进料容量规则 | [独立进料约束](../../crates/metatorio-dsp-logistics/examples/feeder) | 分别由 Lua 与 Rust 编写，共用原生执行器 |
 | 没装原作者的插件也能取回工程并复算 | [织带订单](weaving.mactivity) | 按[恢复说明](../../docs/activity-projects.md)取回 `ribbon 8`，冻结复算应为每小时 13 |
 | 从已解方案核对本地和跨星球的外供集中度 | [Lua 检查器](se-exposure.lua)和[样例工程](purchases/) | 按[检查器指南](../../docs/lua-inspectors.md)用桌面、MCP 或离线命令运行 |
@@ -62,13 +63,13 @@ cargo build --locked -p metatorio-headless --no-default-features --features cata
 
 ## 2. 给 Factorio 工厂添加一个预算
 
-在原版普通工厂中添加普通铁板目标 10 件/秒，允许外供铁矿石和电力，只用普通电炉生产，不装插件。以配方耗时 3.2 秒、设备速度 2 计算，连续负荷为 16 台。
+使用原版数据，在工厂默认地点添加普通铁板目标 10 件/秒，允许外供铁矿石和电力，只用普通电炉生产，不装插件。以配方耗时 3.2 秒、设备速度 2 计算，连续负荷为 16 台。
 
 1. 进入「帕累托前沿」，展开「预算与精度」，导入 [furnace-area.json](furnace-area.json)。检查显示的 ID、单位、假设和三项权重。
 2. 点击「用此指标添加预算」。在当前生产线上设置硬上限 144 格并分析。每台普通电炉计 9 格，刚好达到上限。改为 143 格时，严格供给下这条固定生产线无可行解。若改选自动规划候选，可能找到其他熔炉或插件配置。
 3. 预览只影响当前分析。保存预算后，定义本身随工程保存。重新打开工程时不需要原脚本或指标文件。可以撤销、重做。单独用作临时坐标轴的指标不会自动成为工程预算。
 
-[furnace-area.lua](furnace-area.lua) 展示了从表格生成指标的方法。传入 `nauvis` 可生成仅计该星球的宇宙工厂版本。结果保存为 UTF-8。
+[furnace-area.lua](furnace-area.lua) 展示了从表格生成指标的方法。传入 `nauvis` 可生成固定在该星球计量的版本。结果保存为 UTF-8。
 
 ```sh
 lua example/extensions/furnace-area.lua
@@ -90,7 +91,9 @@ lua example/extensions/furnace-area.lua nauvis
 }
 ```
 
-指标值是各计量项乘以 `factor` 后的和。权重可以为负，必须是有限非零数。机器和配方按原型 ID **和品质** 精确匹配。普通工厂省略 `location` 或填 `null`。宇宙工厂每项都要写地点，例如 `"location":{"kind":"planet","name":"nauvis"}`。每个地点的相同计量项只能写一次。一个查询或一组预算中同一指标 ID 只能对应一个定义。
+指标值是各计量项乘以 `factor` 后的和。权重可以为负，必须是有限非零数。机器和配方按原型 ID **和品质** 精确匹配。一个查询或一组预算中同一指标 ID 只能对应一个定义。
+
+每一项可独立指定地点，例如 `"location":{"kind":"planet","name":"nauvis"}`。省略 `location` 或填 `null` 时只计工厂默认地点。需要合计多个地点时逐项列出。`net-input`、`net-output` 和 `supply` 还可在计量项上指定 `dimensions`，取值见[仓库分区](se-logistics/README.md#给自己的设备写端口)。省略维度时仅匹配无维度的库存。相同地址的同一项只能写一次。
 
 | `measure` 键 | 乘以权重前的数量 |
 | --- | --- |

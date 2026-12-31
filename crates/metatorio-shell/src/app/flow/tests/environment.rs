@@ -50,15 +50,15 @@ async fn cold_queries_use_the_pinned_world_and_preserve_exact_sources_and_panel_
     let entity = |name, grade| DualVar::entity(IdWithQuality::new(name, grade));
     let mut runtime = Runtime::from_document(AppDocument::from_projects(
         serde_json::from_value(json!([{
-        "id":1,"context_id":catalog.id,"scopes":[{"factory":{
+        "id":1,"context_id":catalog.id,"scopes":[{
             "id":2, "settings":{"planet":"home"},
             "external_inputs":[
-                {"id":4,"flow":entity("covered","normal"),"penalty":0},
-                {"id":5,"flow":entity("a","rare"),"penalty":9}],
-            "mechanics":[{"id":6,"enabled":false,"mechanic":{"type":"solar",
+                {"id":4,"flow":Resource::from(entity("covered","normal")),"penalty":0},
+                {"id":5,"flow":Resource::from(entity("a","rare")),"penalty":9}],
+            "mechanics":[{"id":6,"enabled":false,"mechanic":local(json!({"type":"solar",
                 "solar_panel":{"id":"panel","quality":"rare"},
-                "accumulator":{"id":"cell","quality":"rare"}}}]
-        }}]}]))
+                "accumulator":{"id":"cell","quality":"rare"}}))}]
+        }]}]))
         .unwrap(),
     ))
     .unwrap();
@@ -75,7 +75,10 @@ async fn cold_queries_use_the_pinned_world_and_preserve_exact_sources_and_panel_
     // inventory itself must still include it when the quote is removed.
     assert_eq!(keys.len(), 3);
     for id in ["a", "covered", "z"] {
-        assert!(keys.contains(&Resource::from(entity(id, "normal"))));
+        assert!(keys.contains(&Resource::new(
+            Location::planet("home"),
+            entity(id, "normal")
+        )));
     }
     host.state()
         .runtime
@@ -111,12 +114,11 @@ async fn environment_errors_are_distinct_from_empty_and_non_solar_rows() {
     let info = solar(13).await.unwrap().unwrap();
     assert!(info.continuous_daylight);
     assert!((info.peak_power - 180_000.).abs() < 1e-9);
-    // A universe exists at this address, not an ordinary factory.
-    let missing = natural_sources(&host, request(host.state(), PROJECT, FactoryId(3)))
+    let missing = natural_sources(&host, request(host.state(), PROJECT, FactoryId(4)))
         .await
         .unwrap_err();
     assert_eq!(
-        panel(&host, FactoryId(3), 3, MechanicId(13))
+        panel(&host, FactoryId(4), 3, MechanicId(13))
             .await
             .unwrap_err(),
         missing
@@ -142,7 +144,7 @@ async fn worker_holds_one_coherent_read_without_the_runtime_mutex() {
         .unwrap();
     let error = run_preview(host.state(), move || {
         let scope = task.scope().unwrap();
-        let settings = scope.factory_environment().unwrap();
+        let settings = scope.factory_environment();
         let store = task.store();
         *concurrent.state().runtime.try_lock().unwrap() = Runtime::new();
         assert!(store.entity("panel").is_some());

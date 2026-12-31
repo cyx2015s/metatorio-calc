@@ -3,7 +3,6 @@
 
 use ecs_app::App;
 use metatorio_lua::inspection::{Rows, Script};
-use metatorio_runtime::analysis::AnalysisScope;
 use metatorio_runtime::analysis::inspection::{
     Findings, InspectionFact, Inspector, NamedInspector, PointViewV1,
 };
@@ -23,13 +22,10 @@ struct Analysis(Script);
 
 impl Inspector for Analysis {
     fn inspect(&self, point: &PointViewV1<'_>) -> Result<Option<Findings>, String> {
-        let (scope, id) = match point.scope {
-            AnalysisScope::Factory(id) => ("factory", id.0),
-            AnalysisScope::Universe(id) => ("universe", id.0),
-        };
+        let id = point.scope.0;
         // Every public ID is text, including values above Lua's i64 range.
         let header = json!({
-            "scope": scope, "id": id.to_string(), "candidates": point.candidates,
+            "scope":"factory", "id": id.to_string(), "candidates": point.candidates,
             "revision": point.revision.to_string(), "cost": point.cost,
         });
         let tables = [
@@ -39,7 +35,7 @@ impl Inspector for Analysis {
                 get: &|i| {
                     let row = &point.mechanics[i];
                     Ok(json!({
-                        "id": row.id.0.to_string(), "column": &row.column, "amount": row.amount
+                        "id": row.id.0.to_string(), "column": row.selection(), "amount": row.amount
                     }))
                 },
             },

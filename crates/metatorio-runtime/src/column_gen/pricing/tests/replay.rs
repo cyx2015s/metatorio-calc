@@ -88,10 +88,11 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
             replay.added.clear();
         }
         for phase in [false, true] {
+            let bids = unmetered(&duals);
             let prices = Prices::new(
                 &ctx,
                 &costs,
-                &duals,
+                &bids,
                 crate::column_gen::limits::Objective::uncapped(phase),
             );
             let mut actual = Vec::new();
@@ -152,7 +153,7 @@ fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
         f.mechanics.push(MechanicEntry {
             id: MechanicId(i as u64 + 1),
             enabled: false,
-            mechanic: all[i].clone(),
+            mechanic: all[i].clone().into(),
         });
     }
     for budget in [usize::MAX, 0] {
@@ -161,7 +162,7 @@ fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
             &ctx,
             &options,
             &access,
-            Source::standalone(LocalInputs::factory(&store, &f, true)),
+            Source::standalone(LocalInputs::at(&store, &f, None, true)),
             &mut EffectCache(budget),
             Site::default(),
         )
@@ -260,11 +261,12 @@ fn million_loadouts_price_the_last_mixed_fill_and_cancel_promptly() {
     assert_eq!(modules[29].id, "m1");
     group.mark_added(*winner);
     let token = control::CancellationToken::default();
+    let bids = unmetered(&duals);
     let prices = token.scope(|| {
         Prices::new(
             &ctx,
             &costs,
-            &duals,
+            &bids,
             crate::column_gen::limits::Objective::uncapped(true),
         )
     });
@@ -345,10 +347,11 @@ fn rounded_prefix_aliases_cannot_erase_an_upgrade_after_cancellation() {
         assert_eq!(g.replays(), cache == 0);
         g.defer_seed();
         for phase_one in [true, false] {
+            let bids = unmetered(&duals);
             let prices = Prices::new(
                 &ctx,
                 &costs,
-                &duals,
+                &bids,
                 crate::column_gen::limits::Objective::uncapped(phase_one),
             );
             let mut fast = vec![];
@@ -397,6 +400,7 @@ fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
         }
     });
     game.entities_require_heating = false;
+    options.major_quality = 0;
     options.quality_limit = 0;
     options.enumerate_beacons.clear();
     options.enumerate_modules = (0..5)
@@ -414,7 +418,7 @@ fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
             f.mechanics.push(MechanicEntry {
                 id: MechanicId(i as u64 + 1),
                 enabled: false,
-                mechanic: full[i].clone(),
+                mechanic: full[i].clone().into(),
             });
         }
         let get = |bound: usize| {
@@ -423,7 +427,7 @@ fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
                 &ctx,
                 &options,
                 &access,
-                Source::standalone(LocalInputs::factory(&store, &f, true)),
+                Source::standalone(LocalInputs::at(&store, &f, None, true)),
                 &mut EffectCache(bound),
                 Site::default(),
             )

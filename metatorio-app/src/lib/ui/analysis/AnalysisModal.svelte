@@ -5,7 +5,7 @@
   import { onMount, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { diagnosticFrom } from "../../diagnostic";
-  import { sourceKey } from "../../flow-key";
+  import { sourceKey, resourceOf } from "../../flow-key";
   import { richTextPlain } from "../../rich-text";
   import { analyzeFactory, cancelAnalysis, onAnalysisProgress, recipeQuoteWindow } from "../../runtime/client";
   import { runtime } from "../../runtime/store.svelte";
@@ -125,7 +125,7 @@
   const definitionKeys = new WeakMap<Definition, string>();
   function metricKey(metric: Indicator) {
     if (typeof metric === "object" && metric.supply)
-      return sourceKey(metric.supply.flow, metric.supply.location ?? undefined);
+      return sourceKey(metric.supply, factory?.default_location);
     if (typeof metric !== "object" || !metric.linear) return JSON.stringify(metric);
     let key = definitionKeys.get(metric.linear);
     if (key === undefined) {
@@ -176,7 +176,7 @@
       if (added.has(key)) return;
       added.add(key);
       if (!groups.has(group)) groups.set(group, new Map());
-      groups.get(group)!.set(key, { metric, label: metricLabel(metric, name) });
+      groups.get(group)!.set(key, { metric, label: metricLabel(metric, name, factory.default_location) });
     }
     for (const key of ["cost", "external-cost", "power", "machines"] as const) add("工厂", key);
     add("工厂", { pollution: "pollution" });
@@ -184,9 +184,8 @@
     for (const entry of index?.entries ?? []) {
       if (entry.kind === "airborne-pollutant") add("工厂", { pollution: entry.name });
     }
-    for (const i of factory.external_inputs) add("手动外供", { supply: { location: i.location ?? null, flow: i.flow } });
-    for (const {flow, location} of runtime.implicitSources)
-      add("隐式外供", { supply: { location: location ?? null, flow } });
+    for (const i of factory.external_inputs) add("手动外供", { supply: resourceOf(i) });
+    for (const source of runtime.implicitSources) add("隐式外供", { supply: resourceOf(source) });
     for (const { mechanic: m } of factory.mechanics) {
       const { machine } = m;
       if (machine) add("工厂设备", { machine });
@@ -478,7 +477,7 @@
               {/if}
             </div>
             {#key inputs}
-              <LinearIndicators {definitions} {name} processes={runtime.processes} bind:loading={reading} locked={saving || running} universe={owner.target.universe != null}
+              <LinearIndicators {definitions} {name} processes={runtime.processes} ambient={factory.default_location} bind:loading={reading} locked={saving || running}
                 select={choose}
                 addBudget={linear => budgets.push({ metric: { linear }, min: null, max: null, penalty: null })} />
             {/key}
@@ -496,7 +495,7 @@
         {:else if factory.budgets?.length}
           <details>
             <summary>本次定价包含 {factory.budgets.length} 项已保存预算</summary>
-            {#each factory.budgets as b}<p>{budgetText(b, name)}</p>{/each}
+            {#each factory.budgets as b}<p>{budgetText(b, name, factory.default_location)}</p>{/each}
           </details>
         {/if}
         {#if quotes}

@@ -59,8 +59,8 @@ const universe = {
     type:'local', location:{kind:'planet', name:'nauvis'}, mechanic:gear([normal('productivity-module')]),
   }}],
 };
-const edit = action => ({scope:'edit', action:{project:1, target:{factory:2}, action}});
-const productivity = value => ({scope:'settings', action:{project:1, target:{factory:2},
+const edit = action => ({scope:'edit', action:{project:1, target:2, action}});
+const productivity = value => ({scope:'settings', action:{project:1, target:2,
   action:{'set-value':{field:'mining_productivity', value}}}});
 
 withBrowser({port:Number(process.env.UI_TEST_PORT || 5379)}, async (browser, url) => {
@@ -193,7 +193,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5379)}, async (browser, url
   await delivery(2);
 
   const toUniverse = async () => {
-    await page.getByTitle('切换到宇宙工厂：星港').click();
+    await page.getByTitle('切换到工厂：星港').click();
     await modules(1).waitFor();
   };
   const toFactory = async () => {

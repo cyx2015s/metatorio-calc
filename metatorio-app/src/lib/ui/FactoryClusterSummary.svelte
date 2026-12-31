@@ -155,7 +155,7 @@
 {#snippet memberList(members: readonly FactoryClusterMember[])}
   <div class="cluster-members">
     {#each members as member (member.mechanic)}
-      {@const info = clusterRow(member.name, entryById.get(member.mechanic), localize, runtime.processes)}
+      {@const info = clusterRow(member.name, entryById.get(member.mechanic), localize, runtime.processes, runtime.defaultLocation)}
       {@const isSplit = member.share != null && Number.isFinite(member.share) && member.share < 0.9999}
       {@const sharePct = isSplit ? Math.round((member.share ?? 1) * 100) : 100}
       <div class="cluster-member-row">
@@ -303,7 +303,7 @@
       <div class="zone-list">
         {#each report.zones as zone, idx (zoneKey(zone, idx))}
           {@const key = zoneKey(zone, idx)}
-          {@const display = clusterZone(zone, entryById, localize, runtime.processes)}
+          {@const display = clusterZone(zone, entryById, localize, runtime.processes, runtime.defaultLocation)}
           {@const stats = summarizeClusterMembers(zone.members)}
           {@const open = !!expandedZones[key]}
           {@const focused = activeZone?.key === key}

@@ -136,13 +136,9 @@ impl PlanningRead {
         target: AnalysisScope,
     ) -> Result<ReadScope<'_>, McpError> {
         self.view.scope(project, target).ok_or_else(|| {
-            invalid(match target {
-                AnalysisScope::Factory(factory) => {
-                    RuntimeError::FactoryNotFound { project, factory }
-                }
-                AnalysisScope::Universe(universe) => {
-                    RuntimeError::UniverseNotFound { project, universe }
-                }
+            invalid(RuntimeError::FactoryNotFound {
+                project,
+                factory: target,
             })
         })
     }
@@ -305,7 +301,9 @@ fn scope_summary((id, scope): (AnalysisScope, ReadScope<'_>)) -> Value {
     summary["local_fields"] = json!(scope.local_fields().collect::<Vec<_>>());
     summary["strict_source"] = json!(scope.strict_source());
     summary["strict_sink"] = json!(scope.strict_sink());
-    if let Some(site) = scope.factory_environment() {
+    {
+        let site = scope.factory_environment();
+        summary["discover_sites"] = json!(scope.discover_sites());
         summary["planet"] = json!(site.planet);
         summary["surface"] = json!(site.surface);
     }

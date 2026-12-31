@@ -7,16 +7,15 @@ mod planner;
 use planner::PlanMode;
 
 use metatorio_core::{
-    DualVar, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic,
-    Location, ReactorMechanic, RecipeMechanic,
+    DualVar, IdWithQuality, LocalActivity, Location, ReactorMechanic, RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{analysis::*, document::LocatedExternalInput, *};
+use metatorio_runtime::{analysis::*, *};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 const MW: f64 = 1e6;
 
 fn item(name: &str) -> DualVar {
@@ -59,41 +58,43 @@ fn fixture(
         ..Default::default()
     };
     for (i, &name) in reactors.iter().enumerate() {
-        factory.mechanics.push(MechanicEntry {
+        factory.mechanics.push(ProductionEntry {
             id: MechanicId(10 + i as u64),
             enabled: true,
             mechanic: LocalActivity::reactor(ReactorMechanic {
                 reactor: name.into(),
                 neighbours: Some(0),
                 fuel: None,
-            }),
+            })
+            .into(),
         });
     }
     for (i, &(name, amount)) in demand.iter().enumerate() {
         let flow = if name == "heating" {
             DualVar::heat()
         } else {
-            factory.mechanics.push(MechanicEntry {
+            factory.mechanics.push(ProductionEntry {
                 id: MechanicId(20 + i as u64),
                 enabled: true,
                 mechanic: LocalActivity::recipe(RecipeMechanic {
                     recipe: name.into(),
                     machine: name.into(),
                     ..Default::default()
-                }),
+                })
+                .into(),
             });
             item(name)
         };
         factory.targets.push(FlowTarget {
             id: TargetId(30 + i as u64),
-            flow,
+            flow: flow.into(),
             amount,
         });
     }
     for (i, flow) in supplies.iter().enumerate() {
         factory.external_inputs.push(ExternalInput {
             id: ExternalInputId(40 + i as u64),
-            flow: flow.clone(),
+            flow: flow.clone().into(),
             penalty: (i as f64 + 1.) / MW,
         });
     }
@@ -106,40 +107,43 @@ fn build_runtime(store: PrototypeStore, factory: FactoryDocument, remote: bool) 
     } else {
         home()
     };
-    let universe = UniverseDocument {
+    let universe = FactoryDocument {
+        discover_sites: true,
         id: U,
         strict_source: true,
         mechanics: factory
             .mechanics
             .iter()
-            .map(|entry| UniverseMechanicEntry {
+            .map(|entry| ProductionEntry {
                 id: MechanicId(100 + entry.id.0),
                 enabled: true,
-                mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                    location: if entry.mechanic.kind() == MechanicKind::Reactor {
-                        source_location.clone()
-                    } else {
-                        home()
-                    },
-                    mechanic: entry.mechanic.clone(),
-                }),
+                mechanic: PlanColumn::placed(
+                    entry.mechanic.activity().unwrap().clone(),
+                    Some(
+                        if entry.mechanic.local().unwrap().kind == MechanicKind::Reactor {
+                            source_location.clone()
+                        } else {
+                            home()
+                        },
+                    ),
+                ),
             })
             .collect(),
         targets: factory
             .targets
             .iter()
-            .map(|target| LocatedTarget {
+            .map(|target| FlowTarget {
                 id: TargetId(100 + target.id.0),
-                flow: LocatedDualVar::new(home(), target.flow.clone()),
+                flow: Resource::new(home(), target.flow.flow.clone()),
                 amount: target.amount,
             })
             .collect(),
         external_inputs: factory
             .external_inputs
             .iter()
-            .map(|input| LocatedExternalInput {
+            .map(|input| ExternalInput {
                 id: ExternalInputId(100 + input.id.0),
-                flow: LocatedDualVar::new(source_location.clone(), input.flow.clone()),
+                flow: Resource::new(source_location.clone(), input.flow.flow.clone()),
                 penalty: input.penalty,
             })
             .collect(),
@@ -147,7 +151,7 @@ fn build_runtime(store: PrototypeStore, factory: FactoryDocument, remote: bool) 
     };
     let mut rt = Runtime::from_document(AppDocument {
         projects: vec![ProjectDocument {
-            scopes: vec![factory.into(), universe.into()],
+            scopes: vec![factory, universe],
             id: P,
             context_id: Some("test".into()),
             settings: ProjectSettings {
@@ -168,7 +172,7 @@ fn solve(rt: &mut Runtime) -> SolveStatus {
 fn close(x: f64, y: f64) {
     assert!((x - y).abs() < 1e-6, "{x} != {y}");
 }
-fn prices(rt: &Runtime, scope: AnalysisScope) -> PriceReport {
+fn prices(rt: &Runtime, scope: FactoryId) -> PriceReport {
     let result = rt
         .analysis_snapshot(P, scope)
         .unwrap()
@@ -203,18 +207,18 @@ fn exchanger(t: f64) -> Runtime {
         strict_source: true,
         targets: vec![FlowTarget {
             id: TargetId(30),
-            flow: DualVar::fluid("steam".into(), [5000.into(); 2]),
+            flow: DualVar::fluid("steam".into(), [5000.into(); 2]).into(),
             amount: 60. / 0.997,
         }],
         external_inputs: vec![
             ExternalInput {
                 id: ExternalInputId(40),
-                flow: DualVar::fluid("water".into(), [15.into(); 2]),
+                flow: DualVar::fluid("water".into(), [15.into(); 2]).into(),
                 penalty: 0.,
             },
             ExternalInput {
                 id: ExternalInputId(41),
-                flow: heat(t),
+                flow: heat(t).into(),
                 penalty: 1. / MW,
             },
         ],
@@ -272,7 +276,7 @@ fn exchanger_matches_engine_at_zero_partial_and_rated_heat() {
         // throughput at every grade instead of relying on the document size.
         let mut used = 0.;
         let mut equipment = 0.;
-        let factory = rt.state().read_scope(P, AnalysisScope::Factory(F)).unwrap();
+        let factory = rt.state().read_scope(P, F).unwrap();
         for entry in factory.rows() {
             let b = entry.local().unwrap();
             assert_eq!(b.kind, MechanicKind::Boiler);
@@ -295,8 +299,8 @@ fn a_measured_heat_inlet_is_a_load_option_not_a_source() {
     // At 5000.5°C this exchanger can use exactly 30 MW, so we need two.
     for source in [10000., 5000.25] {
         let mut rt = exchanger(source);
-        let f = AnalysisScope::Factory(F);
-        let u = AnalysisScope::Universe(U);
+        let f = F;
+        let u = U;
         for (scope, location) in [(f, None), (u, Some(home()))] {
             rt.dispatch(AppMessage::edit(
                 P,
@@ -311,6 +315,7 @@ fn a_measured_heat_inlet_is_a_load_option_not_a_source() {
                             unit: "MW".into(),
                             assumptions: vec![],
                             terms: vec![LinearTerm {
+                                dimensions: Default::default(),
                                 location,
                                 measure: Measure::NetInput(heat(5000.5)),
                                 factor: 1.,
@@ -384,6 +389,7 @@ fn a_limited_warm_source_and_a_hot_source_can_split_the_same_exchanger_duty() {
             expected: None,
             budgets: vec![Budget {
                 metric: Indicator::Supply(Resource {
+                    dimensions: Default::default(),
                     location: None,
                     flow: heat(5001.),
                 }),
@@ -401,7 +407,7 @@ fn a_limited_warm_source_and_a_hot_source_can_split_the_same_exchanger_duty() {
     else {
         panic!()
     };
-    let factory = rt.state().read_scope(P, AnalysisScope::Factory(F)).unwrap();
+    let factory = rt.state().read_scope(P, F).unwrap();
     assert_eq!(factory.len(), 2);
     let mut equipment = 0.;
     for entry in factory.rows() {
@@ -417,7 +423,7 @@ fn a_limited_warm_source_and_a_hot_source_can_split_the_same_exchanger_duty() {
         equipment += result.amount * result.cost;
     }
     close(cost - equipment, 90.);
-    let p = prices(&rt, AnalysisScope::Factory(F));
+    let p = prices(&rt, F);
     close(p.dual_cost, cost);
     close(p.budgets[0].usage.value, 30.);
 }
@@ -434,14 +440,11 @@ fn automatic_plan_replays_the_required_heat_source_despite_cheap_low_grade_impor
                 && matches!(m.machine.unwrap().id.as_str(), "equal" | "antimatter")
         })
     };
-    let factory = rt.state().read_scope(P, AnalysisScope::Factory(F)).unwrap();
+    let factory = rt.state().read_scope(P, F).unwrap();
     assert!(factory.rows().any(hot));
     let result = rt.auto_plan(P, U).unwrap();
     assert!(matches!(result.status, SolveStatus::Solved { .. }));
-    let universe = rt
-        .state()
-        .read_scope(P, AnalysisScope::Universe(U))
-        .unwrap();
+    let universe = rt.state().read_scope(P, U).unwrap();
     assert!(
         universe
             .rows()
@@ -471,10 +474,7 @@ fn a_reactor_without_a_heat_connection_can_be_repaired_in_both_scopes() {
             },
         )
     };
-    for (scope, id) in [
-        (AnalysisScope::Factory(F), 10),
-        (AnalysisScope::Universe(U), 110),
-    ] {
+    for (scope, id) in [(F, 10), (U, 110)] {
         rt.dispatch(choose(scope, id, "equal")).unwrap();
         let before = rt.state().checkpoint();
         assert!(rt.dispatch(choose(scope, id, "isolated")).is_err());
@@ -544,7 +544,7 @@ fn exact_grade_and_downgrades_share_one_conserved_heat_budget() {
             panic!()
         };
         close(joint, cost);
-        close(prices(&rt, AnalysisScope::Factory(F)).dual_cost, cost);
+        close(prices(&rt, F).dual_cost, cost);
     }
 }
 #[test]
@@ -572,6 +572,7 @@ fn check_ungraded_input(solver: metatorio_solver::LpSolver) {
     })
     .unwrap();
     let metric = Indicator::Supply(Resource {
+        dimensions: Default::default(),
         flow: DualVar::heat(),
         location: None,
     });
@@ -592,10 +593,10 @@ fn check_ungraded_input(solver: metatorio_solver::LpSolver) {
         .unwrap();
         if limit == 4. {
             assert!(matches!(solve(&mut rt), SolveStatus::Solved { .. }));
-            let p = prices(&rt, AnalysisScope::Factory(F));
+            let p = prices(&rt, F);
             close(p.budgets[0].usage.value, 4.);
             close(p.cost, p.dual_cost);
-            close(prices(&rt, AnalysisScope::Universe(U)).cost, p.cost);
+            close(prices(&rt, U).cost, p.cost);
         } else {
             assert!(matches!(solve(&mut rt), SolveStatus::NotSolved { .. }));
         }
@@ -612,7 +613,7 @@ fn marginal_cost_reflects_the_cheapest_adequate_temperature() {
     let SolveStatus::Solved { cost, .. } = solve(&mut rt) else {
         panic!()
     };
-    for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+    for scope in [F, U] {
         let p = prices(&rt, scope);
         close(p.cost, cost);
         close(p.dual_cost, cost);

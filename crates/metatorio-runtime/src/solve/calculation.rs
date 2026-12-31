@@ -3,7 +3,7 @@
 //! the LP. Plan, analysis and cleanup probes never publish a template.
 use super::*;
 use crate::{
-    FlowTarget, TargetExpression, UniverseId,
+    FlowTarget, TargetExpression,
     analysis::AnalysisScope,
     state::read::ReadScope,
     universe::{self, UniverseInputs},
@@ -11,44 +11,38 @@ use crate::{
 use metatorio_solver::EditSession;
 use std::borrow::Cow;
 
-type FactoryTemplate = Template<FactoryFrame, (), DualVar>;
-type UniverseTemplate =
-    Template<UniverseFrame, metatorio_core::Location, metatorio_core::LocatedDualVar>;
-type Slot<T> = Mutex<Option<Arc<T>>>;
-pub(super) type FactorySlot = Slot<FactoryTemplate>;
-pub(super) type UniverseSlot = Slot<UniverseTemplate>;
-type FactoryInput<'a> = Input<'a, FactoryFrame, (), DualVar>;
-type UniverseInput<'a> =
-    Input<'a, UniverseFrame, metatorio_core::Location, metatorio_core::LocatedDualVar>;
+type Slot = Mutex<Option<Arc<Template>>>;
+pub(super) type FactorySlot = Slot;
 
-// One immutable template per scope kind and Runtime, never per project
-// or history frame. Do not retain a ProjectSnapshot here: it owns the slots.
+// A template owns no ProjectSnapshot: project inputs own its slot.
+// Keep the raw table for edit guards and already bound order for readout.
 #[derive(Debug)]
-pub(super) struct Template<D, Site, K: crate::flow::FlowKey> {
+pub(super) struct Template {
     store: StoreIdentity,
     game: GameState,
-    table: D,
+    table: FactoryFrame,
+    orders: Arc<Requirements<metatorio_core::Resource>>,
     merged: Option<inputs::MergeOrder>,
     costs: crate::document::OrbitalTransportCosts,
     solver: metatorio_solver::LpSolver,
-    lp: stocks::Prepared<K>,
-    origins: Origins<Site>,
+    lp: stocks::Prepared<metatorio_core::Resource>,
+    origins: Origins<Option<metatorio_core::Location>>,
 }
 
 #[derive(Clone)]
-enum Input<'a, D: Clone, Site, K: crate::flow::FlowKey> {
-    Full(Cow<'a, D>),
+enum Input<'a> {
+    Full(Cow<'a, FactoryFrame>),
     Targets {
-        base: Arc<Template<D, Site, K>>,
+        base: Arc<Template>,
         values: Vec<f64>,
     },
 }
 
-impl<D: Clone, Site, K: crate::flow::FlowKey> Input<'_, D, Site, K> {
+impl Input<'_> {
     fn bind(
         inputs: &ProjectSnapshot,
-        slot: &Slot<Template<D, Site, K>>,
-        read: impl FnOnce(&D) -> Option<Vec<f64>>,
+        slot: &Slot,
+        read: impl FnOnce(&FactoryFrame) -> Option<Vec<f64>>,
     ) -> Option<Self> {
         let base = slot.lock().ok()?.clone()?;
         let settings = &inputs.selected.settings;
@@ -62,12 +56,6 @@ impl<D: Clone, Site, K: crate::flow::FlowKey> Input<'_, D, Site, K> {
         // read, the solver, a plugin, or destruction of the old template.
         let values = read(&base.table)?;
         Some(Self::Targets { base, values })
-    }
-    fn frame(&self) -> &D {
-        match self {
-            Self::Full(doc) => doc,
-            Self::Targets { base, .. } => &base.table,
-        }
     }
 }
 
@@ -86,20 +74,22 @@ fn restore<F>(
     }
 }
 
-impl<D, Site, K: crate::flow::FlowKey> Template<D, Site, K> {
+impl Template {
     fn install(
-        slot: &Slot<Self>,
+        slot: &Slot,
         inputs: &ProjectSnapshot,
         game: GameState,
-        table: D,
+        table: FactoryFrame,
+        orders: Arc<Requirements<metatorio_core::Resource>>,
         merged: Option<inputs::MergeOrder>,
-        lp: stocks::Prepared<K>,
-        origins: Origins<Site>,
+        lp: stocks::Prepared<metatorio_core::Resource>,
+        origins: Origins<Option<metatorio_core::Location>>,
     ) {
         let next = Arc::new(Self {
             store: StoreIdentity::of(&inputs.store),
             game,
             table,
+            orders,
             merged,
             costs: inputs.selected.settings.orbital_transport_costs,
             solver: inputs.selected.settings.solver,
@@ -114,7 +104,8 @@ impl<D, Site, K: crate::flow::FlowKey> Template<D, Site, K> {
         game: &GameState,
         rhs: &[f64],
         session: &EditSession,
-    ) -> Result<Option<ProductionSolution<K, ExpandedVarId>>, RuntimeError> {
+    ) -> Result<Option<ProductionSolution<metatorio_core::Resource, ExpandedVarId>>, RuntimeError>
+    {
         if self.game != *game {
             return Ok(None);
         }
@@ -138,13 +129,8 @@ impl<D, Site, K: crate::flow::FlowKey> Template<D, Site, K> {
 #[derive(Clone)]
 pub struct Calculation {
     inputs: ProjectSnapshot,
-    table: Table,
-}
-
-#[derive(Clone)]
-enum Table {
-    Factory(FactoryId, FactoryInput<'static>),
-    Universe(UniverseId, UniverseInput<'static>),
+    id: FactoryId,
+    table: Input<'static>,
 }
 
 impl std::ops::Deref for Calculation {
@@ -161,21 +147,13 @@ impl Calculation {
         target: AnalysisScope,
     ) -> Self {
         let slots = &inputs.edit_sessions;
-        let table = match target {
-            AnalysisScope::Factory(id) => Table::Factory(
-                id,
-                Input::bind(&inputs, &slots.prepared, |base| base.world_values(scope))
-                    .unwrap_or_else(|| Input::Full(Cow::Owned(scope.numerical_factory()))),
-            ),
-            AnalysisScope::Universe(id) => Table::Universe(
-                id,
-                Input::bind(&inputs, &slots.universe_prepared, |base| {
-                    base.world_values(scope)
-                })
-                .unwrap_or_else(|| Input::Full(Cow::Owned(scope.numerical_universe()))),
-            ),
-        };
-        Self { inputs, table }
+        let table = Input::bind(&inputs, &slots.prepared, |base| base.world_values(scope))
+            .unwrap_or_else(|| Input::Full(Cow::Owned(scope.numerical_factory(&inputs.store))));
+        Self {
+            inputs,
+            id: target,
+            table,
+        }
     }
 
     /// Both cold and target-only calculations use the captured inputs.
@@ -187,96 +165,9 @@ impl Calculation {
     /// ```
     pub fn solve(&self) -> Result<ScopedSolution, RuntimeError> {
         self.inputs.prepare_solve()?;
-        match &self.table {
-            Table::Factory(id, table) => {
-                let game = self.inputs.factory_game_state(&table.frame().environment);
-                let slots = &self.inputs.edit_sessions;
-                let result = table.solve(
-                    &self.inputs,
-                    *id,
-                    Cow::Owned(game),
-                    &slots.factory,
-                    &slots.prepared,
-                )?;
-                Ok(self.inputs.stamp(result))
-            }
-            Table::Universe(id, table) => table.solve(&self.inputs, *id),
-        }
+        self.table.solve(&self.inputs, self.id)
     }
 }
-
-impl FactoryInput<'_> {
-    fn solve(
-        &self,
-        inputs: &ProjectSnapshot,
-        factory: FactoryId,
-        game: Cow<'_, GameState>,
-        session: &metatorio_solver::EditSession,
-        slot: &FactorySlot,
-    ) -> Result<SolveResult, RuntimeError> {
-        check_solve_cancelled()?;
-        let restored;
-        let doc = match self {
-            Self::Full(doc) => &**doc,
-            Self::Targets { base, values } => {
-                let rhs = base.rhs(values);
-                if let Some(solution) = base.resolve(&game, &rhs, session)? {
-                    return Ok(base.origins.result(
-                        solution,
-                        base.table.boundary(rhs.iter().copied()),
-                        (inputs.project, factory.into()),
-                        base.solver,
-                        Default::default(),
-                        |_| None,
-                    ));
-                }
-                // The game changed, or we need the full feasibility diagnostics.
-                // Keep all individual demands even for repeated target keys.
-                let mut draft = base.table.clone();
-                draft.id = factory;
-                let order = Arc::make_mut(&mut draft.requirements);
-                restore(&mut order.targets, &mut order.target_expressions, values);
-                restored = draft;
-                &restored
-            }
-        };
-        // Never consult the slot a second time. A new frozen array must
-        // replace the cached basis even if a series of edits cancelled out.
-        solve_cold(
-            inputs,
-            (factory, doc),
-            game,
-            Some(session),
-            Some(slot),
-            None,
-        )
-    }
-}
-
-pub(super) fn solve_frame(
-    snapshot: &ProjectSnapshot,
-    factory: &FactoryFrame,
-    game: Cow<'_, GameState>,
-    session: Option<&metatorio_solver::EditSession>,
-    templates: Option<&FactorySlot>,
-    witnesses: Option<&mut Vec<MechanicId>>,
-) -> Result<SolveResult, RuntimeError> {
-    check_solve_cancelled()?;
-    if let (Some(session), Some(slot), None) = (session, templates, &witnesses) {
-        let table = Input::bind(snapshot, slot, |base| base.draft_values(factory))
-            .unwrap_or(Input::Full(Cow::Borrowed(factory)));
-        return table.solve(snapshot, factory.id, game, session, slot);
-    }
-    solve_cold(
-        snapshot,
-        (factory.id, factory),
-        game,
-        session,
-        templates,
-        witnesses,
-    )
-}
-
 impl ProjectSnapshot {
     pub(super) fn stamp(&self, mut result: SolveResult) -> ScopedSolution {
         result.revision = self.revision;
@@ -285,109 +176,24 @@ impl ProjectSnapshot {
     }
 }
 
-fn solve_cold(
-    snapshot: &ProjectSnapshot,
-    (factory_id, factory): (FactoryId, &FactoryFrame),
-    game: std::borrow::Cow<'_, GameState>,
-    session: Option<&metatorio_solver::EditSession>,
-    templates: Option<&FactorySlot>,
-    witnesses: Option<&mut Vec<MechanicId>>,
-) -> Result<SolveResult, RuntimeError> {
-    check_solve_cancelled()?;
-    let prototype = &snapshot.store;
-    let project = &snapshot.selected;
-    // Planning checks the eligible prototypes as a set, including candidates
-    // that could not be enumerated. A failed replay only checks active rows.
-    let replay = witnesses.is_none();
-    let finish = |solution, costs: &Origins<_>, boundary, receipts| {
-        let mut result = costs.result(
-            solution,
-            boundary,
-            (snapshot.project, factory_id.into()),
-            project.settings.solver,
-            receipts,
-            |_| None,
-        );
-        if replay && let SolveStatus::NotSolved { description, .. } = &mut result.status {
-            crate::auto_plan::fluids::explain_inlets(
-                description,
-                prototype,
-                factory
-                    .mechanics
-                    .iter()
-                    .filter(|e| e.enabled)
-                    .map(|e| &e.mechanic),
-            );
-        }
-        result
-    };
-    crate::validate::indicators(prototype, factory.budgets.iter().map(|b| &b.metric), false)?;
-    let (target, merged) = inputs::merged_targets(&factory.targets);
-    let mut origins = Origins::default();
-    let (problem, mut routing) = build_factory_problem(
-        prototype,
-        project,
-        factory,
-        &game,
-        target,
-        Some(&mut origins),
-    )?;
-    let conversions = witnesses
-        .as_ref()
-        .map(|_| support::ConversionSupport::collect(&problem, &routing.vent))
-        .transpose()?;
-    check_solve_cancelled()?;
-    let mut prepared = None;
-    // Explicit energy outlets have RHS-dependent direction and capacity.
-    let templates = templates.filter(|_| !routing.active());
-    let boundary = factory.boundary(problem.target.iter().map(|t| t.constant));
-    let (mut solution, budgets) =
-        routing.solve_document(problem, factory, session, templates.map(|_| &mut prepared))?;
-    check_solve_cancelled()?;
-    if let (Some(conversions), Some(witnesses), ProductionSolution::Solved { prim, .. }) =
-        (conversions, witnesses, &solution)
-    {
-        witnesses.extend(conversions.active(prim).filter_map(|id| id.mechanic()));
-    }
-    let receipts = routing.decode(&mut solution)?;
-    let mut result = finish(solution, &origins, boundary, receipts);
-    result.report.budgets = budgets;
-    if let (Some(slot), Some(lp)) = (templates, prepared) {
-        Template::install(
-            slot,
-            snapshot,
-            game.into_owned(),
-            factory.clone(),
-            merged,
-            lp,
-            origins,
-        );
-    }
-    Ok(result)
-}
-
-pub(super) fn solve_universe_document(
-    snapshot: &UniverseSnapshot,
-) -> Result<ScopedSolution, RuntimeError> {
+pub(super) fn solve_document(snapshot: &SolveSnapshot) -> Result<ScopedSolution, RuntimeError> {
     check_solve_cancelled()?;
     let draft = snapshot.frame();
-    let table = Input::bind(
-        snapshot,
-        &snapshot.edit_sessions.universe_prepared,
-        |base| base.draft_values(draft),
-    )
+    let table = Input::bind(snapshot, &snapshot.edit_sessions.prepared, |base| {
+        base.draft_values(draft)
+    })
     .unwrap_or(Input::Full(Cow::Borrowed(draft)));
     snapshot.prepare_solve()?;
     table.solve(snapshot, draft.id)
 }
 
-impl UniverseInput<'_> {
+impl Input<'_> {
     fn solve(
         &self,
         inputs: &ProjectSnapshot,
-        universe: UniverseId,
+        universe: FactoryId,
     ) -> Result<ScopedSolution, RuntimeError> {
-        let session = &inputs.edit_sessions.universe;
+        let session = &inputs.edit_sessions.factory;
         let restored;
         let doc = match self {
             Self::Full(doc) => &**doc,
@@ -397,11 +203,15 @@ impl UniverseInput<'_> {
                 if let Some(solution) = base.resolve(&game, &rhs, session)? {
                     return Ok(inputs.stamp(base.origins.result(
                         solution,
-                        base.table.boundary(rhs.iter().copied()),
+                        crate::boundary::Boundary::of(
+                            &base.orders,
+                            base.table.strict_sink,
+                            rhs.iter().copied(),
+                        ),
                         (inputs.project, universe.into()),
                         base.solver,
                         Default::default(),
-                        |site| Some(site.clone()),
+                        |site| site.clone(),
                     )));
                 }
                 // Failed RHS solves need the original rows, including
@@ -417,12 +227,14 @@ impl UniverseInput<'_> {
         let current = UniverseInputs::new(inputs, doc);
         let (result, prepared) = universe::solve_for_calculation(&current, session)?;
         if let Some(model) = prepared {
+            let order = current.parts().2.requirements.clone();
             Template::install(
-                &inputs.edit_sessions.universe_prepared,
+                &inputs.edit_sessions.prepared,
                 inputs,
                 current.into_game(),
                 doc.clone(),
-                inputs::MergeOrder::for_template(&doc.targets, model.direct),
+                order.clone(),
+                inputs::MergeOrder::for_template(&order.targets, model.direct),
                 model.lp,
                 model.origins,
             );
@@ -487,15 +299,8 @@ mod tests {
     fn compare_cold(rt: &mut Runtime) -> SolveStatus {
         let updated = rt.solve(P, F).unwrap().into_result();
         let original = rt.solve_snapshot_inputs(P, F).unwrap();
-        let cold = solve_frame(
-            &original,
-            original.frame(),
-            Cow::Owned(original.game_state()),
-            None,
-            None,
-            None,
-        )
-        .unwrap();
+        let inputs = original.universe_inputs();
+        let cold = universe::solve_universe_probe(&inputs, inputs.parts().2).unwrap();
         assert_eq!(updated.status, cold.status);
         assert_eq!(updated.report.boundary, cold.report.boundary);
         assert_eq!(updated.revision, rt.state.revision());
@@ -516,7 +321,7 @@ mod tests {
     #[test]
     fn compact_demand_edits_keep_their_order_and_pin_the_matching_template() {
         let mut rt = runtime();
-        assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
+        assert!(matches!(job(&rt).table, Input::Full(_)));
         compare(&mut rt, 29.);
         edit(
             &mut rt,
@@ -533,7 +338,7 @@ mod tests {
             }),
         );
         let saved = job(&rt);
-        let Table::Factory(F, Input::Targets { base, values, .. }) = &saved.table else {
+        let Input::Targets { base, values, .. } = &saved.table else {
             panic!("lost the prepared structure")
         };
         assert_eq!(values, &[1., 6., 0., 6.]);
@@ -551,7 +356,7 @@ mod tests {
                 penalty: 9.,
             }),
         );
-        assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
+        assert!(matches!(job(&rt).table, Input::Full(_)));
         compare(&mut rt, 84.);
         rt.dispatch(AppMessage::History {
             project: None,
@@ -566,10 +371,10 @@ mod tests {
                 coefficient: 1.,
             }),
         );
-        assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
+        assert!(matches!(job(&rt).table, Input::Full(_)));
         compare(&mut rt, 77.);
         rt.install_context("main".into(), catalog()).unwrap();
-        assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
+        assert!(matches!(job(&rt).table, Input::Full(_)));
         let pinned = saved.solve().unwrap();
         assert_eq!(pinned.revision, saved.revision);
         let [electricity, ore] = pinned.report.boundary.as_slice() else {
@@ -584,7 +389,7 @@ mod tests {
 
     #[test]
     fn equal_rows_from_a_new_branch_reanchor_the_next_numeric_read() {
-        use crate::{MechanicKind, MechanicListAction, analysis::AnalysisScope};
+        use crate::{MechanicKind, MechanicListAction};
         let mut rt = runtime();
         compare(&mut rt, 29.);
         rt.dispatch(AppMessage::edit(
@@ -593,12 +398,7 @@ mod tests {
             crate::NewMechanic::new(MechanicKind::Recipe).at(None),
         ))
         .unwrap();
-        let mechanic = rt
-            .state
-            .read_scope(P, AnalysisScope::Factory(F))
-            .unwrap()
-            .row(0)
-            .id;
+        let mechanic = rt.state.read_scope(P, F).unwrap().row(0).id;
         rt.dispatch(AppMessage::edit(
             P,
             F,
@@ -606,12 +406,9 @@ mod tests {
         ))
         .unwrap();
         // Two coalesced edits restore the contents, not the old storage.
-        assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
+        assert!(matches!(job(&rt).table, Input::Full(_)));
         compare(&mut rt, 29.);
-        assert!(matches!(
-            job(&rt).table,
-            Table::Factory(F, Input::Targets { .. })
-        ));
+        assert!(matches!(job(&rt).table, Input::Targets { .. }));
     }
 
     #[test]
@@ -632,7 +429,7 @@ mod tests {
                 amount: 1.,
             }),
         );
-        let Table::Factory(F, Input::Targets { base, values }) = job(&rt).table else {
+        let Input::Targets { base, values } = job(&rt).table else {
             panic!("expected the compact numerical path")
         };
         assert_eq!(base.rhs(&values).as_ref(), &[3., 1., 4.]);
@@ -650,10 +447,7 @@ mod tests {
     fn hard_constraints_always_bypass_an_unbudgeted_template() {
         let mut rt = runtime();
         compare(&mut rt, 29.);
-        assert!(matches!(
-            job(&rt).table,
-            Table::Factory(F, Input::Targets { .. })
-        ));
+        assert!(matches!(job(&rt).table, Input::Targets { .. }));
         rt.dispatch(AppMessage::edit(
             P,
             F,
@@ -661,7 +455,7 @@ mod tests {
                 .unwrap(),
         ))
         .unwrap();
-        assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
+        assert!(matches!(job(&rt).table, Input::Full(_)));
         assert!(matches!(
             rt.solve(P, F).unwrap().status,
             SolveStatus::NotSolved { .. }

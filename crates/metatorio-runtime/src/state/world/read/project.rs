@@ -21,7 +21,7 @@ impl ReadSnapshot {
     pub fn resolved_settings(
         &self,
         project: ProjectId,
-        target: Option<AnalysisScope>,
+        target: Option<FactoryId>,
     ) -> Result<crate::ResolvedSettings, RuntimeError> {
         self.0.resolve(project, target, None)
     }
@@ -35,7 +35,7 @@ impl RuntimeState {
     pub fn project_rows(&self) -> impl ExactSizeIterator<Item = ReadProject<'_>> {
         self.world.project_rows()
     }
-    pub fn read_scope(&self, key: ProjectId, target: AnalysisScope) -> Option<ReadScope<'_>> {
+    pub fn read_scope(&self, key: ProjectId, target: FactoryId) -> Option<ReadScope<'_>> {
         self.read_project(key)?.scope(target)
     }
 }
@@ -83,18 +83,13 @@ impl<'a> ReadProject<'a> {
     pub fn inspection_settings(self) -> InspectionSettings {
         InspectionSettings::read(&self.document.w, self.id)
     }
-    pub fn scopes(self) -> impl ExactSizeIterator<Item = (AnalysisScope, ReadScope<'a>)> + 'a {
+    pub fn scopes(self) -> impl ExactSizeIterator<Item = (FactoryId, ReadScope<'a>)> + 'a {
         scope_nodes(&self.document.w, self.id).map(move |(key, id)| (key, self.at(id)))
     }
-    pub fn factories(self) -> impl Iterator<Item = (FactoryId, ReadScope<'a>)> + 'a {
+    pub fn factories(self) -> impl ExactSizeIterator<Item = (FactoryId, ReadScope<'a>)> + 'a {
         self.scopes()
-            .filter_map(|(key, scope)| Some((key.factory()?, scope)))
     }
-    pub fn universes(self) -> impl Iterator<Item = (UniverseId, ReadScope<'a>)> + 'a {
-        self.scopes()
-            .filter_map(|(key, scope)| Some((key.universe()?, scope)))
-    }
-    pub fn scope(self, target: AnalysisScope) -> Option<ReadScope<'a>> {
+    pub fn scope(self, target: FactoryId) -> Option<ReadScope<'a>> {
         Some(self.at(scope_id(&self.document.w, self.id, target)?))
     }
     fn at(self, id: Entity) -> ReadScope<'a> {
@@ -125,7 +120,7 @@ impl<'a> ReadScope<'a> {
     pub fn inspection_settings(self) -> InspectionSettings {
         InspectionSettings::read(self.w, self.id)
     }
-    pub fn key(self) -> AnalysisScope {
+    pub fn key(self) -> FactoryId {
         scope_key(self.w, self.id)
     }
     pub fn row_entity(self, index: usize) -> Option<Entity> {
@@ -150,14 +145,9 @@ impl<'a> ReadScope<'a> {
         ))
     }
     /// Panics for indices outside `0..self.external_input_count()`.
-    pub fn external_input(self, index: usize) -> (Option<&'a Location>, &'a DualVar, f64) {
+    pub fn external_input(self, index: usize) -> (&'a crate::flow::Resource, f64) {
         let e = order::<ExternalInputId>(self.w, self.id)[index];
-        let key = part::<crate::flow::Resource>(self.w, e);
-        (
-            key.location.as_ref(),
-            &key.flow,
-            part::<rows::Penalty>(self.w, e).0,
-        )
+        (part(self.w, e), part::<rows::Penalty>(self.w, e).0)
     }
     pub fn expression_id(self, index: usize) -> Option<TargetExpressionId> {
         Some(*part(
@@ -170,15 +160,13 @@ impl<'a> ReadScope<'a> {
     pub fn terms(
         self,
         expression: usize,
-    ) -> impl ExactSizeIterator<Item = (Option<&'a Location>, &'a DualVar, f64)> + 'a {
+    ) -> impl ExactSizeIterator<Item = (&'a crate::flow::Resource, f64)> + 'a {
         let parent = order::<TargetExpressionId>(self.w, self.id)[expression];
         let resource = self.w.reader::<crate::flow::Resource>();
         let amount = self.w.reader::<rows::Coefficient>();
         nodes::<TargetTermId>(self.w, parent).map(move |id| {
-            let key = resource(id).expect("term resource");
             (
-                key.location.as_ref(),
-                &key.flow,
+                resource(id).expect("term resource"),
                 amount(id).expect("term coefficient").0,
             )
         })

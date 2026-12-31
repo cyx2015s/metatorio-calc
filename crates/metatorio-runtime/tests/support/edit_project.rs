@@ -1,44 +1,42 @@
-//! In-memory editor fixtures share one factory and one universe.
-use metatorio_core::{LocalActivity, LocalLocatedMechanic, LocatedMechanic, Location};
+//! In-memory editor fixtures share relative and orbital rows.
+use metatorio_core::{LocalActivity, Location};
+use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::{
-    FactoryDocument, FactoryId, MechanicEntry, MechanicId, ProjectDocument, ProjectId,
-    UniverseDocument, UniverseId, UniverseMechanicEntry,
+    FactoryDocument, FactoryId, MechanicId, ProductionEntry, ProjectDocument, ProjectId,
 };
 
 pub const P: ProjectId = ProjectId(1);
 pub const F: FactoryId = FactoryId(2);
 
-/// Mirror each starting row in space, keeping the caller's [factory, universe] IDs.
+/// Mirror each starting row in space, keeping the caller's [relative, orbital] IDs.
 pub fn project(
     context: &str,
-    universe: UniverseId,
+    orbit: FactoryId,
     rows: impl IntoIterator<Item = ([MechanicId; 2], LocalActivity)>,
 ) -> ProjectDocument {
     let mut factory = FactoryDocument {
         id: F,
         ..Default::default()
     };
-    let mut universe = UniverseDocument {
-        id: universe,
+    let mut orbit = FactoryDocument {
+        discover_sites: true,
+        id: orbit,
         ..Default::default()
     };
     for ([local, space], activity) in rows {
-        factory.mechanics.push(MechanicEntry {
+        factory.mechanics.push(ProductionEntry {
             id: local,
             enabled: true,
-            mechanic: activity.clone(),
+            mechanic: activity.clone().into(),
         });
-        universe.mechanics.push(UniverseMechanicEntry {
+        orbit.mechanics.push(ProductionEntry {
             id: space,
             enabled: true,
-            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                location: Location::space(),
-                mechanic: activity,
-            }),
+            mechanic: PlanColumn::placed(activity, Some(Location::space())),
         });
     }
     ProjectDocument {
-        scopes: vec![factory.into(), universe.into()],
+        scopes: vec![factory, orbit],
         id: P,
         context_id: Some(context.into()),
         ..Default::default()

@@ -12,8 +12,8 @@
   import type { ActiveClusterZone } from '$lib/cluster';
   import { rateMagnitude } from '$lib/flow-rate';
   import { buildNetwork, networkFlowTarget, networkIconQualities, type NetworkContribution, type NetworkEdge, type NetworkViewState } from '$lib/mechanics/network';
-  import type { MechanicViewProps } from '$lib/mechanics/workspace';
-  import type { DualVar, Location, MechanicEntry } from '$lib/runtime/types';
+  import type { MechanicFocusRequest, MechanicViewProps } from '$lib/mechanics/workspace';
+  import type { Location, MechanicEntry } from '$lib/runtime/types';
   import { mechanicPrototype } from '$lib/display-labels';
   import { machineKind, mechanicKindLabels, mechanicPrimary, mechanicUnit } from '$lib/mechanics/presentation';
   import { presentFlow, isEnergyFlow } from '$lib/dual-var';
@@ -41,7 +41,7 @@
     scrollState,
     filterOpen,
     onFilterClose,
-    locationFilter = null,
+    locationFilter,
     activeClusterZone = null,
     focusRequest = null,
     onRevealInList,
@@ -58,7 +58,7 @@
     onFilterClose: () => void;
     locationFilter?: Location | null;
     activeClusterZone?: ActiveClusterZone | null;
-    focusRequest?: { mechanicId?: number; flow?: DualVar; location?: Location; seq: number } | null;
+    focusRequest?: MechanicFocusRequest | null;
     onRevealInList?: (mechanicId: number) => void;
     onClearClusterZone?: () => void;
     onSwitchToList?: () => void;
@@ -89,14 +89,14 @@
   let cy: Core | undefined;
   let elk: {layout: (graph: ElkNode) => Promise<ElkNode>; terminateWorker: () => void} | undefined;
   let generation = 0, mounted = true, renderedGrouping = untrack(() => groupLocations);
-  let renderedLocationKey = untrack(() => locationFilter ? locationKey(locationFilter) : '');
+  let renderedLocationKey = untrack(() => locationFilter === undefined ? 'all' : locationKey(locationFilter));
   let renderedOwners = new Map<string,string>();
   let handledFocusSeq = 0;
   let unfilterAttemptSeq = 0;
   const document = $derived(runtime.projectFor(actions.commands.scope));
   const table = $derived(runtime.productionTable(actions.commands.scope));
   const timeScale = $derived(document?.settings.time_scale ?? 'seconds');
-  const model = $derived(buildNetwork({entries, visibleIds, index: workspace.index, solutions, solved,
+  const model = $derived(buildNetwork({ambient: table?.default_location, entries, visibleIds, index: workspace.index, solutions, solved,
     report: solved ? runtime.solve?.report : undefined,
     targets: [...(table?.targets ?? []), ...(table?.target_expressions.flatMap(e => e.terms.filter(t => t.coefficient !== 0)) ?? [])],
     externalInputs: table?.external_inputs ?? [],
@@ -383,22 +383,13 @@
     return true;
   }
   function resolveFocusTarget(req: NonNullable<typeof focusRequest>): { elementId: string; mechanicId?: number | null } | null {
-    if (req.flow !== undefined) {
-      const elementId = networkFlowTarget(model, req.flow, req.location, req.mechanicId);
+    if (req.resource !== undefined) {
+      const elementId = networkFlowTarget(model, req.resource, req.mechanicId);
       return elementId ? { elementId, mechanicId: null } : null;
     }
     if (req.mechanicId !== undefined) {
       const node = graphNodeByMechanic.get(req.mechanicId);
       return node ? { elementId: node.id, mechanicId: req.mechanicId } : null;
-    }
-    if (req.location) {
-      const locKey = locationKey(req.location);
-      if (groupLocations) {
-        const groupId = `location:${locKey}`;
-        if (cy && !cy.getElementById(groupId).empty()) return { elementId: groupId, mechanicId: null };
-      }
-      const node = model.nodes.find(n => locationKey(n.location) === locKey);
-      if (node) return { elementId: node.id, mechanicId: null };
     }
     return null;
   }
@@ -489,7 +480,7 @@
     const snapshot = model;
     const grouping = groupLocations;
     missingPort = false;
-    const locKey = locationFilter ? locationKey(locationFilter) : '';
+    const locKey = locationFilter === undefined ? 'all' : locationKey(locationFilter);
     runtime.iconRevision;
     const revision = ++generation;
     // The visible canvas still represents the previous document until the
@@ -551,8 +542,8 @@
         return;
       }
     }
-    if (req.flow && !showUtilities && unfilterAttemptSeq !== req.seq &&
-        (isEnergyFlow(req.flow) || (typeof req.flow !== 'string' && 'Pollution' in req.flow))) {
+    if (req.resource && !showUtilities && unfilterAttemptSeq !== req.seq &&
+        (isEnergyFlow(req.resource.flow) || (typeof req.resource.flow !== 'string' && 'Pollution' in req.resource.flow))) {
       unfilterAttemptSeq = req.seq;
       showUtilities = true;
       return;
@@ -565,7 +556,7 @@
     }
     if (!workspace.pending) {
       handledFocusSeq = req.seq;
-      if (req.flow) {
+      if (req.resource) {
         selectObject();
         missingPort = true;
       }
@@ -650,7 +641,7 @@
         const qualities = networkIconQualities(node);
         const badges = qualities.length > 1 ? qualities : qualities.filter(quality => quality !== 'normal');
         const qualityUrls = await Promise.all(badges.map(quality => runtime.getIcon('quality', quality)));
-        const locationUrl = node.location ? await runtime.getIcon(node.location.kind==='planet'?'planet':'item',node.location.kind==='planet'?node.location.name:'space-platform-starter-pack') : null;
+        const locationUrl = node.location && node.location.kind !== 'custom' ? await runtime.getIcon(node.location.kind==='planet'?'planet':'item',node.location.kind==='planet'?node.location.name:'space-platform-starter-pack') : null;
         const images = qualityUrls.filter((badgeUrl): badgeUrl is string => !!badgeUrl);
         const badgeSize = Math.min(45, 100 / Math.max(1, images.length));
         return {
@@ -688,13 +679,13 @@
     if (!ready || busy) return;
     ownerState.positions.clear(); ownerState.zoom = undefined;
     const revision = ++generation;
-    void draw(model, revision, true, groupLocations, locationFilter ? locationKey(locationFilter) : '')
+    void draw(model, revision, true, groupLocations, locationFilter === undefined ? 'all' : locationKey(locationFilter))
       .catch(reason => layoutFailure(revision, reason));
   }
   async function exportPng() {
     if (!cy || !currentGraph || exporting) return;
     const {project, target} = actions.commands.scope;
-    const name = target.factory ?? `universe-${target.universe}`;
+    const name = target;
     exporting = true; exportCancelled = false; exportError = ''; exportStatus = '正在准备分区渲染…';
     let exportId:number|null=null;
     let snapshot:Awaited<ReturnType<typeof createNetworkPngSnapshot>>|undefined;
@@ -758,7 +749,7 @@
       kind,
       machine: machineDisplay(entry),
       quality: primary.quality,
-      location: entry.location,
+      location: entry.location ?? table?.default_location,
       role,
       rate,
       enabled: entry.enabled,
@@ -877,7 +868,7 @@
       <div class="network-empty">
         {#if workspace.active}
           没有匹配的机制，可更换条件或清除筛选。
-        {:else if locationFilter}
+        {:else if locationFilter !== undefined}
           当前地点（{locationLabel(locationFilter, (k, n) => runtime.localizedName(k, n))}）暂无网络节点。
         {:else}
           {factorioEnabled("plan") ? "还没有机制，可添加机制或使用自动规划。" : "还没有机制，请先添加机制。"}
@@ -896,10 +887,10 @@
         <div class="details-title">
           {#if selectedNode}
             {#if selectedNode.location}<LocationIcon location={selectedNode.location} size={18} />{/if}
-            {#if selectedNode.flow}<FlowRef flow={selectedNode.flow} />{:else}<strong>{selectedNode.label.replaceAll('\n', ' · ')}</strong>{/if}
+            {#if selectedNode.flow}<FlowRef flow={selectedNode.flow} dimensions={selectedNode.dimensions} />{:else}<strong>{selectedNode.label.replaceAll('\n', ' · ')}</strong>{/if}
           {:else if selectedEdge}
             {#if selectedEdge.location}<LocationIcon location={selectedEdge.location} size={18} />{/if}
-            {#if selectedEdge.flow}<FlowRef flow={selectedEdge.flow} />{/if}
+            {#if selectedEdge.flow}<FlowRef flow={selectedEdge.flow} dimensions={selectedEdge.dimensions} />{/if}
           {/if}
         </div>
         <div class="details-head-actions">

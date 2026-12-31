@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "kind": "factorio-processes",
+  "id": "se-logistics",
+  "revision": 1,
+  "title": "地面、轨道与仓库分发",
+  "description": "用固定流量模拟一段跨站运输和分流，供核对结算地点和通道。",
+  "script": "logistics.lua"
+}

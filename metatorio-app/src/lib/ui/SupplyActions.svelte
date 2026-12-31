@@ -22,9 +22,7 @@
         {compact ? "接入免费电力与热量" : "+ 免费电力与热量"}
       {/if}
     </button>
-    {#if inputs.scope.target.universe != null}
-      <LocationPicker forNew="inputs" label={compact ? "起步区外部输入地点" : "外部输入默认地点"} />
-    {/if}
+    <LocationPicker forNew="inputs" label={compact ? "起步区外部输入地点" : "外部输入默认地点"} />
   </div>
   <button
     class="btn"

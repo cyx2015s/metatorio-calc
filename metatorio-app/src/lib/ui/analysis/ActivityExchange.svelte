@@ -29,8 +29,8 @@
     return scope ? runtime.captureEdit(scope.project).context_generation : null;
   });
   const version = $derived(scope && runtime.analysisVersion(scope));
-  const owner = $derived(scope?.target.factory != null && version
-    ? { project: scope.project, factory: scope.target.factory, context, game, version } : null);
+  const owner = $derived(scope && version
+    ? { project: scope.project, factory: scope.target, context, game, version } : null);
   const blocked = $derived(!context ? "请先载入当前项目的游戏数据。"
     : !factory?.strict_source ? "请在工厂启用严格供给，明确原料与电力来源。"
     : source.preview.model.fidelity === "unsupported" ? "此模型不支持联合求解。"
@@ -143,7 +143,7 @@
     <summary>工厂联合试算 · {factory.name}</summary>
     {#if expanded}
       <p>按当前工厂的目标、已启用机制、外供价格、预算和求解器一起求最小成本。只读试算，不修改工厂。</p>
-      <p>选择 UTF-8 JSON 端口文件，关联零平衡行与指定品质的物品（item/s）或电力（W）。请先核对方向和单位。</p>
+      <p>选择 UTF-8 JSON 端口文件，关联零平衡行与指定品质的物品（item/s）或电力（W）。未指定地点时跟随工厂默认地点，请核对方向、单位和资源维度。</p>
       <div class="controls">
         <input hidden type="file" accept=".json,application/json" aria-label="交换端口文件"
           bind:this={picker} disabled={disabled || pending} onchange={e => readFile(e.currentTarget)} />

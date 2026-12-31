@@ -2,18 +2,19 @@
   import { onDestroy } from "svelte";
   import type { ProcessIndex } from "../../mechanics/processes";
   import type { Localize } from "../../display-labels";
+  import type { Location } from '../../runtime/types';
   import type { LinearIndicator_Serialize as Definition } from "../../runtime/bindings";
   import { parseLinearIndicator } from "../../runtime/client";
   import { decodeExtension } from "../input";
   import { termLabel } from "./analysis";
 
-  let { definitions, name, processes, locked, loading = $bindable(false), universe, select, addBudget }: {
+  let { definitions, name, processes, ambient, locked, loading = $bindable(false), select, addBudget }: {
     definitions: Definition[];
     name: Localize;
     processes: ProcessIndex;
+    ambient?: Location;
     locked: boolean;
     loading: boolean;
-    universe: boolean;
     select: (m: Definition) => void;
     addBudget: (m: Definition) => void;
   } = $props();
@@ -37,9 +38,6 @@
       if (disposed || locked) return;
       const definition = await parseLinearIndicator(decodeExtension(bytes));
       if (disposed || locked) return;
-      if (definition.terms.some(t => (t.location != null) !== universe)) {
-        throw new Error(universe ? "宇宙工厂的每项指标都需要指定地点" : "普通工厂的指标不能指定地点");
-      }
       const existing = definitions.find(m => m.id === definition.id);
       if (existing && JSON.stringify(existing) !== JSON.stringify(definition)) {
         throw new Error(`已有同名指标 ${definition.id}，请为不同定义使用不同的标识符`);
@@ -64,7 +62,7 @@
       <summary>{m.label} · {m.unit} · {m.id} · {m.terms.length} 项</summary>
       {#each m.assumptions as note}<div>{note}</div>{/each}
       <textarea class="formula" readonly aria-label={m.label + " 计算项"} rows={Math.min(7, m.terms.length)}
-        value={m.terms.map(t => termLabel(t, name, processes)).join("\n")}></textarea>
+        value={m.terms.map(t => termLabel(t, name, processes, ambient)).join("\n")}></textarea>
       <button class="btn" disabled={locked || loading} onclick={() => addBudget(m)}>用此指标添加预算</button>
     </details>
   {/each}

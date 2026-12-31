@@ -4,16 +4,13 @@ use metatorio_core::{Accessible, DualVar, IdWithQuality, Location};
 use metatorio_data::profile::{context_id, prepare};
 use metatorio_runtime::SelectionEdit;
 #[cfg(feature = "highs")]
-use metatorio_runtime::analysis::{
-    AnalysisScope::{Factory, Universe},
-    Budget, Indicator, LinearIndicator, LinearTerm, Measure,
-};
+use metatorio_runtime::analysis::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
 use metatorio_runtime::*;
 use serde_json::{Value, json};
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+const U: FactoryId = FactoryId(3);
 const ROW: MechanicId = MechanicId(4);
 const LOCAL: MechanicId = MechanicId(5);
 
@@ -152,7 +149,7 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
         );
         assert_eq!(rt.state().checkpoint(), before);
 
-        for (target, id) in [(Factory(F), ROW), (Universe(U), LOCAL)] {
+        for (target, id) in [(F, ROW), (U, LOCAL)] {
             let review = rt
                 .machine_review_snapshot(P, target)
                 .unwrap()
@@ -224,7 +221,7 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
         )))
         .unwrap();
         assert!(
-            rt.machine_review_snapshot(P, Universe(U))
+            rt.machine_review_snapshot(P, U)
                 .unwrap()
                 .inspect()
                 .unwrap()
@@ -332,6 +329,7 @@ fn hard_caps_in_old_documents_do_not_become_free_on_other_machines() {
                 unit: "台".into(),
                 assumptions: vec![],
                 terms: vec![LinearTerm {
+                    dimensions: Default::default(),
                     location,
                     measure: measure.clone(),
                     factor: 1.,
@@ -343,7 +341,7 @@ fn hard_caps_in_old_documents_do_not_become_free_on_other_machines() {
         };
         let mut doc = document(recipe("assemble", "upgraded"));
         doc.projects[0].factories_mut().next().unwrap().budgets = vec![cap(None)];
-        doc.projects[0].universes_mut().next().unwrap().budgets =
+        doc.projects[0].factories_mut().last().unwrap().budgets =
             vec![cap(Some(Location::space()))];
         let mut rt = load(rules, doc);
         reject(rt.solve(P, F), key);
@@ -364,7 +362,7 @@ fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
         "id":8,"terms":[{"id":9,"flow":flow,"coefficient":1},{"id":10,"flow":flow,"coefficient":-1}]
     }]))
     .unwrap();
-    project.universes_mut().next().unwrap().external_inputs = serde_json::from_value(json!([{
+    project.factories_mut().last().unwrap().external_inputs = serde_json::from_value(json!([{
         "id":11,"flow":{"location":Location::space(),"flow":flow},"penalty":0
     }]))
     .unwrap();
@@ -377,22 +375,27 @@ fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
     // otherwise choose an empty or fully regenerated list.
     let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
     reject(solve::factory_candidates(&snapshot), "script-module");
-    for scope in [F.into(), U.into()] {
+    for scope in [F, U] {
         let source = rt.analysis_snapshot(P, scope).unwrap();
         reject(source.plan(|_| {}), "script-module");
     }
     let project = &mut doc.projects[0];
     project
-        .universes_mut()
-        .next()
+        .factories_mut()
+        .last()
         .unwrap()
         .external_inputs
         .clear();
     project.planning.preserve_existing_mechanics = true;
-    for kind in ["rocket-export", "orbital-drop"] {
-        project.universes_mut().next().unwrap().mechanics[0].mechanic = serde_json::from_value(json!({
-            "type":kind,"location":Location::planet("nauvis"),"item":IdWithQuality::from("script-module")
-        })).unwrap();
+    for direction in [
+        metatorio_core::Transport::RocketExport,
+        metatorio_core::Transport::OrbitalDrop,
+    ] {
+        project.factories_mut().last().unwrap().mechanics[0].mechanic =
+            metatorio_core::PlanColumn::Cargo(direction.at(
+                &Location::planet("nauvis"),
+                IdWithQuality::from("script-module"),
+            ));
         rt.replace_workspace(
             RuntimeState::new(AppDocument {
                 projects: vec![project.clone()],

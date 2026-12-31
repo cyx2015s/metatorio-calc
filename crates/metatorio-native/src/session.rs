@@ -516,7 +516,7 @@ impl Session {
 mod tests {
     use super::*;
     use crate::scenario;
-    use metatorio_runtime::{FactoryId, ProjectId, RuntimeState, UniverseId};
+    use metatorio_runtime::{FactoryId, ProjectId, RuntimeState};
 
     #[test]
     fn late_history_receipts_cannot_focus_the_same_id_in_a_new_workspace() {
@@ -550,9 +550,9 @@ mod tests {
         session.view = session.host.state.try_read(View::capture).unwrap().unwrap();
         assert_ne!(old, current);
         let factory = Scope::new(ProjectId(1), FactoryId(2));
-        let universe = Scope::new(ProjectId(1), UniverseId(21));
-        session.editor.select(universe);
-        for (workspace, receipt, expected) in [(old, first, universe), (current, second, factory)] {
+        let remote = Scope::new(ProjectId(1), FactoryId(21));
+        session.editor.select(remote);
+        for (workspace, receipt, expected) in [(old, first, remote), (current, second, factory)] {
             session.editor.running += 1;
             session.waiting.push(Event::Finished {
                 workspace,

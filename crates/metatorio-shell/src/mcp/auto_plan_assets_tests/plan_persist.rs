@@ -2,13 +2,13 @@
 //! Only a failure before that commit may run the same request again.
 use super::*;
 use metatorio_runtime::{
-    AppDocument, HistoryAction, LpSolver, Runtime, ScopeAction, SolveAction, UniverseId,
+    AppDocument, FactoryId, HistoryAction, LpSolver, Runtime, ScopeAction, SolveAction,
 };
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const FACTORY: AnalysisScope = AnalysisScope::Factory(F);
-const UNIVERSE: AnalysisScope = AnalysisScope::Universe(UniverseId(2));
+const FACTORY: AnalysisScope = F;
+const UNIVERSE: AnalysisScope = FactoryId(9);
 
 fn fixture(supply_plate: bool) -> MetatorioMcp {
     let mut dump: Value = serde_json::from_str(DEMO_DUMP).unwrap();
@@ -23,7 +23,7 @@ fn fixture(supply_plate: bool) -> MetatorioMcp {
             "targets":[{"id":3,"flow":gear,"amount":1}],
             "external_inputs":[{"id":4,"flow":"Electricity","penalty":0},
                                {"id":5,"flow":plate,"penalty":1}]}},
-        {"universe":{"id":2,
+        {"universe":{"id":9,
             "targets":[{"id":6,"flow":nauvis(&gear),"amount":1}],
             "external_inputs":[{"id":7,"flow":nauvis(&json!("Electricity")),"penalty":0},
                                {"id":8,"flow":nauvis(&plate),"penalty":1}]}}]

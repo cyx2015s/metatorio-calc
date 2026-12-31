@@ -3,9 +3,8 @@
 //! including edits initiated by a host with an older component snapshot.
 pub use crate::{ActivityKind, PrototypeRole};
 use crate::{
-    ExternalInput, FlowTarget, MechanicAction as Edit, MechanicId, MechanicKind, SelectionEdit,
-    TargetExpressionId, TargetTerm,
-    analysis::AnalysisScope,
+    ExternalInput, FactoryId, FlowTarget, MechanicAction as Edit, MechanicId, MechanicKind,
+    SelectionEdit, TargetExpressionId, TargetTerm,
     document::ProjectContent,
     state::{
         mechanism::Transport,
@@ -13,7 +12,7 @@ use crate::{
     },
     validate::MechanicPicker as Pick,
 };
-use metatorio_core::{IdWithQuality, Location, mechanic::ComponentValues};
+use metatorio_core::{IdWithQuality, Location, dimensions::Dimensions, mechanic::ComponentValues};
 use metatorio_data::store::PrototypeGroup as Group;
 use serde::Serialize;
 
@@ -28,15 +27,16 @@ pub struct EditorDocument {
     pub projects: Vec<ProjectContent<ProductionTable>>,
 }
 
-/// Committed editor data. Both kinds of table use exactly the same
-/// selectors and prices. Only a local factory owns an ambient site.
+/// Raw row coordinates are editable independently of the resolved default.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ProductionTable {
-    pub id: AnalysisScope,
+    pub id: FactoryId,
     pub name: String,
+    pub settings: crate::FactoryEnvironment,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub settings: Option<crate::FactoryEnvironment>,
+    pub default_location: Option<Location>,
+    pub discover_sites: bool,
     pub mechanics: Vec<ProductionRow>,
     pub targets: Vec<SiteRow<FlowTarget>>,
     pub target_expressions: Vec<ExpressionRow>,
@@ -58,6 +58,8 @@ pub struct ProductionTable {
 pub struct SiteRow<T> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<Location>,
+    #[serde(skip_serializing_if = "Dimensions::is_empty")]
+    pub dimensions: Dimensions,
     #[serde(flatten)]
     pub row: T,
 }

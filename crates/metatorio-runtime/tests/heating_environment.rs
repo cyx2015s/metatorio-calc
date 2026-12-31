@@ -329,8 +329,8 @@ fn real_aquilo_consumes_heating_but_its_orbit_and_nauvis_do_not() {
 #[test]
 fn runtime_solver_balances_heating_against_net_reactor_output() {
     use metatorio_runtime::{
-        AppDocument, FactoryDocument, FactoryId, FactorySettings, FlowTarget, MechanicEntry,
-        MechanicId, ProjectDocument, ProjectId, ProjectSettings, Runtime, SolveStatus,
+        AppDocument, FactoryDocument, FactoryId, FactorySettings, FlowTarget, MechanicId,
+        ProductionEntry, ProjectDocument, ProjectId, ProjectSettings, Runtime, SolveStatus,
     };
     for (planet, surface, required_heat, reactor_heat) in [
         ("cold", None, 170_000., 9_300_000.),
@@ -348,20 +348,20 @@ fn runtime_solver_balances_heating_against_net_reactor_output() {
                         ..Default::default()
                     },
                     targets: vec![FlowTarget {
-                        flow: DualVar::item("product".into()),
+                        flow: DualVar::item("product".into()).into(),
                         amount: 1.,
                         ..Default::default()
                     }],
                     mechanics: vec![
-                        MechanicEntry {
+                        ProductionEntry {
                             id: MechanicId(1),
                             enabled: true,
-                            mechanic: recipe("machine"),
+                            mechanic: recipe("machine").into(),
                         },
-                        MechanicEntry {
+                        ProductionEntry {
                             id: MechanicId(2),
                             enabled: true,
-                            mechanic: cases_reactor(),
+                            mechanic: cases_reactor().into(),
                         },
                     ]
                     .into(),

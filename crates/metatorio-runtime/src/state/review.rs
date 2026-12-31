@@ -4,7 +4,7 @@ use super::{
     Outcome, RuntimeState,
     read::{ReadContent, ReadSnapshot},
 };
-use crate::analysis::AnalysisScope;
+use crate::FactoryId;
 use crate::{Diagnostic, DispatchResult, EditGuard, MechanicId, ProjectId, Runtime, RuntimeError};
 use metatorio_core::Location;
 use metatorio_data::store::PrototypeStore;
@@ -23,7 +23,7 @@ pub struct MachineIssue {
 #[derive(Debug, Clone, Serialize)]
 pub struct MachineReview {
     pub guard: EditGuard,
-    pub target: AnalysisScope,
+    pub target: FactoryId,
     pub issues: Vec<MachineIssue>,
 }
 
@@ -31,7 +31,7 @@ pub struct MachineReview {
 /// the full scan can run without holding the editor's mutex.
 pub struct MachineReviewSnapshot {
     guard: EditGuard,
-    target: AnalysisScope,
+    target: FactoryId,
     document: ReadSnapshot,
     store: Arc<PrototypeStore>,
 }
@@ -40,7 +40,7 @@ impl Runtime {
     pub fn machine_review_snapshot(
         &self,
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
     ) -> Result<MachineReviewSnapshot, RuntimeError> {
         let guard = self.edit_guard(project)?;
         let store = self.context_arc(project)?;
@@ -74,16 +74,18 @@ fn inspect(
     document: &ReadSnapshot,
     store: &PrototypeStore,
     project: ProjectId,
-    target: AnalysisScope,
+    target: FactoryId,
     selected: Option<&HashSet<MechanicId>>,
 ) -> Result<Vec<MachineIssue>, RuntimeError> {
     if document.project_name(project).is_none() {
         return Err(RuntimeError::ProjectNotFound(project));
     }
-    let scope = document.scope(project, target).ok_or(match target {
-        AnalysisScope::Factory(factory) => RuntimeError::FactoryNotFound { project, factory },
-        AnalysisScope::Universe(universe) => RuntimeError::UniverseNotFound { project, universe },
-    })?;
+    let scope = document
+        .scope(project, target)
+        .ok_or(RuntimeError::FactoryNotFound {
+            project,
+            factory: target,
+        })?;
     let mut issues = Vec::new();
     for i in 0..scope.len() {
         let id = scope.row_id(i).unwrap();
@@ -112,7 +114,7 @@ impl RuntimeState {
         &mut self,
         store: &PrototypeStore,
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
         mechanics: &[MechanicId],
     ) -> Result<DispatchResult, RuntimeError> {
         let mut edit = self.transaction();

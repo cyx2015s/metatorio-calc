@@ -1,4 +1,4 @@
-//! Read-only joint solve of an ordinary factory and a finite activity program.
+//! Read-only joint solve of an production table and a finite activity program.
 //! Each boundary transfer is one nonnegative column, with opposite signs in
 //! the native balance and a private equality. No activity is a Factorio machine.
 //! Program and factory keys have distinct namespaces, even for identical names.
@@ -7,10 +7,10 @@ use super::{BudgetUsage, SupplyUsage, analysis_error, metrics::Columns};
 use crate::flow::FlowView as Key;
 use crate::{
     ExpandedVarId, FactoryId, LpSolver, MechanicId, ProjectId, RuntimeError, SolveSnapshot,
-    solve::{self, check_solve_cancelled},
+    solve::check_solve_cancelled,
 };
 use metatorio_core::dual_var::role as port;
-use metatorio_core::{DualVar, IdWithQuality};
+use metatorio_core::{DualVar, IdWithQuality, Location, Resource, dimensions::Dimensions};
 use metatorio_json::{json_record, json_string_enum};
 use metatorio_production::{BalanceModel, FlowSpec, analysis::Model};
 use metatorio_solver::{
@@ -48,6 +48,10 @@ json_record! {
         #[schemars(with = "ExchangeFlow")]
         #[cfg_attr(feature = "specta", specta(type = DualVar))]
         pub flow: DualVar,
+        #[serde(default,skip_serializing_if="Option::is_none")]
+        pub location:Option<Location>,
+        #[serde(default,skip_serializing_if="Dimensions::is_empty")]
+        pub dimensions:Dimensions,
         pub direction: Direction,
     }
 }
@@ -205,27 +209,27 @@ impl Column {
     }
 }
 
-type Problem = BalanceModel<DualVar, Column>;
+type Problem = BalanceModel<Resource, Column>;
 type Terms = Vec<(Column, f64)>;
 
-fn factory(snapshot: &SolveSnapshot) -> Result<(Problem, Vec<[Column; 2]>), RuntimeError> {
-    let doc = snapshot.frame();
+fn factory(
+    inputs: &crate::universe::UniverseInputs<'_>,
+) -> Result<(Problem, Vec<[Column; 2]>), RuntimeError> {
+    let (store, _, doc, _) = inputs.parts();
     if !doc.strict_source {
         return Err(RuntimeError::InvalidValue(
             "联合试算需要严格供给。请明确原料与电力来源后再试。".into(),
         ));
     }
-    let store = &snapshot.store;
-    crate::validate::indicators(store, doc.budgets.iter().map(|b| &b.metric), false)?;
-    let game = snapshot.game_state();
-    // Only item and electricity ports are admitted: neither introduces a new
-    // temperature, fuel category or heat grade into the conversion graph.
-    let (base, routing) = solve::build_factory_problem(
-        store,
-        &snapshot.selected,
+    crate::validate::indicators(store, doc.budgets.iter().map(|b| &b.metric))?;
+    // Material and electricity exchanges introduce no new grades in the
+    // implicitly compiled conversion graph.
+    let (base, routing) = crate::universe::build_universe_problem(
+        inputs,
         doc,
-        &game,
-        doc.direct_targets(),
+        doc.budgets.iter().map(|b| &b.metric),
+        &crate::auto_plan::Enumeration::Physical,
+        None,
         None,
     )?;
     let flows = base
@@ -280,11 +284,17 @@ fn attach(
             rows[row].push((key, rate));
         }
     }
+    let home = snapshot.frame().environment.default_location();
     let mut bound_rows = HashSet::new();
     let mut flows = HashSet::new();
     for (i, port) in ports.iter().enumerate() {
         port.expected_unit()?;
-        crate::validate::require_flow(&snapshot.store, &port.flow)?;
+        let resource = Resource {
+            flow: port.flow.clone(),
+            location: port.location.clone().or_else(|| home.clone()),
+            dimensions: port.dimensions.clone(),
+        };
+        crate::validate::validate_resource(Some(&snapshot.store), &resource)?;
         if let Some(item) = port.flow.item_id()
             && snapshot.store.quality_order().is_empty()
             && item.quality != "normal"
@@ -300,7 +310,7 @@ fn attach(
                 port.row
             )));
         };
-        if !bound_rows.insert(index) || !flows.insert(&port.flow) {
+        if !bound_rows.insert(index) || !flows.insert(resource.clone()) {
             return Err(RuntimeError::InvalidValue(format!(
                 "端口 {} 重复使用了已关联的活动行或工厂资源",
                 port.row
@@ -323,7 +333,7 @@ fn attach(
         rows[index].push((key, -sign));
         problem.flows.insert(
             key,
-            FlowSpec::variable(Flow::from_iter([(port.flow.clone(), sign)]), 0.),
+            FlowSpec::variable(Flow::from_iter([(resource, sign)]), 0.),
         );
     }
     Ok(rows)
@@ -346,12 +356,13 @@ pub fn solve(
     ports: &[Port],
 ) -> Result<Report, RuntimeError> {
     check_solve_cancelled()?;
-    let (mut problem, pairs) = factory(snapshot)?;
+    let inputs = snapshot.universe_inputs();
+    let (mut problem, pairs) = factory(&inputs)?;
     let private = attach(snapshot, program, ports, &mut problem)?;
     // Add every port before assembling target expressions and native
     // conservation rows. A product port can itself satisfy a target.
     let mut model = Model::new(problem).map_err(analysis_error)?;
-    let doc = snapshot.frame();
+    let doc = inputs.parts().2;
     let limits = if doc.budgets.is_empty() {
         vec![]
     } else {

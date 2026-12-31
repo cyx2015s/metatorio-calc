@@ -3,9 +3,9 @@
 use super::*;
 use metatorio_core::{DualVar, Location};
 use metatorio_runtime::{
-    FactoryId, MechanicId, MechanicSolution, ProjectId, ResourceBalance, UniverseId,
+    FactoryId, MechanicId, MechanicSolution, ProjectId, ResourceBalance,
     analysis::{AnalysisScope, BudgetUsage, Resource, SupplyUsage},
-    solve::{BalanceTransfer, BoundaryFlow, BoundaryRole, FailureReason, ResourceTransfer},
+    solve::{BoundaryFlow, BoundaryRole, FailureReason, ResourceTransfer},
 };
 
 fn reference(
@@ -51,19 +51,18 @@ fn flow(i: u64) -> DualVar {
     DualVar::custom(format!("item-{i}"))
 }
 
-const LOCAL: AnalysisScope = AnalysisScope::Factory(FactoryId(2));
-const REMOTE: AnalysisScope = AnalysisScope::Universe(UniverseId(2));
+const LOCAL: AnalysisScope = FactoryId(2);
+const REMOTE: AnalysisScope = FactoryId(9);
 
 fn site(scope: AnalysisScope, i: u64) -> Option<Location> {
-    scope
-        .requires_location()
-        .then(|| Location::planet(format!("planet-{i}")))
+    (scope == REMOTE).then(|| Location::planet(format!("planet-{i}")))
 }
 
 fn resource(scope: AnalysisScope, i: u64) -> Resource {
     Resource {
         location: site(scope, i),
         flow: flow(i),
+        dimensions: Default::default(),
     }
 }
 
@@ -117,16 +116,21 @@ fn sample(scope: AnalysisScope, n: u64) -> SolveResult {
                 .collect(),
             transfers: (0..n)
                 .map(|i| ResourceTransfer {
-                    location: site(scope, i),
-                    transfer: BalanceTransfer {
-                        from_channel: Default::default(),
-                        to_channel: Default::default(),
-                        from: flow(i),
-                        to: flow(i + 1),
-                        amount: 1.,
-
-                        heat: Some((DualVar::fluid_heat("steam".into()), 10.)),
+                    from_channel: Default::default(),
+                    to_channel: Default::default(),
+                    from: resource(scope, i),
+                    to: metatorio_core::Resource {
+                        flow: flow(i + 1),
+                        ..resource(scope, i)
                     },
+                    amount: 1.,
+                    heat: Some((
+                        metatorio_core::Resource {
+                            flow: DualVar::fluid_heat("steam".into()),
+                            ..resource(scope, i)
+                        },
+                        10.,
+                    )),
                 })
                 .collect(),
             planning_notices: vec!["check".into()],
@@ -158,7 +162,7 @@ fn recompute_and_poll_preserve_both_namespaces_and_their_order() {
             status: SolveStatus::NotSolved {
                 reason: FailureReason::Infeasible,
                 no_provider: (0..5).map(|i| resource(scope, i)).collect(),
-                no_consumer: if scope.requires_location() {
+                no_consumer: if scope == REMOTE {
                     vec![]
                 } else {
                     vec![DualVar::heat().into()]

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { cargoPartner, selectableSites } from "$lib/mechanics/universe-locations";
+  import { cargoPartner, selectableSites } from "$lib/mechanics/locations";
   import { runtime, type EditGuard } from "$lib/runtime/store.svelte";
   import type { PlanningPreferences, ProjectId } from "$lib/runtime/types";
   import LocationPicker from "./LocationPicker.svelte";
@@ -18,15 +18,15 @@
   const links = $derived(draft ? draft.value : saved);
   const connections = $derived(links ?? []);
   // A named platform can serve several planets within the same edit.
-  const candidates = $derived(selectableSites(runtime.universeLocations, runtime.universeSites, connections));
+  const candidates = $derived(selectableSites(runtime.locations, runtime.sites, connections));
   const stale = $derived(draft && draft.version !== runtime.publicationVersion);
   const blocked = $derived(saving || runtime.busy || runtime.autoPlanning);
   const local = $derived(runtime.settingsOwner.target != null);
   const overridden = $derived(runtime.selectedScope?.overrides?.some(o => o.field === "orbital_links"));
   const ground = $derived.by(() => {
-    const site = runtime.universeAddLocation;
-    return site.kind === "planet" ? site : runtime.universeLocations.choices.find(p => cargoPartner(p, site))
-      ?? runtime.universeLocations.choices.find(p => p.kind === "planet");
+    const site = runtime.locations.entries ?? runtime.defaultLocation;
+    return site?.kind === "planet" ? site : runtime.locations.choices.find(p => site && cargoPartner(p, site))
+      ?? runtime.locations.choices.find(p => p.kind === "planet");
   });
 
   function change(value: Links | null, expected?: EditGuard) {
@@ -36,8 +36,8 @@
   }
   function add() {
     if (!ground) return;
-    const site = runtime.universeAddLocation;
-    change([...connections, {ground, platform: cargoPartner(site, ground) ? site : {kind:"space"}}]);
+    const site = runtime.locations.entries ?? runtime.defaultLocation;
+    change([...connections, {ground, platform: site && cargoPartner(site, ground) ? site : {kind:"space"}}]);
   }
   async function apply() {
     if (!draft || stale || blocked) return;
@@ -52,7 +52,7 @@
   <summary>自动货运 · {links === null ? "默认网络" : links.length ? `仅限 ${links.length} 条连接` : "不自动运货"}
     {#if draft} · 未应用{:else if local} · {overridden ? "本地覆盖" : "跟随项目"}{/if}
   </summary>
-  <p>只影响宇宙工厂自动规划新增的货运。默认网络只连接未命名的星球地面和公共太空。指定连接后，只允许列出的地面与平台双向运输。保留已有机制时，手动货运仍可使用。</p>
+  <p>只影响自动规划新增的货运。默认网络只连接未命名的星球地面和公共太空。指定连接后，只允许列出的地面与平台双向运输。保留已有机制时，手动货运仍可使用。</p>
   {#if stale && !saving}
     <p role="alert">项目已更新，请重新读取后再编辑。</p>
   {:else}

@@ -3,6 +3,7 @@
   import { runtime } from "$lib/runtime/store.svelte";
   import { signedWatts, summarizePreviews, watts, type EnergySummary } from "$lib/mechanics/energy-summary";
   import { flowName } from "$lib/display-labels";
+  import { dimensionLabel } from "$lib/resource-id";
   import { cargoLabel, locationLabel } from "$lib/mechanics/located";
   import { mechanicKindLabels } from "$lib/mechanics/presentation";
   import type { DualVar, TimeScale } from "$lib/runtime/types";
@@ -25,7 +26,7 @@
   let groupByLocation = $state(false);
   let preview = $state.raw<ReturnType<typeof summarizePreviews> | null>(null);
 
-  const universeMode = $derived(scope.target.universe != null);
+  const multipleSites = $derived(!runtime.localStock);
   const environmentKey = $derived(runtime.mechanicEnvironmentKey(scope));
 
   // 一次行预览同时给出功率、蓄电器配平和实际启用的插件。
@@ -56,7 +57,7 @@
 
   const globalBucket = $derived(aggregateBomBucket(activeEntries, preview));
   const locationGroups = $derived.by(() => {
-    if (!universeMode || !groupByLocation) return [];
+    if (!multipleSites || !groupByLocation) return [];
     return groupEntriesByLocation(activeEntries)
       .map((group) => ({
         ...group,
@@ -205,7 +206,7 @@
 {/snippet}
 
 <div class="bom-panel">
-  {#if universeMode}
+  {#if multipleSites}
     <div class="bom-toolbar">
       <div class="bom-seg" role="group" aria-label="建筑清单分组方式">
         <button
@@ -244,13 +245,13 @@
     {#if preview?.restricted}
       <div class="bom-explanation">{preview.restricted} 项活动保留了当前机器不接收的插件或插件塔，清单已排除这些配置。</div>
     {/if}
-    {#if universeMode && groupByLocation}
+    {#if multipleSites && groupByLocation}
       {#if locationGroups.length > 0}
         <div class="bom-locations">
           {#each locationGroups as group (group.key)}
             <section class="bom-loc-card">
               <div class="bom-loc-head">
-                <LocationIcon location={group.location} size={18} caption={false} />
+                {#if group.location}<LocationIcon location={group.location} size={18} caption={false} />{/if}
                 <strong>{group.label}</strong>
                 <span class="count">{group.bucket.buildings.length} 种建筑</span>
               </div>
@@ -300,7 +301,7 @@
                 <LocationIcon location={port.location} size={16} caption={false} />
               {/if}
               <span class="bom-name power-label">
-                {port.location ? locationLabel(port.location, (k, n) => runtime.localizedName(k, n)) + " · " + label : label}
+                {port.location ? locationLabel(port.location, (k, n) => runtime.localizedName(k, n)) + " · " + label : label} {dimensionLabel(port.dimensions)}
               </span>
               <span class="bom-ceil mono" class:ok={port.amount > 0}>{signedWatts(port.amount)}</span>
             </div>

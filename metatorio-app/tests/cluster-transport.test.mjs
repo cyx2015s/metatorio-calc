@@ -44,19 +44,19 @@ test('ordinary network still includes the full transport chain and leaves cached
 test('a collapsed three-stop route still addresses the original three material ports',()=>{
   const model=build({isolateLocations:false,collapse:true});
   for(const [location,from,to] of [[nauvis,3,1],[space,1,2],[fulgora,2,4]]){
-    const found=networkFlowTarget(model,item,{...location});
-    assert.equal(networkFlowTarget(model,item,location,from),found);
-    assert.equal(networkFlowTarget(model,item,location,to),found);
+    const found=networkFlowTarget(model,{flow:item,location:{...location}});
+    assert.equal(networkFlowTarget(model,{flow:item,location:location},from),found);
+    assert.equal(networkFlowTarget(model,{flow:item,location:location},to),found);
     const edge=model.edges.find(e=>e.id===found);
     assert.equal(edge?.kind,'collapsed');
     assert.deepEqual([edge.source,edge.target,edge.location],[`m:${from}`,`m:${to}`,location]);
   }
-  assert.equal(networkFlowTarget(model,item,planet('unknown')),undefined);
-  assert.equal(networkFlowTarget(model,{Item:{...item.Item,quality:'normal'}},space),undefined);
+  assert.equal(networkFlowTarget(model,{flow:item,location:planet('unknown')}),undefined);
+  assert.equal(networkFlowTarget(model,{flow:{Item:{...item.Item,quality:'normal'}},location:space}),undefined);
   const separated=build({collapse:true});
-  assert.equal(networkFlowTarget(separated,item,space),undefined,'clustered layout must not select a different port');
+  assert.equal(networkFlowTarget(separated,{flow:item,location:space}),undefined,'clustered layout must not select a different port');
   const split=build({isolateLocations:false,collapse:false});
-  assert.deepEqual(split.nodes.find(n=>n.id===networkFlowTarget(split,item,space))?.location,space);
+  assert.deepEqual(split.nodes.find(n=>n.id===networkFlowTarget(split,{flow:item,location:space}))?.location,space);
 });
 test('list and graph share row location slices without filtering the far cargo port',()=>{
   const all=entries,ids=[1,2,4];
@@ -66,8 +66,8 @@ test('list and graph share row location slices without filtering the far cargo p
   assert.deepEqual(filtered.map(row=>row.id),[1]);
   const shown=build({isolateLocations:false,locationFilter:nauvis,visibleIds:ids});
   assert.deepEqual(shown.nodes.flatMap(n=>n.entries),filtered);
-  assert.ok(networkFlowTarget(shown,item,space));
-  assert.equal(networkFlowTarget(shown,item,fulgora),undefined);
+  assert.ok(networkFlowTarget(shown,{flow:item,location:space}));
+  assert.equal(networkFlowTarget(shown,{flow:item,location:fulgora}),undefined);
 });
 test('a located electricity target keeps its material edge in the primary layout only there',()=>{
   const electricity=location=>[{location,flow:'Electricity',amount:1}];

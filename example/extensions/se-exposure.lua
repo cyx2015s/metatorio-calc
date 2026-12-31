@@ -36,6 +36,30 @@ for _, term in ipairs(definition.terms) do
     wanted[item.id] = variants
 end
 
+-- The solver already separates addresses. These names are only for display.
+local function contract(key)
+    return key.namespace .. " · " .. key.id .. " · v" .. key.revision
+end
+local function address(resource)
+    local site, parts = resource.location, {}
+    if site == api.null then
+        parts[1] = "本厂"
+    elseif site.kind == "planet" then
+        parts[1] = "星球 " .. site.name
+    elseif site.kind == "space" then
+        parts[1] = site.orbit and (site.orbit .. " 轨道") or "太空"
+    elseif site.kind == "custom" then
+        parts[1] = contract(site.id)
+    else
+        error("无法识别采购地点")
+    end
+    if site ~= api.null and site.site then parts[2] = site.site end
+    for _, value in ipairs(resource.dimensions or {}) do
+        parts[#parts + 1] = contract(value.axis) .. "=" .. value.member
+    end
+    return table.concat(parts, " / ")
+end
+
 local total, cost, largest, count, label = 0, 0, 0, 0
 for i = 1, point.supply_count do
     local purchase = point.supply(i)
@@ -45,13 +69,12 @@ for i = 1, point.supply_count do
         total = total + purchase.amount
         cost = cost + purchase.cost
         count = count + 1
-        local site = purchase.resource.location
-        local place = site == api.null and "本厂" or
-                      (site.kind == "space" and "太空" or "星球 " .. site.name)
-        local name = item.id .. " · " .. item.quality .. " · " .. place
-        if purchase.amount > largest or (purchase.amount == largest and name < label) then
-            label = name
-            largest = purchase.amount
+        if purchase.amount >= largest then
+            local name = item.id .. " · " .. item.quality .. " · " .. address(purchase.resource)
+            if purchase.amount > largest or name < label then
+                label = name
+                largest = purchase.amount
+            end
         end
     end
 end
@@ -59,7 +82,7 @@ if count == 0 then return end
 
 api.fact("采购合计", total, definition.unit)
 api.fact("实际采购成本", cost, "成本单位")
-api.fact("物品与地点组合", count, "项")
+api.fact("物品与库存地址组合", count, "项")
 api.fact("最大单项占比", 100 * (largest / total), "%")
-api.note("最大单项为 " .. label .. "。同一物品在不同地点分开统计。")
+api.note("最大单项为 " .. label .. "。同一物品按地点和通道分开统计。")
 api.note("按实际外供量计算，采购成本不含预算罚金。")

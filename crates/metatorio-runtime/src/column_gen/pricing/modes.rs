@@ -52,7 +52,6 @@ impl Hash for Shape<'_> {
 
 pub(super) struct Pending<'s> {
     fixed: HashSet<ProcessKey>,
-    directional: HashSet<DualVar>,
     groups: AIndexMap<Shape<'s>, Vec<OperatingPoint<'s>>>,
 }
 
@@ -65,7 +64,6 @@ impl<'s> Pending<'s> {
             .retained()
             .filter_map(|m| m.references().process.cloned())
             .collect();
-        let mut directional = HashSet::new();
         for budget in site.budgets {
             let Indicator::Linear(definition) = &budget.metric else {
                 continue;
@@ -74,32 +72,21 @@ impl<'s> Pending<'s> {
                 if term.location.as_ref() != site.location {
                     continue;
                 }
-                match &term.measure {
-                    Measure::Mode(key) => {
-                        fixed.insert(key.clone());
-                    }
-                    // A single signed price at a site cannot in general
-                    // represent separate capture and emission limits.
-                    Measure::NetInput(k) | Measure::NetOutput(k) if k.is::<port::Pollution>() => {
-                        directional.insert(k.clone());
-                    }
-                    _ => {}
+                if let Measure::Mode(key) = &term.measure {
+                    fixed.insert(key.clone());
                 }
             }
         }
         Self {
             fixed,
-            directional,
             groups: AIndexMap::default(),
         }
     }
 
     pub fn defer(&mut self, point: OperatingPoint<'s>) -> bool {
-        if self.fixed.contains(point.key)
-            || self
-                .directional
-                .iter()
-                .any(|k| point.mode.net().contains_key(k))
+        if point.mode.required_site().is_some()
+            || !point.mode.addressed_ports().is_empty()
+            || self.fixed.contains(point.key)
         {
             return false;
         }
@@ -172,7 +159,16 @@ impl PricingGroup<'_> {
                 control::check_cancelled()?;
             }
             fields.process = Some(point.key);
-            let rates = modes.net(point).map(|(k, v)| (site, k, v));
+            let rates = modes.net(point).map(|(k, v)| {
+                (
+                    crate::solve::stocks::Port {
+                        location: site,
+                        flow: k,
+                        dimensions: metatorio_core::dimensions::Dimensions::empty(),
+                    },
+                    v,
+                )
+            });
             let value = rule
                 .measured_rate(Some((fields, site)), rates)
                 .map_err(|e| e.to_string())?;

@@ -2,13 +2,11 @@
 //! describe the original material ports of the failing problem.
 #![cfg(feature = "highs")]
 
-use metatorio_core::{
-    DualVar, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic,
-    Location, RecipeMechanic,
-};
+use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location, RecipeMechanic};
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::{
-    analysis::{AnalysisScope, Budget, Indicator, Resource},
+    analysis::{Budget, Indicator, Resource},
     solve::FailureReason,
     *,
 };
@@ -20,11 +18,8 @@ use planner::PlanMode;
 
 const PROJECT: ProjectId = ProjectId(1);
 const FACTORY: FactoryId = FactoryId(2);
-const UNIVERSE: UniverseId = UniverseId(3);
-const SCOPES: [AnalysisScope; 2] = [
-    AnalysisScope::Factory(FACTORY),
-    AnalysisScope::Universe(UNIVERSE),
-];
+const UNIVERSE: FactoryId = FactoryId(3);
+const SCOPES: [FactoryId; 2] = [FACTORY, UNIVERSE];
 
 fn item(name: &str) -> DualVar {
     DualVar::item(IdWithQuality::new(name, "normal"))
@@ -34,8 +29,8 @@ fn effluent() -> DualVar {
     DualVar::fluid("waste".into(), [15.into(); 2])
 }
 
-fn at(flow: DualVar) -> LocatedDualVar {
-    LocatedDualVar::new(Location::planet("nauvis"), flow)
+fn at(flow: DualVar) -> Resource {
+    Resource::new(Location::planet("nauvis"), flow)
 }
 
 fn runtime(supply: bool, keep_waste: bool, cap: Option<f64>, cargo: bool) -> Runtime {
@@ -74,35 +69,33 @@ fn runtime(supply: bool, keep_waste: bool, cap: Option<f64>, cargo: bool) -> Run
         strict_sink: keep_waste,
         targets: vec![FlowTarget {
             id: TargetId(4),
-            flow: item("part"),
+            flow: item("part").into(),
             amount: 1.,
         }],
-        mechanics: vec![MechanicEntry {
+        mechanics: vec![ProductionEntry {
             id: MechanicId(5),
             enabled: true,
-            mechanic: mechanic.clone(),
+            mechanic: mechanic.clone().into(),
         }]
         .into(),
         budgets: budgets.clone(),
         ..Default::default()
     };
     factory.settings.planet = Some("nauvis".into());
-    let mut universe = UniverseDocument {
+    let mut universe = FactoryDocument {
+        discover_sites: true,
         id: UNIVERSE,
         strict_source: true,
         strict_sink: keep_waste,
-        targets: vec![LocatedTarget {
+        targets: vec![FlowTarget {
             id: TargetId(6),
-            flow: at(item("part")),
+            flow: at(item("part")).into(),
             amount: 1.,
         }],
-        mechanics: vec![UniverseMechanicEntry {
+        mechanics: vec![ProductionEntry {
             id: MechanicId(7),
             enabled: true,
-            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                location: Location::planet("nauvis"),
-                mechanic,
-            }),
+            mechanic: PlanColumn::placed(mechanic, Some(Location::planet("nauvis"))),
         }]
         .into(),
         budgets,
@@ -111,27 +104,27 @@ fn runtime(supply: bool, keep_waste: bool, cap: Option<f64>, cargo: bool) -> Run
     if supply {
         factory.external_inputs.push(ExternalInput {
             id: ExternalInputId(8),
-            flow: item("ore"),
+            flow: item("ore").into(),
             penalty: 2.,
         });
-        universe.external_inputs.push(LocatedExternalInput {
+        universe.external_inputs.push(ExternalInput {
             id: ExternalInputId(9),
-            flow: at(item("ore")),
+            flow: at(item("ore")).into(),
             penalty: 2.,
         });
     }
     if cargo {
         // Planning also considers every launch route. Supply its capacity so
         // even idle alternatives have a provider for each of their inputs.
-        universe.external_inputs.push(LocatedExternalInput {
+        universe.external_inputs.push(ExternalInput {
             id: ExternalInputId(10),
-            flow: at(DualVar::rocket_weight()),
+            flow: at(DualVar::rocket_weight()).into(),
             penalty: 1.,
         });
     }
     let mut rt = Runtime::from_document(AppDocument {
         projects: vec![ProjectDocument {
-            scopes: vec![factory.into(), universe.into()],
+            scopes: vec![factory, universe],
             id: PROJECT,
             context_id: Some("ctx".into()),
             settings: ProjectSettings {
@@ -153,13 +146,6 @@ fn solve(supply: bool, keep_waste: bool, cap: Option<f64>) -> [ScopedSolution; 2
     SCOPES.map(|scope| rt.solve(PROJECT, scope).unwrap())
 }
 
-fn expected(scope: AnalysisScope, flow: DualVar) -> Resource {
-    match scope {
-        AnalysisScope::Factory(_) => flow.into(),
-        AnalysisScope::Universe(_) => at(flow).into(),
-    }
-}
-
 fn missing(results: [ScopedSolution; 2], providers: &[DualVar], consumers: &[DualVar]) {
     for (scope, result) in SCOPES.into_iter().zip(results) {
         assert_eq!(result.scope_key(), (PROJECT, scope));
@@ -174,11 +160,7 @@ fn missing(results: [ScopedSolution; 2], providers: &[DualVar], consumers: &[Dua
         };
         assert!(description.contains("无可行解"), "{description}");
         for (actual, wanted) in [(no_provider, providers), (no_consumer, consumers)] {
-            let wanted: Vec<_> = wanted
-                .iter()
-                .cloned()
-                .map(|flow| expected(scope, flow))
-                .collect();
+            let wanted: Vec<_> = wanted.iter().cloned().map(|flow| at(flow)).collect();
             assert_eq!(actual, &wanted, "{scope:?}");
         }
     }
@@ -212,7 +194,7 @@ fn phase_one_prices_are_not_evidence_of_absent_providers() {
             assert!(diagnostic.no_provider.is_empty(), "{mode:?} {diagnostic:?}");
             assert_eq!(
                 diagnostic.no_consumer,
-                [expected(scope, effluent())],
+                [at(effluent())],
                 "{mode:?} {diagnostic:?}"
             );
         }

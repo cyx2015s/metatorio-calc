@@ -228,6 +228,9 @@ pub(crate) fn visit_families<'a>(
     accessibility: Option<&Accessibility>,
     mut visit: impl FnMut(Family<'_>),
 ) -> Result<usize, String> {
+    if environment.logistics_only() {
+        return Ok(0);
+    }
     let mut skipped = 0;
     let major_quality = quality_name(ctx, options.major_quality);
     // Equipment has its own optional access input on raw enumerators. Low-level

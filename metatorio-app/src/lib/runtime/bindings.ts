@@ -37,7 +37,7 @@ export const commands = {
 	catalogIndex: (contextId: string) => __TAURI_INVOKE<PublishedCatalog_Serialize>("catalog_index", { contextId }),
 	editorFacts: (contextId: string, kind: EditorTarget_Deserialize, name: string) => __TAURI_INVOKE<EditorFacts_Serialize | null>("editor_facts", { contextId, kind, name }),
 	prototypeDetail: (contextId: string, kind: string, name: string, provider: string | null) => __TAURI_INVOKE<PrototypeDetail_Serialize | null>("prototype_detail", { contextId, kind, name, provider }),
-	suggest: (pin: CatalogPin_Deserialize, flow: DualVar, provider: string | null, search: string, offset: number) => __TAURI_INVOKE<SuggestionPage_Serialize>("suggest", { pin, flow, provider, search, offset }),
+	suggest: (pin: CatalogPin_Deserialize, resource: Resource_Deserialize, provider: string | null, search: string, offset: number) => __TAURI_INVOKE<SuggestionPage_Serialize>("suggest", { pin, resource, provider, search, offset }),
 	naturalSources: (request: PreviewRequest_Deserialize) => __TAURI_INVOKE<Resource_Serialize[]>("natural_sources", { request }),
 	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
 	processPage: (pin: CatalogPin_Deserialize, query: ProcessQuery_Deserialize) => __TAURI_INVOKE<ProcessPage_Serialize>("process_page", { pin, query }),
@@ -62,14 +62,14 @@ export const commands = {
 	analyzeFactory: (runId: string, request: AnalysisRequest_Deserialize) => __TAURI_INVOKE<AnalysisPublication_Serialize>("analyze_factory", { runId, request }),
 	recipeQuoteWindow: (runId: string, offset: number, limit: number | null, recipe: string | null) => __TAURI_INVOKE<AnalysisReport_Serialize>("recipe_quote_window", { runId, offset, limit, recipe }),
 	applyFrontier: (runId: string, frontierTicket: string, index: number, expected: Budget_Deserialize[] | null) => __TAURI_INVOKE<DispatchResult_Serialize>("apply_frontier", { runId, frontierTicket, index, expected }),
-	solveScope: (project: ProjectId, target: AnalysisScope) => __TAURI_INVOKE<SolutionEvent<SolveResult_Serialize>>("solve_scope", { project, target }),
+	solveScope: (project: ProjectId, target: FactoryId) => __TAURI_INVOKE<SolutionEvent<SolveResult_Serialize>>("solve_scope", { project, target }),
 	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId, provider: string | null, expected: EditGuard | null) => __TAURI_INVOKE<FactoryClusterAnalysis_Serialize>("analyze_factory_clusters", { project, factory, provider, expected }),
 	syncDocument: (base: number | null) => __TAURI_INVOKE<WorkspaceSync_Serialize>("sync_document", { base }),
-	accessibility: (project: ProjectId, target: AnalysisScope | null) => __TAURI_INVOKE<{ [key in string]: string[] }>("accessibility", { project, target }),
-	machineReview: (project: ProjectId, target: AnalysisScope) => __TAURI_INVOKE<MachineReview_Serialize>("machine_review", { project, target }),
-	effectiveQualityLimit: (expected: EditGuard, target: AnalysisScope | null) => __TAURI_INVOKE<string | null>("effective_quality_limit", { expected, target }),
-	milestonesOrdered: (project: ProjectId, target: AnalysisScope | null) => __TAURI_INVOKE<Milestone_Serialize[]>("milestones_ordered", { project, target }),
-	productivity: (project: ProjectId, target: AnalysisScope | null) => __TAURI_INVOKE<ProductivityView_Serialize>("productivity", { project, target }),
+	accessibility: (project: ProjectId, target: FactoryId | null) => __TAURI_INVOKE<{ [key in string]: string[] }>("accessibility", { project, target }),
+	machineReview: (project: ProjectId, target: FactoryId) => __TAURI_INVOKE<MachineReview_Serialize>("machine_review", { project, target }),
+	effectiveQualityLimit: (expected: EditGuard, target: FactoryId | null) => __TAURI_INVOKE<string | null>("effective_quality_limit", { expected, target }),
+	milestonesOrdered: (project: ProjectId, target: FactoryId | null) => __TAURI_INVOKE<Milestone_Serialize[]>("milestones_ordered", { project, target }),
+	productivity: (project: ProjectId, target: FactoryId | null) => __TAURI_INVOKE<ProductivityView_Serialize>("productivity", { project, target }),
 	/**
 	 *  OS 文件对话框：选一个工程文件路径。真正的导入走
 	 *  `ApplicationAction::OpenProject` 消息（`RuntimeCommand::LoadProject`），
@@ -400,7 +400,7 @@ export type AnalysisRequest = AnalysisRequest_Serialize | AnalysisRequest_Deseri
 
 export type AnalysisRequest_Deserialize = {
 	project: ProjectId,
-	scope: AnalysisScope,
+	scope: FactoryId,
 	/**  Enumerate once, with the project's planning preferences and strict supply. */
 	candidates: boolean,
 	query: AnalysisQuery_Deserialize,
@@ -408,7 +408,7 @@ export type AnalysisRequest_Deserialize = {
 
 export type AnalysisRequest_Serialize = {
 	project: ProjectId,
-	scope: AnalysisScope,
+	scope: FactoryId,
 	/**  Enumerate once, with the project's planning preferences and strict supply. */
 	candidates: boolean,
 	query: AnalysisQuery_Serialize,
@@ -420,14 +420,12 @@ export type AnalysisResult_Deserialize = ({ frontier: FrontierReport_Deserialize
 
 export type AnalysisResult_Serialize = ({ frontier: FrontierReport_Serialize }) & { "recipe-loss"?: never } | ({ "recipe-loss": PriceReport_Serialize }) & { frontier?: never };
 
-export type AnalysisScope = ({ factory: FactoryId }) & { universe?: never } | ({ universe: UniverseId }) & { factory?: never };
-
 /**
  *  File address within one project. Occurrence counts only siblings
  *  with the same mechanic ID, starting at zero even for a unique ID.
  */
 export type AnnotationRow = {
-	target: AnalysisScope,
+	target: FactoryId,
 	mechanic: MechanicId,
 	occurrence: number,
 };
@@ -440,29 +438,29 @@ export type AppMessage_Deserialize = { scope: "application"; action: Application
 	project: ProjectId,
 	action: ProjectAction_Deserialize,
 } } |
-/**  作用域决定资源和生产行需要哪些坐标。所有编辑共用这一份地址。 */
+/**  所有编辑以项目和工厂编号寻址。资源和生产行可分别指定地点。 */
 { scope: "edit"; action: {
 	project: ProjectId,
-	target: AnalysisScope,
+	target: FactoryId,
 	action: ScopeAction_Deserialize,
 } } |
 /**  target 必填。null 写项目默认值，指定工厂仅写该工厂的本地值。 */
 { scope: "settings"; action: {
 	project: ProjectId,
-	target: AnalysisScope | null,
+	target: FactoryId | null,
 	action: SettingAction_Deserialize,
 } } |
 /**  只读分析的显示参数。编辑项目默认值时需明确传 target: null。 */
 { scope: "inspection"; action: {
 	project: ProjectId,
-	target: AnalysisScope | null,
+	target: FactoryId | null,
 	field: string,
 	action: InspectionAction,
 } } |
 /**  只禁用设备检查确认的不兼容行。必须使用检查时的 EditGuard 提交。 */
 { scope: "disable-incompatible"; action: {
 	project: ProjectId,
-	target: AnalysisScope,
+	target: FactoryId,
 	mechanics: MechanicId[],
 } } |
 /**  指定项目时只撤销该项目的一步。显式传 null 才沿工作区时间线移动。 */
@@ -476,29 +474,29 @@ export type AppMessage_Serialize = { scope: "application"; action: ApplicationAc
 	project: ProjectId,
 	action: ProjectAction_Serialize,
 } } |
-/**  作用域决定资源和生产行需要哪些坐标。所有编辑共用这一份地址。 */
+/**  所有编辑以项目和工厂编号寻址。资源和生产行可分别指定地点。 */
 { scope: "edit"; action: {
 	project: ProjectId,
-	target: AnalysisScope,
+	target: FactoryId,
 	action: ScopeAction_Serialize,
 } } |
 /**  target 必填。null 写项目默认值，指定工厂仅写该工厂的本地值。 */
 { scope: "settings"; action: {
 	project: ProjectId,
-	target: AnalysisScope | null,
+	target: FactoryId | null,
 	action: SettingAction_Serialize,
 } } |
 /**  只读分析的显示参数。编辑项目默认值时需明确传 target: null。 */
 { scope: "inspection"; action: {
 	project: ProjectId,
-	target: AnalysisScope | null,
+	target: FactoryId | null,
 	field: string,
 	action: InspectionAction,
 } } |
 /**  只禁用设备检查确认的不兼容行。必须使用检查时的 EditGuard 提交。 */
 { scope: "disable-incompatible"; action: {
 	project: ProjectId,
-	target: AnalysisScope,
+	target: FactoryId,
 	mechanics: MechanicId[],
 } } |
 /**  指定项目时只撤销该项目的一步。显式传 null 才沿工作区时间线移动。 */
@@ -619,7 +617,7 @@ export type AutoPlanProgressEvent = AutoPlanProgressEvent_Serialize | AutoPlanPr
 export type AutoPlanProgressEvent_Deserialize = {
 	session: string,
 	project: ProjectId,
-	target: AnalysisScope,
+	target: FactoryId,
 	run_id: number,
 	running: boolean,
 } & AutoPlanProgress_Deserialize;
@@ -627,7 +625,7 @@ export type AutoPlanProgressEvent_Deserialize = {
 export type AutoPlanProgressEvent_Serialize = {
 	session: string,
 	project: ProjectId,
-	target: AnalysisScope,
+	target: FactoryId,
 	run_id: number,
 	running: boolean,
 } & AutoPlanProgress_Serialize;
@@ -931,6 +929,8 @@ export type CatalogIndex_Deserialize = {
 	 */
 	names: { [key in string]: string },
 	entries: IndexEntry_Deserialize[],
+	logistics_sites: ResourceId[],
+	dimensions: DimensionValue[],
 };
 
 export type CatalogIndex_Serialize = {
@@ -943,6 +943,8 @@ export type CatalogIndex_Serialize = {
 	 */
 	names: { [key in string]: string },
 	entries: IndexEntry_Serialize[],
+	logistics_sites: ResourceId[],
+	dimensions: DimensionValue[],
 };
 
 export type CatalogPin = CatalogPin_Serialize | CatalogPin_Deserialize;
@@ -1132,7 +1134,7 @@ export type CreatedIds = CreatedIds_Serialize | CreatedIds_Deserialize;
 /**  一次 dispatch 新建的对象 id。空表示没有新建任何对象。 */
 export type CreatedIds_Deserialize = {
 	projects?: ProjectId[],
-	scopes?: AnalysisScope[],
+	scopes?: FactoryId[],
 	mechanics?: MechanicId[],
 	targets?: TargetId[],
 	target_expressions?: TargetExpressionId[],
@@ -1143,7 +1145,7 @@ export type CreatedIds_Deserialize = {
 /**  一次 dispatch 新建的对象 id。空表示没有新建任何对象。 */
 export type CreatedIds_Serialize = {
 	projects: ProjectId[],
-	scopes: AnalysisScope[],
+	scopes: FactoryId[],
 	mechanics: MechanicId[],
 	targets: TargetId[],
 	target_expressions: TargetExpressionId[],
@@ -1233,6 +1235,13 @@ export type Diagnostic_Serialize = {
 	no_consumer: Resource_Serialize[],
 	flows: Resource_Serialize[],
 };
+
+export type DimensionValue = {
+	axis: ResourceId,
+	member: string,
+};
+
+export type Dimensions = DimensionValue[];
 
 /**
  *  Keep the project edit wire format. Both records reject unknown fields,
@@ -1379,9 +1388,9 @@ export type DocumentSync_Deserialize = {
 	 *  Effective lower bounds that exceed the saved quality ceiling.
 	 *  A sibling can raise an inherited limit without editing the table.
 	 */
-	implicit_quality: ([ProjectId, AnalysisScope, number])[],
+	implicit_quality: ([ProjectId, FactoryId, number])[],
 	/**  Complete numerical input versions pinned with the published World. */
-	solve_generations: ([ProjectId, AnalysisScope, number])[],
+	solve_generations: ([ProjectId, FactoryId, number])[],
 	update: DocumentUpdate_Deserialize,
 };
 
@@ -1413,9 +1422,9 @@ export type DocumentSync_Serialize = {
 	 *  Effective lower bounds that exceed the saved quality ceiling.
 	 *  A sibling can raise an inherited limit without editing the table.
 	 */
-	implicit_quality?: ([ProjectId, AnalysisScope, number])[],
+	implicit_quality?: ([ProjectId, FactoryId, number])[],
 	/**  Complete numerical input versions pinned with the published World. */
-	solve_generations: ([ProjectId, AnalysisScope, number])[],
+	solve_generations: ([ProjectId, FactoryId, number])[],
 	update: DocumentUpdate_Serialize,
 };
 
@@ -1451,7 +1460,7 @@ export type DocumentUpdate = DocumentUpdate_Serialize | DocumentUpdate_Deseriali
  *  RevisionOnly carries a new history revision without file changes. Keep
  *  the document only when the receiver accepted the exact base revision.
  */
-export type DocumentUpdate_Deserialize = { kind: "full"; document: EditorDocument_Deserialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "table"; base: number; project: ProjectId; scope: AnalysisScope; table: DocumentTable_Deserialize } | { kind: "row"; base: number; project: ProjectId; scope: AnalysisScope; index: number; entry: ProductionRow_Deserialize };
+export type DocumentUpdate_Deserialize = { kind: "full"; document: EditorDocument_Deserialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: FactoryId; cell: DocumentCell; value: number | null } | { kind: "table"; base: number; project: ProjectId; scope: FactoryId; table: DocumentTable_Deserialize } | { kind: "row"; base: number; project: ProjectId; scope: FactoryId; index: number; entry: ProductionRow_Deserialize };
 
 /**
  *  Replacements carry committed data, never operations to replay.
@@ -1459,7 +1468,7 @@ export type DocumentUpdate_Deserialize = { kind: "full"; document: EditorDocumen
  *  RevisionOnly carries a new history revision without file changes. Keep
  *  the document only when the receiver accepted the exact base revision.
  */
-export type DocumentUpdate_Serialize = { kind: "full"; document: EditorDocument_Serialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "table"; base: number; project: ProjectId; scope: AnalysisScope; table: DocumentTable_Serialize } | { kind: "row"; base: number; project: ProjectId; scope: AnalysisScope; index: number; entry: ProductionRow_Serialize };
+export type DocumentUpdate_Serialize = { kind: "full"; document: EditorDocument_Serialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: FactoryId; cell: DocumentCell; value: number | null } | { kind: "table"; base: number; project: ProjectId; scope: FactoryId; table: DocumentTable_Serialize } | { kind: "row"; base: number; project: ProjectId; scope: FactoryId; index: number; entry: ProductionRow_Serialize };
 
 export type DualVar = "Unknown" | "Electricity" | "Heat" | "HeatSupply" | "RocketSlotCapacity" | "RocketWeightCapacity" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Fluid: {
 	name: string,
@@ -1611,6 +1620,8 @@ export type ExchangePort = ExchangePort_Serialize | ExchangePort_Deserialize;
 export type ExchangePort_Deserialize = {
 	row: string,
 	flow: DualVar,
+	location?: Location_Deserialize | null,
+	dimensions?: Dimensions,
 	direction: ExchangeDirection,
 };
 
@@ -1621,6 +1632,8 @@ export type ExchangePort_Deserialize = {
 export type ExchangePort_Serialize = {
 	row: string,
 	flow: DualVar,
+	location?: Location_Serialize,
+	dimensions?: Dimensions,
 	direction: ExchangeDirection,
 };
 
@@ -1808,7 +1821,11 @@ export type FactoryClusterAnalysis_Serialize = {
 	report: FactoryClusterReport_Serialize,
 };
 
-export type FactoryClusterAnchor = ({ mechanic: MechanicId }) & { flow?: never } | ({ flow: DualVar }) & { mechanic?: never };
+export type FactoryClusterAnchor = FactoryClusterAnchor_Serialize | FactoryClusterAnchor_Deserialize;
+
+export type FactoryClusterAnchor_Deserialize = ({ mechanic: MechanicId }) & { flow?: never } | ({ flow: Resource_Deserialize }) & { mechanic?: never };
+
+export type FactoryClusterAnchor_Serialize = ({ mechanic: MechanicId }) & { flow?: never } | ({ flow: Resource_Serialize }) & { mechanic?: never };
 
 export type FactoryClusterMember = {
 	mechanic: MechanicId,
@@ -1862,7 +1879,7 @@ export type FactoryClusterZone_Deserialize = {
 	 *  the localized production row or material that seeded the zone.
 	 */
 	name: string,
-	anchor?: FactoryClusterAnchor | null,
+	anchor?: FactoryClusterAnchor_Deserialize | null,
 	members: FactoryClusterMember[],
 };
 
@@ -1872,7 +1889,7 @@ export type FactoryClusterZone_Serialize = {
 	 *  the localized production row or material that seeded the zone.
 	 */
 	name: string,
-	anchor?: FactoryClusterAnchor,
+	anchor?: FactoryClusterAnchor_Serialize,
 	members: FactoryClusterMember[],
 };
 
@@ -2444,13 +2461,13 @@ export type HistoryFocus = HistoryFocus_Serialize | HistoryFocus_Deserialize;
 /**  撤销/重做后前端应聚焦的对象。 */
 export type HistoryFocus_Deserialize = {
 	project: ProjectId,
-	target?: AnalysisScope | null,
+	target?: FactoryId | null,
 };
 
 /**  撤销/重做后前端应聚焦的对象。 */
 export type HistoryFocus_Serialize = {
 	project: ProjectId,
-	target?: AnalysisScope,
+	target?: FactoryId,
 };
 
 /**
@@ -2714,15 +2731,17 @@ export type LinearIndicator_Serialize = {
 export type LinearTerm = LinearTerm_Serialize | LinearTerm_Deserialize;
 
 export type LinearTerm_Deserialize = {
-	/**  Required in a universe. An ordinary factory has no location component. */
+	/**  An omitted address follows the default inventory of this table. */
 	location?: Location_Deserialize | null,
+	dimensions?: Dimensions,
 	measure: Measure_Deserialize,
 	factor: number | null,
 };
 
 export type LinearTerm_Serialize = {
-	/**  Required in a universe. An ordinary factory has no location component. */
+	/**  An omitted address follows the default inventory of this table. */
 	location: Location_Serialize | null,
+	dimensions?: Dimensions,
 	measure: Measure_Serialize,
 	factor: number | null,
 };
@@ -2808,9 +2827,9 @@ export type LocalSettings_Serialize = SettingValue_Serialize[];
 
 export type Location = Location_Serialize | Location_Deserialize;
 
-export type Location_Deserialize = { kind: "planet"; name: string; site?: string | null } | { kind: "space"; orbit?: string | null; site?: string | null };
+export type Location_Deserialize = { kind: "custom"; id: ResourceId; site?: string | null } | { kind: "planet"; name: string; site?: string | null } | { kind: "space"; orbit?: string | null; site?: string | null };
 
-export type Location_Serialize = { kind: "planet"; name: string; site?: string } | { kind: "space"; orbit?: string; site?: string };
+export type Location_Serialize = { kind: "custom"; id: ResourceId; site?: string } | { kind: "planet"; name: string; site?: string } | { kind: "space"; orbit?: string; site?: string };
 
 export type LpSolver = "clarabel" | "highs" | "microlp" | "soplex";
 
@@ -2832,13 +2851,13 @@ export type MachineReview = MachineReview_Serialize | MachineReview_Deserialize;
 
 export type MachineReview_Deserialize = {
 	guard: EditGuard,
-	target: AnalysisScope,
+	target: FactoryId,
 	issues: MachineIssue_Deserialize[],
 };
 
 export type MachineReview_Serialize = {
 	guard: EditGuard,
-	target: AnalysisScope,
+	target: FactoryId,
 	issues: MachineIssue_Serialize[],
 };
 
@@ -3006,6 +3025,8 @@ export type MechanicReplacement = MechanicReplacement_Serialize | MechanicReplac
  */
 export type MechanicReplacement_Deserialize = {
 	mechanic: MechanicId,
+	/**  Omit to keep the row's own location. Use SetMechanicLocation to clear it. */
+	location?: Location_Deserialize | null,
 	with: NewMechanic_Deserialize,
 };
 
@@ -3016,6 +3037,8 @@ export type MechanicReplacement_Deserialize = {
  */
 export type MechanicReplacement_Serialize = {
 	mechanic: MechanicId,
+	/**  Omit to keep the row's own location. Use SetMechanicLocation to clear it. */
+	location?: Location_Serialize,
 	with: NewMechanic_Serialize,
 };
 
@@ -3544,7 +3567,7 @@ export type PreviewRequest = PreviewRequest_Serialize | PreviewRequest_Deseriali
 export type PreviewRequest_Deserialize = {
 	session: string,
 	project: ProjectId,
-	scope: AnalysisScope,
+	scope: FactoryId,
 	revision: number,
 	context_generation?: number | null,
 };
@@ -3552,7 +3575,7 @@ export type PreviewRequest_Deserialize = {
 export type PreviewRequest_Serialize = {
 	session: string,
 	project: ProjectId,
-	scope: AnalysisScope,
+	scope: FactoryId,
 	revision: number,
 	context_generation: number | null,
 };
@@ -3729,6 +3752,8 @@ export type ProcessOption_Deserialize = {
 	tile?: string | null,
 	/**  Technology checked by automatic discovery, independent of the machine. */
 	required_technology?: string | null,
+	/**  Fixed device location, regardless of the locations of its ports. */
+	required_site?: Location_Deserialize | null,
 	/**
 	 *  Localized search uses actual ports. An item's grade is independent
 	 *  of the device, and two grades of a single item can both be present.
@@ -3747,6 +3772,8 @@ export type ProcessOption_Serialize = {
 	tile: string | null,
 	/**  Technology checked by automatic discovery, independent of the machine. */
 	required_technology?: string,
+	/**  Fixed device location, regardless of the locations of its ports. */
+	required_site?: Location_Serialize,
 	/**
 	 *  Localized search uses actual ports. An item's grade is independent
 	 *  of the device, and two grades of a single item can both be present.
@@ -3785,8 +3812,8 @@ export type ProcessPreview = ProcessPreview_Serialize | ProcessPreview_Deseriali
 export type ProcessPreview_Deserialize = {
 	site: ProcessSite_Deserialize,
 	machine: IdWithQuality,
-	net: ([DualVar, number | null])[],
-	returns: ([DualVar, number | null, number | null])[],
+	net: ([Resource_Deserialize, number | null])[],
+	returns: ([Resource_Deserialize, number | null, number | null])[],
 };
 
 /**
@@ -3796,8 +3823,8 @@ export type ProcessPreview_Deserialize = {
 export type ProcessPreview_Serialize = {
 	site: ProcessSite_Serialize,
 	machine: IdWithQuality,
-	net: ([DualVar, number | null])[],
-	returns: ([DualVar, number | null, number | null])[],
+	net: ([Resource_Serialize, number | null])[],
+	returns: ([Resource_Serialize, number | null, number | null])[],
 };
 
 export type ProcessQuery = ProcessQuery_Serialize | ProcessQuery_Deserialize;
@@ -3953,20 +3980,16 @@ export type ProductionRow_Serialize = {
 	mechanic: ComponentValues_Serialize<ActivityKind>,
 };
 
-/**
- *  Committed editor data. Both kinds of table use exactly the same
- *  selectors and prices. Only a local factory owns an ambient site.
- */
+/**  Raw row coordinates are editable independently of the resolved default. */
 export type ProductionTable = ProductionTable_Serialize | ProductionTable_Deserialize;
 
-/**
- *  Committed editor data. Both kinds of table use exactly the same
- *  selectors and prices. Only a local factory owns an ambient site.
- */
+/**  Raw row coordinates are editable independently of the resolved default. */
 export type ProductionTable_Deserialize = {
-	id: AnalysisScope,
+	id: FactoryId,
 	name: string,
-	settings?: FactoryEnvironment_Deserialize | null,
+	settings: FactoryEnvironment_Deserialize,
+	default_location?: Location_Deserialize | null,
+	discover_sites: boolean,
 	mechanics: ProductionRow_Deserialize[],
 	targets: SiteRow_Deserialize<FlowTarget_Deserialize>[],
 	target_expressions: ExpressionRow_Deserialize[],
@@ -3978,14 +4001,13 @@ export type ProductionTable_Deserialize = {
 	inspection_settings: InspectionSettings,
 };
 
-/**
- *  Committed editor data. Both kinds of table use exactly the same
- *  selectors and prices. Only a local factory owns an ambient site.
- */
+/**  Raw row coordinates are editable independently of the resolved default. */
 export type ProductionTable_Serialize = {
-	id: AnalysisScope,
+	id: FactoryId,
 	name: string,
-	settings?: FactoryEnvironment_Serialize,
+	settings: FactoryEnvironment_Serialize,
+	default_location?: Location_Serialize,
+	discover_sites: boolean,
 	mechanics: ProductionRow_Serialize[],
 	targets: SiteRow_Serialize<FlowTarget_Serialize>[],
 	target_expressions: ExpressionRow_Serialize[],
@@ -4107,42 +4129,38 @@ export type ProjectAction = ProjectAction_Serialize | ProjectAction_Deserialize;
 /**  项目身份、结构与原型上下文。字段值使用 [SettingAction]。 */
 export type ProjectAction_Deserialize = ({ "set-name": {
 	name: string,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never } | ({ "add-factory": {
+} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never } | ({ "add-factory": {
 	name: string,
-} }) & { "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "add-universe": {
-	name: string,
-} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "clone-scope": {
-	target: AnalysisScope,
-} }) & { "add-factory"?: never; "add-universe"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "remove-scope": {
-	target: AnalysisScope,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "reorder-scope": {
-	target: AnalysisScope,
+} }) & { "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "clone-scope": {
+	target: FactoryId,
+} }) & { "add-factory"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "remove-scope": {
+	target: FactoryId,
+} }) & { "add-factory"?: never; "clone-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "reorder-scope": {
+	target: FactoryId,
 	position: number,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "set-context"?: never; "set-name"?: never } |
+} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "set-context"?: never; "set-name"?: never } |
 /**  把项目绑定到某个游戏上下文（缓存 id）；`None` 表示用当前激活上下文。 */
 ({ "set-context": {
 	context: string | null,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-name"?: never };
+} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-name"?: never };
 
 /**  项目身份、结构与原型上下文。字段值使用 [SettingAction]。 */
 export type ProjectAction_Serialize = ({ "set-name": {
 	name: string,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never } | ({ "add-factory": {
+} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never } | ({ "add-factory": {
 	name: string,
-} }) & { "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "add-universe": {
-	name: string,
-} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "clone-scope": {
-	target: AnalysisScope,
-} }) & { "add-factory"?: never; "add-universe"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "remove-scope": {
-	target: AnalysisScope,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "reorder-scope": {
-	target: AnalysisScope,
+} }) & { "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "clone-scope": {
+	target: FactoryId,
+} }) & { "add-factory"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "remove-scope": {
+	target: FactoryId,
+} }) & { "add-factory"?: never; "clone-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "reorder-scope": {
+	target: FactoryId,
 	position: number,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "set-context"?: never; "set-name"?: never } |
+} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "set-context"?: never; "set-name"?: never } |
 /**  把项目绑定到某个游戏上下文（缓存 id）；`None` 表示用当前激活上下文。 */
 ({ "set-context": {
 	context: string | null,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-name"?: never };
+} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-name"?: never };
 
 export type ProjectContent<T> = ProjectContent_Serialize<T> | ProjectContent_Deserialize<T>;
 
@@ -4153,7 +4171,7 @@ export type ProjectContent_Deserialize<T> = {
 	planning: PlanningPreferences_Deserialize,
 	/**  该项目使用的游戏上下文（缓存 id）。`None` = 使用应用当前激活的上下文。 */
 	context_id?: string | null,
-	/**  Ordinary and multi-location tables share the user's ordering. */
+	/**  Factory order is the document order. */
 	scopes: T[],
 	/**  Display-only extensions. Addresses are local to this file's project. */
 	row_annotations?: SavedRowAnnotation[],
@@ -4167,7 +4185,7 @@ export type ProjectContent_Serialize<T> = {
 	planning: PlanningPreferences_Serialize,
 	/**  该项目使用的游戏上下文（缓存 id）。`None` = 使用应用当前激活的上下文。 */
 	context_id: string | null,
-	/**  Ordinary and multi-location tables share the user's ordering. */
+	/**  Factory order is the document order. */
 	scopes: T[],
 	/**  Display-only extensions. Addresses are local to this file's project. */
 	row_annotations?: SavedRowAnnotation[],
@@ -4227,7 +4245,7 @@ export type ProjectSettings_Deserialize = {
 	mining_productivity?: number | null,
 	all_accessible?: boolean,
 	quality_limit?: string | null,
-	/**  项目默认主品质，可在工厂或宇宙工厂单独指定。 */
+	/**  项目默认主品质，可在工厂单独指定。 */
 	major_quality?: string,
 	solver?: LpSolver,
 };
@@ -4263,7 +4281,7 @@ export type ProjectSettings_Serialize = {
 	mining_productivity: number | null,
 	all_accessible: boolean,
 	quality_limit: string | null,
-	/**  项目默认主品质，可在工厂或宇宙工厂单独指定。 */
+	/**  项目默认主品质，可在工厂单独指定。 */
 	major_quality: string,
 	solver: LpSolver,
 };
@@ -4664,42 +4682,16 @@ export type ResourceId = {
 	revision: number,
 };
 
-/**
- *  A nonzero transfer at one site. A movement between channels of the
- *  same resource does not change its total.
- *  Amounts use the native per-second balance units, independent of the
- *  scaling chosen for LP columns. Cooling can additionally release heat.
- */
-export type ResourceTransfer = ResourceTransfer_Serialize | ResourceTransfer_Deserialize;
-
-/**
- *  A nonzero transfer at one site. A movement between channels of the
- *  same resource does not change its total.
- *  Amounts use the native per-second balance units, independent of the
- *  scaling chosen for LP columns. Cooling can additionally release heat.
- */
-export type ResourceTransfer_Deserialize = {
-	location?: Location_Deserialize | null,
-} & BalanceTransfer_Deserialize<DualVar>;
-
-/**
- *  A nonzero transfer at one site. A movement between channels of the
- *  same resource does not change its total.
- *  Amounts use the native per-second balance units, independent of the
- *  scaling chosen for LP columns. Cooling can additionally release heat.
- */
-export type ResourceTransfer_Serialize = {
-	location: Location_Serialize | null,
-} & BalanceTransfer_Serialize<DualVar>;
-
 export type Resource_Deserialize = {
 	location?: Location_Deserialize | null,
 	flow: DualVar,
+	dimensions?: Dimensions,
 };
 
 export type Resource_Serialize = {
 	location: Location_Serialize | null,
 	flow: DualVar,
+	dimensions?: Dimensions,
 };
 
 /**  No default. An unknown or numerical effect cannot be downgraded to a note. */
@@ -4727,13 +4719,13 @@ export type RuntimeCommand = RuntimeCommand_Serialize | RuntimeCommand_Deseriali
 /**  提交后仍需宿主执行的操作。品质和设备修复已在本次编辑中完成。 */
 export type RuntimeCommand_Deserialize = ({ recompute: {
 	project: ProjectId,
-	target: AnalysisScope,
+	target: FactoryId,
 } }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never } | ({ "auto-plan": {
 	project: ProjectId,
-	target: AnalysisScope,
+	target: FactoryId,
 } }) & { "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ cleanup: {
 	project: ProjectId,
-	target: AnalysisScope,
+	target: FactoryId,
 	action: CleanupAction,
 } }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; persist?: never; recompute?: never } | ({ persist: {
 	project: ProjectId,
@@ -4774,13 +4766,13 @@ export type RuntimeCommand_Deserialize = ({ recompute: {
 /**  提交后仍需宿主执行的操作。品质和设备修复已在本次编辑中完成。 */
 export type RuntimeCommand_Serialize = ({ recompute: {
 	project: ProjectId,
-	target: AnalysisScope,
+	target: FactoryId,
 } }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never } | ({ "auto-plan": {
 	project: ProjectId,
-	target: AnalysisScope,
+	target: FactoryId,
 } }) & { "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ cleanup: {
 	project: ProjectId,
-	target: AnalysisScope,
+	target: FactoryId,
 	action: CleanupAction,
 } }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; persist?: never; recompute?: never } | ({ persist: {
 	project: ProjectId,
@@ -4837,64 +4829,66 @@ export type SavedRowAnnotation = {
 	links: (AnnotationRow | null)[],
 };
 
-/**  直接寻址作用域内的组件。允许的环境与位置由目标作用域确定。 */
+/**  直接寻址工厂内的组件。 */
 export type ScopeAction = ScopeAction_Serialize | ScopeAction_Deserialize;
 
-/**  直接寻址作用域内的组件。允许的环境与位置由目标作用域确定。 */
-export type ScopeAction_Deserialize = ({ context: FactoryContextAction_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-mechanic-location": {
+/**  直接寻址工厂内的组件。 */
+export type ScopeAction_Deserialize = ({ context: FactoryContextAction_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-discover-sites": boolean }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-mechanic-location": {
 	mechanic: MechanicId,
-	location: Location_Deserialize,
-} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ target: TargetAction_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never } | ({ "target-expression": TargetExpressionAction_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "external-input": ExternalInputAction_Deserialize }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
+	/**  null restores the factory environment for local work. */
+	location: Location_Deserialize | null,
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ target: TargetAction_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never } | ({ "target-expression": TargetExpressionAction_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "external-input": ExternalInputAction_Deserialize }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
 /**  一次性复制仍在继承的可见值。已有本地值保持不变。 */
 ({ "localize-settings": {
 	fields: SettingKey[],
-} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
 /**  放弃本地值（包括显式 null 和空列表），重新跟随项目。 */
 ({ "inherit-settings": {
 	fields: SettingKey[],
-} }) & { "add-mechanic"?: never; "external-input"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-budgets": BudgetEdit_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-name": {
+} }) & { "add-mechanic"?: never; "external-input"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-budgets": BudgetEdit_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-name": {
 	name: string,
-} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-source": {
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-source": {
 	strict: boolean,
-} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-sink": {
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-sink": {
 	strict: boolean,
-} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
-/**  新建行并在同一事务中应用初始组件。宇宙工厂必须指定地点。 */
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
+/**  新建行并在同一事务中应用初始组件。省略地点时跟随工厂环境，货运必须指定地面。 */
 ({ "add-mechanic": {
 	location?: Location_Deserialize | null,
 	mechanic: NewMechanic_Deserialize,
-} }) & { "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "mechanic-list": MechanicListAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "replace-mechanic": MechanicReplacement_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ mechanic: {
+} }) & { "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "mechanic-list": MechanicListAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "replace-mechanic": MechanicReplacement_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ mechanic: {
 	mechanic: MechanicId,
 	action: MechanicAction_Deserialize,
-} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; target?: never };
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; target?: never };
 
-/**  直接寻址作用域内的组件。允许的环境与位置由目标作用域确定。 */
-export type ScopeAction_Serialize = ({ context: FactoryContextAction_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-mechanic-location": {
+/**  直接寻址工厂内的组件。 */
+export type ScopeAction_Serialize = ({ context: FactoryContextAction_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-discover-sites": boolean }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-mechanic-location": {
 	mechanic: MechanicId,
-	location: Location_Serialize,
-} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ target: TargetAction_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never } | ({ "target-expression": TargetExpressionAction_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "external-input": ExternalInputAction_Serialize }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
+	/**  null restores the factory environment for local work. */
+	location: Location_Serialize | null,
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ target: TargetAction_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never } | ({ "target-expression": TargetExpressionAction_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "external-input": ExternalInputAction_Serialize }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
 /**  一次性复制仍在继承的可见值。已有本地值保持不变。 */
 ({ "localize-settings": {
 	fields: SettingKey[],
-} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
 /**  放弃本地值（包括显式 null 和空列表），重新跟随项目。 */
 ({ "inherit-settings": {
 	fields: SettingKey[],
-} }) & { "add-mechanic"?: never; "external-input"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-budgets": BudgetEdit_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-name": {
+} }) & { "add-mechanic"?: never; "external-input"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-budgets": BudgetEdit_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-name": {
 	name: string,
-} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-source": {
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-source": {
 	strict: boolean,
-} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-sink": {
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-sink": {
 	strict: boolean,
-} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
-/**  新建行并在同一事务中应用初始组件。宇宙工厂必须指定地点。 */
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
+/**  新建行并在同一事务中应用初始组件。省略地点时跟随工厂环境，货运必须指定地面。 */
 ({ "add-mechanic": {
 	location?: Location_Serialize,
 	mechanic: NewMechanic_Serialize,
-} }) & { "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "mechanic-list": MechanicListAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "replace-mechanic": MechanicReplacement_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ mechanic: {
+} }) & { "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "mechanic-list": MechanicListAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "replace-mechanic": MechanicReplacement_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ mechanic: {
 	mechanic: MechanicId,
 	action: MechanicAction_Serialize,
-} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; target?: never };
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; target?: never };
 
 /**
  *  A human label and an opaque argument for this game's reader. In particular,
@@ -4915,10 +4909,10 @@ export type SelectionEdit_Serialize = { role: "machine"; value: IdWithQuality } 
 /**  同时选择目录中的生产方式及其设备。流量与功率由本次安装的扩展冻结。 */
 { role: "process"; value: ProcessKey_Serialize };
 
-/**  项目和两类工厂共用一套字段操作。集合的增量操作以当前可见值为起点。 */
+/**  项目和工厂共用一套字段操作。集合的增量操作以当前可见值为起点。 */
 export type SettingAction = SettingAction_Serialize | SettingAction_Deserialize;
 
-/**  项目和两类工厂共用一套字段操作。集合的增量操作以当前可见值为起点。 */
+/**  项目和工厂共用一套字段操作。集合的增量操作以当前可见值为起点。 */
 export type SettingAction_Deserialize = ({ "set-value": { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "all_accessible"; value: boolean } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "process_filters"; value: ProcessFilter_Deserialize[] } | { field: "orbital_links"; value: OrbitalLink<Location_Deserialize>[] | null } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Deserialize } }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; planning?: never } |
 /**
  *  添加里程碑（默认解锁；`unlocked=false` 的节点剪枝——自身不可达并
@@ -4950,7 +4944,7 @@ export type SettingAction_Deserialize = ({ "set-value": { field: "major_quality"
 	tech: string,
 } }) & { "add-milestone"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; "set-value"?: never; planning?: never } | ({ planning: PlanningAction_Deserialize }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; "set-value"?: never };
 
-/**  项目和两类工厂共用一套字段操作。集合的增量操作以当前可见值为起点。 */
+/**  项目和工厂共用一套字段操作。集合的增量操作以当前可见值为起点。 */
 export type SettingAction_Serialize = ({ "set-value": { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "all_accessible"; value: boolean } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "process_filters"; value: ProcessFilter_Serialize[] } | { field: "orbital_links"; value: OrbitalLink<Location_Serialize>[] | null } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Serialize } }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; planning?: never } |
 /**
  *  添加里程碑（默认解锁；`unlocked=false` 的节点剪枝——自身不可达并
@@ -5133,6 +5127,7 @@ export type SiteRow<T> = SiteRow_Serialize<T> | SiteRow_Deserialize<T>;
  */
 export type SiteRow_Deserialize<T> = {
 	location?: Location_Deserialize | null,
+	dimensions: Dimensions,
 } & T;
 
 /**
@@ -5141,6 +5136,7 @@ export type SiteRow_Deserialize<T> = {
  */
 export type SiteRow_Serialize<T> = {
 	location?: Location_Serialize,
+	dimensions?: Dimensions,
 } & T;
 
 /**
@@ -5216,7 +5212,7 @@ export type SolveDiagnostics_Deserialize = {
 	 *  resource. FuelDraw apportions these same watts to individual rows
 	 *  for emissions accounting. Do not count those rates a second time.
 	 */
-	transfers?: ResourceTransfer_Deserialize[],
+	transfers?: BalanceTransfer_Deserialize<Resource_Deserialize>[],
 	/**  Actual purchases in this solution. Includes free environment inputs. */
 	supplies?: SupplyUsage_Deserialize[],
 	/**  Explicit disposal or sale columns only. Free slack is not a trade. */
@@ -5251,7 +5247,7 @@ export type SolveDiagnostics_Serialize = {
 	 *  resource. FuelDraw apportions these same watts to individual rows
 	 *  for emissions accounting. Do not count those rates a second time.
 	 */
-	transfers?: ResourceTransfer_Serialize[],
+	transfers?: BalanceTransfer_Serialize<Resource_Serialize>[],
 	/**  Actual purchases in this solution. Includes free environment inputs. */
 	supplies?: SupplyUsage_Serialize[],
 	/**  Explicit disposal or sale columns only. Free slack is not a trade. */
@@ -5276,7 +5272,7 @@ export type SolveErrorEvent_Serialize = SolveError_Serialize;
 export type SolveError_Deserialize = {
 	session: string,
 	project: ProjectId,
-	target: AnalysisScope,
+	target: FactoryId,
 	revision: number,
 	context_generation?: number | null,
 	diagnostic: Diagnostic_Deserialize,
@@ -5285,7 +5281,7 @@ export type SolveError_Deserialize = {
 export type SolveError_Serialize = {
 	session: string,
 	project: ProjectId,
-	target: AnalysisScope,
+	target: FactoryId,
 	revision: number,
 	context_generation?: number,
 	diagnostic: Diagnostic_Serialize,
@@ -5337,7 +5333,7 @@ export type SolveResult_Deserialize = {
 	/**  用于检验过期前端事件的文档版本。 */
 	revision?: number,
 	project: ProjectId,
-	scope: AnalysisScope,
+	scope: FactoryId,
 	status: SolveStatus_Deserialize,
 	/**  复算解与产生它的规划分别记录，二者可能使用不同规模的模型。 */
 	report: SolveDiagnostics_Deserialize,
@@ -5347,7 +5343,7 @@ export type SolveResult_Serialize = {
 	/**  用于检验过期前端事件的文档版本。 */
 	revision: number,
 	project: ProjectId,
-	scope: AnalysisScope,
+	scope: FactoryId,
 	status: SolveStatus_Serialize,
 	/**  复算解与产生它的规划分别记录，二者可能使用不同规模的模型。 */
 	report: SolveDiagnostics_Serialize,
@@ -5732,9 +5728,9 @@ export type UnitExpansion_Deserialize = {
 	 *  None means no physical column. A validation failure also carries
 	 *  a diagnostic. An unfinished selection can still be edited.
 	 */
-	flows?: ([Location_Deserialize | null, DualVar, number | null])[] | null,
+	flows?: ([Resource_Deserialize, number | null])[] | null,
 	/**  Same-site gross input and output, including ports absent from the net column. */
-	returns: ([DualVar, number | null, number | null])[],
+	returns: ([Resource_Deserialize, number | null, number | null])[],
 	error?: string | null,
 	solar_balance?: SolarBalance | null,
 	/**  A saved channel is dormant on this device. Absent on an unrestricted loadout. */
@@ -5747,16 +5743,14 @@ export type UnitExpansion_Serialize = {
 	 *  None means no physical column. A validation failure also carries
 	 *  a diagnostic. An unfinished selection can still be edited.
 	 */
-	flows: ([Location_Serialize | null, DualVar, number | null])[] | null,
+	flows: ([Resource_Serialize, number | null])[] | null,
 	/**  Same-site gross input and output, including ports absent from the net column. */
-	returns?: ([DualVar, number | null, number | null])[],
+	returns?: ([Resource_Serialize, number | null, number | null])[],
 	error?: string,
 	solar_balance?: SolarBalance,
 	/**  A saved channel is dormant on this device. Absent on an unrestricted loadout. */
 	reception?: ModuleReception,
 };
-
-export type UniverseId = number;
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 

@@ -5,14 +5,13 @@ use super::*;
 use crate::{ExpressionTerm, ExternalPrice, NewTarget, flow::Resource, supply};
 use metatorio_core::DualVar;
 use rows::{Amount, Coefficient, Constant, Penalty};
-use std::collections::HashSet;
 
 type Applied = Result<Outcome, RuntimeError>;
 
 pub(in crate::state) struct Tables<'a, 'tx> {
     edit: &'a mut Edit<'tx>,
     project: ProjectId,
-    scope: AnalysisScope,
+    scope: FactoryId,
     owner: Entity,
 }
 
@@ -20,7 +19,7 @@ impl<'tx> Edit<'tx> {
     pub(in crate::state) fn table(
         &mut self,
         project: ProjectId,
-        scope: AnalysisScope,
+        scope: FactoryId,
         section: row::Table,
     ) -> Result<Tables<'_, 'tx>, RuntimeError> {
         let owner = self.world.owner(project, Some(scope))?;
@@ -57,7 +56,27 @@ fn active(w: &World, id: Entity) -> Option<&DualVar> {
     w.get::<Resource>(id).map(|r| &r.flow)
 }
 
+/// Changing the default may bring an ambient and an explicit address together.
+/// Inspect only price and expression keys; ordinary direct orders are additive.
+pub(super) fn check_default(
+    w: &World,
+    owner: Entity,
+    default: Option<&Location>,
+) -> Result<(), RuntimeError> {
+    let key = w.reader::<Resource>();
+    let resource = |e| key(e).expect("stored resource");
+    crate::validate::unique_prices(default, nodes::<ExternalInputId>(w, owner).map(resource))?;
+    for expression in nodes::<TargetExpressionId>(w, owner) {
+        crate::validate::unique_terms(default, nodes::<TargetTermId>(w, expression).map(resource))?;
+    }
+    Ok(())
+}
+
 impl Tables<'_, '_> {
+    fn default_location(&self) -> Option<Location> {
+        part::<crate::FactoryEnvironment>(self.edit.ecs(), self.owner).default_location()
+    }
+
     pub(in crate::state) fn edit_target(mut self, action: TargetAction) -> Applied {
         use TargetAction::*;
         match action {
@@ -308,13 +327,13 @@ impl Tables<'_, '_> {
             return Err(RuntimeError::DuplicateId("目标表达式"));
         }
         validate_finite("目标表达式常数", constant)?;
-        let mut resources = HashSet::with_capacity(terms.len());
+        crate::validate::unique_terms(
+            self.default_location().as_ref(),
+            terms.iter().map(|t| &t.resource),
+        )?;
         let mut keys = Vec::with_capacity(terms.len());
         for term in &terms {
             validate_finite("目标项系数", term.coefficient)?;
-            if !resources.insert(&term.resource) {
-                return Err(RuntimeError::DuplicateExpressionFlow);
-            }
             keys.push(term.id.unwrap_or_default());
         }
         self.edit.expression_ids(&mut id, &mut keys);
@@ -376,9 +395,15 @@ impl Tables<'_, '_> {
     ) -> Result<(), RuntimeError> {
         let w = self.edit.ecs();
         let read = w.reader::<Resource>();
-        if nodes::<TargetTermId>(w, parent)
-            .any(|id| Some(id) != current && read(id).expect("missing term") == flow)
-        {
+        let default = self.default_location();
+        let key = flow.balance_key_at(default.as_ref());
+        if nodes::<TargetTermId>(w, parent).any(|id| {
+            Some(id) != current
+                && read(id)
+                    .expect("missing term")
+                    .balance_key_at(default.as_ref())
+                    == key
+        }) {
             return Err(RuntimeError::DuplicateExpressionFlow);
         }
         Ok(())
@@ -430,10 +455,11 @@ impl Tables<'_, '_> {
         resource: &Resource,
         skip: Option<Entity>,
     ) -> Option<(ExternalInputId, f64)> {
-        let key = resource.supply_key();
+        let default = self.default_location();
+        let key = resource.supply_key_at(default.as_ref());
         let (e, _) = self
             .inputs()
-            .find(|(e, r)| Some(*e) != skip && r.supply_key() == key)?;
+            .find(|(e, r)| Some(*e) != skip && r.supply_key_at(default.as_ref()) == key)?;
         let w = self.edit.ecs();
         Some((*part(w, e), part::<Penalty>(w, e).0))
     }
@@ -451,7 +477,7 @@ impl Tables<'_, '_> {
         if prices.is_empty() {
             return Ok(Outcome::none());
         }
-        let plan = supply::price_edits(self.inputs(), &prices)?;
+        let plan = supply::price_edits(self.inputs(), &prices, self.default_location().as_ref())?;
         let mut changed = false;
         let mut added = Vec::new();
         let mut next = None;

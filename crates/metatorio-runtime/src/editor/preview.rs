@@ -8,15 +8,15 @@ use crate::{
     universe, validate,
 };
 use metatorio_core::{
-    Context, DualVar, GameState, Location,
-    expand::{preview_flows_components, solar_balance_components},
+    Context, GameState, Location, Resource,
+    expand::{preview_at, solar_balance_components},
 };
 use metatorio_data::store::PrototypeStore;
 use std::collections::HashMap;
 
 /// Signed rates with a site on every universe port, including each end
 /// of a shipment. Do not erase a small nonzero physical rate for display.
-pub type MechanicColumn = Vec<(Option<Location>, DualVar, f64)>;
+pub type MechanicColumn = Vec<(Resource, f64)>;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, PartialEq, serde::Serialize)]
@@ -35,7 +35,7 @@ pub struct UnitExpansion {
     pub flows: Option<MechanicColumn>,
     /// Same-site gross input and output, including ports absent from the net column.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub returns: Vec<(DualVar, f64, f64)>,
+    pub returns: Vec<(Resource, f64, f64)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -51,7 +51,8 @@ pub struct PreviewRows<'a> {
     store: &'a PrototypeStore,
     base: &'a GameState,
     costs: &'a OrbitalTransportCosts,
-    games: HashMap<&'a Location, GameState>,
+    home: Option<Location>,
+    games: HashMap<Location, GameState>,
 }
 
 impl<'a> PreviewRows<'a> {
@@ -64,8 +65,14 @@ impl<'a> PreviewRows<'a> {
             store,
             base,
             costs,
+            home: None,
             games: HashMap::new(),
         }
+    }
+
+    pub fn with_home(mut self, home: Option<Location>) -> Self {
+        self.home = home;
+        self
     }
 
     pub fn row(&mut self, row: ReadRow<'a>) -> MechanicPreview {
@@ -78,12 +85,14 @@ impl<'a> PreviewRows<'a> {
     /// A trial has a shorter lifetime than a page. Reuse the resolved
     /// inputs without retaining its site or components in the page cache.
     pub fn template(&self, content: ReadContent<'_>, location: Option<&Location>) -> UnitExpansion {
-        PreviewRows::new(self.store, self.base, self.costs).expand(ReadRow {
-            id: MechanicId(0),
-            enabled: true,
-            location,
-            content,
-        })
+        PreviewRows::new(self.store, self.base, self.costs)
+            .with_home(self.home.clone())
+            .expand(ReadRow {
+                id: MechanicId(0),
+                enabled: true,
+                location,
+                content,
+            })
     }
 
     fn expand(&mut self, row: ReadRow<'a>) -> UnitExpansion {
@@ -100,29 +109,24 @@ impl<'a> PreviewRows<'a> {
                     result.error = Some(e.to_string());
                     return result;
                 }
-                let game = match row.location {
+                let placement = row.location.or(self.home.as_ref());
+                let game = match placement {
                     Some(site) => self
                         .games
-                        .entry(site)
+                        .entry(site.clone())
                         .or_insert_with(|| universe::game_at(self.store, self.base, site)),
                     None => self.base,
                 };
                 let ctx = Context::new(self.store, game);
                 result.solar_balance = solar_balance_components(&ctx, fields);
                 result.reception = fields.restricted_reception(self.store);
-                if let Some(column) = preview_flows_components(fields, &ctx) {
-                    result.flows = Some(
-                        column
-                            .net
-                            .into_iter()
-                            .map(|(flow, rate)| (row.location.cloned(), flow, rate))
-                            .collect(),
-                    );
-                    result.returns = column
-                        .returns
-                        .into_iter()
-                        .map(|(key, [input, output])| (key, input, output))
-                        .collect();
+                match preview_at(fields, &ctx, placement) {
+                    Ok(Some(column)) => {
+                        result.flows = Some(column.net.into_iter().collect());
+                        result.returns = column.returns;
+                    }
+                    Ok(None) => {}
+                    Err(issue) => result.error = Some(issue),
                 }
             }
             ReadContent::Cargo(direction, item, platform) => {
@@ -140,11 +144,7 @@ impl<'a> PreviewRows<'a> {
                         self.costs,
                         None,
                     )?;
-                    Ok::<_, String>(
-                        flow.into_iter()
-                            .map(|(k, v)| (Some(k.location), k.flow, v))
-                            .collect(),
-                    )
+                    Ok::<_, String>(flow.into_iter().collect())
                 };
                 match transport() {
                     Ok(flows) => result.flows = Some(flows),
@@ -153,7 +153,7 @@ impl<'a> PreviewRows<'a> {
             }
         }
         if let Some(flows) = &mut result.flows {
-            if flows.iter().any(|(_, _, rate)| !rate.is_finite())
+            if flows.iter().any(|(_, rate)| !rate.is_finite())
                 || result
                     .returns
                     .iter()
@@ -163,7 +163,7 @@ impl<'a> PreviewRows<'a> {
                 result.flows = None;
                 result.returns.clear();
             } else {
-                flows.retain(|(_, _, rate)| *rate != 0.);
+                flows.retain(|(_, rate)| *rate != 0.);
             }
         }
         result

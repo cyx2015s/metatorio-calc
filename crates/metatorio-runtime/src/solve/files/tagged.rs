@@ -4,10 +4,7 @@
 //! serialized keys. The file scanner and callers with a decoded Value follow
 //! the same path, keeping only a single mechanism's projection at a time.
 use super::{AppDocument, RuntimeError, Value, unknown};
-use crate::{
-    FactoryDocument, MechanicEntry, ProjectDocument, UniverseDocument, UniverseMechanicEntry,
-    document::StoredScope,
-};
+use crate::{FactoryDocument, ProductionEntry, ProjectDocument, analysis::PlanColumn};
 use metatorio_core::process::offshore;
 
 pub(super) fn check(doc: &AppDocument, input: &Value) -> Result<(), RuntimeError> {
@@ -38,21 +35,22 @@ impl Issue {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum Layout {
+    Unified,
+    Relative,
+    Placed,
+}
+#[derive(Clone, Copy)]
 pub(super) enum Node<'a> {
     Document(&'a AppDocument),
     Projects(&'a [ProjectDocument]),
     Project(&'a ProjectDocument),
-    Scopes(&'a [StoredScope]),
-    Scope(&'a StoredScope),
-    Split(&'a [StoredScope]),
-    Factory(&'a FactoryDocument),
-    Universe(&'a UniverseDocument),
-    Entries(&'a [MechanicEntry]),
-    LocatedEntries(&'a [UniverseMechanicEntry]),
-    Entry(&'a MechanicEntry),
-    LocatedEntry(&'a UniverseMechanicEntry),
-    Mechanic(&'a metatorio_core::LocalActivity),
-    Located(&'a metatorio_core::LocatedMechanic),
+    Scopes(&'a [FactoryDocument]),
+    Factories(&'a [FactoryDocument], Layout),
+    Scope(&'a FactoryDocument, Layout),
+    Entries(&'a [ProductionEntry], Layout),
+    Entry(&'a ProductionEntry, Layout),
+    Mechanic(&'a PlanColumn, Layout),
     Fields(&'a Value),
     Ignore,
 }
@@ -116,29 +114,28 @@ impl Node<'_> {
         Ok(match (self, field) {
             (Document(d), Name("projects") | Index(1)) => Projects(&d.projects),
             (Project(p), Name("scopes")) => Scopes(&p.scopes),
-            (Scopes(v), Index(i)) if i < v.len() => Scope(&v[i]),
-            (Scope(StoredScope::Factory(f)), Name("factory")) => Factory(f),
-            (Scope(StoredScope::Universe(u)), Name("universe")) => Universe(u),
-            // Only the split input has a factory prefix and universe suffix.
-            // Resolve the boundary once for the list, never once per row.
-            (Project(p), Name("factories") | Index(5)) => Split(&p.scopes),
+            (Scopes(v), Index(i)) if i < v.len() => Scope(&v[i], Layout::Unified),
+            (Scope(f, _), Name("factory")) => Scope(f, Layout::Relative),
+            (Scope(f, _), Name("universe")) => Scope(f, Layout::Placed),
+            (Project(p), Name("factories") | Index(5)) => Factories(&p.scopes, Layout::Relative),
             (Project(p), Name("universes") | Index(6)) => {
-                let first = p
-                    .scopes
-                    .partition_point(|s| matches!(s, StoredScope::Factory(_)));
-                Split(&p.scopes[first..])
+                let first = p.scopes.partition_point(|s| !s.discover_sites);
+                Factories(&p.scopes[first..], Layout::Placed)
             }
-            (Split(v), Index(i)) if i < v.len() => match &v[i] {
-                StoredScope::Factory(f) => Factory(f),
-                StoredScope::Universe(u) => Universe(u),
-            },
-            (Factory(f), Name("mechanics") | Index(6)) => Entries(&f.mechanics),
-            (Universe(u), Name("mechanics") | Index(2)) => LocatedEntries(&u.mechanics),
+            (Factories(v, l), Index(i)) if i < v.len() => Scope(&v[i], l),
+            (Scope(f, l), Name("mechanics")) => Entries(&f.mechanics, l),
+            (Scope(f, l), Index(i))
+                if i == match l {
+                    Layout::Relative => 6,
+                    Layout::Placed => 2,
+                    Layout::Unified => 7,
+                } =>
+            {
+                Entries(&f.mechanics, l)
+            }
             (Projects(v), Index(i)) if i < v.len() => Project(&v[i]),
-            (Entries(v), Index(i)) if i < v.len() => Entry(&v[i]),
-            (LocatedEntries(v), Index(i)) if i < v.len() => LocatedEntry(&v[i]),
-            (Entry(e), Name("mechanic") | Index(2)) => Mechanic(&e.mechanic),
-            (LocatedEntry(e), Name("mechanic") | Index(2)) => Located(&e.mechanic),
+            (Entries(v, l), Index(i)) if i < v.len() => Entry(&v[i], l),
+            (Entry(e, l), Name("mechanic") | Index(2)) => Mechanic(&e.mechanic, l),
             (Fields(saved), Name(key @ ("launch" | "weight_mode")))
                 if saved.get("type").and_then(Value::as_str) == Some("item-launch") =>
             {
@@ -205,8 +202,14 @@ impl Node<'_> {
 
     pub(super) fn selected(self) -> Result<Option<Value>, Issue> {
         let result = match self {
-            Self::Mechanic(m) => serde_json::to_value(m),
-            Self::Located(m) => serde_json::to_value(m),
+            Self::Mechanic(m, Layout::Unified) => {
+                crate::analysis::saved::serialize(m, serde_json::value::Serializer)
+            }
+            Self::Mechanic(m, Layout::Relative) => serde_json::to_value(m.activity()),
+            Self::Mechanic(PlanColumn::Local { location, activity }, Layout::Placed) => {
+                Ok(serde_json::json!({"type":"local","location":location,"mechanic":activity}))
+            }
+            Self::Mechanic(PlanColumn::Cargo(cargo), Layout::Placed) => serde_json::to_value(cargo),
             _ => return Ok(None),
         };
         result.map(Some).map_err(|e| Issue::Invalid(e.to_string()))

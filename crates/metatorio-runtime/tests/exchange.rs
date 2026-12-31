@@ -40,7 +40,7 @@ fn open(input: FactoryDocument) -> Runtime {
     .unwrap();
     let mut rt = Runtime::from_document(AppDocument {
         projects: vec![ProjectDocument {
-            scopes: vec![input.into()],
+            scopes: vec![input],
             id: P,
             context_id: Some("fixture".into()),
             settings: ProjectSettings {
@@ -108,16 +108,22 @@ fn ports() -> Vec<Port> {
     vec![
         Port {
             row: "feed".into(),
+            location: None,
+            dimensions: Default::default(),
             flow: item("ore"),
             direction: FromFactory,
         },
         Port {
             row: "grid".into(),
+            location: None,
+            dimensions: Default::default(),
             flow: DualVar::electricity(),
             direction: FromFactory,
         },
         Port {
             row: "out".into(),
+            location: None,
+            dimensions: Default::default(),
             flow: item("ingot"),
             direction: ToFactory,
         },
@@ -195,7 +201,7 @@ fn separate_purchase_competes_with_both_operations_and_pays_native_prices() {
     let mut table = factory();
     table.external_inputs.push(ExternalInput {
         id: ExternalInputId(7),
-        flow: item("ingot"),
+        flow: item("ingot").into(),
         penalty: 7.5,
     });
     let report = run(&capture(&table));
@@ -224,6 +230,7 @@ fn boundary_contributes_to_power_net_flows_and_real_supply_but_is_not_a_machine(
     ]
     .into_iter()
     .map(|(measure, factor)| LinearTerm {
+        dimensions: Default::default(),
         location: None,
         measure,
         factor,
@@ -244,6 +251,7 @@ fn boundary_contributes_to_power_net_flows_and_real_supply_but_is_not_a_machine(
             cap(Indicator::ExternalCost, 16.),
             cap(
                 Indicator::Supply(Resource {
+                    dimensions: Default::default(),
                     location: None,
                     flow: item("ore"),
                 }),
@@ -281,12 +289,12 @@ fn cost_cap_includes_activity_costs_and_soft_budget_excess() {
 fn direct_and_expression_targets_use_exact_item_qualities() {
     let mut table = factory();
     table.mechanics[0].enabled = false;
-    table.targets[0].flow = item("ingot");
+    table.targets[0].flow = item("ingot").into();
     let report = run(&capture(&table));
     assert!(report.mechanics.is_empty());
     close(report.cost, 24.5);
     let rare = DualVar::item(IdWithQuality::new("ingot", "rare"));
-    table.targets[0].flow = rare.clone();
+    table.targets[0].flow = rare.clone().into();
     assert!(exchange::solve(&capture(&table), &program(), &ports()).is_err());
     table.targets.clear();
     table.target_expressions = vec![TargetExpression {
@@ -294,7 +302,7 @@ fn direct_and_expression_targets_use_exact_item_qualities() {
         constant: 8.,
         terms: vec![TargetTerm {
             id: TargetTermId(8),
-            flow: rare.clone(),
+            flow: rare.clone().into(),
             coefficient: 2.,
         }],
     }];
@@ -320,8 +328,8 @@ fn generated_watts_can_supply_the_factory_and_do_not_count_as_demand() {
     table.mechanics.clear();
     table
         .external_inputs
-        .retain(|e| e.flow != DualVar::electricity());
-    table.targets[0].flow = DualVar::electricity();
+        .retain(|e| e.flow.flow != DualVar::electricity());
+    table.targets[0].flow = DualVar::electricity().into();
     table.targets[0].amount = 300_000.;
     table.budgets = vec![cap(Indicator::Power, 0.)];
     let mut p = ports();
@@ -349,12 +357,16 @@ fn private_equalities_and_strict_sink_can_block_an_otherwise_free_disposal() {
     table.mechanics.clear();
     let mut p = vec![Port {
         row: "part".into(),
+        location: None,
+        dimensions: Default::default(),
         flow: item("part"),
         direction: ToFactory,
     }];
     assert!(exchange::solve(&capture(&table), &model, &p).is_err());
     p.push(Port {
         row: "waste".into(),
+        location: None,
+        dimensions: Default::default(),
         flow: item("ingot"),
         direction: ToFactory,
     });

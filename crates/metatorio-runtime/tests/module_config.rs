@@ -3,7 +3,6 @@ use metatorio_core::{BeaconConfig, IdWithQuality, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
-    analysis::AnalysisScope,
     settings::fields::{EnumerateBeacons, QualityLimit},
     state::{mechanism::InstalledModules, read::ReadSnapshot},
     *,
@@ -120,7 +119,7 @@ fn edit(row: u64, action: ModuleAction) -> AppMessage {
     } else {
         AppMessage::edit(
             ProjectId(1),
-            UniverseId(4),
+            FactoryId(4),
             ScopeAction::Mechanic {
                 mechanic,
                 action: MechanicAction::Module(action),
@@ -152,10 +151,7 @@ fn plan(index: usize, config: ModuleConfig) -> AppMessage {
 }
 
 fn installed(rt: &Runtime) -> &ModuleConfig {
-    let factory = rt
-        .state()
-        .scope_entity(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
-        .unwrap();
+    let factory = rt.state().scope_entity(ProjectId(1), FactoryId(2)).unwrap();
     let row = rt.state().child_entity(factory, MechanicId(3)).unwrap();
     let world = rt.state().world();
     assert_eq!(world.get::<MechanicKind>(row), Some(&MechanicKind::Recipe));
@@ -249,14 +245,14 @@ fn both_scopes_match_individual_edits_with_one_history_step() {
         assert_eq!(
             first.commands.contains(&RuntimeCommand::Recompute {
                 project: ProjectId(1),
-                target: FactoryId(2).into(),
+                target: FactoryId(2),
             }),
             raised || row == 3
         );
         assert_eq!(
             first.commands.contains(&RuntimeCommand::Recompute {
                 project: ProjectId(1),
-                target: UniverseId(4).into(),
+                target: FactoryId(4),
             }),
             raised || row == 5
         );
@@ -294,10 +290,7 @@ fn both_scopes_match_individual_edits_with_one_history_step() {
 #[test]
 fn two_loadouts_for_one_tower_model_round_trip_on_all_recipients() {
     use ModuleAction::*;
-    for (row, scope) in [
-        (3, AnalysisScope::Factory(FactoryId(2))),
-        (5, AnalysisScope::Universe(UniverseId(4))),
-    ] {
+    for (row, scope) in [(3, FactoryId(2)), (5, FactoryId(4))] {
         let mut rt = runtime();
         let mut groups = config();
         groups.modules.clear();
@@ -380,10 +373,7 @@ fn two_loadouts_for_one_tower_model_round_trip_on_all_recipients() {
 #[test]
 fn tower_picker_matches_commit_for_each_grade_of_a_retained_loadout() {
     use validate::{MechanicOptions, MechanicPicker};
-    for (id, scope) in [
-        (3, AnalysisScope::Factory(FactoryId(2))),
-        (5, AnalysisScope::Universe(UniverseId(4))),
-    ] {
+    for (id, scope) in [(3, FactoryId(2)), (5, FactoryId(4))] {
         let mut rt = runtime();
         rt.dispatch(replace(id, config())).unwrap();
         let options = |at: Option<usize>| {
@@ -754,6 +744,8 @@ fn vanilla_gear_assembler_consumes_the_committed_module_and_beacon_effects() {
         .unwrap()
         .mechanics[0]
         .mechanic
+        .activity_mut()
+        .unwrap()
         .components_mut();
     *row.machine.unwrap() = normal("assembling-machine-2");
     *row.recipe.unwrap() = normal("iron-gear-wheel");

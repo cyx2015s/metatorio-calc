@@ -61,7 +61,7 @@ async function seed(page, count, withHeat = false) {
    {type:'tile-dispose',tile:'lava',item:q('iron-plate')}
   ];
   const mechanics=Array.from({length:count},(_,i)=>({id:i+1,enabled:true,mechanic:structuredClone(variants[i%variants.length])}));
-  const project={id:1,name:'布局验证',context_id:'test',settings:{time_scale:'minutes',milestones:[],recipe_productivity:[],infinite_levels:[],ignore_productivity:false,mining_productivity:0,all_accessible:true,quality_limit:'legendary'},planning:{preserve_existing_mechanics:false,alternative_count:1,machine_preferences:[],enumerate_modules:[],enumerate_beacons:[]},scopes:[{id:{factory:2},name:'65 机制 · 混合品质',settings:{planet:'nauvis',surface:null},targets:[{id:1,flow:{Item:q('iron-plate')},amount:1}],external_inputs:[],target_expressions:[],mechanics,strict_source:true,strict_sink:true}]};
+  const project={id:1,name:'布局验证',context_id:'test',settings:{time_scale:'minutes',milestones:[],recipe_productivity:[],infinite_levels:[],ignore_productivity:false,mining_productivity:0,all_accessible:true,quality_limit:'legendary'},planning:{preserve_existing_mechanics:false,alternative_count:1,machine_preferences:[],enumerate_modules:[],enumerate_beacons:[]},scopes:[{id:2,discover_sites:false,name:'65 机制 · 混合品质',settings:{planet:null,surface:null},targets:[{id:1,flow:{Item:q('iron-plate')},amount:1}],external_inputs:[],target_expressions:[],mechanics,strict_source:true,strict_sink:true}]};
   const doc={projects:[project]};
   const ctx={id:'test',name:'vanilla-2.1',created_at:0,game_version:'2.1.22',mods:[],loaded:true,groups:[],icon_root:null,active:true};
   let callbacks=new Map(),callbackId=1; const calls=[]; window.__layoutCalls=calls; window.__layoutDocument=doc;
@@ -146,7 +146,7 @@ async function seed(page, count, withHeat = false) {
      }
      if(args.event==='solve-result') {
       window.__publishSolve = result=>callbacks.get(args.handler)?.({payload:{session:'browser',...result}});
-      setTimeout(()=>window.__publishSolve({scope:{factory:2},revision:0,project:1,status:{status: 'solved', cost:100,mechanics:mechanics.map((m,i)=>({mechanic:m.id,amount:(i+1)/3,cost:4,fuel_draws:[]})),flows:[]},report:{}}),100);
+      setTimeout(()=>window.__publishSolve({scope:2,revision:0,project:1,status:{status: 'solved', cost:100,mechanics:mechanics.map((m,i)=>({mechanic:m.id,amount:(i+1)/3,cost:4,fuel_draws:[]})),flows:[]},report:{}}),100);
      }
      return callbackId++;
     }
@@ -176,7 +176,7 @@ async function seed(page, count, withHeat = false) {
      const {session,catalog_stamps}=window.__catalogFrame();
      const stamp=new Map(catalog_stamps).get(args.contextId);
      if(!stamp) throw Error('未载入目录 '+args.contextId);
-     return {...index,session,stamp,context_id:args.contextId};
+     return {logistics_sites:[],dimensions:[],...index,session,stamp,context_id:args.contextId};
     }
     if(command==='process_lookup') return args.keys.map(window.__testProcess).filter(Boolean);
     if(command==='process_page') {
@@ -256,8 +256,6 @@ async function seed(page, count, withHeat = false) {
      const {project,scope}=args.request;
      const current=doc.projects.find(p=>p.id===project);
      if(args.rows.length>512)throw Error('unbounded preview');
-     const located='universe' in scope;
-     const factory=scope.factory;
      const owner=window.__layoutEdits.findScope(current,scope);
      if(!owner)throw Error('unknown preview scope');
      const balance=owner.settings?.surface ? {continuous_daylight:true,peak_power:180000,average_power:180000,surplus_per_cycle:0,cycle_seconds:0,recommended_accumulators:0,accumulator_capacity:0} : {continuous_daylight:false,peak_power:60000,average_power:42000,surplus_per_cycle:100,cycle_seconds:420,recommended_accumulators:0.84,accumulator_capacity:5000000};
@@ -265,13 +263,12 @@ async function seed(page, count, withHeat = false) {
       // Match select_page: a moved row invalidates only its own slot.
       const row=owner.mechanics[index];
       if(!row || row.id!==mechanic)return null;
-      if(located)return {id:mechanic,flows:[]};
-      const address={project,factory,mechanic};
+      const address={project,factory:scope,mechanic};
       calls.push({command:'fixture:expand',args:address});
       try {
        const data=await window.__expandRow(address);
        const solar_balance=row.mechanic.type==='solar' ? balance : undefined;
-       return {id:mechanic,flows:data.map(([key,value])=>[null,key,value]),solar_balance};
+       return {id:mechanic,flows:data.map(([flow,value])=>[{location:row.location??owner.default_location??null,flow},value]),solar_balance};
       } catch { return null; }
      }));
     }
@@ -307,7 +304,7 @@ async function checkFluidFuel(browser, url) {
     window.__TAURI_INTERNALS__.invoke = async (command, args={}) => {
       if (command === 'mechanic_options' && args.field === 'fuel') {
         const row = factory.mechanics.find(row => row.id === args.mechanic);
-        if (args.request.scope.factory !== factory.id.factory || !row) throw Error('wrong fuel inlet: ' + JSON.stringify(args));
+        if (args.request.scope !== factory.id || !row) throw Error('wrong fuel inlet: ' + JSON.stringify(args));
         return {kind:'fuel',inlet:'fluid', names:[row.mechanic.type === 'mining' ? 'water' : 'steam']};
       }
       const result = await invoke(command, args);
@@ -639,7 +636,7 @@ async function run() {
       .map(call=>call.args), dragStart);
     assert.equal(moves.length,1,'a group drag commits one guarded edit');
     assert.equal(moves[0].expected?.session,'browser');
-    assert.deepEqual(moves[0].message,{scope:'edit',action:{project:1,target:{factory:2},
+    assert.deepEqual(moves[0].message,{scope:'edit',action:{project:1,target:2,
       action:{'mechanic-list':{'set-order':{mechanics:ids}}}}});
     assert.deepEqual(errors, []);
     await page.close();
@@ -721,19 +718,19 @@ async function run() {
       const original = structuredClone(doc.projects[0]);
       const other = structuredClone(original);
       other.id=10001; other.name='第二项目';
-      other.scopes[0].id={factory:10002};
-      other.scopes.push({...structuredClone(other.scopes[0]),id:{factory:10003}});
+      other.scopes[0].id=10002;
+      other.scopes.push({...structuredClone(other.scopes[0]),id:10003});
       doc.projects.push(other);
       const seen=[];
-      const snapshot=()=>seen.push([runtime.selectedProjectId,runtime.selectedTarget?.factory ?? null]);
+      const snapshot=()=>seen.push([runtime.selectedProjectId,runtime.selectedTarget ?? null]);
       await runtime.refresh(); snapshot(); // refresh preserves the current selection
       await runtime.selectProject(10001); snapshot(); // switching selects its first factory
-      await runtime.selectScope({project:10001,target:{factory:10003}});
+      await runtime.selectScope({project:10001,target:10003});
       await runtime.selectProject(10001); snapshot(); // selecting the same tab keeps its factory
-      await runtime.selectScope({project:10001,target:{factory:10002}}); snapshot();
+      await runtime.selectScope({project:10001,target:10002}); snapshot();
       await runtime.selectProject(null); snapshot();
       await runtime.selectProject(10001);
-      await runtime.selectScope({project:10001,target:{factory:10003}});
+      await runtime.selectScope({project:10001,target:10003});
       doc.projects[1].scopes.pop();
       await runtime.refresh(); snapshot(); // external factory removal falls back
       doc.projects.pop();

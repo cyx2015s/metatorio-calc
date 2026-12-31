@@ -117,7 +117,7 @@
       <header>
         <div>
           <h2 id="milestone-title">科技里程碑</h2>
-          <p>{runtime.settingsOwner.target ? "仅对当前工厂生效。" : `设置对「${project.name}」中继承该项的工厂生效。`}</p>
+          <p>{runtime.settingsOwner.target != null ? "仅对当前工厂生效。" : `设置对「${project.name}」中继承该项的工厂生效。`}</p>
         </div>
         <button class="icon-btn" aria-label="关闭里程碑" onclick={close}>×</button>
       </header>

@@ -41,25 +41,21 @@ use metatorio_core::mechanic::BeaconConfig;
 use metatorio_core::{DualVar, IdWithQuality, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::document::{
-    AppDocument, AutoBeaconPlan, ExternalInput, FlowTarget, PlanningPreferences, ProjectDocument,
-    ProjectSettings,
+    AppDocument, AutoBeaconPlan, PlanningPreferences, ProjectDocument, ProjectSettings,
 };
 use metatorio_runtime::id::{ExternalInputId, FactoryId, ProjectId, TargetId};
 use metatorio_runtime::solve::{Runtime, SolveStatus};
 use metatorio_solver::LpSolver;
 
-use metatorio_runtime::{analysis::AnalysisScope, state::read::ReadScope};
+use metatorio_runtime::state::read::ReadScope;
 
 fn bench_factory(rt: &Runtime) -> ReadScope<'_> {
-    rt.state()
-        .read_scope(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
-        .unwrap()
+    rt.state().read_scope(ProjectId(1), FactoryId(2)).unwrap()
 }
 
 /// A failed search must leave the document and its undo/redo history intact.
-fn assert_infeasible_plan(rt: &mut Runtime, project: ProjectId, target: impl Into<AnalysisScope>) {
+fn assert_infeasible_plan(rt: &mut Runtime, project: ProjectId, target: FactoryId) {
     let before = rt.state().checkpoint();
-    let target = target.into();
     let error = metatorio_runtime::Diagnostic::from(rt.auto_plan(project, target).unwrap_err());
     assert_eq!(
         error.reason,
@@ -92,7 +88,7 @@ fn make_nauvis_project(
     let factory =
         planet_factory::nauvis(&format!("{item_id}-{target_quality}"), [(target, amount)]);
     AppDocument::from_projects(vec![ProjectDocument {
-        scopes: vec![factory.into()],
+        scopes: vec![factory],
         id: ProjectId(1),
         name: "bench".into(),
         context_id: Some("bench".into()),
@@ -284,12 +280,12 @@ fn make_universe_project(
     amount: f64,
     beacons: Vec<AutoBeaconPlan>,
 ) -> AppDocument {
-    use metatorio_core::{LocatedDualVar, Location};
-    use metatorio_runtime::document::{LocatedTarget, UniverseDocument};
-    use metatorio_runtime::id::UniverseId;
+    use metatorio_core::{Location, Resource};
+    use metatorio_runtime::document::{FactoryDocument, FlowTarget};
+    use metatorio_runtime::id::FactoryId;
 
     let project_id = ProjectId(1);
-    let universe_id = UniverseId(10);
+    let universe_id = FactoryId(10);
 
     let mut settings = ProjectSettings::default();
     settings.all_accessible = true;
@@ -320,24 +316,26 @@ fn make_universe_project(
         Location::planet("aquilo"),
         Location::space(),
     ] {
-        external_inputs.push(metatorio_runtime::document::LocatedExternalInput {
+        external_inputs.push(metatorio_runtime::document::ExternalInput {
             id: ExternalInputId(next_ext),
-            flow: LocatedDualVar::new(loc, DualVar::electricity()),
+            flow: Resource::new(loc, DualVar::electricity()),
             penalty: 1e-6,
         });
         next_ext += 1;
     }
 
-    let universe = UniverseDocument {
+    let universe = FactoryDocument {
+        discover_sites: true,
+        settings: Default::default(),
         id: universe_id,
         overrides: Default::default(),
         inspection_settings: Default::default(),
         name: format!("universe-{item_id}-{target_quality}"),
         external_inputs,
         mechanics: Default::default(),
-        targets: vec![LocatedTarget {
+        targets: vec![FlowTarget {
             id: TargetId(1),
-            flow: LocatedDualVar::new(
+            flow: Resource::new(
                 target_location,
                 DualVar::item(IdWithQuality::new(item_id, target_quality)),
             ),
@@ -352,7 +350,7 @@ fn make_universe_project(
     AppDocument {
         origin: Default::default(),
         projects: vec![ProjectDocument {
-            scopes: vec![universe.into()],
+            scopes: vec![universe],
             row_annotations: Default::default(),
             inspection_settings: Default::default(),
             id: project_id,
@@ -371,7 +369,7 @@ fn measure_universe(
     mode: PlanMode,
 ) -> (f64, f64) {
     let project = &doc.projects[0];
-    let universe = project.universes().next().unwrap();
+    let universe = project.factories().next().unwrap();
     let mut rt = Runtime::from_document(doc.clone()).unwrap();
     mode.install(&mut rt);
     rt.install_context(project.context_id.clone().unwrap(), store.clone())
@@ -386,15 +384,17 @@ fn measure_universe(
         panic!("[{label}] writeback failed: {:?}", result.status);
     };
     assert!(cost.is_finite(), "[{label}] invalid cost: {cost}");
+    let default = universe.settings.environment().default_location();
     for target in &universe.targets {
+        let key = target.flow.at_default(default.as_ref());
         let actual = flows
             .iter()
-            .find(|f| f.resource.is_balance(&target.flow))
+            .find(|f| f.resource == key)
             .map_or(0.0, |f| f.amount);
         assert!(
             actual.is_finite() && actual + 1e-7 >= target.amount,
             "[{label}] {:?}: got {actual}, expected at least {}",
-            target.flow,
+            key,
             target.amount
         );
     }
@@ -510,20 +510,25 @@ fn stress_universe_file() {
         let [project] = doc.projects.as_mut_slice() else {
             panic!("expected one project")
         };
-        let [metatorio_runtime::StoredScope::Universe(universe)] = project.scopes.as_slice() else {
+        let [universe] = project.scopes.as_slice() else {
             panic!("expected one universe")
         };
         let id = project.id;
         let uid = universe.id;
+        let default = universe.settings.environment().default_location();
+        let inputs = universe
+            .external_inputs
+            .iter()
+            .map(|row| row.flow.balance_key_at(default.as_ref()))
+            .collect::<std::collections::HashSet<_>>();
         let mut expected = std::collections::HashMap::new();
         for target in &universe.targets {
             if target.flow.flow.is::<port::VirtualScience>()
-                && !universe
-                    .external_inputs
-                    .iter()
-                    .any(|source| source.flow == target.flow)
+                && !inputs.contains(&target.flow.balance_key_at(default.as_ref()))
             {
-                *expected.entry(target.flow.clone()).or_insert(0.0) += target.amount;
+                *expected
+                    .entry(target.flow.at_default(default.as_ref()))
+                    .or_insert(0.0) += target.amount;
             }
         }
         let context = project.context_id.clone().expect("missing context");
@@ -540,7 +545,7 @@ fn stress_universe_file() {
             .unwrap()
             .store;
         rt.install_context(context, store).unwrap();
-        let target = metatorio_runtime::analysis::AnalysisScope::Universe(uid);
+        let target = uid;
         let effective = *rt
             .state()
             .read_scope(id, target)
@@ -575,7 +580,7 @@ fn stress_universe_file() {
         for (target, amount) in expected {
             let actual = flows
                 .iter()
-                .find(|f| f.resource.is_balance(&target))
+                .find(|f| f.resource == target)
                 .map_or(0.0, |f| f.amount);
             eprintln!("{target:?} expected={amount} actual={actual}");
             assert!((actual - amount).abs() <= 1e-7 * amount.abs().max(1.0));

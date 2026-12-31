@@ -8,6 +8,8 @@
 </script>
 {#if location.kind==='planet'}
   <Icon type="planet" name={location.name} {size} {title} />
+{:else if location.kind === "custom"}
+  <span {title} aria-label={title}>◇</span>
 {:else}
   <Icon type="item" name="space-platform-starter-pack" {size} {title} />
 {/if}

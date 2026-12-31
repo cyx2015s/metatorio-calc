@@ -1,10 +1,11 @@
 #![cfg(feature = "highs")]
 
+use metatorio_core::Resource;
 use metatorio_core::{Accessible, Location};
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::FactoryId;
 use metatorio_runtime::{
-    ProjectId, SolveStatus, UniverseId,
-    analysis::AnalysisScope,
+    ProjectId, SolveStatus,
     message::{AppMessage, SettingAction},
     settings::fields,
     solve::Runtime,
@@ -24,7 +25,7 @@ fn setup(
     local_production: bool,
     space_input: bool,
     location: Location,
-) -> (Runtime, ProjectId, UniverseId) {
+) -> (Runtime, ProjectId, FactoryId) {
     let store = PrototypeStore::load(&json!({
         "planet":{"nauvis":{},"fulgora":{}},
         "quality":{"normal":{"level":0}},
@@ -67,15 +68,17 @@ fn setup(
     }
     let u = send(
         &mut runtime,
-        json!({"scope":"project","action":{"project":p,"action":{"add-universe":{"name":"test"}}}}),
+        json!({"scope":"project","action":{"project":p,"action":{"add-factory":{"name":"test"}}}}),
     )
     .created
-    .single_universe()
+    .single_factory()
     .unwrap();
-    use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar};
+    runtime
+        .dispatch(AppMessage::edit(p, u, ScopeAction::SetDiscoverSites(true)))
+        .unwrap();
+    use metatorio_core::{DualVar, IdWithQuality};
     use metatorio_runtime::{ExternalInputAction, ScopeAction, TargetAction};
-    let plate =
-        |site| LocatedDualVar::new(site, DualVar::item(IdWithQuality::new("plate", "normal")));
+    let plate = |site| Resource::new(site, DualVar::item(IdWithQuality::new("plate", "normal")));
     if space_input {
         runtime
             .dispatch(AppMessage::edit(
@@ -105,11 +108,7 @@ fn locked_planet_gets_neither_local_production_nor_orbital_delivery() {
             "expected missing supply on locked planet, got {error:?}"
         );
         assert!(
-            runtime
-                .state()
-                .read_scope(p, AnalysisScope::Universe(u))
-                .unwrap()
-                .is_empty(),
+            runtime.state().read_scope(p, u).unwrap().is_empty(),
             "failed plan must not write back"
         );
     }
@@ -131,10 +130,7 @@ fn unlock_effect_and_all_accessible_allow_the_planet() {
         );
         let result = runtime.auto_plan(p, u).unwrap();
         assert!(matches!(result.status, SolveStatus::Solved { .. }));
-        let universe = runtime
-            .state()
-            .read_scope(p, AnalysisScope::Universe(u))
-            .unwrap();
+        let universe = runtime.state().read_scope(p, u).unwrap();
         assert!(universe.rows().any(|row| match row.content {
             ReadContent::Local(_) if local => row.location == Some(&Location::planet("fulgora")),
             ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, _, _) => !local,

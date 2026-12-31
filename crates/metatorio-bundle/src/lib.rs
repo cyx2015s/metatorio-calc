@@ -15,7 +15,7 @@ pub use catalog::{CATALOG, bundled_catalog};
 #[cfg(feature = "factorio")]
 mod factorio;
 #[cfg(feature = "factorio")]
-pub use factorio::LUA_PROCESSES;
+pub use factorio::{LUA_PROCESSES, with_processes};
 
 /// Register local providers before selecting any of them. Every product
 /// entry point uses the same installer, with or without a workspace.

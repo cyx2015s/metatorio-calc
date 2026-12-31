@@ -3,7 +3,7 @@
 //! values for the last-key update, so the incoming map is shared by Arc.
 use metatorio_runtime::{
     AppDocument, AppMessage, FactoryDocument, FactoryId, ProjectDocument, ProjectId, RuntimeState,
-    ScopeAction, SettingAction, SettingKey, UniverseDocument, UniverseId,
+    ScopeAction, SettingAction, SettingKey,
     settings::{SettingField, fields},
 };
 use std::{collections::BTreeMap, time::Instant};
@@ -29,7 +29,7 @@ fn pair(state: &mut RuntimeState, messages: [AppMessage; 2]) -> f64 {
 // Installation and file replay are outside the timed sections.
 fn quality_read_cost(state: &RuntimeState) -> (f64, f64) {
     use metatorio_data::store::PrototypeStore;
-    use metatorio_runtime::{Runtime, analysis::AnalysisScope};
+    use metatorio_runtime::Runtime;
     let mut r = Runtime::from_document(state.read_snapshot().export_document()).unwrap();
     r.install_context(
         "probe".into(),
@@ -40,7 +40,7 @@ fn quality_read_cost(state: &RuntimeState) -> (f64, f64) {
     )
     .unwrap();
     r.set_active_context(Some("probe".into()));
-    let target = Some(AnalysisScope::Factory(FactoryId(2)));
+    let target = Some(FactoryId(2));
     let column = || r.effective_quality_limit(P, target).unwrap();
     let full = || {
         let store = r.context_store(P).unwrap();
@@ -77,25 +77,11 @@ fn settings_publication_cost() {
                 id: P,
                 ..Default::default()
             };
-            for index in 0..scopes {
-                if index % 2 == 0 {
-                    p.scopes.push(
-                        FactoryDocument {
-                            id: FactoryId(index + 2),
-                            ..Default::default()
-                        }
-                        .into(),
-                    );
-                } else {
-                    p.scopes.push(
-                        UniverseDocument {
-                            id: UniverseId(index + 2),
-                            ..Default::default()
-                        }
-                        .into(),
-                    );
-                }
-            }
+            p.scopes.extend((0..scopes).map(|index| FactoryDocument {
+                id: FactoryId(index + 2),
+                discover_sites: index % 2 != 0,
+                ..Default::default()
+            }));
             let original: BTreeMap<String, u8> =
                 (0..count).map(|i| (format!("r-{i:05}"), 1)).collect();
             p.settings.reactor_neighbours = original.clone();

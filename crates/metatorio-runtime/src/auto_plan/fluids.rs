@@ -2,15 +2,14 @@
 //! The only extra temperature keys introduced here belong to the local plant.
 use super::{existing::Indexed, *};
 use metatorio_core::dual_var::role as port;
-use metatorio_core::{
-    DualVar, FluidHeatMechanic, Fuel, LocatedMechanic, Location, energy::fluid_energy_bounds,
-};
+use metatorio_core::{DualVar, FluidHeatMechanic, Fuel, Location, energy::fluid_energy_bounds};
 use metatorio_data::types::FluidEnergySource;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 mod boilers;
 mod grades;
+pub(crate) use grades::RemoteGrades;
 mod inlet_limits;
 mod inlets;
 mod notices;
@@ -21,6 +20,7 @@ type Grades = BTreeMap<String, BTreeSet<Temperature>>;
 
 #[derive(Default)]
 pub(crate) struct LocalInputs<'a> {
+    pub(crate) placement: Option<Location>,
     grades: Grades,
     // A range names useful endpoints for controllable devices but cannot
     // itself attest that either endpoint is supplied.
@@ -114,27 +114,10 @@ impl<'a> LocalInputs<'a> {
         }
     }
 
-    pub(crate) fn factory(
+    pub(crate) fn at(
         store: &'a PrototypeStore,
-        f: &'a crate::FactoryFrame,
-        preserve: bool,
-    ) -> Self {
-        let entries = if preserve {
-            f.mechanics.as_slice()
-        } else {
-            &[]
-        };
-        Self::preserved(
-            store,
-            f.balance_keys(),
-            entries.iter().map(|m| (m.enabled, &m.mechanic)),
-        )
-    }
-
-    pub(crate) fn universe(
-        store: &'a PrototypeStore,
-        u: &'a crate::UniverseFrame,
-        here: &Location,
+        u: &'a crate::FactoryFrame,
+        here: Option<&Location>,
         preserve: bool,
     ) -> Self {
         let entries = if preserve {
@@ -142,18 +125,18 @@ impl<'a> LocalInputs<'a> {
         } else {
             &[]
         };
-        Self::preserved(
+        let mut inputs = Self::preserved(
             store,
             u.balance_keys()
-                .filter(|e| &e.location == here)
+                .filter(|e| e.location.as_ref() == here && e.dimensions.is_empty())
                 .map(|e| &e.flow),
-            entries.iter().filter_map(|m| match &m.mechanic {
-                LocatedMechanic::Local(local) if &local.location == here => {
-                    Some((m.enabled, &local.mechanic))
-                }
-                _ => None,
+            entries.iter().filter_map(|m| {
+                let a = m.mechanic.activity()?;
+                (m.mechanic.location() == here).then_some((m.enabled, a))
             }),
-        )
+        );
+        inputs.placement = here.cloned();
+        inputs
     }
 
     /// A local supply or signed target can be hotter or colder than any catalog

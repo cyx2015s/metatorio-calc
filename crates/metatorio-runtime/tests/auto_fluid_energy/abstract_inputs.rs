@@ -82,10 +82,7 @@ fn scoped_candidate_notices_match_planning_without_blaming_the_current_solution(
         budget: 8,
         tolerance: 1e-6,
     };
-    for (scope, slot, expected) in [
-        (AnalysisScope::Factory(F), 1, f),
-        (AnalysisScope::Universe(U), 2, u),
-    ] {
+    for (scope, slot, expected) in [(F, 1, f), (U, 2, u)] {
         assert_eq!(expected.len(), 2, "{expected:?}");
         assert!(expected[0].contains("抽象外供"));
         assert!(expected[1].contains(&format!("插件塔方案 {slot} 未参与规划")));
@@ -146,7 +143,7 @@ fn exchangeable_external_energy_and_manual_legacy_mechanics_stay_available() {
     let (ground, remote) = crate::planner::paired(&mut q);
     ground.mechanics.push(factory.factory_entry(0).unwrap());
     remote.mechanics = (0..universe.len())
-        .map(|i| universe.universe_entry(i).unwrap())
+        .map(|i| universe.factory_entry(i).unwrap())
         .collect();
     let mut manual = install(&data(), q);
     let SolveStatus::Solved { cost, .. } = manual.solve(P, F).unwrap().status else {
@@ -181,7 +178,7 @@ fn a_rating_temperature_is_not_an_input_limit_and_a_missing_rate_is_reported() {
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let points: Vec<_> = candidates
         .iter()
-        .filter_map(|m| match m.references().fuel {
+        .filter_map(|m| match m.local().unwrap().references().fuel {
             Some(Fuel::Fluid { fluid, temperature }) if fluid == "steam" => *temperature,
             _ => None,
         })

@@ -12,8 +12,9 @@ export function activeMechanics(entries: readonly MechanicEntry[], loads: Mechan
   const rows: ActiveMechanic[] = [];
   for (const entry of entries) {
     if (!entry.enabled) continue;
-    const amount = loads.get(entry.id)?.amount;
-    if (amount != null && Number.isFinite(amount) && amount > 0) rows.push({...entry, amount});
+    const solution = loads.get(entry.id);
+    const amount = solution?.amount;
+    if (amount != null && Number.isFinite(amount) && amount > 0) rows.push({...entry, ...(solution?.location && {location: solution.location}), amount});
   }
   return rows;
 }
@@ -158,14 +159,12 @@ export function aggregateBomBucket(entries: readonly ActiveMechanic[], preview: 
 }
 
 export function groupEntriesByLocation(entries: readonly ActiveMechanic[]) {
-  const groups = new Map<string, {key: string; location: Location; entries: ActiveMechanic[]}>();
+  const groups = new Map<string, {key: string; location?: Location; entries: ActiveMechanic[]}>();
   for (const entry of entries) {
-    if (!entry.location) continue;
     const key = locationKey(entry.location);
     const group = groups.get(key);
     if (group) group.entries.push(entry);
     else groups.set(key, {key, location: entry.location, entries: [entry]});
   }
-  return [...groups.values()].sort((a,b) => a.location.kind === b.location.kind
-    ? a.key.localeCompare(b.key) : a.location.kind === 'planet' ? -1 : 1);
+  return [...groups.values()].sort((a, b) => a.key.localeCompare(b.key));
 }

@@ -1,7 +1,7 @@
 //! Real SE regression with archived prices and a pinned set of invalid
 //! configurations. Input files never become save destinations.
 use metatorio_data::dump;
-use metatorio_runtime::{analysis::AnalysisScope, *};
+use metatorio_runtime::*;
 use std::{fs, path::PathBuf, time::Instant};
 
 #[test]
@@ -43,7 +43,7 @@ fn disable_only_the_known_fixed_recipe_conflicts() {
                 .to_string()
                 .contains("固定使用配方")
         );
-        let target = AnalysisScope::Factory(f);
+        let target = f;
         let time = Instant::now();
         let review = runtime
             .machine_review_snapshot(p, target)

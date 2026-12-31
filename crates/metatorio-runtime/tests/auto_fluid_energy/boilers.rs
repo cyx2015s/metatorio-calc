@@ -1,5 +1,10 @@
 use super::*;
 use metatorio_core::BoilerMechanic;
+use metatorio_core::Resource;
+use metatorio_runtime::ExternalInput;
+use metatorio_runtime::FlowTarget;
+use metatorio_runtime::ProductionEntry;
+use metatorio_runtime::analysis::PlanColumn;
 
 fn boiler(id: &str, name: &str, input: Option<i32>, output: Option<i32>) -> LocalActivity {
     LocalActivity::boiler(BoilerMechanic {
@@ -68,7 +73,7 @@ fn inside_heaters_use_local_points_and_respect_the_working_window() {
     let cs = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let mut boilers = cs
         .iter()
-        .map(LocalActivity::components)
+        .filter_map(|m| m.local())
         .filter(|m| m.kind == MechanicKind::Boiler);
     assert!(
         boilers
@@ -99,6 +104,7 @@ fn a_direct_heating_step_is_not_a_sequence_when_the_intermediate_flow_is_budgete
             unit: "/s".into(),
             assumptions: vec![],
             terms: vec![LinearTerm {
+                dimensions: Default::default(),
                 location,
                 measure: Measure::NetInput(fluid("water", 100)),
                 factor: 1.,
@@ -189,7 +195,7 @@ fn invalid_separate_outlet_is_still_reported() {
     let mut d = fixture();
     d["boiler"]["unit"]["target_temperature"] = json!(500.5);
     let rt = make_runtime(&d, fluid("water", 15), &[(fluid("water", 15), 1.)]);
-    for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+    for scope in [F, U] {
         let notes = rt
             .analysis_snapshot(P, scope)
             .unwrap()
@@ -213,11 +219,15 @@ fn the_default_separate_inlet_has_one_identity_even_if_it_is_also_a_balance() {
     let cs = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert_eq!(
         cs.iter()
-            .filter(|m| **m == boiler("unit", "water", None, None))
+            .filter(|m| m.activity() == Some(&boiler("unit", "water", None, None)))
             .count(),
         1
     );
-    assert!(!cs.contains(&boiler("unit", "water", Some(15), None)));
+    assert!(
+        !cs.iter()
+            .filter_map(|m| m.activity())
+            .any(|m| m == &boiler("unit", "water", Some(15), None))
+    );
 }
 
 #[test]
@@ -273,38 +283,35 @@ fn real_py_hot_water_and_custom_salt_grade_reach_the_same_cost_after_writeback()
                 item: "coal".into(),
             });
             let (local, universe) = crate::planner::paired(&mut p);
-            local.mechanics.push(MechanicEntry {
+            local.mechanics.push(ProductionEntry {
                 id: MechanicId(50),
-                mechanic: converter.clone(),
+                mechanic: converter.clone().into(),
                 ..Default::default()
             });
-            universe.mechanics.push(UniverseMechanicEntry {
+            universe.mechanics.push(ProductionEntry {
                 id: MechanicId(51),
-                mechanic: LocatedMechanic::Local(metatorio_core::LocalLocatedMechanic {
-                    location: here.clone(),
-                    mechanic: converter,
-                }),
+                mechanic: PlanColumn::placed(converter, Some(here.clone())),
                 ..Default::default()
             });
             local.external_inputs.push(ExternalInput {
                 id: ExternalInputId(31),
-                flow: fuel.clone(),
+                flow: fuel.clone().into(),
                 penalty: 1.,
             });
-            universe.external_inputs.push(LocatedExternalInput {
+            universe.external_inputs.push(ExternalInput {
                 id: ExternalInputId(41),
-                flow: LocatedDualVar::new(here.clone(), fuel),
+                flow: Resource::new(here.clone(), fuel),
                 penalty: 1.,
             });
             let amount = 3.70125 / 4.;
             local.targets.push(FlowTarget {
                 id: TargetId(11),
-                flow: ash.clone(),
+                flow: ash.clone().into(),
                 amount,
             });
-            universe.targets.push(LocatedTarget {
+            universe.targets.push(FlowTarget {
                 id: TargetId(21),
-                flow: LocatedDualVar::new(here, ash),
+                flow: Resource::new(here, ash),
                 amount,
             });
         }

@@ -1,19 +1,19 @@
 //! Live quality floors are a projection, not an automatic edit. Use stores
 //! with independent quality chains to expose lower or formerly unknown names.
+use metatorio_core::Resource;
 use metatorio_core::{
-    BeaconConfig, DualVar, Fuel, IdWithQuality, LocalActivity, LocatedDualVar, LocatedMechanic,
-    Location, ModuleConfig, OrbitalCargoMechanic, RecipeMechanic, SolarMechanic,
+    BeaconConfig, DualVar, Fuel, IdWithQuality, LocalActivity, Location, ModuleConfig,
+    OrbitalCargoMechanic, RecipeMechanic, SolarMechanic,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::SelectionEdit;
-use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
+use metatorio_runtime::analysis::PlanColumn;
+use metatorio_runtime::*;
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(2);
-const FACTORY: Scope = Scope::Factory(F);
-const UNIVERSE: Scope = Scope::Universe(U);
+const U: FactoryId = FactoryId(3);
 
 fn item(name: &str) -> IdWithQuality {
     IdWithQuality::new("part", name)
@@ -27,11 +27,11 @@ fn only(name: &str) -> PrototypeStore {
     .unwrap()
 }
 
-fn document(mut factory: FactoryDocument, mut universe: UniverseDocument) -> AppDocument {
+fn document(mut factory: FactoryDocument, mut universe: FactoryDocument) -> AppDocument {
     factory.id = F;
     universe.id = U;
     let mut p = ProjectDocument {
-        scopes: vec![factory.into(), universe.into()],
+        scopes: vec![factory, universe],
         id: P,
         ..Default::default()
     };
@@ -48,10 +48,7 @@ fn check(state: &RuntimeState, store: &PrototypeStore, expected: [Option<&str>; 
 
     // Import rebuilds all counts, independent of the incremental path.
     let restored = RuntimeState::new(frame.export_document()).unwrap();
-    for (scope, want) in [None, Some(FACTORY), Some(UNIVERSE)]
-        .into_iter()
-        .zip(expected)
-    {
+    for (scope, want) in [None, Some(F), Some(U)].into_iter().zip(expected) {
         let live = state.resolved_inputs(P, scope, store).unwrap();
         assert_eq!(live, frame.resolved_inputs(P, scope, store).unwrap());
         assert_eq!(
@@ -68,11 +65,11 @@ fn check(state: &RuntimeState, store: &PrototypeStore, expected: [Option<&str>; 
     }
 }
 
-fn located(flow: DualVar) -> LocatedDualVar {
-    LocatedDualVar::new(Location::space(), flow)
+fn located(flow: DualVar) -> Resource {
+    Resource::new(Location::space(), flow)
 }
 
-fn transport(id: u64, export: bool, name: &str) -> UniverseMechanicEntry {
+fn transport(id: u64, export: bool, name: &str) -> ProductionEntry {
     let cargo = OrbitalCargoMechanic {
         platform: metatorio_core::Location::space(),
         transport: if export {
@@ -83,17 +80,17 @@ fn transport(id: u64, export: bool, name: &str) -> UniverseMechanicEntry {
         item: item(name),
         location: Location::planet("planet"),
     };
-    UniverseMechanicEntry {
+    ProductionEntry {
         id: MechanicId(id),
         enabled: false,
-        mechanic: LocatedMechanic::Cargo(cargo),
+        mechanic: PlanColumn::Cargo(cargo),
     }
 }
 
 #[test]
 fn configured_roles_and_inactive_terms_respect_each_quality_limit() {
     let mut f = FactoryDocument::default();
-    f.mechanics.push(MechanicEntry {
+    f.mechanics.push(ProductionEntry {
         id: MechanicId(5),
         enabled: false,
         mechanic: LocalActivity::recipe(RecipeMechanic {
@@ -109,11 +106,12 @@ fn configured_roles_and_inactive_terms_respect_each_quality_limit() {
                     share: 1.,
                 }],
             },
-        }),
+        })
+        .into(),
     });
     f.targets.push(FlowTarget {
         id: TargetId(7),
-        flow: DualVar::entity(item("target")),
+        flow: DualVar::entity(item("target")).into(),
         amount: 0.,
     });
     f.target_expressions.push(TargetExpression {
@@ -121,36 +119,37 @@ fn configured_roles_and_inactive_terms_respect_each_quality_limit() {
         constant: 0.,
         terms: vec![TargetTerm {
             id: TargetTermId(9),
-            flow: DualVar::item(item("term")),
+            flow: DualVar::item(item("term")).into(),
             coefficient: 0.,
         }],
     });
     f.external_inputs.push(ExternalInput {
         id: ExternalInputId(10),
-        flow: DualVar::item(item("source")),
+        flow: DualVar::item(item("source")).into(),
         penalty: 0.,
     });
 
-    let mut u = UniverseDocument {
+    let mut u = FactoryDocument {
+        discover_sites: true,
         overrides: serde_json::from_value(json!([{"field":"quality_limit","value":null}])).unwrap(),
         ..Default::default()
     };
     u.mechanics.push(transport(5, true, "export"));
     u.mechanics.push(transport(6, false, "drop"));
-    u.mechanics.push(UniverseMechanicEntry {
+    u.mechanics.push(ProductionEntry {
         id: MechanicId(11),
         enabled: false,
-        mechanic: LocatedMechanic::Local(metatorio_core::LocalLocatedMechanic {
-            location: Location::space(),
-            mechanic: LocalActivity::solar(SolarMechanic {
+        mechanic: PlanColumn::placed(
+            LocalActivity::solar(SolarMechanic {
                 solar_panel: item("panel"),
                 accumulator: item("storage"),
             }),
-        }),
+            Some(Location::space()),
+        ),
     });
-    u.targets.push(LocatedTarget {
+    u.targets.push(FlowTarget {
         id: TargetId(7),
-        flow: located(DualVar::entity(item("located-target"))),
+        flow: located(DualVar::entity(item("located-target"))).into(),
         amount: 0.,
     });
     u.target_expressions.push(TargetExpression {
@@ -158,13 +157,13 @@ fn configured_roles_and_inactive_terms_respect_each_quality_limit() {
         constant: 0.,
         terms: vec![TargetTerm {
             id: TargetTermId(9),
-            flow: located(DualVar::item(item("located-term"))),
+            flow: located(DualVar::item(item("located-term"))).into(),
             coefficient: 0.,
         }],
     });
-    u.external_inputs.push(LocatedExternalInput {
+    u.external_inputs.push(ExternalInput {
         id: ExternalInputId(10),
-        flow: located(DualVar::entity(item("located-source"))),
+        flow: located(DualVar::entity(item("located-source"))).into(),
         penalty: 0.,
     });
 
@@ -206,12 +205,12 @@ fn configured_roles_and_inactive_terms_respect_each_quality_limit() {
 #[test]
 fn orbital_items_and_locations_are_independent_world_components() {
     use metatorio_runtime::state::mechanism::{self, Item, Transport};
-    let mut u = UniverseDocument::default();
+    let mut u = FactoryDocument::default();
     u.mechanics.push(transport(5, true, "rare"));
     u.mechanics.push(transport(6, false, "normal"));
     let mut state = RuntimeState::new(document(FactoryDocument::default(), u)).unwrap();
     let before = state.read_snapshot();
-    let rows = before.scope(P, UNIVERSE).unwrap();
+    let rows = before.scope(P, U).unwrap();
     let export = rows.row_entity(0).unwrap();
     let drop = rows.row_entity(1).unwrap();
     let w = before.world();
@@ -222,7 +221,7 @@ fn orbital_items_and_locations_are_independent_world_components() {
     assert!(state.production(export).is_none());
     assert_eq!(
         mechanism::rows::<Item>(w)
-            .filter(|(p, scope, ..)| (*p, *scope) == (P, UNIVERSE))
+            .filter(|(p, scope, ..)| (*p, *scope) == (P, U))
             .count(),
         2
     );
@@ -231,7 +230,7 @@ fn orbital_items_and_locations_are_independent_world_components() {
     let relocate = |location| {
         command(ScopeAction::SetMechanicLocation {
             mechanic: MechanicId(5),
-            location,
+            location: Some(location),
         })
     };
     assert!(state.dispatch(relocate(Location::space())).is_err());
@@ -280,15 +279,12 @@ fn orbital_items_and_locations_are_independent_world_components() {
         state.read_snapshot().export_document(),
         after.export_document()
     );
-    assert_eq!(
-        state.read_scope(P, UNIVERSE).unwrap().row_entity(0),
-        Some(export)
-    );
+    assert_eq!(state.read_scope(P, U).unwrap().row_entity(0), Some(export));
 }
 
 #[test]
 fn offline_deltas_preserve_duplicate_references_across_bulk_edits_and_history() {
-    let mut u = UniverseDocument::default();
+    let mut u = FactoryDocument::default();
     u.mechanics.push(transport(5, true, "rare"));
     u.mechanics.push(transport(6, false, "rare"));
     let mut state = RuntimeState::new(document(FactoryDocument::default(), u)).unwrap();
@@ -351,7 +347,8 @@ fn each_planning_field_follows_its_own_owner_including_explicit_null() {
                 if own {
                     layer.push(json!({"field":"quality_limit","value":null}));
                 }
-                let u = UniverseDocument {
+                let u = FactoryDocument {
+                    discover_sites: true,
                     overrides: serde_json::from_value(json!(layer)).unwrap(),
                     ..Default::default()
                 };
@@ -376,7 +373,7 @@ fn each_planning_field_follows_its_own_owner_including_explicit_null() {
 fn scoped_flow_edits_match_the_full_quality_scan_through_history() {
     let mut state = RuntimeState::new(document(
         FactoryDocument::default(),
-        UniverseDocument::default(),
+        FactoryDocument::default(),
     ))
     .unwrap();
     let store = only("rare");

@@ -1,6 +1,7 @@
 //! The game command reports the planner's exact choices. Publishing on a
 //! private branch may also retain other rows or reactivate their old IDs.
 use super::{Project, labels};
+use crate::analysis::PlanEntry;
 use crate::{
     Runtime, RuntimeError,
     analysis::{AnalysisSnapshot, PlanColumn},
@@ -14,6 +15,7 @@ use metatorio_games::{Empty, Operation, Proposal, ReportView, Response, Selected
 #[derive(serde::Serialize)]
 pub(super) struct Plan {
     report: AutoPlanReport,
+    #[serde(serialize_with = "crate::analysis::present_rows")]
     mechanics: Vec<PlanColumn>,
     preserve: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -163,12 +165,10 @@ impl Plan {
         // A long user-entered title must not crowd out the change counts.
         view.fact("工厂", scope.name());
         let environment = scope.factory_environment();
-        if let Some(surface) = environment.and_then(|e| e.surface.as_deref()) {
+        if let Some(surface) = environment.surface.as_deref() {
             view.fact("地表", surface);
         }
-        let local_site = environment
-            .and_then(|e| e.planet.as_deref())
-            .unwrap_or("本地");
+        let local_site = environment.planet.as_deref().unwrap_or("本地");
         view.table_first(
             "方案中的生产方式",
             ["地点", "类型", "对象", "配置"],

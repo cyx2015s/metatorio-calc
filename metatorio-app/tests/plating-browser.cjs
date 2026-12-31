@@ -49,13 +49,14 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, ur
     const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
     return runtime.selectedScope?.mechanics;
   });
-  async function checkDelivery(row, amount, location = null) {
+  async function checkDelivery(row, amount, factory) {
+    const location = nauvis;
     const {scope, status, report} = await page.evaluate(async () => {
       const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
       await runtime.recompute();
       return runtime.solve;
     });
-    assert.deepEqual(scope, location ? {universe:3} : {factory:2});
+    assert.equal(scope, factory);
     assert.equal(status.status,'solved');
     const load = status.mechanics.find(m => m.mechanic === row.id);
     assert.equal(load.amount,amount);
@@ -133,7 +134,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, ur
     await button(modal, '关闭').click();
     const [added] = await view();
     assert.deepEqual(added.mechanic,saved.mechanic);
-    await checkDelivery(added,1);
+    assert.equal(added.location,undefined);
+    await checkDelivery(added,1,2);
 
     await button(page,'规划偏好').click();
     const limits = page.getByRole('region',{name:'工作点限制'});
@@ -152,6 +154,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, ur
     await page.keyboard.press('Escape');
 
     await button(page,'轨道与地面').click();
+    await button(page,'新增机制与目标地点').click();
+    const sites = page.getByRole('dialog',{name:'新增机制与目标地点',exact:true});
+    await button(sites,'nauvis').click();
     await open();
     await picker.getByLabel('搜索生产方式').fill('电镀 挂架 64');
     await current(picker).selectOption('4');
@@ -160,9 +165,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, ur
     const [placed] = await view();
     assert.deepEqual(placed.mechanic,saved.mechanic);
     assert.deepEqual(placed.location,nauvis);
-    await checkDelivery(placed,2,nauvis);
+    await checkDelivery(placed,2,3);
     assert.deepEqual(errors,[]);
-    console.log('Plating passed in both scopes with previews, recommendations, undo, planning filters and priced hanger returns.');
+    console.log('Inherited and explicit plating sites passed with previews, recommendations, undo, planning filters and priced hanger returns.');
   } catch (error) {
     console.error(errors, (await page.locator('body').innerText()).slice(-1400));
     throw error;

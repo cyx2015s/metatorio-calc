@@ -3,9 +3,8 @@ use metatorio_runtime::ScopeAction;
 #[cfg(feature = "highs")]
 use metatorio_runtime::{SettingAction, settings::fields};
 use metatorio_runtime::{
-    analysis::AnalysisScope,
     document::AppDocument,
-    id::{FactoryId, ProjectId, UniverseId},
+    id::{FactoryId, ProjectId},
     message::{AppMessage, RuntimeCommand},
     solve::Runtime,
     state::read::ReadScope,
@@ -15,7 +14,7 @@ use serde_json::{Value, json};
 fn universe_rows(runtime: &Runtime) -> ReadScope<'_> {
     runtime
         .state()
-        .read_scope(ProjectId(1), AnalysisScope::Universe(UniverseId(3)))
+        .read_scope(ProjectId(1), FactoryId(3))
         .unwrap()
 }
 fn setup(factory: Value, universe: Value) -> Runtime {
@@ -56,7 +55,7 @@ fn expression_conversion_parity() {
     let universe = json!({"id":3,"strict_source":true,"external_inputs":[{"id":18,"flow":{"location":location(),"flow":narrow},"penalty":0}],"target_expressions":[{"id":19,"constant":1,"terms":[{"id":20,"flow":{"location":location(),"flow":broad},"coefficient":1}]}]});
     let mut r = setup(factory, universe);
     let a = r.solve(ProjectId(1), FactoryId(2)).unwrap();
-    let b = r.solve(ProjectId(1), UniverseId(3)).unwrap();
+    let b = r.solve(ProjectId(1), FactoryId(3)).unwrap();
     println!("EXPRESSION ordinary={:?} universe={:?}", a.status, b.status);
     assert!(matches!(
         a.status,
@@ -71,7 +70,7 @@ fn expression_conversion_parity() {
         metatorio_runtime::SolveStatus::Solved { .. }
     ));
     assert!(matches!(
-        r.auto_plan(ProjectId(1), UniverseId(3)).unwrap().status,
+        r.auto_plan(ProjectId(1), FactoryId(3)).unwrap().status,
         metatorio_runtime::SolveStatus::Solved { .. }
     ));
 }
@@ -86,7 +85,7 @@ fn equivalent_replacement_plan_preserves_original_ids_without_history_noise() {
         false,
     );
     let before = runtime.state().read_snapshot();
-    runtime.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
+    runtime.auto_plan(ProjectId(1), FactoryId(3)).unwrap();
     assert_eq!(
         runtime.state().read_snapshot().export_document(),
         before.export_document()
@@ -106,11 +105,11 @@ fn edit_side_effects_parity() {
         json!({"id":3,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":blank}}]}),
     );
     let action = json!({"select":{"role":"machine","value":{"id":"assembler","quality":"normal"}}});
-    let a=r.dispatch(serde_json::from_value::<AppMessage>(json!({"scope":"edit","action":{"project":1,"target": {"factory": 2},"action":{"mechanic":{"mechanic":10,"action":action}}}})).unwrap()).unwrap();
-    let b=r.dispatch(serde_json::from_value::<AppMessage>(json!({"scope":"edit","action":{"project":1,"target": {"universe": 3},"action":{"mechanic":{"mechanic":20,"action":action}}}})).unwrap()).unwrap();
+    let a=r.dispatch(serde_json::from_value::<AppMessage>(json!({"scope":"edit","action":{"project":1,"target": 2,"action":{"mechanic":{"mechanic":10,"action":action}}}})).unwrap()).unwrap();
+    let b=r.dispatch(serde_json::from_value::<AppMessage>(json!({"scope":"edit","action":{"project":1,"target": 3,"action":{"mechanic":{"mechanic":20,"action":action}}}})).unwrap()).unwrap();
     let project = ProjectId(1);
     let factory = FactoryId(2);
-    let universe = UniverseId(3);
+    let universe = FactoryId(3);
     let persist = RuntimeCommand::Persist {
         project,
         path: None,
@@ -121,7 +120,7 @@ fn edit_side_effects_parity() {
             persist.clone(),
             RuntimeCommand::Recompute {
                 project,
-                target: factory.into()
+                target: factory
             }
         ]
     );
@@ -135,10 +134,7 @@ fn edit_side_effects_parity() {
             }
         ]
     );
-    let ordinary = r
-        .state()
-        .read_scope(project, AnalysisScope::Factory(factory))
-        .unwrap();
+    let ordinary = r.state().read_scope(project, factory).unwrap();
     for scope in [ordinary, universe_rows(&r)] {
         let row = scope.row(0).local().unwrap();
         assert_eq!(row.machine.unwrap().id, "assembler");
@@ -154,14 +150,14 @@ fn auto_plan_commit_parity() {
     // qualities remain eligible and the draft keeps its own identity.
     let mut blocked = setup(json!({"id":2}), universe.clone());
     let original = blocked.state().read_snapshot();
-    assert!(blocked.auto_plan(ProjectId(1), UniverseId(3)).is_err());
+    assert!(blocked.auto_plan(ProjectId(1), FactoryId(3)).is_err());
     assert!(original.is_current(blocked.state()));
     let mut other = universe;
     other["mechanics"][0]["mechanic"]["mechanic"]["machine"]["quality"] = json!("rare");
     let mut r = setup(json!({"id":2}), other);
     let rev = r.state().revision();
     let before = r.state().history_status();
-    let result = r.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
+    let result = r.auto_plan(ProjectId(1), FactoryId(3)).unwrap();
     let after = r.state().read_snapshot();
     let u = universe_rows(&r);
     let original_disabled = u.rows().any(|row| row.id.0 == 20 && !row.enabled);
@@ -184,7 +180,7 @@ fn auto_plan_commit_parity() {
     assert!(u.strict_source());
     assert!(original_disabled);
     let rev = r.state().revision();
-    r.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
+    r.auto_plan(ProjectId(1), FactoryId(3)).unwrap();
     assert_eq!(r.state().revision(), rev);
     assert!(after.is_current(r.state()));
     assert_eq!(
@@ -199,10 +195,7 @@ fn auto_plan_commit_parity() {
             .unwrap(),
         )
         .unwrap();
-    assert_eq!(
-        undone.history.focus.unwrap().target,
-        Some(UniverseId(3).into())
-    );
+    assert_eq!(undone.history.focus.unwrap().target, Some(FactoryId(3)));
     let rows = universe_rows(&r);
     assert_eq!(rows.len(), 1);
     assert!(!rows.strict_source());
@@ -225,10 +218,10 @@ fn invalid_location_parity() {
     );
     let b = AppMessage::edit(
         project,
-        UniverseId(3),
+        FactoryId(3),
         ScopeAction::SetMechanicLocation {
             mechanic: MechanicId(20),
-            location: metatorio_core::Location::planet(bad_planet),
+            location: Some(metatorio_core::Location::planet(bad_planet)),
         },
     );
     for message in [a, b] {
@@ -242,7 +235,7 @@ fn rare_transfer_candidate_parity() {
     let plate = json!({"Item":{"id":"plate","quality":"rare"}});
     let universe = json!({"id":3,"strict_source":true,"mechanics":[{"id":20,"mechanic":{"type":"rocket-export","location":location(),"item":{"id":"plate","quality":"rare"}}}],"targets":[{"id":30,"flow":{"location":{"kind":"space"},"flow":plate},"amount":1}],"external_inputs":[{"id":31,"flow":{"location":location(),"flow":plate},"penalty":0},{"id":32,"flow":{"location":location(),"flow":"RocketWeightCapacity"},"penalty":0}]});
     let mut r = setup(json!({"id":2}), universe);
-    let before = r.solve(ProjectId(1), UniverseId(3)).unwrap();
+    let before = r.solve(ProjectId(1), FactoryId(3)).unwrap();
     r.dispatch(AppMessage::Settings {
         project: ProjectId(1),
         target: None,
@@ -251,13 +244,13 @@ fn rare_transfer_candidate_parity() {
     .unwrap();
     r.dispatch(AppMessage::edit(
         ProjectId(1),
-        UniverseId(3),
+        FactoryId(3),
         ScopeAction::MechanicList(metatorio_runtime::MechanicListAction::Remove {
             mechanic: metatorio_runtime::MechanicId(20),
         }),
     ))
     .unwrap();
-    let after = r.auto_plan(ProjectId(1), UniverseId(3));
+    let after = r.auto_plan(ProjectId(1), FactoryId(3));
     println!(
         "RARE_TRANSFER manual={:?} automatic={:?}",
         before.status, after
@@ -278,7 +271,7 @@ fn unfinished_card_tolerance_parity() {
     let universe = json!({"id":3,"strict_source":true,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":{"type":"recipe"}}}],"external_inputs":[{"id":21,"flow":{"location":location(),"flow":"Electricity"},"penalty":0}],"targets":[{"id":22,"flow":{"location":location(),"flow":"Electricity"},"amount":1}]});
     let r = setup(factory, universe);
     let a = r.solve(ProjectId(1), FactoryId(2)).unwrap();
-    let b = r.solve(ProjectId(1), UniverseId(3));
+    let b = r.solve(ProjectId(1), FactoryId(3));
     println!("UNFINISHED ordinary={:?} universe={:?}", a.status, b);
     assert!(matches!(
         a.status,
@@ -294,11 +287,11 @@ fn unfinished_card_tolerance_parity() {
 fn stale_universe_snapshot_rejects_writeback_but_ignores_unrelated_factory_changes() {
     let mut runtime = setup(json!({"id":2}), json!({"id":3}));
     let snapshot = runtime
-        .universe_snapshot_inputs(ProjectId(1), UniverseId(3))
+        .solve_snapshot_inputs(ProjectId(1), FactoryId(3))
         .unwrap();
-    runtime.dispatch(serde_json::from_value(json!({"scope":"edit","action":{"project":1,"target": {"factory": 2},"action":{"set-name":{"name":"other"}}}})).unwrap()).unwrap();
+    runtime.dispatch(serde_json::from_value(json!({"scope":"edit","action":{"project":1,"target": 2,"action":{"set-name":{"name":"other"}}}})).unwrap()).unwrap();
     assert!(snapshot.current(&runtime));
-    runtime.dispatch(serde_json::from_value(json!({"scope":"edit","action":{"project":1,"target": {"universe": 3},"action":{"set-strict-source":{"strict":true}}}})).unwrap()).unwrap();
+    runtime.dispatch(serde_json::from_value(json!({"scope":"edit","action":{"project":1,"target": 3,"action":{"set-strict-source":{"strict":true}}}})).unwrap()).unwrap();
     assert!(!snapshot.current(&runtime));
 }
 
@@ -320,7 +313,7 @@ fn universe_cleanup_is_one_undoable_commit_with_the_solved_machine() {
     let before = runtime.state().read_snapshot();
     let revision = runtime.state().revision();
     let plan = runtime
-        .analysis_snapshot(ProjectId(1), AnalysisScope::Universe(UniverseId(3)))
+        .analysis_snapshot(ProjectId(1), FactoryId(3))
         .unwrap()
         .prepare_cleanup(metatorio_runtime::message::CleanupAction::RemoveUnused)
         .unwrap();
@@ -329,7 +322,7 @@ fn universe_cleanup_is_one_undoable_commit_with_the_solved_machine() {
     assert_eq!(witnesses, None);
     assert!(result.commands.contains(&RuntimeCommand::Recompute {
         project: ProjectId(1),
-        target: UniverseId(3).into(),
+        target: FactoryId(3),
     }));
     assert_eq!(runtime.state().revision(), revision + 1);
     let rows = universe_rows(&runtime);
@@ -354,7 +347,7 @@ fn universe_cleanup_is_one_undoable_commit_with_the_solved_machine() {
 fn cancelled_universe_planning_never_mutates_document() {
     let runtime = setup(json!({"id":2}), json!({"id":3}));
     let snapshot = runtime
-        .analysis_snapshot(ProjectId(1), UniverseId(3).into())
+        .analysis_snapshot(ProjectId(1), FactoryId(3))
         .unwrap();
     let cancellation = metatorio_tasks::CancellationToken::default();
     cancellation.cancel();
@@ -376,14 +369,14 @@ fn headless_cleanup_executes_the_universe_command() {
     let effect = runtime
         .run_command(&metatorio_runtime::RuntimeCommand::Cleanup {
             project: ProjectId(1),
-            target: UniverseId(3).into(),
+            target: FactoryId(3),
             action: metatorio_runtime::message::CleanupAction::RemoveUnused,
         })
         .unwrap();
     let metatorio_runtime::solve::CommandEffect::Solve(solved) = effect else {
         panic!("missing universe result after cleanup")
     };
-    assert_eq!(solved.scope_key(), (ProjectId(1), UniverseId(3).into()));
+    assert_eq!(solved.scope_key(), (ProjectId(1), FactoryId(3)));
     assert_eq!(solved.revision, runtime.state().revision());
     assert!(matches!(
         solved.status,
@@ -430,7 +423,7 @@ fn unsupported_backend_is_not_relabelled_as_infeasible() {
     let mut doc = before.export_document();
     doc.projects[0].settings.solver = metatorio_solver::LpSolver::Clarabel;
     let mut runtime = open(doc);
-    let error = runtime.auto_plan(ProjectId(1), UniverseId(3)).unwrap_err();
+    let error = runtime.auto_plan(ProjectId(1), FactoryId(3)).unwrap_err();
     let metatorio_runtime::RuntimeError::Diagnostic(diagnostic) = error else {
         panic!("expected structured diagnostic")
     };

@@ -5,8 +5,7 @@ use metatorio_core::{
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
-    ActivityKind, AppMessage, FactoryId, ProjectId, TemperatureEdit, UniverseId,
-    analysis::AnalysisScope, solve::add_conversion_flows,
+    ActivityKind, AppMessage, FactoryId, ProjectId, TemperatureEdit, solve::add_conversion_flows,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -44,20 +43,18 @@ fn replay_on(
     verify: impl Fn(&Suggestion, MechanicComponents<'_>, &Flow),
 ) {
     rt.import_document_value(json!({
+        "schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories"]},
         "projects":[{"id":1, "context_id":"catalog",
-            "factories":[{"id":2}], "universes":[{"id":3}]}]
+            "scopes":[{"id":2},{"id":3}]}]
     }))
     .unwrap();
     rt.install_context("catalog".into(), store).unwrap();
     let project = ProjectId(1);
     let factory = FactoryId(2);
-    let universe = UniverseId(3);
+    let second = FactoryId(3);
     let site = Location::planet("nauvis");
     for &suggestion in suggestions {
-        for (scope, location) in [
-            (AnalysisScope::Factory(factory), None),
-            (AnalysisScope::Universe(universe), Some(&site)),
-        ] {
+        for (scope, location) in [(factory, None), (second, Some(&site))] {
             let command = AppMessage::edit(
                 project,
                 scope,
@@ -615,7 +612,7 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
     ]
     .into_iter();
     let catalog = rt.games().select::<Recommendations>(None).unwrap();
-    (catalog.provider)(&store, DualVar::item("die".into()), &mut |choice: Suggestion| {
+    (catalog.provider)(&store, DualVar::item("die".into()).into(), &mut |choice: Suggestion| {
         let (id, role) = expected.next().expect("unexpected extra mode");
         assert_eq!(choice.name, format!("screen/{id}@1"));
         assert_eq!(choice.role, role);

@@ -1,7 +1,8 @@
 //! An explicitly selected input must be one that the device can use.
 use super::*;
 use MechanicAction::Select;
-use analysis::AnalysisScope::{self, Factory, Universe};
+use metatorio_runtime::FactoryId;
+
 use metatorio_runtime::SelectionEdit;
 
 fn game(row: Value) -> Runtime {
@@ -33,29 +34,13 @@ fn game(row: Value) -> Runtime {
     rt
 }
 
-fn edit(target: AnalysisScope, action: MechanicAction) -> AppMessage {
-    match target {
-        Factory(factory) => AppMessage::edit(
-            P,
-            factory,
-            ScopeAction::Mechanic {
-                mechanic: MechanicId(4),
-                action,
-            },
-        ),
-        Universe(universe) => AppMessage::edit(
-            P,
-            universe,
-            ScopeAction::Mechanic {
-                mechanic: MechanicId(5),
-                action,
-            },
-        ),
-    }
+fn edit(target: FactoryId, action: MechanicAction) -> AppMessage {
+    let mechanic = MechanicId(if target == F { 4 } else { 5 });
+    AppMessage::edit(P, target, ScopeAction::Mechanic { mechanic, action })
 }
 
-fn replace(target: AnalysisScope, kind: MechanicKind, fields: Vec<MechanicAction>) -> AppMessage {
-    let id = MechanicId(if target == Factory(F) { 4 } else { 5 });
+fn replace(target: FactoryId, kind: MechanicKind, fields: Vec<MechanicAction>) -> AppMessage {
+    let id = MechanicId(if target == F { 4 } else { 5 });
     AppMessage::edit(
         P,
         target,
@@ -134,7 +119,7 @@ fn a_conversion_offer_and_a_manual_commit_share_the_same_intrinsic_inputs() {
         let blank = serde_json::to_value(kind.default_activity().unwrap()).unwrap();
         let mut rt = Runtime::from_document(document(blank, false)).unwrap();
         rt.install_context("game".into(), store.clone()).unwrap();
-        for target in [Factory(F), Universe(U)] {
+        for target in [F, U] {
             let before = rt.state().read_snapshot();
             let scope = before.scope(P, target).unwrap();
             let row = scope.row(0);
@@ -174,7 +159,7 @@ fn a_conversion_offer_and_a_manual_commit_share_the_same_intrinsic_inputs() {
 
 fn rejected(
     rt: &mut Runtime,
-    target: AnalysisScope,
+    target: FactoryId,
     kind: MechanicKind,
     name: &str,
     bad: MechanicAction,
@@ -193,7 +178,7 @@ fn rejected(
     }
 }
 
-fn issues(rt: &Runtime, target: AnalysisScope) -> Vec<MachineIssue> {
+fn issues(rt: &Runtime, target: FactoryId) -> Vec<MachineIssue> {
     rt.machine_review_snapshot(P, target)
         .unwrap()
         .inspect()
@@ -205,7 +190,7 @@ fn issues(rt: &Runtime, target: AnalysisScope) -> Vec<MachineIssue> {
 fn a_dismantlable_machine_is_not_a_mining_resource() {
     let mining =
         |name| json!({"type":"mining","machine":IdWithQuality::from("drill"),"resource":name});
-    for target in [Factory(F), Universe(U)] {
+    for target in [F, U] {
         let mut rt = game(mining("modded-node"));
         assert!(issues(&rt, target).is_empty());
         rejected(
@@ -254,7 +239,7 @@ fn explicit_inlets_must_agree_with_device_filters() {
         ),
         (MechanicKind::Boiler, "boiler", "heater", "water", "steam"),
     ] {
-        for target in [Factory(F), Universe(U)] {
+        for target in [F, U] {
             let mut rt = game(json!({"type":role,(role):IdWithQuality::from(machine)}));
             // An absent fluid uses the device's filter as before.
             assert!(issues(&rt, target).is_empty());
@@ -275,7 +260,7 @@ fn explicit_inlets_must_agree_with_device_filters() {
 
 #[test]
 fn switching_devices_keeps_the_explicit_fluid_available_for_repair() {
-    for target in [Factory(F), Universe(U)] {
+    for target in [F, U] {
         let mut rt =
             game(json!({"type":"generator","generator":IdWithQuality::from("unfiltered-engine")}));
         rt.dispatch(edit(target, Select(SelectionEdit::Fluid("water".into()))))
@@ -319,7 +304,7 @@ fn changing_work_keeps_a_manual_pair_but_never_guesses_a_new_machine_from_missin
             "drill":{"mining_speed":1,"resource_categories":["basic-solid"],"energy_source":{"type":"void"}}
         }
     });
-    for target in [Factory(F), Universe(U)] {
+    for target in [F, U] {
         for (action, manual, incompatible, replacement) in [
             (
                 MechanicAction::Select(SelectionEdit::Recipe("second".into())),
@@ -386,7 +371,7 @@ fn generator_preview_sees_the_fields_which_will_disappear() {
     let mut rt = game(
         json!({"type":"generator","generator":IdWithQuality::from("engine"),"fluid":"steam","temperature":500}),
     );
-    for target in [Factory(F), Universe(U)] {
+    for target in [F, U] {
         let before = rt.state().read_snapshot();
         let scope = before.scope(P, target).unwrap();
         let id = scope.row(0).id;
@@ -426,7 +411,7 @@ fn uranium_requires_a_drill_with_an_acid_inlet() {
     let mut doc = document(row, true);
     let uranium = DualVar::item("uranium-ore".into());
     let (factory, universe) = crate::planner::paired(&mut doc.projects[0]);
-    factory.targets[0].flow = uranium.clone();
+    factory.targets[0].flow = uranium.clone().into();
     universe.targets[0].flow.flow = uranium.clone();
     doc.projects[0].planning.machine_preferences =
         vec![burner.into(), "electric-mining-drill".into()];
@@ -436,7 +421,7 @@ fn uranium_requires_a_drill_with_an_acid_inlet() {
     // can turn a fuel inlet into a sulfuric acid inlet.
     check_error(&mut rt, "sulfuric-acid");
     let pick = |name: &str| Select(SelectionEdit::Resource(name.into()));
-    for target in [Factory(F), Universe(U)] {
+    for target in [F, U] {
         rt.dispatch(edit(target, pick("iron-ore"))).unwrap();
         let before = rt.state().read_snapshot();
         let scope = before.scope(P, target).unwrap();
@@ -500,7 +485,7 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
     let store = factorio::VANILLA.clone();
     rt.install_context("game".into(), store).unwrap();
 
-    for target in [Factory(F), Universe(U)] {
+    for target in [F, U] {
         let before = rt.state().read_snapshot();
         let ore = before.scope(P, target).unwrap().row(0).local().unwrap();
         let choices = |field: Pick| {
@@ -611,7 +596,7 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
 fn explicit_pin_and_device_default_are_distinct_and_only_a_valid_default_can_be_restored() {
     use metatorio_runtime::PrototypeRole::{Fluid, Machine};
     use validate::{MechanicOptions, MechanicPicker};
-    for target in [Factory(F), Universe(U)] {
+    for target in [F, U] {
         let mut rt = game(json!({"type":"generator","generator":IdWithQuality::from("engine")}));
         let inspect = |rt: &Runtime| {
             let row = rt
@@ -671,7 +656,7 @@ fn explicit_pin_and_device_default_are_distinct_and_only_a_valid_default_can_be_
 fn a_working_fluid_picker_preserves_the_heat_grade_until_the_user_resets_it() {
     use metatorio_runtime::PrototypeRole::Fluid;
     use validate::MechanicPicker;
-    for target in [Factory(F), Universe(U)] {
+    for target in [F, U] {
         let mut rt = game(json!({"type":"fluid-heat","fluid":"steam","temperature":165}));
         let offered = |rt: &Runtime| {
             let row = rt.state().read_scope(P, target).unwrap().row(0);

@@ -21,7 +21,7 @@ fn current(live: &DocumentWorld, cursor: &DocumentWorld, id: Entity) -> Option<E
         .or_else(|| child::<ExternalInputId>(w, parent, old, id))
         .or_else(|| child::<TargetTermId>(w, parent, old, id))
         .or_else(|| child::<TargetExpressionId>(w, parent, old, id))
-        .or_else(|| child::<AnalysisScope>(w, parent, old, id))
+        .or_else(|| child::<FactoryId>(w, parent, old, id))
         .or_else(|| child::<ProjectId>(w, parent, old, id))
 }
 

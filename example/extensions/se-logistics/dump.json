@@ -1,0 +1,7 @@
+{
+  "quality": {"normal": {"level": 0}},
+  "item": {"se-cargo": {"stack_size": 20}},
+  "container": {
+    "se-terminal": {"inventory_size": 1, "collision_box": [[0, 0], [1, 1]]}
+  }
+}

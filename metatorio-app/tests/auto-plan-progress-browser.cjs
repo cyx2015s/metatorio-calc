@@ -50,14 +50,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     const button = page.getByRole('button', {name: '自动规划', exact: true});
     const cancel = page.getByRole('button', {name: '取消自动规划', exact: true});
     const emit = payload => page.evaluate(payload => window.__emitPlanProgress(payload), payload);
-    const progress = (run_id, extra = {}) => ({session: 'browser', project: 1, target: {factory: 2}, run_id, running: true, stage: 'solving', variables: 1_000_000, constraints: 10_000, ...extra});
+    const progress = (run_id, extra = {}) => ({session: 'browser', project: 1, target: 2, run_id, running: true, stage: 'solving', variables: 1_000_000, constraints: 10_000, ...extra});
 
     await button.click();
     await waitFor(async () => (await status.textContent()).includes('待构建'));
     const {runId, ...submitted} = await page.evaluate(() => window.__planArgs);
     assert.ok(runId);
     assert.deepEqual(submitted, {
-      message: {scope: 'edit', action: {project: 1, target: {factory: 2}, action: {solve: 'auto-plan'}}},
+      message: {scope: 'edit', action: {project: 1, target: 2, action: {solve: 'auto-plan'}}},
       expected: {session: 'browser', project: 1, revision: 0, context_generation: 0},
     });
     await emit(progress(11, {stage: 'enumerating', variables: null, constraints: null}));
@@ -67,21 +67,21 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     assert.ok((await status.textContent()).includes('10,000 条约束'));
     await page.waitForTimeout(250);
     assert.ok((await status.textContent()).includes('1,000,000'));
-    await emit(progress(12, {target: {universe: 2}, variables: 41}));
+    await emit(progress(12, {target: 12, variables: 41}));
     assert.ok((await status.textContent()).includes('1,000,000'), 'the same universe ID is a different owner');
-    await emit(progress(12, {target: {universe: 2}, running: false}));
-    await emit(progress(12, {target: {factory: 3}, variables: 300, constraints: 20}));
+    await emit(progress(12, {target: 12, running: false}));
+    await emit(progress(12, {target: 3, variables: 300, constraints: 20}));
     assert.ok((await status.textContent()).includes('1,000,000'), 'another factory cannot overwrite current counts');
     if (process.env.AUTO_PLAN_PROGRESS_SCREENSHOT) await page.screenshot({path: process.env.AUTO_PLAN_PROGRESS_SCREENSHOT});
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      const other = structuredClone(window.__layoutDocument.projects[0].scopes[0]); other.id = {factory:3};
+      const other = structuredClone(window.__layoutDocument.projects[0].scopes[0]); other.id = 3;
       window.__layoutDocument.projects[0].scopes.push(other);
       await runtime.refresh();
-      await runtime.selectScope({project:1,target:{factory:3}});
+      await runtime.selectScope({project:1,target:3});
     });
     await waitFor(async () => (await status.textContent()).includes('300 个变量'));
-    await page.evaluate(async () => { const {runtime} = await import('/src/lib/runtime/store.svelte.ts'); await runtime.selectScope({project:1,target:{factory:2}}); });
+    await page.evaluate(async () => { const {runtime} = await import('/src/lib/runtime/store.svelte.ts'); await runtime.selectScope({project:1,target:2}); });
     await waitFor(async () => (await status.textContent()).includes('1,000,000'));
     await emit(progress(11, {stage: 'solving', variables: 37, constraints: 22}));
     await waitFor(async () => (await status.textContent()).includes('37 个变量'));

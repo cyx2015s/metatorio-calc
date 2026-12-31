@@ -1,7 +1,11 @@
 //! A chemical fuel keeps its energy across temperatures. This does not
 //! identify its balance row with every other grade when cooling or metering.
 use super::*;
-use metatorio_core::{GeneratorMechanic, LocalLocatedMechanic, RecipeMechanic};
+use metatorio_core::Resource;
+use metatorio_core::{GeneratorMechanic, RecipeMechanic};
+use metatorio_runtime::FlowTarget;
+use metatorio_runtime::ProductionEntry;
+use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::{
     analysis::{AnalysisResult, Budget, Indicator, LinearIndicator, LinearTerm, Measure},
     solve::PlanMethod,
@@ -65,6 +69,7 @@ fn meter(
             unit: "/s".into(),
             assumptions: vec![],
             terms: vec![LinearTerm {
+                dimensions: Default::default(),
                 location,
                 measure: measure.clone(),
                 factor: 1.,
@@ -117,17 +122,14 @@ fn witness(generator: bool) -> LocalActivity {
 fn manual(d: &Value, mut p: ProjectDocument, generator: bool) -> Runtime {
     let row = witness(generator);
     let (local, universe) = crate::planner::paired(&mut p);
-    local.mechanics.push(MechanicEntry {
+    local.mechanics.push(ProductionEntry {
         id: MechanicId(80),
-        mechanic: row.clone(),
+        mechanic: row.clone().into(),
         enabled: true,
     });
-    universe.mechanics.push(UniverseMechanicEntry {
+    universe.mechanics.push(ProductionEntry {
         id: MechanicId(81),
-        mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-            location: Location::planet("nauvis"),
-            mechanic: row,
-        }),
+        mechanic: PlanColumn::placed(row, Some(Location::planet("nauvis"))),
         enabled: true,
     });
 
@@ -138,10 +140,8 @@ fn replay(rt: &Runtime, supply: Option<f64>) {
     let f = rt.solve(P, F).unwrap().into_result();
     let u = rt.solve(P, U).unwrap().into_result();
     expect_cost(f.status, u.status, if supply.is_some() { 3. } else { 1. });
-    for (report, site) in [
-        (&f.report, None),
-        (&u.report, Some(Location::planet("nauvis"))),
-    ] {
+    let site = Some(Location::planet("nauvis"));
+    for report in [&f.report, &u.report] {
         if let Some(t) = supply {
             let [bought] = report.supplies.as_slice() else {
                 panic!("{report:?}")
@@ -220,7 +220,7 @@ fn manual_locks_are_physical_witnesses_at_both_sites() {
             let release = report
                 .transfers
                 .iter()
-                .find(|t| t.from == fluid("oil", 100.) && t.to == fluid("oil", LOCK))
+                .find(|t| t.from.flow == fluid("oil", 100.) && t.to.flow == fluid("oil", LOCK))
                 .unwrap();
             close(release.amount, 1.);
             close(release.heat.as_ref().unwrap().1, (100. - LOCK) * 1000.);
@@ -286,7 +286,7 @@ fn returning_the_same_grade_can_make_a_net_output_limit_feasible() {
 #[test]
 fn the_candidate_price_book_replays_the_metered_point() {
     let rt = install(&dump(false), metered(false));
-    for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+    for scope in [F, U] {
         let page = rt
             .analysis_snapshot(P, scope)
             .unwrap()
@@ -301,10 +301,7 @@ fn the_candidate_price_book_replays_the_metered_point() {
         close(prices.budgets[0].usage.value, 1.);
         // The open row can carry one ulp of the load at a degenerate
         // optimum. Identify both rows independently of their order.
-        let site = match scope {
-            AnalysisScope::Factory(_) => None,
-            AnalysisScope::Universe(_) => Some(Location::planet("nauvis")),
-        };
+        let site = Some(Location::planet("nauvis"));
         let rows = prices.recipes.iter().filter(|r| r.location == site);
         assert_eq!(rows.clone().count(), 2);
         for row in prices.recipes.iter().filter(|r| r.location != site) {
@@ -353,12 +350,12 @@ fn add_heat(mut p: ProjectDocument, power: f64) -> ProjectDocument {
     let heat = DualVar::fluid_heat("oil".into());
     local.targets.push(FlowTarget {
         id: TargetId(15),
-        flow: heat.clone(),
+        flow: heat.clone().into(),
         amount: power,
     });
-    universe.targets.push(LocatedTarget {
+    universe.targets.push(FlowTarget {
         id: TargetId(25),
-        flow: LocatedDualVar::new(Location::planet("nauvis"), heat),
+        flow: Resource::new(Location::planet("nauvis"), heat),
         amount: power,
     });
     p
@@ -432,7 +429,7 @@ fn a_metered_standalone_extractor_can_use_a_proven_hotter_source() {
     );
     let heat = DualVar::fluid_heat("oil".into());
     let (local, universe) = crate::planner::paired(&mut p);
-    local.targets[0].flow = heat.clone();
+    local.targets[0].flow = heat.clone().into();
     local.targets[0].amount = 85_000.;
     universe.targets[0].flow.flow = heat;
     universe.targets[0].amount = 85_000.;
@@ -460,10 +457,8 @@ fn additional_quotes_keep_both_the_site_metered_port_and_the_open_window() {
     // Buy the product directly. The existing optimum is feasible and
     // contains no machine that could silently contribute the missing inlet.
     another_source(&mut rt, product());
-    for (scope, site) in [
-        (AnalysisScope::Factory(F), None),
-        (AnalysisScope::Universe(U), Some(Location::planet("nauvis"))),
-    ] {
+    let site = Some(Location::planet("nauvis"));
+    for scope in [F, U] {
         let page = rt
             .analysis_snapshot(P, scope)
             .unwrap()

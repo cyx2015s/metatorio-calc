@@ -133,17 +133,13 @@ impl Inputs {
             if let Some(rows) = &mut record {
                 rows.push((
                     id,
-                    super::conversion::ResourceTransfer {
-                        location: supply.location().cloned(),
-                        transfer: BalanceTransfer {
-                            from_channel,
-                            to_channel,
-                            from: supply.flow().clone(),
-                            to: demand.flow().clone(),
-                            amount: MW,
-
-                            heat: None,
-                        },
+                    BalanceTransfer {
+                        from_channel,
+                        to_channel,
+                        from: supply.resource(),
+                        to: demand.resource(),
+                        amount: MW,
+                        heat: None,
                     },
                 ));
             }
@@ -431,7 +427,7 @@ impl Inputs {
 }
 
 fn accepts<K: Key>(s: &K, d: &K) -> bool {
-    s.location() == d.location() && s.flow().supplies_burner(d.flow())
+    s.domain() == d.domain() && s.flow().supplies_burner(d.flow())
 }
 
 #[derive(Hash, PartialEq, Eq)]

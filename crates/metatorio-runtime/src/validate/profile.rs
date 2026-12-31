@@ -3,7 +3,8 @@
 use super::{
     DualVar, Fuel, LocalActivity, MechanicId, PrototypeGroup, PrototypeStore, RuntimeError,
 };
-use metatorio_core::{Accessible, LocatedMechanic, ModuleConfig};
+use crate::analysis::PlanEntry;
+use metatorio_core::{Accessible, ModuleConfig};
 
 pub(super) fn retired(store: &PrototypeStore, group: PrototypeGroup, name: &str) -> Option<String> {
     let status = store.retired(group, name)?;
@@ -141,12 +142,10 @@ pub(super) fn check_refs(
 pub(crate) fn check_located_profile_row(
     store: &PrototypeStore,
     id: impl Into<Option<MechanicId>>,
-    row: &LocatedMechanic,
+    row: &crate::analysis::PlanColumn,
 ) -> Result<(), RuntimeError> {
-    match row {
-        LocatedMechanic::Local(local) => check_profile_row(store, id, &local.mechanic),
-        LocatedMechanic::Cargo(m) => row_result(id, cargo_issue(store, m.link(), &m.item)),
-    }
+    let (site, content) = row.parts();
+    check_profile_selection(store, id.into(), site, content)
 }
 
 fn cargo_issue(
@@ -207,11 +206,14 @@ pub(super) fn balance_issue(store: &PrototypeStore, flow: &DualVar) -> Option<St
 // Only known restrictions matter: an unrelated missing mod remains editable.
 fn check_balance(
     store: &PrototypeStore,
-    location: Option<&metatorio_core::Location>,
-    flow: &DualVar,
+    key: &impl crate::flow::FlowView,
 ) -> Result<(), RuntimeError> {
-    if let Some(issue) = balance_issue(store, flow) {
-        return Err(super::invalid_flow(location, flow, issue));
+    if let Some(location) = key.location().filter(|l| l.custom_id().is_some()) {
+        super::validate_location(Some(store), location)?;
+    }
+    super::check_dimensions(Some(store), key.dimensions())?;
+    if let Some(issue) = balance_issue(store, key.flow()) {
+        return Err(super::invalid_flow(&key.resource(), issue));
     }
     Ok(())
 }
@@ -224,7 +226,7 @@ pub(crate) fn scope_profile(
     preserve: bool,
 ) -> Result<(), RuntimeError> {
     for key in scope.balance_keys() {
-        check_balance(store, key.location.as_ref(), &key.flow)?;
+        check_balance(store, key)?;
     }
     if preserve && store.restrictions().is_some() {
         for row in scope.rows().filter(|r| r.enabled) {
@@ -245,7 +247,7 @@ where
     crate::state::read::ReadRow<'a>: From<&'a crate::MechanicEntry<M>>,
 {
     for key in frame.balance_keys() {
-        check_balance(store, key.location(), key.flow())?;
+        check_balance(store, key)?;
     }
     if preserve && store.restrictions().is_some() {
         for row in frame.enabled_rows() {

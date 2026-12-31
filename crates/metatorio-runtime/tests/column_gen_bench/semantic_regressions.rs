@@ -2,10 +2,16 @@
 //! writeback and a fresh solve. No environment changes outside BENCH_LOCK.
 
 use super::*;
-use metatorio_core::{LocatedDualVar, Location};
+use metatorio_core::Location;
+use metatorio_core::Resource;
+use metatorio_runtime::ExternalInput;
+use metatorio_runtime::FactoryDocument;
+use metatorio_runtime::FactoryId;
+use metatorio_runtime::FlowTarget;
 use metatorio_runtime::ScopeAction;
-use metatorio_runtime::document::{LocatedExternalInput, LocatedTarget, UniverseDocument};
-use metatorio_runtime::{SolveStatus, UniverseId};
+use metatorio_runtime::TargetExpression;
+
+use metatorio_runtime::SolveStatus;
 use serde_json::{Value, json};
 
 fn item(quality: &str) -> DualVar {
@@ -67,36 +73,37 @@ fn model_project(target: DualVar, source: Option<(DualVar, f64)>) -> AppDocument
     project.settings.major_quality = "normal".to_owned();
     project.planning.enumerate_modules = vec![IdWithQuality::new("upgrade", "normal")];
     let local = project.factories_mut().next().unwrap();
-    local.targets[0].flow = target.clone();
+    local.targets[0].flow = target.clone().into();
     local.external_inputs = source
         .clone()
         .into_iter()
         .map(|(flow, penalty)| ExternalInput {
             id: ExternalInputId(1),
-            flow,
+            flow: flow.into(),
             penalty,
         })
         .collect();
-    let here = |v| LocatedDualVar::new(Location::planet("nauvis"), v);
-    let sibling = UniverseDocument {
-        id: UniverseId(3),
+    let here = |v| Resource::new(Location::planet("nauvis"), v);
+    let sibling = FactoryDocument {
+        discover_sites: true,
+        id: FactoryId(3),
         strict_source: true,
-        targets: vec![LocatedTarget {
+        targets: vec![FlowTarget {
             id: TargetId(2),
-            flow: here(target),
+            flow: here(target).into(),
             amount: 1.0,
         }],
         external_inputs: source
             .into_iter()
-            .map(|(flow, penalty)| LocatedExternalInput {
+            .map(|(flow, penalty)| ExternalInput {
                 id: ExternalInputId(2),
-                flow: here(flow),
+                flow: here(flow).into(),
                 penalty,
             })
             .collect(),
         ..Default::default()
     };
-    project.scopes.push(sibling.into());
+    project.scopes.push(sibling);
 
     doc
 }
@@ -114,7 +121,7 @@ fn check_writeback(doc: AppDocument, store: PrototypeStore, expected: f64) {
                         other => panic!("factory writeback: {other:?}"),
                     });
             let located =
-                rt.auto_plan(ProjectId(1), UniverseId(3))
+                rt.auto_plan(ProjectId(1), FactoryId(3))
                     .map(|s| match s.into_result().status {
                         SolveStatus::Solved { cost, .. } => cost,
                         other => panic!("universe writeback: {other:?}"),
@@ -268,12 +275,12 @@ fn phase_two_must_retain_speed_savings_between_large_dual_prices() {
     let (local, universe) = crate::planner::paired(project);
     local.targets.push(FlowTarget {
         id: TargetId(3),
-        flow: raw.clone(),
+        flow: raw.clone().into(),
         amount,
     });
-    universe.targets.push(LocatedTarget {
+    universe.targets.push(FlowTarget {
         id: TargetId(3),
-        flow: LocatedDualVar::new(Location::planet("nauvis"), raw),
+        flow: Resource::new(Location::planet("nauvis"), raw),
         amount,
     });
     check_writeback(doc, PrototypeStore::load(&data).unwrap(), 16.5);
@@ -344,14 +351,15 @@ fn signed_expression_and_zero_member_match_in_both_scopes() {
                     .enumerate()
                     .map(|(i, (flow, coefficient))| TargetTerm {
                         id: TargetTermId(i as u64 + 1),
-                        flow: flow.clone(),
+                        flow: flow.clone().into(),
                         coefficient: *coefficient,
                     })
                     .collect(),
                 ..Default::default()
             }];
-            let sibling = UniverseDocument {
-                id: UniverseId(3),
+            let sibling = FactoryDocument {
+                discover_sites: true,
+                id: FactoryId(3),
                 strict_source: true,
                 target_expressions: vec![TargetExpression {
                     constant: 3. * sign,
@@ -360,7 +368,7 @@ fn signed_expression_and_zero_member_match_in_both_scopes() {
                         .enumerate()
                         .map(|(i, (flow, coefficient))| TargetTerm {
                             id: TargetTermId(i as u64 + 1),
-                            flow: LocatedDualVar::new(Location::planet("nauvis"), flow),
+                            flow: Resource::new(Location::planet("nauvis"), flow),
                             coefficient,
                         })
                         .collect(),
@@ -368,7 +376,7 @@ fn signed_expression_and_zero_member_match_in_both_scopes() {
                 }],
                 ..Default::default()
             };
-            project.scopes.push(sibling.into());
+            project.scopes.push(sibling);
             if electricity {
                 column_generation_session(|| {
                     for mode in [PlanMode::Physical, PlanMode::Optimized] {
@@ -376,19 +384,19 @@ fn signed_expression_and_zero_member_match_in_both_scopes() {
                         mode.install(&mut rt);
                         rt.install_context("bench".into(), store.clone()).unwrap();
                         assert_infeasible_plan(&mut rt, ProjectId(1), FactoryId(2));
-                        assert_infeasible_plan(&mut rt, ProjectId(1), UniverseId(3));
+                        assert_infeasible_plan(&mut rt, ProjectId(1), FactoryId(3));
                     }
                 });
                 let p = &mut doc.projects[0];
                 let (local, universe) = crate::planner::paired(p);
                 local.external_inputs.push(ExternalInput {
                     id: ExternalInputId(12),
-                    flow: DualVar::electricity(),
+                    flow: DualVar::electricity().into(),
                     penalty: 0.,
                 });
-                universe.external_inputs.push(LocatedExternalInput {
+                universe.external_inputs.push(ExternalInput {
                     id: ExternalInputId(13),
-                    flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::electricity()),
+                    flow: Resource::new(Location::planet("nauvis"), DualVar::electricity()),
                     penalty: 0.,
                 });
             }
@@ -562,7 +570,7 @@ fn millions_of_loadouts_use_the_best_mixed_machine_in_both_scopes() {
             .unwrap()
             .into_result();
         let located = rt
-            .auto_plan(ProjectId(1), UniverseId(3))
+            .auto_plan(ProjectId(1), FactoryId(3))
             .unwrap()
             .into_result();
         assert!(matches!(local.status, SolveStatus::Solved {cost,..} if (cost-1./60.).abs()<1e-8));
@@ -598,7 +606,7 @@ fn leaving_four_of_thirty_two_slots_empty_is_strictly_better() {
 
 #[test]
 fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
-    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisScope};
+    use metatorio_runtime::analysis::AnalysisQuery;
 
     column_generation_session(|| {
         let (doc, store) = six_modules(7);
@@ -607,7 +615,7 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
             mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone()).unwrap();
             let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-            let located = rt.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
+            let located = rt.auto_plan(ProjectId(1), FactoryId(3)).unwrap();
             assert!(
                 matches!(local.status, SolveStatus::Solved {cost,..} if (cost-1./14.).abs()<1e-8)
             );
@@ -616,10 +624,7 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
             );
             assert!(local.report.planning_notices.is_empty());
             assert!(located.report.planning_notices.is_empty());
-            for scope in [
-                AnalysisScope::Factory(FactoryId(2)),
-                AnalysisScope::Universe(UniverseId(3)),
-            ] {
+            for scope in [FactoryId(2), FactoryId(3)] {
                 let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
                 let current = snap
                     .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
@@ -681,64 +686,63 @@ fn correcting_an_unavailable_quality_restores_the_seven_slot_mix() {
     column_generation_session(|| {
         let (doc, store) = six_modules(7);
         let project = doc.projects[0].id;
-        let factory = doc.projects[0].factories().next().unwrap();
-        let universe = doc.projects[0].universes().next().unwrap();
+        let orders = &doc.projects[0].scopes;
+        let product = Resource::new(Location::planet("nauvis"), item("normal"));
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
             mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone()).unwrap();
             // No module improves quality. Both orders become feasible again
             // when the user undoes the target edits without touching the slots.
-            rt.dispatch(AppMessage::edit(
-                project,
-                factory.id,
-                ScopeAction::Target(TargetAction::SetFlow {
-                    target: factory.targets[0].id,
-                    resource: item("rare").into(),
-                }),
-            ))
-            .unwrap();
-            rt.dispatch(AppMessage::edit(
-                project,
-                universe.id,
-                ScopeAction::Target(TargetAction::SetFlow {
-                    target: universe.targets[0].id,
-                    resource: LocatedDualVar::new(Location::planet("nauvis"), item("rare")).into(),
-                }),
-            ))
-            .unwrap();
-            assert_infeasible_plan(&mut rt, project, factory.id);
-            assert_infeasible_plan(&mut rt, project, universe.id);
-            rt.undo().unwrap();
-            rt.undo().unwrap();
+            for table in orders {
+                let target = &table.targets[0];
+                rt.dispatch(AppMessage::edit(
+                    project,
+                    table.id,
+                    ScopeAction::Target(TargetAction::SetFlow {
+                        target: target.id,
+                        resource: Resource {
+                            flow: item("rare"),
+                            ..target.flow.clone()
+                        },
+                    }),
+                ))
+                .unwrap();
+            }
+            for table in orders {
+                assert_infeasible_plan(&mut rt, project, table.id);
+            }
+            for _ in orders {
+                rt.undo().unwrap();
+            }
             assert_eq!(rt.state().read_snapshot().export_document(), doc);
 
             // Six speed modules and one productivity module give 14 items/s.
-            let local = rt.auto_plan(project, factory.id).unwrap().into_result();
-            let located = rt.auto_plan(project, universe.id).unwrap().into_result();
-            assert!(
-                matches!(local.status, SolveStatus::Solved { cost, flows, .. }
-                if (cost - 1. / 14.).abs() < 1e-8 && flows.iter().any(|f|
-                    f.resource.is_balance(&factory.targets[0].flow) && (f.amount - 1.).abs() < 1e-8))
-            );
-            assert!(
-                matches!(located.status, SolveStatus::Solved { cost, flows, .. }
-                if (cost - 1. / 14.).abs() < 1e-8 && flows.iter().any(|f|
-                    f.resource.is_balance(&universe.targets[0].flow) && (f.amount - 1.).abs() < 1e-8))
-            );
+            for table in orders {
+                let result = rt.auto_plan(project, table.id).unwrap();
+                let SolveStatus::Solved { cost, flows, .. } = &result.status else {
+                    panic!("{result:?}")
+                };
+                assert!((cost - 1. / 14.).abs() < 1e-8);
+                assert!(
+                    flows
+                        .iter()
+                        .any(|f| f.resource == product && (f.amount - 1.).abs() < 1e-8)
+                );
+            }
         }
     });
 }
 
 fn check_transport(
     with_local_recipe: bool,
-    target: LocatedDualVar,
+    target: Resource,
     amount: f64,
     expression: bool,
-    source: Option<(LocatedDualVar, f64)>,
+    source: Option<(Resource, f64)>,
     expected: f64,
 ) {
-    use metatorio_runtime::document::{LocatedTargetExpression, TargetTerm};
+    use metatorio_runtime::document::TargetTerm;
     column_generation_session(|| {
         let store = if with_local_recipe {
             sample_store(
@@ -764,12 +768,13 @@ fn check_transport(
             .settings
             .orbital_transport_costs
             .rocket_export_per_kg = 3.0;
-        let mut universe = UniverseDocument {
-            id: UniverseId(3),
+        let mut universe = FactoryDocument {
+            discover_sites: true,
+            id: FactoryId(3),
             strict_source: true,
             external_inputs: source
                 .into_iter()
-                .map(|(flow, penalty)| LocatedExternalInput {
+                .map(|(flow, penalty)| ExternalInput {
                     id: ExternalInputId(3),
                     flow,
                     penalty,
@@ -778,7 +783,7 @@ fn check_transport(
             ..Default::default()
         };
         if expression {
-            universe.target_expressions.push(LocatedTargetExpression {
+            universe.target_expressions.push(TargetExpression {
                 constant: -2.0 * amount,
                 terms: vec![TargetTerm {
                     flow: target,
@@ -788,19 +793,18 @@ fn check_transport(
                 ..Default::default()
             });
         } else {
-            universe.targets.push(LocatedTarget {
+            universe.targets.push(FlowTarget {
                 id: TargetId(3),
                 flow: target,
                 amount,
             });
         }
-        let sibling = universe;
-        project.scopes.push(sibling.into());
+        project.scopes.push(universe);
         let run = |mode: PlanMode| {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
             mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone()).unwrap();
-            rt.auto_plan(ProjectId(1), UniverseId(3))
+            rt.auto_plan(ProjectId(1), FactoryId(3))
                 .map(|s| match s.into_result().status {
                     SolveStatus::Solved { cost, .. } => cost,
                     other => panic!("universe writeback: {other:?}"),
@@ -821,10 +825,10 @@ fn check_transport(
 fn cargo_only_seed_without_local_machines() {
     check_transport(
         false,
-        LocatedDualVar::new(Location::planet("nauvis"), item("normal")),
+        Resource::new(Location::planet("nauvis"), item("normal")),
         1.,
         false,
-        Some((LocatedDualVar::new(Location::space(), item("normal")), 3.)),
+        Some((Resource::new(Location::space(), item("normal")), 3.)),
         4.,
     );
 }
@@ -834,7 +838,7 @@ fn signed_space_targets_can_force_a_drop_into_surplus() {
     for expression in [false, true] {
         check_transport(
             true,
-            LocatedDualVar::new(Location::space(), item("normal")),
+            Resource::new(Location::space(), item("normal")),
             -1.,
             expression,
             None,
@@ -845,7 +849,7 @@ fn signed_space_targets_can_force_a_drop_into_surplus() {
 
 #[test]
 fn signed_planet_targets_can_force_export_into_surplus() {
-    let here = |flow| LocatedDualVar::new(Location::planet("nauvis"), flow);
+    let here = |flow| Resource::new(Location::planet("nauvis"), flow);
     check_transport(
         true,
         here(item("normal")),
@@ -858,7 +862,7 @@ fn signed_planet_targets_can_force_export_into_surplus() {
 
 #[test]
 fn signed_weight_capacity_target_prices_unmentioned_cargo() {
-    let here = |flow| LocatedDualVar::new(Location::planet("nauvis"), flow);
+    let here = |flow| Resource::new(Location::planet("nauvis"), flow);
     // An external sample at 0.5 is cheaper than dropping one back for 1.
     check_transport(
         true,
@@ -873,7 +877,7 @@ fn signed_weight_capacity_target_prices_unmentioned_cargo() {
 #[test]
 fn preserving_disabled_mechanic_excludes_it_from_pricing() {
     use metatorio_core::{LocalActivity, RecipeMechanic};
-    use metatorio_runtime::document::MechanicEntry;
+    use metatorio_runtime::document::ProductionEntry;
     use metatorio_runtime::id::MechanicId;
 
     column_generation_session(|| {
@@ -890,7 +894,7 @@ fn preserving_disabled_mechanic_excludes_it_from_pricing() {
         };
         let ground = project.factories_mut().next().unwrap();
         ground.external_inputs.clear();
-        ground.mechanics = vec![MechanicEntry {
+        ground.mechanics = vec![ProductionEntry {
             id: MechanicId(8),
             enabled: false,
             mechanic: LocalActivity::recipe(RecipeMechanic {
@@ -898,7 +902,8 @@ fn preserving_disabled_mechanic_excludes_it_from_pricing() {
                 machine: IdWithQuality::new("machine", "normal"),
                 module_config: config,
                 fuel: None,
-            }),
+            })
+            .into(),
         }]
         .into();
         for expected in [1., 0.5] {
@@ -909,7 +914,7 @@ fn preserving_disabled_mechanic_excludes_it_from_pricing() {
                 let result = rt.auto_plan(ProjectId(1), FactoryId(2));
                 let factory = bench_factory(&rt);
                 let original = &doc.projects[0].factories().next().unwrap().mechanics[0];
-                let config = original.mechanic.components();
+                let config = original.mechanic.local().unwrap();
                 assert!(
                     factory.rows().any(|e| e.id == original.id
                         && e.enabled == original.enabled

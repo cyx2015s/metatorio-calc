@@ -8,14 +8,12 @@
 ))]
 
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{
-    CleanupAction, FactoryId, MechanicId, ProjectId, Runtime, UniverseId, analysis::AnalysisScope,
-};
+use metatorio_runtime::{CleanupAction, FactoryId, MechanicId, ProjectId, Runtime};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
-const F: AnalysisScope = AnalysisScope::Factory(FactoryId(2));
-const U: AnalysisScope = AnalysisScope::Universe(UniverseId(3));
+const F: FactoryId = FactoryId(2);
+const U: FactoryId = FactoryId(3);
 
 fn setup() -> Runtime {
     let recipe = json!({

@@ -1,8 +1,9 @@
 import { presentFlow, isEnergyFlow } from "../../dual-var.ts";
-import { sourceFlow } from "../../flow-key.ts";
+import { resourceOf, sourceFlow } from "../../flow-key.ts";
 import { groupModules, installedModules } from "../../mechanics/inventory.ts";
-import { cargoLabel, locationKey, locationLabel } from "../../mechanics/located.ts";
-import { isCargoKind, mechanicKindLabels, mechanicPrimary } from "../../mechanics/presentation.ts";
+import { dimensionLabel } from "../../resource-id.ts";
+import { locationKey, locationLabel } from "../../mechanics/located.ts";
+import { isCargoKind, mechanicKindLabels, mechanicPlace, mechanicPrimary } from "../../mechanics/presentation.ts";
 import { processCaption, type ProcessIndex } from "../../mechanics/processes.ts";
 import type { Localize } from "../../display-labels.ts";
 import type { IdWithQuality, Location, ModuleConfig } from "../../runtime/types";
@@ -46,7 +47,7 @@ export function place(location: Location | null, name: Localize) {
 export function resourceLabel(resource: Resource, name: Localize) {
   const f = presentFlow(resource.flow, name);
   const qualifiers = f.quality === "normal" ? [] : f.qualifiers;
-  return place(resource.location, name) + [...new Set([f.label, f.badge, ...qualifiers].filter(Boolean))].join(" · ");
+  return place(resource.location, name) + [...new Set([f.label, f.badge, ...qualifiers, dimensionLabel(resource.dimensions)].filter(Boolean))].join(" · ");
 }
 
 export function qualityName(kind: string, item: IdWithQuality, name: Localize) {
@@ -83,38 +84,38 @@ export function modulesLabel(config: ModuleConfig, name: Localize) {
 
 export function usageLabel(entry: Usage, name: Localize, processes?: ProcessIndex) {
   const {location, mechanic: m} = entry.column;
-  const prefix = location && m.platform && isCargoKind(m.type)
-    ? cargoLabel(m.type, location, m.platform, name) + " · " : place(location ?? null, name);
+  const address = mechanicPlace(m, location, name);
   const proto = mechanicPrimary(m, processes);
   const pieces = [qualityName(proto.prototypeKind, { id: proto.name, quality: proto.quality }, name)];
   if (isCargoKind(m.type)) pieces.unshift(mechanicKindLabels[m.type]);
   if (proto.mode) pieces.unshift(proto.mode);
   else if (m.machine && proto.prototypeKind !== "entity") pieces.push(qualityName("machine", m.machine, name));
   if (m.modules) pieces.push(modulesLabel(installedModules(m.modules, entry.reception), name));
-  return prefix + pieces.filter(Boolean).join(" · ");
+  return [address,...pieces].filter(Boolean).join(" · ");
 }
 
 /** Choices and labels follow the purchase ledger. The original budget still
  * owns its spelling for both draft edits and the optimistic write guard. */
 export function metricChoice(metric: Indicator): Indicator {
   if (typeof metric === "string" || !metric.supply) return metric;
-  const { location, flow } = metric.supply;
+  const { flow } = metric.supply;
   const purchase = sourceFlow(flow);
-  return purchase === flow ? metric : { supply: { location, flow: purchase } };
+  return purchase === flow ? metric : { supply: { ...metric.supply, flow: purchase } };
 }
 
-export function metricLabel(metric: Indicator, name: Localize): string {
+export function metricLabel(metric: Indicator, name: Localize, ambient?: Location): string {
   const m = metricChoice(metric);
   if (typeof m === "string") return {
     cost: "总成本", "external-cost": "外部输入成本", power: "总用电 · MW", machines: "设备总数 · 台",
   }[m];
   if (m.machine) return qualityName("machine", m.machine, name) + " · 台";
-  if (m.supply) return `外供 ${resourceLabel(m.supply, name)} · ${isEnergyFlow(m.supply.flow) ? "MW" : "/s"}`;
+  if (m.supply) return `外供 ${resourceLabel(resourceOf(m.supply, ambient), name)} · ${isEnergyFlow(m.supply.flow) ? "MW" : "/s"}`;
   if (m.linear) return `${m.linear.label} · ${m.linear.unit} · ${m.linear.id}`;
   return `净排放 ${name("airborne-pollutant", m.pollution!)} · /s`;
 }
 
-export function termLabel({ measure: m, factor, location }: LinearTerm, name: Localize, processes?: ProcessIndex) {
+export function termLabel({ measure: m, factor, location: site, dimensions }: LinearTerm, name: Localize, processes?: ProcessIndex, ambient?: Location) {
+  const location = site ?? ambient ?? null;
   // Preserve the author's factor exactly, even when it is very small.
   const weight = `${factor} × `;
   if (m.machine) return weight + place(location, name) + "设备台数 · " + qualityName("machine", m.machine, name);
@@ -133,11 +134,11 @@ export function termLabel({ measure: m, factor, location }: LinearTerm, name: Lo
   }
   const flow = m.supply ?? m["net-input"] ?? m["net-output"]!;
   const kind = m.supply ? "外供" : m["net-input"] ? "逐机制净消耗" : "逐机制净产出";
-  return weight + kind + " · " + resourceLabel({ location, flow }, name) + (isEnergyFlow(flow) ? " · MW" : " · /s");
+  return weight + kind + " · " + resourceLabel({ location, flow, dimensions }, name) + (isEnergyFlow(flow) ? " · MW" : " · /s");
 }
 
-export function budgetText(b: Budget, name: Localize) {
-  return (b.min == null ? "" : fmt(b.min) + " ≤ ") + metricLabel(b.metric, name)
+export function budgetText(b: Budget, name: Localize, ambient?: Location) {
+  return (b.min == null ? "" : fmt(b.min) + " ≤ ") + metricLabel(b.metric, name, ambient)
     + (b.max == null ? "" : " ≤ " + fmt(b.max))
     + (b.penalty == null ? "" : " · 超限单价 " + fmt(b.penalty));
 }

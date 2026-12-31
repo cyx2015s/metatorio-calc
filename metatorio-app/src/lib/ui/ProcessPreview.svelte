@@ -25,7 +25,7 @@
     {#if !matchesProcess(option, mode.machine)}
       <p role="alert">设备或品质与目录不符，请刷新后重新选择。</p>
     {:else}
-      <UnitRates site={mode.site} flows={mode.net.map(([key, rate]) => [null, key, rate])} returns={mode.returns} nominal />
+      <UnitRates site={mode.site} flows={mode.net} returns={mode.returns} nominal />
     {/if}
   {:catch error}
     <p role="alert">{diagnosticFrom(error).message}</p>

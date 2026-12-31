@@ -9,7 +9,7 @@ mod factorio;
 
 #[test]
 #[ignore = "requires METATORIO_PROJECT_FIXTURE and METATORIO_NETWORK_FIXTURE_OUT"]
-fn prepare_saved_universe_network_fixture() {
+fn prepare_saved_factory_network_fixture() {
     assert!(
         cfg!(feature = "soplex"),
         "fixture solve requires the soplex feature"
@@ -21,7 +21,7 @@ fn prepare_saved_universe_network_fixture() {
 /// preview alone would not exercise publishing the actual solution.
 #[test]
 #[ignore = "requires a solvable project, its installed dump and a browser output path"]
-fn prepare_saved_universe_as_saved() {
+fn prepare_saved_factory_as_saved() {
     prepare(false);
 }
 
@@ -66,11 +66,11 @@ fn prepare(override_for_soplex: bool) {
             }
         }
     }
-    let mut universes = Vec::new();
+    let mut factories = Vec::new();
     let frame = runtime.state().read_snapshot();
     for project in frame.project_rows() {
-        for (id, universe) in project.universes() {
-            let snapshot = runtime.universe_snapshot_inputs(project.id(), id).unwrap();
+        for (id, factory) in project.factories() {
+            let snapshot = runtime.solve_snapshot_inputs(project.id(), id).unwrap();
             let preview = snapshot.preview();
             let errors: Vec<_> = preview
                 .mechanics
@@ -101,11 +101,11 @@ fn prepare(override_for_soplex: bool) {
                 "not-solved"
             };
             println!(
-                "fixture project={} universe={} context={:?} mechanics={} expanded_flows={} status={}",
+                "fixture project={} factory={} context={:?} mechanics={} expanded_flows={} status={}",
                 project.id().0,
                 id.0,
                 project.context_id(),
-                universe.len(),
+                factory.len(),
                 preview
                     .mechanics
                     .iter()
@@ -113,18 +113,18 @@ fn prepare(override_for_soplex: bool) {
                     .sum::<usize>(),
                 status
             );
-            universes.push(
-                json!({"project":project.id(),"universe":id,"preview":preview,"solved":solved}),
+            factories.push(
+                json!({"project":project.id(),"factory":id,"preview":preview,"solved":solved}),
             );
         }
     }
     assert!(
-        !universes.is_empty(),
-        "fixture contains no universe workspaces"
+        !factories.is_empty(),
+        "fixture contains no factory workspaces"
     );
     std::fs::write(
         output,
-        serde_json::to_vec(&json!({"document":frame.editor_document(),"universes":universes}))
+        serde_json::to_vec(&json!({"document":frame.editor_document(),"factories":factories}))
             .unwrap(),
     )
     .unwrap();

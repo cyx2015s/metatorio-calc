@@ -10,7 +10,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5227)}, async (browser, ur
     const project = window.__layoutDocument.projects[0], first = project.scopes[0];
     first.external_inputs = ['Electricity', 'Heat', {HeatAt: {temperature: 165}}, {HeatAt: {temperature: 500}}]
       .map((flow, i) => ({id: 11 + i, flow, penalty: 11 + i}));
-    project.scopes.push({...structuredClone(first), id: {factory: 3}, name: 'Other factory'});
+    project.scopes.push({...structuredClone(first), id: 3, name: 'Other factory'});
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__reorderWrites = [];
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
@@ -37,7 +37,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5227)}, async (browser, ur
   await waitFor(() => page.evaluate(() => typeof window.__releaseReorder === 'function'));
   await page.evaluate(async () => {
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-    await runtime.selectScope({project:1,target:{factory:3}});
+    await runtime.selectScope({project:1,target:3});
     window.__releaseReorder();
     await window.__reordering;
   });
@@ -75,7 +75,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5227)}, async (browser, ur
   assert.deepEqual(await rows.evaluateAll(items => items.map(e => Number(e.dataset.externalInputId))), [12, 11, 13, 14]);
   const count = await page.evaluate(async () => {
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-    const commands = runtime.mechanicCommands({project: 1, target: {factory: 2}});
+    const commands = runtime.mechanicCommands({project: 1, target: 2});
     const before = window.__layoutCalls.filter(c => c.command === 'dispatch').length;
     await commands.reorderMechanics([5, 1, 2, 3, 4]);
     await commands.reorderMechanics([5, 1, 2, 3, 4]);
@@ -109,7 +109,7 @@ async function checkDropRaces(browser, url) {
       };
     };
     Object.assign(factory, tables(2));
-    project.scopes.push({id: {universe: 9}, name: 'Late drops', ...tables(9, {kind: 'planet', name: 'nauvis'}), mechanics: [], strict_source: true, strict_sink: false});
+    project.scopes.push({id: 9, name: 'Late drops', ...tables(9, {kind: 'planet', name: 'nauvis'}), mechanics: [], strict_source: true, strict_sink: false});
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__drops = {revision: 0, pending: []};
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
@@ -119,7 +119,7 @@ async function checkDropRaces(browser, url) {
         snapshot.solve_generations = window.__scopeVersions(snapshot.update.document, snapshot.revision);
         return snapshot;
       }
-      if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:{universe:9},revision:0, project: 1, status: {status: 'solved', cost: 0, mechanics: [], flows: []}};
+      if (command === 'solve_scope' && args.target === 9) return {session:'browser',scope:9,revision:0, project: 1, status: {status: 'solved', cost: 0, mechanics: [], flows: []}};
       if (command === 'dispatch') return new Promise((_, reject) => window.__drops.pending.push(reject));
       return invoke(command, args);
     };
@@ -162,7 +162,7 @@ async function checkDropRaces(browser, url) {
   for (const universe of [false, true]) {
     if (universe) await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      await runtime.selectScope({project:1,target:{universe:9}});
+      await runtime.selectScope({project:1,target:9});
     });
     await page.locator('.expression-panel .panel-toggle[aria-expanded=false]').click();
     await page.locator('.expr-term').waitFor();
@@ -170,7 +170,7 @@ async function checkDropRaces(browser, url) {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
       const project = window.__layoutDocument.projects[0];
       const doc = project.scopes[universe ? 1 : 0];
-      const scope = {project: 1, target: universe ? {universe: doc.id} : {factory: doc.id}};
+      const scope = {project: 1, target: doc.id};
       const check = async (selector, field, items, row, key) => {
         const zone = document.querySelector(selector).parentElement;
         const read = () => Number(document.querySelector(selector).querySelector(field).value);

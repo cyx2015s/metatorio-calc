@@ -19,10 +19,10 @@ impl ProjectDraft {
         let world = state.world;
         let project = world.owner(key, None)?;
         let w = &world.w;
-        let &[id] = order::<AnalysisScope>(w, project) else {
+        let &[id] = order::<FactoryId>(w, project) else {
             return Err(invalid_scope());
         };
-        if scope_key(w, id) != factory.into()
+        if scope_key(w, id) != factory
             || order::<ProjectId>(w, world.root) != [project]
             || world.inspectors().keys().next().is_some()
         {
@@ -73,10 +73,10 @@ impl ProjectDraft {
 
         // The root binding also covers plugin links to the workspace.
         w.insert(project, project_key);
-        w.insert(factory, AnalysisScope::Factory(factory_key));
+        w.insert(factory, factory_key);
         Arc::make_mut(issued).insert(project_key);
         link::<ProjectId>(w, *root, project, None);
-        set_order::<AnalysisScope>(w, project, vec![factory]);
+        set_order::<FactoryId>(w, project, vec![factory]);
         w.remove::<Defaults>(project);
         w.insert(*root, Changed(rev));
         invalidate(w, project, rev);
@@ -85,7 +85,7 @@ impl ProjectDraft {
         inspectors.write(w, factory, Some(project), &Default::default());
         rekey_scope(w, factory, &mut edit.ids, rev);
 
-        let mut out = Outcome::created_scope(project_key, factory_key.into());
+        let mut out = Outcome::created_scope(project_key, factory_key);
         let ids = &mut out.created;
         ids.project(project_key);
         ids.mechanics = assigned(w, factory).collect();

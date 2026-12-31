@@ -1,4 +1,5 @@
 use super::*;
+use metatorio_runtime::FlowTarget;
 
 #[test]
 fn recipe_quotes_keep_the_same_boiler_grades_as_full_candidates() {
@@ -89,7 +90,12 @@ fn a_local_supply_can_also_feed_a_standalone_heat_converter() {
         &[(DualVar::fluid_heat("steam".into()), 150.)],
     );
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-    assert!(candidates.iter().any(steam_converter));
+    assert!(
+        candidates
+            .iter()
+            .filter_map(|m| m.activity())
+            .any(steam_converter)
+    );
     assert!(matches!(
         rt.auto_plan(P, F).unwrap().status,
         SolveStatus::Solved { .. }
@@ -169,11 +175,11 @@ fn a_productivity_module_can_be_the_only_source_of_a_thermal_grade() {
     close(cost, 2.);
 }
 
-fn disable_first(rt: &mut Runtime, rows: Vec<LocalActivity>) -> Vec<MechanicId> {
+fn disable_first(rt: &mut Runtime, rows: Vec<metatorio_core::PlanColumn>) -> Vec<MechanicId> {
     // Seed both copies before enabling preservation. In append mode
     // equal requests deliberately collapse to one new configuration.
     let ids = rt
-        .analysis_snapshot(P, F.into())
+        .analysis_snapshot(P, F)
         .unwrap()
         .publish(rt, &rows)
         .unwrap()
@@ -219,7 +225,7 @@ fn newly_available_thermal_inlet_can_make_another_usable_spent_grade() {
         .into_iter()
         .find(|m| {
             matches!(
-                m.references().fuel,
+                m.local().unwrap().references().fuel,
                 Some(Fuel::Fluid {
                     temperature:Some(grade),
                     ..
@@ -248,6 +254,7 @@ fn a_budget_alone_can_require_an_intermediate_temperature() {
             unit: "W".into(),
             assumptions: vec![],
             terms: vec![LinearTerm {
+                dimensions: Default::default(),
                 location,
                 measure: Measure::NetOutput(DualVar::fluid_heat("steam".into())),
                 factor: 1e6,
@@ -291,18 +298,23 @@ fn disabled_hot_output_is_not_a_local_temperature_witness() {
     f.strict_sink = true;
     f.targets.push(FlowTarget {
         id: TargetId(41),
-        flow: f.external_inputs.pop().unwrap().flow,
+        flow: f.external_inputs.pop().unwrap().flow.into(),
         amount: -1.,
     });
     let mut rt = install(&hot_output(), p);
     let candidate = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
         .unwrap()
         .into_iter()
-        .find(|m| m.components().recipe.is_some_and(|r| r.id == "heat"))
+        .find(|m| m.local().unwrap().recipe.is_some_and(|r| r.id == "heat"))
         .unwrap();
     disable_first(&mut rt, vec![candidate]);
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-    assert!(!candidates.iter().any(steam_converter));
+    assert!(
+        !candidates
+            .iter()
+            .filter_map(|m| m.activity())
+            .any(steam_converter)
+    );
     // The declared [120,200] receiver and hot external supply already
     // span the requested heat. The disabled recipe never runs.
     let result = rt.auto_plan(P, F).unwrap();
@@ -330,14 +342,19 @@ fn a_disabled_duplicate_does_not_hide_the_enabled_rows_steam_grade() {
     let hot = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
         .unwrap()
         .into_iter()
-        .find(|m| m.components().recipe.is_some_and(|r| r.id == "heat"))
+        .find(|m| m.local().unwrap().recipe.is_some_and(|r| r.id == "heat"))
         .unwrap();
     let ids = disable_first(&mut rt, vec![hot.clone(), hot.clone()]);
     assert_eq!(ids.len(), 2);
     assert_ne!(ids[0], ids[1]);
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert_eq!(candidates.iter().filter(|m| **m == hot).count(), 1);
-    assert!(candidates.iter().any(steam_converter));
+    assert!(
+        candidates
+            .iter()
+            .filter_map(|m| m.activity())
+            .any(steam_converter)
+    );
     let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, F).unwrap().status else {
         panic!("an enabled warmer can provide all 150 W")
     };
@@ -347,7 +364,7 @@ fn a_disabled_duplicate_does_not_hide_the_enabled_rows_steam_grade() {
     assert!(f.rows().any(|m| m.id == ids[1] && m.enabled));
     assert_eq!(
         f.rows()
-            .filter(|m| m.local() == Some(hot.components()))
+            .filter(|m| m.local() == Some(hot.local().unwrap()))
             .count(),
         2
     );

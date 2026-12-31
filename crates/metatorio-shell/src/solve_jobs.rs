@@ -397,9 +397,7 @@ mod tests {
         project: ProjectId,
         target: impl Into<AnalysisScope>,
     ) -> impl Fn() -> Result<SnapshotTask<SolveSnapshot>, String> + Send + Sync + 'static {
-        let AnalysisScope::Factory(factory) = target.into() else {
-            panic!("factory fixture")
-        };
+        let factory = target.into();
         let runtime = runtime.clone();
         move || {
             runtime
@@ -440,7 +438,7 @@ mod tests {
         let jobs = SolveJobs::<AnalysisScope>::default();
         let right = task_fn(&runtime, a.0, a.1);
         let wrong = task_fn(&runtime, b.0, b.1);
-        let id = |s: &SolveSnapshot| Ok(AnalysisScope::Factory(s.frame().id));
+        let id = |s: &SolveSnapshot| Ok(s.frame().id);
         assert!(jobs.run_numeric(a, &wrong, id).await.is_err());
         assert!(jobs.run(a, &wrong, id).await.is_err());
         assert!(!jobs.has_validated_result(a));
@@ -738,10 +736,7 @@ mod tests {
             .unwrap();
             let mut r = runtime.lock().unwrap();
             r.replace_workspace(next).unwrap();
-            let table = r
-                .state()
-                .read_scope(project, AnalysisScope::Factory(factory))
-                .unwrap();
+            let table = r.state().read_scope(project, factory).unwrap();
             assert_eq!((r.state().revision(), table.solve_version()), (0, 0));
             assert_eq!(table.strict_source(), strict);
         };
@@ -830,7 +825,7 @@ mod tests {
             let mut r = runtime.lock().unwrap();
             r.dispatch(price(5.0)).unwrap();
             r.state()
-                .read_scope(project, AnalysisScope::Factory(factory))
+                .read_scope(project, factory)
                 .unwrap()
                 .external_input_id(1)
                 .unwrap()
@@ -917,7 +912,7 @@ mod tests {
         assert_eq!(restored, original);
         let before = r.state().checkpoint();
         assert!(
-            metatorio_runtime::analysis::AnalysisSnapshot::Factory(snapshot)
+            snapshot
                 .publish(&mut r, &[] as &[metatorio_runtime::analysis::PlanColumn])
                 .is_err()
         );

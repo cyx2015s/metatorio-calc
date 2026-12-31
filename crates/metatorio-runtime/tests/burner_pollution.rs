@@ -22,7 +22,7 @@ use metatorio_data::{
 };
 use metatorio_runtime::{
     AppDocument, Diagnostic, ExternalInput, ExternalInputId, FactoryDocument, FactoryId,
-    FlowTarget, LpSolver, MechanicEntry, MechanicId, MechanicKind, Milestone, ProjectDocument,
+    FlowTarget, LpSolver, MechanicId, MechanicKind, Milestone, ProductionEntry, ProjectDocument,
     ProjectId, Runtime, SolveResult, SolveStatus, TargetId,
     analysis::{Budget, Indicator, Resource},
 };
@@ -61,7 +61,7 @@ fn line(id: u64, limit: f64, wood: bool, manual: bool) -> FactoryDocument {
     f.settings.planet = Some("nauvis".into());
     f.targets.push(FlowTarget {
         id: TargetId(10 * id),
-        flow: item(PRODUCT),
+        flow: item(PRODUCT).into(),
         amount: 1.,
     });
     f.budgets
@@ -74,7 +74,7 @@ fn line(id: u64, limit: f64, wood: bool, manual: bool) -> FactoryDocument {
         let key = 10 * id + i as u64 + 1;
         f.external_inputs.push(ExternalInput {
             id: ExternalInputId(key),
-            flow: item(name),
+            flow: item(name).into(),
             penalty,
         });
         if i == 0 {
@@ -83,13 +83,14 @@ fn line(id: u64, limit: f64, wood: bool, manual: bool) -> FactoryDocument {
         // Non-binding supply caps expose actual fuel purchases after writeback.
         f.budgets.push(cap(
             Indicator::Supply(Resource {
+                dimensions: Default::default(),
                 flow: item(name),
                 location: None,
             }),
             1.,
         ));
         if manual {
-            f.mechanics.push(MechanicEntry {
+            f.mechanics.push(ProductionEntry {
                 id: MechanicId(key + 3),
                 enabled: true,
                 mechanic: LocalActivity::recipe(RecipeMechanic {
@@ -97,7 +98,8 @@ fn line(id: u64, limit: f64, wood: bool, manual: bool) -> FactoryDocument {
                     recipe: RECIPE.into(),
                     module_config: Default::default(),
                     fuel: Some(Fuel::Item { item: name.into() }),
-                }),
+                })
+                .into(),
             });
         }
     }
@@ -224,7 +226,7 @@ fn direct_pollution_target_prices_the_fuel_in_both_planners() {
         f.budgets.clear();
         f.targets.push(FlowTarget {
             id: TargetId(f.id.0 * 10 + 8),
-            flow: DualVar::pollution("pollution".into()),
+            flow: DualVar::pollution("pollution".into()).into(),
             amount: 0.7,
         });
     }
@@ -258,28 +260,33 @@ fn py_vonix_dermal_uses_actual_biomass_emissions_on_nauvis() {
     carbon_only(store);
 }
 
-use metatorio_core::{ItemFuelMechanic, LocatedDualVar, Location};
-use metatorio_runtime::{
-    LocatedExternalInput, LocatedTarget, UniverseDocument, UniverseId,
-    analysis::{
-        AnalysisQuery, AnalysisResult, AnalysisScope, LinearIndicator, LinearTerm, Measure,
-    },
+use metatorio_core::{ItemFuelMechanic, Location};
+use metatorio_runtime::analysis::{
+    AnalysisQuery, AnalysisResult, LinearIndicator, LinearTerm, Measure,
 };
 
 fn anonymous(id: u64, limit: f64, wood: bool) -> FactoryDocument {
     let mut f = line(id, limit, wood, true);
-    assert_eq!(f.mechanics[0].mechanic.kind(), MechanicKind::Recipe);
-    *f.mechanics[0].mechanic.fuel_mut().unwrap() = None;
+    assert_eq!(
+        f.mechanics[0].mechanic.local().unwrap().kind,
+        MechanicKind::Recipe
+    );
+    *f.mechanics[0]
+        .mechanic
+        .activity_mut()
+        .unwrap()
+        .fuel_mut()
+        .unwrap() = None;
     f.mechanics.truncate(1);
     for (i, name) in [CARBON, "wood"]
         .into_iter()
         .take(if wood { 2 } else { 1 })
         .enumerate()
     {
-        f.mechanics.push(MechanicEntry {
+        f.mechanics.push(ProductionEntry {
             id: MechanicId(10 * id + 6 + i as u64),
             enabled: true,
-            mechanic: LocalActivity::item_fuel(ItemFuelMechanic { item: name.into() }),
+            mechanic: LocalActivity::item_fuel(ItemFuelMechanic { item: name.into() }).into(),
         });
     }
     f
@@ -304,6 +311,7 @@ fn linear(measure: Measure, factor: f64) -> Indicator {
         unit: "/s".into(),
         assumptions: vec![],
         terms: vec![LinearTerm {
+            dimensions: Default::default(),
             measure,
             factor,
             location: None,
@@ -314,10 +322,7 @@ fn linear(measure: Measure, factor: f64) -> Indicator {
 #[test]
 fn no_internal_balances_escape_full_or_windowed_prices_and_emission_costs_arrive_once() {
     let rt = runtime(fixture(), vec![anonymous(2, 0.3, true)]);
-    let read = || {
-        rt.analysis_snapshot(P, AnalysisScope::Factory(FactoryId(2)))
-            .unwrap()
-    };
+    let read = || rt.analysis_snapshot(P, FactoryId(2)).unwrap();
     for candidates in [false, true] {
         let report = read()
             .analyze(candidates, &AnalysisQuery::RecipeLoss, |_, _| {})
@@ -469,8 +474,9 @@ fn planetary_burns_and_supply_caps_do_not_borrow_a_multiplier_across_sites() {
     let mut data = raw();
     data["planet"]["other"] = data["planet"]["nauvis"].clone();
     let mut rt = runtime(PrototypeStore::load(&data).unwrap(), vec![]);
-    let id = UniverseId(2);
-    let mut universe = UniverseDocument {
+    let id = FactoryId(2);
+    let mut universe = FactoryDocument {
+        discover_sites: true,
         id,
         strict_source: true,
         ..Default::default()
@@ -479,19 +485,19 @@ fn planetary_burns_and_supply_caps_do_not_borrow_a_multiplier_across_sites() {
     for (site, fuel, price, limit) in [("nauvis", CARBON, 100., 0.7), ("other", "wood", 160., 0.2)]
     {
         let location = Location::planet(site);
-        let at = |flow| LocatedDualVar::new(location.clone(), flow);
+        let at = |flow| Resource::new(location.clone(), flow);
         for (raw, penalty) in [("soil", 0.), (fuel, price)] {
             next += 1;
-            universe.external_inputs.push(LocatedExternalInput {
+            universe.external_inputs.push(ExternalInput {
                 id: ExternalInputId(next),
-                flow: at(item(raw)),
+                flow: at(item(raw)).into(),
                 penalty,
             });
         }
         next += 1;
-        universe.targets.push(LocatedTarget {
+        universe.targets.push(FlowTarget {
             id: TargetId(next),
-            flow: at(item(PRODUCT)),
+            flow: at(item(PRODUCT)).into(),
             amount: 1.,
         });
         universe.budgets.push(cap(
@@ -502,6 +508,7 @@ fn planetary_burns_and_supply_caps_do_not_borrow_a_multiplier_across_sites() {
                 unit: "/s".into(),
                 assumptions: vec![],
                 terms: vec![LinearTerm {
+                    dimensions: Default::default(),
                     measure: Measure::NetOutput(air()),
                     factor: 1.,
                     location: Some(location),
@@ -515,7 +522,7 @@ fn planetary_burns_and_supply_caps_do_not_borrow_a_multiplier_across_sites() {
         node: Accessible::planet("other".into()),
         unlocked: true,
     });
-    doc.projects[0].scopes.push(universe.into());
+    doc.projects[0].scopes.push(universe);
     rt = Runtime::from_document(doc).unwrap();
     rt.install_context("py".into(), PrototypeStore::load(&data).unwrap())
         .unwrap();
@@ -559,7 +566,7 @@ fn positive_and_negative_category_targets_cannot_turn_high_emissions_into_neutra
         let mut f = anonymous(2 + i as u64, 1., false);
         f.targets.push(FlowTarget {
             id: TargetId(500 + i as u64),
-            flow: key,
+            flow: key.into(),
             amount,
         });
         docs.push(f);
@@ -578,9 +585,7 @@ fn positive_and_negative_category_targets_cannot_turn_high_emissions_into_neutra
 #[test]
 fn frontier_reports_only_physical_tight_balances_and_both_ends_of_the_fuel_tradeoff() {
     let rt = runtime(fixture(), vec![anonymous(2, 1., true)]);
-    let read = rt
-        .analysis_snapshot(P, AnalysisScope::Factory(FactoryId(2)))
-        .unwrap();
+    let read = rt.analysis_snapshot(P, FactoryId(2)).unwrap();
     let query = AnalysisQuery::Frontier {
         x: Indicator::Pollution("pollution".into()),
         y: Indicator::Cost,
@@ -612,14 +617,14 @@ fn free_non_spent_surplus_can_cross_a_zero_target_without_losing_its_meter() {
     ok.targets.extend([
         FlowTarget {
             id: TargetId(80),
-            flow: supply(),
+            flow: supply().into(),
             amount: 0.,
         },
         // A forced 150 kW input. Of this, 75 kW must be burned and
         // 75 kW can leave the non-strict machine-side energy pool.
         FlowTarget {
             id: TargetId(81),
-            flow: item(CARBON),
+            flow: item(CARBON).into(),
             amount: -0.06,
         },
     ]);
@@ -632,7 +637,7 @@ fn free_non_spent_surplus_can_cross_a_zero_target_without_losing_its_meter() {
         {
             f.targets.push(FlowTarget {
                 id: TargetId(10 * id + 8 + i as u64),
-                flow,
+                flow: flow.into(),
                 amount,
             });
         }
@@ -652,7 +657,7 @@ fn free_non_spent_surplus_can_cross_a_zero_target_without_losing_its_meter() {
             .settlement
             .transfers
             .iter()
-            .filter(|t| t.from == supply())
+            .filter(|t| t.from.flow == supply())
             .map(|t| t.amount)
             .sum(),
         150_000.,
@@ -701,11 +706,12 @@ fn mixed(key: DualVar, weight: f64, sign: f64, price: f64) -> FactoryDocument {
     let y = item(MACHINE);
     f.external_inputs.push(ExternalInput {
         id: ExternalInputId(91),
-        flow: y.clone(),
+        flow: y.clone().into(),
         penalty: price,
     });
     f.budgets.push(cap(
         Indicator::Supply(Resource {
+            dimensions: Default::default(),
             flow: y.clone(),
             location: None,
         }),
@@ -717,12 +723,12 @@ fn mixed(key: DualVar, weight: f64, sign: f64, price: f64) -> FactoryDocument {
         terms: vec![
             TargetTerm {
                 id: TargetTermId(93),
-                flow: key,
+                flow: key.into(),
                 coefficient: weight * sign / 75000.,
             },
             TargetTerm {
                 id: TargetTermId(94),
-                flow: y,
+                flow: y.into(),
                 coefficient: sign,
             },
         ],
@@ -746,9 +752,7 @@ fn signed_exports_choose_the_cheapest_physical_direction_and_zero_has_no_port() 
                 let result = rt.solve(P, FactoryId(2)).unwrap();
                 let usage = [0.3, carbon, wood, y];
                 near(check(&result, &usage), cost);
-                let read = rt
-                    .analysis_snapshot(P, AnalysisScope::Factory(FactoryId(2)))
-                    .unwrap();
+                let read = rt.analysis_snapshot(P, FactoryId(2)).unwrap();
                 let report = read
                     .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
                     .unwrap();
@@ -785,7 +789,7 @@ fn only_an_explicit_export_can_absorb_the_forced_carbon_surplus() {
         zero.strict_sink = true;
         zero.targets.push(FlowTarget {
             id: TargetId(95),
-            flow: item(CARBON),
+            flow: item(CARBON).into(),
             amount: -0.03,
         });
         let mut absent = zero.clone();
@@ -795,7 +799,7 @@ fn only_an_explicit_export_can_absorb_the_forced_carbon_surplus() {
         exported.id = FactoryId(4);
         exported.targets.push(FlowTarget {
             id: TargetId(96),
-            flow: key,
+            flow: key.into(),
             amount: 60000.,
         });
         let rt = runtime(fixture(), vec![zero, absent, exported]);
@@ -827,13 +831,11 @@ fn explicit_net_energy_targets_have_public_marginals_in_physical_watts() {
             let mut f = anonymous(2, 0.3, true);
             f.targets.push(FlowTarget {
                 id: TargetId(88),
-                flow: key.clone(),
+                flow: key.clone().into(),
                 amount: mw * 1e6,
             });
             let rt = runtime(fixture(), vec![f]);
-            let read = rt
-                .analysis_snapshot(P, AnalysisScope::Factory(FactoryId(2)))
-                .unwrap();
+            let read = rt.analysis_snapshot(P, FactoryId(2)).unwrap();
             let report = read
                 .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
                 .unwrap();
@@ -866,9 +868,7 @@ fn supporting_points_can_choose_different_directions_without_certifying_the_line
         tolerance: 1e-6,
     };
     let rt = runtime(fixture(), vec![doc]);
-    let read = rt
-        .analysis_snapshot(P, AnalysisScope::Factory(FactoryId(2)))
-        .unwrap();
+    let read = rt.analysis_snapshot(P, FactoryId(2)).unwrap();
     let report = read.analyze(false, &query, |_, _| {}).unwrap();
     serde_json::to_value(&report).unwrap();
     assert!(

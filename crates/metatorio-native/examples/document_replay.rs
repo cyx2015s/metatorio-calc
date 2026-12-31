@@ -3,9 +3,7 @@
 mod planning;
 
 use metatorio_native::scenario::{cycle, document};
-use metatorio_runtime::{
-    AppDocument, DocumentUpdate, FactoryId, ProjectId, Runtime, analysis::AnalysisScope,
-};
+use metatorio_runtime::{AppDocument, DocumentUpdate, FactoryId, ProjectId, Runtime};
 use serde_json::json;
 
 fn prepare(mut document: AppDocument) -> Result<Runtime, Box<dyn std::error::Error>> {
@@ -48,7 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert!(runtime.dispatch(command).unwrap().changed, "{task}");
             let sync = runtime.sync_document(Some(base));
             assert!(
-                matches!(&sync.update, DocumentUpdate::Row {project:ProjectId(1),scope:AnalysisScope::Factory(FactoryId(2)),entry,..} if entry.location.is_none()),
+                matches!(&sync.update, DocumentUpdate::Row {project:ProjectId(1),scope:FactoryId(2),entry,..} if entry.location.is_none()),
                 "{task}"
             );
             tasks.push(task);

@@ -89,20 +89,18 @@ impl<'a> Selection<'a> {
     pub(super) fn modes<'b, 's: 'b>(
         &'b self,
         store: &'s PrototypeStore,
+        site: Option<&metatorio_core::Location>,
     ) -> Result<impl Iterator<Item = (&'s ProcessKey, &'s FrozenProcess)> + 'b, String> {
         if let Some(mask) = &self.0
             && mask.catalog != store.snapshot_id()
         {
             return Err("工作点限制与当前原型目录不匹配".into());
         }
-        let all = self.0.is_none().then(|| Processes::modes(store));
-        let selected = self.0.iter().flat_map(move |mask| {
-            let modes = Processes::active(store);
-            mask.keep
-                .iter()
-                .map(move |i| modes.at(i).expect("bound process index"))
-        });
-        Ok(all.into_iter().flatten().chain(selected))
+        let modes = Processes::active(store);
+        Ok(modes
+            .at_host(site)
+            .filter(|&i| self.0.as_ref().is_none_or(|mask| mask.keep.contains(i)))
+            .map(move |i| modes.at(i).expect("bound process index")))
     }
 
     /// A ranked intake family can probe individual devices in any order.

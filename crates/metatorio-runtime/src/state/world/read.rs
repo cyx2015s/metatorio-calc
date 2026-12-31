@@ -7,7 +7,7 @@ pub(super) mod frame;
 mod project;
 mod solve;
 pub use super::production::LocalEditPreview;
-use metatorio_core::{DualVar, IdWithQuality, Transport, mechanic::MechanicComponents};
+use metatorio_core::{IdWithQuality, Transport, mechanic::MechanicComponents};
 pub use project::ReadProject;
 
 #[derive(Clone)]
@@ -37,7 +37,7 @@ impl ReadSnapshot {
     pub fn resolved_inputs(
         &self,
         project: ProjectId,
-        target: Option<AnalysisScope>,
+        target: Option<FactoryId>,
         store: &PrototypeStore,
     ) -> Result<crate::ResolvedSettings, RuntimeError> {
         self.0.resolve(project, target, Some(store))
@@ -48,7 +48,7 @@ impl ReadSnapshot {
     pub(crate) fn quality_inputs<'a>(
         &'a self,
         project: ProjectId,
-        scope: Option<AnalysisScope>,
+        scope: Option<FactoryId>,
         store: &'a PrototypeStore,
     ) -> Result<(bool, Option<&'a str>), RuntimeError> {
         use crate::settings::{Setting, fields};
@@ -84,7 +84,7 @@ impl ReadSnapshot {
         Some(&part::<Title>(&self.0.w, self.0.project(project)?).0)
     }
 
-    pub fn scopes(&self, project: ProjectId) -> impl Iterator<Item = (AnalysisScope, &str)> {
+    pub fn scopes(&self, project: ProjectId) -> impl Iterator<Item = (FactoryId, &str)> {
         let w = &self.0.w;
         self.0
             .project(project)
@@ -93,7 +93,7 @@ impl ReadSnapshot {
             .map(move |(scope, id)| (scope, part::<Title>(w, id).0.as_str()))
     }
 
-    pub fn scope(&self, project: ProjectId, target: AnalysisScope) -> Option<ReadScope<'_>> {
+    pub fn scope(&self, project: ProjectId, target: FactoryId) -> Option<ReadScope<'_>> {
         self.project(project)?.scope(target)
     }
 
@@ -102,7 +102,7 @@ impl ReadSnapshot {
     pub fn settings(
         &self,
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
         defaults: bool,
         store: Option<&PrototypeStore>,
     ) -> Result<ReadSettings, RuntimeError> {
@@ -220,6 +220,9 @@ impl<'a> ReadScope<'a> {
         row_reader(self.w)(self.rows[index])
     }
 
+    pub fn discover_sites(self) -> bool {
+        part::<rows::Constraints>(self.w, self.id).discover_sites
+    }
     pub fn strict_source(self) -> bool {
         part::<rows::Constraints>(self.w, self.id).strict_source
     }
@@ -242,14 +245,9 @@ impl<'a> ReadScope<'a> {
         order::<TargetId>(self.w, self.id).len()
     }
     /// Panics for indices outside `0..self.target_count()`.
-    pub fn target(self, index: usize) -> (Option<&'a Location>, &'a DualVar, f64) {
+    pub fn target(self, index: usize) -> (&'a crate::flow::Resource, f64) {
         let entity = order::<TargetId>(self.w, self.id)[index];
-        let key = part::<crate::flow::Resource>(self.w, entity);
-        (
-            key.location.as_ref(),
-            &key.flow,
-            part::<rows::Amount>(self.w, entity).0,
-        )
+        (part(self.w, entity), part::<rows::Amount>(self.w, entity).0)
     }
 }
 

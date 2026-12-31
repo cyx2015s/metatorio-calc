@@ -1,6 +1,7 @@
 import type { RuntimeDiagnostic, DualVar, Resource } from './runtime/types';
 import { presentFlow } from './dual-var.ts';
 import type { Localize } from './display-labels';
+import { validDimensions, validResourceId } from './resource-id.ts';
 import { locationLabel, validLocation } from './mechanics/located.ts';
 
 function displayableFlow(flow: unknown): flow is DualVar {
@@ -10,7 +11,7 @@ function displayableFlow(flow: unknown): flow is DualVar {
   if (kind === 'VirtualScience') return typeof value === 'string';
   if (!value || typeof value !== 'object') return false;
   if (kind === 'HeatAt') return Number.isFinite(value.temperature);
-  if (kind === 'Resource') return typeof value.namespace === 'string' && typeof value.id === 'string' && Number.isInteger(value.revision);
+  if (kind === 'Resource') return validResourceId(value);
   if (kind === 'Item' || kind === 'Entity') return typeof value.id === 'string' && typeof value.quality === 'string';
   if (kind === 'Fluid') return typeof value.name === 'string' && Array.isArray(value.temperature) && value.temperature.length === 2 && value.temperature.every(Number.isFinite);
   if (kind === 'Custom' || kind === 'Pollution') return typeof value.name === 'string';
@@ -22,7 +23,7 @@ function displayableFlow(flow: unknown): flow is DualVar {
 function resources(value: unknown): Resource[] {
   if (!Array.isArray(value)) return [];
   return value.filter(row => {
-    if (!row || !displayableFlow(row.flow)) return false;
+    if (!row || !displayableFlow(row.flow) || !validDimensions(row.dimensions)) return false;
     return row.location === null || validLocation(row.location);
   });
 }

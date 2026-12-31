@@ -1,9 +1,9 @@
 import { isEnergyFlow } from './dual-var.ts';
 import { sourceKey } from './flow-key.ts';
 import { rateFactor, rateUnit } from './target-rate.ts';
-import { captureScope, scopeMessage, scopeResource, type ScopeAddress } from './runtime/scope.ts';
+import { captureScope, scopeMessage, type ScopeAddress } from './runtime/scope.ts';
 import type { EditGuard } from './runtime/store.svelte';
-import type { AppMessage, DualVar, ExternalInput, ProductionTable, Location, TimeScale } from './runtime/types';
+import type { AppMessage, DualVar, Resource, ProductionTable, Location, TimeScale } from './runtime/types';
 
 /** Finite, internal per-second/per-watt cost. Never convert with display units. */
 export const DISABLED_RESOURCE_PENALTY = 1e12;
@@ -33,27 +33,28 @@ export function internalCost(flow: DualVar, value: number, scale: TimeScale): nu
 /** One atomic update per user intent. Only explicitly setting a price may replace an existing one. */
 export function createExternalInputShortcuts(host: Host, scope: ScopeAddress) {
   scope = captureScope(scope);
-  const priced = (inputs: ExternalInput[], flow: DualVar, penalty: number, location?: Location) => {
-    const key = sourceKey(flow, location);
-    return inputs.some(input => input.penalty === penalty && sourceKey(input.flow, input.location) === key);
-  };
-  async function setPrices(flows: readonly DualVar[], penalty: number, location?: Location, expected?: EditGuard) {
+  function priced(table: ProductionTable, resource: Resource, penalty: number) {
+    const key = sourceKey(resource, table.default_location);
+    return table.external_inputs.some(input => input.penalty === penalty && sourceKey(input, table.default_location) === key);
+  }
+  async function setPrices(resources: Resource[], penalty: number, expected?: EditGuard) {
     const current = host.getFactory(scope);
     if (!current) throw new Error('目标工厂已不存在');
-    const prices = flows.map(flow => ({ resource: scopeResource(scope, flow, location), penalty }));
-    if (flows.every(flow => priced(current.external_inputs, flow, penalty, location))) return;
+    if (resources.every(resource => priced(current, resource, penalty))) return;
+    const prices = resources.map(resource => ({resource, penalty}));
     await host.send(scopeMessage(scope, { 'external-input': { 'set-prices': { prices } } }), expected);
   }
+  const energy = (location?: Location) => FREE_ENERGY_FLOWS.map(flow => ({flow, location: location ?? null}));
   return {
-    setCost(flow: DualVar, penalty: number, location?: Location, expected?: EditGuard) {
-      return setPrices([flow], penalty, location, expected);
+    setCost(resource: Resource, penalty: number, expected?: EditGuard) {
+      return setPrices([resource], penalty, expected);
     },
     addFreeEnergy(location?: Location, expected?: EditGuard) {
-      return setPrices(FREE_ENERGY_FLOWS, 0, location, expected);
+      return setPrices(energy(location), 0, expected);
     },
     hasFreeEnergy(location?: Location) {
-      const inputs = host.getFactory(scope)?.external_inputs ?? [];
-      return FREE_ENERGY_FLOWS.every(flow => priced(inputs, flow, 0, location));
+      const table = host.getFactory(scope);
+      return !!table && energy(location).every(resource => priced(table, resource, 0));
     },
   };
 }

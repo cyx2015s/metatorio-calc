@@ -1,4 +1,4 @@
-//! Apply choices from real egui frames to both kinds of production row.
+//! Apply choices from real egui frames with and without an explicit location.
 use super::*;
 use metatorio_core::IdWithQuality;
 use metatorio_data::store::PrototypeStore;
@@ -36,18 +36,42 @@ fn game() -> PrototypeStore {
     })).unwrap()
 }
 
-fn paired(mechanic: Value) -> Runtime {
-    let doc = metatorio_runtime::AppDocument::from_projects(
-        serde_json::from_value(json!([{"id":P,"context_id":"demo",
-            "factories":[{"id":2,"mechanics":[{"id":M,"mechanic":mechanic,"enabled":true}]}],
-            "universes":[{"id":2,"mechanics":[{"id":M,"enabled":true,"mechanic":{
-                "type":"local","location":{"kind":"planet","name":"nauvis"},"mechanic":mechanic}}]}]
-        }]))
-        .unwrap(),
-    );
-    let mut rt = Runtime::from_document(doc).unwrap();
+fn authored(rows: impl IntoIterator<Item = (FactoryId, PlanColumn)>) -> AppDocument {
+    AppDocument::from_projects(vec![ProjectDocument {
+        id: P,
+        context_id: Some("demo".into()),
+        scopes: rows
+            .into_iter()
+            .map(|(id, mechanic)| FactoryDocument {
+                id,
+                mechanics: std::iter::once(ProductionEntry {
+                    id: M,
+                    enabled: true,
+                    mechanic,
+                })
+                .collect(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }])
+}
+
+fn configured(rows: impl IntoIterator<Item = (FactoryId, PlanColumn)>) -> Runtime {
+    let mut rt = Runtime::from_document(authored(rows)).unwrap();
     rt.install_context("demo".into(), game()).unwrap();
     rt
+}
+
+fn paired(mechanic: Value) -> Runtime {
+    let activity: LocalActivity = serde_json::from_value(mechanic).unwrap();
+    configured([
+        (FactoryId(2), activity.clone().into()),
+        (
+            FactoryId(3),
+            PlanColumn::placed(activity, Some(metatorio_core::Location::planet("nauvis"))),
+        ),
+    ])
 }
 
 fn press() -> Runtime {
@@ -93,7 +117,7 @@ fn towers() -> Runtime {
 
 #[test]
 fn tower_pairs_keep_installed_modules_and_are_bound_to_the_originating_frame() {
-    for scope in [Scope::new(P, FactoryId(2)), Scope::new(P, UniverseId(2))] {
+    for scope in [Scope::new(P, FactoryId(2)), Scope::new(P, FactoryId(3))] {
         let mut rt = towers();
         let mut frame = Frame::new(&rt);
         frame.editor.select(scope);
@@ -135,7 +159,7 @@ fn tower_pairs_keep_installed_modules_and_are_bound_to_the_originating_frame() {
 
 #[test]
 fn tower_groups_edit_numbers_and_can_be_repaired_without_the_catalogue() {
-    let scope = Scope::new(P, UniverseId(2));
+    let scope = Scope::new(P, FactoryId(3));
     let mut rt = towers();
     let mut frame = Frame::new(&rt);
     frame.editor.select(scope);
@@ -236,7 +260,7 @@ fn adding_a_tower_or_a_module_never_overwrites_the_existing_group() {
 
 #[test]
 fn conversion_inputs_use_world_roles_and_preserve_the_selected_seed_grade() {
-    for scope in [Scope::new(P, FactoryId(2)), Scope::new(P, UniverseId(2))] {
+    for scope in [Scope::new(P, FactoryId(2)), Scope::new(P, FactoryId(3))] {
         for (row, open, rejected, choice, edit) in [
             (
                 json!({"type":"plant","seed":IdWithQuality::new("first-seed","rare")}),
@@ -283,7 +307,7 @@ fn conversion_inputs_use_world_roles_and_preserve_the_selected_seed_grade() {
 
 #[test]
 fn changing_work_and_quality_is_one_guarded_step_in_either_scope() {
-    for scope in [Scope::new(P, FactoryId(2)), Scope::new(P, UniverseId(2))] {
+    for scope in [Scope::new(P, FactoryId(2)), Scope::new(P, FactoryId(3))] {
         for mining in [false, true] {
             let mut rt = if mining {
                 paired(
@@ -330,8 +354,8 @@ fn changing_work_and_quality_is_one_guarded_step_in_either_scope() {
             apply(&mut f, &mut rt, scope.edit(M, edit));
             let row = rt.state().read_scope(P, scope.target).unwrap().row(0);
             assert_eq!(
-                row.location.is_some(),
-                matches!(scope.target, analysis::AnalysisScope::Universe(_))
+                row.location,
+                before.scope(P, scope.target).unwrap().row(0).location
             );
             assert_eq!(
                 row.local().unwrap().machine.unwrap().id,
@@ -349,7 +373,7 @@ fn changing_work_and_quality_is_one_guarded_step_in_either_scope() {
 #[test]
 fn manual_machine_picker_uses_the_opening_row_and_catalog_generation() {
     let here = Scope::new(P, FactoryId(2));
-    let there = Scope::new(P, UniverseId(2));
+    let there = Scope::new(P, FactoryId(3));
     for stale in [false, true] {
         let mut rt = press();
         let mut f = Frame::new(&rt);
@@ -457,9 +481,9 @@ fn an_installed_module_can_be_removed_without_its_machine_or_catalogue() {
     }
 
     let factory = Scope::new(P, FactoryId(2));
-    let universe = Scope::new(P, UniverseId(2));
+    let remote_scope = Scope::new(P, FactoryId(3));
     let modules = [IdWithQuality::new("retired", "rare"), "spare".into()];
-    for (scope, other) in [(factory, universe), (universe, factory)] {
+    for (scope, other) in [(factory, remote_scope), (remote_scope, factory)] {
         for offline in [true, false] {
             let mut rt = paired(json!({
                 "type":"recipe","machine":IdWithQuality::from("press"),
@@ -581,7 +605,7 @@ fn machine_and_auxiliary_controls_are_independent() {
 
 #[test]
 fn switching_generator_rebinds_fluid_and_temperature_without_losing_the_machine_picker() {
-    let scope = Scope::new(P, UniverseId(2));
+    let scope = Scope::new(P, FactoryId(3));
     let mut rt = paired(
         json!({"type":"generator","generator":IdWithQuality::from("wheel"),
         "fluid":"oil","temperature":87}),
@@ -628,17 +652,18 @@ fn switching_generator_rebinds_fluid_and_temperature_without_losing_the_machine_
 #[test]
 fn orbital_cargo_edits_the_planet_endpoint_and_the_graded_item_without_a_local_trial() {
     use metatorio_core::Location;
-    let scope = Scope::new(P, UniverseId(2));
-    for (kind, select) in [
-        ("rocket-export", "选择火箭发运物品"),
-        ("orbital-drop", "选择轨道投送物品"),
+    let scope = Scope::new(P, FactoryId(3));
+    for (transport, select) in [
+        (Transport::RocketExport, "选择火箭发运物品"),
+        (Transport::OrbitalDrop, "选择轨道投送物品"),
     ] {
-        let doc = metatorio_runtime::AppDocument::from_projects(serde_json::from_value(json!([{"id":P,"context_id":"demo",
-            "universes":[{"id":2,"mechanics":[{"id":M,"enabled":true,"mechanic":{
-                "type":kind,"location":{"kind":"planet","name":"nauvis"},"item":IdWithQuality::new("first-seed","rare")}}]}]
-        }])).unwrap());
-        let mut rt = Runtime::from_document(doc).unwrap();
-        rt.install_context("demo".into(), game()).unwrap();
+        let cargo = metatorio_core::OrbitalCargoMechanic {
+            transport,
+            location: Location::planet("nauvis"),
+            platform: Location::space(),
+            item: IdWithQuality::new("first-seed", "rare"),
+        };
+        let mut rt = configured([(scope.target, PlanColumn::Cargo(cargo))]);
         let mut f = Frame::new(&rt);
         f.click("地点 · nauvis");
         assert!(!visible(&mut f, "太空"));
@@ -648,10 +673,10 @@ fn orbital_cargo_edits_the_planet_endpoint_and_the_graded_item_without_a_local_t
             &mut rt,
             AppMessage::edit(
                 P,
-                UniverseId(2),
+                FactoryId(3),
                 metatorio_runtime::ScopeAction::SetMechanicLocation {
                     mechanic: M,
-                    location: Location::planet("vulcanus"),
+                    location: Some(Location::planet("vulcanus")),
                 },
             ),
         );
@@ -668,8 +693,7 @@ fn orbital_cargo_edits_the_planet_endpoint_and_the_graded_item_without_a_local_t
         let row = rt.state().read_scope(P, scope.target).unwrap().row(0);
         assert_eq!(row.location, Some(&Location::planet("vulcanus")));
         assert!(
-            matches!((kind, row.content), ("rocket-export",ReadContent::Cargo(metatorio_core::Transport::RocketExport, item,_))|
-            ("orbital-drop",ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item,_)) if item == &next)
+            matches!(row.content,ReadContent::Cargo(direction,item,_) if direction==transport && item==&next)
         );
     }
 }
@@ -747,10 +771,28 @@ fn a_provider_mode_owns_the_machine_and_grade_and_a_reinstall_invalidates_cached
 #[path = "production/create.rs"]
 mod create;
 
+fn stirred(feed: &str, heat: &str) -> metatorio_core::Resource {
+    use metatorio_runtime::factorio::processes::{
+        DimensionValue, Dimensions, DualVar, Location, Resource, ResourceId,
+    };
+    let key = |id: &str| ResourceId::new("stir", 7, id).unwrap();
+    Resource {
+        location: Some(Location::custom(key("dock"))),
+        flow: DualVar::item("plate".into()),
+        dimensions: Dimensions::new([("feed", feed), ("heat", heat)].map(|(name, member)| {
+            DimensionValue {
+                axis: key(name),
+                member: member.to_owned(),
+            }
+        }))
+        .unwrap(),
+    }
+}
+
 pub(super) fn install_stir(rt: &mut Runtime, next: &'static str) {
     use ecs_app::App;
     use metatorio_core::{
-        DualVar, Process,
+        Process,
         process::{Declaration, Facet},
     };
     use metatorio_games::{Games, Provider};
@@ -778,7 +820,7 @@ pub(super) fn install_stir(rt: &mut Runtime, next: &'static str) {
                     machine: "box".into(),
                     required_tile: None,
                     watts,
-                    ports: vec![(DualVar::item("plate".into()), 1.)],
+                    ports: vec![(stirred(feed, heat), 1.)],
                 },
             };
             Ok(vec![
@@ -805,14 +847,11 @@ fn scripted_parameters_only_stage_complete_published_modes() {
     use metatorio_core::ProcessKey;
     let key = |id: &str| ProcessKey::new("stir", 7, &id.to_owned()).unwrap();
     let next = "batch-18446744073709551615";
-    let doc = metatorio_runtime::AppDocument::from_projects(
-        serde_json::from_value(json!([{"id":P,"context_id":"demo",
-            "factories":[{"id":2,"mechanics":[{"id":M,"enabled":true,"mechanic":{
-                "type":"process","machine":IdWithQuality::from("box"),"process":key("first")}}]}]
-        }]))
-        .unwrap(),
-    );
-    let mut rt = Runtime::from_document(doc).unwrap();
+    let first = LocalActivity::process(metatorio_core::ProcessMechanic {
+        machine: "box".into(),
+        process: key("first"),
+    });
+    let mut rt = Runtime::from_document(authored([(FactoryId(2), first.into())])).unwrap();
     install_stir(&mut rt, next);
 
     let mut f = Frame::new(&rt);

@@ -3,13 +3,13 @@
 use metatorio_core::{Accessible, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::settings::{SettingField, fields};
-use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
+use metatorio_runtime::*;
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
-const A: Scope = Scope::Factory(FactoryId(2));
-const B: Scope = Scope::Factory(FactoryId(3));
-const U: Scope = Scope::Universe(UniverseId(4));
+const A: FactoryId = FactoryId(2);
+const B: FactoryId = FactoryId(3);
+const U: FactoryId = FactoryId(4);
 
 fn setup() -> Runtime {
     let raw = json!({
@@ -54,20 +54,20 @@ fn setup() -> Runtime {
     r
 }
 
-fn message(target: Option<Scope>, action: SettingAction) -> AppMessage {
+fn message(target: Option<FactoryId>, action: SettingAction) -> AppMessage {
     AppMessage::Settings {
         project: P,
         target,
         action,
     }
 }
-fn edit(target: Scope, action: SettingAction) -> AppMessage {
+fn edit(target: FactoryId, action: SettingAction) -> AppMessage {
     message(Some(target), action)
 }
 fn project(action: SettingAction) -> AppMessage {
     message(None, action)
 }
-fn localize(target: Scope, fields: &[SettingKey]) -> AppMessage {
+fn localize(target: FactoryId, fields: &[SettingKey]) -> AppMessage {
     AppMessage::edit(
         P,
         target,
@@ -76,7 +76,7 @@ fn localize(target: Scope, fields: &[SettingKey]) -> AppMessage {
         },
     )
 }
-fn inherit(target: Scope, fields: &[SettingKey]) -> AppMessage {
+fn inherit(target: FactoryId, fields: &[SettingKey]) -> AppMessage {
     AppMessage::edit(
         P,
         target,
@@ -93,16 +93,16 @@ fn tech(level: u32) -> SettingAction {
         },
     }
 }
-fn effective(r: &Runtime, target: Scope) -> ProjectSnapshot {
+fn effective(r: &Runtime, target: FactoryId) -> ProjectSnapshot {
     r.settings_snapshot(P, Some(target)).unwrap()
 }
-fn setting<F: SettingField>(r: &Runtime, target: Scope) -> &F::Value {
+fn setting<F: SettingField>(r: &Runtime, target: FactoryId) -> &F::Value {
     r.state().setting::<F>(P, Some(target)).unwrap()
 }
 fn stamps(r: &Runtime) -> [u64; 3] {
     [A, B, U].map(|s| r.state().read_scope(P, s).unwrap().solve_version())
 }
-fn requests(receipt: &DispatchResult) -> Vec<Scope> {
+fn requests(receipt: &DispatchResult) -> Vec<FactoryId> {
     receipt
         .commands
         .iter()
@@ -136,10 +136,11 @@ fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps
         assert_eq!(local.len(), keys.len());
         assert!(keys.iter().all(|key| local.contains(key)));
         let saved = frame.export_project(P).unwrap();
-        let layer = match scope {
-            Scope::Factory(id) => &saved.factories().find(|f| f.id == id).unwrap().overrides,
-            Scope::Universe(id) => &saved.universes().find(|u| u.id == id).unwrap().overrides,
-        };
+        let layer = &saved
+            .factories()
+            .find(|table| table.id == scope)
+            .unwrap()
+            .overrides;
         assert_eq!(layer.iter().count(), keys.len());
         let wire = serde_json::to_value(layer).unwrap();
         for key in keys {
@@ -319,8 +320,7 @@ fn local_fields_are_atomic_and_cannot_smuggle_project_commands() {
             U,
             SettingAction::replace::<fields::MajorQuality>("no-such-quality".into()),
         ),
-        edit(Scope::Factory(FactoryId(4)), tech(10)),
-        edit(Scope::Universe(UniverseId(2)), tech(10)),
+        edit(FactoryId(99), tech(10)),
     ] {
         assert!(r.dispatch(failure).is_err());
         assert_eq!(r.state().checkpoint(), initial);
@@ -607,7 +607,7 @@ fn only_followers_observe_project_updates_including_history_and_paused_calculati
     let fields = [fields::InfiniteLevels::KEY];
     r.dispatch(localize(A, &fields)).unwrap();
     let a_before = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let u_before = r.universe_snapshot_inputs(P, UniverseId(4)).unwrap();
+    let u_before = r.solve_snapshot_inputs(P, FactoryId(4)).unwrap();
     let independent = r.edit_guard(P).unwrap();
     let project_change = r.dispatch(project(tech(7))).unwrap();
     assert_eq!(requests(&project_change), [B, U]);
@@ -649,30 +649,15 @@ fn different_levels_in_one_project_are_visible_in_productivity_and_both_lps() {
         let view = productivity_view(&input);
         let recipe = view.recipes.iter().find(|e| e.recipe == "part").unwrap();
         assert!((recipe.value - bonus).abs() < 1e-10);
-        let actual = match scope {
-            Scope::Factory(id) => {
-                let result = r.solve(P, id).unwrap().into_result();
-                let SolveStatus::Solved { mechanics, .. } = result.status else {
-                    panic!("{result:?}")
-                };
-                mechanics
-                    .iter()
-                    .find(|m| m.mechanic == MechanicId(id.0 * 10))
-                    .unwrap()
-                    .amount
-            }
-            Scope::Universe(id) => {
-                let result = r.solve(P, id).unwrap().into_result();
-                let SolveStatus::Solved { mechanics, .. } = result.status else {
-                    panic!("{result:?}")
-                };
-                mechanics
-                    .iter()
-                    .find(|m| m.mechanic == MechanicId(id.0 * 10))
-                    .unwrap()
-                    .amount
-            }
+        let result = r.solve(P, scope).unwrap();
+        let SolveStatus::Solved { mechanics, .. } = &result.status else {
+            panic!("{result:?}")
         };
+        let actual = mechanics
+            .iter()
+            .find(|m| m.mechanic == MechanicId(scope.0 * 10))
+            .unwrap()
+            .amount;
         assert!(
             (actual - rate).abs() < 1e-9,
             "{scope:?}: {actual} vs {rate}"
@@ -897,13 +882,10 @@ fn unmasking_a_field_observes_only_the_default_it_is_about_to_read_even_after_un
 #[test]
 fn external_editors_can_use_the_same_field_address_for_a_single_write_and_a_batch() {
     let mut r = setup();
-    let factory = match A {
-        Scope::Factory(f) => f.0,
-        _ => unreachable!(),
-    };
+    let factory = A;
     let send = |r: &mut Runtime, scope: &str, action: serde_json::Value| {
         let message = serde_json::from_value::<AppMessage>(json!({
-            "scope":scope,"action":{"project":P.0,"target":{"factory":factory},"action":action}
+            "scope":scope,"action":{"project":P.0,"target":factory,"action":action}
         }))
         .unwrap();
         let guard = r.edit_guard(P).unwrap();
@@ -931,18 +913,13 @@ fn external_editors_can_use_the_same_field_address_for_a_single_write_and_a_batc
             .factories()
             .all(|(_, scope)| scope.local_fields().next().is_none())
     );
-    assert!(
-        owner
-            .universes()
-            .all(|(_, scope)| scope.local_fields().next().is_none())
-    );
 }
 
 #[test]
 fn display_units_are_independent_of_an_in_flight_plan() {
     let mut r = setup();
     let a = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let u = r.universe_snapshot_inputs(P, UniverseId(4)).unwrap();
+    let u = r.solve_snapshot_inputs(P, FactoryId(4)).unwrap();
     let set = |time_scale| SettingAction::replace::<fields::TimeScale>(time_scale);
     let old = stamps(&r);
     r.dispatch(project(set(TimeScale::Minutes))).unwrap();

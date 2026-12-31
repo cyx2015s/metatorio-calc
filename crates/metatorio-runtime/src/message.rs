@@ -4,13 +4,12 @@ use metatorio_core::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::AnalysisScope;
 use crate::document::{
     AutoBeaconPlan, BeaconLayoutStrategy, InfiniteTechLevel, RecipeProductivity,
 };
 use crate::flow::Resource;
 use crate::id::{
-    ExternalInputId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
+    ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
 };
 
 mod tables;
@@ -36,35 +35,35 @@ pub enum AppMessage {
         project: ProjectId,
         action: ProjectAction,
     },
-    /// 作用域决定资源和生产行需要哪些坐标。所有编辑共用这一份地址。
+    /// 所有编辑以项目和工厂编号寻址。资源和生产行可分别指定地点。
     Edit {
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
         action: ScopeAction,
     },
     /// target 必填。null 写项目默认值，指定工厂仅写该工厂的本地值。
     Settings {
         project: ProjectId,
         #[serde(deserialize_with = "Option::deserialize")]
-        #[schemars(schema_with = "Option::<crate::analysis::AnalysisScope>::json_schema")]
-        #[cfg_attr(feature = "specta", specta(type = Option<crate::analysis::AnalysisScope>))]
-        target: Option<crate::analysis::AnalysisScope>,
+        #[schemars(schema_with = "Option::<FactoryId>::json_schema")]
+        #[cfg_attr(feature = "specta", specta(type = Option<FactoryId>))]
+        target: Option<FactoryId>,
         action: SettingAction,
     },
     /// 只读分析的显示参数。编辑项目默认值时需明确传 target: null。
     Inspection {
         project: ProjectId,
         #[serde(deserialize_with = "Option::deserialize")]
-        #[schemars(schema_with = "Option::<crate::analysis::AnalysisScope>::json_schema")]
-        #[cfg_attr(feature = "specta", specta(type = Option<crate::analysis::AnalysisScope>))]
-        target: Option<crate::analysis::AnalysisScope>,
+        #[schemars(schema_with = "Option::<FactoryId>::json_schema")]
+        #[cfg_attr(feature = "specta", specta(type = Option<FactoryId>))]
+        target: Option<FactoryId>,
         field: String,
         action: InspectionAction,
     },
     /// 只禁用设备检查确认的不兼容行。必须使用检查时的 EditGuard 提交。
     DisableIncompatible {
         project: ProjectId,
-        target: crate::analysis::AnalysisScope,
+        target: FactoryId,
         mechanics: Vec<MechanicId>,
     },
     /// 指定项目时只撤销该项目的一步。显式传 null 才沿工作区时间线移动。
@@ -78,17 +77,17 @@ pub enum AppMessage {
 }
 
 impl AppMessage {
-    pub fn edit(project: ProjectId, target: impl Into<AnalysisScope>, action: ScopeAction) -> Self {
+    pub fn edit(project: ProjectId, target: FactoryId, action: ScopeAction) -> Self {
         Self::Edit {
             project,
-            target: target.into(),
+            target,
             action,
         }
     }
 
     /// A private draft accepts only edits to its own rows and settings.
     /// Dispatches that need a host, history or a separate guard stay outside.
-    pub(crate) fn edits_scope(&self, project: ProjectId, scope: AnalysisScope) -> bool {
+    pub(crate) fn edits_scope(&self, project: ProjectId, scope: FactoryId) -> bool {
         if self.project() != Some(project) {
             return false;
         }
@@ -275,17 +274,14 @@ pub enum ProjectAction {
     AddFactory {
         name: String,
     },
-    AddUniverse {
-        name: String,
-    },
     CloneScope {
-        target: AnalysisScope,
+        target: FactoryId,
     },
     RemoveScope {
-        target: AnalysisScope,
+        target: FactoryId,
     },
     ReorderScope {
-        target: AnalysisScope,
+        target: FactoryId,
         position: usize,
     },
     /// 把项目绑定到某个游戏上下文（缓存 id）；`None` 表示用当前激活上下文。
@@ -297,7 +293,7 @@ pub enum ProjectAction {
     },
 }
 
-/// 项目和两类工厂共用一套字段操作。集合的增量操作以当前可见值为起点。
+/// 项目和工厂共用一套字段操作。集合的增量操作以当前可见值为起点。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -364,15 +360,20 @@ pub struct BudgetEdit {
     pub expected: Option<Vec<crate::analysis::Budget>>,
 }
 
-/// 直接寻址作用域内的组件。允许的环境与位置由目标作用域确定。
+/// 直接寻址工厂内的组件。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ScopeAction {
     Context(FactoryContextAction),
+    SetDiscoverSites(bool),
     SetMechanicLocation {
         mechanic: MechanicId,
-        location: Location,
+        /// null restores the factory environment for local work.
+        #[serde(deserialize_with = "Option::deserialize")]
+        #[schemars(schema_with = "Option::<Location>::json_schema")]
+        #[cfg_attr(feature = "specta", specta(type = Option<Location>))]
+        location: Option<Location>,
     },
     Target(
         #[serde(deserialize_with = "tables::edit")]
@@ -411,7 +412,7 @@ pub enum ScopeAction {
     SetStrictSink {
         strict: bool,
     },
-    /// 新建行并在同一事务中应用初始组件。宇宙工厂必须指定地点。
+    /// 新建行并在同一事务中应用初始组件。省略地点时跟随工厂环境，货运必须指定地面。
     AddMechanic {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         location: Option<Location>,
@@ -467,6 +468,7 @@ impl NewMechanic {
         ScopeAction::ReplaceMechanic(MechanicReplacement {
             mechanic,
             with: self,
+            location: None,
         })
     }
 
@@ -555,6 +557,9 @@ pub enum TemperatureEdit {
 #[serde(deny_unknown_fields)]
 pub struct MechanicReplacement {
     pub mechanic: MechanicId,
+    /// Omit to keep the row's own location. Use SetMechanicLocation to clear it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
     #[serde(deserialize_with = "named_input")]
     #[cfg_attr(feature = "specta", specta(type = NewMechanic))]
     pub with: NewMechanic,
@@ -859,15 +864,15 @@ pub enum SolveAction {
 pub enum RuntimeCommand {
     Recompute {
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
     },
     AutoPlan {
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
     },
     Cleanup {
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
         action: CleanupAction,
     },
     Persist {
@@ -910,13 +915,12 @@ pub enum RuntimeCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::FactoryId;
 
     #[test]
     fn nested_mechanic_message_roundtrips_as_tagged_json() {
         let message = AppMessage::Edit {
             project: ProjectId(1),
-            target: AnalysisScope::Factory(FactoryId(2)),
+            target: FactoryId(2),
             action: ScopeAction::Mechanic {
                 mechanic: MechanicId(3),
                 action: MechanicAction::Module(ModuleAction::SetModuleSlot {
@@ -933,38 +937,21 @@ mod tests {
     }
 
     #[test]
-    fn edits_keep_the_selected_coordinate_system() {
+    fn a_factory_can_mix_ambient_and_explicit_coordinates() {
         use metatorio_core::DualVar;
-        for (owner, resource) in [
-            (
-                AnalysisScope::Factory(FactoryId(2)),
-                Resource::from(DualVar::heat()),
-            ),
-            (
-                AnalysisScope::Universe(crate::UniverseId(2)),
-                Resource {
-                    location: Some(Location::space()),
-                    flow: DualVar::heat(),
-                },
-            ),
+        for resource in [
+            Resource::from(DualVar::heat()),
+            Resource::new(Location::space().named("port"), DualVar::heat()),
         ] {
-            let edit = |resource| {
-                AppMessage::edit(
-                    ProjectId(1),
-                    owner,
-                    ScopeAction::Target(TargetAction::add(resource, 1.0)),
-                )
-            };
-            let wire = serde_json::to_string(&edit(resource.clone())).unwrap();
+            let edit = AppMessage::edit(
+                ProjectId(1),
+                FactoryId(2),
+                ScopeAction::Target(TargetAction::add(resource, 1.0)),
+            );
+            let wire = serde_json::to_string(&edit).unwrap();
             let decoded = serde_json::from_str::<AppMessage>(&wire).unwrap();
+            assert_eq!(decoded, edit);
             crate::validate::offline(&decoded).unwrap();
-            let mut wrong = resource;
-            wrong.location = if wrong.location.is_some() {
-                None
-            } else {
-                Some(Location::space())
-            };
-            assert!(crate::validate::offline(&edit(wrong)).is_err());
         }
     }
 }

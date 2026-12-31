@@ -9,11 +9,11 @@ import { mergeDocument } from './snapshot';
 import { mechanicFlowSettings } from './flow-settings';
 import { effectiveProject, scopeDocument, type DirectSetting } from './project-settings';
 import { locationKey } from "$lib/mechanics/located";
-import { chooseLocation, environments, initialLocations, selectableSites, tableSites, type LocationChange } from "$lib/mechanics/universe-locations";
+import { chooseLocation, environments, initialLocations, productionSites, selectableSites, tableSites, type LocationChange } from "$lib/mechanics/locations";
 import { isCargoKind } from "$lib/mechanics/presentation";
 import { InstalledProcesses, catalogPin } from "./process-index.svelte";
 import { MechanicCommands } from "./mechanic-commands";
-import { scopeMessage, scopeResource, isSelectedScope, sameScope, type ScopeAddress } from "./scope";
+import { scopeMessage, isSelectedScope, type ScopeAddress } from "./scope";
 import { IconCache } from "./icon-cache";
 import { CatalogNameIndex } from "./catalog-names.ts";
 import {
@@ -29,7 +29,7 @@ import {
   MechanicFlowCache, MechanicFlowPages, type RowPreview,
 } from "$lib/mechanic-filter";
 import { diagnosticFrom } from "$lib/diagnostic";
-import type { AnalysisScope, Budget_Deserialize, InspectionControl, SettingKey } from "./bindings";
+import type { FactoryId, Budget_Deserialize, InspectionControl, SettingKey } from "./bindings";
 // 基于 Svelte 5 runes 的状态存储，连接前端界面与 Tauri 运行时。
 //
 // `runtime` 为全局单例：UI 响应式读取其 $state 字段并调用其方法发送 AppMessage。
@@ -97,9 +97,10 @@ import type {
   DualVar,
   TimeScale,
   ExternalInputId,
+  Resource,
 } from "./types";
 
-function projectReadKeys(project: ProjectDocument | null, target: AnalysisScope | null) {
+function projectReadKeys(project: ProjectDocument | null, target: FactoryId | null) {
   const settings = project?.settings;
   const domain = JSON.stringify([project?.id, target, project?.context_id, settings?.all_accessible, settings?.milestones, settings?.quality_limit, project?.planning?.ignore_surface_conditions ?? false]);
   return {domain, productivity: JSON.stringify([domain, settings?.mining_productivity, settings?.ignore_productivity, settings?.recipe_productivity, settings?.infinite_levels])};
@@ -174,15 +175,12 @@ class RuntimeStore {
   private publication = $state(0);
   get publicationVersion() { return this.publication; }
   private signatures = $state.raw<ScopeVersions>(new Map());
-  // Selection is local to this window. All writers, readers and pending
-  // dialogs see the very same discriminated address.
-  private projectId = $state<ProjectId | null>(null);
-  private target = $state.raw<AnalysisScope | null>(null);
-  get selectedProjectId() { return this.projectId; }
-  get selectedTarget() { return this.target; }
-  readonly selectedAddress = $derived<ScopeAddress | null>(
-    this.projectId != null && this.target ? { project: this.projectId, target: this.target } : null
-  );
+  // Replace this address on every tab change, including A → B → A. Pending
+  // pickers bind to its identity. A project can also be empty.
+  private selection = $state.raw<ScopeAddress | {project: ProjectId; target: null} | null>(null);
+  get selectedProjectId() { return this.selection?.project ?? null; }
+  get selectedTarget() { return this.selection?.target ?? null; }
+  get selectedAddress() { return this.selection?.target != null ? this.selection : null; }
   private readonly selectedPlanKey = $derived(this.selectedAddress
     ? scopeKey(this.selectedAddress.project, this.selectedAddress.target) : "");
   private editLocally = $state(false);
@@ -191,15 +189,16 @@ class RuntimeStore {
   readonly settingsOwner = $derived({
     workspace: this.workspace,
     project: this.selectedProjectId,
-    selection: this.selectedTarget,
+    selection: this.selectedAddress,
     target: this.editLocally ? this.selectedTarget : null,
   });
   /** Project defaults never include the selected table's local overrides. */
   readonly projectDefaults = $derived(this.document?.projects.find(p => p.id === this.selectedProjectId) ?? null);
   readonly selectedScope = $derived(scopeDocument(this.projectDefaults, this.selectedTarget));
+  readonly defaultLocation = $derived(this.selectedScope?.default_location);
   readonly selectedProject = $derived(this.projectDefaults &&
     effectiveProject(this.projectDefaults, this.selectedScope?.overrides));
-  readonly settingsProject = $derived(this.settingsOwner.target ? this.selectedProject : this.projectDefaults);
+  readonly settingsProject = $derived(this.settingsOwner.target != null ? this.selectedProject : this.projectDefaults);
   selectedMechanic = $state<MechanicId | null>(null);
   // Published by the host with the document, even on a same-revision save.
   private projectPaths = $state.raw<Map<ProjectId, string>>(new Map());
@@ -234,7 +233,7 @@ class RuntimeStore {
   // represent a merged job, an edit in a different client, or a background plan.
   private readonly requests = new SvelteMap<string, {project:ProjectId; notified:boolean}>();
   /** 本地请求从提交跟踪到回执，事件也能显示由 MCP 发起的规划。
-   *  普通工厂和宇宙工厂可能同号，后台重算不占用规划按钮。 */
+   *  后台重算不占用规划按钮。 */
   private readonly localPlans = new SvelteMap<string, { project: ProjectId; id: string; cancelling: boolean }>();
   private autoPlanProgressByScope = $state<Record<string, AutoPlanProgress>>({});
   private latestAutoPlanRuns = new Map<string, { id: number; finished: boolean }>();
@@ -269,11 +268,17 @@ class RuntimeStore {
     }
   }
   lastError = $state<string | null>(null);
-  lastDiagnostic = $state<RuntimeDiagnostic | null>(null);
+  private operationFailure = $state.raw<{ diagnostic: RuntimeDiagnostic; owner?: ScopeAddress } | null>(null);
+  get lastDiagnostic() { return this.operationFailure?.diagnostic ?? null; }
+  get canFollowDiagnostic() {
+    const owner = this.operationFailure?.owner;
+    return owner == null || isSelectedScope(owner, this);
+  }
 
-  private setOperationError(error: unknown): void {
-    this.lastDiagnostic = diagnosticFrom(error);
-    this.lastError = this.lastDiagnostic.message;
+  private setOperationError(error: unknown, owner?: ScopeAddress): void {
+    const diagnostic = diagnosticFrom(error);
+    this.operationFailure = {diagnostic, owner};
+    this.lastError = diagnostic.message;
   }
   ready = $state(false);
   /** 撤销/重做可用性（随文档一同发布）。 */
@@ -359,7 +364,7 @@ class RuntimeStore {
   private editing = prototypeReads(editorFacts);
   private detailGeneration = $state(0);
   // One cache per kind of result. Pages collect only misses and never mix
-  // factory and universe positions, even when the saved IDs are identical.
+  // positions from different tables, even when the row IDs are identical.
   private rowPreviews = new MechanicFlowCache<RowPreview>();
   private pages = new MechanicFlowPages(mechanicPreviewBatch);
   private lastEnvironments = new Map<string, string>();
@@ -651,7 +656,8 @@ class RuntimeStore {
       ? {session: this.session, revision: this.publishedRevision}
       : expected ?? (message.scope === "application" || solve === "recompute"
         ? null : this.captureEdit(message.action.project));
-    return this.commitDispatch(() => dispatch(message, guard, null), solve ? "solve" : "banner");
+    return this.commitDispatch(() => dispatch(message, guard, null), solve ? "solve" : "banner",
+      message.scope === "edit" ? {project:message.action.project, target:message.action.target} : undefined);
   }
 
   async applyFrontier(runId: string, frontierTicket: string, index: number, expected: Budget_Deserialize[]): Promise<DispatchResult> {
@@ -659,12 +665,12 @@ class RuntimeStore {
   }
 
   private async commitDispatch(
-    operation: () => Promise<DispatchResult>, feedback: "banner" | "solve" | "modal" | "plan",
+    operation: () => Promise<DispatchResult>, feedback: "banner" | "solve" | "modal" | "plan", owner?: ScopeAddress,
   ): Promise<DispatchResult> {
     // Plans already have a per-project lifetime in localPlans.
     if (feedback !== "plan") this.pendingSends++;
     this.lastError = null;
-    this.lastDiagnostic = null;
+    this.operationFailure = null;
     const workspace = this.workspace;
     const checkWorkspace = () => {
       if (workspace !== this.workspace) throw Error("工程会话已更换，已忽略上一会话的操作回执。");
@@ -686,7 +692,7 @@ class RuntimeStore {
     } catch (error) {
       if (workspace !== this.workspace) throw error;
       // recompute / autoPlan 已按工厂展示失败原因，避免切换工厂后全局错误条仍显示上一次求解失败。
-      if (feedback === "banner") this.setOperationError(error);
+      if (feedback === "banner") this.setOperationError(error, owner);
       if ((feedback === "banner" || feedback === "modal") && diagnosticFrom(error).code === "stale-edit") await this.refresh().catch(() => {});
       throw error;
     } finally {
@@ -746,7 +752,7 @@ class RuntimeStore {
       if (generation !== this.accessibilityGeneration || project !== this.selectedProjectId
           || (owner && owner !== this.settingsOwner)) return null;
       if (current) this.accessibility = nodes;
-      else if (owner && !owner.target) this.defaultAccessibility = { generation, owner, nodes };
+      else if (owner && owner.target == null) this.defaultAccessibility = { generation, owner, nodes };
       return nodes;
     } catch {
       return null;
@@ -761,16 +767,16 @@ class RuntimeStore {
   private sourceVersion = $derived(this.selectedAddress && this.analysisVersion(this.selectedAddress));
   private sourceKey = $derived.by(() => {
     const project = this.projectDefaults, target = this.selectedTarget;
-    if (!project || !target || !this.sourceVersion) return null;
+    if (!project || target == null || !this.sourceVersion) return null;
     return JSON.stringify([this.workspace, this.flowRevision, this.contextGenerations.get(project.id),
-      this.effectiveContextId, inventoryKey(project, target, this.sourceVersion.key)]);
+      this.effectiveContextId, inventoryKey(project, target, this.sourceVersion.since, this.localStock && !this.productionSites.hasProcesses)]);
   });
   private inventory = $state.raw<{key: string; rows?: Source[]; error?: string}>();
   private activeInventory = $derived(this.inventory?.key === this.sourceKey ? this.inventory : undefined);
   readonly sourcesPending = $derived(!!this.sourceKey && !this.activeInventory?.rows && !this.activeInventory?.error);
   readonly sourceError = $derived(this.activeInventory?.error ?? "");
   private quotes = $derived(this.selectedScope?.external_inputs);
-  readonly implicitSources = $derived(unpricedSources(this.activeInventory?.rows ?? [], this.quotes ?? []));
+  readonly implicitSources = $derived(unpricedSources(this.activeInventory?.rows ?? [], this.quotes ?? [], this.defaultLocation));
 
   /** One page subscription for the input editor, network and analysis.
    * Restart an outstanding read across a newer solve stamp, even when undo
@@ -788,7 +794,7 @@ class RuntimeStore {
       let active = true;
       this.inventory = {key};
       naturalSources(request).then(values => {
-        if (active && this.sourceKey === key) this.inventory = {key, rows:sourceRows(values, scope.target)};
+        if (active && this.sourceKey === key) this.inventory = {key, rows:sourceRows(values)};
       }).catch(error => {
         if (active && this.sourceKey === key) this.inventory = {key, error:String(error)};
       });
@@ -1021,7 +1027,7 @@ class RuntimeStore {
         }
         this.openingProjectPath = path;
         this.fileOpenNotice = null;
-        this.lastError = null; this.lastDiagnostic = null;
+        this.lastError = null; this.operationFailure = null;
         const opened = await openProjectFile(path);
         this.rememberImportWarnings(opened.path, opened.notices);
         await this.refresh();
@@ -1180,7 +1186,7 @@ class RuntimeStore {
     const project = active ? this.projectDefaults : this.document?.projects.find(p => p.id === pid) ?? null;
     const factory = active ? this.selectedScope : scopeDocument(project, target);
     if (!project || !factory) return '';
-    const cargo = target.universe != null && (!entry || isCargoKind(entry.mechanic.type));
+    const cargo = !entry || isCargoKind(entry.mechanic.type);
     const owner = active ? this.selectedPlanKey : scopeKey(pid, target);
     const key = cargo ? JSON.stringify([pid, target, "cargo"]) : owner;
     let settings = this.flowSettings.get(project);
@@ -1347,14 +1353,6 @@ class RuntimeStore {
     }, expected);
   }
 
-  async addUniverse(name: string, expected?: EditGuard): Promise<void> {
-    const project = expected?.project ?? this.requireProject();
-    return this.createAndSelect({
-      scope: "project",
-      action: { project, action: { "add-universe": { name } } },
-    }, expected);
-  }
-
   cloneScope(scope: ScopeAddress, expected?: EditGuard): Promise<void> {
     return this.createAndSelect({
       scope: "project",
@@ -1379,12 +1377,12 @@ class RuntimeStore {
     const [created] = result.created.scopes;
     // A clone is scheduled by the host. Its result may precede this receipt.
     // A blank scope has no previous result to restore.
-    if (created && scopeDocument(this.projectDefaults, created))
+    if (created != null && scopeDocument(this.projectDefaults, created))
       this.navigate(message.action.project, created, false);
   }
 
   selectScope({project, target}: ScopeAddress): void {
-    if (project === this.projectId) this.navigate(project, target);
+    if (project === this.selectedProjectId) this.navigate(project, target);
   }
 
   async removeScope(scope: ScopeAddress, expected?: EditGuard): Promise<void> {
@@ -1410,10 +1408,10 @@ class RuntimeStore {
     this.navigate(project);
   }
 
-  private navigate(project: ProjectId | null, target?: AnalysisScope, restore = true) {
-    const previousCatalog = this.catalogSource(), previous = this.target;
+  private navigate(project: ProjectId | null, target?: FactoryId, restore = true) {
+    const previousCatalog = this.catalogSource(), previous = this.selectedAddress;
     const changed = this.pruneSelection(project, target);
-    if (!changed && previous === this.target) return;
+    if (!changed && previous === this.selectedAddress) return;
     if (changed) this.updateCatalog(previousCatalog);
     this.selectionChanged(changed);
     if (restore) this.restoreSolveForSelection();
@@ -1424,7 +1422,7 @@ class RuntimeStore {
   }
 
   private restoreSolveForSelection() {
-    if (this.selectedTarget && !this.solve && !this.isSolvingCurrent && !this.autoPlanning)
+    if (this.selectedTarget != null && !this.solve && !this.isSolvingCurrent && !this.autoPlanning)
       void this.recompute().catch(() => {});
   }
 
@@ -1432,7 +1430,7 @@ class RuntimeStore {
 
   private settingsReadKeys() {
     const active = projectReadKeys(this.selectedProject, this.selectedTarget);
-    const edit = this.settingsOwner.target ? active : projectReadKeys(this.projectDefaults, null);
+    const edit = this.settingsOwner.target != null ? active : projectReadKeys(this.projectDefaults, null);
     return { domain: active.domain, editor: edit.domain, productivity: edit.productivity };
   }
 
@@ -1449,7 +1447,7 @@ class RuntimeStore {
   }
 
   editSettingsLocally(local: boolean) {
-    if (local === this.editLocally || (local && !this.selectedTarget)) return;
+    if (local === this.editLocally || (local && this.selectedTarget == null)) return;
     this.editLocally = local;
     this.reloadEditorReads();
   }
@@ -1469,7 +1467,7 @@ class RuntimeStore {
 
   async changeInheritance(fields: SettingKey[], inherit: boolean, expected: EditGuard, owner: typeof this.settingsOwner) {
     const { target, project } = this.settingsOwner;
-    if (!target || owner !== this.settingsOwner || project !== expected.project) throw Error("工厂已切换，请重新选择设置。");
+    if (target == null || owner !== this.settingsOwner || project !== expected.project) throw Error("工厂已切换，请重新选择设置。");
     const action = inherit ? { "inherit-settings": { fields } } : { "localize-settings": { fields } };
     return this.send(scopeMessage({ project, target }, action), expected);
   }
@@ -1571,16 +1569,14 @@ class RuntimeStore {
 
   async addTargetFlow(flow: DualVar, amount: number): Promise<void> {
     const scope = this.requireScope();
-    const site = scope.target.universe != null ? this.universeAddLocation : undefined;
-    const resource = scopeResource(scope, flow, site);
+    const resource = {flow, location: this.locations.entries ?? null};
     await this.send(scopeMessage(scope, { target: { add: { resource, amount } } }));
   }
 
   async addExternalInputFlow(
-    flow: DualVar, penalty: number, scope: ScopeAddress = this.requireScope(),
-    expected?: EditGuard, location?: Location,
+    resource: Resource, penalty: number, scope: ScopeAddress = this.requireScope(),
+    expected?: EditGuard,
   ): Promise<DispatchResult> {
-    const resource = scopeResource(scope, flow, location);
     return this.send(scopeMessage(scope, { "external-input": { add: { resource, penalty } } }), expected);
   }
 
@@ -1590,10 +1586,9 @@ class RuntimeStore {
 
   /** 更改已有外部输入的流（不改变惩罚系数）。 */
   async setExternalInputFlow(
-    input: ExternalInputId, flow: DualVar, scope: ScopeAddress = this.requireScope(),
-    expected?: EditGuard, location?: Location,
+    input: ExternalInputId, resource: Resource, scope: ScopeAddress = this.requireScope(),
+    expected?: EditGuard,
   ): Promise<DispatchResult> {
-    const resource = scopeResource(scope, flow, location);
     return this.send(scopeMessage(scope, { "external-input": { "set-flow": { input, resource } } }), expected);
   }
 
@@ -1618,26 +1613,26 @@ class RuntimeStore {
 
 
   private environments = $derived(environments(this.catalogIndex));
-  readonly universeSites = $derived(tableSites(this.selectedScope));
-  // A local choice can override this default only for this universe and
-  // catalog binding. Ordinary row publications must leave the choice alone.
-  private locations = $derived.by(() => {
+  private productionRows = $derived(this.selectedScope?.mechanics);
+  private productionSites = $derived(productionSites(this.productionRows ?? [], this.defaultLocation));
+  readonly sites = $derived(tableSites(this.selectedScope, this.productionSites));
+  // A completed ambient-source read can be reused while only one inventory is active.
+  readonly localStock = $derived(!this.sites.size || (this.sites.size === 1 && this.sites.has(locationKey(this.defaultLocation))));
+  private destinations = $derived.by(() => {
     void this.workspace;
-    void this.selectedProjectId;
-    void this.selectedTarget;
+    void this.selectedAddress;
     void this.detailGeneration;
     return initialLocations(this.environments);
   });
-  readonly selectableSites = $derived(selectableSites(this.locations, this.universeSites,
-    this.selectedProject?.planning.orbital_links ?? []));
-  get universeLocations() { return this.locations; }
-  get universeAddLocation() { return this.locations.entries; }
-  selectUniverseLocation(change: LocationChange) {
-    this.locations = chooseLocation(this.locations, change);
+  readonly selectableSites = $derived(selectableSites(this.destinations, this.sites,
+    this.selectedProject?.planning?.orbital_links ?? []));
+  get locations() { return this.destinations; }
+  selectLocation(change: LocationChange) {
+    this.destinations = chooseLocation(this.destinations, change, this.defaultLocation);
   }
-  ensureUniverseLocationVisible(location?: Location) {
-    if (this.locations.filter && locationKey(this.locations.filter) !== locationKey(location)) {
-      this.selectUniverseLocation({ filter: null });
+  ensureLocationVisible(location?: Location) {
+    if (this.locations.filter !== undefined && locationKey(this.locations.filter) !== locationKey(location ?? this.defaultLocation)) {
+      this.selectLocation({filter: undefined});
     }
   }
   productionTable(scope: ScopeAddress) {
@@ -1649,19 +1644,18 @@ class RuntimeStore {
   mechanicCommands(scope: ScopeAddress = this.requireScope(), expected?: EditGuard): MechanicCommands {
     return new MechanicCommands({
       getFactory: scope => this.productionTable(scope) ?? null,
-      universeAddLocation: () => this.universeAddLocation,
       send: async message => {
         // A recommendation may refer to a site hidden by the current
         // filter. Only reveal the new row for this publication and scope.
-        const sites = scope.target.universe != null && isSelectedScope(scope, this) &&
+        const sites = isSelectedScope(scope, this) &&
           message.scope === "edit" &&
           "add-mechanic" in message.action.action ? this.locations : null;
         const base = this.publishedRevision;
         const result = await this.send(message, expected);
-        if (sites?.filter && sites === this.locations && this.isCurrentStep(base, result)) {
+        if (sites?.filter !== undefined && sites === this.locations && this.isCurrentStep(base, result)) {
           const id = result.created.mechanics[0];
           const row = this.selectedScope?.mechanics.find(entry => entry.id === id);
-          if (row) this.ensureUniverseLocationVisible(row.location);
+          if (row) this.ensureLocationVisible(row.location);
         }
         return result;
       },
@@ -1742,7 +1736,7 @@ class RuntimeStore {
    * same pinned off-lock calculation, including a cold catalog load. */
   async recompute(): Promise<void> {
     const project = this.requireProject(), target = this.selectedTarget;
-    if (!target) throw new Error("没有选中的工厂");
+    if (target == null) throw new Error("没有选中的工厂");
     await this.requestSolve(project, target, () => solveScope(project, target));
   }
 
@@ -1761,10 +1755,10 @@ class RuntimeStore {
   }
 
   private async requestSolve(
-    project: ProjectId, target: AnalysisScope, run: () => Promise<Computed | void>,
+    project: ProjectId, target: FactoryId, run: () => Promise<Computed | void>,
   ) {
     const key = scopeKey(project, target), game = this.contextGenerations.get(project);
-    const version = this.signatures.get(key), selection = this.selectedTarget;
+    const version = this.signatures.get(key), selection = this.selectedAddress;
     const token = {project, notified:false};
     const pending = () => this.requests.get(key) === token && !token.notified;
     this.requests.set(key,token);
@@ -1788,7 +1782,7 @@ class RuntimeStore {
       const current = this.requests.get(key) === token && version && this.signatures.get(key) === version &&
         game === this.contextGenerations.get(project);
       const diagnostic = diagnosticFrom(error);
-      if (current && !token.notified && key === this.selectedPlanKey && this.selectedTarget === selection &&
+      if (current && !token.notified && key === this.selectedPlanKey && this.selectedAddress === selection &&
           diagnostic.code !== "cancelled")
         this.setSolveDiagnostic(key, project, diagnostic);
       throw error;
@@ -1820,19 +1814,18 @@ class RuntimeStore {
 
   // Preserve the address object across content edits. A tab change,
   // including A → B → A, must invalidate every open picker.
-  private pruneSelection(requested = this.projectId, focus?: AnalysisScope): boolean {
+  private pruneSelection(requested = this.selectedProjectId, focus?: FactoryId): boolean {
     const projects = this.document?.projects ?? [];
     const project = projects.find(p => p.id === requested) ?? projects[0] ?? null;
     const projectId = project?.id ?? null;
-    const changed = projectId !== this.projectId;
-    const old = changed ? null : this.target;
+    const changed = projectId !== this.selectedProjectId;
+    const old = changed ? null : this.selectedTarget;
     const target = scopeDocument(project, requested === projectId ? focus ?? null : null)?.id
       ?? scopeDocument(project, old)?.id ?? project?.scopes[0]?.id ?? null;
-    if (!changed && sameScope(target, old)) return false;
+    if (!changed && target === old) return false;
 
     this.selectedMechanic = null;
-    this.projectId = projectId;
-    this.target = target && Object.freeze({...target});
+    this.selection = projectId == null ? null : Object.freeze({ project: projectId, target });
     return changed;
   }
 

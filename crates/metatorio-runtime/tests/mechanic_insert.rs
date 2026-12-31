@@ -6,12 +6,12 @@ use edit_project::P;
 use metatorio_core::{IdWithQuality, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::SelectionEdit;
-use metatorio_runtime::{analysis::AnalysisScope, *};
+use metatorio_runtime::*;
 use serde_json::json;
 
-const UNIVERSE: UniverseId = UniverseId(3);
-const F: AnalysisScope = AnalysisScope::Factory(edit_project::F);
-const U: AnalysisScope = AnalysisScope::Universe(UNIVERSE);
+const UNIVERSE: FactoryId = FactoryId(3);
+const F: FactoryId = edit_project::F;
+const U: FactoryId = UNIVERSE;
 
 fn catalog() -> PrototypeStore {
     PrototypeStore::load(&json!({
@@ -36,19 +36,11 @@ fn runtime() -> Runtime {
     rt
 }
 
-fn create(scope: AnalysisScope, location: Option<Location>, initial: MechanicAction) -> AppMessage {
+fn create(scope: FactoryId, location: Option<Location>, initial: MechanicAction) -> AppMessage {
     preset(scope, location, vec![initial])
 }
 
-fn preset(
-    scope: AnalysisScope,
-    location: Option<Location>,
-    fields: Vec<MechanicAction>,
-) -> AppMessage {
-    assert_eq!(
-        location.is_some(),
-        matches!(scope, AnalysisScope::Universe(_))
-    );
+fn preset(scope: FactoryId, location: Option<Location>, fields: Vec<MechanicAction>) -> AppMessage {
     let mechanic = NewMechanic {
         kind: MechanicKind::Recipe.into(),
         fields,

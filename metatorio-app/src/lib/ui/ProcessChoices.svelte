@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { indexProcesses, matchesProcess, processKey, processLabel, type ProcessOption } from "$lib/mechanics/processes";
-  import { locationKey } from "$lib/mechanics/located";
+  import { locationKey, locationLabel } from "$lib/mechanics/located";
   import { processFields } from "$lib/mechanics/process-picker";
   import type {
     ProcessSelection_Deserialize as Selection, ProcessValue_Serialize as Choice,
@@ -27,11 +27,13 @@
     request: runtime.previewRequest(scope), catalog: runtime.catalogIndex, pin: runtime.catalogPin, generation: runtime.prototypeKey,
     owner: runtime.settingsOwner,
     location: entry?.location ?? create?.location,
+    ambient: runtime.defaultLocation,
     id: entry?.id, create, key: entry?.mechanic.process, machine: entry?.mechanic.machine,
   }));
   const active = $derived(runtime.settingsOwner === session.owner && entry?.id === session.id
     && create === session.create
-    && (scope.target.universe == null || locationKey(entry?.location ?? create?.replacing?.entry.location ?? runtime.universeAddLocation) === locationKey(session.location))
+    && locationKey(entry ? entry.location : create?.replacing ? create.replacing.entry.location : runtime.locations.entries) === locationKey(session.location)
+    && locationKey(runtime.defaultLocation) === locationKey(session.ambient)
     && runtime.prototypeKey === session.generation && runtime.catalogIndex === session.catalog);
   $effect(() => {
     if (!active) close();
@@ -163,13 +165,17 @@
           {@const key = processKey(option.process)}
           {@const selected = session.key && key === processKey(session.key) && matchesProcess(option, session.machine)}
           {@const expanded = active && inspected === key}
+          {@const misplaced = option.required_site && locationKey(option.required_site) !== locationKey(session.location ?? session.ambient)}
           {@const label = previewId + "-choice-" + i}
           <div class="mode">
-            <button type="button" class="choice" disabled={selected} title={processLabel(option.process)} onclick={() => choose(option)}>
+            <button type="button" class="choice" disabled={selected || !!misplaced} title={processLabel(option.process)} onclick={() => choose(option)}>
               <HoverIcon type="entity" name={option.machine.id} size={24} quality={option.machine.quality} />
               <span id={label}>
                 <strong>{option.caption}</strong>{selected ? "（当前）" : ""}
                 <small>{runtime.localizedName("entity", option.machine.id)} · {runtime.localizedName("quality", option.machine.quality)} · {option.process.provider} @{option.process.revision}</small>
+                {#if option.required_site}
+                  <small>{misplaced ? "请先将地点设为" : "指定地点"} {locationLabel(option.required_site, (k,n) => runtime.localizedName(k,n))}</small>
+                {/if}
                 {#if option.required_technology}
                   <small>自动发现需要科技 {runtime.localizedName("technology", option.required_technology)}</small>
                 {/if}

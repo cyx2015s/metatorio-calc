@@ -115,7 +115,7 @@ async fn project_file_auto_plan_benchmark() {
     let item = std::env::var("LP_BENCH_TARGET").ok();
     let quality = std::env::var("LP_BENCH_QUALITY").ok();
     if item.is_some() || quality.is_some() {
-        let flow = &mut factory.targets[0].flow;
+        let flow = &mut factory.targets[0].flow.flow;
         let target = flow
             .item_id()
             .expect("LP_BENCH_TARGET and LP_BENCH_QUALITY require an item target");

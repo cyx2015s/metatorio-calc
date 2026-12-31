@@ -19,7 +19,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       {id:2, name:'铸造', strict_source:true},
       {id:3, name:'另一条生产线', strict_source:true},
       // 2A + B = 6, prices 1 and 3. Buying 3 A needs no machines or net production.
-      {id:4, name:'表达式外供',
+      {id:4, discover_sites:true, settings:{planet:null,surface:null}, name:'表达式外供',
         external_inputs:[{id:5, flow:a, penalty:1}, {id:6, flow:b, penalty:3}],
         target_expressions:[{id:7, constant:6, terms:[
           {id:8, flow:a, coefficient:2}, {id:9, flow:b, coefficient:1},
@@ -40,7 +40,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
     // The planner and its asynchronous diagnostics are intentionally scripted.
     // All table edits and guards before and after planning are real.
     const plan = args => {
-      if (args.message.action.target?.factory !== f.id.factory) throw Error('Unexpected planning destination');
+      if (args.message.action.target !== f.id) throw Error('Unexpected planning destination');
       if (window.failEmptyPlan) {
         window.failEmptyPlan = false;
         throw {code: 'auto-plan-not-solved', reason: 'infeasible', message: '测试规划矛盾',
@@ -65,7 +65,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
         frame = await invoke(command, {base:null});
         const project = frame.update.document.projects[0];
         f = project.scopes[0];
-        if (planned) f.mechanics = project.scopes.find(owner => owner.id.factory === 10)
+        if (planned) f.mechanics = project.scopes.find(owner => owner.id === 10)
           .mechanics.map((m, i) => ({...m, id:i + 1, enabled:true}));
         window.__layoutDocument.projects = frame.update.document.projects;
         return frame;
@@ -107,9 +107,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
           {role:'order', resource:{flow:f.targets[0].flow, location:null}, direct_target:3, amount:3},
           {role:'order', resource:{flow:f.targets[1].flow, location:null}, direct_target:1, amount:1},
         ], transfers: [{
-          from: {Fluid: {name:'steam', temperature:[500,500]}},
-          to: {Fluid: {name:'steam', temperature:[165,165]}},
-          amount: 30, heat: [{FluidHeat:{filter:'steam'}}, 2010000],
+          from: {location:null,flow:{Fluid: {name:'steam', temperature:[500,500]}}},
+          to: {location:null,flow:{Fluid: {name:'steam', temperature:[165,165]}}},
+          amount: 30, heat: [{location:null,flow:{FluidHeat:{filter:'steam'}}}, 2010000],
         }]}, f.id, result.revision), 20);
       } else if (action.target?.add) {
         setTimeout(() => solve({status:'not-solved', reason:'infeasible',
@@ -133,20 +133,19 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   const checkNewFactories = async compact => {
     const bar = page.locator('.appbar');
     const actions = bar.locator(compact ? '.factory-menu' : '.factory-add');
-    for (const name of ['新建工厂', '新建宇宙工厂']) {
-      if (compact) {
-        assert.equal(await bar.locator('.factory-add').count(), 0);
-        await bar.getByRole('button', {name: '工厂操作', exact: true}).click();
-      }
-      const button = actions.getByRole('button', {name, exact: true});
-      await button.waitFor();
-      assert.ok((await button.boundingBox()).width >= 26);
-      await button.click();
-      const dialog = page.locator('.mini-modal');
-      assert.equal(await dialog.locator('.mini-title').innerText(), name);
-      await dialog.getByRole('button', {name: '取消'}).click();
-      await dialog.waitFor({state: 'hidden'});
+    const name = '新建工厂';
+    if (compact) {
+      assert.equal(await bar.locator('.factory-add').count(), 0);
+      await bar.getByRole('button', {name: '工厂操作', exact: true}).click();
     }
+    const button = actions.getByRole('button', {name, exact: true});
+    await button.waitFor();
+    assert.ok((await button.boundingBox()).width >= 26);
+    await button.click();
+    const dialog = page.locator('.mini-modal');
+    assert.equal(await dialog.locator('.mini-title').innerText(), name);
+    await dialog.getByRole('button', {name: '取消'}).click();
+    await dialog.waitFor({state: 'hidden'});
   };
   await results.getByText('待设置目标', {exact: true}).waitFor();
   assert.ok(await plan.isDisabled());
