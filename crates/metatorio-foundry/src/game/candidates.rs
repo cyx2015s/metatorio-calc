@@ -46,7 +46,7 @@ impl Mixer<'_> {
     /// cannot increase. There are no individual mixer bounds or budgets.
     /// Adding either requires extending this proof before allowing pruning.
     pub fn can_replace(&self, other: &Self) -> bool {
-        std::ptr::eq(self.project, other.project)
+        self.project.owns(other)
             && self.machine.speed == other.machine.speed
             && self.crafts == other.crafts
             && self.fuel == other.fuel

@@ -281,8 +281,14 @@ pub fn install_core(app: &mut App) {
 
 // The loader revision covers this exact editor. An independent provider
 // may legitimately reuse its wire ID in a different installation.
-pub(super) static STANDARD_PARAMETERS: LazyLock<Arc<<Parameters as Capability>::Provider>> =
+static STANDARD_PARAMETERS: LazyLock<Arc<<Parameters as Capability>::Provider>> =
     LazyLock::new(|| Arc::new(crate::edit_project));
+
+impl Parameters {
+    pub(super) fn is_standard(selected: &Selected<'_, Self>) -> bool {
+        selected.is_implementation(&STANDARD_PARAMETERS)
+    }
+}
 
 pub fn install_parameters(app: &mut App) {
     app.provide::<Provider>(
@@ -294,7 +300,7 @@ pub fn install_parameters(app: &mut App) {
         )
         .preferred(),
     );
-    worksheet::install(app, Arc::clone(&STANDARD_PARAMETERS));
+    worksheet::install(app);
 }
 
 pub fn install_export(app: &mut App) {

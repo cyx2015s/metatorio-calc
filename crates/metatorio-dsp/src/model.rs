@@ -360,7 +360,7 @@ pub struct Answer {
     /// this report does not keep its World alive. Detached edits carry
     /// portable physical records instead of a process-local identifier.
     #[serde(skip)]
-    pub(crate) origin: std::sync::Weak<Project>,
+    origin: std::sync::Weak<Project>,
     values: AnswerValues,
 }
 
@@ -673,6 +673,13 @@ pub(crate) fn require_backend(solver: LpSolver) -> Result<(), String> {
 }
 
 impl Document {
+    /// Clones share the solved snapshot. Editing or independently loading
+    /// even the same bytes produces a new owner for images and suggestions.
+    pub(crate) fn owns(&self, plan: &Answer) -> bool {
+        plan.origin
+            .ptr_eq(&std::sync::Arc::downgrade(&self.project))
+    }
+
     /// Compile the full LP for an independent analysis, using the same
     /// configured limits, constraints and approximation policy as a solve.
     /// Reading its coefficients does not require a local solver.

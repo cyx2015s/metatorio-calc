@@ -117,6 +117,11 @@ fn detached_offer_checks_the_existing_capped_line_after_legacy_migration() {
         .unwrap();
     let mirror = doc.clone();
     let [action]: [_; 1] = mirror.view(&answer).edits.try_into().unwrap();
+    // The same installation and bytes can open two independent projects.
+    // Only the original snapshot can issue interactive actions.
+    let reopened = open(&g, project()).unwrap();
+    let reopened = reopened.read::<Document>().unwrap();
+    assert!(reopened.view(&answer).edits.is_empty());
     let next = doc
         .propose(|draft| {
             draft.target(2, Some(3.));

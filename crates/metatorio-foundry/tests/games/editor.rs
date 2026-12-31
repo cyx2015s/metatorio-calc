@@ -470,6 +470,37 @@ fn a_replacement_with_the_same_editor_id_cannot_claim_the_stock_revision() {
     assert!(stock.select::<game::pricing::Pricer>(None).is_ok());
     let original = loaders(&stock);
     let archive = project::pack(&original, LOADER_ID, ORDER, None).unwrap();
+    let read =
+        |file: &str, installed: &Loaders| project::read(file, Some(installed)).unwrap().state;
+
+    // A host may give the stock implementation a different local name.
+    // Both the worksheet and saved activity still use the same controls.
+    let mut app = App::new();
+    app.provide::<Provider>(Provider::new::<Parameters>(
+        "alias",
+        "Alias",
+        "Reuse the stock form",
+        stock.select::<Parameters>(None).unwrap().shared(),
+    ));
+    let mut alias = app.try_finish(|slots| stock.extend(slots)).unwrap();
+    alias
+        .set_preference(
+            LOADER_ID,
+            Parameters::ID,
+            Preference::Provider("alias".into()),
+        )
+        .unwrap();
+    assert!(
+        open(&alias, ORDER)
+            .query(Some(Orders::ID), None, "{}")
+            .unwrap()
+            .worksheet
+            .is_some()
+    );
+    assert_eq!(
+        read(&archive, &loaders(&alias)),
+        ActivityCompatibility::Matching
+    );
 
     let mut app = App::new().add(game::install_core).add(game::install_export);
     let id = stock.resolve(LOADER_ID, Parameters::ID, None).unwrap();
@@ -480,7 +511,6 @@ fn a_replacement_with_the_same_editor_id_cannot_claim_the_stock_revision() {
     let form = replaced.configure(LOADER_ID, ORDER.into(), vec![]).unwrap();
     assert_eq!(form.fields.len(), 1);
     assert_eq!(form.fields[0].id, "rate");
-    let read = |file, installed| project::read(file, Some(installed)).unwrap().state;
     assert_eq!(read(&archive, &replaced), ActivityCompatibility::Unpinned);
     let repacked = project::pack(&replaced, LOADER_ID, ORDER, None).unwrap();
     assert_eq!(read(&repacked, &original), ActivityCompatibility::Unpinned);

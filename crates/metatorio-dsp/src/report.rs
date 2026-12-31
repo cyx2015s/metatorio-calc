@@ -88,10 +88,6 @@ where
 }
 
 impl Document {
-    pub(crate) fn owns(&self, plan: &Answer) -> bool {
-        plan.origin.ptr_eq(&Arc::downgrade(&self.project))
-    }
-
     /// Shared by the base solve and analyses of the same native plan.
     pub fn view(&self, plan: &Answer) -> ReportView {
         if !self.owns(plan) {

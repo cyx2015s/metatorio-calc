@@ -71,15 +71,15 @@ impl Editor for Orders {
     }
 }
 
-struct Standard(Arc<<Parameters as Capability>::Provider>);
+struct Standard;
 
-pub(super) fn install(app: &mut App, parameters: Arc<<Parameters as Capability>::Provider>) {
+pub(super) fn install(app: &mut App) {
     app.provide::<Provider>(
         Provider::new::<Orders>(
             "standard",
             "混料订单",
             "按物料变体采购，自动组合或指定混料设备",
-            Arc::new(Standard(parameters)),
+            Arc::new(Standard),
         )
         .preferred(),
     );
@@ -106,7 +106,7 @@ fn materials(order: &Project) -> BTreeMap<&Item, Option<usize>> {
 impl OrderEditor for Standard {
     fn supports(&self, parameters: Selected<'_, Parameters>) -> Result<(), String> {
         // A replacement may intentionally expose just one parameter.
-        if Arc::ptr_eq(&self.0, &parameters.shared()) {
+        if Parameters::is_standard(&parameters) {
             Ok(())
         } else {
             Err("混料订单需配套的参数编辑器，请使用当前安装提供的参数表".into())

@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU16, NonZeroU32};
-use std::sync::Arc;
 
 use ecs_app::{Slots, order::Node};
 use metatorio_activity_io::{
@@ -90,15 +89,16 @@ fn bind(
     .with_example("黄铜混料示例", EXAMPLE);
     // The activity adapter has no provider selector. Bind this installation's
     // default editor only; disabled or explicit-only editors stay unavailable.
-    let parameters = games.optional::<game::Parameters>()?.map(|s| s.shared());
+    let parameters = games.optional::<game::Parameters>()?;
     if parameters
         .as_ref()
-        .is_none_or(|editor| Arc::ptr_eq(editor, &game::STANDARD_PARAMETERS))
+        .is_none_or(game::Parameters::is_standard)
     {
         loader = loader.with_revision(&["foundry/1", "oriented-ports/1"]);
     }
     slots.provide::<Loaders>(Node::new(LOADER_ID, loader))?;
-    if let Some(declare) = parameters {
+    if let Some(selected) = parameters {
+        let declare = selected.shared();
         let editor = Editor::new(move |input, fields| {
             let mut project = parse_project(input)?;
             if !fields.is_editing() {
@@ -522,6 +522,12 @@ impl Project {
             )?;
         }
         Ok(networks)
+    }
+
+    // A borrowed mixer uses this order's recipe, fuel and network keys.
+    // Even an equal, separately loaded order has its own alternatives.
+    fn owns(&self, mixer: &Mixer<'_>) -> bool {
+        std::ptr::eq(self, mixer.project)
     }
 
     fn mixers<'a>(
