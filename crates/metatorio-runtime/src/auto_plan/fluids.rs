@@ -131,7 +131,7 @@ impl<'a> LocalInputs<'a> {
                 .filter(|e| e.location.as_ref() == here && e.dimensions.is_empty())
                 .map(|e| &e.flow),
             entries.iter().filter_map(|m| {
-                let a = m.mechanic.activity()?;
+                let a = &m.mechanic.activity;
                 (m.mechanic.location() == here).then_some((m.enabled, a))
             }),
         );

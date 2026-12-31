@@ -40,6 +40,13 @@ async fn open(racks: u16) -> (Arc<dyn Host>, app::PublishedCatalog, CatalogPin) 
     (host, catalog, pin)
 }
 
+fn plating_source(menu: &app::ProcessDirectory) -> usize {
+    menu.sources
+        .iter()
+        .position(|s| s.provider == plating::ID && s.revision == plating::REVISION)
+        .unwrap()
+}
+
 async fn frame(host: &Arc<dyn Host>) -> Result<(EditGuard, EditorDocument), String> {
     let snapshot = app::sync_document(host, None).await?.snapshot;
     let DocumentUpdate::Full { document } = snapshot.update else {
@@ -103,10 +110,12 @@ async fn add_and_preview_rated(
     let row = &row.mechanic;
     let focus = ProcessMechanic {
         process: row.process.clone().unwrap(),
-        machine: row.machine.clone().unwrap(),
+        machine: row.machine.clone(),
+        item: row.item.clone(),
+        peer: row.peer.clone(),
     };
     assert_eq!(focus.process, point(4, 64));
-    assert_eq!(focus.machine, IdWithQuality::from(plating::BATH));
+    assert_eq!(focus.machine, Some(IdWithQuality::from(plating::BATH)));
     let preview = app::process_preview(
         host,
         app::PreviewRequest {
@@ -182,7 +191,7 @@ async fn the_game_contract_and_desktop_page_the_same_gross_returns() -> Result<(
             assert!(options.remove(&expected), "missing {expected} at {offset}");
             assert_eq!(entry.suggestion.role, "return");
             let preset = entry.suggestion.preset;
-            assert_eq!(preset.kind, MechanicKind::Process.into());
+            assert_eq!(preset.kind, MechanicKind::Process);
             let [MechanicAction::Select(SelectionEdit::Process(selected))] =
                 preset.fields.as_slice()
             else {
@@ -216,7 +225,8 @@ async fn saved_rack_and_paged_offer_address_the_same_installed_point() -> Result
     let (host, catalog, pin) = open(65).await;
     let state = host.state();
     let menu = &catalog.process_menu;
-    assert_eq!(menu.count, 455);
+    let source = plating_source(menu);
+    assert_eq!(menu.sources[source].count, 455);
     let axis = |key: &str| menu.axes.iter().position(|a| a.key == key).unwrap();
     let rack = axis("rack");
     let values = &menu.axes[rack].values;
@@ -249,6 +259,7 @@ async fn saved_rack_and_paged_offer_address_the_same_installed_point() -> Result
         search: "hanger".into(),
         ..Default::default()
     };
+    query.selection.source = Some(source);
     query
         .selection
         .picks
@@ -332,10 +343,18 @@ fn plating_ipc_bytes() -> Result<(), String> {
     let (host, catalog, pin) = rt.block_on(open(8192));
     let state = host.state();
     let flow = DualVar::item("plated".into());
+    let source = plating_source(&catalog.process_menu);
+    let selection = app::ProcessSelection {
+        source: Some(source),
+        ..Default::default()
+    };
     let page = rt.block_on(app::process_page(
         state,
         pin.clone(),
-        ProcessQuery::default(),
+        ProcessQuery {
+            selection: selection.clone(),
+            ..Default::default()
+        },
     ))?;
     let offers = rt.block_on(app::suggest_page(
         state,
@@ -345,8 +364,8 @@ fn plating_ipc_bytes() -> Result<(), String> {
         String::new(),
         0,
     ))?;
-    assert_eq!(catalog.process_menu.count, 57_344);
-    assert_eq!(page.matched, catalog.process_menu.count);
+    assert_eq!(page.matched, 57_344);
+    assert_eq!(page.matched, catalog.process_menu.sources[source].count);
     assert_eq!(offers.total, page.matched);
     assert!(page.entries.len() < page.matched && offers.entries.len() < offers.total);
     eprintln!(
@@ -364,6 +383,7 @@ fn plating_ipc_bytes() -> Result<(), String> {
     heap::enable(true);
     for term in ["", "hanger 8191", "unlisted"] {
         let query = ProcessQuery {
+            selection: selection.clone(),
             search: term.into(),
             ..Default::default()
         };

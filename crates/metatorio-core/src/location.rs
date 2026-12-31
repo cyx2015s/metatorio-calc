@@ -324,6 +324,7 @@ impl Transport {
 /// The planet is the origin for an export and the destination for a drop.
 /// Pricing needs only this payload, including the full item quality.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OrbitalCargoMechanic {
     #[serde(rename = "type")]
     pub transport: Transport,

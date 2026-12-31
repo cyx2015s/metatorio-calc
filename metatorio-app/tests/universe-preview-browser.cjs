@@ -1,11 +1,12 @@
 const {withBrowser, waitFor} = require('./browser-harness.cjs');
 const {seed} = require('./mechanic-layout.cjs');
+const {routes}=require('./route-fixture.cjs');
 const assert = require('node:assert/strict');
 
 withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, url) => {
   const page = await browser.newPage({viewport:{width:1600,height:1000}}), errors = [];
   page.on('pageerror', error => errors.push(String(error)));
-  await seed(page, 1);
+  await seed(page, 1, false, routes);
   await page.addInitScript(() => {
     const p = window.__layoutDocument.projects[0], factory = p.scopes[0];
     const at = name => ({kind:'planet', name}), item = id => ({id,quality:'normal'});
@@ -16,7 +17,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
       mechanic:structuredClone(factory.mechanics[0].mechanic),
     }));
     mechanics[1].mechanic = {type:'solar', machine:item('solar-panel'), accumulator:item('accumulator')};
-    mechanics[2].mechanic = {type:'rocket-export', item:item('iron-plate')};
+    mechanics[2].mechanic = {type:'process',process:window.__testRoutes[0].process,peer:{kind:'space'},item:item('iron-plate')};
     const located = {location:at('vulcanus'), flow:{Item:item('iron-plate')}};
     const u = {id:12, discover_sites:true, settings:{planet:null,surface:null},name:'分页验证',mechanics,strict_source:true,strict_sink:false,
       external_inputs:[{id:8,...located,penalty:1}],targets:[{id:9,...located,amount:1}],target_expressions:[]};
@@ -70,7 +71,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
         reply = args.rows.map(([i,id]) => {
           if (id===999 && fail) { fail=false; return {id:-1,flows:[],error:null,solar_balance:null}; }
           const {location, mechanic} = mechanics[i];
-          const amount = mechanic.type==='rocket-export' ? -stamp : stamp;
+          const amount = mechanic.process && window.__testProcess(mechanic.process)?.route?.input.end==='host' ? -stamp : stamp;
           return {id,error:null,flows:[[{location,flow:'Electricity'},amount]],
             solar_balance:id===2 ? {continuous_daylight:false,average_power:42,peak_power:60,
               cycle_seconds:420,surplus_per_cycle:100,accumulator_capacity:500,recommended_accumulators:0.2} : null};
@@ -107,7 +108,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
   assert.equal(new Set(batches.flat().map(([,id]) => id)).size,1027);
   assert.deepEqual(batches.at(-1),[[998,999]], 'a failed row alone is retried');
   const query=panel.getByLabel('即时搜索机制');
-  for (const [text,count] of [['item-launch',0],['发射',0],['rocket-export',1],['火箭发运',1]]) {
+  for (const [text,count] of [['item-launch',0],['发射',0],[routes[0].process.id,1],['火箭发运',1]]) {
     await query.fill(text);
     await panel.getByText(`显示 ${count} / 1027 个机制`,{exact:true}).waitFor();
   }
@@ -146,7 +147,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     const before=row(2);
     const impostor={...before,mechanic:{type:'item-launch',item:before.mechanic.item,launch:'weight'}};
     const localInstead=await failed(r.loadMechanicPreview(scope,impostor));
-    s.u.mechanics[2].mechanic.type='orbital-drop';
+    s.u.mechanics[2].mechanic.process=window.__testRoutes[1].process;
     await refresh();
     const direction=[await failed(r.loadMechanicPreview(scope,before)),(await first(2)).amount,calls()];
 

@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 
 // A table has one identity regardless of how many sites its ports use.
 pub use crate::FactoryId as AnalysisScope;
-pub(crate) use selection::{present_rows, saved};
+pub(crate) use selection::present_rows;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -397,15 +397,10 @@ impl AnalysisSnapshot {
         let mut report = result?;
         if let AnalysisResult::Frontier(frontier) = &mut report.result {
             for usage in frontier.points.iter_mut().flat_map(|p| &mut p.mechanics) {
-                if enumeration.compact()
-                    && let PlanColumn::Local { activity, .. } = &mut usage.column
-                {
-                    enumeration.restore(usage.id, activity);
+                if enumeration.compact() {
+                    enumeration.restore(usage.id, &mut usage.column.activity);
                 }
-                usage.reception = usage
-                    .column
-                    .local()
-                    .and_then(|row| row.restricted_reception(store));
+                usage.reception = usage.column.components().restricted_reception(store);
             }
         }
         Ok(report)

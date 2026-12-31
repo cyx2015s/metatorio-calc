@@ -71,8 +71,7 @@ fn a_tight_budget_prices_all_aliases_but_never_duplicates_the_primal() {
         let mut reversed = saved(74, true, "stamp", 0);
         reversed
             .mechanic
-            .activity_mut()
-            .unwrap()
+            .activity
             .components_mut()
             .modules
             .unwrap()
@@ -203,8 +202,7 @@ fn deep_mining_and_orbital_gaps_do_not_renumber_manual_recipes() {
         let mut manual = saved(31, true, "stamp", 0);
         manual
             .mechanic
-            .activity_mut()
-            .unwrap()
+            .activity
             .components_mut()
             .modules
             .unwrap()
@@ -229,7 +227,7 @@ fn deep_mining_and_orbital_gaps_do_not_renumber_manual_recipes() {
                 id: r.id,
                 enabled: r.enabled,
                 mechanic: PlanColumn::placed(
-                    r.mechanic.activity().unwrap().clone(),
+                    r.mechanic.activity.clone(),
                     Some(Location::planet("nauvis")),
                 ),
             })

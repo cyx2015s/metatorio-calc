@@ -183,7 +183,7 @@ fn an_unresolved_inlet_can_be_completed_but_an_explicit_bad_preset_rolls_back() 
             validate::configured_components(
                 rt.context_store(P).unwrap(),
                 id,
-                rows.row(rows.index(id).unwrap()).local().unwrap(),
+                rows.row(rows.index(id).unwrap()).content,
             )
         };
         let error = validate(&rt).unwrap_err().to_string();

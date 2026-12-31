@@ -194,7 +194,7 @@ fn only_the_contributed_loaded_grade_unlocks_the_thermal_consumer() {
             .unwrap()
             .iter()
             .any(|row| {
-                let r = row.local().unwrap().references();
+                let r = row.components().references();
                 r.recipe.is_some() && r.machine.unwrap().id == "heater" && r.fuel == Some(&inlet)
             })
     };
@@ -219,19 +219,16 @@ fn only_the_contributed_loaded_grade_unlocks_the_thermal_consumer() {
         assert_eq!(witness.home_presses.load(Ordering::SeqCst), 3);
         for scope in [F, U] {
             let live = rt.state().read_scope(P, scope).unwrap();
-            assert!(live.rows().any(|r| {
-                r.local()
-                    .is_some_and(|m| m.references().fuel == Some(&inlet))
-            }));
             assert!(
                 live.rows()
-                    .filter(|r| r.enabled)
-                    .any(|r| r
-                        .local()
-                        .is_some_and(|m| m.machine.is_some_and(
-                            |device| device.id == "press" && device.quality == "rare"
-                        ) && m.modules.unwrap().modules.len() == 1))
+                    .any(|r| { r.content.references().fuel == Some(&inlet) })
             );
+            assert!(live.rows().filter(|r| r.enabled).any(|r| {
+                let m = r.content;
+                m.machine
+                    .is_some_and(|device| device.id == "press" && device.quality == "rare")
+                    && m.modules.unwrap().modules.len() == 1
+            }));
         }
     }
 }
@@ -328,7 +325,7 @@ fn check_world(rt: &Runtime) {
         assert_eq!(live.len(), 2);
         for row in live.rows() {
             assert!(row.enabled);
-            let local = row.local().unwrap();
+            let local = row.content;
             let device = local.machine.unwrap();
             assert_eq!(device.quality, "rare");
             match device.id.as_str() {
@@ -396,7 +393,7 @@ fn locked_primary_grade_leaves_only_the_contributed_press_and_storage() {
             let live = rt.state().read_scope(P, scope).unwrap();
             assert_eq!(live.len(), 2);
             for row in live.rows() {
-                let local = row.local().unwrap();
+                let local = row.content;
                 assert_eq!(local.machine.unwrap().quality, "normal");
                 if let Some(cell) = local.accumulator {
                     assert_eq!(cell.quality, "normal");
@@ -480,7 +477,7 @@ fn choices_are_pinned_to_the_job_and_duplicate_equipment_does_not_multiply_colum
     let count = |rows: Vec<metatorio_core::PlanColumn>| {
         let count_kind = |kind| {
             rows.iter()
-                .filter_map(|m| m.local())
+                .map(|m| m.components())
                 .filter(|m| m.kind == kind)
                 .count()
         };
@@ -587,8 +584,8 @@ fn an_independent_shortlist_can_rank_actual_grades_but_not_displace_a_pin() {
         let rows = search(p).unwrap();
         let machines = rows
             .iter()
-            .filter(|m| m.local().unwrap().kind == MechanicKind::Recipe)
-            .map(|m| m.local().unwrap().machine.unwrap())
+            .filter(|m| m.components().kind == MechanicKind::Recipe)
+            .map(|m| m.components().machine.unwrap())
             .collect::<Vec<_>>();
         assert_eq!(machines.len(), if pinned.is_some() { 2 } else { 5 });
         assert!(machines.iter().all(|m| m.id == expected));

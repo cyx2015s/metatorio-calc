@@ -900,13 +900,9 @@ fn message_label(message: &AppMessage) -> &'static str {
             ProjectAction::SetContext { .. } => "切换项目原型",
         },
         AppMessage::Edit {
-            action: ScopeAction::AddMechanic { mechanic, .. },
+            action: ScopeAction::AddMechanic { .. },
             ..
-        } => match mechanic.kind {
-            crate::ActivityKind::Cargo(crate::Transport::RocketExport) => "添加火箭发运",
-            crate::ActivityKind::Cargo(crate::Transport::OrbitalDrop) => "添加轨道投送",
-            crate::ActivityKind::Local(_) => "添加生产机制",
-        },
+        } => "添加生产机制",
         AppMessage::Edit {
             action: ScopeAction::SetBudgets(_),
             ..
@@ -1406,7 +1402,7 @@ mod tests {
     use crate::settings::fields;
     use crate::{MechanicKind, SelectionEdit};
     use metatorio_core::{DualVar, IdWithQuality};
-    use read::{ReadContent, ReadScope};
+    use read::ReadScope;
 
     fn factory_rows(state: &RuntimeState, project: ProjectId, factory: FactoryId) -> ReadScope<'_> {
         state.read_scope(project, factory).unwrap()
@@ -1417,9 +1413,7 @@ mod tests {
     }
 
     fn recipe_modules(rows: ReadScope<'_>) -> &ModuleConfig {
-        let ReadContent::Local(row) = rows.row(0).content else {
-            panic!("expected local production")
-        };
+        let row = rows.row(0).content;
         assert_eq!(row.kind, MechanicKind::Recipe);
         row.modules.unwrap()
     }
@@ -2709,9 +2703,7 @@ mod tests {
             MechanicAction::Select(SelectionEdit::Fluid("rocket-fuel".to_string())),
         )
         .unwrap();
-        let ReadContent::Local(fuel) = factory_rows(&state, project, factory).row(0).content else {
-            panic!("expected fluid-fuel mechanic");
-        };
+        let fuel = factory_rows(&state, project, factory).row(0).content;
         assert_eq!(fuel.kind, MechanicKind::FluidFuel);
         assert_eq!(fuel.fluid.unwrap(), "rocket-fuel");
 
@@ -2773,10 +2765,7 @@ mod tests {
             ))),
         )
         .unwrap();
-        let ReadContent::Local(solar) = factory_rows(&state, project, factory).row(0).content
-        else {
-            panic!("expected solar mechanic");
-        };
+        let solar = factory_rows(&state, project, factory).row(0).content;
         assert_eq!(solar.kind, MechanicKind::Solar);
         assert_eq!(solar.machine.unwrap().id, "solar-panel");
         assert_eq!(solar.accumulator.unwrap().id, "accumulator");

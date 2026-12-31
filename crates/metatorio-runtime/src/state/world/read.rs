@@ -7,7 +7,7 @@ pub(super) mod frame;
 mod project;
 mod solve;
 pub use super::production::LocalEditPreview;
-use metatorio_core::{IdWithQuality, Transport, mechanic::MechanicComponents};
+use metatorio_core::mechanic::MechanicComponents;
 pub use project::ReadProject;
 
 #[derive(Clone)]
@@ -145,31 +145,7 @@ pub struct ReadRow<'a> {
     pub id: MechanicId,
     pub enabled: bool,
     pub location: Option<&'a Location>,
-    pub content: ReadContent<'a>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum ReadContent<'a> {
-    Local(MechanicComponents<'a>),
-    /// The row's location is the ground endpoint. Borrow the direction, item and platform.
-    Cargo(Transport, &'a IdWithQuality, &'a Location),
-}
-
-impl<'a> ReadRow<'a> {
-    /// Borrow the activity's roles for both ordinary and located production.
-    /// Orbital transport rows carry cargo instead.
-    pub fn local(self) -> Option<MechanicComponents<'a>> {
-        self.content.local()
-    }
-}
-
-impl<'a> ReadContent<'a> {
-    pub fn local(self) -> Option<MechanicComponents<'a>> {
-        match self {
-            Self::Local(components) => Some(components),
-            Self::Cargo(..) => None,
-        }
-    }
+    pub content: MechanicComponents<'a>,
 }
 
 impl<'a> ReadScope<'a> {
@@ -253,19 +229,11 @@ impl<'a> ReadScope<'a> {
 
 // Bind the sparse columns once per ordered scan. The closure keeps
 // borrowing the same publication even if another worker starts an edit.
-pub(super) fn content_reader<'a>(world: &'a World) -> impl Fn(Entity) -> ReadContent<'a> + 'a {
-    let local = mechanism::reader(world);
-    let transport = world.reader::<Transport>();
-    let platform = world.reader::<mechanism::CargoPlatform>();
-    let item = world.reader::<mechanism::Item>();
-    move |entity| match transport(entity) {
-        None => ReadContent::Local(local(entity).expect("installed production roles")),
-        Some(&direction) => ReadContent::Cargo(
-            direction,
-            item(entity).expect("cargo item").value(),
-            &platform(entity).expect("cargo platform").0,
-        ),
-    }
+pub(super) fn content_reader<'a>(
+    world: &'a World,
+) -> impl Fn(Entity) -> MechanicComponents<'a> + 'a {
+    let roles = mechanism::reader(world);
+    move |entity| roles(entity).expect("installed production roles")
 }
 
 pub(super) fn row_reader<'a>(world: &'a World) -> impl Fn(Entity) -> ReadRow<'a> + 'a {

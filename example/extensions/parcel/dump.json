@@ -1,0 +1,36 @@
+{
+  "quality": {"normal": {"level": 0}},
+  "planet": {
+    "nauvis": {"surface_properties": {"pressure": 1000}},
+    "gleba": {"surface_properties": {"pressure": 1000}}
+  },
+  "surface": {"space-platform": {"surface_properties": {"pressure": 0}}},
+  "item": {
+    "plate": {"stack_size": 100, "weight": 100},
+    "rocket-part": {"stack_size": 1, "weight": 100},
+    "crate": {"stack_size": 10, "weight": 1500, "spoil_ticks": 100}
+  },
+  "recipe": {
+    "rocket-part": {
+      "category": "rocket-building", "energy_required": 1, "enabled": true,
+      "ingredients": [{"type": "item", "name": "plate", "amount": 1}],
+      "results": [{"type": "item", "name": "rocket-part", "amount": 1}]
+    }
+  },
+  "rocket-silo": {
+    "small": {
+      "lift_weight": 500, "rocket_parts_required": 1, "launch_to_space_platforms": true,
+      "crafting_categories": ["rocket-building"], "fixed_recipe": "rocket-part",
+      "crafting_speed": 1, "collision_box": [[-0.5, -0.5], [0.5, 0.5]],
+      "energy_source": {"type": "void"}, "energy_usage": "1kW",
+      "surface_conditions": [{"property": "pressure", "min": 1}]
+    },
+    "large": {
+      "lift_weight": 2000, "rocket_parts_required": 8, "launch_to_space_platforms": true,
+      "crafting_categories": ["rocket-building"], "fixed_recipe": "rocket-part",
+      "crafting_speed": 1, "collision_box": [[-0.5, -0.5], [0.5, 0.5]],
+      "energy_source": {"type": "void"}, "energy_usage": "1kW",
+      "surface_conditions": [{"property": "pressure", "min": 1}]
+    }
+  }
+}

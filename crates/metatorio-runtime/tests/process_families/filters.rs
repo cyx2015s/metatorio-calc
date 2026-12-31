@@ -31,7 +31,7 @@ fn modes(rt: &Runtime) -> Vec<(String, String)> {
         .unwrap()
         .iter()
         .filter_map(|row| {
-            row.local()?
+            row.components()
                 .process
                 .map(|k| (k.provider.clone(), k.id.clone()))
         })

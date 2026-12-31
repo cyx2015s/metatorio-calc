@@ -313,7 +313,6 @@ pub struct FactoryDocument {
     pub targets: Vec<FlowTarget<Resource>>,
     pub target_expressions: Vec<TargetExpression<Resource>>,
     pub external_inputs: Vec<ExternalInput<Resource>>,
-    #[serde(with = "format::production")]
     pub mechanics: MechanicRows<ProductionEntry>,
     pub strict_source: bool,
     pub strict_sink: bool,
@@ -626,6 +625,48 @@ mod tests {
             {"id":11,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":"Electricity"},"coefficient":4.0}
         ]});
         check::<TargetExpression<Resource>>(located.clone(), located);
+    }
+
+    #[test]
+    fn only_an_archived_shipment_can_skip_the_process_capabilities() {
+        use metatorio_core::Location;
+        use serde_json::json;
+        let host = Location::planet("nauvis");
+        let peer = Location::orbit("nauvis").named("warehouse");
+        let item = IdWithQuality::new("gear", "rare");
+        let shipment = json!({"type":"orbital-drop","location":host,"platform":peer,"item":item});
+        let split = json!({
+            "schema_version":{"game":"factorio","requires":["inventory-sites"]},
+            "projects":[{"id":1,"universes":[{"id":2,"mechanics":[{"id":3,"mechanic":shipment}]}]}]
+        });
+        let wrapped = json!({
+            "schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories","inventory-sites"]},
+            "projects":[{"id":1,"scopes":[{"id":2,"mechanics":[{"id":3,"mechanic":{"type":"cargo","shipment":shipment}}]}]}]
+        });
+        for source in [split, wrapped] {
+            let doc: AppDocument = serde_json::from_value(source).unwrap();
+            let saved = serde_json::to_value(&doc).unwrap();
+            let reopened: AppDocument = serde_json::from_value(saved.clone()).unwrap();
+            let row = &reopened.projects[0].scopes[0].mechanics[0];
+            assert_eq!(row.id, MechanicId(3));
+            assert_eq!(row.mechanic.location(), Some(&host));
+            let fields = row.mechanic.components();
+            assert_eq!(
+                fields.process,
+                Some(&metatorio_core::process::orbital_drop())
+            );
+            assert_eq!(fields.item, Some(&item));
+            assert_eq!(fields.peer, Some(&peer));
+            assert!(fields.machine.is_none());
+            for capability in ["process-keys", "parameterized-processes"] {
+                let mut undeclared = saved.clone();
+                undeclared["schema_version"]["requires"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|name| name != capability);
+                assert!(serde_json::from_value::<AppDocument>(undeclared).is_err());
+            }
+        }
     }
 
     #[test]

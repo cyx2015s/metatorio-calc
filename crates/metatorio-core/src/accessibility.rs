@@ -230,6 +230,7 @@ struct Index {
     rules: Program,
     power: [Entity; 2],
     relaxed_plants: Vec<Entity>,
+    internal: Vec<Entity>,
 }
 
 impl Index {
@@ -242,7 +243,20 @@ impl Index {
             .extra_entities()
             .filter(|&id| !all.contains_entity(id))
             .collect();
-        let rules = Program::compile(all.entities().iter().copied().collect(), &extra, |&id| {
+        // Each shared disjunction has a private root. Never expand the
+        // product of payloads, sites and independently declared by-products.
+        let gates = std::mem::take(&mut sources.devices.gates);
+        let internal: Vec<_> = gates.values().copied().collect();
+        let declared = all.entities().iter().chain(&internal).copied().collect();
+        let rules = Program::compile(declared, &extra, |&id| {
+            if let Some((&group, _)) = gates.iter().find(|&(_, &gate)| gate == id) {
+                return Requirement::Any(
+                    store
+                        .group(group)
+                        .map(|r| Requirement::Node(r.id()))
+                        .collect(),
+                );
+            }
             requirements(store, &mut world, &mut sources, id)
         });
         for grade in store.quality_order() {
@@ -259,6 +273,7 @@ impl Index {
             rules,
             power,
             relaxed_plants: sources.relaxed_plants,
+            internal,
         }
     }
 }
@@ -349,6 +364,9 @@ impl GraphData<'_> {
                 }
             },
         );
+        for id in &index.internal {
+            reached.shift_remove(id);
+        }
         // A disabled recipe is visible to the picker, but only a real grant
         // propagates through its products or a crafting trigger.
         reached.extend(visible_recipes);
@@ -537,8 +555,9 @@ impl<'s> Sites<'s> {
 #[derive(Debug, Default)]
 struct DeviceOutputs {
     placement: Vec<Requirement>,
-    startup: Vec<(usize, Vec<Entity>)>,
+    startup: Vec<(Option<usize>, Vec<Entity>)>,
     producers: HashMap<Entity, AIndexSet<usize>>,
+    gates: metatorio_sparse::AIndexMap<PrototypeGroup, Entity>,
 }
 
 impl DeviceOutputs {
@@ -548,7 +567,9 @@ impl DeviceOutputs {
             for &id in routes {
                 let (machine, inputs) = &self.startup[id];
                 let mut needs = Vec::with_capacity(1 + inputs.len());
-                needs.push(self.placement[*machine].clone());
+                if let Some(device) = machine {
+                    needs.push(self.placement[*device].clone());
+                }
                 needs.extend(inputs.iter().copied().map(Requirement::Node));
                 any.push(Requirement::All(needs));
             }
@@ -566,6 +587,11 @@ impl DeviceOutputs {
         let mut products = Vec::new();
         let mut totals = AIndexMap::<&DualVar, CompensatedSum>::default();
         for (_, mode) in crate::Processes::modes(store) {
+            // The payload leaves and arrives unchanged. Only independently
+            // declared static ports can introduce a new prototype.
+            if mode.net().is_empty() && mode.addressed_ports().is_empty() {
+                continue;
+            }
             // Compare typed prototype identities, independent of port order,
             // throughput and outlet temperature. Qualities are separate unlocks.
             let mut needs = Vec::new();
@@ -621,13 +647,33 @@ impl DeviceOutputs {
             if products.is_empty() {
                 continue;
             }
+            if let Some(rule) = mode.route() {
+                // The graph tests potential. A feasible parcel, its weight
+                // and the chosen link are checked by the planning model.
+                let mut needs_any = |group| {
+                    needs.push(
+                        *devices
+                            .gates
+                            .entry(group)
+                            .or_insert_with(|| world.world_mut().spawn()),
+                    );
+                };
+                needs_any(PrototypeGroup::Item);
+                if rule.fixed.is_none() {
+                    needs_any(PrototypeGroup::Planet);
+                }
+            }
             needs.sort_unstable();
             needs.dedup();
-            let (machine, _) = devices_at_sites.insert_full((
-                mode.machine.id.as_str(),
-                mode.required_tile(),
-                mode.required_site().map(crate::Location::environment),
-            ));
+            let machine = mode.machine().map(|device| {
+                devices_at_sites
+                    .insert_full((
+                        device.id.as_str(),
+                        mode.required_tile(),
+                        mode.required_site().map(crate::Location::environment),
+                    ))
+                    .0
+            });
             let (route, _) = routes.insert_full((machine, needs));
             for product in products.drain(..) {
                 devices.producers.entry(product).or_default().insert(route);

@@ -91,7 +91,7 @@ fn both_scopes_dispatch_by_prototype_and_pay_for_the_fuel() {
                     .find(|m| m.mechanic == row.id)
                     .unwrap()
                     .amount;
-                let local = row.local().unwrap();
+                let local = row.content;
                 match local.kind {
                     MechanicKind::Generator => {
                         assert_eq!(local.machine.unwrap(), &IdWithQuality::from("wheel"));
@@ -113,7 +113,7 @@ fn both_scopes_dispatch_by_prototype_and_pay_for_the_fuel() {
             assert_eq!(universe.len(), factory.len());
             for row in factory.rows() {
                 assert!(universe.rows().any(|m| {
-                    m.location == Some(&Location::planet("nauvis")) && m.local() == row.local()
+                    m.location == Some(&Location::planet("nauvis")) && m.content == row.content
                 }));
             }
             let SolveStatus::Solved { cost, .. } = rt.solve(P, F).unwrap().status else {

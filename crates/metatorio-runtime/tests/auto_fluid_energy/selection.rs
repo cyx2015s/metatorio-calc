@@ -37,7 +37,7 @@ fn verify(d: &Value, p: &ProjectDocument, row: LocalActivity) {
             let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
             assert_eq!(
                 rows.iter()
-                    .filter(|m| m.local().unwrap().machine == row.components().machine)
+                    .filter(|m| m.components().machine == row.components().machine)
                     .count(),
                 usize::from(enabled),
                 "{rows:?}"
@@ -60,9 +60,9 @@ fn verify(d: &Value, p: &ProjectDocument, row: LocalActivity) {
                 assert_eq!(scope.len(), if enabled { 1 } else { 2 });
                 assert_eq!(scope.row_entity(0), Some(entity));
                 assert_eq!(scope.row(0).enabled, enabled);
-                assert_eq!(scope.row(0).local(), Some(row.components()));
+                assert_eq!(scope.row(0).content, row.components());
                 if !enabled {
-                    assert_eq!(scope.row(1).local().unwrap().machine.unwrap().id, "backup");
+                    assert_eq!(scope.row(1).content.machine.unwrap().id, "backup");
                 }
             }
         }
@@ -215,7 +215,7 @@ fn a_tower_slot_being_edited_cannot_bypass_an_exclusion_or_duplicate_a_quote() {
             let saved = scope.row(0);
             assert!(!saved.enabled);
             assert_eq!(
-                saved.local().unwrap().modules.unwrap().beacons[0].modules[1],
+                saved.content.modules.unwrap().beacons[0].modules[1],
                 ("draft".into(), 0)
             );
         }
@@ -266,13 +266,10 @@ fn a_fixed_neighbour_count_tracks_only_the_current_effective_estimate() {
         close(cost, 2.);
         let f = factory_scope(&rt);
         assert_eq!(f.len(), 2);
-        assert_eq!(f.row(0).local(), Some(fixed.components()));
+        assert_eq!(f.row(0).content, fixed.components());
         assert!(!f.row(0).enabled);
-        assert_eq!(
-            f.row(1).local().unwrap().machine,
-            fixed.components().machine
-        );
-        assert_eq!(f.row(1).local().unwrap().neighbours, Some(&None));
+        assert_eq!(f.row(1).content.machine, fixed.components().machine);
+        assert_eq!(f.row(1).content.neighbours, Some(&None));
     }
 }
 
@@ -305,15 +302,10 @@ fn a_solar_cell_is_dormant_only_on_the_actual_site() {
     retained(&mut p, &pair("cell"), false);
     let rt = install(&d, p);
     let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-    assert!(
-        !rows
-            .iter()
-            .filter_map(|m| m.activity())
-            .any(|m| m == &pair("cell"))
-    );
+    assert!(!rows.iter().map(|m| &m.activity).any(|m| m == &pair("cell")));
     assert!(
         rows.iter()
-            .filter_map(|m| m.activity())
+            .map(|m| &m.activity)
             .any(|m| m == &pair("other"))
     );
 }
@@ -350,12 +342,8 @@ fn solar_storage_needs_both_ports_before_ranking_or_expanding_a_saved_row() {
         retained(&mut saved, &pair(blocked), true);
         let rt = install(&data, saved);
         let factory = rt.solve_snapshot_inputs(P, F).unwrap();
-        let local = editor::PreviewRows::new(
-            &factory.store,
-            &factory.game_state(),
-            &factory.selected.settings.orbital_transport_costs,
-        )
-        .row(factory_scope(&rt).row(0));
+        let local = editor::PreviewRows::new(&factory.store, &factory.game_state())
+            .row(factory_scope(&rt).row(0));
         let located = rt.solve_snapshot_inputs(P, U).unwrap().preview();
         for row in [&local, &located.mechanics[0]] {
             assert!(row.expansion.solar_balance.is_none(), "{blocked}");
@@ -637,11 +625,11 @@ fn disabled_electric_machine_with_an_obsolete_fuel_is_absent_from_quotes_and_bot
             assert_eq!(scope.len(), 2);
             assert!(!scope.row(0).enabled);
             assert_eq!(
-                scope.row(0).local(),
-                Some(row.components()),
+                scope.row(0).content,
+                row.components(),
                 "saved draft is untouched"
             );
-            assert_eq!(scope.row(1).local().unwrap().machine.unwrap().id, "backup");
+            assert_eq!(scope.row(1).content.machine.unwrap().id, "backup");
         }
     }
 }
@@ -708,7 +696,7 @@ fn explicit_and_work_inferred_machine_changes_share_preview_and_undo() {
                 .unwrap();
             assert_eq!(preview.cleared_fields, ["燃料"]);
             assert_eq!(preview.machine.unwrap().id, "plant");
-            assert_eq!(snapshot.row(0).local(), Some(row.components()));
+            assert_eq!(snapshot.row(0).content, row.components());
             rt.dispatch(AppMessage::edit(
                 P,
                 scope,
@@ -718,19 +706,13 @@ fn explicit_and_work_inferred_machine_changes_share_preview_and_undo() {
                 },
             ))
             .unwrap();
-            let after = rt
-                .state()
-                .read_scope(P, scope)
-                .unwrap()
-                .row(0)
-                .local()
-                .unwrap();
+            let after = rt.state().read_scope(P, scope).unwrap().row(0).content;
             assert_eq!(after.machine.unwrap().id, "plant");
             assert_eq!(after.fuel, Some(&None));
             rt.undo().unwrap();
             assert_eq!(
-                rt.state().read_scope(P, scope).unwrap().row(0).local(),
-                Some(row.components())
+                rt.state().read_scope(P, scope).unwrap().row(0).content,
+                row.components()
             );
         }
     }

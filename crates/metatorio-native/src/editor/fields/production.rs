@@ -7,7 +7,7 @@ use crate::editor::catalog::Search;
 use metatorio_data::store::PrototypeRecord;
 use metatorio_runtime::{
     editor::{PrototypeRole as Role, Reference, Selector, form},
-    state::read::{LocalEditPreview, ReadContent},
+    state::read::LocalEditPreview,
 };
 
 mod modes;
@@ -17,14 +17,12 @@ fn selectors<'a>(
     store: &'a PrototypeStore,
     row: Row<'a>,
 ) -> impl Iterator<Item = &'static Selector> + 'a {
-    form(row.content.activity_kind())
+    form(row.content.kind)
         .into_iter()
         .flat_map(|f| &f.selectors)
         .filter(move |s| {
-            s.role != Role::Fluid
-                || row
-                    .local()
-                    .is_some_and(|m| m.has_working_fluid(Some(store)))
+            (s.role == Role::Process || s.reference(row.content).is_some())
+                && (s.role != Role::Fluid || row.content.has_working_fluid(Some(store)))
         })
 }
 
@@ -39,10 +37,13 @@ pub(in crate::editor) struct Names {
 }
 
 impl Names {
+    pub(in crate::editor) fn title(&self) -> &'static str {
+        self.selector.title
+    }
     pub(in crate::editor) fn new(
         store: &PrototypeStore,
         selector: &'static Selector,
-        content: ReadContent<'_>,
+        content: metatorio_core::mechanic::MechanicComponents<'_>,
     ) -> Option<Self> {
         let current = selector.reference(content)?;
         let (name, quality, qualities) = match current {
@@ -56,7 +57,7 @@ impl Names {
         let mut inherited = None;
         let allowed = selector.picker.map_or(Ok(None), |p| {
             use metatorio_runtime::validate::MechanicOptions;
-            match p.for_content(store, content).map_err(|e| e.to_string())? {
+            match p.options(store, content).map_err(|e| e.to_string())? {
                 None => Ok(None),
                 Some(MechanicOptions::Prototype {
                     role,
@@ -130,7 +131,7 @@ impl Names {
         &mut self,
         ui: &mut Ui,
         store: &PrototypeStore,
-        content: ReadContent<'_>,
+        content: metatorio_core::mechanic::MechanicComponents<'_>,
     ) -> Option<(Edit, String)> {
         if let Err(e) = &self.allowed {
             ui.colored_label(WARN, e);
@@ -201,11 +202,8 @@ impl Names {
             Reference::Name(_, edit) => {
                 trial.apply(ui, store, rows, row, valid, || edit(self.name.clone()))
             }
-            Reference::Graded(v, edit) => {
+            Reference::Graded(_, edit) => {
                 let grade = self.quality.as_ref()?;
-                if row.local().is_none() {
-                    valid &= self.name != v.id || *grade != v.quality;
-                }
                 trial.apply(ui, store, rows, row, valid, || {
                     edit(IdWithQuality::new(&self.name, grade))
                 })
@@ -254,7 +252,7 @@ impl Picker {
             })
             .inner?;
         let choices = if field.role == Role::Process {
-            Choices::Modes(Modes::new(store, Some(row.local()?.process?)))
+            Choices::Modes(Modes::new(store, Some(row.content.process?)))
         } else {
             Choices::Names(Names::new(store, field, row.content)?, Trial::default())
         };
@@ -290,9 +288,7 @@ impl Trial {
         mut valid: bool,
         action: impl Fn() -> Edit,
     ) -> Option<Edit> {
-        // Only local rows can change dependent roles. Both cargo directions
-        // have a single unrestricted item and use the same guarded write.
-        if valid && row.local().is_some() {
+        if valid {
             // The row guard covers the catalog and inherited preferences.
             // A repaint with the same selection never runs another trial.
             let preview = self.0.get_or_insert_with(|| {

@@ -15,8 +15,9 @@ fn every_declared_selector_has_a_role_and_every_prototype_role_has_one_editor() 
     for (index, template) in forms().iter().enumerate() {
         assert!(!template.selectors.is_empty(), "{:?}", template.kind);
         assert!(!forms()[..index].iter().any(|f| f.kind == template.kind));
-        let initial = template.kind.initial().unwrap().editor_components();
-        let mut wire = serde_json::to_value(initial).unwrap();
+        let kind = template.kind;
+        let row = kind.defaults().unwrap();
+        let mut wire = serde_json::to_value(row.values()).unwrap();
         let slots = wire.as_object_mut().unwrap();
         slots.remove("type");
         assert_eq!(template.components.len(), slots.len());
@@ -35,26 +36,20 @@ fn every_declared_selector_has_a_role_and_every_prototype_role_has_one_editor() 
             assert_eq!(template.selectors[0].role, required);
         }
         let has = |role| template.selectors.iter().filter(|p| p.role == role).count();
-        let ActivityKind::Local(kind) = template.kind else {
-            assert!(template.cargo);
-            assert_eq!(template.required_selection, Some(Item));
-            assert_eq!(template.selectors.len(), 1);
-            assert_eq!(has(Item), 1);
-            continue;
-        };
-        let row = kind.defaults().unwrap();
-        let values = serde_json::to_value(row.values::<ActivityKind>()).unwrap();
         assert!(row.valid_shape());
-        // Inspect the serialized component map rather than repeating the
-        // prototype role roster. A new column needs either a single selector
-        // or an explicit check for its dedicated control below.
-        let mut unmatched = values.as_object().unwrap().clone();
-        unmatched.remove("type");
         assert_eq!(template.required_selection, row.process.map(|_| Process));
-        if unmatched.contains_key("process") {
-            assert!(unmatched.remove("machine").is_some());
+        let mut unmatched = slots.clone();
+        if row.process.is_some() {
+            assert_eq!(has(Item), 1);
+            assert_eq!(has(Machine), 0);
+            unmatched.remove("machine");
         }
         for field in &template.selectors {
+            if row.process.is_some() && field.role == Item {
+                // An item selector becomes active only on a route.
+                assert!(field.reference(row).is_none());
+                continue;
+            }
             let key = serde_json::to_value(field.role).unwrap();
             let role = key.as_str().unwrap();
             let selection = unmatched
@@ -84,28 +79,29 @@ fn every_declared_selector_has_a_role_and_every_prototype_role_has_one_editor() 
         );
         if row.fuel == Some(&None) {
             assert!(
-                values.get("fuel").unwrap().is_null(),
+                slots.get("fuel").unwrap().is_null(),
                 "automatic fuel is a slot"
             );
         }
     }
-    assert!(
-        MechanicKind::ALL
-            .into_iter()
-            .all(|k| form(k.into()).is_some())
-    );
-    assert!(form(MechanicKind::Unsupported.into()).is_none());
+    assert!(MechanicKind::ALL.into_iter().all(|k| form(k).is_some()));
+    assert!(form(MechanicKind::Unsupported).is_none());
 }
 
 #[test]
 fn each_reference_reads_the_live_slot_and_constructs_a_typed_edit() {
     let item = IdWithQuality::new("cargo", "rare");
+    let route = metatorio_core::LocalActivity::process(metatorio_core::ProcessMechanic {
+        process: metatorio_core::process::orbital_export(),
+        machine: None,
+        item: Some(item.clone()),
+        peer: Some(Location::space()),
+    });
     for form in forms() {
-        let content = match form.kind {
-            ActivityKind::Local(kind) => ReadContent::Local(kind.defaults().unwrap()),
-            ActivityKind::Cargo(transport) => {
-                ReadContent::Cargo(transport, &item, metatorio_core::Location::shared_space())
-            }
+        let content = if form.kind == MechanicKind::Process {
+            route.components()
+        } else {
+            form.kind.defaults().unwrap()
         };
         let row = ReadRow {
             id: MechanicId(2),
@@ -229,7 +225,7 @@ fn device_picker_and_edit_accept_exactly_the_physical_family() {
             .is_err()
     );
     let test = |kind: MechanicKind, role, group, name| {
-        let selector = form(kind.into())
+        let selector = form(kind)
             .unwrap()
             .selectors
             .iter()
@@ -293,8 +289,8 @@ fn a_selected_device_can_disable_part_of_a_layout_without_dropping_the_role() {
     assert!(!b.converted_fuel && b.fluid && b.input && !b.output);
     assert_eq!(b.fixed_fluid.as_deref(), Some("steam"));
     assert_eq!(a.fixed_fluid, None);
-    assert!(form(Reactor.into()).unwrap().allows_fluid_fuel);
-    assert!(!form(FusionReactor.into()).unwrap().allows_fluid_fuel);
+    assert!(form(Reactor).unwrap().allows_fluid_fuel);
+    assert!(!form(FusionReactor).unwrap().allows_fluid_fuel);
     let hot = limits(Boiler, "inside");
     assert!(hot.fluid && hot.input && hot.output && hot.heat.is_none());
     let pipe = limits(Boiler, "pipe");

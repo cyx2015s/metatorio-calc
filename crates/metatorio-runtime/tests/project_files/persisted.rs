@@ -114,12 +114,12 @@ fn invalid_values_do_not_replace_a_file_or_install_part_of_an_import() {
             4 => u.target_expressions[0].constant = f64::NAN,
             5 => u.target_expressions[0].terms[0].coefficient = f64::NAN,
             6 => {
-                let m = f.mechanics[0].mechanic.activity_mut().unwrap();
+                let m = &mut f.mechanics[0].mechanic.activity;
                 assert_eq!(m.kind(), MechanicKind::Recipe);
                 m.modules_mut().unwrap().beacons[0].share = f64::NAN;
             }
             7 => {
-                let local = u.mechanics[0].mechanic.activity_mut().unwrap();
+                let local = &mut u.mechanics[0].mechanic.activity;
                 assert_eq!(local.kind(), MechanicKind::Boiler);
                 *local.components_mut().heat.unwrap() = Some(f64::NAN);
             }

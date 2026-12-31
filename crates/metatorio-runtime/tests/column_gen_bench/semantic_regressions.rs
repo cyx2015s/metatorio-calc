@@ -914,17 +914,15 @@ fn preserving_disabled_mechanic_excludes_it_from_pricing() {
                 let result = rt.auto_plan(ProjectId(1), FactoryId(2));
                 let factory = bench_factory(&rt);
                 let original = &doc.projects[0].factories().next().unwrap().mechanics[0];
-                let config = original.mechanic.local().unwrap();
+                let config = original.mechanic.components();
                 assert!(
                     factory.rows().any(|e| e.id == original.id
                         && e.enabled == original.enabled
-                        && e.local() == Some(config)),
+                        && e.content == config),
                     "disabled entry was modified"
                 );
                 assert!(
-                    factory
-                        .rows()
-                        .all(|e| !e.enabled || e.local() != Some(config)),
+                    factory.rows().all(|e| !e.enabled || e.content != config),
                     "disabled configuration was regenerated"
                 );
                 result.map(|s| match s.into_result().status {

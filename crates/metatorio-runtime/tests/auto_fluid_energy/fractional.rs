@@ -87,7 +87,7 @@ fn an_impossible_catalog_inlet_invalidates_the_operation_not_just_the_fluid_leg(
     assert!(
         !candidates
             .iter()
-            .filter_map(|m| m.activity())
+            .map(|m| &m.activity)
             .any(|m| m == &press())
     );
 }

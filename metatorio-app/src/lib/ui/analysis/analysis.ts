@@ -3,7 +3,7 @@ import { resourceOf, sourceFlow } from "../../flow-key.ts";
 import { groupModules, installedModules } from "../../mechanics/inventory.ts";
 import { dimensionLabel } from "../../resource-id.ts";
 import { locationKey, locationLabel } from "../../mechanics/located.ts";
-import { isCargoKind, mechanicKindLabels, mechanicPlace, mechanicPrimary } from "../../mechanics/presentation.ts";
+import { mechanicPlace, mechanicPrimary } from "../../mechanics/presentation.ts";
 import { processCaption, type ProcessIndex } from "../../mechanics/processes.ts";
 import type { Localize } from "../../display-labels.ts";
 import type { IdWithQuality, Location, ModuleConfig } from "../../runtime/types";
@@ -84,12 +84,11 @@ export function modulesLabel(config: ModuleConfig, name: Localize) {
 
 export function usageLabel(entry: Usage, name: Localize, processes?: ProcessIndex) {
   const {location, mechanic: m} = entry.column;
-  const address = mechanicPlace(m, location, name);
+  const address = mechanicPlace(m, location, name, processes);
   const proto = mechanicPrimary(m, processes);
-  const pieces = [qualityName(proto.prototypeKind, { id: proto.name, quality: proto.quality }, name)];
-  if (isCargoKind(m.type)) pieces.unshift(mechanicKindLabels[m.type]);
+  const pieces = proto.name ? [qualityName(proto.prototypeKind, { id: proto.name, quality: proto.quality }, name)] : [];
   if (proto.mode) pieces.unshift(proto.mode);
-  else if (m.machine && proto.prototypeKind !== "entity") pieces.push(qualityName("machine", m.machine, name));
+  if (m.machine && proto.prototypeKind !== "entity") pieces.push(qualityName("machine", m.machine, name));
   if (m.modules) pieces.push(modulesLabel(installedModules(m.modules, entry.reception), name));
   return [address,...pieces].filter(Boolean).join(" · ");
 }
@@ -127,10 +126,9 @@ export function termLabel({ measure: m, factor, location: site, dimensions }: Li
   }
   if (m.mode) {
     const option = processes?.lookup(m.mode);
-    const label = option
-      ? option.caption + " · " + qualityName("entity", option.machine, name)
-      : processCaption(m.mode, undefined, processes);
-    return weight + place(location, name) + label + " · 台";
+    const label = option?.machine ? option.caption + " · " + qualityName("entity", option.machine, name)
+      : option?.caption ?? processCaption(m.mode, undefined, processes);
+    return weight + place(location, name) + label + " · " + (option?.machine ? "台" : "系数");
   }
   const flow = m.supply ?? m["net-input"] ?? m["net-output"]!;
   const kind = m.supply ? "外供" : m["net-input"] ? "逐机制净消耗" : "逐机制净产出";

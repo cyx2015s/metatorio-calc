@@ -1,4 +1,4 @@
-import type { CargoKind, Location, MechanicEntry } from '../runtime/types';
+import type { Location, MechanicEntry } from '../runtime/types';
 import { idLabel, idParts, validResourceId } from '../resource-id.ts';
 
 function nonempty(value: unknown) {
@@ -30,11 +30,6 @@ export function locationLabel(location: Location | undefined | null, localize: (
 
 export function distinctSite(location: Location) {
   return !!location.site || location.kind === 'custom' || (location.kind === 'space' && !!location.orbit);
-}
-
-export function cargoLabel(transport: CargoKind, ground: Location, platform: Location, localize: (kind: string, name: string) => string) {
-  const [from, to] = transport === 'rocket-export' ? [ground, platform] : [platform, ground];
-  return `${locationLabel(from, localize)} → ${locationLabel(to, localize)}`;
 }
 
 /** Group grades of the same work and device only at the same site.

@@ -451,10 +451,28 @@ pub(crate) struct OperatingPoint<'a> {
 }
 
 impl OperatingPoint<'_> {
+    pub(crate) fn enabled(
+        self,
+        store: &PrototypeStore,
+        access: Option<&Accessibility>,
+        qualities: &[String],
+    ) -> bool {
+        access.is_none_or(|progress| {
+            self.mode.research_met(progress)
+                && self
+                    .mode
+                    .declared_sites()
+                    .all(|site| crate::universe::available(store, progress, site))
+        }) && self
+            .mode
+            .grades()
+            .all(|q| qualities.iter().any(|grade| grade == q))
+    }
     pub(crate) fn materialize(self) -> LocalActivity {
         LocalActivity::process(metatorio_core::ProcessMechanic {
             process: self.key.clone(),
-            machine: self.mode.machine().clone(),
+            machine: self.mode.machine().cloned(),
+            ..Default::default()
         })
     }
 }
@@ -476,22 +494,20 @@ fn visit_processes<'s>(
         .modes(store, environment.placement.as_ref())?
     {
         metatorio_tasks::check_cancelled()?;
+        let point = OperatingPoint { key, mode };
         if mode.intake_rate().is_some()
-            || access.progression.is_some_and(|a| {
-                mode.declared_sites()
-                    .any(|site| !crate::universe::available(store, a, site))
-            })
-            || !access.allows(environment, key, mode)
-            || !mode.grades().all(|q| {
-                environment
-                    .automatic_qualities
-                    .iter()
-                    .any(|grade| grade == q)
-            })
+            || environment.exclusions.blocks_process(key)
+            || !point.enabled(store, access.progression, &environment.automatic_qualities)
         {
             continue;
         }
-        let machine = mode.machine().id.as_str();
+        // A declared process can describe a transfer, transformation
+        // or environmental flow without occupying an entity.
+        let Some(machine) = mode.machine() else {
+            visit(OperatingPoint { key, mode });
+            continue;
+        };
+        let machine = machine.id.as_str();
         let tile = mode.required_tile();
         if *available.entry((machine, tile)).or_insert_with(|| {
             store
@@ -550,7 +566,8 @@ fn enumerate_tiles<'a>(
                     .ok_or_else(|| format!("抽取设备 {} 没有对应工作点", machine.id))?;
                 out.push(LocalActivity::process(metatorio_core::ProcessMechanic {
                     process: key.clone(),
-                    machine,
+                    machine: Some(machine),
+                    ..Default::default()
                 }));
             }
         }
@@ -719,6 +736,15 @@ impl SurfaceEnvironment<'_> {
     }
 }
 
+pub(crate) fn automatic_qualities(
+    store: &PrototypeStore,
+    options: &EnumerateOptions,
+) -> Vec<String> {
+    allowed_qualities(store, options, |a, q| {
+        a.is_accessible(&Accessible::quality(q.to_owned()))
+    })
+}
+
 fn allowed_qualities(
     store: &PrototypeStore,
     options: &EnumerateOptions,
@@ -756,9 +782,7 @@ impl<'a> SurfaceEnvironment<'a> {
             options.ignore_surface_conditions,
         );
         env.generator = providers.generator;
-        env.automatic_qualities = allowed_qualities(store, options, |a, q| {
-            a.is_accessible(&Accessible::quality(q.to_owned()))
-        });
+        env.automatic_qualities = automatic_qualities(store, options);
         env.preferred_qualities =
             allowed_qualities(store, options, Accessibility::allows_preferred_quality);
         if options.machine_preferences.is_empty() && providers.variants.is_empty() {
@@ -811,7 +835,16 @@ fn entity_available_on(
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
 ) -> bool {
-    environment.site.allows_on(record, tile)
+    can_install(record, tile, options, &environment.site)
+}
+
+pub(crate) fn can_install(
+    record: PrototypeRecord<'_>,
+    tile: Option<&str>,
+    options: &EnumerateOptions,
+    site: &metatorio_core::planet::BuildSite<'_>,
+) -> bool {
+    site.allows_on(record, tile)
         && options.accessibility.as_ref().is_none_or(|accessibility| {
             accessibility.is_accessible(&Accessible::entity(record.name.clone()))
         })

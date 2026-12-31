@@ -5,7 +5,7 @@ use metatorio_runtime::{
     message::{AppMessage, SettingAction},
     settings::fields::{self, ReactorNeighbours},
     solve::Runtime,
-    state::read::{ReadContent, ReadScope},
+    state::read::ReadScope,
 };
 #[cfg(feature = "highs")]
 use metatorio_runtime::{
@@ -33,7 +33,7 @@ fn legacy_import_keeps_explicit_neighbours_and_inherits_when_missing() {
     let doc: metatorio_runtime::document::AppDocument = serde_json::from_value(migrated).unwrap();
     let entries = &doc.projects[0].factories().next().unwrap().mechanics;
     for (entry, expected) in entries.iter().zip([None, Some(0), Some(5)]) {
-        let reactor = entry.mechanic.local().unwrap();
+        let reactor = entry.mechanic.components();
         assert_eq!(reactor.kind, MechanicKind::Reactor);
         assert_eq!(reactor.neighbours, Some(&expected));
     }
@@ -87,10 +87,7 @@ fn add_site_table(rt: &mut Runtime, project: ProjectId) -> FactoryId {
 }
 
 fn assert_fusion_pair(scope: ReadScope<'_>) {
-    let includes = |kind| {
-        (0..scope.len())
-            .any(|i| matches!(scope.row(i).content, ReadContent::Local(m) if m.kind == kind))
-    };
+    let includes = |kind| scope.rows().any(|row| row.content.kind == kind);
     assert!(includes(MechanicKind::FusionReactor));
     assert!(includes(MechanicKind::FusionGenerator));
 }

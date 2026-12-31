@@ -47,10 +47,11 @@ fn equipment(required: Option<&'static str>) -> (Games, Value) {
                             .filter(|_| id == "current")
                             .map(str::to_owned),
                         physical: Process {
-                            machine: "cabinet".into(),
+                            machine: Some("cabinet".into()),
                             required_tile: None,
                             watts: 0.,
                             ports: vec![(DualVar::resource(key), 2.)],
+                            ..Default::default()
                         },
                     },
                 })

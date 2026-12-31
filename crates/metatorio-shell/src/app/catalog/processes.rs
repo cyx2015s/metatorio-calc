@@ -117,7 +117,9 @@ impl ProcessDirectory {
         let menu = store.projection::<ProcessCatalog>();
         let mut machines = metatorio_data::store::AIndexMap::default();
         for (_, mode) in Processes::modes(store) {
-            machines.insert(mode.machine(), ());
+            if let Some(machine) = mode.machine() {
+                machines.insert(machine, ());
+            }
         }
         Self {
             count: Processes::modes(store).len(),
@@ -236,10 +238,12 @@ pub async fn process_page(
     read_catalog(state, &pin.context_id, Some(&pin), move |store, labels| {
         let menu = store.projection::<ProcessCatalog>();
         let modes = Processes::active(store);
-        let focus = query
-            .focus
-            .filter(|m| m.process.check(store, &m.machine).is_ok())
-            .and_then(|m| modes.position(&m.process));
+        // Focus the declaration even while editing an incomplete payload.
+        // A retired key or mismatched installed device cannot replace it.
+        let focus = query.focus.and_then(|m| {
+            let row = modes.position(&m.process)?;
+            (modes.at(row)?.1.machine() == m.machine.as_ref()).then_some(row)
+        });
         let mut selection = query.selection;
         if let Some(row) = focus {
             selection = ProcessSelection::at(menu, row);

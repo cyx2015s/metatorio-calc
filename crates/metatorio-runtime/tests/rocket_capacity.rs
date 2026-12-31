@@ -312,6 +312,58 @@ fn delayed_silo_loadouts_and_freight_agree_with_full_physics_and_replay() {
     }
 }
 
+#[cfg(feature = "highs")]
+#[test]
+fn a_manifest_can_be_required_by_two_quotas_without_any_item_order() {
+    use metatorio_core::{Location, process::orbital_export};
+    use metatorio_runtime::{analysis::*, solve::PlanMethod};
+    use planner::PlanMode;
+
+    let quota = |name: &str, measure, value| Budget {
+        metric: Indicator::Linear(Box::new(LinearIndicator {
+            version: 1,
+            id: format!("test:{name}"),
+            label: name.into(),
+            unit: "per second".into(),
+            assumptions: vec![],
+            terms: vec![LinearTerm {
+                location: Some(Location::planet(HOME)),
+                dimensions: Default::default(),
+                measure,
+                factor: 1.,
+            }],
+        })),
+        min: Some(value),
+        max: Some(value),
+        penalty: None,
+    };
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        let mut p = heavy();
+        let u = p.factories_mut().last().unwrap();
+        u.mechanics.clear();
+        u.targets.clear();
+        // No item price can seed the first shipment. Only a heavy item
+        // consumes 1500 g in one operation. The 500 g silo is ineligible.
+        u.budgets = vec![
+            quota("mass", Measure::NetInput(DualVar::rocket_weight()), 1500.),
+            quota("count", Measure::Mode(orbital_export()), 1.),
+        ];
+        let mut rt = runtime(&catalog(true), p);
+        mode.install(&mut rt);
+        let planned = rt.auto_plan(P, U).unwrap();
+        let method = &planned.report.plan.as_ref().unwrap().method;
+        match mode {
+            PlanMode::Physical => assert_eq!(*method, PlanMethod::Enumerated),
+            PlanMode::Optimized => assert!(matches!(method, PlanMethod::ColumnGeneration { .. })),
+        }
+        for result in [&planned, &delivered(&rt)] {
+            check(&result.status, Some(15.));
+            near(result.report.budgets[0].value, 1500.);
+            near(result.report.budgets[1].value, 1.);
+        }
+    }
+}
+
 #[test]
 fn stock_space_age_silo_lifts_a_reactor_but_cannot_split_an_atomic_bomb() {
     // Skip unrelated tables during deserialization and send only the real

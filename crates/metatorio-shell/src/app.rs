@@ -4718,10 +4718,7 @@ mod tests {
                 let scope = runtime.state().read_scope(project, target).unwrap();
                 let row = scope.row(0);
                 assert_eq!(row.id, mechanic);
-                let metatorio_runtime::state::read::ReadContent::Local(selected) = row.content
-                else {
-                    panic!("local expected")
-                };
+                let selected = row.content;
                 assert_eq!(
                     selected.kind,
                     metatorio_runtime::document::MechanicKind::Recipe

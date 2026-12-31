@@ -94,8 +94,7 @@ fn fractional_limits_must_not_admit_a_colder_supply() {
             candidates
                 .iter()
                 .filter(|m| m
-                    .local()
-                    .unwrap()
+                    .components()
                     .references()
                     .machine
                     .is_some_and(|id| id.id == name))

@@ -191,7 +191,7 @@ pub(super) fn lower<K: Key>(
             // explicitly permitted imports are its only backing.
             let assign = emit([(batch.clone(), 1.)].into_iter().collect());
             note(assign, FlowChannel::Shared, FlowChannel::Batch(size));
-            if weight && port.location().is_some_and(|l| !l.is_space()) {
+            if weight && port.location().is_some() {
                 let load = port.at_site(freight(size));
                 // Every freight coordinate is exact. Summing them cancels
                 // downgrades, so total entry equals total eligible exports.

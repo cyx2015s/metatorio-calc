@@ -254,10 +254,7 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
             .state()
             .read_scope(ProjectId(1), FactoryId(3))
             .unwrap();
-        let metatorio_runtime::state::read::ReadContent::Local(recipe) = factory.row(0).content
-        else {
-            panic!("expected a local mechanic")
-        };
+        let recipe = factory.row(0).content;
         assert_eq!(
             recipe.kind,
             metatorio_runtime::document::MechanicKind::Recipe

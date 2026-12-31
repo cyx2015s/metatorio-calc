@@ -1,0 +1,49 @@
+{
+  "schema_version": {
+    "game": "factorio",
+    "requires": ["ordered-scopes", "unified-factories"]
+  },
+  "projects": [{
+    "id": 1, "name": "按件运输",
+    "settings": {
+      "all_accessible": true, "solver": "highs", "ignore_productivity": true,
+      "orbital_transport_costs": {
+        "rocket_export_per_kg": 2,
+        "orbital_drop_per_stack": 10,
+        "orbital_drop_spoil_penalty": 100
+      }
+    },
+    "scopes": [{
+      "id": 2, "name": "Nauvis 至 Gleba",
+      "discover_sites": true, "strict_source": true,
+      "budgets": [{"metric": "machines", "max": 6}],
+      "mechanics": [],
+      "targets": [{
+        "id": 3,
+        "flow": {
+          "location": {"kind": "planet", "name": "gleba"},
+          "flow": {"Item": {"id": "crate", "quality": "normal"}}
+        },
+        "amount": 1
+      }],
+      "external_inputs": [
+        {
+          "id": 4,
+          "flow": {
+            "location": {"kind": "planet", "name": "nauvis"},
+            "flow": {"Item": {"id": "crate", "quality": "normal"}}
+          },
+          "penalty": 0
+        },
+        {
+          "id": 5,
+          "flow": {
+            "location": {"kind": "planet", "name": "nauvis"},
+            "flow": {"Item": {"id": "plate", "quality": "normal"}}
+          },
+          "penalty": 1
+        }
+      ]
+    }]
+  }]
+}

@@ -136,7 +136,7 @@ fn exchangeable_external_energy_and_manual_legacy_mechanics_stay_available() {
     let factory = factory_scope(&rt);
     let universe = universe_scope(&rt);
     assert_eq!(factory.len(), 1);
-    assert_eq!(factory.row(0).local().unwrap().references().fuel, None);
+    assert_eq!(factory.row(0).content.references().fuel, None);
     // An explicit user choice to retain this hand-authored anonymous inlet
     // must preserve its pre-existing abstract semantics even with a rate cap.
     let mut q = energy_project(abstract_oil(), &[(product(), 1.)]);
@@ -178,7 +178,7 @@ fn a_rating_temperature_is_not_an_input_limit_and_a_missing_rate_is_reported() {
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let points: Vec<_> = candidates
         .iter()
-        .filter_map(|m| match m.local().unwrap().references().fuel {
+        .filter_map(|m| match m.components().references().fuel {
             Some(Fuel::Fluid { fluid, temperature }) if fluid == "steam" => *temperature,
             _ => None,
         })
@@ -219,7 +219,7 @@ fn signed_abstract_balances_are_available_only_to_exchangeable_inlets() {
         );
         for scope in [factory_scope(&rt), universe_scope(&rt)] {
             assert_eq!(scope.len(), 1);
-            assert_eq!(scope.row(0).local().unwrap().references().fuel, None);
+            assert_eq!(scope.row(0).content.references().fuel, None);
         }
         let mut restricted = install(&data(), project.clone());
         mode.install(&mut restricted);

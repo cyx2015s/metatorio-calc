@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "kind": "factorio-processes",
+  "id": "parcel",
+  "revision": 1,
+  "title": "按件运输",
+  "description": "用工程中的轨道链路、物品重量、堆叠和有效变质时间计算发运与返程。",
+  "script": "routes.lua"
+}

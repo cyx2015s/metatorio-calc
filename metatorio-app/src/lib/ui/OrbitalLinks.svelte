@@ -1,7 +1,7 @@
 <script lang="ts">
   import { cargoPartner, selectableSites } from "$lib/mechanics/locations";
   import { runtime, type EditGuard } from "$lib/runtime/store.svelte";
-  import type { PlanningPreferences, ProjectId } from "$lib/runtime/types";
+  import type { Location, PlanningPreferences, ProjectId } from "$lib/runtime/types";
   import LocationPicker from "./LocationPicker.svelte";
 
   type Links = NonNullable<PlanningPreferences["orbital_links"]>;
@@ -65,10 +65,10 @@
       {#each connections as link, index (index)}
         <div class="link">
           <LocationPicker {project} {candidates} value={link.ground} partner={link.platform} label="连接地面" showName
-            onChange={(ground, expected) => change(connections.with(index, {...link, ground}), expected)} />
+            onChange={(ground: Location, expected: EditGuard) => change(connections.with(index, {...link, ground}), expected)} />
           <span>↔</span>
           <LocationPicker {project} {candidates} value={link.platform} partner={link.ground} label="连接平台" showName
-            onChange={(platform, expected) => change(connections.with(index, {...link, platform}), expected)} />
+            onChange={(platform: Location, expected: EditGuard) => change(connections.with(index, {...link, platform}), expected)} />
           <button class="icon-btn" aria-label="移除连接" onclick={() => change(connections.filter((_,i) => i !== index))}>×</button>
         </div>
       {/each}

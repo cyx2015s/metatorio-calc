@@ -82,22 +82,25 @@ fn material(
 pub(crate) struct RemoteGrades(HashMap<Location, std::collections::HashSet<(DualVar, bool)>>);
 
 impl RemoteGrades {
+    pub(crate) fn observe_bound(&mut self, (key, amount): (&metatorio_core::Resource, f64)) {
+        if let Some(site) = &key.location
+            && key.dimensions.is_empty()
+            && key.flow.is::<port::Fluid>()
+            && amount != 0.
+        {
+            self.0
+                .entry(site.clone())
+                .or_default()
+                .insert((key.flow.clone(), amount > 0.));
+        }
+    }
+
     fn observe(&mut self, mode: &metatorio_core::process::FrozenProcess, host: Option<&Location>) {
         for (key, draw, supply) in mode.addressed_ports() {
             // There is a single gross pair per absolute key. Relative
             // coefficients cannot alias it if the host differs.
-            let Some(site) = key.location.as_ref() else {
-                continue;
-            };
-            if Some(site) == host || !key.dimensions.is_empty() || !key.flow.is::<port::Fluid>() {
-                continue;
-            }
-            let amount = draw + supply;
-            if amount != 0. {
-                self.0
-                    .entry(site.clone())
-                    .or_default()
-                    .insert((key.flow.clone(), amount > 0.));
+            if key.location.as_ref() != host {
+                self.observe_bound((key, draw + supply));
             }
         }
     }

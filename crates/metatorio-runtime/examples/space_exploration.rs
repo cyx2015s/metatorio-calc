@@ -366,7 +366,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let candidates = metatorio_runtime::solve::factory_candidates(&snapshot)?;
         let ids = candidates
             .iter()
-            .filter_map(|m| m.local()?.recipe.map(|r| r.id.as_str()))
+            .filter_map(|m| m.components().recipe.map(|r| r.id.as_str()))
             .collect::<std::collections::BTreeSet<_>>();
         println!(
             "{tag}: {} mechanisms, {} distinct recipes",

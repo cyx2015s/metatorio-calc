@@ -140,10 +140,7 @@ fn check_column(dump: &Value, project: ProjectDocument, expected: LocalActivity,
         mode.install(&mut rt);
         let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         assert_eq!(
-            candidates
-                .iter()
-                .filter(|m| m.activity() == Some(&expected))
-                .count(),
+            candidates.iter().filter(|m| m.activity == expected).count(),
             1,
             "{expected:?}"
         );
@@ -158,11 +155,7 @@ fn check_column(dump: &Value, project: ProjectDocument, expected: LocalActivity,
             cost,
         );
         for scope in [factory_scope(&rt), universe_scope(&rt)] {
-            assert!(
-                scope
-                    .rows()
-                    .any(|m| m.local() == Some(expected.components()))
-            );
+            assert!(scope.rows().any(|m| m.content == expected.components()));
         }
     }
 }
@@ -193,11 +186,11 @@ fn check_both(rt: &mut Runtime, expected: Fuel, cost: f64) {
     let universe = universe_scope(rt);
     assert_eq!(factory.len(), 1);
     assert_eq!(universe.len(), 1);
-    let machine = factory.row(0).local().unwrap();
+    let machine = factory.row(0).content;
     assert_eq!(machine.references().fuel, Some(&expected));
     let located = universe.row(0);
     assert_eq!(located.location, Some(&Location::planet("nauvis")));
-    assert_eq!(located.local(), Some(machine));
+    assert_eq!(located.content, machine);
     let SolveStatus::Solved { cost: actual, .. } = rt.solve(P, F).unwrap().status else {
         panic!("factory replay failed")
     };

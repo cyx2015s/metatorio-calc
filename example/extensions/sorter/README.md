@@ -12,7 +12,7 @@ $env:METATORIO_LUA_PROCESSES = (Resolve-Path -LiteralPath "$sample\manifest.json
 cargo run --locked -p metatorio-headless --no-default-features --features factorio-lua,highs -- games
 ```
 
-在 `factorio` 的 `processes` 能力下应看到 `offshore` 和 `sorter`。这一步只检查安装。打开工程构建原型目录时才会执行脚本。原版目录没有这台设备，示例会明确返回空列表。若存在同名的非容器设备，脚本会报错。
+在 `factorio` 的 `processes` 能力下应看到 `offshore`、`orbital` 和 `sorter`。这一步只检查安装。打开工程构建原型目录时才会执行脚本。原版目录没有这台设备，示例会明确返回空列表。若存在同名的非容器设备，脚本会报错。
 
 清单缺失、解析失败或提供者重名会使整组生产方式不可用。`games` 仍能列出其它游戏和 `processes.unavailable` 中的原因。此时 Factorio 拒绝载入或复用目录，不会只用部分候选求解。修复清单后重启。若明确要移除所有生产方式，可使用下文的 `factorio/processes=-`，已保存的设备仍需匹配提供者。工程中含脚本设备时，`schema_version.requires` 须包含 `process-keys`。随附样例还没有设备，采纳规划或手工添加设备后正常保存会自动声明。
 
@@ -32,11 +32,11 @@ Set-Content -LiteralPath $file -Value $copy.document -Encoding utf8 -NoNewline
 cargo run --locked -p metatorio-headless --no-default-features --features factorio-lua,highs -- game factorio $file --data "$sample\dump.json" --selection $copy.selection --capability plan
 ```
 
-新版工程的表保存在 `projects[].scopes[]`，表本身有数字 `id`。方案预览的每行含 `location` 和 `mechanic`。保存时，本机设备写在行的 `mechanic.activity` 下，外层 `mechanic.type` 为 `local`，可选的 `mechanic.location` 记录显式地点。依赖工厂默认地点的行可省略它。建议直接使用宿主返回的副本，避免用预览字段重建文件。
+新版工程的表保存在 `projects[].scopes[]`，表本身有数字 `id`。方案预览的每行含 `location` 和 `mechanic`。保存时，工艺写在行的 `mechanic.activity` 下，可选的 `mechanic.location` 记录显式地点。依赖工厂默认地点的行可省略它。建议直接使用宿主返回的副本，避免用预览字段重建文件。
 
 * 清单须用绝对路径。多份清单按系统路径列表分隔，Windows 用 `;`，Linux 和 macOS 用 `:`。
 * 精简命令只需 `factorio-lua` 和求解后端。产品的 `product` 配置也安装这项能力，工作区、离线命令和 MCP 使用相同的安装入口。构建含 `factorio` 却未启用 `factorio-lua` 时，指定清单会报错。完全不包含 Factorio 的程序不读取这项配置。
-* 默认启用所有已安装的生产方式。将 `METATORIO_PROVIDERS` 设为 `factorio/processes=sorter` 只保留分拣机，设为 `factorio/processes=offshore+sorter` 同时选择两者，设为 `factorio/processes=-` 禁用整项能力。
+* 默认启用所有已安装的生产方式。将 `METATORIO_PROVIDERS` 设为 `factorio/processes=sorter` 只保留分拣机，设为 `factorio/processes=offshore+orbital+sorter` 同时选择地格抽取、轨道运输和分拣机，设为 `factorio/processes=-` 禁用整项能力。
 * 嵌入式宿主可以在装配 `Games` 前用 `metatorio_factorio_lua::install_processes(&mut app, [path])` 显式注册。先安装 Factorio 和它的 `processes` 契约。
 
 下列测试另外检查了物理展开、非法声明、版本以及宿主选择。
@@ -78,7 +78,7 @@ cargo test --locked -p metatorio-bundle --features lua --test configured_process
 | `tile` | `fluid`，地格可能没有流体 |
 | `pollution`、`planet`、`space-location`、`technology` | `true`，仅表示目录中存在。科技是否解锁取决于工程设置 |
 
-脚本恰好返回一个 `api.array{...}`。所有列表均使用 `api.array`，空列表可写 `api.array()`。列表中可同时放工作点和独立的 `{inventory=...}` 库存声明。没有对应设备时也可以只声明站点与通道，写法见[地面发货与轨道分发](../se-logistics/README.md#仓库可以单独存在)。每个工作点有以下字段。可选限制不适用时省略该字段，不能填入查询失败得到的 `api.null`。
+脚本恰好返回一个 `api.array{...}`。所有列表均使用 `api.array`，空列表可写 `api.array()`。列表中可同时放设备工作点、[无设备工艺和按件运输路线](../parcel/README.md#编写声明)，以及独立的 `{inventory=...}` 库存声明。没有对应设备时也可以只声明站点与通道，写法见[地面发货与轨道分发](../se-logistics/README.md#仓库可以单独存在)。设备工作点有以下字段。可选限制不适用时省略该字段，不能填入查询失败得到的 `api.null`。
 
 | 字段 | 约定 |
 | --- | --- |
@@ -97,6 +97,6 @@ cargo test --locked -p metatorio-bundle --features lua --test configured_process
 
 ## 支持边界
 
-* 当前声明适用于脚本独占驱动的 `container`、`storage-tank`、`simple-entity-with-owner` 和 `simple-entity-with-force`。占地、供暖和地点限制来自原型。不能以此省略原生机器的插件、燃料或电力负载，也不能填写优化成本。
+* 设备工作点适用于脚本独占驱动的 `container`、`storage-tank`、`simple-entity-with-owner` 和 `simple-entity-with-force`。占地、供暖和地点限制来自原型。不能以此省略原生机器的插件、燃料或电力负载，也不能填写优化成本。
 * 请列全有限的合法工作点，并使用稳定的标识。Rust 校验每项，不会从维度组合推测新工艺。非法项会使目录导入失败，避免部分安装后给出错误最优解。时序控制、启动库存和具体蓝图接线不由这张稳态端口表描述。
 * 注册时读取并检查清单和源码，每份最多 1 MiB。修改后需重新安装或重启宿主。每次构建目录使用新的 Lua 虚拟机，限制内存、指令数、查询和输出量。求解和定价不再回调 Lua。限制用于防止误操作，不能用来运行不可信代码。

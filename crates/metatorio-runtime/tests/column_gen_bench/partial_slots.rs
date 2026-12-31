@@ -60,7 +60,7 @@ fn vanilla_gears_can_prefer_partial_modules_or_an_empty_beaconed_machine() {
                 };
                 assert!((cost - expected).abs() < 1e-8, "{cost} != {expected}");
                 assert!(bench_factory(&rt).rows().any(|row| {
-                    let recipe = row.local().unwrap();
+                    let recipe = row.content;
                     row.enabled
                         && recipe.kind == MechanicKind::Recipe
                         && recipe.recipe == Some(&id("iron-gear-wheel"))

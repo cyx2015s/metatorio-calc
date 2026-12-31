@@ -4,6 +4,7 @@
 | --- | --- | --- |
 | 给 Factorio 增加脚本设备、工作点、编辑和规划 | [Lua 分拣机](sorter/README.md) | 用合成目录验证默认地点和显式地点，不需要游戏安装 |
 | 用 Lua 声明仓库、同品搬运和分区收货 | [地面发货与轨道分发](se-logistics/README.md) | 比较完整枚举和列生成，核对跨站报价、设备上限和分区订单 |
+| 替换内置轨道运输并核对整件载重和费用 | [按件运输](parcel/README.md) | 让 Lua 声明两条路线，用同一订单比较内置和脚本实现 |
 | 给戴森球计划增加可保存的进料容量规则 | [独立进料约束](../../crates/metatorio-dsp-logistics/examples/feeder) | 分别由 Lua 与 Rust 编写，共用原生执行器 |
 | 没装原作者的插件也能取回工程并复算 | [织带订单](weaving.mactivity) | 按[恢复说明](../../docs/activity-projects.md)取回 `ribbon 8`，冻结复算应为每小时 13 |
 | 从已解方案核对本地和跨星球的外供集中度 | [Lua 检查器](se-exposure.lua)和[样例工程](purchases/) | 按[检查器指南](../../docs/lua-inspectors.md)用桌面、MCP 或离线命令运行 |

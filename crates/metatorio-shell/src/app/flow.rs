@@ -2,6 +2,7 @@
 //! never its expansion: two rows may require different interpolation ends.
 use super::{AppState, ensure_context_for_project_offlock, with_runtime};
 use crate::host::Host;
+use metatorio_core::mechanic::{ComponentValues, MechanicComponents};
 pub use metatorio_runtime::editor::{MechanicColumn, MechanicPreview};
 #[cfg(test)]
 use metatorio_runtime::universe;
@@ -10,7 +11,7 @@ use metatorio_runtime::{
     editor::{ProcessSite, UnitExpansion},
     flow::Resource,
     solve::SnapshotTask,
-    state::read::{ReadContent, ReadRow, ReadScope},
+    state::read::{ReadRow, ReadScope},
 };
 use metatorio_runtime::{InputVersion, analysis::AnalysisScope, validate};
 use metatorio_runtime::{editor::PreviewRows, prototype::DeviceControls};
@@ -90,7 +91,7 @@ pub async fn natural_sources(
 #[derive(Debug, serde::Serialize)]
 pub struct ProcessPreview {
     pub site: metatorio_runtime::editor::ProcessSite,
-    pub machine: metatorio_core::IdWithQuality,
+    pub machine: Option<metatorio_core::IdWithQuality>,
     pub net: Vec<(Resource, f64)>,
     pub returns: Vec<(Resource, f64, f64)>,
 }
@@ -109,12 +110,16 @@ pub async fn process_preview(
     let task = request.pin_template(host.state()).await?;
     tokio::task::spawn_blocking(move || {
         let mode = process.get(task.store())?;
+        if mode.route().is_some() {
+            return Err("请先选择货物及路线两端，再预览完整配置".into());
+        }
         let rows = task.scope().ok_or(STALE_VIEW)?;
         let home = rows.factory_environment().default_location();
-        let rated = mode.rated_at(location.as_ref().or(home.as_ref()))?;
+        let site = location.as_ref().or_else(|| mode.required_site());
+        let rated = mode.rated_at(site.or(home.as_ref()))?;
         Ok(ProcessPreview {
-            site: rows.process_site(task.store(), mode, location.as_ref())?,
-            machine: mode.machine().clone(),
+            site: rows.process_site(task.store(), mode, site)?,
+            machine: mode.machine().cloned(),
             net: rated.net.into_iter().collect(),
             returns: rated.returns,
         })
@@ -203,7 +208,7 @@ pub(crate) async fn read_options(
         match mechanic {
             PickerTarget::Row(id) => {
                 let content = scope.row(scope.index(id).ok_or("机制不存在")?).content;
-                field.for_content(task.store(), content)
+                field.options(task.store(), content)
             }
             PickerTarget::Template { template, location } => {
                 scope.template_options(task.store(), location.as_ref(), template, field)
@@ -293,7 +298,7 @@ fn select_page<'a, R>(
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, serde::Serialize)]
 pub struct ProductionPreview {
-    pub configuration: metatorio_core::mechanic::ComponentValues<metatorio_runtime::ActivityKind>,
+    pub configuration: ComponentValues,
     pub controls: Option<DeviceControls>,
     pub expansion: UnitExpansion,
     /// A provider can require heat even when placement was relaxed.
@@ -304,27 +309,23 @@ impl ProductionPreview {
     fn inspect(
         scope: ReadScope<'_>,
         store: &metatorio_data::store::PrototypeStore,
-        content: ReadContent<'_>,
+        content: MechanicComponents<'_>,
         location: Option<&metatorio_core::Location>,
         expansion: UnitExpansion,
     ) -> Result<Self, String> {
         let mut result = Self {
-            configuration: content.editor_components(),
+            configuration: content.values(),
             controls: None,
             expansion,
             site: None,
         };
-        if let ReadContent::Local(row) = content {
-            if let Some(key) = row.process {
-                // A retired point remains readable, with the original
-                // expansion error. Never borrow ports from another provider.
-                if result.expansion.error.is_none() {
-                    let mode = key.get(store)?;
-                    result.site = Some(scope.process_site(store, mode, location)?);
-                }
-            } else if row.machine.is_some() {
-                result.controls = Some(DeviceControls::for_row(store, row));
+        if let Some(key) = content.process {
+            // Keep a retired point readable with the original expansion error.
+            if result.expansion.error.is_none() {
+                result.site = Some(scope.process_site(store, key.get(store)?, location)?);
             }
+        } else if content.machine.is_some() {
+            result.controls = Some(DeviceControls::for_row(store, content));
         }
         Ok(result)
     }
@@ -430,12 +431,8 @@ async fn preview_rows<T: Send + 'static>(
             Ok(render(inputs, |inputs| {
                 let env = rows.factory_environment();
                 let game = inputs.factory_game_state(env);
-                let mut page = PreviewRows::new(
-                    &inputs.store,
-                    &game,
-                    &inputs.selected.settings.orbital_transport_costs,
-                )
-                .with_home(env.default_location());
+                let mut page =
+                    PreviewRows::new(&inputs.store, &game).with_home(env.default_location());
                 read(rows, &mut page, &inputs.store)
             }))
         })
@@ -483,10 +480,8 @@ pub(super) fn mechanic_flow_from_snapshot(
         .ok_or("机制不存在")?;
     let game = snapshot.game_state();
     let mut operation = entry.mechanic.clone();
-    if let metatorio_core::PlanColumn::Local { location, .. } = &mut operation
-        && location.is_none()
-    {
-        *location = factory.environment.default_location();
+    if operation.location.is_none() {
+        operation.location = factory.environment.default_location();
     }
     Ok(
         universe::expand_located_mechanic(&snapshot.store, &game, &operation)?

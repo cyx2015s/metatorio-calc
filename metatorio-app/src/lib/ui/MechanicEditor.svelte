@@ -12,7 +12,8 @@
   import QuickMenu from "./QuickMenu.svelte";
   import { groupModules } from "../mechanics/inventory";
   import ModuleEditor from "./ModuleEditor.svelte";
-  import { machineKind, mechanicKindLabels, mechanicPrimary, mechanicUnit } from "$lib/mechanics/presentation";
+  import { machineKind, mechanicKindLabels, mechanicPlace, mechanicPrimary, mechanicTitle, mechanicUnit } from "$lib/mechanics/presentation";
+  import { shipmentRate } from "$lib/mechanics/item-route";
   import { compactNumber } from "$lib/format";
   import { underflowed } from "./input";
   import { beginEdit, continueEdit, editGuard, sameEdit } from "./edit-guard";
@@ -108,6 +109,8 @@
 
   const primary = $derived(mechanicPrimary(entry.mechanic, runtime.processes));
   const primaryName = $derived(primary.name);
+  const route = $derived(entry.mechanic.process && runtime.processes.lookup(entry.mechanic.process)?.route);
+  const host = $derived(entry.location ?? runtime.defaultLocation);
   let machineName = $derived(entry.mechanic.machine?.id ?? "");
 
   // An equipment lookup is shared across visible rows. A fixed process
@@ -150,7 +153,7 @@
   });
   const primaryQuality = $derived(primary.quality);
   // 本地化显示名（无翻译回退内部 id）
-  let primaryLabel = $derived(primary.mode ?? (primaryName ? runtime.localizedName(primary.kind, primaryName) : ""));
+  let primaryLabel = $derived(mechanicTitle(primary, (k,n) => runtime.localizedName(k,n)));
   const neighbourEstimate = $derived(
     fields.neighbours
       ? (runtime.projectFor(actions.commands.scope)?.settings.reactor_neighbours?.[primaryName] ?? fields.defaultNeighbours)
@@ -207,7 +210,7 @@
     // Clearing an inactive fuel can remove the entire menu mid-interaction.
     if (!fields.settings && menus.settings) menuChanged("settings", false);
   });
-  const amountUnit = $derived(mechanicUnit(kind));
+  const amountUnit = $derived(mechanicUnit(entry.mechanic));
   const kindText = $derived(mechanicKindLabels[kind]);
   const qualitySuffix = $derived(
     primaryQuality && primaryQuality !== "normal"
@@ -244,12 +247,16 @@
       <span class="kind-label" title={kindText}>{(primary.role !== "machine") && machineLabel ? machineLabel : kindText}</span>
     </div>
     <div class="configuration">
-      {#if entry.location && entry.mechanic.platform}
-        <LocationPicker {project} value={entry.location} partner={entry.mechanic.platform} label="机制地点" onChange={setLocation} />
-        <span aria-hidden="true">{kind === "rocket-export" ? "→" : "←"}</span>
-        <LocationPicker {project} value={entry.mechanic.platform} partner={entry.location} label="货运平台"
-          onChange={(platform, expected) => runtime.mechanicCommands(actions.commands.scope, expected)
-            .setPlatform(entry.id, platform).catch(() => {})} />
+      {#if entry.mechanic.peer && route && !route.fixed}
+        <LocationPicker {project} value={entry.location} partner={entry.mechanic.peer} follow label="机制地点" onChange={setLocation} />
+        <span aria-hidden="true">{route.input.end === "host" ? "→" : "←"}</span>
+        {#if host?.kind === "planet"}
+          <LocationPicker {project} value={entry.mechanic.peer} partner={host} label="货运平台"
+            onChange={(peer: Location, expected: EditGuard) => runtime.mechanicCommands(actions.commands.scope, expected)
+              .setPeer(entry.id, peer).catch(() => {})} />
+        {/if}
+      {:else if entry.mechanic.peer}
+        <span class="sub">{mechanicPlace(entry.mechanic, host, (k,n) => runtime.localizedName(k,n), runtime.processes)}</span>
       {:else}
         <LocationPicker {project} value={entry.location} label="机制地点" onChange={setLocation} />
       {/if}
@@ -258,11 +265,15 @@
           <SecondaryMenu title="选择生产方式" onOpenChange={(open) => menuChanged("process", open)}>
             {#snippet trigger(toggle, open)}
               <button class="icon-btn primary" aria-label="更换生产方式" aria-haspopup="dialog" aria-expanded={open} onclick={toggle}>
-                <HoverIcon type="entity" name={primaryName || "+"} size={24} quality={primaryQuality} hint="点击更换生产方式" />
+                {#if machineName}
+                  <HoverIcon type="entity" name={machineName} size={24} quality={entry.mechanic.machine?.quality} hint="点击更换生产方式" />
+                {:else}
+                  <span title="更换生产方式">选</span>
+                {/if}
               </button>
             {/snippet}
             {#snippet children(close)}
-              <ProcessChoices {entry} scope={actions.commands.scope} {close} />
+              <ProcessChoices {actions} {kind} editing={entry} {close} />
             {/snippet}
           </SecondaryMenu>
         {:else}
@@ -272,6 +283,7 @@
           {@const unused = picker.role === "accumulator" && fields.accumulator === "unused"}
           {@const label = unused ? picker.title + '（持续日照，不参与配平）'
             : index === 0 ? '更换' + kindText + '：' + (primaryLabel || '未设置')
+            : picker.role === "item" && entry.mechanic.process ? "更换运输物品：" + (name ? runtime.localizedName("item", name) : "未选择")
             : picker.role === "machine" ? '更换机器：' + (machineLabel || '未选择')
             : picker.role === "fluid" ? '更换流体：' + (fluidLabel || '未选择')
             : picker.role === "accumulator" ? "更换蓄电器" : picker.title}
@@ -480,6 +492,7 @@
     </div>
     <div class="metadata">
       {#if entry.enabled && solution}
+        {@const shipment = shipmentRate(entry.mechanic, solution.amount, runtime.processes)}
         {@const total = solution.amount == null || solution.cost == null ? null : solution.amount * solution.cost}
         <span
           class="amount mono"
@@ -487,6 +500,7 @@
           title={`用量 ${solution.amount ?? "—"} · 单位成本 ${solution.cost ?? "—"} · 总成本 ${total ?? "—"}`}
         >
           <strong>{compactNumber(solution.amount)}</strong> {amountUnit}
+          {#if shipment != null} · 名义运量 {compactNumber(shipment)} 件/s{/if}
           <span class="cost">总成本 {compactNumber(total)}</span>
         </span>
       {:else}<span class="unsolved">{entry.enabled ? "未求解" : "已停用"} · 单位流量</span>{/if}

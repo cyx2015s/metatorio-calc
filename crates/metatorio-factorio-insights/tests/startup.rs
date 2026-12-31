@@ -287,11 +287,9 @@ fn check_startup(
     let u = universe.solve().unwrap();
     let here = factory.delivery(&f).unwrap();
     let there = universe.delivery(&u).unwrap();
-    for port in [
-        here.settlement.get(&item(PRODUCT).into()),
-        there.settlement.get(&at(HOME, item(PRODUCT))),
-    ] {
-        assert_eq!(port.unwrap().solved, Some(1.));
+    let product = at(HOME, item(PRODUCT));
+    for statement in [&here.settlement, &there.settlement] {
+        assert_eq!(statement.get(&product).unwrap().solved, Some(1.));
     }
     for report in [
         startup::inspect(&here.activities, &here.settlement),

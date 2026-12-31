@@ -21,7 +21,7 @@ impl Planner for NoModules {
         let plan = job.select(|available| {
             Ok(available
                 .enumerate()
-                .filter_map(|(i, row)| empty_slots(row.local()?).then_some(i))
+                .filter_map(|(i, row)| empty_slots(row.activity.components()).then_some(i))
                 .collect())
         })?;
         assert_eq!(plan.cost(), 6.0);
@@ -53,7 +53,7 @@ fn custom_subset_runs_through_both_commits_and_keeps_its_scope_notice() {
         let [row] = rows.as_slice() else {
             panic!("{rows:?}")
         };
-        assert!(empty_slots(row.local().unwrap()));
+        assert!(empty_slots(row.components()));
         assert_eq!(row.location(), Some(&Location::planet("nauvis")));
         assert_eq!(report.plan.objective, 6.);
         assert!(
@@ -82,6 +82,69 @@ fn invalid_duplicate_and_infeasible_subsets_are_rejected_before_mutation() {
         assert!(rt.auto_plan(P, F).is_err());
         assert!(rt.auto_plan(P, U).is_err());
         assert_eq!(rt.state().revision(), revision);
+    }
+}
+
+#[test]
+fn an_empty_selection_can_deliver_through_a_retained_drop_at_the_default_site() {
+    use metatorio_core::{ProcessMechanic, Resource, process::orbital_drop};
+    let mut rt = fixture(planner(Indices(vec![])), false, false);
+    let mut doc = rt.state().read_snapshot().export_document();
+    let project = &mut doc.projects[0];
+    project.planning.preserve_existing_mechanics = true;
+    let id = MechanicId(9);
+    let drop = LocalActivity::process(ProcessMechanic {
+        process: orbital_drop(),
+        item: Some("plate".into()),
+        peer: Some(Location::space()),
+        machine: None,
+    });
+    order::add_local(project, [id; 2], drop, true);
+    let source = Resource::new(Location::space(), DualVar::item("plate".into()));
+    for table in project.factories_mut() {
+        table.external_inputs.push(ExternalInput {
+            id: ExternalInputId(8),
+            flow: source.clone(),
+            penalty: 2.,
+        });
+    }
+    rt.replace_workspace(RuntimeState::new(doc).unwrap())
+        .unwrap();
+
+    // The selector supplies no new rows. Both scopes must use the original
+    // drop, including its address choice when the plan is committed.
+    for scope in [F, U] {
+        let before = rt.state().read_scope(P, scope).unwrap().factory_entry(0);
+        let result = rt.auto_plan(P, scope).unwrap().into_result();
+        let SolveStatus::Solved { mechanics, .. } = result.status else {
+            panic!("{:?}", result.status);
+        };
+        assert!(
+            mechanics
+                .iter()
+                .any(|m| m.mechanic == id && m.amount == 12.)
+        );
+        assert!(
+            result
+                .report
+                .supplies
+                .iter()
+                .any(|s| s.resource == source && s.amount == 12.)
+        );
+        let after = rt.state().read_scope(P, scope).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after.factory_entry(0), before);
+
+        rt.dispatch(AppMessage::edit(
+            P,
+            scope,
+            ScopeAction::MechanicList(MechanicListAction::SetEnabled {
+                mechanic: id,
+                enabled: false,
+            }),
+        ))
+        .unwrap();
+        assert!(rt.auto_plan(P, scope).is_err());
     }
 }
 
@@ -197,8 +260,8 @@ fn a_cheaper_delayed_press_is_not_hidden_by_a_successful_seed_replay() {
     let mut loads = factory_candidates(&f)
         .unwrap()
         .into_iter()
-        .filter(|m| m.local().unwrap().kind == MechanicKind::Recipe)
-        .map(|m| m.local().unwrap().modules.unwrap().modules.len())
+        .filter(|m| m.components().kind == MechanicKind::Recipe)
+        .map(|m| m.components().modules.unwrap().modules.len())
         .collect::<Vec<_>>();
     loads.sort();
     assert_eq!(loads, [0, 1, 2]);
@@ -212,7 +275,7 @@ fn a_cheaper_delayed_press_is_not_hidden_by_a_successful_seed_replay() {
     let [press] = ordinary.as_slice() else {
         panic!("{ordinary:?}")
     };
-    let row = press.local().unwrap();
+    let row = press.components();
     assert_eq!(row.kind, MechanicKind::Recipe);
     assert_eq!(row.modules.unwrap().modules.len(), 2);
     assert_eq!(located, ordinary);
@@ -270,7 +333,7 @@ fn explicit_columns_pin_seed_prices_delayed_prices_and_replay_in_both_scopes() {
     let [ordinary] = rows.as_slice() else {
         panic!("{rows:?}")
     };
-    let winner = ordinary.local().unwrap();
+    let winner = ordinary.components();
     assert_eq!(winner.kind, MechanicKind::Recipe);
     assert_eq!(winner.machine.unwrap().id, "compact");
     let before = counter.cost.load(Ordering::SeqCst);

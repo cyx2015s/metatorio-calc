@@ -21,9 +21,10 @@ fn located(size: usize) -> Arc<dyn Host> {
         {"id":3,
             "overrides":[{"field":"all_accessible","value":true}],
             "mechanics":[
-                {"id":10,"enabled":false,"mechanic":{"type":"local","location":Location::planet("panel"),
+                {"id":10,"enabled":false,"mechanic":{"location":Location::planet("panel"),
                  "activity":{"type":"solar","solar_panel":IdWithQuality::from("collector"),"accumulator":IdWithQuality::from("cell")}}},
-                {"id":11,"mechanic":{"type":"cargo","shipment":{"type":"orbital-drop","location":Location::space(),
+                {"id":11,"mechanic":{"location":Location::space(),"activity":{"type":"process",
+                 "process":metatorio_core::process::orbital_drop(),"peer":Location::space(),
                  "item":IdWithQuality::from("ore")}}}],
             "external_inputs":[{"id":20,"flow":at("price"),"penalty":5}],
             "targets":[{"id":21,"flow":at("goal"),"amount":0}],
@@ -210,7 +211,7 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_with_or_without_p
         let entry = |row, activity: &Value| {
             json!({
                 "id":row,
-                "mechanic":{"type":"local","location":location,"activity":activity}
+                "mechanic":{"location":location,"activity":activity}
             })
         };
         json!({"id":id,"mechanics":[entry(7,&cycle),entry(8,&draft),entry(9,&trace),entry(10,&refill)]})

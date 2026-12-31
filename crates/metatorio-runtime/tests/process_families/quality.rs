@@ -44,7 +44,7 @@ fn candidate(rt: &Runtime, key: &ProcessKey) -> bool {
     solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
         .unwrap()
         .iter()
-        .any(|r| r.local().and_then(|m| m.process) == Some(key))
+        .any(|r| r.components().process == Some(key))
 }
 
 fn ceilings(rt: &Runtime, shared: &str, local: &str) {
@@ -66,7 +66,7 @@ fn replay(rt: &Runtime, key: &ProcessKey) {
         let rows = rt.state().read_scope(P, scope).unwrap();
         assert!(
             rows.rows()
-                .any(|r| r.enabled && r.local().unwrap().process == Some(key))
+                .any(|r| r.enabled && r.content.process == Some(key))
         );
     }
 }

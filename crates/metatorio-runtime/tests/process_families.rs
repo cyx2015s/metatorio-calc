@@ -106,12 +106,14 @@ impl Mechanism for Sorter {
         };
         let mut p = Process {
             required_tile: self.tile.map(str::to_owned),
-            machine: if data.entity("sorter-2").is_some() {
-                "sorter-2"
-            } else {
-                "sorter"
-            }
-            .into(),
+            machine: Some(
+                if data.entity("sorter-2").is_some() {
+                    "sorter-2"
+                } else {
+                    "sorter"
+                }
+                .into(),
+            ),
             watts,
             ports: vec![
                 (item("ore"), -q),
@@ -119,13 +121,14 @@ impl Mechanism for Sorter {
                 (item("die"), -2. * q),
                 (item("die"), 2. * q),
             ],
+            ..Default::default()
         };
         if let Some(id) = &self.permit {
             p.ports.push((DualVar::resource(id.clone()), -q));
         }
         match self.fault {
-            "free" => p.machine = "press".into(),
-            "grade" => p.machine.quality = "missing".into(),
+            "free" => p.machine = Some("press".into()),
+            "grade" => p.machine.as_mut().unwrap().quality = "missing".into(),
             "cost" => p.watts = -1.,
             "hidden" => p.ports.push((DualVar::electricity(), 1.)),
             "private" => p.ports.push((DualVar::heat_supply(), 1.)),
@@ -222,7 +225,7 @@ fn check_loads(rt: &Runtime, scope: AnalysisScope, loads: &[MechanicSolution]) {
                 .or_else(|| rows.factory_environment().default_location()),
             site
         );
-        let local = row.local().unwrap();
+        let local = row.content;
         let key = match (local.process, local.recipe) {
             (Some(process), None) => {
                 assert_eq!(local.machine.unwrap(), &IdWithQuality::from("sorter"));
@@ -329,7 +332,7 @@ fn installed_processes_survive_planning_pricing_and_document_round_trip() {
             let rows = reloaded.state().read_scope(P, id).unwrap();
             let mut keys = rows
                 .rows()
-                .filter_map(|row| row.local()?.process)
+                .filter_map(|row| row.content.process)
                 .collect::<Vec<_>>();
             keys.sort_by_key(|p| &p.id);
             assert_eq!(
@@ -348,10 +351,7 @@ fn installed_processes_survive_planning_pricing_and_document_round_trip() {
             let store = broken.context_store_by_id("book").unwrap();
             for scope in SCOPES {
                 let rows = broken.state().read_scope(P, scope).unwrap();
-                let keys: Vec<_> = rows
-                    .rows()
-                    .filter_map(|row| row.local().unwrap().process)
-                    .collect();
+                let keys: Vec<_> = rows.rows().filter_map(|row| row.content.process).collect();
                 assert_eq!(keys.len(), 2);
                 for key in keys {
                     assert_eq!(key.revision, 3);
@@ -409,7 +409,7 @@ fn candidate_frontier_cannot_replace_enabled_retired_processes() {
             let rows = rt.state().read_scope(P, scope).unwrap();
             let mut ids = Vec::new();
             for row in rows.rows() {
-                if let Some(key) = row.local().unwrap().process {
+                if let Some(key) = row.content.process {
                     assert!(row.enabled);
                     assert_eq!(key.provider, "sorter");
                     assert_eq!(key.revision, revision);
@@ -477,7 +477,7 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
             P,
             F,
             NewMechanic {
-                kind: MechanicKind::Process.into(),
+                kind: MechanicKind::Process,
                 fields: vec![
                     MechanicAction::Select(SelectionEdit::Process(key("quiet"))),
                     MechanicAction::Select(SelectionEdit::Process(key("fast")))
@@ -488,13 +488,7 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
         .is_err()
     );
     assert!(before.is_current(rt.state()));
-    let row = rt
-        .state()
-        .read_scope(P, F.into())
-        .unwrap()
-        .row(0)
-        .local()
-        .unwrap();
+    let row = rt.state().read_scope(P, F.into()).unwrap().row(0).content;
     assert_eq!(row.machine.unwrap().id, "sorter");
     assert_eq!(row.process.unwrap().id, "fast");
     // The same extension may choose another host in a different mod set.
@@ -524,12 +518,12 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
         close(plan(rt, F.into()).objective, 12.); // Six quiet lanes, three presses and ore.
         let rows = rt.state().read_scope(P, F.into()).unwrap();
         assert!(!rows.row(0).enabled);
-        assert_eq!(rows.row(0).local().unwrap().machine.unwrap().id, "sorter");
+        assert_eq!(rows.row(0).content.machine.unwrap().id, "sorter");
         assert_eq!(
             rows.rows()
                 .filter(|r| r.enabled)
                 .filter_map(|r| {
-                    let c = r.local()?;
+                    let c = r.content;
                     Some((c.process?.id.as_str(), c.machine?.id.as_str()))
                 })
                 .collect::<Vec<_>>(),
@@ -825,9 +819,10 @@ impl Mechanism for Heater {
         };
         Ok(Process {
             required_tile: (choice == "lake").then(|| "lake".into()),
-            machine: "sorter".into(),
+            machine: Some("sorter".into()),
             watts: 0.,
             ports,
+            ..Default::default()
         })
     }
 }
@@ -852,7 +847,7 @@ fn thermal_press() -> Value {
 fn sees_grade(rt: &Runtime) -> bool {
     solve::factory_candidates(&rt.solve_snapshot_inputs(P,F).unwrap()).unwrap().iter()
             .any(|row| {
-                let Some(activity)=row.activity() else{return false};let r=activity.references();
+                let r = row.activity.references();
                 r.recipe.is_some() && r.machine.unwrap().id == "press"
                   && matches!(r.fuel,Some(metatorio_core::Fuel::Fluid{fluid,temperature:Some(t)}) if fluid=="steam" && f64::from(*t)==165.)
             })
@@ -885,7 +880,9 @@ fn recipe_quotes_observe_only_enabled_net_ports_at_the_selected_site() {
         enabled: false,
         mechanic: LocalActivity::process(metatorio_core::ProcessMechanic {
             process: ProcessKey::new("heat", 1, &"vapor".to_owned()).unwrap(),
-            machine: "sorter".into(),
+            machine: Some("sorter".into()),
+            item: None,
+            peer: None,
         })
         .into(),
     });
@@ -963,7 +960,7 @@ fn rare_die() -> (Games, Value) {
             let rare = DualVar::item(metatorio_core::IdWithQuality::new("die", "rare"));
             Ok(Process {
                 required_tile: None,
-                machine: "sorter".into(),
+                machine: Some("sorter".into()),
                 watts: 0.,
                 ports: vec![
                     (item("ore"), -1.),
@@ -971,6 +968,7 @@ fn rare_die() -> (Games, Value) {
                     (rare.clone(), -1.),
                     (rare, 1.),
                 ],
+                ..Default::default()
             })
         }
     }
@@ -997,7 +995,8 @@ fn the_catalog_owns_device_physics_and_gate_checks_include_balanced_returns() {
     let modes = store.resource::<Processes>().unwrap();
     assert_eq!(modes.selectable(|q| q == "normal").count(), 0);
     let mut selected = modes.selectable(|_| true).next().unwrap();
-    selected.machine = "press".into();
+    let process = selected.process.clone();
+    selected.machine = Some("press".into());
     let mut doc = document();
     doc["projects"][0]["factories"][0]["mechanics"] =
         json!([{"id":11,"enabled":true,"mechanic":LocalActivity::process(selected)}]);
@@ -1010,7 +1009,7 @@ fn the_catalog_owns_device_physics_and_gate_checks_include_balanced_returns() {
         solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
             .unwrap()
             .iter()
-            .any(|row| row.local().is_some_and(|m| m.process.is_some()))
+            .any(|row| row.components().process == Some(&process))
     };
     assert!(includes(&rt));
     assert!(!includes(&restricted));
@@ -1069,7 +1068,10 @@ fn bootstrap_requires_a_catalyst_but_only_net_product_unlocks_a_downstream_machi
             .read_scope(P, F.into())
             .unwrap()
             .rows()
-            .any(|row| row.local().unwrap().process.is_some())
+            .any(|row| row
+                .content
+                .process
+                .is_some_and(|key| key.provider == "sorter"))
     );
 }
 
@@ -1099,7 +1101,7 @@ fn native_and_declared_returns_have_the_same_bootstrap_and_steady_state() {
                             facets: vec![],
                             process: Process {
                                 required_tile: None,
-                                machine: "sorter".into(),
+                                machine: Some("sorter".into()),
                                 watts: 0.,
                                 ports: vec![
                                     (item("ore"), -1.),
@@ -1107,6 +1109,7 @@ fn native_and_declared_returns_have_the_same_bootstrap_and_steady_state() {
                                     (item("die"), -2.),
                                     (item("die"), f64::from(returned)),
                                 ],
+                                ..Default::default()
                             },
                         }])
                     },
@@ -1171,7 +1174,7 @@ fn native_and_declared_returns_have_the_same_bootstrap_and_steady_state() {
                         close(cost, expected);
                         let rows = rt.state().read_scope(P, scope).unwrap();
                         assert_eq!(rows.len(), 1);
-                        let row = rows.rows().next().unwrap().local().unwrap();
+                        let row = rows.rows().next().unwrap().content;
                         assert_eq!(row.process.is_some(), scripted);
                         let gross = port_flows_components(row, &ctx).unwrap();
                         close(gross[0][&item("die")], -2.);

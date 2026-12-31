@@ -244,9 +244,14 @@ impl<'a> WeightsByKind<'a> {
     /// A missing term contributes zero, including an output-only meter
     /// on an absorbing column. Keep both until the family signs are known.
     #[cfg(feature = "highs")]
-    pub(super) fn slopes(&self, loc: Option<&Location>, key: &DualVar) -> Option<[f64; 2]> {
-        let input = self.inputs.get(&(loc, key, Dimensions::empty())).copied();
-        let output = self.outputs.get(&(loc, key, Dimensions::empty())).copied();
+    pub(super) fn slopes(
+        &self,
+        loc: Option<&Location>,
+        dims: &Dimensions,
+        key: &DualVar,
+    ) -> Option<[f64; 2]> {
+        let input = self.inputs.get(&(loc, key, dims)).copied();
+        let output = self.outputs.get(&(loc, key, dims)).copied();
         (input.is_some() || output.is_some())
             .then_some([-input.unwrap_or_default(), output.unwrap_or_default()])
     }
@@ -306,7 +311,17 @@ impl<'a> WeightsByKind<'a> {
                 } else {
                     &self.outputs
                 };
-                if let Some(&factor) = weights.get(&(port.location, port.flow, port.dimensions)) {
+                // Freight replaces the physical debit. Batch coordinates, by
+                // contrast, are a second constraint on an existing public flow.
+                let key;
+                let flow =
+                    if rate < 0. && crate::solve::rockets::freight_capacity(port.flow).is_some() {
+                        key = DualVar::rocket_weight();
+                        &key
+                    } else {
+                        port.flow
+                    };
+                if let Some(&factor) = weights.get(&(port.location, flow, port.dimensions)) {
                     let contribution = factor * rate.abs();
                     if contribution == 0. && rate != 0. {
                         return Err(RuntimeError::InvalidValue(

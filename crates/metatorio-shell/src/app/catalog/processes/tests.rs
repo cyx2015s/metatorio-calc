@@ -24,10 +24,10 @@ fn modes(name: &str) -> Vec<Declaration> {
             })
             .collect(),
         process: Process {
-            machine: IdWithQuality::new("platform", grade),
+            machine: Some(IdWithQuality::new("platform", grade)),
             required_tile: tile.map(str::to_owned),
-            watts: 0.,
             ports,
+            ..Default::default()
         },
     };
     let item = |name: &str| DualVar::item(name.into());
@@ -191,6 +191,23 @@ async fn pages_intersect_sparse_facets_and_localized_ports() -> Result<(), Strin
     let source = menu.sources.iter().position(|s| s.provider == "survey");
     let tile = axis(None, "tile");
     let mesh = axis(source, "__proto__");
+    let mut transport = ProcessQuery::default();
+    transport
+        .selection
+        .picks
+        .push((axis(None, "purpose"), Some("item-route".into())));
+    let routes = page(transport).await?.entries;
+    for key in [
+        metatorio_core::process::orbital_export(),
+        metatorio_core::process::orbital_drop(),
+    ] {
+        assert!(routes.iter().any(|r| r.process == key));
+    }
+    assert!(
+        routes
+            .iter()
+            .all(|r| r.route.is_some() && r.machine.is_none())
+    );
     let select = |picks| {
         page(ProcessQuery {
             selection: ProcessSelection { source, picks },
@@ -207,7 +224,8 @@ async fn pages_intersect_sparse_facets_and_localized_ports() -> Result<(), Strin
 
     let focus = ProcessMechanic {
         process: ProcessKey::new("coastal", 3, &"C".to_owned())?,
-        machine: "platform".into(),
+        machine: Some("platform".into()),
+        ..Default::default()
     };
     let focused = page(ProcessQuery {
         focus: Some(focus),
@@ -222,6 +240,18 @@ async fn pages_intersect_sparse_facets_and_localized_ports() -> Result<(), Strin
     })
     .await?;
     assert_eq!(ids(reopened), ["B", "C"]);
+    let drop = metatorio_core::process::orbital_drop();
+    let saved = page(ProcessQuery {
+        focus: Some(ProcessMechanic {
+            process: drop.clone(),
+            item: Some("catch".into()),
+            peer: Some(metatorio_core::Location::space()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .await?;
+    assert_eq!(saved.entries[0].process, drop);
     Ok(())
 }
 

@@ -3,7 +3,6 @@
 use super::{
     DualVar, Fuel, LocalActivity, MechanicId, PrototypeGroup, PrototypeStore, RuntimeError,
 };
-use crate::analysis::PlanEntry;
 use metatorio_core::{Accessible, ModuleConfig};
 
 pub(super) fn retired(store: &PrototypeStore, group: PrototypeGroup, name: &str) -> Option<String> {
@@ -139,51 +138,11 @@ pub(super) fn check_refs(
     row_result(id, row_issue(store, refs))
 }
 
-pub(crate) fn check_located_profile_row(
-    store: &PrototypeStore,
-    id: impl Into<Option<MechanicId>>,
-    row: &crate::analysis::PlanColumn,
-) -> Result<(), RuntimeError> {
-    let (site, content) = row.parts();
-    check_profile_selection(store, id.into(), site, content)
-}
-
-fn cargo_issue(
-    store: &PrototypeStore,
-    link: metatorio_core::OrbitalLink<&metatorio_core::Location>,
-    item: &metatorio_core::IdWithQuality,
-) -> Option<String> {
-    super::physical_cargo(Some(store), link, item)
-        .err()
-        .map(|e| e.to_string())
-}
-
 pub(crate) fn check_profile_content(
     store: &PrototypeStore,
     row: crate::state::read::ReadRow<'_>,
 ) -> Result<(), RuntimeError> {
-    check_profile_selection(store, Some(row.id), row.location, row.content)
-}
-
-pub(crate) fn check_profile_selection(
-    store: &PrototypeStore,
-    id: Option<MechanicId>,
-    site: Option<&metatorio_core::Location>,
-    content: crate::state::read::ReadContent<'_>,
-) -> Result<(), RuntimeError> {
-    use crate::state::read::ReadContent;
-    let issue = match content {
-        ReadContent::Local(local) => row_issue(store, local.references()),
-        ReadContent::Cargo(_, item, platform) => cargo_issue(
-            store,
-            metatorio_core::OrbitalLink {
-                ground: site.expect("cargo site"),
-                platform,
-            },
-            item,
-        ),
-    };
-    row_result(id, issue)
+    check_refs(store, row.id, row.content.references())
 }
 
 pub(super) fn balance_issue(store: &PrototypeStore, flow: &DualVar) -> Option<String> {

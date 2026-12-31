@@ -1,8 +1,6 @@
 use super::*;
 use ecs_app::{App, order::Node};
-use metatorio_core::{
-    DualVar, IdWithQuality, LocalActivity, Location, OrbitalCargoMechanic, SolarMechanic,
-};
+use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location, SolarMechanic};
 use metatorio_runtime::analysis::inspection::{Findings, Inspector, Inspectors, PointViewV1};
 use metatorio_runtime::{FactoryId, MechanicId, analysis::*};
 
@@ -24,7 +22,7 @@ fn report() -> AnalysisReport {
     let solar = |id, amount, quality: &str| PlanUsage {
         reception: None,
         id: MechanicId(id),
-        column: PlanColumn::Local {
+        column: PlanColumn {
             location: Some(Location::space()),
             activity: LocalActivity::solar(SolarMechanic {
                 solar_panel: IdWithQuality::new("solar-panel", quality),
@@ -46,7 +44,7 @@ fn report() -> AnalysisReport {
                 reception: None,
                 id: MechanicId(6),
                 amount: 100.,
-                column: PlanColumn::Local {
+                column: PlanColumn {
                     location: Some(Location::space()),
                     activity: LocalActivity::fluid_fuel(Default::default()),
                 },
@@ -56,12 +54,15 @@ fn report() -> AnalysisReport {
                 reception: None,
                 id: MechanicId(7),
                 amount: 100.,
-                column: PlanColumn::Cargo(OrbitalCargoMechanic {
-                    platform: metatorio_core::Location::space(),
-                    transport: metatorio_core::Transport::RocketExport,
-                    location: Location::planet("nauvis"),
-                    item: IdWithQuality::new("solar-panel", "rare"),
-                }),
+                column: PlanColumn::placed(
+                    LocalActivity::process(metatorio_core::ProcessMechanic {
+                        process: metatorio_core::process::orbital_export(),
+                        machine: None,
+                        peer: Some(Location::space()),
+                        item: Some(IdWithQuality::new("solar-panel", "rare")),
+                    }),
+                    Some(Location::planet("nauvis")),
+                ),
             },
         ],
         supplies: vec![

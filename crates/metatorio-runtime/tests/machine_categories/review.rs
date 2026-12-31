@@ -29,9 +29,10 @@ fn fixture(target: FactoryId) -> Runtime {
         table.mechanics.push(ProductionEntry {
             id: MechanicId(26),
             enabled: true,
-            mechanic: analysis::PlanColumn::Cargo(
-                Transport::OrbitalDrop
-                    .at(&metatorio_core::Location::planet("nauvis"), "part".into()),
+            mechanic: route::shipment(
+                metatorio_core::process::orbital_drop(),
+                metatorio_core::Location::planet("nauvis"),
+                "part".into(),
             ),
         });
     }

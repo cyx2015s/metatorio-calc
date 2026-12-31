@@ -65,7 +65,9 @@ fn block(doc: &mut AppDocument, grade: &str) {
     let m = permit("pump", grade);
     let row = LocalActivity::process(ProcessMechanic {
         process: ProcessKey::new("permits", 1, &m).unwrap(),
-        machine: m.machine,
+        machine: Some(m.machine),
+        item: None,
+        peer: None,
     });
     let p = &mut doc.projects[0];
     let (local, universe) = crate::planner::paired(p);
@@ -152,7 +154,7 @@ fn check(rt: &Runtime, expected: &[&str], omitted: bool) {
     let mut actual = set
         .iter()
         .filter_map(|row| {
-            let fields = row.local()?;
+            let fields = row.components();
             assert_eq!(fields.process?.provider, "permits");
             let m = fields.machine.unwrap();
             Some(format!("{}@{}", m.id, m.quality))
@@ -162,10 +164,11 @@ fn check(rt: &Runtime, expected: &[&str], omitted: bool) {
     assert_eq!(actual, expected);
     if !expected.is_empty() {
         let (rows, report) = snap.plan(|_| {}).unwrap();
-        assert!(
-            rows.iter()
-                .any(|row| row.local().is_some_and(|m| m.process.is_some()))
-        );
+        assert!(rows.iter().any(|row| {
+            row.components()
+                .process
+                .is_some_and(|key| key.provider == "permits")
+        }));
         assert_eq!(!report.planning_notices.is_empty(), omitted, "{report:?}");
     } else {
         assert!(snap.plan(|_| {}).is_err());
@@ -193,7 +196,7 @@ fn a_rare_only_license_works_with_and_without_a_preference_at_both_sites() {
             for scope in [F, U] {
                 let rows = rt.state().read_scope(P, scope).unwrap();
                 assert_eq!(rows.len(), 1);
-                let fields = rows.row(0).local().unwrap();
+                let fields = rows.row(0).content;
                 let m = permit("pump", "rare");
                 assert_eq!(
                     fields.process,

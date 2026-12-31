@@ -25,7 +25,7 @@ use crate::message::{
     PlanningAction, SettingAction, TargetAction, TargetExpressionAction, TemperatureEdit,
 };
 use crate::state::RuntimeError;
-use crate::{ScopeAction, analysis::AnalysisScope, flow::Resource};
+use crate::{ScopeAction, flow::Resource};
 
 mod category;
 pub use category::allowed_machines;
@@ -35,10 +35,7 @@ mod picker;
 pub use picker::{MechanicOptions, MechanicPicker, ModuleOptions, beacon_options, module_options};
 mod profile;
 pub use profile::check_profile_row;
-pub(crate) use profile::{
-    check_located_profile_row, check_profile_content, check_profile_selection, frame_profile,
-    scope_profile,
-};
+pub(crate) use profile::{check_profile_content, frame_profile, scope_profile};
 
 /// 校验一条消息里引用的原型名。只校验**本次要写入的字段**——文档里已有的
 /// 其它引用（可能来自别的上下文/旧 modpack）不受影响。
@@ -51,7 +48,7 @@ pub fn validate_message(store: &PrototypeStore, message: &AppMessage) -> Result<
         AppMessage::Project { .. }
         | AppMessage::Inspection { .. }
         | AppMessage::DisableIncompatible { .. } => Ok(()),
-        AppMessage::Edit { target, action, .. } => validate_edit(Some(store), *target, action),
+        AppMessage::Edit { action, .. } => validate_edit(Some(store), action),
     }
 }
 
@@ -59,16 +56,12 @@ pub fn validate_message(store: &PrototypeStore, message: &AppMessage) -> Result<
 /// catalog additionally resolves names. Existing placeholders can be removed.
 pub(crate) fn offline(message: &AppMessage) -> Result<(), RuntimeError> {
     match message {
-        AppMessage::Edit { target, action, .. } => validate_edit(None, *target, action),
+        AppMessage::Edit { action, .. } => validate_edit(None, action),
         _ => Ok(()),
     }
 }
 
-fn validate_edit(
-    store: Option<&PrototypeStore>,
-    target: AnalysisScope,
-    action: &ScopeAction,
-) -> Result<(), RuntimeError> {
+fn validate_edit(store: Option<&PrototypeStore>, action: &ScopeAction) -> Result<(), RuntimeError> {
     use ScopeAction::*;
     let resource = |r: &Resource| validate_resource(store, r);
     match action {
@@ -90,9 +83,11 @@ fn validate_edit(
             }
         }
         SetMechanicLocation { location, .. } => check_site(store, location.as_ref()),
-        AddMechanic { location, mechanic } => {
-            validate_initial(store, target, location.as_ref(), mechanic)
-        }
+        AddMechanic { location, mechanic } => validate_initial(store, location.as_ref(), mechanic),
+        Mechanic {
+            action: MechanicAction::SetPeer(peer),
+            ..
+        } => validate_location(store, peer),
         Mechanic { action, .. } => store.map_or(Ok(()), |s| validate_mechanic(s, action)),
         ReplaceMechanic(row) => {
             check_site(store, row.location.as_ref())?;
@@ -323,54 +318,6 @@ fn check_indicators<'a>(
     Ok(())
 }
 
-pub(crate) fn cargo(
-    store: Option<&PrototypeStore>,
-    link: metatorio_core::OrbitalLink<&metatorio_core::Location>,
-    item: &IdWithQuality,
-) -> Result<(), RuntimeError> {
-    physical_cargo(store, link, item)?;
-    if let Some(store) = store {
-        validate_location(Some(store), link.ground)?;
-        validate_location(Some(store), link.platform)?;
-    }
-    Ok(())
-}
-
-/// Standalone physical previews can use explicit planetary coordinates
-/// without loading a planet catalog. The payload still needs a real item
-/// and quality: default weight is for an *existing* item without a value.
-pub(crate) fn physical_cargo(
-    store: Option<&PrototypeStore>,
-    link: metatorio_core::OrbitalLink<&metatorio_core::Location>,
-    item: &IdWithQuality,
-) -> Result<(), RuntimeError> {
-    link.check().map_err(RuntimeError::InvalidValue)?;
-    cargo_item(item)?;
-    if let Some(store) = store {
-        require_id(store, PrototypeGroup::Item, "物品", item)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn cargo_site(location: &metatorio_core::Location) -> Result<(), RuntimeError> {
-    validate_location(None, location)?;
-    if location.is_space() {
-        return Err(RuntimeError::InvalidValue(
-            "轨道货运的地点必须是星球".into(),
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn cargo_item(item: &IdWithQuality) -> Result<(), RuntimeError> {
-    if item.id.is_empty() || item.quality.is_empty() {
-        return Err(RuntimeError::InvalidValue(
-            "轨道货运的物品和品质不能为空".into(),
-        ));
-    }
-    Ok(())
-}
-
 fn missing(kind: &str, name: &str) -> RuntimeError {
     RuntimeError::InvalidValue(format!("{kind} {name} 不存在于当前游戏上下文"))
 }
@@ -534,9 +481,22 @@ fn bindings(
     id: MechanicId,
     row: metatorio_core::mechanic::MechanicComponents<'_>,
 ) -> Result<(), RuntimeError> {
-    if let (Some(key), Some(machine)) = (row.process, row.machine) {
-        key.check(store, machine)
+    // A caller validating a layout alone has no host environment. Check
+    // all declared roles here, including a missing device on a powered
+    // process. The materialized instance also checks both physical sites.
+    if let Some(key) = row.process {
+        let mode = key
+            .get(store)
             .map_err(|e| RuntimeError::InvalidValue(format!("机制 {}，{e}", id.0)))?;
+        if mode.machine() != row.machine
+            || mode.route().is_some() != row.item.is_some()
+            || mode.route().is_some() != row.peer.is_some()
+        {
+            return Err(RuntimeError::InvalidValue(format!(
+                "机制 {} 的设备、物品或对端与生产方式 {key} 不符",
+                id.0
+            )));
+        }
     }
     profile::check_refs(store, id, row.references())?;
     category::check(store, id, row)?;
@@ -1098,14 +1058,13 @@ pub(crate) fn validate_heat_temperature(
     Ok(())
 }
 
-/// Check the scope and required bindings before reserving a World ID.
+/// Check the initial selection before reserving a World ID.
 pub(crate) fn validate_initial(
     store: Option<&PrototypeStore>,
-    target: AnalysisScope,
     location: Option<&metatorio_core::Location>,
     new: &crate::NewMechanic,
 ) -> Result<(), RuntimeError> {
-    validate_destination(store, target, location, new.kind)?;
+    validate_destination(store, location, new.kind)?;
     validate_preset(store, new)
 }
 
@@ -1113,67 +1072,45 @@ pub(crate) fn validate_initial(
 /// this layout, even when its required payload has not been selected.
 pub(crate) fn validate_destination(
     store: Option<&PrototypeStore>,
-    _target: AnalysisScope,
     location: Option<&metatorio_core::Location>,
-    kind: crate::ActivityKind,
+    kind: crate::MechanicKind,
 ) -> Result<(), RuntimeError> {
     check_site(store, location)?;
-    if let Some(site) = location {
-        if matches!(kind, crate::ActivityKind::Cargo(_)) {
-            cargo_site(site)?;
-        } else if !matches!(
-            kind,
-            crate::ActivityKind::Local(crate::MechanicKind::Process)
-        ) && let Some(catalog) = store
-        {
-            metatorio_core::expand::installation(catalog, None, Some(site))
-                .map_err(RuntimeError::InvalidValue)?;
-        }
-    } else if matches!(kind, crate::ActivityKind::Cargo(_)) {
-        return Err(RuntimeError::InvalidOperation("轨道货运需要指定地面站点"));
+    if let (Some(catalog), Some(site)) = (store, location)
+        && kind != crate::MechanicKind::Process
+    {
+        metatorio_core::expand::installation(catalog, None, Some(site))
+            .map_err(RuntimeError::InvalidValue)?;
     }
     Ok(())
 }
 
-// Only placement supplies a new location. A replacement reads the
-// destination from the original World row, under the same edit guard.
+// A route and a machine-bound mode start with the same selection.
+// The chosen declaration decides which additional fields exist.
 fn validate_preset(
     store: Option<&PrototypeStore>,
     new: &crate::NewMechanic,
 ) -> Result<(), RuntimeError> {
-    let kind = new.kind;
-    let fields = new.fields.as_slice();
-    if let Some(role) = kind.required_selection() {
-        let selection = match fields {
-            [MechanicAction::Select(selection)] => selection,
-            [
-                MechanicAction::Select(selection),
-                MechanicAction::SetPlatform(_),
-            ]
-            | [
-                MechanicAction::SetPlatform(_),
-                MechanicAction::Select(selection),
-            ] if matches!(kind, crate::ActivityKind::Cargo(_)) => selection,
-            _ => {
-                return Err(RuntimeError::InvalidOperation(match kind {
-                    crate::ActivityKind::Cargo(_) => {
-                        "轨道货运需选择一件物品及其品质，至多指定一个货运平台"
-                    }
-                    _ => "需要选择一项完整的生产方式",
-                }));
+    if crate::editor::required_selection(new.kind).is_some() {
+        let (mut selected, mut item, mut peer) = (false, false, false);
+        for field in &new.fields {
+            match field {
+                MechanicAction::Select(SelectionEdit::Process(_)) if !selected => selected = true,
+                MechanicAction::Select(SelectionEdit::Item(_)) if !item => item = true,
+                MechanicAction::SetPeer(_) if !peer => peer = true,
+                _ => {
+                    return Err(RuntimeError::InvalidOperation(
+                        "生产方式、物品和对端各只能选择一次",
+                    ));
+                }
             }
-        };
-        if selection.role() != role {
-            return Err(RuntimeError::InvalidOperation(
-                "所选组件不是该机制要求的初始选择",
-            ));
         }
-        if let (crate::ActivityKind::Cargo(_), SelectionEdit::Item(item)) = (kind, selection) {
-            cargo_item(item)?;
+        if !selected {
+            return Err(RuntimeError::InvalidOperation("需要选择生产方式"));
         }
     }
     if let Some(store) = store {
-        for field in fields {
+        for field in &new.fields {
             validate_mechanic(store, field)?;
         }
     }
@@ -1195,10 +1132,9 @@ pub(crate) fn validate_mechanic(
         Select(SelectionEdit::Recipe(recipe)) => {
             require_id(store, PrototypeGroup::Recipe, "配方", recipe)
         }
-        Select(SelectionEdit::Process(key)) => key
-            .machine(store)
-            .map(drop)
-            .map_err(RuntimeError::InvalidValue),
+        Select(SelectionEdit::Process(key)) => {
+            key.get(store).map(drop).map_err(RuntimeError::InvalidValue)
+        }
         Select(SelectionEdit::Resource(resource)) => {
             require(store, PrototypeGroup::Entity, "资源", resource)?;
             category::resource(store, resource).map(|_| ())
@@ -1211,7 +1147,7 @@ pub(crate) fn validate_mechanic(
         Select(SelectionEdit::Accumulator(value)) => {
             require_id(store, PrototypeGroup::Entity, "蓄电器", value)
         }
-        SetPlatform(platform) => validate_location(Some(store), platform),
+        SetPeer(peer) => validate_location(Some(store), peer),
         SetLaunch(metatorio_core::LaunchChoice::Silo(name)) => launch_silo(store, name).map(drop),
         Inherit(_) | SetTemperature(_) | SetLaunch(_) | SetNeighbours(_) => Ok(()),
     }
@@ -1905,13 +1841,114 @@ mod tests {
         );
     }
 
-    #[test]
-    fn tile_mechanic_selection_rejects_physically_invalid_capabilities() {
-        let data = serde_json::json!({
+    fn process_catalog() -> PrototypeStore {
+        PrototypeStore::load(&json!({
+            "planet":{"nauvis":{}, "vulcanus":{}},
+            "item":{"gear":{"stack_size":25,"weight":1000}},
             "offshore-pump":{"pump":{"pumping_speed":20,"energy_source":{"type":"void"}}},
             "tile":{"water":{"fluid":"water"},"land":{},"lava":{"destroys_dropped_items":true},"empty-space":{},"bad":{"fluid":"missing"}},
             "fluid":{"water":{}}
-        });
+        })).unwrap()
+    }
+
+    #[test]
+    fn switching_processes_keeps_compatible_ports_and_checks_the_resolved_host() {
+        use crate::{FactoryId, MechanicKind, NewMechanic, ProjectId, editor::PreviewRows};
+        use metatorio_core::process::{offshore, orbital_drop, orbital_export};
+        let store = process_catalog();
+        let mut runtime = crate::Runtime::from_document(
+            serde_json::from_value(json!({
+                "projects":[{"id":1,"context_id":"game","factories":[
+                    {"id":2,"settings":{"planet":"nauvis"}}
+                ]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        runtime
+            .install_context("game".into(), store.clone())
+            .unwrap();
+        let edit = |action| AppMessage::edit(ProjectId(1), FactoryId(2), action);
+        let process = |key| MechanicAction::Select(SelectionEdit::Process(key));
+        let route = NewMechanic::new(MechanicKind::Process).with(process(orbital_drop()));
+        assert!(runtime.dispatch(edit(route.clone().at(None))).is_err());
+        let item = IdWithQuality::from("gear");
+        let add = route.with(MechanicAction::Select(SelectionEdit::Item(item.clone())));
+        let id = runtime
+            .dispatch(edit(add.at(None)))
+            .unwrap()
+            .created
+            .mechanics[0];
+        let field = |action| {
+            edit(ScopeAction::Mechanic {
+                mechanic: id,
+                action,
+            })
+        };
+        let peer = Location::orbit("nauvis").named("north");
+        runtime
+            .dispatch(field(MechanicAction::SetPeer(peer.clone())))
+            .unwrap();
+        let export = NewMechanic::new(MechanicKind::Process).with(process(orbital_export()));
+        runtime.dispatch(edit(export.replace(id))).unwrap();
+
+        let before = runtime.state().read_snapshot();
+        assert!(
+            runtime
+                .dispatch(edit(ScopeAction::Context(
+                    FactoryContextAction::SetPlanet {
+                        planet: Some("vulcanus".into()),
+                    }
+                )))
+                .is_err()
+        );
+        assert!(before.is_current(runtime.state()));
+        let table = runtime
+            .state()
+            .read_scope(ProjectId(1), FactoryId(2))
+            .unwrap();
+        let row = table.row(0);
+        assert_eq!(row.id, id);
+        assert!(row.location.is_none());
+        let ports = PreviewRows::new(&store, &Default::default())
+            .with_home(table.factory_environment().default_location())
+            .row(row)
+            .expansion
+            .flows
+            .unwrap();
+        let product = DualVar::item(item);
+        assert!(ports.contains(&(
+            Resource::new(Location::planet("nauvis"), product.clone()),
+            -1.
+        )));
+        assert!(ports.contains(&(Resource::new(peer, product), 1.)));
+
+        let pump = offshore::Choice {
+            tile: "water".into(),
+            machine: "pump".into(),
+        };
+        let switch = process(pump.key());
+        let preview = table
+            .preview_local_edit(&store, id, switch.clone())
+            .unwrap();
+        assert!(!preview.cleared_fields.is_empty());
+        assert_eq!(preview.machine.as_ref(), Some(&pump.machine));
+        runtime.dispatch(field(switch)).unwrap();
+        let before = runtime.state().read_snapshot();
+        assert!(runtime.dispatch(field(process(orbital_drop()))).is_err());
+        assert!(before.is_current(runtime.state()));
+        let table = runtime
+            .state()
+            .read_scope(ProjectId(1), FactoryId(2))
+            .unwrap();
+        let fields = table.row(0).content;
+        assert_eq!(fields.machine, Some(&pump.machine));
+        assert!(fields.item.is_none() && fields.peer.is_none());
+    }
+
+    #[test]
+    fn tile_mechanic_selection_rejects_physically_invalid_capabilities() {
+        let store = process_catalog();
         for (tile, extract, dispose) in [
             ("water", true, false),
             ("land", false, false),
@@ -1931,7 +1968,7 @@ mod tests {
             )
             .unwrap();
             runtime
-                .install_context("game".into(), PrototypeStore::load(&data).unwrap())
+                .install_context("game".into(), store.clone())
                 .unwrap();
             for (id, allowed) in [(3, extract), (4, dispose)] {
                 let before = runtime.state().read_snapshot();
@@ -1959,7 +1996,7 @@ mod tests {
                         .state()
                         .read_scope(crate::ProjectId(1), crate::FactoryId(2))
                         .unwrap();
-                    let row = rows.row((id - 3) as usize).local().unwrap();
+                    let row = rows.row((id - 3) as usize).content;
                     if id == 3 {
                         let key = row.process.unwrap();
                         assert_eq!(row.machine.unwrap().id, "pump");

@@ -192,7 +192,7 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
                 .find(|x| x.mechanic == row.id)
                 .unwrap()
                 .amount;
-            let m = row.local().unwrap();
+            let m = row.content;
             match m.kind {
                 MechanicKind::Recipe => {
                     let recipe = m.recipe.unwrap();

@@ -1,15 +1,11 @@
 //! Unit-load coefficients for an editor page. The same projection drives
 //! the visible cards, a focused row and a complete captured universe.
 //! An empty *column* is evidence of a physical operation, unlike no column.
-use crate::{
-    MechanicId,
-    document::OrbitalTransportCosts,
-    state::read::{ReadContent, ReadRow},
-    universe, validate,
-};
+use crate::{MechanicId, state::read::ReadRow, universe, validate};
 use metatorio_core::{
     Context, GameState, Location, Resource,
     expand::{preview_at, solar_balance_components},
+    mechanic::MechanicComponents,
 };
 use metatorio_data::store::PrototypeStore;
 use std::collections::HashMap;
@@ -45,26 +41,19 @@ pub struct UnitExpansion {
     pub reception: Option<metatorio_core::modules::ModuleReception>,
 }
 
-/// Ordinary factories supply their already resolved environment. A
-/// universe derives the environments of just the sites on this page.
+/// Derive only the site environments that are needed on this page.
 pub struct PreviewRows<'a> {
     store: &'a PrototypeStore,
     base: &'a GameState,
-    costs: &'a OrbitalTransportCosts,
     home: Option<Location>,
     games: HashMap<Location, GameState>,
 }
 
 impl<'a> PreviewRows<'a> {
-    pub fn new(
-        store: &'a PrototypeStore,
-        base: &'a GameState,
-        costs: &'a OrbitalTransportCosts,
-    ) -> Self {
+    pub fn new(store: &'a PrototypeStore, base: &'a GameState) -> Self {
         Self {
             store,
             base,
-            costs,
             home: None,
             games: HashMap::new(),
         }
@@ -84,8 +73,12 @@ impl<'a> PreviewRows<'a> {
 
     /// A trial has a shorter lifetime than a page. Reuse the resolved
     /// inputs without retaining its site or components in the page cache.
-    pub fn template(&self, content: ReadContent<'_>, location: Option<&Location>) -> UnitExpansion {
-        PreviewRows::new(self.store, self.base, self.costs)
+    pub fn template(
+        &self,
+        content: MechanicComponents<'_>,
+        location: Option<&Location>,
+    ) -> UnitExpansion {
+        PreviewRows::new(self.store, self.base)
             .with_home(self.home.clone())
             .expand(ReadRow {
                 id: MechanicId(0),
@@ -103,54 +96,29 @@ impl<'a> PreviewRows<'a> {
             solar_balance: None,
             reception: None,
         };
-        match row.content {
-            ReadContent::Local(fields) => {
-                if let Err(e) = validate::configured_components(self.store, row.id, fields) {
-                    result.error = Some(e.to_string());
-                    return result;
-                }
-                let placement = row.location.or(self.home.as_ref());
-                let game = match placement {
-                    Some(site) => self
-                        .games
-                        .entry(site.clone())
-                        .or_insert_with(|| universe::game_at(self.store, self.base, site)),
-                    None => self.base,
-                };
-                let ctx = Context::new(self.store, game);
-                result.solar_balance = solar_balance_components(&ctx, fields);
-                result.reception = fields.restricted_reception(self.store);
-                match preview_at(fields, &ctx, placement) {
-                    Ok(Some(column)) => {
-                        result.flows = Some(column.net.into_iter().collect());
-                        result.returns = column.returns;
-                    }
-                    Ok(None) => {}
-                    Err(issue) => result.error = Some(issue),
-                }
+        let fields = row.content;
+        if let Err(e) = validate::configured_components(self.store, row.id, fields) {
+            result.error = Some(e.to_string());
+            return result;
+        }
+        let placement = row.location.or(self.home.as_ref());
+        let game = match placement {
+            Some(site) => self
+                .games
+                .entry(site.clone())
+                .or_insert_with(|| universe::game_at(self.store, self.base, site)),
+            None => self.base,
+        };
+        let ctx = Context::new(self.store, game);
+        result.solar_balance = solar_balance_components(&ctx, fields);
+        result.reception = fields.restricted_reception(self.store);
+        match preview_at(fields, &ctx, placement) {
+            Ok(Some(column)) => {
+                result.flows = Some(column.net.into_iter().collect());
+                result.returns = column.returns;
             }
-            ReadContent::Cargo(direction, item, platform) => {
-                let transport = || {
-                    let location = row.location.ok_or("运送物品需要行星地点")?;
-                    self.costs.validate()?;
-                    let (flow, _) = universe::transport_column(
-                        self.store,
-                        metatorio_core::OrbitalLink {
-                            ground: location,
-                            platform,
-                        },
-                        direction,
-                        item,
-                        self.costs,
-                        None,
-                    )?;
-                    Ok::<_, String>(flow.into_iter().collect())
-                };
-                match transport() {
-                    Ok(flows) => result.flows = Some(flows),
-                    Err(e) => result.error = Some(e),
-                }
-            }
+            Ok(None) => {}
+            Err(issue) => result.error = Some(issue),
         }
         if let Some(flows) = &mut result.flows {
             if flows.iter().any(|(_, rate)| !rate.is_finite())

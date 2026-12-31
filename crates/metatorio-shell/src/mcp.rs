@@ -2219,7 +2219,7 @@ fn production_detail(
     page: Page,
     report: &mut PageReport,
 ) -> (
-    metatorio_core::mechanic::ComponentValues<metatorio_runtime::ActivityKind>,
+    metatorio_core::mechanic::ComponentValues,
     serde_json::Map<String, serde_json::Value>,
 ) {
     use serde_json::json;

@@ -1,8 +1,7 @@
 //! Direct edits to single production rows, their order and plan results.
 use super::*;
-use mechanism::Transport;
 use metatorio_core::{IdWithQuality, mechanic::MechanicComponents};
-use read::{ReadContent, ReadRow};
+use read::ReadRow;
 
 impl<'a> ReadRow<'a> {
     /// Install on a fresh, keyed entity.
@@ -11,7 +10,7 @@ impl<'a> ReadRow<'a> {
         if let Some(location) = self.location {
             w.insert(entity, location.clone());
         }
-        self.content.install(w, entity);
+        mechanism::write_components(w, entity, self.content);
     }
 
     /// The caller publishes order and quality counts after a successful
@@ -20,19 +19,6 @@ impl<'a> ReadRow<'a> {
         let entity = spawn_key(w, parent, self.id, rev);
         self.put(w, entity);
         entity
-    }
-}
-
-impl ReadContent<'_> {
-    fn install(self, w: &mut World, entity: Entity) {
-        match self {
-            ReadContent::Local(fields) => mechanism::write_components(w, entity, fields),
-            ReadContent::Cargo(transport, item, platform) => {
-                w.insert(entity, transport);
-                w.insert(entity, mechanism::CargoPlatform(platform.clone()));
-                w.insert(entity, mechanism::Item::new(item.clone()));
-            }
-        }
     }
 }
 
@@ -73,21 +59,38 @@ impl read::ReadScope<'_> {
         picker: crate::validate::MechanicPicker,
     ) -> Result<Option<crate::validate::MechanicOptions>, RuntimeError> {
         if new.fields.is_empty() {
-            crate::validate::validate_destination(
-                Some(store),
-                scope_key(self.w, self.id),
-                location,
-                new.kind,
-            )?;
+            crate::validate::validate_destination(Some(store), location, new.kind)?;
             let content = new
                 .kind
-                .initial()
+                .defaults()
                 .ok_or(RuntimeError::UnsupportedMechanic)?;
-            return picker.for_content(store, content);
+            return picker.options(store, content);
         }
-        self.inspect_template(store, location, new, |content| {
-            picker.for_content(store, content)
-        })?
+        self.trial_template(store, location, new, |content| {
+            // An item picker sees an empty slot, but the route must already
+            // connect valid endpoints. No placeholder may reach a preview.
+            if matches!(
+                picker,
+                crate::validate::MechanicPicker::Prototype(crate::PrototypeRole::Item)
+            ) && let Some(key) = content.process
+                && content.item.is_some_and(|item| item.id.is_empty())
+            {
+                let default = self.factory_environment().default_location();
+                key.get(store)
+                    .and_then(|mode| {
+                        mode.check_instance(
+                            location.or(default.as_ref()),
+                            content.machine,
+                            content.item,
+                            content.peer,
+                        )
+                    })
+                    .map_err(RuntimeError::InvalidValue)?;
+            } else {
+                mechanism::check_instance(store, self.w, self.id, content, location)?;
+            }
+            picker.options(store, content)
+        })
     }
 
     /// Apply an insertion to private component columns. No document key,
@@ -98,25 +101,38 @@ impl read::ReadScope<'_> {
         store: &PrototypeStore,
         location: Option<&Location>,
         new: crate::NewMechanic,
-        inspect: impl FnOnce(ReadContent<'_>) -> T,
+        inspect: impl FnOnce(MechanicComponents<'_>) -> T,
     ) -> Result<T, RuntimeError> {
-        crate::validate::validate_initial(Some(store), scope_key(self.w, self.id), location, &new)?;
+        self.trial_template(store, location, new, |content| {
+            mechanism::check_instance(store, self.w, self.id, content, location)?;
+            Ok(inspect(content))
+        })
+    }
+
+    fn trial_template<T>(
+        self,
+        store: &PrototypeStore,
+        location: Option<&Location>,
+        new: crate::NewMechanic,
+        inspect: impl FnOnce(MechanicComponents<'_>) -> Result<T, RuntimeError>,
+    ) -> Result<T, RuntimeError> {
+        crate::validate::validate_initial(Some(store), location, &new)?;
         let content = new
             .kind
-            .initial()
+            .defaults()
             .ok_or(RuntimeError::UnsupportedMechanic)?;
         if new.fields.is_empty() {
-            return Ok(inspect(content));
+            return inspect(content);
         }
         let mut trial = self.w.clone();
         let id = trial.spawn();
         if let Some(location) = location {
             trial.insert(id, location.clone());
         }
-        content.install(&mut trial, id);
+        mechanism::write_components(&mut trial, id, content);
         // Zero is only a diagnostic address. There is no MechanicId or
         // owner link on the trial entity and no key in the returned data.
-        consistency::configure(
+        consistency::populate(
             &mut trial,
             id,
             self.id,
@@ -124,7 +140,9 @@ impl read::ReadScope<'_> {
             new.fields,
             Some(store),
         )?;
-        Ok(inspect(read::content_reader(&trial)(id)))
+        let content = read::content_reader(&trial)(id);
+        crate::validate::draft_components(store, MechanicId(0), content)?;
+        inspect(content)
     }
 
     pub fn preview_local_edit(
@@ -146,6 +164,9 @@ impl read::ReadScope<'_> {
             if !inherit {
                 cleared("工作流体", named(old.fluid), named(new.fluid));
             }
+            cleared("设备", old.machine.is_some(), new.machine.is_some());
+            cleared("运输物品", old.item.is_some(), new.item.is_some());
+            cleared("对端地点", old.peer.is_some(), new.peer.is_some());
             cleared(
                 "输入温度",
                 old.input.copied().flatten().is_some(),
@@ -193,15 +214,11 @@ impl read::ReadScope<'_> {
     ) -> Result<T, RuntimeError> {
         let (_, id) = lookup(self.w, self.id, mechanic)
             .ok_or(RuntimeError::InvalidOperation("找不到要预览的机制"))?;
-        let old = mechanism::query(self.w, id)
-            .ok_or(RuntimeError::InvalidOperation("轨道货运没有本地生产配置"))?;
+        let old = read::content_reader(self.w)(id);
         crate::validate::validate_mechanic(store, &action)?;
         let mut trial = self.w.clone();
         consistency::apply_field(&mut trial, id, self.id, mechanic, action, Some(store))?;
-        Ok(inspect(
-            old,
-            mechanism::query(&trial, id).expect("edited local roles"),
-        ))
+        Ok(inspect(old, read::content_reader(&trial)(id)))
     }
 }
 
@@ -261,85 +278,23 @@ impl Edit<'_> {
         let changed =
             self.edit_production((project, scope, mechanic), |w, id, owner, previous| {
                 let before = read::row_reader(previous)(id);
-                let content = new
-                    .kind
-                    .initial()
-                    .ok_or(RuntimeError::UnsupportedMechanic)?;
-                // Replacing the payload preserves both endpoints. An explicit
-                // SetPlatform in this same command can still move the far end.
-                let content = match (before.content, content) {
-                    (
-                        ReadContent::Cargo(_, _, platform),
-                        ReadContent::Cargo(direction, item, _),
-                    ) => ReadContent::Cargo(direction, item, platform),
-                    _ => content,
-                };
-                if matches!(content, ReadContent::Cargo(..)) {
-                    let site = location
-                        .as_ref()
-                        .or(before.location)
-                        .ok_or(RuntimeError::InvalidOperation("轨道货运必须指定地面地点"))?;
-                    crate::validate::cargo_site(site)?;
-                    crate::validate::validate_location(store, site)?;
-                    if let Some(site) = location {
-                        w.insert(id, site);
-                    }
-                } else if location.is_some() {
-                    return Err(RuntimeError::InvalidOperation(
-                        "替换本地机制时保留原地点，改动地点请使用 SetMechanicLocation",
-                    ));
+                if let Some(site) = location {
+                    w.insert(id, site);
                 }
-                // Local and cargo templates share Item, but the role can
-                // disappear entirely (e.g. orbital drop -> generator).
-                match (before.content, content) {
-                    (ReadContent::Local(_), ReadContent::Cargo(..)) => {
-                        mechanism::clear_local(w, id)
-                    }
-                    (ReadContent::Cargo(..), ReadContent::Local(_)) => {
-                        w.remove::<Transport>(id);
-                        w.remove::<mechanism::CargoPlatform>(id);
-                        w.remove::<mechanism::Item>(id);
-                    }
-                    _ => {}
+                // A process selection installs its own set of roles. Keep the
+                // old payload and endpoint available until it has done so.
+                if new.kind != crate::MechanicKind::Process || before.content.process.is_none() {
+                    let content = new
+                        .kind
+                        .defaults()
+                        .ok_or(RuntimeError::UnsupportedMechanic)?;
+                    mechanism::write_components(w, id, content);
                 }
-                content.install(w, id);
                 consistency::configure(w, id, owner, mechanic, new.fields, store)?;
                 let after = read::row_reader(w)(id);
-                if let Some(store) = store
-                    && let ReadContent::Local(row) = after.content
-                    && row.process.is_none()
-                {
-                    mechanism::installation(store, w, owner, None, after.location)?;
-                }
-                if let ReadContent::Cargo(_, _, platform) = after.content {
-                    metatorio_core::OrbitalLink {
-                        ground: after.location.expect("validated cargo position"),
-                        platform,
-                    }
-                    .check()
-                    .map_err(RuntimeError::InvalidValue)?;
-                }
                 Ok(before.content != after.content || before.location != after.location)
             })?;
         Ok(Outcome::solve_if(changed, project, scope))
-    }
-
-    // An unresolved old process stays editable if its plugin is missing.
-    fn check_process_site(
-        &self,
-        store: &PrototypeStore,
-        owner: Entity,
-        id: Entity,
-        site: Option<&Location>,
-    ) -> Result<(), RuntimeError> {
-        let key = self
-            .ecs()
-            .get::<mechanism::Process>(id)
-            .map(mechanism::Process::value);
-        if key.is_none_or(|k| metatorio_core::Processes::active(store).by_key(k).is_some()) {
-            mechanism::installation(store, self.ecs(), owner, key, site)?;
-        }
-        Ok(())
     }
 
     pub(in crate::state) fn set_location(
@@ -349,23 +304,19 @@ impl Edit<'_> {
         store: Option<&PrototypeStore>,
     ) -> Result<bool, RuntimeError> {
         let (owner, index, id) = self.row_owner(key)?;
-        if let Some(platform) = self.ecs().get::<mechanism::CargoPlatform>(id) {
-            metatorio_core::OrbitalLink {
-                ground: location
-                    .as_ref()
-                    .ok_or(RuntimeError::InvalidOperation("轨道货运必须指定地面地点"))?,
-                platform: &platform.0,
-            }
-            .check()
-            .map_err(RuntimeError::InvalidValue)?;
-        }
         if self.ecs().get::<Location>(id) == location.as_ref() {
             return Ok(false);
         }
-        if let Some(store) = store
-            && self.ecs().get::<Transport>(id).is_none()
-        {
-            self.check_process_site(store, owner, id, location.as_ref())?;
+        if let Some(store) = store {
+            let row = read::content_reader(self.ecs())(id);
+            // A missing provider should not trap an old row at its former site.
+            if row.process.is_none_or(|key| {
+                metatorio_core::Processes::active(store)
+                    .by_key(key)
+                    .is_some()
+            }) {
+                mechanism::check_instance(store, self.ecs(), owner, row, location.as_ref())?;
+            }
         }
         if let Some(location) = location {
             self.world.w.insert(id, location);
@@ -383,9 +334,7 @@ impl Edit<'_> {
         id: Entity,
     ) -> Result<(), RuntimeError> {
         let row = read::row_reader(self.ecs())(id);
-        if row.local().is_some() {
-            self.check_process_site(store, owner, id, row.location)?;
-        }
+        mechanism::check_instance(store, self.ecs(), owner, row.content, row.location)?;
         crate::validate::check_profile_content(store, row)
     }
 
@@ -399,8 +348,12 @@ impl Edit<'_> {
         if part::<Enabled>(self.ecs(), e).0 == enabled {
             return Ok(false);
         }
-        if enabled && let Some(store) = store {
-            self.check_active_row(store, scope, e)?;
+        if enabled {
+            if let Some(store) = store {
+                self.check_active_row(store, scope, e)?;
+            } else if self.ecs().get::<mechanism::Process>(e).is_some() {
+                return Err(RuntimeError::InvalidOperation("启用生产方式需要游戏数据"));
+            }
         }
         self.world.w.insert(e, Enabled(enabled));
         self.row_changed(key, scope, index, e);
@@ -443,7 +396,7 @@ impl Edit<'_> {
     ) -> Result<Outcome, RuntimeError> {
         let content = new
             .kind
-            .initial()
+            .defaults()
             .ok_or(RuntimeError::UnsupportedMechanic)?;
         let owner = self.world.owner(p, Some(s))?;
         let row = ReadRow {

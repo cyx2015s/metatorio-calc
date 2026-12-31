@@ -22,10 +22,7 @@ impl SolveSnapshot {
                 "自动规划需要生产目标、目标表达式或预算",
             ));
         }
-        crate::validate::validate_budgets(
-            &self.store,
-            &frame.budgets,
-        )?;
+        crate::validate::validate_budgets(&self.store, &frame.budgets)?;
         crate::validate::frame_profile(&self.store, frame, false)?;
         self.check_replacement()
     }
@@ -34,15 +31,23 @@ impl SolveSnapshot {
     /// revision always requires a repair or an explicit disable.
     pub(super) fn check_replacement(&self) -> Result<(), RuntimeError> {
         let preserve = self.selected.planning.preserve_existing_mechanics;
-        self.frame()
-            .enabled_rows()
-            .try_for_each(|row| match row.local() {
-                Some(fields) if preserve || fields.process.is_some() => {
-                    crate::validate::configured_components(&self.store, row.id, fields)
-                }
-                None if preserve => crate::validate::check_profile_content(&self.store, row),
-                _ => Ok(()),
-            })
+        let home = self.frame().environment.default_location();
+        self.frame().enabled_rows().try_for_each(|row| {
+            if preserve || row.content.process.is_some() {
+                crate::validate::configured_components(&self.store, row.id, row.content)?;
+            }
+            if row.content.process.is_some() {
+                // A valid provider key alone does not guarantee that the
+                // saved payload and endpoints still exist in this catalog.
+                metatorio_core::expand::validate_instance(
+                    &self.store,
+                    row.content,
+                    row.location.or(home.as_ref()),
+                )
+                .map_err(|e| RuntimeError::InvalidValue(format!("机制 {}，{e}", row.id.0)))?;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -356,8 +361,11 @@ impl<'a> Job<'a> {
     }
 
     fn evaluate(&mut self, search: Search<'_>) -> Result<Verified<'a>, RuntimeError> {
-        let source=self.source;
-        let (rows,report)=with_planning_notices(plan_factory(source,&mut *self.progress,search),|rows|source.planning_notices(rows))?;
+        let source = self.source;
+        let (rows, report) =
+            with_planning_notices(plan_factory(source, &mut *self.progress, search), |rows| {
+                source.planning_notices(rows)
+            })?;
         Ok(Verified {
             request: PhantomData,
             rows,
@@ -385,18 +393,19 @@ impl Search<'_> {
     pub(super) fn filter(
         self,
         rows: &mut Vec<crate::ProductionEntry>,
-        snapshot: &SolveSnapshot,
-        ctx: &Context<'_>,
+        inputs: &crate::universe::UniverseInputs<'_>,
         notes: &mut Vec<String>,
     ) -> Result<(), RuntimeError> {
         if let Self::Select(select) = self {
             let indices = select(&mut rows.iter().map(|row| row.mechanic.candidate()))
                 .map_err(RuntimeError::InvalidValue)?;
             restrict(rows, indices, notes)?;
-            if snapshot.selected.planning.preserve_existing_mechanics {
-                for mechanic in
-                    crate::auto_plan::existing::additional_located(ctx, snapshot.frame(), rows)
-                {
+            let (store, settings, frame, _) = inputs.parts();
+            if settings.planning.preserve_existing_mechanics {
+                // Retained rows use exactly the same bound host as the
+                // candidates seen by the selector, including inherited sites.
+                let ctx = Context::new(store, inputs.base());
+                for mechanic in crate::auto_plan::existing::additional_located(&ctx, frame, rows) {
                     rows.push(crate::ProductionEntry {
                         id: MechanicId(0),
                         enabled: true,

@@ -85,7 +85,7 @@ fn both_planners_skip_incomplete_machines_before_ranking() {
         let machines: Vec<_> = set
             .iter()
             .filter_map(|m| {
-                let fields = m.local()?;
+                let fields = m.components();
                 fields.recipe?;
                 Some(fields.machine.unwrap().id.as_str())
             })
@@ -104,7 +104,7 @@ fn both_planners_skip_incomplete_machines_before_ranking() {
 fn imported_rows_and_atomic_edits_use_the_same_slot_check() {
     for machine in ["short", "sealed"] {
         let mut rt = fixture(machine);
-        let fields = rt.state().read_scope(P, F).unwrap().row(0).local().unwrap();
+        let fields = rt.state().read_scope(P, F).unwrap().row(0).content;
         let game = GameState::default();
         let ctx = Context::new(rt.context_store_by_id("wash").unwrap(), &game);
         assert!(expand_components([((), fields)], &ctx).variables.is_empty());

@@ -1,4 +1,4 @@
-use super::{CargoRoutes, PricingGroup, pricing::pricing_group_io};
+use super::{PricingGroup, RouteIndex, pricing::pricing_group_io};
 use crate::flow::FlowKey as Key;
 use metatorio_core::{Context, DualVar, Resource};
 use metatorio_production::{BalanceModel, FailureReason};
@@ -168,7 +168,7 @@ impl<I: Key> Gaps<I> {
 impl Gaps<Resource> {
     pub(super) fn exclude_routes(
         &mut self,
-        routes: &CargoRoutes,
+        routes: &RouteIndex,
         prices: &Sparse<Resource>,
     ) -> Result<(), Failure<Resource>> {
         for (key, &price) in prices {
@@ -179,7 +179,7 @@ impl Gaps<Resource> {
             };
             if gaps.contains(key) {
                 routes
-                    .visit_direction(key, price > 0., |_, _, _| {
+                    .visit_direction(key, price > 0., |_, _| {
                         gaps.swap_remove(key);
                         Ok(())
                     })

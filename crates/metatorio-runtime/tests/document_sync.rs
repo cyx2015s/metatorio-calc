@@ -282,27 +282,29 @@ fn editor_roles_and_addresses_are_independent_of_file_variants() {
         ]}}
     ]}]))).unwrap();
 
-    // The file retains the local wrapper and module_config. IPC flattens
+    // The file retains activity and module_config. IPC flattens
     // location, names the modules role, and keeps fuel:null only where legal.
     let saved = json!(state.read_snapshot().export_document());
     let saved = &saved["projects"][0]["scopes"];
     assert_eq!(
         saved[0]["mechanics"][0]["mechanic"],
-        json!({"type":"local","activity":recipe})
+        json!({"activity":recipe})
     );
     assert_eq!(
         saved[1]["mechanics"][0]["mechanic"],
-        json!({"type":"local","location":{"kind":"space"},"activity":recipe})
+        json!({"location":{"kind":"space"},"activity":recipe})
     );
     let ordinary = json!({"id":10,"enabled":true,"mechanic":{
         "type":"recipe","machine":machine,"recipe":gear,"modules":modules,"fuel":null
     }});
     let mut placed = ordinary.clone();
     placed["location"] = json!({"kind":"space"});
-    let rocket = json!({"id":11,"enabled":true,"location":planet,
-                        "mechanic":{"type":"rocket-export","item":gear}});
-    let drop = json!({"id":12,"enabled":true,"location":planet,
-                      "mechanic":{"type":"orbital-drop","item":gear}});
+    let route = |id, key| {
+        json!({"id":id,"enabled":true,"location":planet,
+        "mechanic":{"type":"process","process":key,"item":gear,"peer":{"kind":"space"}}})
+    };
+    let rocket = route(11, metatorio_core::process::orbital_export());
+    let drop = route(12, metatorio_core::process::orbital_drop());
     let full = json!(state.sync_document(None).update);
     let published = &full["document"]["projects"][0]["scopes"];
     let factory = FactoryId(2);
@@ -781,18 +783,9 @@ fn filling_empty_module_slots_is_one_edit_and_can_be_replayed() {
     let previous = original.scope(ProjectId(1), target).unwrap();
     assert_eq!(current.row_id(1), Some(MechanicId(11)));
     assert_eq!(current.row_entity(1), previous.row_entity(1));
-    assert!(
-        previous
-            .row(1)
-            .local()
-            .unwrap()
-            .modules
-            .unwrap()
-            .modules
-            .is_empty()
-    );
+    assert!(previous.row(1).content.modules.unwrap().modules.is_empty());
     assert_eq!(
-        current.row(1).local().unwrap().modules.unwrap().modules,
+        current.row(1).content.modules.unwrap().modules,
         vec![IdWithQuality::new("speed-module", "normal"); 2]
     );
     verify_row(&s, &original, FactoryId(2));

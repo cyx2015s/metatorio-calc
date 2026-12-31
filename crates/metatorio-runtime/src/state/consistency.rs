@@ -33,6 +33,24 @@ pub(super) fn configure(
     id: Entity,
     owner: Entity,
     mechanic: MechanicId,
+    fields: Vec<MechanicAction>,
+    store: Option<&PrototypeStore>,
+) -> Result<(), RuntimeError> {
+    populate(w, id, owner, mechanic, fields, store)?;
+    if let Some(store) = store {
+        let row = mechanism::query(w, id).expect("configured production roles");
+        crate::validate::draft_components(store, mechanic, row)?;
+        mechanism::check_instance(store, w, owner, row, w.get::<Location>(id))?;
+    }
+    Ok(())
+}
+
+/// Apply all dependent fields without publishing an incomplete picker draft.
+pub(super) fn populate(
+    w: &mut metatorio_ecs::World,
+    id: Entity,
+    owner: Entity,
+    mechanic: MechanicId,
     mut fields: Vec<MechanicAction>,
     store: Option<&PrototypeStore>,
 ) -> Result<(), RuntimeError> {
@@ -61,28 +79,22 @@ pub(super) fn configure(
         )
     })?;
     if let Some(device) = device {
-        mechanism::apply(w, id, owner, mechanic, device, store)?;
+        mechanism::apply(w, id, mechanic, device, store)?;
         if let Some(work) = work {
             // Keep the supplied pairing. An incompatible pair must fail.
-            mechanism::apply(w, id, owner, mechanic, work, store)?;
+            mechanism::apply(w, id, mechanic, work, store)?;
         }
     } else if let Some(work) = work {
         apply_field(w, id, owner, mechanic, work, store)?;
     }
     for field in fields {
-        mechanism::apply(w, id, owner, mechanic, field, store)?;
-    }
-    // The required cargo item and location were checked before insertion.
-    if let Some(store) = store
-        && let Some(row) = mechanism::query(w, id)
-    {
-        crate::validate::draft_components(store, mechanic, row)?;
+        mechanism::apply(w, id, mechanic, field, store)?;
     }
     Ok(())
 }
 
 /// Run before a new row joins the quality index, or inside a scalar edit.
-/// Field setters preserve the kind, so the current row describes the roles.
+/// Recheck parameterized work only after all dependent edits are complete.
 pub(super) fn apply_field(
     w: &mut metatorio_ecs::World,
     id: Entity,
@@ -97,15 +109,17 @@ pub(super) fn apply_field(
             crate::TemperatureEdit::Input(Some(_)) | crate::TemperatureEdit::Output(Some(_))
         )
     );
-    let launch_edit = matches!(
+    let parameter_edit = matches!(
         action,
-        MechanicAction::Select(SelectionEdit::Item(_)) | MechanicAction::SetLaunch(_)
+        MechanicAction::Select(SelectionEdit::Process(_) | SelectionEdit::Item(_))
+            | MechanicAction::SetPeer(_)
+            | MechanicAction::SetLaunch(_)
     );
     let selection = matches!(
         action,
         MechanicAction::Select(ref choice) if choice.role().selects_work()
     );
-    if !mechanism::apply(w, id, owner, mechanic, action, store)? {
+    if !mechanism::apply(w, id, mechanic, action, store)? {
         return Ok(false);
     }
     if grade_edit && let Some(store) = store {
@@ -113,16 +127,15 @@ pub(super) fn apply_field(
         crate::validate::working_grade(store, mechanic, local, true)?;
         return Ok(true);
     }
-    let Some(store) = store.filter(|_| selection || launch_edit) else {
+    let Some(store) = store.filter(|_| selection || parameter_edit) else {
         return Ok(true);
     };
-    if launch_edit {
-        // An item is shared with cargo. Read only the two participating
-        // roles, without assuming the entity has a local MechanicKind.
-        if let (Some(launch), Some(item)) =
-            (w.get::<mechanism::Launch>(id), w.get::<mechanism::Item>(id))
-        {
-            crate::validate::check_launch(store, launch.value(), item.value())?;
+    if parameter_edit {
+        let row = mechanism::query(w, id).expect("installed production roles");
+        if row.process.is_some() {
+            mechanism::check_instance(store, w, owner, row, w.get::<Location>(id))?;
+        } else if let (Some(launch), Some(item)) = (row.launch, row.item) {
+            crate::validate::check_launch(store, launch, item)?;
         }
         return Ok(true);
     }
@@ -132,7 +145,6 @@ pub(super) fn apply_field(
         mechanism::apply(
             w,
             id,
-            owner,
             mechanic,
             MechanicAction::Select(SelectionEdit::Machine(machine)),
             Some(store),

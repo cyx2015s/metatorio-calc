@@ -53,7 +53,10 @@ fn even_a_collision_mask_alone_requires_a_site_in_the_unlock_graph() {
         assert_eq!(
             modes
                 .iter()
-                .filter(|r| r.local().is_some_and(|m| m.process.is_some()))
+                .filter(|r| r
+                    .components()
+                    .process
+                    .is_some_and(|key| key.provider == "sorter"))
                 .count(),
             if dry || relax { 2 } else { 0 }
         );
@@ -93,7 +96,10 @@ fn a_ground_override_changes_pressure_without_supplying_terrain() {
         let rows = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         assert_eq!(
             rows.iter()
-                .filter(|m| m.local().is_some_and(|m| m.process.is_some()))
+                .filter(|m| m
+                    .components()
+                    .process
+                    .is_some_and(|key| key.provider == "sorter"))
                 .count(),
             if wet && override_surface { 2 } else { 0 }
         );
@@ -129,7 +135,9 @@ fn platform_starter_packs_cannot_lend_terrain_to_each_other() {
             pave
         );
         let store = rt.context_store_by_id("book").unwrap();
-        let (_, mode) = Processes::modes(store).next().unwrap();
+        let (_, mode) = Processes::modes(store)
+            .find(|(key, _)| key.provider == "sorter")
+            .unwrap();
         let scope = rt.state().read_scope(P, F).unwrap();
         let site = scope.process_site(store, mode, None).unwrap();
         assert_eq!(site.missing_tile, None);
@@ -137,7 +145,10 @@ fn platform_starter_packs_cannot_lend_terrain_to_each_other() {
         let rows = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         assert_eq!(
             rows.iter()
-                .filter(|m| m.local().is_some_and(|m| m.process.is_some()))
+                .filter(|m| m
+                    .components()
+                    .process
+                    .is_some_and(|key| key.provider == "sorter"))
                 .count(),
             if pave { 2 } else { 0 }
         );
@@ -154,7 +165,9 @@ fn same_tile_and_device_can_have_two_indispensable_working_points() {
             mode.install(&mut rt);
             let enabled = wet || relax;
             let catalog = rt.context_store_by_id("book").unwrap();
-            let choices: Vec<_> = Processes::options(catalog).collect();
+            let choices: Vec<_> = Processes::options(catalog)
+                .filter(|v| v.process.provider == "sorter")
+                .collect();
             assert_eq!(choices.len(), 2);
             for option in &choices {
                 assert_eq!(option.tile.as_deref(), Some("lake"));
@@ -218,7 +231,7 @@ fn disabling_fast_at_the_lake_does_not_remove_the_quiet_mode() {
             let s = rt.state().read_scope(P, scope).unwrap();
             assert_eq!(
                 s.rows()
-                    .filter_map(|r| Some((r.local()?.process?.id.as_str(), r.enabled)))
+                    .filter_map(|r| Some((r.content.process?.id.as_str(), r.enabled)))
                     .collect::<Vec<_>>(),
                 [("fast", false), ("quiet", true)]
             );

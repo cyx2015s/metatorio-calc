@@ -72,7 +72,7 @@ pub fn visit_for_flow(
     {
         native(store, &resource.flow, out);
     }
-    ports::fixed(store, &resource, out);
+    ports::processes(store, &resource, out);
 }
 
 fn native(store: &PrototypeStore, flow: &DualVar, out: &mut dyn Suggestions) {

@@ -848,8 +848,7 @@ fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
             .factory_entry(0)
             .unwrap();
         let ctx = metatorio_core::Context::new(&inputs.store, &game);
-        let expansion =
-            metatorio_core::expand::expand([(row.id, row.mechanic.activity().unwrap())], &ctx);
+        let expansion = metatorio_core::expand::expand([(row.id, &row.mechanic.activity)], &ctx);
         assert_eq!(
             expansion.variables[0]
                 .flow

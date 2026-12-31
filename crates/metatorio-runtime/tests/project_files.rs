@@ -413,7 +413,7 @@ fn known_old_fields_and_empty_legacy_templates_stay_readable() {
     let legacy = rt.state().project_rows().nth(1).unwrap();
     let (_, factory) = legacy.factories().next().unwrap();
     assert_eq!(factory.len(), 1);
-    assert_eq!(factory.row(0).local().unwrap().machine.unwrap().id, "old");
+    assert_eq!(factory.row(0).content.machine.unwrap().id, "old");
 }
 
 #[test]

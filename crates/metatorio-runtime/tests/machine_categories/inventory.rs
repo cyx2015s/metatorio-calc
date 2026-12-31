@@ -130,7 +130,7 @@ fn buying_two_batches_cannot_substitute_for_a_missing_slot() {
             let mut active = view.rows().filter(|r| r.enabled);
             let line = active.next().unwrap();
             assert!(active.next().is_none());
-            assert_eq!(line.local().unwrap().machine.unwrap().id, "wide");
+            assert_eq!(line.content.machine.unwrap().id, "wide");
             assert_eq!(load.mechanic, line.id);
             assert!((load.amount - 2.).abs() < 1e-8);
             assert!((order::purchased(target, &report, &ore) - 2.).abs() < 1e-8);

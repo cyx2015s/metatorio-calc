@@ -1,6 +1,5 @@
 //! One editable table. Only the file reader knows about historical table kinds.
 use super::*;
-use crate::analysis::PlanEntry;
 use crate::flow::Resource;
 use metatorio_data::store::PrototypeGroup;
 mod numerical;
@@ -17,12 +16,11 @@ pub struct Enabled(pub bool);
 
 impl<'a> From<&'a ProductionEntry> for ReadRow<'a> {
     fn from(entry: &'a ProductionEntry) -> Self {
-        let (location, content) = entry.mechanic.parts();
         Self {
             id: entry.id,
             enabled: entry.enabled,
-            location,
-            content,
+            location: entry.mechanic.location(),
+            content: entry.mechanic.components(),
         }
     }
 }
@@ -334,7 +332,8 @@ impl FactoryFrame {
                 || self.mechanics.iter().zip(live.rows()).all(|(m, row)| {
                     m.id == row.id
                         && m.enabled == row.enabled
-                        && m.mechanic.parts() == (row.location, row.content)
+                        && m.mechanic.location() == row.location
+                        && m.mechanic.components() == row.content
                 }))
     }
 

@@ -97,7 +97,7 @@ fn check(store: PrototypeStore, recipe: &str, second_module: bool) {
         let row = bench_factory(&runtime)
             .rows()
             .find(|row| {
-                let m = row.local().unwrap();
+                let m = row.content;
                 row.enabled
                     && m.kind == MechanicKind::Recipe
                     && m.recipe.unwrap().id == recipe
@@ -228,7 +228,7 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
             let row = bench_factory(&rt)
                 .rows()
                 .find(|r| {
-                    let fields = r.local().unwrap();
+                    let fields = r.content;
                     r.enabled
                         && fields.machine == Some(&used.machine)
                         && fields.modules == Some(&used.modules)
@@ -416,7 +416,7 @@ fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
             let recipe = factory
                 .rows()
                 .find(|r| {
-                    let m = r.local().unwrap();
+                    let m = r.content;
                     r.enabled && m.kind == MechanicKind::Recipe && m.machine.unwrap().id == HOST
                 })
                 .unwrap();
@@ -430,7 +430,7 @@ fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
                     .abs()
                     < 1e-9
             );
-            let config = recipe.local().unwrap().modules.unwrap();
+            let config = recipe.content.modules.unwrap();
             let fastest = vec![IdWithQuality::from("kmauts-mk04"); 200];
             let mut expected = fastest.clone();
             if disabled {

@@ -2,8 +2,7 @@
 
 use metatorio_core::Resource;
 use metatorio_core::{
-    DualVar, ItemLaunchMechanic, LaunchChoice, LocalActivity, Location, OrbitalCargoMechanic,
-    RecipeMechanic,
+    DualVar, ItemLaunchMechanic, LaunchChoice, LocalActivity, Location, RecipeMechanic,
 };
 use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::*;
@@ -141,12 +140,15 @@ pub fn ship(p: &mut ProjectDocument, site: &str, name: &str, amount: f64) {
         .push(supply(next + 1, at(site, item(name)), 0.));
     u.mechanics.push(row(
         next + 2,
-        PlanColumn::Cargo(OrbitalCargoMechanic {
-            platform: metatorio_core::Location::space(),
-            transport: metatorio_core::Transport::RocketExport,
-            location: Location::planet(site),
-            item: name.into(),
-        }),
+        PlanColumn::placed(
+            LocalActivity::process(metatorio_core::ProcessMechanic {
+                process: metatorio_core::process::orbital_export(),
+                item: Some(name.into()),
+                peer: Some(Location::space()),
+                machine: None,
+            }),
+            Some(Location::planet(site)),
+        ),
     ));
 }
 

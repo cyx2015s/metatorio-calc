@@ -72,7 +72,7 @@ fn check(rt: &mut Runtime, expected: [f64; 2]) {
         assert_eq!(purchase.resource.flow, DualVar::item("stock".into()));
         assert_eq!(purchase.amount, amount);
         let rows = rt.state().read_scope(P, scope).unwrap();
-        let selected = rows.row(0).local().unwrap().recipe.unwrap();
+        let selected = rows.row(0).content.recipe.unwrap();
         assert_eq!(selected.id, if amount == 1. { "precise" } else { "rough" });
     }
 }

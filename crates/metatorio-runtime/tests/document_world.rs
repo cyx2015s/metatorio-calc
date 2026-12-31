@@ -594,11 +594,11 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
         rt.state().sync_document(Some(base)).update,
         state::DocumentUpdate::Row { project:P, scope:F, index: 1, entry, .. }
             if entry.id == repaired && entry.enabled && entry.location.is_none()
-                && entry.mechanic.kind == editor::ActivityKind::Local(MechanicKind::Solar)
+                && entry.mechanic.kind == MechanicKind::Solar
                 && entry == rt.state().read_scope(P,F).unwrap().row(1).editor_row()
     ));
     let rows = rt.state().read_scope(P, F).unwrap();
-    assert_eq!(rows.row(1).local(), Some(plan[1].local().unwrap()));
+    assert_eq!(rows.row(1).content, plan[1].components());
     assert!(rows.rows().all(|r| r.enabled));
     assert!(rt.state().world().get::<Changed>(first).is_none());
     rt.undo().unwrap();
@@ -609,8 +609,8 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
         Some(repaired)
     );
     assert_eq!(
-        rt.state().read_scope(P, F).unwrap().row(1).local(),
-        Some(plan[1].local().unwrap())
+        rt.state().read_scope(P, F).unwrap().row(1).content,
+        plan[1].components()
     );
     assert_eq!(
         rt.state().world().get::<Enabled>(first),
@@ -847,12 +847,8 @@ fn mixed_history_branches_keep_the_world_and_read_model_identical() {
         for (i, saved) in factory.mechanics.iter().enumerate() {
             let row = local.row(i);
             assert_eq!(
-                (row.id, row.enabled, row.local()),
-                (
-                    saved.id,
-                    saved.enabled,
-                    Some(saved.mechanic.local().unwrap())
-                ),
+                (row.id, row.enabled, row.content),
+                (saved.id, saved.enabled, saved.mechanic.components()),
                 "step {step}"
             );
         }

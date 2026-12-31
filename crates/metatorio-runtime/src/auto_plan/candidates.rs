@@ -84,6 +84,12 @@ pub(crate) struct Providers<'a> {
     pub(super) processes: super::process_filters::Selection<'a>,
 }
 
+impl Providers<'_> {
+    pub(crate) fn allows(&self, key: &metatorio_core::ProcessKey) -> bool {
+        self.processes.allows(key)
+    }
+}
+
 pub(crate) struct Source<'a> {
     pub(crate) inputs: super::fluids::LocalInputs<'a>,
     pub(crate) providers: Providers<'a>,

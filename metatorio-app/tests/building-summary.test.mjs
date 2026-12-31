@@ -1,9 +1,11 @@
 import test from 'node:test';
+import {routes} from './route-fixture.cjs';
+import { indexProcesses } from '../src/lib/mechanics/processes.ts';
 import assert from 'node:assert/strict';
 import { MechanicFlowPages } from '../src/lib/mechanic-filter.ts';
 import { summarizePreviews } from '../src/lib/mechanics/energy-summary.ts';
 import { modulesLabel, usageLabel } from '../src/lib/ui/analysis/analysis.ts';
-import { activeMechanics, aggregateBomBucket, bomQuantity, buildingsFor, groupEntriesByLocation } from '../src/lib/mechanics/bom.ts';
+import { activeMechanics, aggregateBomBucket, bomQuantity, buildingsFor, groupEntriesByLocation, transportRows } from '../src/lib/mechanics/bom.ts';
 
 const ref = (id, quality = 'normal') => ({id, quality});
 const a = {kind:'planet', name:'a'}, b = {kind:'planet', name:'b'}, space = {kind:'space'};
@@ -99,10 +101,12 @@ test('only matching tower and module configurations pool, independent of duplica
 });
 
 test('small nonzero loads and fractional accumulators survive; cargo stays in items per second', () => {
-  const rocket = {type:'rocket-export',item:ref('iron')};
+  const machine=ref('loader','rare');
+  const catalog=indexProcesses([routes[0],{...routes[1],machine,route:{...routes[1].route,rate:2.5}}],(_kind,id)=>id);
+  const rocket = {type:'process',process:routes[0].process,peer:{kind:'space'},item:ref('iron')};
   const entries = [
     {id:1,enabled:true,location:a,mechanic:rocket},
-    {id:2,enabled:true,location:b,mechanic:{...rocket,type:'orbital-drop'}},
+    {id:2,enabled:true,location:b,mechanic:{...rocket,process:routes[1].process,machine}},
     {id:3,enabled:true,location:a,mechanic:{type:'item-launch',item:rocket.item}},
     {id:4,enabled:true,location:b,mechanic:{type:'solar',machine:ref('panel'),accumulator:ref('battery')}},
   ];
@@ -114,13 +118,13 @@ test('small nonzero loads and fractional accumulators survive; cargo stays in it
     assert.deepEqual(activeMechanics(entries,new Map([[1,{amount}]])),[]);
   }
   const bill = billFor(active,{4:{continuous_daylight:false,recommended_accumulators:0.5}});
-  assert.deepEqual(bill.transports.map(t=>[t.transport,t.rate,t.location]),
-    [['orbital-drop',3,b],['rocket-export',1e-20,a]]);
+  assert.deepEqual(transportRows(active,catalog).map(t=>[t.process,t.rate,t.location]),
+    [[routes[1].process,7.5,b],[routes[0].process,1e-20,a]]);
   assert.equal(bomQuantity(1e-20 * 60),'6.000e-19');
-  assert.deepEqual(counts(buildingsFor(active)),[['panel','normal',1e-12,1]]);
-  assert.deepEqual(counts(bill.buildings),[['panel','normal',1e-12,1],['battery','normal',5e-13,1]]);
+  assert.deepEqual(counts(buildingsFor(active)),[['loader','rare',3,3],['panel','normal',1e-12,1]]);
+  assert.deepEqual(counts(bill.buildings),[['loader','rare',3,3],['panel','normal',1e-12,1],['battery','normal',5e-13,1]]);
   assert.equal(bill.buildings.find(row=>row.id==='battery').estimated,true);
-  assert.equal(buildingsFor(active,{4:{continuous_daylight:true,recommended_accumulators:1}}).length,1);
+  assert.equal(buildingsFor(active,{4:{continuous_daylight:true,recommended_accumulators:1}}).length,2);
 });
 
 test('a translation collision cannot merge different installed module variants', () => {

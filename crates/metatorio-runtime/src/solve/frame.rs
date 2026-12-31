@@ -116,9 +116,7 @@ impl FactoryFrame {
             .any(|m| m.mechanic.location().is_none())
         {
             for row in &mut out.mechanics {
-                if let crate::analysis::PlanColumn::Local { location, .. } = &mut row.mechanic {
-                    location.get_or_insert_with(|| home.clone());
-                }
+                row.mechanic.location.get_or_insert_with(|| home.clone());
             }
         }
         let r = Arc::make_mut(&mut out.requirements);

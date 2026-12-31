@@ -1,7 +1,7 @@
 //! An empty cleanup is an observation, not a new transaction. Rates, row
 //! identity and order have identical semantics in ordinary and located lists.
 use crate::{analysis::PlanColumn, *};
-use metatorio_core::{LocalActivity, Location, OrbitalCargoMechanic};
+use metatorio_core::{LocalActivity, Location, ProcessMechanic};
 use std::collections::HashMap;
 
 const P: ProjectId = ProjectId(1);
@@ -28,12 +28,15 @@ fn state() -> RuntimeState {
         universe.mechanics.push(ProductionEntry {
             id,
             enabled: true,
-            mechanic: PlanColumn::Cargo(OrbitalCargoMechanic {
-                platform: metatorio_core::Location::space(),
-                transport: metatorio_core::Transport::OrbitalDrop,
-                location: Location::planet("nauvis"),
-                item: "sample".into(),
-            }),
+            mechanic: PlanColumn::placed(
+                LocalActivity::process(ProcessMechanic {
+                    process: metatorio_core::process::orbital_drop(),
+                    machine: None,
+                    item: Some("sample".into()),
+                    peer: Some(Location::space()),
+                }),
+                Some(Location::planet("nauvis")),
+            ),
         });
     }
     RuntimeState::new(AppDocument {
@@ -151,7 +154,7 @@ fn order_is_scoped_stable_and_checked_against_the_published_rows() {
 /// boundary. An LP backend is allowed to round much smaller values to zero.
 #[test]
 fn cleanup_of_located_rows_is_one_undoable_commit_and_keeps_tiny_support() {
-    let mechanic = PlanColumn::Local {
+    let mechanic = PlanColumn {
         location: Some(Location::planet("nauvis")),
         activity: LocalActivity::recipe(metatorio_core::RecipeMechanic {
             recipe: "smelt".into(),

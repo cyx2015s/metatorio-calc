@@ -41,7 +41,7 @@ fn sorter(speeds: u32, extra_tools: usize) -> PrototypeStore {
                 process: WithTechnology {
                     required_technology: None,
                     physical: Process {
-                        machine: "sorter".into(),
+                        machine: Some("sorter".into()),
                         required_tile: None,
                         watts: rate * 500_000.,
                         ports: vec![
@@ -50,6 +50,7 @@ fn sorter(speeds: u32, extra_tools: usize) -> PrototypeStore {
                             item(tool, -2. * rate),
                             item(tool, returned * rate),
                         ],
+                        ..Default::default()
                     },
                 },
             }

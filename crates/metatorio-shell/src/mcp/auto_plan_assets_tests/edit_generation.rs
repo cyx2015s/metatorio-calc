@@ -101,13 +101,7 @@ async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
         assert!(view.is_current(rt.state()));
         rt.dispatch_checked(&guard, message(f, machine.clone()))
             .unwrap();
-        let new = rt
-            .state()
-            .read_scope(project, f)
-            .unwrap()
-            .row(0)
-            .local()
-            .unwrap();
+        let new = rt.state().read_scope(project, f).unwrap().row(0).content;
         assert_eq!(new.machine, desktop.machine.as_ref());
         assert_eq!(new.modules.unwrap().modules.len(), 2);
     }

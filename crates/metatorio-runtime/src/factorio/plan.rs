@@ -173,7 +173,7 @@ impl Plan {
             "方案中的生产方式",
             ["地点", "类型", "对象", "配置"],
             &self.mechanics,
-            |row| row.local().is_some_and(|m| m.process.is_some()),
+            |row| row.components().process.is_some(),
             |row| {
                 let (location, content) = row.parts();
                 [

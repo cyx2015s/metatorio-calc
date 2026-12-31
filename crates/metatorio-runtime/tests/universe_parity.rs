@@ -136,7 +136,7 @@ fn edit_side_effects_parity() {
     );
     let ordinary = r.state().read_scope(project, factory).unwrap();
     for scope in [ordinary, universe_rows(&r)] {
-        let row = scope.row(0).local().unwrap();
+        let row = scope.row(0).content;
         assert_eq!(row.machine.unwrap().id, "assembler");
         assert_eq!(row.modules.unwrap().modules.len(), 2);
     }
@@ -250,19 +250,33 @@ fn rare_transfer_candidate_parity() {
         }),
     ))
     .unwrap();
-    let after = r.auto_plan(ProjectId(1), FactoryId(3));
-    println!(
-        "RARE_TRANSFER manual={:?} automatic={:?}",
-        before.status, after
-    );
-    assert!(matches!(
-        before.status,
-        metatorio_runtime::SolveStatus::Solved { .. }
-    ));
-    assert!(matches!(
-        after.unwrap().status,
-        metatorio_runtime::SolveStatus::Solved { .. }
-    ));
+    let after = r.auto_plan(ProjectId(1), FactoryId(3)).unwrap();
+    let replay = r.solve(ProjectId(1), FactoryId(3)).unwrap();
+    let shipment = universe_rows(&r)
+        .rows()
+        .find(|row| {
+            row.content.process == Some(&metatorio_core::process::orbital_export())
+                && row.content.item == Some(&metatorio_core::IdWithQuality::new("plate", "rare"))
+                && row.content.peer == Some(&metatorio_core::Location::space())
+                && row.location == Some(&metatorio_core::Location::planet("nauvis"))
+        })
+        .unwrap();
+    let cost = |status: &metatorio_runtime::SolveStatus, id| {
+        let metatorio_runtime::SolveStatus::Solved {
+            cost, mechanics, ..
+        } = status
+        else {
+            panic!("{status:?}")
+        };
+        let row = mechanics.iter().find(|row| row.mechanic == id).unwrap();
+        assert!((row.amount - 1.).abs() < 1e-9);
+        *cost
+    };
+    let manual = cost(&before.status, metatorio_runtime::MechanicId(20));
+    assert!(manual > 0.);
+    for result in [&after.status, &replay.status] {
+        assert!((cost(result, shipment.id) - manual).abs() < 1e-8);
+    }
 }
 
 #[test]

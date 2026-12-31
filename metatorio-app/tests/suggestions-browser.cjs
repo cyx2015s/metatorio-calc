@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { withBrowser, waitFor } = require('./browser-harness.cjs');
 const { seed } = require('./mechanic-layout.cjs');
+const {routes}=require('./route-fixture.cjs');
 
 // A replacement recommendation provider can repeat a prototype, preset or
 // role. Each insertion forwards the preset unchanged, including secondary settings.
@@ -8,7 +9,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   const page = await browser.newPage({viewport:{width:1280,height:850}});
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
-  await seed(page, 3);
+  await seed(page, 3, false, routes);
   await page.addInitScript(() => {
     const factory = window.__layoutDocument.projects[0].scopes[0];
     const q = (id, quality='normal') => ({id, quality});
@@ -29,7 +30,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
     });
     window.__testProcesses.push(...press);
     const items = [
-      {name:'外部运送', role:'producer', preset:preset('orbital-drop',{select:{role:'item',value:q('belt')}})},
+      {name:'外部运送', role:'producer', preset:preset('process',{select:{role:'process',value:window.__testRoutes[1].process}},{select:{role:'item',value:q('belt','legendary')}})},
       gen('normal','producer','基础方案'), gen('normal','producer','高温方案',500), gen('rare','producer','第一推荐'),
       gen('rare','producer','相同推荐'), gen('rare','consumer','另一角色'),
       ...['normal','rare'].flatMap(quality => [

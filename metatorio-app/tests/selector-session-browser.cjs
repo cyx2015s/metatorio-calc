@@ -458,7 +458,6 @@ async function checkProcessEdits(browser, url) {
   }
   await replaceRow(15);
   assert.equal(await chooseProcess.count(),0);
-  assert.equal(await replacement.getByRole('button',{name:'轨道投送'}).count(),0);
   assert.equal(await replacement.getByRole('button',{name:'配方',exact:true}).isEnabled(),true);
   await more(15).click();
   await change.waitFor();
@@ -714,7 +713,6 @@ async function checkProcessEdits(browser, url) {
   await change.waitFor();
   await page.evaluate(async () => { game.revision++; await game.runtime.refresh(); });
   await change.click();
-  assert.equal(await replacement.getByRole('button',{name:'轨道投送'}).isEnabled(),true);
   await chooseProcess.click();
   await replacement.getByRole('searchbox').fill('静音 fine');
   await shown(1);

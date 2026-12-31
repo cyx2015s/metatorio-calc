@@ -34,7 +34,7 @@ pub fn extract_factory_graph(
         if row.amount == 0. {
             continue;
         }
-        let fields = activity.definition.local();
+        let fields = activity.definition.components();
         let mut terms = activity
             .ports
             .iter()
@@ -47,13 +47,9 @@ pub fn extract_factory_graph(
         // Batches, inventories and conversion rates do not count as
         // buildings. Keep both material sides even without equipment.
         let units = activity.machines().unwrap_or_default();
-        let mode = fields
-            .and_then(|f| f.process)
-            .map(|p| p.get(solved.store))
-            .transpose()?;
+        let mode = fields.process.map(|p| p.get(solved.store)).transpose()?;
         // A terrain requirement alone doesn't imply a natural intake.
-        let fixed = fields.is_some_and(|f| f.resource.is_some())
-            || mode.is_some_and(|m| m.intake_rate().is_some());
+        let fixed = fields.resource.is_some() || mode.is_some_and(|m| m.intake_rate().is_some());
         let role = if units == 0. || fixed {
             Role::Boundary
         } else {
@@ -61,17 +57,7 @@ pub fn extract_factory_graph(
         };
         routes.node(
             FactoryNode {
-                name: match activity.definition {
-                    metatorio_core::PlanColumn::Local { activity, .. } => {
-                        caption(activity.components(), mode)
-                    }
-                    metatorio_core::PlanColumn::Cargo(cargo) => format!(
-                        "{} → {} · {}",
-                        cargo.link().endpoints(cargo.transport).0,
-                        cargo.link().endpoints(cargo.transport).1,
-                        cargo.item
-                    ),
-                },
+                name: caption(fields, mode, activity.definition.location()),
                 anchor: FactoryClusterAnchor::Mechanic(row.mechanic),
                 amount: row.amount,
             },
@@ -175,7 +161,11 @@ fn qualified_name(item: &IdWithQuality) -> String {
     }
 }
 
-fn caption(row: MechanicComponents<'_>, mode: Option<&FrozenProcess>) -> String {
+fn caption(
+    row: MechanicComponents<'_>,
+    mode: Option<&FrozenProcess>,
+    host: Option<&metatorio_core::Location>,
+) -> String {
     if let Some(recipe) = row.recipe {
         return qualified_name(recipe);
     }
@@ -184,6 +174,25 @@ fn caption(row: MechanicComponents<'_>, mode: Option<&FrozenProcess>) -> String 
         if let Some(tile) = mode.required_tile() {
             name.push_str(" · ");
             name.push_str(tile);
+        }
+        if let (Some(item), Some(peer), Some(at), Some(route)) =
+            (row.item, row.peer, host, mode.route())
+        {
+            let m = metatorio_core::expand::Movement::new(route, at, peer);
+            let label = |p: metatorio_core::expand::Terminal<'_>| {
+                use std::fmt::Write;
+                let mut s = p.location.to_string();
+                for axis in p.dimensions.iter() {
+                    write!(&mut s, " · {}={}", axis.axis, axis.member).unwrap();
+                }
+                s
+            };
+            return format!(
+                "{} → {} · {}",
+                label(m.input),
+                label(m.output),
+                qualified_name(item)
+            );
         }
         return name;
     }

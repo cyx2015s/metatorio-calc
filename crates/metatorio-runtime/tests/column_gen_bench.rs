@@ -11,6 +11,8 @@ mod factorio;
 mod planet_factory;
 #[path = "support/planner.rs"]
 mod planner;
+#[path = "support/route.rs"]
+mod route;
 use planner::PlanMode;
 
 #[path = "column_gen_bench/budgets.rs"]

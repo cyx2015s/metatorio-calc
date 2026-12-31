@@ -14,18 +14,19 @@
 
   // Mounted for one explicit choice within a keyed menu. Closing or switching
   // it disposes the await block, including any response still in flight.
+  const label = $derived(option.machine ? "单台额定工作点" : "单位负荷工作点");
   const read = untrack(() => processPreview(request, option.process, location));
 </script>
 
-<section {id} aria-label="单台额定工作点" aria-live="polite">
-  <strong>单台额定工作点</strong>
+<section {id} aria-label={label} aria-live="polite">
+  <strong>{label}</strong>
   {#await read}
     <p>正在读取工作点…</p>
   {:then mode}
     {#if !matchesProcess(option, mode.machine)}
       <p role="alert">设备或品质与目录不符，请刷新后重新选择。</p>
     {:else}
-      <UnitRates site={mode.site} flows={mode.net} returns={mode.returns} nominal />
+      <UnitRates site={mode.site} flows={mode.net} returns={mode.returns} nominal={!!option.machine} />
     {/if}
   {:catch error}
     <p role="alert">{diagnosticFrom(error).message}</p>

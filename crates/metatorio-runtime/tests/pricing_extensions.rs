@@ -94,6 +94,9 @@ fn custom_with(candidates: Arc<dyn Generator>, pricer: Arc<dyn Algorithm>) -> Ga
     app.provide::<Provider>(Provider::new::<Pricing>("other", "Other", "Test", pricer).preferred());
     factorio::install_game(&mut app);
     factorio::install_services(&mut app);
+    // Keep the loaded process catalog while replacing just candidate
+    // generation and pricing. Changing the catalog requires a fresh import.
+    factorio::processes::install_providers(&mut app);
     solve::planning::install_providers(&mut app);
     app.try_finish(Games::assemble).unwrap()
 }
@@ -156,8 +159,8 @@ fn verify(rt: &mut Runtime, machine: &str, expected: f64) {
     let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert_eq!(
         rows.iter()
-            .filter(|m| m.local().unwrap().kind == MechanicKind::Recipe
-                && m.local().unwrap().machine.unwrap().id == machine)
+            .filter(|m| m.components().kind == MechanicKind::Recipe
+                && m.components().machine.unwrap().id == machine)
             .count(),
         3
     );
@@ -329,7 +332,7 @@ fn candidate_service_is_optional_and_captured_per_snapshot() {
         let [row] = rows.as_slice() else {
             panic!("{rows:?}")
         };
-        assert_eq!(row.local().unwrap().machine.unwrap().id, "compact");
+        assert_eq!(row.components().machine.unwrap().id, "compact");
         assert_eq!(report.plan.objective, 4.);
         rows
     });

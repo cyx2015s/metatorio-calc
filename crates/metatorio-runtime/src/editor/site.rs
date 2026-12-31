@@ -31,11 +31,18 @@ impl ReadScope<'_> {
         let (planet, surface) = location
             .map(Location::environment)
             .unwrap_or_else(|| (env.planet.as_deref(), env.surface.as_deref()));
-        let machine = store
-            .entity(&mode.machine().id)
-            .ok_or_else(|| format!("找不到设备 {}", mode.machine().id))?;
+        let machine = mode
+            .machine()
+            .map(|machine| {
+                store
+                    .entity(&machine.id)
+                    .ok_or_else(|| format!("找不到设备 {}", machine.id))
+            })
+            .transpose()?;
         let site = BuildSite::new(store, planet, surface, false);
-        let heating_watts = if metatorio_core::planet::requires_heating(store, planet, surface) {
+        let heating_watts = if let Some(machine) = machine
+            && metatorio_core::planet::requires_heating(store, planet, surface)
+        {
             metatorio_core::expand::entity_heating(machine)
         } else {
             0.
@@ -44,11 +51,13 @@ impl ReadScope<'_> {
         let missing_tile = required.filter(|t| !site.permits_tile(t));
         // Report an absent tile independently. When the tile does exist,
         // the device must fit a platform where that tile is available.
-        let machine_allowed = if missing_tile.is_some() {
-            site.allows(machine)
-        } else {
-            site.allows_on(machine, required)
-        };
+        let machine_allowed = machine.is_none_or(|device| {
+            if missing_tile.is_some() {
+                site.allows(device)
+            } else {
+                site.allows_on(device, required)
+            }
+        });
         Ok(ProcessSite {
             planet: planet.map(str::to_owned),
             surface: surface.map(str::to_owned),

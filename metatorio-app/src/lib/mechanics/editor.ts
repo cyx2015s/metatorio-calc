@@ -1,6 +1,6 @@
 import type { Selector } from "../catalog.ts";
 import { PRODUCTION_FORMS } from "../runtime/bindings.ts";
-import type { CatalogKind, CargoKind, EditorFacts, IdWithQuality, Location, Mechanic } from "../runtime/types";
+import type { CatalogKind, EditorFacts, IdWithQuality, Mechanic } from "../runtime/types";
 
 type Template = (typeof PRODUCTION_FORMS)[number];
 export type { Selector } from "../catalog.ts";
@@ -8,17 +8,6 @@ export type PrototypeField = Selector['role'];
 type ActiveRole = Exclude<PrototypeField, 'process'>;
 
 const templates = new Map<Mechanic['type'], Template>(PRODUCTION_FORMS.map(form => [form.kind, form]));
-export function isCargoKind(kind: Mechanic["type"]): kind is CargoKind {
-  return templates.get(kind)?.cargo === true;
-}
-
-/** Structural placement only. Surface conditions, inlets, equipment and
- * detailed eligibility are inspected on the original World snapshot. */
-export function placementIssue(kind: Mechanic["type"], site?: Location) {
-  if (!isCargoKind(kind)) return undefined;
-  return site?.kind === "planet" ? undefined : "轨道货运需要在星球上选择物品";
-}
-
 export const mechanicKindLabels: Record<string, string> =
   Object.fromEntries(PRODUCTION_FORMS.map(f => [f.kind, f.label]));
 
@@ -42,9 +31,8 @@ export function machineKind(kind: Mechanic['type']): CatalogKind {
   return selectors(kind).find(field => field.role === 'machine')?.catalog ?? 'entity';
 }
 
-export function mechanicUnit(kind: Mechanic['type']) {
-  if (isCargoKind(kind)) return "件/s";
-  return selectors(kind).some(s => s.role === 'machine' || s.role === 'process') ? "台" : "系数";
+export function mechanicUnit(m: Mechanic) {
+  return m.machine || selectors(m.type).some(s => s.role === "machine") ? "台" : "系数";
 }
 
 export function selected(m: Mechanic, role: PrototypeField): string | IdWithQuality | undefined {

@@ -1,8 +1,6 @@
-//! A local row or a balance may inherit the factory site. Cargo names two endpoints.
+//! Host placement and an optional peer are edited on the same activity.
 //! Selecting a site changes only this row, never the site's other users.
-use super::{
-    AppMessage, ComboBox, Content, MechanicAction, PrototypeStore, Row, Rows, Scope, Ui, WARN,
-};
+use super::{AppMessage, ComboBox, MechanicAction, PrototypeStore, Row, Rows, Scope, Ui, WARN};
 use metatorio_core::{LaunchChoice, Location, OrbitalLink, Processes};
 use metatorio_data::store::PrototypeGroup;
 use metatorio_runtime::validate::{MechanicOptions, MechanicPicker};
@@ -148,10 +146,17 @@ pub(super) fn show(
     row: Row<'_>,
     sites: &mut Sites,
 ) -> Option<AppMessage> {
-    let platform = match row.content {
-        Content::Cargo(_, _, platform) => Some(platform),
-        Content::Local(_) => None,
-    };
+    let fixed = row
+        .content
+        .process
+        .and_then(|key| key.get(store).ok())
+        .and_then(|mode| mode.route())
+        .and_then(|r| r.fixed.as_ref());
+    if let Some(pair) = fixed {
+        ui.label(format!("固定地点 · {}  对端 · {}", pair.host, pair.peer));
+        return None;
+    }
+    let platform = row.content.peer;
     if let Some(chosen) = sites.choose(ui, store, rows, row.location, platform) {
         return Some(AppMessage::edit(
             scope.project,
@@ -164,12 +169,19 @@ pub(super) fn show(
     }
     if let Some(platform) = platform
         && let Some(chosen) = sites
-            .choose(ui, store, rows, Some(platform), row.location)
+            .choose(
+                ui,
+                store,
+                rows,
+                Some(platform),
+                row.location
+                    .or(rows.factory_environment().default_location().as_ref()),
+            )
             .flatten()
     {
-        return Some(scope.edit(row.id, MechanicAction::SetPlatform(chosen)));
+        return Some(scope.edit(row.id, MechanicAction::SetPeer(chosen)));
     }
-    let initial = row.local()?.launch?;
+    let initial = row.content.launch?;
     let choice = ComboBox::from_id_salt("launch")
         .width(ui.available_width())
         .truncate()
@@ -184,7 +196,7 @@ pub(super) fn show(
                     selected = Some(mode);
                 }
             }
-            match MechanicPicker::LaunchSilo.for_content(store, row.content) {
+            match MechanicPicker::LaunchSilo.options(store, row.content) {
                 Ok(Some(MechanicOptions::LaunchSilo { names })) => {
                     for name in names {
                         if ui

@@ -151,41 +151,41 @@ fn automatic_conversions_require_a_carrier_and_keep_the_exact_ceiling() {
     let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert!(
         rows.iter()
-            .filter_map(|m| m.activity())
+            .map(|m| &m.activity)
             .any(|m| m == &item_fuel("fuel"))
     );
     assert!(
         !rows
             .iter()
-            .filter_map(|m| m.activity())
+            .map(|m| &m.activity)
             .any(|m| m == &item_fuel("inert"))
     );
     assert!(
         rows.iter()
-            .filter_map(|m| m.activity())
+            .map(|m| &m.activity)
             .any(|m| m == &heat("water", 100))
     );
     assert!(
         rows.iter()
-            .filter_map(|m| m.activity())
+            .map(|m| &m.activity)
             .any(|m| m == &heat("cold", -5.5))
     );
     assert!(
         rows.iter()
-            .filter_map(|m| m.activity())
+            .map(|m| &m.activity)
             .any(|m| m == &heat("thin", 15.9))
     );
-    assert!(rows.iter().filter_map(|m| m.activity()).any(|m| m
+    assert!(rows.iter().map(|m| &m.activity).any(|m| m
         == &LocalActivity::fluid_fuel(FluidFuelMechanic {
             fluid: "thin".into()
         })));
     assert!(!rows.iter().any(|m| {
-        let h = m.local().unwrap();
+        let h = m.components();
         h.kind == MechanicKind::FluidHeat
             && (h.fluid.unwrap() == "oil"
                 || h.fluid.unwrap() == "cold" && h.input == Some(&Some((-5).into())))
     }));
-    assert!(rows.iter().filter_map(|m| m.activity()).any(|m| m
+    assert!(rows.iter().map(|m| &m.activity).any(|m| m
         == &LocalActivity::fluid_fuel(FluidFuelMechanic {
             fluid: "oil".into()
         })));
@@ -239,23 +239,16 @@ fn natural_expiry_is_a_sink_but_triggers_are_not_automatic_waste_disposal() {
     let mut rt = runtime();
     let f = rt.solve_snapshot_inputs(P, F).unwrap();
     let rows = factory_candidates(&f).unwrap();
-    assert!(
-        rows.iter()
-            .filter_map(|m| m.activity())
-            .any(|m| m == &spoil("rot"))
-    );
+    assert!(rows.iter().map(|m| &m.activity).any(|m| m == &spoil("rot")));
     for name in ["egg", "mod-egg", "empty-trigger"] {
         assert!(
-            !rows
-                .iter()
-                .filter_map(|m| m.activity())
-                .any(|m| m == &spoil(name)),
+            !rows.iter().map(|m| &m.activity).any(|m| m == &spoil(name)),
             "trigger on {name} was lost"
         );
     }
     assert!(
         rows.iter()
-            .filter_map(|m| m.activity())
+            .map(|m| &m.activity)
             .any(|m| m == &spoil("fade"))
     );
     // The historical manual converter only models material consumption.

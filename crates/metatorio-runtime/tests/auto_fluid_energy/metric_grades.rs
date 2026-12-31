@@ -125,7 +125,7 @@ fn a_saved_intermediate_output_minimum_survives_planning_and_replay() {
         );
         for s in [factory_scope(&rt), universe_scope(&rt)] {
             for stage in &expected {
-                assert!(s.rows().any(|m| m.local() == Some(stage.components())));
+                assert!(s.rows().any(|m| m.content == stage.components()));
             }
         }
     }
@@ -136,10 +136,7 @@ fn both_price_books_use_only_the_measured_sites_local_outlets() {
     let mut rt = install(&fixture(), project(115));
     let cs = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     for stage in [step(15, 115), step(115, 200), step(15, 200)] {
-        assert_eq!(
-            cs.iter().filter(|m| m.activity() == Some(&stage)).count(),
-            1
-        );
+        assert_eq!(cs.iter().filter(|m| m.activity == stage).count(), 1);
     }
     expect_unit_cost(
         rt.auto_plan(P, F).unwrap().into_result().status,

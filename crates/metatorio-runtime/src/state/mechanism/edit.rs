@@ -7,7 +7,6 @@ use crate::state::*;
 pub(in crate::state) fn apply(
     world: &mut World,
     entity: Entity,
-    owner: Entity,
     id: MechanicId,
     action: MechanicAction,
     store: Option<&PrototypeStore>,
@@ -15,7 +14,6 @@ pub(in crate::state) fn apply(
     Production {
         world,
         entity,
-        owner,
         id,
         store,
     }
@@ -25,15 +23,49 @@ pub(in crate::state) fn apply(
 struct Production<'a> {
     world: &'a mut World,
     entity: Entity,
-    owner: Entity,
     id: MechanicId,
     store: Option<&'a PrototypeStore>,
 }
 
 impl Production<'_> {
-    fn local(&self) -> Result<MechanicComponents<'_>, RuntimeError> {
-        super::query(self.world, self.entity)
-            .ok_or(RuntimeError::InvalidOperation("轨道货运不支持普通机制编辑"))
+    fn components(&self) -> MechanicComponents<'_> {
+        super::query(self.world, self.entity).expect("installed production roles")
+    }
+
+    fn select_process(&mut self, key: metatorio_core::ProcessKey) -> Result<bool, RuntimeError> {
+        let old = self.components();
+        if old.process.is_none() {
+            return Err(RuntimeError::InvalidOperation("该机制没有生产方式组件"));
+        }
+        let store = self
+            .store
+            .ok_or(RuntimeError::InvalidOperation("选择生产方式需要游戏数据"))?;
+        let mode = key.get(store).map_err(RuntimeError::InvalidValue)?;
+        let route = mode.route();
+        // Install the slots before applying the rest of a multi-field edit.
+        // A missing item is only a temporary draft and cannot be committed.
+        let item = route.map(|_| old.item.cloned().unwrap_or_default());
+        let peer = route.map(|spec| {
+            spec.fixed
+                .as_ref()
+                .map(|pair| &pair.peer)
+                .or_else(|| old.peer.filter(|site| site.is_space()))
+                .cloned()
+                .unwrap_or_else(Location::space)
+        });
+        let next = MechanicComponents {
+            kind: MechanicKind::Process,
+            process: Some(&key),
+            machine: mode.machine(),
+            item: item.as_ref(),
+            peer: peer.as_ref(),
+            ..Default::default()
+        };
+        if old == next {
+            return Ok(false);
+        }
+        super::write_components(self.world, self.entity, next);
+        Ok(true)
     }
 
     fn set<T: Clone + Send + Sync + PartialEq + 'static>(
@@ -52,7 +84,7 @@ impl Production<'_> {
     }
 
     fn set_fuel(&mut self, fuel: Option<Fuel>) -> Result<bool, RuntimeError> {
-        let before = self.local()?;
+        let before = self.components();
         if let (Some(store), Some(value)) = (self.store, fuel.as_ref()) {
             crate::validate::fuel_choice(store, self.id, before, value)?;
         }
@@ -63,14 +95,14 @@ impl Production<'_> {
     }
 
     fn temperature(&mut self, edit: TemperatureEdit) -> Result<bool, RuntimeError> {
-        let fields = self.local()?.temperature_fields(self.store);
+        let fields = self.components().temperature_fields(self.store);
         match edit {
             TemperatureEdit::Input(t) => {
                 fields
                     .input
                     .ok_or(RuntimeError::InvalidOperation("该机制不支持输入温度"))?;
                 if let Some(store) = self.store {
-                    let row = self.local()?;
+                    let row = self.components();
                     if row.kind.conversion().is_some()
                         && let Some(fluid) = row.fluid
                     {
@@ -92,7 +124,7 @@ impl Production<'_> {
                 if *value == t {
                     return Ok(false);
                 }
-                let Some(Some(Fuel::Fluid { fluid, .. })) = self.local()?.fuel else {
+                let Some(Some(Fuel::Fluid { fluid, .. })) = self.components().fuel else {
                     unreachable!("checked fluid fuel")
                 };
                 self.set_fuel(Some(Fuel::Fluid {
@@ -111,7 +143,7 @@ impl Production<'_> {
     }
 
     fn modules(&mut self, action: ModuleAction) -> Result<bool, RuntimeError> {
-        let (site, config) = ModuleSite::of(self.local()?)?;
+        let (site, config) = ModuleSite::of(self.components())?;
         let mut proposed = config.clone();
         if !apply_module_action(&mut proposed, action, self.store, site)? {
             return Ok(false);
@@ -122,7 +154,7 @@ impl Production<'_> {
     }
 
     fn machine(&mut self, machine: IdWithQuality) -> Result<bool, RuntimeError> {
-        let row = self.local()?;
+        let row = self.components();
         if row.process.is_some() {
             return Err(RuntimeError::InvalidOperation("请通过选择生产方式更换设备"));
         }
@@ -176,7 +208,7 @@ impl Production<'_> {
     }
 
     fn fluid(&mut self, fluid: String) -> Result<bool, RuntimeError> {
-        let row = self.local()?;
+        let row = self.components();
         if let Some(store) = self.store {
             crate::validate::check_inlet(store, self.id, row, &fluid)?;
             if !row.accepts_working_fluid(store, &fluid) {
@@ -198,20 +230,17 @@ impl Production<'_> {
     }
 
     fn apply(mut self, action: MechanicAction) -> Result<bool, RuntimeError> {
-        if let Some(store) = self.store
-            && let Some(row) = super::query(self.world, self.entity)
-        {
-            crate::validate::validate_mechanic_site(store, row, &action)?;
+        if let Some(store) = self.store {
+            crate::validate::validate_mechanic_site(store, self.components(), &action)?;
         }
         match action {
             MechanicAction::Inherit(role @ crate::PrototypeRole::Fluid) => {
                 let store = self
                     .store
                     .ok_or(RuntimeError::InvalidOperation("恢复继承需要游戏数据"))?;
-                role.inherited_name(store, self.local()?)
-                    .ok_or(RuntimeError::InvalidOperation(
-                        "这个字段没有可继承的有效原型",
-                    ))?;
+                role.inherited_name(store, self.components()).ok_or(
+                    RuntimeError::InvalidOperation("这个字段没有可继承的有效原型"),
+                )?;
                 // Empty is the stored representation of an unbound working
                 // fluid. An explicit selection of the same name stays pinned.
                 self.set(Fluid(String::new()))
@@ -220,33 +249,13 @@ impl Production<'_> {
             MechanicAction::SetTemperature(edit) => self.temperature(edit),
             MechanicAction::Select(SelectionEdit::Machine(machine)) => self.machine(machine),
             MechanicAction::Select(SelectionEdit::Recipe(recipe)) => self.set(Recipe(recipe)),
-            MechanicAction::Select(SelectionEdit::Process(key)) => {
-                let store = self
-                    .store
-                    .ok_or(RuntimeError::InvalidOperation("选择生产方式需要游戏数据"))?;
-                let mode = super::installation(
-                    store,
-                    self.world,
-                    self.owner,
-                    Some(&key),
-                    self.world.get::<Location>(self.entity),
-                )?
-                .expect("installed process");
-                let machine = mode.machine().clone();
-                let changed = self.set(Process(key))?;
-                Ok(self.set(Machine(machine))? || changed)
-            }
+            MechanicAction::Select(SelectionEdit::Process(key)) => self.select_process(key),
             MechanicAction::Select(SelectionEdit::Resource(resource)) => {
                 self.set(Resource(resource))
             }
             MechanicAction::SetFuel(fuel) => self.set_fuel(fuel),
             MechanicAction::Module(action) => self.modules(action),
-            MechanicAction::Select(SelectionEdit::Item(item)) => {
-                if self.world.get::<Transport>(self.entity).is_some() {
-                    crate::validate::cargo_item(&item)?;
-                }
-                self.set(Item(item))
-            }
+            MechanicAction::Select(SelectionEdit::Item(item)) => self.set(Item(item)),
             MechanicAction::Select(SelectionEdit::Fluid(fluid)) => self.fluid(fluid),
             MechanicAction::Select(SelectionEdit::Tile(tile)) => self.set(Tile(tile)),
             MechanicAction::Select(SelectionEdit::Accumulator(value)) => {
@@ -254,19 +263,7 @@ impl Production<'_> {
             }
             MechanicAction::SetNeighbours(value) => self.set(Neighbours(value)),
             MechanicAction::SetLaunch(choice) => self.set(Launch(choice)),
-            MechanicAction::SetPlatform(platform) => {
-                let ground = self
-                    .world
-                    .get::<metatorio_core::Location>(self.entity)
-                    .ok_or(RuntimeError::InvalidOperation("只有轨道货运可以指定平台"))?;
-                metatorio_core::OrbitalLink {
-                    ground,
-                    platform: &platform,
-                }
-                .check()
-                .map_err(RuntimeError::InvalidValue)?;
-                self.set(CargoPlatform(platform))
-            }
+            MechanicAction::SetPeer(peer) => self.set(Peer(peer)),
         }
     }
 }

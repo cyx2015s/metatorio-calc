@@ -1,9 +1,6 @@
 //! Inspect enabled configurations with the exact checks used when building
 //! the LP. A failed solve is never by itself a reason to disable a row.
-use super::{
-    Outcome, RuntimeState,
-    read::{ReadContent, ReadSnapshot},
-};
+use super::{Outcome, RuntimeState, read::ReadSnapshot};
 use crate::FactoryId;
 use crate::{Diagnostic, DispatchResult, EditGuard, MechanicId, ProjectId, Runtime, RuntimeError};
 use metatorio_core::Location;
@@ -86,6 +83,7 @@ fn inspect(
             project,
             factory: target,
         })?;
+    let default = scope.factory_environment().default_location();
     let mut issues = Vec::new();
     for i in 0..scope.len() {
         let id = scope.row_id(i).unwrap();
@@ -94,8 +92,15 @@ fn inspect(
         }
         let row = scope.row(i);
         if row.enabled
-            && let ReadContent::Local(roles) = row.content
-            && let Err(error) = crate::validate::configured_components(store, id, roles)
+            && let Err(error) = crate::validate::configured_components(store, id, row.content)
+                .and_then(|()| {
+                    metatorio_core::expand::validate_instance(
+                        store,
+                        row.content,
+                        row.location.or(default.as_ref()),
+                    )
+                    .map_err(RuntimeError::InvalidValue)
+                })
         {
             issues.push(MachineIssue {
                 mechanic: id,

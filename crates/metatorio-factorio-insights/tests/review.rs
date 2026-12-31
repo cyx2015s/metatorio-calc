@@ -12,12 +12,12 @@ use std::sync::Arc;
 
 #[path = "../../../tests/support/purchases.rs"]
 mod purchases;
-const LOCAL: &str = r#"{"project":1,"scope":{"factory":2}}"#;
-const ORBIT: &str = r#"{"project":1,"scope":{"universe":5}}"#;
+const LOCAL: &str = r#"{"project":1,"scope":2}"#;
+const ORBIT: &str = r#"{"project":1,"scope":5}"#;
 const F: &str = "project/1/factory/2/row/3";
 const OFF: &str = "project/1/factory/2/row/4";
-const U: &str = "project/1/universe/5/row/6";
-const U2: &str = "project/1/universe/5/row/7";
+const U: &str = "project/1/factory/5/row/6";
+const U2: &str = "project/1/factory/5/row/7";
 const OTHER: &str = "project/8/factory/9/row/10";
 
 fn fixture() -> Value {
@@ -120,10 +120,17 @@ fn a_note_and_one_link_survive_an_unaware_writer_in_both_directions() {
             file,
             serde_json::from_str::<Value>(&saved.document).unwrap()
         );
-        assert_eq!(
-            file["schema_version"],
-            json!({"game":"factorio","requires":["extension-records","ordered-scopes"]})
-        );
+        // The unaware writer must carry both the review and the migrated
+        // selections. Additional requirements depend on the actual rows.
+        let requires = file["schema_version"]["requires"].as_array().unwrap();
+        for capability in [
+            "extension-records",
+            "ordered-scopes",
+            "unified-factories",
+            "parameterized-processes",
+        ] {
+            assert!(requires.iter().any(|key| key == capability));
+        }
         assert_eq!(
             file["projects"][0]["row_annotations"][0]["key"],
             "review.status@1"
@@ -290,7 +297,7 @@ fn the_selected_provider_controls_direct_writes_as_well_as_choices() {
         "cargo",
         "货运",
         "只复核运输",
-        Arc::new(|r| r.local().is_none().then(|| "货运".into())),
+        Arc::new(|r| r.content.peer.is_some().then(|| "货运".into())),
     ));
     let mut games = app.try_finish(Games::assemble).unwrap();
     games
@@ -344,7 +351,7 @@ fn no_partial_or_ambiguous_change_can_erase_a_saved_note() {
         json!({"row":U,"status":"reviewed"}),
         json!({"row":"project/1/universe/2/row/3","status":"pending"}),
         json!({"row":"project/1/factory/2/row/03","status":"pending"}),
-        json!({"row":F,"status":"pending","related":"project/1/universe/+5/row/6"}),
+        json!({"row":F,"status":"pending","related":"project/1/factory/+5/row/6"}),
         json!({"row":3,"status":"clear"}),
         json!({"row":F,"note":"B"}),
     ] {

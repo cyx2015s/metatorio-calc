@@ -203,10 +203,11 @@ fn direct_and_expression_supply_reach_rated_and_part_load_boilers_in_both_planne
             for scope in [F, U] {
                 let rows = rt.state().read_scope(P, scope).unwrap();
                 assert!(rows.rows().any(|r| {
-                    r.local().is_some_and(|m| {
+                    {
+                        let m = r.content;
                         m.kind == MechanicKind::Boiler
                             && *m.heat.unwrap() == (duty < 560.).then_some(t)
-                    })
+                    }
                 }));
             }
         }

@@ -19,8 +19,8 @@ export function processLabel({ provider, revision, id }: Key) {
   return provider + "/" + id + "@" + revision;
 }
 
-export function matchesProcess(option: ProcessOption, machine?: IdWithQuality) {
-  return option.machine.id === machine?.id && option.machine.quality === machine.quality;
+export function matchesProcess(option: ProcessOption, machine?: IdWithQuality | null) {
+  return option.machine?.id === machine?.id && option.machine?.quality === machine?.quality;
 }
 
 /** Search the same identifiers before and after committing a mode.
@@ -32,7 +32,7 @@ export function addProcessTerms(parts: string[], option: ProcessOption, localize
   for (const { id, quality } of option.items ?? []) {
     parts.push(id, localize("item", id));
     // Both callers already index the device's own quality.
-    if (quality !== option.machine.quality) parts.push(quality, localize("quality", quality));
+    if (quality !== option.machine?.quality) parts.push(quality, localize("quality", quality));
   }
   for (const fluid of option.fluids ?? []) parts.push(fluid, localize("fluid", fluid));
   for (const pollutant of option.pollutants ?? []) parts.push(pollutant, localize("airborne-pollutant", pollutant));
@@ -56,8 +56,7 @@ export function indexProcesses(options: readonly Option[], localize: Localize) {
   const groups = new Map<string, ProcessOption[]>();
   for (const option of result.values()) {
     if (counts.get(option.caption) === 1) continue;
-    const { id, quality } = option.machine;
-    const label = JSON.stringify([option.caption, localize("entity", id), localize("quality", quality)]);
+    const label = JSON.stringify(option.machine ? [option.caption, localize("entity", option.machine.id), localize("quality", option.machine.quality)] : [option.caption]);
     const group = groups.get(label);
     if (group) group.push(option);
     else groups.set(label, [option]);

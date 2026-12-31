@@ -25,9 +25,9 @@
     const entry = machines.get(id);
     if (!entry) return "#" + id;
     const m = entry.mechanic;
-    const address = mechanicPlace(m, entry.location ?? factory?.default_location, name);
+    const address = mechanicPlace(m, entry.location ?? factory?.default_location, name, runtime.processes);
     const r = mechanicPrimary(m, runtime.processes);
-    return ["#" + id, address, qualityName(r.prototypeKind, { id: r.name, quality: r.quality }, name),
+    return ["#" + id, address, r.name && qualityName(r.prototypeKind, { id: r.name, quality: r.quality }, name),
       r.mode || (m.machine && qualityName("machine", m.machine, name))].filter(Boolean).join(" · ");
   }
 

@@ -355,9 +355,7 @@ impl Enumeration {
     }
 
     pub fn restore_located(&self, id: MechanicId, row: &mut crate::analysis::PlanColumn) {
-        if let crate::analysis::PlanColumn::Local { activity, .. } = row {
-            self.restore(id, activity);
-        }
+        self.restore(id, &mut row.activity);
     }
 
     pub fn compact(&self) -> bool {

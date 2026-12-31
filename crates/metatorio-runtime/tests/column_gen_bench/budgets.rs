@@ -117,7 +117,7 @@ fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
                     let factory = bench_factory(&rt);
                     assert_eq!(factory.len(), 2);
                     assert!(factory.rows().any(|e| {
-                        let refs = e.local().unwrap();
+                        let refs = e.content;
                         refs.machine == Some(&id("side"))
                             && refs.modules.unwrap().modules == [id("slow")]
                     }));
@@ -346,7 +346,7 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
         let planned = entries.clone();
         entries
             .iter_mut()
-            .find(|e| e.mechanic.local().unwrap().references().machine == Some(&id("side")))
+            .find(|e| e.mechanic.components().references().machine == Some(&id("side")))
             .unwrap()
             .enabled = false;
         for mode in [PlanMode::Physical, PlanMode::Optimized] {

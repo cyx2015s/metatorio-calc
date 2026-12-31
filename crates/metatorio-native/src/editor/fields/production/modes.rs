@@ -36,11 +36,11 @@ pub(in crate::editor) enum ModeTarget<'a> {
     New {
         location: Option<&'a Location>,
         confirm: &'static str,
+        replacing: bool,
     },
 }
 
 fn caption(mode: &FrozenProcess) -> String {
-    let machine = mode.machine();
     let mut text = mode.caption();
     if let Some(tile) = mode.required_tile() {
         text.push_str(" · ");
@@ -49,7 +49,10 @@ fn caption(mode: &FrozenProcess) -> String {
     if let Some(at) = mode.required_site() {
         text.push_str(&format!(" · 限定地点 {at}"));
     }
-    format!("{text} · {} · {}", machine.id, machine.quality)
+    if let Some(machine) = mode.machine() {
+        text.push_str(&format!(" · {} · {}", machine.id, machine.quality));
+    }
+    text
 }
 
 fn details(ui: &mut Ui, key: &ProcessKey, mode: &FrozenProcess) {
@@ -174,9 +177,12 @@ impl Modes {
     ) -> Option<Edit> {
         let (location, current) = match target {
             ModeTarget::Edit(row) => {
-                let m = row.local()?;
+                let m = row.content;
                 let key = m.process?;
-                if let Err(error) = key.check(store, m.machine?) {
+                let home = rows.factory_environment().default_location();
+                if let Err(error) = key.get(store).and_then(|mode| {
+                    mode.check_instance(row.location.or(home.as_ref()), m.machine, m.item, m.peer)
+                }) {
                     ui.colored_label(WARN, error);
                 }
                 (row.location, Some(key))
@@ -209,29 +215,63 @@ impl Modes {
             let mode = key.get(store).ok()?;
             ui.strong(caption(mode));
             details(ui, key, mode);
-            let revision = rows.inputs_version().max(rows.planning_version());
-            if self
-                .site
-                .as_ref()
-                .is_some_and(|i| i.location.as_ref() != location || i.revision != revision)
-            {
-                self.site = None;
-            }
-            let current_site = self.site.get_or_insert_with(|| Inspection {
-                location: location.cloned(),
-                revision,
-                site: rows.process_site(store, mode, location).and_then(|site| {
-                    let home = rows.factory_environment().default_location();
-                    let rated = mode.rated_at(location.or(home.as_ref()))?;
-                    Ok((site, rated))
-                }),
-            });
-            operating_point(ui, &current_site.site);
-            let valid = current_site.site.is_ok();
+            let valid = if let Some(route) = mode.route() {
+                let home = rows.factory_environment().default_location();
+                let host = location.or(home.as_ref());
+                if let Some(pair) = &route.fixed {
+                    ui.label(format!("固定地点 · {}  对端 · {}", pair.host, pair.peer));
+                }
+                if let ModeTarget::Edit(row) = target
+                    && row.content.item.is_none()
+                {
+                    ui.weak("请通过更换整行同时选择物品。");
+                    false
+                } else if matches!(
+                    target,
+                    ModeTarget::New {
+                        replacing: false,
+                        ..
+                    }
+                ) && route.fixed.is_some()
+                {
+                    true
+                } else if let Err(error) = mode.check_site(host).and_then(|_| {
+                    if route.fixed.is_some() {
+                        return Ok(());
+                    }
+                    // A named platform can be chosen after staging.
+                    route.check_pair(host.ok_or("请先选择安装地点")?, Location::shared_space())
+                }) {
+                    ui.colored_label(WARN, error);
+                    false
+                } else {
+                    true
+                }
+            } else {
+                let revision = rows.inputs_version().max(rows.planning_version());
+                if self
+                    .site
+                    .as_ref()
+                    .is_some_and(|i| i.location.as_ref() != location || i.revision != revision)
+                {
+                    self.site = None;
+                }
+                let current_site = self.site.get_or_insert_with(|| Inspection {
+                    location: location.cloned(),
+                    revision,
+                    site: rows.process_site(store, mode, location).and_then(|site| {
+                        let home = rows.factory_environment().default_location();
+                        let rated = mode.rated_at(location.or(home.as_ref()))?;
+                        Ok((site, rated))
+                    }),
+                });
+                operating_point(ui, &current_site.site);
+                current_site.site.is_ok()
+            };
             let select = || Edit::Select(SelectionEdit::Process(key.clone()));
             match target {
                 ModeTarget::Edit(row) => {
-                    let changed = current != Some(key) || mode.machine() != row.local()?.machine?;
+                    let changed = current != Some(key) || mode.machine() != row.content.machine;
                     if let Some(edit) =
                         self.trial
                             .apply(ui, store, rows, row, valid && changed, select)
@@ -240,6 +280,11 @@ impl Modes {
                     }
                 }
                 ModeTarget::New { confirm, .. } => {
+                    let confirm = if mode.route().is_some() {
+                        "选择运送物品"
+                    } else {
+                        confirm
+                    };
                     if ui.add_enabled(valid, egui::Button::new(confirm)).clicked() {
                         return Some(select());
                     }

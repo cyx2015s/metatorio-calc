@@ -126,6 +126,9 @@ pub struct SolvedActivity<'a, D = PlanColumn, K = Resource> {
 
 impl SolvedActivity<'_> {
     pub fn machines(&self) -> Option<f64> {
-        self.definition.local()?.machine.map(|_| self.row.amount)
+        self.definition
+            .components()
+            .machine
+            .map(|_| self.row.amount)
     }
 }

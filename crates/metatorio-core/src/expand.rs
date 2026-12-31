@@ -17,6 +17,10 @@ use crate::prim_var::{ExpandedVariable, Expansion, Flow};
 use crate::quality::calc_quality_distribution;
 use crate::temp_flow::{ActivityFlow, Balance, FlowSink};
 pub use crate::temp_flow::{PhysicalFlows, PreviewFlows};
+mod items;
+pub use items::{
+    HandlingPrices, ItemProperties, Movement, Terminal, quality_multiplier, validate_instance,
+};
 mod ports;
 use crate::{NORMAL_QUALITY, Temperature};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore, SciencePack};
@@ -28,7 +32,8 @@ use metatorio_data::{
     RocketSiloComponent, SolarPanelComponent, TileComponent,
 };
 pub use ports::{
-    AddressedFlows, AddressedPreview, expand_at, installation, physical_at, post, preview_at,
+    AddressedFlows, AddressedPreview, expand_at, fixed_terms_at, installation, physical_at, post,
+    preview_at, priced_at,
 };
 
 /// Batch expansion of frozen rows. No serialization or World lookup.
@@ -92,8 +97,18 @@ impl<A> Output<A> {
 
 impl Operation for operands::Process<'_> {
     fn expand<A: ActivityFlow>(self, ctx: &Context) -> Option<Output<A>> {
-        let operation = self.process.resolve(ctx.prototype, self.machine).ok()?;
+        let operation = self.process.get(ctx.prototype).ok()?;
+        // The parameter, if any, is applied to the same fixed loads by
+        // Bindings after placement. Scalar callers reject it at entry.
+        if self.machine != operation.machine()
+            || (operation.route().is_none() && (self.item.is_some() || self.peer.is_some()))
+        {
+            return None;
+        }
         Some(Output::new(A::process(operation)))
+    }
+    fn handling_area(self, store: &PrototypeStore) -> f64 {
+        self.process.get(store).map_or(0., |m| m.base_cost())
     }
 }
 
@@ -232,7 +247,13 @@ fn unit_cost(store: &PrototypeStore, fields: &MechanicComponents<'_>, cells: f64
     if let Some(cost) = equipment_load(store, fields, cells, |name| {
         equipment_area_cost(store.entity(name).and_then(|record| record.component()))
     }) {
-        return cost;
+        // A fixed operating charge and the installed footprint can
+        // coexist. Other equipment keeps its native area calculation.
+        return if fields.process.is_some() {
+            cost + fields.handling_area(store)
+        } else {
+            cost
+        };
     }
     fields.handling_area(store)
 }

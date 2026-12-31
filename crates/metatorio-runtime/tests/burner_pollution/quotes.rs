@@ -40,14 +40,10 @@ fn incumbents(cheap_wood: bool, dirty: bool) -> FactoryDocument {
     }
     let mut incumbent = f.mechanics[0].clone();
     incumbent.id = MechanicId(997);
-    assert_eq!(
-        incumbent.mechanic.local().unwrap().kind,
-        MechanicKind::Recipe
-    );
+    assert_eq!(incumbent.mechanic.components().kind, MechanicKind::Recipe);
     *incumbent
         .mechanic
-        .activity_mut()
-        .unwrap()
+        .activity
         .components_mut()
         .machine
         .unwrap() = if cheap_wood || dirty {
@@ -56,23 +52,17 @@ fn incumbents(cheap_wood: bool, dirty: bool) -> FactoryDocument {
         "ordinary"
     }
     .into();
-    *incumbent
-        .mechanic
-        .activity_mut()
-        .unwrap()
-        .fuel_mut()
-        .unwrap() = Some(Fuel::Item {
+    *incumbent.mechanic.activity.fuel_mut().unwrap() = Some(Fuel::Item {
         item: if cheap_wood { "wood" } else { CARBON }.into(),
     });
     f.mechanics.push(incumbent);
     assert_eq!(
-        f.mechanics[0].mechanic.local().unwrap().kind,
+        f.mechanics[0].mechanic.components().kind,
         MechanicKind::Recipe
     );
     *f.mechanics[0]
         .mechanic
-        .activity_mut()
-        .unwrap()
+        .activity
         .components_mut()
         .machine
         .unwrap() = "slow".into();
@@ -147,17 +137,8 @@ fn additional_burner_prices_actual_suppliers_even_before_the_first_sensitive_loa
 
         let mut proposal = f.mechanics[0].clone();
         proposal.id = MechanicId(341);
-        assert_eq!(
-            proposal.mechanic.local().unwrap().kind,
-            MechanicKind::Recipe
-        );
-        *proposal
-            .mechanic
-            .activity_mut()
-            .unwrap()
-            .components_mut()
-            .machine
-            .unwrap() = MACHINE.into();
+        assert_eq!(proposal.mechanic.components().kind, MechanicKind::Recipe);
+        *proposal.mechanic.activity.components_mut().machine.unwrap() = MACHINE.into();
         f.mechanics.push(proposal);
         let rt = run(f);
         let result = rt.solve(P, FACTORY).unwrap();
@@ -261,10 +242,7 @@ fn marginal_fuel_routes_cannot_cross_planets() {
             u.mechanics.push(ProductionEntry {
                 id: MechanicId(off + r.id.0),
                 enabled: true,
-                mechanic: PlanColumn::placed(
-                    r.mechanic.activity().unwrap().clone(),
-                    Some(location.clone()),
-                ),
+                mechanic: PlanColumn::placed(r.mechanic.activity.clone(), Some(location.clone())),
             });
         }
         u.budgets.push(cap(
@@ -364,8 +342,8 @@ fn sensitive_load_already_activates_grade() {
         // activates the private grade, already priced by the base LP.
         let mut shade = f.mechanics[2].clone();
         shade.id = MechanicId(9042);
-        assert_eq!(shade.mechanic.local().unwrap().kind, MechanicKind::Recipe);
-        *shade.mechanic.activity_mut().unwrap().fuel_mut().unwrap() = None;
+        assert_eq!(shade.mechanic.components().kind, MechanicKind::Recipe);
+        *shade.mechanic.activity.fuel_mut().unwrap() = None;
         f.mechanics.push(shade);
         let rt = runtime(PrototypeStore::load(&data(m)).unwrap(), vec![f]);
         let report = offers(&rt, FACTORY);

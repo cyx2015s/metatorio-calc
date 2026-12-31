@@ -1,15 +1,19 @@
 //! Verify row identity across a real, settled two-site cargo plan.
 #![cfg(feature = "highs")]
 
-use metatorio_core::{IdWithQuality, Location, Transport};
+#[path = "support/route.rs"]
+mod route;
+use metatorio_core::{
+    IdWithQuality, Location,
+    process::{orbital_drop, orbital_export},
+};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::FactoryId;
 use metatorio_runtime::{
-    AppMessage, MechanicAction, MechanicId, MechanicListAction, NewMechanic, ProjectId, Runtime,
-    ScopeAction, SelectionEdit, SolveStatus,
-    analysis::PlanColumn,
+    AppMessage, MechanicAction, MechanicId, MechanicKind, MechanicListAction, NewMechanic,
+    ProjectId, Runtime, ScopeAction, SelectionEdit, SolveStatus,
     document::AppDocument,
-    state::{DisplayAnnotation, RowAnnotation, SessionComponent, read::ReadContent},
+    state::{DisplayAnnotation, RowAnnotation, SessionComponent},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -125,7 +129,10 @@ fn exact_cargo_replacement_keeps_order_ids_and_both_kinds_of_metadata() {
 }
 
 fn add_drop(location: Location, item: IdWithQuality) -> AppMessage {
-    let delivery = NewMechanic::new(Transport::OrbitalDrop)
+    let delivery = NewMechanic::new(MechanicKind::Process)
+        .with(MechanicAction::Select(SelectionEdit::Process(
+            orbital_drop(),
+        )))
         .with(MechanicAction::Select(SelectionEdit::Item(item)));
     AppMessage::edit(P, U, delivery.at(Some(location)))
 }
@@ -137,7 +144,10 @@ fn an_active_reverse_route_cannot_steal_a_disabled_delivery_or_its_notes() {
     let ore = IdWithQuality::new("ore", "rare");
     // Reservations prefer active twins. Neither an active export of the
     // exact item nor an active drop of a different grade is a twin of #7.
-    let reverse = NewMechanic::new(Transport::RocketExport)
+    let reverse = NewMechanic::new(MechanicKind::Process)
+        .with(MechanicAction::Select(SelectionEdit::Process(
+            orbital_export(),
+        )))
         .with(MechanicAction::Select(SelectionEdit::Item(ore.clone())));
     let reverse_id = runtime
         .dispatch(AppMessage::edit(P, U, reverse.at(Some(planet.clone()))))
@@ -192,8 +202,9 @@ fn an_active_reverse_route_cannot_steal_a_disabled_delivery_or_its_notes() {
         assert_eq!(rows.row_entity(i), Some(delivery));
         assert!(rows.row(i).enabled);
         assert_eq!(rows.row(i).location, Some(&planet));
-        assert!(matches!(rows.row(i).content,
-            ReadContent::Cargo(Transport::OrbitalDrop, item,_) if item == &ore));
+        assert_eq!(rows.row(i).content.process, Some(&orbital_drop()));
+        assert_eq!(rows.row(i).content.item, Some(&ore));
+        assert_eq!(rows.row(i).content.peer, Some(&Location::space()));
         assert_eq!(
             view.row_annotation::<Destination>(delivery)
                 .unwrap()
@@ -234,18 +245,15 @@ fn an_active_reverse_route_cannot_steal_a_disabled_delivery_or_its_notes() {
 fn a_fresh_plan_snapshot_cannot_insert_a_delivery_to_space() {
     let mut runtime = freight();
     let before = runtime.state().read_snapshot();
-    let delivery = Transport::OrbitalDrop.at(&Location::space(), IdWithQuality::new("ore", "rare"));
+    let ore = IdWithQuality::new("ore", "rare");
     assert!(
         runtime
-            .dispatch(add_drop(delivery.location.clone(), delivery.item.clone()))
+            .dispatch(add_drop(Location::space(), ore.clone()))
             .is_err()
     );
     let input = runtime.analysis_snapshot(P, SCOPE).unwrap();
-    assert!(
-        input
-            .publish(&mut runtime, &[PlanColumn::Cargo(delivery)])
-            .is_err()
-    );
+    let delivery = route::shipment(orbital_drop(), Location::space(), ore);
+    assert!(input.publish(&mut runtime, &[delivery]).is_err());
     assert!(before.is_current(runtime.state()));
     assert_eq!(
         before.export_document(),

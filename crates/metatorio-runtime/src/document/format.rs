@@ -2,12 +2,12 @@
 //! `schema_version`. Writing the contract at the same key makes that reader
 //! reject a new document even if it ignores all other unknown fields.
 mod legacy;
-pub(super) mod production;
+mod production;
 use super::{
     AppDocument, BTreeMap, DualVar, FactoryId, PlanningPreferences, ProjectDocument, ProjectId,
     ProjectSettings, default_project_name, fields,
 };
-use crate::analysis::{Indicator, Measure, PlanColumn};
+use crate::analysis::{Indicator, Measure};
 use metatorio_games::{FileContract, FileFeatures};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
@@ -129,7 +129,7 @@ impl IncomingProject {
         self,
         ordered: bool,
         unified: bool,
-    ) -> Result<(ProjectDocument, legacy::ArchivedIds), E> {
+    ) -> Result<(ProjectDocument, legacy::ArchivedIds, usize), E> {
         if ordered && (self.factories.is_some() || self.universes.is_some()) {
             return Err(E::custom(
                 "同一工程文件不能混用 scopes 和 factories、universes",
@@ -148,6 +148,7 @@ impl IncomingProject {
                 )
                 .collect()
         });
+        let shipments = tables.iter().map(|t| t.shipments).sum();
         let (scopes, row_annotations, remapped) =
             legacy::collect(tables, self.row_annotations, unified)?;
         Ok((
@@ -162,6 +163,7 @@ impl IncomingProject {
                 inspection_settings: self.inspection_settings,
             },
             remapped,
+            shipments,
         ))
     }
 }
@@ -171,17 +173,10 @@ impl<'de> Deserialize<'de> for ProjectDocument {
         let project = IncomingProject::deserialize(de)?;
         let ordered = project.scopes.is_some();
         let unified = project.unified();
-        project.finish(ordered, unified).map(|(project, _)| project)
+        project
+            .finish(ordered, unified)
+            .map(|(project, ..)| project)
     }
-}
-
-fn local_rows(p: &ProjectDocument) -> impl Iterator<Item = &metatorio_core::LocalActivity> {
-    p.factories().flat_map(|f| {
-        f.mechanics.iter().filter_map(|r| match &r.mechanic {
-            PlanColumn::Local { activity, .. } => Some(activity),
-            PlanColumn::Cargo(_) => None,
-        })
-    })
 }
 
 impl ProjectDocument {
@@ -344,17 +339,38 @@ pub(super) fn milestone_address<'de, D: Deserializer<'de>>(
 const PROTOTYPE_MILESTONES: &str = "prototype-milestones";
 const FUEL_SETS: &str = "fuel-category-sets";
 
-fn features(projects: &[ProjectDocument], ordered: bool, origin: &FileOrigin) -> FileFeatures {
-    let mut launch = false;
-    let mut process = false;
-    for row in projects.iter().flat_map(local_rows) {
-        let c = row.components();
-        launch |= c.launch.is_some();
-        process |= c.process.is_some();
-        if launch && process {
-            break;
-        }
-    }
+fn parameters(row: &crate::document::ProductionEntry) -> bool {
+    let fields = row.mechanic.components();
+    fields.process.is_some()
+        && (fields.machine.is_none() || fields.item.is_some() || fields.peer.is_some())
+}
+
+fn activities(
+    projects: &[ProjectDocument],
+) -> impl Iterator<Item = &crate::document::ProductionEntry> {
+    projects
+        .iter()
+        .flat_map(|p| &p.scopes)
+        .flat_map(|t| &t.mechanics)
+}
+
+fn features(
+    projects: &[ProjectDocument],
+    ordered: bool,
+    origin: &FileOrigin,
+    shipments: usize,
+) -> FileFeatures {
+    // Exclude only shipments identified by a historical wire shape. A
+    // modern activity with the same built-in key still needs both flags.
+    let launch = activities(projects).any(|r| r.mechanic.components().launch.is_some());
+    let process = activities(projects)
+        .filter(|r| r.mechanic.components().process.is_some())
+        .nth(shipments)
+        .is_some();
+    let parameterized = activities(projects)
+        .filter(|r| parameters(r))
+        .nth(shipments)
+        .is_some();
     FileFeatures::new(crate::factorio::ID)
         .uses(
             "scoped-settings",
@@ -374,6 +390,7 @@ fn features(projects: &[ProjectDocument], ordered: bool, origin: &FileOrigin) ->
         )
         .uses("launch-selection", launch)
         .uses("process-keys", process)
+        .uses("parameterized-processes", parameterized)
         .uses(
             PROTOTYPE_MILESTONES,
             !origin.legacy_milestones && projects.iter().any(ProjectDocument::prototype_milestones),
@@ -423,11 +440,13 @@ impl<'de> Deserialize<'de> for AppDocument {
                     .all(|p| p.scopes.as_ref().is_none_or(Vec::is_empty))
                 && matches!(&schema_version,Header::Declared(h) if h.requires.iter().any(|v| v=="unified-factories")));
         let mut remapped = BTreeMap::new();
+        let mut shipments = 0;
         let projects = projects
             .into_iter()
             .enumerate()
             .map(|(i, p)| {
-                let (project, changed) = p.finish::<D::Error>(ordered, unified)?;
+                let (project, changed, old) = p.finish::<D::Error>(ordered, unified)?;
+                shipments += old;
                 if !changed.is_empty() {
                     remapped.insert(i, changed);
                 }
@@ -438,6 +457,15 @@ impl<'de> Deserialize<'de> for AppDocument {
             Header::Released(n) => {
                 if ordered {
                     return Err(de::Error::custom("scopes 需要工程能力声明 ordered-scopes"));
+                }
+                if activities(&projects)
+                    .filter(|r| parameters(r))
+                    .nth(shipments)
+                    .is_some()
+                {
+                    return Err(de::Error::custom(
+                        "参数化生产方式需要工程能力声明 parameterized-processes",
+                    ));
                 }
                 if projects.iter().any(|p| {
                     p.has_local_settings()
@@ -474,7 +502,7 @@ impl<'de> Deserialize<'de> for AppDocument {
                     remapped,
                     ..FileOrigin::default()
                 };
-                features(&projects, ordered, &origin)
+                features(&projects, ordered, &origin, shipments)
                     .check(&header)
                     .map_err(de::Error::custom)?;
                 origin
@@ -506,6 +534,7 @@ impl Serialize for AppDocument {
                 &self.projects,
                 !self.projects.is_empty(),
                 &FileOrigin::default(),
+                0,
             )
             .contract(),
             projects: &self.projects,

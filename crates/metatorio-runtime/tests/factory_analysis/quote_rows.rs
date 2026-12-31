@@ -108,7 +108,7 @@ fn a_trace_order_stays_used_in_candidate_prices_and_after_adoption() {
         let [usage] = curve.points[0].mechanics.as_slice() else {
             panic!()
         };
-        assert_eq!(usage.column.local().unwrap().recipe, Some(&id("cheap")));
+        assert_eq!(usage.column.components().recipe, Some(&id("cheap")));
         assert_eq!(usage.amount, amount);
         assert!(run.apply(&mut rt, 0).unwrap().changed);
         check(start(&rt, scope, false, AnalysisQuery::RecipeLoss).report());

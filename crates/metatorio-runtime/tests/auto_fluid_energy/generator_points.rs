@@ -79,10 +79,7 @@ fn thermal_generators_can_use_a_local_grade_absent_from_the_dump() {
         let mut rt = install(&d, p);
         let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         assert_eq!(
-            candidates
-                .iter()
-                .filter(|m| m.activity() == Some(&expected))
-                .count(),
+            candidates.iter().filter(|m| m.activity == expected).count(),
             1
         );
         let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, F).unwrap().status else {
@@ -94,7 +91,7 @@ fn thermal_generators_can_use_a_local_grade_absent_from_the_dump() {
         };
         close(cost, 1.);
         for scope in [factory_scope(&rt), universe_scope(&rt)] {
-            assert_eq!(scope.row(0).local(), Some(expected.components()));
+            assert_eq!(scope.row(0).content, expected.components());
         }
     }
 }
@@ -116,7 +113,7 @@ fn supplied_grades_neither_duplicate_catalog_points_nor_bypass_inlet_limits() {
             assert_eq!(
                 candidates
                     .iter()
-                    .filter(|m| m.activity() == Some(&unit(fusion, temp)))
+                    .filter(|m| m.activity == unit(fusion, temp))
                     .count(),
                 expected
             );
@@ -164,7 +161,7 @@ fn explicit_pricing_sees_the_same_signed_expression_in_both_scopes() {
     assert!(
         selected
             .iter()
-            .filter_map(|m| m.activity())
+            .map(|m| &m.activity)
             .any(|m| m == &unit(false, 120))
     );
     let (selected, cost, _) = solve_autoplan_column_gen(&universe, |_, _| {}).unwrap();
@@ -211,9 +208,9 @@ fn unfiltered_limits_are_diagnosed_without_bypassing_the_filter_or_fuel_value() 
         factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
             .unwrap()
             .into_iter()
-            .filter(|m| m.local().unwrap().kind == MechanicKind::Generator)
+            .filter(|m| m.components().kind == MechanicKind::Generator)
             .map(|m| {
-                let g = m.local().unwrap();
+                let g = m.components();
                 (g.fluid.unwrap().clone(), *g.input.unwrap())
             })
             .collect::<std::collections::BTreeSet<_>>()
@@ -270,10 +267,7 @@ fn only_generators_that_destroy_inert_fluid_offer_a_disposal_column() {
                 temperature: (!burns).then_some(15.into()),
             });
             assert_eq!(
-                candidates
-                    .iter()
-                    .filter(|c| c.activity() == Some(&sink))
-                    .count(),
+                candidates.iter().filter(|c| c.activity == sink).count(),
                 usize::from(destroy),
                 "{burns} {destroy}"
             );
@@ -325,7 +319,7 @@ fn only_retained_local_outlets_can_supply_a_turbine_at_a_non_catalog_grade() {
             !factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
                 .unwrap()
                 .iter()
-                .filter_map(|m| m.activity())
+                .map(|m| &m.activity)
                 .any(|m| m == &turbine)
         );
     }

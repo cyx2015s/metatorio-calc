@@ -352,8 +352,8 @@ impl RuntimeState {
             .map(move |e| *id(e).expect("mechanic without a stable ID")))
     }
 
-    /// Query the same machine, module, fuel and temperature roles used
-    /// for ordinary and located production. Cargo has no local roles.
+    /// Borrow the roles on a production row, including item and peer
+    /// bindings for routes without a machine. Other entities return None.
     pub fn production(
         &self,
         id: Entity,

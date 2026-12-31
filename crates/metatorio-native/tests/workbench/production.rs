@@ -22,7 +22,7 @@ fn game() -> PrototypeStore {
         "solar-panel":{"panel":{"production":"12kW"}},
         "accumulator":{"cell":{}},
         "item":{"payload":{"weight":500,"stack_size":1,"rocket_launch_products":[{"name":"plain","amount":1}]},
-            "plain":{},"first-seed":{"plant_result":"tree"},"second-seed":{"plant_result":"tree"}},
+                "plain":{"stack_size":100},"first-seed":{"stack_size":50,"plant_result":"tree"},"second-seed":{"plant_result":"tree"}},
         "plant":{"tree":{"growth_ticks":90}},
         "fluid":{"water":{"default_temperature":15},"oil":{"default_temperature":25,"fuel_value":"8MJ"}},
         "recipe":{"plate":{"categories":["pressing"]},"rivet":{"categories":["pressing"]},"wire":{"categories":["drawing"]}},
@@ -137,7 +137,7 @@ fn tower_pairs_keep_installed_modules_and_are_bound_to_the_originating_frame() {
             ),
         );
         let rows = rt.state().read_scope(P, scope.target).unwrap();
-        let saved = &rows.row(0).local().unwrap().modules.unwrap().beacons[0];
+        let saved = &rows.row(0).content.modules.unwrap().beacons[0];
         assert_eq!(saved.beacon, value);
         assert_eq!(saved.share, 1.25);
         assert_eq!(saved.modules, [(IdWithQuality::from("gain"), 2)]);
@@ -201,15 +201,7 @@ fn tower_groups_edit_numbers_and_can_be_repaired_without_the_catalogue() {
         );
     }
     let rows = rt.state().read_scope(P, scope.target).unwrap();
-    assert!(
-        rows.row(0)
-            .local()
-            .unwrap()
-            .modules
-            .unwrap()
-            .beacons
-            .is_empty()
-    );
+    assert!(rows.row(0).content.modules.unwrap().beacons.is_empty());
 }
 
 #[test]
@@ -249,7 +241,7 @@ fn adding_a_tower_or_a_module_never_overwrites_the_existing_group() {
         ),
     );
     let rows = rt.state().read_scope(P, scope.target).unwrap();
-    let towers = &rows.row(0).local().unwrap().modules.unwrap().beacons;
+    let towers = &rows.row(0).content.modules.unwrap().beacons;
     assert_eq!(towers.len(), 2);
     assert_eq!(
         towers[0].modules,
@@ -298,8 +290,8 @@ fn conversion_inputs_use_world_roles_and_preserve_the_selected_seed_grade() {
                     .read_scope(P, scope.target)
                     .unwrap()
                     .row(0)
-                    .local(),
-                before.scope(P, scope.target).unwrap().row(0).local()
+                    .content,
+                before.scope(P, scope.target).unwrap().row(0).content
             );
         }
     }
@@ -358,7 +350,7 @@ fn changing_work_and_quality_is_one_guarded_step_in_either_scope() {
                 before.scope(P, scope.target).unwrap().row(0).location
             );
             assert_eq!(
-                row.local().unwrap().machine.unwrap().id,
+                row.content.machine.unwrap().id,
                 if mining { "pump" } else { "drawer" }
             );
             rt.undo().unwrap();
@@ -477,7 +469,7 @@ fn replacing_a_module_name_preserves_a_retired_grade_until_explicit_repair() {
 fn an_installed_module_can_be_removed_without_its_machine_or_catalogue() {
     fn installed(rt: &Runtime, scope: Scope) -> &[IdWithQuality] {
         let rows = rt.state().read_scope(P, scope.target).unwrap();
-        &rows.row(0).local().unwrap().modules.unwrap().modules
+        &rows.row(0).content.modules.unwrap().modules
     }
 
     let factory = Scope::new(P, FactoryId(2));
@@ -553,8 +545,7 @@ fn retooling_previews_module_loss_and_resets_it_when_the_choice_changes() {
         .read_scope(P, scope.target)
         .unwrap()
         .row(0)
-        .local()
-        .unwrap();
+        .content;
     assert_eq!(row.modules.unwrap().modules, [IdWithQuality::from("a")]);
     rt.undo().unwrap();
     assert_eq!(
@@ -650,20 +641,23 @@ fn switching_generator_rebinds_fluid_and_temperature_without_losing_the_machine_
 }
 
 #[test]
-fn orbital_cargo_edits_the_planet_endpoint_and_the_graded_item_without_a_local_trial() {
-    use metatorio_core::Location;
+fn route_editor_changes_the_actual_host_and_preserves_the_selected_item_grade() {
+    use metatorio_core::{
+        Location, ProcessMechanic,
+        process::{orbital_drop, orbital_export},
+    };
     let scope = Scope::new(P, FactoryId(3));
-    for (transport, select) in [
-        (Transport::RocketExport, "选择火箭发运物品"),
-        (Transport::OrbitalDrop, "选择轨道投送物品"),
-    ] {
-        let cargo = metatorio_core::OrbitalCargoMechanic {
-            transport,
-            location: Location::planet("nauvis"),
-            platform: Location::space(),
-            item: IdWithQuality::new("first-seed", "rare"),
-        };
-        let mut rt = configured([(scope.target, PlanColumn::Cargo(cargo))]);
+    for process in [orbital_export(), orbital_drop()] {
+        let route = LocalActivity::process(ProcessMechanic {
+            process: process.clone(),
+            machine: None,
+            peer: Some(Location::space()),
+            item: Some(IdWithQuality::new("first-seed", "rare")),
+        });
+        let mut rt = configured([(
+            scope.target,
+            PlanColumn::placed(route, Some(Location::planet("nauvis"))),
+        )]);
         let mut f = Frame::new(&rt);
         f.click("地点 · nauvis");
         assert!(!visible(&mut f, "太空"));
@@ -681,7 +675,8 @@ fn orbital_cargo_edits_the_planet_endpoint_and_the_graded_item_without_a_local_t
             ),
         );
         let mut f = Frame::new(&rt);
-        f.click(select);
+        assert!(!visible(&mut f, "选择机器"));
+        f.click("选择运送物品");
         f.click("plain");
         f.click("应用选择");
         let next = IdWithQuality::new("plain", "rare");
@@ -692,9 +687,10 @@ fn orbital_cargo_edits_the_planet_endpoint_and_the_graded_item_without_a_local_t
         );
         let row = rt.state().read_scope(P, scope.target).unwrap().row(0);
         assert_eq!(row.location, Some(&Location::planet("vulcanus")));
-        assert!(
-            matches!(row.content,ReadContent::Cargo(direction,item,_) if direction==transport && item==&next)
-        );
+        assert_eq!(row.content.process, Some(&process));
+        assert_eq!(row.content.item, Some(&next));
+        assert_eq!(row.content.peer, Some(&Location::space()));
+        assert!(row.content.machine.is_none());
     }
 }
 
@@ -751,8 +747,7 @@ fn a_provider_mode_owns_the_machine_and_grade_and_a_reinstall_invalidates_cached
                 .read_scope(P, scope.target)
                 .unwrap()
                 .row(0)
-                .local()
-                .unwrap();
+                .content;
             assert_eq!(m.process, Some(&selected.key()));
             assert_eq!(m.machine, Some(&selected.machine));
             rt.undo().unwrap();
@@ -761,8 +756,7 @@ fn a_provider_mode_owns_the_machine_and_grade_and_a_reinstall_invalidates_cached
                 .read_scope(P, scope.target)
                 .unwrap()
                 .row(0)
-                .local()
-                .unwrap();
+                .content;
             assert_eq!(m.process.unwrap().id, "18446744073709551615");
         }
     }
@@ -817,10 +811,11 @@ pub(super) fn install_stir(rt: &mut Runtime, next: &'static str) {
                     })
                     .into(),
                 process: Process {
-                    machine: "box".into(),
+                    machine: Some("box".into()),
                     required_tile: None,
                     watts,
                     ports: vec![(stirred(feed, heat), 1.)],
+                    ..Default::default()
                 },
             };
             Ok(vec![
@@ -848,7 +843,9 @@ fn scripted_parameters_only_stage_complete_published_modes() {
     let key = |id: &str| ProcessKey::new("stir", 7, &id.to_owned()).unwrap();
     let next = "batch-18446744073709551615";
     let first = LocalActivity::process(metatorio_core::ProcessMechanic {
-        machine: "box".into(),
+        machine: Some("box".into()),
+        item: None,
+        peer: None,
         process: key("first"),
     });
     let mut rt = Runtime::from_document(authored([(FactoryId(2), first.into())])).unwrap();
@@ -880,8 +877,7 @@ fn scripted_parameters_only_stage_complete_published_modes() {
             .read_scope(P, scope.target)
             .unwrap()
             .row(0)
-            .local()
-            .unwrap()
+            .content
             .process,
         Some(&key(next))
     );
@@ -964,8 +960,7 @@ fn reselecting_the_same_burner_can_repair_a_retired_inlet_in_one_step() {
         .read_scope(P, scope.target)
         .unwrap()
         .row(0)
-        .local()
-        .unwrap();
+        .content;
     assert_eq!(m.fluid.map(String::as_str), Some(""));
     assert_eq!(m.input, Some(&None));
     rt.undo().unwrap();
@@ -974,8 +969,7 @@ fn reselecting_the_same_burner_can_repair_a_retired_inlet_in_one_step() {
         .read_scope(P, scope.target)
         .unwrap()
         .row(0)
-        .local()
-        .unwrap();
+        .content;
     assert_eq!(m.fluid.map(String::as_str), Some("oil"));
     assert_eq!(m.input, Some(&Some(87.into())));
 }

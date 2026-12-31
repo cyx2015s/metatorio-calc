@@ -62,7 +62,7 @@
     type MechanicFocusRequest,
     type MechanicViewMode,
   } from "$lib/mechanics/workspace";
-  import { mechanicKindLabels, mechanicPrimary } from "$lib/mechanics/presentation";
+  import { mechanicKindLabels, mechanicPlace, mechanicPrimary } from "$lib/mechanics/presentation";
   import { presentFlow } from "$lib/dual-var";
 
   const LEFT_RAIL_DEFAULT = 324;
@@ -966,13 +966,13 @@
         ? runtime.localizedName(primary.prototypeKind, primary.name)
         : "未设置");
       const kindText = mechanicKindLabels[entry.mechanic.type] ?? entry.mechanic.type;
-      const locText = locationLabel(entry.location ?? runtime.defaultLocation, (k,n) => runtime.localizedName(k,n));
+      const locText = mechanicPlace(entry.mechanic, entry.location ?? runtime.defaultLocation, (k,n) => runtime.localizedName(k,n), runtime.processes);
       items.push({
         id: `mech:${entry.id}`,
         group: "跳转到机制",
         label: `${primaryLabel}`,
-        detail: [kindText, primary.mode && runtime.localizedName("entity", primary.name),
-          primary.mode && runtime.localizedName("quality", primary.quality), locText].filter(Boolean).join(" · "),
+        detail: [kindText, primary.mode && primary.name && runtime.localizedName(primary.prototypeKind, primary.name),
+          primary.mode && primary.name && runtime.localizedName("quality", primary.quality), locText].filter(Boolean).join(" · "),
         badge: entry.enabled ? undefined : "已停用",
         keywords: `mechanic 机制 ${primaryLabel} ${primary.name} ${entry.mechanic.type} ${kindText} ${locText}`,
         action: () => {

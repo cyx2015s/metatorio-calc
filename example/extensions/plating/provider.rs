@@ -90,8 +90,7 @@ impl Mechanism for Bath {
         // At the rated speed of one blank/s the bath draws 1 MW. Away
         // from that point its conditioning circuit draws extra power.
         Ok(Process {
-            machine: BATH.into(),
-            required_tile: None,
+            machine: Some(BATH.into()),
             watts: 1e6 * (1. + (rate - 1.).powi(2)),
             ports: vec![
                 (DualVar::item("blank".into()), -rate),
@@ -100,6 +99,7 @@ impl Mechanism for Bath {
                 (DualVar::item("hanger".into()), -hangers),
                 (DualVar::item("hanger".into()), hangers),
             ],
+            ..Default::default()
         })
     }
 }

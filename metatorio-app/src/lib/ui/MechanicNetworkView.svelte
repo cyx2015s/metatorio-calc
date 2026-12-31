@@ -15,7 +15,8 @@
   import type { MechanicFocusRequest, MechanicViewProps } from '$lib/mechanics/workspace';
   import type { Location, MechanicEntry } from '$lib/runtime/types';
   import { mechanicPrototype } from '$lib/display-labels';
-  import { machineKind, mechanicKindLabels, mechanicPrimary, mechanicUnit } from '$lib/mechanics/presentation';
+  import { shipmentRate } from '$lib/mechanics/item-route';
+  import { machineKind, mechanicKindLabels, mechanicPrimary, mechanicTitle, mechanicUnit } from '$lib/mechanics/presentation';
   import { presentFlow, isEnergyFlow } from '$lib/dual-var';
   import { compactNumber } from '$lib/format';
   import { normalizeSearch } from '$lib/rich-text';
@@ -730,8 +731,11 @@
     const qualityLabel = runtime.localizedName('quality', quality);
     const machineLabel = machineDisplay(entry);
     const sol = solutions.get(entry.id);
-    const unit = mechanicUnit(entry.mechanic.type);
-    const amountText = solved ? `${compactNumber(entry.enabled && sol ? sol.amount : 0)} ${unit}` : '';
+    const unit = mechanicUnit(entry.mechanic);
+    const load = entry.enabled && sol ? sol.amount : 0;
+    const volume = solved ? shipmentRate(entry.mechanic, load, runtime.processes) : undefined;
+    const amountText = solved ? compactNumber(load) + " " + unit +
+      (volume == null ? "" : " · 名义运量 " + compactNumber(volume) + " 件/s") : "";
     return { quality, qualityLabel, machineLabel, amountText, enabled: entry.enabled };
   }
   function contributionInfo(item: NetworkContribution) {
@@ -743,7 +747,7 @@
     }
     const primary = mechanicPrimary(entry.mechanic, runtime.processes);
     const kind = mechanicKindLabels[entry.mechanic.type] ?? entry.mechanic.type;
-    const name = primary.mode ?? (primary.name ? runtime.localizedName(primary.prototypeKind, primary.name) : kind);
+    const name = mechanicTitle(primary, (k,n) => runtime.localizedName(k,n)) || kind;
     return {
       name,
       kind,

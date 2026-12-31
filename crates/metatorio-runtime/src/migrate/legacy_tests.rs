@@ -169,7 +169,7 @@ fn legacy_references_cannot_discard_a_supplied_name_or_quality() {
     );
     for i in 0..2 {
         assert_eq!(
-            factory.row(i).local().unwrap().machine,
+            factory.row(i).content.machine,
             Some(&IdWithQuality::default())
         );
     }
@@ -227,7 +227,7 @@ fn old_module_lists_preserve_tower_defaults_and_reject_dropped_entries() {
         .factories()
         .next()
         .unwrap();
-    let tower = &factory.row(0).local().unwrap().modules.unwrap().beacons[0];
+    let tower = &factory.row(0).content.modules.unwrap().beacons[0];
     assert_eq!(tower.beacon, IdWithQuality::from("tower"));
     assert_eq!((tower.count, tower.share), (2, 1.));
     assert_eq!(tower.modules, vec![(IdWithQuality::from("speed"), 3)]);
@@ -541,10 +541,7 @@ fn exact_legacy_fuels_keep_temperature_or_grade_according_to_machine() {
             .factories()
             .next()
             .unwrap();
-        assert_eq!(
-            factory.row(0).local().unwrap().references().fuel,
-            Some(&liquid)
-        );
+        assert_eq!(factory.row(0).content.references().fuel, Some(&liquid));
     }
     for (machine, second, expected) in [
         ("burn", 35, liquid.clone()),
@@ -571,9 +568,6 @@ fn exact_legacy_fuels_keep_temperature_or_grade_according_to_machine() {
             .factories()
             .next()
             .unwrap();
-        assert_eq!(
-            factory.row(0).local().unwrap().references().fuel,
-            Some(&expected)
-        );
+        assert_eq!(factory.row(0).content.references().fuel, Some(&expected));
     }
 }

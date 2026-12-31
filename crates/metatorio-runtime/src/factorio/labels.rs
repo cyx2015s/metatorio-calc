@@ -1,9 +1,7 @@
 //! Plain-text captions shared by native results and portable analysis
 //! previews. All actions and joins keep using the original structured IDs.
-use crate::{
-    editor::{self, PrototypeRole, Reference},
-    state::read::ReadContent,
-};
+use crate::editor::{self, PrototypeRole, Reference};
+use metatorio_core::mechanic::MechanicComponents;
 use metatorio_core::{AIndexMap, DualVar, Fuel, IdWithQuality, LaunchChoice, NORMAL_QUALITY};
 use metatorio_data::store::PrototypeStore;
 
@@ -35,58 +33,57 @@ pub fn resource(row: &crate::analysis::Resource) -> String {
 
 /// A row and an unpublished planner choice have the same presentation.
 /// Titles borrow the primary selection in the game's own form order.
-pub fn activity(content: ReadContent<'_>) -> &'static str {
-    editor::form(content.activity_kind()).map_or("未知机制", |form| form.label)
+pub fn activity(content: MechanicComponents<'_>) -> &'static str {
+    editor::form(content.kind).map_or("未知机制", |form| form.label)
 }
 
-pub fn title(content: ReadContent<'_>) -> &str {
-    let primary = editor::form(content.activity_kind()).and_then(|f| f.selectors.first());
+pub fn title(content: MechanicComponents<'_>) -> &str {
+    let primary = editor::form(content.kind).and_then(|f| f.selectors.first());
     match primary.and_then(|s| s.reference(content)) {
         Some(Reference::Name(s, _)) if !s.is_empty() => s,
         Some(Reference::Graded(id, _)) if !id.id.is_empty() => &id.id,
         // A complete operating point owns the machine instead of offering
         // a second selector. Its opaque key is still displayed below.
-        None if let Some(machine) = content.local().and_then(|m| m.machine)
-            && !machine.id.is_empty() =>
+        None if let Some(id) = content.machine.or(content.item)
+            && !id.id.is_empty() =>
         {
-            &machine.id
+            &id.id
         }
+        None if let Some(key) = content.process => &key.id,
         _ => "未配置",
     }
 }
 
 /// Selection details, not a claim about realized effects. For example an
 /// installed module may be inactive in this recipe's receiving machine.
-pub fn details(content: ReadContent<'_>, store: Option<&PrototypeStore>) -> Vec<String> {
+pub fn details(m: MechanicComponents<'_>, store: Option<&PrototypeStore>) -> Vec<String> {
     let mut parts = vec![];
-    let local = content.local();
-    if let Some(form) = editor::form(content.activity_kind()) {
+    if let Some(form) = editor::form(m.kind) {
         for (index, selector) in form.selectors.iter().enumerate() {
-            match selector.reference(content) {
+            match selector.reference(m) {
                 Some(Reference::Graded(id, _)) => {
-                    if index != 0 && !id.id.is_empty() {
+                    if index != 0 && m.process.is_none() && !id.id.is_empty() {
                         parts.push(format!("{} {}", selector.label, qualified(id)));
                     } else if id.quality != NORMAL_QUALITY {
                         parts.push(format!("{}品质 {}", selector.label, id.quality));
                     }
                 }
                 Some(Reference::Name(s, _)) if index != 0 && !s.is_empty() => {
-                    let label = if selector.role == PrototypeRole::Fluid
-                        && local.is_some_and(|m| !m.has_working_fluid(store))
-                    {
-                        "未用流体"
-                    } else {
-                        selector.label
-                    };
+                    let label =
+                        if selector.role == PrototypeRole::Fluid && !m.has_working_fluid(store) {
+                            "未用流体"
+                        } else {
+                            selector.label
+                        };
                     parts.push(format!("{label} {s}"));
                 }
                 _ => {}
             }
         }
     }
-    let Some(m) = local else {
-        return parts;
-    };
+    if let Some(peer) = m.peer {
+        parts.push(format!("对端 {peer}"));
+    }
     if let Some(key) = m.process {
         if let Some(machine) = m.machine
             && machine.quality != NORMAL_QUALITY

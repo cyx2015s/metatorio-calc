@@ -38,7 +38,7 @@ fn a_preferred_drill_without_the_required_port_cannot_crowd_out_a_working_one() 
         let choices = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         let drills: Vec<_> = choices
             .iter()
-            .filter_map(|m| m.local())
+            .map(|m| m.components())
             .filter(|row| row.resource.is_some())
             .map(|row| row.machine.unwrap().id.as_str())
             .collect();
@@ -60,7 +60,7 @@ fn a_preferred_drill_without_the_required_port_cannot_crowd_out_a_working_one() 
         let reopened = install(&d, doc.projects.into_iter().next().unwrap());
         for scope in [factory_scope(&reopened), universe_scope(&reopened)] {
             assert_eq!(scope.len(), 1);
-            assert_eq!(scope.row(0).local().unwrap().machine.unwrap().id, "working");
+            assert_eq!(scope.row(0).content.machine.unwrap().id, "working");
         }
         expect_cost(
             reopened.solve(P, F).unwrap().into_result().status,
@@ -116,8 +116,8 @@ fn mixing_fuels_does_not_merge_distinct_capacities_or_enable_non_fuels() {
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let mut names: Vec<_> = candidates
         .iter()
-        .filter(|m| m.local().unwrap().kind == MechanicKind::Recipe)
-        .map(|m| match m.local().unwrap().references().fuel {
+        .filter(|m| m.components().kind == MechanicKind::Recipe)
+        .map(|m| match m.components().references().fuel {
             Some(Fuel::Fluid {
                 fluid,
                 temperature: None,
@@ -157,7 +157,7 @@ fn a_delayed_efficiency_module_raises_production_under_a_hard_fuel_limit() {
     let mut rt = install(&d, p);
     // A 300 W recipe on a 60 W inlet runs at 20%, twice the seed's throughput.
     check_both(&mut rt, oil(), 5.);
-    let recipe = factory_scope(&rt).row(0).local().unwrap();
+    let recipe = factory_scope(&rt).row(0).content;
     assert_eq!(recipe.kind, MechanicKind::Recipe);
     assert_eq!(
         recipe.modules.unwrap().modules,
@@ -199,7 +199,7 @@ fn mines_boilers_and_reactors_pay_for_the_same_physical_fuel() {
     check_spent_balance(
         factory_scope(&rt).rows().map(|m| {
             (
-                m.local().unwrap(),
+                m.content,
                 mechanics
                     .iter()
                     .find(|s| s.mechanic == m.id)
@@ -222,7 +222,7 @@ fn mines_boilers_and_reactors_pay_for_the_same_physical_fuel() {
         universe_scope(&rt).rows().map(|m| {
             assert_eq!(m.location, Some(&Location::planet("nauvis")));
             (
-                m.local().unwrap(),
+                m.content,
                 mechanics
                     .iter()
                     .find(|s| s.mechanic == m.id)

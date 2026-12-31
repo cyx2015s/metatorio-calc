@@ -5,7 +5,7 @@ use metatorio_core::{
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
-    ActivityKind, AppMessage, FactoryId, ProjectId, TemperatureEdit, solve::add_conversion_flows,
+    AppMessage, FactoryId, ProjectId, TemperatureEdit, solve::add_conversion_flows,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -67,8 +67,8 @@ fn replay_on(
             assert_eq!(row.id, id);
             assert_eq!(row.location, location);
             assert!(row.enabled);
-            let fields = row.local().unwrap();
-            assert_eq!(ActivityKind::from(fields.kind), suggestion.preset.kind);
+            let fields = row.content;
+            assert_eq!(fields.kind, suggestion.preset.kind);
             if let Some(choice) = fields.process {
                 assert_eq!(choice.to_string(), suggestion.name);
             } else {
@@ -245,7 +245,7 @@ fn equipment_uses_real_inlets_not_rated_temperature_or_filter_alone() {
     let high = suggest_for_flow(&store, steam(500));
     assert!(pick(&low, "separate", "producer").unwrap().note.is_none());
     let inside = pick(&low, "inside", "producer").unwrap();
-    assert_eq!(inside.preset.kind, ActivityKind::from(Kind::Boiler));
+    assert_eq!(inside.preset.kind, Kind::Boiler);
     assert!(inside.note.as_ref().unwrap().contains("165"));
     for name in ["inside", "separate"] {
         assert!(pick(&high, name, "producer").is_none());
@@ -333,7 +333,7 @@ fn a_fusion_temperature_depends_on_the_actual_neighbour_choice() {
     // three would require cooling 400 down to 200.
     let two = at(200);
     let hit = pick(&two, "core", "producer").unwrap();
-    assert_eq!(hit.preset.kind, ActivityKind::from(Kind::FusionReactor));
+    assert_eq!(hit.preset.kind, Kind::FusionReactor);
     let note = hit.note.as_ref().unwrap();
     assert!(
         note.contains("相邻数 1") && !note.contains("降温"),
@@ -532,6 +532,126 @@ fn an_impossible_catalog_inlet_hides_both_item_and_fluid_suggestions() {
 }
 
 #[test]
+fn selecting_a_transfer_preserves_the_exact_inventory_and_item_quality() {
+    use metatorio_core::process::{orbital_drop, orbital_export};
+    use metatorio_runtime::{
+        Runtime,
+        factorio::{self, processes::*},
+    };
+
+    let site = Location::planet("nauvis").named("dock");
+    let stock = |lane: &str| Resource {
+        location: Some(site.clone()),
+        flow: DualVar::item(IdWithQuality::new("plate", "rare")),
+        dimensions: Dimensions::new([DimensionValue {
+            axis: ResourceId::new("freight", 1, "lane").unwrap(),
+            member: lane.into(),
+        }])
+        .unwrap(),
+    };
+    let incoming = stock("in");
+    let outgoing = stock("out");
+    let ordinary = Resource {
+        flow: DualVar::item("plate".into()),
+        ..outgoing.clone()
+    };
+    let mut app = ecs_app::App::new().add(factorio::install).add(install);
+    let host = site.clone();
+    let input = incoming.dimensions.clone();
+    let output = outgoing.dimensions.clone();
+    let fee = ordinary.clone();
+    app.provide::<Provider>(compiled_provider(
+        "freight",
+        1,
+        "Freight",
+        "Same dock",
+        move |_| {
+            Ok(vec![Declaration {
+                id: "move".into(),
+                title: "换道".into(),
+                facets: vec![],
+                process: Process {
+                    ports: vec![(fee.clone(), -1.)],
+                    route: Some(ItemRoute {
+                        rate: 1.,
+                        fixed: Some(FixedPair {
+                            host: host.clone(),
+                            peer: host.clone(),
+                        }),
+                        input: RoutePort {
+                            end: RouteEnd::Peer,
+                            dimensions: input.clone(),
+                        },
+                        output: RoutePort {
+                            end: RouteEnd::Host,
+                            dimensions: output.clone(),
+                        },
+                        lift: None,
+                        charges: Default::default(),
+                    }),
+                    ..Default::default()
+                },
+            }])
+        },
+    ));
+    let mut runtime = Runtime::with_games(app.try_finish(Games::assemble).unwrap()).unwrap();
+    let store = PrototypeStore::load_with(
+        &json!({
+            "planet":{"nauvis":{}}, "item":{"plate":{"stack_size":10}},
+            "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}}
+        }),
+        |b| runtime.catalog_passes().attach(b),
+    )
+    .unwrap();
+
+    let take = suggest_for_flow(&store, incoming.clone());
+    assert!(pick(&take, "freight/move@1", "consumer").is_some());
+    assert!(pick(&take, "freight/move@1", "producer").is_none());
+    assert!(suggest_for_flow(&store, stock("other")).is_empty());
+    let mut elsewhere = outgoing.clone();
+    elsewhere.location = Some(Location::planet("nauvis"));
+    assert!(suggest_for_flow(&store, elsewhere).is_empty());
+    let put = suggest_for_flow(&store, outgoing.clone());
+    let transfer = pick(&put, "freight/move@1", "producer").unwrap();
+    // The same choice delivering a normal plate also takes a normal plate
+    // from that exact inventory. It cannot be recommended as a supplier.
+    let recycle = suggest_for_flow(&store, ordinary.clone());
+    assert!(pick(&recycle, "freight/move@1", "producer").is_none());
+    let turnover = pick(&recycle, "freight/move@1", "return").unwrap();
+
+    let peer = Location::orbit("nauvis").named("north");
+    let cargo = Resource::new(peer, outgoing.flow.clone());
+    let routes = suggest_for_flow(&store, cargo.clone());
+    let export = pick(&routes, &orbital_export().to_string(), "producer").unwrap();
+    assert!(pick(&routes, &orbital_drop().to_string(), "consumer").is_some());
+
+    runtime
+        .import_document_value(json!({
+            "schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories"]},
+            "projects":[{"id":1, "context_id":"catalog", "scopes":[{"id":2}]}]
+        }))
+        .unwrap();
+    runtime.install_context("catalog".into(), store).unwrap();
+    let (p, f) = (ProjectId(1), FactoryId(2));
+    for offer in [transfer, export, turnover] {
+        runtime
+            .dispatch(AppMessage::edit(
+                p,
+                f,
+                offer.preset.clone().at(Some(site.clone())),
+            ))
+            .unwrap();
+    }
+    let page = runtime.solve_snapshot_inputs(p, f).unwrap().preview();
+    let rates = |i: usize| page.mechanics[i].expansion.flows.as_ref().unwrap();
+    assert!(rates(0).contains(&(incoming, -1.)));
+    assert!(rates(0).contains(&(outgoing, 1.)));
+    assert!(rates(1).contains(&(cargo, 1.)));
+    assert!(!rates(2).iter().any(|(r, _)| r == &ordinary));
+    assert_eq!(page.mechanics[2].expansion.returns, [(ordinary, -1., 1.)]);
+}
+
+#[test]
 fn returned_catalysts_never_claim_a_net_source_or_sink() {
     use metatorio_core::Process;
     use metatorio_data::store::PrototypeCatalog;
@@ -556,10 +676,10 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
             let pollution = DualVar::pollution("pollution".into());
             if id == "scrub" {
                 return Ok(Process {
-                    machine: "screen".into(),
-                    required_tile: None,
+                    machine: Some("screen".into()),
                     watts: 50.,
                     ports: vec![(pollution, -0.25)],
+                    ..Default::default()
                 });
             }
             let returns = match id.as_str() {
@@ -570,8 +690,7 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
             };
             let die = DualVar::item("die".into());
             Ok(Process {
-                machine: "screen".into(),
-                required_tile: None,
+                machine: Some("screen".into()),
                 watts: 25.,
                 ports: vec![
                     (die.clone(), -2.),
@@ -580,6 +699,7 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
                     (pollution.clone(), -1.),
                     (pollution, returns * 0.5),
                 ],
+                ..Default::default()
             })
         }
     }

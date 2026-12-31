@@ -199,7 +199,7 @@ fn auto_plan_converts_legendary_science_and_writes_back_zero_cost_mechanism() {
     assert_eq!(cost(result), 6.0);
     let scope = runtime.state().read_scope(project, factory).unwrap();
     assert_eq!(scope.len(), 1);
-    let science = scope.row(0).local().unwrap();
+    let science = scope.row(0).content;
     assert_eq!(science.kind, MechanicKind::VirtualScience);
     assert_eq!(science.item.unwrap().quality, "legendary");
     assert_eq!(cost(runtime.solve(project, factory).unwrap()), 6.0);

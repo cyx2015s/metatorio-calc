@@ -35,7 +35,7 @@ fn columns(previews: Vec<Option<MechanicPreview>>) -> Vec<Option<MechanicColumn>
 }
 
 fn local(activity: Value) -> Value {
-    json!({"type":"local","activity":activity})
+    json!({"activity":activity})
 }
 
 fn host(size: usize) -> Arc<dyn Host> {
@@ -94,6 +94,24 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     let count = imports.clone();
     let mut app = App::new().add(factorio::install);
     app.provide::<Provider>(processes::compiled_provider(
+        "pickup",
+        1,
+        "Pickup",
+        "No installed machine",
+        |_| {
+            Ok(vec![processes::Declaration {
+                id: "collect".into(),
+                title: "收取".into(),
+                facets: vec![],
+                process: Process {
+                    base_cost: 2.,
+                    ports: vec![(item("die"), 1.)],
+                    ..Default::default()
+                },
+            }])
+        },
+    ));
+    app.provide::<Provider>(processes::compiled_provider(
         "press",
         3,
         "Press",
@@ -106,9 +124,10 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
                 facets: vec![],
                 process: Process {
                     required_tile: Some("coast".into()),
-                    machine: "press".into(),
+                    machine: Some("press".into()),
                     watts: 25.,
                     ports,
+                    ..Default::default()
                 },
             };
             Ok(vec![
@@ -149,6 +168,11 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
         }
     });
     let store = PrototypeStore::load_with(&dump, |b| runtime.catalog_passes().attach(b)).unwrap();
+    let pickup = metatorio_recommend::suggest_for_flow(&store, item("die"))
+        .into_iter()
+        .find(|s| s.role == "producer" && s.name == "pickup/collect@1")
+        .unwrap()
+        .preset;
     runtime.install_context("modes".into(), store).unwrap();
     let state = AppState::default();
     *state.runtime.lock().unwrap() = runtime;
@@ -186,6 +210,21 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     // Only the return is fixed to the cold site. It cancels the relative
     // die input there, but the two inventories stay distinct elsewhere.
     let at = |site: &str, name: &str| Resource::new(Location::planet(site), item(name).flow);
+    let direct = process_preview(
+        &host,
+        factory.clone(),
+        ProcessKey::new("pickup", 1, &"collect".to_owned()).unwrap(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(direct.machine.is_none());
+    assert_eq!(direct.net, [(at("cold", "die"), 1.)]);
+    let drafted = preview_template(&host, factory.clone(), pickup, None)
+        .await
+        .unwrap();
+    assert_eq!(drafted.expansion.flows.unwrap(), direct.net);
+    assert!(drafted.configuration.machine.is_none() && drafted.controls.is_none());
     let warm = process_preview(
         &host,
         factory.clone(),
@@ -204,7 +243,7 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     let cycle = process_preview(&host, factory.clone(), key("cycle"), None)
         .await
         .unwrap();
-    assert_eq!(cycle.machine, IdWithQuality::new("press", "normal"));
+    assert_eq!(cycle.machine, Some(IdWithQuality::new("press", "normal")));
     assert_eq!(single.machine, cycle.machine);
     assert_eq!(single.net, cycle.net);
     assert_eq!(cycle.net.len(), 2);
@@ -235,7 +274,32 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
         -3000.
     )));
     assert_eq!(rated.expansion.returns, cycle.returns);
-    assert_eq!(rated.configuration.machine.unwrap(), cycle.machine);
+    assert_eq!(rated.configuration.machine, cycle.machine);
+
+    // A key alone cannot determine the payload. With an actual selection
+    // both inventories are visible even though no machine is installed.
+    let route = metatorio_core::process::orbital_drop();
+    assert!(
+        process_preview(&host, factory.clone(), route.clone(), None)
+            .await
+            .is_err()
+    );
+    let peer = Location::orbit("cold").named("dock");
+    let drop = metatorio_runtime::NewMechanic::new(metatorio_runtime::MechanicKind::Process)
+        .with(MechanicAction::Select(
+            metatorio_runtime::SelectionEdit::Process(route),
+        ))
+        .with(MechanicAction::Select(
+            metatorio_runtime::SelectionEdit::Item("plate".into()),
+        ))
+        .with(MechanicAction::SetPeer(peer.clone()));
+    let delivery = preview_template(&host, factory.clone(), drop, Some(Location::planet("cold")))
+        .await
+        .unwrap();
+    assert!(delivery.configuration.machine.is_none() && delivery.controls.is_none());
+    let flows = delivery.expansion.flows.unwrap();
+    assert!(flows.contains(&(at("cold", "plate"), 1.)));
+    assert!(flows.contains(&(Resource::new(peer, item("plate").flow), -1.)));
     assert_eq!(
         before,
         host.state().runtime.lock().unwrap().state().checkpoint()
@@ -387,7 +451,7 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
                 {"id":10,"enabled":false,"mechanic":local(stale.clone())},
                 {"id":11,"enabled":false,"mechanic":local(valid)},
                 {"id":12,"enabled":true,
-                 "mechanic":{"type":"local","location":Location::space(),"activity":stale}}
+                 "mechanic":{"location":Location::space(),"activity":stale}}
             ]}]
         }]))
         .unwrap(),

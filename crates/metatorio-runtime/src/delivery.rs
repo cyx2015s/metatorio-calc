@@ -1,8 +1,8 @@
 //! Bind a complete solve to its own World before sharing it with providers.
 //! Settlement can also be checked offline. Binding live entities cannot.
 use crate::{
-    MechanicId, ScopedSolution, SolveResult, SolveSnapshot, SolveStatus, analysis::PlanColumn,
-    flow::FlowKey, solve::ScopeSnapshot,
+    MechanicId, ScopedSolution, SolveResult, SolveSnapshot, SolveStatus, flow::FlowKey,
+    solve::ScopeSnapshot,
 };
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{Context, DualVar, LocalActivity, Location, Resource, expand::physical_at};
@@ -52,32 +52,14 @@ impl SolveSnapshot {
         let enabled = frame.enabled_by_id().map_err(|e| e.to_string())?;
         let inputs = self.universe_inputs();
         let mut games = HashMap::new();
-        let costs = &self.selected.settings.orbital_transport_costs;
         let activities = bind(
             &enabled,
             mechanics,
             |m, reported| m.location().or(home.as_ref()) == reported,
-            |m, rate| match m {
-                PlanColumn::Local { activity, location } => {
-                    let site = location.as_ref().or(home.as_ref());
-                    let game = inputs.cached(&mut games, site);
-                    local_ports(activity, &Context::new(&self.store, game), rate, site)
-                }
-                PlanColumn::Cargo(cargo) => {
-                    // Public grams, not the private LP grade used to match a lift.
-                    let (ports, _) = crate::universe::transport_column(
-                        &self.store,
-                        cargo.link(),
-                        cargo.transport,
-                        &cargo.item,
-                        costs,
-                        None,
-                    )?;
-                    Ok(ActivityPorts {
-                        working: ports.into_iter().map(|(k, v)| (k, v * rate)).collect(),
-                        fuel: Vec::new(),
-                    })
-                }
+            |m, rate| {
+                let site = m.location().or(home.as_ref());
+                let game = inputs.cached(&mut games, site);
+                local_ports(&m.activity, &Context::new(&self.store, game), rate, site)
             },
         )?;
         let (store, _, bound, access) = inputs.parts();

@@ -1,17 +1,17 @@
 import test from 'node:test';
+import {routes} from './route-fixture.cjs';
 import assert from 'node:assert/strict';
 import ELK from 'elkjs/lib/elk.bundled.js';
+import {indexProcesses} from '../src/lib/mechanics/processes.ts';
 import {layoutLocations} from '../src/lib/mechanics/location-layout.ts';
 import {buildNetwork,networkIconQualities} from '../src/lib/mechanics/network.ts';
 
 test('explicit transport nodes replace all hidden space delivery links',()=>{
  const planet={kind:'planet',name:'a'},space={kind:'space'},flow={Item:{id:'ore',quality:'rare'}};
- const universe={mechanics:[{id:1,enabled:true,location:planet,mechanic:{type:'rocket-export',item:flow.Item}},{id:2,enabled:true,location:planet,mechanic:{type:'orbital-drop',item:flow.Item}}]};
- const entries=universe.mechanics;
- assert.deepEqual(entries.map(e=>e.mechanic.type),['rocket-export','orbital-drop']);
- const model=buildNetwork({entries,index:new Map([[1,[{location:planet,flow,amount:-1},{location:space,flow,amount:1}]],[2,[{location:space,flow,amount:-1},{location:planet,flow,amount:1}]]]),visibleIds:null,solutions:new Map(),solved:false,targets:[],externalInputs:[],implicitInputs:[],localize:(_k,n)=>n,timeScale:'seconds',mergeRecipes:true,collapse:false,showUtilities:true,onlyEnabled:false});
+ const entries=routes.map(({process},i)=>({id:i+1,enabled:true,location:planet,mechanic:{type:'process',process,item:flow.Item,peer:space}}));
+ const model=buildNetwork({entries,processes:indexProcesses(routes,(_k,n)=>n),index:new Map([[1,[{location:planet,flow,amount:-1},{location:space,flow,amount:1}]],[2,[{location:space,flow,amount:-1},{location:planet,flow,amount:1}]]]),visibleIds:null,solutions:new Map(),solved:false,targets:[],externalInputs:[],implicitInputs:[],localize:(_k,n)=>n,timeScale:'seconds',mergeRecipes:true,collapse:false,showUtilities:true,onlyEnabled:false});
  assert.equal(model.edges.length,4);assert.ok(model.edges.every(e=>e.kind==='flow'));
- for(const [i,title] of ['火箭发运','轨道投送'].entries()){
+ for(const [i,{title}] of routes.entries()){
    const node=model.nodes.find(n=>n.id===`m:${i+1}`);
    assert.ok(node.label.includes(title));
    assert.ok(node.search.includes(title) && node.search.includes(entries[i].mechanic.type));

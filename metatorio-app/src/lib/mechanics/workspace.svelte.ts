@@ -36,7 +36,7 @@ function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: s
   if (primary.quality && (m.process || primary.quality !== 'normal')) {
     parts.push(primary.quality, localize('quality', primary.quality));
   }
-  if (m.machine?.id && !m.process && primary.role !== 'machine') {
+  if (m.machine?.id && primary.role !== 'process' && primary.role !== 'machine') {
     const mk = machineKind(m.type);
     parts.push(m.machine.id, localize(mk, m.machine.id));
     if (m.machine.quality && m.machine.quality !== 'normal') {
@@ -59,7 +59,7 @@ function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: s
       parts.push(mod.id, localize('module', mod.id));
     }
   }
-  for (const location of [entry.location ?? ambient, m.platform]) {
+  for (const location of [entry.location ?? ambient, m.peer]) {
     if (location) parts.push(locationKey(location), locationLabel(location, localize));
   }
   return parts;

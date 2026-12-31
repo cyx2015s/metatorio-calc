@@ -46,7 +46,7 @@ fn batch(calls: Arc<AtomicUsize>, fault: &'static str) -> Games {
                     ],
                     process: Process {
                         required_tile: None,
-                        machine: "sorter".into(),
+                        machine: Some("sorter".into()),
                         watts,
                         ports: vec![
                             (item("ore"), -rate),
@@ -54,6 +54,7 @@ fn batch(calls: Arc<AtomicUsize>, fault: &'static str) -> Games {
                             (item("die"), -2. * rate),
                             (item("die"), 2. * rate),
                         ],
+                        ..Default::default()
                     },
                 });
             }
@@ -86,7 +87,7 @@ fn compiled_modes_and_typed_choices_share_identity_physics_and_effective_plans()
     let source = other.context_store_by_id("book").unwrap();
     let store = rt.context_store_by_id("book").unwrap();
     let mut captions = Vec::new();
-    for option in Processes::options(store) {
+    for option in Processes::options(store).filter(|v| v.process.provider == "sorter") {
         let key = &option.process;
         let mode = key.get(store).unwrap();
         let typed = key.get(source).unwrap();
@@ -94,7 +95,7 @@ fn compiled_modes_and_typed_choices_share_identity_physics_and_effective_plans()
         assert_eq!(mode.returns(), typed.returns());
         assert!(option.facets.iter().eq(mode.facets()));
         assert_eq!(option.facets[0].value, key.id);
-        assert_eq!(option.machine, *mode.machine());
+        assert_eq!(option.machine.as_ref(), mode.machine());
         captions.push(mode.caption());
     }
     assert_eq!(

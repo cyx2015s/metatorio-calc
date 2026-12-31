@@ -162,8 +162,8 @@ fn remove_cheap(rt: &mut Runtime, scope: FactoryId) {
         .unwrap()
         .rows()
         .find(|row| {
-            row.local()
-                .and_then(|m| m.recipe)
+            row.content
+                .recipe
                 .is_some_and(|recipe| recipe.id == "cheap")
         })
         .unwrap()

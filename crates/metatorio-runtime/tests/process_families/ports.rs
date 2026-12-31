@@ -48,13 +48,14 @@ fn valve() -> Games {
                     process: WithSite {
                         required_site: Some(Location::planet("nauvis")),
                         physical: Process {
-                            machine: "sorter".into(),
+                            machine: Some("sorter".into()),
                             required_tile: None,
                             watts: 0.,
                             ports: vec![
                                 (port("feed", steam(165)), -1.),
                                 (port("load", steam(165)), 1.),
                             ],
+                            ..Default::default()
                         },
                     },
                 }],
@@ -284,10 +285,11 @@ fn a_late_remote_delivery_can_run_a_local_turbine_at_its_exact_grade() {
                 process: WithSite {
                     required_site: Some(remote.clone()),
                     physical: Process {
-                        machine: "sorter".into(),
+                        machine: Some("sorter".into()),
                         required_tile: None,
                         watts: 0.,
                         ports: vec![(inlet.clone(), -1.), (outlet.clone(), 1.)],
+                        ..Default::default()
                     },
                 },
             }])

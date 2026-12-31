@@ -48,9 +48,10 @@ impl Mechanism for Device {
     fn expand(&self, _: &PrototypeCatalog, _: &String) -> Result<Process, String> {
         Ok(Process {
             required_tile: None,
-            machine: "bath".into(),
+            machine: Some("bath".into()),
             watts: 0.,
             ports: self.0.clone(),
+            ..Default::default()
         })
     }
 }
@@ -152,14 +153,12 @@ fn add_bath(rt: &mut Runtime, enabled: bool) {
 
 fn generator(cs: &[metatorio_core::PlanColumn], x: f64) -> bool {
     cs.iter().any(|m| {
-        m.local().unwrap().kind == MechanicKind::Generator
-            && m.local().unwrap().input == Some(&Some(t(x)))
+        m.components().kind == MechanicKind::Generator && m.components().input == Some(&Some(t(x)))
     })
 }
 fn converter(cs: &[metatorio_core::PlanColumn], x: f64) -> bool {
     cs.iter().any(|m| {
-        m.local().unwrap().kind == MechanicKind::FluidHeat
-            && m.local().unwrap().input == Some(&Some(t(x)))
+        m.components().kind == MechanicKind::FluidHeat && m.components().input == Some(&Some(t(x)))
     })
 }
 
@@ -217,7 +216,7 @@ fn a_sink_requests_a_working_window_without_inventing_heat() {
         let cs = choices(&rt);
         for point in [122.5, 175.] {
             assert!(cs.iter().any(|m| {
-                let b = m.local().unwrap();
+                let b = m.components();
                 b.kind == MechanicKind::Boiler
                     && b.input == Some(&Some(t(15.)))
                     && b.output == Some(&Some(t(point)))
@@ -282,8 +281,8 @@ fn physical_and_recipe_only_probes_see_the_same_operating_points() {
         );
     }
     add_bath(&mut rt, false);
-    assert!(!choices(&rt).iter().any(|m| m.local().unwrap().kind == MechanicKind::Recipe
-        && matches!(m.local().unwrap().references().fuel,Some(Fuel::Fluid{temperature:Some(value),..}) if *value==t(165.))));
+    assert!(!choices(&rt).iter().any(|m| m.components().kind == MechanicKind::Recipe
+        && matches!(m.components().references().fuel,Some(Fuel::Fluid{temperature:Some(value),..}) if *value==t(165.))));
 }
 
 #[test]
@@ -300,8 +299,7 @@ fn pumped_default_fluid_can_burn_but_does_not_supply_sensible_heat() {
             let mut rt = runtime(&d, vec![], None, item(), 1.);
             let cs = choices(&rt);
             assert!(cs.iter().any(|m| {
-                m.local()
-                    .unwrap()
+                m.components()
                     .process
                     .is_some_and(|key| key.provider == metatorio_core::process::offshore::ID)
             }));
@@ -350,7 +348,7 @@ fn minable_working_points_are_not_local_supply_without_a_harvester() {
     assert!(converter(&cs, 180.));
     let plant = cs
         .into_iter()
-        .find(|m| m.local().unwrap().kind == MechanicKind::Plant)
+        .find(|m| m.components().kind == MechanicKind::Plant)
         .unwrap();
     let id = rt
         .analysis_snapshot(P, F)

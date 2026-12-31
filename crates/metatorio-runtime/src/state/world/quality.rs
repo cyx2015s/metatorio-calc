@@ -8,14 +8,11 @@ use levels::{Layer, Scan};
 use metatorio_core::{DualVar, ProcessKey, mechanic::MechanicRefs};
 
 fn row_refs<'a>(w: &'a World) -> impl Fn(Entity) -> MechanicRefs<'a> {
-    let local = mechanism::reader(w);
-    let item = w.reader::<mechanism::Item>();
-    move |entity| match local(entity) {
-        Some(roles) => roles.references(),
-        None => MechanicRefs {
-            item: Some(item(entity).expect("cargo item").value()),
-            ..Default::default()
-        },
+    let roles = mechanism::reader(w);
+    move |entity| {
+        roles(entity)
+            .expect("installed production roles")
+            .references()
     }
 }
 

@@ -34,7 +34,7 @@ impl Alternatives {
             if index.is_multiple_of(2048) {
                 crate::solve::check_solve_cancelled()?;
             }
-            let Some(key) = entry.mechanic.local().and_then(|m| m.process) else {
+            let Some(key) = entry.mechanic.components().process else {
                 continue;
             };
             let mode = key.get(store).map_err(Failure::invalid)?;

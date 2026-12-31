@@ -416,8 +416,7 @@ impl<'a> Evaluator<'a> {
             _ => self.measured_rate(
                 origin
                     .into()
-                    .and_then(Candidate::activity)
-                    .map(|(m, loc)| (m.references(), loc)),
+                    .map(|m: Candidate<'_>| (m.activity.references(), m.location)),
                 spec.coefficients.iter().map(|(k, &v)| (book.read(k), v)),
             ),
         }
@@ -479,38 +478,44 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    /// Price a net input and net output independently. The compact local
-    /// and parcel kernels post unqualified inventory only. Finite addressed
-    /// columns are quoted on their full keys and original coefficients.
+    /// Fold directional prices at complete addresses. A finite set
+    /// of pre-expanded columns can instead use its original coefficients.
     #[cfg(feature = "highs")]
     pub(crate) fn visit_rates<'s>(
         &self,
-        sites: impl Iterator<Item = Option<&'s Location>>,
-        mut emit: impl FnMut(Option<&Location>, &DualVar, [f64; 2]),
+        sites: impl Iterator<
+            Item = (
+                Option<&'s Location>,
+                &'s metatorio_core::dimensions::Dimensions,
+            ),
+        >,
+        mut emit: impl FnMut(
+            Option<&Location>,
+            &metatorio_core::dimensions::Dimensions,
+            &DualVar,
+            [f64; 2],
+        ),
     ) {
         match self.kind {
             Indicator::Power => {
                 let flow = DualVar::electricity();
-                for site in sites {
-                    emit(site, &flow, [-1. / WATTS_PER_MW, 0.]);
+                for (site, dims) in sites {
+                    emit(site, dims, &flow, [-1. / WATTS_PER_MW, 0.]);
                 }
             }
             Indicator::Pollution(name) => {
                 let flow = DualVar::pollution(name.clone());
-                for site in sites {
-                    emit(site, &flow, [1., 1.]);
+                for (site, dims) in sites {
+                    emit(site, dims, &flow, [1., 1.]);
                 }
             }
             Indicator::Linear(metric) => {
                 let weights = self.weights.as_ref().unwrap();
                 for term in &metric.terms {
-                    if !term.dimensions.is_empty() {
-                        continue;
-                    }
                     if let Measure::NetInput(key) | Measure::NetOutput(key) = &term.measure {
                         let site = term.location.as_ref();
-                        if let Some(pair) = weights.slopes(site, key) {
-                            emit(site, key, pair);
+                        if let Some(pair) = weights.slopes(site, &term.dimensions, key) {
+                            emit(site, &term.dimensions, key, pair);
                         }
                     }
                 }

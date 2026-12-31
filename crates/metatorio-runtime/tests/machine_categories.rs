@@ -1,4 +1,6 @@
 //! Manual, automatic and imported configurations share physical eligibility.
+#[path = "support/route.rs"]
+mod route;
 use metatorio_core::{Context, GameState, IdWithQuality, expand::expand_components};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_runtime::SelectionEdit;
@@ -72,7 +74,8 @@ fn runtime(row: Value, enabled: bool) -> Runtime {
     );
     let out = json!([{"type":"item","name":"part","amount":1}]);
     let store = PrototypeStore::load(&json!({
-        "item":{"part":{},"blank":{}},
+        "planet":{"nauvis":{}},
+        "item":{"part":{"stack_size":50},"blank":{}},
         "recipe":{
             "plain":{"results":out},
             "fixed":{"enabled":false,"results":out},
@@ -96,7 +99,7 @@ fn runtime(row: Value, enabled: bool) -> Runtime {
 }
 
 fn first_row(rt: &Runtime) -> metatorio_core::mechanic::MechanicComponents<'_> {
-    rt.state().read_scope(P, F).unwrap().row(0).local().unwrap()
+    rt.state().read_scope(P, F).unwrap().row(0).content
 }
 
 fn expanded(rt: &Runtime) -> bool {
@@ -207,13 +210,7 @@ fn explicit_machine_choices_and_manual_picker_share_the_same_physical_pairs() {
                 ));
                 if expected.contains(&machine) {
                     assert!(result.unwrap().changed);
-                    let local = rt
-                        .state()
-                        .read_scope(P, target)
-                        .unwrap()
-                        .row(0)
-                        .local()
-                        .unwrap();
+                    let local = rt.state().read_scope(P, target).unwrap().row(0).content;
                     assert_eq!(local.machine.unwrap().id, machine);
                     rt.undo().unwrap();
                 } else {
@@ -316,7 +313,7 @@ fn fixed_recipe_and_partial_legacy_prototypes_do_not_turn_into_blanket_exclusion
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let pair = |id: &str, name: &str| {
         candidates.iter().any(|m| {
-            let r = m.local().unwrap();
+            let r = m.components();
             r.recipe.is_some_and(|recipe| recipe.id == name) && r.machine.unwrap().id == id
         })
     };

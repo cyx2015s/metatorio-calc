@@ -57,7 +57,7 @@ pub use solve::{
     ordered_milestones, parse_document_file, productivity_view, solve_snapshot,
     stage_document_file, write_document_file,
 };
-pub use state::mechanism::{ActivityKind, Transport};
+
 pub use state::{
     DispatchResult, DocumentSync, DocumentUpdate, HistoryActions, HistoryFocus, HistoryStatus,
     RuntimeError, RuntimeState,

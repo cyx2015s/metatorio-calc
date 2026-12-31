@@ -161,14 +161,14 @@ fn check(rt: &Runtime, (f, u): &Pair, generator: &str, fuel: Option<&str>, emitt
         let rows = rt.state().read_scope(P, scope).unwrap();
         let unit = rows
             .rows()
-            .find(|r| r.local().and_then(|m| m.machine) == Some(&IdWithQuality::from(generator)))
+            .find(|r| r.content.machine == Some(&IdWithQuality::from(generator)))
             .unwrap();
         let (quantity, draws) = usage(unit.id).unwrap();
         check_cost(quantity, 1.);
         if let Some(name) = fuel {
             let cell = rows
                 .rows()
-                .find(|r| r.local().and_then(|m| m.item) == Some(&IdWithQuality::from(name)))
+                .find(|r| r.content.item == Some(&IdWithQuality::from(name)))
                 .unwrap();
             check_cost(usage(cell.id).unwrap().0, cells);
             if name == "charged" {

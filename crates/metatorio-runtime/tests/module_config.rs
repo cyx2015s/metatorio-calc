@@ -310,8 +310,7 @@ fn two_loadouts_for_one_tower_model_round_trip_on_all_recipients() {
                 .read_scope(ProjectId(1), scope)
                 .unwrap()
                 .row(0)
-                .local()
-                .unwrap()
+                .content
                 .modules
                 .unwrap()
                 .clone()
@@ -379,7 +378,7 @@ fn tower_picker_matches_commit_for_each_grade_of_a_retained_loadout() {
         let options = |at: Option<usize>| {
             let store = rt.context_store(ProjectId(1)).unwrap();
             let row = rt.state().read_scope(ProjectId(1), scope).unwrap().row(0);
-            MechanicPicker::Beacon { beacon: at }.for_content(store, row.content)
+            MechanicPicker::Beacon { beacon: at }.options(store, row.content)
         };
         assert!(options(Some(2)).is_err());
         let Some(MechanicOptions::Beacon { choices }) = options(Some(1)).unwrap() else {
@@ -744,8 +743,7 @@ fn vanilla_gear_assembler_consumes_the_committed_module_and_beacon_effects() {
         .unwrap()
         .mechanics[0]
         .mechanic
-        .activity_mut()
-        .unwrap()
+        .activity
         .components_mut();
     *row.machine.unwrap() = normal("assembling-machine-2");
     *row.recipe.unwrap() = normal("iron-gear-wheel");

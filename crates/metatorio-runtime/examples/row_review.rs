@@ -35,7 +35,7 @@ fn report(view: &ReadSnapshot) -> Result<(), Box<dyn Error>> {
                 let Some(review) = view.row_annotation::<Review>(owner)? else {
                     continue;
                 };
-                let machine = scope.row(i).local().and_then(|v| v.machine);
+                let machine = scope.row(i).content.machine;
                 let status = if machine != Some(&review.value.inspected) {
                     "机型或品质已变，需重新复核"
                 } else if review.links.iter().any(Option::is_none) {
@@ -107,7 +107,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let base = state.read_snapshot();
     let local = base.scope(ProjectId(1), FactoryId(2)).unwrap();
     let source = base.scope(ProjectId(1), FactoryId(4)).unwrap();
-    let inspected = local.row(0).local().unwrap().machine.unwrap().clone();
+    let inspected = local.row(0).content.machine.unwrap().clone();
     state.set_row_annotation(
         &base,
         local.row_entity(0).unwrap(),

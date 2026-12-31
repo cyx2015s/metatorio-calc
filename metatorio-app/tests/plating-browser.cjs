@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const {withBrowser, waitFor} = require('./browser-harness.cjs');
 const {editSession} = require('./edit-session.cjs');
+const {selectRoute, confirmRoute} = require('./route-fixture.cjs');
 
 withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, url) => {
   const page = await browser.newPage({viewport: {width: 1560, height: 980}});
@@ -35,7 +36,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, ur
   const card = page.locator('[data-mechanic-id]');
   const open = async () => {
     await page.locator('[data-guide="manual"]').click();
-    await page.getByRole('button',{name:/^生产方式 · 455 项/}).click();
+    await page.getByRole('button',{name:/^生产方式 · /}).click();
+    await picker.getByLabel('来源',{exact:true}).selectOption({label:'plating @1'});
+    await picker.getByText('455 项',{exact:true}).waitFor();
   };
   const next = async (el, group) =>
     button(el.getByRole('group',{name:group}), '下一页').click();
@@ -124,7 +127,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, ur
     await verify(modal.getByRole('region',{name:'试配结果'}));
     await button(offer,'添加').click();
     await offer.getByText('✓ 已添加').waitFor();
-    await search.clear();
+    await search.fill('hanger');
+    await modal.getByText('1–40 / 455').waitFor();
     await next(modal, '供需建议分页');
     await modal.getByText('41–80 / 455').waitFor();
     await search.fill('掛け具');
@@ -157,15 +161,34 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, ur
     await button(page,'新增机制与目标地点').click();
     const sites = page.getByRole('dialog',{name:'新增机制与目标地点',exact:true});
     await button(sites,'nauvis').click();
-    await open();
+    // Replace an incoming shipment with local production at the same site.
+    // Its item and remote endpoint belong only to the original process.
+    const cargo=(await selectRoute(page,'轨道投送','nauvis')).getByLabel('搜索原型');
+    await cargo.fill('plated');
+    await cargo.press('Enter');
+    await confirmRoute(page);
+    await button(card,'更换生产方式').click();
+    await choices.filter({hasText:'轨道投送'}).getByText(/当前/).waitFor();
+    const [receipt]=await view();
+    assert.deepEqual(receipt.mechanic.peer,{kind:'space'});
+    await picker.getByLabel('来源',{exact:true}).selectOption({label:'plating @1'});
+    await picker.getByText('455 项',{exact:true}).waitFor();
     await picker.getByLabel('搜索生产方式').fill('电镀 挂架 64');
     await current(picker).selectOption('4');
     await point.click();
+    const confirm=page.getByRole('dialog',{name:'确认替换机制'});
+    await verify(confirm.getByRole('region',{name:'试配结果'}));
+    assert.deepEqual(await view(),[receipt]);
+    await button(confirm,'确认替换').click();
     await card.getByText(rated).first().waitFor();
     const [placed] = await view();
     assert.deepEqual(placed.mechanic,saved.mechanic);
     assert.deepEqual(placed.location,nauvis);
+    assert.equal(placed.id,receipt.id);
     await checkDelivery(placed,2,3);
+    await page.keyboard.press('Control+z');
+    await waitFor(async()=>!!(await view())[0].mechanic.peer);
+    assert.deepEqual(await view(),[receipt]);
     assert.deepEqual(errors,[]);
     console.log('Inherited and explicit plating sites passed with previews, recommendations, undo, planning filters and priced hanger returns.');
   } catch (error) {

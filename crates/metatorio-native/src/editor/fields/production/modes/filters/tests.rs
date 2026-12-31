@@ -1,6 +1,6 @@
 use super::super::Modes;
 use super::*;
-use crate::project::{Content, Row, RowText};
+use crate::project::{Row, RowText};
 use metatorio_core::{
     DualVar, Process, Processes,
     mechanic::MechanicComponents,
@@ -42,10 +42,11 @@ fn the_same_parameter_name_can_describe_different_sources_and_revisions() {
                             }]
                         },
                         process: Process {
-                            machine: if value == "absent" { "other" } else { "box" }.into(),
+                            machine: Some(if value == "absent" { "other" } else { "box" }.into()),
                             required_tile: None,
                             watts: 10.,
                             ports: vec![(DualVar::item("plate".into()), 1.)],
+                            ..Default::default()
                         },
                     })
                     .into_iter()
@@ -114,12 +115,12 @@ fn the_same_parameter_name_can_describe_different_sources_and_revisions() {
             id: MechanicId(7),
             enabled: true,
             location: None,
-            content: Content::Local(MechanicComponents {
+            content: MechanicComponents {
                 kind: MechanicKind::Process,
-                machine: Some(mode.machine()),
+                machine: mode.machine(),
                 process: Some(key),
                 ..Default::default()
-            }),
+            },
         };
         assert!(scope_row.detail(Some(&store)).contains(&mode.caption()));
         assert!(scope_row.matches(Some(&store), None, &picker.search.to_lowercase()));
@@ -158,10 +159,11 @@ fn single_source_creation_exposes_only_real_tuples_and_keeps_aliases() {
                         })
                         .into(),
                     process: Process {
-                        machine: "box".into(),
+                        machine: Some("box".into()),
                         required_tile: None,
                         watts: 5.,
                         ports: vec![(DualVar::item("plate".into()), 1.)],
+                        ..Default::default()
                     },
                 })
                 .collect::<Vec<_>>())
@@ -232,7 +234,7 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
                     title: "batch".into(),
                     facets: vec![],
                     process: Process {
-                        machine: "box".into(),
+                        machine: Some("box".into()),
                         required_tile: Some("shore".into()),
                         watts: 20.,
                         ports: vec![
@@ -245,6 +247,7 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
                             ),
                             (DualVar::item("plate".into()), 1.),
                         ],
+                        ..Default::default()
                     },
                 },
                 Declaration {
@@ -252,10 +255,11 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
                     title: "batch".into(),
                     facets: vec![],
                     process: Process {
-                        machine: "box".into(),
+                        machine: Some("box".into()),
                         required_tile: None,
                         watts: 5.,
                         ports: vec![(DualVar::item("plate".into()), 1.)],
+                        ..Default::default()
                     },
                 },
             ])
@@ -290,12 +294,12 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
         id: MechanicId(1),
         enabled: true,
         location: None,
-        content: Content::Local(MechanicComponents {
+        content: MechanicComponents {
             kind: MechanicKind::Process,
-            machine: Some(mode.machine()),
+            machine: mode.machine(),
             process: Some(key),
             ..Default::default()
-        }),
+        },
     };
     assert!(row.detail(Some(&store)).contains("地格 shore"));
     let labels = CatalogLabels {

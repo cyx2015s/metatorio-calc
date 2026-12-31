@@ -1,7 +1,8 @@
-//! Authored, finite Factorio device modes and their frozen physical evidence.
+//! Factorio operating points and their frozen physical evidence.
 //!
-//! A unit is one device at its declared continuous duty. Material and
-//! emissions rates are per second. Working power is in W. Area and ambient
+//! A unit is one device at its declared continuous duty or one unit of
+//! a machine-free operation. The fixed ports and optional item movement
+//! specify rates per second. Working power is in W. Area and ambient
 //! heating belong to the host and cannot be priced independently by a
 //! provider. Lanes, idle loads on rounded equipment, start-up inventory
 //! and discrete scheduling are outside this steady-state model.
@@ -29,7 +30,11 @@ use std::sync::Arc;
 
 pub mod offshore;
 mod registry;
+mod route;
 pub use registry::{Declaration, Family, Manifest, standard};
+pub use route::{
+    FixedPair, ItemRoute, RouteCharges, RouteEnd, RoutePort, orbital_drop, orbital_export,
+};
 
 /// Additional inventory coordinates, independent of the installed devices.
 /// Declaring a warehouse grants no stock, production, power or technology.
@@ -168,10 +173,19 @@ impl<P: Physical> Physical for WithSite<P> {
         check_site(catalog, &site)?;
         let mut support = self.physical.freeze(catalog)?;
         if let Support::Ready(mode) = &mut support {
-            if mode.required_site.is_some() {
+            if let Some(route) = mode.route() {
+                let pair = route
+                    .fixed
+                    .as_ref()
+                    .ok_or("开放轨道路线不能指定固定安装地点")?;
+                if pair.host != site {
+                    return Err("工作点安装地点与路线起点设备位置不符".into());
+                }
+            } else if mode.required_site.is_some() {
                 return Err("工作点重复声明安装地点".into());
+            } else {
+                mode.required_site = Some(site);
             }
-            mode.required_site = Some(site);
         }
         Ok(support)
     }
@@ -275,32 +289,64 @@ impl std::fmt::Display for ProcessKey {
     }
 }
 
-/// The machine is a normal World role. On replay, require the same
-/// equipment the author associated with this mode.
+/// Concrete role values only. Equipment belongs to a device declaration.
+/// A route instead identifies an item with quality and a second endpoint.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessMechanic {
     pub process: ProcessKey,
-    pub machine: IdWithQuality,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<IdWithQuality>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<IdWithQuality>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer: Option<Location>,
 }
 
-/// The author's complete per-device declaration, before netting. A
-/// catalyst can occur on both sides, once on each. Working power must
-/// be specified even for a passive script (0 W). Additional costs or
-/// internally priced fuels cannot be smuggled into material ports.
+/// One operating point, with optional equipment and item transfer.
+/// A catalyst can occur on both sides, once on each. All fixed ports,
+/// power and base cost apply per unit of activity, independently of the
+/// number of items moved at that operating point.
 ///
 /// Use `Process<Resource>` for per-port placement or settlement dimensions.
 /// A plain `DualVar` always refers to the device's own location.
 #[derive(Debug)]
 pub struct Process<P = DualVar> {
-    pub machine: IdWithQuality,
+    pub machine: Option<IdWithQuality>,
     /// A terrain prerequisite for discovery and automatic planning. Like
     /// other surface conditions it can be relaxed by the planner. A tile
     /// does not imply a particular fluid, product or ranking policy.
     pub required_tile: Option<String>,
     pub watts: f64,
+    pub base_cost: f64,
     pub ports: Vec<(P, f64)>,
+    pub route: Option<ItemRoute>,
+}
+
+impl<P> Default for Process<P> {
+    fn default() -> Self {
+        Self {
+            machine: None,
+            required_tile: None,
+            watts: 0.,
+            base_cost: 0.,
+            ports: Vec::new(),
+            route: None,
+        }
+    }
+}
+
+/// At the authoring boundary, never silently round a declared integer
+/// when converting a rate, charge or temperature to a physical coefficient.
+pub fn exact_amount(n: serde_json::Number) -> Result<f64, String> {
+    let x = n.as_f64().filter(|x| x.is_finite()).ok_or("需要有限数值")?;
+    if n.as_i64().is_some_and(|i| i128::from(i) != x as i128)
+        || n.as_u64().is_some_and(|i| i128::from(i) != x as i128)
+    {
+        return Err(format!("整数 {n} 无法精确表示为 f64"));
+    }
+    Ok(x)
 }
 
 /// A checked resource contract is a declaration, not a prototype reference.
@@ -338,7 +384,10 @@ pub struct FrozenProcess {
     // Borrow the same typed node for every site. Never rebuild a technology
     // name inside the planning or pricing loops.
     research: Option<Accessible>,
-    pub(crate) machine: IdWithQuality,
+    pub(crate) machine: Option<IdWithQuality>,
+    base_cost: f64,
+    // Only parameterized points retain a template. No item/grade product.
+    route: Option<Box<ItemRoute>>,
     net: Arc<Flow>,
     pub(crate) items_per_second: f64,
     // Net coefficients already encode every single-direction port. Store
@@ -349,6 +398,23 @@ pub struct FrozenProcess {
 }
 
 impl FrozenProcess {
+    fn with_net(net: Flow) -> Self {
+        Self {
+            title: String::new(),
+            facets: Box::new([]),
+            terrain: None,
+            required_site: None,
+            research: None,
+            machine: None,
+            base_cost: 0.,
+            route: None,
+            net: net.into(),
+            items_per_second: 0.,
+            returns: Box::new([]),
+            addressed: Box::new([]),
+        }
+    }
+
     pub fn title(&self) -> &str {
         &self.title
     }
@@ -366,8 +432,40 @@ impl FrozenProcess {
         result
     }
 
-    pub fn machine(&self) -> &IdWithQuality {
-        &self.machine
+    pub fn machine(&self) -> Option<&IdWithQuality> {
+        self.machine.as_ref()
+    }
+    pub fn route(&self) -> Option<&ItemRoute> {
+        self.route.as_deref()
+    }
+    pub fn base_cost(&self) -> f64 {
+        self.base_cost
+    }
+
+    /// Check a saved choice against the installed shape. Item prototypes
+    /// and their qualities are checked with the table's own catalog.
+    pub fn check_instance(
+        &self,
+        host: Option<&Location>,
+        machine: Option<&IdWithQuality>,
+        item: Option<&IdWithQuality>,
+        peer: Option<&Location>,
+    ) -> Result<(), String> {
+        self.check_site(host)?;
+        if machine != self.machine() {
+            return Err(format!(
+                "生产方式要求的设备 {:?} 与所选设备 {machine:?} 不符",
+                self.machine()
+            ));
+        }
+        match (self.route(), item, peer) {
+            (Some(route), Some(_), Some(peer)) => {
+                route.check_pair(host.ok_or("物品路线缺少地点")?, peer)
+            }
+            (Some(_), ..) => Err("物品路线需要物品和对端地点".into()),
+            (None, None, None) => Ok(()),
+            (None, ..) => Err("固定工作点不接受物品或对端参数".into()),
+        }
     }
     /// Only relative ports without dimensions, including the device load.
     pub fn net(&self) -> &Flow {
@@ -380,17 +478,36 @@ impl FrozenProcess {
     }
 
     pub fn required_site(&self) -> Option<&Location> {
-        self.required_site.as_ref()
+        self.required_site
+            .as_ref()
+            .or_else(|| self.route()?.fixed.as_ref().map(|pair| &pair.host))
     }
 
     /// The fixed host and every absolute inventory endpoint. Relative
     /// ports follow placement. Repeated sites are yielded without a scratch set.
     pub fn declared_sites(&self) -> impl Iterator<Item = &Location> {
-        self.required_site().into_iter().chain(
-            self.addressed_ports()
-                .iter()
-                .filter_map(|(key, ..)| key.location.as_ref()),
-        )
+        self.required_site()
+            .into_iter()
+            .chain(self.route().and_then(|r| r.fixed.as_ref()).map(|p| &p.peer))
+            .chain(
+                self.addressed_ports()
+                    .iter()
+                    .filter_map(|(key, ..)| key.location.as_ref()),
+            )
+    }
+
+    /// Includes the inventory of a capacity debit, even if neither item
+    /// endpoint uses that inventory.
+    pub fn declared_dimensions(&self) -> impl Iterator<Item = &DimensionValue> {
+        self.addressed_ports()
+            .iter()
+            .flat_map(|(r, ..)| r.dimensions.iter())
+            .chain(
+                self.route()
+                    .into_iter()
+                    .flat_map(ItemRoute::ports)
+                    .flat_map(|p| p.dimensions.iter()),
+            )
     }
 
     /// Gross item traffic per device, including both legs of each return.
@@ -446,61 +563,95 @@ impl FrozenProcess {
 
     /// Include item grades that disappear from the balance after netting.
     pub fn grades(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.machine.quality.as_str()).chain(
-            self.port_keys()
-                .filter_map(DualVar::item_id)
-                .map(|item| item.quality.as_str()),
-        )
+        self.machine()
+            .map(|m| m.quality.as_str())
+            .into_iter()
+            .chain(
+                self.port_keys()
+                    .filter_map(DualVar::item_id)
+                    .map(|item| item.quality.as_str()),
+            )
     }
 }
 
 impl<P: Into<Resource>> Physical for Process<P> {
     fn freeze(self, store: &PrototypeCatalog) -> Result<Support, String> {
-        let Process {
-            machine,
-            required_tile,
-            watts,
-            ports,
-        } = self;
-        if let Some(tile) = required_tile.as_deref()
-            && (tile.trim().is_empty()
-                || store
-                    .get(PrototypeGroup::Tile, tile)
-                    .and_then(|r| r.component::<TileComponent>())
-                    .is_none())
-        {
-            return Err(format!("设备 {} 要求的地格 {tile:?} 不存在", machine.id));
+        if let Some(machine) = &self.machine {
+            check_device(store, machine, self.required_tile.as_deref())?;
+        } else if self.required_tile.is_some() {
+            return Err("无设备时不能指定设备地格".into());
         }
-        let device = store
-            .entity(&machine.id)
-            .filter(|_| quality(store, &machine.quality))
-            .ok_or_else(|| format!("找不到设备或品质 {machine:?}"))?;
-        // These entity classes have no native active power, modules or fuel.
-        // A script may charge a separate electrical draw while operating.
-        // Reject active devices rather than losing their underlying behavior.
-        let passive = device.is_exact::<ContainerComponent>()
-            || device.is_exact::<SimpleEntityWithOwnerComponent>()
-            || device.is_exact::<SimpleEntityWithForceComponent>()
-            || device.is_exact::<StorageTankComponent>();
-        if !passive || store.scripted_beacon_module(&machine.id).is_some() {
-            return Err(format!(
-                "设备 {} 不支持脚本独占工作方式，不能省略原生负载",
-                machine.id
-            ));
-        }
-        let entity = device
-            .component::<EntityComponent>()
-            .ok_or_else(|| format!("找不到实体 {}", machine.id))?;
-        if entity.tile_footprint().is_none() {
-            return Err(format!("设备 {} 缺少有效占地", machine.id));
-        }
-        let heat = crate::expand::entity_heating(device);
-        if !heat.is_finite() || heat < 0. {
-            return Err(format!("设备 {} 的供暖无效", machine.id));
-        }
-        if !watts.is_finite() || watts < 0. {
+        if !self.watts.is_finite() || self.watts < 0. {
             return Err("工作功率必须有限且非负".into());
         }
+        if !self.base_cost.is_finite() || self.base_cost < 0. {
+            return Err("工作点基础费用必须有限且非负".into());
+        }
+        if let Some(route) = &self.route {
+            route.check(store)?;
+        }
+        let mut point = FrozenProcess::from_ports(store, self.ports, self.watts, self.route)?;
+        point.machine = self.machine;
+        point.terrain = self.required_tile.map(|tile| Terrain {
+            tile,
+            intake_rate: None,
+        });
+        point.base_cost = self.base_cost;
+        Ok(Support::Ready(point))
+    }
+}
+
+fn check_device(
+    store: &PrototypeCatalog,
+    machine: &IdWithQuality,
+    required_tile: Option<&str>,
+) -> Result<(), String> {
+    if let Some(tile) = required_tile
+        && (tile.trim().is_empty()
+            || store
+                .get(PrototypeGroup::Tile, tile)
+                .and_then(|r| r.component::<TileComponent>())
+                .is_none())
+    {
+        return Err(format!("设备 {} 要求的地格 {tile:?} 不存在", machine.id));
+    }
+    let device = store
+        .entity(&machine.id)
+        .filter(|_| quality(store, &machine.quality))
+        .ok_or_else(|| format!("找不到设备或品质 {machine:?}"))?;
+    // These entity classes have no native active power, modules or fuel.
+    // A script may charge a separate electrical draw while operating.
+    // Reject active devices rather than losing their underlying behavior.
+    let passive = device.is_exact::<ContainerComponent>()
+        || device.is_exact::<SimpleEntityWithOwnerComponent>()
+        || device.is_exact::<SimpleEntityWithForceComponent>()
+        || device.is_exact::<StorageTankComponent>();
+    if !passive || store.scripted_beacon_module(&machine.id).is_some() {
+        return Err(format!(
+            "设备 {} 不支持脚本独占工作方式，不能省略原生负载",
+            machine.id
+        ));
+    }
+    let entity = device
+        .component::<EntityComponent>()
+        .ok_or_else(|| format!("找不到实体 {}", machine.id))?;
+    if entity.tile_footprint().is_none() {
+        return Err(format!("设备 {} 缺少有效占地", machine.id));
+    }
+    let heat = crate::expand::entity_heating(device);
+    if !heat.is_finite() || heat < 0. {
+        return Err(format!("设备 {} 的供暖无效", machine.id));
+    }
+    Ok(())
+}
+
+impl FrozenProcess {
+    fn from_ports<P: Into<Resource>>(
+        store: &PrototypeCatalog,
+        ports: Vec<(P, f64)>,
+        watts: f64,
+        route: Option<ItemRoute>,
+    ) -> Result<Self, String> {
         let mut gross = AIndexMap::<Resource, [f64; 2]>::default();
         for (key, rate) in ports {
             let key = key.into();
@@ -537,7 +688,8 @@ impl<P: Into<Resource>> Physical for Process<P> {
         if !items_per_second.is_finite() {
             return Err("工作点的物品总周转量溢出".into());
         }
-        if net.is_empty()
+        if route.is_none()
+            && net.is_empty()
             && !addressed
                 .iter()
                 .any(|(_, input, output)| input + output != 0.)
@@ -547,21 +699,13 @@ impl<P: Into<Resource>> Physical for Process<P> {
         if watts > 0. {
             net.insert(DualVar::electricity(), -watts);
         }
-        Ok(Support::Ready(FrozenProcess {
-            machine,
-            title: String::new(),
-            facets: Box::new([]),
-            research: None,
-            required_site: None,
+        Ok(Self {
+            route: route.map(Box::new),
             addressed: addressed.into_boxed_slice(),
-            terrain: required_tile.map(|tile| Terrain {
-                tile,
-                intake_rate: None,
-            }),
-            net: net.into(),
             items_per_second,
             returns: returns.into_boxed_slice(),
-        }))
+            ..Self::with_net(net)
+        })
     }
 }
 
@@ -570,10 +714,11 @@ impl<P: Into<Resource>> Physical for Process<P> {
 #[derive(Default)]
 pub struct Processes {
     modes: AIndexMap<ProcessKey, FrozenProcess>,
-    // Only materialize the placement index when at least one family
-    // actually restricts its host. Offsets preserve declaration order.
+    // Only materialize the placement index when a family restricts its
+    // host or uses route parameters. Offsets preserve declaration order.
     anchors: AIndexMap<Location, Vec<usize>>,
     portable: Vec<usize>,
+    routes: Vec<usize>,
     remote_fluids: bool,
     unavailable: AIndexMap<ProcessKey, (String, String)>,
     intakes: AIndexMap<String, AIndexMap<String, Equipment>>,
@@ -621,7 +766,10 @@ impl Projection for Stock {
 #[derive(Debug, Clone, Serialize)]
 pub struct ProcessOption {
     pub process: ProcessKey,
-    pub machine: IdWithQuality,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<IdWithQuality>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<ItemRoute>,
     pub title: String,
     pub tile: Option<String>,
     /// Technology checked by automatic discovery, independent of the machine.
@@ -660,6 +808,7 @@ impl From<(&ProcessKey, &FrozenProcess)> for ProcessOption {
         ProcessOption {
             process: process.clone(),
             machine: def.machine.clone(),
+            route: def.route().cloned(),
             title: def.title.clone(),
             facets: def.facets().cloned().collect(),
             tile: def.required_tile().map(str::to_owned),
@@ -780,6 +929,7 @@ impl Processes {
             intake_rate: Some(_),
         }) = &mode.terrain
         {
+            let machine = mode.machine().ok_or("抽取工作点缺少设备")?;
             let slots = &mut self
                 .intakes
                 .entry(tile.clone())
@@ -787,13 +937,13 @@ impl Processes {
                 .entry(key.provider.clone())
                 .or_default()
                 .0;
-            let positions = slots.entry(mode.machine.id.clone()).or_default();
-            if positions.contains_key(&mode.machine.quality) {
+            let positions = slots.entry(machine.id.clone()).or_default();
+            if positions.contains_key(&machine.quality) {
                 return Err(format!(
                     "生产方式 {key} 重复声明同一地格、设备和品质的抽取工作点"
                 ));
             }
-            positions.insert(mode.machine.quality.clone(), self.modes.len());
+            positions.insert(machine.quality.clone(), self.modes.len());
         }
         self.resources
             .extend(mode.port_keys().filter_map(DualVar::resource_id).cloned());
@@ -802,19 +952,22 @@ impl Processes {
                 .filter_map(Location::custom_id)
                 .cloned(),
         );
-        for (resource, ..) in mode.addressed_ports() {
-            self.dimensions.extend(resource.dimensions.iter().cloned());
-            self.remote_fluids |= resource.location.is_some()
+        self.dimensions.extend(mode.declared_dimensions().cloned());
+        self.remote_fluids |= mode.addressed_ports().iter().any(|(resource, ..)| {
+            resource.location.is_some()
                 && resource.dimensions.is_empty()
-                && resource.flow.is::<role::Fluid>();
-        }
+                && resource.flow.is::<role::Fluid>()
+        });
         let row = self.modes.len();
-        if let Some(site) = mode.required_site() {
-            if self.anchors.is_empty() {
-                self.portable.extend(0..row);
-            }
+        let indexed = !self.anchors.is_empty() || !self.routes.is_empty();
+        if !indexed && (mode.route().is_some() || mode.required_site().is_some()) {
+            self.portable.extend(0..row);
+        }
+        if mode.route().is_some() {
+            self.routes.push(row);
+        } else if let Some(site) = mode.required_site() {
             self.anchors.entry(site.clone()).or_default().push(row);
-        } else if !self.anchors.is_empty() {
+        } else if indexed {
             self.portable.push(row);
         }
         self.modes.insert(key, mode);
@@ -842,11 +995,18 @@ impl Processes {
         Self::active(store).modes.iter()
     }
 
-    /// Iterate catalog offsets that can physically be installed at the host.
-    /// Do not scan every fixed shipment at every logistics site.
+    /// One entry per route declaration, independent of items and placement.
+    pub fn routes(&self) -> impl ExactSizeIterator<Item = (&ProcessKey, &FrozenProcess)> {
+        self.routes
+            .iter()
+            .map(|&row| self.at(row).expect("bound route index"))
+    }
+
+    /// Iterate only complete, non-parametric points at this host. Route
+    /// parameters bind once over the table's link relation via [Self::routes].
     pub fn at_host<'a>(&'a self, site: Option<&Location>) -> impl Iterator<Item = usize> + use<'a> {
         let portable = !site.is_some_and(|s| s.custom_id().is_some());
-        let all = self.anchors.is_empty() && portable;
+        let all = self.anchors.is_empty() && self.routes.is_empty() && portable;
         let mut mobile = portable
             .then_some(&self.portable)
             .into_iter()
@@ -885,10 +1045,11 @@ impl Processes {
     ) -> impl Iterator<Item = ProcessMechanic> + 'a {
         self.modes
             .iter()
-            .filter(move |(_, def)| def.grades().all(&allowed))
+            .filter(move |(_, def)| def.route().is_none() && def.grades().all(&allowed))
             .map(|(process, def)| ProcessMechanic {
                 process: process.clone(),
                 machine: def.machine.clone(),
+                ..Default::default()
             })
     }
 }
@@ -904,27 +1065,11 @@ impl ProcessKey {
             })
     }
 
-    pub fn machine<'a>(&self, store: &'a PrototypeStore) -> Result<&'a IdWithQuality, String> {
-        Ok(&self.get(store)?.machine)
-    }
-
-    pub fn check(&self, store: &PrototypeStore, machine: &IdWithQuality) -> Result<(), String> {
-        self.resolve(store, machine).map(|_| ())
-    }
-
-    pub(crate) fn resolve<'a>(
+    pub fn machine<'a>(
         &self,
         store: &'a PrototypeStore,
-        machine: &IdWithQuality,
-    ) -> Result<&'a FrozenProcess, String> {
-        let mode = self.get(store)?;
-        let required = mode.machine();
-        if required != machine {
-            return Err(format!(
-                "生产方式 {self} 需要设备 {required:?}，不能使用 {machine:?}"
-            ));
-        }
-        Ok(mode)
+    ) -> Result<Option<&'a IdWithQuality>, String> {
+        Ok(self.get(store)?.machine())
     }
 }
 

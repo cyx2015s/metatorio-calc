@@ -62,14 +62,8 @@ fn configured(multiplier: f64, product: f64, cleanup: bool) -> Runtime {
         f.budgets.clear();
         let mut spare = f.mechanics[0].clone();
         spare.id = MechanicId(27);
-        assert_eq!(spare.mechanic.local().unwrap().kind, MechanicKind::Recipe);
-        *spare
-            .mechanic
-            .activity_mut()
-            .unwrap()
-            .components_mut()
-            .machine
-            .unwrap() = STANDBY.into();
+        assert_eq!(spare.mechanic.components().kind, MechanicKind::Recipe);
+        *spare.mechanic.activity.components_mut().machine.unwrap() = STANDBY.into();
         f.mechanics.push(spare);
     } else {
         f.budgets = vec![soil(None)];
@@ -104,10 +98,7 @@ fn configured(multiplier: f64, product: f64, cleanup: bool) -> Runtime {
             .map(|r| ProductionEntry {
                 id: MechanicId(r.id.0 + 100),
                 enabled: true,
-                mechanic: PlanColumn::placed(
-                    r.mechanic.activity().unwrap().clone(),
-                    Some(site.clone()),
-                ),
+                mechanic: PlanColumn::placed(r.mechanic.activity.clone(), Some(site.clone())),
             })
             .collect(),
         budgets: if cleanup {
@@ -146,9 +137,7 @@ fn standby(rt: &Runtime, scope: FactoryId) -> MechanicId {
         .find(|r| {
             r.enabled
                 && r.location == expected_site.as_ref()
-                && r.local()
-                    .and_then(|m| m.machine)
-                    .is_some_and(|m| m.id == STANDBY)
+                && r.content.machine.is_some_and(|m| m.id == STANDBY)
         })
         .expect("missing zero-load outlet witness after writeback")
         .id
@@ -270,7 +259,7 @@ fn candidate_frontier_exposes_the_outlet_and_its_point_replays() {
                 .find(|r| r.amount == 0.)
                 .expect("the supported point must include its zero-load outlet");
             assert_eq!(idle.column.location(), Some(&Location::planet("nauvis")));
-            let row = idle.column.local().unwrap();
+            let row = idle.column.components();
             assert!(row.recipe.is_some());
             assert_eq!(row.machine.unwrap().id, STANDBY);
             assert!(run.apply(&mut rt, 0).unwrap().changed);

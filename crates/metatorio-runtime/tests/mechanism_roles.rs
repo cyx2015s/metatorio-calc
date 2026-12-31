@@ -1,6 +1,9 @@
 //! Changes to a local production component cannot detach unrelated columns,
 //! move a third-party component, or change another scope's binding.
-use metatorio_core::{IdWithQuality, Location};
+use metatorio_core::{
+    IdWithQuality, Location,
+    process::{orbital_drop, orbital_export},
+};
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     state::{
@@ -86,11 +89,11 @@ fn disabled_scalar_edits_do_not_republish_the_rest_of_the_row() {
         );
         assert_eq!(state.world().get::<Caption>(entity), Some(&Caption(title)));
         assert_eq!(
-            old.row(0).local().unwrap().temperature_fields(None).fuel,
+            old.row(0).content.temperature_fields(None).fuel,
             Some(&Some(165.into()))
         );
         assert_eq!(
-            now.row(0).local().unwrap().temperature_fields(None).fuel,
+            now.row(0).content.temperature_fields(None).fuel,
             Some(&Some(500.into()))
         );
         assert!(std::ptr::eq(
@@ -111,7 +114,7 @@ fn disabled_scalar_edits_do_not_republish_the_rest_of_the_row() {
         );
         assert_eq!(state.revision(), receipt.revision);
         state.undo().unwrap();
-        assert_eq!(state.production(entity), old.row(0).local());
+        assert_eq!(state.production(entity), Some(old.row(0).content));
         state.redo().unwrap();
         assert_eq!(
             state
@@ -175,7 +178,7 @@ fn changing_place_and_replacing_a_disabled_local_keep_the_same_entity() {
     assert_eq!(state.world().get::<Caption>(e), Some(&Caption("orbit")));
     assert!(!state.read_scope(PROJECT, target).unwrap().row(0).enabled);
     state.undo().unwrap();
-    assert_eq!(state.production(e), row.row(0).local());
+    assert_eq!(state.production(e), Some(row.row(0).content));
     assert_eq!(
         state.read_scope(PROJECT, target).unwrap().row(0).location,
         Some(&location)
@@ -194,13 +197,8 @@ fn only_the_modified_loadout_is_detached_from_a_pinned_page() {
     let frame = state.read_snapshot();
     let target = FACTORY;
     let peer = UNIVERSE;
-    let original = frame
-        .scope(PROJECT, target)
-        .unwrap()
-        .row(0)
-        .local()
-        .unwrap();
-    let neighbour = frame.scope(PROJECT, peer).unwrap().row(0).local().unwrap();
+    let original = frame.scope(PROJECT, target).unwrap().row(0).content;
+    let neighbour = frame.scope(PROJECT, peer).unwrap().row(0).content;
     let action = AppMessage::edit(
         PROJECT,
         FACTORY,
@@ -214,18 +212,8 @@ fn only_the_modified_loadout_is_detached_from_a_pinned_page() {
     );
     assert!(state.dispatch(action.clone()).unwrap().changed);
     assert!(!state.dispatch(action).unwrap().changed);
-    let updated = state
-        .read_scope(PROJECT, target)
-        .unwrap()
-        .row(0)
-        .local()
-        .unwrap();
-    let untouched = state
-        .read_scope(PROJECT, peer)
-        .unwrap()
-        .row(0)
-        .local()
-        .unwrap();
+    let updated = state.read_scope(PROJECT, target).unwrap().row(0).content;
+    let untouched = state.read_scope(PROJECT, peer).unwrap().row(0).content;
     assert_eq!(original.modules.unwrap().modules[0].id, "speed");
     assert_eq!(updated.modules.unwrap().modules[0].id, "other");
     assert!(std::ptr::eq(
@@ -235,8 +223,8 @@ fn only_the_modified_loadout_is_detached_from_a_pinned_page() {
     assert_eq!(neighbour, untouched);
     state.undo().unwrap();
     assert_eq!(
-        state.read_scope(PROJECT, target).unwrap().row(0).local(),
-        Some(original)
+        state.read_scope(PROJECT, target).unwrap().row(0).content,
+        original
     );
 }
 
@@ -291,7 +279,7 @@ fn creation_publishes_only_the_final_roles_in_one_guarded_step() {
         assert!(added.enabled);
         assert_eq!(added.id, *id);
         assert_eq!(added.location, rows.row(0).location);
-        let fields = added.local().unwrap();
+        let fields = added.content;
         assert_eq!(fields.kind, MechanicKind::Boiler);
         assert_eq!(fields.machine, Some(&machine));
         assert_eq!(fields.fuel, Some(&None));
@@ -307,7 +295,7 @@ fn creation_publishes_only_the_final_roles_in_one_guarded_step() {
         let restored = runtime.state().read_scope(PROJECT, scope).unwrap().row(1);
         assert_eq!(restored.id, *id);
         assert_eq!(restored.location, added.location);
-        assert_eq!(restored.local(), Some(fields));
+        assert_eq!(restored.content, fields);
     }
 }
 
@@ -344,8 +332,7 @@ fn new_factories_are_empty_and_explicit_drafts_round_trip_all_roles() {
         drafts.push((kind, created.mechanics[0]));
     }
     assert_eq!(drafts.len() + 1, MechanicKind::ALL.len());
-    let project = state.read_snapshot().export_project(PROJECT).unwrap();
-    let saved = json!({"projects":[project]});
+    let saved = json!(state.read_snapshot().export_document());
     let reopened = RuntimeState::new(serde_json::from_value(saved).unwrap()).unwrap();
     for world in [&state, &reopened] {
         let rows = world.read_scope(PROJECT, target).unwrap();
@@ -355,14 +342,20 @@ fn new_factories_are_empty_and_explicit_drafts_round_trip_all_roles() {
             assert_eq!(row.id, id);
             assert!(row.enabled && row.location.is_none());
             let wire = kind.default_activity().unwrap();
-            assert_eq!(row.local(), Some(wire.components()));
+            assert_eq!(row.content, wire.components());
         }
     }
 }
 
 #[test]
 fn unbound_legacy_processes_survive_until_the_user_supplies_a_real_selection() {
-    let old = MechanicKind::Process.default_activity().unwrap();
+    // Historical drafts required an explicit empty machine slot. Use the
+    // actual archived shape even if today's unconfigured activity changes.
+    let old = json!({
+        "type":"process",
+        "process":{"provider":"","id":"","revision":0},
+        "machine":{"id":"","quality":"normal"}
+    });
     let file = json!({"projects":[{"id":1,"factories":[{"id":2,"mechanics":[
         {"id":4,"mechanic":old}
     ]}]}]});
@@ -378,26 +371,44 @@ fn unbound_legacy_processes_survive_until_the_user_supplies_a_real_selection() {
     }
     let target = FACTORY;
     let row = reopened.read_scope(PROJECT, target).unwrap().row(0);
-    assert_eq!(row.local(), Some(old.components()));
+    assert_eq!(row.content.machine, Some(&IdWithQuality::default()));
+    assert_eq!(
+        row.content.process,
+        Some(&metatorio_core::ProcessKey::default())
+    );
     reopened
         .dispatch(replace_local(target, MechanicKind::Recipe, Vec::new()))
         .unwrap();
     assert_eq!(reopened.read_scope(PROJECT, target).unwrap().row(0).id, ROW);
 }
 
+fn freight() -> Runtime {
+    let mut runtime = Runtime::new();
+    runtime.replace_workspace(session()).unwrap();
+    let store = metatorio_data::store::PrototypeStore::load(&json!({
+        "planet":{"coast":{}},
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+        "item":{"cargo":{"stack_size":50,"weight":1000},"other":{"stack_size":100}}
+    }))
+    .unwrap();
+    runtime.install_context("coast".into(), store).unwrap();
+    runtime.set_active_context(Some("coast".into()));
+    runtime
+}
+
 #[test]
-fn offline_shipments_preserve_direction_without_acquiring_local_roles() {
-    use metatorio_runtime::state::read::ReadContent;
-    let mut state = session();
+fn shipment_bindings_survive_a_reopen_without_the_catalog() {
+    let mut runtime = freight();
     let scope = UNIVERSE;
     let planet = Location::planet("coast");
     let item = IdWithQuality::new("cargo", "rare");
-    for direction in [Transport::RocketExport, Transport::OrbitalDrop] {
+    for key in [orbital_export(), orbital_drop()] {
         let select = |item| MechanicAction::Select(SelectionEdit::Item(item));
-        let draft = NewMechanic::new(direction);
+        let draft = NewMechanic::new(MechanicKind::Process)
+            .with(MechanicAction::Select(SelectionEdit::Process(key)));
         let shipment = draft.clone().with(select(item.clone()));
         let add = |row: NewMechanic| AppMessage::edit(PROJECT, scope, row.at(Some(planet.clone())));
-        let before = state.checkpoint();
+        let before = runtime.state().checkpoint();
         for bad in [
             AppMessage::edit(PROJECT, scope, shipment.clone().at(Some(Location::space()))),
             AppMessage::edit(
@@ -417,10 +428,10 @@ fn offline_shipments_preserve_direction_without_acquiring_local_roles() {
                     "silo".into(),
                 )))),
         ] {
-            assert!(state.dispatch(bad).is_err());
-            assert_eq!(state.checkpoint(), before);
+            assert!(runtime.dispatch(bad).is_err());
+            assert_eq!(runtime.state().checkpoint(), before);
         }
-        let id = state.dispatch(add(shipment)).unwrap().created.mechanics[0];
+        let id = runtime.dispatch(add(shipment)).unwrap().created.mechanics[0];
         let move_to = |location| {
             universe(ScopeAction::SetMechanicLocation {
                 mechanic: id,
@@ -437,41 +448,44 @@ fn offline_shipments_preserve_direction_without_acquiring_local_roles() {
                 },
             )
         };
-        let inserted = state.checkpoint();
+        let inserted = runtime.state().checkpoint();
         for bad in [
             move_to(Location::planet("")),
             move_to(Location::space()),
             change(IdWithQuality::new("", "rare")),
             change(IdWithQuality::new("cargo", "")),
         ] {
-            assert!(state.dispatch(bad).is_err());
-            assert_eq!(state.checkpoint(), inserted);
+            assert!(runtime.dispatch(bad).is_err());
+            assert_eq!(runtime.state().checkpoint(), inserted);
         }
-        assert!(state.dispatch(change("other".into())).unwrap().changed);
-        assert!(state.dispatch(change(item.clone())).unwrap().changed);
+        assert!(runtime.dispatch(change("other".into())).unwrap().changed);
+        assert!(runtime.dispatch(change(item.clone())).unwrap().changed);
     }
-    let project = state.read_snapshot().export_project(PROJECT).unwrap();
-    let reopened =
-        RuntimeState::new(serde_json::from_value(json!({"projects":[project]})).unwrap()).unwrap();
-    for world in [&state, &reopened] {
+    let bytes = serde_json::to_vec(&runtime.document_for_save(PROJECT).unwrap()).unwrap();
+    let mut reopened = RuntimeState::new(serde_json::from_slice(&bytes).unwrap()).unwrap();
+    for world in [runtime.state(), &reopened] {
         let rows = world.read_scope(PROJECT, scope).unwrap();
         assert_eq!(rows.len(), 3);
-        for (index, export) in [(1, true), (2, false)] {
+        for (index, key) in [(1, orbital_export()), (2, orbital_drop())] {
             let row = rows.row(index);
             assert_eq!(row.location, Some(&planet));
-            assert!(row.local().is_none());
-            let cargo = match row.content {
-                ReadContent::Cargo(metatorio_core::Transport::RocketExport, cargo, _) if export => {
-                    cargo
-                }
-                ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, cargo, _) if !export => {
-                    cargo
-                }
-                _ => panic!("direction changed"),
-            };
-            assert_eq!(cargo, &item);
+            assert_eq!(row.content.process, Some(&key));
+            assert_eq!(row.content.item, Some(&item));
+            assert_eq!(row.content.peer, Some(&Location::space()));
+            assert!(row.content.machine.is_none());
         }
     }
+    let id = reopened.read_scope(PROJECT, scope).unwrap().row(1).id;
+    reopened
+        .dispatch(universe(ScopeAction::Mechanic {
+            mechanic: id,
+            action: MechanicAction::Select(SelectionEdit::Item("other".into())),
+        }))
+        .unwrap();
+    let edited = reopened.read_scope(PROJECT, scope).unwrap().row(1).content;
+    assert_eq!(edited.process, Some(&orbital_export()));
+    assert_eq!(edited.item, Some(&"other".into()));
+    assert_eq!(edited.peer, Some(&Location::space()));
 }
 
 #[test]
@@ -498,7 +512,7 @@ fn offline_item_drafts_can_still_select_and_clear_the_same_role_as_cargo() {
             );
             let inserted = state.read_scope(PROJECT, scope).unwrap().row(1);
             assert_eq!(inserted.id, id);
-            assert_eq!(inserted.local().unwrap().item, Some(&item));
+            assert_eq!(inserted.content.item, Some(&item));
         }
     }
 }
@@ -571,7 +585,7 @@ fn every_kind_accepts_exactly_its_independently_editable_roles_without_a_catalog
                     continue;
                 }
                 let scope = state.read_scope(PROJECT, target).unwrap();
-                let current = scope.row(0).local().unwrap();
+                let current = scope.row(0).content;
                 assert_eq!(current.kind, kind);
                 assert!(
                     current.to_activity().is_some(),
@@ -638,7 +652,7 @@ fn replace_commits_once_keeps_entity_and_checks_all_fields_in_order() {
         assert!(!scope.row(0).enabled);
         assert_eq!(after.world().get::<Caption>(entity), Some(label));
         assert!(after.world().get::<InstalledModules>(entity).is_none());
-        let updated = scope.row(0).local().unwrap();
+        let updated = scope.row(0).content;
         assert_eq!(updated.kind, MechanicKind::Boiler);
         assert_eq!(updated.machine.unwrap().id, "boiler");
         assert_eq!(updated.fluid.unwrap(), "steam");
@@ -651,7 +665,7 @@ fn replace_commits_once_keeps_entity_and_checks_all_fields_in_order() {
         assert!(!rt.dispatch(edit.clone()).unwrap().changed);
         assert!(after.is_current(rt.state()));
         rt.undo().unwrap();
-        assert_eq!(rt.state().production(entity), original.row(0).local());
+        assert_eq!(rt.state().production(entity), Some(original.row(0).content));
         assert_eq!(rt.state().world().get::<Caption>(entity), Some(label));
         assert_eq!(
             rt.dispatch_checked(&guard, edit).unwrap_err().code,
@@ -663,14 +677,16 @@ fn replace_commits_once_keeps_entity_and_checks_all_fields_in_order() {
 }
 
 #[test]
-fn changing_between_cargo_and_local_reseeds_only_owned_columns() {
-    use metatorio_runtime::state::{mechanism::Item, read::ReadContent};
-    let mut runtime = Runtime::new();
-    runtime.replace_workspace(session()).unwrap();
+fn replacing_a_machine_with_an_item_route_keeps_only_compatible_bindings() {
+    use metatorio_runtime::state::mechanism::Item;
+    let mut runtime = freight();
     let scope = UNIVERSE;
     let edit = |new: NewMechanic| AppMessage::edit(PROJECT, scope, new.replace(ROW));
     let payload = IdWithQuality::new("cargo", "rare");
-    let drop = NewMechanic::new(Transport::OrbitalDrop)
+    let drop = NewMechanic::new(MechanicKind::Process)
+        .with(MechanicAction::Select(SelectionEdit::Process(
+            orbital_drop(),
+        )))
         .with(MechanicAction::Select(SelectionEdit::Item(payload.clone())));
     let initial = runtime.state().read_snapshot();
     let entity = initial
@@ -704,9 +720,10 @@ fn changing_between_cargo_and_local_reseeds_only_owned_columns() {
     let cargo = loaded.scope(PROJECT, scope).unwrap();
     assert_eq!(cargo.row_entity(0), Some(entity));
     assert_ne!(cargo.mechanic_version(ROW), at.mechanic_version(ROW));
-    assert!(
-        matches!(cargo.row(0).content, ReadContent::Cargo(Transport::OrbitalDrop, item,_) if *item == payload)
-    );
+    let fields = cargo.row(0).content;
+    assert_eq!(fields.process, Some(&orbital_drop()));
+    assert_eq!(fields.item, Some(&payload));
+    assert_eq!(fields.peer, Some(&Location::space()));
     assert_eq!(cargo.row(0).location, Some(&location));
     assert!(!cargo.row(0).enabled);
     assert_eq!(
@@ -716,7 +733,7 @@ fn changing_between_cargo_and_local_reseeds_only_owned_columns() {
     assert!(loaded.world().get::<Machine>(entity).is_none());
     assert!(loaded.world().get::<InstalledModules>(entity).is_none());
     assert!(loaded.world().get::<FuelSlot>(entity).is_none());
-    assert!(runtime.state().production(entity).is_none());
+    assert_eq!(runtime.state().production(entity), Some(fields));
     assert!(!runtime.dispatch(edit(drop)).unwrap().changed);
     let restore = edit(NewMechanic::new(MechanicKind::Solar));
     assert_eq!(
@@ -739,14 +756,15 @@ fn changing_between_cargo_and_local_reseeds_only_owned_columns() {
     let after = runtime.state().read_snapshot();
     let local = after.scope(PROJECT, scope).unwrap();
     assert_eq!(local.row_entity(0), Some(entity));
-    assert_eq!(local.row(0).local().unwrap().kind, MechanicKind::Solar);
+    assert_eq!(local.row(0).content.kind, MechanicKind::Solar);
     assert_eq!(local.row(0).location, Some(&location));
     assert!(!local.row(0).enabled);
     assert_eq!(
         after.world().get::<Caption>(entity),
         Some(&Caption("orbit"))
     );
-    assert!(after.world().get::<Transport>(entity).is_none());
+    assert!(local.row(0).content.process.is_none());
+    assert!(local.row(0).content.peer.is_none());
     assert!(after.world().get::<Item>(entity).is_none());
     assert!(after.world().get::<Machine>(entity).is_some());
     assert_eq!(

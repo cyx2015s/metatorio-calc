@@ -457,11 +457,11 @@ fn disabled_candidate_is_not_resurrected_to_supply_a_temperature_in_either_scope
                 assert_eq!(scope.len(), 2);
                 let row = scope.rows().find(|r| r.id == MechanicId(id)).unwrap();
                 assert!(!row.enabled);
-                assert_eq!(row.local().unwrap().recipe.unwrap().id, "witness");
+                assert_eq!(row.content.recipe.unwrap().id, "witness");
                 assert!(
                     scope
                         .rows()
-                        .all(|r| !r.enabled || r.local().unwrap().recipe.unwrap().id == "smelt")
+                        .all(|r| !r.enabled || r.content.recipe.unwrap().id == "smelt")
                 );
             }
             close(cost(&mut rt), 1.);
@@ -786,8 +786,8 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
         let frame = rt.state().read_snapshot();
         let entries = ordinary(&frame);
         assert!(
-            (0..entries.len()).any(|i| entries.factory_entry(i).unwrap().mechanic.activity()
-                == Some(&recipe("witness")))
+            (0..entries.len())
+                .any(|i| entries.factory_entry(i).unwrap().mechanic.activity == recipe("witness"))
         );
         assert_eq!(
             entries.len(),
@@ -808,7 +808,7 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
         let frame = rt.state().read_snapshot();
         let entries = located_rows(&frame);
         assert!((0..entries.len()).any(|i|matches!(entries.factory_entry(i).unwrap().mechanic,
-PlanColumn::Local{activity,location:Some(site)} if site==Location::planet("nauvis") && activity==recipe("witness")
+PlanColumn{activity,location:Some(site)} if site==Location::planet("nauvis") && activity==recipe("witness")
         )));
         assert_eq!(
             entries.len(),

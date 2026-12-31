@@ -21,10 +21,7 @@ fn committed(runtime: &Runtime, scope: Scope, index: usize) -> Option<&Fuel> {
         .state()
         .read_scope(scope.project, scope.target)
         .unwrap();
-    let ReadContent::Local(row) = rows.row(index).content else {
-        panic!()
-    };
-    row.references().fuel
+    rows.row(index).content.references().fuel
 }
 
 fn apply(ui: &mut Frame, runtime: &mut Runtime, expected: AppMessage) {

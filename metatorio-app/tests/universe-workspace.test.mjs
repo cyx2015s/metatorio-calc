@@ -1,10 +1,11 @@
+import {routes} from './route-fixture.cjs';
 import { unpricedSources } from '../src/lib/mechanics/sources.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {cargoPartner, chooseLocation, environments, initialLocations, selectableSites, tableSites} from '../src/lib/mechanics/locations.ts';
 import {mergeDocument} from '../src/lib/runtime/snapshot.ts';
 import {buildNetwork} from '../src/lib/mechanics/network.ts';
-import {isCargoKind,mechanicPrimary,mechanicUnit} from '../src/lib/mechanics/presentation.ts';
+import {mechanicPrimary,mechanicUnit} from '../src/lib/mechanics/presentation.ts';
 
 const planet=name=>({kind:'planet',name}), space={kind:'space'};
 
@@ -50,7 +51,7 @@ const local=(id,location)=>({id,enabled:true,location,mechanic:{type:'recipe',fu
 const universe = {
   id:7, discover_sites:true, settings:{planet:null,surface:null}, name:'宇宙', strict_source:true, strict_sink:false,
   mechanics:[local(1,planet('nauvis')),local(2,planet('fulgora')),
-    {id:3,enabled:true,location:planet('nauvis'),mechanic:{type:'rocket-export',platform:space,item:item.Item}}],
+    {id:3,enabled:true,location:planet('nauvis'),mechanic:{type:'process',process:routes[0].process,peer:space,item:item.Item}}],
   external_inputs:[],
   targets:[{id:4, location:space, flow:item, amount:1}],
   target_expressions:[{id:5, constant:0, terms:[{id:6, location:planet('fulgora'), flow:item, coefficient:1}]}],
@@ -64,7 +65,7 @@ test('the editor publishes sites and cargo directly without a second table',()=>
   const before=structuredClone(universe),view=publish(universe).projects[0].scopes[0];
   assert.equal(view, universe);
   const cargo = view.mechanics[2];
-  assert.deepEqual(cargo.mechanic,{type:'rocket-export',platform:space,item:item.Item});
+  assert.deepEqual(cargo.mechanic,{type:'process',process:routes[0].process,peer:space,item:item.Item});
   assert.deepEqual(cargo.location,planet('nauvis'));
   assert.equal('transport' in cargo,false);
   assert.deepEqual(view.targets[0].location,space);
@@ -74,22 +75,20 @@ test('the editor publishes sites and cargo directly without a second table',()=>
 
 test('both cargo directions retain type and quality without acquiring a local launch role',()=>{
   const ref={id:'ore',quality:'legendary'},location=planet('fulgora');
-  for (const type of ['rocket-export','orbital-drop']) {
-    const row={id:2,enabled:true,location,mechanic:{type,platform:space,item:ref}};
+  for (const {process} of routes) {
+    const row={id:2,enabled:true,location,mechanic:{type:'process',process,peer:space,item:ref}};
     const view=publish({...universe,mechanics:[row]}).projects[0].scopes[0].mechanics[0];
-    assert.deepEqual(view,{id:2,enabled:true,location,mechanic:{type,platform:space,item:ref}});
+    assert.deepEqual(view,{id:2,enabled:true,location,mechanic:{type:'process',process,peer:space,item:ref}});
     assert.equal(view,row);
     assert.equal(mechanicPrimary(view.mechanic).quality,'legendary');
-    assert.equal(isCargoKind(view.mechanic.type),true);
-    assert.equal(mechanicUnit(view.mechanic.type),'件/s');
+    assert.equal(mechanicUnit(view.mechanic),'系数');
   }
   const launch={type:'item-launch',item:ref};
   const local=publish({...universe,mechanics:[{id:2,enabled:true,location,mechanic:launch}]})
     .projects[0].scopes[0].mechanics[0];
   assert.equal(local.mechanic,launch);
-  assert.equal(isCargoKind(local.mechanic.type),false);
-  assert.equal(mechanicUnit(local.mechanic.type),'系数');
-  assert.equal(mechanicUnit('recipe'),'台');
+  assert.equal(mechanicUnit(local.mechanic),'系数');
+  assert.equal(mechanicUnit({type:'recipe'}),'台');
 });
 
 test('located external inputs preserve location and replace only matching implicit network sources',()=>{
@@ -118,7 +117,7 @@ test('named sites and cargo-only platforms survive a fresh selection, partitioni
   const platform={...space,orbit:'a:b',site:'港'};
   const table=publish({...universe,mechanics:[
     local(1,near),local(2,far),local(3,other),
-    {id:4,enabled:true,location:near,mechanic:{type:'rocket-export',item:item.Item,platform}},
+    {id:4,enabled:true,location:near,mechanic:{type:'process',process:routes[0].process,item:item.Item,peer:platform}},
   ],external_inputs:[{id:7,location:near,flow:item,penalty:2}],targets:[],target_expressions:[]})
     .projects[0].scopes[0];
   const defaults=initialLocations(environments({entries:[planet('a:b'),planet('a')]}));
@@ -200,7 +199,7 @@ test('scalar, single row and full replies retain precisely the unchanged univers
   assert.equal(project(), after);
 
   const reopened = structuredClone(table);
-  reopened.mechanics[2].mechanic.type = 'orbital-drop';
-  assert.equal(publish(reopened).projects[0].scopes[0].mechanics[2].mechanic.type, 'orbital-drop');
-  assert.equal(after.mechanics[2].mechanic.type, 'rocket-export');
+  reopened.mechanics[2].mechanic.process = routes[1].process;
+  assert.deepEqual(publish(reopened).projects[0].scopes[0].mechanics[2].mechanic.process, routes[1].process);
+  assert.deepEqual(after.mechanics[2].mechanic.process, routes[0].process);
 });

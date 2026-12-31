@@ -195,9 +195,7 @@ pub(super) fn price<K: Key>(
         let Some((mechanic, origin)) = columns.get(id) else {
             continue;
         };
-        let Some((activity, _)) = origin.activity() else {
-            continue;
-        };
+        let activity = origin.activity;
         let fields = activity.components();
         if fields.recipe.is_none() {
             if quote_fuels && fields.solid_fuel_input().is_some() {
@@ -470,9 +468,7 @@ fn value_recipe<K: Key>(
     lookup: impl Fn(&K) -> (Option<f64>, bool),
     valuation: Valuation,
 ) -> Result<Option<RecipePrice>, RuntimeError> {
-    let Some((row, location)) = origin.activity() else {
-        return Ok(None);
-    };
+    let (row, location) = (origin.activity, origin.location);
     let fields = row.references();
     let (Some(recipe), Some(machine), Some(modules)) =
         (fields.recipe, fields.machine, fields.modules)
@@ -628,9 +624,7 @@ pub(super) fn quote_additional<K: Key>(
         let Some((id, origin)) = columns.get(var) else {
             continue;
         };
-        let Some((row, location)) = origin.activity() else {
-            continue;
-        };
+        let (row, location) = (origin.activity, origin.location);
         let fields = row.references();
         let (Some(recipe), Some(machine), Some(modules)) =
             (fields.recipe, fields.machine, fields.modules)

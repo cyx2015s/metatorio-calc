@@ -12,19 +12,94 @@ type Endpoints = [(Resource, f64, f64)];
 pub(super) fn unqualified(fields: MechanicComponents<'_>, ctx: &Context<'_>) -> Option<()> {
     if let Some(key) = fields.process {
         let mode = key.get(ctx.prototype).ok()?;
-        if !mode.addressed_ports().is_empty() || mode.required_site().is_some() {
+        if !mode.addressed_ports().is_empty()
+            || mode.required_site().is_some()
+            || mode.route().is_some()
+        {
             return None;
         }
     }
     Some(())
 }
 
-fn endpoints<'a>(
-    fields: MechanicComponents<'_>,
-    ctx: &Context<'a>,
-    site: Option<&Location>,
-) -> Result<&'a Endpoints, String> {
-    Ok(installation(ctx.prototype, fields.process, site)?.map_or(&[], |m| m.addressed_ports()))
+/// An empty binding stays on the scalar, single-site expansion path.
+/// Extra ports and evaluated parameters share the same gross ledger.
+#[derive(Default)]
+struct Bindings<'a> {
+    extra: &'a Endpoints,
+    parameter: Option<super::items::BoundItem<'a>>,
+    handled: f64,
+}
+
+impl<'a> Bindings<'a> {
+    fn resolve(
+        fields: MechanicComponents<'a>,
+        ctx: &Context<'a>,
+        site: Option<&'a Location>,
+    ) -> Result<Self, String> {
+        let Some(mode) = installation(ctx.prototype, fields.process, site)? else {
+            return Ok(Self::default());
+        };
+        mode.check_instance(site, fields.machine, fields.item, fields.peer)?;
+        let parameter = mode
+            .route()
+            .map(|rule| super::items::bind(ctx.prototype, fields, site, rule))
+            .transpose()?;
+        Ok(Self {
+            extra: mode.addressed_ports(),
+            parameter,
+            handled: mode.items_per_second(),
+        })
+    }
+
+    fn plain(&self) -> bool {
+        self.extra.is_empty() && self.parameter.is_none()
+    }
+
+    fn physical(
+        self,
+        fields: MechanicComponents<'_>,
+        ctx: &Context<'_>,
+        site: Option<&Location>,
+        prices: super::HandlingPrices,
+        debit: impl FnOnce(f64) -> DualVar,
+    ) -> Result<Option<(AddressedFlows, f64)>, String> {
+        let Some((local, mut cost)) = expand_row::<PhysicalFlows>(fields, ctx) else {
+            return Ok(None);
+        };
+        let mut ledger = AddressedFlows::bind(local, self.extra, site);
+        if let Some(item) = self.parameter {
+            cost += item.cost(prices)?;
+            ledger.working.extend(item.ports(debit));
+        }
+        Ok(Some((ledger, cost)))
+    }
+}
+
+/// Compile the fixed part of a declared process at its actual installation.
+/// This is not an activity: a parameterized family must still add its signed
+/// variable ports before it can be admitted to a production model.
+pub fn fixed_terms_at(
+    key: &crate::ProcessKey,
+    ctx: &Context<'_>,
+    host: &Location,
+) -> Result<ExpandedVariable<(), Resource>, String> {
+    let mode = key.get(ctx.prototype)?;
+    mode.check_site(Some(host))?;
+    let fields = MechanicComponents {
+        kind: crate::mechanic::MechanicKind::Process,
+        process: Some(key),
+        machine: mode.machine(),
+        ..Default::default()
+    };
+    let (local, cost) = expand_row::<PhysicalFlows>(fields, ctx)
+        .ok_or_else(|| format!("{key} 无法展开固定负荷"))?;
+    Ok(ExpandedVariable {
+        config: (),
+        flow: AddressedFlows::bind(local, mode.addressed_ports(), Some(host)).net(),
+        cost,
+        items_per_second: mode.items_per_second(),
+    })
 }
 
 /// This is a physical contract, independent of discovery or research filters.
@@ -116,9 +191,11 @@ pub fn physical_at(
     ctx: &Context<'_>,
     site: Option<&Location>,
 ) -> Result<Option<AddressedFlows>, String> {
-    let extra = endpoints(fields, ctx, site)?;
-    Ok(expand_row::<PhysicalFlows>(fields, ctx)
-        .map(|(local, _)| AddressedFlows::bind(local, extra, site)))
+    Ok(Bindings::resolve(fields, ctx, site)?
+        .physical(fields, ctx, site, Default::default(), |_| {
+            DualVar::rocket_weight()
+        })?
+        .map(|(ports, _)| ports))
 }
 
 /// Keep the common colocated path allocation-free apart from its flow map.
@@ -130,8 +207,23 @@ pub fn expand_at<C>(
     ctx: &Context<'_>,
     site: Option<&Location>,
 ) -> Result<Option<ExpandedVariable<C, Resource>>, String> {
-    let extra = endpoints(fields, ctx, site)?;
-    let (flow, items_per_second, cost) = if extra.is_empty() {
+    priced_at(config, fields, ctx, site, Default::default(), |_| {
+        DualVar::rocket_weight()
+    })
+}
+
+/// Pass the table's actual fee schedule and the compiled rule for
+/// indivisible capacity. Neither changes the inventory of the payload.
+pub fn priced_at<C>(
+    config: C,
+    fields: MechanicComponents<'_>,
+    ctx: &Context<'_>,
+    site: Option<&Location>,
+    prices: super::HandlingPrices,
+    debit: impl FnOnce(f64) -> DualVar,
+) -> Result<Option<ExpandedVariable<C, Resource>>, String> {
+    let bindings = Bindings::resolve(fields, ctx, site)?;
+    let (flow, items_per_second, cost) = if bindings.plain() {
         let Some((local, cost)) = expand_row::<Balance>(fields, ctx) else {
             return Ok(None);
         };
@@ -145,15 +237,10 @@ pub fn expand_at<C>(
             cost,
         )
     } else {
-        let Some((local, cost)) = expand_row::<PhysicalFlows>(fields, ctx) else {
+        let handled = bindings.handled;
+        let Some((ports, cost)) = bindings.physical(fields, ctx, site, prices, debit)? else {
             return Ok(None);
         };
-        let ports = AddressedFlows::bind(local, extra, site);
-        let handled = fields
-            .process
-            .expect("addressed mode")
-            .get(ctx.prototype)?
-            .items_per_second();
         (ports.net(), handled, cost)
     };
     Ok(Some(ExpandedVariable {
@@ -174,8 +261,8 @@ pub fn preview_at(
     ctx: &Context<'_>,
     site: Option<&Location>,
 ) -> Result<Option<AddressedPreview>, String> {
-    let extra = endpoints(fields, ctx, site)?;
-    if extra.is_empty() {
+    let bindings = Bindings::resolve(fields, ctx, site)?;
+    if bindings.plain() {
         let Some((local, _)) = expand_row::<PreviewFlows>(fields, ctx) else {
             return Ok(None);
         };
@@ -192,11 +279,11 @@ pub fn preview_at(
                 .collect(),
         }))
     } else {
-        let Some((local, _)) = expand_row::<PhysicalFlows>(fields, ctx) else {
-            return Ok(None);
-        };
-        let ports = AddressedFlows::bind(local, extra, site);
-        Ok(Some(ports.preview()))
+        Ok(bindings
+            .physical(fields, ctx, site, Default::default(), |_| {
+                DualVar::rocket_weight()
+            })?
+            .map(|(ports, _)| ports.preview()))
     }
 }
 
@@ -205,7 +292,7 @@ impl crate::process::FrozenProcess {
     /// when physically expanding a row, not part of the rated process.
     pub fn rated_at(&self, site: Option<&Location>) -> Result<AddressedPreview, String> {
         use crate::temp_flow::ActivityFlow;
-        self.check_site(site)?;
+        self.check_instance(site, self.machine(), None, None)?;
         Ok(
             AddressedFlows::bind(PhysicalFlows::process(self), self.addressed_ports(), site)
                 .preview(),

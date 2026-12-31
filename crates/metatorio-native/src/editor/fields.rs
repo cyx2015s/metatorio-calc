@@ -1,7 +1,7 @@
 //! Local drafts survive redraws and failed validations. No view can hold
 //! a mutable reference into the document or apply a stale draft.
 use super::{ACCENT, WARN};
-use crate::project::{Content, Row, RowText, Rows, Scope};
+use crate::project::{Row, RowText, Rows, Scope};
 use egui::{ComboBox, RichText, TextEdit, Ui};
 use metatorio_core::{IdWithQuality, Temperature, mechanic::MechanicComponents};
 use metatorio_data::store::PrototypeStore;
@@ -308,38 +308,35 @@ impl Draft {
     ) -> Self {
         let mut fields = Vec::new();
         let mut heat_min = None;
-        let mut slots = None;
-        let mut fuel = None;
         let mut offline_towers = Vec::new();
-        if let Content::Local(m) = row.content {
-            // One editable row, only when selected or changed. Use exactly
-            // the same capability check as the reducer, including fuel mode.
-            let supported = m.temperature_fields(store);
-            let mut temperature = |edit| fields.push(NumberField::new(Number::Temperature(edit)));
-            if let Some(v) = supported.input {
-                temperature(TemperatureEdit::Input(*v));
-            }
-            if let Some(v) = supported.output {
-                temperature(TemperatureEdit::Output(*v));
-            }
-            if let Some(v) = supported.fuel {
-                temperature(TemperatureEdit::Fuel(*v));
-            }
-            if let Some((v, min)) = supported.heat {
-                heat_min = Some(min);
-                temperature(TemperatureEdit::Heat(*v));
-            }
-            if let Some(n) = m.neighbours {
-                fields.push(NumberField::new(Number::Neighbours(*n)));
-            }
-            slots = Slots::read(store, m);
-            if store.is_none()
-                && let Some(config) = m.modules
-            {
-                offline_towers = config.beacons.clone();
-            }
-            fuel = FuelDraft::read(store, m, supported.fuel.is_some());
+        let m = row.content;
+        // One editable row, only when selected or changed. Use exactly
+        // the same capability check as the reducer, including fuel mode.
+        let supported = m.temperature_fields(store);
+        let mut temperature = |edit| fields.push(NumberField::new(Number::Temperature(edit)));
+        if let Some(v) = supported.input {
+            temperature(TemperatureEdit::Input(*v));
         }
+        if let Some(v) = supported.output {
+            temperature(TemperatureEdit::Output(*v));
+        }
+        if let Some(v) = supported.fuel {
+            temperature(TemperatureEdit::Fuel(*v));
+        }
+        if let Some((v, min)) = supported.heat {
+            heat_min = Some(min);
+            temperature(TemperatureEdit::Heat(*v));
+        }
+        if let Some(n) = m.neighbours {
+            fields.push(NumberField::new(Number::Neighbours(*n)));
+        }
+        let slots = Slots::read(store, m);
+        if store.is_none()
+            && let Some(config) = m.modules
+        {
+            offline_towers = config.beacons.clone();
+        }
+        let fuel = FuelDraft::read(store, m, supported.fuel.is_some());
         Self {
             scope,
             id: row.id,
@@ -417,10 +414,8 @@ impl Draft {
                 .any(|f| matches!(f.kind, Number::Temperature(_)))
             {
                 ui.weak("温度单位为 °C，留空恢复默认。");
-                if let Some((store, _, row)) = source
-                    && let Some(local) = row.local()
-                {
-                    match local.working_window(store) {
+                if let Some((store, _, row)) = source {
+                    match row.content.working_window(store) {
                         Ok(Some(window)) => {
                             let [lo, hi] = window.grades;
                             let default = window
@@ -473,7 +468,7 @@ impl Draft {
                 }
             });
         }
-        let local = source.and_then(|(store, _, row)| Some((store, row.local()?)));
+        let local = source.map(|(store, _, row)| (store, row.content));
         let enabled = !self.dirty() && action.is_none();
         ui.add_enabled_ui(enabled, |ui| {
             if let Some(op) = beacons::show(ui, local, &self.offline_towers, &mut self.tower) {

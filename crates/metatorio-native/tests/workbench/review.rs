@@ -6,8 +6,8 @@ struct Workbench {
     session: Session,
 }
 
-fn incompatible(m: &mut LocalActivity) {
-    let fields = m.components_mut();
+fn incompatible(row: &mut ProductionEntry) {
+    let fields = row.mechanic.activity.components_mut();
     assert!(fields.recipe.is_some(), "expected smelting recipe");
     fields.machine.unwrap().id = "assembling-machine-1".into();
 }
@@ -24,7 +24,7 @@ impl Workbench {
         let project = &mut doc.projects[0];
         let factory = &mut project.scopes[0];
         for row in &mut factory.mechanics[1..=3] {
-            incompatible(local_row(row));
+            incompatible(row);
         }
         factory.mechanics[3].enabled = false;
         for i in 0..extra {
@@ -32,7 +32,7 @@ impl Workbench {
             other.id = MechanicId(100 + i);
             factory.mechanics.push(other);
         }
-        incompatible(local_row(&mut project.scopes[1].mechanics[1]));
+        incompatible(&mut project.scopes[1].mechanics[1]);
         doc
     }
     fn with_extra(extra: u64) -> Self {

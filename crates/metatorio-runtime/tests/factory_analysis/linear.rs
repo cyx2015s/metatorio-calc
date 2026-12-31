@@ -1,5 +1,4 @@
 use super::*;
-use metatorio_runtime::analysis::PlanColumn;
 
 fn definition() -> LinearIndicator {
     // Each machine produces 1 gear/s. Per gear: cheap = 2+4+2+1.5+0.5 = 10,
@@ -617,10 +616,7 @@ fn duplicate_rows(enabled: bool, maximum: f64) -> Runtime {
     f.mechanics[1].enabled = enabled;
     u.mechanics[1].enabled = enabled;
     if !enabled {
-        let PlanColumn::Local { location, .. } = &mut u.mechanics[1].mechanic else {
-            unreachable!()
-        };
-        *location = Some(Location::space());
+        u.mechanics[1].mechanic.location = Some(Location::space());
     }
     let mut limit = definition();
     limit.terms.truncate(1); // 2 * cheap, with gear demand 1/s
@@ -652,7 +648,7 @@ fn a_disabled_alias_cannot_relabel_the_planet_or_recipe_in_a_solution() {
     let rows = snapshot.frame().enabled_by_id().unwrap();
     assert!(
         rows.get(&MechanicId(0))
-            .and_then(|m| m.local().unwrap().recipe)
+            .and_then(|m| m.components().recipe)
             .is_some_and(|r| r.id == "cheap")
     );
     let u = rt.solve(PROJECT, UNIVERSE).unwrap();

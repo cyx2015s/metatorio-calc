@@ -4,9 +4,9 @@ const { withBrowser, waitFor, pause } = require("./browser-harness.cjs");
 const { installLayoutEdits } = require("./layout-edits.cjs");
 const assert = require("node:assert/strict");
 
-async function seed(page, count, withHeat = false) {
+async function seed(page, count, withHeat = false, routes = []) {
  await page.addInitScript(installLayoutEdits);
- await page.addInitScript(({count,withHeat})=>{
+ await page.addInitScript(({count,withHeat,routes})=>{
   const q=(id,quality='normal')=>({id,quality});
   const names = {
     "iron-plate": "铁板",
@@ -107,6 +107,18 @@ async function seed(page, count, withHeat = false) {
   reply(0,[[0,'water'],[1,'assembling-machine-2'],[2,'rare']],[processes[0]],{focus:true});
   reply(null,[],[processes[0],processes[2],processes[3]],{search:'水'});
   reply(null,[],[],{search:'土地'});
+  window.__testRoutes=routes;
+  if(routes.length) {
+    processes.push(...routes);
+    process_menu.count += routes.length;
+    const {provider,revision}=routes[0].process;
+    process_menu.sources.push({provider,revision,count:routes.length,filterable:true});
+    const index=process_menu.axes.length;
+    process_menu.axes.push(axis(null,'purpose','用途',null,[['item-route','物品运输']]));
+    const picks=[[index,'item-route']];
+    reply(null,picks,routes);
+    for(const mode of routes) reply(null,picks,[mode],{search:mode.title});
+  }
   for(const [name,localized_name] of Object.entries(names)) for(const kind of ['item','entity','recipe','machine','module','fluid','quality','beacon','mining-machine','generator','boiler','reactor','solar-panel','accumulator','tile','resource']) index.entries.push({kind,name,localized_name,group:'test',subgroup:'test',icon_type:kind==='fluid'?'fluid':'item',module_slots:3,categories:['crafting','basic-solid'],fuel_categories:[],fuel_value_j:null,technology_base_level:0,technology_max_level:null});
   for(const entry of index.entries) if(entry.kind==='tile') {entry.tile={fluid:entry.name==='water'?'water':null,destroys_dropped_items:entry.name==='lava'}; if(entry.name==='water') entry.localized_name='湖面';}
   // Both sides of the desktop catalog contract read the same installation.
@@ -183,8 +195,8 @@ async function seed(page, count, withHeat = false) {
       const {focus,search,offset}=args.query;
       let {selection}=args.query;
       const mode=focus && window.__testProcess(focus.process);
-      if(mode && mode.machine.id===focus.machine.id && mode.machine.quality===focus.machine.quality) {
-        selection=focused.get(mode);
+      if(mode && mode.machine?.id===focus.machine?.id && mode.machine?.quality===focus.machine?.quality) {
+        selection=focused.get(mode)??selection;
       }
       const page=selection && (selection.source==null && !selection.picks.length && !search && offset===0
         ? {entries:window.__testProcesses,matched:window.__testProcesses.length}
@@ -236,7 +248,7 @@ async function seed(page, count, withHeat = false) {
      const row=table && template ? {type:template} : table?.mechanics.find(row=>row.id===args.mechanic)?.mechanic;
      if(!row) throw Error('missing picker row');
      if(args.field?.prototype==='item'&&row.type==='item-fuel') return {kind:'prototype',role:'item',names:['coal']};
-     if(args.field?.prototype==='item'&&['tile-dispose','rocket-export','orbital-drop'].includes(row.type)) return null;
+     if(args.field?.prototype==='item'&&(row.type==='tile-dispose'||row.peer)) return null;
      if(args.field?.prototype==='tile'&&row.type==='tile-dispose') return {kind:'prototype',role:'tile',names:['lava']};
      if(args.field?.prototype==='machine') {
        if(!row.machine || row.process) throw Error('not an independently selectable machine');
@@ -277,7 +289,7 @@ async function seed(page, count, withHeat = false) {
    }
   };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener(){}};
- },{count,withHeat});
+ },{count,withHeat,routes});
 
 }
 async function checkRows(page) {

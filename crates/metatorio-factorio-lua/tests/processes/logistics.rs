@@ -81,10 +81,9 @@ fn native_consumer_can_select_a_lua_channel_and_return_stock_on_another_axis() {
                 process: WithSite {
                     required_site: Some(Location::custom(contract("depot"))),
                     physical: Process {
-                        machine: "se-terminal".into(),
-                        required_tile: None,
-                        watts: 0.,
+                        machine: Some("se-terminal".into()),
                         ports: ports.clone(),
+                        ..Default::default()
                     },
                 },
             }])
@@ -133,6 +132,8 @@ fn near(actual: f64, expected: f64) {
 fn inventory_only_warehouses_trade_without_a_terminal_or_a_crafting_unlock() {
     use serde_json::{Value, json};
     let games = install(&Path::new(DIR).join("manifest.json")).unwrap();
+    let games =
+        metatorio_games::select_providers(games, "factorio/processes=se-logistics").unwrap();
     let mut data: Value = serde_json::from_str(DATA).unwrap();
     data.as_object_mut().unwrap().remove("container");
     let mut file: Value = serde_json::from_str(PROJECT).unwrap();
@@ -257,8 +258,8 @@ fn check_delivery(rt: &Runtime, solved: &ScopedSolution) {
             .iter()
             .find(|a| {
                 a.definition
-                    .local()
-                    .and_then(|m| m.process)
+                    .components()
+                    .process
                     .is_some_and(|p| p.id == id)
             })
             .unwrap();
@@ -306,11 +307,7 @@ fn both_planners_deliver_the_order_under_the_two_terminal_limit_and_reopen_it() 
             .read_scope(P, F)
             .unwrap()
             .rows()
-            .find(|row| {
-                row.local()
-                    .and_then(|m| m.process)
-                    .is_some_and(|key| key.id == "dispatch")
-            })
+            .find(|row| row.content.process.is_some_and(|key| key.id == "dispatch"))
             .unwrap()
             .id;
         let accepted = rt.state().revision();
@@ -365,7 +362,7 @@ fn a_locked_terminal_and_a_wrong_split_cannot_be_bypassed_by_changing_sites() {
     assert!(
         !candidates(&rt)
             .iter()
-            .any(|row| row.local().is_some_and(|m| m.process.is_some()))
+            .any(|row| row.components().process.is_some())
     );
     rt.dispatch(setting(SettingAction::SetMilestoneUnlocked {
         node: node.clone(),
@@ -376,7 +373,12 @@ fn a_locked_terminal_and_a_wrong_split_cannot_be_bypassed_by_changing_sites() {
     let modes = candidates(&rt);
     let mut hosts = modes
         .iter()
-        .filter_map(|row| Some((row.local()?.process?.id.as_str(), row.location().cloned())))
+        .filter_map(|row| {
+            Some((
+                row.components().process?.id.as_str(),
+                row.location().cloned(),
+            ))
+        })
         .collect::<Vec<_>>();
     hosts.sort_unstable();
     let orbit = Some(Location::custom(contract("orbit")));

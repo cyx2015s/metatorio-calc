@@ -21,11 +21,12 @@ pub(in crate::column_gen) struct Site<'a> {
 struct Shape<'s>(OperatingPoint<'s>);
 
 impl Shape<'_> {
-    fn host(&self) -> (&str, u32, &IdWithQuality) {
+    fn host(&self) -> (&str, u32, Option<&IdWithQuality>, u64) {
         (
             &self.0.key.provider,
             self.0.key.revision,
             self.0.mode.machine(),
+            self.0.mode.base_cost().to_bits(),
         )
     }
 

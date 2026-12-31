@@ -207,11 +207,11 @@ fn check_delivery<const N: usize>(
     close(blank.exchange.purchase, 1.);
     for activity in &delivery.activities {
         let row = activity.row;
-        if let Some(local) = activity.definition.local() {
-            check(row, local, hangers(&activity.ports, site.as_ref()));
-        } else {
-            close(row.amount, 0.);
-        }
+        check(
+            row,
+            activity.definition.components(),
+            hangers(&activity.ports, site.as_ref()),
+        );
     }
     let [baths, megawatts, ..] = report.budgets.as_slice() else {
         panic!("{report:?}")
@@ -338,7 +338,7 @@ fn equal_net_ports_still_charge_the_actual_hanger_returns() {
             assert_eq!(rows.row_entity(index), Some(entity));
             let original = rows.row(index);
             assert!(!original.enabled);
-            assert_eq!(original.local().unwrap().process, Some(&rated(0)));
+            assert_eq!(original.content.process, Some(&rated(0)));
         }
     }
 }

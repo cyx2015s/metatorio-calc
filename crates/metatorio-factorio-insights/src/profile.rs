@@ -101,9 +101,7 @@ impl Inspector for Trace {
             if row.amount <= 0. {
                 continue;
             }
-            let Some(fields) = row.column.local() else {
-                continue;
-            };
+            let fields = row.column.components();
             let recipe = fields
                 .recipe
                 .and_then(|r| catalog.get(PrototypeGroup::Recipe, &r.id))

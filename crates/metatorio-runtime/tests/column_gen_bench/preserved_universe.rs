@@ -4,7 +4,10 @@
 //! item and quality. An explicitly enabled duplicate still participates.
 use super::*;
 use metatorio_core::Resource;
-use metatorio_core::{Location, OrbitalCargoMechanic};
+use metatorio_core::{
+    Location,
+    process::{orbital_drop, orbital_export},
+};
 use metatorio_runtime::FactoryId;
 use metatorio_runtime::ProductionEntry;
 use metatorio_runtime::analysis::PlanColumn;
@@ -20,15 +23,10 @@ fn cargo_catalog() -> serde_json::Value {
 }
 
 fn route(from: &str, to: &str) -> [PlanColumn; 2] {
-    let cargo = |transport, planet| OrbitalCargoMechanic {
-        platform: metatorio_core::Location::space(),
-        transport,
-        location: Location::planet(planet),
-        item: IdWithQuality::new("ore", "rare"),
-    };
+    let ore = IdWithQuality::new("ore", "rare");
     [
-        PlanColumn::Cargo(cargo(metatorio_core::Transport::RocketExport, from)),
-        PlanColumn::Cargo(cargo(metatorio_core::Transport::OrbitalDrop, to)),
+        route::shipment(orbital_export(), Location::planet(from), ore.clone()),
+        route::shipment(orbital_drop(), Location::planet(to), ore),
     ]
 }
 
@@ -162,19 +160,9 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                     let row = saved
                         .rows()
                         .find(|e| {
-                            use metatorio_runtime::state::read::ReadContent;
                             e.enabled
-                                && match (e.content, leg) {
-                                    (
-                                        ReadContent::Cargo(direction, actual, _),
-                                        PlanColumn::Cargo(expected),
-                                    ) => {
-                                        direction == expected.transport
-                                            && e.location == Some(&expected.location)
-                                            && actual == &expected.item
-                                    }
-                                    _ => false,
-                                }
+                                && e.location == leg.location()
+                                && e.content == leg.components()
                         })
                         .unwrap();
                     assert!(
@@ -295,12 +283,11 @@ fn delayed_transport_cannot_conceal_invalid_unpriced_routes() {
                             u.mechanics.push(ProductionEntry {
                                 id,
                                 enabled: false,
-                                mechanic: PlanColumn::Cargo(OrbitalCargoMechanic {
-                                    platform: metatorio_core::Location::space(),
-                                    transport: metatorio_core::Transport::OrbitalDrop,
-                                    location: Location::planet(planet),
-                                    item: IdWithQuality::new("broken", quality),
-                                }),
+                                mechanic: route::shipment(
+                                    orbital_drop(),
+                                    Location::planet(planet),
+                                    IdWithQuality::new("broken", quality),
+                                ),
                             });
                         }
                     }

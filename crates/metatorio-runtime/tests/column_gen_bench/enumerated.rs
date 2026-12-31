@@ -80,11 +80,7 @@ pub(super) fn frontier(rt: &Runtime, scope: FactoryId, expected: f64, slots: usi
     assert!(!f.points.is_empty());
     for point in f.points {
         assert!((point.cost - expected).abs() < 1e-7, "{point:?}");
-        let row = point
-            .mechanics
-            .iter()
-            .find_map(|usage| usage.column.local())
-            .unwrap();
+        let row = point.mechanics.first().unwrap().column.components();
         let m = row.modules.unwrap();
         assert_eq!(m.modules.len(), slots);
     }
@@ -154,7 +150,7 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
             let scope = bench_factory(&rt);
             assert!(!scope.row(scope.index(MechanicId(79)).unwrap()).enabled);
             let row = scope.rows().find(|r| r.enabled).unwrap();
-            let m = row.local().unwrap().modules.unwrap();
+            let m = row.content.modules.unwrap();
             assert_eq!(m.modules.len(), S);
             assert!(m.modules.iter().any(|v| v.id == "a"));
             let plan = result.report.plan.as_ref().unwrap();
@@ -186,8 +182,7 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
         let universe = rt.state().read_scope(ProjectId(1), FactoryId(3)).unwrap();
         assert!(universe.rows().any(|r| {
             r.location == Some(&Location::planet("nauvis"))
-                && r.local()
-                    .is_some_and(|m| m.modules.unwrap().modules.len() == S)
+                && r.content.modules.unwrap().modules.len() == S
         }));
     });
 }
@@ -241,9 +236,11 @@ fn lazy_ranges_keep_the_interior_optimum_and_manual_ids() {
             scope.factory_entry(scope.index(manual.id).unwrap()),
             Some(manual)
         );
-        assert!(scope.rows().any(|row| {
-            row.enabled && row.local().unwrap().modules.unwrap().modules.len() == 512
-        }));
+        assert!(
+            scope
+                .rows()
+                .any(|row| { row.enabled && row.content.modules.unwrap().modules.len() == 512 })
+        );
     });
 }
 
@@ -327,16 +324,13 @@ fn only_a_required_steam_producer_gets_a_real_module_loadout_after_apply() {
                     assert!(active.iter().all(|row| row.amount > 0.));
                     let witness = active.iter().find(|row| {
                         row.column
-                            .local()
-                            .and_then(|m| m.recipe)
+                            .components()
+                            .recipe
                             .is_some_and(|r| r.id == "witness")
                     });
                     assert_eq!(witness.is_some(), cold);
                     if let Some(row) = witness {
-                        assert_eq!(
-                            row.column.local().unwrap().modules.unwrap().modules.len(),
-                            130
-                        );
+                        assert_eq!(row.column.components().modules.unwrap().modules.len(), 130);
                         assert!((row.amount - 1. / 131.).abs() < 1e-8);
                     }
                     run.apply(&mut rt, 0).unwrap();
@@ -349,7 +343,7 @@ fn only_a_required_steam_producer_gets_a_real_module_loadout_after_apply() {
                 assert_eq!(
                     cold,
                     scope.rows().any(|row| {
-                        let m = row.local().unwrap();
+                        let m = row.content;
                         row.enabled
                             && m.kind == MechanicKind::Recipe
                             && m.recipe.unwrap().id == "witness"
@@ -358,7 +352,7 @@ fn only_a_required_steam_producer_gets_a_real_module_loadout_after_apply() {
                     "apply={apply} {:?}",
                     scope
                         .rows()
-                        .map(|r| (r.enabled, r.local()))
+                        .map(|r| (r.enabled, r.content))
                         .collect::<Vec<_>>()
                 );
             }
@@ -408,8 +402,7 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
         let mut disabled = saved(70, false, "stamp", 200);
         disabled
             .mechanic
-            .activity_mut()
-            .unwrap()
+            .activity
             .components_mut()
             .modules
             .unwrap()
@@ -440,7 +433,7 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
             let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             assert!(matches!(result.status,SolveStatus::Solved{cost,..} if (cost-1.).abs()<1e-8));
             let row = bench_factory(&rt).rows().find(|r| r.enabled).unwrap();
-            let m = row.local().unwrap().modules.unwrap();
+            let m = row.content.modules.unwrap();
             assert_eq!(m.modules.len(), 200);
             assert!(m.modules.iter().any(|i| i.id != "m19"));
             // Exact costing is representable. A distinct ID per physical
@@ -678,8 +671,8 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
                 },
             ];
             let mut heated = saved(8, false, "second", 7);
-            assert_eq!(heated.mechanic.local().unwrap().kind, MechanicKind::Recipe);
-            let m = heated.mechanic.activity_mut().unwrap().components_mut();
+            assert_eq!(heated.mechanic.components().kind, MechanicKind::Recipe);
+            let m = heated.mechanic.activity.components_mut();
             *m.machine.unwrap() = "thermal".into();
             m.recipe.unwrap().quality = "rare".into();
             *m.fuel.unwrap() = Some(Fuel::Fluid {
@@ -692,14 +685,13 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
             let mut first = heated.clone();
             first.id = MechanicId(9);
             first.enabled = true;
-            let m = first.mechanic.activity_mut().unwrap().components_mut();
+            let m = first.mechanic.activity.components_mut();
             *m.recipe.unwrap() = "stamp".into();
             m.modules.unwrap().modules = vec!["a".into(), "b".into()];
             let mut unsorted = saved(11, true, "stamp", 2);
             unsorted
                 .mechanic
-                .activity_mut()
-                .unwrap()
+                .activity
                 .components_mut()
                 .modules
                 .unwrap()
@@ -724,7 +716,7 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
                     id: r.id,
                     enabled: r.enabled,
                     mechanic: PlanColumn::placed(
-                        r.mechanic.activity().unwrap().clone(),
+                        r.mechanic.activity.clone(),
                         Some(Location::planet("nauvis")),
                     ),
                 })
@@ -733,11 +725,7 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
                 id: MechanicId(19),
                 enabled: true,
                 mechanic: PlanColumn::placed(
-                    saved(19, true, "second", 2)
-                        .mechanic
-                        .activity()
-                        .unwrap()
-                        .clone(),
+                    saved(19, true, "second", 2).mechanic.activity.clone(),
                     Some(Location::planet("cold")),
                 ),
             });

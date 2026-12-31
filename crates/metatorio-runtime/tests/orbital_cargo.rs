@@ -1,5 +1,10 @@
+#[path = "support/route.rs"]
+mod route;
 use metatorio_core::Resource;
-use metatorio_core::{DualVar, IdWithQuality, Location, Transport};
+use metatorio_core::{
+    DualVar, IdWithQuality, Location, ProcessKey,
+    process::{orbital_drop, orbital_export},
+};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::FactoryId;
 use metatorio_runtime::ProductionEntry;
@@ -7,10 +12,8 @@ use metatorio_runtime::analysis::PlanColumn;
 #[cfg(feature = "highs")]
 use metatorio_runtime::settings::fields;
 use metatorio_runtime::{
-    AppMessage, MechanicAction, MechanicId, NewMechanic, ProjectId, Runtime, SelectionEdit,
-    SolveStatus,
-    document::AppDocument,
-    state::read::{ReadContent, ReadScope},
+    AppMessage, MechanicAction, MechanicId, MechanicKind, NewMechanic, ProjectId, Runtime,
+    SelectionEdit, SolveStatus, document::AppDocument, state::read::ReadScope,
     universe::expand_located_mechanic,
 };
 use serde_json::json;
@@ -21,8 +24,12 @@ mod planner;
 fn ore() -> IdWithQuality {
     IdWithQuality::new("ore", "rare")
 }
-fn shipment(direction: Transport) -> PlanColumn {
-    PlanColumn::Cargo(direction.at(&Location::planet("a"), ore()))
+fn shipment(direction: ProcessKey) -> PlanColumn {
+    route::shipment(direction, Location::planet("a"), ore())
+}
+fn route_template(direction: ProcessKey) -> NewMechanic {
+    NewMechanic::new(MechanicKind::Process)
+        .with(MechanicAction::Select(SelectionEdit::Process(direction)))
 }
 fn store() -> PrototypeStore {
     PrototypeStore::load(&json!({"item":{"ore":{"stack_size":50,"weight":2000}},"planet":{"a":{},"b":{}},"quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}}})).unwrap()
@@ -45,8 +52,8 @@ fn universe(r: &Runtime) -> ReadScope<'_> {
 fn opposite_directions_preserve_quality_and_charge_weight_or_stacks() {
     let store = store();
     let game = Default::default();
-    let up = expand_located_mechanic(&store, &game, &shipment(Transport::RocketExport)).unwrap();
-    let down = expand_located_mechanic(&store, &game, &shipment(Transport::OrbitalDrop)).unwrap();
+    let up = expand_located_mechanic(&store, &game, &shipment(orbital_export())).unwrap();
+    let down = expand_located_mechanic(&store, &game, &shipment(orbital_drop())).unwrap();
     let local = Resource::new(Location::planet("a"), DualVar::item(ore()));
     let space = Resource::new(Location::space(), DualVar::item(ore()));
     assert_eq!(up[0].0[&local], -1.0);
@@ -60,12 +67,12 @@ fn opposite_directions_preserve_quality_and_charge_weight_or_stacks() {
     assert_eq!(down[0].0[&space], -1.0);
     assert_eq!(down[0].0[&local], 1.0);
     assert_eq!(down[0].1, 1.28);
-    for transport in [Transport::RocketExport, Transport::OrbitalDrop] {
+    for transport in [orbital_export(), orbital_drop()] {
         assert!(
             expand_located_mechanic(
                 &store,
                 &game,
-                &PlanColumn::Cargo(transport.at(&Location::space(), ore()))
+                &route::shipment(transport, Location::space(), ore())
             )
             .is_err()
         );
@@ -74,22 +81,23 @@ fn opposite_directions_preserve_quality_and_charge_weight_or_stacks() {
 
 #[test]
 fn fallback_weight_applies_only_to_existing_items_on_both_routes() {
-    // Synthetic sites do not need a planet prototype. A known item can
-    // inherit its weight, but a deleted mod item cannot be shipped as 100 g.
-    let store = PrototypeStore::load(&json!({
-        "item":{"ore":{"stack_size":50}},
-        "quality":{"normal":{"level":0}}
-    }))
-    .unwrap();
+    // With no quality prototypes only normal is implicit. A missing
+    // weight has a default, but a missing item or planet does not.
+    let mut raw = json!({"item":{"ore":{"stack_size":50}}});
+    let without_sites = PrototypeStore::load(&raw).unwrap();
+    raw["planet"] = json!({"a":{}});
+    let store = PrototypeStore::load(&raw).unwrap();
     let site = Location::planet("a");
-    let expand = |direction: Transport, item: IdWithQuality| {
-        let row = PlanColumn::Cargo(direction.at(&site, item));
+    let expand = |direction: &ProcessKey, item: IdWithQuality| {
+        let row = route::shipment(direction.clone(), site.clone(), item);
         expand_located_mechanic(&store, &Default::default(), &row)
     };
-    for direction in [Transport::RocketExport, Transport::OrbitalDrop] {
-        let valid = expand(direction, "ore".into()).unwrap();
+    for direction in [orbital_export(), orbital_drop()] {
+        let unplaced = route::shipment(direction.clone(), site.clone(), "ore".into());
+        assert!(expand_located_mechanic(&without_sites, &Default::default(), &unplaced).is_err());
+        let valid = expand(&direction, "ore".into()).unwrap();
         assert_eq!(valid.len(), 1);
-        if direction == Transport::RocketExport {
+        if direction == orbital_export() {
             let capacity = Resource::new(site.clone(), DualVar::rocket_weight());
             assert_eq!(
                 valid[0].0[&capacity],
@@ -97,11 +105,11 @@ fn fallback_weight_applies_only_to_existing_items_on_both_routes() {
             );
         }
         assert!(
-            expand(direction, "missing".into()).is_err(),
+            expand(&direction, "missing".into()).is_err(),
             "{direction:?}"
         );
         assert!(
-            expand(direction, ore()).is_err(),
+            expand(&direction, ore()).is_err(),
             "rare is not in this catalog: {direction:?}"
         );
     }
@@ -112,12 +120,13 @@ fn legacy_cargo_is_recoverable_but_invalid_references_cannot_supply_a_column() {
     // Exercise the actual file tags, World columns, snapshot preview and
     // solve. Keeping an old row editable must not invent a resource or site.
     for (tag, direction) in [
-        ("rocket-export", Transport::RocketExport),
-        ("orbital-drop", Transport::OrbitalDrop),
+        ("rocket-export", orbital_export()),
+        ("orbital-drop", orbital_drop()),
     ] {
         for (planet, item) in [
             ("a", IdWithQuality::from("missing")),
             ("a", IdWithQuality::new("ore", "lost-grade")),
+            ("unknown", ore()),
             ("", ore()),
         ] {
             let saved = json!({
@@ -136,8 +145,9 @@ fn legacy_cargo_is_recoverable_but_invalid_references_cannot_supply_a_column() {
             assert_eq!(row.id, MechanicId(7));
             assert!(row.enabled);
             assert_eq!(row.location, Some(&Location::planet(planet)));
-            assert!(matches!(row.content, ReadContent::Cargo(t, selected,_)
-                if t == direction && selected == &item));
+            assert_eq!(row.content.process, Some(&direction));
+            assert_eq!(row.content.item, Some(&item));
+            assert_eq!(row.content.peer, Some(&Location::space()));
 
             let preview = runtime
                 .solve_snapshot_inputs(ProjectId(1), FactoryId(3))
@@ -161,7 +171,7 @@ fn legacy_cargo_is_recoverable_but_invalid_references_cannot_supply_a_column() {
             let restored = &reopened.projects[0].scopes[0].mechanics[0].mechanic;
             assert_eq!(
                 restored,
-                &PlanColumn::Cargo(direction.at(&Location::planet(planet), item))
+                &route::shipment(direction.clone(), Location::planet(planet), item)
             );
         }
     }
@@ -172,8 +182,8 @@ fn bound_shipments_require_one_item_and_a_planet_before_publication() {
     let mut runtime = runtime();
     let before = runtime.state().checkpoint();
     let guard = runtime.edit_guard(ProjectId(1)).unwrap();
-    for direction in [Transport::RocketExport, Transport::OrbitalDrop] {
-        let blank = NewMechanic::new(direction);
+    for direction in [orbital_export(), orbital_drop()] {
+        let blank = route_template(direction);
         let item = MechanicAction::Select(SelectionEdit::Item(ore()));
         let one = blank.clone().with(item.clone());
         let planet = Some(Location::planet("b"));
@@ -206,15 +216,15 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
         u.mechanics.push(ProductionEntry {
             id: MechanicId(10),
             enabled: true,
-            mechanic: shipment(Transport::RocketExport).into(),
+            mechanic: shipment(orbital_export()),
         });
     });
     assert!(matches!(
         r.solve(ProjectId(1), FactoryId(3)).unwrap().status,
         SolveStatus::NotSolved { .. }
     ));
-    let drop = NewMechanic::new(Transport::OrbitalDrop)
-        .with(MechanicAction::Select(SelectionEdit::Item(ore())));
+    let drop =
+        route_template(orbital_drop()).with(MechanicAction::Select(SelectionEdit::Item(ore())));
     let added = r
         .dispatch(AppMessage::edit(
             ProjectId(1),
@@ -313,57 +323,45 @@ fn joint_planning_writes_both_directions_with_actual_delivery_cost() {
     assert!((cost - 52_428_928.0).abs() < 1e-8);
     let entries = universe(&r);
     assert_eq!(entries.len(), 2);
-    assert!(entries.rows().any(
-        |e| matches!(e.content, ReadContent::Cargo(Transport::RocketExport, c,_)
-        if e.location == Some(&Location::planet("a")) && c.quality == "rare")
-    ));
-    assert!(entries.rows().any(
-        |e| matches!(e.content, ReadContent::Cargo(Transport::OrbitalDrop, c,_)
-        if e.location == Some(&Location::planet("b")) && c.quality == "rare")
-    ));
+    for (process, planet) in [(orbital_export(), "a"), (orbital_drop(), "b")] {
+        let expected = route::shipment(process, Location::planet(planet), ore());
+        assert!(entries.rows().any(|row| row.enabled
+            && row.location == expected.location()
+            && row.content == expected.components()));
+    }
     assert!(r.state().history_status().workspace.undo.is_some());
 }
 #[test]
 fn transport_commands_are_editable_clonable_and_undoable() {
     let mut r = runtime();
     let before = r.state().read_snapshot().export_document();
-    let message = json!({"scope":"edit","action":{
-        "project":1, "target":3,
-        "action":{"add-mechanic":{
-            "location":{"kind":"planet","name":"b"},
-            "mechanic":{"kind":"orbital-drop","fields":[
-                {"select":{"role":"item","value":{"id":"ore","quality":"normal"}}}
-            ]}
-        }}
-    }});
-    let reply = r
-        .dispatch(serde_json::from_value(message).unwrap())
-        .unwrap();
-    let id = reply.created.mechanics[0];
-    for action in [
-        json!({"mechanic":{"mechanic":id,"action":{"select":{"role":"item","value":{"id":"ore","quality":"rare"}}}}}),
-        json!({"mechanic-list":{"clone":{"mechanic":id}}}),
-    ] {
-        r.dispatch(
-            serde_json::from_value(
-                json!({"scope":"edit","action":{"project":1,"target": 3,"action":action}}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    }
+    use metatorio_runtime::{MechanicListAction, ScopeAction};
+    let edit = |action| AppMessage::edit(ProjectId(1), FactoryId(3), action);
+    let delivery = route_template(orbital_drop())
+        .with(MechanicAction::Select(SelectionEdit::Item("ore".into())))
+        .at(Some(Location::planet("b")));
+    let id = r.dispatch(edit(delivery)).unwrap().created.mechanics[0];
+    r.dispatch(edit(ScopeAction::Mechanic {
+        mechanic: id,
+        action: MechanicAction::Select(SelectionEdit::Item(ore())),
+    }))
+    .unwrap();
+    r.dispatch(edit(ScopeAction::MechanicList(MechanicListAction::Clone {
+        mechanic: id,
+    })))
+    .unwrap();
     let cloned = universe(&r);
     assert_eq!(cloned.len(), 2);
     assert_ne!(cloned.row_entity(0).unwrap(), cloned.row_entity(1).unwrap());
     assert_eq!(cloned.row_id(0), Some(id));
+    let expected = route::shipment(orbital_drop(), Location::planet("b"), ore());
+    assert!(
+        cloned
+            .rows()
+            .all(|row| row.location == expected.location() && row.content == expected.components())
+    );
     for _ in 0..3 {
-        r.dispatch(
-            serde_json::from_value(
-                json!({"scope":"history","action":{"project":null,"action":"undo"}}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        r.undo().unwrap();
     }
     assert_eq!(r.state().read_snapshot().export_document(), before);
     assert!(
@@ -376,23 +374,19 @@ fn transport_commands_are_editable_clonable_and_undoable() {
 
 #[test]
 fn default_prices_match_50kg_and_50_item_stack_examples() {
-    let store =
-        PrototypeStore::load(&json!({"item":{"ore":{"stack_size":50,"weight":50000}}})).unwrap();
-    let up = expand_located_mechanic(
-        &store,
-        &Default::default(),
-        &shipment(Transport::RocketExport),
-    )
+    let store = PrototypeStore::load(&json!({
+        "item":{"ore":{"stack_size":50,"weight":50000}},
+        "planet":{"a":{}},
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}}
+    }))
     .unwrap();
-    let down = expand_located_mechanic(
-        &store,
-        &Default::default(),
-        &shipment(Transport::OrbitalDrop),
-    )
-    .unwrap();
+    let up =
+        expand_located_mechanic(&store, &Default::default(), &shipment(orbital_export())).unwrap();
+    let down =
+        expand_located_mechanic(&store, &Default::default(), &shipment(orbital_drop())).unwrap();
     assert_eq!(up[0].1, 50.0 * 262_144.0);
     assert_eq!(down[0].1, 1.28);
-    // A catalog without quality prototypes must retain the declared grade.
+    // Prices and both flow addresses must preserve the selected grade.
     let rare_in_orbit = Resource::new(Location::space(), DualVar::item(ore()));
     assert_eq!(up[0].0[&rare_in_orbit], 1.);
     assert_eq!(down[0].0[&rare_in_orbit], -1.);
@@ -497,7 +491,7 @@ fn project_price_overrides_roundtrip_and_reach_joint_planning() {
                 metatorio_runtime::universe::expand_located_mechanic_with_costs(
                     &store(),
                     &Default::default(),
-                    &shipment(Transport::RocketExport),
+                    &shipment(orbital_export()),
                     &costs
                 )
                 .is_err()
@@ -514,7 +508,7 @@ fn positive_export_price_avoids_surplus_without_strict_space_balance() {
         universe.mechanics.push(ProductionEntry {
             id: MechanicId(10),
             enabled: true,
-            mechanic: shipment(Transport::RocketExport).into(),
+            mechanic: shipment(orbital_export()),
         });
     });
     let result = r.solve(ProjectId(1), FactoryId(3)).unwrap().into_result();
@@ -535,6 +529,7 @@ fn inventory_and_drop_share_effective_lifetime_but_exports_are_unaffected() {
     use metatorio_runtime::document::OrbitalTransportCosts;
     use metatorio_runtime::universe::expand_located_mechanic_with_costs;
     let store = PrototypeStore::load(&json!({
+        "planet":{"a":{}},
         "item":{"food":{"stack_size":50,"weight":50000,"spoil_ticks":3600,"spoil_result":"waste"},
         "fixed":{"stack_size":50,"weight":50000,"spoil_ticks":3600,"spoil_result":"waste",
             "quality_affects_spoil_ticks":false},
@@ -569,16 +564,12 @@ fn inventory_and_drop_share_effective_lifetime_but_exports_are_unaffected() {
             60. / ticks
         );
         let expected = 1.28 + 262_144.0 / ticks;
-        let cargo = |direction: Transport| {
-            PlanColumn::Cargo(direction.at(&Location::planet("a"), item.clone()))
-        };
+        let cargo = |direction| route::shipment(direction, Location::planet("a"), item.clone());
         let down =
-            expand_located_mechanic(&store, &Default::default(), &cargo(Transport::OrbitalDrop))
-                .unwrap();
+            expand_located_mechanic(&store, &Default::default(), &cargo(orbital_drop())).unwrap();
         assert!((down[0].1 - expected).abs() < 1e-10);
         let up =
-            expand_located_mechanic(&store, &Default::default(), &cargo(Transport::RocketExport))
-                .unwrap();
+            expand_located_mechanic(&store, &Default::default(), &cargo(orbital_export())).unwrap();
         assert_eq!(up[0].1, 50.0 * 262_144.0);
         let costs = OrbitalTransportCosts {
             orbital_drop_spoil_penalty: 0.0,
@@ -587,7 +578,7 @@ fn inventory_and_drop_share_effective_lifetime_but_exports_are_unaffected() {
         let down = expand_located_mechanic_with_costs(
             &store,
             &Default::default(),
-            &cargo(Transport::OrbitalDrop),
+            &cargo(orbital_drop()),
             &costs,
         )
         .unwrap();
@@ -619,7 +610,7 @@ fn spoil_penalty_reaches_joint_planning_and_written_mechanic_cost() {
     assert!((cost - expected).abs() <= 4.0 * f64::EPSILON * expected);
     let drop = universe(&r)
         .rows()
-        .find(|e| matches!(e.content, ReadContent::Cargo(Transport::OrbitalDrop, _, _)))
+        .find(|e| e.content.process == Some(&orbital_drop()))
         .unwrap();
     assert!(
         (mechanics
@@ -688,15 +679,14 @@ fn separate_warehouses_only_connect_through_chosen_station_and_survive_replay() 
         assert!((cost - 52_428_928.).abs() < 1e-8);
         let shipment = universe(&r)
             .rows()
-            .find_map(|m| match m.content {
-                ReadContent::Cargo(Transport::RocketExport, item, station)
-                    if *item == ore() && station == &pier =>
-                {
-                    Some(m.id)
-                }
-                _ => None,
+            .find(|m| {
+                m.location == Some(&a)
+                    && m.content.process == Some(&orbital_export())
+                    && m.content.item == Some(&ore())
+                    && m.content.peer == Some(&pier)
             })
-            .unwrap();
+            .unwrap()
+            .id;
         let verify = |r: &Runtime| {
             let frame = r.solve_snapshot_inputs(p, u).unwrap();
             let result = frame.solve().unwrap();
@@ -722,7 +712,7 @@ fn separate_warehouses_only_connect_through_chosen_station_and_survive_replay() 
                 u,
                 ScopeAction::Mechanic {
                     mechanic: shipment,
-                    action: MechanicAction::SetPlatform(site),
+                    action: MechanicAction::SetPeer(site),
                 },
             )
         };

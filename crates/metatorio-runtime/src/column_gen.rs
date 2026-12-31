@@ -44,7 +44,7 @@ pub use pricing::{
 mod alternatives;
 mod seeds;
 mod transport;
-use crate::universe::cargo::CargoRoutes;
+use crate::universe::routes::RouteIndex;
 use cone::prune_universe_backward_cone;
 use pricing::{PricingGroup, reserve_pricing_slots};
 
@@ -270,9 +270,9 @@ const MIN_ROUTE_BATCH: usize = 128;
 /// Reserve separate batches for production and routes. Even a single tiny
 /// offer survives when it is the only improvement. The caller marks only
 /// selected columns, reprices the others and eventually removes both caps.
-fn select_feasibility_columns(
+fn select_feasibility_columns<R>(
     local: &mut Vec<(usize, usize, usize, f64)>,
-    routes: &mut Vec<(metatorio_core::OrbitalCargoMechanic, f64)>,
+    routes: &mut Vec<(R, f64)>,
     rows: usize,
 ) {
     let batch = (rows / 8).max(MIN_ROUTE_BATCH);
@@ -303,7 +303,8 @@ fn select_local_columns<'a>(
     let mut recipes = HashSet::new();
     let mut mines = HashSet::new();
     for mechanic in used {
-        if let PlanColumn::Local { activity, location } = mechanic {
+        let PlanColumn { activity, location } = mechanic;
+        {
             let fields = activity.components();
             if let Some(recipe) = fields.recipe {
                 exact_recipes.insert((location, recipe.id.as_str(), recipe.quality.as_str()));
@@ -466,7 +467,7 @@ pub(crate) fn plan_universe_selected(
     let mut sites = inputs.sites(crate::analysis::metrics::MeasuredGrades::saved(budgets))?;
     let locations = sites.locations()?;
     let lifts = inputs.lifts();
-    let mut transport_pool = CargoRoutes::for_sites(inputs, &locations);
+    let mut transport_pool = sites.routes(&locations)?;
     transport_pool
         .check_prices(|cost| {
             if budgets.is_empty() {
@@ -555,9 +556,7 @@ pub(crate) fn plan_universe_selected(
         let ctx = metatorio_core::Context::new(store, inputs.base());
         for mechanic in crate::auto_plan::existing::additional_located(&ctx, universe_doc, &entries)
         {
-            if let PlanColumn::Cargo(cargo) = &mechanic {
-                transport_pool.remove(cargo);
-            }
+            transport_pool.remove(&mechanic);
             let id = MechanicId(next_mechanic);
             next_mechanic += 1;
             entries.push(ProductionEntry {
@@ -568,6 +567,14 @@ pub(crate) fn plan_universe_selected(
         }
     }
 
+    for mechanic in transport_pool.witnesses().map_err(Failure::pricing)? {
+        entries.push(ProductionEntry {
+            id: MechanicId(next_mechanic),
+            enabled: true,
+            mechanic,
+        });
+        next_mechanic += 1;
+    }
     let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
 
     let mut temp = inputs.plan_frame(entries.into());
@@ -579,6 +586,7 @@ pub(crate) fn plan_universe_selected(
     } else {
         transport_pool.stops.keys().cloned().collect()
     };
+    let pending_lifts = transport_pool.lift_ports();
     let columns = |document: &crate::solve::FactoryFrame| {
         crate::universe::build_universe_problem(
             inputs,
@@ -587,6 +595,7 @@ pub(crate) fn plan_universe_selected(
             &crate::auto_plan::Enumeration::Physical,
             Some(crate::universe::RestrictedSites {
                 connections: &cargo_sites,
+                lifts: &pending_lifts,
                 price_emissions: &price_emissions,
             }),
             None,
@@ -657,6 +666,7 @@ pub(crate) fn plan_universe_selected(
     let (mut side_rows, group_rows) = limits::GroupRows::compile(
         &stocks,
         budgets,
+        &transport_pool,
         &seed_problem,
         |var| {
             var.mechanic()
@@ -707,10 +717,6 @@ pub(crate) fn plan_universe_selected(
     const SMALL_FEASIBILITY_BATCHES: usize = 32;
     const SMALL_COST_BATCHES: usize = 48;
 
-    // Cargo exchanges items and rocket capacity only. Electricity to
-    // create that capacity is on the local silo, never a second route charge.
-    // The master projects any cost ceilings from the route's true cost.
-    let transport_side = vec![0.; budgets.len()];
     let mut prev_cost: Option<f64> = None;
     let mut stagnant_rounds: usize = 0;
     loop {
@@ -736,7 +742,7 @@ pub(crate) fn plan_universe_selected(
                 .fold_rates(&mut by_loc)
                 .map_err(Failure::unsupported)?;
             let mut routes = transport_pool
-                .price_candidates(&by_loc, quote.objective)
+                .price_candidates(&by_loc, quote.objective, quote.route_adjustments())
                 .map_err(Failure::backend)?;
             let mut local_w = Vec::new();
             for (index, site) in loc_pricings.iter().enumerate() {
@@ -805,29 +811,36 @@ pub(crate) fn plan_universe_selected(
                     mechanic,
                 });
             }
-            for (cargo, _) in routes {
+            let mut environments = std::collections::HashMap::new();
+            for ((lane, key), _) in routes {
+                let cargo = transport_pool.manifest(lane, key);
                 crate::solve::check_solve_cancelled()?;
-                let (flow, cost) = crate::universe::expand_model_cargo(
-                    store,
-                    &cargo,
+                let game = environments
+                    .entry(cargo.location.clone())
+                    .or_insert_with(|| inputs.environment(cargo.location()));
+                let (flow, cost) = crate::universe::column(
+                    &lifts.context(store, game),
+                    cargo.location(),
+                    cargo.components(),
                     &effective.settings.orbital_transport_costs,
-                    lifts,
+                    Some(lifts),
                 )
-                .map_err(Failure::invalid)?;
-                if !transport_pool.remove(&cargo) {
+                .map_err(Failure::invalid)?
+                .ok_or_else(|| Failure::invalid("无法展开已定价的工作点"))?;
+                if !transport_pool.admit(lane, key) {
                     return Err(Failure::pricing(
                         "定价未完成：重复提交已进入主问题的航线".into(),
                     ));
                 }
                 let mech_id = MechanicId(next_mechanic);
                 next_mechanic += 1;
-                let mechanic = PlanColumn::Cargo(cargo);
+                let mechanic = cargo;
                 let spec = FlowSpec::variable(stocks.terms(flow)?, cost);
                 quote.append(
                     &stocks,
                     master,
                     ExpandedVarId::Mechanic(mech_id),
-                    &transport_side,
+                    quote.route_fixed(lane),
                     mechanic.candidate(),
                     spec,
                 )?;
@@ -1004,14 +1017,10 @@ mod tests {
 
     #[test]
     fn feasibility_batches_defer_without_marking_or_starving_routes() {
-        let route = metatorio_core::Transport::OrbitalDrop.at(
-            &Location::planet("nauvis"),
-            IdWithQuality::new("ore", "normal"),
-        );
         let mut local = (0..130).map(|i| (0, i, 0, -1.)).collect::<Vec<_>>();
         local[0].3 = -1e-30;
         local[129].3 = -10.;
-        let mut routes = vec![(route.clone(), -1e-30)];
+        let mut routes = vec![((), -1e-30)];
         select_feasibility_columns(&mut local, &mut routes, 1000);
         // A stable tie is broken by enumeration order. Materialization
         // stays in (location, group) order, not price order.
@@ -1022,7 +1031,7 @@ mod tests {
         assert_eq!(routes.len(), 1);
         // Reprice deferred offers: there is no minimum improvement cutoff.
         local = vec![(0, 0, 0, -1e-30)];
-        routes = vec![(route, -1.); 140];
+        routes = vec![((), -1.); 140];
         routes[139].1 = -4.;
         select_feasibility_columns(&mut local, &mut routes, 1000);
         assert_eq!(routes.len(), 128);
@@ -1033,7 +1042,7 @@ mod tests {
     #[test]
     fn strict_writeback_rechecks_missing_orbital_drop() {
         use crate::document::{FactoryDocument, FlowTarget, ProductionEntry, ProjectDocument};
-        use metatorio_core::{OrbitalCargoMechanic, PlanColumn};
+
         let store = PrototypeStore::load(&serde_json::json!({
             "item":{"iron-chunk":{"type":"item","name":"iron-chunk","stack_size":50}},
             "asteroid-chunk":{"direct":{"minable":{"mining_time":1,"result":"iron-chunk"}}}
@@ -1053,12 +1062,11 @@ mod tests {
             strict_sink: true,
             ..Default::default()
         };
-        let drop = PlanColumn::Cargo(OrbitalCargoMechanic {
-            platform: metatorio_core::Location::space(),
-            transport: metatorio_core::Transport::OrbitalDrop,
-            location: Location::planet("nauvis"),
-            item: IdWithQuality::new("iron-chunk", "normal"),
-        });
+        let drop = crate::universe::shipment(
+            metatorio_core::process::orbital_drop(),
+            &Location::planet("nauvis"),
+            IdWithQuality::new("iron-chunk", "normal"),
+        );
         let active = [ProductionEntry {
             id: MechanicId(1),
             enabled: true,

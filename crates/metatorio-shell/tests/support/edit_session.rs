@@ -26,16 +26,18 @@ pub fn session(
     plating_racks: Option<u16>,
 ) -> Result<Arc<dyn Host>, Box<dyn std::error::Error>> {
     let mut runtime = workspace(projects)?;
-    let store = if let Some(racks) = plating_racks {
-        let mut app = ecs_app::App::new()
-            .add(metatorio_runtime::factorio::install)
-            .add(metatorio_recommend::install)
-            .add(metatorio_factorio_browser::install);
+    let mut app = ecs_app::App::new()
+        .add(metatorio_runtime::factorio::install)
+        .add(metatorio_recommend::install)
+        .add(metatorio_factorio_browser::install);
+    if let Some(racks) = plating_racks {
         app.provide::<metatorio_games::Provider>(plating::provider(1..=7, 0..racks));
-        runtime.install_games(metatorio_games::finish(
-            app,
-            metatorio_games::Games::assemble,
-        )?)?;
+    }
+    runtime.install_games(metatorio_games::finish(
+        app,
+        metatorio_games::Games::assemble,
+    )?)?;
+    let store = if plating_racks.is_some() {
         let dump = serde_json::from_str(include_str!(
             "../../../../example/extensions/plating/dump.json"
         ))?;

@@ -5,7 +5,7 @@ use super::*;
 use crate::analysis::{Candidate, PlanEntry};
 use crate::auto_plan::existing::{self, Index};
 use metatorio_core::{Context, GameState};
-use read::{ReadContent, ReadRow, ReadScope};
+use read::{ReadRow, ReadScope};
 
 /// A solver describes physically resolved sites. A direct Rust proposal
 /// describes the placement its author wants written to the table.
@@ -56,25 +56,13 @@ impl<'a> ReadRow<'a> {
         store: &PrototypeStore,
         default: Option<&Location>,
     ) -> Result<(), RuntimeError> {
-        match self.content {
-            ReadContent::Local(row) => {
-                rows::check_numbers(row)?;
-                if let Some(location) = self.location {
-                    crate::validate::validate_location(Some(store), location)?;
-                }
-                metatorio_core::expand::installation(store, row.process, self.location.or(default))
-                    .map_err(RuntimeError::InvalidValue)?;
-                crate::validate::proposed_components(store, self.id, row)
-            }
-            ReadContent::Cargo(_, item, platform) => crate::validate::cargo(
-                Some(store),
-                metatorio_core::OrbitalLink {
-                    ground: self.location.expect("cargo site"),
-                    platform,
-                },
-                item,
-            ),
+        rows::check_numbers(self.content)?;
+        if let Some(site) = self.location {
+            crate::validate::validate_location(Some(store), site)?;
         }
+        metatorio_core::expand::validate_instance(store, self.content, self.location.or(default))
+            .map_err(RuntimeError::InvalidValue)?;
+        crate::validate::proposed_components(store, self.id, self.content)
     }
 }
 
@@ -109,9 +97,10 @@ fn select<M: PlanEntry>(
 ) -> Selection {
     let lookup = |index: &Index<'_, M>, row: ReadRow<'_>| {
         let site = row.location.or(default);
-        index.find_by(row.content.bucket(site).saved(ctx.prototype), |m| {
-            m.candidate().matches(ctx, site, row.content)
-        })
+        index.find_by(
+            existing::bucket(row.content, site).saved(ctx.prototype),
+            |m| m.candidate().matches(ctx, site, row.content),
+        )
     };
     if preserve {
         return Selection::Append(existing::missing(
@@ -165,8 +154,7 @@ impl Edit<'_> {
         crate::validate::scope_profile(store, rows, preserve)?;
         if store.restrictions().is_some() {
             for choice in plan {
-                let (site, content) = choice.candidate().parts();
-                crate::validate::check_profile_selection(store, None, site, content)?;
+                crate::validate::check_profile_row(store, None, choice.candidate().activity)?;
             }
         }
         // Resolve the same physical defaults as planning, from this
@@ -191,7 +179,7 @@ impl Edit<'_> {
         // caller supplying relative entries needs a borrowed normalization.
         // Matching never rewrites the original World placement.
         let selection =
-            if default.is_some() && plan.iter().any(|m| m.candidate().parts().0.is_none()) {
+            if default.is_some() && plan.iter().any(|m| m.candidate().location.is_none()) {
                 let bound = plan
                     .iter()
                     .map(|m| m.candidate().at_default(default.as_ref()))
@@ -221,11 +209,12 @@ impl Edit<'_> {
             let mut row = plan[index].candidate().row(id);
             if follow
                 && row.location == default.as_ref()
-                && let ReadContent::Local(fields) = row.content
-                && fields.process.is_none_or(|key| {
+                && row.content.process.is_none_or(|key| {
                     metatorio_core::Processes::active(store)
                         .by_key(key)
-                        .is_some_and(|mode| mode.required_site().is_none())
+                        .is_some_and(|mode| {
+                            mode.required_site().is_none() && mode.route().is_none()
+                        })
                 })
             {
                 row.location = None;

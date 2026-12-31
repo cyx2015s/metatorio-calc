@@ -86,27 +86,20 @@ impl<'s> Term<'s> {
             return false;
         };
         self.text(mode.title())
-            || self.reference(labels, "entity", &mode.machine().id)
-            || self.reference(labels, "quality", &mode.machine().quality)
+            || mode.machine().is_some_and(|device| {
+                self.reference(labels, "entity", &device.id)
+                    || self.reference(labels, "quality", &device.quality)
+            })
             || mode
                 .required_tile()
                 .is_some_and(|v| self.reference(labels, "tile", v))
             || mode
                 .required_technology()
                 .is_some_and(|v| self.reference(labels, "technology", v))
+            || mode.declared_sites().any(|site| self.site(labels, site))
             || mode
-                .required_site()
-                .is_some_and(|site| self.site(labels, site))
-            || mode.addressed_ports().iter().any(|(resource, ..)| {
-                resource
-                    .location
-                    .as_ref()
-                    .is_some_and(|site| self.site(labels, site))
-                    || resource
-                        .dimensions
-                        .iter()
-                        .any(|v| self.contract(&v.axis) || self.text(&v.member))
-            })
+                .declared_dimensions()
+                .any(|v| self.contract(&v.axis) || self.text(&v.member))
             || mode.facets().any(|f| {
                 [&f.key, &f.value, &f.label, &f.text]
                     .into_iter()
@@ -204,7 +197,7 @@ impl<'s> Term<'s> {
                 self.named(labels, kind, &v.id) || self.named(labels, "quality", &v.quality)
             };
             let hit = match field {
-                Edit::SetPlatform(platform) => self.text(&platform.to_string()),
+                Edit::SetPeer(peer) => self.text(&peer.to_string()),
                 Edit::Select(SelectionEdit::Process(key)) => {
                     let mode = modes.by_key(key);
                     if self.point(labels, key, mode) {

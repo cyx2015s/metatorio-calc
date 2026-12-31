@@ -10,7 +10,7 @@ import type { Localize } from '../display-labels.ts';
 import { presentFlow, isEnergyFlow, channelLabel } from '../dual-var.ts';
 import { rateMagnitude } from '../flow-rate.ts';
 import { selected, selectors } from './editor.ts';
-import { mechanicKindLabels, mechanicPrimary } from './presentation.ts';
+import { mechanicKindLabels, mechanicPrimary, mechanicTitle } from './presentation.ts';
 import type { ProcessIndex } from './processes.ts';
 
 export interface NetworkNode {
@@ -77,7 +77,7 @@ export function networkIconQualities(node: NetworkNode): string[] {
   }
   return [...new Set(node.entries.flatMap(({mechanic: m}) => {
     const role = selectors(m.type)[0]?.role;
-    const prototype = role && selected(m, role);
+    const prototype = m.process && m.item ? m.item : role && selected(m, role);
     return typeof prototype === 'object' ? [prototype.quality] : [];
   }))];
 }
@@ -172,7 +172,7 @@ function addActivities({source, nodes, visible, flowNode, edge}: Graph) {
     let node = nodes.get(id);
     if (!node) {
       const ref = mechanicPrimary(m, source.processes);
-      const name = ref.mode ?? (source.localize(ref.prototypeKind, ref.name) || m.type);
+      const name = mechanicTitle(ref, source.localize) || m.type;
       node = {id, kind: 'mechanic', label: name, search: '', utility: false, entries: [], location: entry.location ?? source.ambient};
       nodes.set(id, node);
     }
@@ -210,7 +210,7 @@ function addActivities({source, nodes, visible, flowNode, edge}: Graph) {
     const machine = node.entries[0].mechanic.machine;
     if (machine && mechanicPrimary(node.entries[0].mechanic).role !== "machine") node.label += `\n${source.localize('entity', machine.id)}`;
     node.search = node.entries.map(entry => `${JSON.stringify(entry.mechanic)} ${entry.id}`).join(' ') + ' ' + node.label;
-    for (const location of [node.location, node.entries[0].mechanic.platform]) {
+    for (const location of [node.location, node.entries[0].mechanic.peer]) {
       if (location) node.search += ` ${locationLabel(location, source.localize)}`;
     }
   }

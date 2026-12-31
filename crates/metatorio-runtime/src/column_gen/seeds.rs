@@ -1,7 +1,7 @@
 //! Decide which empty loadouts can wait for pricing. This is a search
 //! heuristic, never a rule for physically deleting an operation. Both
 //! scopes use the same balance keys. Only a cargo pool adds transfer edges.
-use super::{CargoRoutes, LocationPricing};
+use super::{LocationPricing, RouteIndex};
 use crate::{flow::FlowKey, id::MechanicId, solve::ExpandedVarId};
 #[cfg(test)]
 use metatorio_core::DualVar;
@@ -35,7 +35,7 @@ fn is_crop(row: &LocalActivity) -> bool {
 fn classifier<'a, I: FlowKey, V: IndexKey>(
     problem: &'a BalanceModel<I, V>,
     crops: impl Fn(&V) -> bool,
-    cargo: Option<&'a CargoRoutes>,
+    cargo: Option<&'a RouteIndex>,
 ) -> Option<impl Fn(&Sparse<I>) -> bool + 'a> {
     let targets: AIndexSet<_> = problem
         .target
@@ -96,29 +96,26 @@ fn classifier<'a, I: FlowKey, V: IndexKey>(
 /// This heuristic ignores quality and load, as for local recipes. A parcel
 /// can take one step only from an endpoint it has actually reached.
 fn shipments<'a>(
-    routes: Option<&'a CargoRoutes>,
+    routes: Option<&'a RouteIndex>,
     (site, material, dimensions): Node<'a>,
 ) -> impl Iterator<Item = Node<'a>> {
+    use metatorio_core::expand::Terminal;
     let departure = routes.and_then(|routes| {
-        if !dimensions.is_empty() {
-            return None;
-        }
-        let site = site?;
         let (PrototypeGroup::Item, name) = material else {
             return None;
         };
-        let allowed = if site.is_space() {
-            routes.can_drop_item_name(name)
-        } else {
-            routes.can_export_item_name(name)
+        let at = Terminal {
+            location: site?,
+            dimensions,
         };
-        allowed.then_some((routes, site))
+        Some((routes, at, routes.items.get(name)?))
     });
-    departure.into_iter().flat_map(move |(routes, site)| {
-        routes.incident(site).map(move |lane| {
-            let link = routes.link(lane);
-            let (_, to) = link.endpoints(link.direction(site, false));
-            (Some(to), material, dimensions)
+    departure.into_iter().flat_map(move |(routes, at, goods)| {
+        routes.incident(at).filter_map(move |id| {
+            let m = routes.movement(id);
+            (m.input == at
+                && (m.lift.is_none() || goods.debit != crate::solve::rockets::Debit::Blocked))
+                .then_some((Some(m.output.location), material, m.output.dimensions))
         })
     })
 }
@@ -129,7 +126,7 @@ fn defer<I: FlowKey, G>(
     problem: &mut BalanceModel<I, ExpandedVarId>,
     links: impl IntoIterator<Item = (MechanicId, G)>,
     crop: impl Fn(MechanicId) -> bool,
-    cargo: Option<&CargoRoutes>,
+    cargo: Option<&RouteIndex>,
     mut defer_group: impl FnMut(G),
 ) {
     let mut links = links.into_iter().peekable();
@@ -169,7 +166,7 @@ pub(super) fn universe(
     locations: &mut [LocationPricing],
     rows: &[crate::document::ProductionEntry],
     links: Vec<(MechanicId, (usize, usize))>,
-    cargo: &CargoRoutes,
+    cargo: &RouteIndex,
 ) {
     defer(
         problem,
@@ -177,7 +174,7 @@ pub(super) fn universe(
         |id| {
             matches!(
                 crate::solve::support::located_candidate(rows, id),
-                Ok(crate::analysis::PlanColumn::Local{activity,..}) if is_crop(activity)
+                Ok(row) if is_crop(&row.activity)
             )
         },
         Some(cargo),
@@ -533,7 +530,7 @@ mod tests {
             "cold-fluid":{"weight":1000, "stack_size":100}
         }}))
         .unwrap();
-        let routes = CargoRoutes::new(
+        let routes = RouteIndex::new(
             &store,
             [
                 (&aquilo, &pier),

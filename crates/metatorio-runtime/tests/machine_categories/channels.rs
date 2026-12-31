@@ -130,7 +130,7 @@ fn picker_counts_channels_across_groups_and_can_repair_a_receiver_change() {
         let host = if drill { "drill" } else { "press" };
         let options = |rt: &Runtime, at: Option<usize>| {
             let row = rt.state().read_scope(P, scope).unwrap().row(0);
-            beacon_options(rt.context_store(P).unwrap(), row.local().unwrap(), at).unwrap()
+            beacon_options(rt.context_store(P).unwrap(), row.content, at).unwrap()
         };
         let rt = fixture(host, vec![tower("A", 1)]);
         // A occupies AM1 and FM1 across grades. The script-only tower
@@ -227,12 +227,8 @@ fn dormant_channels_stay_editable_but_do_not_supply_speed_or_occupy_space() {
         let rt = configured(device, loadout.clone(), |_| {});
         let active = Some(ModuleReception { modules, beacons });
         let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
-        let local = editor::PreviewRows::new(
-            &snapshot.store,
-            &snapshot.game_state(),
-            &snapshot.selected.settings.orbital_transport_costs,
-        )
-        .row(rt.state().read_scope(P, F).unwrap().row(0));
+        let local = editor::PreviewRows::new(&snapshot.store, &snapshot.game_state())
+            .row(rt.state().read_scope(P, F).unwrap().row(0));
         let universe = rt.solve_snapshot_inputs(P, U).unwrap().preview();
         for (scope, row) in [(F, &local), (U, &universe.mechanics[0])] {
             assert_eq!(row.expansion.reception, active);
@@ -251,14 +247,13 @@ fn dormant_channels_stay_editable_but_do_not_supply_speed_or_occupy_space() {
             };
             assert_eq!(usage.reception, active);
             assert!((usage.amount - load).abs() < 1e-9);
-            assert_eq!(usage.column.local().unwrap().modules, Some(&loadout));
+            assert_eq!(usage.column.components().modules, Some(&loadout));
             assert_eq!(
                 rt.state()
                     .read_scope(P, scope)
                     .unwrap()
                     .row(0)
-                    .local()
-                    .unwrap()
+                    .content
                     .modules,
                 Some(&loadout)
             );
@@ -404,8 +399,8 @@ fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let rows = candidates
         .iter()
-        .filter(|m| m.local().unwrap().kind == MechanicKind::Recipe)
-        .map(|m| &m.local().unwrap().modules.unwrap().beacons)
+        .filter(|m| m.components().kind == MechanicKind::Recipe)
+        .map(|m| &m.components().modules.unwrap().beacons)
         .collect::<Vec<_>>();
     assert_eq!(rows.len(), 4); // empty or filled machine socket, bare or legal pair
     assert!(rows.into_iter().all(|b| b.is_empty() || b == &pair));
@@ -419,7 +414,7 @@ fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
     assert!((cost - 11.).abs() < 1e-9, "{cost}");
     for scope in [F, U] {
         let row = rt.state().read_scope(P, scope).unwrap().row(0);
-        let installed = row.local().unwrap().references().modules.unwrap();
+        let installed = row.content.references().modules.unwrap();
         assert_eq!(installed.beacons, pair);
         assert_eq!(installed.modules, [IdWithQuality::from("speed")]);
     }

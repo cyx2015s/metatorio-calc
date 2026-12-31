@@ -11,19 +11,12 @@ use std::sync::Arc;
 
 impl ReadRow<'_> {
     pub(in crate::state::world) fn factory_entry(self) -> ProductionEntry {
-        let mechanic = match self.content {
-            ReadContent::Local(c) => PlanColumn::Local {
-                location: self.location.cloned(),
-                activity: c.to_activity().expect("committed local activity"),
-            },
-            ReadContent::Cargo(transport, item, platform) => PlanColumn::Cargo(
-                metatorio_core::OrbitalLink {
-                    ground: self.location.expect("committed cargo location"),
-                    platform,
-                }
-                .ship(transport, item.clone()),
-            ),
-        };
+        let mechanic = PlanColumn::placed(
+            self.content
+                .to_activity()
+                .expect("committed production roles"),
+            self.location.cloned(),
+        );
         ProductionEntry {
             id: self.id,
             enabled: self.enabled,

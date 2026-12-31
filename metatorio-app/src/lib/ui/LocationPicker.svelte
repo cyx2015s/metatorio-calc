@@ -8,7 +8,8 @@
   type Picker =
     | { forNew: Destination; partner?:never; project?: never; value?: never; onChange?: never }
     | { forNew?: never; partner?:never; project: ProjectId; value?: Location; onChange: (value: Location | undefined, expected: EditGuard) => void }
-    | { forNew?: never; partner: Location; project: ProjectId; value: Location; onChange: (value: Location, expected: EditGuard) => void };
+    | { forNew?: never; partner: Location; project: ProjectId; value: Location; follow?:never; onChange: (value: Location, expected: EditGuard) => void }
+    | { forNew?: never; partner: Location; project: ProjectId; value?: Location; follow: true; onChange: (value: Location | undefined, expected: EditGuard) => void };
   let picker: Picker & { candidates?: Location[]; label?: string; showName?: boolean } = $props();
   const label = $derived(picker.label ?? '地点');
   const value = $derived(picker.forNew ? runtime.locations[picker.forNew] : picker.value);
@@ -37,7 +38,7 @@
     const expected = runtime.captureEdit(picker.project);
     const apply = picker;
     return (location?: Location) => {
-      if (apply.partner) { if (location) apply.onChange(location, expected); }
+      if (apply.partner && !apply.follow) { if (location) apply.onChange(location, expected); }
       else apply.onChange(location, expected);
     };
   }
@@ -63,7 +64,7 @@
     {#if value && !choices.some(p => locationKey(p) === locationKey(value))}
       <p role="status">「{name(value)}」不在当前可选地点中。可选择下方地点替换。</p>
     {/if}
-    {#if !picker.partner}
+    {#if !picker.partner || (picker.follow && runtime.defaultLocation && accepts(runtime.defaultLocation))}
       <button class="location-choice" class:selected={!value} aria-pressed={!value}
         onclick={() => { choose(); close(); }}>跟随默认 · {runtime.defaultLocation ? name(runtime.defaultLocation) : "本地"}</button>
     {/if}

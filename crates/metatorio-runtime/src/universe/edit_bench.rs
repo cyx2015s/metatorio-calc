@@ -79,22 +79,12 @@ fn planned(store: &PrototypeStore) -> AppDocument {
     assert!(matches!(plan.status, SolveStatus::Solved { .. }));
     let doc = rt.state().read_snapshot().export_document();
     let rows = &doc.projects[0].factories().next().unwrap().mechanics;
-    assert!(rows.iter().any(|r| r.enabled
-        && matches!(
-            r.mechanic,
-            PlanColumn::Cargo(metatorio_core::OrbitalCargoMechanic {
-                transport: metatorio_core::Transport::RocketExport,
-                ..
-            })
-        )));
-    assert!(rows.iter().any(|r| r.enabled
-        && matches!(
-            r.mechanic,
-            PlanColumn::Cargo(metatorio_core::OrbitalCargoMechanic {
-                transport: metatorio_core::Transport::OrbitalDrop,
-                ..
-            })
-        )));
+    for mode in [orbital_export(), orbital_drop()] {
+        assert!(
+            rows.iter()
+                .any(|r| r.enabled && r.mechanic.components().process == Some(&mode))
+        );
+    }
     doc
 }
 

@@ -1,9 +1,12 @@
 //! Live quality floors are a projection, not an automatic edit. Use stores
 //! with independent quality chains to expose lower or formerly unknown names.
+#[path = "support/route.rs"]
+mod route;
 use metatorio_core::Resource;
 use metatorio_core::{
-    BeaconConfig, DualVar, Fuel, IdWithQuality, LocalActivity, Location, ModuleConfig,
-    OrbitalCargoMechanic, RecipeMechanic, SolarMechanic,
+    BeaconConfig, DualVar, Fuel, IdWithQuality, LocalActivity, Location, ModuleConfig, ProcessKey,
+    RecipeMechanic, SolarMechanic,
+    process::{orbital_drop, orbital_export},
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::SelectionEdit;
@@ -69,21 +72,11 @@ fn located(flow: DualVar) -> Resource {
     Resource::new(Location::space(), flow)
 }
 
-fn transport(id: u64, export: bool, name: &str) -> ProductionEntry {
-    let cargo = OrbitalCargoMechanic {
-        platform: metatorio_core::Location::space(),
-        transport: if export {
-            Transport::RocketExport
-        } else {
-            Transport::OrbitalDrop
-        },
-        item: item(name),
-        location: Location::planet("planet"),
-    };
+fn transport(id: u64, key: ProcessKey, name: &str) -> ProductionEntry {
     ProductionEntry {
         id: MechanicId(id),
         enabled: false,
-        mechanic: PlanColumn::Cargo(cargo),
+        mechanic: route::shipment(key, Location::planet("planet"), item(name)),
     }
 }
 
@@ -134,8 +127,8 @@ fn configured_roles_and_inactive_terms_respect_each_quality_limit() {
         overrides: serde_json::from_value(json!([{"field":"quality_limit","value":null}])).unwrap(),
         ..Default::default()
     };
-    u.mechanics.push(transport(5, true, "export"));
-    u.mechanics.push(transport(6, false, "drop"));
+    u.mechanics.push(transport(5, orbital_export(), "export"));
+    u.mechanics.push(transport(6, orbital_drop(), "drop"));
     u.mechanics.push(ProductionEntry {
         id: MechanicId(11),
         enabled: false,
@@ -204,21 +197,30 @@ fn configured_roles_and_inactive_terms_respect_each_quality_limit() {
 
 #[test]
 fn orbital_items_and_locations_are_independent_world_components() {
-    use metatorio_runtime::state::mechanism::{self, Item, Transport};
+    use metatorio_runtime::state::mechanism::{self, Item};
     let mut u = FactoryDocument::default();
-    u.mechanics.push(transport(5, true, "rare"));
-    u.mechanics.push(transport(6, false, "normal"));
-    let mut state = RuntimeState::new(document(FactoryDocument::default(), u)).unwrap();
-    let before = state.read_snapshot();
+    u.mechanics.push(transport(5, orbital_export(), "rare"));
+    u.mechanics.push(transport(6, orbital_drop(), "normal"));
+    let mut rt = Runtime::from_document(document(FactoryDocument::default(), u)).unwrap();
+    let store = PrototypeStore::load(&json!({
+        "planet":{"planet":{}, "other":{}},
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+        "item":{"part":{"stack_size":50,"weight":1000}}
+    }))
+    .unwrap();
+    rt.install_context("freight".into(), store).unwrap();
+    rt.set_active_context(Some("freight".into()));
+    let before = rt.state().read_snapshot();
     let rows = before.scope(P, U).unwrap();
     let export = rows.row_entity(0).unwrap();
-    let drop = rows.row_entity(1).unwrap();
     let w = before.world();
-    assert_eq!(w.get::<Transport>(export), Some(&Transport::RocketExport));
-    assert_eq!(w.get::<Transport>(drop), Some(&Transport::OrbitalDrop));
-    assert_eq!(w.get::<Location>(export), Some(&Location::planet("planet")));
-    assert_eq!(w.get::<Item>(export).unwrap().value(), &item("rare"));
-    assert!(state.production(export).is_none());
+    let initial = rows.row(0);
+    assert_eq!(initial.content.process, Some(&orbital_export()));
+    assert_eq!(rows.row(1).content.process, Some(&orbital_drop()));
+    assert_eq!(initial.location, Some(&Location::planet("planet")));
+    assert_eq!(initial.content.item, Some(&item("rare")));
+    assert_eq!(initial.content.peer, Some(&Location::space()));
+    assert_eq!(rt.state().production(export), Some(initial.content));
     assert_eq!(
         mechanism::rows::<Item>(w)
             .filter(|(p, scope, ..)| (*p, *scope) == (P, U))
@@ -233,16 +235,14 @@ fn orbital_items_and_locations_are_independent_world_components() {
             location: Some(location),
         })
     };
-    assert!(state.dispatch(relocate(Location::space())).is_err());
-    assert!(before.is_current(&state));
+    assert!(rt.dispatch(relocate(Location::space())).is_err());
+    assert!(before.is_current(rt.state()));
     let next = Location::planet("other");
-    assert!(state.dispatch(relocate(next.clone())).unwrap().changed);
-    let moved = state.read_snapshot();
-    assert_eq!(moved.world().get::<Location>(export), Some(&next));
-    assert!(std::ptr::eq(
-        w.get::<Item>(export).unwrap(),
-        moved.world().get::<Item>(export).unwrap()
-    ));
+    assert!(rt.dispatch(relocate(next.clone())).unwrap().changed);
+    let moved = rt.state().read_snapshot();
+    let row = moved.scope(P, U).unwrap().row(0);
+    assert_eq!(row.location, Some(&next));
+    assert_eq!(row.content, initial.content);
     let change = AppMessage::edit(
         P,
         U,
@@ -251,42 +251,42 @@ fn orbital_items_and_locations_are_independent_world_components() {
             action: MechanicAction::Select(SelectionEdit::Item(item("normal"))),
         },
     );
-    assert!(state.dispatch(change.clone()).unwrap().changed);
-    assert!(!state.dispatch(change).unwrap().changed);
-    assert!(std::ptr::eq(
-        moved.world().get::<Location>(export).unwrap(),
-        state.world().get::<Location>(export).unwrap()
-    ));
-    assert!(std::ptr::eq(
-        w.get::<Transport>(export).unwrap(),
-        state.world().get::<Transport>(export).unwrap()
-    ));
+    assert!(rt.dispatch(change.clone()).unwrap().changed);
+    assert!(!rt.dispatch(change).unwrap().changed);
+    let after = rt.state().read_snapshot();
+    let edited = after.scope(P, U).unwrap().row(0);
+    assert_eq!(edited.location, Some(&next));
+    assert_eq!(edited.content.item, Some(&item("normal")));
+    assert_eq!(edited.content.process, initial.content.process);
+    assert_eq!(edited.content.peer, initial.content.peer);
     assert_eq!(
-        state.world().get::<Item>(export).unwrap().value(),
-        &item("normal")
+        after.scope(P, U).unwrap().row(1).editor_row(),
+        rows.row(1).editor_row()
     );
-    let after = state.read_snapshot();
     for snapshot in [&moved, &before] {
-        state.undo().unwrap();
+        rt.undo().unwrap();
         assert_eq!(
-            state.read_snapshot().export_document(),
+            rt.state().read_snapshot().export_document(),
             snapshot.export_document()
         );
     }
-    state.redo().unwrap();
-    state.redo().unwrap();
+    rt.redo().unwrap();
+    rt.redo().unwrap();
     assert_eq!(
-        state.read_snapshot().export_document(),
+        rt.state().read_snapshot().export_document(),
         after.export_document()
     );
-    assert_eq!(state.read_scope(P, U).unwrap().row_entity(0), Some(export));
+    assert_eq!(
+        rt.state().read_scope(P, U).unwrap().row_entity(0),
+        Some(export)
+    );
 }
 
 #[test]
 fn offline_deltas_preserve_duplicate_references_across_bulk_edits_and_history() {
     let mut u = FactoryDocument::default();
-    u.mechanics.push(transport(5, true, "rare"));
-    u.mechanics.push(transport(6, false, "rare"));
+    u.mechanics.push(transport(5, orbital_export(), "rare"));
+    u.mechanics.push(transport(6, orbital_drop(), "rare"));
     let mut state = RuntimeState::new(document(FactoryDocument::default(), u)).unwrap();
     let store = only("rare");
     let assert_state = |state: &RuntimeState, needed: bool| {

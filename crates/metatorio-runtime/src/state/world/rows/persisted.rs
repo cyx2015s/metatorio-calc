@@ -53,9 +53,7 @@ impl FactoryDocument {
             }
         }
         for (i, row) in self.mechanics.iter().enumerate() {
-            if let Some(local) = row.mechanic.local() {
-                check_numbers(local).map_err(|e| at("mechanics", i, e))?;
-            }
+            check_numbers(row.mechanic.components()).map_err(|e| at("mechanics", i, e))?;
         }
         Ok(())
     }

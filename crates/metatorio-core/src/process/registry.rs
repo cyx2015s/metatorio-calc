@@ -270,14 +270,17 @@ impl Family {
 /// these *exact* definitions (in order) were selected. ID, revision and
 /// implementation type alone cannot identify an author's configuration.
 pub fn standard() -> &'static [Arc<Family>] {
-    static VANILLA: LazyLock<[Arc<Family>; 1]> = LazyLock::new(|| {
-        [Arc::new(Family::new(
-            offshore::ID,
-            offshore::REVISION,
-            "地格抽取",
-            "按实际地格、海上泵和品质计算产量与供能",
-            offshore::Pumps,
-        ))]
+    static VANILLA: LazyLock<[Arc<Family>; 2]> = LazyLock::new(|| {
+        [
+            Arc::new(Family::new(
+                offshore::ID,
+                offshore::REVISION,
+                "地格抽取",
+                "按实际地格、海上泵和品质计算产量与供能",
+                offshore::Pumps,
+            )),
+            Arc::new(super::route::family()),
+        ]
     });
     &*VANILLA
 }

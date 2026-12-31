@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "kind": "factorio-processes",
+  "id": "trial",
+  "revision": 7,
+  "title": "Trial",
+  "description": "Powered cargo loader",
+  "script": "loader.lua"
+}

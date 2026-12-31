@@ -43,7 +43,7 @@ impl Inspector for Equipment {
                 metatorio_tasks::check_cancelled()?;
             }
             if row.amount > 0.
-                && let Some(machine) = row.column.local().and_then(|fields| fields.machine)
+                && let Some(machine) = row.column.components().machine
             {
                 if let Some(loads) = &mut details {
                     loads

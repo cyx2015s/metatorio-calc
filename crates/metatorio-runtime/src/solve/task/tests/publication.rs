@@ -375,11 +375,7 @@ fn detached_comparison_keeps_exact_rows_terms_and_orbital_roles() {
     assert!(!u.current(&rt));
     u.frame.mechanics.swap(0, 1);
     assert!(u.current(&rt), "equal detached rows");
-    let metatorio_core::PlanColumn::Local { location, .. } = &mut u.frame.mechanics[2].mechanic
-    else {
-        panic!()
-    };
-    *location = Some(metatorio_core::Location::space());
+    u.frame.mechanics[2].mechanic.location = Some(metatorio_core::Location::space());
     assert!(!u.current(&rt));
 }
 

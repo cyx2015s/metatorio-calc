@@ -67,11 +67,10 @@ export type FlowAmount = Wire.FlowAmount_Serialize;
 export type PrototypeDetail = Wire.PrototypeDetail_Serialize;
 export type EditorFacts = NonNullable<Awaited<ReturnType<typeof import("./bindings").commands.editorFacts>>>;
 export type AutoPlanProgress = Wire.AutoPlanProgressEvent_Serialize;
-// Every editor reads the exact same sparse role record, including cargo.
+// Every editor reads the same sparse component record.
 // A missing field, explicit null and a numeric zero carry distinct meanings.
 export type MechanicEntry = Wire.ProductionRow_Serialize;
 export type Mechanic = MechanicEntry["mechanic"];
-export type CargoKind = Wire.Transport;
 export type AppDocument = Wire.EditorDocument_Serialize;
 export type ProjectDocument = AppDocument["projects"][number];
 export type ProductionTable = ProjectDocument["scopes"][number];

@@ -102,7 +102,7 @@ impl<'a> ReadScope<'a> {
     {
         let world: &'s World = self.w;
         let place = world.reader::<Location>();
-        let platform = world.reader::<mechanism::CargoPlatform>();
+        let peer = world.reader::<mechanism::Peer>();
         let process = world.reader::<mechanism::Process>();
         let modes = metatorio_core::Processes::active(store);
         self.rows
@@ -113,11 +113,10 @@ impl<'a> ReadScope<'a> {
                 let ports = process(id)
                     .and_then(|p| modes.by_key(p.value()))
                     .into_iter()
-                    .flat_map(|mode| mode.addressed_ports())
-                    .filter_map(|(resource, ..)| resource.location.as_ref());
+                    .flat_map(|mode| mode.declared_sites());
                 place(id)
                     .into_iter()
-                    .chain(platform(id).map(|p| &p.0))
+                    .chain(peer(id).map(mechanism::Peer::value))
                     .chain(ports)
             })
     }

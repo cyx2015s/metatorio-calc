@@ -2,6 +2,14 @@ import type {
   ProcessDirectory_Serialize as Directory, ProcessValue_Serialize as Choice,
 } from "../runtime/bindings";
 
+// Common, named categories can open the same paginated picker already
+// filtered. Provider facets and prototype lists stay inside the picker.
+export type QuickFilter = {index: number; choice: Choice};
+export function quickFilters(menu?: Directory | null): QuickFilter[] {
+  return menu?.axes.flatMap((axis, index) => axis.source == null && !axis.catalog && axis.distinguishes
+    ? axis.values.entries.filter(c => c.text).map(choice => ({index, choice})) : []) ?? [];
+}
+
 export function menuChoices(values: readonly Choice[], label: (id: string) => string) {
   const counts = new Map<string, number>();
   // "All", "no tile" and a literal "null" are distinct browser options.

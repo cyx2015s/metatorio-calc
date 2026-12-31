@@ -124,11 +124,7 @@ fn ledger(rt: &Runtime, result: &SolveResult, doc: &FactoryDocument) -> Value {
         .unwrap();
     let game = input.base_game_state();
     let scope = rt.state().read_scope(result.project, result.scope).unwrap();
-    let mut previews = metatorio_runtime::editor::PreviewRows::new(
-        &input.store,
-        &game,
-        &input.selected.settings.orbital_transport_costs,
-    );
+    let mut previews = metatorio_runtime::editor::PreviewRows::new(&input.store, &game);
     let mut record = |key: &Resource, amount: f64| {
         // Public launch previews and burner emissions can project private
         // allocation rows differently. No guessed volumes for those ports.

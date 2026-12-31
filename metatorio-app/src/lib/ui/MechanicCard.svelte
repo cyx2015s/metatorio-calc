@@ -2,7 +2,7 @@
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { untrack } from 'svelte';
   import { locationKey } from "$lib/mechanics/located";
-  import { mechanicKindLabels as kindLabel, mechanicPrimary } from "$lib/mechanics/presentation";
+  import { mechanicKindLabels as kindLabel, mechanicPrimary, mechanicTitle } from "$lib/mechanics/presentation";
   import type { MechanicEntry, MechanicSolution } from "$lib/runtime/types";
   import { displayRates } from "$lib/mechanics/rates";
   import { MechanicExpansionError, type ExpandedFlow } from "$lib/mechanic-filter";
@@ -25,7 +25,7 @@
   let editorActive = $state(false), flowsOpen = $state(false);
   $effect(() => { onInteractionChange?.(editorActive || flowsOpen); });
   const ref = $derived(mechanicPrimary(entry.mechanic, runtime.processes));
-  const primaryLabel = $derived(ref.mode ?? runtime.localizedName(ref.prototypeKind, ref.name));
+  const primaryLabel = $derived(mechanicTitle(ref, (k,n) => runtime.localizedName(k,n)));
   const kind = $derived(entry.mechanic.type);
   // 机制展开流（系数 1 时每秒产/耗；正值产出、负值消耗）。
   // 有求解结果时按实际用量缩放显示；无求解结果时显示系数 1 的原始流。

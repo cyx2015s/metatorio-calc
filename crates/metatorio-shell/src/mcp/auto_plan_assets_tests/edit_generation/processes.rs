@@ -38,7 +38,7 @@ fn workshop() -> MetatorioMcp {
                     }],
                     process: Process {
                         required_tile: None,
-                        machine: "box".into(),
+                        machine: Some("box".into()),
                         watts: 0.,
                         ports: {
                             let mut ports = vec![
@@ -57,6 +57,7 @@ fn workshop() -> MetatorioMcp {
                             }
                             ports
                         },
+                        ..Default::default()
                     },
                 })
                 .collect::<Vec<_>>())
@@ -366,8 +367,7 @@ async fn discover_and_select_whole_operating_points_without_recommendations() {
             .read_scope(ProjectId(1), scope)
             .unwrap()
             .row(0)
-            .local()
-            .unwrap();
+            .content;
         assert_eq!(&json!(row.process.unwrap()), key);
         assert_eq!(row.machine.unwrap().id, "box");
     }

@@ -4,10 +4,10 @@
 //! pricing share that installation. Pricing can defer physical columns,
 //! subject to the same coverage and original-cost checks as other families.
 //!
-//! A complete manifest is the author's contract. The host verifies every
-//! declared key, not the existence of undeclared modes in the game.
-//! Implicit/combinatorial families and interactive per-machine parameters
-//! require different semantics and are not approximated here.
+//! A complete manifest is the author's contract. A key can identify a
+//! fixed point or a template whose item and endpoints bind at solve time.
+//! The latter carries its full route and charge rules through the same
+//! registration, without enumerating the item catalog at import.
 
 mod index;
 mod search;
@@ -18,7 +18,8 @@ pub use search::ProcessSearch;
 
 use ecs_app::{App, Slot};
 pub use metatorio_core::process::{
-    Declaration, Facet, Inventory, Manifest, Mechanism, Physical, Process, WithSite, WithTechnology,
+    Declaration, Facet, FixedPair, Inventory, ItemRoute, Manifest, Mechanism, Physical, Process,
+    RouteCharges, RouteEnd, RoutePort, Support, WithSite, WithTechnology, exact_amount,
 };
 use metatorio_core::process::{Family, standard};
 pub use metatorio_core::{
@@ -43,8 +44,8 @@ impl Capability for Families {
 /// factorio::install_services. No process is enabled without a provider.
 pub fn install_service(app: &mut App) {
     app.provide::<Service>(Service::new::<Families>(
-        "设备生产方式",
-        "从原型目录冻结设备的生产方式，参与手工求解与自动规划",
+        "生产方式",
+        "从原型目录冻结设备、工艺和物品路线，参与手工求解与自动规划",
     ));
 }
 

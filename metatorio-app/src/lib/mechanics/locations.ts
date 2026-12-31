@@ -46,7 +46,7 @@ export function cargoPartner(location: Location, other: Location) {
 }
 
 // Recalculate the large production index only when the rows or their default change.
-// A transport counts on the ground. Its other endpoint also makes a site selectable.
+// Count each operation once at its host and keep its peer selectable.
 export function productionSites(entries: ProductionTable["mechanics"], ambient?: Location) {
   const sites = new Map<string, {location: Location | undefined; count: number}>();
   const home = locationKey(ambient);
@@ -59,9 +59,9 @@ export function productionSites(entries: ProductionTable["mechanics"], ambient?:
     const existing = sites.get(key);
     if (existing) existing.count++;
     else sites.set(key, {location: location ?? ambient, count: 1});
-    if (mechanic.platform) {
-      const key = locationKey(mechanic.platform);
-      if (!sites.has(key)) sites.set(key, {location: mechanic.platform, count: 0});
+    if (mechanic.peer) {
+      const key = locationKey(mechanic.peer);
+      if (!sites.has(key)) sites.set(key, {location: mechanic.peer, count: 0});
     }
   }
   return {sites, hasProcesses};

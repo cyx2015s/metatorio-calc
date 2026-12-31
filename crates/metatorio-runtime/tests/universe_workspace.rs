@@ -1,3 +1,5 @@
+#[path = "support/route.rs"]
+mod route;
 use metatorio_core::Resource;
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::FactoryDocument;
@@ -8,7 +10,6 @@ use metatorio_runtime::ScopeAction;
 use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::{
     AppDocument, ProjectDocument, ProjectId, message::AppMessage, solve::Runtime,
-    state::read::ReadContent,
 };
 use serde_json::{Value, json};
 
@@ -148,7 +149,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         json!({"scope":"project","action":{"project":p,"action":{"clone-scope":{"target":u}}}}),
     );
     let frame = runtime.state().read_snapshot();
-    let (_, cloned) = frame.project(p).unwrap().factories().last().unwrap();
+    let (copy, cloned) = frame.project(p).unwrap().factories().last().unwrap();
     assert_ne!(cloned.external_input_id(0).unwrap(), id);
     let mut imported = Runtime::new();
     imported
@@ -160,15 +161,13 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         )
         .unwrap();
     let imported_frame = imported.state().read_snapshot();
-    let (_, first) = imported_frame
-        .project_rows()
-        .next()
-        .unwrap()
-        .factories()
-        .last()
-        .unwrap();
-    let imported_id = first.external_input_id(0).unwrap();
-    assert_eq!(first.external_input(0), cloned.external_input(0));
+    let loaded = imported_frame.project_rows().next().unwrap().id();
+    let first = imported_frame.scope(loaded, scope).unwrap();
+    let second = imported_frame.scope(loaded, copy).unwrap();
+    assert_eq!(first.external_input_id(0), Some(id));
+    assert_eq!(second.external_input_id(0), cloned.external_input_id(0));
+    assert_eq!(first.external_input(0), second.external_input(0));
+    assert_eq!(second.external_input(0), cloned.external_input(0));
     send(
         &mut runtime,
         json!({"external-input":{"remove":{"input":id}}}),
@@ -181,14 +180,21 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
             .external_input_count(),
         1
     );
-    assert_eq!(imported_id, id);
+    assert_eq!(
+        runtime
+            .state()
+            .read_scope(p, copy)
+            .unwrap()
+            .external_input_count(),
+        2
+    );
 }
 
 #[test]
 fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery() {
     use metatorio_core::{DualVar, IdWithQuality, Location};
     use metatorio_runtime::{SolveStatus, TargetId};
-    let store=PrototypeStore::load(&json!({"item":{"chunk":{"stack_size":50}},"asteroid-chunk":{"direct":{"minable":{"mining_time":1,"result":"chunk"}}}})).unwrap();
+    let store=PrototypeStore::load(&json!({"planet":{"nauvis":{}},"item":{"chunk":{"stack_size":50}},"asteroid-chunk":{"direct":{"minable":{"mining_time":1,"result":"chunk"}}}})).unwrap();
     let flow = DualVar::item(IdWithQuality {
         id: "chunk".into(),
         quality: "normal".into(),
@@ -204,12 +210,11 @@ fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery()
     universe.mechanics.push(ProductionEntry {
         id: metatorio_runtime::MechanicId(3),
         enabled: true,
-        mechanic: PlanColumn::Cargo(metatorio_core::OrbitalCargoMechanic {
-            platform: metatorio_core::Location::space(),
-            transport: metatorio_core::Transport::OrbitalDrop,
-            location: Location::planet("nauvis"),
-            item: IdWithQuality::new("chunk", "normal"),
-        }),
+        mechanic: route::shipment(
+            metatorio_core::process::orbital_drop(),
+            Location::planet("nauvis"),
+            IdWithQuality::new("chunk", "normal"),
+        ),
     });
     assert!(universe.external_inputs.is_empty());
     let mut runtime = installed(store, universe);
@@ -253,7 +258,8 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
         &mut runtime,
         json!({"add-mechanic":{
             "location":{"kind":"planet","name":"nauvis"},
-            "mechanic":{"kind":"rocket-export","fields":[
+            "mechanic":{"kind":"process","fields":[
+               {"select":{"role":"process","value":metatorio_core::process::orbital_export()}},
                 {"select":{"role":"item","value":{"id":"iron","quality":"normal"}}}
             ]}
         }}),
@@ -276,16 +282,18 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
     assert_eq!(entries.len(), 2);
     let (first, second) = (entries.row(0), entries.row(1));
     assert_ne!(first.id, second.id);
-    let (
-        ReadContent::Cargo(metatorio_core::Transport::RocketExport, a, _),
-        ReadContent::Cargo(metatorio_core::Transport::RocketExport, b, _),
-    ) = (first.content, second.content)
-    else {
-        panic!("both rows must be exports");
-    };
+    assert_eq!(
+        first.location,
+        Some(&metatorio_core::Location::planet("nauvis"))
+    );
     assert_eq!(first.location, second.location);
-    assert_eq!(a.id, "copper");
-    assert_eq!(a, b);
+    assert_eq!(
+        first.content.process,
+        Some(&metatorio_core::process::orbital_export())
+    );
+    assert_eq!(first.content.item, Some(&"copper".into()));
+    assert_eq!(first.content.peer, Some(&metatorio_core::Location::space()));
+    assert_eq!(first.content, second.content);
     dispatch(
         &mut runtime,
         json!({"scope":"history","action":{"project":null,"action":"undo"}}),
@@ -369,12 +377,10 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
 
 #[test]
 fn universe_preview_preserves_locations_disabled_entries_and_individual_errors() {
-    use metatorio_core::{
-        IdWithQuality, ItemFuelMechanic, LocalActivity, Location, OrbitalCargoMechanic,
-    };
+    use metatorio_core::{IdWithQuality, ItemFuelMechanic, LocalActivity, Location};
 
     use metatorio_runtime::id::MechanicId;
-    let store=PrototypeStore::load(&json!({"item":{"coal":{"stack_size":50,"weight":1000,"fuel_value":"1MJ","fuel_categories":["chemical"]}}})).unwrap();
+    let store=PrototypeStore::load(&json!({"planet":{"nauvis":{}},"item":{"coal":{"stack_size":50,"weight":1000,"fuel_value":"1MJ","fuel_categories":["chemical"]}}})).unwrap();
     let item = IdWithQuality::new("coal", "normal");
     let universe = FactoryDocument {
         discover_sites: true,
@@ -390,22 +396,20 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
             ProductionEntry {
                 id: MechanicId(2),
                 enabled: true,
-                mechanic: PlanColumn::Cargo(OrbitalCargoMechanic {
-                    platform: metatorio_core::Location::space(),
-                    transport: metatorio_core::Transport::RocketExport,
-                    location: Location::planet("nauvis"),
+                mechanic: route::shipment(
+                    metatorio_core::process::orbital_export(),
+                    Location::planet("nauvis"),
                     item,
-                }),
+                ),
             },
             ProductionEntry {
                 id: MechanicId(3),
                 enabled: true,
-                mechanic: PlanColumn::Cargo(OrbitalCargoMechanic {
-                    platform: metatorio_core::Location::space(),
-                    transport: metatorio_core::Transport::RocketExport,
-                    location: Location::space(),
-                    item: IdWithQuality::new("coal", "normal"),
-                }),
+                mechanic: route::shipment(
+                    metatorio_core::process::orbital_export(),
+                    Location::space(),
+                    IdWithQuality::new("coal", "normal"),
+                ),
             },
         ]
         .into(),

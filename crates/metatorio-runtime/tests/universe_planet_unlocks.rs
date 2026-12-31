@@ -9,7 +9,6 @@ use metatorio_runtime::{
     message::{AppMessage, SettingAction},
     settings::fields,
     solve::Runtime,
-    state::read::ReadContent,
 };
 use serde_json::{Value, json};
 
@@ -131,10 +130,15 @@ fn unlock_effect_and_all_accessible_allow_the_planet() {
         let result = runtime.auto_plan(p, u).unwrap();
         assert!(matches!(result.status, SolveStatus::Solved { .. }));
         let universe = runtime.state().read_scope(p, u).unwrap();
-        assert!(universe.rows().any(|row| match row.content {
-            ReadContent::Local(_) if local => row.location == Some(&Location::planet("fulgora")),
-            ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, _, _) => !local,
-            _ => false,
+        assert!(universe.rows().any(|row| {
+            row.location == Some(&Location::planet("fulgora"))
+                && if local {
+                    row.content.recipe.is_some()
+                } else {
+                    row.content.process == Some(&metatorio_core::process::orbital_drop())
+                        && row.content.item == Some(&"plate".into())
+                        && row.content.peer == Some(&Location::space())
+                }
         }));
     }
 }

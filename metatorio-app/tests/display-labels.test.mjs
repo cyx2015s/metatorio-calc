@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existingSelections, mechanicPrimary, mechanicUnit, suggestionView } from '../src/lib/mechanics/presentation.ts';
+import {routes} from './route-fixture.cjs';
+import {linkedStation} from '../src/lib/mechanics/item-route.ts';
+import { existingSelections, mechanicPlace, mechanicPrimary, mechanicUnit, suggestionView } from '../src/lib/mechanics/presentation.ts';
 import { indexProcesses, processLabel } from '../src/lib/mechanics/processes.ts';
 import { lookupName, flowName, mechanicPrototype } from '../src/lib/display-labels.ts';
 
@@ -202,7 +204,7 @@ test('scripted operating modes on the same device have distinct selections', () 
   const machine = { id:'chest', quality:'rare' };
   const row = { type:'process', process:mode, machine };
   assert.equal(mechanicPrimary(row).mode, 'screen/fast@1');
-  assert.equal(mechanicUnit('process'), '台');
+  assert.equal(mechanicUnit(row), '台');
   const select = process => {
     const modes = indexProcesses([{process,machine,title:'筛选',tile:null}], localize);
     const selection = suggestionSelection({preset:{kind:'process',fields:[{select:{role:'process',value:process}}]}}, modes);
@@ -214,6 +216,48 @@ test('scripted operating modes on the same device have distinct selections', () 
   const all = [fast, select({...mode,id:'slow'}), select({...mode,revision:2}), select({...mode,provider:'other'})];
   assert.deepEqual([...existingSelections([{mechanic:row}], all)], [fast.key]);
   assert.equal(suggestionSelection({preset:{kind:'process',fields:[{select:{role:'machine',value:machine}}]}}), undefined);
+});
+
+test('a route recommendation keeps the selected product, station and quality together', () => {
+  const catalog = indexProcesses(routes, localize);
+  const process = routes[0].process, item = {id:'iron-plate', quality:'rare'};
+  const host = {kind:'planet',name:'nauvis'}, peer = {kind:'space',orbit:'nauvis',site:'a/b'};
+  const preset = {kind:'process',fields:[{select:{role:'process',value:process}},{select:{role:'item',value:item}}]};
+  const incoming = {role:'producer', preset:{...preset,fields:[...preset.fields,{'set-peer':peer}]}};
+  const home = {kind:'planet',name:'fulgora'};
+  const missing = suggestionView(incoming, catalog, localize, {requested:peer,ambient:home});
+  assert.ok(missing.issue);
+  const links = [{ground:host,platform:peer}];
+  const chosen = suggestionView(incoming, catalog, localize, {requested:peer,ambient:home,linked:linkedStation(peer,links)});
+  assert.deepEqual(chosen.location,host);
+  const mechanic = {type:'process',process,item,peer};
+  assert.deepEqual(chosen.preset, incoming.preset);
+  assert.equal(chosen.issue, undefined);
+  assert.equal(chosen.selection.quality, item.quality);
+  const match = entry => existingSelections([entry], [chosen.selection], host).has(chosen.selection.key);
+  assert.ok(match({mechanic}), 'a row inherited from the same planet matches');
+  assert.ok(!match({mechanic:{...mechanic,item:{...item,quality:'normal'}}}));
+  assert.ok(!match({mechanic:{...mechanic,peer:{...peer,site:'b'}}}));
+  assert.ok(!match({mechanic,location:{...host,site:'a/b'}}));
+  links.push({ground:host,platform:{...peer,site:'b'}});
+  const request = {role:'consumer',preset};
+  const where = {requested:host,linked:linkedStation(host,links)};
+  const ambiguous = suggestionView(request,catalog,localize,where);
+  assert.ok(ambiguous.issue);
+  const outgoing = suggestionView(request,catalog,localize,{...where,edited:{location:host,peer}});
+  assert.deepEqual(outgoing.preset,chosen.preset);
+  assert.equal(outgoing.selection.key,chosen.selection.key);
+});
+
+test('a fixed route on one custom site displays both inventory dimensions in provider order', () => {
+  const axis = {namespace:'test/routes',id:'port',revision:2};
+  const site = {kind:'custom',id:{...axis,id:'depot'}};
+  const [mode] = routes;
+  const catalog = indexProcesses([{...mode,route:{...mode.route,fixed:{host:site,peer:site},
+    input:{end:'peer',dimensions:[{axis,member:'arrival'}]},output:{end:'host',dimensions:[{axis,member:'delivered'}]},
+  }}], localize);
+  const mechanic = {type:'process',process:mode.process,peer:site,item:{id:'ore',quality:'rare'}};
+  assert.match(mechanicPlace(mechanic,site,localize,catalog), /arrival.*→.*delivered/);
 });
 
 test('process identity uses the opaque key and physical machine, even when both human labels collide', () => {

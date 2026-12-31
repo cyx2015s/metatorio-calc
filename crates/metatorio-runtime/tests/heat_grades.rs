@@ -118,9 +118,9 @@ fn build_runtime(store: PrototypeStore, factory: FactoryDocument, remote: bool) 
                 id: MechanicId(100 + entry.id.0),
                 enabled: true,
                 mechanic: PlanColumn::placed(
-                    entry.mechanic.activity().unwrap().clone(),
+                    entry.mechanic.activity.clone(),
                     Some(
-                        if entry.mechanic.local().unwrap().kind == MechanicKind::Reactor {
+                        if entry.mechanic.components().kind == MechanicKind::Reactor {
                             source_location.clone()
                         } else {
                             home()
@@ -278,7 +278,7 @@ fn exchanger_matches_engine_at_zero_partial_and_rated_heat() {
         let mut equipment = 0.;
         let factory = rt.state().read_scope(P, F).unwrap();
         for entry in factory.rows() {
-            let b = entry.local().unwrap();
+            let b = entry.content;
             assert_eq!(b.kind, MechanicKind::Boiler);
             let solved = mechanics.iter().find(|m| m.mechanic == entry.id).unwrap();
             if *b.heat.unwrap() == (mw < 560.).then_some(t) {
@@ -343,10 +343,7 @@ fn a_measured_heat_inlet_is_a_load_option_not_a_source() {
         close(joint, cost);
         for scope in [f, u] {
             let unit = rt.state().read_scope(P, scope).unwrap();
-            assert!(
-                unit.rows()
-                    .any(|r| r.local().unwrap().heat == Some(&Some(5000.5)))
-            );
+            assert!(unit.rows().any(|r| r.content.heat == Some(&Some(5000.5))));
             close(prices(&rt, scope).budgets[0].usage.value, 60.);
         }
         let result = rt.solve(P, F).unwrap().into_result();
@@ -411,7 +408,7 @@ fn a_limited_warm_source_and_a_hot_source_can_split_the_same_exchanger_duty() {
     assert_eq!(factory.len(), 2);
     let mut equipment = 0.;
     for entry in factory.rows() {
-        let b = entry.local().unwrap();
+        let b = entry.content;
         assert_eq!(b.kind, MechanicKind::Boiler);
         let result = mechanics.iter().find(|m| m.mechanic == entry.id).unwrap();
         let duty = if *b.heat.unwrap() == Some(5001.) {
@@ -435,10 +432,9 @@ fn automatic_plan_replays_the_required_heat_source_despite_cheap_low_grade_impor
     let result = rt.auto_plan(P, F).unwrap();
     assert!(matches!(result.status, SolveStatus::Solved { .. }));
     let hot = |row: state::read::ReadRow<'_>| {
-        row.local().is_some_and(|m| {
-            m.kind == MechanicKind::Reactor
-                && matches!(m.machine.unwrap().id.as_str(), "equal" | "antimatter")
-        })
+        let m = row.content;
+        m.kind == MechanicKind::Reactor
+            && matches!(m.machine.unwrap().id.as_str(), "equal" | "antimatter")
     };
     let factory = rt.state().read_scope(P, F).unwrap();
     assert!(factory.rows().any(hot));

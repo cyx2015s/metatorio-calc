@@ -7,9 +7,11 @@ use super::{
         routes::Sites,
     },
 };
-use crate::project::{Content, RowText, Rows};
+use crate::project::{RowText, Rows};
 use egui::{Button, Context, Label, ScrollArea, Ui};
-use metatorio_core::{Location, Processes};
+use metatorio_core::{
+    IdWithQuality, Location, ProcessKey, Processes, mechanic::MechanicComponents,
+};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppMessage, EditGuard, MechanicAction, MechanicId, NewMechanic,
@@ -28,7 +30,8 @@ pub(super) struct Panel {
     pub replacing: Option<MechanicId>,
     title: String,
     location: Option<Location>,
-    platform: Option<Location>,
+    peer: Option<Location>,
+    selected_key: Option<ProcessKey>,
     sites: Sites,
     selected: Option<(&'static Form, Choices)>,
     review: Option<(NewMechanic, String)>,
@@ -58,7 +61,7 @@ impl Panel {
             let row = rows.row(rows.index(id)?);
             // No lookup of the old prototype or provider is required to
             // replace a row whose catalog entry has since disappeared.
-            let kind = form(row.content.activity_kind()).map_or("机制", |f| f.label);
+            let kind = form(row.content.kind).map_or("机制", |f| f.label);
             title = format!("#{} · {kind} · {}  /  {title}", id.0, row.title());
             row.location.cloned()
         } else {
@@ -70,7 +73,8 @@ impl Panel {
             replacing,
             title,
             location,
-            platform: None,
+            peer: None,
+            selected_key: None,
             sites: Sites::default(),
             selected: None,
             review: None,
@@ -136,21 +140,12 @@ impl Panel {
                 }
                 let store = state.context_store(self.scope.project);
                 let labels = state.labels(self.scope.project);
-                let cargo = self.selected.as_ref().is_some_and(|(form, _)| form.cargo);
-                // An omitted override keeps the original cargo platform.
-                // Explicitly choosing shared space must override it too.
-                let platform = cargo.then(|| {
-                    self.platform
-                        .as_ref()
-                        .or_else(|| {
-                            let original = rows.row(rows.index(self.replacing?)?);
-                            match original.content {
-                                Content::Cargo(_, _, at) => Some(at),
-                                Content::Local(_) => None,
-                            }
-                        })
-                        .unwrap_or_else(|| Location::shared_space())
-                });
+                let pair = self
+                    .selected_key
+                    .as_ref()
+                    .and_then(|key| key.get(store?).ok())
+                    .and_then(|m| m.route())
+                    .and_then(|r| r.fixed.as_ref());
                 if replacing {
                     ui.colored_label(
                         WARN,
@@ -160,23 +155,35 @@ impl Panel {
                     if let Some(at) = &self.location {
                         ui.strong(format!("固定地点 · {at}"));
                     }
+                } else if let Some(pair) = pair {
+                    ui.label(format!("固定地点 · {}", pair.host));
                 } else if let Some(store) = store
-                    && let Some(chosen) =
-                        self.sites
-                            .choose(ui, store, rows, self.location.as_ref(), platform)
+                    && let Some(chosen) = self.sites.choose(
+                        ui,
+                        store,
+                        rows,
+                        self.location.as_ref(),
+                        self.peer.as_ref(),
+                    )
                 {
                     self.location = chosen;
                     self.error = None;
                 }
-                if let (Some(store), Some(at), Some(platform)) = (store, &self.location, platform) {
-                    if self.review.is_some() {
-                        ui.strong(format!("货运平台 · {platform}"));
+                let home = rows.factory_environment().default_location();
+                if let Some(key) = &self.selected_key {
+                    ui.strong(key.to_string());
+                }
+                if let (Some(store), Some(at), Some(peer)) =
+                    (store, self.location.as_ref().or(home.as_ref()), &self.peer)
+                {
+                    if self.review.is_some() || pair.is_some() {
+                        ui.strong(format!("对端 · {peer}"));
                     } else if let Some(chosen) = self
                         .sites
-                        .choose(ui, store, rows, Some(platform), Some(at))
+                        .choose(ui, store, rows, Some(peer), Some(at))
                         .flatten()
                     {
-                        self.platform = Some(chosen);
+                        self.peer = Some(chosen);
                     }
                 }
                 // The modal is centred. Keep its hit targets stationary when
@@ -221,7 +228,7 @@ impl Panel {
         labels: Option<&metatorio_shell::app::CatalogLabels>,
     ) -> Option<NewMechanic> {
         let Some((form, choices)) = &mut self.selected else {
-            let form = menu(ui, store, self.location.as_ref(), self.replacing.is_some())?;
+            let form = menu(ui, store, self.replacing.is_some())?;
             self.error = None;
             ui.ctx().request_repaint();
             let choices = match (store, form.selectors.first()) {
@@ -229,7 +236,7 @@ impl Panel {
                     Choices::Modes(Modes::new(store, None))
                 }
                 (Some(store), Some(field)) => {
-                    Choices::Names(Names::new(store, field, form.kind.initial()?)?)
+                    Choices::Names(Names::new(store, field, form.kind.defaults()?)?)
                 }
                 _ => Choices::DraftOnly,
             };
@@ -246,7 +253,8 @@ impl Panel {
             .inner
         {
             self.selected = None;
-            self.platform = None;
+            self.peer = None;
+            self.selected_key = None;
             self.review = None;
             self.error = None;
             return None;
@@ -263,7 +271,15 @@ impl Panel {
             return None;
         }
         let replacing = self.replacing.is_some();
-        let new = NewMechanic::new(form.kind);
+        let mut new = NewMechanic::new(form.kind);
+        if let Some(key) = &self.selected_key {
+            new = new.with(MechanicAction::Select(
+                metatorio_runtime::SelectionEdit::Process(key.clone()),
+            ));
+        }
+        if let Some(peer) = &self.peer {
+            new = new.with(MechanicAction::SetPeer(peer.clone()));
+        }
         let blank = if replacing {
             "选择空白草稿"
         } else {
@@ -278,6 +294,7 @@ impl Panel {
                     // The mode picker already stages a complete key and
                     // shows the physical preview before its submit button.
                     let target = ModeTarget::New {
+                        replacing,
                         location: self.location.as_ref(),
                         confirm: if replacing {
                             "确认替换"
@@ -285,24 +302,70 @@ impl Panel {
                             "添加到工厂"
                         },
                     };
-                    return Some(new.with(modes.show(ui, store?, rows, target, labels)?));
+                    let store = store?;
+                    let selection = modes.show(ui, store, rows, target, labels)?;
+                    let MechanicAction::Select(metatorio_runtime::SelectionEdit::Process(key)) =
+                        &selection
+                    else {
+                        return None;
+                    };
+                    let Some(route) = key.get(store).ok()?.route() else {
+                        return Some(new.with(selection));
+                    };
+                    let peer = if let Some(pair) = &route.fixed {
+                        if !replacing {
+                            self.location = Some(pair.host.clone());
+                        }
+                        pair.peer.clone()
+                    } else {
+                        self.replacing
+                            .and_then(|id| rows.row(rows.index(id)?).content.peer)
+                            .filter(|peer| {
+                                self.location
+                                    .as_ref()
+                                    .or(rows.factory_environment().default_location().as_ref())
+                                    .is_some_and(|at| route.check_pair(at, peer).is_ok())
+                            })
+                            .cloned()
+                            .unwrap_or_else(Location::space)
+                    };
+                    let field = form
+                        .selectors
+                        .iter()
+                        .find(|s| s.role == PrototypeRole::Item)?;
+                    *choices = Choices::Names(Names::new(
+                        store,
+                        field,
+                        MechanicComponents {
+                            kind: form.kind,
+                            process: Some(key),
+                            item: Some(&IdWithQuality::default()),
+                            peer: Some(&peer),
+                            ..Default::default()
+                        },
+                    )?);
+                    self.selected_key = Some(key.clone());
+                    self.peer = Some(peer);
+                    return None;
                 }
                 Choices::Names(names) => {
-                    if replacing {
-                        ui.weak(format!("{}后确认替换。", form.selectors.first()?.title));
-                    } else if form.cargo {
-                        ui.weak("选择物品后添加货运。");
-                    } else {
-                        ui.weak(format!("{}后添加机制。", form.selectors.first()?.title));
+                    let mut content = form.kind.defaults()?;
+                    let blank = IdWithQuality::default();
+                    if let Some(key) = &self.selected_key {
+                        content.process = Some(key);
+                        content.peer = self.peer.as_ref();
+                        content.item = Some(&blank);
                     }
-                    let (edit, caption) = names.create(ui, store?, form.kind.initial()?)?;
+                    let after = if replacing {
+                        "确认替换"
+                    } else {
+                        "添加机制"
+                    };
+                    ui.weak(format!("{}后{after}。", names.title()));
+                    let (edit, caption) = names.create(ui, store?, content)?;
                     (new.with(edit), caption)
                 }
             }
-        };
-        let new = match &self.platform {
-            Some(platform) if form.cargo => new.with(MechanicAction::SetPlatform(platform.clone())),
-            _ => new,
         };
         if replacing {
             self.review = Some((new, caption));
@@ -314,12 +377,7 @@ impl Panel {
     }
 }
 
-fn menu(
-    ui: &mut Ui,
-    store: Option<&PrototypeStore>,
-    location: Option<&Location>,
-    replacing: bool,
-) -> Option<&'static Form> {
+fn menu(ui: &mut Ui, store: Option<&PrototypeStore>, replacing: bool) -> Option<&'static Form> {
     let has_modes = store.is_some_and(|s| Processes::modes(s).next().is_some());
     let mut picked = None;
     ui.weak(if replacing && store.is_none() {
@@ -340,9 +398,6 @@ fn menu(
             .iter()
             .filter(|f| {
                 f.group == first.group
-                    && (!f.cargo
-                        || !replacing
-                        || location.is_some_and(|at| at.planet_name().is_some()))
                     && (store.is_some() || f.required_selection.is_none())
                     && (has_modes || f.required_selection != Some(PrototypeRole::Process))
             })
@@ -355,12 +410,7 @@ fn menu(
         }
         ui.horizontal_wrapped(|ui| {
             for form in group {
-                let allowed = !form.cargo || location.is_some_and(|l| l.planet_name().is_some());
-                if ui
-                    .add_enabled(allowed, Button::new(form.label))
-                    .on_disabled_hover_text("轨道货运需要选择行星地点。")
-                    .clicked()
-                {
+                if ui.button(form.label).clicked() {
                     picked = Some(form);
                 }
             }

@@ -44,18 +44,26 @@ Windows 可以把一个或多个文件拖到 EXE、快捷方式或已打开的�
 此页说明 Factorio 工程。保存时由[文件边界](../crates/metatorio-runtime/src/document/format.rs)扫描本次导出的非空 `projects`，写出所需语义的并集。同一工作区单独保存两个项目时，文件头可能不同。例如下面的文件头表示项目有工厂覆盖和插件记录。
 
 ```json
-{"schema_version":{"game":"factorio","requires":["scoped-settings","extension-records"]}}
+{"schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories","scoped-settings","extension-records"]}}
 ```
 
-这是头部示意，完整工程还需要 `projects`。保留 `schema_version` 这个旧键是为了让期待整数的已发行读取器明确失败。即使没有附加需求，仍写对象，并把 `requires` 写成空数组。读取规则见[通用文件契约](../crates/metatorio-games/src/document/requirements.rs)。
+这是头部示意，完整工程还需要 `projects`。保留 `schema_version` 这个旧键是为了让期待整数的已发行读取器明确失败。当前非空工程使用有序的统一生产表，至少写入 `ordered-scopes` 和 `unified-factories`。读取规则见[通用文件契约](../crates/metatorio-games/src/document/requirements.rs)。
 
 | 必需能力 | 触发条件 |
 | --- | --- |
+| `ordered-scopes` | 按项目中的表顺序保存，读取旧格式时处理两个 ID 空间的冲突 |
+| `unified-factories` | 用相同记录表达继承默认地点与显式选址的活动、外供和订单 |
+| `inventory-sites` | 具名站点、指定轨道、自定义地点或显式连接清单 |
+| `resource-keys` | 里程碑或库存项引用有命名空间、版本的扩展资源 |
+| `prototype-milestones` | 里程碑直接指定原型身份 |
+| `fuel-category-sets` | 库存引用燃料分类集合 |
 | `scoped-settings` | 任一工厂显式覆盖内置字段。即使数值等于项目值也要保留覆盖语义 |
 | `extension-records` | 项目或工厂的分析设置、行注解，包括未安装插件留下的记录 |
 | `inactive-zero-terms` | 目标表达式中保留系数为零的项，其资源不参与计算 |
 | `launch-selection` | 行包含发射选择 |
 | `process-keys` | 使用由提供者和修订识别的生产工作点 |
+| `parameterized-processes` | 无设备的工作点、绑定物品或对端的工作点 |
+| `process-measures` | 预算中按工作点计量 |
 | `process-filters` | 对工作点设定了非空的规划筛选 |
 | `gross-item-flow` | 项目或任一工厂的物品吞吐费大于零，按本地活动总输入和总输出件数计费 |
 
@@ -73,13 +81,13 @@ Windows 可以把一个或多个文件拖到 EXE、快捷方式或已打开的�
 
 ### 外供价格
 
-普通工厂内，同一资源只有一个外供价格。宇宙工厂还按地点区分。物品品质不同、流体温区不同或热量温度不同，可分别定价，温区相交也不合并。历史上未指定温度的 `Heat` 与 `HeatSupply` 视为同一外供。
+同一张表内，同一有效地点、同一组结算维度、同一资源只有一个外供价格。继承的地点也参与查重。物品品质不同、流体温区不同或热量温度不同，可分别定价，温区相交也不合并。历史上未指定温度的 `Heat` 与 `HeatSupply` 视为同一外供。
 
 导入工作区时，重复外供保留第一行的位置和工作区 ID，使用最后一行的价格，沿用旧版求解时实际生效的值。例如同一工厂依次给电力定价 1、2、3，迁移后只有第一行，价格为 3。即使价格相同也会合并。每个项目最多列出 32 条明细，并报告合并总数。请核对后另存。
 
 日常编辑时，重复添加会返回 `existing_external_input` 并保持原价。批量改价用 `external-input` 下的 `set-prices`，一次提交整组新增或修改。提交的单价必须是非负有限数，同一批次不能给同一资源提交不同价格。
 
-普通工厂可用 `{"external-input":{"set-prices":{"prices":[{"flow":"Electricity","penalty":3}]}}}` 作为工厂动作。宇宙工厂使用同一动作，将 `flow` 的值换为带地点的对象，例如 `{"location":{"kind":"space"},"flow":"Electricity"}`。旧的扁平消息 `set-external-prices` 已移除，旧工程中的外供记录仍由文件读取器处理。
+例如把默认地点的电力单价设为 3，可发送工厂动作 `{"external-input":{"set-prices":{"prices":[{"resource":{"location":null,"flow":"Electricity"},"penalty":3}]}}}`。指定共享太空库存时，将 `resource.location` 改成 `{"kind":"space"}`。这里的 `resource` 是[编辑命令](../crates/metatorio-runtime/src/message.rs)的字段名，工程里的外供记录仍通过 `flow` 保存资源。
 
 ### 目标表达式
 

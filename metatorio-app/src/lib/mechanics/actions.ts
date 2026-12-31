@@ -1,7 +1,7 @@
 import { physicalFlows } from './rates.ts';
 import { isSelectedScope, scopeMessage, type ScopeAddress } from '../runtime/scope.ts';
 import { mechanicOptions, previewLocalEdit } from '../runtime/client';
-import { selectors, isCargoKind, mechanicKindLabels, placementIssue, type PrototypeField, type Selector } from './editor';
+import { selectors, mechanicKindLabels, type PrototypeField, type Selector } from './editor';
 import type { SelectorRequest } from '../ui/Selector.svelte';
 import type { ConfirmState } from '../ui/WorkspaceDialogs.svelte';
 import { diagnosticFrom } from '../diagnostic';
@@ -11,6 +11,7 @@ import type { EditGuard, runtime as Runtime } from '../runtime/store.svelte';
 
 import type { NewMechanic_Deserialize as NewMechanic } from "../runtime/bindings";
 import { processLabel, type ProcessOption } from "./processes";
+import { routeLabel, type Endpoints } from "./item-route";
 
 export type Replacement = { entry: MechanicEntry; expected: EditGuard; title: string };
 type ReferenceField = Exclude<Selector, {role: "process"}>;
@@ -52,11 +53,11 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
   // A pending lookup belongs to the current menu. A selector already opened
   // belongs to its captured project, factory and edit revision, even if another
   // tab is selected before the user confirms it.
-  function beginSelection(mechanic?: MechanicId, replacing?: Replacement, ground?: Location) {
+  function beginSelection(mechanic?: MechanicId, replacing?: Replacement) {
     const ticket = pending = { mechanic };
     const target = runtime.selectedAddress;
-    const destinationAtOpen = runtime.locations.entries;
-    const location = ground ?? (replacing ? replacing.entry.location : destinationAtOpen);
+    const destinationAtOpen = mechanic == null ? runtime.locations.entries : undefined;
+    const location = replacing ? replacing.entry.location : destinationAtOpen;
     const session = ++selection;
     const source = runtime.prototypeKey;
     const expected = replacing?.expected ?? runtime.captureEdit(scope.project);
@@ -126,25 +127,29 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
 
     // A preset binds every field and its destination before opening a picker.
     // Replacement keeps the original row guard even across unrelated edits.
-    async function place(template: NewMechanic, selectionText?: string) {
-      if (!replacing) {
+    async function place(template: NewMechanic, selectionText?: string, endpoints?: Endpoints) {
+      if (!replacing && !endpoints) {
         await commands.addMechanic(template, location);
         return;
       }
       // Selector calls onSelect before closing itself. Do not overlap dialogs.
       await Promise.resolve();
-      const current = () => session === selection && target === runtime.selectedAddress && isCurrent() && sameProject();
+      const current = () => session === selection && target === runtime.selectedAddress && isCurrent() && sameProject() && destination();
       if (!current()) return showNotice("工厂或游戏数据已更换，请重新选择");
-      const { entry, title } = replacing;
+      const site = endpoints ? endpoints.location : location;
       const name = mechanicKindLabels[template.kind];
       const summary = selectionText ? `${name}「${selectionText}」` : `${name}的空白草稿`;
       ui.confirm({
-        title: "确认替换机制", confirmLabel: "确认替换", expected,
-        trial: template.fields?.length && runtime.catalogIndex ? {scope, template, location} : undefined,
-        message: `将「${title}」替换为${summary}。原机制的设备、插件、燃料等配置将重置，保留排序、启用状态和行号。`,
+        title: replacing ? "确认替换机制" : "确认运输配置", confirmLabel: replacing ? "确认替换" : "添加机制", expected,
+        trial: template.fields?.length && runtime.catalogIndex ? {scope, template, location: site} : undefined,
+        message: replacing ? "将「" + replacing.title + "」替换为" + summary + "。"
+          + (replacing.entry.mechanic.peer && !endpoints ? "将移除运输物品和对端。" : "")
+          + "原机制的设备、插件、燃料等配置将重置，保留排序、启用状态和行号。" : summary,
         action: () => {
           if (!current()) return showNotice("工厂或游戏数据已更换，操作已取消。");
-          void commands.replaceMechanic(entry.id, template, ground).catch(error => showNotice(diagnosticFrom(error).message));
+          const edit = replacing ? commands.replaceMechanic(replacing.entry.id, template, endpoints?.location)
+            : commands.addMechanic(template, site);
+          void edit.catch(error => showNotice(diagnosticFrom(error).message));
         },
       });
     }
@@ -152,18 +157,16 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
   }
 
   /** All reference controls use the same picker, including the first field
-   * of an unsaved local or cargo row. Provider controls bind a whole tuple. */
-  async function reference(source: MechanicEntry | {create: Mechanic["type"]; platform?: Location; ground?: Location}, field: ReferenceField, replacing?: Replacement) {
+   * of an unsaved row. Provider controls bind a whole tuple. */
+  async function reference(source: MechanicEntry | {create: Mechanic["type"]}, field: ReferenceField, replacing?: Replacement) {
     const entry = "id" in source ? source : undefined;
     const m = entry?.mechanic;
     const {role, catalog, title, label, picker} = field;
     const value = m?.[role];
     if (m && value === undefined) return;
-    const {commands, ready, openSelector, review, place, location} = beginSelection(entry?.id ?? replacing?.entry.id, replacing, "create" in source ? source.ground : undefined);
-    const presetFields = "create" in source && source.platform
-      ? [{ "set-platform": source.platform }] : [];
+    const {commands, ready, openSelector, review, place, location} = beginSelection(entry?.id ?? replacing?.entry.id, replacing);
     const target = "id" in source ? source.id
-      : {template:{kind:source.create, ...(presetFields.length ? {fields:presetFields} : {})}, ...(location ? {location} : {})};
+      : {template: {kind: source.create}, ...(location ? {location} : {})};
     try {
       const options = picker === null ? null
         : await mechanicOptions(runtime.previewRequest(scope), target, picker);
@@ -183,11 +186,9 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
           const choice = prototypeSelection(field, name, quality);
           const text = runtime.localizedName(catalog, name) || name;
           const description = field.graded ? text + " · " + (runtime.localizedName("quality", quality) || quality) : text;
-          await place({kind: source.create, fields: [choice, ...presetFields]}, description);
+          await place({kind: source.create, fields: [choice]}, description);
         } else {
-          const change = commands.prototypeEdit(source.id, field, name, quality);
-          if (isCargoKind(source.mechanic.type)) await change.apply();
-          else await review(change);
+          await review(commands.prototypeEdit(source.id, field, name, quality));
         }
       }, {
         ...(typeof value === "string" ? {initialName: value || undefined} : preset(value)),
@@ -200,27 +201,33 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
   }
 
   function beginProcess(kind: Mechanic["type"], replacing?: Replacement) {
-    const { location, place } = beginSelection(replacing?.entry.id, replacing);
-    return {
-      kind, replacing, location,
-      choose: (option: ProcessOption) => place({ kind, fields: [{ select: { role: "process", value: option.process } }] },
-        option.caption + " · " + processLabel(option.process)).catch(error => showNotice(diagnosticFrom(error).message)),
-    };
+    const { location, place, openSelector } = beginSelection(replacing?.entry.id, replacing);
+    const name = (kind: string, id: string) => runtime.localizedName(kind, id) || id;
+    function choose(option: ProcessOption, ends?: Endpoints) {
+      const process = {select: { role: "process" as const, value: option.process }};
+      const text = option.caption + " · " + processLabel(option.process);
+      if (!option.route) return place({kind, fields: [process]}, text)
+        .catch(error => showNotice(diagnosticFrom(error).message));
+      if (!ends) return;
+      const path = routeLabel(option.route, ends.location ?? runtime.defaultLocation, ends.peer, name);
+      openSelector("item", "选择" + option.caption + "物品", (id, quality) => place({
+        kind, fields: [process, { select: {role: "item", value: {id, quality}} }, {"set-peer": ends.peer}],
+      }, [text, path, name("item", id), name("quality", quality)].join(" · "), ends), {
+        ...preset(replacing?.entry.mechanic.item), kinds: [{kind: "item", label: "物品"}],
+      });
+    }
+    return { location, choose };
   }
 
-  async function create(kind: Mechanic["type"], draft = false, replacing?: Replacement, ground?: Location, platform?: Location) {
+  async function create(kind: Mechanic["type"], draft = false, replacing?: Replacement) {
     const [first] = selectors(kind);
     if (!first || first.role === "process") return;
-    if (isCargoKind(kind)) {
-      if (draft) return;
-      const issue = placementIssue(kind, ground);
-      if (issue) return showNotice(issue);
-    } else if (draft) {
+    if (draft) {
       const { place } = beginSelection(replacing?.entry.id, replacing);
       await place({kind}).catch(error => showNotice(diagnosticFrom(error).message));
       return;
     }
-    return reference({create: kind, ground, platform}, first, replacing);
+    return reference({create: kind}, first, replacing);
   }
 
   async function pick(mechanic: MechanicId, role: MechanicPickKind, a?: number, b?: number) {

@@ -84,8 +84,8 @@ fn configured(
             .unwrap(),
     )
     .unwrap();
-    rt.install_context("test".into(), PrototypeStore::load(&dump).unwrap())
-        .unwrap();
+    let store = PrototypeStore::load_with(&dump, |b| rt.catalog_passes().attach(b)).unwrap();
+    rt.install_context("test".into(), store).unwrap();
     rt
 }
 
@@ -388,8 +388,7 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
     assert!(settlement(&s, &result).is_err());
     // Clearing a receipt must not re-enable an implicit name-only join.
     result.report.transfers.clear();
-    delivery.settlement = settlement(&s, &result).unwrap();
-    assert!(extract_factory_graph(&delivery, 45.).is_err());
+    assert!(settlement(&s, &result).is_err());
 }
 
 #[test]
@@ -490,7 +489,7 @@ fn paths(g: &FactoryGraph) -> Vec<(&str, &str, f64)> {
 fn overlapping_orders_settle_once_per_material_even_with_only_purchases() {
     // 2 wire + ore = 8, wire - ore = -2. No activity or conversion at all.
     let ore = item("ore");
-    let rt = runtime(
+    let mut rt = runtime(
         json!({}),
         json!({
             "target_expressions":[
@@ -542,11 +541,9 @@ fn overlapping_orders_settle_once_per_material_even_with_only_purchases() {
     // when there would otherwise be no port at all to route.
     let mut stale = rt.state().read_snapshot().export_document();
     stale.projects[0].scopes[0].external_inputs.clear();
-    let mut stale = Runtime::from_document(stale).unwrap();
-    stale
-        .install_context("test".into(), (*s.store).clone())
+    rt.replace_workspace(metatorio_runtime::RuntimeState::new(stale).unwrap())
         .unwrap();
-    assert!(snapshot(&stale).settlement(&result).is_err());
+    assert!(snapshot(&rt).settlement(&result).is_err());
     result.report.supplies.clear();
     assert!(settlement(&s, &result).is_err());
 }
@@ -919,8 +916,8 @@ fn disabled_alias_cannot_relabel_the_active_graph_node() {
         row.id = MechanicId(0);
         row.enabled = row
             .mechanic
-            .local()
-            .and_then(|row| row.recipe)
+            .components()
+            .recipe
             .is_some_and(|recipe| recipe.id == "cheap");
     }
     rt.replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
@@ -975,7 +972,7 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
                 title: "地格抽取".into(),
                 facets: vec![],
                 process: Process {
-                    machine: "washer".into(),
+                    machine: Some("washer".into()),
                     required_tile: Some("lake".into()),
                     watts: 0.,
                     ports: vec![
@@ -985,6 +982,7 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
                         ),
                         (DualVar::item("wire".into()), 1.),
                     ],
+                    ..Default::default()
                 },
             }])
         },

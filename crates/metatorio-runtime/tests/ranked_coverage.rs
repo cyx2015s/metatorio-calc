@@ -118,9 +118,9 @@ fn both(rt: &Runtime, silos: Option<f64>) {
         let rows = rt.state().read_scope(P, scope).unwrap();
         let builder = rows
             .rows()
-            .find(|r| r.enabled && r.local().and_then(|m| m.recipe).is_some())
+            .find(|r| r.enabled && r.content.recipe.is_some())
             .unwrap();
-        let parts = builder.local().unwrap();
+        let parts = builder.content;
         assert_eq!(parts.machine.unwrap().id, "heavy");
         if silos == 1. {
             assert_eq!(
@@ -262,15 +262,11 @@ fn a_fully_disabled_constant_panel_must_not_take_the_one_available_slot() {
         assert!(
             actual
                 .iter()
-                .filter_map(|m| m.activity())
+                .map(|m| &m.activity)
                 .filter(|m| m.kind() == MechanicKind::Solar)
                 .eq([&expected])
         );
-        assert!(
-            plan.iter()
-                .filter_map(|m| m.activity())
-                .any(|m| m == &expected)
-        );
+        assert!(plan.iter().map(|m| &m.activity).any(|m| m == &expected));
         assert_eq!(report.planning_notices.is_empty(), preserve);
     }
 }
@@ -321,16 +317,12 @@ fn solar_ranking_counts_usable_pairs_and_ignores_dormant_storage() {
         let c = factory_candidates(&snap).unwrap();
         let rows: Vec<_> = c
             .iter()
-            .filter_map(|m| m.activity())
+            .map(|m| &m.activity)
             .filter(|m| m.kind() == MechanicKind::Solar)
             .cloned()
             .collect();
         let (plan, report) = snap.plan(|_| {}).unwrap();
-        assert!(
-            plan.iter()
-                .filter_map(|m| m.activity())
-                .any(|m| rows.contains(m))
-        );
+        assert!(plan.iter().map(|m| &m.activity).any(|m| rows.contains(m)));
         (rows, report.planning_notices)
     };
     let mut disabled = vec![pair("large", "big")];

@@ -125,7 +125,7 @@ fn a_conversion_offer_and_a_manual_commit_share_the_same_intrinsic_inputs() {
             let row = scope.row(0);
             assert!(!row.enabled);
             assert_eq!(
-                field.for_content(&store, row.content).unwrap().as_ref(),
+                field.options(&store, row.content).unwrap().as_ref(),
                 Some(&options)
             );
             assert!(
@@ -150,8 +150,8 @@ fn a_conversion_offer_and_a_manual_commit_share_the_same_intrinsic_inputs() {
             assert!(!rt.state().read_scope(P, target).unwrap().row(0).enabled);
             rt.undo().unwrap();
             assert_eq!(
-                rt.state().read_scope(P, target).unwrap().row(0).local(),
-                row.local()
+                rt.state().read_scope(P, target).unwrap().row(0).content,
+                row.content
             );
         }
     }
@@ -272,7 +272,7 @@ fn switching_devices_keeps_the_explicit_fluid_available_for_repair() {
         ))
         .unwrap();
         let scope = rt.state().read_scope(P, target).unwrap();
-        assert_eq!(scope.row(0).local().unwrap().fluid.unwrap(), "water");
+        assert_eq!(scope.row(0).content.fluid.unwrap(), "water");
         assert_eq!(issues(&rt, target).len(), 1);
         rt.dispatch(edit(target, Select(SelectionEdit::Fluid("steam".into()))))
             .unwrap();
@@ -335,15 +335,9 @@ fn changing_work_keeps_a_manual_pair_but_never_guesses_a_new_machine_from_missin
                 rt.install_context("game".into(), PrototypeStore::load(&raw).unwrap())
                     .unwrap();
                 let before = rt.state().read_snapshot();
-                let original = before.scope(P, target).unwrap().row(0).local().unwrap();
+                let original = before.scope(P, target).unwrap().row(0).content;
                 rt.dispatch(edit(target, action.clone())).unwrap();
-                let row = rt
-                    .state()
-                    .read_scope(P, target)
-                    .unwrap()
-                    .row(0)
-                    .local()
-                    .unwrap();
+                let row = rt.state().read_scope(P, target).unwrap().row(0).content;
                 let expected = if machine == manual {
                     manual
                 } else {
@@ -358,8 +352,8 @@ fn changing_work_keeps_a_manual_pair_but_never_guesses_a_new_machine_from_missin
                 assert!(issues(&rt, target).is_empty());
                 rt.undo().unwrap();
                 assert_eq!(
-                    rt.state().read_scope(P, target).unwrap().row(0).local(),
-                    Some(original)
+                    rt.state().read_scope(P, target).unwrap().row(0).content,
+                    original
                 );
             }
         }
@@ -383,20 +377,14 @@ fn generator_preview_sees_the_fields_which_will_disappear() {
         assert!(trial.issues.is_empty(), "{trial:?}");
         assert!(before.is_current(rt.state()));
         rt.dispatch(edit(target, action)).unwrap();
-        let after = rt
-            .state()
-            .read_scope(P, target)
-            .unwrap()
-            .row(0)
-            .local()
-            .unwrap();
+        let after = rt.state().read_scope(P, target).unwrap().row(0).content;
         assert_eq!(after.machine, trial.machine.as_ref());
         assert_eq!(after.input, Some(&None));
         assert_eq!(after.fluid.map(String::as_str), Some(""));
         rt.undo().unwrap();
         assert_eq!(
-            scope.row(0).local(),
-            rt.state().read_scope(P, target).unwrap().row(0).local()
+            scope.row(0).content,
+            rt.state().read_scope(P, target).unwrap().row(0).content
         );
     }
 }
@@ -425,7 +413,7 @@ fn uranium_requires_a_drill_with_an_acid_inlet() {
         rt.dispatch(edit(target, pick("iron-ore"))).unwrap();
         let before = rt.state().read_snapshot();
         let scope = before.scope(P, target).unwrap();
-        let old = scope.row(0).local().unwrap();
+        let old = scope.row(0).content;
         assert_eq!(old.machine.unwrap().id, burner);
         assert!(
             validate::allowed_machines(store, old)
@@ -439,13 +427,7 @@ fn uranium_requires_a_drill_with_an_acid_inlet() {
         assert_eq!(trial.machine.unwrap().id, "electric-mining-drill");
         assert!(before.is_current(rt.state()));
         rt.dispatch(edit(target, pick("uranium-ore"))).unwrap();
-        let ore = rt
-            .state()
-            .read_scope(P, target)
-            .unwrap()
-            .row(0)
-            .local()
-            .unwrap();
+        let ore = rt.state().read_scope(P, target).unwrap().row(0).content;
         assert_eq!(ore.machine.unwrap().id, "electric-mining-drill");
         assert_eq!(
             validate::allowed_machines(store, ore).unwrap(),
@@ -466,8 +448,8 @@ fn uranium_requires_a_drill_with_an_acid_inlet() {
         assert_eq!(rt.state().checkpoint(), before_rejection);
         rt.undo().unwrap();
         assert_eq!(
-            rt.state().read_scope(P, target).unwrap().row(0).local(),
-            Some(old)
+            rt.state().read_scope(P, target).unwrap().row(0).content,
+            old
         );
     }
 }
@@ -487,7 +469,7 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
 
     for target in [F, U] {
         let before = rt.state().read_snapshot();
-        let ore = before.scope(P, target).unwrap().row(0).local().unwrap();
+        let ore = before.scope(P, target).unwrap().row(0).content;
         let choices = |field: Pick| {
             field
                 .options(rt.context_store(P).unwrap(), ore)
@@ -542,7 +524,7 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
             "{plan:?}"
         );
         assert!(before.is_current(rt.state()));
-        assert_eq!(scope.row(0).local(), Some(ore));
+        assert_eq!(scope.row(0).content, ore);
         assert_eq!(ore.modules.unwrap().modules, installed);
         assert!(
             rt.dispatch(edit(
@@ -556,21 +538,15 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
             Select(SelectionEdit::Resource("crude-oil".into())),
         ))
         .unwrap();
-        let oil = rt
-            .state()
-            .read_scope(P, target)
-            .unwrap()
-            .row(0)
-            .local()
-            .unwrap();
+        let oil = rt.state().read_scope(P, target).unwrap().row(0).content;
         assert_eq!(oil, expected.components());
         assert_eq!(oil.machine, Some(&IdWithQuality::new("pumpjack", "rare")));
         assert_eq!(oil.resource.map(String::as_str), Some("crude-oil"));
         assert_eq!(oil.modules.unwrap().modules, installed[..2]);
         rt.undo().unwrap();
         assert_eq!(
-            rt.state().read_scope(P, target).unwrap().row(0).local(),
-            Some(ore)
+            rt.state().read_scope(P, target).unwrap().row(0).content,
+            ore
         );
         assert_eq!(ore.modules.unwrap().modules, installed);
     }
@@ -599,13 +575,7 @@ fn explicit_pin_and_device_default_are_distinct_and_only_a_valid_default_can_be_
     for target in [F, U] {
         let mut rt = game(json!({"type":"generator","generator":IdWithQuality::from("engine")}));
         let inspect = |rt: &Runtime| {
-            let row = rt
-                .state()
-                .read_scope(P, target)
-                .unwrap()
-                .row(0)
-                .local()
-                .unwrap();
+            let row = rt.state().read_scope(P, target).unwrap().row(0).content;
             row.fluid.unwrap().clone()
         };
         assert_eq!(inspect(&rt), "");
@@ -615,7 +585,7 @@ fn explicit_pin_and_device_default_are_distinct_and_only_a_valid_default_can_be_
         let row = rows.row(0);
         let store = rt.context_store(P).unwrap();
         let options = MechanicPicker::Prototype(Fluid)
-            .for_content(store, row.content)
+            .options(store, row.content)
             .unwrap();
         assert!(
             matches!(options, Some(MechanicOptions::Prototype { role: Fluid, inherited_name: Some(ref name), .. }) if name == "steam")
@@ -663,7 +633,7 @@ fn a_working_fluid_picker_preserves_the_heat_grade_until_the_user_resets_it() {
             let store = rt.context_store(P).unwrap();
             let Some(validate::MechanicOptions::Prototype { names, .. }) =
                 MechanicPicker::Prototype(Fluid)
-                    .for_content(store, row.content)
+                    .options(store, row.content)
                     .unwrap()
             else {
                 panic!("missing fluid options")

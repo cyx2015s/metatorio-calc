@@ -1,10 +1,12 @@
-import type { BeaconConfig, CargoKind, CatalogKind, IdWithQuality, Location, MechanicEntry, SolarBalance } from '../runtime/types';
+import type { BeaconConfig, CatalogKind, IdWithQuality, Location, MechanicEntry, SolarBalance } from '../runtime/types';
 import type { summarizePreviews } from './energy-summary';
 import type { MechanicSolutionMap } from './workspace';
 import { compactNumber } from '../format.ts';
 import { groupModules, variantKey } from './inventory.ts';
 import { locationKey } from './located.ts';
-import { isCargoKind, machineKind } from './presentation.ts';
+import type { ProcessIndex } from './processes';
+import { shipmentRate } from './item-route.ts';
+import { machineKind } from './presentation.ts';
 
 export type ActiveMechanic = MechanicEntry & { amount: number };
 
@@ -25,13 +27,14 @@ export interface BomModuleRow extends IdWithQuality {
   ceil: number;
 }
 interface Building extends BomModuleRow { kind: CatalogKind; estimated: boolean }
-export interface BomTransportRow {
-  id: number;
-  transport: CargoKind;
-  location?: Location;
-  platform?: Location;
-  item: IdWithQuality;
-  rate: number;
+export function transportRows(entries: readonly ActiveMechanic[], catalog: ProcessIndex) {
+  const rows = [];
+  for (const {id, location, mechanic: m, amount} of entries) {
+    if (!m.process || !m.item || !m.peer) continue;
+    rows.push({id, location, process: m.process, machine: m.machine, item: m.item, peer: m.peer,
+      rate: shipmentRate(m, amount, catalog)});
+  }
+  return rows.sort((a, b) => (b.rate ?? 0) - (a.rate ?? 0) || a.id - b.id);
 }
 export type BomBucket = ReturnType<typeof aggregateBomBucket>;
 
@@ -112,13 +115,8 @@ interface Towers {
 
 export function aggregateBomBucket(entries: readonly ActiveMechanic[], preview: ReturnType<typeof summarizePreviews> | null) {
   const machineModules: ItemCounts = new Map(), beacons: ItemCounts = new Map(), beaconModules: ItemCounts = new Map();
-  const transports: BomTransportRow[] = [];
   const groups = new Map<string, Towers>();
-  for (const {id, location, mechanic: m, amount} of entries) {
-    if (isCargoKind(m.type) && m.item) {
-      transports.push({id, transport: m.type, location, platform: m.platform, item: m.item, rate: amount});
-      continue;
-    }
+  for (const {id, location, amount} of entries) {
     const installed = preview?.installed[id];
     if (!installed) continue;
     const machines = units(amount);
@@ -154,7 +152,6 @@ export function aggregateBomBucket(entries: readonly ActiveMechanic[], preview: 
     machineModules: [...machineModules.values()].sort(compare),
     beacons: [...beacons.values()].sort(compare),
     beaconModules: [...beaconModules.values()].sort(compare),
-    transports: transports.sort((a, b) => b.rate - a.rate || a.id - b.id),
   };
 }
 

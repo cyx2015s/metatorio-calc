@@ -3,10 +3,10 @@
 //! at a distinct inventory, including one addressed by another provider.
 use crate::analysis::PlanColumn;
 pub(crate) use sites::available;
-pub(crate) mod cargo;
 #[cfg(all(test, feature = "highs"))]
 mod edit_bench;
 mod inputs;
+pub(crate) mod routes;
 mod sites;
 pub(crate) use inputs::UniverseInputs;
 pub use sites::SourceSites;
@@ -17,9 +17,29 @@ pub(crate) use inputs::game_at;
 use metatorio_core::mechanic::MechanicComponents;
 use std::collections::HashMap;
 
+use metatorio_core::{Context, DualVar, Location, Resource};
+#[cfg(test)]
 use metatorio_core::{
-    Context, DualVar, IdWithQuality, Location, OrbitalCargoMechanic, Resource, Transport,
+    IdWithQuality,
+    process::{orbital_drop, orbital_export},
 };
+#[cfg(test)]
+pub(crate) fn shipment(
+    process: metatorio_core::ProcessKey,
+    planet: &Location,
+    item: IdWithQuality,
+) -> PlanColumn {
+    PlanColumn::placed(
+        metatorio_core::LocalActivity::process(metatorio_core::ProcessMechanic {
+            process,
+            machine: None,
+            item: Some(item),
+            peer: Some(Location::space()),
+        }),
+        Some(planet.clone()),
+    )
+}
+
 use metatorio_data::store::PrototypeGroup;
 use metatorio_data::store::PrototypeStore;
 
@@ -53,87 +73,47 @@ pub fn expand_located_mechanic_with_costs(
     costs: &crate::document::OrbitalTransportCosts,
 ) -> Result<Vec<(SolverFlow<Resource>, f64)>, String> {
     costs.validate()?;
-    let column = match mechanic {
-        PlanColumn::Local { activity, location } => {
-            crate::validate::check_located_profile_row(store, None, mechanic)
-                .map_err(|e| e.to_string())?;
-            let game = location.as_ref().map(|l| inputs::game_at(store, base, l));
-            local_column(
-                &Context::new(store, game.as_ref().unwrap_or(base)),
-                location.as_ref(),
-                activity.components(),
-                costs,
-            )?
-        }
-        PlanColumn::Cargo(cargo) => Some(transport_column(
-            store,
-            cargo.link(),
-            cargo.transport,
-            &cargo.item,
-            costs,
-            None,
-        )?),
-    };
-    Ok(column.into_iter().collect())
-}
-
-/// The same single column for physical enumeration and accepted prices.
-pub(crate) fn expand_model_cargo(
-    store: &PrototypeStore,
-    cargo: &OrbitalCargoMechanic,
-    costs: &crate::document::OrbitalTransportCosts,
-    lifts: &crate::solve::rockets::Lifts,
-) -> Result<PhysicalColumn, String> {
-    transport_column(
-        store,
-        cargo.link(),
-        cargo.transport,
-        &cargo.item,
+    crate::validate::check_profile_row(store, None, &mechanic.activity)
+        .map_err(|e| e.to_string())?;
+    let game = mechanic.location().map(|l| inputs::game_at(store, base, l));
+    let expanded = column(
+        &Context::new(store, game.as_ref().unwrap_or(base)),
+        mechanic.location(),
+        mechanic.components(),
         costs,
-        Some(lifts),
-    )
+        None,
+    )?;
+    Ok(expanded.into_iter().collect())
 }
 
 type PhysicalColumn = (SolverFlow<Resource>, f64);
 
-fn local_column(
+impl crate::document::OrbitalTransportCosts {
+    pub(crate) fn handling(&self) -> metatorio_core::expand::HandlingPrices {
+        metatorio_core::expand::HandlingPrices {
+            kilograms: self.rocket_export_per_kg,
+            stacks: self.orbital_drop_per_stack,
+            spoilage: self.orbital_drop_spoil_penalty,
+        }
+    }
+}
+
+/// One lowering for every placed activity. The only model-specific
+/// substitution is the compatible lift class for an indivisible debit.
+pub(crate) fn column(
     context: &Context<'_>,
     location: Option<&Location>,
     fields: MechanicComponents<'_>,
     costs: &crate::document::OrbitalTransportCosts,
-) -> Result<Option<PhysicalColumn>, String> {
-    Ok(
-        metatorio_core::expand::expand_at((), fields, context, location)?.map(|v| {
-            let cost = crate::solve::local_cost(&v, costs);
-            (v.flow, cost)
-        }),
-    )
-}
-
-// Public previews expose physical debits. A prepared model reuses its lift ladder.
-// Costs are validated once per batch, outside the pricing loop.
-pub(crate) fn transport_column(
-    store: &PrototypeStore,
-    link: metatorio_core::OrbitalLink<&Location>,
-    transport: Transport,
-    item: &IdWithQuality,
-    costs: &crate::document::OrbitalTransportCosts,
     lifts: Option<&crate::solve::rockets::Lifts>,
-) -> Result<PhysicalColumn, String> {
-    crate::validate::physical_cargo(Some(store), link, item).map_err(|e| e.to_string())?;
-    let shipment = cargo::CargoItem::with_lifts(store, &item.id, lifts).column(
-        transport,
-        link,
-        &item.id,
-        cargo::spoil_multiplier(store, &item.quality),
-        costs,
-    )?;
-    let product = DualVar::item(item.clone());
-    let coefficients = shipment.terms(
-        |loc| Resource::new(loc.clone(), product.clone()),
-        |loc, debit| Resource::new(loc.clone(), debit.port()),
-    );
-    Ok((metatorio_core::expand::post(coefficients), shipment.cost))
+) -> Result<Option<PhysicalColumn>, String> {
+    let debit = |mass| lifts.map_or_else(DualVar::rocket_weight, |l| l.debit(mass).port());
+    let v =
+        metatorio_core::expand::priced_at((), fields, context, location, costs.handling(), debit)?;
+    Ok(v.map(|v| {
+        let cost = crate::solve::local_cost(&v, costs);
+        (v.flow, cost)
+    }))
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -144,10 +124,10 @@ pub struct UniversePreview {
 }
 
 fn preview_selected(inputs: &UniverseInputs<'_>) -> UniversePreview {
-    let (store, project, universe, accessibility) = inputs.parts();
+    let (store, _, universe, accessibility) = inputs.parts();
     let local = inputs.environment(None);
-    let mut page = PreviewRows::new(store, &local, &project.settings.orbital_transport_costs)
-        .with_home(universe.environment.default_location());
+    let mut page =
+        PreviewRows::new(store, &local).with_home(universe.environment.default_location());
     let mechanics = universe
         .mechanics
         .iter()
@@ -179,27 +159,21 @@ pub(crate) fn visit_universe_columns(
     let mut env_games = HashMap::new();
     let lifts = inputs.lifts();
     for entry in rows.iter().filter(|row| row.enabled) {
-        let expanded = match &entry.mechanic {
-            PlanColumn::Local { activity, location } => {
-                if entry.id.0 % 256 == 0 {
-                    crate::solve::check_solve_cancelled()?;
-                }
-                let actual = enumeration.physical(entry.id, activity);
-                crate::validate::configured_machine(store, entry.id, &actual)?;
-                let game = inputs.cached(&mut env_games, location.as_ref());
-                local_column(
-                    &lifts.context(store, game),
-                    location.as_ref(),
-                    actual.components(),
-                    costs,
-                )
-                .map_err(crate::RuntimeError::InvalidValue)?
-            }
-            PlanColumn::Cargo(cargo) => Some(
-                expand_model_cargo(store, cargo, costs, lifts)
-                    .map_err(crate::RuntimeError::InvalidValue)?,
-            ),
-        };
+        if entry.id.0 % 256 == 0 {
+            crate::solve::check_solve_cancelled()?;
+        }
+        let row = &entry.mechanic;
+        let actual = enumeration.physical(entry.id, &row.activity);
+        crate::validate::configured_machine(store, entry.id, &actual)?;
+        let game = inputs.cached(&mut env_games, row.location());
+        let expanded = column(
+            &lifts.context(store, game),
+            row.location(),
+            actual.components(),
+            costs,
+            Some(lifts),
+        )
+        .map_err(crate::RuntimeError::InvalidValue)?;
         if let Some((flow, cost)) = expanded {
             emit(entry.id, &entry.mechanic, flow, cost)?;
         }
@@ -211,6 +185,7 @@ pub(crate) fn visit_universe_columns(
 /// accepted cost and side rows do not observe combustion emissions.
 pub(crate) struct RestrictedSites<'a> {
     pub connections: &'a [Location],
+    pub lifts: &'a metatorio_solver::AIndexSet<Resource>,
     pub price_emissions: &'a dyn Fn(Option<&Location>) -> bool,
 }
 
@@ -264,12 +239,11 @@ pub(crate) fn build_universe_problem<'a>(
         enumeration,
         |mechanic, row, flow, cost| {
             let id = ExpandedVarId::Mechanic(mechanic);
-            if let PlanColumn::Local { activity, location } = row
-                && restricted
-                    .as_ref()
-                    .is_none_or(|sites| (sites.price_emissions)(location.as_ref()))
+            if restricted
+                .as_ref()
+                .is_none_or(|sites| (sites.price_emissions)(row.location()))
             {
-                fuel.note(store, id, activity);
+                fuel.note(store, id, &row.activity);
             }
             if problem
                 .flows
@@ -290,11 +264,8 @@ pub(crate) fn build_universe_problem<'a>(
     )?;
 
     let freight = restricted
-        .filter(|_| matches!(inputs.lifts(), crate::solve::rockets::Lifts::Graded(_)))
         .into_iter()
-        .flat_map(|sites| sites.connections.iter())
-        .filter(|site| !site.is_space())
-        .map(|site| Resource::new(site.clone(), DualVar::rocket_weight()));
+        .flat_map(|sites| sites.lifts.iter().cloned());
     let routing = crate::solve::routing::with_conversions(
         store,
         &mut problem,
@@ -379,10 +350,11 @@ pub(crate) fn solve_universe_inner(
         crate::auto_plan::fluids::explain_inlets(
             description,
             store,
-            universe.mechanics.iter().filter_map(|e| match &e.mechanic {
-                PlanColumn::Local { activity, .. } if e.enabled => Some(activity),
-                _ => None,
-            }),
+            universe
+                .mechanics
+                .iter()
+                .filter(|e| e.enabled)
+                .map(|e| &e.mechanic.activity),
         );
     }
     if let (Some(conversions), Some(witnesses), ProductionSolution::Solved { prim, .. }) =
@@ -442,20 +414,26 @@ pub(crate) mod tests {
         IdWithQuality::new(name, "normal")
     }
 
+    fn orbit(mut data: serde_json::Value) -> PrototypeStore {
+        data["planet"] = json!({"nauvis": {}});
+        PrototypeStore::load(&data).unwrap()
+    }
+
+    fn free_ore() -> serde_json::Value {
+        json!({"free-ore": {
+            "energy_required": 1,
+            "ingredients": [],
+            "results": [{"type":"item", "name":"iron-ore","amount":1}]
+        }})
+    }
+
     #[test]
     fn local_recipe_and_explicit_orbital_drop_solve() {
-        let store = PrototypeStore::load(&json!({
+        let store = orbit(json!({
             "item": {
                 "iron-ore": { "type": "item", "name": "iron-ore", "stack_size": 50 }
             },
-            "recipe": {
-                "free-ore": {
-                    "type": "recipe", "name": "free-ore",
-                    "energy_required": 1,
-                    "ingredients": [],
-                    "results": [{ "type": "item", "name": "iron-ore", "amount": 1 }]
-                }
-            },
+            "recipe":free_ore(),
             "assembling-machine": {
                 "assembling-machine-1": {
                     "type": "assembling-machine", "name": "assembling-machine-1",
@@ -464,8 +442,7 @@ pub(crate) mod tests {
                     "energy_source": { "type": "electric", "drain": "0J" }
                 }
             }
-        }))
-        .expect("store");
+        }));
         let project = ProjectDocument {
             id: ProjectId(1),
             settings: ProjectSettings::default(),
@@ -496,12 +473,11 @@ pub(crate) mod tests {
                 ProductionEntry {
                     id: MechanicId(5),
                     enabled: true,
-                    mechanic: PlanColumn::Cargo(metatorio_core::OrbitalCargoMechanic {
-                        platform: metatorio_core::Location::space(),
-                        transport: metatorio_core::Transport::OrbitalDrop,
-                        location: Location::planet("nauvis"),
-                        item: item("iron-ore"),
-                    }),
+                    mechanic: shipment(
+                        orbital_drop(),
+                        &Location::planet("nauvis"),
+                        item("iron-ore"),
+                    ),
                 },
             ]
             .into(),
@@ -596,19 +572,12 @@ pub(crate) mod tests {
     }
     #[test]
     fn transfer_consumes_local_rocket_weight_capacity() {
-        let store = PrototypeStore::load(&json!({
+        let store = orbit(json!({
             "utility-constants": {"default": {"default_item_weight": 100, "default_rocket_lift_weight": 1200}},
             "item": {
                 "iron-ore": { "type": "item", "name": "iron-ore", "stack_size": 50, "weight": 1000 }
             },
-            "recipe": {
-                "free-ore": {
-                    "type": "recipe", "name": "free-ore",
-                    "energy_required": 1,
-                    "ingredients": [],
-                    "results": [{ "type": "item", "name": "iron-ore", "amount": 1 }]
-                }
-            },
+            "recipe":free_ore(),
             "rocket-silo": {
                 "silo": {
                     "type": "rocket-silo", "name": "silo",
@@ -621,8 +590,7 @@ pub(crate) mod tests {
                     "rocket_parts_required": 1
                 }
             }
-        }))
-        .expect("store");
+        }));
         let project = ProjectDocument {
             id: ProjectId(1),
             settings: ProjectSettings::default(),
@@ -652,12 +620,11 @@ pub(crate) mod tests {
                 ProductionEntry {
                     id: MechanicId(4),
                     enabled: true,
-                    mechanic: PlanColumn::Cargo(metatorio_core::OrbitalCargoMechanic {
-                        platform: metatorio_core::Location::space(),
-                        transport: metatorio_core::Transport::RocketExport,
-                        location: Location::planet("nauvis"),
-                        item: item("iron-ore"),
-                    }),
+                    mechanic: shipment(
+                        orbital_export(),
+                        &Location::planet("nauvis"),
+                        item("iron-ore"),
+                    ),
                 },
             ]
             .into(),
@@ -710,15 +677,14 @@ pub(crate) mod tests {
     }
     #[test]
     fn space_implicit_source_requires_explicit_drop_to_reach_planet() {
-        let store = PrototypeStore::load(&json!({
+        let store = orbit(json!({
             "item": {
                 "iron-chunk": { "type": "item", "name": "iron-chunk", "stack_size": 50 }
             },
             "asteroid-chunk": {
                 "direct": { "minable": { "mining_time": 1, "result": "iron-chunk" } }
             }
-        }))
-        .expect("store");
+        }));
         let project = ProjectDocument {
             id: ProjectId(1),
             settings: ProjectSettings::default(),
@@ -753,12 +719,11 @@ pub(crate) mod tests {
         universe.mechanics.push(ProductionEntry {
             id: MechanicId(6),
             enabled: true,
-            mechanic: PlanColumn::Cargo(metatorio_core::OrbitalCargoMechanic {
-                platform: metatorio_core::Location::space(),
-                transport: metatorio_core::Transport::OrbitalDrop,
-                location: Location::planet("nauvis"),
-                item: item("iron-chunk"),
-            }),
+            mechanic: shipment(
+                orbital_drop(),
+                &Location::planet("nauvis"),
+                item("iron-chunk"),
+            ),
         });
         let result = mount(&store, &project, &universe)
             .solve(project.id, universe.id)
@@ -779,7 +744,7 @@ pub(crate) mod tests {
         use crate::id::FactoryId;
         use crate::id::ProjectId;
         use crate::solve::Runtime;
-        use crate::state::read::ReadContent;
+
         use metatorio_data::{RecipeComponent, types::Product};
 
         let factory = FactoryDocument {
@@ -830,10 +795,7 @@ pub(crate) mod tests {
         let active_recipes = mechanics.iter().filter(|m| m.amount > 0.0).filter_map(|m| {
             let row = rows.row(rows.index(m.mechanic).unwrap());
             assert!(row.enabled);
-            let ReadContent::Local(local) = row.content else {
-                panic!("expected a local row")
-            };
-            local.recipe
+            row.content.recipe
         });
         assert!(
             active_recipes

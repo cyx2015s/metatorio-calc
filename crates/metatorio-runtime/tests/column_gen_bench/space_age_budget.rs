@@ -6,9 +6,7 @@ use std::time::Instant;
 
 use metatorio_core::{DualVar, IdWithQuality, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{
-    AppDocument, LpSolver, ProjectId, Runtime, SolveResult, SolveStatus, state::read::ReadContent,
-};
+use metatorio_runtime::{AppDocument, LpSolver, ProjectId, Runtime, SolveResult, SolveStatus};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
@@ -168,26 +166,26 @@ fn verify(rt: &Runtime, result: &SolveResult, n_caps: usize) -> f64 {
         assert!(row.enabled);
         let used = mechanics.iter().find(|m| m.mechanic == row.id).unwrap();
         assert_eq!(used.location.as_ref(), row.location);
-        let (slot, amount, unit_cost) = match row.content {
-            ReadContent::Local(r) => {
+        let r = row.content;
+        let (slot, amount, unit_cost) = if let Some(key) = r.process {
+            assert_eq!(r.item, Some(&id(PACK)));
+            assert_eq!(r.peer, Some(&Location::space()));
+            if key == &metatorio_core::process::orbital_export() {
                 assert_eq!(used.location, Some(Location::planet("fulgora")));
-                assert_eq!(r.machine, Some(&id("electromagnetic-plant")));
-                assert_eq!(r.recipe, Some(&id(PACK)));
-                let modules = r.modules.unwrap();
-                assert_eq!(modules.modules, vec![id(SPEED); 5]);
-                assert!(modules.beacons.is_empty());
-                (0, plants, 16.)
-            }
-            ReadContent::Cargo(metatorio_core::Transport::RocketExport, item, _) => {
-                assert_eq!(used.location, Some(Location::planet("fulgora")));
-                assert_eq!(item, &id(PACK));
                 (1, export, 1.)
-            }
-            ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item, _) => {
+            } else {
+                assert_eq!(key, &metatorio_core::process::orbital_drop());
                 assert_eq!(used.location, Some(Location::planet("nauvis")));
-                assert_eq!(item, &id(PACK));
                 (2, dropped, 1.)
             }
+        } else {
+            assert_eq!(used.location, Some(Location::planet("fulgora")));
+            assert_eq!(r.machine, Some(&id("electromagnetic-plant")));
+            assert_eq!(r.recipe, Some(&id(PACK)));
+            let modules = r.modules.unwrap();
+            assert_eq!(modules.modules, vec![id(SPEED); 5]);
+            assert!(modules.beacons.is_empty());
+            (0, plants, 16.)
         };
         near(used.amount, amount);
         near(used.cost, unit_cost);

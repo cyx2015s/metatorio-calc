@@ -120,8 +120,8 @@ export class MechanicCommands {
     await this.commitMechanic(mechanic, { select: { role: "process", value: key } });
   }
 
-  async setPlatform(mechanic: MechanicId, platform: Location) {
-    await this.commitMechanic(mechanic, { "set-platform": platform });
+  async setPeer(mechanic: MechanicId, peer: Location) {
+    await this.commitMechanic(mechanic, { "set-peer": peer });
   }
 
   /** 由 Rust 对当前机制分派；null 恢复相应温度字段的默认行为。 */

@@ -21,7 +21,8 @@
   import TemplatePreview from "./TemplatePreview.svelte";
   import { resourceOf } from "$lib/flow-key";
   import { locationKey, locationLabel } from "$lib/mechanics/located";
-  import { placementIssue } from "$lib/mechanics/editor";
+  import { linkedStation, type Endpoints } from "$lib/mechanics/item-route";
+  import RouteEndpoints from "./RouteEndpoints.svelte";
   import { indexProcesses, processLabel } from "$lib/mechanics/processes";
   import CatalogPages, { type Position } from "./CatalogPages.svelte";
   import type { MechanicEntry } from "$lib/runtime/types";
@@ -51,16 +52,21 @@
   let loading = $state(false);
   let error = $state<string>();
   const names = $derived(indexProcesses(page?.processes ?? [], (kind, id) => runtime.localizedName(kind, id)));
+  let edited = $state.raw(new Map<number, Endpoints>());
+  const linked = $derived(linkedStation(resolved?.location, runtime.selectedProject?.planning?.orbital_links));
   const rows = $derived((page?.entries ?? []).map(({ordinal, suggestion: candidate}) => {
-    const {selection, details, unavailable, location} = suggestionView(candidate, names,
-      (kind, id) => runtime.localizedName(kind, id), resource?.location ?? undefined, runtime.defaultLocation);
+    const view = suggestionView(candidate, names,
+      (kind, id) => runtime.localizedName(kind, id), {
+        requested: resource?.location ?? undefined, ambient: runtime.defaultLocation, linked, edited: edited.get(ordinal),
+      });
+    const { selection } = view;
     const label = selection
-      ? [selection.mode, runtime.localizedName(selection.catalog, selection.name)].filter(Boolean).join(" · ")
+      ? [selection.mode, selection.name && runtime.localizedName(selection.catalog, selection.name)].filter(Boolean).join(" · ")
       : candidate.name;
     const choice = candidate.preset.fields.find(f => f.select?.role === "process")?.select;
     const process = choice?.role === "process" ? choice.value : undefined;
     const named = candidate.name !== selection?.name && (!process || candidate.name !== processLabel(process));
-    return { ordinal, candidate, selection, label, named, details, unavailable, location };
+    return { ordinal, candidate, label, named, ...view };
   }));
   const existing = $derived(existingSelections(existingMechanics, rows.map(row => row.selection), runtime.defaultLocation));
   const searchable = $derived(!!query || (page?.total ?? 0) > 10);
@@ -86,6 +92,7 @@
     query = "";
     position = { offset: 0 };
     addedItems = new Set();
+    edited = new Map();
     pendingItem = null;
   });
 
@@ -121,14 +128,14 @@
     }
   });
 
-  async function addCandidate({ordinal, candidate, location}: (typeof rows)[number]) {
+  async function addCandidate({ordinal, candidate, location, preset}: (typeof rows)[number]) {
     const request = suggestions;
     if (!request || loading || !page?.entries.some(e => e.suggestion === candidate)
         || pendingItem != null || addedItems.has(ordinal)) return;
     pendingItem = ordinal;
     try {
       const commands = runtime.mechanicCommands(request.scope, request.expected);
-      const id = await commands.addMechanic(candidate.preset, location);
+      const id = await commands.addMechanic(preset, location);
       if (suggestions !== request) return;
       const now = runtime.captureEdit(request.scope.project);
       if (id == null || !sameCatalog(request, now) || now.revision !== request.expected.revision + 1) {
@@ -192,9 +199,9 @@
                   {@const { ordinal, candidate, selection, label, named, details, unavailable } = row}
                   {@const added = addedItems.has(ordinal)}
                   {@const pending = pendingItem === ordinal}
-                  {@const issue = placementIssue(candidate.preset.kind, row.location)}
+                  {@const issue = row.issue}
                   <div class="prefs-item">
-                    {#if selection}
+                    {#if selection?.name}
                       <HoverIcon type={iconTypeForKind(selection.catalog)} detailKind={selection.catalog}
                         name={selection.name} size={22} quality={selection.quality} />
                     {/if}
@@ -203,6 +210,10 @@
                         {named ? candidate.name : label}
                         <span class="muted">（{mechanicKindLabels[candidate.preset.kind] ?? candidate.preset.kind}）</span>
                       </div>
+                      {#if row.route && row.ends}
+                        <RouteEndpoints route={row.route} ends={row.ends} installed={!!row.machine} locked={row.locked} pending={row.pending} disabled={added || pendingItem != null}
+                          change={value => { trial = null; edited = new Map(edited).set(ordinal, value); }} />
+                      {/if}
                       {#if issue}
                         <div class="catalog-note">{issue}</div>
                       {:else if unavailable}
@@ -213,12 +224,12 @@
                         <div class="muted catalog-note">空白草稿</div>
                       {/if}
                       {#if selection && named}
-                        <div class="muted catalog-note">选择 · {label}（{selection.name}）</div>
+                        <div class="muted catalog-note">选择 · {label}{selection.name ? "（" + selection.name + "）" : ""}</div>
                       {/if}
                       {#if selection?.quality}
                         <div class="grade">{selection.label}品质 · {runtime.localizedName("quality", selection.quality)}</div>
                       {/if}
-                      {#if locationKey(row.location ?? runtime.defaultLocation) !== locationKey(resolved?.location)}
+                      {#if !row.route && locationKey(row.location ?? runtime.defaultLocation) !== locationKey(resolved?.location)}
                         <div class="catalog-note">添加地点 · {row.location ? locationLabel(row.location, (k,n) => runtime.localizedName(k,n)) : "跟随默认"}</div>
                       {/if}
                       {#if candidate.note}
@@ -241,7 +252,7 @@
                     >{pending ? "添加中…" : added ? "✓ 已添加" : "添加"}</button>
                   </div>
                   {#if trial === candidate}
-                    <TemplatePreview template={candidate.preset} scope={suggestions.scope}
+                    <TemplatePreview template={row.preset} scope={suggestions.scope}
                       expected={suggestions.expected} location={row.location} />
                   {/if}
                 {/each}

@@ -1,14 +1,15 @@
 //! Editing contracts shared by the desktop and MCP dispatchers.
-use metatorio_runtime::analysis::PlanColumn;
 #[path = "support/edit_project.rs"]
 mod edit_project;
+#[path = "support/route.rs"]
+mod route;
 use edit_project::{F, P};
 use metatorio_core::{
     Context, DualVar, Fuel, GameState, LocalActivity, Location, ReactorMechanic,
     expand::expand_components,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::state::read::{ReadContent, ReadScope, ReadSnapshot};
+use metatorio_runtime::state::read::{ReadScope, ReadSnapshot};
 use metatorio_runtime::*;
 use serde_json::{Value, json};
 
@@ -30,8 +31,10 @@ fn initial_document(activity: LocalActivity) -> AppDocument {
         .push(ProductionEntry {
             id: MechanicId(6),
             enabled: true,
-            mechanic: PlanColumn::Cargo(
-                Transport::OrbitalDrop.at(&Location::planet("nauvis"), Default::default()),
+            mechanic: route::shipment(
+                metatorio_core::process::orbital_drop(),
+                Location::planet("nauvis"),
+                "ore".into(),
             ),
         });
     AppDocument::from_projects(vec![project])
@@ -53,10 +56,7 @@ fn edit(id: u64, edit: TemperatureEdit) -> AppMessage {
 }
 
 fn local(scope: ReadScope<'_>) -> metatorio_core::mechanic::MechanicComponents<'_> {
-    let ReadContent::Local(components) = scope.row(0).content else {
-        panic!("expected a local machine")
-    };
-    components
+    scope.row(0).content
 }
 
 fn assert_rows(state: &RuntimeState, expected: &ReadSnapshot) {
@@ -64,18 +64,9 @@ fn assert_rows(state: &RuntimeState, expected: &ReadSnapshot) {
         let live = state.read_scope(P, scope).unwrap();
         let saved = expected.scope(P, scope).unwrap();
         assert_eq!(live.len(), saved.len());
-        assert_eq!(live.row_entity(0), saved.row_entity(0));
-        assert_eq!(local(live), local(saved));
-        if scope == U {
-            let (
-                ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, a, _),
-                ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, b, _),
-            ) = (live.row(1).content, saved.row(1).content)
-            else {
-                panic!("expected an orbital drop")
-            };
-            assert_eq!(live.row(1).location, saved.row(1).location);
-            assert_eq!(a, b);
+        for (i, (row, original)) in live.rows().zip(saved.rows()).enumerate() {
+            assert_eq!(live.row_entity(i), saved.row_entity(i));
+            assert_eq!(row.editor_row(), original.editor_row());
         }
     }
 }
@@ -178,7 +169,7 @@ fn temperature_roles_match_independent_file_values_in_both_scopes() {
                 .find(|f| f.id == target)
                 .unwrap()
                 .mechanics[0];
-            *row.mechanic.activity_mut().unwrap() = expected.clone();
+            row.mechanic.activity = expected.clone();
             assert_eq!(file, after.export_document());
             assert_eq!(
                 local(after.scope(P, target).unwrap()),

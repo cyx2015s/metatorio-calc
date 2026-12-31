@@ -12,7 +12,7 @@ use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::*;
 use metatorio_runtime::{
     settings::fields::QualityLimit,
-    state::read::{ReadContent, ReadScope, ReadSnapshot},
+    state::read::{ReadScope, ReadSnapshot},
 };
 use serde_json::json;
 
@@ -74,9 +74,7 @@ fn scope(universe: bool) -> FactoryId {
 }
 
 fn row(s: ReadScope<'_>) -> MechanicComponents<'_> {
-    let ReadContent::Local(components) = s.row(0).content else {
-        panic!("expected a local recipe")
-    };
+    let components = s.row(0).content;
     assert_eq!(components.kind, MechanicKind::Recipe);
     components
 }

@@ -73,7 +73,7 @@ fn inside_heaters_use_local_points_and_respect_the_working_window() {
     let cs = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let mut boilers = cs
         .iter()
-        .filter_map(|m| m.local())
+        .map(|m| m.components())
         .filter(|m| m.kind == MechanicKind::Boiler);
     assert!(
         boilers
@@ -219,13 +219,13 @@ fn the_default_separate_inlet_has_one_identity_even_if_it_is_also_a_balance() {
     let cs = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert_eq!(
         cs.iter()
-            .filter(|m| m.activity() == Some(&boiler("unit", "water", None, None)))
+            .filter(|m| m.activity == boiler("unit", "water", None, None))
             .count(),
         1
     );
     assert!(
         !cs.iter()
-            .filter_map(|m| m.activity())
+            .map(|m| &m.activity)
             .any(|m| m == &boiler("unit", "water", Some(15), None))
     );
 }

@@ -2,10 +2,7 @@
 //! Index only the (small) requested or saved set. A bucket is a lookup
 //! hint. Defaults may alias explicit values on the same machine and site.
 //! Fuel choices, beacon shares and every other physical role still count.
-use crate::{
-    analysis::{Candidate, PlanEntry},
-    state::read::ReadContent,
-};
+use crate::analysis::{Candidate, PlanEntry};
 use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
 use std::collections::HashMap;
 
@@ -87,9 +84,11 @@ impl<'a> Exclusions<'a> {
         storage: Option<&IdWithQuality>,
     ) -> bool {
         let Some(blocked) = &self.0 else { return false };
-        let bucket = Bucket::Local {
+        let bucket = Bucket {
             location: None,
             kind: MechanicKind::Solar,
+            process: None,
+            peer: None,
             machine: Some(panel),
             recipe: None,
             item: None,
@@ -108,7 +107,14 @@ impl<'a> Exclusions<'a> {
         self.0.as_ref().is_some_and(|blocked| {
             blocked
                 .rows
-                .find_by(Bucket::Process(None, key), |_| true)
+                .find_by(
+                    Bucket {
+                        process: Some(key),
+                        kind: MechanicKind::Process,
+                        ..Default::default()
+                    },
+                    |_| true,
+                )
                 .is_some()
         })
     }
@@ -122,22 +128,16 @@ impl<'a> Exclusions<'a> {
     }
 }
 
-#[derive(PartialEq, Eq, Hash)]
-pub(crate) enum Bucket<'a> {
-    Local {
-        location: Option<&'a Location>,
-        kind: MechanicKind,
-        machine: Option<&'a IdWithQuality>,
-        recipe: Option<&'a IdWithQuality>,
-        item: Option<&'a IdWithQuality>,
-        modules: &'a [IdWithQuality],
-    },
-    Process(Option<&'a Location>, &'a metatorio_core::ProcessKey),
-    Cargo(
-        metatorio_core::Transport,
-        metatorio_core::OrbitalLink<&'a Location>,
-        &'a IdWithQuality,
-    ),
+#[derive(PartialEq, Eq, Hash, Default)]
+pub(crate) struct Bucket<'a> {
+    location: Option<&'a Location>,
+    kind: MechanicKind,
+    machine: Option<&'a IdWithQuality>,
+    recipe: Option<&'a IdWithQuality>,
+    item: Option<&'a IdWithQuality>,
+    modules: &'a [IdWithQuality],
+    process: Option<&'a metatorio_core::ProcessKey>,
+    peer: Option<&'a Location>,
 }
 
 impl Bucket<'_> {
@@ -145,7 +145,7 @@ impl Bucket<'_> {
     /// rows. The generated side of a catalogue scan already uses the
     /// physical loadout, even in a million-column enumeration.
     pub(crate) fn saved(mut self, store: &PrototypeStore) -> Self {
-        if let Self::Local {
+        if let Self {
             machine: Some(device),
             modules,
             ..
@@ -159,18 +159,19 @@ impl Bucket<'_> {
     }
 }
 
-pub(crate) fn local<'a>(
+pub(crate) fn bucket<'a>(
     mechanic: MechanicComponents<'a>,
     location: Option<&'a Location>,
 ) -> Bucket<'a> {
-    if let Some(key) = mechanic.process {
-        return Bucket::Process(location, key);
-    }
     let refs = mechanic.references();
-    Bucket::Local {
+    Bucket {
         location,
         kind: mechanic.kind,
-        machine: refs.machine,
+        // A process key implies its installed device. Parameters still
+        // distinguish different shipments from that same template.
+        machine: refs.machine.filter(|_| mechanic.process.is_none()),
+        process: mechanic.process,
+        peer: mechanic.peer,
         recipe: refs.recipe,
         item: refs.item,
         modules: refs.modules.map_or(&[], |m| m.modules.as_slice()),
@@ -180,27 +181,11 @@ pub(crate) fn local<'a>(
 impl<'a> Candidate<'a> {
     fn bucket(self) -> Bucket<'a> {
         let (site, content) = self.parts();
-        content.bucket(site)
+        bucket(content, site)
     }
     fn same_operation(self, other: Candidate<'_>, ctx: &Context<'_>) -> bool {
         let (site, content) = other.parts();
         self.matches(ctx, site, content)
-    }
-}
-
-impl<'a> ReadContent<'a> {
-    pub(crate) fn bucket(self, site: Option<&'a Location>) -> Bucket<'a> {
-        match self {
-            Self::Local(row) => local(row, site),
-            Self::Cargo(direction, item, platform) => Bucket::Cargo(
-                direction,
-                metatorio_core::OrbitalLink {
-                    ground: site.expect("cargo site"),
-                    platform,
-                },
-                item,
-            ),
-        }
     }
 }
 
@@ -210,18 +195,15 @@ impl Candidate<'_> {
         self,
         ctx: &Context<'_>,
         site: Option<&Location>,
-        content: ReadContent<'_>,
+        content: MechanicComponents<'_>,
     ) -> bool {
         let (at, selected) = self.parts();
         if site != at {
             return false;
         }
-        match (content, selected) {
-            (ReadContent::Local(a), ReadContent::Local(b)) => match at {
-                Some(site) => same_at(ctx, site, a, b),
-                None => a.same_operation(b, ctx),
-            },
-            _ => content == selected,
+        match at {
+            Some(site) => same_at(ctx, site, content, selected),
+            None => content.same_operation(selected, ctx),
         }
     }
 }
@@ -458,11 +440,8 @@ pub(crate) fn additional_located<'a>(
         generated.iter().map(|e| &e.mechanic),
     )
     .into_iter()
-    .map(move |row| match row {
-        crate::analysis::PlanColumn::Local { activity, location } => {
-            crate::analysis::PlanColumn::placed(manual(store, activity), location.clone())
-        }
-        crate::analysis::PlanColumn::Cargo(_) => row.clone(),
+    .map(move |row| {
+        crate::analysis::PlanColumn::placed(manual(store, &row.activity), row.location.clone())
     })
 }
 

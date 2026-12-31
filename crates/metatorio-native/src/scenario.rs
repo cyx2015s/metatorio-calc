@@ -1,7 +1,7 @@
 //! Deterministic input shared by both frame drivers. The desktop does not
 //! evaluate a second implementation of the edits or the undo/redo rules.
 use metatorio_core::{
-    BoilerMechanic, DualVar, Fuel, IdWithQuality, LocalActivity, Location, OrbitalCargoMechanic,
+    BoilerMechanic, DualVar, Fuel, IdWithQuality, LocalActivity, Location, ProcessMechanic,
     RecipeMechanic, Resource, Temperature,
 };
 use metatorio_runtime::{analysis::PlanColumn, *};
@@ -48,15 +48,20 @@ pub fn demo() -> AppDocument {
     }
     let origin = Location::planet("nauvis");
     let destination = Location::planet("fulgora");
-    let cargo = |transport, location: Location| OrbitalCargoMechanic {
-        platform: metatorio_core::Location::space(),
-        transport,
-        location,
-        item: item("iron-plate"),
+    let move_item = |process, location| {
+        PlanColumn::placed(
+            LocalActivity::process(ProcessMechanic {
+                process,
+                peer: Some(Location::space()),
+                item: Some(item("iron-plate")),
+                machine: None,
+            }),
+            Some(location),
+        )
     };
     let local = |index: usize| {
         PlanColumn::placed(
-            f.mechanics[index].mechanic.activity().unwrap().clone(),
+            f.mechanics[index].mechanic.activity.clone(),
             Some(origin.clone()),
         )
     };
@@ -68,14 +73,8 @@ pub fn demo() -> AppDocument {
         mechanics: [
             local(0),
             local(1),
-            PlanColumn::Cargo(cargo(
-                metatorio_core::Transport::RocketExport,
-                origin.clone(),
-            )),
-            PlanColumn::Cargo(cargo(
-                metatorio_core::Transport::OrbitalDrop,
-                destination.clone(),
-            )),
+            move_item(metatorio_core::process::orbital_export(), origin.clone()),
+            move_item(metatorio_core::process::orbital_drop(), destination.clone()),
         ]
         .into_iter()
         .enumerate()

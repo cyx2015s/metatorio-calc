@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PRODUCTION_FORMS } from '../src/lib/runtime/bindings.ts';
-import { controls, selected, machineKind, mechanicUnit, mechKindGroups, isCargoKind } from '../src/lib/mechanics/editor.ts';
+import { controls, selected, machineKind, mechanicUnit, mechKindGroups } from '../src/lib/mechanics/editor.ts';
 import { mechanicPrimary } from '../src/lib/mechanics/presentation.ts';
 import { acceptsQuality, catalogLabels, deviceCatalogs, prototypeGroup } from '../src/lib/catalog.ts';
 import { prototypeMilestone } from '../src/lib/runtime/types.ts';
@@ -18,30 +18,33 @@ test('primary icons, picker slots and new row menus share the generated registry
   const menu = mechKindGroups.flatMap(group => group.items.map(c => c.kind));
   for (const form of PRODUCTION_FORMS) {
     const row = {type: form.kind};
-    assert.equal(isCargoKind(row.type), form.cargo);
     assert.equal(menu.filter(kind => kind === row.type).length, 1);
-    assert.equal(form.required_selection, form.cargo ? 'item' : row.type === 'process' ? 'process' : null);
+    assert.equal(form.required_selection, row.type === 'process' ? 'process' : null);
     if (form.required_selection) assert.equal(form.selectors[0].role, form.required_selection);
     const entry = mechKindGroups.flatMap(g => g.items).find(i => i.kind === row.type);
-    assert.equal(entry, form, 'both menus must use the complete Rust form, including shipments');
+    assert.equal(entry, form, 'both menus must use the complete Rust form');
     assert.ok(entry.selectors[0]);
     assert.equal(controls(row, null, false).pickers.length, 0);
+    if (row.type === 'process') {
+      row.process = {provider:'peer', id:'flow', revision:1};
+      assert.deepEqual(roles(controls(row, null, false)), ['process']);
+      assert.equal(mechanicUnit(row), '系数');
+      assert.equal(mechanicUnit({...row,machine:rated('fixed')}), '台');
+      row.item = rated('belt', 'rare');
+      row.peer = {kind:'space'};
+      assert.deepEqual(roles(controls(row, null, false)), ['process','item']);
+      assert.equal(mechanicPrimary(row).role, 'item');
+      assert.equal(mechanicUnit(row), '系数');
+      assert.equal(mechanicUnit({...row,machine:rated('loader')}), '台');
+      continue;
+    }
     for (const selector of form.selectors) {
-      if (selector.role === 'process') {
-        row.machine = rated('fixed');
-        row.process = {provider: 'peer', id: 'flow', revision: 1};
-      } else {
-        row[selector.role] = selector.graded ? rated(selector.role) : '';
-      }
+      row[selector.role] = selector.graded ? rated(selector.role) : '';
       if (selector.role === 'machine') assert.equal(machineKind(row.type), selector.catalog);
       assert.notEqual(selected(row, selector.role), undefined);
     }
     assert.deepEqual(roles(controls(row, null, false)), form.selectors.map(p => p.role));
     assert.equal(mechanicPrimary(row).role, form.selectors[0].role);
-    if (form.cargo) {
-      assert.equal(mechanicUnit(row.type), '件/s');
-      assert.deepEqual(roles(controls(row, null, false)), ['item']);
-    }
   }
 });
 
@@ -88,7 +91,7 @@ test('an atomic provider choice never exposes a free machine picker', () => {
   const m = {type:'process', machine, process:{provider:'peer',id:'custom',revision:2}};
   assert.equal(selected(m,'process'), machine);
   assert.deepEqual(roles(controls(m,null,false)), ['process']);
-  assert.equal(mechanicUnit(m.type),'台');
+  assert.equal(mechanicUnit(m),'台');
 });
 
 test('continuous daylight changes the storage requirement, not the editable role', () => {
@@ -113,10 +116,9 @@ test('a primary machine is displayed once, and a secondary machine is still name
 });
 
 test('device selectors share their prototype namespace, accessibility, quality and caption', () => {
-  for (const {cargo, selectors} of PRODUCTION_FORMS) {
+  for (const {required_selection, selectors} of PRODUCTION_FORMS) {
     for (const {catalog, label, role, picker, selects_work} of selectors) {
-      if (cargo) assert.equal(role, 'item', 'cargo takes any item in the catalogue');
-      const restricted = !cargo && ['machine','fluid','item','resource','tile','process'].includes(role);
+      const restricted = !(required_selection === 'process' && role === 'item') && ['machine','fluid','item','resource','tile','process'].includes(role);
       assert.deepEqual(picker, restricted ? {prototype:role} : null);
       assert.equal(selects_work, ['recipe','resource'].includes(role));
       assert.equal(acceptsQuality(catalog), !['fluid', 'resource', 'tile'].includes(role));

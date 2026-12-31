@@ -120,11 +120,9 @@ fn check_disposal(rt: &Runtime, scope: FactoryId, site: Option<&str>, enabled: b
             .rows()
             .any(|row| row.location == location.as_ref()
                 && row.enabled == enabled
-                && row
-                    .local()
-                    .is_some_and(|m| m.kind == MechanicKind::TileDispose
-                        && m.item == Some(&slag)
-                        && m.tile.is_some_and(|v| v == tile))),
+                && row.content.kind == MechanicKind::TileDispose
+                && row.content.item == Some(&slag)
+                && row.content.tile.is_some_and(|v| v == tile)),
         "expected {scope:?}/{site:?} slag disposal on {tile}, enabled={enabled}"
     );
 }
@@ -191,7 +189,8 @@ impl Planner for LavaHotOnly {
             Ok(available
                 .enumerate()
                 .filter_map(|(i, row)| {
-                    row.local()?
+                    row.activity
+                        .components()
                         .tile
                         .is_none_or(|t| t == "lava-hot")
                         .then_some(i)
@@ -216,7 +215,7 @@ fn physical_catalog_and_column_counts_include_all_eligible_sinks() {
         );
         let mut tiles = physical
             .iter()
-            .filter_map(|m| m.local())
+            .map(|m| m.components())
             .filter(|m| {
                 m.item
                     .is_some_and(|i| i.id == "slag" && i.quality == "legendary")

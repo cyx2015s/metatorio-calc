@@ -277,13 +277,13 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
     rejected(
         rt.dispatch(universe(
             NewMechanic {
-                kind: MechanicKind::Recipe.into(),
+                kind: MechanicKind::Recipe,
                 fields: vec![
                     MechanicAction::Select(SelectionEdit::Recipe(
-                        old.local().unwrap().recipe.unwrap().clone(),
+                        old.components().recipe.unwrap().clone(),
                     )),
                     MechanicAction::Select(SelectionEdit::Machine(
-                        old.local().unwrap().machine.unwrap().clone(),
+                        old.components().machine.unwrap().clone(),
                     )),
                 ],
             }
@@ -404,15 +404,13 @@ fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_rout
     let mut rt = runtime("basic", "fixed", false, true);
     let previous = rt.state().read_snapshot();
     let all = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-    assert!(all.iter().any(|m| {
-        m.local()
-            .unwrap()
-            .recipe
-            .is_some_and(|r| r.id == "advanced")
-    }));
+    assert!(
+        all.iter()
+            .any(|m| { m.components().recipe.is_some_and(|r| r.id == "advanced") })
+    );
     assert!(
         !all.iter()
-            .any(|m| m.local().unwrap().recipe.is_some_and(|r| r.id == "basic"))
+            .any(|m| m.components().recipe.is_some_and(|r| r.id == "basic"))
     );
     assert!(matches!(
         rt.auto_plan(P, F).unwrap().status,
@@ -431,10 +429,10 @@ fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_rout
     assert_eq!(ordinary.row(0).editor_row(), original.row(0).editor_row());
     assert_eq!(located.row(0).editor_row(), joint.row(0).editor_row());
     assert!(ordinary.row(1).enabled && located.row(1).enabled);
-    let advanced = ordinary.row(1).local().unwrap();
+    let advanced = ordinary.row(1).content;
     assert_eq!(advanced.kind, MechanicKind::Recipe);
     assert_eq!(advanced.recipe.unwrap().id, "advanced");
-    assert_eq!(located.row(1).local(), Some(advanced));
+    assert_eq!(located.row(1).content, advanced);
 }
 
 #[cfg(feature = "highs")]
@@ -442,7 +440,7 @@ fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_rout
 fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
     let mut rt = runtime("basic", "oil-refinery", true, false);
     let ordinary = rt.state().read_scope(P, F).unwrap();
-    let old = ordinary.row(0).local().unwrap();
+    let old = ordinary.row(0).content;
     let store = rt.context_arc(P).unwrap();
     let game = GameState::default();
     let ctx = Context::new(&store, &game);
@@ -450,7 +448,7 @@ fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let recipes: Vec<_> = candidates
         .iter()
-        .filter(|m| m.local().unwrap().kind == MechanicKind::Recipe)
+        .filter(|m| m.components().kind == MechanicKind::Recipe)
         .collect();
     assert_eq!(recipes.len(), 1);
     let valid = |m: metatorio_core::mechanic::MechanicComponents<'_>| {
@@ -458,8 +456,8 @@ fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
             && m.recipe.unwrap().id == "advanced"
             && m.machine.unwrap().id == "oil-refinery"
     };
-    assert!(valid(recipes[0].local().unwrap()));
-    let expanded = expand_components([((), recipes[0].local().unwrap())], &ctx);
+    assert!(valid(recipes[0].components()));
+    let expanded = expand_components([((), recipes[0].components())], &ctx);
     let flow = &expanded.variables[0].flow;
     // 2 products every 2 s at +25% speed. The old machine had +10%.
     assert_eq!(flow[&DualVar::item("resin".into())], 1.25);
@@ -471,7 +469,7 @@ fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
     assert_eq!(mechanics.len(), 1);
     assert!((mechanics[0].amount - 4.).abs() < 1e-6);
     let ordinary = rt.state().read_scope(P, F).unwrap();
-    assert!(valid(ordinary.row(0).local().unwrap()));
+    assert!(valid(ordinary.row(0).content));
     let SolveStatus::Solved { mechanics, .. } = rt.auto_plan(P, U).unwrap().into_result().status
     else {
         panic!("universe")
@@ -479,5 +477,5 @@ fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
     assert_eq!(mechanics.len(), 1);
     assert!((mechanics[0].amount - 4.).abs() < 1e-6);
     let located = rt.state().read_scope(P, U).unwrap();
-    assert!(valid(located.row(0).local().unwrap()));
+    assert!(valid(located.row(0).content));
 }

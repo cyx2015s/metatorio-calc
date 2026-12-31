@@ -15,14 +15,14 @@ use metatorio_production::BalanceModel;
 use metatorio_solver::{AIndexMap, AIndexSet, IndexKey};
 
 use super::pricing::pricing_group_io;
-use super::{CargoRoutes, LocationPricing};
+use super::{LocationPricing, RouteIndex};
 use crate::solve::ExpandedVarId;
-use metatorio_core::Transport;
+use metatorio_core::expand::Terminal;
 
 pub(super) fn prune_universe_backward_cone(
     problem: &mut BalanceModel<Resource, ExpandedVarId>,
     locations: &mut [LocationPricing],
-    transport: &mut CargoRoutes,
+    transport: &mut RouteIndex,
     store: &PrototypeStore,
     lifts: &crate::solve::rockets::Lifts,
 ) -> Option<AIndexSet<Resource>> {
@@ -34,6 +34,20 @@ pub(super) fn prune_universe_backward_cone(
                 .any(|key| key.flow.is::<port::RocketWeightCapacity>())
         })
     {
+        return None;
+    }
+    // A useful by-product or an exact/targeted draw may justify a
+    // shipment even when its payload goes nowhere. Do not certify an
+    // item-only closure in that case. Pricing itself stays sparse.
+    if transport.fixed_materials().any(|(row, rate)| {
+        !problem.unconstrained.contains(row)
+            && (rate > 0.
+                || problem.exact_balance.contains(row)
+                || problem
+                    .target
+                    .iter()
+                    .any(|t| t.coefficients.contains_key(row)))
+    }) {
         return None;
     }
     let supports = locations.iter().flat_map(|local| {
@@ -61,32 +75,34 @@ pub(super) fn prune_universe_backward_cone(
         let Some(key) = transport.parcel(item) else {
             return true;
         };
-        let Some(site) = row.location.as_ref().filter(|_| row.dimensions.is_empty()) else {
+        let Some(location) = row.location.as_ref() else {
             return false;
         };
-        for id in transport.incident(site) {
-            let link = transport.link(id);
-            let incoming = link.direction(site, true);
-            let supplier = transport.pending(incoming, id, key);
-            if supplier {
-                let (from, _) = link.endpoints(incoming);
-                push(Resource::new(from.clone(), row.flow.clone()));
+        let at = Terminal {
+            location,
+            dimensions: &row.dimensions,
+        };
+        for id in transport.incident(at) {
+            if !transport.pending(id, key) {
+                continue;
             }
-            // Retain the actual export if its destination is useful, or
-            // it can consume a targeted material at its origin.
-            let uses_export = if incoming == Transport::RocketExport {
-                supplier
-            } else {
-                target && transport.pending(Transport::RocketExport, id, key)
-            };
-            if uses_export {
+            let movement = transport.movement(id);
+            if movement.output == at {
+                push(movement.input.resource(row.flow.clone()));
+            }
+            if movement.output == at || (target && movement.input == at) {
+                if let Some(base) = transport.fixed(id) {
+                    for k in base.flow.keys() {
+                        push(k.clone());
+                    }
+                }
+                let Some(lift) = movement.lift else {
+                    continue;
+                };
                 exports.entry(id).or_default().insert(key);
-                push(Resource::new(link.ground.clone(), DualVar::rocket_weight()));
+                push(lift.resource(DualVar::rocket_weight()));
                 if let Some(class) = transport.freight_class(key) {
-                    push(Resource::new(
-                        link.ground.clone(),
-                        crate::solve::rockets::freight(class),
-                    ));
+                    push(lift.resource(crate::solve::rockets::freight(class)));
                 }
             }
         }
@@ -94,7 +110,7 @@ pub(super) fn prune_universe_backward_cone(
         // purchase in orbit with no local recipe may supply a later drop.
         true
     })?;
-    transport.useful_exports = Some(exports);
+    transport.useful = Some(exports);
     for local in locations {
         local.groups.retain(|_| keep.next().unwrap());
     }

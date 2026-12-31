@@ -246,14 +246,7 @@ fn unsupported_energy_is_explained_and_cannot_take_the_only_machine_slot() {
             let rows = rt.state().read_scope(P, scope).unwrap();
             assert_eq!(rows.len(), 1);
             assert_eq!(
-                rows.rows()
-                    .next()
-                    .unwrap()
-                    .local()
-                    .unwrap()
-                    .machine
-                    .unwrap()
-                    .id,
+                rows.rows().next().unwrap().content.machine.unwrap().id,
                 "pump"
             );
         }
@@ -362,7 +355,7 @@ fn a_replacement_intake_keeps_its_own_key_through_edits_and_both_planners() {
         for scope in [F, U] {
             let rows = rt.state().read_scope(P, scope).unwrap();
             assert_eq!(rows.len(), 1);
-            let local = rows.row(0).local().unwrap();
+            let local = rows.row(0).content;
             assert_eq!(local.process, Some(key));
             assert_eq!(local.machine.unwrap().id, "pump");
         }

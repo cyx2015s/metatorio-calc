@@ -8,7 +8,7 @@ use metatorio_native::{
 };
 use metatorio_runtime::{
     analysis::PlanColumn,
-    state::read::{ReadContent, ReadScope, ReadSnapshot},
+    state::read::{ReadScope, ReadSnapshot},
     *,
 };
 use metatorio_shell::app;
@@ -56,9 +56,7 @@ fn published(session: &Session) -> ReadSnapshot {
 fn assert_boiler(rows: ReadScope<'_>, index: usize, temperature: impl Into<Temperature>) {
     let row = rows.row(index);
     assert_eq!(row.id, MechanicId(10));
-    let ReadContent::Local(local) = row.content else {
-        panic!("expected a local boiler")
-    };
+    let local = row.content;
     assert_eq!(local.kind, MechanicKind::Boiler);
     assert_eq!(local.input, Some(&Some(temperature.into())));
 }
@@ -353,7 +351,7 @@ fn temperature_text_preserves_negative_fractions_zero_and_default() {
             .read_scope(scope.project, scope.target)
             .unwrap()
             .row(0);
-        assert_eq!(row.local().unwrap().input, Some(&value));
+        assert_eq!(row.content.input, Some(&value));
     }
     r.undo().unwrap();
     assert_boiler(
@@ -380,17 +378,10 @@ fn replacing_a_workspace_at_the_same_revision_rebuilds_filtered_indices() {
     assert_eq!(ui.editor.match_count(), 2);
 }
 
-fn local_row(row: &mut ProductionEntry) -> &mut LocalActivity {
-    let PlanColumn::Local { activity, .. } = &mut row.mechanic else {
-        panic!("expected local row")
-    };
-    activity
-}
-
 #[test]
 fn a_10k_list_handles_composition_and_scroll_without_materializing_all_rows() {
     let mut doc = scenario::document(10_000);
-    let row = local_row(&mut doc.projects[0].scopes[0].mechanics[9_999]);
+    let row = &mut doc.projects[0].scopes[0].mechanics[9_999].mechanic.activity;
     row.components_mut().recipe.expect("recipe role").id = "铜线".into();
     let r = Runtime::from_document(doc).unwrap();
     let mut ui = Frame::new(&r);
@@ -586,7 +577,7 @@ fn a_busy_runtime_keeps_search_interactive_and_defers_receipts_until_the_new_fra
 
 #[test]
 fn pinned_rows_keep_order_and_input_versions_for_local_and_placed_rows() {
-    use metatorio_runtime::state::read::ReadContent;
+    use metatorio_core::process::{orbital_drop, orbital_export};
     let mut runtime = Runtime::from_document(scenario::demo()).unwrap();
     let view = View::capture(&runtime);
     let scope = view.first_scope().unwrap();
@@ -596,14 +587,13 @@ fn pinned_rows_keep_order_and_input_versions_for_local_and_placed_rows() {
     assert_eq!(away.target_count(), 2);
     assert_eq!(away.target(0).0.location.as_ref(), away.row(3).location);
     assert_eq!(away.target(1).0.location.as_ref(), away.row(2).location);
-    assert!(matches!(
-        away.row(2).content,
-        ReadContent::Cargo(metatorio_core::Transport::RocketExport, _, _)
-    ));
-    assert!(matches!(
-        away.row(3).content,
-        ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, _, _)
-    ));
+    for (i, process) in [(2, orbital_export()), (3, orbital_drop())] {
+        let row = away.row(i).content;
+        assert_eq!(row.process, Some(&process));
+        assert!(row.machine.is_none());
+        assert!(row.item.is_some());
+        assert_eq!(row.peer, Some(&metatorio_core::Location::space()));
+    }
     let id = MechanicId(10);
     runtime.dispatch(scope.toggle(id, false)).unwrap();
     runtime

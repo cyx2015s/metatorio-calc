@@ -10,7 +10,8 @@ use crate::analysis::{Budget, Candidate, Indicator, metrics::Evaluator};
 use crate::document::OrbitalTransportCosts;
 use crate::flow::FlowKey as Key;
 use crate::solve::stocks::{Lookup, Stock, StockBook};
-use metatorio_core::{Context, DualVar, Location};
+use crate::universe::routes::{LinkId, RouteIndex};
+use metatorio_core::{Context, DualVar, Location, dimensions::Dimensions};
 use metatorio_production::{FlowSpec, column_gen::SideRow};
 use metatorio_solver::study::{metric_penalty, metric_scale};
 use metatorio_solver::{AIndexMap, CompensatedSum, IndexKey, Sparse as Flow, matrix::Phase};
@@ -31,7 +32,8 @@ pub(super) struct GroupRows<'a> {
     width: usize,
     coefficients: Vec<f64>,
     meters: Vec<Meter<'a>>,
-    rates: AIndexMap<Option<Location>, SiteRates>,
+    rates: AIndexMap<(Option<Location>, Dimensions), SiteRates>,
+    first_route: usize,
     cost_rows: Vec<usize>,
 }
 
@@ -133,6 +135,7 @@ impl<'b> GroupRows<'b> {
     pub fn compile<'a, V: IndexKey + Copy>(
         stocks: &StockBook,
         budgets: &'b [Budget],
+        routes: &RouteIndex,
         seed: &BalanceModel<Stock, V>,
         origin: impl Fn(&V) -> Result<Option<Candidate<'a>>, String>,
         groups: impl Iterator<Item = (Option<&'a Location>, &'a PricingGroup<'a>)> + Clone,
@@ -151,13 +154,21 @@ impl<'b> GroupRows<'b> {
             .copied()
             .try_for_each(check_price)?;
         let width = budgets.len();
-        let mut coefficients = vec![
-            0.;
-            width
-                .checked_mul(groups.clone().count())
-                .ok_or("预算矩阵过大")?
-        ];
-        let sites: metatorio_solver::AIndexSet<_> = groups.clone().map(|(site, _)| site).collect();
+        let first_route = groups.clone().count();
+        let families = first_route
+            .checked_add(routes.all_links().len())
+            .ok_or("预算矩阵过大")?;
+        let mut classes = None;
+        let mut coefficients = vec![0.; width.checked_mul(families).ok_or("预算矩阵过大")?];
+        let sites: metatorio_solver::AIndexSet<_> = groups
+            .clone()
+            .map(|(site, _)| (site, Dimensions::empty()))
+            .chain(
+                routes
+                    .fixed_materials()
+                    .map(|(key, _)| (key.location.as_ref(), &key.dimensions)),
+            )
+            .collect();
         let mut rows = Vec::with_capacity(width);
         for (i, budget) in budgets.iter().enumerate() {
             metatorio_tasks::check_cancelled()?;
@@ -183,8 +194,26 @@ impl<'b> GroupRows<'b> {
             }
             let evaluator = Evaluator::new(&budget.metric);
             let mut slopes = AIndexMap::default();
-            evaluator.visit_rates(sites.iter().copied(), |site, key, both| {
-                slopes.insert((site.cloned(), key.clone()), both);
+            evaluator.visit_rates(sites.iter().copied(), |site, dims, key, both| {
+                let at = (site.cloned(), dims.clone());
+                slopes.insert((at.clone(), key.clone()), both);
+                // Each parcel debits either the public weight or a private
+                // grade, never both. Only physical debits count for a budget.
+                if key.is::<metatorio_core::dual_var::role::RocketWeightCapacity>() && both[0] != 0.
+                {
+                    let values = classes.get_or_insert_with(|| {
+                        routes
+                            .items
+                            .values()
+                            .filter_map(|item| {
+                                item.debit.class().map(crate::solve::rockets::freight)
+                            })
+                            .collect::<metatorio_solver::AIndexSet<_>>()
+                    });
+                    for grade in values.iter() {
+                        slopes.insert((at.clone(), grade.clone()), [both[0], 0.]);
+                    }
+                }
             });
             let mut activities = Flow::default();
             for (id, spec) in &seed.flows {
@@ -221,6 +250,11 @@ impl<'b> GroupRows<'b> {
                     })?;
                 }
                 chunk[i] = evaluator.equipment(location, group.template.references());
+            }
+            for id in routes.all_links() {
+                let (at, fields) = routes.descriptor(id);
+                coefficients[(first_route + id.0) * width + i] =
+                    evaluator.equipment(Some(at), fields);
             }
             let scale = metric_scale(
                 activities
@@ -287,6 +321,7 @@ impl<'b> GroupRows<'b> {
             rows,
             Self {
                 width,
+                first_route,
                 coefficients,
                 meters,
                 rates,
@@ -395,8 +430,8 @@ impl Quote<'_> {
         &'b self,
         prices: &mut super::transport::Prices<'b>,
     ) -> Result<(), String> {
-        for (site, rates) in &self.rows.rates {
-            let market = prices.at(site.as_ref());
+        for ((site, dimensions), rates) in &self.rows.rates {
+            let market = prices.at(site.as_ref(), dimensions);
             for (key, terms) in rates {
                 let bid = market.entry(key.clone()).or_default();
                 for (sign, slope) in [&mut bid.input, &mut bid.output].into_iter().enumerate() {
@@ -420,6 +455,12 @@ impl Quote<'_> {
         Ok(())
     }
 
+    pub fn route_adjustments(&self) -> &[f64] {
+        &self.adjustments[self.rows.first_route..]
+    }
+    pub fn route_fixed(&self, id: LinkId) -> &[f64] {
+        self.fixed(self.rows.first_route + id.0)
+    }
     pub fn fixed(&self, group: usize) -> &[f64] {
         &self.rows.coefficients[group * self.rows.width..(group + 1) * self.rows.width]
     }

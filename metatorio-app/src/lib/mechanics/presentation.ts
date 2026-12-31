@@ -1,13 +1,15 @@
 import type { IdWithQuality, Location, Mechanic, MechanicEntry, Suggestion } from "../runtime/types";
-import { cargoLabel, locationKey, locationLabel } from "./located.ts";
+import { locationKey, locationLabel } from "./located.ts";
 import { processCaption, processKey, type ProcessIndex } from "./processes.ts";
 
-import { isCargoKind, selectors, selected } from "./editor.ts";
-export { isCargoKind, machineKind, mechanicKindLabels, mechanicUnit } from "./editor.ts";
+import { endpoints, missingHost, routeLabel, type Endpoints, type linkedStation } from "./item-route.ts";
+import { selectors, selected } from "./editor.ts";
+export { machineKind, mechanicKindLabels, mechanicUnit } from "./editor.ts";
 
 /** One primary identity for editor selection, icons, quality and group headings. */
 export function mechanicPrimary(mechanic: Mechanic, processes?: ProcessIndex) {
-  const field = selectors(mechanic.type)[0];
+  const form = selectors(mechanic.type);
+  const field = mechanic.process && mechanic.item ? form.find(s => s.role === "item") : form[0];
   const kind = field?.catalog ?? "entity";
   const value = field && selected(mechanic, field.role);
   return {
@@ -18,11 +20,17 @@ export function mechanicPrimary(mechanic: Mechanic, processes?: ProcessIndex) {
   };
 }
 
+export function mechanicTitle(ref: ReturnType<typeof mechanicPrimary>, localize: Localize) {
+  if (ref.mode && ref.role !== "item") return ref.mode;
+  const label = ref.name && localize(ref.prototypeKind, ref.name);
+  return ref.mode ? [ref.mode, label].filter(Boolean).join(" · ") : label;
+}
+
 export function mechanicPlace(mechanic: Mechanic, site: Location | null | undefined,
-  localize: (kind: string, name: string) => string) {
-  if (!site) return "";
-  return mechanic.platform && isCargoKind(mechanic.type)
-    ? cargoLabel(mechanic.type, site, mechanic.platform, localize) : locationLabel(site, localize);
+  localize: Localize, processes?: ProcessIndex) {
+  if (mechanic.peer && mechanic.process)
+    return routeLabel(processes?.lookup(mechanic.process)?.route, site ?? undefined, mechanic.peer, localize);
+  return site ? locationLabel(site, localize) : "";
 }
 
 type Slot = Exclude<keyof Mechanic, "type">;
@@ -96,13 +104,34 @@ function describeModules(op: ModuleEdit, graded: (kind: string, value: IdWithQua
 /** Keep display and comparison on the same typed fields. A suggestion is
  * an ordered edit sequence, not a bag of defaults. Never replay a partial
  * configuration in the UI or claim a match for such a sequence. */
-export function suggestionView({preset: {kind, fields}}: Suggestion, processes: ProcessIndex | undefined, localize: Localize,
-  requested?: Location, ambient?: Location) {
+export function suggestionView({preset: original, role}: Suggestion, processes: ProcessIndex | undefined, localize: Localize,
+  {requested, ambient, edited, linked}: {
+    requested?: Location; ambient?: Location; edited?: Endpoints; linked?: ReturnType<typeof linkedStation>;
+  } = {}) {
+  const {kind} = original;
+  const choice = original.fields.find(f => f.select?.role === "process")?.select;
+  const mode = choice?.role === "process" ? processes?.lookup(choice.value) : undefined;
+  const route = mode?.route;
+  const peer = original.fields.find(f => f["set-peer"])?.["set-peer"];
+  const end = role === "producer" ? route?.output.end : role === "consumer" ? route?.input.end : undefined;
+  const locked = (requested ?? ambient) ? end : undefined;
+  const other = !route || route.fixed || edited ? undefined
+    : locked === "peer" ? "host" : locked === "host" && !peer ? "peer" : undefined;
+  const pending = linked === "choose" ? other : undefined;
+  const station = linked === "choose" ? undefined : linked;
+  const ends = route ? edited ?? endpoints(route, requested, ambient, peer ?? (other === "peer" ? station : undefined)) : undefined;
+  if (ends && other === "host" && station && locationKey(station) !== locationKey(ambient)) ends.location = station;
+  const issue = pending === "peer" ? "请先选择对端平台"
+    : pending || (route && ends && missingHost(route, ends, ambient)) ? "请先选择地面站点" : undefined;
+  const preset: Suggestion["preset"] = !ends || locationKey(peer) === locationKey(ends.peer) ? original : {...original, fields: peer
+    ? original.fields.map(field => field["set-peer"] ? {"set-peer": ends.peer} : field)
+    : [...original.fields, {"set-peer": ends.peer}]};
+  const fields = preset.fields;
   const form = selectors(kind);
   const primary = form.find(s => fields.some(f => f.select?.role === s.role));
   const repeated = primary && fields.filter(f => f.select?.role === primary.role).length > 1;
   const wanted = new Map<Slot, Value>();
-  let complete = true;
+  let complete = !issue;
   const remember = (slot: Slot, value: Value) => {
     if (wanted.has(slot)) complete = false;
     wanted.set(slot, value);
@@ -115,9 +144,9 @@ export function suggestionView({preset: {kind, fields}}: Suggestion, processes: 
   const graded = (catalog: string, v: IdWithQuality) =>
     `${name(catalog, v.id)}（${localize("quality", v.quality)}）`;
   const grade = (value: number | null) => value === null ? "自动" : value + " ℃";
-  let selected: {value: string | IdWithQuality; mode?: string} | undefined;
+  let selected: {value?: string | IdWithQuality; mode?: string} | undefined;
   let unavailable = false;
-  let location = requested ?? (isCargoKind(kind) ? ambient : undefined);
+  let location = ends ? ends.location : requested;
   for (const field of fields) {
     const choice = field.select;
     if (choice) {
@@ -129,19 +158,22 @@ export function suggestionView({preset: {kind, fields}}: Suggestion, processes: 
       }
       remember(choice.role, choice.value);
       if (choice.role === "process") {
-        const mode = processes?.lookup(choice.value);
         if (!mode) unavailable = true;
         else {
           // A remote output may be sold at a different site from the producing machine.
           // Keep an inherited address when it already resolves to the required site.
-          if (mode.required_site) {
+          if (!route && mode.required_site) {
             if (locationKey(requested ?? ambient) !== locationKey(mode.required_site)) location = mode.required_site;
-          } else if (requested?.kind === "custom") location = undefined;
-          remember("machine", mode.machine);
+          } else if (!route && requested?.kind === "custom") location = undefined;
+          if (mode.machine) {
+            remember("machine", mode.machine);
+            if (route) details.push("设备 " + graded("entity", mode.machine));
+          }
           selected = {value: mode.machine, mode: mode.caption};
         }
         if (repeated) details.push(JSON.stringify(choice.value));
       } else {
+        if (route && choice.role === "item") continue;
         if (selector === primary && !selected) {
           selected = {value: choice.value};
           if (!repeated) continue;
@@ -149,10 +181,8 @@ export function suggestionView({preset: {kind, fields}}: Suggestion, processes: 
         const v = choice.value;
         details.push(selector.label + " " + (typeof v === "string" ? name(selector.catalog, v) : graded(selector.catalog, v)));
       }
-    } else if (field["set-platform"]) {
-      const platform = field["set-platform"];
-      remember("platform", platform);
-      details.push("货运平台 " + locationLabel(platform, localize));
+    } else if (field["set-peer"]) {
+      remember("peer", field["set-peer"]);
     } else if (field["set-launch"] !== undefined) {
       const launch = field["set-launch"];
       remember("launch", launch);
@@ -188,18 +218,23 @@ export function suggestionView({preset: {kind, fields}}: Suggestion, processes: 
       details.push(inherited ? inherited.label + " 继承设备默认" : JSON.stringify(field));
     }
   }
-  if (isCargoKind(kind) && !wanted.has("platform")) remember("platform", {kind:"space"});
+  const displayed = route ? form.find(s => s.role === "item") : primary;
+  if (route && selected) {
+    const item = fields.find(f => f.select?.role === "item")?.select;
+    if (item?.role === "item") selected.value = item.value;
+    else unavailable = true;
+  }
   const slots = [...wanted.keys()].sort();
-  const shape = JSON.stringify([kind, slots]);
-  const selection = primary && selected && !unavailable ? {
-    kind, location, slots, shape, complete, field: primary.role, catalog: primary.catalog,
-    label: primary.role === "machine" || primary.role === "process" ? "设备" : primary.label,
+  const shape = JSON.stringify([kind, locationKey(location ?? ambient), slots]);
+  const selection = displayed && selected && !unavailable ? {
+    kind, location, slots, shape, complete, field: displayed.role, catalog: displayed.catalog,
+    label: displayed.role === "machine" || displayed.role === "process" ? "设备" : displayed.label,
     mode: selected.mode,
     key: JSON.stringify([shape, slots.map(s => identity(wanted.get(s)))]),
-    name: typeof selected.value === "string" ? selected.value : selected.value.id,
-    quality: typeof selected.value === "string" ? undefined : selected.value.quality,
+    name: typeof selected.value === "string" ? selected.value : selected.value?.id ?? "",
+    quality: typeof selected.value === "string" ? undefined : selected.value?.quality,
   } : undefined;
-  return { selection, details: details.join(" · "), unavailable, location };
+  return { selection, details: details.join(" · "), unavailable, location, route, machine: mode?.machine, ends, preset, locked, pending, issue } as const;
 }
 
 /** One probe per row and requested set of slots, independent of the

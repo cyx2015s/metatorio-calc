@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {routes} from './route-fixture.cjs';
 import assert from 'node:assert/strict';
 import { MechanicCommands } from '../src/lib/runtime/mechanic-commands.ts';
 import { scopeDocument } from '../src/lib/runtime/project-settings.ts';
@@ -221,7 +222,7 @@ test('mixed factories retain their operations while local and orbital cargo shar
   host.getFactory = () => ({
     mechanics: [
       {id: 1, location: {kind: 'space'}, mechanic: {type:'item-launch'}},
-      {id: 9, location: {kind: 'planet', name:'nauvis'}, mechanic: {type: 'orbital-drop'}},
+      {id: 9, location: {kind: 'planet', name:'nauvis'}, mechanic: {type:'process',process:routes[1].process,peer:{kind:'space'},item:{id:'gear',quality:'rare'}}},
       {id: 10, get mechanic() { throw new Error('unrelated mechanism projected'); }},
     ],
     get targets() { throw new Error('unrelated targets projected'); },
@@ -279,7 +280,8 @@ test('a process selection is one keyed edit, with no separately supplied device 
 test('replacement keeps the existing location unless the caller specifies a cargo destination', async () => {
   const {commands, scope, host, messages} = fixture();
   const universe = new MechanicCommands(host, {project: scope.project, target: 30});
-  const cargo = {kind:'orbital-drop',fields:[{select:{role:'item',value:{id:'gear',quality:'rare'}}}]};
+  const cargo = {kind:'process',fields:[{select:{role:'process',value:routes[1].process}},
+    {select:{role:'item',value:{id:'gear',quality:'rare'}}},{'set-peer':{kind:'space'}}]};
   const process = {kind:'process',fields:[{select:{role:'process',value:{provider:'third',revision:3,id:'left'}}}]};
   await commands.replaceMechanic(1,process);
   const location = {kind:'planet',name:'nauvis'};

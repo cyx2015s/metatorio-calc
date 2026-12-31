@@ -268,15 +268,10 @@ use metatorio_runtime::analysis::{
 fn anonymous(id: u64, limit: f64, wood: bool) -> FactoryDocument {
     let mut f = line(id, limit, wood, true);
     assert_eq!(
-        f.mechanics[0].mechanic.local().unwrap().kind,
+        f.mechanics[0].mechanic.components().kind,
         MechanicKind::Recipe
     );
-    *f.mechanics[0]
-        .mechanic
-        .activity_mut()
-        .unwrap()
-        .fuel_mut()
-        .unwrap() = None;
+    *f.mechanics[0].mechanic.activity.fuel_mut().unwrap() = None;
     f.mechanics.truncate(1);
     for (i, name) in [CARBON, "wood"]
         .into_iter()

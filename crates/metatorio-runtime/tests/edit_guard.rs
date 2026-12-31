@@ -4,7 +4,7 @@
 mod edit_project;
 use edit_project::P;
 use metatorio_core::{BoilerMechanic, LocalActivity};
-use metatorio_runtime::state::read::{ReadContent, ReadScope};
+use metatorio_runtime::state::read::ReadScope;
 use metatorio_runtime::*;
 use serde_json::json;
 
@@ -45,19 +45,12 @@ fn fixture() -> Runtime {
     Runtime::from_document(document()).unwrap()
 }
 
-fn local(scope: ReadScope<'_>, at: usize) -> metatorio_core::mechanic::MechanicComponents<'_> {
-    let ReadContent::Local(row) = scope.row(at).content else {
-        panic!("expected a local row")
-    };
-    row
-}
-
 fn assert_rows(scope: ReadScope<'_>, saved: ReadScope<'_>) {
     assert_eq!(scope.len(), saved.len());
     for i in 0..saved.len() {
         let (a, b) = (scope.row(i), saved.row(i));
         assert_eq!((a.id, a.enabled, a.location), (b.id, b.enabled, b.location));
-        assert_eq!(local(scope, i), local(saved, i));
+        assert_eq!(scope.row(i).content, saved.row(i).content);
     }
 }
 
@@ -622,7 +615,12 @@ fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor
         metatorio_data::store::PrototypeStore::load(&json!({"planet":{"nauvis":{}}})).unwrap(),
     )
     .unwrap();
-    let old = local(r.state().read_scope(P, FACTORY).unwrap(), 0)
+    let old = r
+        .state()
+        .read_scope(P, FACTORY)
+        .unwrap()
+        .row(0)
+        .content
         .to_activity()
         .unwrap();
     let mut plan = [old.clone(), old];

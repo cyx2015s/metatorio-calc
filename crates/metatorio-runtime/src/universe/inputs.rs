@@ -84,11 +84,6 @@ impl<'a> UniverseInputs<'a> {
             .unwrap_or_else(|| self.snapshot.base_game_state())
     }
 
-    pub(crate) fn qualities(&self) -> &[String] {
-        let base = self.base();
-        &base.qualities[..=base.max_quality]
-    }
-
     pub(crate) fn sites<'s>(
         &'s self,
         measured: MeasuredGrades<'s>,
@@ -155,6 +150,23 @@ pub(crate) struct CandidateSites<'a> {
 }
 
 impl CandidateSites<'_> {
+    /// The same host/peer bindings feed full enumeration, the pricing
+    /// index and any thermal controls on the fixed ports. Observe fixed
+    /// flows once per declared installation, not per parcel.
+    pub(crate) fn routes(
+        &mut self,
+        locations: &[Option<Location>],
+    ) -> Result<routes::RouteIndex, crate::RuntimeError> {
+        let index = routes::RouteIndex::for_sites(self.inputs, locations, &self.options, |key| {
+            self.providers.allows(key)
+        })
+        .map_err(crate::RuntimeError::InvalidValue)?;
+        for term in index.fixed_materials() {
+            self.remote.observe_bound(term);
+        }
+        Ok(index)
+    }
+
     pub(crate) fn locations(&mut self) -> Result<Vec<Option<Location>>, crate::RuntimeError> {
         let (store, effective, scope, access) = self.inputs.parts();
         let mut locations = metatorio_solver::AIndexSet::default();

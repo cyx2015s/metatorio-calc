@@ -4,7 +4,10 @@
 
 use super::*;
 use metatorio_core::Resource;
-use metatorio_core::{LocalActivity, Location, OrbitalCargoMechanic, RecipeMechanic};
+use metatorio_core::{
+    LocalActivity, Location, RecipeMechanic,
+    process::{orbital_drop, orbital_export},
+};
 use metatorio_runtime::ExternalInput;
 use metatorio_runtime::FactoryDocument;
 use metatorio_runtime::FactoryId;
@@ -110,33 +113,27 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
                 Some(Location::planet(site)),
             )
         };
-        let cargo = |transport, site: &str, item: &str| OrbitalCargoMechanic {
-            platform: metatorio_core::Location::space(),
-            transport,
-            location: Location::planet(site),
-            item: id(item),
-        };
         // Mechanism, operating amount, column cost (purchases are separate).
         let expected = [
             (press("a"), 2., 1.),
             (press("b"), 1., 1.),
             (
-                PlanColumn::Cargo(cargo(metatorio_core::Transport::RocketExport, "a", "gear")),
+                route::shipment(orbital_export(), Location::planet("a"), id("gear")),
                 4.,
                 1.,
             ),
             (
-                PlanColumn::Cargo(cargo(metatorio_core::Transport::OrbitalDrop, "b", "gear")),
+                route::shipment(orbital_drop(), Location::planet("b"), id("gear")),
                 4.,
                 1.,
             ),
             (
-                PlanColumn::Cargo(cargo(metatorio_core::Transport::RocketExport, "a", "ore")),
+                route::shipment(orbital_export(), Location::planet("a"), id("ore")),
                 1.,
                 2.,
             ),
             (
-                PlanColumn::Cargo(cargo(metatorio_core::Transport::OrbitalDrop, "b", "ore")),
+                route::shipment(orbital_drop(), Location::planet("b"), id("ore")),
                 1.,
                 1.,
             ),
@@ -304,10 +301,10 @@ fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool, price: Option<f64>
         }
         let rows = rt.state().read_scope(P, U).unwrap();
         assert!(rows.rows().any(|r| {
-            r.location == Some(&Location::planet("nauvis"))
-                && r.local().is_some_and(|m| {
-                    m.machine == Some(&id("side")) && m.modules.unwrap().modules == [id("slow")]
-                })
+            r.location == Some(&Location::planet("nauvis")) && {
+                let m = r.content;
+                m.machine == Some(&id("side")) && m.modules.unwrap().modules == [id("slow")]
+            }
         }));
         plan.report.plan.as_ref().unwrap().model.columns.total
     };
@@ -419,12 +416,7 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
             max: None,
             penalty: None,
         }];
-        let drop = PlanColumn::Cargo(OrbitalCargoMechanic {
-            platform: metatorio_core::Location::space(),
-            transport: metatorio_core::Transport::OrbitalDrop,
-            location: home,
-            item: id("gear"),
-        });
+        let drop = route::shipment(orbital_drop(), home, id("gear"));
         let basis = installed(&store, &doc)
             .factory_task(P, U)
             .unwrap()

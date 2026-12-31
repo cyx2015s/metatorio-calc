@@ -10,7 +10,6 @@ import { mechanicFlowSettings } from './flow-settings';
 import { effectiveProject, scopeDocument, type DirectSetting } from './project-settings';
 import { locationKey } from "$lib/mechanics/located";
 import { chooseLocation, environments, initialLocations, productionSites, selectableSites, tableSites, type LocationChange } from "$lib/mechanics/locations";
-import { isCargoKind } from "$lib/mechanics/presentation";
 import { InstalledProcesses, catalogPin } from "./process-index.svelte";
 import { MechanicCommands } from "./mechanic-commands";
 import { scopeMessage, isSelectedScope, type ScopeAddress } from "./scope";
@@ -1168,7 +1167,6 @@ class RuntimeStore {
   }
 
   getDeviceFacts(kind: MechanicEntry['mechanic']['type'], name: string, fluid?: string) {
-    if (isCargoKind(kind)) return Promise.resolve(null);
     return this.editing.read(this.effectiveContextId, {device: {kind, fluid: fluid || null}}, name);
   }
 
@@ -1176,7 +1174,7 @@ class RuntimeStore {
     return this.editing.read(this.effectiveContextId, kind, name);
   }
 
-  /** Only cargo expansion reads orbital costs. Neither solution amounts
+  /** Only paired processes read transport costs. Neither solution amounts
    * nor external supply prices change any row's physical coefficients. */
   mechanicEnvironmentKey(scope: ScopeAddress, entry?: MechanicEntry): string {
     const {project: pid, target} = scope;
@@ -1186,9 +1184,9 @@ class RuntimeStore {
     const project = active ? this.projectDefaults : this.document?.projects.find(p => p.id === pid) ?? null;
     const factory = active ? this.selectedScope : scopeDocument(project, target);
     if (!project || !factory) return '';
-    const cargo = !entry || isCargoKind(entry.mechanic.type);
+    const paired = !entry || !!entry.mechanic.peer;
     const owner = active ? this.selectedPlanKey : scopeKey(pid, target);
-    const key = cargo ? JSON.stringify([pid, target, "cargo"]) : owner;
+    const key = paired ? JSON.stringify([pid, target, "paired"]) : owner;
     let settings = this.flowSettings.get(project);
     if (!settings) {
       settings = new Map();
@@ -1205,7 +1203,7 @@ class RuntimeStore {
     const next = JSON.stringify([stamp, mechanicFlowSettings(actual.settings),
       actual.planning?.ignore_surface_conditions ?? false,
       factory.settings,
-      cargo ? actual.settings.orbital_transport_costs : null]);
+      paired ? actual.settings.orbital_transport_costs : null]);
     // Scalar edits replace the project shell. Reuse an equal string once
     // per scope so a long milestone list isn't compared for every row.
     const old = this.lastEnvironments.get(key);

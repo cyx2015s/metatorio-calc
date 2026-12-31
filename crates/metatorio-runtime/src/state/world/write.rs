@@ -152,10 +152,17 @@ impl Edit<'_> {
                     && w.iter::<mechanism::Process>().next().is_some()
                 {
                     let site = w.reader::<Location>();
+                    let content = read::content_reader(w);
                     for (row, mode) in read::ReadScope::at(&self.world, e).processes(store) {
                         if site(row).is_none() {
-                            mode.check_site(default.as_ref())
-                                .map_err(RuntimeError::InvalidValue)?;
+                            let fields = content(row);
+                            mode.check_instance(
+                                default.as_ref(),
+                                fields.machine,
+                                fields.item,
+                                fields.peer,
+                            )
+                            .map_err(RuntimeError::InvalidValue)?;
                         }
                     }
                 }

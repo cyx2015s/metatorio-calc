@@ -189,10 +189,12 @@ fn process_key_cannot_borrow_another_device() {
         ..Default::default()
     };
     let ctx = Context::new(&store, &game);
-    let (key, mode) = Processes::modes(&store).next().unwrap();
+    let (key, mode) = Processes::modes(&store)
+        .find(|(_, mode)| mode.machine().is_some())
+        .unwrap();
     let row = Row {
         kind: Kind::Process,
-        machine: Some(mode.machine()),
+        machine: mode.machine(),
         process: Some(key),
         ..Default::default()
     };

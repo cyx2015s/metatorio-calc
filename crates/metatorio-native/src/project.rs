@@ -1,11 +1,8 @@
-//! Borrowed views over the two existing document scopes. A transport row
-//! is never presented to the local mechanic editor as a fictitious recipe.
+//! Borrow the production rows directly. Equipment and peer addresses are independent.
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::factorio::labels;
 use metatorio_runtime::state::read::ReadSnapshot;
-pub(crate) use metatorio_runtime::state::read::{
-    ReadContent as Content, ReadRow as Row, ReadScope as Rows,
-};
+pub(crate) use metatorio_runtime::state::read::{ReadRow as Row, ReadScope as Rows};
 use metatorio_runtime::*;
 use metatorio_shell::app::{self, AppState, CatalogLabels};
 use std::{
@@ -225,22 +222,11 @@ impl<'a> RowText<'a> for Row<'a> {
 
     fn detail(self, store: Option<&PrototypeStore>) -> String {
         let mut parts = labels::details(self.content, store);
-        if parts.is_empty() || matches!(self.content, Content::Cargo(..)) {
+        if parts.is_empty() {
             parts.insert(0, labels::activity(self.content).to_owned());
         }
         if let Some(location) = self.location {
-            let place = match self.content {
-                Content::Local(_) => location.to_string(),
-                Content::Cargo(direction, _, platform) => {
-                    let (from, to) = metatorio_core::OrbitalLink {
-                        ground: location,
-                        platform,
-                    }
-                    .endpoints(direction);
-                    format!("{from} → {to}")
-                }
-            };
-            parts.insert(0, place);
+            parts.insert(0, location.to_string());
         }
         parts.join("  ·  ")
     }
@@ -258,23 +244,18 @@ impl<'a> RowText<'a> for Row<'a> {
         {
             return true;
         }
-        match self.content {
-            Content::Cargo(_, c, platform) => {
-                contains(&c.quality) || contains(&platform.to_string())
-            }
-            Content::Local(m) => {
-                [m.tile, m.resource, m.fluid]
-                    .into_iter()
-                    .flatten()
-                    .any(|s| contains(s))
-                    || m.process.is_some_and(|key| {
-                        matches_process(key, store.and_then(|s| key.get(s).ok()), labels, needle)
-                    })
-                    || m.references()
-                        .quality_ids()
-                        .any(|key| contains(&key.id) || contains(&key.quality))
-            }
-        }
+        let m = self.content;
+        m.peer.is_some_and(|p| contains(&p.to_string()))
+            || [m.tile, m.resource, m.fluid]
+                .into_iter()
+                .flatten()
+                .any(|s| contains(s))
+            || m.process.is_some_and(|key| {
+                matches_process(key, store.and_then(|s| key.get(s).ok()), labels, needle)
+            })
+            || m.references()
+                .quality_ids()
+                .any(|key| contains(&key.id) || contains(&key.quality))
     }
 }
 
@@ -313,7 +294,7 @@ fn process_row_keeps_opaque_key_searchable_without_an_installed_catalog() {
         id: MechanicId(1),
         enabled: true,
         location: None,
-        content: Content::Local(mechanism),
+        content: mechanism,
     };
     assert_eq!(row.title(), "device");
     assert!(row.detail(None).contains(&key));

@@ -58,7 +58,7 @@ fn se_transmitter_candidates_pay_for_the_filtered_fuel_directly() {
     let ctx = Context::new(&snapshot.store, &game);
     let mut checked = 0;
     for m in &candidates {
-        let b = m.local().unwrap();
+        let b = m.components();
         if b.kind != MechanicKind::Boiler
             || b.machine.unwrap().id != "se-energy-transmitter-chamber"
             || b.fluid.unwrap() == name
@@ -72,7 +72,7 @@ fn se_transmitter_candidates_pay_for_the_filtered_fuel_directly() {
                 temperature: None
             })
         );
-        let expanded = expand([((), m.activity().unwrap())], &ctx);
+        let expanded = expand([((), &m.activity)], &ctx);
         let [v] = expanded.variables.as_slice() else {
             panic!("failed to expand {b:?}")
         };
@@ -127,19 +127,18 @@ fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
     let factory = factory_scope(&rt);
     let universe = universe_scope(&rt);
     let convert = |row: state::read::ReadRow<'_>| {
-        row.local().is_some_and(|m| {
-            m.kind == MechanicKind::FluidHeat
-                && m.fluid.is_some_and(|id| id == "steam")
-                && m.input == Some(&Some(165.into()))
-        })
+        let m = row.content;
+        m.kind == MechanicKind::FluidHeat
+            && m.fluid.is_some_and(|id| id == "steam")
+            && m.input == Some(&Some(165.into()))
     };
     assert!(
         factory.rows().any(convert),
         "factory {:?}, universe {:?}, f status {:?}",
-        factory.rows().map(|r| r.local()).collect::<Vec<_>>(),
+        factory.rows().map(|r| r.content).collect::<Vec<_>>(),
         universe
             .rows()
-            .map(|r| (r.location, r.local()))
+            .map(|r| (r.location, r.content))
             .collect::<Vec<_>>(),
         f.as_ref().unwrap().status
     );
@@ -220,7 +219,7 @@ fn se_and_k2_fluid_burners_convert_the_expected_amount_without_a_filter() {
         assert!(
             !candidates
                 .iter()
-                .filter_map(|m| m.activity())
+                .map(|m| &m.activity)
                 .any(|m| m == &expected),
             "{id} on {blocked}"
         );

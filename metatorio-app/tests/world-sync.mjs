@@ -63,10 +63,11 @@ for (const line of result.stdout.split(/\r?\n/)) {
     assert.ok(Number.isSafeInteger(scope));
     fixedRows.add(entry.location != null);
     assert.notEqual(entry.mechanic.type, 'local');
-    if (['rocket-export', 'orbital-drop'].includes(entry.mechanic.type)) {
-      cargo.add(entry.mechanic.type);
+    if (entry.mechanic.peer) {
+      assert.equal(entry.mechanic.type, 'process');
+      cargo.add(JSON.stringify(entry.mechanic.process));
       assert.equal(entry.location.kind, 'planet');
-      assert.equal(entry.mechanic.platform.kind, 'space');
+      assert.equal(entry.mechanic.peer.kind, 'space');
       assert.ok(entry.mechanic.item);
     }
     const misdirect = patch => mergeDocument(previous, base, {
@@ -91,6 +92,6 @@ assert.deepEqual(fixedRows, new Set([false,true]));
 for (const fixed of fixedRows) {
   assert.deepEqual(lists.get(fixed), new Set(['targets', 'external_inputs', 'target_expressions']));
 }
-assert.deepEqual(cargo, new Set(['rocket-export', 'orbital-drop']));
+assert.equal(cargo.size, 2, 'both installed route selections survive row updates');
 assert.deepEqual(cells, new Set(['amount', 'constant', 'coefficient', 'penalty']));
 console.log(samples, 'World publications match the full document');

@@ -1,33 +1,61 @@
-//! A production row is stored with its original activity, not the editor
-//! projection exposed by a plan. Keep the shared row buffer borrowed on save.
+//! Keep track of legacy shipments only while checking the input contract.
+//! They gain a ProcessKey during migration, but the old writer never used one.
 use crate::document::{MechanicRows, ProductionEntry};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use metatorio_core::PlanColumn;
+use serde::{Deserialize, Deserializer, de};
 
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "ProductionEntry", default = "ProductionEntry::default")]
+#[derive(Deserialize)]
+#[serde(default)]
 struct Entry {
     id: crate::MechanicId,
     enabled: bool,
-    #[serde(with = "crate::analysis::saved")]
-    mechanic: crate::analysis::PlanColumn,
+    #[serde(deserialize_with = "PlanColumn::read_archived")]
+    mechanic: (PlanColumn, bool),
 }
 
-pub(crate) fn serialize<S: Serializer>(
-    rows: &MechanicRows<ProductionEntry>,
-    s: S,
-) -> Result<S::Ok, S::Error> {
-    #[derive(Serialize)]
-    struct Row<'a>(#[serde(serialize_with = "Entry::serialize")] &'a ProductionEntry);
-    s.collect_seq(rows.iter().map(Row))
+impl Default for Entry {
+    fn default() -> Self {
+        let row = ProductionEntry::default();
+        Self {
+            id: row.id,
+            enabled: row.enabled,
+            mechanic: (row.mechanic, false),
+        }
+    }
 }
 
-pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-    d: D,
-) -> Result<MechanicRows<ProductionEntry>, D::Error> {
-    #[derive(Deserialize)]
-    struct Row(#[serde(deserialize_with = "Entry::deserialize")] ProductionEntry);
-    Ok(Vec::<Row>::deserialize(d)?
-        .into_iter()
-        .map(|row| row.0)
-        .collect())
+#[derive(Default)]
+pub(super) struct Rows {
+    pub(super) entries: MechanicRows<ProductionEntry>,
+    pub(super) shipments: usize,
+}
+
+impl<'de> Deserialize<'de> for Rows {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Read;
+        impl<'de> de::Visitor<'de> for Read {
+            type Value = Rows;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("生产行列表")
+            }
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut rows: A) -> Result<Rows, A::Error> {
+                let mut entries = Vec::new();
+                let mut shipments = 0;
+                while let Some(row) = rows.next_element::<Entry>()? {
+                    let (mechanic, old) = row.mechanic;
+                    shipments += usize::from(old);
+                    entries.push(ProductionEntry {
+                        id: row.id,
+                        enabled: row.enabled,
+                        mechanic,
+                    });
+                }
+                Ok(Rows {
+                    entries: entries.into(),
+                    shipments,
+                })
+            }
+        }
+        d.deserialize_seq(Read)
+    }
 }

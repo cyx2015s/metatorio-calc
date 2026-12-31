@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {routes} from './route-fixture.cjs';
 import assert from 'node:assert/strict';
 import {buildNetwork,networkFlowTarget} from '../src/lib/mechanics/network.ts';
 import {layoutLocations} from '../src/lib/mechanics/location-layout.ts';
@@ -6,10 +7,10 @@ import {visibleRows} from '../src/lib/mechanics/located.ts';
 
 const planet=name=>({kind:'planet',name}),space={kind:'space'},nauvis=planet('nauvis'),fulgora=planet('fulgora');
 const item={Item:{id:'iron-plate',quality:'rare'}};
-const transport=(id,type,location)=>({id,enabled:true,location,mechanic:{type,item:item.Item}});
+const transport=(id,mode,location)=>({id,enabled:true,location,mechanic:{type:'process',process:mode.process,peer:space,item:item.Item}});
 const local=(id,location)=>({id,enabled:true,location,mechanic:{type:'recipe',fuel:null,modules:{modules:[],beacons:[]},recipe:{id:'iron',quality:'rare'},machine:{id:'furnace',quality:'normal'}}});
 const flow=(location,amount)=>({flow:item,location,amount});
-const entries=[transport(1,'rocket-export',nauvis),transport(2,'orbital-drop',fulgora),local(3,nauvis),local(4,fulgora)];
+const entries=[transport(1,routes[0],nauvis),transport(2,routes[1],fulgora),local(3,nauvis),local(4,fulgora)];
 const index=new Map([[1,[flow(nauvis,-1),{location:nauvis,flow:'RocketWeightCapacity',amount:-50000},flow(space,1)]],
   [2,[flow(space,-1),flow(fulgora,1)]],[3,[flow(nauvis,4)]],[4,[flow(fulgora,-4)]]]);
 const loads = new Map([[1,{amount:3}],[2,{amount:2}],[3,{amount:5}],[4,{amount:7}]]);

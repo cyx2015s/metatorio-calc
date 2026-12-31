@@ -4,6 +4,8 @@
 
 #[path = "processes/logistics.rs"]
 mod logistics;
+#[path = "processes/routes.rs"]
+mod routes;
 #[path = "processes/shore.rs"]
 mod shore;
 
@@ -145,7 +147,10 @@ fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
         assert_eq!(mode.required_tile(), None);
         assert_eq!(mode.required_technology(), None);
         assert_eq!(mode.title(), "矿料分拣");
-        assert_eq!(mode.machine(), &IdWithQuality::new("sorter", "normal"));
+        assert_eq!(
+            mode.machine(),
+            Some(&IdWithQuality::new("sorter", "normal"))
+        );
         assert_eq!(
             mode.facets()
                 .map(|f| (f.key.as_str(), f.value.as_str()))
@@ -257,8 +262,7 @@ fn technology_and_both_sites_gate_discovery_and_downstream_unlocks() {
         let rows =
             factory_candidates(&rt.solve_snapshot_inputs(project, FactoryId(2)).unwrap()).unwrap();
         assert_eq!(
-            rows.iter()
-                .any(|r| r.local().and_then(|m| m.process) == Some(&key)),
+            rows.iter().any(|r| r.components().process == Some(&key)),
             unlocked
         );
     }
@@ -345,7 +349,7 @@ fn registration_snapshots_code_but_every_import_gets_a_fresh_bounded_view() {
     for _ in 0..2 {
         let store = load(&games, &dump).unwrap();
         let mode = key.get(&store).unwrap();
-        assert_eq!(mode.machine().quality, "rare");
+        assert_eq!(mode.machine().unwrap().quality, "rare");
         for (range, expected) in [([15., 79.25], -1.), ([500., 500.], 1.)] {
             assert_eq!(
                 mode.net()[&DualVar::fluid("steam".into(), Temperature::range(range).unwrap())],
@@ -407,6 +411,11 @@ fn malformed_or_unsupported_declarations_reject_the_entire_catalog() {
         local rows = api.array{mode("ok"), mode("test")}
         local bad = rows[2]
         local axis = {namespace="test", id="lane", revision=1}
+        local function route()
+            local r = {input={["end"]="host"}, output={["end"]="peer"}}
+            rows[2] = {id="send", title="Send", route=r}
+            return r
+        end
     "#;
     let dump = trial_catalog();
     let compile = |change: &str| {
@@ -427,6 +436,22 @@ fn malformed_or_unsupported_declarations_reject_the_entire_catalog() {
         "bad.id='ok'",
         "bad.cost=0",
         "bad.machine='press'",
+        "bad.base_cost=-1",
+        "bad.machine=nil",
+        "bad.machine=nil; bad.watts=nil; bad.base_cost=-1",
+        "bad.machine=nil; bad.watts=nil; bad.base_cost=0; bad.quality='rare'",
+        "bad.ports=api.array{}",
+        "bad.route={input={['end']='host'},output={['end']='peer'}}; bad.watts=nil",
+        "route().rate=0",
+        "route().rate=-1",
+        "route().rate=9007199254740993",
+        "route().rate=api.null",
+        "route().output['end']='host'",
+        "route().lift=api.null",
+        "route().charges={kilograms=-1}",
+        "route().charges={stacks=9007199254740993}",
+        "route(); rows[2].required_site={kind='custom', id=axis}",
+        "local dock={kind='custom',id=axis}; route().fixed={host=dock,peer=dock}",
         "bad.required_tile=''",
         "bad.required_tile='ore'",
         "bad.required_tile=api.lookup('tile','missing')",

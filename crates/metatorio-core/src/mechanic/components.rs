@@ -19,7 +19,7 @@ use std::sync::Arc;
 macro_rules! define_mechanics {
     (
         roles { $( $slot:ident: $ty:ty ),+ $(,)? }
-        $( $(#[$attr:meta])* $kind:ident($record:ident as $borrow:ident) { $( $native:ident: $role:ident ),+ } ),+
+        $( $(#[$attr:meta])* $kind:ident($record:ident as $borrow:ident) { $( $native:ident: $role:ident ),+ $(; $( $opt:ident: $optional:ident ),+ )? } ),+
         $(,)?
     ) => {
         // File tags are private to this codec. In particular no reader,
@@ -49,6 +49,9 @@ macro_rules! define_mechanics {
                 match row.kind {
                     $( MechanicKind::$kind => {
                         $( write_field!(file, row, $native, $role); )+
+                        $( $( if let Some(value) = row.$optional {
+                            file.serialize_entry(stringify!($opt), value)?;
+                        } )+ )?
                     }, )+
                     MechanicKind::Unsupported => return Err(serde::ser::Error::custom("unsupported production layout")),
                 }
@@ -114,33 +117,31 @@ macro_rules! define_mechanics {
         /// Some(None) MUST keep the property with its explicit null value.
         #[derive(Debug, Clone, PartialEq, Serialize)]
         #[cfg_attr(feature = "specta", derive(specta::Type))]
-        pub struct ComponentValues<K> {
+        pub struct ComponentValues {
             #[serde(rename = "type")]
-            pub kind: K,
-            #[serde(skip_serializing_if="Option::is_none")]
-            pub platform:Option<crate::Location>,
+            pub kind: MechanicKind,
             $(
                 #[serde(skip_serializing_if = "Option::is_none")]
                 pub $slot: Option<$ty>,
             )+
         }
 
-        impl<K> ComponentValues<K> {
+        impl ComponentValues {
             /// Sparse editor keys, including automatic and inherited values.
             /// No catalog lookup or serialization of a placeholder choice.
             pub fn component_names(&self) -> impl Iterator<Item = &'static str> {
-                [self.platform.as_ref().map(|_| "platform"),$( self.$slot.as_ref().map(|_| stringify!($slot)), )+]
+                [$( self.$slot.as_ref().map(|_| stringify!($slot)), )+]
                     .into_iter().flatten()
             }
 
-            pub fn empty(kind: K) -> Self {
-                Self { kind,platform:None, $( $slot: None, )+ }
+            pub fn empty(kind: MechanicKind) -> Self {
+                Self { kind, $( $slot: None, )+ }
             }
         }
 
         impl MechanicComponents<'_> {
-            pub fn values<K: From<MechanicKind>>(self) -> ComponentValues<K> {
-                ComponentValues { kind: self.kind.into(),platform:None, $( $slot: self.$slot.cloned(), )+ }
+            pub fn values(self) -> ComponentValues {
+                ComponentValues { kind: self.kind, $( $slot: self.$slot.cloned(), )+ }
             }
         }
 
@@ -157,6 +158,7 @@ macro_rules! define_mechanics {
                     Self {
                         kind: MechanicKind::$kind,
                         $( $role: Some(&v.$native), )+
+                        $( $( $optional:v.$opt.as_ref(), )+ )?
                         ..Default::default()
                     }
                 }
@@ -167,9 +169,10 @@ macro_rules! define_mechanics {
             $(
                 #[inline]
                 pub fn $borrow(record: $record) -> Self {
-                    let $record { $( $native ),+ } = record;
+                    let $record { $( $native, )+ $( $( $opt, )+ )? } = record;
                     Self::pack(ComponentValues {
                         $( $role: Some($native), )+
+                        $( $( $optional:$opt, )+ )?
                         ..ComponentValues::empty(MechanicKind::$kind)
                     })
                 }
@@ -192,12 +195,16 @@ macro_rules! define_mechanics {
                 #[derive(Clone, Copy)]
                 pub(crate) struct $kind<'a> {
                     $( pub $role: &'a role::$role, )+
+                    $( $( pub $optional:Option<&'a role::$optional>, )+ )?
                 }
                 impl<'a> $kind<'a> {
                     #[inline]
                     pub(crate) fn bind(mut row: MechanicComponents<'a>) -> Option<Self> {
                         if row.kind != MechanicKind::$kind { return None; }
-                        let inputs = Self { $( $role: row.$role.take()?, )+ };
+                        let inputs = Self {
+                            $( $role: row.$role.take()?, )+
+                            $( $( $optional:row.$optional.take(), )+ )?
+                        };
                         row.empty().then_some(inputs)
                     }
                 }
@@ -290,7 +297,7 @@ macro_rules! storage {
 
         impl LocalActivity {
             #[inline]
-            fn pack(values: ComponentValues<MechanicKind>) -> Self {
+            fn pack(values: ComponentValues) -> Self {
                 Self {
                     selection: Arc::new(Selection {
                         kind: values.kind,
@@ -385,6 +392,7 @@ macro_rules! production_roles {
                 neighbours: Neighbours(Option<u8>),
                 launch: Launch($crate::LaunchChoice),
                 process: Process($crate::ProcessKey),
+                peer: Peer($crate::Location),
             }
             loadout {
                 modules: InstalledModules($crate::ModuleConfig),
@@ -483,7 +491,7 @@ production_roles! {
     FluidHeat(FluidHeatMechanic as fluid_heat) { fluid: fluid, temperature: input },
     TileDispose(TileDisposeMechanic as tile_dispose) { tile: tile, item: item },
     VirtualScience(VirtualScienceMechanic as virtual_science) { item: item },
-    Process(ProcessMechanic as process) { machine: machine, process: process },
+    Process(ProcessMechanic as process) { process: process; machine: machine, item: item, peer: peer },
 }
 
 impl<'a> MechanicComponents<'a> {

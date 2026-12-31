@@ -7,7 +7,6 @@ use metatorio_runtime::FactoryId;
 use metatorio_runtime::{
     SolveStatus,
     analysis::{Budget, Indicator},
-    state::read::ReadContent,
 };
 use serde_json::json;
 
@@ -120,12 +119,17 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
                 };
                 assert!((plan.report.budgets[0].value - 1.).abs() < 1e-9);
                 let rows = rt.state().read_scope(p, u).unwrap();
-                assert!(mechanics.iter().any(|m| {
-                    let row = rows.row(rows.index(m.mechanic).unwrap());
-                    row.location == Some(&Location::planet(destination))
-                        && matches!(row.content, ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item,_) if item == &gear)
-                        && (m.amount - 1.).abs() < 1e-9
-                }), "remote_source={remote_source}, price={price:?}, expected={expected}, plan={mechanics:?}");
+                assert!(
+                    mechanics.iter().any(|m| {
+                        let row = rows.row(rows.index(m.mechanic).unwrap());
+                        row.location == Some(&Location::planet(destination))
+                            && row.content.process == Some(&metatorio_core::process::orbital_drop())
+                            && row.content.item == Some(&gear)
+                            && row.content.peer == Some(&metatorio_core::Location::space())
+                            && (m.amount - 1.).abs() < 1e-9
+                    }),
+                    "remote_source={remote_source}, price={price:?}, expected={expected}, plan={mechanics:?}"
+                );
                 let settled = rt.solve(p, u).unwrap();
                 let SolveStatus::Solved { cost: replay, .. } = settled.status else {
                     panic!("committed plan could not be solved");

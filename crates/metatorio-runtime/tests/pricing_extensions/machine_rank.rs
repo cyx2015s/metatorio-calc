@@ -63,7 +63,7 @@ fn disabled_family_frees_the_one_machine_slot_in_both_solvers() {
                 let live = rt.state().read_scope(P, scope).unwrap();
                 let original = live.rows().find(|r| r.id == MechanicId(9)).unwrap();
                 assert!(!original.enabled);
-                assert_eq!(original.local().unwrap().machine.unwrap().id, blocked);
+                assert_eq!(original.content.machine.unwrap().id, blocked);
             }
         }
     }
@@ -126,7 +126,7 @@ fn disabled_empty_layout_does_not_admit_an_extra_machine_when_slots_remain() {
         let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         let count = rows
             .iter()
-            .filter_map(|m| m.local())
+            .map(|m| m.components())
             .filter(|m| m.kind == MechanicKind::Recipe)
             .map(|r| {
                 assert_eq!(r.machine.unwrap().id, "compact");
@@ -217,7 +217,7 @@ fn extraction_preferences_keep_other_grades_and_only_release_a_fully_blocked_nam
         let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         let mut seen = rows
             .iter()
-            .filter_map(|m| m.local())
+            .map(|m| m.components())
             .filter_map(|row| {
                 let role = match row.kind {
                     MechanicKind::Mining => "drill",
@@ -283,7 +283,7 @@ fn a_bare_exclusion_does_not_materialize_an_unrankable_family() {
     check_method(&result.report.plan.unwrap().method, PlanMode::Optimized);
     assert!(matches!(result.status, SolveStatus::Solved{cost,..} if (cost-12./201.).abs()<1e-10));
     let live = rt.state().read_scope(P, F).unwrap();
-    let machine = live.rows().find(|m| m.enabled).unwrap().local().unwrap();
+    let machine = live.rows().find(|m| m.enabled).unwrap().content;
     assert_eq!(machine.machine.unwrap().id, "compact");
     assert_eq!(machine.modules.unwrap().modules.len(), 200);
 }

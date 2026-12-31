@@ -3,7 +3,6 @@
 //! enumerates loadouts or relaxes a constraint in the eventual edit.
 use super::{ModuleSite, RuntimeError, allowed_machines, module_edit};
 use crate::prototype::{AllowedFuels, allowed_fuels};
-use crate::state::read::ReadContent;
 use crate::{PrototypeRole as Role, prototype::Inlet};
 use metatorio_core::{mechanic::MechanicComponents, modules::ModuleHost};
 use metatorio_data::{
@@ -182,21 +181,6 @@ pub fn beacon_options(
 }
 
 impl MechanicPicker {
-    /// Cargo has an unrestricted item slot, not a launch-product conversion.
-    pub fn for_content(
-        self,
-        store: &PrototypeStore,
-        content: ReadContent<'_>,
-    ) -> Result<Option<MechanicOptions>, RuntimeError> {
-        match content {
-            ReadContent::Local(row) => self.options(store, row),
-            ReadContent::Cargo(..) => match self {
-                Self::Prototype(Role::Item) => Ok(None),
-                _ => Err(RuntimeError::InvalidOperation("运输机制没有此字段")),
-            },
-        }
-    }
-
     /// Some(empty) excludes every entry. None means no name filter is
     /// required (for example, a draft without a selected device).
     pub fn options(

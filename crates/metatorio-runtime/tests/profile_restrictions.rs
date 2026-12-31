@@ -1,5 +1,7 @@
 //! No recipe replacement in these fixtures. In particular, an empty alias
 //! table must not turn off force restrictions in solvers or old documents.
+#[path = "support/route.rs"]
+mod route;
 use metatorio_core::{Accessible, DualVar, IdWithQuality, Location};
 use metatorio_data::profile::{context_id, prepare};
 use metatorio_runtime::SelectionEdit;
@@ -387,15 +389,15 @@ fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
         .external_inputs
         .clear();
     project.planning.preserve_existing_mechanics = true;
-    for direction in [
-        metatorio_core::Transport::RocketExport,
-        metatorio_core::Transport::OrbitalDrop,
+    for key in [
+        metatorio_core::process::orbital_export(),
+        metatorio_core::process::orbital_drop(),
     ] {
-        project.factories_mut().last().unwrap().mechanics[0].mechanic =
-            metatorio_core::PlanColumn::Cargo(direction.at(
-                &Location::planet("nauvis"),
-                IdWithQuality::from("script-module"),
-            ));
+        project.factories_mut().last().unwrap().mechanics[0].mechanic = route::shipment(
+            key,
+            Location::planet("nauvis"),
+            IdWithQuality::from("script-module"),
+        );
         rt.replace_workspace(
             RuntimeState::new(AppDocument {
                 projects: vec![project.clone()],

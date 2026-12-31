@@ -120,19 +120,12 @@ impl Physical for Choice {
             return Ok(unavailable("抽取的流量或能量无效"));
         }
         Ok(Support::Ready(FrozenProcess {
-            machine: self.machine,
-            title: String::new(),
-            facets: Box::new([]),
-            research: None,
-            required_site: None,
-            addressed: Box::new([]),
-            net: net.into(),
-            items_per_second: 0.,
+            machine: Some(self.machine),
             terrain: Some(Terrain {
                 tile: self.tile,
                 intake_rate: Some(rate),
             }),
-            returns: Box::new([]),
+            ..FrozenProcess::with_net(net)
         }))
     }
 }
@@ -154,7 +147,8 @@ impl From<Choice> for LocalActivity {
         let process = choice.key();
         Self::process(ProcessMechanic {
             process,
-            machine: choice.machine,
+            machine: Some(choice.machine),
+            ..Default::default()
         })
     }
 }

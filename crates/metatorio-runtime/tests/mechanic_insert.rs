@@ -42,17 +42,11 @@ fn create(scope: FactoryId, location: Option<Location>, initial: MechanicAction)
 
 fn preset(scope: FactoryId, location: Option<Location>, fields: Vec<MechanicAction>) -> AppMessage {
     let mechanic = NewMechanic {
-        kind: MechanicKind::Recipe.into(),
+        kind: MechanicKind::Recipe,
         fields,
     };
-    let msg = AppMessage::edit(P, scope, mechanic.at(location.clone()));
-    let wire = serde_json::to_value(&msg).unwrap();
-    assert_eq!(wire["scope"], "edit");
-    assert_eq!(wire["action"]["target"], json!(scope));
-    let add = &wire["action"]["action"]["add-mechanic"];
-    assert_eq!(add["location"], json!(location));
-    assert_eq!(add["mechanic"]["kind"], "recipe");
-    serde_json::from_value(wire).unwrap()
+    let msg = AppMessage::edit(P, scope, mechanic.at(location));
+    serde_json::from_value(json!(msg)).unwrap()
 }
 
 fn choose() -> MechanicAction {
@@ -61,7 +55,13 @@ fn choose() -> MechanicAction {
 
 #[test]
 fn inserts_a_configured_row_in_one_publication_and_one_history_step() {
-    for (scope, location) in [(F, None), (U, Some(Location::planet("home")))] {
+    // Both table origins accept the same relative and explicit placements.
+    for (scope, location) in [
+        (F, None),
+        (F, Some(Location::space())),
+        (U, None),
+        (U, Some(Location::planet("home"))),
+    ] {
         let mut rt = runtime();
         let request = create(scope, location.clone(), choose());
         let guard = rt.edit_guard(P).unwrap();
@@ -77,14 +77,11 @@ fn inserts_a_configured_row_in_one_publication_and_one_history_step() {
         assert_eq!(row.id, id);
         assert_eq!(row.location, location.as_ref());
         assert_eq!(
-            row.local().unwrap().recipe,
+            row.content.recipe,
             Some(&IdWithQuality::new("stamp", "rare"))
         );
         // Preferences outrank the faster alternative, as in scalar selection.
-        assert_eq!(
-            row.local().unwrap().machine,
-            Some(&IdWithQuality::from("first"))
-        );
+        assert_eq!(row.content.machine, Some(&IdWithQuality::from("first")));
         assert_eq!(before.scope(P, scope).unwrap().len(), 0);
         let DocumentUpdate::Full { document } = rt.sync_document(Some(before.revision())).update
         else {
@@ -163,7 +160,7 @@ fn initial_machine_preserves_effective_preference_quality_on_a_blank_row() {
         .unwrap();
         let scope = rt.state().read_scope(P, owner).unwrap();
         assert_eq!(
-            scope.row(0).local().unwrap().machine,
+            scope.row(0).content.machine,
             Some(&IdWithQuality::new("fast", "rare"))
         );
     }
@@ -193,8 +190,7 @@ fn a_blank_slot_uses_the_installed_quality_chain_even_with_a_stale_preference() 
                 .read_scope(P, target)
                 .unwrap()
                 .row(0)
-                .local()
-                .unwrap()
+                .content
                 .machine,
             Some(&expected)
         );
@@ -229,8 +225,7 @@ fn a_blank_slot_uses_the_installed_quality_chain_even_with_a_stale_preference() 
                 .read_scope(P, target)
                 .unwrap()
                 .row(1)
-                .local()
-                .unwrap()
+                .content
                 .machine,
             Some(&expected)
         );
@@ -239,10 +234,7 @@ fn a_blank_slot_uses_the_installed_quality_chain_even_with_a_stale_preference() 
 
 #[test]
 fn failed_selection_neither_publishes_a_blank_nor_consumes_its_key() {
-    for (scope, location, bad) in [
-        (F, None, Some(Location::space())),
-        (U, Some(Location::space()), None),
-    ] {
+    for (scope, location) in [(F, None), (U, Some(Location::space()))] {
         let mut rt = runtime();
         let guard = rt.edit_guard(P).unwrap();
         let before = rt.state().read_snapshot();
@@ -254,17 +246,9 @@ fn failed_selection_neither_publishes_a_blank_nor_consumes_its_key() {
             MechanicAction::Select(SelectionEdit::Item(IdWithQuality::from("gear"))),
         );
         assert!(rt.dispatch_checked(&guard, invalid).is_err());
-        // The shared command can encode either site shape. Reject a valid
-        // location on a factory or an absent location on a universe atomically.
-        let mut wire = serde_json::to_value(create(scope, location.clone(), choose())).unwrap();
-        let add = &mut wire["action"]["action"]["add-mechanic"];
-        if let Some(site) = bad {
-            add["location"] = json!(site);
-        } else {
-            assert!(add.as_object_mut().unwrap().remove("location").is_some());
-        }
-        let mismatch = serde_json::from_value::<AppMessage>(wire.clone()).unwrap();
-        assert!(rt.dispatch_checked(&guard, mismatch).is_err());
+        let invalid_site = create(scope, Some(Location::planet("")), choose());
+        assert!(rt.dispatch_checked(&guard, invalid_site).is_err());
+        let mut wire = json!(create(scope, location.clone(), choose()));
         // Malformed locations must still fail at the wire boundary.
         wire["action"]["action"]["add-mechanic"]["location"] = json!({"kind":"unknown"});
         assert!(serde_json::from_value::<AppMessage>(wire).is_err());
@@ -330,7 +314,7 @@ fn a_preset_is_atomic_and_explicit_devices_override_preferences_in_either_order(
                 P,
                 scope,
                 NewMechanic {
-                    kind: MechanicKind::Recipe.into(),
+                    kind: MechanicKind::Recipe,
                     fields,
                 }
                 .replace(id),
@@ -347,8 +331,7 @@ fn a_preset_is_atomic_and_explicit_devices_override_preferences_in_either_order(
                 .read_scope(P, scope)
                 .unwrap()
                 .row(0)
-                .local()
-                .unwrap()
+                .content
                 .machine
                 .unwrap()
                 .id,
@@ -385,7 +368,7 @@ fn a_provider_choice_is_required_for_both_insert_and_in_place_replacement() {
             ))],
         ] {
             let new = NewMechanic {
-                kind: MechanicKind::Process.into(),
+                kind: MechanicKind::Process,
                 fields,
             };
             for action in [new.clone().at(location.clone()), new.replace(recipe)] {
@@ -408,7 +391,7 @@ fn a_provider_choice_is_required_for_both_insert_and_in_place_replacement() {
 
 #[test]
 fn replacing_a_recipe_with_cargo_and_back_reuses_the_site_and_quality_index() {
-    use metatorio_core::Transport;
+    use metatorio_core::process::orbital_export;
     let mut rt = runtime();
     let home = Location::planet("home");
     let receipt = rt
@@ -422,7 +405,10 @@ fn replacing_a_recipe_with_cargo_and_back_reuses_the_site_and_quality_index() {
     assert_eq!(limit(&rt).as_deref(), Some("rare"));
     let export = |item| {
         edit(
-            NewMechanic::new(Transport::RocketExport)
+            NewMechanic::new(MechanicKind::Process)
+                .with(MechanicAction::Select(SelectionEdit::Process(
+                    orbital_export(),
+                )))
                 .with(MechanicAction::Select(SelectionEdit::Item(item))),
         )
     };
@@ -449,7 +435,9 @@ fn replacing_a_recipe_with_cargo_and_back_reuses_the_site_and_quality_index() {
     assert_eq!(row.id, id);
     assert_eq!(row.mechanic.item, Some("gear".into()));
     assert!(row.mechanic.machine.is_none());
-    assert_eq!(row.mechanic.kind, Transport::RocketExport.into());
+    assert_eq!(row.mechanic.kind, MechanicKind::Process);
+    assert_eq!(row.mechanic.process, Some(orbital_export()));
+    assert_eq!(row.mechanic.peer, Some(Location::space()));
     let reload = Runtime::from_document(shipped.export_document()).unwrap();
     assert_eq!(
         reload.state().read_scope(P, U).unwrap().row(0).editor_row(),
@@ -469,7 +457,9 @@ fn trial_templates_match_the_world_including_inference_and_unbound_choices() {
     use metatorio_runtime::validate::{MechanicOptions, MechanicPicker};
     let machine = MechanicPicker::Prototype(PrototypeRole::Machine);
     let process = MechanicPicker::Prototype(PrototypeRole::Process);
-    let cargo = NewMechanic::new(metatorio_core::Transport::OrbitalDrop);
+    let cargo = NewMechanic::new(MechanicKind::Process).with(MechanicAction::Select(
+        SelectionEdit::Process(metatorio_core::process::orbital_drop()),
+    ));
     let home = Location::planet("home");
     for (scope, site) in [(F, None), (U, Some(&home))] {
         let mut rt = runtime();
@@ -479,7 +469,7 @@ fn trial_templates_match_the_world_including_inference_and_unbound_choices() {
         let rows = state.scope(P, scope).unwrap();
         let store = rt.context_store_by_id("catalog").unwrap();
         let proposed = rows
-            .inspect_template(store, site, template.clone(), |c| c.editor_components())
+            .inspect_template(store, site, template.clone(), |c| c.values())
             .unwrap();
         assert_eq!(proposed.machine, Some("first".into()));
         let choices = rows
@@ -516,10 +506,10 @@ fn trial_templates_match_the_world_including_inference_and_unbound_choices() {
         let added = rt.dispatch_checked(&guard, edit).unwrap().created.mechanics[0];
         let now = rt.state().read_scope(P, scope).unwrap().row(0);
         assert_eq!(now.id, added);
-        assert_eq!(now.content.editor_components(), proposed);
+        assert_eq!(now.content.values(), proposed);
         assert_eq!(
             machine
-                .for_content(rt.context_store_by_id("catalog").unwrap(), now.content)
+                .options(rt.context_store_by_id("catalog").unwrap(), now.content)
                 .unwrap(),
             choices
         );

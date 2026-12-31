@@ -89,7 +89,7 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
             assert!(rt.dispatch(request.clone()).unwrap().changed);
             let current = rt.state().read_scope(P, scope).unwrap();
             assert_eq!(current.row_id(0), Some(id));
-            let burner = current.row(0).local().unwrap();
+            let burner = current.row(0).content;
             assert_eq!(burner.fluid.unwrap(), "");
             assert_eq!(burner.input, Some(&None));
             assert_eq!(rt.state().read_snapshot().export_document(), expected);
@@ -144,7 +144,7 @@ fn offline_state_cannot_infer_that_a_new_machine_name_removes_the_inlet() {
     state.dispatch(edit(F, select("new-generator"))).unwrap();
     let expected = generator("new-generator", "steam", Some(165));
     let factory = state.read_scope(P, F).unwrap();
-    let inlet = factory.row(0).local().unwrap();
+    let inlet = factory.row(0).content;
     assert_eq!(inlet.fluid.unwrap(), "steam");
     assert_eq!(inlet.input, Some(&Some(165.into())));
     assert_eq!(
@@ -169,7 +169,7 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
         P,
         U,
         NewMechanic {
-            kind: MechanicKind::Generator.into(),
+            kind: MechanicKind::Generator,
             fields: vec![MechanicAction::Select(SelectionEdit::Machine(
                 IdWithQuality::new("new-generator", "rare"),
             ))],
@@ -219,7 +219,7 @@ fn another_entity_is_rejected_in_saved_and_replacement_generators() {
         P,
         U,
         NewMechanic {
-            kind: MechanicKind::Generator.into(),
+            kind: MechanicKind::Generator,
             fields: vec![MechanicAction::Select(SelectionEdit::Machine(
                 "assembler".into(),
             ))],
@@ -305,7 +305,7 @@ fn a_whole_replacement_never_repairs_away_an_explicit_inlet() {
                     MechanicId(5)
                 };
                 let row = NewMechanic {
-                    kind: MechanicKind::Generator.into(),
+                    kind: MechanicKind::Generator,
                     fields,
                 };
                 let message = AppMessage::edit(P, scope, row.replace(id));

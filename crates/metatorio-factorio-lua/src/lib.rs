@@ -1,6 +1,6 @@
-//! Compile finite Factorio modes at catalog publication. The device, its
-//! power and relative ports share an installation point. Each material or
-//! emission port can independently specify a site and settlement dimensions.
+//! Compile Factorio declarations at catalog publication. A process may
+//! combine a device, fixed ports and an item parameter. Bind the payload
+//! and endpoints from the table, without retaining a Lua interpreter.
 use ecs_app::App;
 use metatorio_data::{
     FluidComponent, ItemComponent, QualityComponent, TechnologyComponent, TileComponent,
@@ -9,8 +9,9 @@ use metatorio_data::{
 use metatorio_games::Provider;
 use metatorio_lua::catalog::Compiler;
 use metatorio_runtime::factorio::processes::{
-    Declaration, Dimensions, DualVar, Facet, IdWithQuality, Inventory, Location, Manifest, Process,
-    Resource, ResourceId, Temperature, WithSite, WithTechnology, compiled_provider,
+    Declaration, Dimensions, DualVar, Facet, IdWithQuality, Inventory, ItemRoute, Location,
+    Manifest, Process, Resource, ResourceId, Temperature, WithSite, WithTechnology,
+    compiled_provider, exact_amount as scalar,
 };
 use serde::Deserialize;
 use serde_json::{Number, Value, json};
@@ -111,17 +112,24 @@ struct Mode {
     title: String,
     #[serde(default)]
     facets: Vec<Facet>,
-    machine: String,
-    #[serde(default = "normal")]
-    quality: String,
+    #[serde(default, deserialize_with = "present")]
+    machine: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    quality: Option<String>,
     #[serde(default, deserialize_with = "present")]
     required_tile: Option<String>,
     #[serde(default, deserialize_with = "present")]
     required_technology: Option<String>,
     #[serde(default, deserialize_with = "present")]
     required_site: Option<Location>,
-    watts: Number,
+    #[serde(default, deserialize_with = "present")]
+    watts: Option<Number>,
+    #[serde(default)]
     ports: Vec<Port>,
+    #[serde(default, deserialize_with = "present")]
+    base_cost: Option<Number>,
+    #[serde(default, deserialize_with = "present")]
+    route: Option<ItemRoute>,
 }
 
 fn normal() -> String {
@@ -148,8 +156,8 @@ struct Port {
     flow: PortFlow,
 }
 
-// Only public roles are scriptable. In particular, working power belongs
-// to the device and cannot be moved to an arbitrary remote site.
+// Only public roles are scriptable. Working power belongs to the host
+// and cannot be moved to an arbitrary remote site.
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum PortFlow {
@@ -168,18 +176,6 @@ enum PortFlow {
     Resource {
         resource: ResourceId,
     },
-}
-
-// The Lua bridge preserves integers. Reject an inexact transition to
-// physical f64 coefficients instead of silently moving a grade or rate.
-fn scalar(n: Number) -> Result<f64, String> {
-    let x = n.as_f64().filter(|x| x.is_finite()).ok_or("需要有限数值")?;
-    if n.as_i64().is_some_and(|i| i128::from(i) != x as i128)
-        || n.as_u64().is_some_and(|i| i128::from(i) != x as i128)
-    {
-        return Err(format!("整数 {n} 无法精确表示为 f64"));
-    }
-    Ok(x)
 }
 
 impl Port {
@@ -210,6 +206,30 @@ impl Port {
 
 impl Mode {
     fn declaration(self) -> Result<Declaration<WithTechnology<WithSite>>, String> {
+        let machine = match self.machine {
+            Some(_) if self.watts.is_none() => return Err("设备须声明工作功率 watts".into()),
+            Some(name) => Some(IdWithQuality::new(
+                name,
+                self.quality.unwrap_or_else(normal),
+            )),
+            None if self.quality.is_some() => return Err("无设备时不能指定设备品质".into()),
+            None if self.route.is_none() && self.base_cost.is_none() => {
+                return Err("无设备的固定工艺须声明 base_cost".into());
+            }
+            None => None,
+        };
+        let physical = Process {
+            machine,
+            required_tile: self.required_tile,
+            watts: self.watts.map(scalar).transpose()?.unwrap_or(0.),
+            base_cost: self.base_cost.map(scalar).transpose()?.unwrap_or(0.),
+            ports: self
+                .ports
+                .into_iter()
+                .map(Port::physical)
+                .collect::<Result<_, _>>()?,
+            route: self.route,
+        };
         Ok(Declaration {
             id: self.id,
             title: self.title,
@@ -218,16 +238,7 @@ impl Mode {
                 required_technology: self.required_technology,
                 physical: WithSite {
                     required_site: self.required_site,
-                    physical: Process {
-                        machine: IdWithQuality::new(self.machine, self.quality),
-                        required_tile: self.required_tile,
-                        watts: scalar(self.watts)?,
-                        ports: self
-                            .ports
-                            .into_iter()
-                            .map(Port::physical)
-                            .collect::<Result<_, _>>()?,
-                    },
+                    physical,
                 },
             },
         })

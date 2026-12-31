@@ -1,18 +1,17 @@
 //! Read-only, component-shaped publication for production editors.
 //! This boundary has no deserializer. Edits must use checked commands,
 //! including edits initiated by a host with an older component snapshot.
-pub use crate::{ActivityKind, PrototypeRole};
 use crate::{
-    ExternalInput, FactoryId, FlowTarget, MechanicAction as Edit, MechanicId, MechanicKind,
-    SelectionEdit, TargetExpressionId, TargetTerm,
-    document::ProjectContent,
-    state::{
-        mechanism::Transport,
-        read::{ReadContent, ReadRow},
-    },
+    ExternalInput, FactoryId, FlowTarget, MechanicAction as Edit, MechanicId, SelectionEdit,
+    TargetExpressionId, TargetTerm, document::ProjectContent, state::read::ReadRow,
     validate::MechanicPicker as Pick,
 };
-use metatorio_core::{IdWithQuality, Location, dimensions::Dimensions, mechanic::ComponentValues};
+pub use crate::{MechanicKind, PrototypeRole};
+use metatorio_core::{
+    IdWithQuality, Location,
+    dimensions::Dimensions,
+    mechanic::{ComponentValues, MechanicComponents},
+};
 use metatorio_data::store::PrototypeGroup as Group;
 use serde::Serialize;
 
@@ -79,40 +78,24 @@ pub struct ProductionRow {
     pub enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<Location>,
-    pub mechanic: ComponentValues<ActivityKind>,
+    pub mechanic: ComponentValues,
 }
 
 impl ReadRow<'_> {
-    /// Both full publication and one-row deltas read the same roles. A
-    /// cargo's planet is its row location, never an implicit second scope.
+    /// Full publication and one-row deltas read the same installed roles.
     pub fn editor_row(self) -> ProductionRow {
         ProductionRow {
             id: self.id,
             enabled: self.enabled,
             location: self.location.cloned(),
-            mechanic: self.content.editor_components(),
+            mechanic: self.content.values(),
         }
     }
 }
 
-impl ReadContent<'_> {
-    pub fn activity_kind(self) -> ActivityKind {
-        match self {
-            Self::Local(fields) => fields.kind.into(),
-            Self::Cargo(direction, ..) => ActivityKind::Cargo(direction),
-        }
-    }
-
-    pub fn editor_components(self) -> ComponentValues<ActivityKind> {
-        match self {
-            Self::Local(fields) => fields.values(),
-            Self::Cargo(_, item, platform) => ComponentValues {
-                platform: Some(platform.clone()),
-                item: Some(item.clone()),
-                ..ComponentValues::empty(self.activity_kind())
-            },
-        }
-    }
+/// A process selection determines which additional roles can be edited.
+pub fn required_selection(kind: MechanicKind) -> Option<PrototypeRole> {
+    (kind == MechanicKind::Process).then_some(PrototypeRole::Process)
 }
 
 /// An analysis result has a selection, but is not yet a document entity.
@@ -121,7 +104,7 @@ impl ReadContent<'_> {
 pub struct PlanSelection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<Location>,
-    pub mechanic: ComponentValues<ActivityKind>,
+    pub mechanic: ComponentValues,
 }
 
 // Presentation belongs to the game adapter. A host uses a selection's
@@ -169,18 +152,16 @@ macro_rules! selector_roles {
         }
 
         impl Selector {
-            pub fn reference<'a>(&self, content: ReadContent<'a>) -> Option<Reference<'a>> {
+            pub fn reference<'a>(&self, m: MechanicComponents<'a>) -> Option<Reference<'a>> {
                 use Reference::*;
                 use PrototypeRole::*;
-                Some(match content {
-                    ReadContent::Local(m) if self.role.offered(m) => match self.role {
+                if !self.role.offered(m) {
+                    return None;
+                }
+                Some(match self.role {
                         $( $graded => Graded(m.$g?, |v| Edit::Select(SelectionEdit::$graded(v))), )+
                         $( $named => Name(m.$n?, |v| Edit::Select(SelectionEdit::$named(v))), )+
                         Process => return None,
-                    },
-                    ReadContent::Cargo(_, item,_)
-                        if self.role == Item => Graded(item, |v| Edit::Select(SelectionEdit::Item(v))),
-                    _ => return None,
                 })
             }
         }
@@ -242,13 +223,11 @@ impl Selector {
 
 #[derive(Debug, Serialize)]
 pub struct Form {
-    pub kind: ActivityKind,
+    pub kind: MechanicKind,
     pub label: &'static str,
     pub group: &'static str,
-    pub cargo: bool,
-    /// All present slots, including launch, fuel, modules and temperatures.
-    /// A process owns its machine. Only the selectors below are references
-    /// that may be chosen independently.
+    /// Slots present before any selections. A process declaration may
+    /// additionally supply its machine, or an editable payload and peer.
     pub components: Vec<&'static str>,
     /// The atomic first selection. None allows an empty draft.
     pub required_selection: Option<PrototypeRole>,
@@ -270,22 +249,15 @@ impl Form {
         let query = Some(Pick::Prototype(role));
         let (label, title, catalog, picker) = match role {
             Machine => {
-                let ActivityKind::Local(kind) = self.kind else {
-                    unreachable!()
-                };
-                let device =
-                    crate::prototype::equipment(kind).expect("device selector needs a catalog");
+                let device = crate::prototype::equipment(self.kind)
+                    .expect("device selector needs a catalog");
                 (device.label, device.title, device.catalog, query)
             }
             Process => ("生产方式", caption, "entity", query),
             Recipe => ("配方", caption, "recipe", None),
             Resource => ("资源", caption, "resource", query),
-            Item => (
-                "物品",
-                caption,
-                "item",
-                if self.cargo { None } else { query },
-            ),
+            Item if self.kind == MechanicKind::Process => ("物品", "选择运送物品", "item", None),
+            Item => ("物品", caption, "item", query),
             Fluid => {
                 let title = if self.selectors.is_empty() {
                     caption
@@ -294,7 +266,7 @@ impl Form {
                 };
                 ("流体", title, "fluid", query)
             }
-            Tile if self.kind == ActivityKind::Local(MechanicKind::TileDispose) => {
+            Tile if self.kind == MechanicKind::TileDispose => {
                 ("地格", "选择可销毁物品的地格", "tile", query)
             }
             Tile => ("地格", "选择地格", "tile", None),
@@ -314,7 +286,7 @@ impl Form {
     /// One template per native layout. A user binds many rows to it.
     /// The list does not contain data from the prototype catalog. The
     /// actual role values and active inlet restrictions remain dynamic.
-    fn local(kind: MechanicKind) -> Option<Self> {
+    fn new(kind: MechanicKind) -> Option<Self> {
         use MechanicKind::*;
         let fields = kind.defaults()?;
         // Captions and browsing categories only. The presence of a
@@ -337,14 +309,12 @@ impl Form {
             Process => (MAKE, "生产方式", "选择生产方式"),
             _ => (POWER, machine?.label, machine?.title),
         };
-        let kind = ActivityKind::Local(kind);
         let mut f = Form {
             kind,
-            components: fields.values::<ActivityKind>().component_names().collect(),
-            required_selection: kind.required_selection(),
+            components: fields.values().component_names().collect(),
+            required_selection: required_selection(kind),
             label,
             group,
-            cargo: false,
             allows_fluid_fuel: fields.allows_fluid_fuel(),
             default_neighbours: fields
                 .neighbours
@@ -366,6 +336,9 @@ impl Form {
         for role in roles {
             f.select(role, caption);
         }
+        if kind == Process {
+            f.select(PrototypeRole::Item, caption);
+        }
         Some(f)
     }
 }
@@ -373,35 +346,10 @@ impl Form {
 /// Sent once through the generated desktop contract, never repeated per
 /// row. Native and external clients may also inspect the same definitions.
 fn build_forms() -> Vec<Form> {
-    let mut forms: Vec<_> = MechanicKind::ALL
+    MechanicKind::ALL
         .into_iter()
-        .filter_map(Form::local)
-        .collect();
-    for (direction, label, title) in [
-        (Transport::RocketExport, "火箭发运", "选择火箭发运物品"),
-        (Transport::OrbitalDrop, "轨道投送", "选择轨道投送物品"),
-    ] {
-        let kind = ActivityKind::Cargo(direction);
-        let mut f = Form {
-            kind,
-            components: kind
-                .initial()
-                .expect("cargo roles")
-                .editor_components()
-                .component_names()
-                .collect(),
-            required_selection: kind.required_selection(),
-            label,
-            group: "太空物流",
-            cargo: true,
-            allows_fluid_fuel: false,
-            default_neighbours: None,
-            selectors: vec![],
-        };
-        f.select(PrototypeRole::Item, title);
-        forms.push(f);
-    }
-    forms
+        .filter_map(Form::new)
+        .collect()
 }
 
 pub fn forms() -> &'static [Form] {
@@ -409,7 +357,7 @@ pub fn forms() -> &'static [Form] {
     &FORMS
 }
 
-pub fn form(kind: ActivityKind) -> Option<&'static Form> {
+pub fn form(kind: MechanicKind) -> Option<&'static Form> {
     forms().iter().find(|f| f.kind == kind)
 }
 

@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import { indexProcesses, matchesProcess, processKey, processLabel, type ProcessOption } from "$lib/mechanics/processes";
   import { locationKey, locationLabel } from "$lib/mechanics/located";
-  import { processFields } from "$lib/mechanics/process-picker";
+  import { processFields, type QuickFilter } from "$lib/mechanics/process-picker";
   import type {
     ProcessSelection_Deserialize as Selection, ProcessValue_Serialize as Choice,
     ProcessPage_Serialize as Page, ProcessQuery_Deserialize as Query,
@@ -10,40 +10,52 @@
   import { processPage } from "$lib/runtime/client";
   import ProcessAxis from "./ProcessAxis.svelte";
   import CatalogPages, { type Position } from "./CatalogPages.svelte";
-  import type { ScopeAddress } from "$lib/runtime/scope";
+  import { endpoints, missingHost, type Endpoints } from "$lib/mechanics/item-route";
+  import RouteEndpoints from "./RouteEndpoints.svelte";
   import { runtime } from "$lib/runtime/store.svelte.ts";
-  import type { MechanicActions } from "$lib/mechanics/actions";
+  import type { MechanicActions, Replacement } from "$lib/mechanics/actions";
   import type { MechanicEntry } from "$lib/runtime/types";
   import HoverIcon from "./HoverIcon.svelte";
   import ProcessPreview from "./ProcessPreview.svelte";
 
-  let { scope, entry, create, close }: { scope: ScopeAddress; close: () => void } & (
-    {entry: MechanicEntry; create?: never} | {entry?: never; create: ReturnType<MechanicActions["beginProcess"]>}
-  ) = $props();
+  let { actions, kind, editing, replacing, close, initial }: {
+    actions: MechanicActions; kind: MechanicEntry["mechanic"]["type"]; close: () => void;
+    editing?: MechanicEntry; replacing?: Replacement; initial?: QuickFilter;
+  } = $props();
 
-  // A choice is one guarded edit. Filters only inspect complete catalog rows.
-  const session = untrack(() => ({
-    commands: runtime.mechanicCommands(scope, runtime.captureEdit(scope.project)),
-    request: runtime.previewRequest(scope), catalog: runtime.catalogIndex, pin: runtime.catalogPin, generation: runtime.prototypeKey,
-    owner: runtime.settingsOwner,
-    location: entry?.location ?? create?.location,
-    ambient: runtime.defaultLocation,
-    id: entry?.id, create, key: entry?.mechanic.process, machine: entry?.mechanic.machine,
-  }));
-  const active = $derived(runtime.settingsOwner === session.owner && entry?.id === session.id
-    && create === session.create
-    && locationKey(entry ? entry.location : create?.replacing ? create.replacing.entry.location : runtime.locations.entries) === locationKey(session.location)
+  const session = untrack(() => {
+    const scope = actions.commands.scope;
+    const expected = replacing?.expected ?? runtime.captureEdit(scope.project);
+    const source = editing ? {entry: editing, expected, title: editing.mechanic.process ? processLabel(editing.mechanic.process) : "生产方式"} : replacing;
+    const intent = actions.beginProcess(kind, source);
+    const saved = editing?.mechanic;
+    const focus = saved?.process ? {
+      process: saved.process,
+      ...(saved.machine && {machine: saved.machine}),
+      ...(saved.item && {item: saved.item}),
+      ...(saved.peer && {peer: saved.peer}),
+    } : null;
+    return {
+      commands: runtime.mechanicCommands(scope, expected),
+      request: runtime.previewRequest(scope), catalog: runtime.catalogIndex, pin: runtime.catalogPin, generation: runtime.prototypeKey,
+      owner: runtime.settingsOwner, location: intent.location, choose: intent.choose,
+      ambient: runtime.defaultLocation, source, initial, id: editing?.id, focus,
+    };
+  });
+  const active = $derived(runtime.settingsOwner === session.owner && editing?.id === session.id
+    && locationKey(editing ? editing.location : replacing ? replacing.entry.location : runtime.locations.entries) === locationKey(session.location)
     && locationKey(runtime.defaultLocation) === locationKey(session.ambient)
     && runtime.prototypeKey === session.generation && runtime.catalogIndex === session.catalog);
   $effect(() => {
     if (!active) close();
   });
 
-  const current = $derived(session.key && runtime.processes.lookup(session.key));
-  const matches = $derived(current && matchesProcess(current, session.machine));
+  const current = $derived(session.focus && runtime.processes.lookup(session.focus.process));
+  const matches = $derived(current && matchesProcess(current, session.focus?.machine));
   const menu = session.catalog?.process_menu;
   const previewId = $props.id();
   let inspected = $state<string>();
+  let ends = $state.raw<Endpoints>();
   let last = $state<number>();
   let search = $state("");
   let position = $state.raw<Position>({ offset: 0 });
@@ -52,12 +64,12 @@
 
   // Derive the opening filters on the host, including a saved point
   // outside the first page. Editing a filter never changes the document.
-  const empty: Selection = { source: null, picks: [] };
+  const first = session.initial;
   let query = $state.raw<Query>({
-    selection: empty, offset: 0, search: "",
-    focus: session.key && session.machine ? { process: session.key, machine: session.machine } : null,
+    selection: { source: null, picks: first ? [[first.index, first.choice.value]] : [] }, offset: 0, search: "",
+    focus: session.focus,
   });
-  const labels = new Map<number, Choice>();
+  const labels = new Map<number, Choice>(first ? [[first.index, first.choice]] : []);
   const filters = $derived(query.focus && page ? page.selection : query.selection);
   const fields = $derived(menu ? processFields(menu, filters.source ?? null) : []);
   const recent = $derived(fields.find(f => f.index === last && filters.picks.some(([i]) => i === last)));
@@ -109,20 +121,33 @@
     refresh({ source, picks: filters.picks.filter(([i]) => i === keep) });
   }
 
+  function inspect(option: ProcessOption) {
+    const key = processKey(option.process);
+    inspected = inspected === key ? undefined : key;
+    if (!option.route) return;
+    const source = session.source?.entry;
+    const pair = endpoints(option.route, session.location, session.ambient, source?.mechanic.peer);
+    // Replacement with no location keeps the original address.
+    if (source?.location && !pair.location && session.ambient?.kind === "planet") pair.location = session.ambient;
+    ends = pair;
+  }
+
   function choose(option: ProcessOption) {
     if (!active || !page) return;
+    if (option.route && (!ends || missingHost(option.route, ends, session.ambient))) return;
+    // Leaving a route discards the selected item and its other endpoint.
+    if (session.id != null && !session.focus?.peer && !option.route) {
+      void session.commands.setProcess(session.id, option.process).catch(() => {});
+    } else void session.choose(option, option.route ? ends : undefined);
     close();
-    const { commands, id } = session;
-    if (session.create) void session.create.choose(option);
-    else if (id != null) void commands.setProcess(id, option.process).catch(() => {});
   }
 </script>
 
 <div class="picker">
-  {#if session.key && current !== null && !matches}
+  {#if session.focus && current !== null && !matches}
     <div role="alert">
-      {current ? "存档设备或品质与目录不匹配" : "当前目录不提供存档中的生产方式"} · {processLabel(session.key)}
-      {#if session.machine} · {session.machine.id} ({session.machine.quality}){/if}
+      {current ? "存档设备或品质与目录不匹配" : "当前目录不提供存档中的生产方式"} · {processLabel(session.focus.process)}
+      {#if session.focus?.machine} · {session.focus?.machine.id} ({session.focus?.machine.quality}){/if}
     </div>
   {/if}
   {#if menu?.count}
@@ -163,17 +188,18 @@
       <div class="choices">
         {#each rows as option, i (processKey(option.process))}
           {@const key = processKey(option.process)}
-          {@const selected = session.key && key === processKey(session.key) && matchesProcess(option, session.machine)}
+          {@const selected = session.focus && key === processKey(session.focus.process) && matchesProcess(option, session.focus?.machine)}
           {@const expanded = active && inspected === key}
-          {@const misplaced = option.required_site && locationKey(option.required_site) !== locationKey(session.location ?? session.ambient)}
+          {@const misplaced = !option.route && option.required_site && locationKey(option.required_site) !== locationKey(session.location ?? session.ambient)}
           {@const label = previewId + "-choice-" + i}
           <div class="mode">
-            <button type="button" class="choice" disabled={selected || !!misplaced} title={processLabel(option.process)} onclick={() => choose(option)}>
-              <HoverIcon type="entity" name={option.machine.id} size={24} quality={option.machine.quality} />
+            <button type="button" class="choice" disabled={(selected && !option.route) || !!misplaced} title={processLabel(option.process)}
+              aria-expanded={option.route ? expanded : undefined} onclick={() => option.route ? inspect(option) : choose(option)}>
+              {#if option.machine}<HoverIcon type="entity" name={option.machine.id} size={24} quality={option.machine.quality} />{/if}
               <span id={label}>
                 <strong>{option.caption}</strong>{selected ? "（当前）" : ""}
-                <small>{runtime.localizedName("entity", option.machine.id)} · {runtime.localizedName("quality", option.machine.quality)} · {option.process.provider} @{option.process.revision}</small>
-                {#if option.required_site}
+                <small>{#if option.machine}{runtime.localizedName("entity", option.machine.id)} · {runtime.localizedName("quality", option.machine.quality)} · {/if}{#if option.route}物品运输 · {/if}{option.process.provider} @{option.process.revision}</small>
+                {#if option.required_site && !option.route}
                   <small>{misplaced ? "请先将地点设为" : "指定地点"} {locationLabel(option.required_site, (k,n) => runtime.localizedName(k,n))}</small>
                 {/if}
                 {#if option.required_technology}
@@ -183,9 +209,15 @@
             </button>
             <button type="button" class="btn ghost" aria-expanded={expanded} aria-describedby={label}
               aria-controls={expanded ? previewId : undefined}
-              onclick={() => inspected = expanded ? undefined : key}>{expanded ? "收起" : "查看"}</button>
+              onclick={() => inspect(option)}>{expanded ? "收起" : option.route ? "配置" : "查看"}</button>
           </div>
-          {#if expanded}
+          {#if expanded && option.route && ends}
+            <div class="configure" id={previewId}>
+              <RouteEndpoints route={option.route} {ends} installed={!!option.machine} inherit={!session.source?.entry.location} change={pair => ends = pair} />
+              <button type="button" class="btn" disabled={missingHost(option.route, ends, session.ambient)}
+                onclick={() => choose(option)}>选择物品并试配</button>
+            </div>
+          {:else if expanded}
             <ProcessPreview id={previewId} request={session.request} option={option} location={session.location ?? null} />
           {/if}
         {:else}
@@ -203,6 +235,7 @@
 
 <style>
   .picker, .filters, .choices { display: grid; gap: 6px; min-width: 0; }
+  .configure { display: grid; gap: 8px; padding: 6px 8px; border-left: 2px solid var(--line-strong); }
   .picker { margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; }
   .filters { grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); }
   label, .search, .choice { display: flex; gap: 6px; align-items: center; }

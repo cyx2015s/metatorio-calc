@@ -4,13 +4,15 @@
   import { signedWatts, summarizePreviews, watts, type EnergySummary } from "$lib/mechanics/energy-summary";
   import { flowName } from "$lib/display-labels";
   import { dimensionLabel } from "$lib/resource-id";
-  import { cargoLabel, locationLabel } from "$lib/mechanics/located";
-  import { mechanicKindLabels } from "$lib/mechanics/presentation";
+  import { locationLabel } from "$lib/mechanics/located";
+  import { processCaption, processKey } from "$lib/mechanics/processes";
+  import { routeLabel } from "$lib/mechanics/item-route";
+  import { variantKey } from "$lib/mechanics/inventory";
   import type { DualVar, TimeScale } from "$lib/runtime/types";
   import type { ScopeAddress } from "$lib/runtime/scope";
   import {
-    aggregateBomBucket, bomQuantity, groupEntriesByLocation,
-    type ActiveMechanic, type BomBucket, type BomModuleRow, type BomTransportRow,
+    aggregateBomBucket, bomQuantity, groupEntriesByLocation, transportRows,
+    type ActiveMechanic, type BomBucket, type BomModuleRow,
   } from "$lib/mechanics/bom";
   import HoverIcon from "./HoverIcon.svelte";
   import LocationIcon from "./LocationIcon.svelte";
@@ -80,21 +82,21 @@
     return flowName(flow, (kind, name) => runtime.localizedName(kind, name));
   }
 
+  const transports = $derived(transportRows(activeEntries, runtime.processes));
   const logisticsSummary = $derived.by(() => {
-    const exports = globalBucket.transports.filter((t) => t.transport === "rocket-export");
-    const drops = globalBucket.transports.filter((t) => t.transport === "orbital-drop");
-    const sumRate = (rows: readonly BomTransportRow[]) => rows.reduce((s, r) => s + r.rate, 0);
-    const distinctItems = (rows: readonly BomTransportRow[]) =>
-      new Set(rows.map((r) => `${r.item.id}\0${r.item.quality || "normal"}`)).size;
-    return {
-      total: globalBucket.transports.length,
-      exports,
-      drops,
-      exportRate: sumRate(exports),
-      dropRate: sumRate(drops),
-      exportItems: distinctItems(exports),
-      dropItems: distinctItems(drops),
-    };
+    const groups = new Map<string, {caption: string; rows: number; items: Set<string>; rate: number | undefined}>();
+    for (const {process, machine, item, rate} of transports) {
+      const id = processKey(process);
+      let group = groups.get(id);
+      if (!group) {
+        group = {caption: processCaption(process, machine, runtime.processes), rows: 0, items: new Set(), rate: 0};
+        groups.set(id, group);
+      }
+      group.rows++;
+      group.items.add(variantKey(item));
+      group.rate = group.rate == null || rate == null ? undefined : group.rate + rate;
+    }
+    return groups;
   });
 
   const timeFactor = $derived(
@@ -311,28 +313,21 @@
         <div class="bom-empty-note">未见显著的净电力或热量。</div>
       {/if}
 
-      {#if logisticsSummary.total > 0}
-        <div class="bom-subhead">星际物流汇总</div>
+      {#if logisticsSummary.size > 0}
+        <div class="bom-subhead">名义运量</div>
+        <div class="bom-explanation">按工艺标定的运量和实际负荷折算。额外端口的产耗反映在流平衡中。</div>
         <div class="bom-stats">
-          {#if logisticsSummary.exports.length > 0}
+          {#each logisticsSummary as [key, group] (key)}
             <div class="bom-stat">
-              <span>火箭发运</span>
+              <span>{group.caption}</span>
               <strong class="mono">
-                {logisticsSummary.exports.length} 项 · {logisticsSummary.exportItems} 种 · {bomQuantity(logisticsSummary.exportRate * timeFactor)} 件{timeSuffix}
+                {group.rows} 项 · {group.items.size} 种 · {group.rate == null ? "—" : bomQuantity(group.rate * timeFactor)} 件{timeSuffix}
               </strong>
             </div>
-          {/if}
-          {#if logisticsSummary.drops.length > 0}
-            <div class="bom-stat">
-              <span>轨道投送</span>
-              <strong class="mono">
-                {logisticsSummary.drops.length} 项 · {logisticsSummary.dropItems} 种 · {bomQuantity(logisticsSummary.dropRate * timeFactor)} 件{timeSuffix}
-              </strong>
-            </div>
-          {/if}
+          {/each}
         </div>
         <div class="bom-rows">
-          {#each globalBucket.transports as row (row.id)}
+          {#each transports as row (row.id)}
             <div class="bom-row">
               {#if row.location}<LocationIcon location={row.location} size={16} caption={false} />{/if}
               <HoverIcon
@@ -344,12 +339,10 @@
               />
               <span class="bom-name">
                 <RichText text={runtime.richName("item", row.item.id)} />
-                <span class="bom-tag">{mechanicKindLabels[row.transport]}</span>
-                {#if row.location && row.platform}
-                  {cargoLabel(row.transport, row.location, row.platform, (k,n) => runtime.localizedName(k,n))}
-                {/if}
+                <span class="bom-tag">{logisticsSummary.get(processKey(row.process))?.caption}</span>
+                {routeLabel(runtime.processes.lookup(row.process)?.route, row.location, row.peer, (k,n) => runtime.localizedName(k,n))}
               </span>
-              <span class="bom-ceil mono">{bomQuantity(row.rate * timeFactor)} 件{timeSuffix}</span>
+              <span class="bom-ceil mono">{row.rate == null ? "—" : bomQuantity(row.rate * timeFactor)} 件{timeSuffix}</span>
             </div>
           {/each}
         </div>

@@ -412,7 +412,7 @@ pub enum ScopeAction {
     SetStrictSink {
         strict: bool,
     },
-    /// 新建行并在同一事务中应用初始组件。省略地点时跟随工厂环境，货运必须指定地面。
+    /// 新建行并在同一事务中应用初始组件。省略地点时跟随工厂环境。
     AddMechanic {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         location: Option<Location>,
@@ -436,23 +436,22 @@ pub enum ScopeAction {
     Solve(SolveAction),
 }
 
-/// 新增与首次配置共享一次事务。地点由所属工厂的类型决定。
+/// 新增与首次配置共享一次事务。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct NewMechanic {
-    pub kind: crate::ActivityKind,
-    /// Empty for an independent draft. Cargo requires one graded item and
-    /// a provider mode requires one complete process selection. Otherwise,
-    /// selecting work can infer a device from the factory preference.
+    pub kind: crate::MechanicKind,
+    /// A process selects its declared roles before the remaining edits.
+    /// Routes require a payload and can supply their own peer by default.
     #[serde(default)]
     pub fields: Vec<MechanicAction>,
 }
 
 impl NewMechanic {
-    pub fn new(kind: impl Into<crate::ActivityKind>) -> Self {
+    pub fn new(kind: crate::MechanicKind) -> Self {
         Self {
-            kind: kind.into(),
+            kind,
             fields: Vec::new(),
         }
     }
@@ -667,7 +666,7 @@ pub enum MechanicAction {
     Module(ModuleAction),
     SetNeighbours(Option<u8>),
     SetLaunch(metatorio_core::LaunchChoice),
-    SetPlatform(Location),
+    SetPeer(Location),
 }
 
 /// 整组替换必须明确给出两列及每座塔的所有字段。存档里的默认值仅适用于迁移，

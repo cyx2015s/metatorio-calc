@@ -232,6 +232,7 @@ impl Projection for ProcessCatalog {
         let mut tile = Axis::new("地格", Some("tile"));
         let mut machine = Axis::new("设备", Some("entity"));
         let mut quality = Axis::new("品质", Some("quality"));
+        let mut use_case = Axis::new("用途", None);
         let mut authors = AIndexMap::<(usize, &str), Axis<'_>>::default();
         for (row, (key, mode)) in modes.enumerate() {
             let group = groups.entry((&key.provider, key.revision));
@@ -240,8 +241,19 @@ impl Projection for ProcessCatalog {
             let device = mode.machine();
             let required = mode.required_tile();
             tile.record(required, required.is_none().then_some("无地格"), row);
-            machine.record(Some(&device.id), None, row);
-            quality.record(Some(&device.quality), None, row);
+            machine.record(
+                device.map(|d| d.id.as_str()),
+                device.is_none().then_some("无设备"),
+                row,
+            );
+            quality.record(
+                device.map(|d| d.quality.as_str()),
+                device.is_none().then_some("无设备品质"),
+                row,
+            );
+            if mode.route().is_some() {
+                use_case.record(Some("item-route"), Some("物品运输"), row);
+            }
             for facet in mode.facets() {
                 authors
                     .entry((source, &facet.key))
@@ -267,6 +279,7 @@ impl Projection for ProcessCatalog {
             (None, "tile", tile),
             (None, "machine", machine),
             (None, "quality", quality),
+            (None, "purpose", use_case),
         ];
         let authored = authors
             .into_iter()
@@ -332,10 +345,10 @@ mod tests {
                                 title: "分拣".into(),
                                 facets,
                                 process: Process {
-                                    machine: IdWithQuality::new("box", grade),
-                                    required_tile: None,
+                                    machine: Some(IdWithQuality::new("box", grade)),
                                     watts: 1.,
                                     ports: vec![(DualVar::item("plate".into()), 1.)],
+                                    ..Default::default()
                                 },
                             }
                         };

@@ -1,3 +1,4 @@
+import {routes} from './route-fixture.cjs';
 import { unpricedSources } from '../src/lib/mechanics/sources.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -148,7 +149,7 @@ test('metered groups cannot leak across ordered burner ports or a quoted but idl
 
 test('a spent small rocket cannot start a heavy shipment even at the same port', () => {
   const lift = 'RocketWeightCapacity';
-  const entries = [entry(7),entry(8),entry(9,'rocket-export',{item:item('pod').Item})];
+  const entries = [entry(7),entry(8),entry(9,'process',{process:routes[0].process,item:item('pod').Item,peer:{kind:'space'}})];
   const channels = [{batch:500},{batch:2000},{freight:2000}];
   const solutions = mechanicLoads(entries.map(({id},i)=>({mechanic:id,amount:1,channels:[[lift,channels[i]]]})));
   const index = new Map(entries.map(({id},i)=>[id,[{flow:lift,amount:[500,2000,-2000][i]}]]));

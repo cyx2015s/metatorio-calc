@@ -952,7 +952,7 @@ pub(crate) fn enumerate_universe_rows(
     let cargo = if recipes_only {
         None
     } else {
-        let routes = crate::universe::cargo::CargoRoutes::for_sites(inputs, &locations);
+        let routes = sites.routes(&locations)?;
         routes
             .check_prices(|_| Ok(()))
             .map_err(RuntimeError::InvalidValue)?;
@@ -984,7 +984,7 @@ pub(crate) fn enumerate_universe_rows(
             });
         }
         if let Some(routes) = &cargo
-            && let Some(location) = location.as_ref().filter(|l| l.planet_name().is_some())
+            && let Some(location) = location.as_ref()
         {
             for cargo in routes.at(location) {
                 if next_mechanic % 1024 == 0 {
@@ -993,7 +993,7 @@ pub(crate) fn enumerate_universe_rows(
                 entries.push(ProductionEntry {
                     id: MechanicId(next_mechanic),
                     enabled: true,
-                    mechanic: PlanColumn::Cargo(cargo),
+                    mechanic: cargo,
                 });
                 next_mechanic += 1;
             }
@@ -1007,11 +1007,7 @@ pub(crate) fn enumerate_universe_rows(
         for mechanic in crate::auto_plan::existing::additional_located(&ctx, universe_doc, &entries)
         {
             if let Some(index) = enumeration.prices_mut() {
-                index.record_manual(
-                    crate::analysis::PlanEntry::candidate(&mechanic)
-                        .activity()
-                        .map(|(m, l)| (l, m)),
-                )?;
+                index.record_manual(Some((mechanic.location(), &mechanic.activity)))?;
             }
             let id = MechanicId(next_mechanic);
             next_mechanic += 1;
@@ -1092,7 +1088,7 @@ impl SolveSnapshot {
             self.frame()
                 .balance_keys()
                 .map(|e| (e.location.as_ref(), &e.flow)),
-            selected.iter().filter_map(PlanColumn::activity),
+            selected.iter().map(|m| &m.activity),
         );
         notes.extend(self.module_notices());
         if !self.selected.planning.ignore_surface_conditions {
@@ -1197,12 +1193,7 @@ fn plan_factory(
         &mut enumeration,
     )?;
     planning_notices.extend(notes);
-    search.filter(
-        &mut temp.mechanics,
-        snapshot,
-        &Context::new(&snapshot.store, inputs.base()),
-        &mut planning_notices,
-    )?;
+    search.filter(&mut temp.mechanics, &inputs, &mut planning_notices)?;
     progress(AutoPlanProgress {
         stage: AutoPlanStage::Building,
         ..AutoPlanProgress::preparing()
@@ -1598,11 +1589,7 @@ fn classify_balances<I: crate::flow::FlowKey>(
 fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) -> String {
     let mut rejected = Vec::new();
     for entry in factory.mechanics.iter().filter(|entry| entry.enabled) {
-        let Some(work) = entry
-            .mechanic
-            .activity()
-            .and_then(|a| a.references().recipe)
-        else {
+        let Some(work) = entry.mechanic.components().recipe else {
             continue;
         };
         let (planet, surface) = entry

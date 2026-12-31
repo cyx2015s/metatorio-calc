@@ -42,7 +42,7 @@ fn gear_selects_a_tile_and_never_implies_a_fluid_port() {
             unreachable!()
         };
         let mode = key.get(&store).unwrap();
-        assert_eq!(mode.machine().id, "shore-basket");
+        assert_eq!(mode.machine().unwrap().id, "shore-basket");
         assert_eq!(mode.required_tile(), Some(tile));
         assert_eq!(mode.intake_rate(), None);
         assert_eq!(mode.facets().next().unwrap().value, id);
@@ -83,7 +83,7 @@ fn graph_and_planner_share_terrain_but_relaxing_it_never_unlocks_the_machine() {
         let candidates = factory_candidates(&runtime.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         let mut ids = candidates
             .iter()
-            .filter_map(|row| row.local()?.process.map(|key| key.id.as_str()))
+            .filter_map(|row| row.components().process.map(|key| key.id.as_str()))
             .collect::<Vec<_>>();
         ids.sort_unstable();
         let mut expected = Vec::new();
@@ -136,7 +136,7 @@ fn highs_needs_both_shallow_water_choices_and_replays_their_saved_keys() {
         for (id, count) in [("rake", 1.), ("trap", 2.)] {
             let row = scope
                 .rows()
-                .find(|row| row.local().unwrap().process.unwrap().id == id)
+                .find(|row| row.content.process.is_some_and(|key| key.id == id))
                 .unwrap();
             let solution = mechanics.iter().find(|m| m.mechanic == row.id).unwrap();
             assert!((solution.amount - count).abs() < 1e-8);

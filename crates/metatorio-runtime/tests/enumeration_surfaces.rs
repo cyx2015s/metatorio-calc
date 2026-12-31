@@ -429,13 +429,12 @@ fn strict_sink_disposes_the_coproduct_at_its_own_quality_in_both_scopes() {
     let slag = IdWithQuality::new("slag", "legendary");
     for (scope, location) in [(f, None), (u, Some(&here))] {
         assert!(rt.state().read_scope(p, scope).unwrap().rows().any(|row| {
-            row.enabled
-                && row.location == location
-                && row.local().is_some_and(|m| {
-                    m.kind == MechanicKind::TileDispose
-                        && m.tile.is_some_and(|tile| tile == "lava")
-                        && m.item == Some(&slag)
-                })
+            row.enabled && row.location == location && {
+                let m = row.content;
+                m.kind == MechanicKind::TileDispose
+                    && m.tile.is_some_and(|tile| tile == "lava")
+                    && m.item == Some(&slag)
+            }
         }));
     }
     let SolveStatus::Solved { cost, .. } = rt.solve(p, f).unwrap().status else {
@@ -643,8 +642,8 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
     let snapshot = runtime.analysis_snapshot(project, factory).unwrap();
     let (mechanics, _) = snapshot.plan(|_| {}).unwrap();
     assert!(mechanics.iter().any(|row| {
-        row.local()
-            .and_then(|m| m.process)
+        row.components()
+            .process
             .and_then(metatorio_core::process::offshore::Choice::from_key)
             .is_some()
     }));
@@ -703,18 +702,17 @@ fn only_a_platform_generates_edge_disposal_but_manual_previews_can_be_hypothetic
 
     for location in [Location::space(), Location::planet("airless")] {
         let item = IdWithQuality::new("gear", "normal");
-        use metatorio_runtime::state::read::{ReadContent, ReadRow};
+        use metatorio_runtime::state::read::ReadRow;
         let device = LocalActivity::tile_dispose(TileDisposeMechanic {
             tile: "empty-space".into(),
             item: item.clone(),
         });
-        let preview = editor::PreviewRows::new(&store, &GameState::default(), &Default::default())
-            .row(ReadRow {
-                id: MechanicId(1),
-                enabled: true,
-                location: Some(&location),
-                content: ReadContent::Local(device.components()),
-            });
+        let preview = editor::PreviewRows::new(&store, &GameState::default()).row(ReadRow {
+            id: MechanicId(1),
+            enabled: true,
+            location: Some(&location),
+            content: device.components(),
+        });
         assert!(
             preview.expansion.error.is_none(),
             "{:?}",
@@ -780,8 +778,7 @@ fn a_named_tile_fluid_remains_reachable_but_needs_physical_data_to_generate_a_pu
         .read_scope(ProjectId(1), FactoryId(2))
         .unwrap()
         .row(0)
-        .local()
-        .unwrap();
+        .content;
     assert_eq!(
         metatorio_core::process::offshore::Choice::from_key(row.process.unwrap())
             .unwrap()
@@ -1213,7 +1210,7 @@ fn fourth_machine_restores_feasibility_without_an_electricity_source() {
     assert!(matches!(solved.status, SolveStatus::Solved { .. }));
     assert!(solved.report.planning_notices.is_empty());
     let scope = runtime.state().read_scope(project, factory).unwrap();
-    let recipe = scope.row(0).local().unwrap();
+    let recipe = scope.row(0).content;
     assert_eq!(recipe.kind, MechanicKind::Recipe);
     assert_eq!(recipe.machine.unwrap().id, "manual");
 }
@@ -1426,7 +1423,7 @@ fn explicitly_selected_second_grade_is_available_to_a_hard_machine_budget() {
     let check = |r: &Runtime, quality: &str| {
         let scope = r.state().read_scope(project, factory).unwrap();
         assert_eq!(scope.len(), 1);
-        let recipe = scope.row(0).local().unwrap();
+        let recipe = scope.row(0).content;
         assert_eq!(recipe.kind, MechanicKind::Recipe);
         assert_eq!(
             recipe.machine.unwrap(),

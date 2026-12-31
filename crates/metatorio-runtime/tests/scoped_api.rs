@@ -354,7 +354,7 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
         };
         let (site, content) = row.candidate().parts();
         assert_eq!(site, Some(&Location::space()));
-        &content.local().unwrap().recipe.unwrap().id
+        &content.recipe.unwrap().id
     }
 
     // The original 1 second cycle produces two units (+100%). An alternate

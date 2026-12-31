@@ -2,11 +2,12 @@
 //! The same offer must survive planning, World projection and a fresh solve.
 #![cfg(feature = "highs")]
 
-use metatorio_runtime::analysis::PlanColumn;
 #[path = "../../../tests/support/order.rs"]
 mod order;
 #[path = "support/planner.rs"]
 mod planner;
+#[path = "support/route.rs"]
+mod route;
 
 use metatorio_core::{Accessible, DualVar, LaunchChoice, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
@@ -149,8 +150,7 @@ fn check(store: &PrototypeStore, project: &ProjectDocument, site: &str, capacity
             let mut active = scope.rows().filter(|r| r.enabled);
             let chosen = active.next().unwrap();
             assert!(active.next().is_none());
-            let json =
-                serde_json::to_value(chosen.local().unwrap().to_activity().unwrap()).unwrap();
+            let json = serde_json::to_value(chosen.content.to_activity().unwrap()).unwrap();
             assert_eq!(json["type"], "item-launch");
             assert_eq!(json["launch"], json!({"silo":site}));
             assert!(json.get("weight_mode").is_none());
@@ -242,7 +242,7 @@ fn exclusions_precede_alias_selection_and_legacy_rows_block_the_whole_mode() {
     let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert_eq!(
         rows.iter()
-            .filter(|m| m.local().unwrap().kind == MechanicKind::ItemLaunch)
+            .filter(|m| m.components().kind == MechanicKind::ItemLaunch)
             .count(),
         3
     );
@@ -278,13 +278,7 @@ fn mode_changes_unbind_only_the_selected_row_and_undo_restores_it() {
             )
         };
         let selected = |rt: &Runtime| {
-            let saved = rt
-                .state()
-                .read_scope(P, scope)
-                .unwrap()
-                .row(0)
-                .local()
-                .unwrap();
+            let saved = rt.state().read_scope(P, scope).unwrap().row(0).content;
             assert_eq!(saved.kind, MechanicKind::ItemLaunch);
             saved.launch.unwrap().clone()
         };
@@ -313,9 +307,9 @@ fn a_rocket_cannot_lift_half_an_item_or_rebind_an_incompatible_pin() {
         let mut rt = installed(&catalog, p.clone(), mode);
         let offers = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         assert!(
-            !offers.iter().any(
-                |m| m.local().unwrap().launch.and_then(LaunchChoice::silo) == Some("too-small")
-            )
+            !offers
+                .iter()
+                .any(|m| m.components().launch.and_then(LaunchChoice::silo) == Some("too-small"))
         );
         assert!(rt.auto_plan(P, F).is_err());
         assert!(rt.auto_plan(P, U).is_err());
@@ -384,10 +378,7 @@ fn each_planet_has_its_own_batch_and_legacy_exclusion() {
                 .unwrap();
             near(m.amount, count);
             let row = rows.rows().find(|r| r.id == m.mechanic).unwrap();
-            assert_eq!(
-                row.local().unwrap().launch.and_then(LaunchChoice::silo),
-                Some(silo)
-            );
+            assert_eq!(row.content.launch.and_then(LaunchChoice::silo), Some(silo));
         }
         let mut local = p.clone();
         local.factories_mut().last().unwrap().targets.remove(0);
@@ -408,7 +399,6 @@ fn each_planet_has_its_own_batch_and_legacy_exclusion() {
 
 #[test]
 fn an_item_field_only_checks_the_launch_role_when_installed() {
-    use metatorio_core::OrbitalCargoMechanic;
     use metatorio_runtime::validate::{MechanicOptions, MechanicPicker};
     let mut data = dump(json!({"too-small":weight(499),"fits":weight(500),"slot":slots(1)}));
     data["item"]["huge"] = json!({"stack_size":1,"weight":600,"rocket_launch_products":[{"name":"science","amount":1}]});
@@ -422,12 +412,11 @@ fn an_item_field_only_checks_the_launch_role_when_installed() {
         .push(ProductionEntry {
             id: MechanicId(13),
             enabled: true,
-            mechanic: PlanColumn::Cargo(OrbitalCargoMechanic {
-                platform: metatorio_core::Location::space(),
-                transport: metatorio_core::Transport::OrbitalDrop,
-                location: Location::planet("nauvis"),
-                item: "payload".into(),
-            }),
+            mechanic: route::shipment(
+                metatorio_core::process::orbital_drop(),
+                Location::planet("nauvis"),
+                "payload".into(),
+            ),
         });
     let mut rt = installed(&catalog, p, PlanMode::Optimized);
     let edit = |scope, id, action| {
@@ -440,7 +429,7 @@ fn an_item_field_only_checks_the_launch_role_when_installed() {
             },
         )
     };
-    // Cargo carries an item role but has no Local MechanicKind.
+    // A route selects an item without installing a launch silo.
     let update = edit(
         U,
         13,
@@ -449,7 +438,7 @@ fn an_item_field_only_checks_the_launch_role_when_installed() {
     assert!(rt.dispatch(update).unwrap().changed);
     let before = rt.state().read_snapshot();
     for (scope, id) in [(F, 11), (U, 12)] {
-        let local = before.scope(P, scope).unwrap().row(0).local().unwrap();
+        let local = before.scope(P, scope).unwrap().row(0).content;
         assert_eq!(
             MechanicPicker::LaunchSilo.options(&catalog, local).unwrap(),
             Some(MechanicOptions::LaunchSilo {

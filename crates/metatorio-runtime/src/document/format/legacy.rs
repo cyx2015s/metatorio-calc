@@ -152,12 +152,14 @@ enum Address {
 pub(super) struct Table {
     original: Option<Address>,
     table: FactoryDocument,
+    pub(super) shipments: usize,
 }
 
 impl From<Factory> for Table {
     fn from(f: Factory) -> Self {
         Self {
             original: Some(Address::Factory(f.id)),
+            shipments: 0,
             table: FactoryDocument {
                 id: f.id,
                 name: f.name,
@@ -188,6 +190,11 @@ impl From<Universe> for Table {
     fn from(u: Universe) -> Self {
         Self {
             original: Some(Address::Universe(u.id)),
+            shipments: u
+                .mechanics
+                .iter()
+                .filter(|r| matches!(r.mechanic, LocatedMechanic::Cargo(_)))
+                .count(),
             table: FactoryDocument {
                 id: u.id,
                 name: u.name,
@@ -215,26 +222,38 @@ impl From<Universe> for Table {
     }
 }
 
-// Only the first key is needed to distinguish an old externally tagged table.
-// Do not buffer all its rows as a Value: serde_ignored and duplicate-key
-// handling must still see the original stream.
-struct First<M> {
-    first: String,
+// Replay the first field used to detect an old table wrapper. Decode
+// production once, with source information for capability checks. Other
+// fields go straight through the ordinary typed factory reader.
+struct Fields<'a, M> {
+    first: Option<String>,
     rest: M,
+    rows: &'a mut Option<super::production::Rows>,
 }
-impl<'de, M: MapAccess<'de>> MapAccess<'de> for First<M> {
+impl<'de, M: MapAccess<'de>> MapAccess<'de> for Fields<'_, M> {
     type Error = M::Error;
     fn next_key_seed<K: de::DeserializeSeed<'de>>(
         &mut self,
         seed: K,
     ) -> Result<Option<K::Value>, M::Error> {
-        if self.first.is_empty() {
-            return self.rest.next_key_seed(seed);
+        loop {
+            let key = match self.first.take() {
+                Some(first) => first,
+                None => match self.rest.next_key::<String>()? {
+                    Some(key) => key,
+                    None => return Ok(None),
+                },
+            };
+            if key != "mechanics" {
+                return seed
+                    .deserialize(de::value::StringDeserializer::new(key))
+                    .map(Some);
+            }
+            if self.rows.is_some() {
+                return Err(de::Error::duplicate_field("mechanics"));
+            }
+            *self.rows = Some(self.rest.next_value()?);
         }
-        seed.deserialize(de::value::StringDeserializer::new(std::mem::take(
-            &mut self.first,
-        )))
-        .map(Some)
     }
     fn next_value_seed<V: de::DeserializeSeed<'de>>(
         &mut self,
@@ -255,6 +274,7 @@ impl<'de> Deserialize<'de> for Table {
                 let Some(first) = map.next_key::<String>()? else {
                     return Ok(Table {
                         original: None,
+                        shipments: 0,
                         table: FactoryDocument::default(),
                     });
                 };
@@ -263,12 +283,24 @@ impl<'de> Deserialize<'de> for Table {
                     "universe" => Table::from(map.next_value::<Universe>()?),
                     "" => return Err(de::Error::custom("工厂字段名不能为空")),
                     _ => {
-                        return FactoryDocument::deserialize(
-                            de::value::MapAccessDeserializer::new(First { first, rest: map }),
-                        )
-                        .map(|table| Table {
+                        let mut rows = None;
+                        let fields = Fields {
+                            first: Some(first),
+                            rest: map,
+                            rows: &mut rows,
+                        };
+                        let mut table = FactoryDocument::deserialize(
+                            de::value::MapAccessDeserializer::new(fields),
+                        )?;
+                        let mut shipments = 0;
+                        if let Some(rows) = rows {
+                            table.mechanics = rows.entries;
+                            shipments = rows.shipments;
+                        }
+                        return Ok(Table {
                             original: None,
                             table,
+                            shipments,
                         });
                     }
                 };
@@ -327,6 +359,7 @@ pub(super) fn collect<E: de::Error>(
     for Table {
         original,
         mut table,
+        ..
     } in tables
     {
         if original.is_none() != unified {

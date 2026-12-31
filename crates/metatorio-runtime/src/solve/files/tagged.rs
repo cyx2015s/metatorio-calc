@@ -159,6 +159,13 @@ impl Node<'_> {
                     "工作点 process 需要工程能力声明 process-keys".into(),
                 ));
             }
+            // Old shipments and their nested item and location are already
+            // checked by their strict, untagged archive records.
+            (Fields(saved), Name("shipment"))
+                if saved.get("activity").is_some() && saved["type"].is_null() =>
+            {
+                Ignore
+            }
             (Fields(saved), Name(key)) => {
                 if let Some(child) = saved.get(key) {
                     Fields(child)
@@ -203,13 +210,24 @@ impl Node<'_> {
     pub(super) fn selected(self) -> Result<Option<Value>, Issue> {
         let result = match self {
             Self::Mechanic(m, Layout::Unified) => {
-                crate::analysis::saved::serialize(m, serde_json::value::Serializer)
+                // The typed reader checks wrapper fields and their permitted
+                // combinations, including the former externally tagged form.
+                // Only the internally tagged activity needs field comparison.
+                Ok(serde_json::json!({"type":null,"location":m.location,"activity":m.activity}))
             }
-            Self::Mechanic(m, Layout::Relative) => serde_json::to_value(m.activity()),
-            Self::Mechanic(PlanColumn::Local { location, activity }, Layout::Placed) => {
-                Ok(serde_json::json!({"type":"local","location":location,"mechanic":activity}))
+            Self::Mechanic(m, Layout::Relative) => serde_json::to_value(&m.activity),
+            Self::Mechanic(m, Layout::Placed) => {
+                let fields = m.components();
+                if let (Some(item), Some(platform)) = (fields.item, fields.peer) {
+                    Ok(
+                        serde_json::json!({"type":null,"location":m.location,"item":item,"platform":platform}),
+                    )
+                } else {
+                    Ok(
+                        serde_json::json!({"type":"local","location":m.location,"mechanic":m.activity}),
+                    )
+                }
             }
-            Self::Mechanic(PlanColumn::Cargo(cargo), Layout::Placed) => serde_json::to_value(cargo),
             _ => return Ok(None),
         };
         result.map(Some).map_err(|e| Issue::Invalid(e.to_string()))

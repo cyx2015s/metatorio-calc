@@ -9,7 +9,7 @@ use metatorio_runtime::{
     settings::{Definition, InspectionRegistry, Setting, SettingField, SettingImpact},
     state::{
         DisplayAnnotation, Entity, RowAnnotation,
-        read::{ReadContent, ReadProject, ReadRow, ReadScope, ReadSnapshot},
+        read::{ReadProject, ReadRow, ReadScope, ReadSnapshot},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -76,24 +76,21 @@ pub fn install(app: &mut App) {
 }
 
 fn summary(row: ReadRow<'_>) -> String {
-    match row.content {
-        ReadContent::Local(m) => {
-            let mut text = format!("{:?}", m.kind);
-            for part in [m.machine, m.recipe, m.item].into_iter().flatten() {
-                text.push_str(&format!(" {} [{}]", part.id, part.quality));
-            }
-            for id in [m.resource, m.fluid, m.tile].into_iter().flatten() {
-                text.push_str(&format!(" {id}"));
-            }
-            text
-        }
-        ReadContent::Cargo(direction, item, platform) => {
-            let label = metatorio_runtime::editor::form(direction.into())
-                .expect("cargo form")
-                .label;
-            format!("{label} {} [{}] · {platform}", item.id, item.quality)
-        }
+    let m = row.content;
+    let mut text = m
+        .process
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("{:?}", m.kind));
+    for part in [m.machine, m.recipe, m.item].into_iter().flatten() {
+        text.push_str(&format!(" {} [{}]", part.id, part.quality));
     }
+    for id in [m.resource, m.fluid, m.tile].into_iter().flatten() {
+        text.push_str(&format!(" {id}"));
+    }
+    if let Some(peer) = m.peer {
+        text.push_str(&format!(" · {peer}"));
+    }
+    text
 }
 
 fn visible<'a>(

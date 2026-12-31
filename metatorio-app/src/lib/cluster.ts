@@ -2,7 +2,7 @@ import type { Localize } from "./display-labels.ts";
 import { dimensionLabel } from "./resource-id.ts";
 import { locationLabel } from "./mechanics/located.ts";
 import { presentFlow } from "./dual-var.ts";
-import { mechanicPlace, machineKind, mechanicPrimary, mechanicUnit } from "./mechanics/presentation.ts";
+import { mechanicPlace, machineKind, mechanicPrimary, mechanicTitle, mechanicUnit } from "./mechanics/presentation.ts";
 import type { ProcessIndex } from "./mechanics/processes.ts";
 import type {
   DualVar, Location, FactoryClusterMember, FactoryClusterZone, MechanicEntry,
@@ -43,8 +43,8 @@ export function clusterRow(
   if (!entry) return { label: name, fullLabel: name };
   const m = entry.mechanic;
   const primary = mechanicPrimary(m, processes);
-  const where = mechanicPlace(m, entry.location ?? ambient, localize);
-  const title = primary.mode ?? (primary.name ? localize(primary.prototypeKind, primary.name) : name);
+  const where = mechanicPlace(m, entry.location ?? ambient, localize, processes);
+  const title = mechanicTitle(primary, localize) || name;
   const label = where ? where + " · " + title : title;
   const quality = primary.quality && primary.quality !== "normal" ? primary.quality : undefined;
   const machine = primary.role !== "machine" && m.machine?.id;
@@ -56,7 +56,7 @@ export function clusterRow(
     iconName: primary.name,
     detailKind: primary.prototypeKind,
     machineLabel: machine ? localize(machineKind(m.type), machine) : undefined,
-    unit: mechanicUnit(m.type),
+    unit: mechanicUnit(m),
   };
 }
 

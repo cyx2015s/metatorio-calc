@@ -90,7 +90,7 @@ fn scripted_beacon_changes_the_machine_shortlist_without_using_a_slot() {
                 let candidates = factory_candidates(&snapshot).unwrap();
                 let matching = candidates
                     .iter()
-                    .filter_map(|m| m.local())
+                    .map(|m| m.components())
                     .filter(|m| m.recipe.is_some_and(|r| r.id == target))
                     .collect::<Vec<_>>();
                 assert_eq!(matching.len(), 1 + slots);
@@ -104,7 +104,7 @@ fn scripted_beacon_changes_the_machine_shortlist_without_using_a_slot() {
                     "expected one machine, got {cost}"
                 );
                 assert!(bench_factory(&rt).rows().any(|row| {
-                    let recipe = row.local().unwrap();
+                    let recipe = row.content;
                     row.enabled
                         && recipe.kind == MechanicKind::Recipe
                         && recipe.recipe.is_some_and(|r| r.id == target)
@@ -272,12 +272,12 @@ fn incomplete_tower_presets_never_turn_into_partial_or_downgraded_candidates() {
             assert!(
                 candidates
                     .iter()
-                    .any(|m| m.local().unwrap().kind == MechanicKind::Recipe)
+                    .any(|m| m.components().kind == MechanicKind::Recipe)
             );
             assert!(
                 candidates
                     .iter()
-                    .filter_map(|m| m.local().unwrap().references().modules)
+                    .filter_map(|m| m.components().references().modules)
                     .all(|cfg| cfg.beacons.is_empty())
             );
             let expected = planned.report.planning_notices;
@@ -359,7 +359,7 @@ fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
                 let recipes = factory_candidates(&snap)
                     .unwrap()
                     .into_iter()
-                    .filter(|m| m.local().unwrap().kind == MechanicKind::Recipe)
+                    .filter(|m| m.components().kind == MechanicKind::Recipe)
                     .count();
                 assert_eq!(recipes, count, "lock={lock}, bypass={bypass}");
                 let reply = rt.auto_plan(p, f).unwrap().into_result();
