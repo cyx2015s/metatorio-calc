@@ -130,6 +130,7 @@ pub(super) fn solve_support<'a, K: crate::flow::FlowKey>(
         problem.solve_support_with_progress(progress)
     } else {
         crate::analysis::solve_candidate_budgets(
+            &routing.stocks,
             problem,
             budgets,
             &routing.exclusive,
@@ -141,7 +142,7 @@ pub(super) fn solve_support<'a, K: crate::flow::FlowKey>(
     if let ProductionSolution::Solved { prim, .. } = &solution {
         routing.fuel.assign(prim, None)?;
     }
-    Ok(super::stocks::publish(solution))
+    Ok(routing.stocks.publish(solution))
 }
 
 impl<K: crate::flow::FlowKey> CandidateModel<'_, K> {

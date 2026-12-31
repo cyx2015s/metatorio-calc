@@ -11,8 +11,8 @@
 //!    - Phase II 从 HiGHS 提取行对偶。普通配方用标量检验数，有回流、动态热级或采矿时用完整展开，
 //!      只把检验数 `< 0` 的组合实例化并通过 `HighsColumnGenMaster::add_flow` 热启动追加。
 
-use crate::flow::{FlowKey, FlowView};
-use crate::solve::stocks::Stock;
+use crate::flow::FlowKey;
+use crate::solve::stocks::{Lookup, Stock, StockBook};
 use std::collections::HashSet;
 use std::time::Instant;
 
@@ -115,10 +115,13 @@ impl<I> From<DriveError> for Failure<I> {
 }
 
 /// Only a failed master needs a diagnostic in the authored vocabulary.
-fn expose_prices<K: FlowKey>(prices: &AIndexMap<Stock, f64>) -> AIndexMap<K, f64> {
+fn expose_prices<K: FlowKey>(
+    stocks: &StockBook,
+    prices: &AIndexMap<Stock, f64>,
+) -> AIndexMap<K, f64> {
     prices
         .iter()
-        .map(|(port, &price)| (port.expose(), price))
+        .map(|(port, &price)| (stocks.expose(port), price))
         .collect()
 }
 
@@ -381,6 +384,7 @@ pub(crate) fn solve_factory_columns(
         .transpose()?;
     let seed_problem = stocks.freeze(seed_problem)?;
     let (side_rows, group_rows) = limits::GroupRows::compile(
+        &stocks,
         budgets,
         &seed_problem,
         |id| {
@@ -428,7 +432,7 @@ pub(crate) fn solve_factory_columns(
                     .material
                     .iter()
                     .filter(|(_, v)| **v != 0.)
-                    .map(|(k, &pi)| (k.flow().clone(), pi))
+                    .map(|(k, &pi)| (stocks.read(k).flow.clone(), pi))
                     .collect(),
                 0,
                 &groups,
@@ -464,7 +468,7 @@ pub(crate) fn solve_factory_columns(
             // Only the failure path needs physical directions. Release the
             // restricted master before replaying its active columns.
             drop(master);
-            let material = expose_prices(&result.material);
+            let material = expose_prices(&stocks, &result.material);
             let mut gaps = failure::Gaps::of(columns(&active_mechanics)?.0, &material)?;
             gaps.exclude_groups(ctx, &groups, std::convert::identity)?;
             return Err(gaps.infeasible(&stats.planning_notices));
@@ -903,6 +907,7 @@ pub(crate) fn plan_universe_selected(
         .transpose()?;
     let seed_problem = stocks.freeze(seed_problem)?;
     let (side_rows, group_rows) = limits::GroupRows::compile(
+        &stocks,
         budgets,
         &seed_problem,
         |var| {
@@ -976,7 +981,7 @@ pub(crate) fn plan_universe_selected(
                     pricing,
                     &effective.settings.orbital_transport_costs,
                 )?;
-                let mut by_loc = transport::Prices::new(&round.material);
+                let mut by_loc = transport::Prices::new(&stocks, &round.material);
                 let mut routes = transport_pool
                     .price_candidates(&by_loc, quote.objective)
                     .map_err(Failure::backend)?;
@@ -1043,7 +1048,7 @@ pub(crate) fn plan_universe_selected(
                         var_id,
                         lp.first_group + g_idx,
                         mechanic.candidate(),
-                        FlowSpec::variable(crate::universe::locate_flow(&lp.location, flow), cost),
+                        FlowSpec::variable(flow, cost),
                     )?;
                     active_entries.push(UniverseMechanicEntry {
                         id: mech_id,
@@ -1113,7 +1118,7 @@ pub(crate) fn plan_universe_selected(
             drop(master);
             temp.mechanics = active_entries;
             let problem = columns(&temp)?.0;
-            let material = expose_prices(&result.material);
+            let material = expose_prices(&stocks, &result.material);
             let mut gaps = failure::Gaps::of(problem, &material)?;
             for site in &loc_pricings {
                 let ctx = lifts.context(store, &site.game);

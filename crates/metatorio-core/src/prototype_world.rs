@@ -1,6 +1,7 @@
 //! A calculation starts on a CoW branch of the imported prototype world.
 //! Real prototypes keep their entities. A declared contract, physical service
 //! or unresolved reference receives an entity in this branch only.
+pub mod dimensions;
 pub(crate) mod value;
 use crate::Accessible;
 use metatorio_data::store::{

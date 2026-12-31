@@ -317,7 +317,7 @@ fn budget_cost<K: Key>(
 ) -> Result<f64, RuntimeError> {
     let mut sum = CompensatedSum::default();
     for (price, evaluator) in budgets {
-        sum.add(-price * evaluator.coefficient(origin, spec)?);
+        sum.add(-price * evaluator.coefficient(&(), origin, spec)?);
     }
     let value = sum.value();
     if !value.is_finite() {
@@ -458,7 +458,7 @@ fn emission_cost<K: Key>(
     }
     // No machine, recipe, or power cost belongs to this assignment.
     for (price, evaluator) in budgets {
-        value.add(-price * evaluator.coefficient(None, &emissions)?);
+        value.add(-price * evaluator.coefficient(&(), None, &emissions)?);
     }
     Ok(value.value())
 }

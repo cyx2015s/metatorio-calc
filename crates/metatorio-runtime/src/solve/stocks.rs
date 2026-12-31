@@ -1,116 +1,124 @@
-//! Physical balances span all sites in one branch of the prototype catalog.
-//! Only observed roles and states acquire an entity. Stock keeps a shared
-//! declaration for reports and metric queries, never for identity.
+//! The physical compiler owns its compact IDs. Both pricing and readout
+//! borrow declarations from that same owner, never a global interner.
 use super::{RuntimeError, check_solve_cancelled};
 use crate::flow::{FlowKey, FlowView};
-use metatorio_core::SiteId;
-use metatorio_core::{AIndexMap, DualVar, FlowId, Location, PrototypeWorld};
+pub(crate) use metatorio_core::dimensions::Stock;
+use metatorio_core::{
+    AIndexMap, DualVar, FlowId, Location, PrototypeWorld,
+    dimensions::{Balances, Domain},
+};
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution, TargetSpec, Trade};
 use metatorio_solver::{IndexKey, Sparse};
-use std::{
-    hash::{Hash, Hasher},
-    sync::Arc,
-};
 
-#[derive(Debug)]
-struct Bound<I, T> {
-    id: I,
-    source: T,
+#[derive(Clone, Copy)]
+pub(crate) struct Port<'a> {
+    pub location: Option<&'a Location>,
+    pub flow: &'a DualVar,
 }
-
-#[derive(Debug, Clone)]
-pub(crate) struct Stock {
-    port: Arc<Bound<FlowId, DualVar>>,
-    site: Option<Arc<Bound<SiteId, Location>>>,
-}
-
-impl Stock {
-    fn id(&self) -> (FlowId, Option<SiteId>) {
-        (self.port.id, self.site.as_ref().map(|s| s.id))
-    }
-    pub(crate) fn expose<K: FlowKey>(&self) -> K {
-        K::from_site(self.location(), self.flow()).expect("same physical scope")
-    }
-}
-impl PartialEq for Stock {
-    fn eq(&self, other: &Self) -> bool {
-        self.id() == other.id()
-    }
-}
-impl Eq for Stock {}
-impl Hash for Stock {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.id().hash(state)
-    }
-}
-impl FlowView for Stock {
-    fn flow(&self) -> &DualVar {
-        &self.port.source
-    }
+impl FlowView for Port<'_> {
     fn location(&self) -> Option<&Location> {
-        self.site.as_ref().map(|s| &s.source)
+        self.location
+    }
+    fn flow(&self) -> &DualVar {
+        self.flow
+    }
+}
+
+/// Native analysis can borrow the original declarations. The compact
+/// matrix and the restricted master both use the expansion's read table.
+pub(crate) trait Lookup<K> {
+    fn read<'a>(&'a self, key: &'a K) -> Port<'a>;
+}
+impl<K: FlowView> Lookup<K> for () {
+    fn read<'a>(&'a self, k: &'a K) -> Port<'a> {
+        Port {
+            location: k.location(),
+            flow: k.flow(),
+        }
     }
 }
 
 #[derive(Debug)]
 pub(crate) struct StockBook {
-    world: PrototypeWorld,
-    ports: AIndexMap<DualVar, Arc<Bound<FlowId, DualVar>>>,
-    sites: AIndexMap<Location, Arc<Bound<SiteId, Location>>>,
+    bindings: Balances,
+    sites: AIndexMap<Location, Domain>,
+    ambient: Domain,
+}
+
+impl Lookup<Stock> for StockBook {
+    fn read<'a>(&'a self, k: &Stock) -> Port<'a> {
+        let balance = self
+            .bindings
+            .get(*k)
+            .expect("stock from another physical model");
+        Port {
+            location: balance.dimension::<Location>(),
+            flow: balance.flow,
+        }
+    }
 }
 
 impl StockBook {
     pub fn new(store: &PrototypeStore) -> Self {
+        let mut bindings = Balances::new(PrototypeWorld::new(store));
+        let ambient = bindings.domain([]).expect("ambient domain");
         Self {
-            world: PrototypeWorld::new(store),
-            ports: Default::default(),
+            bindings,
+            ambient,
             sites: Default::default(),
         }
     }
     pub fn world(&self) -> &PrototypeWorld {
-        &self.world
-    }
-    fn port(&mut self, flow: &DualVar) -> Result<&Arc<Bound<FlowId, DualVar>>, RuntimeError> {
-        if let Some(i) = self.ports.get_index_of(flow) {
-            return Ok(&self.ports[i]);
-        }
-        let id = self.world.bind(flow).map_err(RuntimeError::InvalidValue)?;
-        Ok(self.ports.entry(flow.clone()).or_insert_with_key(|key| {
-            Arc::new(Bound {
-                id,
-                source: key.clone(),
-            })
-        }))
+        self.bindings.world()
     }
     pub fn bind(&mut self, flow: &DualVar) -> Result<FlowId, RuntimeError> {
-        Ok(self.port(flow)?.id)
+        self.bindings.bind(flow).map_err(RuntimeError::InvalidValue)
     }
     pub fn key(&self, id: FlowId) -> &DualVar {
-        self.world.flow(id).expect("local flow")
+        self.world().flow(id).expect("local flow")
     }
 
-    pub fn stock(&mut self, key: &impl FlowKey) -> Result<Stock, RuntimeError> {
-        let port = self.port(key.flow())?.clone();
-        let site = key
-            .location()
-            .map(|loc| {
-                if let Some(site) = self.sites.get(loc) {
-                    return Ok::<_, RuntimeError>(site.clone());
-                }
-                let id = self
-                    .world
-                    .bind_site(loc)
-                    .map_err(RuntimeError::InvalidValue)?;
-                let site = Arc::new(Bound {
-                    id,
-                    source: loc.clone(),
-                });
-                self.sites.insert(loc.clone(), site.clone());
-                Ok(site)
-            })
-            .transpose()?;
-        Ok(Stock { port, site })
+    pub fn expose<K: FlowKey>(&self, k: &Stock) -> K {
+        let port = self.read(k);
+        K::from_site(port.location, port.flow).expect("same physical scope")
+    }
+    fn site(&mut self, site: Option<&Location>) -> Result<Domain, RuntimeError> {
+        let Some(site) = site else {
+            return Ok(self.ambient);
+        };
+        if let Some(&domain) = self.sites.get(site) {
+            return Ok(domain);
+        }
+        let domain = self
+            .bindings
+            .site(site)
+            .map_err(RuntimeError::InvalidValue)?;
+        self.sites.insert(site.clone(), domain);
+        Ok(domain)
+    }
+    pub fn stock(&mut self, key: &impl FlowView) -> Result<Stock, RuntimeError> {
+        let domain = self.site(key.location())?;
+        self.bindings
+            .stock(key.flow(), domain)
+            .map_err(RuntimeError::InvalidValue)
+    }
+
+    pub fn local(
+        &mut self,
+        location: Option<&Location>,
+        row: Sparse<DualVar>,
+    ) -> Result<Sparse<Stock>, RuntimeError> {
+        let domain = self.site(location)?;
+        let mut out = Sparse::with_capacity_and_hasher(row.len(), Default::default());
+        for (flow, amount) in row {
+            let id = self
+                .bindings
+                .stock(&flow, domain)
+                .map_err(RuntimeError::InvalidValue)?;
+            out.insert(id, amount);
+        }
+        Ok(out)
     }
 
     pub fn terms<K: FlowKey>(&mut self, row: Sparse<K>) -> Result<Sparse<Stock>, RuntimeError> {
@@ -176,53 +184,54 @@ impl StockBook {
             solver,
         })
     }
-}
 
-pub(crate) fn publish<K: FlowKey, C: IndexKey>(
-    solution: ProductionSolution<Stock, C>,
-) -> ProductionSolution<K, C> {
-    use ProductionSolution::*;
-    let names = |items: Vec<Stock>| items.into_iter().map(|k| k.expose()).collect();
-    let trades = |items: Vec<Trade<Stock>>| {
-        items
-            .into_iter()
-            .map(|t| Trade {
-                resource: t.resource.expose(),
-                amount: t.amount,
-                cost: t.cost,
-            })
-            .collect()
-    };
-    match solution {
-        Solved {
-            prim,
-            sum,
-            purchases,
-            disposals,
-            open_inputs,
-            cost,
-            report,
-        } => Solved {
-            prim,
-            sum: sum.into_iter().map(|(k, v)| (k.expose(), v)).collect(),
-            purchases: trades(purchases),
-            disposals: trades(disposals),
-            open_inputs: names(open_inputs),
-            cost,
-            report,
-        },
-        NotSolved {
-            reason,
-            no_provider,
-            no_consumer,
-            description,
-        } => NotSolved {
-            reason,
-            description,
-            no_provider: names(no_provider),
-            no_consumer: names(no_consumer),
-        },
+    pub(crate) fn publish<K: FlowKey, C: IndexKey>(
+        &self,
+        solution: ProductionSolution<Stock, C>,
+    ) -> ProductionSolution<K, C> {
+        use ProductionSolution::*;
+        let names = |items: Vec<Stock>| items.into_iter().map(|k| self.expose(&k)).collect();
+        let trades = |items: Vec<Trade<Stock>>| {
+            items
+                .into_iter()
+                .map(|t| Trade {
+                    resource: self.expose(&t.resource),
+                    amount: t.amount,
+                    cost: t.cost,
+                })
+                .collect()
+        };
+        match solution {
+            Solved {
+                prim,
+                sum,
+                purchases,
+                disposals,
+                open_inputs,
+                cost,
+                report,
+            } => Solved {
+                prim,
+                sum: sum.into_iter().map(|(k, v)| (self.expose(&k), v)).collect(),
+                purchases: trades(purchases),
+                disposals: trades(disposals),
+                open_inputs: names(open_inputs),
+                cost,
+                report,
+            },
+            NotSolved {
+                reason,
+                no_provider,
+                no_consumer,
+                description,
+            } => NotSolved {
+                reason,
+                description,
+                no_provider: names(no_provider),
+                no_consumer: names(no_consumer),
+            },
+        }
     }
 }
 
-pub(crate) type Prepared = metatorio_production::PreparedTargets<Stock, super::ExpandedVarId>;
+pub(crate) type Prepared<K> = metatorio_production::PreparedTargets<K, super::ExpandedVarId>;

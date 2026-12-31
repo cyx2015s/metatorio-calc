@@ -11,41 +11,43 @@ use crate::{
 use metatorio_solver::EditSession;
 use std::borrow::Cow;
 
-type FactoryTemplate = Template<FactoryFrame, ()>;
-type UniverseTemplate = Template<UniverseFrame, metatorio_core::Location>;
+type FactoryTemplate = Template<FactoryFrame, (), DualVar>;
+type UniverseTemplate =
+    Template<UniverseFrame, metatorio_core::Location, metatorio_core::LocatedDualVar>;
 type Slot<T> = Mutex<Option<Arc<T>>>;
 pub(super) type FactorySlot = Slot<FactoryTemplate>;
 pub(super) type UniverseSlot = Slot<UniverseTemplate>;
-type FactoryInput<'a> = Input<'a, FactoryFrame, ()>;
-type UniverseInput<'a> = Input<'a, UniverseFrame, metatorio_core::Location>;
+type FactoryInput<'a> = Input<'a, FactoryFrame, (), DualVar>;
+type UniverseInput<'a> =
+    Input<'a, UniverseFrame, metatorio_core::Location, metatorio_core::LocatedDualVar>;
 
 // One immutable template per scope kind and Runtime, never per project
 // or history frame. Do not retain a ProjectSnapshot here: it owns the slots.
 #[derive(Debug)]
-pub(super) struct Template<D, Site> {
+pub(super) struct Template<D, Site, K: crate::flow::FlowKey> {
     store: StoreIdentity,
     game: GameState,
     table: D,
     merged: Option<inputs::MergeOrder>,
     costs: crate::document::OrbitalTransportCosts,
     solver: metatorio_solver::LpSolver,
-    lp: stocks::Prepared,
+    lp: stocks::Prepared<K>,
     origins: Origins<Site>,
 }
 
 #[derive(Clone)]
-enum Input<'a, D: Clone, Site> {
+enum Input<'a, D: Clone, Site, K: crate::flow::FlowKey> {
     Full(Cow<'a, D>),
     Targets {
-        base: Arc<Template<D, Site>>,
+        base: Arc<Template<D, Site, K>>,
         values: Vec<f64>,
     },
 }
 
-impl<D: Clone, Site> Input<'_, D, Site> {
+impl<D: Clone, Site, K: crate::flow::FlowKey> Input<'_, D, Site, K> {
     fn bind(
         inputs: &ProjectSnapshot,
-        slot: &Slot<Template<D, Site>>,
+        slot: &Slot<Template<D, Site, K>>,
         read: impl FnOnce(&D) -> Option<Vec<f64>>,
     ) -> Option<Self> {
         let base = slot.lock().ok()?.clone()?;
@@ -84,14 +86,14 @@ fn restore<F>(
     }
 }
 
-impl<D, Site> Template<D, Site> {
+impl<D, Site, K: crate::flow::FlowKey> Template<D, Site, K> {
     fn install(
         slot: &Slot<Self>,
         inputs: &ProjectSnapshot,
         game: GameState,
         table: D,
         merged: Option<inputs::MergeOrder>,
-        lp: stocks::Prepared,
+        lp: stocks::Prepared<K>,
         origins: Origins<Site>,
     ) {
         let next = Arc::new(Self {
@@ -107,12 +109,12 @@ impl<D, Site> Template<D, Site> {
         let _retired = slot.lock().ok().and_then(|mut guard| guard.replace(next));
     }
 
-    fn resolve<F: crate::flow::FlowKey>(
+    fn resolve(
         &self,
         game: &GameState,
         rhs: &[f64],
         session: &EditSession,
-    ) -> Result<Option<ProductionSolution<F, ExpandedVarId>>, RuntimeError> {
+    ) -> Result<Option<ProductionSolution<K, ExpandedVarId>>, RuntimeError> {
         if self.game != *game {
             return Ok(None);
         }
@@ -120,7 +122,7 @@ impl<D, Site> Template<D, Site> {
         let result = self.lp.resolve(rhs, session);
         // Never convert cancellation into a second solve for diagnostics.
         check_solve_cancelled()?;
-        Ok(result.map(stocks::publish))
+        Ok(result)
     }
 
     fn rhs<'a>(&self, values: &'a [f64]) -> Cow<'a, [f64]> {
@@ -218,7 +220,7 @@ impl FactoryInput<'_> {
             Self::Full(doc) => &**doc,
             Self::Targets { base, values } => {
                 let rhs = base.rhs(values);
-                if let Some(solution) = base.resolve::<DualVar>(&game, &rhs, session)? {
+                if let Some(solution) = base.resolve(&game, &rhs, session)? {
                     return Ok(base.origins.result(
                         solution,
                         base.table.boundary(rhs.iter().copied()),
@@ -392,9 +394,7 @@ impl UniverseInput<'_> {
             Self::Targets { base, values } => {
                 let game = inputs.base_game_state();
                 let rhs = base.rhs(values);
-                if let Some(solution) =
-                    base.resolve::<metatorio_core::LocatedDualVar>(&game, &rhs, session)?
-                {
+                if let Some(solution) = base.resolve(&game, &rhs, session)? {
                     return Ok(inputs.stamp(base.origins.result(
                         solution,
                         base.table.boundary(rhs.iter().copied()),

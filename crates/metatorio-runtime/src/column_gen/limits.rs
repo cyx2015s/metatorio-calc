@@ -8,8 +8,8 @@ use super::{
 };
 use crate::analysis::{Budget, Candidate, Indicator, metrics::Evaluator};
 use crate::document::OrbitalTransportCosts;
-use crate::flow::{FlowKey as Key, FlowView};
-use crate::solve::stocks::{Stock, StockBook};
+use crate::flow::FlowKey as Key;
+use crate::solve::stocks::{Lookup, Stock, StockBook};
 use metatorio_core::{Context, DualVar, Location};
 use metatorio_production::{FlowSpec, column_gen::SideRow};
 use metatorio_solver::study::{metric_penalty, metric_scale};
@@ -137,12 +137,13 @@ impl<'b> GroupRows<'b> {
 
     /// Bind only the family-constant part up front. The same evaluator
     /// supplies the true coefficients for seeds and admitted loadouts.
-    pub fn compile<'a, K: FlowView, V: IndexKey + Copy>(
+    pub fn compile<'a, V: IndexKey + Copy>(
+        stocks: &StockBook,
         budgets: &'b [Budget],
-        seed: &BalanceModel<K, V>,
+        seed: &BalanceModel<Stock, V>,
         origin: impl Fn(&V) -> Result<Option<Candidate<'a>>, String>,
         groups: impl Iterator<Item = (Option<&'a Location>, &'a PricingGroup<'a>)> + Clone,
-    ) -> Result<(Vec<SideRow<K, V>>, Self), String> {
+    ) -> Result<(Vec<SideRow<Stock, V>>, Self), String> {
         if budgets.is_empty() {
             return Ok((vec![], Self::default()));
         }
@@ -168,7 +169,7 @@ impl<'b> GroupRows<'b> {
             metatorio_tasks::check_cancelled()?;
             budget
                 .metric
-                .check_supplies(&seed.sources)
+                .check_supplies(stocks, &seed.sources)
                 .map_err(|e| e.to_string())?;
             // A cost row is one copy of the original objective in
             // native units. The master also includes every paid slack
@@ -192,7 +193,7 @@ impl<'b> GroupRows<'b> {
             let mut activities = Flow::default();
             for (id, spec) in &seed.flows {
                 let amount = evaluator
-                    .coefficient(origin(id)?, spec)
+                    .coefficient(stocks, origin(id)?, spec)
                     .map_err(|e| e.to_string())?;
                 if amount != 0. {
                     activities.insert(*id, amount);
@@ -202,8 +203,8 @@ impl<'b> GroupRows<'b> {
                 .sources
                 .iter()
                 .filter_map(|(key, cost)| {
-                    let c = evaluator.supply(key, *cost);
-                    (c != 0.).then(|| (key.clone(), c))
+                    let c = evaluator.supply(&stocks.read(key), *cost);
+                    (c != 0.).then(|| (*key, c))
                 })
                 .collect();
             let mut smallest = 0f64;
@@ -426,9 +427,10 @@ impl Quote<'_> {
         id: V,
         group: usize,
         origin: Candidate<'_>,
-        spec: FlowSpec<K>,
+        spec: FlowSpec<DualVar>,
     ) -> Result<(), Failure<K>> {
-        let spec = FlowSpec::variable(stocks.terms(spec.coefficients)?, spec.cost);
+        let (_, site) = origin.activity().expect("local pricing group");
+        let spec = FlowSpec::variable(stocks.local(site, spec.coefficients)?, spec.cost);
         let mut side = Cow::Borrowed(
             &self.rows.coefficients[group * self.rows.width..(group + 1) * self.rows.width],
         );
@@ -437,7 +439,7 @@ impl Quote<'_> {
                 side.to_mut()[meter.row] = meter.scale
                     * meter
                         .evaluator
-                        .coefficient(origin, &spec)
+                        .coefficient(stocks, origin, &spec)
                         .map_err(Failure::invalid)?;
             }
             let cost = self.objective.direct(spec.cost);

@@ -57,7 +57,7 @@ impl From<LocatedDualVar> for Resource {
 
 /// Site and physical role needed by measurements. A bound balance keeps
 /// this view of the declared resource but compares only resolved entities.
-pub trait FlowView: std::fmt::Debug + Clone + Eq + std::hash::Hash + Send + Sync + 'static {
+pub trait FlowView {
     fn flow(&self) -> &DualVar;
     fn location(&self) -> Option<&Location>;
     fn resource(&self) -> Resource {
@@ -84,7 +84,9 @@ pub trait FlowView: std::fmt::Debug + Clone + Eq + std::hash::Hash + Send + Sync
 
 /// Authoring names can create another resource at a given site. A frozen
 /// program cannot invent a new key without resolving it in its own catalog.
-pub trait FlowKey: FlowView + Into<Resource> {
+pub trait FlowKey:
+    FlowView + Into<Resource> + std::fmt::Debug + Clone + Eq + std::hash::Hash + Send + Sync + 'static
+{
     /// At the pricing boundary an ungraded heat quote may feed any grade.
     /// Keep that inlet separate from a low-temperature heat output.
     fn purchase_port(&self) -> Cow<'_, Self> {

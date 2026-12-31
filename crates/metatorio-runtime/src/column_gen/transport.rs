@@ -5,6 +5,7 @@
 
 use crate::flow::FlowView;
 use crate::solve::rockets::freight_capacity;
+use crate::solve::stocks::Lookup;
 use crate::universe::cargo::{CargoRoutes, LinkId, Parcel};
 use metatorio_core::DualVar;
 use metatorio_core::dual_var::role as port;
@@ -16,24 +17,27 @@ use metatorio_solver::AIndexMap;
 /// Preserve master trigger order. Local and transport pricing borrow one
 /// partition of the exact same dual vector. Only AFTER pricing routes may
 /// a site take its prices and fold in its own activity meters.
-pub(super) struct Prices<'a, K> {
+pub(super) struct Prices<'a, K, B> {
+    book: &'a B,
     ordered: &'a AIndexMap<K, f64>,
     sites: std::collections::HashMap<&'a Location, AIndexMap<DualVar, f64>>,
 }
-impl<'a, K: FlowView> Prices<'a, K> {
-    pub fn new(ordered: &'a AIndexMap<K, f64>) -> Self {
+impl<'a, K, B: Lookup<K>> Prices<'a, K, B> {
+    pub fn new(book: &'a B, ordered: &'a AIndexMap<K, f64>) -> Self {
         let mut prices = Self {
+            book,
             ordered,
             sites: Default::default(),
         };
         for (k, &v) in ordered {
             if v != 0. {
-                let site = k.location().expect("located master");
+                let k = book.read(k);
+                let site = k.location.expect("located master");
                 prices
                     .sites
                     .entry(site)
                     .or_default()
-                    .insert(k.flow().clone(), v);
+                    .insert(k.flow.clone(), v);
             }
         }
         prices
@@ -123,9 +127,9 @@ impl CargoRoutes {
         Ok(())
     }
 
-    pub(super) fn price_candidates<K: FlowView>(
+    pub(super) fn price_candidates<K>(
         &self,
-        duals: &Prices<'_, K>,
+        duals: &Prices<'_, K, impl Lookup<K>>,
         objective: super::limits::Objective,
     ) -> Result<Vec<(OrbitalCargoMechanic, f64)>, String> {
         if self.is_empty() {
@@ -136,8 +140,9 @@ impl CargoRoutes {
             if price == 0. {
                 continue;
             }
-            let site = key.location().expect("located master");
-            let flow = key.flow();
+            let key = duals.book.read(key);
+            let site = key.location.expect("located master");
+            let flow = key.flow;
             if let Some(item) = flow.item_id() {
                 if let Some(item) = self.parcel(item) {
                     rates
@@ -234,7 +239,7 @@ impl CargoRoutes {
                 if pi == 0. {
                     continue;
                 }
-                self.visit_direction(trigger, pi > 0., |lane, item, route| {
+                self.visit_direction(&duals.book.read(trigger), pi > 0., |lane, item, route| {
                     if let Some(rc) = quote(Some(n), lane, item, route)? {
                         winners.push((self.manifest(lane, route, item), rc));
                     }
@@ -330,7 +335,7 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
     while seen < 4 * count - 1 {
         let batch = pool
             .price_candidates(
-                &Prices::new(&AIndexMap::<LocatedDualVar, f64>::default()),
+                &Prices::new(&(), &AIndexMap::<LocatedDualVar, f64>::default()),
                 objective,
             )
             .unwrap();
@@ -345,7 +350,7 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
     assert!(pool.at(&site).next().is_none());
     assert!(
         pool.price_candidates(
-            &Prices::new(&AIndexMap::<LocatedDualVar, f64>::default()),
+            &Prices::new(&(), &AIndexMap::<LocatedDualVar, f64>::default()),
             objective
         )
         .unwrap()
@@ -437,7 +442,7 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
     for phase_one in [true, false] {
         let winners = pool
             .price_candidates(
-                &Prices::new(&prices),
+                &Prices::new(&(), &prices),
                 super::limits::Objective::uncapped(phase_one),
             )
             .unwrap();
@@ -492,7 +497,7 @@ fn check_sparse_prices(
             let mut objective = super::limits::Objective::uncapped(phase_one);
             objective.factor += shadow;
             let mut quotes = pool
-                .price_candidates(&Prices::new(&duals), objective)
+                .price_candidates(&Prices::new(&(), &duals), objective)
                 .unwrap();
             for (mechanic, flow, cost) in columns {
                 let cost = if phase_one { 0. } else { *cost } + shadow * cost;

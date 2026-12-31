@@ -109,7 +109,7 @@ impl<K: Key> Routing<K> {
         problem: BalanceModel<K, ExpandedVarId>,
         frame: &super::ProductionFrame<I, S, crate::MechanicEntry<M>, K>,
         session: Option<&metatorio_solver::EditSession>,
-        prepared: Option<&mut Option<super::stocks::Prepared>>,
+        prepared: Option<&mut Option<super::stocks::Prepared<K>>>,
     ) -> Result<
         (
             ProductionSolution<K, ExpandedVarId>,
@@ -119,14 +119,23 @@ impl<K: Key> Routing<K> {
     > {
         let problem = self.stocks.freeze(problem)?;
         let (solution, usage) = if frame.budgets.is_empty() && !self.ambiguous() {
-            (
-                problem.solve_and_prepare(session, |_| {}, prepared),
-                Vec::new(),
-            )
+            let mut indexed = None;
+            let answer =
+                problem.solve_and_prepare(session, |_| {}, prepared.as_ref().map(|_| &mut indexed));
+            if let Some(out) = prepared {
+                *out = indexed.map(|lp| lp.relabel(|key| self.stocks.expose(&key)));
+            }
+            (answer, Vec::new())
         } else {
-            crate::analysis::solve_document_budgets(problem, frame, &self.exclusive, session)?
+            crate::analysis::solve_document_budgets(
+                &self.stocks,
+                problem,
+                frame,
+                &self.exclusive,
+                session,
+            )?
         };
-        Ok((super::stocks::publish(solution), usage))
+        Ok((self.stocks.publish(solution), usage))
     }
 
     pub fn decode(

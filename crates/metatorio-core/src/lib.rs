@@ -13,7 +13,7 @@ pub mod beacon;
 pub mod context;
 pub mod dual_var;
 mod prototype_world;
-pub use prototype_world::PrototypeWorld;
+pub use prototype_world::{PrototypeWorld, dimensions};
 pub mod energy;
 pub mod expand;
 pub mod id;

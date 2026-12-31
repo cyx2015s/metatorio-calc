@@ -17,6 +17,7 @@ use super::{BudgetUsage, Candidate, Measure, PlanEntry, RuntimeError, analysis_e
 use crate::{ExpandedVarId, MechanicEntry, MechanicId, solve::ProductionFrame};
 
 use crate::flow::{FlowView as Key, Resource};
+use crate::solve::stocks::Lookup;
 
 const WATTS_PER_MW: f64 = 1e6;
 
@@ -188,14 +189,15 @@ impl Indicator {
                 ))
             }))
     }
-    pub(crate) fn check_supplies<K: Key>(
+    pub(crate) fn check_supplies<K: IndexKey>(
         &self,
+        book: &impl Lookup<K>,
         available: &metatorio_solver::Sparse<K>,
     ) -> Result<(), RuntimeError> {
         let kind = self;
         use Indicator::*;
         if let Supply(r) = kind
-            && !available.keys().any(|i| i.matches_supply(r))
+            && !available.keys().any(|i| book.read(i).matches_supply(r))
         {
             return Err(RuntimeError::InvalidValue(
                 "所选流没有外部供给列，请检查地点和外部输入".into(),
@@ -208,7 +210,10 @@ impl Indicator {
                     let sources = keys.get_or_insert_with(|| {
                         available
                             .keys()
-                            .map(Key::supply_key)
+                            .map(|k| {
+                                let p = book.read(k);
+                                (p.location, p.flow.supply_key().1)
+                            })
                             .collect::<HashSet<_>>()
                     });
                     if !sources.contains(&(term.location.as_ref(), flow)) {
@@ -376,8 +381,9 @@ impl<'a> Evaluator<'a> {
         Self { kind, weights }
     }
 
-    pub(crate) fn coefficient<'o, K: Key>(
+    pub(crate) fn coefficient<'o, K: IndexKey>(
         &self,
+        book: &impl Lookup<K>,
         origin: impl Into<Option<Candidate<'o>>>,
         spec: &metatorio_production::FlowSpec<K>,
     ) -> Result<f64, RuntimeError> {
@@ -390,9 +396,10 @@ impl<'a> Evaluator<'a> {
                     .into()
                     .and_then(Candidate::activity)
                     .map(|(m, loc)| (m.references(), loc)),
-                spec.coefficients
-                    .iter()
-                    .map(|(k, &v)| (k.location(), k.flow(), v)),
+                spec.coefficients.iter().map(|(k, &v)| {
+                    let p = book.read(k);
+                    (p.location, p.flow, v)
+                }),
             ),
         }
     }
@@ -543,15 +550,15 @@ pub(super) use metatorio_production::analysis::LimitRows as BudgetRows;
 type BudgetSolution<K> = (ProductionSolution<K, ExpandedVarId>, Vec<BudgetUsage>);
 
 impl Columns<'_> {
-    pub fn metric<K: Key>(
+    pub fn metric<K: Key + IndexKey>(
         &self,
         model: &Model<K, ExpandedVarId>,
         kind: &Indicator,
     ) -> Result<Metric, RuntimeError> {
-        project_metric(model, kind, |id| self.resolve(id), |id| Some(id))
+        project_metric(&(), model, kind, |id| self.resolve(id), |id| Some(id))
     }
 
-    pub fn constrain<K: Key>(
+    pub fn constrain<K: Key + IndexKey>(
         &self,
         model: &mut Model<K, ExpandedVarId>,
         budgets: &[Budget],
@@ -559,17 +566,18 @@ impl Columns<'_> {
         self.constrain_projected(model, budgets, |id| Some(id))
     }
 
-    pub(super) fn constrain_projected<K: Key, C: IndexKey>(
+    pub(super) fn constrain_projected<K: Key + IndexKey, C: IndexKey>(
         &self,
         model: &mut Model<K, C>,
         budgets: &[Budget],
         native: impl Fn(&C) -> Option<&ExpandedVarId>,
     ) -> Result<Vec<BudgetRows>, RuntimeError> {
-        apply_limits(model, budgets, |id| self.resolve(id), native)
+        apply_limits(&(), model, budgets, |id| self.resolve(id), native)
     }
 }
 
-fn project_metric<'a, K: Key, C: IndexKey>(
+fn project_metric<'a, K: IndexKey, C: IndexKey>(
+    book: &impl Lookup<K>,
     model: &Model<K, C>,
     kind: &Indicator,
     origin: impl Fn(MechanicId) -> Result<Candidate<'a>, RuntimeError>,
@@ -578,7 +586,7 @@ fn project_metric<'a, K: Key, C: IndexKey>(
     if *kind == Indicator::Cost {
         return Ok(model.cost());
     }
-    kind.check_supplies(&model.data().sources)?;
+    kind.check_supplies(book, &model.data().sources)?;
     let evaluator = Evaluator::new(kind);
     let mut count = 0usize;
     model.try_metric(
@@ -597,13 +605,19 @@ fn project_metric<'a, K: Key, C: IndexKey>(
                         // the burner and the item converter. Only their
                         // allocated emissions belong to this metric.
                         if matches!(kind, Indicator::Pollution(_) | Indicator::Linear(_))
-                            && spec.coefficients.keys().any(|k| k.flow().internal())
+                            && spec
+                                .coefficients
+                                .keys()
+                                .any(|k| book.read(k).flow.internal())
                         {
                             let emissions = spec
                                 .coefficients
                                 .iter()
-                                .filter(|(k, _)| k.flow().is::<port::Pollution>())
-                                .map(|(k, &v)| (k.location(), k.flow(), v));
+                                .filter(|(k, _)| book.read(k).flow.is::<port::Pollution>())
+                                .map(|(k, &v)| {
+                                    let p = book.read(k);
+                                    (p.location, p.flow, v)
+                                });
                             return evaluator.measured_rate(None, emissions);
                         }
                         return Ok(0.);
@@ -611,14 +625,15 @@ fn project_metric<'a, K: Key, C: IndexKey>(
                 },
                 None => None,
             };
-            evaluator.coefficient(origin, spec)
+            evaluator.coefficient(book, origin, spec)
         },
-        |k, c| Ok(evaluator.supply(k, c)),
+        |k, c| Ok(evaluator.supply(&book.read(k), c)),
         |e| RuntimeError::InvalidValue(e.to_string()),
     )
 }
 
-fn apply_limits<'a, K: Key, C: IndexKey>(
+fn apply_limits<'a, K: IndexKey, C: IndexKey>(
+    book: &impl Lookup<K>,
     model: &mut Model<K, C>,
     budgets: &[Budget],
     origin: impl Fn(MechanicId) -> Result<Candidate<'a>, RuntimeError>,
@@ -634,7 +649,7 @@ fn apply_limits<'a, K: Key, C: IndexKey>(
             }
         } else {
             Limit::Linear {
-                metric: project_metric(model, &b.metric, &origin, &native)
+                metric: project_metric(book, model, &b.metric, &origin, &native)
                     .map_err(|e| RuntimeError::InvalidValue(format!("预算 {}：{e}", i + 1)))?,
                 min: b.min,
                 max: b.max,
@@ -650,7 +665,8 @@ enum Readout<'a> {
     Candidates,
 }
 
-fn solve<'a, K: Key>(
+fn solve<'a, K: IndexKey>(
+    book: &impl Lookup<K>,
     problem: BalanceModel<K, ExpandedVarId>,
     budgets: &[Budget],
     pairs: &[[ExpandedVarId; 2]],
@@ -659,7 +675,7 @@ fn solve<'a, K: Key>(
     mut progress: impl FnMut(ProblemSize),
 ) -> Result<BudgetSolution<K>, RuntimeError> {
     let mut model = Model::new(problem).map_err(analysis_error)?;
-    let metrics = apply_limits(&mut model, budgets, origin, |id| Some(id))?;
+    let metrics = apply_limits(book, &mut model, budgets, origin, |id| Some(id))?;
     progress(model.size());
     let session = match readout {
         Readout::Document(session) => session,
@@ -693,7 +709,8 @@ fn solve<'a, K: Key>(
     }
 }
 
-pub(crate) fn solve_document_budgets<'a, I, S, M: 'a, K: Key, F>(
+pub(crate) fn solve_document_budgets<'a, I, S, M: 'a, K: IndexKey, F>(
+    book: &impl Lookup<K>,
     problem: BalanceModel<K, ExpandedVarId>,
     frame: &'a ProductionFrame<I, S, MechanicEntry<M>, F>,
     pairs: &[[ExpandedVarId; 2]],
@@ -704,6 +721,7 @@ where
 {
     let columns = Columns::of(frame);
     solve(
+        book,
         problem,
         &frame.budgets,
         pairs,
@@ -715,7 +733,8 @@ where
 
 /// Dense catalogue IDs are resolved by the same checked accessor used
 /// for materialization. No second index of every candidate is needed.
-pub(crate) fn solve_candidate_budgets<'a, K: Key>(
+pub(crate) fn solve_candidate_budgets<'a, K: IndexKey>(
+    book: &impl Lookup<K>,
     problem: BalanceModel<K, ExpandedVarId>,
     budgets: &[Budget],
     pairs: &[[ExpandedVarId; 2]],
@@ -723,6 +742,7 @@ pub(crate) fn solve_candidate_budgets<'a, K: Key>(
     progress: impl FnMut(ProblemSize),
 ) -> Result<ProductionSolution<K, ExpandedVarId>, RuntimeError> {
     solve(
+        book,
         problem,
         budgets,
         pairs,

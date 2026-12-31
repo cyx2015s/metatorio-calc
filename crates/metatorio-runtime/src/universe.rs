@@ -322,7 +322,7 @@ pub(crate) fn solve_universe_probe(
 pub(crate) struct PreparedUniverse {
     pub direct: usize,
     pub origins: Origins<Location>,
-    pub lp: crate::solve::stocks::Prepared,
+    pub lp: crate::solve::stocks::Prepared<LocatedDualVar>,
 }
 
 /// Only a fixed, manual solve may publish a reusable numeric template.
