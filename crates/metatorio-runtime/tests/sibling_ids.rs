@@ -2,7 +2,7 @@
 use metatorio_runtime::{analysis::AnalysisScope, *};
 use serde_json::json;
 
-fn input() -> AppDocument {
+fn projects() -> serde_json::Value {
     let table = |located: bool| {
         let flow = |id| {
             if located {
@@ -31,12 +31,24 @@ fn input() -> AppDocument {
             "mechanics":[{"id":0},{"id":0,"enabled":false}]
         })
     };
-    serde_json::from_value(json!({"projects":[
+    json!([
         {"id":0, "factories":[table(false),{"id":0}], "universes":[table(true),{"id":0}]},
         {"id":0, "factories":[{"id":0,"mechanics":[{"id":0}]}]},
         {"id":1,"factories":[{"id":2,"mechanics":[{"id":3}]}]}
-    ]}))
-    .unwrap()
+    ])
+}
+
+fn input() -> AppDocument {
+    AppDocument::from_projects(serde_json::from_value(projects()).unwrap())
+}
+
+fn reopen(document: &AppDocument) -> AppDocument {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repaired.metatorio");
+    write_document_file(document, &path).unwrap();
+    let copy = ProjectImport::read(&path).unwrap().into_document().unwrap();
+    assert_eq!(&copy, document);
+    copy
 }
 
 #[test]
@@ -92,7 +104,7 @@ fn direct_rows_are_addressable_within_their_own_parent_and_type() {
         }
     }
     let saved = state.read_snapshot().export_document();
-    let clean = RuntimeState::new(saved.clone()).unwrap();
+    let clean = RuntimeState::new(reopen(&saved)).unwrap();
     assert_eq!(clean.read_snapshot().export_document(), saved);
     assert!(
         clean
@@ -118,8 +130,26 @@ fn only_a_collision_in_the_source_requires_a_save_as_notice() {
     assert_ne!(s.read_project(p).unwrap().entity(), old);
     assert_eq!(s.read_snapshot().export_document(), repaired);
     assert_eq!(s.import_notices(p)[0].code, "remapped-duplicate-id");
-    s.import_projects(repaired).unwrap();
+    s.import_projects(reopen(&repaired)).unwrap();
     let other = s.project_rows().nth(1).unwrap().id();
     assert_ne!(p, other);
     assert!(s.import_notices(other).is_empty());
+}
+
+#[test]
+fn a_headerless_file_still_protects_projects_without_a_collision() {
+    let old = json!({"projects": projects()});
+    let file = ProjectImport::parse(&old.to_string()).unwrap();
+    let state = RuntimeState::new(file.into_document().unwrap()).unwrap();
+    let codes = |id| {
+        state
+            .import_notices(id)
+            .iter()
+            .map(|n| n.code.as_str())
+            .collect::<Vec<_>>()
+    };
+    let repaired = codes(ProjectId(0));
+    assert!(repaired.contains(&"remapped-duplicate-id"));
+    assert!(repaired.contains(&"format-upgrade"));
+    assert_eq!(codes(ProjectId(1)), ["format-upgrade"]);
 }
