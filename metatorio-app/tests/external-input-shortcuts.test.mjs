@@ -34,7 +34,7 @@ test('free energy submits one atomic price update until the published sources ar
   }
 });
 
-test('unrestricted heat is one external source, heat grades and ordered fuel categories stay distinct', async () => {
+test('prices use heat grades, fuel category sets and burnt slots', async () => {
   const hot = {id: 5, flow: {HeatAt: {temperature: 500}}, penalty: 7};
   const h = harness([{id: 3, flow: 'Electricity', penalty: 0}, hot]);
   assert.equal(h.commands.hasFreeEnergy(), false);
@@ -43,7 +43,8 @@ test('unrestricted heat is one external source, heat grades and ordered fuel cat
   assert.equal(h.commands.hasFreeEnergy(), true);
   assert.deepEqual(h.calls, []);
   const fuel = (category, has_burnt_result = true) => sourceKey({ItemFuel: {category, has_burnt_result}});
-  assert.notEqual(fuel(['a', 'b']), fuel(['b', 'a']));
+  assert.equal(fuel(['a', 'b']), fuel(['b', 'a', 'b']));
+  assert.notEqual(fuel(['a']), fuel(['b', 'a']));
   assert.notEqual(fuel(['a', 'b']), fuel(['a', 'b'], false));
 });
 

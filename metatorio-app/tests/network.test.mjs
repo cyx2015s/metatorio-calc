@@ -42,7 +42,7 @@ test('exact flow nodes preserve grade, temperature, prototype kind and resource 
   assert.equal(graph.nodes.filter(n => n.kind === 'flow').length, flows.length);
   assert.deepEqual(graph.nodes.filter(n => n.target).map(n => n.flow), [target]);
   assert.equal(new Set(flows.map(exactFlowKey)).size, flows.length);
-  assert.notEqual(exactFlowKey({ItemFuel: {category: ['a', 'b']}}), exactFlowKey({ItemFuel: {category: ['b', 'a']}}));
+  assert.equal(exactFlowKey({ItemFuel: {category: ['a', 'b']}}), exactFlowKey({ItemFuel: {category: ['b', 'a']}}));
   assert.equal(exactFlowKey({ItemFuel: {category: ['a', 'b']}}),
     exactFlowKey({ItemFuel: {has_burnt_result: false, category: ['a', 'b']}}));
 });

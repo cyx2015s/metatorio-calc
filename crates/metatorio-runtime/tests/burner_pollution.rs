@@ -369,13 +369,13 @@ fn no_internal_balances_escape_full_or_windowed_prices_and_emission_costs_arrive
 
 fn demand() -> DualVar {
     DualVar::ItemFuel {
-        category: vec!["chemical".into(), "biomass".into()],
+        category: ["chemical", "biomass"].into(),
         has_burnt_result: true,
     }
 }
 fn supply() -> DualVar {
     DualVar::ItemFuelSupply {
-        category: vec!["biomass".into()],
+        category: ["biomass"].into(),
         has_burnt_result: false,
     }
 }
@@ -388,7 +388,8 @@ fn signed_caps_count_gross_demand_only_on_the_equipment_and_keep_a_real_receipt(
     data.as_object_mut().unwrap().remove("fuel-category");
     data["item"]["wood"]["fuel_categories"] = json!(["timber", "biomass"]);
     let wood = DualVar::ItemFuelSupply {
-        category: vec!["timber".into(), "biomass".into()],
+        // Meter the same fuel across a differently ordered prototype list.
+        category: ["biomass", "timber"].into(),
         has_burnt_result: false,
     };
     let mut f = anonymous(2, 1., true);

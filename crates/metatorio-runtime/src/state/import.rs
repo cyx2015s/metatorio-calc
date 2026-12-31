@@ -67,7 +67,7 @@ impl Merges {
         self.collapse(rows, |r| r.flow.purchase_port(), |r|r.penalty, |r,v| r.penalty=v, |first,other,effective| {
             let kept=first.id.0;
             let dropped=other.id.0;
-            format!("{label} 的外供 #{kept} 与 #{dropped} 重复（{}、{}），已合并到 #{kept}，保留旧工程实际生效的价格 {effective}。", first.penalty, other.penalty)
+            format!("{label} 的外供 #{kept} 与 #{dropped} 重复（{}、{}），已合并到 #{kept}，按文件顺序保留最后的价格 {effective}。", first.penalty, other.penalty)
         });
     }
 
@@ -77,7 +77,7 @@ impl Merges {
             self.collapse(&mut expression.terms, |r|Cow::Borrowed(&r.flow), |r|r.coefficient, |r,v| r.coefficient=v, |first,other,effective| {
                 let kept=first.id.0;
                 let dropped=other.id.0;
-                format!("{label} 的目标表达式 #{id} 中，项 #{kept} 与 #{dropped} 的资源重复（系数 {}、{}），已合并到 #{kept}，保留旧工程实际生效的系数 {effective}。", first.coefficient,other.coefficient)
+                format!("{label} 的目标表达式 #{id} 中，项 #{kept} 与 #{dropped} 的资源重复（系数 {}、{}），已合并到 #{kept}，按文件顺序保留最后的系数 {effective}。", first.coefficient,other.coefficient)
             });
         }
     }
@@ -131,9 +131,14 @@ pub(super) fn normalize_flows(
         .then(|| Diagnostic::new("inactive-zero-term", format!(
             "项目「{}」含零系数目标项。旧版可能为这些资源取消平衡约束。现已保留零项并停止其数学作用。如需免费供应，请显式添加零价外供。请检查结果并另存。", project.name
         )));
+    let fuel = (origin.ordered_fuels && project.uses_fuel_ports()).then(|| Diagnostic::new(
+        "fuel-category-sets",
+        format!("项目「{}」含物品燃料端口。类别次序和重复项不再区分资源，同一地点、方向和燃尽条件的等价类别集合共用一个余额。外供、目标或预算可能改变，请检查后另存。", project.name)
+    ));
     let mut notices: Vec<_> = prices
         .report(&project.name, "merged-external-price", "外供")
         .chain(terms.report(&project.name, "merged-expression-flow", "目标表达式项"))
+        .chain(fuel)
         .chain(inactive)
         .chain(
             origin

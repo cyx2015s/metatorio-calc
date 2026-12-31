@@ -12,10 +12,12 @@ export function flowObjectKey(flow: DualVar): string {
   if (kind === 'Item' || kind === 'Entity') return JSON.stringify([kind, (value as {id: string}).id]);
   if (kind === 'Fluid' || kind === 'Pollution' || kind === 'Custom') return JSON.stringify([kind, (value as {name: string}).name]);
   if (kind === 'VirtualScience') return JSON.stringify([kind, value]);
-  // DualVar 的类别向量参与流身份。类别相交只决定供需之间能否转换。
+  // Compare sets even for a draft that the Rust reader has not normalized yet.
   if (kind === 'ItemFuel' || kind === 'ItemFuelSupply') {
     const fuel = value as {category: string[]; has_burnt_result?: boolean};
-    return JSON.stringify([kind, fuel.category, !!fuel.has_burnt_result]);
+    const ids = fuel.category;
+    const categories = ids.every((id, i) => i === 0 || ids[i-1] < id) ? ids : [...new Set(ids)].sort();
+    return JSON.stringify([kind, categories, !!fuel.has_burnt_result]);
   }
   return JSON.stringify(flow);
 }

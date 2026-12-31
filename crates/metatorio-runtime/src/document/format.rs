@@ -18,10 +18,14 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FileOrigin {
     released: Option<u8>,
+    pub(crate) ordered_fuels: bool,
 }
 
 impl FileOrigin {
-    pub(crate) const LEGACY: Self = Self { released: Some(2) };
+    pub(crate) const LEGACY: Self = Self {
+        released: Some(2),
+        ordered_fuels: true,
+    };
     pub(crate) fn first(self) -> bool {
         self.released == Some(1)
     }
@@ -185,8 +189,9 @@ impl ProjectDocument {
 
     // Include *saved* terms, even if a zero coefficient keeps them out
     // of the current LP. A device alone persists only its ProcessKey.
-    fn uses_resources(&self) -> bool {
+    fn any_saved_flow(&self, matches: fn(&DualVar) -> bool) -> bool {
         fn table<F: FlowKey>(
+            matches: fn(&DualVar) -> bool,
             targets: &[FlowTarget<F>],
             inputs: &[ExternalInput<F>],
             expressions: &[TargetExpression<F>],
@@ -201,33 +206,46 @@ impl ProjectDocument {
                         .iter()
                         .flat_map(|row| row.terms.iter().map(|term| &term.flow)),
                 )
-                .any(|key| matches!(key.flow(), DualVar::Resource(_)))
+                .any(|key| matches(key.flow()))
                 || budgets.iter().any(|budget| match &budget.metric {
-                    Indicator::Supply(r) => matches!(r.flow, DualVar::Resource(_)),
-                    Indicator::Linear(d) => d.terms.iter().any(|t| {
-                        matches!(
-                            &t.measure,
-                            Measure::Supply(DualVar::Resource(_))
-                                | Measure::NetInput(DualVar::Resource(_))
-                                | Measure::NetOutput(DualVar::Resource(_))
-                        )
+                    Indicator::Supply(r) => matches(&r.flow),
+                    Indicator::Linear(d) => d.terms.iter().any(|t| match &t.measure {
+                        Measure::Supply(flow)
+                        | Measure::NetInput(flow)
+                        | Measure::NetOutput(flow) => matches(flow),
+                        _ => false,
                     }),
                     _ => false,
                 })
         }
         self.scopes.iter().any(|scope| match scope {
             StoredScope::Factory(f) => table(
+                matches,
                 &f.targets,
                 &f.external_inputs,
                 &f.target_expressions,
                 &f.budgets,
             ),
             StoredScope::Universe(u) => table(
+                matches,
                 &u.targets,
                 &u.external_inputs,
                 &u.target_expressions,
                 &u.budgets,
             ),
+        })
+    }
+
+    fn uses_resources(&self) -> bool {
+        self.any_saved_flow(|flow| matches!(flow, DualVar::Resource(_)))
+    }
+
+    pub(crate) fn uses_fuel_ports(&self) -> bool {
+        self.any_saved_flow(|flow| {
+            matches!(
+                flow,
+                DualVar::ItemFuel { .. } | DualVar::ItemFuelSupply { .. }
+            )
         })
     }
 
@@ -249,7 +267,9 @@ impl ProjectDocument {
     }
 }
 
-fn features(projects: &[ProjectDocument], ordered: bool) -> FileFeatures {
+const FUEL_SETS: &str = "fuel-category-sets";
+
+fn features(projects: &[ProjectDocument], ordered: bool, origin: FileOrigin) -> FileFeatures {
     let mut launch = false;
     let mut process = false;
     for row in projects.iter().flat_map(local_rows) {
@@ -292,6 +312,10 @@ fn features(projects: &[ProjectDocument], ordered: bool) -> FileFeatures {
             projects.iter().any(|p| p.rate_scopes().next().is_some()),
         )
         .uses("ordered-scopes", ordered)
+        .uses(
+            FUEL_SETS,
+            !origin.ordered_fuels && projects.iter().any(ProjectDocument::uses_fuel_ports),
+        )
 }
 
 impl<'de> Deserialize<'de> for AppDocument {
@@ -327,13 +351,24 @@ impl<'de> Deserialize<'de> for AppDocument {
                         "本地设置 overrides、扩展记录、资源契约、工作点限制或计量需要工程能力声明",
                     ));
                 }
-                FileOrigin { released: Some(n) }
+                FileOrigin {
+                    released: Some(n),
+                    ..FileOrigin::LEGACY
+                }
             }
             Header::Declared(header) => {
-                features(&projects, ordered)
+                // Earlier writers gave each permutation its own balance. A
+                // missing declaration is an import with a protected source,
+                // never permission to overwrite under the new semantics.
+                let origin = FileOrigin {
+                    ordered_fuels: !header.requires.iter().any(|id| id == FUEL_SETS)
+                        && projects.iter().any(ProjectDocument::uses_fuel_ports),
+                    ..FileOrigin::default()
+                };
+                features(&projects, ordered, origin)
                     .check(&header)
                     .map_err(de::Error::custom)?;
-                FileOrigin::default()
+                origin
             }
         };
         Ok(Self { projects, origin })
@@ -358,7 +393,12 @@ impl Serialize for AppDocument {
             return migrated.serialize(serializer);
         }
         File {
-            schema_version: features(&self.projects, !self.projects.is_empty()).contract(),
+            schema_version: features(
+                &self.projects,
+                !self.projects.is_empty(),
+                FileOrigin::default(),
+            )
+            .contract(),
             projects: &self.projects,
         }
         .serialize(serializer)

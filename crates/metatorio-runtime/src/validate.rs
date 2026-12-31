@@ -1717,7 +1717,7 @@ mod tests {
                 name: "pollution".to_string(),
             },
             DualVar::ItemFuel {
-                category: vec!["chemical".to_string()],
+                category: ["chemical"].into(),
                 has_burnt_result: false,
             },
         ] {

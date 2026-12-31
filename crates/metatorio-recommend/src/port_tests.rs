@@ -127,12 +127,11 @@ fn fuel_supply_identity_is_not_burner_compatibility() {
             .find_map(|(k, v)| (v > 0. && matches!(k, DualVar::ItemFuelSupply { .. })).then_some(k))
     };
     let demand = |id: &str, slot| DualVar::ItemFuel {
-        category: vec![id.into()],
+        category: [id].into(),
         has_burnt_result: slot,
     };
     for (wanted, expected) in [
-        (supply("ab").unwrap(), vec!["ab"]),
-        (supply("ba").unwrap(), vec!["ba"]),
+        (supply("ab").unwrap(), vec!["ab", "ba"]),
         (supply("a").unwrap(), vec!["a"]),
         (supply("spent").unwrap(), vec!["spent"]),
         (demand("a", false), vec!["a", "ab", "ba"]),
@@ -512,7 +511,7 @@ fn a_host_can_select_only_stocked_fuels_without_replacing_the_catalog() {
     }}))
     .unwrap();
     let flow = DualVar::ItemFuel {
-        category: vec!["chemical".into()],
+        category: ["chemical"].into(),
         has_burnt_result: false,
     };
     games

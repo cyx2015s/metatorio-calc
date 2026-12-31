@@ -920,7 +920,7 @@ impl PrototypeCatalog {
             if minimum.is_none() && maximum.is_none() {
                 return;
             }
-            for (name, fluid) in self.matching_fluids(box_.filter.as_deref()) {
+            for (name, fluid) in self.matching_fluids(box_.filter()) {
                 let [lo, hi] = fluid.input_bounds(minimum, maximum);
                 if lo <= hi {
                     if minimum.is_some() {
@@ -1008,11 +1008,11 @@ impl PrototypeCatalog {
                     b.maximum_input_temperature,
                 );
                 if let Some(t) = b.target_temperature {
-                    if let Some(filter) = b.output_fluid_box.filter.as_deref() {
+                    if let Some(filter) = b.output_fluid_box.filter() {
                         // Keep the declared point for partial, older dumps.
                         add(&mut out, filter, t);
                     } else if b.mode() == crate::types::BoilerMode::OutputToSeparatePipe {
-                        for (name, fluid) in self.matching_fluids(b.fluid_box.filter.as_deref()) {
+                        for (name, fluid) in self.matching_fluids(b.fluid_box.filter()) {
                             if let Some(t) = b.separate_target(fluid) {
                                 add(&mut out, name, t);
                             }
@@ -1027,7 +1027,7 @@ impl PrototypeCatalog {
                     g.minimum_input_temperature,
                     g.maximum_input_temperature,
                 );
-                if let Some(filter) = &g.fluid_box.filter {
+                if let Some(filter) = g.fluid_box.filter() {
                     add(&mut out, filter, g.maximum_temperature);
                 } else if !g.burns_fluid && g.max_power_output.is_some() {
                     for (name, f) in self.matching_fluids(None) {
@@ -1040,7 +1040,7 @@ impl PrototypeCatalog {
                 }
                 if g.output_fluid_box.is_some() {
                     self.visit_spent_temperatures(
-                        g.fluid_box.filter.as_deref(),
+                        g.fluid_box.filter(),
                         |input| g.effective_spent_fluid(input),
                         |name, temp| add(&mut out, name, temp),
                     );
@@ -1095,7 +1095,7 @@ impl PrototypeCatalog {
                             );
                             if source.output_fluid_box.is_some() {
                                 self.visit_spent_temperatures(
-                                    source.fluid_box.filter.as_deref(),
+                                    source.fluid_box.filter(),
                                     |input| source.effective_spent_fluid(input),
                                     |name, temp| add(&mut out, name, temp),
                                 );
@@ -1319,27 +1319,31 @@ mod tests {
 
     #[test]
     fn dynamic_boiler_outlets_and_open_machine_windows_use_the_physical_fluid() {
-        let store=PrototypeStore::load(&serde_json::json!({
-            "fluid":{
-                "oil":{"default_temperature":15,"max_temperature":500},
-                "water":{"default_temperature":15,"max_temperature":100}
-            },
-            "boiler":{
-                "fixed":{"mode":"output-to-separate-pipe","target_temperature":190,"fluid_box":{"filter":"oil"}},
-                "open":{"mode":"output-to-separate-pipe","target_temperature":250,"fluid_box":{}}
-            },
-            "generator":{"open":{"fluid_box":{},"minimum_input_temperature":20.75,
-                "maximum_input_temperature":150.5,"maximum_temperature":120,"max_power_output":"1MW"}}
-        })).unwrap();
-        assert_eq!(
-            store.temperatures("oil").unwrap(),
-            [15., 20.75, 120., 150.5, 190., 250., 500.]
-                .map(|t| crate::Temperature::new(t).unwrap())
-        );
-        assert_eq!(
-            store.temperatures("water").unwrap(),
-            [15., 20.75, 100.].map(|t| crate::Temperature::new(t).unwrap())
-        );
+        for open in [serde_json::json!({}), serde_json::json!({"filter":""})] {
+            let store = PrototypeStore::load(&serde_json::json!({
+                "fluid":{
+                    "oil":{"default_temperature":15,"max_temperature":500},
+                    "water":{"default_temperature":15,"max_temperature":100}
+                },
+                "boiler":{
+                    "fixed":{"mode":"output-to-separate-pipe","target_temperature":190,
+                        "fluid_box":{"filter":"oil"}},
+                    "open":{"mode":"output-to-separate-pipe","target_temperature":250,
+                        "fluid_box":open,"output_fluid_box":open}
+                },
+                "generator":{"open":{"fluid_box":open,"minimum_input_temperature":20.75,
+                    "maximum_input_temperature":150.5,"maximum_temperature":120,"max_power_output":"1MW"}}
+            })).unwrap();
+            assert_eq!(
+                store.temperatures("oil").unwrap(),
+                [15., 20.75, 120., 150.5, 190., 250., 500.]
+                    .map(|t| crate::Temperature::new(t).unwrap())
+            );
+            assert_eq!(
+                store.temperatures("water").unwrap(),
+                [15., 20.75, 100.].map(|t| crate::Temperature::new(t).unwrap())
+            );
+        }
     }
 
     /// 配方**输入**流体的温度区间上下界必须进表。

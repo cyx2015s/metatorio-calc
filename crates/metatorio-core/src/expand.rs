@@ -787,13 +787,13 @@ fn check_fuel_item(item: &ItemComponent) -> Result<(), &'static str> {
 }
 
 /// Physical supply key and energy for one item, before converting to a
-/// compatible burner demand. The category vector is part of row identity.
+/// compatible burner demand. The full category set is part of row identity.
 pub fn item_fuel_supply(item: &ItemComponent) -> Option<(DualVar, f64)> {
     check_fuel_item(item).ok()?;
     let fuel_value = item.fuel_value().amount;
     Some((
         DualVar::ItemFuelSupply {
-            category: item.fuel_categories.clone(),
+            category: item.fuel_categories.as_slice().into(),
             has_burnt_result: !item.burnt_result.is_empty(),
         },
         fuel_value,

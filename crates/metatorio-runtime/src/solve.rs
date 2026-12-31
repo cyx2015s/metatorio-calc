@@ -4500,143 +4500,47 @@ mod tests {
         assert!(flows.contains_key(&ExpandedVarId::Conversion(65_537)));
     }
 
+    /// Charge for actual delivered watts. The expensive exact input can
+    /// still meet the order when the cheap solid fuel cannot enter this burner.
     #[test]
-    fn fuel_category_overlap_conversion_allows_multi_category_fuel() {
-        let store = PrototypeStore::load(&serde_json::json!({})).expect("空 dump 应可加载");
-        let narrow = vec!["chemical".to_string()];
-        let wide = vec![
-            "chemical".to_string(),
-            "kr-vehicle-fuel".to_string(),
-            "processed-chemical".to_string(),
-        ];
-        let mut flows = AIndexMap::default();
-        let supply_var = ExpandedVarId::Mechanic(MechanicId(1));
-        let boiler_var = ExpandedVarId::Mechanic(MechanicId(2));
-        let mut supply_flow = Flow::default();
-        supply_flow.insert(
-            DualVar::ItemFuelSupply {
-                category: narrow.clone(),
-                has_burnt_result: false,
-            },
-            100.0,
-        );
-        flows.insert(supply_var, (supply_flow, 1.0));
-        let mut boiler_flow = Flow::default();
-        boiler_flow.insert(
-            DualVar::ItemFuel {
-                category: wide.clone(),
-                has_burnt_result: false,
-            },
-            -100.0,
-        );
-        flows.insert(boiler_var, (boiler_flow, 1.0));
-        add_conversion_flows(&mut flows, &store, &Flow::default(), &Flow::default());
-        let has_conversion = flows.values().any(|(flow, _)| {
-            flow.get(&DualVar::ItemFuelSupply {
-                category: narrow.clone(),
-                has_burnt_result: false,
-            })
-            .copied()
-            .unwrap_or(0.0)
-                < 0.0
-                && flow
-                    .get(&DualVar::ItemFuel {
-                        category: wide.clone(),
-                        has_burnt_result: false,
-                    })
-                    .copied()
-                    .unwrap_or(0.0)
-                    > 0.0
-        });
-        assert!(
-            has_conversion,
-            "单类别 chemical 供给应能供给 chemical + kr-vehicle-fuel + processed-chemical 的锅炉"
-        );
-    }
-
-    /// 多类别燃料（ItemFuelSupply 携带完整集合）与只接受其中一个类别的机器
-    /// 重叠即可兼容；与两个类别都不重叠的机器不兼容（重叠不可传递，供给与
-    /// 需求分列两种 DualVar 以避免经中间键桥接）。
-    #[test]
-    fn fuel_category_overlap_does_not_bridge_unrelated_categories() {
-        let store = PrototypeStore::load(&serde_json::json!({})).expect("空 dump 应可加载");
-        let ab = vec!["a".to_string(), "b".to_string()];
-        let a = vec!["a".to_string()];
-        let b = vec!["b".to_string()];
-        let supply = DualVar::ItemFuelSupply {
-            category: ab.clone(),
-            has_burnt_result: false,
+    fn fuel_orders_pay_for_compatible_watts_without_bridging_categories() {
+        let mut runtime = Runtime::new();
+        runtime
+            .install_context(
+                "fuels".to_owned(),
+                PrototypeStore::load(&json!({
+                    "fuel-category": {"a":{}, "b":{}, "c":{}}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        runtime.set_active_context(Some("fuels".to_owned()));
+        let factory = |id, supply: &[&str], spent, accepts: &[&str], slot| {
+            let wanted = json!({"ItemFuel":{"category":accepts, "has_burnt_result":slot}});
+            json!({"id":id, "strict_source":true, "targets":[{"id":11,"flow":wanted,"amount":10}],
+            "external_inputs":[
+                {"id":12,"flow":{"ItemFuelSupply":{"category":supply,"has_burnt_result":spent}},"penalty":1},
+                {"id":13,"flow":wanted,"penalty":3}
+            ]})
         };
-        let demand = |category: &Vec<String>| DualVar::ItemFuel {
-            category: category.clone(),
-            has_burnt_result: false,
-        };
-        let mut flows = AIndexMap::default();
-        let mut supply_flow = Flow::default();
-        supply_flow.insert(supply.clone(), 100.0);
-        flows.insert(ExpandedVarId::Mechanic(MechanicId(1)), (supply_flow, 1.0));
-        for (index, category) in [a.clone(), b.clone()].into_iter().enumerate() {
-            let mut flow = Flow::default();
-            flow.insert(demand(&category), -100.0);
-            flows.insert(
-                ExpandedVarId::Mechanic(MechanicId(index as u64 + 2)),
-                (flow, 1.0),
+        runtime
+            .import_document_value(json!({"projects":[{"id":1,"factories":[
+                factory(2, &["a"], false, &["a","b"], false),
+                factory(3, &["b","a"], false, &["a"], true),
+                factory(4, &["a","b"], false, &["b"], false),
+                factory(5, &["a","b"], false, &["c"], false),
+                factory(6, &["a"], true, &["a"], false),
+                factory(7, &["a"], true, &["a"], true)
+            ]}]}))
+            .unwrap();
+        for (id, expected) in [(2, 10.), (3, 10.), (4, 10.), (5, 30.), (6, 30.), (7, 10.)] {
+            let solved = runtime.solve(ProjectId(1), FactoryId(id)).unwrap();
+            assert!(
+                matches!(solved.status, SolveStatus::Solved{cost,..} if (cost-expected).abs()<1e-8),
+                "order {id}: {:?}",
+                solved.status
             );
         }
-        add_conversion_flows(&mut flows, &store, &Flow::default(), &Flow::default());
-        let has_edge = |to: &Vec<String>| {
-            flows.values().any(|(flow, _)| {
-                flow.get(&supply).copied().unwrap_or(0.0) < 0.0
-                    && flow.get(&demand(to)).copied().unwrap_or(0.0) > 0.0
-            })
-        };
-        assert!(has_edge(&a), "a+b 燃料应能供给只接受 a 的机器（重叠）");
-        assert!(has_edge(&b), "a+b 燃料应能供给只接受 b 的机器（重叠）");
-        let c = vec!["c".to_string()];
-        assert!(!has_edge(&c), "a+b 燃料不应供给只接受 c 的机器（无重叠）");
-    }
-
-    /// 带燃尽产物的燃料只能供给带燃尽产物物品栏的机器；无燃尽产物的燃料
-    /// 可供给任何机器。
-    #[test]
-    fn fuel_burnt_result_limits_compatibility() {
-        let store = PrototypeStore::load(&serde_json::json!({})).expect("空 dump 应可加载");
-        let category = vec!["chemical".to_string()];
-        let supply = |burnt: bool| DualVar::ItemFuelSupply {
-            category: category.clone(),
-            has_burnt_result: burnt,
-        };
-        let demand = |burnt: bool| DualVar::ItemFuel {
-            category: category.clone(),
-            has_burnt_result: burnt,
-        };
-        let mut flows = AIndexMap::default();
-        let mut supply_flow = Flow::default();
-        supply_flow.insert(supply(true), 100.0);
-        supply_flow.insert(supply(false), 100.0);
-        flows.insert(ExpandedVarId::Mechanic(MechanicId(1)), (supply_flow, 1.0));
-        for (index, burnt) in [false, true].into_iter().enumerate() {
-            let mut flow = Flow::default();
-            flow.insert(demand(burnt), -100.0);
-            flows.insert(
-                ExpandedVarId::Mechanic(MechanicId(index as u64 + 2)),
-                (flow, 1.0),
-            );
-        }
-        add_conversion_flows(&mut flows, &store, &Flow::default(), &Flow::default());
-        let has_edge = |from_burnt: bool, to_burnt: bool| {
-            flows.values().any(|(flow, _)| {
-                flow.get(&supply(from_burnt)).copied().unwrap_or(0.0) < 0.0
-                    && flow.get(&demand(to_burnt)).copied().unwrap_or(0.0) > 0.0
-            })
-        };
-        assert!(has_edge(false, false), "无燃尽产物燃料可供给无燃尽槽机器");
-        assert!(has_edge(false, true), "无燃尽产物燃料可供给带燃尽槽机器");
-        assert!(has_edge(true, true), "带燃尽产物燃料可供给带燃尽槽机器");
-        assert!(
-            !has_edge(true, false),
-            "带燃尽产物燃料不应供给无燃尽产物物品栏的机器"
-        );
     }
 
     /// **热力学第二定律护栏**：定点温度互转只允许降温，不允许升温。

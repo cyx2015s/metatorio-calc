@@ -755,7 +755,7 @@ mod tests {
         let slots = DualVar::RocketSlotCapacity;
         let batch = batch_port(false, 4.);
         let demand = DualVar::ItemFuel {
-            category: vec!["chemical".into()],
+            category: ["chemical"].into(),
             has_burnt_result: false,
         };
         let air = DualVar::Pollution {

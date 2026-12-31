@@ -218,11 +218,7 @@ impl<'a> LocalInputs<'a> {
                 DualVar::FluidHeat { filter } if !source.burns_fluid() => filter,
                 _ => return false,
             };
-            source
-                .fluid_box
-                .filter
-                .as_deref()
-                .is_none_or(|f| f.is_empty() || f == filter)
+            source.fluid_box.filter().is_none_or(|f| f == filter)
         })
     }
 }
@@ -269,15 +265,12 @@ fn source(record: PrototypeRecord<'_>) -> Option<&FluidEnergySource> {
 // even without a declared per-tick rate.
 fn lossless(store: &PrototypeStore, s: &FluidEnergySource) -> bool {
     if s.fluid_usage_per_tick > 0.
-        || (!s.scale_fluid_usage.unwrap_or(false)
-            && s.fluid_box.filter.as_deref().is_some_and(|f| !f.is_empty()))
+        || (!s.scale_fluid_usage.unwrap_or(false) && s.fluid_box.filter().is_some())
     {
         return false;
     }
     let mut compatible = false;
-    for (name, fluid) in
-        store.matching_fluids(s.fluid_box.filter.as_deref().filter(|v| !v.is_empty()))
-    {
+    for (name, fluid) in store.matching_fluids(s.fluid_box.filter()) {
         // Compare with what independent FluidFuel/FluidHeat conversions
         // can put on the shared row, even an entirely excluded inlet range.
         if !metatorio_core::energy::fluid_energy_carrier(s, name, fluid) {

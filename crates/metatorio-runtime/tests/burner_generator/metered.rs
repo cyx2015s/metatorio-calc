@@ -35,7 +35,7 @@ fn scenario(fuel: Option<&str>, cap: bool) -> Runtime {
         Some(name) => (DualVar::Item(name.into()), 800.),
         None => (
             DualVar::ItemFuel {
-                category: vec!["cell".into()],
+                category: ["cell"].into(),
                 has_burnt_result: true,
             },
             1e-6,

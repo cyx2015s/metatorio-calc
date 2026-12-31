@@ -343,7 +343,7 @@ fn equivalent_fuels_can_start_in_either_row_order() {
 #[test]
 fn a_neutral_burn_and_an_energy_order_on_the_same_ports_keep_their_sources() {
     let demand = DualVar::ItemFuel {
-        category: vec!["chemical".into(), "biomass".into()],
+        category: ["chemical", "biomass"].into(),
         has_burnt_result: true,
     };
     // The cap permits only the neutral fuel to burn. The other 75 kW

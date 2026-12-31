@@ -32,7 +32,7 @@ fn fluid_heat_pure_filter() {
 #[test]
 fn item_fuel_has_burnt_result() {
     let f = DualVar::ItemFuel {
-        category: vec!["chemical".to_string()],
+        category: ["chemical"].into(),
         has_burnt_result: true,
     };
     let json = serde_json::to_string(&f).unwrap();
@@ -45,10 +45,23 @@ fn item_fuel_has_burnt_result() {
     assert_eq!(
         f,
         DualVar::ItemFuel {
-            category: vec!["chemical".to_string()],
+            category: ["chemical"].into(),
             has_burnt_result: false
         }
     );
+}
+
+#[test]
+fn fuel_ports_round_trip_as_sets_of_opaque_category_ids() {
+    use serde_json::json;
+    for port in ["ItemFuel", "ItemFuelSupply"] {
+        let raw = json!({(port):{"category":["z","a,b","","a,b","A","a"]}});
+        let key: DualVar = serde_json::from_value(raw).unwrap();
+        assert_eq!(
+            serde_json::to_value(key).unwrap(),
+            json!({(port):{"category":["","A","a","a,b","z"],"has_burnt_result":false}})
+        );
+    }
 }
 
 #[test]
@@ -63,7 +76,7 @@ fn is_energy() {
     );
     assert!(
         DualVar::ItemFuel {
-            category: vec!["chemical".to_string()],
+            category: ["chemical"].into(),
             has_burnt_result: false
         }
         .is_energy()

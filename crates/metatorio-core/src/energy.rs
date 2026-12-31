@@ -8,7 +8,7 @@ pub use working::{GeneratorWindow, WorkingWindow};
 
 use crate::Temperature;
 use crate::context::Context;
-use crate::dual_var::DualVar;
+use crate::dual_var::{DualVar, FuelCategories};
 use crate::prim_var::Flow;
 use crate::temp_flow::FlowSink;
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
@@ -59,12 +59,7 @@ pub fn fluid_energy_carrier(
     name: &str,
     fluid: &FluidComponent,
 ) -> bool {
-    if source
-        .fluid_box
-        .filter
-        .as_deref()
-        .is_some_and(|f| !f.is_empty() && f != name)
-    {
+    if source.fluid_box.filter().is_some_and(|f| f != name) {
         return false;
     }
     if source.burns_fluid() {
@@ -171,22 +166,17 @@ pub fn check_burner_item(
     if !value.is_finite() || value <= 0. {
         return Err("物品没有有效热值");
     }
-    if !source
-        .fuel_categories
-        .iter()
-        .any(|c| item.fuel_categories.contains(c))
-    {
-        return Err("燃料类别与燃烧室不匹配");
-    }
-    if !item.burnt_result.is_empty() && source.burnt_inventory_size.unwrap_or(0) == 0 {
-        return Err("设备没有燃尽产物槽");
-    }
-    Ok(())
+    FuelCategories::check_burner(
+        &item.fuel_categories,
+        !item.burnt_result.is_empty(),
+        &source.fuel_categories,
+        source.burnt_inventory_size.is_some_and(|size| size > 0),
+    )
 }
 
 fn burner_demand(source: &BurnerEnergySource) -> DualVar {
     DualVar::ItemFuel {
-        category: source.fuel_categories.clone(),
+        category: source.fuel_categories.as_slice().into(),
         has_burnt_result: source.burnt_inventory_size.is_some_and(|size| size > 0),
     }
 }
@@ -592,7 +582,7 @@ pub(crate) fn add_operating_flow(
                 None => {
                     // 未指定具体流体时，求解器只记录能量缺口；
                     // 由具体供给机制（流体燃料/锅炉等）在后续转换流步骤补齐匹配的抽象流。
-                    let filter = source.fluid_box.filter.clone().unwrap_or_default();
+                    let filter = source.fluid_box.filter().unwrap_or_default().to_owned();
                     if burns_fluid {
                         // 燃烧流体：消耗"流体燃料"抽象能量（热值流体被燃烧）。
                         flow.add(DualVar::FluidFuel { filter }, -usage);

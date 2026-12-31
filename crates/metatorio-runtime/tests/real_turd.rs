@@ -188,7 +188,7 @@ fn generator(ctx: &Context, upgraded: bool) {
             item: "charged-auog".into(),
         }),
     );
-    let categories = vec!["auog".to_owned()];
+    let categories = metatorio_core::FuelCategories::from(["auog"]);
     close(unit[&DualVar::Electricity], power);
     close(
         unit[&DualVar::ItemFuel {

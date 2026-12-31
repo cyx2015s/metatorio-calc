@@ -60,7 +60,7 @@ fn item_fuel_preserves_burnt_result() {
     assert_eq!(flow[&DualVar::Item(id("coal"))], -1.0);
     assert_eq!(
         flow[&DualVar::ItemFuelSupply {
-            category: vec!["chemical".to_string()],
+            category: ["chemical"].into(),
             has_burnt_result: true,
         }],
         8_000_000.0
@@ -94,7 +94,7 @@ fn item_fuel_keeps_multi_category_supply_key() {
     assert_eq!(flow[&DualVar::Item(id("ash"))], 1.0);
     assert_eq!(
         flow[&DualVar::ItemFuelSupply {
-            category: vec!["chemical".to_string(), "biological".to_string()],
+            category: ["biological", "chemical"].into(),
             has_burnt_result: true,
         }],
         2_000_000.0

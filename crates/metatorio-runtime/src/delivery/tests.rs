@@ -18,7 +18,7 @@ fn row(id: u64) -> MechanicSolution {
 #[test]
 fn a_metered_burn_and_a_separate_order_can_share_a_converter_but_not_spend_the_same_watt_twice() {
     // Two burners can use 75 kW each. Only 100 kW is available at the source.
-    let category = vec!["chemical".to_owned()];
+    let category = metatorio_core::FuelCategories::from(["chemical"]);
     let source = DualVar::ItemFuelSupply {
         category: category.clone(),
         has_burnt_result: false,

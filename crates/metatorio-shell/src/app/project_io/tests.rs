@@ -1467,11 +1467,24 @@ async fn migrated_quotes_are_opened_once_as_a_protected_copy_and_resave_cleanly(
     let (host, file, _) = fixture();
     let source = file.dir.path().join("prices.metatorio");
     let output = file.dir.path().join("unique.metatorio");
-    let old = serde_json::from_value(serde_json::json!({
+    // Write actual historical bytes. A round trip through today's writer
+    // would erase the permutation and declare set semantics before the test.
+    let fuel = |names: &[&str]| {
+        serde_json::json!({
+            "ItemFuel":{"category":names,"has_burnt_result":true}
+        })
+    };
+    let old = serde_json::json!({
+        "schema_version":{"game":"factorio","requires":[]},
         "projects":[{"id":11,"name":"old","factories":[{"id":12,"name":"kilns",
-            "external_inputs":[{"id":13,"flow":"Heat","penalty":7},{"id":14,"flow":"HeatSupply","penalty":3}]}]}]
-    })).unwrap();
-    metatorio_runtime::write_document_file(&old, &source).unwrap();
+            "external_inputs":[
+                {"id":13,"flow":"Heat","penalty":7},{"id":14,"flow":"HeatSupply","penalty":3},
+                {"id":15,"flow":fuel(&["jerry","biomass"]),"penalty":8},
+                {"id":16,"flow":fuel(&["biomass","jerry"]),"penalty":5},
+                {"id":17,"flow":fuel(&["biomass"]),"penalty":2}
+            ]}]}]
+    });
+    std::fs::write(&source, serde_json::to_vec(&old).unwrap()).unwrap();
     let original = std::fs::read(&source).unwrap();
     let open = || open_project_file(&host, source.to_string_lossy().into_owned());
     let opened = open().await.unwrap();
@@ -1481,7 +1494,7 @@ async fn migrated_quotes_are_opened_once_as_a_protected_copy_and_resave_cleanly(
         opened
             .notices
             .iter()
-            .any(|d| d.code == "merged-external-price" && d.message.contains("价格 3"))
+            .any(|d| d.code == "merged-external-price")
     );
     assert_eq!(project_save_path(&file.state, p), None);
     replay(&host, Undo).await;
@@ -1494,25 +1507,27 @@ async fn migrated_quotes_are_opened_once_as_a_protected_copy_and_resave_cleanly(
     let again = open().await.unwrap();
     assert!(again.reused);
     assert_eq!(again.projects, [p]);
-    let error = crate::app::dispatch_desktop(
-        &host,
-        project_guard(&host, p),
-        AppMessage::Application(ApplicationAction::SaveProjectAs {
-            project: p,
-            path: source.to_string_lossy().into_owned(),
-        }),
-    )
-    .await
-    .unwrap_err();
-    assert!(error.message.contains("另存"));
+    assert!(
+        opened
+            .notices
+            .iter()
+            .any(|d| d.code == "fuel-category-sets")
+    );
+    assert!(
+        crate::app::dispatch_desktop(
+            &host,
+            project_guard(&host, p),
+            AppMessage::Application(ApplicationAction::SaveProjectAs {
+                project: p,
+                path: source.to_string_lossy().into_owned(),
+            }),
+        )
+        .await
+        .is_err()
+    );
     assert!(dirty(&file.state, p));
     assert_eq!(again.notices, opened.notices);
-    assert!(
-        persist_project(&host, p, save_as(&source))
-            .await
-            .unwrap_err()
-            .contains("另存")
-    );
+    assert!(persist_project(&host, p, save_as(&source)).await.is_err());
     persist_project(&host, p, save_as(&output)).await.unwrap();
     assert_eq!(disk_name(&output), "after");
     assert_eq!(std::fs::read(&source).unwrap(), original);
@@ -1521,9 +1536,8 @@ async fn migrated_quotes_are_opened_once_as_a_protected_copy_and_resave_cleanly(
     let saved = fresh.state().project_rows().next().unwrap();
     assert!(fresh.state().import_notices(saved.id()).is_empty());
     let (_, factory) = saved.factories().next().unwrap();
-    assert_eq!(factory.external_input_count(), 1);
-    let (_, _, penalty) = factory.external_input(0);
-    assert_eq!(penalty, 3.0);
+    assert_eq!(factory.external_input_count(), 3);
+    assert_eq!([0, 1, 2].map(|i| factory.external_input(i).2), [3., 5., 2.]);
 }
 
 #[tokio::test]

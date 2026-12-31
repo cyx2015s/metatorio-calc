@@ -44,7 +44,7 @@ fn component(store: &PrototypeStore) -> &BurnerGeneratorComponent {
 #[test]
 fn generator_matches_the_sixty_second_factorio_probe() {
     let demand = DualVar::ItemFuel {
-        category: vec!["chemical".into()],
+        category: ["chemical"].into(),
         has_burnt_result: false,
     };
     // In tests/factorio/burner the ordinary and rare machines consume 3
@@ -136,6 +136,7 @@ fn catalog_multipliers_preserve_generator_load_and_the_actual_spent_item() {
             d["item"].as_object_mut().unwrap().remove("coal");
         }
         let burner = &mut d["burner-generator"]["unit"]["burner"];
+        burner["fuel_categories"] = json!(["chemical", "biomass"]);
         burner["burnt_inventory_size"] = json!(u32::from(ash_slot));
         burner["emissions_per_minute"]["pollution"] = json!(emitted);
         let store = PrototypeStore::load(&d).unwrap();
@@ -161,7 +162,7 @@ fn catalog_multipliers_preserve_generator_load_and_the_actual_spent_item() {
         // alter nominal emissions: an abstract import is still possible.
         assert!((load[&DualVar::Electricity] - 192_000.).abs() < 1e-8);
         let demand = DualVar::ItemFuel {
-            category: vec!["chemical".into()],
+            category: ["biomass", "chemical"].into(),
             has_burnt_result: ash_slot,
         };
         assert!((load[&demand] + 96_000.).abs() < 1e-8);
@@ -172,12 +173,11 @@ fn catalog_multipliers_preserve_generator_load_and_the_actual_spent_item() {
         assert!(!supply.contains_key(&air));
         assert_eq!(supply[&rare("dirty-cell")], -1.);
         assert_eq!(supply[&rare("spent")], 1.);
-        assert_eq!(
-            supply[&DualVar::ItemFuelSupply {
-                category: vec!["chemical".into()],
-                has_burnt_result: true,
-            }],
-            1_200_000.
-        );
+        let energy = DualVar::ItemFuelSupply {
+            category: ["chemical"].into(),
+            has_burnt_result: true,
+        };
+        assert_eq!(supply[&energy], 1_200_000.);
+        assert_eq!(energy.supplies_burner(&demand), ash_slot);
     }
 }

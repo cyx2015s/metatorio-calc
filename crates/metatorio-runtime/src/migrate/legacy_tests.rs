@@ -96,7 +96,7 @@ fn legacy_passthrough_flows_keep_known_fields_and_reject_unread_constraints() {
     assert_eq!(
         f.external_inputs[0].flow,
         DualVar::ItemFuelSupply {
-            category: vec!["chemical".into()],
+            category: ["chemical"].into(),
             has_burnt_result: false,
         }
     );

@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::Temperature;
 use crate::id::IdWithQuality;
 
+mod fuel;
+pub use fuel::FuelCategories;
 mod resource;
 pub use resource::{ResourceId, ResourceName, ResourceNamespace};
 
@@ -85,7 +87,7 @@ pub enum DualVar {
     /// 燃尽产物物品栏。燃料物品侧的供给见 `ItemFuelSupply`，二者由
     /// `add_conversion_flows` 按"类别集合有重叠"生成零成本转换。
     ItemFuel {
-        category: Vec<String>,
+        category: FuelCategories,
         #[serde(default)]
         has_burnt_result: bool,
     },
@@ -96,7 +98,7 @@ pub enum DualVar {
     /// ItemFuel` 的单向零成本转换：供给侧不会成为中转，避免无关类别集合
     /// 经中间键互相桥接（重叠关系不可传递）。
     ItemFuelSupply {
-        category: Vec<String>,
+        category: FuelCategories,
         #[serde(default)]
         has_burnt_result: bool,
     },
@@ -166,7 +168,7 @@ impl DualVar {
                     category: accepts,
                     has_burnt_result: slot,
                 },
-            ) => (!spent || *slot) && fuels.iter().any(|c| accepts.contains(c)),
+            ) => FuelCategories::check_burner(fuels, *spent, accepts, *slot).is_ok(),
             _ => false,
         }
     }

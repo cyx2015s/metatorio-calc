@@ -116,7 +116,7 @@ fn recipe_mine_and_boiler_accept_real_mixed_fuels_only_or_request_automatic_supp
         };
         let anonymous = make(&row);
         let watts = DualVar::ItemFuel {
-            category: vec!["chemical".into()],
+            category: ["chemical"].into(),
             has_burnt_result: false,
         };
         assert_eq!(anonymous[0].flow[&watts], -1200., "{row}");

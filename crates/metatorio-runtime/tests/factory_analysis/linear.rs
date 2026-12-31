@@ -552,11 +552,11 @@ fn unknown_filters_and_unrepresentable_coefficients_do_not_become_free() {
             name: "typo".into(),
         },
         DualVar::ItemFuelSupply {
-            category: vec!["typo".into()],
+            category: ["typo"].into(),
             has_burnt_result: false,
         },
         DualVar::ItemFuel {
-            category: vec!["typo".into()],
+            category: ["typo"].into(),
             has_burnt_result: true,
         },
         DualVar::Custom {
