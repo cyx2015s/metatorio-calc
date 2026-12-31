@@ -1314,12 +1314,20 @@ pub fn all_tool_names() -> Vec<String> {
         .collect()
 }
 
-/// Validate explicit selections for a native documents-only desktop app.
+/// Resolve the actual routes even for "all". An empty filter on a desktop
+/// with additional editors would otherwise expose their tools too.
 pub fn resolve_game_tools(requested: &[String]) -> Result<Vec<String>, String> {
     let available = MetatorioMcp::game_tools();
     let selected = resolve_tools(requested)?;
     if let Some(name) = selected.iter().find(|name| !available.has_route(name)) {
         return Err(format!("--games 模式下无法调用工具 {name}"));
+    }
+    if selected.is_empty() {
+        return Ok(available
+            .list_all()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect());
     }
     Ok(selected)
 }

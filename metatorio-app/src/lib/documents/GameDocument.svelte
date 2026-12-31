@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
+  import { Resource } from "@tauri-apps/api/core";
   import { guardWindow } from "./exit.svelte";
   import { documentTabs, type DocumentTab } from "./tabs.svelte";
-  import type { GameDocumentEdit, GameQuery, Value } from "$lib/runtime/game-bindings";
+  import type { ChosenDocument, DocumentSource, GameDocumentEdit, GameQuery, Value } from "$lib/runtime/game-bindings";
   import { documents, nativeGames } from "./session.svelte";
   import { downloadFile } from "$lib/ui/download";
   import { decodeExtension } from "$lib/ui/input";
@@ -40,8 +41,10 @@
   let picker = $state<HTMLInputElement>();
   let selection = $state<GameArguments>();
   let argumentsForm = $state<GameArguments>();
-  let source = $state(untrack(() => initial?.source?.document ?? ""));
-  let filename = $state(untrack(() => initial?.source?.name ?? ""));
+  let chosen = $state.raw<ChosenDocument | null>(untrack(() => initial?.source ?? null));
+  let source = $state("");
+  let imported = $state("");
+  const filename = $derived(chosen?.name ?? imported);
   let directory = $state(untrack(() => !!game?.document?.data_directory));
   // Opening a starter leaves the user's file or pasted input untouched.
   let openedExample = $state(false);
@@ -62,6 +65,9 @@
   const calculating = $derived(live && phase === "running" && !!sheet);
   const starter = $derived(operations.find(o => o.write === "worksheet" && !o.unavailable && o.default_provider));
 
+  const title = $derived(ticket?.file?.name ?? (openedExample ? (starter ? "新建规划" : "示例文档") :
+    filename || (source ? "粘贴的文档" : "打开文档")));
+
   let pasted = $state(false);
   let proposal = $state.raw<(() => void) | null>(null);
   let proposalText = $state("");
@@ -70,7 +76,8 @@
   let cancelling = $state(false);
   const writable = $derived(!!game?.document?.writable);
   const editable = $derived(operations.some(item => item.write && enabled(item).length));
-  const showHistory = $derived(editable || ticket?.can_undo || ticket?.can_redo);
+  let saving = $state(false);
+  const linked = $derived(!!ticket?.file && !ticket.file.protected);
   const writing = $derived(phase === "writing");
   let error = $state("");
   type Result = {session: string; reply: GameQuery};
@@ -108,10 +115,10 @@
   }
 
   function leave(action: () => void, dropDocument = true) {
-    if (writing || tabs.exit.busy || proposal) return;
+    if (writing || saving || tabs.exit.busy || proposal) return;
     if (pending || (dropDocument && ticket?.modified)) {
       proposalText = dropDocument && ticket?.modified
-        ? "修改只保留在这个窗口。离开会丢弃当前副本和历史，请先下载需要保留的内容。"
+        ? "修改只保留在这个窗口。离开会丢弃当前副本和历史，请先保存需要保留的内容。"
         : "这份表单有尚未应用的修改。";
       proposal = action;
     } else action();
@@ -135,44 +142,29 @@
     clearResult();
   }
 
-  function keydown(event: KeyboardEvent) {
-    if (event.isComposing || proposal || tabs.exit.question || tabs.exit.busy || event.defaultPrevented) return;
-    if (event.key === "Escape" && !event.repeat) {
-      event.preventDefault();
-      closeTab();
-      return;
-    }
-    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
-    const key = event.key.toLowerCase();
-    if (key === "s") {
-      event.preventDefault();
-      if (ticket && writable && !phase && !pending && !event.repeat) prepareCopy();
-      return;
-    }
-    // Give text inputs their native history and IME behaviour.
-    if (event.target instanceof HTMLElement &&
-      (event.target.isContentEditable || event.target.matches("input, textarea, select"))) return;
-    if (key !== "z" && key !== "y") return;
-    event.preventDefault();
-    if (!ticket || phase || event.repeat) return;
-    const redo = key === "y" || event.shiftKey;
-    if (redo ? ticket.can_redo : ticket.can_undo) {
-      leave(() => write({ kind: redo ? "redo" : "undo" }), false);
-    }
+  function history(kind: "undo" | "redo") {
+    if (calculating) stop();
+    leave(() => write({kind}), false);
   }
 
   untrack(() => {
     tab.pane = {
-      get title() { return filename && !openedExample ? filename : game?.label ?? gameId; },
+      get title() { return title; },
+      get game() { return game?.label ?? gameId; },
       get modified() { return pending || !!ticket?.modified || pasted; },
-      get busy() { return !!phase; },
-      keydown,
+      get busy() { return !!phase || saving; },
+      get blocked() { return saving || !!proposal; },
+      get escape() { return writing ? undefined : closeTab; },
+      get save() { return ticket && writable && (!phase || calculating) ? () => save(false) : undefined; },
+      get saveAs() { return ticket && writable && (!phase || calculating) ? () => save(true) : undefined; },
+      get undo() { return ticket?.can_undo && (!phase || calculating) ? () => history("undo") : undefined; },
+      get redo() { return ticket?.can_redo && (!phase || calculating) ? () => history("redo") : undefined; },
     };
   });
 
   guardWindow(() => ({
     unsaved: tab.pane?.modified ? [tab.pane.title] : [],
-    writing: writing || phase === "saving",
+    writing: writing || saving || phase === "saving",
     confirming: !!proposal,
   }));
 
@@ -183,7 +175,19 @@
     action?.();
   }
 
-  onDestroy(() => { tab.pane = null; release(); });
+  function discard(file: ChosenDocument | null) {
+    if (file) void new Resource(file.file).close().catch(() => {});
+  }
+
+  function clearInput(clear = true) {
+    discard(chosen);
+    chosen = null;
+    imported = source = "";
+    pasted = false;
+    if (clear) clearResult();
+  }
+
+  onDestroy(() => { tab.pane = null; release(); discard(chosen); });
 
   function chooseOperation(id: string) {
     clearResult();
@@ -208,7 +212,7 @@
   }
 
   async function run(kind: NonNullable<typeof phase>, task: (id: string) => Promise<void>) {
-    if (job) return;
+    if (job || saving) return;
     // Saving reads the current ticket. The host keeps its exact proposal live.
     if (kind === "saving") clearCopy();
     else clearResult();
@@ -225,19 +229,29 @@
     }
   }
 
+  function pick() {
+    void run("reading", async id => {
+      const choice = await documents.pickGameDocument();
+      if (!choice) return;
+      if (job !== id) return discard(choice);
+      clearInput();
+      chosen = choice;
+    });
+  }
+
   function read(file: File | undefined) {
     if (picker) picker.value = "";
     if (!file) return;
     void run("reading", async id => {
       const text = decodeExtension(await file.arrayBuffer());
       if (job !== id) return;
+      clearInput();
       source = text;
-      filename = file.name;
-      pasted = false;
+      imported = file.name;
     });
   }
 
-  function open(input: string | null) {
+  function open(input: DocumentSource<number>) {
     void run("opening", async id => {
       if (!selection) throw new Error("读取范围尚未就绪");
       const current = await openGameDocument(id, gameId, input, selection.argumentText(), directory);
@@ -300,7 +314,7 @@
     write({kind:"apply", capability:service.id, provider:provider || null, input:JSON.stringify(edit)});
   }
 
-  function write(edit: GameDocumentEdit, origin?: Result) {
+  function write(edit: GameDocumentEdit, origin?: Result, saveAs?: boolean) {
     if (!ticket) return;
     if (origin && (origin !== response || origin.session !== ticket.session || pending)) return;
     const session = ticket.session;
@@ -314,6 +328,8 @@
       feedback = next.session === session ? "参数没有变化" :
         edit.kind === "undo" ? "已撤销" : edit.kind === "redo" ? "已重做" : "已应用修改";
       forgetForm();
+      // A linked edit has already tried to write its own revision.
+      if (saveAs === true || (saveAs === false && !linked)) await persist(true);
       await loadForm(id);
     });
   }
@@ -322,6 +338,37 @@
     if (!editor || unavailable || service?.write !== "editor") return;
     try { write({ kind: "apply", capability: service.id, provider: provider || null, input: editor.argumentText() }); }
     catch (e) { error = String(e); }
+  }
+
+  function save(saveAs: boolean) {
+    if (pending) {
+      const row = controls?.takeAutoEdit();
+      if (row && live && service) {
+        write({ kind: "apply", capability: service.id, provider: provider || null, input: JSON.stringify(row) },
+          undefined, saveAs);
+      } else error = "请先确认或放弃当前表单的修改。";
+      return;
+    }
+    void persist(saveAs || !linked);
+  }
+
+  // Persist the current publication even when a read-only solve is in flight.
+  // A cancelled picker leaves its original binding and dirty state untouched.
+  async function persist(saveAs: boolean) {
+    if (!ticket || saving) return;
+    const session = ticket.session;
+    saving = true;
+    try {
+      const saved = await documents.persistGameDocument(session, saveAs);
+      if (!saved || ticket?.session !== session) return;
+      ticket = saved;
+      if (saveAs && !openedExample) clearInput(false);
+      feedback = saved.file?.error ? "" : "已保存 " + saved.file?.name;
+    } catch (e) {
+      error = String(e);
+    } finally {
+      saving = false;
+    }
   }
 
   function prepareCopy() {
@@ -337,7 +384,7 @@
 
   function downloadCopy() {
     if (!copy || !writable) return;
-    const original = openedExample ? "" : filename;
+    const original = ticket?.file?.name ?? (openedExample ? "" : filename);
     const suffix = original.lastIndexOf(".");
     const name = suffix > 0 ? original.slice(0, suffix) + "-copy" + original.slice(suffix) : (original || gameId) + "-copy.txt";
     downloadFile(copy.document, name, "application/octet-stream");
@@ -362,11 +409,12 @@
   }
 </script>
 
-<section class="document" aria-label="游戏文档">
+<section class="document" aria-label="游戏文档" inert={saving}>
+  {#if saving}<span role="status">正在保存文档…</span>{/if}
   <div class="tools">
     <header>
       <h2>{game?.label ?? "游戏文档"}</h2>
-      <span>{pending ? "待应用" : ticket?.modified ? "已修改" : editable ? "可编辑" : writable ? "可下载副本" : "只读"}</span>
+      <span>{pending ? "待应用" : ticket?.modified ? "未保存" : linked ? "自动保存" : editable ? "可编辑" : writable ? "可另存为" : "只读"}</span>
       <button class="btn ghost" aria-label="关闭文档" title="关闭此文档（Esc）" disabled={writing} onclick={closeTab}>×</button>
     </header>
     {#if game?.document}
@@ -383,13 +431,16 @@
           <p>{game.description}</p>
             <div class="bar">
               <input hidden type="file" aria-label="选择原生文档" bind:this={picker} onchange={e => read(e.currentTarget.files?.[0])} />
-              <button class="btn" disabled={!!phase} onclick={() => picker?.click()}>{filename ? "更换文件…" : "选择文档…"}</button>
+              <button class="btn" disabled={!!phase} onclick={pick}>{filename ? "更换文件…" : "选择文件…"}</button>
+              <button class="btn ghost" disabled={!!phase} onclick={() => picker?.click()}>导入副本…</button>
               {#if filename}
-                <button class="btn ghost" disabled={!!phase} onclick={() => { filename = source = ""; clearResult(); }}>移除文件</button>
+                <button class="btn ghost" disabled={!!phase} onclick={() => clearInput()}>移除文件</button>
               {/if}
             </div>
             {#if filename}
               <strong>{filename}</strong>
+              {#if imported}<p>已导入副本，不会改动原文件。</p>
+              {:else if writable}<p>打开后将自动保存修改。需要保留原件时，请改用「导入副本」。</p>{/if}
             {:else}
               <details class="paste" open={!starter || pasted}>
                 <summary>粘贴游戏文档</summary>
@@ -418,7 +469,9 @@
               {#if starter && game.document.has_example}
                 <button class="btn primary" disabled={!!phase} onclick={() => open(null)}>{directory ? "选择目录并新建规划…" : "新建规划"}</button>
               {/if}
-              <button class="btn" class:primary={!starter || !!source} disabled={!!phase || (!!starter && !source)} onclick={() => open(source)}>
+              <button class="btn" class:primary={!starter || !!source || !!chosen}
+                disabled={!!phase || (!!starter && !source && !chosen)}
+                onclick={() => open(chosen ? {file: chosen.file} : source)}>
                 {directory ? "选择目录并打开…" : game.document.data ? "选择配套数据并打开…" : "打开文档"}
               </button>
               {#if game.document.has_example && !starter}
@@ -427,7 +480,7 @@
             </div>
           {:else}
             <div class="bar files">
-              <strong>{openedExample ? starter ? "新建规划" : "示例文档" : filename || "粘贴的文档"}{ticket.data_name ? " + " + ticket.data_name : ""}</strong>
+              <strong>{title}{ticket.data_name ? " + " + ticket.data_name : ""}</strong>
               <button class="btn" disabled={writing} onclick={() => leave(release)}>更换文档或范围</button>
             </div>
             {#if ticket.warnings.length}
@@ -439,20 +492,19 @@
                 <div class="notice" role="alert">{ticket.warnings.join("\n")}</div>
               {/if}
             {/if}
-            {#if showHistory || writable}
+            {#if ticket.file?.protected && writable}
+              <p class="notice">原文件受保护。保存时需另选文件，后续修改会自动保存到新文件。</p>
+            {/if}
+            {#if ticket.file?.error}<div role="alert">{ticket.file.error} 可重试保存或另存为。</div>{/if}
+            {#if ticket.file?.selection && ticket.file.selection !== "{}"}
+              <details><summary>重新打开文件时的读取范围</summary><code>{ticket.file.selection}</code></details>
+            {/if}
+            {#if writable}
               <div class="bar edits">
-                {#if showHistory}
-                  <button class="btn" disabled={!!phase || !ticket.can_undo}
-                    onclick={() => leave(() => write({kind: "undo"}), false)}>撤销</button>
-                  <button class="btn" disabled={!!phase || !ticket.can_redo}
-                    onclick={() => leave(() => write({kind: "redo"}), false)}>重做</button>
-                {/if}
-                {#if writable}
-                  <button class="btn" disabled={!!phase || pending} onclick={prepareCopy}>下载文档副本</button>
-                {/if}
+                <button class="btn" disabled={!!phase || pending} onclick={prepareCopy}>下载文档副本</button>
               </div>
             {/if}
-            {#if writable && pending && !live}<p>请先应用修改，再下载文档。</p>{/if}
+            {#if writable && pending && !live}<p>请先应用修改，再保存文档。</p>{/if}
             {#if writable && copy}
               {#if copy.warnings.length}
                 <button class="btn" onclick={downloadCopy}>了解变更并下载副本</button>
@@ -506,7 +558,7 @@
                 <button class="btn" onclick={() => run("running", loadForm)}>重新读取工作表</button>
               {/if}
             {:else if service?.write === "editor"}
-              <p>修改只应用于当前副本。切换到基础求解或其他功能即可检查修改后的结果。</p>
+              <p>应用后可切换到基础求解或其他功能检查结果。</p>
               {#if form === undefined && !phase}
                 <button class="btn" onclick={() => run("running", loadForm)}>读取编辑表单</button>
               {/if}

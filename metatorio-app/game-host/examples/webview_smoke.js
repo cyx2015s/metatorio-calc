@@ -3,7 +3,7 @@
 window.addEventListener("load", async () => {
   const find = selector => document.querySelector(selector);
   const button = name => [...document.querySelectorAll("button:enabled")]
-    .find(node => node.textContent.trim() === name);
+    .find(node => (node.getAttribute("aria-label") || node.textContent.trim()) === name);
   const fail = message => { throw new Error(message); };
   const phase = message => { document.title = "smoke:" + message; };
   const wait = (label, test) => new Promise((resolve, reject) => {
@@ -103,13 +103,13 @@ window.addEventListener("load", async () => {
     await click("下载文档副本");
     // Wait for the writer's warnings. Never confirm an actual download.
     await wait("saved", () => button("了解变更并下载副本"));
-    phase("close modified");
-    await click("继续编辑");
-    await solve(2, 1);
-
-    phase("release and reopen");
+    phase("reopen saved order");
     await click("更换文档或范围");
-    await click("放弃修改");
+    await click("选择配套数据并打开…");
+    await checkResult(2, 1, true);
+    await operation("");
+    await solve(2, 1);
+    await click("更换文档或范围");
     await click("新建规划");
     await checkResult(3, 1.5, true);
     const rate = await wait("target rate", () => find('[data-group="targets"] [data-cell="rate"] input:enabled'));

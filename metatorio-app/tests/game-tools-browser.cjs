@@ -104,7 +104,7 @@ async function verifyGameTools(browser, url) {
   await page.locator('.project-trigger').click();
   await page.getByRole('button',{name:'游戏文档…'}).click();
   const dialog = page.getByRole('region', {name:'游戏文档'});
-  const button = name => dialog.getByRole('button',{name, exact:true});
+  const button = name => page.getByRole('button', {name, exact:true});
   const loader = dialog.getByLabel('游戏加载器');
   const operation = dialog.getByLabel('运行功能');
   const answer = dialog.getByLabel('原始运行结果');
@@ -297,7 +297,7 @@ async function verifyGameTools(browser, url) {
   await dialog.getByText('brass.activities.json',{exact:true}).waitFor();
   await button('打开文档').click();
   await download.waitFor();
-  assert.equal(await button('撤销').count(),0);
+  assert.ok(await button('撤销').isDisabled());
   await operation.selectOption('parameters');
   assert.equal(await apply.count(),0);
   assert.equal(await dialog.getByLabel('功能实现').count(),0);

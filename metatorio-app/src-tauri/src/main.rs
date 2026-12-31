@@ -41,8 +41,7 @@ fn main() {
 
 fn start(cli: Cli) -> Result<(), String> {
     #[cfg(feature = "workspace")]
-    let options = {
-        let documents = cli.document_window();
+    {
         let options = Options {
             mcp_bind: cli.mcp_bind,
             mcp_port: cli.mcp_port,
@@ -53,24 +52,24 @@ fn start(cli: Cli) -> Result<(), String> {
             headless: cli.headless,
             mcp: !cli.no_mcp,
         };
-        if !documents {
-            metatorio_app_lib::run_with_project_files(options, cli.files);
-            return Ok(());
+        if let Some(game) = cli.game {
+            return metatorio_app_lib::run_with_game(options, game, cli.files.into_iter().next());
         }
-        options
-    };
-
-    let games = metatorio_bundle::configured_games()?;
-    let startup = cli
-        .game
-        .map(|id| {
-            metatorio_game_tauri::StartupDocument::new(&games, id, cli.files.into_iter().next())
-        })
-        .transpose()?;
-    #[cfg(feature = "workspace")]
-    metatorio_app_lib::run_games_with_startup(options, games, startup);
+        if cli.games {
+            metatorio_app_lib::run_games(options, metatorio_bundle::configured_games()?);
+        } else {
+            metatorio_app_lib::run_with_project_files(options, cli.files);
+        }
+    }
     #[cfg(not(feature = "workspace"))]
     {
+        let games = metatorio_bundle::configured_games()?;
+        let startup = cli
+            .game
+            .map(|id| {
+                metatorio_game_tauri::StartupDocument::new(&games, id, cli.files.into_iter().next())
+            })
+            .transpose()?;
         let mut builder = metatorio_game_tauri::desktop(games);
         if let Some(initial) = startup {
             builder = builder.manage(initial);

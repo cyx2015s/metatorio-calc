@@ -156,6 +156,7 @@ async function seed(page, count, withHeat = false) {
     if(command==='plugin:app|version') return '1.5.33';
     if(command==='take_project_open_requests') return [];
     if(command==='workspace_mounted') return true;
+    if(command==='take_initial_game') return null;
     if(command==='game_capabilities') {
       const installed={
         plan:['optimize'],candidates:['ranked'],pricing:['fast','expanded'],recommend:['catalog'],

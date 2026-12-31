@@ -2,7 +2,7 @@
   import { onMount, type Snippet } from "svelte";
   import { documents, loadGames, nativeGames } from "./session.svelte";
   import { WindowExit } from "./exit.svelte";
-  import { DocumentTabs } from "./tabs.svelte";
+  import { DocumentTabs, type Pane } from "./tabs.svelte";
   import GameDocument from "./GameDocument.svelte";
 
   let { children, workspace, workspaceNotice }: {
@@ -19,19 +19,20 @@
     mode = "loading";
     try {
       await exit.connect();
-      // Only the mounted project editor subscribes to workspace events.
-      // Both configurations use the very same document tabs and controls.
-      if (children && workspace && await workspace()) {
-        mode = "workspace";
-        return;
+      const embedded = !!children && !!workspace && await workspace();
+      try {
+        await loadGames();
+        const initial = await documents.takeInitialGame();
+        if (initial && !nativeGames().some(g => g.id === initial.game)) {
+          throw new Error(`启动文档指定的加载器 ${initial.game} 不可用`);
+        }
+        if (initial || (!embedded && nativeGames().length)) tabs.add(initial);
+      } catch (e) {
+        if (!embedded) throw e;
+        // A broken game installation must not hide existing projects.
+        exit.error = String(e);
       }
-      await loadGames();
-      const initial = await documents.takeInitialGame();
-      if (initial && !nativeGames().some(g => g.id === initial.game)) {
-        throw new Error(`启动文档指定的加载器 ${initial.game} 不可用`);
-      }
-      if (nativeGames().length) tabs.add(initial);
-      mode = "independent";
+      mode = embedded ? "workspace" : "independent";
     } catch (e) {
       error = String(e);
       mode = "error";
@@ -43,13 +44,12 @@
     return { destroy: () => dialog.close() };
   }
 
-  function onKey(event: KeyboardEvent) {
-    tabs.current?.pane?.keydown(event);
-  }
-
+  const actions = $derived(tabs.active);
+  const pages = $derived(tabs.editor?.pages ?? []);
   let nav = $state<HTMLElement>();
   $effect(() => {
     void tabs.current;
+    void pages.find(page => page.selected)?.id;
     // A long document list may scroll horizontally on narrow screens.
     nav?.querySelector('[aria-current="page"]')?.scrollIntoView({ block:"nearest", inline:"nearest" });
   });
@@ -57,26 +57,46 @@
   onMount(() => { void start(); });
 </script>
 
-<svelte:window onkeydown={onKey} />
+{#snippet tabTitle(pane: Pane)}
+  <small>{pane.game}</small>
+  <span>{pane.title}</span>
+  {#if pane.busy}<small aria-label="处理中">…</small>{/if}
+  {#if pane.modified}<small class="dirty" aria-label="有修改">●</small>{/if}
+{/snippet}
+
+<svelte:window onkeydown={event => tabs.keydown(event)} />
 
 <div class="desk" inert={exit.busy}>
-  {#if tabs.items.length}
-    <nav aria-label="已打开的文档" bind:this={nav}>
-      {#if mode === "workspace"}
-        <button class="tab" aria-current={!tabs.current ? "page" : undefined}
-          onclick={() => (tabs.current = null)}>项目工作区</button>
+  {#if tabs.items.length || pages.length}
+    <div class="strip">
+      <nav aria-label="已打开的文档" bind:this={nav}>
+        {#each pages as page (page.id)}
+          <button class="tab" aria-current={!tabs.current && page.selected ? "page" : undefined}
+            title={page.title} onclick={() => { page.select(); tabs.current = null; }}>
+            {@render tabTitle(page)}
+          </button>
+        {/each}
+        {#each tabs.items as tab (tab.id)}
+          <button class="tab" aria-current={tab === tabs.current ? "page" : undefined}
+            title={tab.pane?.title} onclick={() => (tabs.current = tab)}>
+            {#if tab.pane}{@render tabTitle(tab.pane)}{:else}文档{/if}
+          </button>
+        {/each}
+      </nav>
+      {#if nativeGames().length}
+        <button class="new" aria-label="打开游戏文档" title="在新标签打开游戏文档" onclick={() => tabs.add()}>＋<span>打开文档</span></button>
       {/if}
-      {#each tabs.items as tab (tab.id)}
-        {@const pane = tab.pane}
-        <button class="tab" aria-current={tab === tabs.current ? "page" : undefined}
-          title={pane?.title} onclick={() => (tabs.current = tab)}>
-          <span>{pane?.title || "文档"}</span>
-          {#if pane?.busy}<small aria-label="处理中">…</small>{/if}
-          {#if pane?.modified}<small aria-label="有修改">●</small>{/if}
-        </button>
-      {/each}
-      <button class="new" title="在新标签打开游戏文档" onclick={() => tabs.add()}>＋ 打开文档</button>
-    </nav>
+      {#if actions}
+        <div class="actions" role="group" aria-label="当前文档操作">
+          <button aria-label="撤销" title={`撤销 ${actions.undoLabel ?? ""} (Ctrl+Z)`}
+            disabled={!actions.undo || actions.blocked} onclick={actions.undo}>↶</button>
+          <button aria-label="重做" title={`重做 ${actions.redoLabel ?? ""} (Ctrl+Shift+Z)`}
+            disabled={!actions.redo || actions.blocked} onclick={actions.redo}>↷</button>
+          <button title="保存 (Ctrl+S)" disabled={!actions.save || actions.blocked} onclick={actions.save}>保存</button>
+          <button title="另存为 (Ctrl+Shift+S)" disabled={!actions.saveAs || actions.blocked} onclick={actions.saveAs}>另存为…</button>
+        </div>
+      {/if}
+    </div>
   {/if}
   {#if exit.error}
     <div role="alert">{exit.error} <button class="btn" onclick={() => (exit.error = "")}>知道了</button></div>
@@ -120,7 +140,7 @@
   <dialog class="confirm" aria-label={question.updating ? "确认更新" : "确认退出"} use:show
     oncancel={e => { e.preventDefault(); question.answer(false); }}>
     <h3>{question.updating ? "放弃修改并安装更新？" : "放弃修改并关闭窗口？"}</h3>
-    <p>以下内容有未保存的修改或未应用的草稿。要保留这些内容，请先继续编辑，保存项目或下载副本。</p>
+    <p>以下内容有未保存的修改或未应用的草稿。要保留这些内容，请先继续编辑，保存文档或下载副本。</p>
     <ul>{#each question.unsaved as title}<li>{title}</li>{/each}</ul>
     <footer>
       <button class="btn primary" onclick={() => question.answer(false)}>继续编辑</button>
@@ -134,18 +154,28 @@
   .page { flex: 1; min-height: 0; min-width: 0; }
   main { width: min(36rem, 100%); margin: 0 auto; padding: 12vh 24px 24px; overflow: auto; overflow-wrap: anywhere; }
   .games { display: grid; gap: 8px; margin-bottom: 16px; }
-  nav { display: flex; flex: 0 0 auto; overflow-x: auto; scroll-padding-right: 112px; scrollbar-width: thin;
-    border-bottom: 1px solid var(--line); padding: 0 8px; background: var(--bg); }
-  nav button { display: inline-flex; gap: 7px; align-items: center; justify-content: center;
-    height: 36px; padding-inline: 14px; max-width: min(270px, 47vw); flex: none;
-    color: var(--muted); border: 0; background: transparent; cursor: pointer; white-space: nowrap; }
-  .tab { border-inline-end: 1px solid var(--line); }
+  .strip { display: flex; flex: none; align-items: center; background: var(--bg); border-bottom: 1px solid var(--line); }
+  nav { display: flex; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+  .strip button { display: inline-flex; gap: 6px; align-items: center; justify-content: center;
+    height: 35px; padding-inline: 12px; flex: none; color: var(--muted); border: 0;
+    background: transparent; cursor: pointer; white-space: nowrap; font: inherit; }
+  .strip .tab { border-inline-end: 1px solid var(--line); max-width: min(270px, 47vw); }
   .tab span { overflow: hidden; text-overflow: ellipsis; }
-  .tab small { color: var(--warn); }
-  nav button:hover { color: var(--text); background: var(--card-hover); }
-  nav button:focus-visible { outline-offset: -2px; }
+  .tab small { color: var(--muted); }
+  .tab .dirty { color: var(--warn); }
+  .strip button:hover:not(:disabled) { color: var(--text); background: var(--card-hover); }
+  .strip button:disabled { opacity: .45; cursor: default; }
+  .strip button:focus-visible { outline-offset: -2px; }
   nav [aria-current] { color: var(--text); box-shadow: inset 0 -2px var(--accent); background: var(--panel); }
-  .new { position: sticky; right: 0; background: var(--bg); color: var(--accent); }
+  .strip .new { color: var(--accent); }
+  .actions { display: flex; padding-inline: 6px; margin-left: auto; border-left: 1px solid var(--line); }
+  .actions button { padding-inline: 8px; }
+  .actions button[aria-label] { font-size: 17px; }
+  @media (max-width: 710px) {
+    .new span, .tab small:first-child { display: none; }
+    .actions button, .strip .new { padding-inline: 6px; }
+    nav { flex: 1; }
+  }
   [role="alert"] { color: var(--warn); }
   .confirm { width: min(410px, 84vw); padding: 20px; color: var(--text); background: var(--panel);
     border: 1px solid var(--line-strong); border-radius: 12px; overflow-wrap: anywhere; }

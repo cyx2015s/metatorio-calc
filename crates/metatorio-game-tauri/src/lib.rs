@@ -7,7 +7,7 @@ use metatorio_workspace::DocumentHost;
 use std::{path::PathBuf, sync::Arc};
 pub mod commands;
 mod startup;
-pub use startup::{InitialGame, InitialSource, StartupDocument};
+pub use startup::{ChosenDocument, DocumentPicker, FileDialog, InitialGame, StartupDocument};
 
 type Choose = dyn Fn(&str, &str, bool) -> Result<Option<PathBuf>, String> + Send + Sync;
 
@@ -36,10 +36,12 @@ macro_rules! game_commands {
         tauri_specta::collect_commands![
             game_api::game_capabilities,
             game_api::take_initial_game,
+            game_api::pick_game_document,
             game_api::open_game_document,
             game_api::query_game_document,
             game_api::edit_game_document,
             game_api::save_game_document,
+            game_api::persist_game_document,
             game_api::close_game_document,
             game_api::cancel_analysis,
             $($extra,)*

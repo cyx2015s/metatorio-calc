@@ -18,9 +18,19 @@ pub fn game_capabilities(
 #[specta::specta]
 pub fn take_initial_game(app: tauri::AppHandle) -> Result<Option<InitialGame>, String> {
     match app.try_state::<StartupDocument>() {
-        Some(entry) => entry.take(),
+        Some(entry) => entry.take(&app),
         None => Ok(None),
     }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn pick_game_document(app: tauri::AppHandle) -> Result<Option<ChosenDocument>, String> {
+    FileDialog::Open
+        .choose(app.clone())
+        .await?
+        .map(|p| ChosenDocument::register(&app, p))
+        .transpose()
 }
 
 #[tauri::command]
@@ -30,10 +40,11 @@ pub async fn open_game_document(
     documents: Documents<'_>,
     run_id: String,
     game: String,
-    document: Option<String>,
+    document: metatorio_workspace::DocumentSource<u32>,
     selection: String,
     directory: bool,
 ) -> Result<Option<metatorio_workspace::GameDocumentTicket>, String> {
+    let document = document.resolve(|file| ChosenDocument::resolve(&app, file))?;
     let id = game.clone();
     metatorio_workspace::open_local_game_document(
         documents.new_tab(),
@@ -79,6 +90,27 @@ pub async fn save_game_document(
     session: String,
 ) -> Result<metatorio_games::SavedDocument, String> {
     metatorio_workspace::save_game_document(&documents, run_id, session).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn persist_game_document(
+    app: tauri::AppHandle,
+    documents: Documents<'_>,
+    session: String,
+    save_as: bool,
+) -> Result<Option<metatorio_workspace::GameDocumentTicket>, String> {
+    let destination = if save_as {
+        let Some(path) = FileDialog::SaveAs.choose(app).await? else {
+            return Ok(None);
+        };
+        Some(path)
+    } else {
+        None
+    };
+    metatorio_workspace::persist_game_document(&documents, session, destination)
+        .await
+        .map(Some)
 }
 
 #[tauri::command]

@@ -48,7 +48,7 @@ async function verify(page, url, file) {
   await installGameSession(page, gameSession(page, binary, ['session', file], {env, timeout}), {pauseConnect:true});
   await page.goto(url);
   const panel = page.getByRole('region', {name:'游戏文档'});
-  const button = name => panel.getByRole('button', {name, exact:true});
+  const button = name => page.getByRole('button', {name, exact:true});
   const warning = panel.getByRole('alert').filter({hasText:'normalized order'});
   async function solve() {
     await button('运行基础求解').click();
@@ -117,7 +117,7 @@ async function verify(page, url, file) {
   const tabs = page.getByRole('navigation', {name:'已打开的文档'});
   const other = path.join(path.dirname(file), 'second.txt');
   await fs.writeFile(other, '8');
-  await tabs.getByRole('button', {name:/打开文档/}).click();
+  await page.getByRole('button', {name:'打开游戏文档'}).click();
   await panel.getByLabel('选择原生文档').setInputFiles(other);
   await button('选择配套数据并打开…').click();
   await operation.waitFor();

@@ -51,6 +51,14 @@
     if (!invalid) submit(draft);
   }
 
+  // Ctrl+S may land inside the numeric debounce window. Only an existing,
+  // valid auto-applying row can be flushed without an explicit confirmation.
+  export function takeAutoEdit() {
+    if (draft?.row == null || invalid || disabled) return;
+    clearTimeout(timer);
+    return draft;
+  }
+
   function update(group: SheetGroup, row: SheetRow | null, field: string, value: string, instant: boolean) {
     clearTimeout(timer);
     if (disabled) return;

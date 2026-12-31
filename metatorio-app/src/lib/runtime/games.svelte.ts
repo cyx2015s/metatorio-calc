@@ -1,6 +1,6 @@
 import { SvelteMap } from "svelte/reactivity";
 import { workspaceMounted } from "./client";
-import { installedGame, loadGames } from "$lib/documents/session.svelte";
+import { installedGame } from "$lib/documents/session.svelte";
 export { nativeGames } from "$lib/documents/session.svelte";
 
 // Window-local display choices, never serialized into a project.
@@ -12,11 +12,6 @@ export async function discoverDesktop() {
     throw new Error("宿主未返回有效的工作区状态");
   }
   return mounted;
-}
-
-export async function discoverGames() {
-  await loadGames();
-  choices.clear();
 }
 
 // An explicit-only service must not silently select its first provider.

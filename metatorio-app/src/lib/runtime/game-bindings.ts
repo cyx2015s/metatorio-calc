@@ -10,10 +10,12 @@ export const commands = {
 	 *  There is no argument for the webview to substitute a path or a reader.
 	 */
 	takeInitialGame: () => __TAURI_INVOKE<InitialGame_Serialize | null>("take_initial_game"),
-	openGameDocument: (runId: string, game: string, document: string | null, selection: string, directory: boolean) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("open_game_document", { runId, game, document, selection, directory }),
+	pickGameDocument: () => __TAURI_INVOKE<ChosenDocument | null>("pick_game_document"),
+	openGameDocument: (runId: string, game: string, document: DocumentSource<number>, selection: string, directory: boolean) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("open_game_document", { runId, game, document, selection, directory }),
 	queryGameDocument: (runId: string, session: string, capability: string | null, provider: string | null, input: string) => __TAURI_INVOKE<GameQuery_Serialize>("query_game_document", { runId, session, capability, provider, input }),
 	editGameDocument: (runId: string, session: string, edit: GameDocumentEdit_Deserialize) => __TAURI_INVOKE<GameDocumentTicket_Serialize>("edit_game_document", { runId, session, edit }),
 	saveGameDocument: (runId: string, session: string) => __TAURI_INVOKE<SavedDocument>("save_game_document", { runId, session }),
+	persistGameDocument: (session: string, saveAs: boolean) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("persist_game_document", { session, saveAs }),
 	closeGameDocument: (session: string) => __TAURI_INVOKE<null>("close_game_document", { session }),
 	cancelAnalysis: (runId: string) => __TAURI_INVOKE<null>("cancel_analysis", { runId }),
 };
@@ -63,6 +65,11 @@ export type CapabilityDescriptor_Serialize = {
 
 export type CellInput = { kind: "number"; unit: string } | { kind: "choice"; list: string };
 
+export type ChosenDocument = {
+	name: string,
+	file: number,
+};
+
 export type DocumentDescriptor = DocumentDescriptor_Serialize | DocumentDescriptor_Deserialize;
 
 export type DocumentDescriptor_Deserialize = {
@@ -86,6 +93,34 @@ export type DocumentDescriptor_Serialize = {
 	selection_schema: Value,
 	solve_schema: Value,
 };
+
+export type DocumentFile = DocumentFile_Serialize | DocumentFile_Deserialize;
+
+export type DocumentFile_Deserialize = {
+	/**  Display only. A basename is never used to authorize the next write. */
+	name: string,
+	protected: boolean,
+	/**  Some readers need a scope or provider selection to reopen the copy. */
+	selection?: string | null,
+	/**  The in-memory edit succeeded but the file could not be updated. */
+	error?: string | null,
+};
+
+export type DocumentFile_Serialize = {
+	/**  Display only. A basename is never used to authorize the next write. */
+	name: string,
+	protected: boolean,
+	/**  Some readers need a scope or provider selection to reopen the copy. */
+	selection: string | null,
+	/**  The in-memory edit succeeded but the file could not be updated. */
+	error: string | null,
+};
+
+/**
+ *  Wire adapters substitute their own opaque, host-issued file reference.
+ *  Empty text is a real input, distinct from a request for a starter.
+ */
+export type DocumentSource<F> = string | { file: F } | null;
 
 export type GameDescriptor = GameDescriptor_Serialize | GameDescriptor_Deserialize;
 
@@ -119,23 +154,27 @@ export type GameDocumentTicket = GameDocumentTicket_Serialize | GameDocumentTick
 
 export type GameDocumentTicket_Deserialize = {
 	session: string,
+	/**  Only host-chosen documents have an original. Paths stay in the host. */
+	file?: DocumentFile_Deserialize | null,
 	warnings: string[],
 	unavailable: UnavailableCommand[],
 	data_name?: string | null,
 	can_undo: boolean,
 	can_redo: boolean,
-	/**  Relative to the original document. A download does not confirm a save. */
+	/**  Relative to the last successful write or open. A download does not confirm a save. */
 	modified: boolean,
 };
 
 export type GameDocumentTicket_Serialize = {
 	session: string,
+	/**  Only host-chosen documents have an original. Paths stay in the host. */
+	file: DocumentFile_Serialize | null,
 	warnings: string[],
 	unavailable?: UnavailableCommand[],
 	data_name: string | null,
 	can_undo: boolean,
 	can_redo: boolean,
-	/**  Relative to the original document. A download does not confirm a save. */
+	/**  Relative to the last successful write or open. A download does not confirm a save. */
 	modified: boolean,
 };
 
@@ -179,17 +218,12 @@ export type InitialGame = InitialGame_Serialize | InitialGame_Deserialize;
 
 export type InitialGame_Deserialize = {
 	game: string,
-	source?: InitialSource | null,
+	source?: ChosenDocument | null,
 };
 
 export type InitialGame_Serialize = {
 	game: string,
-	source: InitialSource | null,
-};
-
-export type InitialSource = {
-	name: string,
-	document: string,
+	source: ChosenDocument | null,
 };
 
 export type PreparedEdit = {
@@ -200,8 +234,9 @@ export type PreparedEdit = {
 };
 
 /**
- *  Portable editor input for callers without a document host. An interactive
- *  host keeps this data with the reviewed snapshot and issues an action ID.
+ *  Offer created by [ReportView::propose]. Its serialized fields are portable
+ *  editor input. The in-process binding is checked before publication and is
+ *  never part of a CLI request or an interactive action ID.
  */
 export type ProposedEdit = {
 	game: string,

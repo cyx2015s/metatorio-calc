@@ -1,4 +1,4 @@
-import { discoverGames, factorioService } from "./games.svelte";
+import { factorioService } from "./games.svelte";
 import { editorFacts } from "./client";
 import { reorderIds } from '../reorder.ts';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
@@ -447,7 +447,6 @@ class RuntimeStore {
     // A write during subscription may have no listener yet. Capture the
     // initial document after registration, including any such writes.
     await subscribed.catch(error => this.setOperationError(error));
-    await discoverGames().catch(error => this.setOperationError(error));
     try {
       await this.refresh();
       // Context metadata can arrive later than the directory itself.

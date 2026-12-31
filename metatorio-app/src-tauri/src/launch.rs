@@ -13,7 +13,7 @@ pub struct Cli {
     #[arg(value_name = "FILE", num_args = 0..)]
     pub files: Vec<PathBuf>,
 
-    /// 指定游戏 ID 并打开独立窗口。可省略文件，在窗口中选择。
+    /// 在文档标签中打开指定游戏。可省略文件，在窗口中选择。
     #[arg(long, value_name = "ID", conflicts_with = "games")]
     #[cfg_attr(feature = "workspace", arg(conflicts_with = "headless"))]
     pub game: Option<String>,

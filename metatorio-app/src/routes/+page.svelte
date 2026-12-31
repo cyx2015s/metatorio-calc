@@ -2,7 +2,7 @@
   import { guardWindow } from "$lib/documents/exit.svelte";
   // Metatorio 主界面：紧凑布局，圆角卡片分区；游戏内物品一律图标按钮，
   // 一般操作一律文字按钮。
-  import { onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import type { ActiveClusterZone } from "$lib/cluster";
   import { factorioEnabled, factorioSelectable } from "$lib/runtime/games.svelte";
@@ -374,6 +374,34 @@
   }
   const saveCurrentProjectAction = () => saveProjectAction(false);
   const saveProjectAsAction = () => saveProjectAction(true);
+
+  // Multiple projects share this renderer. The window owns activation and
+  // shortcuts; selecting a page only changes this renderer's World address.
+  tabs.editor = {
+    get pages() {
+      const pages = runtime.document?.projects ?? [];
+      return pages.length ? pages.map(({id, name}) => ({
+        id, title: name, game: "异星工厂",
+        modified: runtime.projectUnsaved(id),
+        busy: id === runtime.selectedProjectId && (runtime.isSolvingCurrent || runtime.busy),
+        selected: id === runtime.selectedProjectId,
+        select: () => { if (id !== runtime.selectedProjectId) void runtime.selectProject(id); },
+      })) : [{
+        id: 0, title: "项目", game: "异星工厂", modified: false,
+        busy: runtime.busy, selected: true, select: () => {},
+      }];
+    },
+    actions: {
+      get blocked() { return runtime.busy || hasOpenModal(); },
+      get save() { return project ? saveCurrentProjectAction : undefined; },
+      get saveAs() { return project ? saveProjectAsAction : undefined; },
+      get undo() { return runtime.history.can_undo ? () => void runtime.undo().catch(() => {}) : undefined; },
+      get redo() { return runtime.history.can_redo ? () => void runtime.redo().catch(() => {}) : undefined; },
+      get undoLabel() { return runtime.history.undo_label; },
+      get redoLabel() { return runtime.history.redo_label; },
+    },
+  };
+  onDestroy(() => { tabs.editor = null; });
 
   // ── 栏宽拖拽与折展 ────────────────────────────────────────────
   function toggleLeftRail() {
@@ -1003,8 +1031,7 @@
     );
   }
 
-  /** 全局快捷键：Ctrl/Cmd+K 命令面板；Ctrl/Cmd+S 保存；Ctrl/Cmd+F 或 / 搜索聚焦；
-   *  [ / ] 折展左右栏；Ctrl/Cmd+Z 撤销；Ctrl/Cmd+Shift+Z 或 Ctrl+Y 重做。 */
+  // Project-specific shortcuts. The window handles history and persistence.
   function handleGlobalKeydown(event: KeyboardEvent): void {
     if (tabs.current || tabs.exit.question || tabs.exit.busy || event.isComposing) return;
     if (event.key === "Escape" && mechMenuOpen) {
@@ -1022,10 +1049,8 @@
     const mod = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
 
-    // Never send project shortcuts behind a pending review.
     if (activityCatalogOpen || reviewOwner || confirmState) {
-      const history = (reviewOwner || confirmState) && (key === "y" || key === "z");
-      if (mod && (key === "s" || key === "k" || history)) event.preventDefault();
+      if (mod && key === "k") event.preventDefault();
       return;
     }
 
@@ -1036,25 +1061,11 @@
         commandPaletteOpen = !commandPaletteOpen;
         return;
       }
-      if (key === "s") {
-        event.preventDefault();
-        if (event.shiftKey) void saveProjectAsAction();
-        else void saveCurrentProjectAction();
-        return;
-      }
       if (key === "f" && !event.shiftKey) {
         if (hasOpenModal()) return;
         event.preventDefault();
         triggerSearchFocus();
         return;
-      }
-      if (isEditable) return;
-      if (key === "z" && !event.shiftKey) {
-        event.preventDefault();
-        runtime.undo().catch(() => {});
-      } else if ((key === "z" && event.shiftKey) || key === "y") {
-        event.preventDefault();
-        runtime.redo().catch(() => {});
       }
       return;
     }

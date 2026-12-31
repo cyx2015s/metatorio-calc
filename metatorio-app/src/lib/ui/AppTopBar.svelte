@@ -223,12 +223,6 @@
     <span class="brand-name">向量化</span>
   </div>
 
-  {#if nativeGames().length}
-    <button class="btn ghost add-document" aria-label="打开游戏文档" title="在新标签打开游戏文档" onclick={() => {closeMenus(); onOpenDocument();}}>
-      ＋<span class="bar-label">文档</span>
-    </button>
-  {/if}
-
   <!-- 项目：切换 / 新建 / 导入 / 保存 / 关闭都收进一个菜单 -->
   <div class="menu-wrap">
     <button
@@ -507,27 +501,6 @@
     <span class="status-action">数据</span>
   </button>
 
-  <div class="undo-group">
-    <button
-      class="icon-btn"
-      title={runtime.history.undo_label
-        ? `撤销：${runtime.history.undo_label}（Ctrl+Z）`
-        : "没有可撤销的操作"}
-      aria-label="撤销"
-      onclick={() => runtime.undo().catch(() => {})}
-      disabled={!runtime.history.can_undo || runtime.busy}
-    >↶</button>
-    <button
-      class="icon-btn"
-      title={runtime.history.redo_label
-        ? `重做：${runtime.history.redo_label}（Ctrl+Shift+Z / Ctrl+Y）`
-        : "没有可重做的操作"}
-      aria-label="重做"
-      onclick={() => runtime.redo().catch(() => {})}
-      disabled={!runtime.history.can_redo || runtime.busy}
-    >↷</button>
-  </div>
-
   <!-- 应用菜单：外观 / 加载数据 / 更新 / 版本 -->
   <div class="menu-wrap">
     <button
@@ -607,7 +580,6 @@
     box-shadow: var(--shadow-sm);
   }
 
-  .add-document { flex-shrink: 0; padding-inline: 6px; }
 
   .brand {
     display: flex;
@@ -889,27 +861,6 @@
     font-size: 9px;
     font-weight: 700;
     letter-spacing: 0.1em;
-  }
-
-  .undo-group {
-    display: inline-flex;
-    align-items: center;
-    background: var(--panel-elev);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
-    overflow: hidden;
-  }
-
-  .undo-group .icon-btn {
-    width: 28px;
-    height: 30px;
-    border: none;
-    border-radius: 0;
-    font-size: 15px;
-  }
-
-  .undo-group .icon-btn + .icon-btn {
-    border-left: 1px solid var(--line);
   }
 
   /* ── 菜单 ───────────────────────────────────────────────────── */

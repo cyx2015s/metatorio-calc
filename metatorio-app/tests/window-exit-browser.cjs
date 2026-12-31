@@ -45,7 +45,8 @@ async function verifyWindowExit(browser, url) {
   const close = () => page.evaluate(() => window.gameWindow.request());
   const confirm = page.getByRole('dialog',{name:'确认退出'});
   const update = page.getByRole('dialog',{name:'确认更新'});
-  const workspace = button('项目工作区');
+  const tabs = page.getByRole('navigation',{name:'已打开的文档'});
+  const workspace = tabs.getByRole('button',{name:/项目乙/});
   const dialog = page.getByRole('region',{name:'游戏文档'});
   const input = dialog.getByLabel('或粘贴游戏文档');
   const tag = '手工录入，尚未打开';
@@ -84,7 +85,7 @@ async function verifyWindowExit(browser, url) {
     await button('检查更新…').click();
     await button('下载并更新').click();
     await page.waitForFunction(() => !!window.downloaded);
-    const game = page.getByRole('navigation',{name:'已打开的文档'}).getByRole('button').nth(1);
+    const game = tabs.getByRole('button',{name:/打开文档/});
     await game.click();
     await input.fill(tag);
     await workspace.click();

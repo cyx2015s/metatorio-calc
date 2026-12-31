@@ -31,7 +31,7 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
   }, {standalone});
   await page.goto(url);
   const dialog = page.getByRole('region', {name:'游戏文档'});
-  const button = name => dialog.getByRole('button',{name,exact:true});
+  const button = name => page.getByRole('button', {name, exact:true});
   const operation = dialog.getByLabel('运行功能');
   const loaders = dialog.getByLabel('游戏加载器');
   await loaders.waitFor();

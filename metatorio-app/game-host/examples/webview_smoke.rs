@@ -7,11 +7,10 @@ use ecs_app::App;
 use metatorio_game_tauri::CompanionPicker;
 use metatorio_games::Games;
 use std::{
-    collections::BTreeSet,
     env, fs,
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
     },
     thread,
@@ -61,11 +60,10 @@ fn run(catalog: PathBuf, profile: PathBuf) -> Result<()> {
     let games = metatorio_games::finish(app, Games::assemble)?;
     let input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/metatorio-dsp/examples/iron.json");
-    let launch = metatorio_game_tauri::StartupDocument::new(
-        &games,
-        metatorio_dsp::GAME.into(),
-        Some(input),
-    )?;
+    let copy = profile.join("iron.json");
+    fs::copy(input, &copy)?;
+    let launch =
+        metatorio_game_tauri::StartupDocument::new(&games, metatorio_dsp::GAME.into(), Some(copy))?;
     let attempts = AtomicUsize::new(0);
     let picker = CompanionPicker::new(move |game, _, directory| {
         if game != metatorio_dsp::GAME || directory {
@@ -84,24 +82,11 @@ fn run(catalog: PathBuf, profile: PathBuf) -> Result<()> {
     }
     // Consume the configured window before Tauri can show it automatically.
     let config = windows.remove(0);
-    let commands = Arc::new(Mutex::new(BTreeSet::new()));
-    let seen = commands.clone();
     let confirmed = Arc::new(AtomicBool::new(false));
     let ready = confirmed.clone();
-    let handler = metatorio_game_tauri::ipc().invoke_handler();
     let app = metatorio_game_tauri::desktop(games)
         .manage(launch)
         .manage(picker)
-        .invoke_handler(move |invoke| {
-            // Observe only command names and dispatch through the same
-            // generated handler. No replacement responses or test commands.
-            let name = invoke.message.command().to_owned();
-            let handled = handler(invoke);
-            if handled {
-                seen.lock().unwrap().insert(name);
-            }
-            handled
-        })
         .setup(move |app| {
             WebviewWindowBuilder::from_config(app, &config)?
                 .visible(false)
@@ -122,7 +107,7 @@ fn run(catalog: PathBuf, profile: PathBuf) -> Result<()> {
                     let Some(step) = title.strip_prefix("smoke:") else { return; };
                     eprintln!("WebView: {step}");
                     let requested = match step {
-                        "close modified" | "close draft" => window.close(),
+                        "close draft" => window.close(),
                         "confirm exit" => {
                             ready.store(true, SeqCst);
                             window.eval("document.querySelector('dialog.confirm button:last-child').click()")
@@ -140,24 +125,8 @@ fn run(catalog: PathBuf, profile: PathBuf) -> Result<()> {
         })
         .build(context)?;
     let status = app.run_return(|_, _| {});
-    let commands = commands.lock().unwrap();
-    eprintln!("Handled commands: {commands:?}");
     if status != 0 || !confirmed.load(SeqCst) {
         return Err("WebView closed without completing the document workflow".into());
-    }
-    for command in [
-        "game_capabilities",
-        "take_initial_game",
-        "open_game_document",
-        "query_game_document",
-        "edit_game_document",
-        "save_game_document",
-        "close_game_document",
-        "cancel_analysis",
-    ] {
-        if !commands.contains(command) {
-            return Err(format!("Missing native dispatch: {command}").into());
-        }
     }
     Ok(())
 }

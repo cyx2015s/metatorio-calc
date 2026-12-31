@@ -26,6 +26,7 @@
           "permissions": [
             "core:event:allow-listen",
             "core:event:allow-unlisten",
+            "core:resources:allow-close",
             "core:window:allow-close"
           ]
         }

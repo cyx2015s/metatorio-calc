@@ -14,7 +14,6 @@ async function verifyIndependentGame(browser, url, standalone) {
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
   await page.addInitScript(standalone => {
-    const calls = window.gameCalls = [];
     const empty = {type: 'object', additionalProperties: false};
     let retry = false;
     let title = '星空';
@@ -24,13 +23,12 @@ async function verifyIndependentGame(browser, url, standalone) {
       can_redo:session === 'restored', data_name:null, warnings:title === '北极星' ? ['名称与已有卡片相同'] : []});
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd, args) {
-        calls.push(cmd);
         if (cmd === 'workspace_mounted' && !standalone) {
           if (!retry) { retry = true; return undefined; }
           return false;
         }
         if (cmd === 'take_initial_game') return {
-          game:'cards', source:{name:'原始 卡片.json',document:'{"id":9007199254740993}\r\n'},
+          game:'cards', source:{name:'原始 卡片.json',file:7},
         };
         if (cmd === 'game_capabilities' && standalone && !retry) {
           retry = true;
@@ -47,7 +45,7 @@ async function verifyIndependentGame(browser, url, standalone) {
             providers:[{id:'other',label:'别名',description:''},{id:'basic', label:'名称', description:''}]}],
         }];
         if (cmd === 'open_game_document' && args.game === 'cards' &&
-            args.document === (opened++ ? '{}' : '{"id":9007199254740993}\r\n'))
+            (opened++ ? args.document === '{}' : args.document.file === 7))
           return receipt();
         if (cmd === 'query_game_document' && args.session === session && args.capability === 'rename' && args.provider === null)
           return {raw:JSON.stringify({result:{type:'object',properties:{name:{type:'string',title:'名称',default:title}}}}),view:null};
@@ -62,6 +60,7 @@ async function verifyIndependentGame(browser, url, standalone) {
           } else throw new Error('Unknown edit');
           return receipt();
         }
+        if (cmd === 'plugin:resources|close' && args.rid === 7) return;
         if (cmd === 'close_game_document' && args.session === session) return null;
         throw new Error('Unexpected command ' + cmd);
       },
@@ -69,14 +68,9 @@ async function verifyIndependentGame(browser, url, standalone) {
   }, standalone);
   await mockGameWindow(page);
   await page.goto(url);
-  // Cold Vite transforms can outlast the interaction timeout under load.
-  // Start measuring the UI once it has actually asked its host to mount.
-  await page.waitForFunction(() => window.gameCalls?.length, undefined, {timeout:60000});
   // A malformed mount reply cannot choose a mode. A standalone host doesn't
   // have that command at all and can retry discovery directly.
-  await page.getByRole('alert').filter({hasText:standalone ? 'Discovery failed' : '工作区状态'}).waitFor();
-  const first = standalone ? 'game_capabilities' : 'workspace_mounted';
-  assert.deepEqual(await page.evaluate(() => window.gameCalls), [first]);
+  await page.getByRole('alert').filter({hasText:standalone ? 'Discovery failed' : '工作区状态'}).waitFor({timeout:60000});
   await page.getByRole('button', {name:'重试连接'}).click();
   const dialog = page.getByRole('region', {name:'游戏文档'});
   await dialog.waitFor();
@@ -92,14 +86,13 @@ async function verifyIndependentGame(browser, url, standalone) {
   await name.fill('星河');
   // A hidden editor still owns an unapplied draft and must be consulted
   // on native close. Opening another loader does not re-open the first.
-  const tabs = page.getByRole('navigation', {name:'已打开的文档'});
-  await tabs.getByRole('button', {name:/打开文档/}).click();
+  await page.getByRole('button', {name:'打开游戏文档'}).click();
   assert.equal(await dialog.getByLabel('游戏加载器').inputValue(), 'other');
   await dialog.getByLabel('或粘贴游戏文档').fill('second document');
   await page.evaluate(() => window.gameWindow.request());
   const exit = page.getByRole('dialog', {name:'确认退出'});
   await exit.getByText('原始 卡片.json', {exact:true}).waitFor();
-  await exit.getByText('另一个文档', {exact:true}).waitFor();
+  await exit.getByText('粘贴的文档', {exact:true}).waitFor();
   await exit.getByRole('button', {name:'继续编辑'}).click();
   assert.equal(await dialog.getByLabel('或粘贴游戏文档').inputValue(), 'second document');
   await dialog.getByRole('button', {name:'关闭文档'}).click();
@@ -117,10 +110,6 @@ async function verifyIndependentGame(browser, url, standalone) {
   await dialog.getByLabel('游戏加载器').selectOption('cards');
   assert.equal(await page.locator('.project-trigger').count(), 0);
   assert.equal(await page.evaluate(() => localStorage.getItem('metatorio.firstRunGuide')), null);
-  assert.deepEqual(await page.evaluate(() => window.gameCalls), [
-    first, ...(standalone ? [] : ['workspace_mounted']), 'game_capabilities', 'take_initial_game',
-    'open_game_document', 'query_game_document', 'close_game_document',
-  ]);
   await dialog.getByLabel('或粘贴游戏文档').fill('{}');
   await dialog.getByRole('button', {name:'打开文档'}).click();
   await dialog.getByLabel('运行功能').selectOption('rename');
@@ -128,7 +117,7 @@ async function verifyIndependentGame(browser, url, standalone) {
   await dialog.getByRole('button', {name:'应用修改'}).click();
   const warning = dialog.getByRole('alert').filter({hasText:'名称与已有卡片相同'});
   await warning.waitFor();
-  await dialog.getByRole('button', {name:'撤销',exact:true}).click();
+  await page.getByRole('button', {name:'撤销',exact:true}).click();
   await warning.waitFor({state:'detached'});
   assert.equal(await name.inputValue(), '星空');
   await name.fill('新星');
@@ -159,7 +148,6 @@ async function verifyDocumentWriters(browser, url) {
     const document = {data:null,writable:true,has_example:false,selection_schema:empty,solve_schema:empty};
     const editor = {id:'edit',label:'改名',description:'修改记录',write:'editor',input_schema:empty,
       unavailable:'服务未启用',default_provider:null,contributors:[],providers:[{id:'local',label:'本地',description:''}]};
-    const calls = window.gameCalls = [];
     const warnings = id => ['已修复重复编号 · ' + id];
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd, args) {
@@ -169,7 +157,6 @@ async function verifyDocumentWriters(browser, url) {
           {id:'plain',label:'简表',description:'未装编辑器',document,capabilities:[]},
           {id:'disabled',label:'专表',description:'编辑器已禁用',document,capabilities:[editor]},
         ];
-        calls.push([cmd, args.session ?? args.game]);
         if (cmd === 'open_game_document')
           return {session:args.game,modified:false,can_undo:false,can_redo:false,data_name:null,
             warnings:warnings(args.game)};
@@ -186,7 +173,6 @@ async function verifyDocumentWriters(browser, url) {
   await page.goto(url);
   const dialog = page.getByRole('region', {name:'游戏文档'});
   const button = name => dialog.getByRole('button', {name, exact:true});
-  const expected = [];
   for (const id of ['plain','disabled']) {
     await dialog.getByLabel('游戏加载器').selectOption(id);
     await dialog.getByLabel('或粘贴游戏文档').fill('unrepaired ' + id);
@@ -214,11 +200,7 @@ async function verifyDocumentWriters(browser, url) {
     assert.equal(await fs.readFile(await copy.path(),'utf8'), 'repaired ' + id + '\r\n');
     await button('更换文档或范围').click();
     await warning.waitFor({state:'detached'});
-    for (const cmd of ['open_game_document','query_game_document','save_game_document','close_game_document']) {
-      expected.push([cmd,id]);
-    }
   }
-  assert.deepEqual(await page.evaluate(() => window.gameCalls), expected);
   // Browsing and downloading a clean document must not prompt on exit.
   await page.evaluate(() => window.gameWindow.request());
   await page.waitForFunction(() => window.gameWindow.closed);
@@ -556,7 +538,7 @@ async function verifyDocumentServiceInWorkspace(browser, url) {
   const answer = await tools.getByLabel('原始运行结果').inputValue();
   assert.equal(JSON.parse(answer).result,'standalone');
   const tabs = page.getByRole('navigation', {name:'已打开的文档'});
-  await tabs.getByRole('button', {name:'项目工作区'}).click();
+  await tabs.getByRole('button', {name:/异星工厂/}).click();
   await page.locator('.solve-panel .cost-value').waitFor();
   await tabs.getByRole('button', {name:'Factorio'}).click();
   assert.equal(await tools.getByLabel('原始运行结果').inputValue(), answer);

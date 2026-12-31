@@ -809,23 +809,24 @@ fn prepare_workspace(
 /// Do not start a Factorio editor or forward native documents to another
 /// single-instance process that expects a list of Factorio projects.
 pub fn run_games(options: Options, games: metatorio_shell::games::Games) {
-    run_games_with_startup(options, games, None)
+    launch_host(options, Vec::new(), Some(AppState::games_only(games)), None)
+        .expect("error while running tauri application")
 }
 
-/// An explicit game is handled by the document window, never by the
-/// single-instance project editor or its legacy file importer.
-pub fn run_games_with_startup(
-    options: Options,
-    games: metatorio_shell::games::Games,
-    startup: Option<metatorio_game_tauri::StartupDocument>,
-) {
-    launch_host(
-        options,
-        Vec::new(),
-        Some(AppState::games_only(games)),
-        startup,
-    )
-    .expect("error while running tauri application")
+/// Open a native tab alongside the installed project editor. This process
+/// consumes the launch file itself, never as a project-open request. Keep
+/// the same MCP tool scope as a games-only launch.
+pub fn run_with_game(
+    mut options: Options,
+    game: String,
+    file: Option<PathBuf>,
+) -> Result<(), String> {
+    if options.mcp {
+        options.mcp_tools = mcp::resolve_game_tools(&options.mcp_tools)?;
+    }
+    let state = AppState::configured(metatorio_bundle::BUNDLED);
+    let startup = metatorio_game_tauri::StartupDocument::new(&state.games()?, game, file)?;
+    launch_host(options, Vec::new(), Some(state), Some(startup)).map_err(|e| e.to_string())
 }
 
 // Defer bundled discovery until Tauri setup, after single-instance forwarding.
