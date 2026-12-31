@@ -150,8 +150,10 @@ impl Replacement {
         let (file, candidate) = staged.keep().map_err(|e| e.error)?;
         drop(file);
         self.backup.disable_cleanup(true);
-        #[cfg(test)]
-        super::tests::before_windows_replace(target);
+        #[cfg(feature = "file-test-hook")]
+        if let Some(hook) = super::BEFORE_REPLACE.get() {
+            hook(target);
+        }
         // SAFETY: All three pointers address live NUL-terminated UTF-16 buffers.
         // No flags that ignore ACL or metadata merge errors are requested.
         let ok = unsafe {

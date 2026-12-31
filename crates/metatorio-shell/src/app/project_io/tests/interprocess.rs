@@ -78,6 +78,7 @@ async fn windows_file_races() {
     if let Ok(mode) = std::env::var(CHILD) {
         return child(&mode);
     }
+    let _ = metatorio_workspace::files::BEFORE_REPLACE.set(before_windows_replace);
     for (operation, another_destination) in [
         ("write", false),
         ("replace", false),

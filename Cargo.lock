@@ -4024,13 +4024,17 @@ dependencies = [
 name = "metatorio-workspace"
 version = "0.1.0"
 dependencies = [
+ "dunce",
  "ecs-app",
  "metatorio-games",
  "metatorio-tasks",
  "serde",
  "serde_json",
  "specta",
+ "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
+ "xxhash-rust",
 ]
 
 [[package]]

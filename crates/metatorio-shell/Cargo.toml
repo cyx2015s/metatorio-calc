@@ -46,10 +46,11 @@ rmcp = { version = "3.2", features = ["transport-streamable-http-server"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time", "sync"] }
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+metatorio-workspace = { workspace = true, features = ["file-test-hook"] }
 metatorio-factorio-network = { path = "../metatorio-factorio-network", default-features = false }
 metatorio-bundle = { workspace = true, features = ["product"] }
 metatorio-factorio-browser.workspace = true

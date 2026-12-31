@@ -96,7 +96,8 @@ impl AppState {
         dirty: &[ProjectId],
     ) -> Result<WorkspaceExit, String> {
         let _idle = self
-            .project_io
+            .documents()
+            .files()
             .try_lock()
             .map_err(|_| "工程文件正在读写，请稍后重试")?;
         let runtime = self.runtime.try_lock()?;

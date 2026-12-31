@@ -82,8 +82,6 @@ pub struct AppState {
     pub(crate) contexts: Mutex<ContextRegistry>,
     // Bindings and disk versions belong to one mounted workspace.
     project_files: Mutex<project_io::Files>,
-    /// 打开、保存和另存为共用同一个队列，保护跨路径的工程归属切换。
-    project_io: Arc<tokio::sync::Mutex<()>>,
     /// MCP `dispatch` 的幂等缓存：request_id → 上次返回的载荷。
     pub(crate) dispatch_cache: DispatchCache,
     /// 异步自动规划的状态（MCP 的 `auto_plan` 工具用）：按 (project, factory)
@@ -313,7 +311,10 @@ impl AppState {
         loaders: Option<Result<crate::activities::loaders::Loaders, String>>,
     ) -> Self {
         Self {
-            documents: Arc::new(metatorio_workspace::DocumentHost::from_installation(games)),
+            documents: Arc::new(
+                metatorio_workspace::DocumentHost::from_installation(games)
+                    .with_replacement_check(project_io::allow_replacement),
+            ),
             loaders,
             inspections: Err(workspace::NOT_MOUNTED.into()),
             compilers: Ok(Default::default()),
@@ -324,7 +325,6 @@ impl AppState {
             context_loads: solve_jobs::KeyLocks::default(),
             contexts: Mutex::new(ContextRegistry::default()),
             project_files: Mutex::default(),
-            project_io: Arc::default(),
             dispatch_cache: DispatchCache::default(),
             auto_plans: Mutex::new(HashMap::new()),
         }

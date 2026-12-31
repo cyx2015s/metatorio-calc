@@ -1,6 +1,7 @@
 //! Independent editable documents and cancellable tasks. A single-document
 //! panel replaces its previous file on success. Each new tab instead owns
 //! its history until explicitly closed, including while another tab opens.
+pub mod files;
 use metatorio_games::{Games, SavedDocument, Session, Source};
 use metatorio_tasks::{CancellationToken, Tasks};
 use std::{
@@ -12,6 +13,7 @@ pub struct DocumentHost {
     games: Result<Games, String>,
     tasks: Tasks,
     documents: Mutex<Documents>,
+    files: files::FileQueue,
 }
 
 #[derive(Default)]
@@ -79,8 +81,23 @@ impl DocumentHost {
             games,
             tasks: Tasks::default(),
             documents: Mutex::default(),
+            files: Default::default(),
         }
     }
+    /// Editors that share a window share file ownership, regardless of
+    /// which game or renderer owns the in-memory document.
+    pub fn files(&self) -> &files::FileQueue {
+        &self.files
+    }
+
+    pub fn with_replacement_check(
+        mut self,
+        check: fn(&std::fs::File) -> std::io::Result<()>,
+    ) -> Self {
+        self.files = files::FileQueue::with_check(check);
+        self
+    }
+
     pub fn games(&self) -> Result<Games, String> {
         self.games.clone()
     }

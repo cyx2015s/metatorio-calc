@@ -7,8 +7,6 @@ use tokio::sync::oneshot;
 
 #[cfg(windows)]
 mod interprocess;
-#[cfg(windows)]
-pub(super) use interprocess::before_windows_replace;
 
 struct FileHost {
     state: AppState,
@@ -34,14 +32,14 @@ impl Host for FileHost {
                 self.metadata.lock().unwrap().push(
                     self.state.runtime.try_lock().is_ok()
                         && self.state.project_files.try_lock().is_ok()
-                        && self.state.project_io.try_lock().is_ok(),
+                        && self.state.documents().files().try_lock().is_ok(),
                 );
                 return;
             }
             self.revisions.lock().unwrap().push(value.as_u64().unwrap());
             self.changed.notify_one();
             // A host can query the document or open another file from here.
-            assert!(self.state.project_io.try_lock().is_ok());
+            assert!(self.state.documents().files().try_lock().is_ok());
             assert!(self.state.runtime.try_lock().is_ok());
             assert!(self.state.project_files.try_lock().is_ok());
         }
@@ -131,6 +129,14 @@ async fn replay(host: &Arc<dyn Host>, step: metatorio_runtime::HistoryAction) ->
 fn collection_document(state: &AppState) -> metatorio_runtime::AppDocument {
     let pinned = state.runtime.lock().unwrap().state().read_snapshot();
     pinned.export_document()
+}
+
+fn pathname(path: &Path) -> String {
+    dunce::canonicalize(path)
+        .unwrap()
+        .into_os_string()
+        .into_string()
+        .unwrap()
 }
 
 fn save_as(path: &Path) -> SaveTo {
@@ -301,7 +307,7 @@ async fn redo_import_keeps_an_unsaved_copy_if_save_as_claimed_its_file() {
     assert!(!dirty(&file.state, copy));
     assert_eq!(
         project_save_path(&file.state, copy).unwrap(),
-        canonical_destination(&other).unwrap()
+        pathname(&other)
     );
     assert_eq!(disk_name(&other), "imported");
 }
@@ -340,7 +346,7 @@ async fn queued_open_and_copy_cannot_import_into_a_replacement_workspace() {
         let (host, file, _) = fixture();
         let path = file.dir.path().join("queued.metatorio");
         metatorio_runtime::write_document_file(&collection_document(&file.state), &path).unwrap();
-        let gate = file.state.project_io.clone().lock_owned().await;
+        let gate = file.state.documents().files().lock().await;
         let mut opening = Box::pin(open(&host, project_path_text(&path).unwrap().into(), bind));
         queue(opening.as_mut()).await;
         let replacement = {
@@ -359,7 +365,7 @@ async fn queued_open_and_copy_cannot_import_into_a_replacement_workspace() {
 async fn queued_save_as_cannot_cross_workspace_boundaries() {
     let (host, file, p) = fixture();
     let path = file.dir.path().join("queued.metatorio");
-    let gate = file.state.project_io.clone().lock_owned().await;
+    let gate = file.state.documents().files().lock().await;
     let mut save = Box::pin(persist_project(&host, p, save_as(&path)));
     queue(save.as_mut()).await;
     {
@@ -400,10 +406,7 @@ async fn mount_over_saved_project() -> (Arc<dyn Host>, Arc<FileHost>, ProjectId,
     let path = file.dir.path().join("original.metatorio");
     persist_project(&host, p, save_as(&path)).await.unwrap();
     assert_eq!(disk_name(&path), "original");
-    assert_eq!(
-        project_save_path(&file.state, p),
-        Some(canonical_destination(&path).unwrap())
-    );
+    assert_eq!(project_save_path(&file.state, p), Some(pathname(&path)));
 
     let mut next = metatorio_runtime::RuntimeState::default();
     let result = next
@@ -617,10 +620,7 @@ async fn project_file_status_can_change_without_a_document_edit() {
         persist_project(&host, p, save_as(dest)).await.unwrap();
         let current = file_status(&host, base).await;
         assert_eq!(current["dirty_projects"], json!([]));
-        assert_eq!(
-            current["project_paths"],
-            json!([[p, canonical_destination(dest).unwrap()]])
-        );
+        assert_eq!(current["project_paths"], json!([[p, pathname(dest)]]));
     }
     let saved = fs::read(&second).unwrap();
     fs::write(&second, b"outside writer").unwrap();
@@ -649,10 +649,7 @@ async fn late_save_does_not_mark_new_edits_clean_and_ignores_other_projects() {
     let pinned = file_status(&host, base).await;
     assert_eq!(pinned["dirty_projects"], serde_json::json!([p]));
     assert_eq!(disk_name(&path), "original");
-    assert_eq!(
-        project_save_path(&file.state, p).unwrap(),
-        canonical_destination(&path).unwrap()
-    );
+    assert_eq!(project_save_path(&file.state, p).unwrap(), pathname(&path));
     let (release, task) = paused(&host, p, SaveTo::Current).await;
     let other = create(&file.state, "unrelated");
     release.send(()).unwrap();
@@ -752,7 +749,7 @@ async fn two_projects_cannot_take_the_same_destination_or_a_collection() {
     assert!(dirty(&file.state, other));
     assert_eq!(
         project_save_path(&file.state, other).unwrap(),
-        canonical_destination(&before).unwrap()
+        pathname(&before)
     );
     let collection = file.dir.path().join("collection.metatorio");
     let document = collection_document(&file.state);
@@ -998,14 +995,6 @@ fn a_wait_for_the_editor_discards_the_previous_disk_check() {
     assert_eq!(observed, 2);
 }
 
-#[test]
-fn selecting_a_non_file_rejects_it_before_reading() {
-    let dir = tempfile::tempdir().unwrap();
-    assert!(Destination::selected(dir.path()).is_err());
-    #[cfg(unix)]
-    assert!(Destination::selected(Path::new("/dev/null")).is_err());
-}
-
 #[tokio::test]
 async fn save_as_cannot_take_the_path_of_a_project_restored_while_staging() {
     let (host, file, a) = fixture();
@@ -1047,7 +1036,7 @@ async fn save_as_cannot_take_the_path_of_a_project_restored_while_staging() {
 async fn queued_save_as_belongs_to_the_original_project_generation() {
     let (host, file, p) = fixture();
     let path = file.dir.path().join("queued.metatorio");
-    let gate = file.state.project_io.clone().lock_owned().await;
+    let gate = file.state.documents().files().lock().await;
     let mut save = Box::pin(persist_project(&host, p, save_as(&path)));
     queue(save.as_mut()).await;
     {
@@ -1135,7 +1124,7 @@ async fn save_as_cannot_replace_a_newer_version_of_the_selected_single_project()
     assert!(dirty(&file.state, p));
     assert_eq!(
         project_save_path(&file.state, p).unwrap(),
-        canonical_destination(&original).unwrap()
+        pathname(&original)
     );
 
     // Explicitly choosing the latest file still permits replacing it.
@@ -1186,21 +1175,6 @@ async fn bound_file_tracks_the_opened_bytes_and_can_be_recreated_after_deletion(
     persist_project(&host, p, SaveTo::Current).await.unwrap();
     assert_eq!(disk_name(&path), "recreated");
     assert!(!dirty(&file.state, p));
-}
-
-#[test]
-fn bound_file_versions_match_the_parser_input_across_reader_boundaries() {
-    use std::io::Write;
-    let mut file = tempfile::tempfile().unwrap();
-    let bytes: Vec<u8> = (0..(2 * 65536 + 17)).map(|i| (i % 211) as u8).collect();
-    file.write_all(&bytes).unwrap();
-    for len in [bytes.len(), 65537, 65536, 65535, 241, 240, 17, 0] {
-        file.set_len(len as u64).unwrap();
-        assert_eq!(
-            DiskVersion::read(&mut file).unwrap(),
-            DiskVersion::of(&bytes[..len])
-        );
-    }
 }
 
 #[tokio::test]
@@ -1635,7 +1609,7 @@ async fn queued_guarded_close_cannot_save_intervening_edits_or_close_the_project
     persist_project(&host, p, save_as(&target)).await.unwrap();
     rename(&file.state, p, "visible to dialog");
     let guard = file.state.runtime.lock().unwrap().edit_guard(p).unwrap();
-    let gate = file.state.project_io.clone().lock_owned().await;
+    let gate = file.state.documents().files().lock().await;
     let mut close = Box::pin(crate::app::dispatch_edit(
         &host,
         Some(guard),
@@ -1721,7 +1695,7 @@ async fn check_protected_upgrade(original: String, expected_notice: &str) {
     assert!(!dirty(&file.state, project));
     assert_eq!(
         project_save_path(&file.state, project).unwrap(),
-        canonical_destination(&copy).unwrap()
+        pathname(&copy)
     );
     assert_eq!(disk_name(&copy), "new copy");
     rename(&file.state, project, "next edit");
@@ -1915,7 +1889,7 @@ async fn queued_autosaves_stage_the_latest_bound_revision_only_once() {
     };
 
     // Both requests reach the queue before either is allowed to take a snapshot.
-    let gate = file.state.project_io.lock().await;
+    let gate = file.state.documents().files().lock().await;
     rename(&file.state, project, "early");
     let mut first = Box::pin(save(SaveTo::Automatic));
     queue(first.as_mut()).await;

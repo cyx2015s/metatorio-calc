@@ -6,6 +6,8 @@ description = "Document sessions, interactive jobs and file coordination shared 
 license = "MIT"
 
 [features]
+# Deterministic cross-process scheduling for the embedding editor’s tests.
+file-test-hook = []
 specta = ["dep:specta", "metatorio-games/specta"]
 
 [dependencies]
@@ -14,6 +16,13 @@ metatorio-tasks = { workspace = true, features = ["host"] }
 serde = { version = "1", features = ["derive"] }
 specta = { workspace = true, optional = true }
 tokio = { version = "1", features = ["rt", "sync"] }
+
+tempfile = "3"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+dunce = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 ecs-app.workspace = true
