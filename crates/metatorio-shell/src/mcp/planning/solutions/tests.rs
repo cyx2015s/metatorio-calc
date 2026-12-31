@@ -220,7 +220,7 @@ fn failed_poll_pages_all_flow_diagnostics() {
     let mut error = Diagnostic::new("failed", "unsolved");
     error.reason = Some(FailureReason::Infeasible);
     error.no_consumer = (0..3).map(|i| resource(REMOTE, i)).collect();
-    error.flows = (0..5).map(flow).collect();
+    error.flows = (0..5).map(|i| resource(REMOTE, i)).collect();
     error.no_provider = (0..4).map(|i| resource(REMOTE, i)).collect();
     for page in windows() {
         let (mut report, mut old) = (PageReport::default(), PageReport::default());

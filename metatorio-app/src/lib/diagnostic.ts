@@ -1,7 +1,7 @@
 import type { RuntimeDiagnostic, DualVar, Resource } from './runtime/types';
 import { presentFlow } from './dual-var.ts';
 import type { Localize } from './display-labels';
-import { validLocation } from './mechanics/located.ts';
+import { locationLabel, validLocation } from './mechanics/located.ts';
 
 function displayableFlow(flow: unknown): flow is DualVar {
   if (typeof flow === 'string') return true;
@@ -37,7 +37,7 @@ export function diagnosticFrom(error: unknown): RuntimeDiagnostic {
     message: typeof record.message === 'string' ? record.message : String(error),
     no_provider: resources(record.no_provider),
     no_consumer: resources(record.no_consumer),
-    flows: Array.isArray(record.flows) ? record.flows.filter(displayableFlow) : [],
+    flows: resources(record.flows),
   };
 }
 
@@ -50,9 +50,11 @@ export function isUnexplainedInfeasibility(diagnostic: RuntimeDiagnostic | null)
 /** Copy/export retains both localized meaning and a lossless, searchable identity. */
 export function diagnosticText(diagnostic: RuntimeDiagnostic, localize: Localize): string {
   const lines = [diagnostic.message];
-  for (const [label, rows] of [['无供给', diagnostic.no_provider], ['无消耗', diagnostic.no_consumer]] as const) {
-    for (const row of rows) lines.push(`${label}：${presentFlow(row.flow, localize).description} · ${JSON.stringify(row)}`);
+  for (const [label, rows] of [['无供给', diagnostic.no_provider], ['无消耗', diagnostic.no_consumer], ['关联对象', diagnostic.flows]] as const) {
+    for (const row of rows) {
+      const site = row.location ? locationLabel(row.location, localize) + ' · ' : '';
+      lines.push(`${label}：${site}${presentFlow(row.flow, localize).description} · ${JSON.stringify(row)}`);
+    }
   }
-  for (const flow of diagnostic.flows) lines.push(`关联对象：${presentFlow(flow, localize).description} · ${JSON.stringify(flow)}`);
   return lines.join('\n');
 }

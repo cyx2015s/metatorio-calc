@@ -1221,7 +1221,7 @@ export type Diagnostic_Deserialize = {
 	message: string,
 	no_provider?: Resource_Deserialize[],
 	no_consumer?: Resource_Deserialize[],
-	flows?: DualVar[],
+	flows?: Resource_Deserialize[],
 };
 
 export type Diagnostic_Serialize = {
@@ -1231,7 +1231,7 @@ export type Diagnostic_Serialize = {
 	message: string,
 	no_provider: Resource_Serialize[],
 	no_consumer: Resource_Serialize[],
-	flows: DualVar[],
+	flows: Resource_Serialize[],
 };
 
 /**

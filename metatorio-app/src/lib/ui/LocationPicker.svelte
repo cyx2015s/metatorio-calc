@@ -70,7 +70,7 @@
       <form onsubmit={event => {
         event.preventDefault();
         if (!environment || !site.trim()) return;
-        choose({...environment, site: site.trim()});
+        choose({...environment, site});
         close();
       }}>
         <label>站点环境

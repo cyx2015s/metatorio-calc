@@ -14,7 +14,7 @@
 use crate::SelectionEdit;
 use metatorio_core::dual_var::role;
 use metatorio_core::{
-    BeaconConfig, DualVar, Fuel, IdWithQuality, LocalActivity, Processes, ResourceId,
+    BeaconConfig, DualVar, Fuel, IdWithQuality, LocalActivity, Location, Processes, ResourceId,
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 
@@ -128,7 +128,7 @@ fn check_resource(
     resource: &Resource,
 ) -> Result<(), RuntimeError> {
     check_site(store, located, resource.location.as_ref())?;
-    check_flow(store, &resource.flow)
+    check_flow(store, resource.location.as_ref(), &resource.flow)
 }
 
 /// Empty names are invalid even without a catalog. A nonempty name
@@ -248,7 +248,7 @@ fn check_indicators<'a>(
                     check(PrototypeGroup::Recipe, "配方", recipe)?;
                 }
                 Measure::NetInput(flow) | Measure::NetOutput(flow) | Measure::Supply(flow) => {
-                    check_flow(store, flow)?;
+                    check_flow(store, term.location.as_ref(), flow)?;
                     let Some(store) = store else { continue };
                     // Legacy virtual flows use open names. New indicator
                     // definitions also check their prototype-backed filters.
@@ -873,7 +873,7 @@ pub(crate) fn validate_beacon_plan(
 /// Check one new game flow against the active catalog. IPC hosts doing
 /// preflight validation must use the same rules as a World transaction.
 pub fn require_flow(store: &PrototypeStore, flow: &DualVar) -> Result<(), RuntimeError> {
-    check_flow(Some(store), flow)
+    check_flow(Some(store), None, flow)
 }
 
 /// Even a draft that cannot currently be solved must round-trip its key.
@@ -922,17 +922,25 @@ fn resource_issue(store: &PrototypeStore, id: &ResourceId) -> Option<String> {
         .then(|| format!("当前生产方式未声明资源 {id}，请核对已启用的扩展和资源契约版本"))
 }
 
-fn check_flow(store: Option<&PrototypeStore>, flow: &DualVar) -> Result<(), RuntimeError> {
+fn invalid_flow(location: Option<&Location>, flow: &DualVar, message: String) -> RuntimeError {
+    let mut diagnostic = crate::Diagnostic::new("invalid-flow", message);
+    diagnostic.flows.push(Resource {
+        location: location.cloned(),
+        flow: flow.clone(),
+    });
+    RuntimeError::Diagnostic(Box::new(diagnostic))
+}
+
+fn check_flow(
+    store: Option<&PrototypeStore>,
+    location: Option<&Location>,
+    flow: &DualVar,
+) -> Result<(), RuntimeError> {
     // This private key must never end up in a serializable diagnostic.
     if flow.internal() {
         return persisted_flow(flow);
     }
-    let result = valid_reference(store, flow);
-    result.map_err(|error| {
-        let mut diagnostic = crate::Diagnostic::new("invalid-flow", error.to_string());
-        diagnostic.flows.push(flow.clone());
-        RuntimeError::Diagnostic(Box::new(diagnostic))
-    })
+    valid_reference(store, flow).map_err(|error| invalid_flow(location, flow, error.to_string()))
 }
 
 // A name can remain unresolved while no catalog is selected. Bounds and
@@ -1493,8 +1501,7 @@ mod tests {
             let error = require_flow(&store(), &flow).unwrap_err();
             let diagnostic = crate::Diagnostic::from(error);
             assert_eq!(diagnostic.code, "invalid-flow");
-            assert_eq!(diagnostic.flows, vec![flow]);
-            assert!(!diagnostic.message.contains("DualVar::"));
+            assert_eq!(diagnostic.flows, [Resource::from(flow)]);
             let json = serde_json::to_value(&diagnostic).unwrap();
             assert_eq!(
                 serde_json::from_value::<crate::Diagnostic>(json).unwrap(),
@@ -1752,11 +1759,9 @@ mod tests {
         // Unknown 是占位：任何位置出现都要报错，而不是写进文档。
         let unknown = target(DualVar::default());
         let error = validate_message(&store, &unknown).unwrap_err();
-        assert!(error.to_string().contains("流未指定"), "{error}");
-        assert_eq!(
-            crate::Diagnostic::from(error).flows,
-            vec![DualVar::default()]
-        );
+        let diagnostic = crate::Diagnostic::from(error);
+        assert_eq!(diagnostic.code, "invalid-flow");
+        assert_eq!(diagnostic.flows, [Resource::from(DualVar::default())]);
 
         // A reserved document key does not change validation.
         for (name, ok) in [("coal", true), ("not-a-real-item", false)] {

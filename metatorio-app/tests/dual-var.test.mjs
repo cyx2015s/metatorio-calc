@@ -17,8 +17,9 @@ test('heat grades retain exact diagnostics and distinguish rounded labels', () =
   const rated = 5000 + 560 / 60;
   const exchanger = {HeatAt:{temperature:rated}};
   assert.match(presentFlow(exchanger,localize).label, /≈5009\.3333/);
-  const diagnostic=diagnosticFrom({code:'no-provider',message:'missing',flows:[grade,{HeatAt:{temperature:null}}]});
-  assert.deepEqual(diagnostic.flows,[grade]);
+  const reference={location:null,flow:grade};
+  const diagnostic=diagnosticFrom({code:'no-provider',message:'missing',flows:[reference,{location:null,flow:{HeatAt:{temperature:null}}}]});
+  assert.deepEqual(diagnostic.flows,[reference]);
 });
 
 const references=JSON.parse(readFileSync(new URL('../../tests/fixtures/dual-var.json',import.meta.url),'utf8'));
@@ -54,12 +55,13 @@ test('units follow flow semantics rather than icon or object category',()=>{
   for (const flow of [item,{VirtualScience:'science'},{Fluid:{name:'steam',temperature:[15,15]}},'RocketWeightCapacity']) assert.ok(!isEnergyFlow(flow));
 });
 test('structured errors preserve objects and copy text remains searchable',()=>{
-  const diagnostic=diagnosticFrom({code:'invalid-flow',message:'无法处理该流',flows:[item],no_consumer:[{location:null,flow:{Fluid:{name:'steam',temperature:[165,500]}}}]});
-  assert.deepEqual(diagnostic.flows,[item]);
+  const reference={location:{kind:'space',orbit:'nauvis',site:'北港'},flow:item};
+  const diagnostic=diagnosticFrom({code:'invalid-flow',message:'无法处理该流',flows:[reference],no_consumer:[{location:null,flow:{Fluid:{name:'steam',temperature:[165,500]}}}]});
+  assert.deepEqual(diagnostic.flows,[reference]);
   const text=diagnosticText(diagnostic,localize);
   assert.match(text,/铁板.*稀有/); assert.match(text,/蒸汽.*165～500℃/);
-  assert.ok(text.includes(JSON.stringify(item)));
+  assert.ok(text.includes(JSON.stringify(reference)));
   assert.equal(diagnosticFrom(Error('plain error')).message,'plain error');
   assert.equal(diagnosticFrom('legacy string').message,'legacy string');
-  assert.deepEqual(diagnosticFrom({message:'bad payload',flows:[null,{},1,{Item:null},{Fluid:{name:'x',temperature:[1]}}]}).flows,[]);
+  assert.deepEqual(diagnosticFrom({message:'bad payload',flows:[null,{},1,{location:null,flow:{Item:null}},{location:null,flow:{Fluid:{name:'x',temperature:[1]}}}]}).flows,[]);
 });

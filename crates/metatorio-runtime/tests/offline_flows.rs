@@ -110,7 +110,7 @@ fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
                         penalty: 2.,
                     },
                     ExternalPrice {
-                        resource: unknown,
+                        resource: unknown.clone(),
                         penalty: 3.,
                     },
                 ],
@@ -118,7 +118,7 @@ fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
         ] {
             let diagnostic = Diagnostic::from(state.dispatch(edit(action)).unwrap_err());
             assert_eq!(diagnostic.code, "invalid-flow");
-            assert_eq!(diagnostic.flows, [DualVar::default()]);
+            assert_eq!(diagnostic.flows.as_slice(), std::slice::from_ref(&unknown));
         }
         assert!(before.is_current(&state));
         assert_eq!(state.history_status(), history);
@@ -178,13 +178,26 @@ fn batch_rejects_invalid_final_key_with_or_without_a_catalog() {
             DualVar::item(IdWithQuality::new("mod:part", "")),
             DualVar::virtual_science(String::new()),
         ] {
-            for message in [
-                factory(goals(first.clone(), bad.clone())),
-                universe(goals(space(first.clone()), space(bad.clone()))),
+            let site = Location::space().named("卸货区");
+            for (location, message) in [
+                (None, factory(goals(first.clone(), bad.clone()))),
+                (
+                    Some(site.clone()),
+                    universe(goals(
+                        space(first.clone()),
+                        LocatedDualVar::new(site, bad.clone()),
+                    )),
+                ),
             ] {
                 let error = Diagnostic::from(runtime.dispatch(message).unwrap_err());
                 assert_eq!(error.code, "invalid-flow");
-                assert_eq!(error.flows.as_slice(), std::slice::from_ref(&bad));
+                assert_eq!(
+                    error.flows,
+                    [analysis::Resource {
+                        location,
+                        flow: bad.clone()
+                    }]
+                );
             }
         }
         let missing = LocatedDualVar::new(Location::planet(""), DualVar::heat());

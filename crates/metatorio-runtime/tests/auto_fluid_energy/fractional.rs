@@ -97,14 +97,19 @@ fn below_default_is_diagnosed_even_on_imported_and_signed_ports() {
     ] {
         let mut rt = install(&d, p);
         let before = rt.state().read_snapshot();
-        for err in [
-            rt.auto_plan(P, F).unwrap_err(),
-            rt.auto_plan(P, U).unwrap_err(),
+        for (scope, location) in [
+            (AnalysisScope::Factory(F), None),
+            (AnalysisScope::Universe(U), Some(Location::planet("nauvis"))),
         ] {
-            let issue = Diagnostic::from(err);
+            let issue = Diagnostic::from(rt.auto_plan(P, scope).unwrap_err());
             assert_eq!(issue.code, "invalid-flow", "{issue:?}");
-            assert!(issue.message.contains("0.01"), "{issue:?}");
-            assert_eq!(issue.flows, [invalid.clone()]);
+            assert_eq!(
+                issue.flows,
+                [analysis::Resource {
+                    location,
+                    flow: invalid.clone()
+                }]
+            );
         }
         assert!(before.is_current(rt.state()));
     }

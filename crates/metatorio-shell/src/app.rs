@@ -5671,7 +5671,7 @@ mod tests {
             async move {
                 if failed {
                     let mut diagnostic = metatorio_runtime::Diagnostic::new("test", "boom");
-                    diagnostic.flows.push(DualVar::heat());
+                    diagnostic.flows.push(DualVar::heat().into());
                     CommandOutcome::failed(diagnostic)
                 } else {
                     CommandOutcome::done(
@@ -5697,7 +5697,10 @@ mod tests {
         assert!(solve.is_some(), "应保留求解产出");
         assert_eq!(errors, vec!["boom".to_string()], "错误必须被收集");
         assert_eq!(diagnostics[0].message, "boom");
-        assert_eq!(diagnostics[0].flows, vec![DualVar::heat()]);
+        assert_eq!(
+            diagnostics[0].flows,
+            [metatorio_runtime::analysis::Resource::from(DualVar::heat())]
+        );
         assert_eq!(
             serde_json::to_value(&commands).unwrap(),
             serde_json::json!([

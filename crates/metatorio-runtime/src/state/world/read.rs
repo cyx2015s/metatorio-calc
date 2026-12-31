@@ -229,6 +229,9 @@ impl<'a> ReadScope<'a> {
     pub fn budgets(self) -> &'a [crate::analysis::Budget] {
         &part::<rows::Constraints>(self.w, self.id).budgets
     }
+    pub(crate) fn balance_keys(self) -> impl Iterator<Item = &'a crate::flow::Resource> {
+        flows::balance_keys(self.w, self.id)
+    }
     pub fn external_input_count(self) -> usize {
         order::<ExternalInputId>(self.w, self.id).len()
     }

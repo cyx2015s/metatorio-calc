@@ -147,6 +147,20 @@ async function checkEditing(browser,url) {
   await page.getByRole('dialog',{name:'外部输入地点',exact:true}).getByRole('button',{name:/北港/}).click();
   await waitFor(async()=>(await readInputs())[0].location.site===north.location.site);
   await northPurchases(240);
+  // A different site may have the same display name after whitespace folding.
+  // Moving only the quote must leave the original deposit free.
+  await inputsPanel.getByRole('button',{name:'外部输入地点',exact:true}).click();
+  const priceSite=page.getByRole('dialog',{name:'外部输入地点',exact:true});
+  const applySite=priceSite.getByRole('button',{name:'使用站点'});
+  await priceSite.getByLabel('站点名称').fill('   ');
+  assert.equal(await applySite.isDisabled(),true);
+  const neighbor=north.location.site+' ';
+  await priceSite.getByLabel('站点名称').fill(neighbor);
+  await applySite.click();
+  await waitFor(async()=>(await readInputs())[0].location.site===neighbor);
+  await northPurchases(0);
+  await page.evaluate(()=>window.editor.undo());
+  await northPurchases(240);
   await page.evaluate(()=>window.editor.undo());
   await northPurchases(0);
   await page.evaluate(()=>window.editor.undo());
@@ -258,6 +272,32 @@ async function checkEditing(browser,url) {
     assert.deepEqual(await readInputs(),ordered);
   }
   assert.equal((await snapshot()).universeSolve,beforeOrders.universeSolve,'whole-list moves preserve the solution');
+
+  // The two #7 tables report the same rejected grade. A local failure must
+  // not offer a repair at the harbor's current default site.
+  const unchanged=await snapshot();
+  const failure=page.locator('.err-strip [data-diagnostic-code="invalid-flow"]');
+  for (const [target,location] of [[{factory:7},null],[{universe:7},north.location]]) {
+    const resource={location,flow:{HeatAt:{temperature:15}}};
+    const rejected=await page.evaluate(async({target,resource})=>{
+      const action={target:{add:{resource,amount:1}}};
+      try { await window.editor.send({scope:'edit',action:{project:1,target,action}}); }
+      catch { return window.editor.lastDiagnostic?.flows; }
+    },{target,resource});
+    assert.deepEqual(rejected,[resource]);
+    assert.deepEqual(await snapshot(),{...unchanged,diagnostic:'invalid-flow'});
+    const flow=failure.locator('.flow-ref');
+    await flow.waitFor();
+    if (!location) {
+      assert.equal(await flow.getByRole('button').count(),0);
+      continue;
+    }
+    await failure.getByText(/北港/).waitFor();
+    await flow.getByRole('button').click();
+    const suggestions=page.getByRole('dialog',{name:'供需建议'});
+    await suggestions.getByText(/北港/).waitFor();
+    await suggestions.getByRole('button',{name:'关闭',exact:true}).click();
+  }
   await checkMechanicMenus(page);
   // Both tables are #7. Moving the inactive harbor past the local factory
   // crosses namespaces without selecting it or changing either table's inputs.

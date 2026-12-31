@@ -36,11 +36,18 @@
     {
       kind: "flows" as const,
       label: "关联对象",
-      flows: diagnostic.flows.map((flow) => ({ flow, location: null })),
+      flows: diagnostic.flows,
     },
   ]);
   let total = $derived(sections.reduce((sum, section) => sum + section.flows.length, 0));
   let needle = $derived(normalizeSearch(query));
+
+  // A diagnostic can outlive its originating view. Never substitute the
+  // current destination for a missing site, or discard a site on a factory.
+  function actionable(row: Resource) {
+    const target = runtime.selectedTarget;
+    return target != null && (target.universe != null) === (row.location != null);
+  }
 
   function matches(row: Resource) {
     if (!needle) return true;
@@ -64,7 +71,7 @@
               <span>{section.label}</span>
               <small>{visibleFlows.length}/{section.flows.length}</small>
             </strong>
-            {#if section.kind === "no_consumer" && onDisableStrictSink}
+            {#if section.kind === "no_consumer" && onDisableStrictSink && section.flows.some(actionable)}
               <button
                 type="button"
                 class="diag-btn warn"
@@ -77,15 +84,16 @@
             {#each visibleFlows as row, i (i)}
               {@const {flow} = row}
               {@const location = row.location ?? undefined}
+              {@const canAct = actionable(row)}
               <div class="located-row">
                 {#if location}<LocationIcon {location} size={22} />{/if}
                 <FlowRef
                   {flow}
                   grow
-                  onClick={onFlowClick ? () => onFlowClick?.(flow, location) : undefined}
-                  title={onFlowClick ? "查看供给与消耗建议" : undefined}
+                  onClick={canAct && onFlowClick ? () => onFlowClick?.(flow, location) : undefined}
+                  title={canAct && onFlowClick ? "查看供给与消耗建议" : undefined}
                 />
-                {#if (section.kind === "no_provider" && (onAddExternalInput || onFlowClick)) || (section.kind === "no_consumer" && (onAddTarget || onFlowClick))}
+                {#if canAct && ((section.kind === "no_provider" && (onAddExternalInput || onFlowClick)) || (section.kind === "no_consumer" && (onAddTarget || onFlowClick)))}
                   <span class="diag-actions">
                     {#if section.kind === "no_provider" && onAddExternalInput}
                       <button

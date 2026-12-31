@@ -1,6 +1,6 @@
 //! 人类可读的诊断原因与机器可读的流身份标识。
 //! 绝不要求 GUI 或 MCP 调用方从 Display/Debug 文本中反向解析对象。
-use metatorio_core::DualVar;
+use crate::flow::Resource;
 use serde::{Deserialize, Serialize};
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -12,11 +12,11 @@ pub struct Diagnostic {
     pub code: String,
     pub message: String,
     #[serde(default)]
-    pub no_provider: Vec<crate::flow::Resource>,
+    pub no_provider: Vec<Resource>,
     #[serde(default)]
-    pub no_consumer: Vec<crate::flow::Resource>,
+    pub no_consumer: Vec<Resource>,
     #[serde(default)]
-    pub flows: Vec<DualVar>,
+    pub flows: Vec<Resource>,
 }
 
 impl Diagnostic {
@@ -71,7 +71,7 @@ impl From<crate::RuntimeError> for Diagnostic {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use metatorio_core::DualVar;
 
     #[test]
     fn frontend_reference_fixtures_roundtrip_all_flow_variants() {

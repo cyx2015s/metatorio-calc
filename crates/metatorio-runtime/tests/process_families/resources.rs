@@ -90,10 +90,10 @@ fn a_saved_order_can_buy_a_declared_contract_but_cannot_rebind_it_by_name() {
     doc["projects"][0]["factories"][0]["targets"][0]["flow"] = json!(key);
     doc["projects"][0]["universes"][0]["targets"][0]["flow"]["flow"] = json!(key);
     let mut rt = setup(doc, installed(sorter(), 4), raw());
-    for (scope, site) in SCOPES
-        .into_iter()
-        .zip([None, Some(Location::planet("nauvis"))])
-    {
+    let purchases = SCOPES.map(|scope| {
+        let site = scope
+            .requires_location()
+            .then(|| Location::planet("nauvis"));
         rt.dispatch(quote(key.clone(), site.clone(), 0.25)).unwrap();
         let solved = rt.solve(P, scope).unwrap();
         let [trade] = solved.report.supplies.as_slice() else {
@@ -103,16 +103,17 @@ fn a_saved_order_can_buy_a_declared_contract_but_cannot_rebind_it_by_name() {
         assert_eq!(trade.resource.location, site);
         close(trade.amount, 6.);
         close(trade.cost, 1.5);
-    }
+        trade.resource.clone()
+    });
     let saved = rt.document_for_save(P).unwrap();
     let replacement = Sorter {
         permit: Some(alternatives()[1].clone()),
         ..Default::default()
     };
     let other = reopen(json!(saved), installed(replacement, 5), raw());
-    for scope in SCOPES {
+    for (scope, purchase) in SCOPES.into_iter().zip(purchases) {
         let error = other.solve(P, scope).unwrap_err();
-        assert!(matches!(error, RuntimeError::Diagnostic(d) if d.flows.contains(&key)));
+        assert_eq!(Diagnostic::from(error).flows, [purchase]);
     }
     assert_eq!(other.document_for_save(P).unwrap(), saved);
 }

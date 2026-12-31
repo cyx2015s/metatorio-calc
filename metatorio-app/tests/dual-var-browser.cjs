@@ -29,7 +29,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT||5202) }, async (browser, ur
    ].map(local),no_consumer:['Electricity','Heat',{FluidHeat:{filter:'steam'}},{FluidFuel:{filter:''}}].map(local),flows:[
     'RocketSlotCapacity','RocketWeightCapacity',{Pollution:{name:'pollution'}},
     {Custom:{name:'<b>literal-custom</b>[color=red]'}},'Unknown',
-   ]};
+   ].map(local)};
   });
   await page.goto(url);
   await page.locator('.mech-card').first().waitFor();
@@ -68,13 +68,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT||5202) }, async (browser, ur
   assert.equal(await page.locator('.solve-panel [data-diagnostic-code="not-solved"] .flow-ref').count(),2);
   await page.evaluate(async()=>{
    const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
-   window.__rejectDiagnostic={code:'invalid-flow',message:'该流不在当前上下文中',flows:[{Item:{id:'missing-item',quality:'rare'}}],no_provider:[],no_consumer:[]};
-   try {await runtime.addTargetFlow(window.__rejectDiagnostic.flows[0],1)}catch{}
+   const flow={Item:{id:'missing-item',quality:'rare'}};
+   window.__rejectDiagnostic={code:'invalid-flow',message:'该流不在当前上下文中',flows:[{location:null,flow}],no_provider:[],no_consumer:[]};
+   try {await runtime.addTargetFlow(flow,1)}catch{}
   });
   const operation=page.locator('.err-strip [data-diagnostic-code="invalid-flow"]');await operation.waitFor();
   assert.equal(await operation.locator('.flow-ref').count(),1);
   assert.ok(!(await operation.textContent()).includes('[object Object]'));
-  await page.evaluate(()=>window.__emitReferenceTest('command-error',[{code:'invalid-flow',message:'命令返回对象',flows:[{Fluid:{name:'steam',temperature:[165,165]}}],no_provider:[],no_consumer:[]}]));
+  await page.evaluate(()=>window.__emitReferenceTest('command-error',[{code:'invalid-flow',message:'命令返回对象',flows:[{location:null,flow:{Fluid:{name:'steam',temperature:[165,165]}}}],no_provider:[],no_consumer:[]}]));
   assert.equal(await page.locator('.err-strip [data-flow-kind="Fluid"]').count(),1);
   // Clear test errors, then verify the very same reference component in filters.
   await page.evaluate(async()=>{

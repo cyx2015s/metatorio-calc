@@ -205,16 +205,13 @@ pub(super) fn balance_issue(store: &PrototypeStore, flow: &DualVar) -> Option<St
 
 // Check original terms before they can cancel or become a free source.
 // Only known restrictions matter: an unrelated missing mod remains editable.
-fn check_flows<'a>(
+fn check_balance(
     store: &PrototypeStore,
-    flows: impl Iterator<Item = &'a DualVar>,
+    location: Option<&metatorio_core::Location>,
+    flow: &DualVar,
 ) -> Result<(), RuntimeError> {
-    for flow in flows {
-        if let Some(issue) = balance_issue(store, flow) {
-            let mut diagnostic = crate::Diagnostic::new("invalid-flow", issue);
-            diagnostic.flows.push(flow.clone());
-            return Err(RuntimeError::Diagnostic(Box::new(diagnostic)));
-        }
+    if let Some(issue) = balance_issue(store, flow) {
+        return Err(super::invalid_flow(location, flow, issue));
     }
     Ok(())
 }
@@ -226,14 +223,9 @@ pub(crate) fn scope_profile(
     scope: crate::state::read::ReadScope<'_>,
     preserve: bool,
 ) -> Result<(), RuntimeError> {
-    let targets = (0..scope.target_count()).map(|i| scope.target(i).1);
-    let prices = (0..scope.external_input_count()).map(|i| scope.external_input(i).1);
-    let terms = (0..scope.expression_count()).flat_map(|i| {
-        scope
-            .terms(i)
-            .filter_map(|(_, flow, c)| (c != 0.).then_some(flow))
-    });
-    check_flows(store, targets.chain(prices).chain(terms))?;
+    for key in scope.balance_keys() {
+        check_balance(store, key.location.as_ref(), &key.flow)?;
+    }
     if preserve && store.restrictions().is_some() {
         for row in scope.rows().filter(|r| r.enabled) {
             check_profile_content(store, row)?;
@@ -252,7 +244,9 @@ pub(crate) fn frame_profile<'a, I, S, M, F: crate::flow::FlowKey>(
 where
     crate::state::read::ReadRow<'a>: From<&'a crate::MechanicEntry<M>>,
 {
-    check_flows(store, frame.balance_keys().map(|k| k.flow()))?;
+    for key in frame.balance_keys() {
+        check_balance(store, key.location(), key.flow())?;
+    }
     if preserve && store.restrictions().is_some() {
         for row in frame.enabled_rows() {
             check_profile_content(store, row)?;
