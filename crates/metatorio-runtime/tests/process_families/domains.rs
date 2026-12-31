@@ -130,3 +130,84 @@ fn a_fork_may_share_axes_but_never_an_unrelated_matrix_row() -> Result<(), Strin
     assert!(right.get(x).is_none());
     Ok(())
 }
+
+/// Assemble identical sparse coefficients either as owned addresses or as
+/// rows bound by the real compiler. Time a price pass separately, including
+/// all hash lookups. This measures the key representation, not HiGHS.
+#[test]
+#[ignore = "release-only sparse coordinate comparison"]
+fn sparse_grid_prices() {
+    use metatorio_solver::AIndexMap;
+    use std::{hint::black_box, time::Instant};
+    fn measure<K: std::hash::Hash + Eq + Clone>(
+        kind: &str,
+        mut key: impl FnMut(usize, usize) -> K,
+    ) -> f64 {
+        let start = Instant::now();
+        let mut prices = AIndexMap::default();
+        let mut coefficients = Vec::with_capacity(1 << 20);
+        for _ in 0..64 {
+            for cell in 0..2048 {
+                for j in 0..8 {
+                    let grade = (cell * 7 + j) % 512;
+                    let k = key(cell, grade);
+                    prices.entry(k.clone()).or_insert((grade + 1) as f64);
+                    coefficients.push((k, j as f64 - 3.));
+                }
+            }
+        }
+        let build = start.elapsed();
+        let start = Instant::now();
+        let mut total = 0.;
+        for _ in 0..8 {
+            total = black_box(&coefficients)
+                .iter()
+                .map(|(key, v)| prices[key] * v)
+                .sum();
+            black_box(total);
+        }
+        eprintln!(
+            "{kind}: {} rows, {} bytes/term, build {build:?}, price {:?}, total={total}",
+            prices.len(),
+            size_of::<(K, f64)>(),
+            start.elapsed() / 8
+        );
+        total
+    }
+    let mut world = assets();
+    let ports: Vec<_> = (0..512).map(|i| item(&format!("variant-{i}"))).collect();
+    let sites: Vec<_> = (0..64)
+        .map(|i| Location::planet("nauvis").named(format!("yard-{i}")))
+        .collect();
+    let grids: Vec<_> = (0..32).map(Circuit).collect();
+    let mut contexts = Vec::new();
+    for site in &sites {
+        let yard = world.bind_site(site).unwrap().axis();
+        for &grid in &grids {
+            contexts.push([yard, world.axis(grid)]);
+        }
+    }
+    let baseline = || {
+        measure("address", |c, i| {
+            (sites[c / 32].clone(), grids[c % 32], ports[i].clone())
+        })
+    };
+    let indexed = || {
+        let mut rows = Balances::new(world.clone());
+        let domains: Vec<_> = contexts
+            .iter()
+            .map(|&coords| rows.domain(coords).unwrap())
+            .collect();
+        measure("compiled", |c, i| {
+            rows.stock(&ports[i], domains[c]).unwrap()
+        })
+    };
+    for i in 0..6 {
+        let (a, b) = if i % 2 == 0 {
+            (baseline(), indexed())
+        } else {
+            (indexed(), baseline())
+        };
+        assert_eq!(a, b);
+    }
+}
