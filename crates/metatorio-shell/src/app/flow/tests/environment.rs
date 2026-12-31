@@ -48,20 +48,19 @@ async fn cold_queries_use_the_pinned_world_and_preserve_exact_sources_and_panel_
     .unwrap();
     // Simulate a restart with a different, already active catalog.
     let entity = |name, grade| DualVar::Entity(IdWithQuality::new(name, grade));
-    let mut runtime = Runtime::from_document(
-        serde_json::from_value(json!({
-            "projects":[{"id":1,"context_id":catalog.id,"factories":[{
-                "id":2, "settings":{"planet":"home"},
-                "external_inputs":[
-                    {"id":4,"flow":entity("covered","normal"),"penalty":0},
-                    {"id":5,"flow":entity("a","rare"),"penalty":9}],
-                "mechanics":[{"id":6,"enabled":false,"mechanic":{"type":"solar",
-                    "solar_panel":{"id":"panel","quality":"rare"},
-                    "accumulator":{"id":"cell","quality":"rare"}}}]
-            }]}]
-        }))
+    let mut runtime = Runtime::from_document(AppDocument::from_projects(
+        serde_json::from_value(json!([{
+        "id":1,"context_id":catalog.id,"scopes":[{"factory":{
+            "id":2, "settings":{"planet":"home"},
+            "external_inputs":[
+                {"id":4,"flow":entity("covered","normal"),"penalty":0},
+                {"id":5,"flow":entity("a","rare"),"penalty":9}],
+            "mechanics":[{"id":6,"enabled":false,"mechanic":{"type":"solar",
+                "solar_panel":{"id":"panel","quality":"rare"},
+                "accumulator":{"id":"cell","quality":"rare"}}}]
+        }}]}]))
         .unwrap(),
-    )
+    ))
     .unwrap();
     runtime
         .install_context("other".into(), PrototypeStore::load(&json!({})).unwrap())

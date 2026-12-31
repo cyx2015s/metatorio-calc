@@ -10,7 +10,7 @@ fn new_analysis_requests_require_named_bounds_without_changing_old_projects() {
         .unwrap()
         .into_document()
         .unwrap();
-    let old = &doc.projects[0].factories[0].budgets[0];
+    let old = &doc.projects[0].factories().next().unwrap().budgets[0];
     assert_eq!((old.min, old.max), (Some(13.), None));
     let req = json!({
         "project":1, "scope":{"factory":2}, "candidates":false,

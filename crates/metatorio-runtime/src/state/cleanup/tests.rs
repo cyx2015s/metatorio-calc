@@ -37,9 +37,8 @@ fn state() -> RuntimeState {
     }
     RuntimeState::new(AppDocument {
         projects: vec![ProjectDocument {
+            scopes: vec![factory.into(), universe.into()],
             id: P,
-            factories: vec![factory],
-            universes: vec![universe],
             ..Default::default()
         }],
         ..Default::default()
@@ -177,19 +176,22 @@ fn universe_cleanup_is_one_undoable_commit_and_keeps_tiny_support() {
     });
     let mut offline = RuntimeState::new(AppDocument {
         projects: vec![ProjectDocument {
+            scopes: vec![
+                UniverseDocument {
+                    id: U,
+                    mechanics: [20, 21]
+                        .into_iter()
+                        .map(|id| UniverseMechanicEntry {
+                            id: MechanicId(id),
+                            enabled: true,
+                            mechanic: mechanic.clone(),
+                        })
+                        .collect(),
+                    ..Default::default()
+                }
+                .into(),
+            ],
             id: P,
-            universes: vec![UniverseDocument {
-                id: U,
-                mechanics: [20, 21]
-                    .into_iter()
-                    .map(|id| UniverseMechanicEntry {
-                        id: MechanicId(id),
-                        enabled: true,
-                        mechanic: mechanic.clone(),
-                    })
-                    .collect(),
-                ..Default::default()
-            }],
             ..Default::default()
         }],
         ..Default::default()

@@ -268,10 +268,7 @@ impl Tables<'_, '_> {
         for target in targets {
             validate_finite("目标速率", target.amount)?;
             let id = match requested {
-                Some(mut id) if id.0 != 0 => {
-                    self.edit.assign_edit_ids(once(&mut id.0));
-                    id
-                }
+                Some(id) => self.edit.assign_edit_id(id),
                 _ => self.edit.allocate_id(),
             };
             let w = &mut self.edit.world.w;
@@ -320,8 +317,7 @@ impl Tables<'_, '_> {
             }
             keys.push(term.id.unwrap_or_default());
         }
-        self.edit
-            .assign_edit_ids(once(&mut id.0).chain(keys.iter_mut().map(|key| &mut key.0)));
+        self.edit.expression_ids(&mut id, &mut keys);
         let w = &mut self.edit.world.w;
         let parent = tree::spawn_key(w, self.owner, id, self.edit.rev);
         w.insert(parent, Constant(constant));
@@ -390,13 +386,13 @@ impl Tables<'_, '_> {
 
     fn add_term(&mut self, expression: TargetExpressionId, term: ExpressionTerm) -> Applied {
         let parent = self.expression(expression)?.1;
-        let mut id = term.id.unwrap_or_default();
+        let id = term.id.unwrap_or_default();
         if id.0 != 0 && lookup(self.edit.ecs(), parent, id).is_some() {
             return Err(RuntimeError::DuplicateId("目标项"));
         }
         validate_finite("目标项系数", term.coefficient)?;
         self.check_term_flow(parent, None, &term.resource)?;
-        self.edit.assign_edit_ids(once(&mut id.0));
+        let id = self.edit.assign_edit_id(id);
         let row = self.spawn_term(parent, id, term);
         link::<TargetTermId>(&mut self.edit.world.w, parent, row, None);
         let mut outcome = self.solve();
@@ -487,7 +483,7 @@ impl Tables<'_, '_> {
         Ok(outcome)
     }
 
-    fn add_input(&mut self, mut id: ExternalInputId, resource: Resource, penalty: f64) -> Applied {
+    fn add_input(&mut self, id: ExternalInputId, resource: Resource, penalty: f64) -> Applied {
         validate_non_negative("外供单价", penalty)?;
         if let Some((key, old)) = self.existing_price(&resource, None) {
             return Ok(Outcome::existing_input(key, old));
@@ -495,7 +491,7 @@ impl Tables<'_, '_> {
         if id.0 != 0 && lookup(self.edit.ecs(), self.owner, id).is_some() {
             return Err(RuntimeError::DuplicateId("外部输入"));
         }
-        self.edit.assign_edit_ids(once(&mut id.0));
+        let id = self.edit.assign_edit_id(id);
         let row = self.spawn_input(id, resource, penalty);
         link::<ExternalInputId>(&mut self.edit.world.w, self.owner, row, None);
         let mut outcome = self.solve();

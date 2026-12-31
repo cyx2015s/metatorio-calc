@@ -151,7 +151,12 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
                 .unwrap();
             assert_eq!(
                 rows.budgets(),
-                doc.projects[0].universes[0].budgets.as_slice()
+                doc.projects[0]
+                    .universes()
+                    .next()
+                    .unwrap()
+                    .budgets
+                    .as_slice()
             );
             assert_eq!(rows.len(), expected.len());
             assert_eq!(
@@ -221,7 +226,9 @@ fn located_side(weight: f64, cap: Option<f64>, needs_ore: bool) -> (PrototypeSto
     };
     let (store, mut doc) = super::budgets::with_side_recipe(weight, cap, needs_ore);
     let project = &mut doc.projects[0];
-    let f = project.factories.pop().unwrap();
+    let metatorio_runtime::StoredScope::Factory(f) = project.scopes.pop().unwrap() else {
+        panic!("fixture needs a factory")
+    };
     let home = Location::planet("nauvis");
     let mut budgets = f.budgets;
     for budget in &mut budgets {
@@ -246,22 +253,25 @@ fn located_side(weight: f64, cap: Option<f64>, needs_ore: bool) -> (PrototypeSto
             .item_flow_penalty_per_sec = 2.;
         (Location::Space, DualVar::Item(id("gear")), 0.)
     };
-    project.universes.push(UniverseDocument {
-        id: U,
-        strict_source: true,
-        budgets,
-        targets: vec![FlowTarget {
-            id: TargetId(3),
-            flow: LocatedDualVar::new(target.clone(), DualVar::Item(id("gear"))),
-            amount: 1.,
-        }],
-        external_inputs: vec![LocatedExternalInput {
-            id: ExternalInputId(4),
-            flow: LocatedDualVar::new(target, source),
-            penalty,
-        }],
-        ..Default::default()
-    });
+    project.scopes.push(
+        UniverseDocument {
+            id: U,
+            strict_source: true,
+            budgets,
+            targets: vec![FlowTarget {
+                id: TargetId(3),
+                flow: LocatedDualVar::new(target.clone(), DualVar::Item(id("gear"))),
+                amount: 1.,
+            }],
+            external_inputs: vec![LocatedExternalInput {
+                id: ExternalInputId(4),
+                flow: LocatedDualVar::new(target, source),
+                penalty,
+            }],
+            ..Default::default()
+        }
+        .into(),
+    );
     (store, doc)
 }
 
@@ -273,7 +283,8 @@ fn installed(store: &PrototypeStore, doc: &AppDocument) -> Runtime {
 
 fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool, price: Option<f64>) {
     let (store, mut doc) = located_side(weight, cap, needs_ore);
-    doc.projects[0].universes[0].budgets[0].penalty = price.map(|p| p / weight.abs());
+    doc.projects[0].universes_mut().next().unwrap().budgets[0].penalty =
+        price.map(|p| p / weight.abs());
     let expected = if needs_ore { 3. } else { 2. };
     let run = |mode: PlanMode| {
         let mut rt = installed(&store, &doc);
@@ -355,7 +366,7 @@ fn a_soft_limit_alone_can_price_a_planet_without_material_duals() {
 fn a_soft_import_cap_changes_the_route_without_relaxing_press_capacity() {
     column_generation_session(|| {
         let (store, mut doc) = fixture();
-        doc.projects[0].universes[0].budgets[1].penalty = Some(0.5);
+        doc.projects[0].universes_mut().next().unwrap().budgets[1].penalty = Some(0.5);
         // Same x <= 4 and cost 33 - x + z as the hard case above.
         // Adding 0.5 * max(0,5 - x - z) makes x=4,z=0 uniquely optimal.
         // Local ore now beats shipping ore, but the gear route is required.
@@ -399,7 +410,7 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
             .settings
             .orbital_transport_costs
             .orbital_drop_per_stack = 0.;
-        let u = &mut project.universes[0];
+        let u = project.universes_mut().next().unwrap();
         let home = Location::planet("nauvis");
         u.targets[0].flow.location = home.clone();
         u.external_inputs.push(LocatedExternalInput {
@@ -459,7 +470,7 @@ fn a_soft_cap_keeps_pricing_but_tiny_deferred_prices_require_the_full_objective(
             let (store, mut doc) = located_side(1., Some(if soft { 0.5 } else { 1.5 }), true);
             let project = &mut doc.projects[0];
             if soft {
-                project.universes[0].budgets[1].penalty = Some(2.);
+                project.universes_mut().next().unwrap().budgets[1].penalty = Some(2.);
             } else {
                 project
                     .settings
@@ -531,7 +542,7 @@ fn a_soft_cap_keeps_pricing_but_tiny_deferred_prices_require_the_full_objective(
 fn located_pricing_requires_explicit_valid_origins_and_keeps_expression_only_targets() {
     use metatorio_runtime::analysis::Indicator;
     let (store, mut doc) = located_side(1., Some(1.5), true);
-    let u = &mut doc.projects[0].universes[0];
+    let u = doc.projects[0].universes_mut().next().unwrap();
     let target = u.targets.pop().unwrap();
     u.target_expressions.push(
         serde_json::from_value(json!({
@@ -551,7 +562,9 @@ fn located_pricing_requires_explicit_valid_origins_and_keeps_expression_only_tar
     assert!(stats.added_columns > 0);
     // A missing origin is a structural error, rejected even before a World
     // exists. An explicit but unknown planet needs the snapshot's catalog.
-    let Indicator::Linear(metric) = &mut doc.projects[0].universes[0].budgets[0].metric else {
+    let Indicator::Linear(metric) =
+        &mut doc.projects[0].universes_mut().next().unwrap().budgets[0].metric
+    else {
         unreachable!()
     };
     metric.terms[0].location = Some(Location::planet("missing"));
@@ -565,7 +578,9 @@ fn located_pricing_requires_explicit_valid_origins_and_keeps_expression_only_tar
     let invalid = metatorio_runtime::Diagnostic::from(error);
     assert!(invalid.reason.is_none(), "{invalid:?}");
     assert!(invalid.message.contains("missing"), "{invalid:?}");
-    let Indicator::Linear(metric) = &mut doc.projects[0].universes[0].budgets[0].metric else {
+    let Indicator::Linear(metric) =
+        &mut doc.projects[0].universes_mut().next().unwrap().budgets[0].metric
+    else {
         unreachable!()
     };
     metric.terms[0].location = None;

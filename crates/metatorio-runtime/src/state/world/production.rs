@@ -1,6 +1,5 @@
 //! Direct edits to single production rows, their order and plan results.
 use super::*;
-use crate::document::{FrozenRows, UniverseMechanicEntry};
 use mechanism::Transport;
 use metatorio_core::{IdWithQuality, mechanic::MechanicComponents};
 use read::{ReadContent, ReadRow};
@@ -218,26 +217,19 @@ impl Edit<'_> {
         Ok((owner, index, id))
     }
 
-    pub(super) fn rows_changed(&mut self, target: AnalysisScope, owner: Entity, values: bool) {
+    pub(super) fn rows_changed(&mut self, owner: Entity, values: bool) {
         let w = &mut self.world.w;
         if values {
             invalidation(w, owner).solve = self.rev;
         }
-        match target {
-            AnalysisScope::Factory(_) => {
-                w.insert(owner, FrozenRows::<MechanicEntry>::default());
-            }
-            AnalysisScope::Universe(_) => {
-                w.insert(owner, FrozenRows::<UniverseMechanicEntry>::default());
-            }
-        }
+        rows::reset_rows(w, owner);
         self.touch(owner);
     }
 
     /// Stamp the row and its scope once, after all dependent edits succeed.
     fn row_changed(&mut self, key: row::Key, owner: Entity, index: usize, id: Entity) {
         self.world.w.insert(id, Changed(self.rev));
-        self.rows_changed(key.1, owner, true);
+        self.rows_changed(owner, true);
         self.row = Some((key.0, key.1, row::Row::Mechanic(index)));
     }
 
@@ -375,7 +367,7 @@ impl Edit<'_> {
         w.insert(id, Changed(self.rev));
         link::<MechanicId>(w, owner, id, at);
         quality::add_row(w, owner, id);
-        self.rows_changed(key.1, owner, true);
+        self.rows_changed(owner, true);
         Ok(next)
     }
 
@@ -405,7 +397,7 @@ impl Edit<'_> {
         // change, never a single-row patch against a nonexistent prior row.
         link::<MechanicId>(w, owner, id, None);
         quality::add_row(w, owner, id);
-        self.rows_changed(s, owner, true);
+        self.rows_changed(owner, true);
         let mut outcome = Outcome::solve(p, s);
         outcome.created.mechanic(row.id);
         Ok(outcome)
@@ -415,7 +407,7 @@ impl Edit<'_> {
         let (owner, i, id) = self.row_owner(key)?;
         quality::remove_row(&mut self.world.w, owner, id);
         erase::<MechanicId>(&mut self.world.w, owner, i);
-        self.rows_changed(key.1, owner, true);
+        self.rows_changed(owner, true);
         Ok(())
     }
 
@@ -427,7 +419,7 @@ impl Edit<'_> {
         let (owner, i, _) = self.row_owner(key)?;
         let changed = move_child::<MechanicId>(&mut self.world.w, owner, i, pos);
         if changed {
-            self.rows_changed(key.1, owner, false);
+            self.rows_changed(owner, false);
         }
         Ok(changed)
     }
@@ -444,7 +436,7 @@ impl Edit<'_> {
         })? {
             return Ok(false);
         }
-        self.rows_changed(scope, owner, false);
+        self.rows_changed(owner, false);
         Ok(true)
     }
 
@@ -478,7 +470,7 @@ impl Edit<'_> {
         if removed {
             quality::rebuild(w, owner, true, false);
         }
-        self.rows_changed(target, owner, removed);
+        self.rows_changed(owner, removed);
         Ok(())
     }
 }

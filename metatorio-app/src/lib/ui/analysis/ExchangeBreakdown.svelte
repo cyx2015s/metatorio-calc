@@ -17,7 +17,7 @@
   } = $props();
 
   const name = (kind: string, id: string) => runtime.localizedName(kind, id);
-  const factory = $derived(runtime.selectedFactory);
+  const factory = $derived(runtime.selectedScope);
   const machines = $derived(new Map(factory?.mechanics.map(m => [m.id, m.mechanic])));
   const report = $derived(output?.report);
   function mechanicLabel(id: number) {

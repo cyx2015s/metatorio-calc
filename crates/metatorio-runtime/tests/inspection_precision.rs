@@ -66,8 +66,11 @@ fn registered_inspector_cannot_round_an_integer_before_validation() {
 #[test]
 fn an_opaque_redo_cannot_be_rounded_by_installing_the_provider() {
     let mut extra = document();
-    extra.projects[0].universes[0].inspection_settings =
-        serde_json::from_value(json!({FIELD: OVERFLOW})).unwrap();
+    extra.projects[0]
+        .universes_mut()
+        .next()
+        .unwrap()
+        .inspection_settings = serde_json::from_value(json!({FIELD: OVERFLOW})).unwrap();
     let mut state = RuntimeState::new(document()).unwrap();
     state.import_projects(extra).unwrap();
     let exported = state.read_snapshot().export_document();
@@ -77,7 +80,10 @@ fn an_opaque_redo_cannot_be_rounded_by_installing_the_provider() {
         .into_document()
         .unwrap();
     assert_eq!(
-        saved.projects[1].universes[0]
+        saved.projects[1]
+            .universes()
+            .next()
+            .unwrap()
             .inspection_settings
             .raw(FIELD),
         Some(OVERFLOW)

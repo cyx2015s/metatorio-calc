@@ -672,7 +672,7 @@ mod tests {
             migrate_old_project(&old, Some("ctx"), store.quality_order(), Some(&store)).unwrap();
         let doc: crate::AppDocument = serde_json::from_value(migrated).unwrap();
         let p = &doc.projects[0];
-        let machinery = &p.factories[0].mechanics;
+        let machinery = &p.factories().next().unwrap().mechanics;
         let r = machinery[0].mechanic.components();
         let m = machinery[1].mechanic.components();
         assert_eq!(r.kind, crate::MechanicKind::Recipe);
@@ -753,10 +753,10 @@ mod tests {
         let app: crate::AppDocument = serde_json::from_value(migrated).unwrap();
         assert!(!app.origin.is_legacy());
         let p = &app.projects[0];
-        assert!(p.factories[0].overrides.is_empty());
+        assert!(p.factories().next().unwrap().overrides.is_empty());
         let state = crate::RuntimeState::new(app.clone()).unwrap();
         let local = state
-            .resolved_settings(p.id, Some(p.factories[1].id.into()))
+            .resolved_settings(p.id, Some(p.factories().nth(1).unwrap().id.into()))
             .unwrap();
         assert_eq!(local.planning.alternative_count, Some(5));
         assert_eq!(
@@ -795,7 +795,7 @@ mod tests {
         assert_eq!(p.planning.alternative_count, Some(2));
         let state = crate::RuntimeState::new(app.clone()).unwrap();
         let local = state
-            .resolved_settings(p.id, Some(p.factories[1].id.into()))
+            .resolved_settings(p.id, Some(p.factories().nth(1).unwrap().id.into()))
             .unwrap();
         assert_eq!(local.settings.major_quality, "normal");
         assert_eq!(local.planning.alternative_count, Some(4));

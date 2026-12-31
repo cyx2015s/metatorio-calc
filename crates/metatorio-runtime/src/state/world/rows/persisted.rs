@@ -9,25 +9,25 @@ use crate::{
 impl ProjectDocument {
     pub(crate) fn validate_persisted(&self) -> Result<RowBindings, RuntimeError> {
         builtin_settings().check_persisted_defaults(self)?;
-        for f in &self.factories {
-            f.table_data()
-                .check_storage(false, |m| Some(&m.mechanic))
-                .map_err(|e| {
-                    RuntimeError::InvalidValue(format!("项目 #{} 工厂 #{}：{e}", self.id.0, f.id.0))
-                })?;
-        }
-        for u in &self.universes {
-            u.table_data()
-                .check_storage(true, |m| match &m.mechanic {
-                    LocatedMechanic::Local(local) => Some(&local.mechanic),
-                    LocatedMechanic::Cargo(_) => None,
-                })
-                .map_err(|e| {
-                    RuntimeError::InvalidValue(format!(
-                        "项目 #{} 宇宙工厂 #{}：{e}",
-                        self.id.0, u.id.0
-                    ))
-                })?;
+        for scope in &self.scopes {
+            let checked = match scope {
+                StoredScope::Factory(f) => {
+                    f.table_data().check_storage(false, |m| Some(&m.mechanic))
+                }
+                StoredScope::Universe(u) => {
+                    u.table_data().check_storage(true, |m| match &m.mechanic {
+                        LocatedMechanic::Local(local) => Some(&local.mechanic),
+                        LocatedMechanic::Cargo(_) => None,
+                    })
+                }
+            };
+            checked.map_err(|e| {
+                RuntimeError::InvalidValue(format!(
+                    "项目 #{} 工厂 #{}：{e}",
+                    self.id.0,
+                    scope.id().number()
+                ))
+            })?;
         }
         RowBindings::check(self)
     }

@@ -23,8 +23,7 @@
     name: string;
   };
 
-  export type FactoryTab = { scope: ScopeAddress; name: string };
-  export type FactoryTarget = FactoryTab & { expected: EditGuard };
+  export type FactoryTarget = { scope: ScopeAddress; name: string; expected: EditGuard };
   export type NewFactoryState = { kind: "factory" | "universe"; expected: EditGuard };
   export type RenameTargetState =
     | { kind: "project"; name: string; expected: EditGuard }

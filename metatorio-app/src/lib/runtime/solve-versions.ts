@@ -1,17 +1,12 @@
 import type { AnalysisScope, DocumentSync_Serialize as DocumentSync } from './bindings';
 import type { AppDocument } from './types';
+import { validScope } from './scope.ts';
 type Version = { key: string; since: number };
 export type ScopeVersions = Map<string, Version>;
 
 /** Opaque map key. Keep addresses typed everywhere else. */
 export function scopeKey(project: number, target: AnalysisScope): string {
-  return target.factory !== undefined
-    ? `${project}:f:${target.factory}` : `${project}:u:${target.universe}`;
-}
-
-function validTarget(target: AnalysisScope): boolean {
-  return !!target && ((target.factory === undefined && Number.isSafeInteger(target.universe))
-    || (target.universe === undefined && Number.isSafeInteger(target.factory)));
+  return JSON.stringify([project, target]);
 }
 
 /** The World publishes one stamp for every live scope. No input scanning
@@ -23,7 +18,7 @@ export function solveVersions(document: AppDocument, reply: DocumentSync, old: S
   for (const row of reply.solve_generations) {
     if (!Array.isArray(row) || row.length !== 3) return;
     const [project, target, since] = row;
-    if (!Number.isSafeInteger(project) || !validTarget(target) || !Number.isSafeInteger(since)
+    if (!Number.isSafeInteger(project) || !validScope(target) || !Number.isSafeInteger(since)
         || since < 0 || since > reply.revision) return;
     const id = scopeKey(project, target);
     if (next.has(id)) return;
@@ -37,12 +32,8 @@ export function solveVersions(document: AppDocument, reply: DocumentSync, old: S
   }
   let count = 0;
   for (const p of document.projects) {
-    for (const {id} of p.factories) {
-      if (!next.has(scopeKey(p.id, {factory:id}))) return;
-      count++;
-    }
-    for (const {id} of p.universes ?? []) {
-      if (!next.has(scopeKey(p.id, {universe:id}))) return;
+    for (const {id} of p.scopes) {
+      if (!next.has(scopeKey(p.id, id))) return;
       count++;
     }
   }

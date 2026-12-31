@@ -130,11 +130,15 @@ fn explicit_burn_grade_and_automatic_interval_have_distinct_feasible_supplies() 
     let project = || energy_project(fluid("oil", 34.875), &[(product(), 1.)]);
     check_column(&d, project(), setup(None), 10.);
     let mut p = project();
-    p.factories[0].mechanics.push(MechanicEntry {
-        id: MechanicId(70),
-        enabled: true,
-        mechanic: setup(Some(at(35.))),
-    });
+    p.factories_mut()
+        .next()
+        .unwrap()
+        .mechanics
+        .push(MechanicEntry {
+            id: MechanicId(70),
+            enabled: true,
+            mechanic: setup(Some(at(35.))),
+        });
     let mut rt = install(&d, p);
     assert!(matches!(
         rt.solve_factory(P, F).unwrap().status,

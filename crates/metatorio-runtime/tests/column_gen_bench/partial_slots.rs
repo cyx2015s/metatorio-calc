@@ -36,7 +36,7 @@ fn vanilla_gears_can_prefer_partial_modules_or_an_empty_beaconed_machine() {
             p.planning.alternative_count = Some(1);
             p.planning.machine_preferences = vec![id("assembling-machine-3")];
             p.planning.enumerate_modules = vec![id("productivity-module-3")];
-            p.factories[0].external_inputs = vec![
+            p.factories_mut().next().unwrap().external_inputs = vec![
                 ExternalInput {
                     id: ExternalInputId(1),
                     flow: DualVar::Item(id("iron-plate")),

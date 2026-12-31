@@ -100,10 +100,12 @@ fn inserts_a_configured_row_in_one_publication_and_one_history_step() {
         };
         assert_eq!(document, frame.editor_document());
         let project = &document.projects[0];
-        let published = match scope {
-            AnalysisScope::Factory(_) => &project.factories[0].mechanics[0],
-            AnalysisScope::Universe(_) => &project.universes[0].mechanics[0],
-        };
+        let table = project
+            .scopes
+            .iter()
+            .find(|table| table.id == scope)
+            .unwrap();
+        let published = &table.mechanics[0];
         assert_eq!(published.id, id);
         assert_eq!(published.location, location);
         assert_eq!(

@@ -79,15 +79,21 @@ fn settings_publication_cost() {
             };
             for index in 0..scopes {
                 if index % 2 == 0 {
-                    p.factories.push(FactoryDocument {
-                        id: FactoryId(index + 2),
-                        ..Default::default()
-                    });
+                    p.scopes.push(
+                        FactoryDocument {
+                            id: FactoryId(index + 2),
+                            ..Default::default()
+                        }
+                        .into(),
+                    );
                 } else {
-                    p.universes.push(UniverseDocument {
-                        id: UniverseId(index + 2),
-                        ..Default::default()
-                    });
+                    p.scopes.push(
+                        UniverseDocument {
+                            id: UniverseId(index + 2),
+                            ..Default::default()
+                        }
+                        .into(),
+                    );
                 }
             }
             let original: BTreeMap<String, u8> =

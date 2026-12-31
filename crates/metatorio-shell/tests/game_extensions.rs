@@ -22,16 +22,15 @@ use std::{
 };
 
 fn local(extensions: Extensions) -> Arc<dyn Host> {
-    let mut runtime = Runtime::from_document(
-        serde_json::from_value(json!({
-            "projects":[{"context_id":"press","id":1,"factories":[{"id":2,"strict_source":true,
+    let mut runtime = Runtime::from_document(metatorio_runtime::AppDocument::from_projects(
+        serde_json::from_value(json!([{
+            "context_id":"press","id":1,"scopes":[{"factory":{"id":2,"strict_source":true,
                 "mechanics":[{"id":3,"enabled":true,"mechanic":{
                     "type":"recipe","recipe":{"id":"stamp","quality":"normal"},
                     "machine":{"id":"mill","quality":"normal"}
-                }}],"targets":[{"id":4,"amount":6,"flow":DualVar::Item("plate".into())}]}]}]
-        }))
+                }}],"targets":[{"id":4,"amount":6,"flow":DualVar::Item("plate".into())}]}}]}]))
         .unwrap(),
-    )
+    ))
     .unwrap();
     let store = PrototypeStore::load(&json!({
         "quality":{"normal":{"level":0}},

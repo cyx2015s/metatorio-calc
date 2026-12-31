@@ -31,7 +31,6 @@
   } = $props();
 
   const project = $derived(runtime.selectedProject!);
-  const universe = $derived(runtime.selectedUniverse);
   const factory = $derived(runtime.selectedScope!);
   const name = (kind: string, id: string) => richTextPlain(runtime.localizedName(kind, id));
   const active = $derived(factory.mechanics.filter(row => row.enabled).length);
@@ -479,7 +478,7 @@
               {/if}
             </div>
             {#key inputs}
-              <LinearIndicators {definitions} {name} processes={runtime.processes} bind:loading={reading} locked={saving || running} universe={!!universe}
+              <LinearIndicators {definitions} {name} processes={runtime.processes} bind:loading={reading} locked={saving || running} universe={owner.target.universe != null}
                 select={choose}
                 addBudget={linear => budgets.push({ metric: { linear }, min: null, max: null, penalty: null })} />
             {/key}

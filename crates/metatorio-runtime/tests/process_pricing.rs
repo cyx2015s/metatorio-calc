@@ -82,10 +82,11 @@ fn order() -> AppDocument {
             penalty: None,
         },
     ];
-    project.factories[0].strict_sink = true;
-    project.factories[0].budgets = budgets.clone();
-    project.universes[0].strict_sink = true;
-    project.universes[0].budgets = budgets;
+    let (local, universe) = crate::planner::paired(&mut project);
+    local.strict_sink = true;
+    local.budgets = budgets.clone();
+    universe.strict_sink = true;
+    universe.budgets = budgets;
 
     AppDocument::from_projects(vec![project])
 }

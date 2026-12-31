@@ -54,7 +54,10 @@ fn project(from: &str, to: &str, enabled: &[LocatedMechanic]) -> AppDocument {
     .unwrap();
     let disabled = route("a", "b");
     for (i, leg) in disabled.iter().chain(enabled).enumerate() {
-        doc.projects[0].universes[0]
+        doc.projects[0]
+            .universes_mut()
+            .next()
+            .unwrap()
             .mechanics
             .push(UniverseMechanicEntry {
                 id: MechanicId(10 + i as u64),
@@ -85,7 +88,7 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
             let doc = project(from, to, enabled);
             let required = route(from, to);
             let complete = enabled.len() == required.len();
-            let initial = &doc.projects[0].universes[0];
+            let initial = doc.projects[0].universes().next().unwrap();
             let run = |mode: PlanMode| {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
                 mode.install(&mut rt);
@@ -214,7 +217,7 @@ fn replacement_ignores_drafts_and_other_qualities_are_still_possible() {
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             for replace in [false, true] {
                 let mut doc = project("a", "b", &[]);
-                let u = &mut doc.projects[0].universes[0];
+                let u = doc.projects[0].universes_mut().next().unwrap();
                 u.mechanics.push(draft.clone());
                 if replace {
                     u.overrides = Default::default();
@@ -280,7 +283,7 @@ fn delayed_transport_cannot_conceal_invalid_unpriced_routes() {
             for blocked in [false, true] {
                 let mut doc = project("b", "a", &[]);
                 if blocked {
-                    let u = &mut doc.projects[0].universes[0];
+                    let u = doc.projects[0].universes_mut().next().unwrap();
                     for planet in ["a", "b"] {
                         for quality in ["normal", "rare"] {
                             let id = MechanicId(100 + u.mechanics.len() as u64);

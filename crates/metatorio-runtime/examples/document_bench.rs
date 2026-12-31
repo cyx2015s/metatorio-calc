@@ -41,7 +41,7 @@ fn fixture(rows: usize) -> AppDocument {
         fluid: "steam".into(),
         temperature: Some(165.into()),
     });
-    doc.projects[0].factories[0].mechanics = (0..rows)
+    doc.projects[0].factories_mut().next().unwrap().mechanics = (0..rows)
         .map(|i| MechanicEntry {
             id: MechanicId(100 + i as u64),
             enabled: true,
@@ -60,7 +60,10 @@ fn fixture(rows: usize) -> AppDocument {
             },
         })
         .collect();
-    doc.projects[0].universes[0]
+    doc.projects[0]
+        .universes_mut()
+        .next()
+        .unwrap()
         .mechanics
         .push(UniverseMechanicEntry {
             id: LOCAL,
@@ -70,11 +73,16 @@ fn fixture(rows: usize) -> AppDocument {
                 mechanic: generator.clone(),
             }),
         });
-    doc.projects[1].factories[0].mechanics.push(MechanicEntry {
-        id: OTHER,
-        enabled: true,
-        mechanic: generator,
-    });
+    doc.projects[1]
+        .factories_mut()
+        .next()
+        .unwrap()
+        .mechanics
+        .push(MechanicEntry {
+            id: OTHER,
+            enabled: true,
+            mechanic: generator,
+        });
     doc
 }
 
@@ -386,7 +394,10 @@ fn run(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     );
     sig["final"] = json!({"doc":checksum(&*final_doc), "sync":checksum(&full),
         "history":state.history_status(), "revision":rev});
-    assert_eq!(final_doc.projects[0].factories[0].mechanics[0].id, row);
+    assert_eq!(
+        final_doc.projects[0].factories().next().unwrap().mechanics[0].id,
+        row
+    );
     Ok(json!({"signature":sig, "ns":ns}))
 }
 
@@ -720,15 +731,21 @@ fn many_scopes(scopes: usize, edits: usize) -> Result<Value, RuntimeError> {
     for id in 0..scopes as u64 {
         let p = &mut doc.projects[0];
         if id % 2 == 0 {
-            p.factories.push(FactoryDocument {
-                id: FactoryId(1_000 + id),
-                ..Default::default()
-            });
+            p.scopes.push(
+                FactoryDocument {
+                    id: FactoryId(1_000 + id),
+                    ..Default::default()
+                }
+                .into(),
+            );
         } else {
-            p.universes.push(UniverseDocument {
-                id: UniverseId(1_000 + id),
-                ..Default::default()
-            });
+            p.scopes.push(
+                UniverseDocument {
+                    id: UniverseId(1_000 + id),
+                    ..Default::default()
+                }
+                .into(),
+            );
         }
     }
     let mut state = RuntimeState::new(doc)?;

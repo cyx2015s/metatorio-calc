@@ -40,7 +40,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
     // The planner and its asynchronous diagnostics are intentionally scripted.
     // All table edits and guards before and after planning are real.
     const plan = args => {
-      if (args.message.action.target?.factory !== f.id) throw Error('Unexpected planning destination');
+      if (args.message.action.target?.factory !== f.id.factory) throw Error('Unexpected planning destination');
       if (window.failEmptyPlan) {
         window.failEmptyPlan = false;
         throw {code: 'auto-plan-not-solved', reason: 'infeasible', message: '测试规划矛盾',
@@ -64,8 +64,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       if (command === 'sync_document') {
         frame = await invoke(command, {base:null});
         const project = frame.update.document.projects[0];
-        f = project.factories[0];
-        if (planned) f.mechanics = project.factories.find(owner => owner.id === 10)
+        f = project.scopes[0];
+        if (planned) f.mechanics = project.scopes.find(owner => owner.id.factory === 10)
           .mechanics.map((m, i) => ({...m, id:i + 1, enabled:true}));
         window.__layoutDocument.projects = frame.update.document.projects;
         return frame;
@@ -109,7 +109,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
           from: {Fluid: {name:'steam', temperature:[500,500]}},
           to: {Fluid: {name:'steam', temperature:[165,165]}},
           amount: 30, heat: [{FluidHeat:{filter:'steam'}}, 2010000],
-        }]}, f.id, result.revision), 20);
+        }]}, f.id.factory, result.revision), 20);
       } else if (action.target?.add) {
         setTimeout(() => solve({status:'not-solved', reason:'infeasible',
           description:'没有可用的配方', no_provider:[], no_consumer:[]}, undefined,
@@ -128,7 +128,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   const plan = start.getByRole('button', {name: '自动规划', exact: true});
   const amount = start.getByLabel('目标数量').first();
   const pick = page.getByRole('dialog', {name: '添加生产目标'});
-  const factory = () => page.evaluate(() => window.__layoutDocument.projects[0].factories[0]);
+  const factory = () => page.evaluate(() => window.__layoutDocument.projects[0].scopes[0]);
   const checkNewFactories = async compact => {
     const bar = page.locator('.appbar');
     const actions = bar.locator(compact ? '.factory-menu' : '.factory-add');
@@ -189,7 +189,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   await results.getByText('无可行解（目标不可达）').waitFor();
   // 仅缺初始供给可以先引导规划，严格消耗等真实诊断不能被起步提示覆盖。
   await page.evaluate(() => {
-    const flow = window.__layoutDocument.projects[0].factories[0].targets[0].flow;
+    const flow = window.__layoutDocument.projects[0].scopes[0].targets[0].flow;
     window.publishSolve({status: 'not-solved', reason: 'infeasible', description: '供需冲突', no_provider: [flow], no_consumer: ['Heat']});
   });
   await results.getByText('求解失败', {exact: true}).waitFor();

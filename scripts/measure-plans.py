@@ -51,15 +51,16 @@ def fixture(case):
                      "quality_limit": quality, "major_quality": quality},
         "planning": {"alternative_count": 1, "enumerate_modules": [
             {"id": name, "quality": quality} for name in modules]},
-        "universes": [{
+        "scopes": [{"universe": {
             "id": 10, "name": "six-site", "strict_source": True, "strict_sink": False,
             "targets": [{"id": 11, "flow": target, "amount": rate}],
             "external_inputs": [
                 {"id": 12 + i, "flow": {"location": site, "flow": "Electricity"}, "penalty": 1e-6}
                 for i, site in enumerate(sites)],
-        }],
+        }}],
     }
-    return json.dumps({"schema_version": 2, "projects": [project]}, sort_keys=True).encode()
+    header = {"game": "factorio", "requires": ["ordered-scopes"]}
+    return json.dumps({"schema_version": header, "projects": [project]}, sort_keys=True).encode()
 
 
 def fingerprint(data):

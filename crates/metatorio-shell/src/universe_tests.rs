@@ -54,7 +54,18 @@ impl Host for TestHost {
     }
 }
 fn scenario() -> AppDocument {
-    serde_json::from_value(json!({"projects":[{"id":1,"settings":{"all_accessible":true},"factories":[{"id":2}],"universes":[{"id":3,"targets":[{"id":10,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"plate","quality":"normal"}}},"amount":1}],"external_inputs":[{"id":11,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0},{"id":12,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":"Electricity"},"penalty":0}]}]}]})).unwrap()
+    let local = |flow: Value| json!({"location":{"kind":"planet","name":"nauvis"},"flow":flow});
+    AppDocument::from_projects(serde_json::from_value(json!([{
+        "id":1,"settings":{"all_accessible":true},
+        "scopes":[{"factory":{"id":2}}, {"universe":{
+            "id":3,
+            "targets":[{"id":10,"flow":local(json!({"Item":{"id":"plate","quality":"normal"}})),"amount":1}],
+            "external_inputs":[
+                {"id":11,"flow":local(json!({"Item":{"id":"ore","quality":"normal"}})),"penalty":0},
+                {"id":12,"flow":local(json!("Electricity")),"penalty":0}
+            ]
+        }}]
+    }])).unwrap())
 }
 fn host(doc: AppDocument) -> Arc<TestHost> {
     let host = Arc::new(TestHost::default());
@@ -71,7 +82,12 @@ fn host(doc: AppDocument) -> Arc<TestHost> {
 }
 fn add_configured(doc: &mut AppDocument) {
     let entry=serde_json::from_value(json!({"id":20,"enabled":true,"mechanic":{"type":"local","location":{"kind":"planet","name":"nauvis"},"mechanic":{"type":"recipe","recipe":{"id":"smelt","quality":"normal"},"machine":{"id":"big","quality":"normal"},"module_config":{"modules":[{"id":"speed","quality":"normal"},{"id":"speed","quality":"normal"}]}}}})).unwrap();
-    doc.projects[0].universes[0].mechanics.push(entry);
+    doc.projects[0]
+        .universes_mut()
+        .next()
+        .unwrap()
+        .mechanics
+        .push(entry);
 }
 #[cfg(feature = "highs")]
 mod plan_persist;
@@ -88,16 +104,18 @@ async fn cleanup_publishes_one_complete_result_and_does_not_annotate_the_cache()
     let row = json!({"type":"fluid-heat","fluid":"steam","temperature":165});
     let steam = json!({"Fluid":{"name":"steam","temperature":[120,200]}});
     let site = json!({"kind":"planet","name":"nauvis"});
-    let doc = serde_json::from_value(json!({"projects":[{
-        "id":1,"context_id":"test","settings":{"all_accessible":true},
-        "factories":[{"id":2,"strict_source":false,"settings":{"planet":"nauvis"},
-            "mechanics":[{"id":3,"mechanic":row}],
-            "targets":[{"id":4,"flow":steam,"amount":1}]}],
-        "universes":[{"id":2,"strict_source":false,
-            "mechanics":[{"id":5,"mechanic":{"type":"local","location":site,"mechanic":row}}],
-            "targets":[{"id":6,"flow":{"location":site,"flow":steam},"amount":1}]}]
-    }]}))
-    .unwrap();
+    let doc = AppDocument::from_projects(
+        serde_json::from_value(json!([{
+            "id":1,"context_id":"test","settings":{"all_accessible":true},
+            "scopes":[{"factory":{"id":2,"strict_source":false,"settings":{"planet":"nauvis"},
+                "mechanics":[{"id":3,"mechanic":row}],
+                "targets":[{"id":4,"flow":steam,"amount":1}]}},
+            {"universe":{"id":2,"strict_source":false,
+                "mechanics":[{"id":5,"mechanic":{"type":"local","location":site,"mechanic":row}}],
+                "targets":[{"id":6,"flow":{"location":site,"flow":steam},"amount":1}]}}]
+        }]))
+        .unwrap(),
+    );
     let mut runtime = Runtime::from_document(doc).unwrap();
     runtime.install_context("test".into(), metatorio_data::store::PrototypeStore::load(&json!({
         "planet":{"nauvis":{}}, "quality":{"normal":{"level":0}},
@@ -171,8 +189,9 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
     assert_eq!(result.report.solver, metatorio_solver::LpSolver::Highs);
     assert!(result.report.plan.as_ref().unwrap().candidates > 0);
     let disk: AppDocument = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert!(disk.projects[0].universes[0].strict_source);
-    assert!(!disk.projects[0].universes[0].mechanics.is_empty());
+    let universe = disk.projects[0].universes().next().unwrap();
+    assert!(universe.strict_source);
+    assert!(!universe.mechanics.is_empty());
     let events = concrete.events.lock().unwrap();
     assert!(
         events
@@ -274,7 +293,7 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
         // Price one unit of ore explicitly so the numeric answer
         // proves which frozen RHS the worker read. No access to a DTO.
         let mut doc = scenario();
-        let table = &mut doc.projects[0].universes[0];
+        let table = doc.projects[0].universes_mut().next().unwrap();
         table.strict_source = true;
         table.external_inputs[0].penalty = 1.;
         table.targets[0].flow = table.external_inputs[0].flow.clone();
@@ -350,9 +369,9 @@ fn quality_limit_covers_ordinary_expressions_and_universe_sources() {
         project.settings.all_accessible = false;
         project.settings.quality_limit = Some("normal".into());
         if universe {
-            project.universes[0].external_inputs.push(serde_json::from_value(json!({"id":99,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"plate","quality":"rare"}}},"penalty":0})).unwrap());
+            project.universes_mut().next().unwrap().external_inputs.push(serde_json::from_value(json!({"id":99,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"plate","quality":"rare"}}},"penalty":0})).unwrap());
         } else {
-            project.factories[0].target_expressions.push(serde_json::from_value(json!({"id":98,"constant":1,"terms":[{"id":99,"flow":{"Item":{"id":"plate","quality":"rare"}},"coefficient":1}]})).unwrap());
+            project.factories_mut().next().unwrap().target_expressions.push(serde_json::from_value(json!({"id":98,"constant":1,"terms":[{"id":99,"flow":{"Item":{"id":"plate","quality":"rare"}},"coefficient":1}]})).unwrap());
         }
         let concrete = host(doc);
         let mut runtime = concrete.state.runtime.lock().unwrap();

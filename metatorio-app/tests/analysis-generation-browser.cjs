@@ -10,9 +10,9 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
   page.on('pageerror', e => errors.push(e.message));
   await seed(page, 1);
   await page.addInitScript(() => {
-    const project = window.__layoutDocument.projects[0], factory = project.factories[0];
+    const project = window.__layoutDocument.projects[0], factory = project.scopes[0];
     factory.budgets = [{metric:'power', min:null, max:10, penalty:null}];
-    project.factories.push({...structuredClone(factory), id:3, name:'另一座工厂'});
+    project.scopes.push({...structuredClone(factory), id:{factory:3}, name:'另一座工厂'});
     const state = window.originTest = {game:1, rev:1, generation:1, jobs:[], tickets:[], cancelled:[], edits:[], applied:[]};
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__catalogSource = () => ({session:'analysis', installation:state.game});
@@ -21,8 +21,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
       if (cmd === 'sync_document') return {
         ...await invoke(cmd, args), session:'analysis', revision:state.rev, context_generations:[[1,state.game]],
         inspection_catalog:[{field:'demo.inspection@1', label:'显示分类', default_json:'true',editor:'toggle'}],
-        solve_generations:[[1,{factory:2},state.generation],[1,{factory:3},state.rev],
-          ...(project.universes ?? []).map(u => [project.id, {universe:u.id}, state.generation])],
+        solve_generations:project.scopes.map(({id}) => [project.id, id, id.factory === 3 ? state.rev : state.generation]),
       };
       if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{project:1, universe:7, revision:state.rev, report:{context_generation:state.game},
         status:{status:'solved', cost:0, mechanics:[], flows:[]}}};
@@ -47,9 +46,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
           throw {code:'stale-edit', message:'编辑对象或依赖已更改，请核对最新内容后重试'};
         }
         if (args.message.scope !== 'edit') throw Error('expected a scoped budget edit');
-        const owner = args.message.action.target;
-        const target = owner.universe != null ? project.universes.find(u => u.id === owner.universe)
-          : project.factories.find(f => f.id === owner.factory);
+        const target = window.__layoutEdits.findScope(project, args.message.action.target);
         target.budgets = structuredClone(args.message.action.action['set-budgets'].budgets);
         state.generation = ++state.rev;
         return {...reply, revision:state.rev};
@@ -100,7 +97,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
 
   // An unrelated sibling changes the global revision only. Keep the draft and its original guard.
   await max.fill('8');
-  await page.evaluate(() => window.__layoutDocument.projects[0].factories[1].targets[0].amount++);
+  await page.evaluate(() => window.__layoutDocument.projects[0].scopes[1].targets[0].amount++);
   await refresh({rev:2});
   assert.equal(await max.inputValue(), '8');
   await save.click();
@@ -168,11 +165,11 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
     const p = window.__layoutDocument.projects[0];
     const location = {kind:'planet', name:'nauvis'};
-    p.universes = [{id:7, name:'跨星球工厂', targets:[], target_expressions:[], external_inputs:[],
+    p.scopes.push({id:{universe:7}, name:'跨星球工厂', targets:[], target_expressions:[], external_inputs:[],
       strict_source:true, strict_sink:false, budgets:[{metric:'power', min:null, max:15, penalty:null}],
-      mechanics:[{id:101, enabled:true, location, mechanic:p.factories[0].mechanics[0].mechanic}]}];
+      mechanics:[{id:101, enabled:true, location, mechanic:p.scopes[0].mechanics[0].mechanic}]});
     await runtime.refresh();
-    await runtime.selectUniverse(7);
+    await runtime.selectScope({project:1,target:{universe:7}});
   });
   await open();
   await max.fill('13');
@@ -183,7 +180,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
   assert.deepEqual(universeEdit.message.action.target, {universe: 7});
   assert.equal(universeEdit.message.action.action['set-budgets'].expected[0].max, 15);
   assert.deepEqual(universeEdit.expected, {session:'analysis', project:1, revision:8, context_generation:3});
-  assert.equal(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].budgets[0].max), 7);
+  assert.equal(await page.evaluate(() => window.__layoutDocument.projects[0].scopes[0].budgets[0].max), 7);
   // Display controls may change independently of the plan generation.
   // An inherited edit must retire the frontier, but pinning the same value,
   // a masked project edit and an unknown field should keep the new report.
@@ -192,7 +189,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
     await page.evaluate(({local, project}) => {
       const p = window.__layoutDocument.projects[0];
       p.inspection_settings = project;
-      p.universes[0].inspection_settings = local;
+      p.scopes.at(-1).inspection_settings = local;
     }, {local, project});
     await refresh({rev:revision});
   };

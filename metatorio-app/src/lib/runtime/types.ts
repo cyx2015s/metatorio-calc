@@ -5,8 +5,6 @@ export type { CatalogKind } from "../catalog.ts";
 // 去掉可选 never 互斥标记，便于用 `in` 收窄 action 变体类型。
 type Variant<T> = T extends readonly unknown[] ? { [K in keyof T]: Variant<T[K]> } : T extends object ? { [K in keyof T as undefined extends T[K] ? Exclude<T[K], undefined> extends never ? never : K : K]: Variant<T[K]> } : T;
 export type ProjectId = Wire.ProjectId;
-export type FactoryId = Wire.FactoryId;
-export type UniverseId = Wire.UniverseId;
 export type MechanicId = Wire.MechanicId;
 export type TargetId = Wire.TargetId;
 export type ExternalInputId = Wire.ExternalInputId;
@@ -80,7 +78,7 @@ export type Mechanic = MechanicEntry["mechanic"];
 export type CargoKind = Wire.Transport;
 export type AppDocument = Wire.EditorDocument_Serialize;
 export type ProjectDocument = AppDocument["projects"][number];
-export type ProductionTable = ProjectDocument["factories"][number];
+export type ProductionTable = ProjectDocument["scopes"][number];
 export type FlowTarget = ProductionTable["targets"][number];
 export type TargetExpression = ProductionTable["target_expressions"][number];
 export type TargetTerm = TargetExpression["terms"][number];

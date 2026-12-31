@@ -11,10 +11,10 @@ const U: UniverseId = UniverseId(3);
 fn base() -> AppDocument {
     let mut project = edit_project::project("game", U, []);
     project.settings.all_accessible = true;
-    project.factories[0].name = "factory".into();
-    project.factories[0].strict_source = true;
-    project.universes[0].name = "universe".into();
-    project.universes[0].strict_source = true;
+    project.factories_mut().next().unwrap().name = "factory".into();
+    project.factories_mut().next().unwrap().strict_source = true;
+    project.universes_mut().next().unwrap().name = "universe".into();
+    project.universes_mut().next().unwrap().strict_source = true;
     AppDocument::from_projects(vec![project])
 }
 
@@ -327,7 +327,11 @@ fn assert_merged_prices(source: AppDocument) {
 #[test]
 fn mass_import_bounds_notices_but_still_keeps_the_final_effective_price() {
     let mut doc = base();
-    doc.projects[0].factories[0].external_inputs = (0..10_000)
+    doc.projects[0]
+        .factories_mut()
+        .next()
+        .unwrap()
+        .external_inputs = (0..10_000)
         .map(|i| ExternalInput {
             id: ExternalInputId(i + 4),
             flow: DualVar::Electricity,
@@ -350,16 +354,24 @@ fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
     let mut doc = base();
     let p = &mut doc.projects[0];
     for (flow, penalty) in [(DualVar::Electricity, 3.), (DualVar::Heat, 4.)] {
-        p.factories[0].external_inputs.push(ExternalInput {
-            id: input,
-            flow: flow.clone(),
-            penalty,
-        });
-        p.universes[0].external_inputs.push(LocatedExternalInput {
-            id: input,
-            flow: space(flow),
-            penalty,
-        });
+        p.factories_mut()
+            .next()
+            .unwrap()
+            .external_inputs
+            .push(ExternalInput {
+                id: input,
+                flow: flow.clone(),
+                penalty,
+            });
+        p.universes_mut()
+            .next()
+            .unwrap()
+            .external_inputs
+            .push(LocatedExternalInput {
+                id: input,
+                flow: space(flow),
+                penalty,
+            });
     }
     let mut state = RuntimeState::new(doc).unwrap();
     // The old address still means electricity. The error must point to the
@@ -451,16 +463,24 @@ fn prices_for_order(first: u64) -> Runtime {
     for (n, flow) in [first, 12, 13, 14].into_iter().zip(flows) {
         let id = ExternalInputId(n);
         let penalty = n as f64;
-        p.factories[0].external_inputs.push(ExternalInput {
-            id,
-            flow: flow.clone(),
-            penalty,
-        });
-        p.universes[0].external_inputs.push(LocatedExternalInput {
-            id,
-            flow: space(flow),
-            penalty: penalty + 10.,
-        });
+        p.factories_mut()
+            .next()
+            .unwrap()
+            .external_inputs
+            .push(ExternalInput {
+                id,
+                flow: flow.clone(),
+                penalty,
+            });
+        p.universes_mut()
+            .next()
+            .unwrap()
+            .external_inputs
+            .push(LocatedExternalInput {
+                id,
+                flow: space(flow),
+                penalty: penalty + 10.,
+            });
     }
     Runtime::from_document(doc).unwrap()
 }
@@ -552,17 +572,27 @@ fn a_free_deposit_can_be_quoted_without_changing_the_requested_quantity() {
     let project = &mut doc.projects[0];
     let mine = DualVar::Entity(IdWithQuality::from("deposit"));
     let here = LocatedDualVar::new(Location::planet("home"), mine.clone());
-    project.factories[0].settings.planet = Some("home".into());
-    project.factories[0].targets.push(FlowTarget {
-        id: TargetId(1),
-        flow: mine.clone(),
-        amount: 2.,
-    });
-    project.universes[0].targets.push(FlowTarget {
-        id: TargetId(1),
-        flow: here.clone(),
-        amount: 2.,
-    });
+    project.factories_mut().next().unwrap().settings.planet = Some("home".into());
+    project
+        .factories_mut()
+        .next()
+        .unwrap()
+        .targets
+        .push(FlowTarget {
+            id: TargetId(1),
+            flow: mine.clone(),
+            amount: 2.,
+        });
+    project
+        .universes_mut()
+        .next()
+        .unwrap()
+        .targets
+        .push(FlowTarget {
+            id: TargetId(1),
+            flow: here.clone(),
+            amount: 2.,
+        });
     let mut runtime = Runtime::from_document(doc).unwrap();
     runtime.install_context("game".into(), metatorio_data::store::PrototypeStore::load(&json!({
         "planet":{"home":{"map_gen_settings":{"autoplace_controls":{"ore":{}}}}},

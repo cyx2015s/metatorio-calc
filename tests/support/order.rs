@@ -68,14 +68,13 @@ pub fn project_at(
         });
     }
     ProjectDocument {
+        scopes: vec![factory.into(), universe.into()],
         id: P,
         context_id: Some(context.into()),
         settings: ProjectSettings {
             all_accessible: true,
             ..Default::default()
         },
-        factories: vec![factory],
-        universes: vec![universe],
         ..Default::default()
     }
 }
@@ -88,16 +87,23 @@ pub fn add_local(
     mechanic: LocalActivity,
     enabled: bool,
 ) {
-    project.factories[0].mechanics.push(MechanicEntry {
+    let [
+        metatorio_runtime::StoredScope::Factory(f),
+        metatorio_runtime::StoredScope::Universe(u),
+    ] = project.scopes.as_mut_slice()
+    else {
+        panic!("expected a paired order")
+    };
+    f.mechanics.push(MechanicEntry {
         id: local,
         enabled,
         mechanic: mechanic.clone(),
     });
-    project.universes[0].mechanics.push(UniverseMechanicEntry {
+    u.mechanics.push(UniverseMechanicEntry {
         id: site,
         enabled,
         mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-            location: project.factories[0]
+            location: f
                 .settings
                 .planet
                 .as_ref()

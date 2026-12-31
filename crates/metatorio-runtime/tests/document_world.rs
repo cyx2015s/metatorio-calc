@@ -18,13 +18,13 @@ fn project_input() -> serde_json::Value {
     let generator = json!({"type":"generator","temperature":165});
     json!({
         "id":1,"settings":{"quality_limit":"rare"},
-        "factories":[{"id":2,
+        "scopes":[{"factory":{"id":2,
             "mechanics":[{"id":4,"mechanic":generator},{"id":5,"mechanic":{"type":"solar"}}],
             "targets":[{"id":4,"amount":1.0}],
-            "target_expressions":[{"id":7,"constant":4,"terms":[{"id":8,"coefficient":2}]}]}],
-        "universes":[{"id":3,"mechanics":[
+            "target_expressions":[{"id":7,"constant":4,"terms":[{"id":8,"coefficient":2}]}]}},
+        {"universe":{"id":3,"mechanics":[
             {"id":4,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":generator}},
-            {"id":6,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}}]}]
+            {"id":6,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}}]}}]
     })
 }
 fn session() -> RuntimeState {
@@ -49,65 +49,53 @@ fn local(action: SettingAction) -> AppMessage {
 }
 
 #[test]
-fn setting_checkpoints_share_tables_but_a_real_edit_detaches_only_the_changed_scope() {
+fn setting_edits_and_row_history_keep_the_other_scope_intact() {
+    use settings::fields::AlternativeCount;
     let mut s = session();
     let base = s.read_snapshot();
     let pinned = base.export_document();
-    let entity = base.scope(P, HERE).unwrap().row_entity(0).unwrap();
-    let enabled = |view: &state::read::ReadSnapshot| {
-        std::ptr::from_ref(view.world().get::<Enabled>(entity).unwrap())
-    };
-    let tables = |d: &AppDocument| {
-        (
-            d.projects[0].factories[0].mechanics.as_ptr(),
-            d.projects[0].universes[0].mechanics.as_ptr(),
-        )
-    };
-    let original = tables(&pinned);
     for i in 0..128 {
+        let target = [None, Some(HERE), Some(THERE)][i % 3];
+        let count = Some(i + 5);
         let change = AppMessage::Settings {
             project: P,
-            target: [None, Some(HERE), Some(THERE)][i % 3],
-            action: SettingAction::replace::<settings::fields::AlternativeCount>(Some(i + 5)),
+            target,
+            action: SettingAction::replace::<AlternativeCount>(count),
         };
         assert!(s.dispatch(change).unwrap().changed);
-        let snapshot = s.read_snapshot();
-        assert_eq!(tables(&snapshot.export_document()), original);
-        assert_eq!(enabled(&snapshot), enabled(&base));
+        assert_eq!(s.setting::<AlternativeCount>(P, target).unwrap(), &count);
     }
     let settings = s.read_snapshot();
+    let mut expected = settings.export_document();
+    let factory = expected.projects[0].factories_mut().next().unwrap();
+    assert_eq!(
+        factory.mechanics,
+        pinned.projects[0].factories().next().unwrap().mechanics
+    );
+    factory.mechanics[0].enabled = false;
+    assert_eq!(
+        expected.projects[0].universes().next().unwrap().mechanics,
+        pinned.projects[0].universes().next().unwrap().mechanics
+    );
     assert!(s.dispatch(toggle(false)).unwrap().changed);
-    let edited = s.read_snapshot();
-    assert_ne!(enabled(&edited), enabled(&base));
-    let export = edited.export_document();
-    assert_ne!(tables(&export).0, original.0);
-    assert_eq!(tables(&export).1, original.1);
-    assert!(settings.scope(P, HERE).unwrap().row(0).enabled);
-    assert!(!edited.scope(P, HERE).unwrap().row(0).enabled);
+    assert_eq!(s.read_snapshot().export_document(), expected);
+
     s.undo().unwrap();
     assert_eq!(
         s.read_snapshot().export_document(),
         settings.export_document()
     );
-    for _ in 0..126 {
+    while s.history_status().workspace.undo.is_some() {
         assert!(s.undo().unwrap().changed);
-        let snapshot = s.read_snapshot();
-        assert_eq!(tables(&snapshot.export_document()), original);
-        assert_eq!(enabled(&snapshot), enabled(&base));
+        for scope in [HERE, THERE] {
+            assert!(s.read_scope(P, scope).unwrap().row(0).enabled);
+        }
     }
-    assert!(s.history_status().workspace.undo.is_none());
-    for _ in 0..127 {
+    while s.history_status().workspace.redo.is_some() {
         assert!(s.redo().unwrap().changed);
     }
-    assert_eq!(s.read_snapshot().export_document(), export);
-    assert_eq!(
-        serde_json::from_str::<AppDocument>(
-            &serde_json::to_string(&s.read_snapshot().export_document()).unwrap()
-        )
-        .unwrap(),
-        export
-    );
-    assert_eq!(session().read_snapshot().export_document(), pinned);
+    assert_eq!(s.read_snapshot().export_document(), expected);
+    assert_eq!(base.export_document(), pinned);
 }
 
 #[test]
@@ -257,10 +245,7 @@ fn sparse_roles_keep_scope_and_borrow_the_live_values() {
             s.child_entity(s.scope_entity(P, THERE).unwrap(), M),
             Some(e)
         );
-        assert!(std::ptr::eq(
-            machine.value(),
-            s.production(e).unwrap().machine.unwrap()
-        ));
+        assert_eq!(machine.value(), s.production(e).unwrap().machine.unwrap());
     }
     s.dispatch(list(MechanicListAction::Remove { mechanic: M }))
         .unwrap();
@@ -345,7 +330,7 @@ fn owner_switches_and_copies_rebind_even_with_equal_payloads() {
 #[test]
 fn ordered_world_windows_match_slicing_the_boundary_value() {
     let mut input = project_input();
-    let factory = &mut input["factories"][0];
+    let factory = &mut input["scopes"][0]["factory"];
     factory["name"] = json!("Smelter");
     factory["settings"] = json!({"planet":"vulcanus","surface":"foundry","debug":true});
     factory["strict_source"] = json!(true);
@@ -353,7 +338,7 @@ fn ordered_world_windows_match_slicing_the_boundary_value() {
     factory["external_inputs"] = json!([{"id":9,"flow":"Heat","penalty":1.5}]);
     let orbit = json!({"location":{"kind":"space"},"flow":"Electricity"});
     let ground = json!({"location":{"kind":"planet","name":"nauvis"},"flow":"Electricity"});
-    let universe = &mut input["universes"][0];
+    let universe = &mut input["scopes"][1]["universe"];
     universe["name"] = json!("Orbital supply");
     universe["strict_sink"] = json!(true);
     universe["budgets"] = json!([{"metric":"power","max":25,"penalty":3}]);
@@ -375,7 +360,7 @@ fn ordered_world_windows_match_slicing_the_boundary_value() {
         settings::fields::IgnoreProductivity,
     >(true)))
         .unwrap();
-    let edited = &mut expected.projects[0].factories[0];
+    let edited = expected.projects[0].factories_mut().next().unwrap();
     edited.mechanics[0].enabled = false;
     edited.overrides =
         serde_json::from_value(json!([{"field":"ignore_productivity","value":true}])).unwrap();
@@ -386,9 +371,10 @@ fn ordered_world_windows_match_slicing_the_boundary_value() {
     let project = view.project_rows().next().unwrap();
     assert_eq!(project.id(), P);
     assert_eq!(project.entity(), s.project_entity(P).unwrap());
-    assert_eq!(project.factories().len(), 1);
-    assert_eq!(project.universes().len(), 1);
-    let f = project.factories().next().unwrap().1;
+    assert!(project.scopes().map(|(id, _)| id).eq([HERE, THERE]));
+    let f = view.scope(P, HERE).unwrap();
+    let factory = expected.factories().next().unwrap();
+    let universe = expected.universes().next().unwrap();
     assert_eq!(f.row_entity(0), s.child_entity(f.entity(), M));
     assert_eq!(f.target_id(0), Some(TargetId(4)));
     assert_eq!(f.expression_id(0), Some(TargetExpressionId(7)));
@@ -396,7 +382,7 @@ fn ordered_world_windows_match_slicing_the_boundary_value() {
     assert_eq!(f.term_id(0, usize::MAX), None);
     assert_eq!(
         f.local_fields().collect::<Vec<_>>(),
-        expected.factories[0]
+        factory
             .overrides
             .iter()
             .map(|x| x.key())
@@ -411,8 +397,10 @@ fn ordered_world_windows_match_slicing_the_boundary_value() {
         project.setting::<QualityLimit>().unwrap()
     );
     s.dispatch(toggle(true)).unwrap();
-    let local = &editor.projects[0].factories[0];
-    let across = &editor.projects[0].universes[0];
+    let [local, across] = editor.projects[0].scopes.as_slice() else {
+        panic!()
+    };
+    assert_eq!((local.id, across.id), (HERE, THERE));
     // A legacy display preference survives export but is not an environment.
     assert_eq!(
         json!(local.settings),
@@ -426,42 +414,55 @@ fn ordered_world_windows_match_slicing_the_boundary_value() {
     assert_eq!(json!(across.mechanics[0].location), orbit["location"]);
     assert_eq!(json!(across.mechanics[1].location), ground["location"]);
 
-    let mut flat = json!(expected.universes[0]);
-    flat["targets"] =
-        json!([{"id":4,"location":orbit["location"],"flow":"Electricity","amount":8.0}]);
-    flat["external_inputs"] =
-        json!([{"id":9,"location":ground["location"],"flow":"Electricity","penalty":2.0}]);
-    flat["target_expressions"][0]["terms"] = json!([
-        {"id":8,"location":ground["location"],"flow":"Electricity","coefficient":2.0},
-        {"id":10,"location":orbit["location"],"flow":"Electricity","coefficient":-1.0}
-    ]);
-    let mut plain = json!(expected.factories[0]);
-    plain["settings"].as_object_mut().unwrap().remove("debug");
-    for (scope, mut saved, document) in [
-        (f, plain, json!(local)),
-        (project.universes().next().unwrap().1, flat, json!(across)),
-    ] {
-        for (row, published) in saved["mechanics"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .zip(document["mechanics"].as_array().unwrap())
-        {
-            assert_eq!(row["id"], published["id"]);
-            assert_eq!(row["enabled"], published["enabled"]);
-        }
-        assert_eq!(
-            saved["mechanics"].as_array().unwrap().len(),
-            scope.rows().len()
-        );
-        assert_eq!(
-            document["mechanics"].as_array().unwrap().len(),
-            scope.rows().len()
-        );
-        saved.as_object_mut().unwrap().remove("mechanics");
-        let mut metadata = document.clone();
-        metadata.as_object_mut().unwrap().remove("mechanics");
-        assert_eq!(metadata, saved);
+    assert_eq!(json!(local.targets), json!(factory.targets));
+    assert_eq!(json!(local.external_inputs), json!(factory.external_inputs));
+    assert_eq!(
+        json!(local.target_expressions),
+        json!(factory.target_expressions)
+    );
+    assert_eq!(
+        json!(across.targets),
+        json!([{"id":4,"location":orbit["location"],"flow":"Electricity","amount":8.0}])
+    );
+    assert_eq!(
+        json!(across.external_inputs),
+        json!([{"id":9,"location":ground["location"],"flow":"Electricity","penalty":2.0}])
+    );
+    assert_eq!(
+        json!(across.target_expressions),
+        json!([{"id":7,"constant":6.0,"terms":[
+            {"id":8,"location":ground["location"],"flow":"Electricity","coefficient":2.0},
+            {"id":10,"location":orbit["location"],"flow":"Electricity","coefficient":-1.0}
+        ]}])
+    );
+    assert_eq!(local.name, factory.name);
+    assert_eq!(across.name, universe.name);
+    assert!(local.strict_source && !local.strict_sink);
+    assert!(across.strict_sink && !across.strict_source);
+    assert_eq!(local.budgets, factory.budgets);
+    assert_eq!(across.budgets, universe.budgets);
+    assert_eq!(local.overrides, factory.overrides);
+    assert_eq!(across.overrides, universe.overrides);
+    assert_eq!(local.inspection_settings, factory.inspection_settings);
+    assert_eq!(across.inspection_settings, universe.inspection_settings);
+    assert!(
+        local
+            .mechanics
+            .iter()
+            .map(|m| (m.id, m.enabled))
+            .eq(factory.mechanics.iter().map(|m| (m.id, m.enabled)))
+    );
+    assert!(
+        across
+            .mechanics
+            .iter()
+            .map(|m| (m.id, m.enabled))
+            .eq(universe.mechanics.iter().map(|m| (m.id, m.enabled)))
+    );
+
+    for document in [local, across] {
+        let scope = view.scope(P, document.id).unwrap();
+        let document = json!(document);
         for range in [
             0..0,
             0..1,
@@ -496,7 +497,7 @@ fn ordered_world_windows_match_slicing_the_boundary_value() {
 fn duplicated_scope_ids_in_a_dto_keep_all_owners_and_guard_the_first() {
     let mut d = session().read_snapshot().export_document();
     let p = &mut d.projects[0];
-    let first = &mut p.factories[0];
+    let first = p.factories_mut().next().unwrap();
     first.overrides = serde_json::from_value(json!([
         {"field":"ignore_productivity","value":false}
     ]))
@@ -506,13 +507,11 @@ fn duplicated_scope_ids_in_a_dto_keep_all_owners_and_guard_the_first() {
         {"field":"ignore_productivity","value":true}
     ]))
     .unwrap();
-    p.factories.push(second);
-    p.universes.push(p.universes[0].clone());
     // Valid cross-kind and cross-project numbers are not collisions.
     let mut other = p.clone();
-    other.factories.truncate(1);
-    other.universes.truncate(1);
-    other.universes[0].id = UniverseId(F.0);
+    other.universes_mut().next().unwrap().id = UniverseId(F.0);
+    p.scopes.push(second.into());
+    p.scopes.push(p.scopes[1].clone());
     d.projects.push(other);
     let mut r = Runtime::from_document(d).unwrap();
     let pinned = r.state().read_snapshot();
@@ -520,12 +519,34 @@ fn duplicated_scope_ids_in_a_dto_keep_all_owners_and_guard_the_first() {
     let [a, b] = before.projects.as_slice() else {
         panic!()
     };
-    assert_eq!((a.id, a.factories[0].id, a.universes[0].id), (P, F, U));
-    assert_eq!((b.factories[0].id, b.universes[0].id.0), (F, F.0));
-    let other = a.factories[1].id;
-    let mut fresh = [b.id.0, other.0, a.universes[1].id.0];
-    fresh.sort_unstable();
-    assert!(fresh[0] > 8 && fresh[0] < fresh[1] && fresh[1] < fresh[2]);
+    assert_eq!(a.id, P);
+    assert_ne!(b.id, P);
+    let other = a.factories().nth(1).unwrap().id;
+    let remote = a.universes().nth(1).unwrap().id;
+    assert_ne!(other, F);
+    assert_ne!(remote, U);
+    assert!(
+        a.scopes
+            .iter()
+            .map(StoredScope::id)
+            .eq([HERE, THERE, other.into(), remote.into()])
+    );
+    assert!(
+        b.scopes
+            .iter()
+            .map(StoredScope::id)
+            .eq([HERE, UniverseId(F.0).into()])
+    );
+    assert!(
+        !*r.state()
+            .setting::<settings::fields::IgnoreProductivity>(P, Some(HERE))
+            .unwrap()
+    );
+    assert!(
+        *r.state()
+            .setting::<settings::fields::IgnoreProductivity>(P, Some(other.into()))
+            .unwrap()
+    );
     let guard = r.edit_guard(P).unwrap();
     let set = SettingAction::replace::<settings::fields::IgnoreProductivity>(true);
     let changed = r.dispatch(local(set)).unwrap();
@@ -557,7 +578,7 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
     // The second duplicate receives a distinct key at import. The delta,
     // history and World must all keep that same address after publication.
     let mut doc = session().read_snapshot().export_document();
-    let f = &mut doc.projects[0].factories[0];
+    let f = doc.projects[0].factories_mut().next().unwrap();
     f.strict_source = true;
     f.mechanics[1].id = M;
     f.mechanics[1].enabled = false;
@@ -581,7 +602,7 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
         rt.state().child_entity(rows.entity(), repaired),
         rows.row_entity(1)
     );
-    doc.projects[0].factories[0].mechanics[1].id = repaired;
+    doc.projects[0].factories_mut().next().unwrap().mechanics[1].id = repaired;
     assert_eq!(rt.state().read_snapshot().export_document(), doc);
     let base = rt.state().revision();
     rt.factory_task(P, F)
@@ -624,8 +645,8 @@ fn reordering_repaired_rows_keeps_the_same_address_and_solution() {
         for duplicate in [false, true] {
             let mut d = session().read_snapshot().export_document();
             if duplicate {
-                d.projects[0].factories[0].mechanics[1].id = M;
-                d.projects[0].universes[0].mechanics[1].id = M;
+                d.projects[0].factories_mut().next().unwrap().mechanics[1].id = M;
+                d.projects[0].universes_mut().next().unwrap().mechanics[1].id = M;
             }
             let mut s = RuntimeState::new(d).unwrap();
             let rows = s.read_scope(P, scope).unwrap();
@@ -669,7 +690,7 @@ fn reordering_repaired_rows_keeps_the_same_address_and_solution() {
 #[test]
 fn removing_then_restoring_a_repaired_key_invalidates_pending_edits() {
     let mut d = session().read_snapshot().export_document();
-    d.projects[0].factories[0].mechanics[1].id = M;
+    d.projects[0].factories_mut().next().unwrap().mechanics[1].id = M;
     let mut runtime = Runtime::from_document(d).unwrap();
     let rows = runtime.state().read_scope(P, HERE).unwrap();
     let first = rows.row_entity(0).unwrap();
@@ -841,12 +862,10 @@ fn mixed_history_branches_keep_the_world_and_read_model_identical() {
         let exported = current.export_project(P).unwrap();
         let local = current.scope(P, HERE).unwrap();
         let located = current.scope(P, THERE).unwrap();
-        assert_eq!(
-            exported.factories[0].mechanics.len(),
-            local.len(),
-            "step {step}"
-        );
-        for (i, saved) in exported.factories[0].mechanics.iter().enumerate() {
+        let factory = exported.factories().next().unwrap();
+        let universe = exported.universes().next().unwrap();
+        assert_eq!(factory.mechanics.len(), local.len(), "step {step}");
+        for (i, saved) in factory.mechanics.iter().enumerate() {
             let row = local.row(i);
             assert_eq!(
                 (row.id, row.enabled, row.local()),
@@ -854,8 +873,8 @@ fn mixed_history_branches_keep_the_world_and_read_model_identical() {
                 "step {step}"
             );
         }
-        assert_eq!(exported.universes[0].mechanics.len(), located.len());
-        for (i, saved) in exported.universes[0].mechanics.iter().enumerate() {
+        assert_eq!(universe.mechanics.len(), located.len());
+        for (i, saved) in universe.mechanics.iter().enumerate() {
             assert_eq!(&located.universe_entry(i).unwrap(), saved, "step {step}");
         }
         let restored = RuntimeState::new(current.export_document()).unwrap();

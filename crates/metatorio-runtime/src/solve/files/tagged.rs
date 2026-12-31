@@ -6,6 +6,7 @@
 use super::{AppDocument, RuntimeError, Value, unknown};
 use crate::{
     FactoryDocument, MechanicEntry, ProjectDocument, UniverseDocument, UniverseMechanicEntry,
+    document::StoredScope,
 };
 use metatorio_core::process::offshore;
 
@@ -41,9 +42,10 @@ pub(super) enum Node<'a> {
     Document(&'a AppDocument),
     Projects(&'a [ProjectDocument]),
     Project(&'a ProjectDocument),
-    Factories(&'a [FactoryDocument]),
+    Scopes(&'a [StoredScope]),
+    Scope(&'a StoredScope),
+    Split(&'a [StoredScope]),
     Factory(&'a FactoryDocument),
-    Universes(&'a [UniverseDocument]),
     Universe(&'a UniverseDocument),
     Entries(&'a [MechanicEntry]),
     LocatedEntries(&'a [UniverseMechanicEntry]),
@@ -113,13 +115,26 @@ impl Node<'_> {
         use Node::*;
         Ok(match (self, field) {
             (Document(d), Name("projects") | Index(1)) => Projects(&d.projects),
-            (Project(p), Name("factories") | Index(5)) => Factories(&p.factories),
-            (Project(p), Name("universes") | Index(6)) => Universes(&p.universes),
+            (Project(p), Name("scopes")) => Scopes(&p.scopes),
+            (Scopes(v), Index(i)) if i < v.len() => Scope(&v[i]),
+            (Scope(StoredScope::Factory(f)), Name("factory")) => Factory(f),
+            (Scope(StoredScope::Universe(u)), Name("universe")) => Universe(u),
+            // Only the split input has a factory prefix and universe suffix.
+            // Resolve the boundary once for the list, never once per row.
+            (Project(p), Name("factories") | Index(5)) => Split(&p.scopes),
+            (Project(p), Name("universes") | Index(6)) => {
+                let first = p
+                    .scopes
+                    .partition_point(|s| matches!(s, StoredScope::Factory(_)));
+                Split(&p.scopes[first..])
+            }
+            (Split(v), Index(i)) if i < v.len() => match &v[i] {
+                StoredScope::Factory(f) => Factory(f),
+                StoredScope::Universe(u) => Universe(u),
+            },
             (Factory(f), Name("mechanics") | Index(6)) => Entries(&f.mechanics),
             (Universe(u), Name("mechanics") | Index(2)) => LocatedEntries(&u.mechanics),
             (Projects(v), Index(i)) if i < v.len() => Project(&v[i]),
-            (Factories(v), Index(i)) if i < v.len() => Factory(&v[i]),
-            (Universes(v), Index(i)) if i < v.len() => Universe(&v[i]),
             (Entries(v), Index(i)) if i < v.len() => Entry(&v[i]),
             (LocatedEntries(v), Index(i)) if i < v.len() => LocatedEntry(&v[i]),
             (Entry(e), Name("mechanic") | Index(2)) => Mechanic(&e.mechanic),

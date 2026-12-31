@@ -338,39 +338,42 @@ fn runtime_solver_balances_heating_against_net_reactor_output() {
         ("cold", Some("space-platform"), 50_000., 10_000_000.),
     ] {
         let project = ProjectDocument {
+            scopes: vec![
+                FactoryDocument {
+                    id: FactoryId(1),
+                    strict_source: true,
+                    settings: FactorySettings {
+                        planet: Some(planet.into()),
+                        surface: surface.map(str::to_owned),
+                        ..Default::default()
+                    },
+                    targets: vec![FlowTarget {
+                        flow: DualVar::Item("product".into()),
+                        amount: 1.,
+                        ..Default::default()
+                    }],
+                    mechanics: vec![
+                        MechanicEntry {
+                            id: MechanicId(1),
+                            enabled: true,
+                            mechanic: recipe("machine"),
+                        },
+                        MechanicEntry {
+                            id: MechanicId(2),
+                            enabled: true,
+                            mechanic: cases_reactor(),
+                        },
+                    ]
+                    .into(),
+                    ..Default::default()
+                }
+                .into(),
+            ],
             id: ProjectId(1),
             settings: ProjectSettings {
                 all_accessible: true,
                 ..Default::default()
             },
-            factories: vec![FactoryDocument {
-                id: FactoryId(1),
-                strict_source: true,
-                settings: FactorySettings {
-                    planet: Some(planet.into()),
-                    surface: surface.map(str::to_owned),
-                    ..Default::default()
-                },
-                targets: vec![FlowTarget {
-                    flow: DualVar::Item("product".into()),
-                    amount: 1.,
-                    ..Default::default()
-                }],
-                mechanics: vec![
-                    MechanicEntry {
-                        id: MechanicId(1),
-                        enabled: true,
-                        mechanic: recipe("machine"),
-                    },
-                    MechanicEntry {
-                        id: MechanicId(2),
-                        enabled: true,
-                        mechanic: cases_reactor(),
-                    },
-                ]
-                .into(),
-                ..Default::default()
-            }],
             ..Default::default()
         };
         let mut runtime = Runtime::from_document(AppDocument {

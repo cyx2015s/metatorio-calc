@@ -11,38 +11,17 @@ pub(in crate::state) trait Key: Copy + Eq + Hash + Send + Sync + 'static {
     fn children(_: &World, _: Entity, _: &mut Vec<Entity>) {}
 }
 
-/// A scope determines the shape of its frozen activity cache.
-/// Resource rows have the same components in every scope.
-pub(in crate::state) trait TableId: Key + From<u64> + Into<AnalysisScope> {
-    type Entry: Node<Id = MechanicId> + Clone + Send + Sync + 'static;
-}
-impl TableId for FactoryId {
-    type Entry = MechanicEntry;
-}
-impl TableId for UniverseId {
-    type Entry = crate::document::UniverseMechanicEntry;
-}
-
 impl Key for ProjectId {
     fn children(w: &World, id: Entity, out: &mut Vec<Entity>) {
-        collect::<FactoryId>(w, id, out);
-        collect::<UniverseId>(w, id, out);
+        collect::<AnalysisScope>(w, id, out);
     }
 }
-fn scope_children(w: &World, id: Entity, out: &mut Vec<Entity>) {
-    collect::<MechanicId>(w, id, out);
-    collect::<ExternalInputId>(w, id, out);
-    collect::<TargetId>(w, id, out);
-    collect::<TargetExpressionId>(w, id, out);
-}
-impl Key for FactoryId {
+impl Key for AnalysisScope {
     fn children(w: &World, id: Entity, out: &mut Vec<Entity>) {
-        scope_children(w, id, out)
-    }
-}
-impl Key for UniverseId {
-    fn children(w: &World, id: Entity, out: &mut Vec<Entity>) {
-        scope_children(w, id, out)
+        collect::<MechanicId>(w, id, out);
+        collect::<ExternalInputId>(w, id, out);
+        collect::<TargetId>(w, id, out);
+        collect::<TargetExpressionId>(w, id, out);
     }
 }
 impl Key for TargetExpressionId {

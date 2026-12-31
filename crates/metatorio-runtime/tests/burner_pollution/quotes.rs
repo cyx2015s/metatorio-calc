@@ -246,7 +246,7 @@ fn marginal_fuel_routes_cannot_cross_planets() {
             0.08,
         ));
     }
-    doc.projects[0].universes.push(u);
+    doc.projects[0].scopes.push(u.into());
     let mut rt = Runtime::from_document(doc).unwrap();
     rt.install_context("py".into(), PrototypeStore::load(&raw).unwrap())
         .unwrap();

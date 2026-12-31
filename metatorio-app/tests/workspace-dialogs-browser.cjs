@@ -13,13 +13,12 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
     const api = window.__TAURI_INTERNALS__, invoke = api.invoke;
     const doc = window.__layoutDocument, a = doc.projects[0];
     a.name = '项目甲';
-    a.factories[0].name = '甲工厂';
-    a.universes = [];
+    a.scopes[0].name = '甲工厂';
     const b = structuredClone(a);
     b.id = 3;
     b.name = '项目乙';
-    b.factories[0].id = 4;
-    b.factories[0].name = '乙工厂';
+    b.scopes[0].id = {factory:4};
+    b.scopes[0].name = '乙工厂';
     doc.projects.push(b);
     window.edits = [];
     const {projectHistory} = window.__layoutEdits;
@@ -35,9 +34,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
       revision = 0;
       doc.projects = [a, b];
       for (const project of [a, b]) {
-        project.universes = [{ id: 17, name: '宇宙', mechanics: [], targets: [], external_inputs: [],
-          target_expressions: [], strict_source: true, strict_sink: true }];
-        project.factories.push({ ...structuredClone(project.factories[0]), id: 18, name: '同号工厂' });
+        project.scopes.push({ id: {universe:17}, name: '宇宙', mechanics: [], targets: [], external_inputs: [],
+          target_expressions: [], strict_source: true, strict_sink: true });
+        project.scopes.push({ ...structuredClone(project.scopes[0]), id: {factory:18}, name: '同号工厂' });
       }
     };
     window.showPeer = open => { doc.projects = open ? [a, b] : [b]; revision++; };
@@ -46,7 +45,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
       history = projectHistory(b.id, '临时标注');
     };
     window.externalEdit = () => {
-      a.factories[0].strict_source = !a.factories[0].strict_source;
+      a.scopes[0].strict_source = !a.scopes[0].strict_source;
       revision++;
     };
     api.invoke = async (command, args) => {
@@ -77,9 +76,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
         const close = message.scope === 'application' && message.action['close-project'];
         if (add) {
           created.scopes = [{factory:7}];
-          a.factories.push({ ...structuredClone(a.factories[0]), id: 7, name: add.name });
+          a.scopes.push({ ...structuredClone(a.scopes[0]), id: {factory:7}, name: add.name });
           // An unrelated addition can arrive before the next snapshot.
-          a.factories.push({ ...structuredClone(a.factories[0]), id: 8, name: '同步添加' });
+          a.scopes.push({ ...structuredClone(a.scopes[0]), id: {factory:8}, name: '同步添加' });
         } else if (action?.['set-name']) a.name = action['set-name'].name;
         else if (close?.project === a.id && close.decision === 'discard') doc.projects = [b];
         else throw Error('Unexpected workspace edit: ' + JSON.stringify(message));
@@ -154,7 +153,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
   await name.fill('我的新工厂');
   await name.press('Enter');
   await busyDone();
-  assert.equal(await page.evaluate(() => window.workspace.selectedFactoryId), 7);
+  assert.equal(await page.evaluate(() => window.workspace.selectedTarget?.factory), 7);
   await openProjectAction('重命名项目…');
   await name.fill('新名称');
   await name.press('Enter');
@@ -180,7 +179,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
   });
   const note = () => page.evaluate(() => {
     const r = window.workspace;
-    return [r.document === window.beforeNote, r.selectedProjectId, r.selectedFactoryId];
+    return [r.document === window.beforeNote, r.selectedProjectId, r.selectedTarget?.factory];
   });
   await button('撤销').focus();
   await page.keyboard.press('Control+z');
@@ -204,35 +203,35 @@ async function checkMountedPeers(page) {
   });
   const active = () => page.evaluate(() => {
     const r = window.workspace;
-    return [r.selectedProjectId, r.selectedFactoryId, r.selectedUniverseId, r.solve?.project ?? null];
+    return [r.selectedAddress, r.solve?.project ?? null];
   });
   const solve = async () => {
-    await page.evaluate(() => window.workspace.selectUniverse(17));
+    await page.evaluate(() => window.workspace.selectScope({project:window.workspace.selectedProjectId,target:{universe:17}}));
     await page.waitForFunction(() => !window.workspace.isSolvingCurrent);
   };
   const select = id => page.evaluate(id => window.workspace.selectProject(id), id);
   await solve();
-  assert.deepEqual(await active(), [1, null, 17, 1]);
+  assert.deepEqual(await active(), [{project:1,target:{universe:17}}, 1]);
   await select(1);
-  assert.deepEqual(await active(), [1, null, 17, 1], 'active project click preserves the selected universe');
+  assert.deepEqual(await active(), [{project:1,target:{universe:17}}, 1], 'active project click preserves the selected universe');
   await select(3);
-  assert.deepEqual(await active(), [3, 4, null, null], 'project switch cannot inherit a sibling result');
+  assert.deepEqual(await active(), [{project:3,target:{factory:4}}, null], 'project switch cannot inherit a sibling result');
   await solve();
-  assert.deepEqual(await active(), [3, null, 17, 3]);
+  assert.deepEqual(await active(), [{project:3,target:{universe:17}}, 3]);
   await select(1);
   await solve();
-  assert.deepEqual(await active(), [1, null, 17, 1], 'restore the matching project cache');
+  assert.deepEqual(await active(), [{project:1,target:{universe:17}}, 1], 'restore the matching project cache');
   const showPeer = open => page.evaluate(async open => {
     window.showPeer(open);
     await window.workspace.refresh();
   }, open);
   await showPeer(false);
-  assert.deepEqual(await active(), [3, 4, null, null], 'external close also selects the first local factory');
+  assert.deepEqual(await active(), [{project:3,target:{factory:4}}, null], 'external close also selects the first local factory');
   await showPeer(true);
   await select(1);
-  await page.evaluate(() => window.workspace.selectFactory(18));
+  await page.evaluate(() => window.workspace.selectScope({project:window.workspace.selectedProjectId,target:{factory:18}}));
   await showPeer(false);
-  assert.deepEqual(await active(), [3, 4, null, null], 'ordinary factory IDs are project-local too');
+  assert.deepEqual(await active(), [{project:3,target:{factory:4}}, null], 'ordinary factory IDs are project-local too');
 }
 
 // The selector outlives the click that opened it. A native checkbox, in
@@ -245,10 +244,10 @@ async function environmentControls(browser, url) {
   await seed(page, 2);
   await page.addInitScript(() => {
     const api = window.__TAURI_INTERNALS__, invoke = api.invoke;
-    const doc = window.__layoutDocument, project = doc.projects[0], factory = project.factories[0];
-    project.factories.push({ ...structuredClone(factory), id: 3, name: '另一个工厂' });
-    project.universes = [{ id: 2, name: '同号宇宙', mechanics: [], targets: [], external_inputs: [],
-      target_expressions: [], strict_source: true, strict_sink: true }];
+    const doc = window.__layoutDocument, project = doc.projects[0], factory = project.scopes[0];
+    project.scopes.push({ ...structuredClone(factory), id: {factory:3}, name: '另一个工厂' });
+    project.scopes.push({ id: {universe:2}, name: '同号宇宙', mechanics: [], targets: [], external_inputs: [],
+      target_expressions: [], strict_source: true, strict_sink: true });
     const probe = window.probe = { revision: 1, game: 5, requests: [], solves: [], nextId: 20 };
     api.invoke = async (command, args) => {
       if (command === 'catalog_index') {
@@ -274,7 +273,7 @@ async function environmentControls(browser, url) {
       const action = args?.message?.action?.action;
       if (command !== 'dispatch' || !action || action.solve) return invoke(command, args);
       probe.requests.push(structuredClone(args));
-      const { project: id, factory: local, target } = args.message.action, { expected } = args;
+      const { project: id, target } = args.message.action, { expected } = args;
       if (id !== 1 || expected?.project !== id || expected.session !== 'browser'
           || expected.revision !== probe.revision || expected.context_generation !== probe.game) {
         throw { code: 'stale-edit', message: '环境已改变' };
@@ -289,24 +288,25 @@ async function environmentControls(browser, url) {
         const [key, options] = Object.entries(action)[0];
         const copy = key === 'clone-scope' && options.target;
         const kind = copy ? Object.keys(copy)[0] : {'add-factory':'factory','add-universe':'universe'}[key];
-        const rows = {factory:project.factories, universe:project.universes}[kind];
-        if (!rows) throw Error('Unexpected project edit: ' + key);
-        const source = copy ? rows.find(row => row.id === copy[kind]) : rows[0];
+        if (!kind) throw Error('Unexpected project edit: ' + key);
+        const source = copy ? window.__layoutEdits.findScope(project, copy)
+          : project.scopes.find(({id}) => kind in id);
         if (!source) throw Error('Unknown source: ' + JSON.stringify(copy));
         const id = probe.nextId++;
-        rows.push({ ...structuredClone(source), id, name: options.name ?? '副本' + id });
-        const result = { revision: ++probe.revision, changed: true, created: { scopes: [{[kind]:id}] },
+        const target = {[kind]:id};
+        project.scopes.push({ ...structuredClone(source), id:target, name: options.name ?? '副本' + id });
+        const result = { revision: ++probe.revision, changed: true, created: { scopes: [target] },
           commands: [], history: window.__layoutEdits.history };
         // Exercise the real result subscriptions before the dialog can
         // select the copy. Rust tests cover which edit schedules the job.
         if (copy && !probe.delay) {
           const receipt = {project:1, revision:probe.revision};
           if (probe.failCopy) await window.__publishSolveError({
-            ...receipt, target:{[kind]:id}, context_generation:probe.game,
+            ...receipt, target, context_generation:probe.game,
             diagnostic:{code:'no-solution', message:'副本无可行解'},
           });
           else await window.__publishSolve({scope:kind, result:{
-            ...receipt, [kind]:id, report:{context_generation:probe.game},
+            ...receipt, ...target, report:{context_generation:probe.game},
             status:{status:'solved', cost:42, mechanics:[], flows:[]},
           }});
         }
@@ -316,7 +316,7 @@ async function environmentControls(browser, url) {
             probe.finish = change => {
               delete probe.finish;
               if (change === 'undo') {
-                rows.pop();
+                project.scopes.pop();
                 ++probe.revision;
               } else if (change === 'newer') {
                 // A concurrent write while the host runs command effects can
@@ -330,12 +330,10 @@ async function environmentControls(browser, url) {
         }
         return result;
       }
+      const row = window.__layoutEdits.findScope(project, target);
       if (action.context) {
-        const row = project.factories.find(f => f.id === local);
         Object.assign(row.settings, Object.values(action.context)[0]);
       } else {
-        const row = target.universe != null ? project.universes.find(u => u.id === target.universe)
-          : project.factories.find(f => f.id === target.factory);
         if ('set-strict-source' in action) row.strict_source = action['set-strict-source'].strict;
         else if ('set-strict-sink' in action) row.strict_sink = action['set-strict-sink'].strict;
         else throw Error('Unexpected environment edit: ' + JSON.stringify(action));
@@ -351,7 +349,7 @@ async function environmentControls(browser, url) {
     window.probe.runtime = (await import('/src/lib/runtime/store.svelte.ts')).runtime;
   });
   const done = () => page.waitForFunction(() => !window.probe.runtime.busy);
-  const select = id => page.evaluate(id => window.probe.runtime.selectFactory(id), id);
+  const select = id => page.evaluate(id => window.probe.runtime.selectScope({project:1,target:{factory:id}}), id);
   const requests = () => page.evaluate(() => window.probe.requests);
   const open = name => panel.getByRole('button', { name }).click();
   const pick = async name => {
@@ -367,7 +365,7 @@ async function environmentControls(browser, url) {
   await pick('orbit');
   await select(2);
   await open(/^地表：/);
-  await page.evaluate(() => window.probe.runtime.selectUniverse(2));
+  await page.evaluate(() => window.probe.runtime.selectScope({project:1,target:{universe:2}}));
   await pick('orbit');
   assert.deepEqual(await requests(), [], 'switched, ABA and same-ID universe pickers expire');
 
@@ -383,12 +381,12 @@ async function environmentControls(browser, url) {
     await pick('gleba');
     assert.equal((await requests()).at(-1).expected[guard], field === 'revision' ? 1 : 5);
     assert.equal(await page.evaluate(() => window.probe.runtime.lastDiagnostic?.code), 'stale-edit');
-    assert.equal(await page.evaluate(() => window.probe.runtime.selectedFactory.settings.planet), 'nauvis');
+    assert.equal(await page.evaluate(() => window.probe.runtime.selectedScope.settings.planet), 'nauvis');
   }
   for (const [label, key, name] of [['星球', 'planet', 'gleba'], ['地表', 'surface', 'orbit']]) {
     await open(new RegExp('^' + label + '：'));
     await pick(name);
-    const current = () => page.evaluate(key => window.probe.runtime.selectedFactory.settings[key], key);
+    const current = () => page.evaluate(key => window.probe.runtime.selectedScope.settings[key], key);
     assert.equal(await current(), name);
     await panel.getByTitle('清除' + label).click();
     await done();
@@ -408,7 +406,7 @@ async function environmentControls(browser, url) {
   await select(2);
   for (const target of [{ factory: 2 }, { universe: 2 }]) {
     if (target.universe) {
-      await page.evaluate(() => window.probe.runtime.selectUniverse(2));
+      await page.evaluate(() => window.probe.runtime.selectScope({project:1,target:{universe:2}}));
       await panel.locator('summary').click();
     }
     for (const index of [0, 1]) {
@@ -436,43 +434,40 @@ async function environmentControls(browser, url) {
 
 async function delayedCreations(page) {
   const button = name => page.getByRole('button', { name, exact: true });
-  const selection = () => page.evaluate(() => {
-    const r = window.probe.runtime;
-    return [r.selectedFactoryId, r.selectedUniverseId];
-  });
+  const selection = () => page.evaluate(() => window.probe.runtime.selectedTarget);
 
   // A real context menu on a sibling tab may clone a non-active factory.
   await page.evaluate(() => {
     window.probe.delay = true;
-    return window.probe.runtime.selectFactory(2);
+    return window.probe.runtime.selectScope({project:1,target:{factory:2}});
   });
   await button('同号宇宙').click({ button: 'right' });
   await button('克隆宇宙工厂').click();
   await page.waitForFunction(() => !!window.probe.finish);
   await page.evaluate(() => window.probe.finish('undo'));
   await page.waitForFunction(() => !window.probe.runtime.busy);
-  assert.deepEqual(await selection(), [2, null], 'never switch to a vanished clone');
+  assert.deepEqual(await selection(), {factory:2}, 'never switch to a vanished clone');
   assert.equal(await page.evaluate(() => window.probe.solves.includes(20)), false, 'no ghost solve');
 
   for (const [kind, stale, wanted] of [
-    ['copy-local', 'switch', [null, 2]],
-    ['copy-universe', 'aba', [2, null]],
-    ['add-universe', 'switch', [null, 2]],
-    ['add-factory', 'newer', [2, null]],
+    ['copy-local', 'switch', {universe:2}],
+    ['copy-universe', 'aba', {factory:2}],
+    ['add-universe', 'switch', {universe:2}],
+    ['add-factory', 'newer', {factory:2}],
   ]) {
     const committed = await page.evaluate(async ({ kind, stale }) => {
       const probe = window.probe, r = probe.runtime;
-      await r.selectFactory(2);
+      await r.selectScope({project:1,target:{factory:2}});
       probe.delay = true;
       const op = kind === 'add-factory' ? r.addFactory('新工厂')
         : kind === 'add-universe' ? r.addUniverse('新宇宙')
         : r.cloneScope({ project: 1, target: kind === 'copy-universe' ? { universe: 2 } : { factory: 2 } });
-      if (stale !== 'newer') await r.selectUniverse(2);
-      if (stale === 'aba') await r.selectFactory(2);
+      if (stale !== 'newer') await r.selectScope({project:1,target:{universe:2}});
+      if (stale === 'aba') await r.selectScope({project:1,target:{factory:2}});
       probe.finish(stale);
       await op;
-      const rows = kind.endsWith('universe') ? r.selectedProject.universes : r.selectedProject.factories;
-      return rows.some(row => row.id === probe.nextId - 1);
+      const target = kind.endsWith('universe') ? {universe:probe.nextId - 1} : {factory:probe.nextId - 1};
+      return !!window.__layoutEdits.findScope(r.selectedProject, target);
     }, { kind, stale });
     assert.equal(committed, true, kind + ' still publishes the document');
     assert.deepEqual(await selection(), wanted, kind + ' preserves the current selection');
@@ -481,18 +476,17 @@ async function delayedCreations(page) {
   const fresh = await page.evaluate(async () => {
     const p = window.probe, r = p.runtime;
     await r.cloneScope({ project: 1, target: { factory: 3 } });
-    const factory = [r.selectedFactoryId, r.solve?.status.cost];
+    const factory = [r.selectedTarget?.factory, r.solve?.status.cost];
     await r.addUniverse('空宇宙');
-    const empty = r.selectedUniverseId;
+    const empty = r.selectedTarget?.universe;
     p.failCopy = true;
     await r.cloneScope({ project: 1, target: { universe: 2 } });
-    const universe = [r.selectedUniverseId, r.solve, r.solveError];
+    const universe = [r.selectedTarget?.universe, r.solve, r.solveError];
     return {factory, empty, universe, duplicate:p.solves.filter(id=>id>=25)};
   });
   assert.deepEqual(fresh, {factory:[25,42], empty:26, universe:[27,null,'副本无可行解'], duplicate:[]},
     'the new tab retains early host answers and does not request a second solve');
-  // A → U → U' must not forget A. The old scope's error must not be
-  // shown for the newly created empty scope, even though it has no result.
+  // An empty table must not inherit a previous scope's error.
   await page.evaluate(async () => {
     const p = window.probe;
     p.solveFails = true;
@@ -503,10 +497,10 @@ async function delayedCreations(page) {
     const p = window.probe, r = p.runtime;
     p.solveFails = false;
     await r.addUniverse('新的空宇宙');
-    return [r.selectedUniverseId, r.solve, r.solveError, r.solveDiagnostic,
-      r.isSolvingCurrent, p.solves.includes(r.selectedUniverseId)];
+    return [r.selectedTarget?.universe, r.solve, r.solveError, r.solveDiagnostic,
+      r.isSolvingCurrent, p.solves.includes(r.selectedTarget?.universe)];
   });
   assert.deepEqual(empty, [28, null, null, null, false, false]);
-  await page.evaluate(() => window.probe.runtime.selectUniverse(null));
-  assert.deepEqual(await selection(), [25, null], 'return to the last ordinary factory, even across multiple universes');
+  await page.evaluate(() => window.probe.runtime.selectScope({project:1, target:{factory:25}}));
+  assert.deepEqual(await selection(), {factory:25}, 'an existing factory stays selectable after creating multiple universes');
 }

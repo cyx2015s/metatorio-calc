@@ -1,4 +1,4 @@
-import type { AppMessage_Deserialize, Resource_Serialize } from "./bindings";
+import type { AnalysisScope, AppMessage_Deserialize, Resource_Serialize } from "./bindings";
 import type { AppMessage, DualVar, Location, ScopeAction } from "./types";
 import type { runtime } from "./store.svelte";
 
@@ -11,11 +11,20 @@ export function captureScope({project, target}: ScopeAddress): ScopeAddress {
   return Object.freeze({ project, target: Object.freeze({...target}) });
 }
 
+export function validScope(target: AnalysisScope): boolean {
+  if (!target || typeof target !== "object" || Object.keys(target).length !== 1) return false;
+  const id = target.factory ?? target.universe;
+  return id != null && Number.isSafeInteger(id) && id >= 0;
+}
+
+export function sameScope(left: AnalysisScope | null, right: AnalysisScope | null) {
+  return left === right || (!!left && !!right &&
+    left.factory === right.factory && left.universe === right.universe);
+}
+
 export function isSelectedScope({project, target}: ScopeAddress,
-  host: Pick<typeof runtime, "selectedProjectId" | "selectedFactoryId" | "selectedUniverseId">) {
-  return project === host.selectedProjectId && (target.universe != null
-    ? target.universe === host.selectedUniverseId
-    : target.factory === host.selectedFactoryId);
+  host: Pick<typeof runtime, "selectedProjectId" | "selectedTarget">) {
+  return project === host.selectedProjectId && sameScope(target, host.selectedTarget);
 }
 
 export function scopeMessage({project, target}: ScopeAddress, action: ScopeAction): AppMessage {

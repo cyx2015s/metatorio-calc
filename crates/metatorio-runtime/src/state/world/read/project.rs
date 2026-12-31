@@ -83,18 +83,16 @@ impl<'a> ReadProject<'a> {
     pub fn inspection_settings(self) -> InspectionSettings {
         InspectionSettings::read(&self.document.w, self.id)
     }
-    fn children<K: Key>(self) -> impl ExactSizeIterator<Item = (K, ReadScope<'a>)> + 'a {
-        let w = &self.document.w;
-        nodes::<K>(w, self.id).map(move |id| (*part(w, id), self.at(id)))
-    }
-    pub fn factories(self) -> impl ExactSizeIterator<Item = (FactoryId, ReadScope<'a>)> + 'a {
-        self.children()
-    }
-    pub fn universes(self) -> impl ExactSizeIterator<Item = (UniverseId, ReadScope<'a>)> + 'a {
-        self.children()
-    }
-    pub fn scopes(self) -> impl Iterator<Item = (AnalysisScope, ReadScope<'a>)> + 'a {
+    pub fn scopes(self) -> impl ExactSizeIterator<Item = (AnalysisScope, ReadScope<'a>)> + 'a {
         scope_nodes(&self.document.w, self.id).map(move |(key, id)| (key, self.at(id)))
+    }
+    pub fn factories(self) -> impl Iterator<Item = (FactoryId, ReadScope<'a>)> + 'a {
+        self.scopes()
+            .filter_map(|(key, scope)| Some((key.factory()?, scope)))
+    }
+    pub fn universes(self) -> impl Iterator<Item = (UniverseId, ReadScope<'a>)> + 'a {
+        self.scopes()
+            .filter_map(|(key, scope)| Some((key.universe()?, scope)))
     }
     pub fn scope(self, target: AnalysisScope) -> Option<ReadScope<'a>> {
         Some(self.at(scope_id(&self.document.w, self.id, target)?))
@@ -126,6 +124,9 @@ impl<'a> ReadScope<'a> {
     }
     pub fn inspection_settings(self) -> InspectionSettings {
         InspectionSettings::read(self.w, self.id)
+    }
+    pub fn key(self) -> AnalysisScope {
+        scope_key(self.w, self.id)
     }
     pub fn row_entity(self, index: usize) -> Option<Entity> {
         self.rows.get(index).copied()

@@ -63,9 +63,9 @@ fn runtime() -> Runtime {
     let mut rt = Runtime::from_document(AppDocument {
         origin: Default::default(),
         projects: vec![crate::ProjectDocument {
+            scopes: vec![u.into()],
             id: P,
             context_id: Some("main".into()),
-            universes: vec![u],
             ..Default::default()
         }],
     })

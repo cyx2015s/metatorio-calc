@@ -3,8 +3,9 @@
 //! including edits initiated by a host with an older component snapshot.
 pub use crate::{ActivityKind, PrototypeRole};
 use crate::{
-    ExternalInput, FactoryId, FlowTarget, MechanicAction as Edit, MechanicId, MechanicKind,
-    SelectionEdit, TargetExpressionId, TargetTerm, UniverseId,
+    ExternalInput, FlowTarget, MechanicAction as Edit, MechanicId, MechanicKind, SelectionEdit,
+    TargetExpressionId, TargetTerm,
+    analysis::AnalysisScope,
     document::ProjectContent,
     state::{
         mechanism::Transport,
@@ -24,15 +25,15 @@ pub use site::ProcessSite;
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct EditorDocument {
-    pub projects: Vec<ProjectContent<ProductionTable<FactoryId>, ProductionTable<UniverseId>>>,
+    pub projects: Vec<ProjectContent<ProductionTable>>,
 }
 
 /// Committed editor data. Both kinds of table use exactly the same
 /// selectors and prices. Only a local factory owns an ambient site.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ProductionTable<I> {
-    pub id: I,
+pub struct ProductionTable {
+    pub id: AnalysisScope,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<crate::FactoryEnvironment>,

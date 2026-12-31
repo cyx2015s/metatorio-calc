@@ -359,13 +359,13 @@ fn an_imported_unavailable_backend_cannot_pass_as_a_trivial_solution() {
     let project = &mut saved.projects[0];
     project.settings.solver = solver;
     project.planning.enumerate_modules.clear();
-    let f = &mut project.factories[0];
+    let f = project.factories_mut().next().unwrap();
     f.external_inputs.push(ExternalInput {
         id: ExternalInputId(6),
         flow: f.targets[0].flow.clone(),
         penalty: 1.,
     });
-    let u = &mut project.universes[0];
+    let u = project.universes_mut().next().unwrap();
     u.external_inputs.push(LocatedExternalInput {
         id: ExternalInputId(7),
         flow: u.targets[0].flow.clone(),

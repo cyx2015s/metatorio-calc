@@ -73,10 +73,7 @@ impl DocumentWorld {
     }
 
     fn revive(w: &mut World, id: Entity, rev: u64) {
-        if w.get::<ProjectId>(id).is_some()
-            || w.get::<FactoryId>(id).is_some()
-            || w.get::<UniverseId>(id).is_some()
-        {
+        if w.get::<ProjectId>(id).is_some() || w.get::<AnalysisScope>(id).is_some() {
             invalidate(w, id, rev);
         } else {
             w.insert(id, Changed(rev));
@@ -184,9 +181,7 @@ impl DocumentWorld {
         };
         for project in nodes::<ProjectId>(&self.w, self.root).collect::<Vec<_>>() {
             rebind(&mut self.w, project, None)?;
-            let scopes = nodes::<FactoryId>(&self.w, project)
-                .chain(nodes::<UniverseId>(&self.w, project))
-                .collect::<Vec<_>>();
+            let scopes = nodes::<AnalysisScope>(&self.w, project).collect::<Vec<_>>();
             for id in scopes {
                 rebind(&mut self.w, id, Some(project))?;
             }

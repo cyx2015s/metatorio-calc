@@ -368,7 +368,8 @@ impl LocalSettings {
 
 impl ProjectDocument {
     pub fn has_local_settings(&self) -> bool {
-        self.factories.iter().any(|f| !f.overrides.is_empty())
-            || self.universes.iter().any(|u| !u.overrides.is_empty())
+        self.scopes
+            .iter()
+            .any(|scope| !scope.overrides().is_empty())
     }
 }

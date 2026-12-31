@@ -20,19 +20,17 @@
   // A solve version is stable across unrelated edits, but changes on undo
   // even if the factory bytes return to their old value. A game can be
   // reinstalled under the same context ID without a document edit.
-  const project = $derived(runtime.selectedProjectId);
-  const target = $derived(runtime.selectedTarget);
-  const factory = $derived(runtime.selectedFactory);
+  const scope = $derived(runtime.selectedAddress);
+  const factory = $derived(runtime.selectedScope);
   const context = $derived(runtime.effectiveContextId);
   const game = $derived.by(() => {
     void runtime.prototypeKey;
     void runtime.publicationVersion;
-    return project == null ? null : runtime.captureEdit(project).context_generation;
+    return scope ? runtime.captureEdit(scope.project).context_generation : null;
   });
-  const version = $derived(project != null && target?.factory != null
-    ? runtime.analysisVersion({ project, target }) : null);
-  const owner = $derived(project != null && target?.factory != null && version
-    ? { project, factory: target.factory, context, game, version } : null);
+  const version = $derived(scope && runtime.analysisVersion(scope));
+  const owner = $derived(scope?.target.factory != null && version
+    ? { project: scope.project, factory: scope.target.factory, context, game, version } : null);
   const blocked = $derived(!context ? "请先载入当前项目的游戏数据。"
     : !factory?.strict_source ? "请在工厂启用严格供给，明确原料与电力来源。"
     : source.preview.model.fidelity === "unsupported" ? "此模型不支持联合求解。"

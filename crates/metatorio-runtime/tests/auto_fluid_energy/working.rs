@@ -57,11 +57,16 @@ fn inspect(d: &Value, kind: MechanicKind, machine: &str, usable: &[&str], automa
         // Supply a concrete grade in the fractional window. The picker tests
         // physical admissibility, not the existence of a source at this site.
         for (index, name) in ["water", "empty"].into_iter().enumerate() {
-            project.factories[0].external_inputs.push(ExternalInput {
-                id: ExternalInputId(100 + index as u64),
-                flow: fluid(name, 24.5),
-                penalty: 0.,
-            });
+            project
+                .factories_mut()
+                .next()
+                .unwrap()
+                .external_inputs
+                .push(ExternalInput {
+                    id: ExternalInputId(100 + index as u64),
+                    flow: fluid(name, 24.5),
+                    penalty: 0.,
+                });
         }
     }
     let rt = install(d, project.clone());
@@ -80,11 +85,16 @@ fn inspect(d: &Value, kind: MechanicKind, machine: &str, usable: &[&str], automa
         },
         "{machine}"
     );
-    project.factories[0].mechanics.push(MechanicEntry {
-        id: MechanicId(81),
-        enabled: true,
-        mechanic: activity,
-    });
+    project
+        .factories_mut()
+        .next()
+        .unwrap()
+        .mechanics
+        .push(MechanicEntry {
+            id: MechanicId(81),
+            enabled: true,
+            mechanic: activity,
+        });
     for record in store.group(PrototypeGroup::Fluid) {
         let mut rt = install(d, project.clone());
         let before = rt.state().checkpoint();

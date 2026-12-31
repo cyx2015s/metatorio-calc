@@ -399,8 +399,8 @@ fn a_hard_cap_cannot_disappear_or_migrate_to_the_replacement() {
     ))));
     // Imported project bypasses editor validation, but execution must still fail.
     let mut doc = rt.state().read_snapshot().export_document();
-    doc.projects[0].factories[0].budgets = ordinary;
-    doc.projects[0].universes[0].budgets = located;
+    doc.projects[0].factories_mut().next().unwrap().budgets = ordinary;
+    doc.projects[0].universes_mut().next().unwrap().budgets = located;
     let saved = serde_json::to_vec(&doc).unwrap();
     rt.replace_workspace(RuntimeState::new(serde_json::from_slice(&saved).unwrap()).unwrap())
         .unwrap();

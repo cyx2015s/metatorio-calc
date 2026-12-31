@@ -130,6 +130,7 @@ fn runtime(supply: bool, keep_waste: bool, cap: Option<f64>, cargo: bool) -> Run
     }
     let mut rt = Runtime::from_document(AppDocument {
         projects: vec![ProjectDocument {
+            scopes: vec![factory.into(), universe.into()],
             id: PROJECT,
             context_id: Some("ctx".into()),
             settings: ProjectSettings {
@@ -137,8 +138,6 @@ fn runtime(supply: bool, keep_waste: bool, cap: Option<f64>, cargo: bool) -> Run
                 all_accessible: true,
                 ..Default::default()
             },
-            factories: vec![factory],
-            universes: vec![universe],
             ..Default::default()
         }],
         ..Default::default()

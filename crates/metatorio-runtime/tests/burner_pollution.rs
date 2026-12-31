@@ -107,7 +107,7 @@ fn runtime(store: PrototypeStore, factories: Vec<FactoryDocument>) -> Runtime {
     let mut project = ProjectDocument {
         id: P,
         context_id: Some("py".into()),
-        factories,
+        scopes: factories.into_iter().map(Into::into).collect(),
         ..Default::default()
     };
     project.settings.solver = LpSolver::Highs;
@@ -521,7 +521,7 @@ fn planetary_burns_and_supply_caps_do_not_borrow_a_multiplier_across_sites() {
         node: Accessible::Planet("other".into()),
         unlocked: true,
     });
-    doc.projects[0].universes.push(universe);
+    doc.projects[0].scopes.push(universe.into());
     rt = Runtime::from_document(doc).unwrap();
     rt.install_context("py".into(), PrototypeStore::load(&data).unwrap())
         .unwrap();

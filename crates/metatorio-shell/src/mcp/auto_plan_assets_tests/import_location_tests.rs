@@ -556,7 +556,7 @@ async fn fulgora_strict_quality_comparison() {
         let mut document = template.clone();
         let project = &mut document.projects[0];
         let project_id = project.id;
-        let factory = &mut project.factories[0];
+        let factory = project.factories_mut().next().unwrap();
         let factory_id = factory.id;
         assert!(factory.strict_source && factory.strict_sink);
         if quality != "mixed" {

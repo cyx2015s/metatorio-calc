@@ -39,7 +39,7 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
   await waitFor(async()=>{try{return(await fetch(url)).ok}catch{return false}},600);
   browser=await chromium.launch({headless:true,...(process.env.METATORIO_DEBUG_PORT?{args:[`--remote-debugging-port=${process.env.METATORIO_DEBUG_PORT}`]}:{}),...(process.env.BROWSER_EXECUTABLE?{executablePath:process.env.BROWSER_EXECUTABLE}:{})});
   for(const entry of selected) {
-   const workspace=fixture.document.projects.find(p=>p.id===entry.project).universes.find(u=>u.id===entry.universe);
+   const workspace=fixture.document.projects.find(p=>p.id===entry.project).scopes.find(table=>table.id.universe===entry.universe);
    assert.ok(workspace.mechanics.every(row=>row.location), 'Regenerate the editor document with external_universe_export');
    assert.deepEqual(entry.preview.mechanics.map(row=>row.id), workspace.mechanics.map(row=>row.id));
    const page=await browser.newPage({viewport:{width:1600,height:1000}});page.setDefaultTimeout(600000);
@@ -63,7 +63,8 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
    await seed(page,1);
    await page.addInitScript(({document:doc,entry})=>{
     doc.projects=doc.projects.filter(p=>p.id===entry.project);
-    for(const p of doc.projects){p.factories=[];p.universes=p.universes.filter(u=>u.id===entry.universe);}
+    const project=doc.projects[0];
+    project.scopes=project.scopes.filter(table=>table.id.universe===entry.universe);
     const raw=window.__TAURI_INTERNALS__.invoke;
     window.__catalogSource = () => ({active:doc.projects[0].context_id ?? 'test', installation:entry.solved.report.context_generation ?? null});
     window.__realFixtureExports=[];

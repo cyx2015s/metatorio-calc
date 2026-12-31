@@ -18,12 +18,13 @@ fn ranked(blocked: &str, pinned: bool, modules: bool) -> Runtime {
         recipe: "press".into(),
         ..Default::default()
     });
-    p.factories[0].mechanics.push(MechanicEntry {
+    let (local, universe) = crate::planner::paired(p);
+    local.mechanics.push(MechanicEntry {
         id: MechanicId(9),
         enabled: false,
         mechanic: mechanic.clone(),
     });
-    p.universes[0].mechanics.push(UniverseMechanicEntry {
+    universe.mechanics.push(UniverseMechanicEntry {
         id: MechanicId(9),
         enabled: false,
         mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
@@ -73,12 +74,13 @@ fn quotes_and_candidate_prices_see_the_replacement_only_at_the_blocked_site() {
     // A physical purchase keeps the base factory feasible when asking for
     // *additional* quotes; it must not beat a line press in candidate mode.
     let p = &mut doc.projects[0];
-    p.factories[0].external_inputs.push(ExternalInput {
+    let (local, universe) = crate::planner::paired(p);
+    local.external_inputs.push(ExternalInput {
         id: ExternalInputId(11),
         flow: DualVar::Item("plate".into()),
         penalty: 9.,
     });
-    p.universes[0].external_inputs.push(LocatedExternalInput {
+    universe.external_inputs.push(LocatedExternalInput {
         id: ExternalInputId(11),
         flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::Item("plate".into())),
         penalty: 9.,
@@ -202,7 +204,8 @@ fn extraction_preferences_keep_other_grades_and_only_release_a_fully_blocked_nam
                 }
             }
         }
-        p.factories = vec![f];
+        let sibling = f;
+        p.scopes.push(sibling.into());
         let mut rt = Runtime::from_document(AppDocument {
             projects: vec![p],
             ..Default::default()

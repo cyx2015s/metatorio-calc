@@ -42,10 +42,9 @@ fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
     }
     let u = on_nauvis(&f);
     let mut p = ProjectDocument {
+        scopes: vec![f.clone().into(), u.clone().into()],
         id: P,
         context_id: Some("py".into()),
-        factories: vec![f.clone()],
-        universes: vec![u.clone()],
         ..Default::default()
     };
     p.settings.all_accessible = true;
@@ -147,10 +146,9 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
     });
     let u = on_nauvis(&f);
     let mut p = ProjectDocument {
+        scopes: vec![f.clone().into(), u.clone().into()],
         id: P,
         context_id: Some("py".into()),
-        factories: vec![f.clone()],
-        universes: vec![u.clone()],
         ..Default::default()
     };
     p.settings.all_accessible = true;

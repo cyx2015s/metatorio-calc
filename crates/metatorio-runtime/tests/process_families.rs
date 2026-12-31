@@ -902,9 +902,10 @@ fn recipe_quotes_observe_only_enabled_net_ports_at_the_selected_site() {
     let mut project: ProjectDocument =
         serde_json::from_value(document()["projects"][0].take()).unwrap();
     project.planning.preserve_existing_mechanics = true;
-    project.factories[0].external_inputs[0].flow = item("gear");
-    project.universes[0].external_inputs[0].flow.flow = item("gear");
-    project.factories[0].mechanics.push(MechanicEntry {
+    let (local, universe) = crate::planner::paired(&mut project);
+    local.external_inputs[0].flow = item("gear");
+    universe.external_inputs[0].flow.flow = item("gear");
+    local.mechanics.push(MechanicEntry {
         id: MechanicId(10),
         enabled: false,
         mechanic: LocalActivity::process(metatorio_core::ProcessMechanic {

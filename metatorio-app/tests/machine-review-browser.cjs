@@ -154,7 +154,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   await button('撤销').click();
   await page.waitForFunction(() => window.probe.runtime.activeHistory?.redo && !window.probe.runtime.busy);
   assert.deepEqual(await rows(), original, 'one undo restores the entire batch');
-  assert.equal(await page.evaluate(() => window.probe.runtime.document.projects[0].factories[1].name), '精炼 2');
+  assert.equal(await page.evaluate(() => window.probe.runtime.document.projects[0].scopes[1].name), '精炼 2');
 
   // A game replacement can keep the same revision. A selection round trip
   // can even keep the entire document unchanged.
@@ -171,8 +171,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   await start.click();
   await row(2210).check();
   await page.evaluate(async () => {
-    await window.probe.runtime.selectFactory(3);
-    await window.probe.runtime.selectFactory(2);
+    await window.probe.runtime.selectScope({project:1,target:{factory:3}});
+    await window.probe.runtime.selectScope({project:1,target:{factory:2}});
   });
   await dialog.getByText(/游戏数据已变化/).waitFor();
   await close();
@@ -242,7 +242,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   await close();
 
   // Full selection and individual unchecked rows remain explicit across pages.
-  await page.evaluate(() => window.probe.runtime.selectUniverse(10));
+  await page.evaluate(() => window.probe.runtime.selectScope({project:1,target:{universe:10}}));
   await start.click();
   await dialog.getByLabel('全选 52 条冲突').check();
   await page.setViewportSize({ width: 534, height: 400 });

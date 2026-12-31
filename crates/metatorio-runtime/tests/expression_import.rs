@@ -53,8 +53,8 @@ fn old_terms_keep_the_first_id_and_effective_coefficient_exactly_once() {
     }
     let saved = rt.state().read_snapshot().export_document();
     let project = &saved.projects[0];
-    let f = &project.factories[0].target_expressions[0];
-    let u = &project.universes[0].target_expressions[0];
+    let f = &project.factories().next().unwrap().target_expressions[0];
+    let u = &project.universes().next().unwrap().target_expressions[0];
     for rows in [
         f.terms
             .iter()
@@ -81,7 +81,11 @@ fn old_terms_keep_the_first_id_and_effective_coefficient_exactly_once() {
 fn migration_reports_are_bounded_and_never_skip_later_rows() {
     let mut raw = old(150);
     // Last coefficient can be zero, including when the first one was nonzero.
-    raw.projects[0].factories[0].target_expressions[0]
+    raw.projects[0]
+        .factories_mut()
+        .next()
+        .unwrap()
+        .target_expressions[0]
         .terms
         .last_mut()
         .unwrap()
@@ -104,8 +108,8 @@ fn migration_reports_are_bounded_and_never_skip_later_rows() {
     assert_eq!(notices.len(), merges.len() + 1);
     let doc = rt.state().read_snapshot().export_document();
     let p = &doc.projects[0];
-    let left = &p.factories[0].target_expressions[0];
-    let right = &p.universes[0].target_expressions[0];
+    let left = &p.factories().next().unwrap().target_expressions[0];
+    let right = &p.universes().next().unwrap().target_expressions[0];
     assert_eq!(left.terms.len(), 2);
     assert_eq!(left.terms[0].coefficient, 0.);
     assert_eq!(right.terms.len(), 2);

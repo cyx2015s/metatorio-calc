@@ -14,15 +14,15 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
     const plate = {Item:{id:'iron-plate',quality:'normal'}};
     const heat = temperature => ({HeatAt:{temperature}});
     const local = (id,location) => ({id, enabled:true, location,
-      mechanic:structuredClone(project.factories[0].mechanics[0].mechanic),
+      mechanic:structuredClone(project.scopes[0].mechanics[0].mechanic),
     });
-    const u = {id:7,name:'分站供能', strict_source:false,strict_sink:false,
+    const u = {id:{universe:7},name:'分站供能', strict_source:false,strict_sink:false,
       mechanics:[local(101,a),local(102,b)],
       external_inputs:[{id:201,location:b,flow:'Electricity',penalty:12e-6},
         {id:204,location:b,flow:plate,penalty:1}],
       targets:[{id:202,location:a,flow:'Electricity',amount:1e6},
         {id:203,location:b,flow:'Electricity',amount:-5e5}],target_expressions:[]};
-    project.universes = [u];
+    project.scopes.push(u);
     const original = window.__TAURI_INTERNALS__.invoke;
     const net = (location, flow, amount) => ({flow:{location,flow},amount});
     window.__TAURI_INTERNALS__.invoke = async (cmd,args={}) => {

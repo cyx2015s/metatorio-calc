@@ -162,7 +162,7 @@ async function editScopes(page) {
   await dirty.waitFor({ state: 'detached' });
   const [saved] = JSON.parse(fs.readFileSync(project, 'utf8')).projects;
   assert.equal(saved.settings.time_scale, 'minutes');
-  assert.deepEqual(saved.factories[0].overrides.map(o => o.field).sort(), Object.keys(copiedFields).sort());
+  assert.deepEqual(saved.scopes[0].factory.overrides.map(o => o.field).sort(), Object.keys(copiedFields).sort());
   console.log('PASS: local settings, inherited units, undo/redo and save');
 }
 

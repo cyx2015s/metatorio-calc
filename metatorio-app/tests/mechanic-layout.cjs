@@ -61,7 +61,7 @@ async function seed(page, count, withHeat = false) {
    {type:'tile-dispose',tile:'lava',item:q('iron-plate')}
   ];
   const mechanics=Array.from({length:count},(_,i)=>({id:i+1,enabled:true,mechanic:structuredClone(variants[i%variants.length])}));
-  const project={id:1,name:'布局验证',context_id:'test',settings:{time_scale:'minutes',milestones:[],recipe_productivity:[],infinite_levels:[],ignore_productivity:false,mining_productivity:0,all_accessible:true,quality_limit:'legendary'},planning:{preserve_existing_mechanics:false,alternative_count:1,machine_preferences:[],enumerate_modules:[],enumerate_beacons:[]},factories:[{id:2,name:'65 机制 · 混合品质',settings:{planet:'nauvis',surface:null},targets:[{id:1,flow:{Item:q('iron-plate')},amount:1}],external_inputs:[],target_expressions:[],mechanics,strict_source:true,strict_sink:true}]};
+  const project={id:1,name:'布局验证',context_id:'test',settings:{time_scale:'minutes',milestones:[],recipe_productivity:[],infinite_levels:[],ignore_productivity:false,mining_productivity:0,all_accessible:true,quality_limit:'legendary'},planning:{preserve_existing_mechanics:false,alternative_count:1,machine_preferences:[],enumerate_modules:[],enumerate_beacons:[]},scopes:[{id:{factory:2},name:'65 机制 · 混合品质',settings:{planet:'nauvis',surface:null},targets:[{id:1,flow:{Item:q('iron-plate')},amount:1}],external_inputs:[],target_expressions:[],mechanics,strict_source:true,strict_sink:true}]};
   const doc={projects:[project]};
   const ctx={id:'test',name:'vanilla-2.1',created_at:0,game_version:'2.1.22',mods:[],loaded:true,groups:[],icon_root:null,active:true};
   let callbacks=new Map(),callbackId=1; const calls=[]; window.__layoutCalls=calls; window.__layoutDocument=doc;
@@ -118,10 +118,8 @@ async function seed(page, count, withHeat = false) {
     return {session, active_context:active, catalog_stamps};
   };
   // Custom scenarios can still supply their own uniform stamp.
-  window.__scopeVersions=(document,stamp)=>document.projects.flatMap(p=>[
-    ...(p.factories??[]).map(f=>[p.id,{factory:f.id},stamp ?? window.__layoutEdits.version(f)]),
-    ...(p.universes??[]).map(u=>[p.id,{universe:u.id},stamp ?? window.__layoutEdits.version(u)]),
-  ]);
+  window.__scopeVersions=(document,stamp)=>document.projects.flatMap(p=>
+    p.scopes.map(table=>[p.id,table.id,stamp ?? window.__layoutEdits.version(table)]));
   // These mocks update project defaults only. A missing target must not be
   // treated as null, nor should a local change be applied to the project.
   window.__projectSetting=message=>{
@@ -232,7 +230,7 @@ async function seed(page, count, withHeat = false) {
     if(command==='mechanic_options') {
      const {project,scope}=args.request;
      const p=doc.projects.find(p=>p.id===project);
-     const table='universe' in scope?p?.universes?.find(u=>u.id===scope.universe):p?.factories?.find(f=>f.id===scope.factory);
+     const table=window.__layoutEdits.findScope(p,scope);
      const template=args.mechanic?.template?.kind;
      const row=table && template ? {type:template} : table?.mechanics.find(row=>row.id===args.mechanic)?.mechanic;
      if(!row) throw Error('missing picker row');
@@ -259,8 +257,7 @@ async function seed(page, count, withHeat = false) {
      if(args.rows.length>512)throw Error('unbounded preview');
      const located='universe' in scope;
      const factory=scope.factory;
-     const owner=located ? current?.universes?.find(u=>u.id===scope.universe)
-       : current?.factories?.find(f=>f.id===factory);
+     const owner=window.__layoutEdits.findScope(current,scope);
      if(!owner)throw Error('unknown preview scope');
      const balance=owner.settings?.surface ? {continuous_daylight:true,peak_power:180000,average_power:180000,surplus_per_cycle:0,cycle_seconds:0,recommended_accumulators:0,accumulator_capacity:0} : {continuous_daylight:false,peak_power:60000,average_power:42000,surplus_per_cycle:100,cycle_seconds:420,recommended_accumulators:0.84,accumulator_capacity:5000000};
      return Promise.all(args.rows.map(async ([index,mechanic])=>{
@@ -302,14 +299,14 @@ async function checkFluidFuel(browser, url) {
   page.on('pageerror', error => errors.push(error.message));
   await seed(page, 5);
   await page.addInitScript(() => {
-    const factory = window.__layoutDocument.projects[0].factories[0];
+    const factory = window.__layoutDocument.projects[0].scopes[0];
     factory.mechanics[2].mechanic.fuel = {kind:'fluid', fluid:'water', temperature:91};
     factory.mechanics[3].mechanic.output = null;
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (command, args={}) => {
       if (command === 'mechanic_options' && args.field === 'fuel') {
         const row = factory.mechanics.find(row => row.id === args.mechanic);
-        if (args.request.scope.factory !== factory.id || !row) throw Error('wrong fuel inlet: ' + JSON.stringify(args));
+        if (args.request.scope.factory !== factory.id.factory || !row) throw Error('wrong fuel inlet: ' + JSON.stringify(args));
         return {kind:'fuel',inlet:'fluid', names:[row.mechanic.type === 'mining' ? 'water' : 'steam']};
       }
       const result = await invoke(command, args);
@@ -347,7 +344,7 @@ async function checkFluidFuel(browser, url) {
     await picker.waitFor({state:'detached', timeout: 3000}).catch(error => {
       throw Error(`fluid fuel selection for #${id}: ${error.message}; page errors: ${errors}`);
     });
-    await waitFor(() => page.evaluate(id => window.__layoutDocument.projects[0].factories[0].mechanics[id-1].mechanic.fuel?.fluid === 'steam', id));
+    await waitFor(() => page.evaluate(id => window.__layoutDocument.projects[0].scopes[0].mechanics[id-1].mechanic.fuel?.fluid === 'steam', id));
     if (await settings(id).getAttribute('aria-expanded') !== 'true') await settings(id).click();
     if (id === 4) {
       const boiler = page.getByRole('dialog', {name:'锅炉设置'});
@@ -357,7 +354,7 @@ async function checkFluidFuel(browser, url) {
     await page.getByText('请输入高于流体默认温度的值，默认温度无法供热。').waitFor();
     await fuel.fill('215.125');
     await fuel.press('Tab');
-    await waitFor(() => page.evaluate(id => window.__layoutDocument.projects[0].factories[0].mechanics[id-1].mechanic.fuel.temperature === 215.125, id));
+    await waitFor(() => page.evaluate(id => window.__layoutDocument.projects[0].scopes[0].mechanics[id-1].mechanic.fuel.temperature === 215.125, id));
     if (id === 1) {
       await page.getByRole('button',{name:'蒸汽', exact:true}).click();
       await picker.waitFor();
@@ -366,7 +363,7 @@ async function checkFluidFuel(browser, url) {
       await steam.click();
       await steam.click();
       await picker.waitFor({state:'detached'});
-      assert.equal(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics[0].mechanic.fuel.temperature), 215.125);
+      assert.equal(await page.evaluate(() => window.__layoutDocument.projects[0].scopes[0].mechanics[0].mechanic.fuel.temperature), 215.125);
     }
     await page.keyboard.press('Escape');
     await fuel.waitFor({state:'detached'});
@@ -375,7 +372,7 @@ async function checkFluidFuel(browser, url) {
   await page.getByRole('button',{name:'恢复自动', exact:true}).waitFor();
   await fuel.waitFor();
   assert.equal(await fuel.inputValue(), '91');
-  const stored = () => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics[2].mechanic.fuel);
+  const stored = () => page.evaluate(() => window.__layoutDocument.projects[0].scopes[0].mechanics[2].mechanic.fuel);
   await fuel.fill('91.75');
   await fuel.press('Tab');
   await waitFor(async () => (await stored()).temperature === 91.75);
@@ -400,7 +397,7 @@ async function checkStoredFuels(browser, url) {
   page.on('pageerror', error => errors.push(error.message));
   await seed(page, 5);
   await page.addInitScript(() => {
-    const rows = window.__layoutDocument.projects[0].factories[0].mechanics;
+    const rows = window.__layoutDocument.projects[0].scopes[0].mechanics;
     rows[0].mechanic.fuel = {kind:'item', item:{id:'coal', quality:'retired'}};
     rows[3].mechanic.fuel = {kind:'fluid', fluid:'steam', temperature:211};
     const invoke = window.__TAURI_INTERNALS__.invoke;
@@ -417,7 +414,7 @@ async function checkStoredFuels(browser, url) {
   const legacy = page.getByRole('button',{name:/retired/});
   await legacy.waitFor();
   assert.equal(await legacy.isDisabled(), true);
-  const rows = () => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics);
+  const rows = () => page.evaluate(() => window.__layoutDocument.projects[0].scopes[0].mechanics);
   assert.equal((await rows())[0].mechanic.fuel.item.quality,'retired');
   await page.getByRole('button',{name:'恢复自动',exact:true}).click();
   await waitFor(async () => (await rows())[0].mechanic.fuel === null);
@@ -600,24 +597,24 @@ async function run() {
       await output.press('Tab');
       assert.equal(await output.evaluate(input => input.validity.valid), true);
       await waitFor(() => page.evaluate(value =>
-        window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.output === value, exact));
+        window.__layoutDocument.projects[0].scopes[0].mechanics.find(m=>m.id===4).mechanic.output === value, exact));
     }
     await supply.fill('5000');
     await supply.press('Tab');
     assert.equal(await supply.evaluate(input=>input.validity.valid),false);
     await supply.fill('5000.01');
     await supply.press('Tab');
-    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.heat===5000.01));
+    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].scopes[0].mechanics.find(m=>m.id===4).mechanic.heat===5000.01));
     await boiler.getByLabel('温度', {exact:true}).fill('-0.25');
     await boiler.getByRole('button', {name:'关闭', exact:true}).click();
-    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.input===-0.25));
+    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].scopes[0].mechanics.find(m=>m.id===4).mechanic.input===-0.25));
     await boilerRow.locator('.settings-button').click();
     assert.equal(await supply.inputValue(),'5000.01');
     assert.equal(await output.inputValue(),'200.5');
     assert.equal(await boiler.getByLabel('温度', {exact:true}).inputValue(), '-0.25');
     await supply.fill('');
     await supply.press('Tab');
-    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.heat===null));
+    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].scopes[0].mechanics.find(m=>m.id===4).mechanic.heat===null));
     await boiler.getByRole('button', {name:'关闭',exact:true}).click();
     for (const width of [1920, 1024, 800]) {
       await page.setViewportSize({width, height:900});
@@ -632,8 +629,8 @@ async function run() {
     await page.keyboard.press('Space');
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Space');
-    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics[0].id === 3));
-    const ids = await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.map(m=>m.id));
+    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].scopes[0].mechanics[0].id === 3));
+    const ids = await page.evaluate(() => window.__layoutDocument.projects[0].scopes[0].mechanics.map(m=>m.id));
     assert.equal(new Set(ids).size,65);
     assert.equal(ids.length,65);
     const moves = await page.evaluate(start => window.__layoutCalls.slice(start)
@@ -687,7 +684,7 @@ async function run() {
     assert.equal(await longPage.locator('[data-mechanic-id="6"] [aria-label="更换蓄电器"]').count(),1);
     await longPage.evaluate(async () => {
       const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
-      window.__layoutDocument.projects[0].factories[0].settings.surface='space-platform';
+      window.__layoutDocument.projects[0].scopes[0].settings.surface='space-platform';
       await runtime.refresh();
     });
     await waitFor(async()=>await longPage.locator('[data-mechanic-id="6"] [aria-label="更换蓄电器"]').count()===0);
@@ -707,12 +704,12 @@ async function run() {
     await reservePicker.locator('.q-chip[aria-label="稀有"]').click();
     await reservePicker.getByRole('button',{name:/^确定/}).click();
     await reservePicker.waitFor({state:'detached'});
-    await waitFor(()=>longPage.evaluate(()=>window.__layoutDocument.projects[0].factories[0].mechanics
+    await waitFor(()=>longPage.evaluate(()=>window.__layoutDocument.projects[0].scopes[0].mechanics
       .find(m=>m.id===6).mechanic.accumulator.quality==='rare'));
     await reserve.getByText('未生效',{exact:true}).waitFor();
     await longPage.evaluate(async () => {
       const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
-      window.__layoutDocument.projects[0].factories[0].settings.surface=null;
+      window.__layoutDocument.projects[0].scopes[0].settings.surface=null;
       await runtime.refresh();
     });
     await waitFor(async()=>await longPage.locator('[data-mechanic-id="6"] [aria-label="更换蓄电器"]').count()===1);
@@ -723,26 +720,26 @@ async function run() {
       const original = structuredClone(doc.projects[0]);
       const other = structuredClone(original);
       other.id=10001; other.name='第二项目';
-      other.factories=other.factories.map(f=>({...f,id:10002}));
-      other.factories.push({...structuredClone(other.factories[0]),id:10003});
+      other.scopes[0].id={factory:10002};
+      other.scopes.push({...structuredClone(other.scopes[0]),id:{factory:10003}});
       doc.projects.push(other);
       const seen=[];
-      const snapshot=()=>seen.push([runtime.selectedProjectId,runtime.selectedFactoryId]);
+      const snapshot=()=>seen.push([runtime.selectedProjectId,runtime.selectedTarget?.factory ?? null]);
       await runtime.refresh(); snapshot(); // refresh preserves the current selection
       await runtime.selectProject(10001); snapshot(); // switching selects its first factory
-      await runtime.selectFactory(10003);
+      await runtime.selectScope({project:10001,target:{factory:10003}});
       await runtime.selectProject(10001); snapshot(); // selecting the same tab keeps its factory
-      await runtime.selectFactory(null); snapshot(); // null cannot leave a nonempty list unselected
+      await runtime.selectScope({project:10001,target:{factory:10002}}); snapshot();
       await runtime.selectProject(null); snapshot();
       await runtime.selectProject(10001);
-      await runtime.selectFactory(10003);
-      doc.projects[1].factories.pop();
+      await runtime.selectScope({project:10001,target:{factory:10003}});
+      doc.projects[1].scopes.pop();
       await runtime.refresh(); snapshot(); // external factory removal falls back
       doc.projects.pop();
       await runtime.refresh(); snapshot(); // external project removal falls back
-      doc.projects[0].factories=[];
+      doc.projects[0].scopes=[];
       await runtime.refresh(); snapshot(); // an empty project may have no factory
-      doc.projects[0].factories=[structuredClone(original.factories[0])];
+      doc.projects[0].scopes=[structuredClone(original.scopes[0])];
       await runtime.refresh(); snapshot(); // an externally added factory is selected
       doc.projects=[];
       await runtime.refresh(); snapshot(); // no projects means both ids are null

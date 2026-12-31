@@ -36,7 +36,7 @@ fn inputs() -> Runtime {
         });
     }
     let flows = [DualVar::Electricity, DualVar::Heat];
-    let f = &mut p.factories[0];
+    let f = p.factories_mut().next().unwrap();
     populate(
         &mut f.targets,
         |id, flow| {
@@ -49,7 +49,7 @@ fn inputs() -> Runtime {
         &mut f.target_expressions,
         flows.clone(),
     );
-    let u = &mut p.universes[0];
+    let u = p.universes_mut().next().unwrap();
     populate(
         &mut u.targets,
         |id, flow| {

@@ -23,7 +23,7 @@ pub(super) fn disable_pricing(rt: &mut Runtime) {
 
 pub(super) fn with_cap_and_universe(doc: &mut AppDocument, cap: f64) {
     let p = &mut doc.projects[0];
-    let f = &mut p.factories[0];
+    let f = p.factories_mut().next().unwrap();
     f.budgets = vec![Budget {
         metric: Indicator::Cost,
         min: None,
@@ -31,7 +31,7 @@ pub(super) fn with_cap_and_universe(doc: &mut AppDocument, cap: f64) {
         penalty: None,
     }];
     let located = |v: &DualVar| LocatedDualVar::new(Location::planet("nauvis"), v.clone());
-    p.universes = vec![UniverseDocument {
+    let sibling = UniverseDocument {
         id: UniverseId(3),
         strict_source: true,
         budgets: f.budgets.clone(),
@@ -54,7 +54,8 @@ pub(super) fn with_cap_and_universe(doc: &mut AppDocument, cap: f64) {
             })
             .collect(),
         ..Default::default()
-    }];
+    };
+    p.scopes.push(sibling.into());
 }
 
 pub(super) fn frontier(rt: &Runtime, scope: AnalysisScope, expected: f64, slots: usize) {
@@ -134,8 +135,9 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
         let p = &mut d.projects[0];
         p.planning.enumerate_modules = vec!["a".into(), "b".into()];
         p.planning.preserve_existing_mechanics = true;
-        p.factories[0].external_inputs.clear();
-        p.factories[0].mechanics = vec![saved(79, false, "stamp", S)].into();
+        let ground = p.factories_mut().next().unwrap();
+        ground.external_inputs.clear();
+        ground.mechanics = vec![saved(79, false, "stamp", S)].into();
         with_cap_and_universe(&mut d, 1.01);
         let factory = |mode: PlanMode| {
             let mut rt = Runtime::from_document(d.clone()).unwrap();
@@ -207,8 +209,9 @@ fn lazy_ranges_keep_the_interior_optimum_and_manual_ids() {
         let p = &mut d.projects[0];
         p.planning.enumerate_modules = vec!["b".into()];
         p.planning.preserve_existing_mechanics = true;
-        p.factories[0].external_inputs.clear();
-        p.factories[0].mechanics = vec![
+        let factory = p.factories_mut().next().unwrap();
+        factory.external_inputs.clear();
+        factory.mechanics = vec![
             saved(61, false, "stamp", 0),
             saved(62, true, "stamp", 100),
             saved(63, false, "stamp", 511),
@@ -265,7 +268,7 @@ fn only_a_required_steam_producer_gets_a_real_module_loadout_after_apply() {
         let p = &mut d.projects[0];
         p.planning.enumerate_modules = vec!["a".into(), "b".into()];
         p.planning.preserve_existing_mechanics = true;
-        let f = &mut p.factories[0];
+        let f = p.factories_mut().next().unwrap();
         f.targets.push(FlowTarget {
             id: TargetId(2),
             flow: steam([120, 200]),
@@ -295,7 +298,12 @@ fn only_a_required_steam_producer_gets_a_real_module_loadout_after_apply() {
         let store = PrototypeStore::load(&data).unwrap();
         for cold in [false, true] {
             if cold {
-                d.projects[0].factories[0].external_inputs[0].flow = steam([100, 100]);
+                d.projects[0]
+                    .factories_mut()
+                    .next()
+                    .unwrap()
+                    .external_inputs[0]
+                    .flow = steam([100, 100]);
             }
             for apply in [false, true] {
                 let mut rt = Runtime::from_document(d.clone()).unwrap();
@@ -398,10 +406,11 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
             .map(|name| IdWithQuality::new(name, "normal"))
             .collect();
         p.planning.preserve_existing_mechanics = true;
-        p.factories[0].external_inputs.clear();
+        let factory = p.factories_mut().next().unwrap();
+        factory.external_inputs.clear();
         let mut disabled = saved(70, false, "stamp", 200);
         disabled.mechanic.components_mut().modules.unwrap().modules = vec!["m19".into(); 200];
-        p.factories[0].mechanics = vec![disabled].into();
+        factory.mechanics = vec![disabled].into();
         with_cap_and_universe(&mut d, 1.01);
         {
             let mut rt = Runtime::from_document(d.clone()).unwrap();
@@ -415,8 +424,9 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
         for budget in [false, true] {
             let mut doc = d.clone();
             if !budget {
-                doc.projects[0].factories[0].budgets.clear();
-                doc.projects[0].universes[0].budgets.clear();
+                let (factory, remote) = crate::planner::paired(&mut doc.projects[0]);
+                factory.budgets.clear();
+                remote.budgets.clear();
             }
             let mut rt = Runtime::from_document(doc).unwrap();
             if budget {
@@ -482,7 +492,7 @@ fn a_cold_mine_cannot_exhaust_the_thermal_recipe_quote_index() {
         let mut d = make_nauvis_project("sample", "normal", "normal", 1., vec![]);
         let p = &mut d.projects[0];
         p.planning.enumerate_modules = names.into_iter().map(IdWithQuality::from).collect();
-        let f = &mut p.factories[0];
+        let f = p.factories_mut().next().unwrap();
         f.external_inputs.clear();
         f.mechanics = vec![saved(71, true, "stamp", 0)].into();
         let mut rt = Runtime::from_document(d).unwrap();
@@ -529,7 +539,7 @@ fn quote_index_can_jump_to_the_last_physical_fill_without_pricing_the_prefix() {
         let p = &mut d.projects[0];
         p.planning.enumerate_modules = ["a", "b", "c", "d"].map(Into::into).into();
         p.planning.preserve_existing_mechanics = true;
-        let f = &mut p.factories[0];
+        let f = p.factories_mut().next().unwrap();
         f.external_inputs.clear();
         f.mechanics = vec![saved(71, true, "stamp", 0), saved(73, false, "stamp", 2)].into();
         let mut rt = Runtime::from_document(d).unwrap();
@@ -654,7 +664,7 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
             p.planning.enumerate_modules = vec!["a".into(), "b".into()];
             p.planning.preserve_existing_mechanics = preserve;
             p.settings.major_quality = "normal".into();
-            let f = &mut p.factories[0];
+            let f = p.factories_mut().next().unwrap();
             f.external_inputs = vec![
                 ExternalInput {
                     id: ExternalInputId(1),
@@ -704,7 +714,7 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
             let mut rows = f.mechanics.clone();
             with_cap_and_universe(&mut d, 1000.);
             let p = &mut d.projects[0];
-            let u = &mut p.universes[0];
+            let (f, u) = crate::planner::paired(p);
             u.mechanics = rows
                 .drain(..)
                 .map(|r| UniverseMechanicEntry {
@@ -724,7 +734,7 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
                     mechanic: saved(19, true, "second", 2).mechanic,
                 }),
             });
-            for budgets in [&mut p.factories[0].budgets, &mut u.budgets] {
+            for budgets in [&mut f.budgets, &mut u.budgets] {
                 budgets.push(Budget {
                     metric: Indicator::Machines,
                     min: None,

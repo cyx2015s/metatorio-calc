@@ -55,10 +55,11 @@ fn minimum(site: Option<Location>, temperature: i32) -> Budget {
 fn project(point: i32) -> ProjectDocument {
     let mut p = energy_project(fluid("water", 15), &[(fluid("water", 200), 1.)]);
     p.settings.solver = LpSolver::Highs;
-    p.factories[0].strict_sink = true;
-    p.universes[0].strict_sink = true;
-    p.factories[0].budgets.push(minimum(None, point));
-    p.universes[0]
+    let (local, universe) = crate::planner::paired(&mut p);
+    local.strict_sink = true;
+    universe.strict_sink = true;
+    local.budgets.push(minimum(None, point));
+    universe
         .budgets
         .push(minimum(Some(Location::planet("nauvis")), point));
     p
@@ -83,12 +84,13 @@ fn a_saved_intermediate_output_minimum_survives_planning_and_replay() {
     let expected = [step(15, 115), step(115, 200)];
     let mut manual = p.clone();
     for (i, stage) in expected.iter().enumerate() {
-        manual.factories[0].mechanics.push(MechanicEntry {
+        let (factory, universe) = crate::planner::paired(&mut manual);
+        factory.mechanics.push(MechanicEntry {
             id: MechanicId(51 + i as u64),
             mechanic: stage.clone(),
             enabled: true,
         });
-        manual.universes[0].mechanics.push(UniverseMechanicEntry {
+        universe.mechanics.push(UniverseMechanicEntry {
             id: MechanicId(61 + i as u64),
             mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
                 location: Location::planet("nauvis"),
@@ -177,8 +179,9 @@ fn both_price_books_use_only_the_measured_sites_local_outlets() {
 fn frontier_replaces_saved_measurements_and_both_axes_can_request_steps() {
     let d = fixture();
     let mut clean = project(165);
-    clean.factories[0].budgets.clear();
-    clean.universes[0].budgets.clear();
+    let (local, universe) = crate::planner::paired(&mut clean);
+    local.budgets.clear();
+    universe.budgets.clear();
     let a = install(&d, clean);
     let b = install(&d, project(165));
     for (scope, site) in [
@@ -227,8 +230,9 @@ fn frontier_replaces_saved_measurements_and_both_axes_can_request_steps() {
 #[test]
 fn a_measurement_is_not_a_water_supply() {
     let mut p = project(115);
-    p.factories[0].external_inputs.clear();
-    p.universes[0].external_inputs.clear();
+    let (local, universe) = crate::planner::paired(&mut p);
+    local.external_inputs.clear();
+    universe.external_inputs.clear();
     let mut rt = install(&fixture(), p);
     assert!(rt.auto_plan(P, F).is_err());
     assert!(rt.auto_plan_universe(P, U).is_err());
@@ -239,16 +243,17 @@ fn measured_inlet(source: i32) -> (Value, ProjectDocument) {
     d["boiler"] = json!({});
     let mut p = energy_project(fluid("water", source), &[(product(), 1.)]);
     p.settings.solver = LpSolver::Highs;
-    p.factories[0].external_inputs[0].penalty = 1.;
-    p.universes[0].external_inputs[0].penalty = 1.;
+    let (local, universe) = crate::planner::paired(&mut p);
+    local.external_inputs[0].penalty = 1.;
+    universe.external_inputs[0].penalty = 1.;
     let budget = |site| Budget {
         metric: meter(site, 115, true, 1.),
         min: Some(6.),
         max: None,
         penalty: None,
     };
-    p.factories[0].budgets.push(budget(None));
-    p.universes[0]
+    local.budgets.push(budget(None));
+    universe
         .budgets
         .push(budget(Some(Location::planet("nauvis"))));
     (d, p)
@@ -303,8 +308,9 @@ fn a_metered_inlet_cannot_upgrade_a_colder_supply() {
 
     // This water can power the same plant directly at 600 / (95 - 15)
     // = 7.5 units/s. Only the required 115°C inlet makes the plan infeasible.
-    p.factories[0].budgets.clear();
-    p.universes[0].budgets.clear();
+    let (local, universe) = crate::planner::paired(&mut p);
+    local.budgets.clear();
+    universe.budgets.clear();
     let mut unrestricted = install(&d, p);
     expect_cost(
         unrestricted.auto_plan(P, F).unwrap().status,

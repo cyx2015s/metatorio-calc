@@ -30,7 +30,7 @@ fn scenario(idle: usize, extra: usize) -> Runtime {
                 {"id":6,"flow":{"Item":{"id":"ore","quality":"normal"}},"penalty":3}]
         }]
     }]})).unwrap();
-    let table = &mut doc.projects[0].factories[0];
+    let table = doc.projects[0].factories_mut().next().unwrap();
     let first = table.mechanics[0].clone();
     for n in 0..idle {
         table.mechanics.push(MechanicEntry {

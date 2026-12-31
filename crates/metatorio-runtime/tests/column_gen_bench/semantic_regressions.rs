@@ -66,8 +66,9 @@ fn model_project(target: DualVar, source: Option<(DualVar, f64)>) -> AppDocument
     let project = &mut doc.projects[0];
     project.settings.major_quality = "normal".to_owned();
     project.planning.enumerate_modules = vec![IdWithQuality::new("upgrade", "normal")];
-    project.factories[0].targets[0].flow = target.clone();
-    project.factories[0].external_inputs = source
+    let local = project.factories_mut().next().unwrap();
+    local.targets[0].flow = target.clone();
+    local.external_inputs = source
         .clone()
         .into_iter()
         .map(|(flow, penalty)| ExternalInput {
@@ -77,7 +78,7 @@ fn model_project(target: DualVar, source: Option<(DualVar, f64)>) -> AppDocument
         })
         .collect();
     let here = |v| LocatedDualVar::new(Location::planet("nauvis"), v);
-    project.universes = vec![UniverseDocument {
+    let sibling = UniverseDocument {
         id: UniverseId(3),
         strict_source: true,
         targets: vec![LocatedTarget {
@@ -94,7 +95,8 @@ fn model_project(target: DualVar, source: Option<(DualVar, f64)>) -> AppDocument
             })
             .collect(),
         ..Default::default()
-    }];
+    };
+    project.scopes.push(sibling.into());
 
     doc
 }
@@ -200,8 +202,9 @@ fn a_productivity_cycle_returns_only_the_eligible_part_of_a_fluid_range() {
     project.settings.quality_limit = Some("normal".into());
     // One ordinary and one productivity output per second. These bounds
     // were observed independently in tests/factorio/products.py.
-    project.factories[0].targets[0].amount = 180.;
-    project.universes[0].targets[0].amount = 180.;
+    let (local, universe) = crate::planner::paired(project);
+    local.targets[0].amount = 180.;
+    universe.targets[0].amount = 180.;
     check_writeback(doc, PrototypeStore::load(&data).unwrap(), 1.);
 }
 
@@ -265,12 +268,13 @@ fn phase_two_must_retain_speed_savings_between_large_dual_prices() {
     let project = &mut doc.projects[0];
     project.settings.quality_limit = Some("normal".into());
     let amount = -1. + 2f64.powi(-20);
-    project.factories[0].targets.push(FlowTarget {
+    let (local, universe) = crate::planner::paired(project);
+    local.targets.push(FlowTarget {
         id: TargetId(3),
         flow: raw.clone(),
         amount,
     });
-    project.universes[0].targets.push(LocatedTarget {
+    universe.targets.push(LocatedTarget {
         id: TargetId(3),
         flow: LocatedDualVar::new(Location::planet("nauvis"), raw),
         amount,
@@ -333,7 +337,7 @@ fn signed_expression_and_zero_member_match_in_both_scopes() {
             if electricity {
                 terms.push((DualVar::Electricity, 0.));
             }
-            let factory = &mut project.factories[0];
+            let factory = project.factories_mut().next().unwrap();
             factory.targets.clear();
             factory.external_inputs.clear();
             factory.target_expressions = vec![TargetExpression {
@@ -349,7 +353,7 @@ fn signed_expression_and_zero_member_match_in_both_scopes() {
                     .collect(),
                 ..Default::default()
             }];
-            project.universes = vec![UniverseDocument {
+            let sibling = UniverseDocument {
                 id: UniverseId(3),
                 strict_source: true,
                 target_expressions: vec![TargetExpression {
@@ -366,7 +370,8 @@ fn signed_expression_and_zero_member_match_in_both_scopes() {
                     ..Default::default()
                 }],
                 ..Default::default()
-            }];
+            };
+            project.scopes.push(sibling.into());
             if electricity {
                 column_generation_session(|| {
                     for mode in [PlanMode::Physical, PlanMode::Optimized] {
@@ -378,12 +383,13 @@ fn signed_expression_and_zero_member_match_in_both_scopes() {
                     }
                 });
                 let p = &mut doc.projects[0];
-                p.factories[0].external_inputs.push(ExternalInput {
+                let (local, universe) = crate::planner::paired(p);
+                local.external_inputs.push(ExternalInput {
                     id: ExternalInputId(12),
                     flow: DualVar::Electricity,
                     penalty: 0.,
                 });
-                p.universes[0].external_inputs.push(LocatedExternalInput {
+                universe.external_inputs.push(LocatedExternalInput {
                     id: ExternalInputId(13),
                     flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::Electricity),
                     penalty: 0.,
@@ -674,8 +680,8 @@ fn correcting_an_unavailable_quality_restores_the_seven_slot_mix() {
     column_generation_session(|| {
         let (doc, store) = six_modules(7);
         let project = doc.projects[0].id;
-        let factory = &doc.projects[0].factories[0];
-        let universe = &doc.projects[0].universes[0];
+        let factory = doc.projects[0].factories().next().unwrap();
+        let universe = doc.projects[0].universes().next().unwrap();
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
             mode.install(&mut rt);
@@ -787,7 +793,8 @@ fn check_transport(
                 amount,
             });
         }
-        project.universes = vec![universe];
+        let sibling = universe;
+        project.scopes.push(sibling.into());
         let run = |mode: PlanMode| {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
             mode.install(&mut rt);
@@ -880,8 +887,9 @@ fn preserving_disabled_mechanic_excludes_it_from_pricing() {
             modules: project.planning.enumerate_modules.clone(),
             ..Default::default()
         };
-        project.factories[0].external_inputs.clear();
-        project.factories[0].mechanics = vec![MechanicEntry {
+        let ground = project.factories_mut().next().unwrap();
+        ground.external_inputs.clear();
+        ground.mechanics = vec![MechanicEntry {
             id: MechanicId(8),
             enabled: false,
             mechanic: LocalActivity::recipe(RecipeMechanic {
@@ -899,7 +907,7 @@ fn preserving_disabled_mechanic_excludes_it_from_pricing() {
                 rt.install_context("bench".into(), store.clone()).unwrap();
                 let result = rt.auto_plan(ProjectId(1), FactoryId(2));
                 let factory = bench_factory(&rt);
-                let original = &doc.projects[0].factories[0].mechanics[0];
+                let original = &doc.projects[0].factories().next().unwrap().mechanics[0];
                 let config = original.mechanic.components();
                 assert!(
                     factory.rows().any(|e| e.id == original.id

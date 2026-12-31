@@ -54,8 +54,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, 
           const project = structuredClone(template);
           project.id = nextId++;
           project.name = file;
-          project.factories.forEach(factory => factory.id = nextId++);
-          project.factories.push({...structuredClone(project.factories[0]), id: nextId++});
+          project.scopes.forEach(factory => factory.id = {factory:nextId++});
+          project.scopes.push({...structuredClone(project.scopes[0]), id: {factory:nextId++}});
           project.context_id = file.includes('缺失') ? 'missing-context' : file.includes('延迟目录') ? 'late-context' : 'test';
           doc.projects.push(project);
           opened.set(file, [project.id]);
@@ -72,13 +72,18 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, 
     await page.goto(url);
     const state = () => page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      return {project: runtime.selectedProjectId, factory: runtime.selectedFactoryId, name: runtime.selectedProject?.name,
+      return {project: runtime.selectedProjectId, factory: runtime.selectedTarget?.factory, name: runtime.selectedProject?.name,
         count: runtime.document?.projects.length ?? 0, opening: runtime.openingProjectPath, catalog: runtime.catalogIndex?.context_id, error: runtime.lastError};
     });
     await waitFor(async () => (await state()).name === 'C:/工程/启动 文件.metatorio' && !(await state()).opening, 600);
     const first = await state();
     assert.ok(first.factory != null, 'startup files select a factory');
-    const secondFactory = await page.evaluate(async () => {const {runtime} = await import('/src/lib/runtime/store.svelte.ts'); const id = runtime.selectedProject.factories[1].id; await runtime.selectFactory(id); return id;});
+    const secondFactory = await page.evaluate(async () => {
+      const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+      const {id:project, scopes} = runtime.selectedProject;
+      await runtime.selectScope({project, target:scopes[1].id});
+      return scopes[1].id.factory;
+    });
     await page.evaluate(() => window.__queueFiles(['C:/工程/启动 文件.metatorio']));
     await waitFor(async () => await page.getByText(/此工程已打开，已切换到现有项目/).count() > 0);
     assert.equal((await state()).count, first.count);
@@ -146,7 +151,7 @@ async function protectedImports(browser, url) {
     const selected = name => page.waitForFunction(name =>
       !window.editor.openingProjectPath && window.editor.selectedProject?.name === name, name);
     const current = () => page.evaluate(() => {
-      const rt = window.editor, p = rt.selectedProject, f = p.factories[0];
+      const rt = window.editor, p = rt.selectedProject, f = p.scopes[0];
       return {project: p.id, count: rt.document.projects.length, path: rt.projectSavePath(p.id),
         dirty: rt.projectUnsaved(p.id), prices: f.external_inputs.map(i => i.penalty),
         rows: f.mechanics.map(m => [m.id, m.enabled]), opened: window.__opened.at(-1)};
@@ -201,7 +206,9 @@ async function protectedImports(browser, url) {
     assert.equal(await save(copy), true);
     assert.equal((await current()).dirty, false);
     assert.equal(await fs.readFile(damaged, 'utf8'), original);
-    const saved = JSON.parse(await fs.readFile(copy, 'utf8')).projects[0].factories[0];
+    const document = JSON.parse(await fs.readFile(copy, 'utf8'));
+    assert.ok(document.schema_version.requires.includes('ordered-scopes'));
+    const saved = document.projects[0].scopes[0].factory;
     assert.deepEqual(saved.external_inputs.map(i => i.penalty), [3]);
     assert.deepEqual(saved.mechanics.map(m => [m.id, m.enabled]), reopened.rows);
     assert.deepEqual(errors, []);

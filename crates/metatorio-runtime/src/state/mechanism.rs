@@ -5,7 +5,7 @@
 //! works directly with its native candidate representation.
 
 use super::ChildOf;
-use crate::{FactoryId, MechanicId, ProjectId, UniverseId, analysis::AnalysisScope};
+use crate::{MechanicId, ProjectId, analysis::AnalysisScope};
 #[cfg(test)]
 use metatorio_core::LocalActivity;
 use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
@@ -79,16 +79,12 @@ pub fn rows<T: Send + Sync + 'static>(
     let key = world.reader::<MechanicId>();
     let parent = world.reader::<ChildOf>();
     let project = world.reader::<ProjectId>();
-    let factory = world.reader::<FactoryId>();
-    let universe = world.reader::<UniverseId>();
+    let scope_key = world.reader::<AnalysisScope>();
     world.iter::<T>().filter_map(move |(entity, value)| {
         let id = *key(entity)?;
         let scope = parent(entity)?.0;
         let owner = *project(parent(scope)?.0)?;
-        let target = match factory(scope) {
-            Some(f) => AnalysisScope::Factory(*f),
-            None => AnalysisScope::Universe(*universe(scope)?),
-        };
+        let target = *scope_key(scope)?;
         Some((owner, target, id, value))
     })
 }

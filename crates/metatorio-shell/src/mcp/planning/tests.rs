@@ -2,14 +2,14 @@
 //! The reference serializes every row before trimming.
 use super::*;
 use metatorio_runtime::{
-    AppDocument, FactoryId, RuntimeState,
+    AppDocument, FactoryDocument, FactoryId, ProjectDocument, RuntimeState, StoredScope,
     analysis::{Budget, Indicator},
 };
 
 fn example(n: usize) -> RuntimeState {
     let projects = serde_json::from_value(json!([{
         "id":1, "name":"planner",
-        "factories":[{
+        "scopes":[{"factory":{
             "id":2, "name":"local", "strict_sink":true,
             "mechanics":[{"id":10,"mechanic":{"type":"solar"}}],
             "targets":[{"id":4,"flow":"Electricity","amount":1.0}],
@@ -19,18 +19,17 @@ fn example(n: usize) -> RuntimeState {
                 {"id":8,"flow":"Heat","coefficient":3.0}
             ]}],
             "overrides":[{"field":"ignore_productivity","value":false}]
-        }],
-        "universes":[{
+        }}, {"universe":{
             "id":3, "mechanics":[
                 {"id":10,"enabled":false,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":{"type":"boiler"}}},
                 {"id":11,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}}
             ],
             "targets":[{"id":12,"flow":{"location":{"kind":"space"},"flow":"Electricity"},"amount":2.0}]
-        }]
+        }}]
     }])).unwrap();
     let mut doc = AppDocument::from_projects(projects);
     let project = &mut doc.projects[0];
-    let factory = &mut project.factories[0];
+    let factory = project.factories_mut().next().unwrap();
     let mut row = factory.mechanics[0].clone();
     for i in 1..n {
         row.id.0 = 10 + i as u64;
@@ -44,7 +43,7 @@ fn example(n: usize) -> RuntimeState {
         penalty: None,
     };
     factory.budgets.push(budget.clone());
-    project.universes[0].budgets.push(budget);
+    project.universes_mut().next().unwrap().budgets.push(budget);
     RuntimeState::new(doc).unwrap()
 }
 
@@ -52,7 +51,7 @@ fn example(n: usize) -> RuntimeState {
 fn indexes_count_both_kinds_and_leave_target_rows_to_the_selected_scope() {
     let mut doc = example(5).read_snapshot().export_document();
     let project = &mut doc.projects[0];
-    let factory = &mut project.factories[0];
+    let factory = project.factories_mut().next().unwrap();
     let mut extra = factory.targets[0].clone();
     for i in 0..2_048 {
         extra.id.0 = 100 + i;
@@ -60,7 +59,7 @@ fn indexes_count_both_kinds_and_leave_target_rows_to_the_selected_scope() {
         factory.targets.push(extra.clone());
     }
     // The two scopes share a numeric ID. Their ordering and content differ.
-    let universe = &mut project.universes[0];
+    let universe = project.universes_mut().next().unwrap();
     universe.id.0 = 2;
     universe.strict_source = true;
     universe.target_expressions = serde_json::from_value(json!([{
@@ -69,12 +68,18 @@ fn indexes_count_both_kinds_and_leave_target_rows_to_the_selected_scope() {
         ]
     }]))
     .unwrap();
-    project
-        .factories
-        .push(serde_json::from_value(json!({"id":3})).unwrap());
-    let mut only_universe = project.clone();
-    only_universe.id.0 = 9;
-    only_universe.factories.clear();
+    let only_universe = ProjectDocument {
+        id: ProjectId(9),
+        scopes: vec![universe.clone().into()],
+        ..Default::default()
+    };
+    project.scopes.push(
+        FactoryDocument {
+            id: FactoryId(3),
+            ..Default::default()
+        }
+        .into(),
+    );
     doc.projects.push(only_universe);
     let view = RuntimeState::new(doc).unwrap().read_snapshot();
     let first = Page {
@@ -89,8 +94,7 @@ fn indexes_count_both_kinds_and_leave_target_rows_to_the_selected_scope() {
     let all = document_index(&view, first, &mut report);
     let mixed = &all["projects"][0];
     assert_eq!(report.totals["projects"], 2);
-    assert_eq!(mixed["factories"], 2);
-    assert_eq!(mixed["universes"], 1);
+    assert_eq!(mixed["scopes"], 3);
     assert_eq!(mixed["mechanics"], 7); // includes disabled rows in both scopes
     assert_eq!(mixed["targets"], 2_050);
     assert_eq!(mixed["target_expressions"], 2);
@@ -103,16 +107,20 @@ fn indexes_count_both_kinds_and_leave_target_rows_to_the_selected_scope() {
     assert_eq!(other["targets"], 1);
     assert_eq!(other["target_expressions"], 1);
 
-    let mut report = PageReport::default();
-    let index = project_index(&view, ProjectId(1), first, &mut report).unwrap();
-    let f = &index["factories"][0];
-    let u = &index["universes"][0];
-    assert_eq!(index["factories"].as_array().unwrap().len(), 1);
-    assert_eq!(report.totals["factories"], 2);
-    assert_eq!(report.totals["universes"], 1);
-    assert_eq!(report.truncated, ["factories"]);
-    assert_eq!(f["target"], json!({"factory":2}));
-    assert_eq!(u["target"], json!({"universe":2}));
+    let page = |offset| {
+        let mut report = PageReport::default();
+        let index =
+            project_index(&view, ProjectId(1), Page { offset, limit: 1 }, &mut report).unwrap();
+        assert_eq!(report.totals["scopes"], 3);
+        assert_eq!(report.truncated, ["scopes"]);
+        assert_eq!(index["scopes"].as_array().unwrap().len(), 1);
+        index["scopes"][0].clone()
+    };
+    let [f, u, tail] = [0, 1, 2].map(page);
+    assert_eq!(f["id"], json!({"factory":2}));
+    assert_eq!(u["id"], json!({"universe":2}));
+    assert_eq!(tail["id"], json!({"factory":3}));
+    assert_eq!(tail["targets"], 0);
     assert!(f.get("planet").is_some() && u.get("planet").is_none());
     assert_eq!(f["strict_sink"], true);
     assert_eq!(u["strict_source"], true);
@@ -121,10 +129,9 @@ fn indexes_count_both_kinds_and_leave_target_rows_to_the_selected_scope() {
     assert_eq!(f["targets"], 2_049);
     assert_eq!(u["targets"], 1);
     for summary in [f, u] {
-        assert_eq!(summary["id"], 2);
         assert_eq!(summary["budgets"], 1);
         assert_eq!(summary["target_expressions"], 1);
-        let target = serde_json::from_value(summary["target"].clone()).unwrap();
+        let target = serde_json::from_value(summary["id"].clone()).unwrap();
         let scope = view.scope(ProjectId(1), target).unwrap();
         let rows = scope_page(scope, first, &mut PageReport::default()).unwrap();
         assert_eq!(rows["targets"].as_array().unwrap().len(), 1);
@@ -145,10 +152,6 @@ fn indexes_count_both_kinds_and_leave_target_rows_to_the_selected_scope() {
             assert_eq!(term["flow"], row["flow"]);
         }
     }
-    let tail = project_index(&view, ProjectId(1), second, &mut PageReport::default()).unwrap();
-    assert_eq!(tail["factories"][0]["id"], 3);
-    assert_eq!(tail["factories"][0]["targets"], 0);
-    assert_eq!(tail["universes"], json!([]));
 }
 
 #[test]
@@ -164,7 +167,13 @@ fn settings_windows_keep_defaults_effective_and_local_collections_distinct() {
         {"id":"first","quality":"normal"}, {"id":"second","quality":"rare"}
     ]))
     .unwrap();
-    let factory = &mut project.factories[0];
+    let [
+        StoredScope::Factory(factory),
+        StoredScope::Universe(universe),
+    ] = project.scopes.as_mut_slice()
+    else {
+        panic!("expected local and orbital tables")
+    };
     factory.overrides = serde_json::from_value(json!([
         {"field":"reactor_neighbours","value":{"x":2,"y":1}},
         {"field":"enumerate_modules","value":[
@@ -172,7 +181,6 @@ fn settings_windows_keep_defaults_effective_and_local_collections_distinct() {
         ]}
     ]))
     .unwrap();
-    let universe = &mut project.universes[0];
     universe.overrides = factory.overrides.clone();
     for budgets in [&mut factory.budgets, &mut universe.budgets] {
         budgets.push(Budget {
@@ -188,7 +196,7 @@ fn settings_windows_keep_defaults_effective_and_local_collections_distinct() {
     };
     let mut report = PageReport::default();
     let index = project_index(&view, id, page, &mut report).unwrap();
-    assert_eq!(index["factories"], json!([]));
+    assert_eq!(index["scopes"][0]["id"], json!({"universe":3}));
     assert_eq!(
         index["settings"]["infinite_levels"],
         json!([{"tech":"m2","level":0}])
@@ -290,19 +298,12 @@ fn all_scope_windows_match_the_full_reference_including_metadata() {
     let view = state.read_snapshot();
     let project = view.project(ProjectId(1)).unwrap();
     let editor = view.editor_document();
-    let saved = &editor.projects[0];
-    for (scope, document, ordinary) in [
-        (
-            project.factories().next().unwrap().1,
-            json!(saved.factories[0]),
-            true,
-        ),
-        (
-            project.universes().next().unwrap().1,
-            json!(saved.universes[0]),
-            false,
-        ),
-    ] {
+    let tables = &editor.projects[0].scopes;
+    assert_eq!(tables.len(), 2);
+    assert_eq!(project.scopes().len(), tables.len());
+    for ((id, scope), table) in project.scopes().zip(tables) {
+        assert_eq!(table.id, id);
+        let document = json!(table);
         for offset in [0, 1, 2, 4, 5, 15, usize::MAX] {
             for limit in [1, 2, 20] {
                 let page = Page { offset, limit };
@@ -311,7 +312,7 @@ fn all_scope_windows_match_the_full_reference_including_metadata() {
                 assert_eq!(
                     (actual, report.value(page)),
                     reference(document.clone(), page),
-                    "{ordinary} {page:?}"
+                    "{id:?} {page:?}"
                 );
             }
         }
@@ -324,20 +325,14 @@ fn planning_page_10k() {
     use std::time::{Duration, Instant};
     let state = example(10_000);
     let view = state.read_snapshot();
-    let scope = view
-        .project(ProjectId(1))
-        .unwrap()
-        .factories()
-        .next()
-        .unwrap()
-        .1;
     let editor = view.editor_document();
-    let doc = &editor.projects[0];
+    let table = &editor.projects[0].scopes[0];
+    let scope = view.scope(ProjectId(1), table.id).unwrap();
     let (mut before, mut after) = (Duration::ZERO, Duration::ZERO);
     for offset in [0, 2500, 5000, 7500, 9950, 10_000] {
         let page = Page { offset, limit: 50 };
         let now = Instant::now();
-        let reference = reference(json!(doc.factories[0]), page);
+        let reference = reference(json!(table), page);
         before += now.elapsed();
         let now = Instant::now();
         let mut report = PageReport::default();

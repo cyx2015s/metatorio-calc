@@ -1,10 +1,9 @@
 <script lang="ts">
-  import { scopeKey } from "$lib/runtime/solve-versions";
   import { untrack, type Snippet } from "svelte";
   import type { ActiveClusterZone } from "$lib/cluster";
   import { runtime } from "$lib/runtime/store.svelte";
   import { MechanicWorkspaceState } from "$lib/mechanics/workspace.svelte";
-  import type { Location, MechanicEntry } from '$lib/runtime/types';
+  import type { Location, ProductionTable } from '$lib/runtime/types';
   import { traceFilter } from '$lib/mechanic-filter';
   import type { MechanicActions } from '$lib/mechanics/actions';
   import {
@@ -24,9 +23,7 @@
 
   let {
     start,
-    project,
-    factory,
-    entries,
+    table,
     solutions,
     solved,
     actions,
@@ -48,9 +45,7 @@
     searchFocusSeq = 0,
   }: {
     start?: Snippet;
-    project: number | null;
-    factory: number | null;
-    entries: MechanicEntry[];
+    table: ProductionTable | null;
     solutions: MechanicSolutionMap;
     solved: boolean;
     actions: MechanicActions | null;
@@ -84,26 +79,28 @@
   const filterExpanded = $derived(filterOpen || localFilterOpen);
 
   // 筛选条件保存在渲染器之外：切换列表/网络视图时保留当前筛选条件。
-  const address = $derived(actions?.commands.scope);
-  const scope = $derived(address ? scopeKey(address.project, address.target) : "");
-  const networkStates = new Map<string, NetworkViewState>();
-  const scrollStates = new Map<string, MechanicScrollState>();
-  let scrollState = $derived.by(() => {
-    const key = `${scope}:${view}`;
-    if (!scrollStates.has(key)) scrollStates.set(key, {top: 0});
-    return scrollStates.get(key)!;
-  });
-  let networkState = $derived.by(() => {
-    if (!networkStates.has(scope)) networkStates.set(scope, createNetworkViewState());
-    return networkStates.get(scope)!;
+  const entries = $derived(table?.mechanics ?? []);
+  const scope = $derived(table?.id);
+  // The reconciled ID belongs to one project and survives edits and moves.
+  // Dropping the table also releases its graph and scroll positions.
+  const views = new WeakMap<ProductionTable['id'], {
+    scroll: Record<MechanicViewMode, MechanicScrollState>;
+    network: NetworkViewState;
+  }>();
+  const memory = $derived.by(() => {
+    if (!scope) return null;
+    let saved = views.get(scope);
+    if (!saved) {
+      saved = {scroll: {list: {top: 0}, network: {top: 0}}, network: createNetworkViewState()};
+      views.set(scope, saved);
+    }
+    return saved;
   });
   const environmentKey = $derived(actions ? runtime.mechanicEnvironmentKey(actions.commands.scope) : '');
   const workspace = new MechanicWorkspaceState(() => {
     return {
-      project,
-      factory,
+      scope,
       entries,
-      scopeKey: scope,
       expanded: filterExpanded,
       needsAllFlows: view === 'network',
       // Read only by the display index, never by the preview loader.
@@ -120,10 +117,10 @@
 
   $effect(() => {
     const currentScope = scope;
-    workspace.syncScope();
     if (currentScope !== prevWorkspaceScope) {
       prevWorkspaceScope = currentScope;
       untrack(() => {
+        workspace.resetScope();
         highlightMechanicId = null;
         if (focusRequest) {
           lastFocusSeq = focusRequest.seq;
@@ -208,7 +205,7 @@
   $effect(() => { onFilterActiveChange(filterActive); });
 </script>
 
-{#if !start && project !== null && factory !== null && actions && view !== 'network'}
+{#if !start && memory && actions && view !== 'network'}
   {#key scope}
     <MechanicFilter
       {workspace}
@@ -245,11 +242,9 @@
 
 {#if start}
   {@render start()}
-{:else if project !== null && factory !== null && actions && view === 'network'}
+{:else if memory && actions && view === 'network'}
   {#key scope}
     <MechanicNetworkView
-      {project}
-      {factory}
       {entries}
       {visibleIds}
       {mergeRecipes}
@@ -266,18 +261,16 @@
       {solutions}
       {solved}
       {workspace}
-      {scrollState}
+      scrollState={memory.scroll.network}
       {filterOpen}
       {onFilterClose}
-      viewState={networkState}
+      viewState={memory.network}
     />
   {/key}
-{:else if project !== null && factory !== null && actions && listEntries.length > 0}
+{:else if memory && actions && listEntries.length > 0}
   {#if view === 'list'}
     {#key scope}
       <MechanicListView
-        {project}
-        {factory}
         {entries}
         visibleMechanics={listEntries}
         filterActive={listFiltered}
@@ -291,7 +284,7 @@
         {solutions}
         {solved}
         {workspace}
-        {scrollState}
+        scrollState={memory.scroll.list}
       />
     {/key}
   {/if}

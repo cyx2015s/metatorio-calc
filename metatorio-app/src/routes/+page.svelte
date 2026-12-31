@@ -2,7 +2,7 @@
   import { guardWindow } from "$lib/documents/exit.svelte";
   // Metatorio 主界面：紧凑布局，圆角卡片分区；游戏内物品一律图标按钮，
   // 一般操作一律文字按钮。
-  import { onDestroy, onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import type { ActiveClusterZone } from "$lib/cluster";
   import { factorioEnabled, factorioSelectable } from "$lib/runtime/games.svelte";
@@ -20,7 +20,7 @@
   import SecondaryMenu from "$lib/ui/SecondaryMenu.svelte";
   import { isUnexplainedInfeasibility } from "$lib/diagnostic";
   import { createPlanningInputs } from "$lib/planning-inputs.svelte";
-  import { scopeMessage, type ScopeAddress } from "$lib/runtime/scope";
+  import { isSelectedScope, scopeMessage, type ScopeAddress } from "$lib/runtime/scope";
   import PlanningStart from "$lib/ui/PlanningStart.svelte";
   import MechanicWorkspace from "$lib/ui/MechanicWorkspace.svelte";
   import FactorySidebar from "$lib/ui/FactorySidebar.svelte";
@@ -202,10 +202,10 @@
   };
 
   function editEnvironment(kind: "planet" | "surface", clear = false) {
-    const { project, selection: target } = runtime.settingsOwner;
-    if (project == null || target?.factory == null) return;
-    const expected = runtime.captureEdit(project);
-    const apply = (name: string | null) => runtime.send(scopeMessage({ project, target }, {
+    const scope = runtime.selectedAddress;
+    if (scope?.target.factory == null) return;
+    const expected = runtime.captureEdit(scope.project);
+    const apply = (name: string | null) => runtime.send(scopeMessage(scope, {
       context: kind === "planet" ? { "set-planet": { planet: name } } : { "set-surface": { surface: name } },
     }), expected).catch(() => {});
     if (clear) return apply(null);
@@ -233,8 +233,8 @@
   // ── 派生数据 ────────────────────────────────────────────────────
   let project = $derived(runtime.selectedProject);
   let planning = $derived(project?.planning ?? null);
-  const universe = $derived(runtime.selectedUniverse);
   const factory = $derived(runtime.selectedScope);
+  const universe = $derived(factory?.id.universe != null);
 
   function closeMenus() {
     mechMenuOpen = false;
@@ -243,7 +243,6 @@
   let mechanics = $derived(factory?.mechanics ?? []);
   let targets = $derived(factory?.targets ?? []);
   let targetExpressions = $derived(factory?.target_expressions ?? []);
-  const isUniverse = $derived(!!universe);
   const hasGoals = $derived(targets.length + targetExpressions.length + (factory?.budgets?.length ?? 0) > 0);
   const solveError = $derived(runtime.solveError);
   const autoPlanning = $derived(runtime.autoPlanning);
@@ -525,15 +524,11 @@
   let workspaceFocusRequest = $state<MechanicFocusRequest | null>(null);
   let workspaceTraceRequest = $state<FlowTraceRequest | null>(null);
 
-  let lastScopeTag = $state("");
   $effect(() => {
-    const nextTag = `${runtime.selectedProjectId ?? 0}:${runtime.selectedUniverseId ?? 0}:${runtime.selectedFactoryId ?? 0}`;
-    if (nextTag !== lastScopeTag) {
-      lastScopeTag = nextTag;
-      resetResultsScroll = true;
-      if (!guiding) pane = "line";
-      activeClusterZone = null;
-    }
+    void runtime.selectedAddress;
+    resetResultsScroll = true;
+    if (!untrack(() => guiding)) pane = "line";
+    activeClusterZone = null;
   });
 
   $effect(() => {
@@ -570,7 +565,7 @@
   }
 
   const universeLocations = $derived.by(() => {
-    if (!universe) return [] as { location: Location; key: string; label: string; count: number }[];
+    if (!universe || !factory) return [] as { location: Location; key: string; label: string; count: number }[];
     const counts = new Map<string, number>();
     const seen = new Map<string, Location>();
     const addLoc = (loc: Location | undefined) => {
@@ -584,9 +579,9 @@
       addLoc(entry.location);
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
-    for (const target of universe.targets) addLoc(target.location);
-    for (const input of universe.external_inputs ?? []) addLoc(input.location);
-    for (const expr of universe.target_expressions ?? []) {
+    for (const target of targets) addLoc(target.location);
+    for (const input of factory.external_inputs) addLoc(input.location);
+    for (const expr of targetExpressions) {
       for (const term of expr.terms) addLoc(term.location);
     }
     if (seen.size === 0) return [];
@@ -751,28 +746,17 @@
     const items: PaletteCommand[] = [];
 
     if (project) {
-      for (const item of project.factories) {
-        const active = item.id === runtime.selectedFactory?.id;
+      for (const {id: target, name} of project.scopes) {
+        const scope = {project: project.id, target};
+        const located = target.universe != null;
         items.push({
-          id: `factory:${item.id}`,
+          id: target,
           group: "切换工厂",
-          label: item.name,
-          detail: "普通工厂",
-          badge: active ? "当前" : undefined,
-          keywords: `factory 工厂 ${item.name}`,
-          action: () => runtime.selectFactory(item.id),
-        });
-      }
-      for (const item of project.universes ?? []) {
-        const active = item.id === runtime.selectedUniverseId;
-        items.push({
-          id: `universe:${item.id}`,
-          group: "切换工厂",
-          label: item.name,
-          detail: "宇宙工厂",
-          badge: active ? "当前" : undefined,
-          keywords: `universe 宇宙工厂 ${item.name}`,
-          action: () => runtime.selectUniverse(item.id),
+          label: name,
+          detail: located ? "宇宙工厂" : "普通工厂",
+          badge: isSelectedScope(scope, runtime) ? "当前" : undefined,
+          keywords: located ? "universe" : "factory",
+          action: () => runtime.selectScope(scope),
         });
       }
     }
@@ -900,7 +884,7 @@
         id: "analysis:clusters",
         group: "规划与设置",
         label: "查看工厂功能分区建议",
-        disabled: !solved || !!universe,
+        disabled: !solved || universe,
         keywords: "cluster partition zone 聚类 分区 推荐",
         action: openClusterPanel,
       },
@@ -1246,7 +1230,7 @@
                 onAddTarget={() => addTarget(false)}
               />
             {/key}
-            <details class="panel" class:universe-settings={!!universe}>
+            <details class="panel" class:universe-settings={universe}>
               <summary>
                 环境与约束
                 <span>{universe ? "跨星球 · 太空" : factory.settings?.planet ? runtime.localizedName("planet", factory.settings.planet) : "未选择星球"}</span>
@@ -1526,15 +1510,13 @@
       {/snippet}
       <MechanicWorkspace
         start={startVisible ? planningStart : undefined}
-        project={project?.id ?? null}
-        factory={factory?.id ?? null}
-        entries={mechanics}
+        table={factory}
         solutions={solveMap}
         {solved}
         {actions}
         {filterOpen}
         {mergeRecipes}
-        groupLocations={!!universe && groupLocations}
+        groupLocations={universe && groupLocations}
         view={mechanicView}
         locationFilter={universe ? universeLocationFilter : null}
         {activeClusterZone}
@@ -1616,8 +1598,8 @@
   <MachineReviewDialog owner={reviewOwner} onReveal={handleRevealInList} close={() => (reviewOwner = null)} />
 {/if}
 
-{#if analysisOpen && runtime.selectedProject && (runtime.selectedUniverse || runtime.selectedFactory)}
-  {#key [runtime.selectedProjectId, runtime.selectedUniverseId, runtime.selectedFactoryId].join("/")}
+{#if analysisOpen && runtime.selectedScope}
+  {#key runtime.selectedAddress}
     <AnalysisModal bind:mode={analysisOpen} close={() => (analysisOpen = null)} onRevealMechanic={handleRevealMechanic} />
   {/key}
 {/if}

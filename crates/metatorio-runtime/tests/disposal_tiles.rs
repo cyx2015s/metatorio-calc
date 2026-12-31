@@ -69,7 +69,7 @@ fn runtime(disabled: &[&str]) -> Runtime {
     }]}))
     .unwrap();
     let project = &mut doc.projects[0];
-    let universe = &mut project.universes[0];
+    let (factory, universe) = planner::paired(project);
     for (id, site) in [(1, HOME), (2, OTHER)] {
         let at = |v| LocatedDualVar::new(Location::planet(site), v);
         universe.external_inputs.push(LocatedExternalInput {
@@ -91,7 +91,7 @@ fn runtime(disabled: &[&str]) -> Runtime {
         })
     };
     for (i, &tile) in disabled.iter().enumerate() {
-        project.factories[0].mechanics.push(MechanicEntry {
+        factory.mechanics.push(MechanicEntry {
             id: MechanicId(10 + i as u64),
             enabled: false,
             mechanic: slag(tile),

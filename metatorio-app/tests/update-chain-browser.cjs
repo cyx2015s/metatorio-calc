@@ -11,8 +11,8 @@ withBrowser({ port: 5223 }, async (browser, url) => {
    internals.transformCallback=callback=>{const id=transform(callback);callbacks.set(id,callback);return id;};
    window.__updateEmit=(event,payload)=>callbacks.get(events.get(event))?.({payload});
    window.__updatePending=[];window.__updateDeferred=new Set();
-   const p=window.__layoutDocument.projects[0];p.factories.push({...structuredClone(p.factories[0]),id:9,name:'second'});
-   window.__layoutDocument.projects.push({...structuredClone(p),id:10,name:'other project',factories:[{...structuredClone(p.factories[0]),id:11}]});
+   const p=window.__layoutDocument.projects[0];p.scopes.push({...structuredClone(p.scopes[0]),id:{factory:9},name:'second'});
+   window.__layoutDocument.projects.push({...structuredClone(p),id:10,name:'other project',scopes:[{...structuredClone(p.scopes[0]),id:{factory:11}}]});
    const invoke=async(command,args)=>{
     if(command==='natural_sources' && args.request.project===1) {
      const id=args.request.scope.factory===9?'coal':'iron-ore';
@@ -36,10 +36,10 @@ withBrowser({ port: 5223 }, async (browser, url) => {
   await page.goto(url);await page.locator('[data-mechanic-id="1"]').waitFor({timeout:60000});
   await waitFor(async()=>await page.evaluate(async()=>{const {runtime}=await import('/src/lib/runtime/store.svelte.ts');return runtime.ready&&runtime.solve!==null}));
   const run=fn=>page.evaluate(fn);
-  assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');const factory=r.selectedFactory;await r.refresh();return factory===r.selectedFactory}),true,'unchanged snapshots preserve reactive object identity');
+  assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');const factory=r.selectedScope;await r.refresh();return factory===r.selectedScope}),true,'unchanged snapshots preserve reactive object identity');
 
   // No-op selection must neither drop focus nor send a new solve request.
-  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');r.selectedMechanic=1;window.__callStart=window.__layoutCalls.length;await r.selectFactory(2);await r.selectProject(1);});
+  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');r.selectedMechanic=1;window.__callStart=window.__layoutCalls.length;await r.selectScope({project:1,target:{factory:2}});await r.selectProject(1);});
   assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.selectedMechanic}),1);
   assert.equal(await run(()=>window.__layoutCalls.slice(window.__callStart).filter(c=>c.command==='dispatch').length),0);
 
@@ -65,7 +65,7 @@ withBrowser({ port: 5223 }, async (browser, url) => {
   await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__updateEmit('solve-result',{session:'browser',scope:'factory',result:{revision:0,project:1,factory:9,status:{status: 'solved', cost:99,mechanics:[],flows:[]}}});});
   await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.refresh();});
   assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.solve.status.cost}),12);
-  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.selectFactory(9);});
+  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.selectScope({project:1,target:{factory:9}});});
   assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.solve.status.cost}),99);
   assert.equal(await page.locator('.conversion-notice').count(), 0);
   await run(()=>window.__updateEmit('solve-error',{session:'browser',project:1,target:{factory:2},revision:1,diagnostic:{code:'operation-failed',message:'late error',no_provider:[],no_consumer:[],flows:[]}}));
@@ -81,7 +81,7 @@ withBrowser({ port: 5223 }, async (browser, url) => {
   await run(async()=>{
     const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');
     window.__updateDeferred.delete('natural_sources');
-    await r.selectFactory(2);
+    await r.selectScope({project:1,target:{factory:2}});
   });
   const sources=()=>run(async()=>{
     const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');
@@ -116,7 +116,7 @@ withBrowser({ port: 5223 }, async (browser, url) => {
   // A newer edit in factory 2 must not invalidate a still-current result of 9.
   await run(()=>window.__updateEmit('solve-result',{session:'browser',scope:'factory',result:{revision:0,project:1,factory:9,status:{status: 'solved', cost:77,mechanics:[],flows:[]}}}));
   await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.refresh();});
-  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.selectFactory(9);});
+  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.selectScope({project:1,target:{factory:9}});});
   assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.solve.status.cost}),77);
   // Project-derived responses must also stay bound to their original selection.
   await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');for(const command of ['productivity','milestones_ordered','accessibility'])window.__updateDeferred.add(command);r.accessibility=null;window.__oldDerived=Promise.all([r.refreshProductivity(),r.refreshOrderedMilestones(),r.ensureAccessibility()]);});

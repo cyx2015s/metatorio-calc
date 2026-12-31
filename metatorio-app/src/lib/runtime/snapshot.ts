@@ -1,5 +1,6 @@
-import type { DocumentSync_Serialize as DocumentSync } from './bindings';
+import type { AnalysisScope, DocumentSync_Serialize as DocumentSync } from './bindings';
 import type { AppDocument, DualVar, Location, ProductionTable } from './types';
+import { sameScope, validScope } from './scope.ts';
 
 // Only these lists have a World identity. An ID belongs to one parent and
 // one table. Plugin data, budget definitions and settings remain plain JSON.
@@ -10,27 +11,34 @@ const scopeRows: ListsById = new Map([
   ['mechanics', leaf], ['targets', leaf], ['external_inputs', leaf], ['target_expressions', expressionRows],
 ]);
 const documentRows: ListsById = new Map([
-  ['projects', new Map([['factories', scopeRows], ['universes', scopeRows]])],
+  ['projects', new Map([['scopes', scopeRows]])],
 ]);
+
+// A scope is the only composite sibling ID. Index it by value on reorder,
+// while keeping the much larger lists of production rows numeric.
+type RowId = number | AnalysisScope;
+const rowKey = (id: RowId) => typeof id === 'number' ? id : JSON.stringify(id);
+const sameId = (a: RowId, b: RowId) => a === b ||
+  (typeof a !== 'number' && typeof b !== 'number' && sameScope(a, b));
 
 // Moving a factory or removing a sibling must preserve unchanged references
 // such as its budgets. A matching ID only selects the object to compare.
 // Numerical freshness still comes from the host's solve stamps.
-function reconcileRows<T extends Sibling>(before: T[], rows: T[], children: ListsById): T[] {
+function reconcileRows<T extends {id: RowId}>(before: T[], rows: T[], children: ListsById): T[] {
   if (before === rows) return before;
   let equal = before.length === rows.length;
-  let index: Map<number, T> | undefined;
+  let index: Map<number | string, T> | undefined;
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     if (!row) return rows; // rejected by uniqueIds
     let old: T | undefined = before[i];
-    if (old?.id !== row.id) {
+    if (!old || !sameId(old.id, row.id)) {
       equal = false;
       if (!index) {
         index = new Map();
-        for (const entry of before) index.set(entry.id, entry);
+        for (const entry of before) index.set(rowKey(entry.id), entry);
       }
-      old = index.get(row.id);
+      old = index.get(rowKey(row.id));
     }
     if (!old) { equal = false; continue; }
     rows[i] = reconcileSnapshot(old, row, children.size ? children : undefined);
@@ -155,16 +163,28 @@ function validExpressions(rows: Lists['target_expressions'], located: boolean) {
     uniqueIds(row.terms, term => validFlow(term, located) && Number.isFinite(term.coefficient)));
 }
 
-function validScopes(located: boolean, scopes?: ProductionTable[], previous?: ProductionTable[]): boolean {
-  if (scopes === previous || scopes === undefined) return true;
-  if (!uniqueIds(scopes)) return false;
+function validScopes(scopes: ProductionTable[], previous?: ProductionTable[]): boolean {
+  if (!Array.isArray(scopes)) return false;
+  if (scopes === previous) return true;
+  const seen = new Set<string>();
+  let moved: Map<AnalysisScope, ProductionTable> | undefined;
   return scopes.every((scope, i) => {
-    const prior = previous?.[i];
+    if (!scope || !validScope(scope.id)) return false;
+    const key = JSON.stringify(scope.id);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    const located = scope.id.universe != null;
+    // Reconciliation already shared equal IDs, including across a move.
+    let prior = previous?.[i];
+    if (previous && prior?.id !== scope.id) {
+      moved ??= new Map(previous.map(table => [table.id, table]));
+      prior = moved.get(scope.id);
+    }
     return scope === prior ||
-      (scope.mechanics === prior?.mechanics || uniqueIds(scope.mechanics, row => validSite(row, located))) &&
-      (scope.targets === prior?.targets || validTargets(scope.targets, located)) &&
-      (scope.external_inputs === prior?.external_inputs || validInputs(scope.external_inputs, located)) &&
-      (scope.target_expressions === prior?.target_expressions || validExpressions(scope.target_expressions, located));
+      ((prior && scope.mechanics === prior.mechanics) || uniqueIds(scope.mechanics, row => validSite(row, located))) &&
+      ((prior && scope.targets === prior.targets) || validTargets(scope.targets, located)) &&
+      ((prior && scope.external_inputs === prior.external_inputs) || validInputs(scope.external_inputs, located)) &&
+      ((prior && scope.target_expressions === prior.target_expressions) || validExpressions(scope.target_expressions, located));
   });
 }
 
@@ -202,10 +222,10 @@ function writeTable(
 ): ProductionTable | undefined {
   const {table} = update;
   if (!table || typeof table !== 'object' || Object.keys(table).length !== 1) return;
-  const located = 'universe' in update.scope;
+  const located = before.id.universe != null;
   if (!Array.isArray(versions)) return;
   const stamp = versions.find(row => row?.[0] === update.project &&
-    row[1]?.universe === update.scope.universe && row[1]?.factory === update.scope.factory)?.[2];
+    sameScope(row[1], update.scope))?.[2];
   if (stamp === undefined || !validIndex(stamp)) return;
   const orderOnly = stamp <= update.base;
   function install<K extends keyof Lists>(key: K, list: Lists[K]) {
@@ -237,8 +257,7 @@ export function mergeDocument(previous: AppDocument | null, base: number | null,
     if (!uniqueIds(shared.projects)) return;
     for (const [i, project] of shared.projects.entries()) {
       const prior = previous?.projects[i];
-      if (!validScopes(false, project.factories, prior?.factories) ||
-          !validScopes(true, project.universes, prior?.universes)) return;
+      if (!validScopes(project.scopes, prior?.scopes)) return;
     }
     return shared;
   }
@@ -252,18 +271,14 @@ export function mergeDocument(previous: AppDocument | null, base: number | null,
   const project = projects[i];
   if (update.kind === 'scalar' || update.kind === 'row' || update.kind === 'table') {
     const {scope} = update;
-    if (!scope || typeof scope !== 'object' || ('factory' in scope) === ('universe' in scope)) return;
-    const key = 'factory' in scope ? 'factories' : 'universes';
-    const owner = 'factory' in scope ? scope.factory : scope.universe;
-    if (owner === undefined || !validIndex(owner)) return;
-    const tables = project[key];
-    if (!tables) return;
-    const j = tables.findIndex(table => table.id === owner);
+    if (!validScope(scope)) return;
+    const tables = project.scopes;
+    const j = tables.findIndex(table => sameScope(table.id, scope));
     if (j < 0) return;
     let replacement: ProductionTable | undefined;
     if (update.kind === 'row') {
       const {index, entry} = update;
-      if (!entry || !validIndex(index) || !validSite(entry, key === 'universes')) return;
+      if (!entry || !validIndex(index) || !validSite(entry, scope.universe != null)) return;
       const previousRow = tables[j].mechanics[index];
       if (!previousRow || entry.id !== previousRow.id) return;
       const mechanics = tables[j].mechanics.slice();
@@ -278,7 +293,7 @@ export function mergeDocument(previous: AppDocument | null, base: number | null,
     if (replacement === tables[j]) return previous;
     const changed = tables.slice();
     changed[j] = replacement;
-    projects[i] = { ...project, [key]: changed };
+    projects[i] = { ...project, scopes: changed };
     return { ...previous, projects };
   }
 }

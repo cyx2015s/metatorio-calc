@@ -7,10 +7,10 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5227)}, async (browser, ur
   page.on('pageerror', error => errors.push(String(error)));
   await seed(page, 5);
   await page.addInitScript(() => {
-    const project = window.__layoutDocument.projects[0], first = project.factories[0];
+    const project = window.__layoutDocument.projects[0], first = project.scopes[0];
     first.external_inputs = ['Electricity', 'Heat', {HeatAt: {temperature: 165}}, {HeatAt: {temperature: 500}}]
       .map((flow, i) => ({id: 11 + i, flow, penalty: 11 + i}));
-    project.factories.push({...structuredClone(first), id: 3, name: 'Other factory'});
+    project.scopes.push({...structuredClone(first), id: {factory: 3}, name: 'Other factory'});
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__reorderWrites = [];
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
@@ -37,12 +37,12 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5227)}, async (browser, ur
   await waitFor(() => page.evaluate(() => typeof window.__releaseReorder === 'function'));
   await page.evaluate(async () => {
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-    await runtime.selectFactory(3);
+    await runtime.selectScope({project:1,target:{factory:3}});
     window.__releaseReorder();
     await window.__reordering;
   });
   const reordered = await page.evaluate(() => ({writes: window.__reorderWrites,
-    lists: window.__layoutDocument.projects[0].factories.map(f => f.external_inputs.map(i => i.id))}));
+    lists: window.__layoutDocument.projects[0].scopes.map(f => f.external_inputs.map(i => i.id))}));
   assert.deepEqual(reordered.lists, [[14, 13, 12, 11], [11, 12, 13, 14]]);
   assert.deepEqual(reordered.writes.map(w => w.expected.revision), [0], 'the permutation commits atomically');
 
@@ -52,7 +52,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5227)}, async (browser, ur
   await rows.first().focus(); await page.keyboard.press('Space'); await page.keyboard.press('Space');
   await page.evaluate(async () => {
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-    const project = window.__layoutDocument.projects[0], owner = project.factories[1];
+    const project = window.__layoutDocument.projects[0], owner = project.scopes[1];
     owner.external_inputs[0].penalty = 99;
     window.__layoutEdits.publishChange(project, [owner]);
     await runtime.refresh();
@@ -69,7 +69,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5227)}, async (browser, ur
     await runtime.refresh();
   });
   const fresh = await page.evaluate(() => ({writes: window.__reorderWrites,
-    list: window.__layoutDocument.projects[0].factories[1].external_inputs.map(i => [i.id, i.penalty])}));
+    list: window.__layoutDocument.projects[0].scopes[1].external_inputs.map(i => [i.id, i.penalty])}));
   assert.deepEqual(fresh.writes.slice(1).map(w => w.expected.revision), [2, 2]);
   assert.deepEqual(fresh.list, [[12, 12], [11, 99], [13, 13], [14, 14]]);
   assert.deepEqual(await rows.evaluateAll(items => items.map(e => Number(e.dataset.externalInputId))), [12, 11, 13, 14]);
@@ -80,7 +80,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5227)}, async (browser, ur
     await commands.reorderMechanics([5, 1, 2, 3, 4]);
     await commands.reorderMechanics([5, 1, 2, 3, 4]);
     return {writes: window.__layoutCalls.filter(c => c.command === 'dispatch').length - before,
-      ids: window.__layoutDocument.projects[0].factories[0].mechanics.map(m => m.id)};
+      ids: window.__layoutDocument.projects[0].scopes[0].mechanics.map(m => m.id)};
   });
   assert.deepEqual(count, {writes: 1, ids: [5, 1, 2, 3, 4]});
   assert.deepEqual(errors, []);
@@ -96,7 +96,7 @@ async function checkDropRaces(browser, url) {
   page.on('pageerror', error => errors.push(String(error)));
   await seed(page, 5);
   await page.addInitScript(() => {
-    const project = window.__layoutDocument.projects[0], factory = project.factories[0];
+    const project = window.__layoutDocument.projects[0], factory = project.scopes[0];
     project.settings.time_scale = 'seconds';
     factory.mechanics = factory.mechanics.slice(2); // 3 ungrouped rows
     const tables = (id, location) => {
@@ -109,7 +109,7 @@ async function checkDropRaces(browser, url) {
       };
     };
     Object.assign(factory, tables(2));
-    project.universes = [{id: 9, name: 'Late drops', ...tables(9, {kind: 'planet', name: 'nauvis'}), mechanics: [], strict_source: true, strict_sink: false}];
+    project.scopes.push({id: {universe: 9}, name: 'Late drops', ...tables(9, {kind: 'planet', name: 'nauvis'}), mechanics: [], strict_source: true, strict_sink: false});
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__drops = {revision: 0, pending: []};
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
@@ -137,7 +137,7 @@ async function checkDropRaces(browser, url) {
   // may not revert the second. Rejecting the second restores the World order.
   const order = await page.evaluate(async () => {
     const {productionGroup} = await import('/src/lib/mechanics/located.ts');
-    const keys = new Map(window.__layoutDocument.projects[0].factories[0].mechanics
+    const keys = new Map(window.__layoutDocument.projects[0].scopes[0].mechanics
       .map(entry => [entry.id, productionGroup(entry, false)]));
     const zone = document.querySelector('.mech-list');
     const rows = () => [...zone.querySelectorAll('[data-mechanic-row]')].map(e => Number(e.dataset.mechanicRow));
@@ -162,14 +162,14 @@ async function checkDropRaces(browser, url) {
   for (const universe of [false, true]) {
     if (universe) await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      await runtime.selectUniverse(9);
+      await runtime.selectScope({project:1,target:{universe:9}});
     });
     await page.locator('.expression-panel .panel-toggle[aria-expanded=false]').click();
     await page.locator('.expr-term').waitFor();
     const seen = await page.evaluate(async universe => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
       const project = window.__layoutDocument.projects[0];
-      const doc = universe ? project.universes[0] : project.factories[0];
+      const doc = project.scopes[universe ? 1 : 0];
       const scope = {project: 1, target: universe ? {universe: doc.id} : {factory: doc.id}};
       const check = async (selector, field, items, row, key) => {
         const zone = document.querySelector(selector).parentElement;

@@ -2,7 +2,6 @@
   import { dndzone } from "svelte-dnd-action";
   import { dragOrigin } from "./drag";
   import { runtime, type EditGuard } from "$lib/runtime/store.svelte";
-  import { scopeKey } from "$lib/runtime/solve-versions";
   import type { DualVar, ProductionTable } from "$lib/runtime/types";
   import type { PlanningInputs } from "$lib/planning-inputs.svelte";
   import SupplyActions from "./SupplyActions.svelte";
@@ -31,9 +30,8 @@
   type Input = ProductionTable["external_inputs"][number];
   type Source = Pick<Input, "flow" | "location">;
   const project = $derived(inputs.scope.project);
-  const universe = $derived(inputs.scope.target.universe);
-  const compact = $derived(universe != null);
-  const owner = $derived(scopeKey(project, inputs.scope.target));
+  const compact = $derived(inputs.scope.target.universe != null);
+  const zone = $props.id();
   const externalInputs = $derived(table.external_inputs);
 
   const keyOf = ({ flow, location }: Source) => sourceKey(flow, location);
@@ -90,7 +88,7 @@
     {/if}
     <div
       class="rows"
-      use:dndzone={{ items: dragInputs, type: `inputs-${owner}`, flipDurationMs: 120 }}
+      use:dndzone={{ items: dragInputs, type: zone, flipDurationMs: 120 }}
       onconsider={({ detail }) => {
         if (drag.consider(detail.info, externalInputs)) dragInputs = detail.items;
       }}

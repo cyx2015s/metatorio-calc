@@ -19,8 +19,8 @@ fn located(size: usize) -> Arc<dyn Host> {
     });
     let at = |loc| LocatedDualVar::new(Location::planet(loc), DualVar::Electricity);
     let mut doc = AppDocument::from_projects(serde_json::from_value(json!([{
-        "id":1,"context_id":"demo","factories":[{"id":2}],
-        "universes":[{"id":3,
+        "id":1,"context_id":"demo","scopes":[{"factory":{"id":2}},
+        {"universe":{"id":3,
             "overrides":[{"field":"all_accessible","value":true}],
             "mechanics":[
                 {"id":10,"enabled":false,"mechanic":{"type":"local","location":Location::planet("panel"),
@@ -34,9 +34,9 @@ fn located(size: usize) -> Arc<dyn Host> {
                 {"id":24,"flow":at("other"),"coefficient":0}
             ]}],
             "budgets":[{"metric":{"supply":at("axis")},"max":2}]
-        }]
+        }}]
     }])).unwrap());
-    let entries = &mut doc.projects[0].universes[0].mechanics;
+    let entries = &mut doc.projects[0].universes_mut().next().unwrap().mechanics;
     for index in entries.len()..size {
         let mut row = entries[0].clone();
         row.id = MechanicId(100 + index as u64);
@@ -223,14 +223,17 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() 
     let draft = json!({"type":"fluid-heat"});
     let here =
         |mechanic: &Value| json!({"type":"local","location":Location::Space,"mechanic":mechanic});
-    let input = json!({"projects":[{
+    let input = json!([{
         "id":1,"context_id":"demo","settings":{"all_accessible":true},
-        "factories":[{"id":2,"mechanics":[{"id":7,"mechanic":cycle},{"id":8,"mechanic":draft},
-            {"id":9,"mechanic":trace},{"id":10,"mechanic":refill}]}],
-        "universes":[{"id":3,"mechanics":[{"id":7,"mechanic":here(&cycle)},{"id":8,"mechanic":here(&draft)},
-            {"id":9,"mechanic":here(&trace)},{"id":10,"mechanic":here(&refill)}]}]
-    }]});
-    let mut runtime = Runtime::from_document(serde_json::from_value(input).unwrap()).unwrap();
+        "scopes":[{"factory":{"id":2,"mechanics":[{"id":7,"mechanic":cycle},{"id":8,"mechanic":draft},
+            {"id":9,"mechanic":trace},{"id":10,"mechanic":refill}]}},
+        {"universe":{"id":3,"mechanics":[{"id":7,"mechanic":here(&cycle)},{"id":8,"mechanic":here(&draft)},
+            {"id":9,"mechanic":here(&trace)},{"id":10,"mechanic":here(&refill)}]}}]
+    }]);
+    let mut runtime = Runtime::from_document(AppDocument::from_projects(
+        serde_json::from_value(input).unwrap(),
+    ))
+    .unwrap();
     runtime.install_context("demo".into(), store).unwrap();
     let version = runtime.input_version();
     let state = AppState::default();

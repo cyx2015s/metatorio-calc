@@ -1,7 +1,10 @@
 //! Historical maps kept the first position and last value. Reproduce that
 //! rule exactly once, before entities are allocated. Every repair protects
 //! the source file from automatic saves. Ordinary targets are additive.
-use crate::{Diagnostic, ExternalInput, ProjectDocument, TargetExpression, flow::FlowKey};
+use crate::{
+    Diagnostic, ExternalInput, ProjectDocument, TargetExpression, document::StoredScope,
+    flow::FlowKey,
+};
 use std::{borrow::Cow, collections::HashMap, hash::Hash};
 
 #[derive(Default)]
@@ -112,13 +115,17 @@ pub(super) fn normalize_flows(
 ) -> Vec<Diagnostic> {
     let mut prices = Merges::default();
     let mut terms = Merges::default();
-    for f in &mut project.factories {
-        prices.prices(&mut f.external_inputs, &f.name);
-        terms.expressions(&mut f.target_expressions, &f.name);
-    }
-    for u in &mut project.universes {
-        prices.prices(&mut u.external_inputs, &u.name);
-        terms.expressions(&mut u.target_expressions, &u.name);
+    for scope in &mut project.scopes {
+        match scope {
+            StoredScope::Factory(f) => {
+                prices.prices(&mut f.external_inputs, &f.name);
+                terms.expressions(&mut f.target_expressions, &f.name);
+            }
+            StoredScope::Universe(u) => {
+                prices.prices(&mut u.external_inputs, &u.name);
+                terms.expressions(&mut u.target_expressions, &u.name);
+            }
+        }
     }
     let inactive = (origin.is_legacy() && project.has_zero_terms())
         .then(|| Diagnostic::new("inactive-zero-term", format!(

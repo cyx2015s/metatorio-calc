@@ -36,8 +36,6 @@ export interface FlowTraceRequest {
 
 /** Shared view contract. Aggregation and layout remain renderer-specific. */
 export interface MechanicViewProps {
-  project: number;
-  factory: number;
   entries: MechanicEntry[];
   solutions: MechanicSolutionMap;
   solved: boolean;

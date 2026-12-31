@@ -119,8 +119,9 @@ fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
         max: Some(1.),
         penalty: None,
     };
-    p.factories[0].budgets = vec![budget.clone(), supply(None)];
-    p.universes[0].budgets = vec![budget, supply(Some(Location::planet("nauvis")))];
+    let (ground, remote) = crate::planner::paired(&mut p);
+    ground.budgets = vec![budget.clone(), supply(None)];
+    remote.budgets = vec![budget, supply(Some(Location::planet("nauvis")))];
     let mut rt = install_store(factorio::VANILLA.clone(), p);
     let f = rt.auto_plan(P, F);
     let u = rt.auto_plan_universe(P, U);

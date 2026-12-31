@@ -16,16 +16,16 @@ fn prototype() -> PrototypeStore {
 
 fn fixture(state: AppState) -> (MetatorioMcp, AnalysisRequest, AppDocument) {
     let item = json!({"Item":{"id":"se-arcosphere","quality":"normal"}});
-    let doc: AppDocument = serde_json::from_value(json!({
-        "schema_version":{"game":"factorio","requires":[]},
-        "projects":[{"id":1,"context_id":"asset","settings":{"all_accessible":true},
-            "factories":[{"id":2,"settings":{"planet":"nauvis"},"strict_source":true,
+    let doc = AppDocument::from_projects(
+        serde_json::from_value(json!([{
+            "id":1,"context_id":"asset","settings":{"all_accessible":true},
+            "scopes":[{"factory":{"id":2,"settings":{"planet":"nauvis"},"strict_source":true,
                 "targets":[{"id":3,"flow":item,"amount":2.}],
                 "external_inputs":[{"id":4,"flow":item,"penalty":7.}]
-            }]
-        }]
-    }))
-    .unwrap();
+            }}]
+        }]))
+        .unwrap(),
+    );
     {
         let mut r = state.runtime.lock().unwrap();
         r.install_context("asset".into(), prototype()).unwrap();
@@ -101,8 +101,9 @@ async fn an_evicted_frontier_cannot_confirm_another_clients_reused_task_name() {
     let state = mcp.host.state();
     let mut second = doc.projects[0].clone();
     second.id = ProjectId(11);
-    second.factories[0].id = FactoryId(12);
-    second.factories[0].targets[0].amount = 5.;
+    let factory = second.factories_mut().next().unwrap();
+    factory.id = FactoryId(12);
+    factory.targets[0].amount = 5.;
     doc.projects.push(second);
     state
         .runtime
@@ -159,7 +160,10 @@ async fn an_evicted_frontier_cannot_confirm_another_clients_reused_task_name() {
     );
     let saved: AppDocument = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(saved.projects[0].id, ProjectId(11));
-    assert_eq!(saved.projects[0].factories[0].budgets[0].max, Some(5.));
+    assert_eq!(
+        saved.projects[0].factories().next().unwrap().budgets[0].max,
+        Some(5.)
+    );
     assert_eq!(export_for_comparison(state).projects[0], doc.projects[0]);
 }
 

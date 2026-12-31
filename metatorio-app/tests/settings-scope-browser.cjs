@@ -143,7 +143,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   const project = () => page.evaluate(() => window.probe.runtime.document.projects.find(p => p.id === 1));
   const overrides = async (universe = false) => {
     const p = await project();
-    const owner = universe ? p.universes[0] : p.factories[0];
+    const owner = p.scopes.find(({id}) => (universe ? id.universe === 9 : id.factory === 2));
     return Object.fromEntries(owner.overrides.map(({ field, value }) => [field, value]));
   };
   const write = async (run, message, { draft, failure } = {}) => {
@@ -361,8 +361,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   assert.deepEqual(await page.evaluate(() => window.probe.writes), []);
   await page.evaluate(async () => {
     const { runtime } = window.probe;
-    await runtime.selectFactory(3);
-    await runtime.selectFactory(2);
+    await runtime.selectScope({project:runtime.selectedProjectId,target:{factory:3}});
+    await runtime.selectScope({project:runtime.selectedProjectId,target:{factory:2}});
   });
   await search.press('Enter');
   await picker.waitFor({ state: 'detached' });
@@ -380,7 +380,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   await page.evaluate(async () => {
     const probe = window.probe, r = probe.runtime;
     probe.hold = null;
-    await r.selectUniverse(9);
+    await r.selectScope({project:r.selectedProjectId,target:{universe:9}});
     await r.ensureAccessibility();
     for (const release of probe.delayed) release();
     await probe.old;
@@ -498,7 +498,7 @@ async function checkQualityHint(page, button, hint, guard) {
   const select = id => page.evaluate(async id => {
     const r = window.probe.runtime;
     await r.selectProject(id);
-    await r.selectFactory(2);
+    await r.selectScope({project:id,target:{factory:2}});
     r.editSettingsLocally(false);
   }, id);
   const setting = (target, field, value) => ({ scope: 'settings', action: {
@@ -541,7 +541,7 @@ async function checkQualityHint(page, button, hint, guard) {
   await hint.filter({ hasText: /已有引用.*传说/ }).waitFor();
   assert.deepEqual(await latest(), { expected, target: { factory: 2 } });
   assert.equal(await limit.inputValue(), '');
-  await page.evaluate(() => window.probe.runtime.selectUniverse(9));
+  await page.evaluate(() => window.probe.runtime.selectScope({project:window.probe.runtime.selectedProjectId,target:{universe:9}}));
   await hint.filter({ hasText: /已有引用.*传说/ }).waitFor();
   assert.deepEqual(await latest(), { expected, target: { universe: 9 } });
   assert.equal(await limit.inputValue(), 'rare');
@@ -593,7 +593,7 @@ async function checkInspectionSettings(browser, url, errors) {
   await seed(page, 1);
   await page.addInitScript(() => {
     const document = window.__layoutDocument, project = document.projects[0];
-    project.universes = [{ id: 9, name: '星港', targets: [], target_expressions: [], mechanics: [], external_inputs: [] }];
+    project.scopes.push({ id: {universe: 9}, name: '星港', targets: [], target_expressions: [], mechanics: [], external_inputs: [] });
     const probe = window.probe = { writes: [], revision: 0 };
     let history = window.__layoutEdits.history;
     const ipc = window.__TAURI_INTERNALS__, base = ipc.invoke;
@@ -616,7 +616,7 @@ async function checkInspectionSettings(browser, url, errors) {
       if (next.hold) await new Promise(resolve => { probe.release = resolve; });
       if (next.reject) throw typeof next.reject === 'string' ? Error(next.reject) : next.reject;
       for (const [scope, settings] of Object.entries(next.inspections)) {
-        ({ project, factory: project.factories[0], universe: project.universes[0] })[scope].inspection_settings = settings;
+        ({ project, factory: project.scopes[0], universe: project.scopes[1] })[scope].inspection_settings = settings;
       }
       const label = '设置分析参数';
       history = window.__layoutEdits.projectHistory(project.id, label, args.message.action.action === 'undo' ? label : null);
@@ -656,7 +656,7 @@ async function checkInspectionSettings(browser, url, errors) {
     ++p.revision;
     await p.runtime.refresh();
     await p.runtime.selectProject(1);
-    await p.runtime.selectUniverse(9);
+    await p.runtime.selectScope({project:p.runtime.selectedProjectId,target:{universe:9}});
     p.runtime.editSettingsLocally(false);
   }, { catalog, unavailable });
   const groups = panel.getByRole('group', { name: '显示分组' });
@@ -750,7 +750,7 @@ async function checkInspectionSettings(browser, url, errors) {
   assert.ok(await checkbox.isChecked());
   await edit();
   await editor.fill('unsaved');
-  await page.evaluate(() => window.probe.runtime.selectFactory(2));
+  await page.evaluate(() => window.probe.runtime.selectScope({project:window.probe.runtime.selectedProjectId,target:{factory:2}}));
   await open();
   assert.equal(await editor.count(), 0, 'do not transfer a draft from a different target');
   await send({ factory: 2 }, flag, set('false'), { inspections: { factory: { [flag]: 'false' } } }, toggle);

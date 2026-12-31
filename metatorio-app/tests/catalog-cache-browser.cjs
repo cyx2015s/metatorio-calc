@@ -91,7 +91,7 @@ async function checkColdInstall(browser, url) {
     for (const [id, context_id] of [[3,'slow'],[5,'missing'],[7,'live'],[9,'removed'],[11,'race'],[13,'rejected']]) {
       const p = structuredClone(projects[0]);
       Object.assign(p, {id, context_id, name:context_id});
-      p.factories[0].id = id + 1;
+      p.scopes[0].id = {factory:id + 1};
       projects.push(p);
     }
     const game = window.cold = {installed:{live:70}, loads:{}, bases:[], guards:[], solves:Promise.withResolvers()};
@@ -157,7 +157,7 @@ async function checkColdInstall(browser, url) {
     const observed = {marker:r.catalogIndex?.names.marker, reads:cold.loads.test,
       bases:cold.bases.slice(), preview:r.previewRequest(scope).context_generation};
     await r.setFactoryName('同一目录',scope);
-    return {...observed,edit:cold.guards.at(-1).context_generation,name:r.selectedFactory.name};
+    return {...observed,edit:cold.guards.at(-1).context_generation,name:r.selectedScope.name};
   });
   assert.deepEqual(first, {marker:'test-12-2',reads:2,bases:[null,0],preview:12,edit:12,name:'同一目录'},
     'obtain the new generation with one incremental sync and never certify the first index under it');
@@ -186,7 +186,7 @@ async function checkColdInstall(browser, url) {
     const scope = {project:5,target:{factory:6}};
     const preview = r.previewRequest(scope).context_generation;
     await r.setFactoryName('仍可编辑',scope);
-    const name = r.selectedFactory.name;
+    const name = r.selectedScope.name;
     const guard = cold.guards.at(-1).context_generation;
     const start = cold.bases.length;
     await r.selectProject(9);
@@ -319,7 +319,7 @@ async function checkModuleContext(page) {
     call.command === 'dispatch' && call.args.message.action?.action?.mechanic)
     .args.message.action.action.mechanic.action.module['set-beacon-module-count'].count), 0);
   assert.equal(await page.evaluate(() =>
-    window.__equipment.runtime.selectedFactory.mechanics[0].mechanic.modules.beacons[0].modules[0][1]), 0);
+    window.__equipment.runtime.selectedScope.mechanics[0].mechanic.modules.beacons[0].modules[0][1]), 0);
   assert.equal(await page.evaluate(async () => {
     window.__layoutDocument.projects[0].context_id = 'not-installed';
     await window.__equipment.runtime.refresh();
@@ -387,7 +387,7 @@ async function checkPinnedContext(page) {
   assert.deepEqual(latest, ['C', 'test', true, 0, 1], 'unrelated active context changes keep pinned editors live');
   await page.waitForFunction(() => !window.__equipment.runtime.busy);
   assert.deepEqual(await page.evaluate(() =>
-    window.__equipment.runtime.selectedFactory.mechanics[0].mechanic.modules.modules[0]),
+    window.__equipment.runtime.selectedScope.mechanics[0].mechanic.modules.modules[0]),
     {id:'speed-module-3', quality:'normal'});
 }
 

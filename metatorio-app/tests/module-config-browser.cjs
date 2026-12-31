@@ -523,7 +523,7 @@ async function variants(browser, url) {
   // Keep the final slot addressable without constructing a control per slot.
   await page.keyboard.press('Escape');
   await reload('maximum');
-  await page.evaluate(() => window.game.runtime.selectFactory(2));
+  await page.evaluate(() => window.game.runtime.selectScope({project:1,target:{factory:2}}));
   await open(3);
   await label.filter({hasText:'0/131070'}).waitFor();
   assert.ok(await button('填满剩余槽').isDisabled());

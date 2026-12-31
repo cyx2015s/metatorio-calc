@@ -106,10 +106,9 @@ fn configured(multiplier: f64, product: f64, cleanup: bool) -> Runtime {
         ..Default::default()
     };
     let mut p = ProjectDocument {
+        scopes: vec![f.into(), u.into()],
         id: P,
         context_id: Some("py".into()),
-        factories: vec![f],
-        universes: vec![u],
         ..Default::default()
     };
     p.settings.all_accessible = true;

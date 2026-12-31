@@ -748,7 +748,11 @@ fn vanilla_gear_assembler_consumes_the_committed_module_and_beacon_effects() {
     }
     drop(source);
     let mut document = initial_document();
-    let row = document.projects[0].factories[0].mechanics[0]
+    let row = document.projects[0]
+        .factories_mut()
+        .next()
+        .unwrap()
+        .mechanics[0]
         .mechanic
         .components_mut();
     *row.machine.unwrap() = normal("assembling-machine-2");

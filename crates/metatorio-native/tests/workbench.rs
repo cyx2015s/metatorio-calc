@@ -382,7 +382,7 @@ fn replacing_a_workspace_at_the_same_revision_rebuilds_filtered_indices() {
 #[test]
 fn a_10k_list_handles_composition_and_scroll_without_materializing_all_rows() {
     let mut doc = scenario::document(10_000);
-    let row = &mut doc.projects[0].factories[0].mechanics[9_999].mechanic;
+    let row = &mut doc.projects[0].factories_mut().next().unwrap().mechanics[9_999].mechanic;
     row.components_mut().recipe.expect("recipe role").id = "铜线".into();
     let r = Runtime::from_document(doc).unwrap();
     let mut ui = Frame::new(&r);
@@ -419,11 +419,11 @@ fn loaded() -> Runtime {
 fn repaired_siblings_are_editable_without_retargeting_same_ids_in_another_scope() {
     let mut document = scenario::demo();
     let project = &mut document.projects[0];
-    let rows = &mut project.factories[0].mechanics;
+    let rows = &mut project.factories_mut().next().unwrap().mechanics;
     let iron = rows[1].id;
     rows[2].id = iron;
     rows[2].enabled = false;
-    project.universes[0].mechanics[1].id = iron;
+    project.universes_mut().next().unwrap().mechanics[1].id = iron;
     let mut runtime = Runtime::from_document(document).unwrap();
     let asset = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
     runtime
@@ -923,8 +923,8 @@ fn mounted_workspaces_do_not_share_readings_even_with_the_same_ids_and_versions(
         .unwrap();
 
     let mut next = scenario::demo();
-    next.projects[0].factories[0].targets[0].amount *= 2.;
-    next.projects[0].universes[0].targets[0].amount *= 2.;
+    next.projects[0].factories_mut().next().unwrap().targets[0].amount *= 2.;
+    next.projects[0].universes_mut().next().unwrap().targets[0].amount *= 2.;
     runtime
         .replace_workspace(RuntimeState::new(next).unwrap())
         .unwrap();

@@ -42,15 +42,16 @@ fn fixture() -> (MetatorioMcp, AnalysisRequest) {
 fn fixture_with(kinds: usize, slots: usize) -> (MetatorioMcp, AnalysisRequest) {
     let state = AppState::default();
     let item = json!({"Item":{"id":"sample","quality":"normal"}});
-    let mut doc: AppDocument = serde_json::from_value(json!({
-        "projects":[{"id":1,"context_id":"quoted","settings":{"all_accessible":true},
-            "factories":[{"id":2,"settings":{"planet":"nauvis"},"strict_source":true,
+    let mut doc = AppDocument::from_projects(
+        serde_json::from_value(json!([{
+            "id":1,"context_id":"quoted","settings":{"all_accessible":true},
+            "scopes":[{"factory":{"id":2,"settings":{"planet":"nauvis"},"strict_source":true,
                 "targets":[{"id":3,"flow":item,"amount":2.}],
                 "external_inputs":[{"id":4,"flow":item,"penalty":7.}]
-            }]
-        }]
-    }))
-    .unwrap();
+            }}]
+        }]))
+        .unwrap(),
+    );
     doc.projects[0].planning.enumerate_modules = (0..kinds)
         .map(|i| metatorio_core::IdWithQuality::new(format!("speed{i}"), "normal"))
         .collect();

@@ -15,7 +15,6 @@
   import { rememberMechanicScroll } from '$lib/mechanics/view-scroll';
 
   let {
-    project,
     entries,
     visibleMechanics,
     filterActive,
@@ -201,7 +200,6 @@
     {#snippet children(pin)}
       <MechanicCard
         {entry}
-        {project}
         {actions}
         {onTraceFlow}
         {onRevealInNetwork}

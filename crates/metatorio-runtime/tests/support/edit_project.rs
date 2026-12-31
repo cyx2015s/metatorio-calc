@@ -38,10 +38,9 @@ pub fn project(
         });
     }
     ProjectDocument {
+        scopes: vec![factory.into(), universe.into()],
         id: P,
         context_id: Some(context.into()),
-        factories: vec![factory],
-        universes: vec![universe],
         ..Default::default()
     }
 }

@@ -28,6 +28,7 @@ use metatorio_solver::LpSolver;
 
 fn cluster_doc(project: &str, factory: FactoryDocument) -> AppDocument {
     AppDocument::from_projects(vec![ProjectDocument {
+        scopes: vec![factory.into()],
         id: ProjectId(1),
         name: project.into(),
         context_id: Some("real".into()),
@@ -43,7 +44,6 @@ fn cluster_doc(project: &str, factory: FactoryDocument) -> AppDocument {
             enumerate_modules: vec![IdWithQuality::new("productivity-module-3", "normal")],
             ..Default::default()
         },
-        factories: vec![factory],
         ..Default::default()
     }])
 }
@@ -79,8 +79,8 @@ fn build_fulgora_doc(name: &str, amount: f64) -> AppDocument {
 
 fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
     let project_id = doc.projects[0].id;
-    let factory_id = doc.projects[0].factories[0].id;
-    let name = doc.projects[0].factories[0].name.clone();
+    let factory_id = doc.projects[0].factories().next().unwrap().id;
+    let name = doc.projects[0].factories().next().unwrap().name.clone();
 
     let mut rt = Runtime::from_document(doc).unwrap();
     rt.install_context("real".to_string(), store.clone())

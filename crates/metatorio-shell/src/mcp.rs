@@ -353,9 +353,9 @@ impl MetatorioMcp {
     /// 动手前先看到项目 / 工厂 / 目标 / 机制以及它们分配到的 id。
     #[tool(description = "逐层读取当前规划的共享文档快照。  \
         不给 `project` → 项目索引（含普通与宇宙工厂的合计行数）、共享历史 `history` 和 `history_cursor`。  \
-        给 `project` → 默认设置、规划偏好及 factories 和 universes 索引。每个 target 标明工厂类型与 ID。\
+        给 `project` → 默认设置、规划偏好及按项目顺序分页的 `scopes` 索引。每行的 `id` 包含工厂类型与编号。\
         mechanics（含停用行）、targets、target_expressions、external_inputs、budgets 都是数量。  \
-        再给 `target`（直接沿用索引中的地址）→ `scope` 工厂文档，含各表的行明细。  \
+        再给 `target`（直接传入索引行的 `id`）→ `scope` 工厂文档，含各表的行明细。  \
         项目级 inspection_catalog 是已装分析插件的设置目录，inspection_settings 保存显式设置，值为 JSON 文本。  \
         指定 target 时，effective 包含继承后的 settings、planning 和 inspection_settings，overrides 只记录本地字段。  \
         若有 context_error，目录不可用，effective 仅按工程合并，未验证隐式品质上限。  \
@@ -2562,16 +2562,13 @@ mod tests {
             flow: DualVar::Item(IdWithQuality::new("iron-plate", "normal")),
             amount: 60.0,
         });
-        let mut project = ProjectDocument {
+        let project = ProjectDocument {
             id: ProjectId(1),
             name: "p".to_string(),
+            scopes: vec![factory.into()],
             ..Default::default()
         };
-        project.factories.push(factory);
-        let document = AppDocument {
-            origin: Default::default(),
-            projects: vec![project.clone()],
-        };
+        let document = AppDocument::from_projects(vec![project]);
 
         let state = metatorio_runtime::RuntimeState::new(document).unwrap();
         let view = state.read_snapshot();
@@ -2580,20 +2577,18 @@ mod tests {
         let projects = document["projects"].as_array().unwrap();
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0]["id"], 1);
-        assert_eq!(projects[0]["factories"], 1);
+        assert_eq!(projects[0]["scopes"], 1);
         assert_eq!(projects[0]["targets"], 1);
-        assert!(projects[0].get("factories_document").is_none());
 
         let project =
-            planning::project_index(&view, project.id, page, &mut PageReport::default()).unwrap();
-        let factories = project["factories"].as_array().unwrap();
-        assert_eq!(factories.len(), 1);
-        assert_eq!(factories[0]["id"], 2);
-        assert_eq!(factories[0]["targets"], 1);
-        assert!(factories[0].get("mechanics").is_some());
-        // Only a scope request includes target details. Its address comes
-        // directly from the index, even when another type shares the ID.
-        let target = serde_json::from_value(factories[0]["target"].clone()).unwrap();
+            planning::project_index(&view, ProjectId(1), page, &mut PageReport::default()).unwrap();
+        let scopes = project["scopes"].as_array().unwrap();
+        assert_eq!(scopes.len(), 1);
+        let summary = &scopes[0];
+        assert_eq!(summary["id"], serde_json::json!({"factory":2}));
+        assert_eq!(summary["targets"], 1);
+        assert_eq!(summary["mechanics"], 0);
+        let target = serde_json::from_value(summary["id"].clone()).unwrap();
         let scope = view.scope(ProjectId(1), target).unwrap();
         let document = planning::scope_page(scope, page, &mut PageReport::default()).unwrap();
         assert_eq!(document["targets"][0]["amount"], 60.0);
@@ -2926,11 +2921,11 @@ mod tests {
     #[test]
     fn planning_state_is_level_by_level_and_paged() {
         let document: AppDocument = serde_json::from_value(serde_json::json!({
-            "schema_version": {"game":"factorio","requires":[]},
+            "schema_version": {"game":"factorio","requires":["ordered-scopes"]},
             "projects": [{
                 "id": 1,
                 "name": "p",
-                "factories": [{
+                "scopes": [{"factory": {
                     "id": 2,
                     "name": "f",
                     "targets": [
@@ -2942,7 +2937,7 @@ mod tests {
                         { "id": 6, "mechanic": { "type": "recipe" } },
                         { "id": 7, "mechanic": { "type": "mining" } },
                     ]
-                }]
+                }}]
             }]
         }))
         .unwrap();
@@ -2975,13 +2970,9 @@ mod tests {
         assert_eq!(value["level"], "project");
         assert_eq!(value["name"], "p");
         assert!(value.get("settings").is_some() && value.get("planning").is_some());
-        assert_eq!(value["factories"].as_array().unwrap().len(), 1);
-        assert!(
-            value["factories"][0]["mechanics"].is_number(),
-            "工厂索引里的 mechanics 是数量，项目层不该泄漏机制明细：{}",
-            value["factories"][0]
-        );
-        assert_eq!(value["factories"][0]["targets"], 2);
+        assert_eq!(value["scopes"].as_array().unwrap().len(), 1);
+        assert_eq!(value["scopes"][0]["mechanics"], 3);
+        assert_eq!(value["scopes"][0]["targets"], 2);
 
         // 工厂层：给细节，但重复集合按 page 截断且如实上报（3 条机制 → 2 条）。
         let mut report = PageReport::default();
@@ -2992,6 +2983,7 @@ mod tests {
             planning::scope_value(project, factory.into(), scope, page, &mut report).unwrap();
         assert_eq!(value["level"], "scope");
         let document = &value["scope"];
+        assert_eq!(document["id"], value["target"]);
         assert_eq!(document["mechanics"].as_array().unwrap().len(), 2);
         assert_eq!(document["targets"].as_array().unwrap().len(), 2);
         assert_eq!(report.totals["scope.mechanics"], 3);
@@ -3061,10 +3053,10 @@ mod tests {
             assert!(declares(&schema, key), "missing field {key}");
         }
         let projects = serde_json::from_value(json!([{
-            "id":1,"factories":[{"id":2}],
-            "universes":[{"id":3,"targets":[{"id":4,"amount":1.,
+            "id":1, "scopes":[{"factory":{"id":2}},
+            {"universe":{"id":3,"targets":[{"id":4,"amount":1.,
                 "flow":{"location":{"kind":"planet","name":"nauvis"},"flow":"Electricity"}
-            }]}]
+            }]}}]
         }]))
         .unwrap();
         let mut state = RuntimeState::new(AppDocument::from_projects(projects)).unwrap();
@@ -3214,10 +3206,12 @@ mod tests {
 
     #[test]
     fn universe_workspaces_are_discoverable_and_have_a_distinct_query_scope() {
-        let document: AppDocument = serde_json::from_value(
-            serde_json::json!({"projects":[{"id":1,"universes":[{"id":3,"name":"宇宙"}]}]}),
-        )
-        .unwrap();
+        let document = AppDocument::from_projects(vec![
+            serde_json::from_value(
+                serde_json::json!({"id":1,"scopes":[{"universe":{"id":3,"name":"宇宙"}}]}),
+            )
+            .unwrap(),
+        ]);
         let state = metatorio_runtime::RuntimeState::new(document).unwrap();
         let index = planning::project_index(
             &state.read_snapshot(),
@@ -3226,10 +3220,10 @@ mod tests {
             &mut PageReport::default(),
         )
         .unwrap();
-        assert_eq!(index["universes"][0]["id"], 3);
-        assert_eq!(index["universes"][0]["name"], "宇宙");
+        let universe = &index["scopes"][0];
+        assert_eq!(universe["name"], "宇宙");
         let params: PlanningStateParams = serde_json::from_value(
-            serde_json::json!({"project":1,"target":{"universe":3},"mechanic":9,"recompute":true}),
+            serde_json::json!({"project":1,"target":universe["id"],"mechanic":9,"recompute":true}),
         )
         .unwrap();
         assert_eq!(

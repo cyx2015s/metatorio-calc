@@ -146,11 +146,11 @@ function installLayoutEdits(host = globalThis) {
       const project = structuredClone(template);
       project.id = id;
       project.name = address['new-project'].name;
-      project.factories = [{...project.factories[0], id:id+1, mechanics:[], targets:[], external_inputs:[], target_expressions:[]}];
+      project.scopes = [{...project.scopes[0], id:{factory:id+1}, mechanics:[], targets:[], external_inputs:[], target_expressions:[]}];
       projects.push(project);
       created.projects = [id];
-      created.scopes = [{factory:id+1}];
-      return publish(project, true, project.factories);
+      created.scopes = project.scopes.map(table => table.id);
+      return publish(project, true, project.scopes);
     }
     if (scope === 'history' || !address?.action) return publish();
     const project = find(projects, address.project);
@@ -163,7 +163,7 @@ function installLayoutEdits(host = globalThis) {
       return publish(project, set(project, 'name', action['set-name'].name));
     }
     if (scope === 'settings' && target === null) {
-      const all = [...project.factories, ...(project.universes ?? [])];
+      const all = project.scopes;
       const value = action['set-value'];
       if (value && ['time_scale', 'mining_productivity'].includes(value.field)) {
         return publish(project, set(project.settings, value.field, value.value),
@@ -176,7 +176,8 @@ function installLayoutEdits(host = globalThis) {
       }
     }
     if (scope === 'edit') {
-      const owner = 'factory' in target ? find(project.factories, target.factory) : find(project.universes, target.universe);
+      const owner = findScope(project, target);
+      if (!owner) throw Error('Missing fixture scope ' + JSON.stringify(target));
       const input = action['external-input'];
       if (input || action.target) {
         const orderOnly = action.target?.reorder || input?.reorder || input?.['set-order'];
@@ -194,7 +195,11 @@ function installLayoutEdits(host = globalThis) {
     }
     return publish(project);
   }
+  function findScope(project, target) {
+    return project?.scopes.find(table => same(table.id, target));
+  }
   host.__layoutEdits = {
+    findScope,
     dispatch,
     // A scenario can also receive a publication from an independent editor.
     publishChange,

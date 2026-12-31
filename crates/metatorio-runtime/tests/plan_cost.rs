@@ -300,9 +300,9 @@ fn plan_cost() {
     // Keep serialization, cross-checks and diagnostic allocations outside
     // the measured runs. Drop the first answer separately to isolate the
     // net Rust memory retained by the first solve (template + edit caches).
-    let doc = &saved.projects[0].universes[0];
+    let doc = saved.projects[0].universes().next().unwrap();
     let before = original.document_for_save(project).unwrap();
-    let src = &before.projects[0].universes[0];
+    let src = before.projects[0].universes().next().unwrap();
     assert_eq!(src.targets, doc.targets);
     assert_eq!(src.target_expressions, doc.target_expressions);
     assert_eq!(src.budgets, doc.budgets);

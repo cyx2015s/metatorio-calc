@@ -1,5 +1,6 @@
 import { SETTINGS_CATALOG, type AnalysisScope, type InspectionControl, type InspectionSettings, type SettingKey } from "./bindings.ts";
 import type { ProductionTable, OrbitalTransportCosts, PlanningPreferences, ProjectDocument, ProjectSettings, SettingAction } from "./types";
+import { sameScope } from "./scope.ts";
 
 export const DEFAULT_ORBITAL_TRANSPORT_COSTS = {
   rocket_export_per_kg: 64 ** 3,
@@ -74,7 +75,5 @@ export function effectiveProject(project: ProjectDocument, overrides?: Overrides
 
 export function scopeDocument(project: ProjectDocument | null, target: AnalysisScope | null) {
   if (!project || !target) return null;
-  return (target.universe != null
-    ? project.universes?.find(u => u.id === target.universe)
-    : project.factories.find(f => f.id === target.factory)) ?? null;
+  return project.scopes.find(row => sameScope(row.id, target)) ?? null;
 }

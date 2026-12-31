@@ -418,7 +418,12 @@ fn decoded_imports_cannot_silently_drop_mixed_quality_preferences() {
             "schema_version":{"game":"factorio","requires":["scoped-settings"]}, "projects":[{"id":5,
             "factories":[{"id":6,"overrides":overrides}]}]
         })).unwrap();
-        d.projects[0].factories[0].settings.legacy_major_quality = "rare".into();
+        d.projects[0]
+            .factories_mut()
+            .next()
+            .unwrap()
+            .settings
+            .legacy_major_quality = "rare".into();
         for err in [
             RuntimeState::new(d.clone()).unwrap_err(),
             s.import_projects(d).unwrap_err(),
@@ -458,18 +463,14 @@ fn old_display_flags_and_migrated_preferences_do_not_enter_frozen_environments()
         assert_eq!(view.factory_frame().unwrap().environment, site);
         let exported = s.export_project(P).unwrap();
         assert_eq!(exported.settings.major_quality, "rare");
-        let f = exported.factories.iter().find(|f| f.id == key).unwrap();
+        let f = exported.factories().find(|f| f.id == key).unwrap();
         assert!(f.settings.debug);
         let legacy = serde_json::to_value(&f.settings).unwrap();
         assert_eq!(
             legacy,
             json!({"debug":true,"planet":"fulgora","surface":"storm"})
         );
-        let other = exported
-            .factories
-            .iter()
-            .find(|f| f.id == FactoryId(3))
-            .unwrap();
+        let other = exported.factories().find(|f| f.id == FactoryId(3)).unwrap();
         assert!(!other.settings.debug);
         assert_eq!(
             serde_json::to_value(&other.overrides).unwrap(),
@@ -574,7 +575,7 @@ fn a_session_extension_does_not_change_the_canonical_export() {
     for local in [false, true] {
         let mut d = session().read_snapshot().export_document();
         if local {
-            d.projects[0].factories[0].overrides =
+            d.projects[0].factories_mut().next().unwrap().overrides =
                 serde_json::from_value(json!([{"field":"major_quality","value":"rare"}])).unwrap();
         }
         let mut s = RuntimeState::new(d.clone()).unwrap();

@@ -26,7 +26,10 @@ fn document() -> AppDocument {
 
 fn check_invalid(row: LocalActivity, field: &str) {
     let mut invalid = document();
-    invalid.projects[0].factories[0]
+    invalid.projects[0]
+        .factories_mut()
+        .next()
+        .unwrap()
         .mechanics
         .push(MechanicEntry {
             id: MechanicId(3),

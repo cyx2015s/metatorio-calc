@@ -87,10 +87,9 @@ fn project() -> ProjectDocument {
         });
     }
     let mut p = ProjectDocument {
+        scopes: vec![f.into(), u.into()],
         id: P,
         context_id: Some("press".into()),
-        factories: vec![f],
-        universes: vec![u],
         ..Default::default()
     };
     p.settings.all_accessible = true;
@@ -147,10 +146,11 @@ fn thermal(games: Games, blocked: bool) -> Runtime {
             "scale_fluid_usage":true,"minimum_input_temperature":120,"maximum_input_temperature":300}
     });
     let mut p = project();
-    p.factories[0].targets.truncate(1);
-    p.factories[0].targets[0].amount = 1.;
-    p.universes[0].targets.truncate(1);
-    p.universes[0].targets[0].amount = 1.;
+    let (local, universe) = crate::planner::paired(&mut p);
+    local.targets.truncate(1);
+    local.targets[0].amount = 1.;
+    universe.targets.truncate(1);
+    universe.targets[0].amount = 1.;
     p.planning.enumerate_modules = vec!["boost".into()];
     p.planning.preserve_existing_mechanics = true;
     // A disabled default should not suppress the contributed grade.
@@ -167,11 +167,15 @@ fn thermal(games: Games, blocked: bool) -> Runtime {
         if i == 1 {
             press.module_config.modules.push("boost".into());
         }
-        p.factories[0].mechanics.push(MechanicEntry {
-            id: MechanicId(10 + i as u64),
-            enabled: false,
-            mechanic: LocalActivity::recipe(press),
-        });
+        p.factories_mut()
+            .next()
+            .unwrap()
+            .mechanics
+            .push(MechanicEntry {
+                id: MechanicId(10 + i as u64),
+                enabled: false,
+                mechanic: LocalActivity::recipe(press),
+            });
     }
     setup(games, p, PrototypeStore::load(&data).unwrap())
 }

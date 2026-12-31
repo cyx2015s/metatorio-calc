@@ -62,7 +62,7 @@ fn a_tight_budget_prices_all_aliases_but_never_duplicates_the_primal() {
         let p = &mut d.projects[0];
         p.planning.enumerate_modules = vec!["a".into(), "b".into()];
         p.planning.preserve_existing_mechanics = true;
-        let f = &mut p.factories[0];
+        let f = p.factories_mut().next().unwrap();
         f.strict_source = false;
         f.external_inputs.clear();
         let mut reversed = saved(74, true, "stamp", 0);
@@ -193,8 +193,9 @@ fn deep_mining_and_orbital_gaps_do_not_renumber_manual_recipes() {
         p.planning.preserve_existing_mechanics = true;
         let mut manual = saved(31, true, "stamp", 0);
         manual.mechanic.components_mut().modules.unwrap().modules = vec!["b".into(), "a".into()];
-        p.factories[0].external_inputs.clear();
-        p.factories[0].mechanics = vec![
+        let local = p.factories_mut().next().unwrap();
+        local.external_inputs.clear();
+        local.mechanics = vec![
             mine(21, true, 1),
             mine(22, true, 2),
             mine(23, false, 2),
@@ -204,7 +205,8 @@ fn deep_mining_and_orbital_gaps_do_not_renumber_manual_recipes() {
         .into();
         with_cap_and_universe(&mut d, 10.);
         let p = &mut d.projects[0];
-        p.universes[0].mechanics = p.factories[0]
+        let (f, u) = crate::planner::paired(p);
+        u.mechanics = f
             .mechanics
             .iter()
             .map(|r| UniverseMechanicEntry {

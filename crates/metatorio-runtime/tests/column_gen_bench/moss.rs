@@ -43,7 +43,7 @@ fn project(store: &PrototypeStore, recipe: &str, second_module: bool) -> AppDocu
             unlocked: r.name == recipe,
         });
     }
-    let f = &mut p.factories[0];
+    let f = p.factories_mut().next().unwrap();
     let mut sources = vec![
         DualVar::Electricity,
         DualVar::Fluid {
@@ -165,7 +165,7 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
     column_generation_session(|| {
         let store = moss_store();
         let mut doc = project(&store, "grow", false);
-        let f = &mut doc.projects[0].factories[0];
+        let f = doc.projects[0].factories_mut().next().unwrap();
         f.targets[0].amount = 0.32;
         // mk01 uses 0.10333 MW for 0.32 moss/s. Even the best fill of any
         // higher tier uses at least 1.0333 MW for that same output.
@@ -272,8 +272,8 @@ fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
         let mut doc = make_nauvis_project("sample", "normal", "normal", 1., vec![]);
         let p = &mut doc.projects[0];
         p.planning.enumerate_modules.clear();
-        p.factories[0].external_inputs.clear();
-        p.universes = vec![UniverseDocument {
+        p.factories_mut().next().unwrap().external_inputs.clear();
+        let sibling = UniverseDocument {
             id: UniverseId(3),
             strict_source: true,
             targets: vec![LocatedTarget {
@@ -285,7 +285,8 @@ fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
                 amount: 1.,
             }],
             ..Default::default()
-        }];
+        };
+        p.scopes.push(sibling.into());
         for count in [1, 2] {
             doc.projects[0].planning.alternative_count = Some(count);
             for mode in [PlanMode::Physical, PlanMode::Optimized] {
@@ -369,19 +370,23 @@ fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
             if disabled {
                 let p = &mut d.projects[0];
                 p.planning.preserve_existing_mechanics = true;
-                p.factories[0].mechanics.push(MechanicEntry {
-                    id: MechanicId(99),
-                    enabled: false,
-                    mechanic: LocalActivity::recipe(metatorio_core::RecipeMechanic {
-                        recipe: "kmauts-1".into(),
-                        machine: HOST.into(),
-                        fuel: None,
-                        module_config: ModuleConfig {
-                            modules: vec![IdWithQuality::from("kmauts-mk04"); 200],
-                            beacons: vec![],
-                        },
-                    }),
-                });
+                p.factories_mut()
+                    .next()
+                    .unwrap()
+                    .mechanics
+                    .push(MechanicEntry {
+                        id: MechanicId(99),
+                        enabled: false,
+                        mechanic: LocalActivity::recipe(metatorio_core::RecipeMechanic {
+                            recipe: "kmauts-1".into(),
+                            machine: HOST.into(),
+                            fuel: None,
+                            module_config: ModuleConfig {
+                                modules: vec![IdWithQuality::from("kmauts-mk04"); 200],
+                                beacons: vec![],
+                            },
+                        }),
+                    });
             }
             let mut runtime = Runtime::from_document(d).unwrap();
             runtime
@@ -496,7 +501,7 @@ fn kmauts_demand(store: &PrototypeStore, rate: f64) -> AppDocument {
             unlocked: r.name == "kmauts-1",
         });
     }
-    p.factories[0].external_inputs = [
+    p.factories_mut().next().unwrap().external_inputs = [
         DualVar::Electricity,
         DualVar::Item("kmauts-cub".into()),
         DualVar::Item("caged-ulric".into()),

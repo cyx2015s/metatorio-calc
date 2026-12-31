@@ -7,8 +7,8 @@ fn fixture(target: AnalysisScope) -> Runtime {
     let p = &mut raw["projects"][0];
     p["settings"]["quality_limit"] = json!("normal");
     let rows = match target {
-        Factory(_) => &mut p["factories"][0]["mechanics"],
-        Universe(_) => &mut p["universes"][0]["mechanics"],
+        Factory(_) => &mut p["scopes"][0]["factory"]["mechanics"],
+        Universe(_) => &mut p["scopes"][1]["universe"]["mechanics"],
     };
     let wrap = |row: Value| match target {
         Factory(_) => row,
@@ -106,7 +106,7 @@ fn exact_machine_check_is_read_only_and_disabling_is_one_guarded_transaction() {
         match target {
             Factory(_) => {
                 for i in [0, 2] {
-                    p.factories[0].mechanics[i].enabled = false;
+                    p.factories_mut().next().unwrap().mechanics[i].enabled = false;
                 }
                 assert!(receipt.commands.iter().any(|c| matches!(
                     c,
@@ -118,7 +118,7 @@ fn exact_machine_check_is_read_only_and_disabling_is_one_guarded_transaction() {
             }
             Universe(_) => {
                 for i in [0, 2] {
-                    p.universes[0].mechanics[i].enabled = false;
+                    p.universes_mut().next().unwrap().mechanics[i].enabled = false;
                 }
                 assert!(receipt.commands.iter().any(|c| matches!(
                     c,

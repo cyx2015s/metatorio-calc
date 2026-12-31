@@ -401,8 +401,9 @@ fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
         .into();
         // 1 base + 0.5 hidden + 1 machine slot + 2 legal physical towers.
         // A same-channel row of five would be cheaper at 14 / 7.5 per part.
-        p.factories[0].targets[0].amount = 4.5;
-        p.universes[0].targets[0].amount = 4.5;
+        let (factory, universe) = crate::planner::paired(p);
+        factory.targets[0].amount = 4.5;
+        universe.targets[0].amount = 4.5;
     });
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let rows = candidates

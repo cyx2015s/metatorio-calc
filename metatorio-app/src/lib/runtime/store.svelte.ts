@@ -13,7 +13,7 @@ import { chooseLocation, initialLocations, planetChoices, type LocationChange } 
 import { isCargoKind } from "$lib/mechanics/presentation";
 import { InstalledProcesses, catalogPin } from "./process-index.svelte";
 import { MechanicCommands } from "./mechanic-commands";
-import { scopeMessage, scopeResource, isSelectedScope, type ScopeAddress } from "./scope";
+import { scopeMessage, scopeResource, isSelectedScope, sameScope, type ScopeAddress } from "./scope";
 import { IconCache } from "./icon-cache";
 import { CatalogNameIndex } from "./catalog-names.ts";
 import {
@@ -78,8 +78,6 @@ import type {
   ContextList,
   DispatchResult,
   ProductionTable,
-  FactoryId,
-  UniverseId,
   UniverseSolveResult,
   Location,
   HistoryStatus,
@@ -186,11 +184,11 @@ class RuntimeStore {
   private target = $state.raw<AnalysisScope | null>(null);
   get selectedProjectId() { return this.projectId; }
   get selectedTarget() { return this.target; }
-  readonly selectedFactoryId = $derived(this.target?.factory ?? null);
-  readonly selectedUniverseId = $derived(this.target?.universe ?? null);
   readonly selectedAddress = $derived<ScopeAddress | null>(
     this.projectId != null && this.target ? { project: this.projectId, target: this.target } : null
   );
+  private readonly selectedPlanKey = $derived(this.selectedAddress
+    ? scopeKey(this.selectedAddress.project, this.selectedAddress.target) : "");
   private editLocally = $state(false);
   // Only selection and editing mode change this identity. An async picker
   // keeps the address it opened with, even across an A → B → A round trip.
@@ -200,11 +198,12 @@ class RuntimeStore {
     selection: this.selectedTarget,
     target: this.editLocally ? this.selectedTarget : null,
   });
+  /** Project defaults never include the selected table's local overrides. */
+  readonly projectDefaults = $derived(this.document?.projects.find(p => p.id === this.selectedProjectId) ?? null);
   readonly selectedScope = $derived(scopeDocument(this.projectDefaults, this.selectedTarget));
   readonly selectedProject = $derived(this.projectDefaults &&
     effectiveProject(this.projectDefaults, this.selectedScope?.overrides));
   readonly settingsProject = $derived(this.settingsOwner.target ? this.selectedProject : this.projectDefaults);
-  private previousFactoryId: FactoryId | null = null;
   selectedMechanic = $state<MechanicId | null>(null);
   // Published by the host with the document, even on a same-revision save.
   private projectPaths = $state.raw<Map<ProjectId, string>>(new Map());
@@ -243,10 +242,6 @@ class RuntimeStore {
   private readonly localPlans = new SvelteMap<string, symbol>();
   private autoPlanProgressByScope = $state<Record<string, AutoPlanProgress>>({});
   private latestAutoPlanRuns = new Map<string, { id: number; finished: boolean }>();
-
-  private get selectedPlanKey() {
-    return this.selectedProjectId != null && this.selectedTarget ? scopeKey(this.selectedProjectId, this.selectedTarget) : "";
-  }
 
   get autoPlanProgress(): AutoPlanProgress | null {
     return this.autoPlanProgressByScope[this.selectedPlanKey] ?? null;
@@ -585,7 +580,7 @@ class RuntimeStore {
     // Partial replies keep the same fields, even when a row lifts an implicit
     // quality floor. Those floors and catalog generations were refreshed above.
     const beforeReads = update.kind === 'full' ? this.settingsReadKeys() : undefined;
-    const previousKey = this.selectedPlanKey;
+    const previousAddress = this.selectedAddress;
     this.document = shared;
     for (const key of this.requests.keys()) {
       if (!versions.has(key)) this.requests.delete(key);
@@ -593,9 +588,8 @@ class RuntimeStore {
     for (const key of this.solveCache.keys()) {
       if (before.get(key) !== versions.get(key)) this.solveCache.delete(key);
     }
-    const projectChanged = this.pruneSelection();
-    const selectionChanged = projectChanged || previousKey !== this.selectedPlanKey;
     if (beforeReads) {
+      this.pruneSelection();
       const afterReads = this.settingsReadKeys();
       if (beforeReads.domain !== afterReads.domain || beforeReads.editor !== afterReads.editor) {
         this.accessibilityGeneration++;
@@ -610,7 +604,7 @@ class RuntimeStore {
         this.refreshProductivity().catch(() => {});
       }
     }
-    if (selectionChanged) this.restoreSolveForSelection();
+    if (previousAddress !== this.selectedAddress) this.restoreSolveForSelection();
     this.updateCatalog(previousCatalog);
   }
 
@@ -1161,19 +1155,22 @@ class RuntimeStore {
    * nor external supply prices change any row's physical coefficients. */
   mechanicEnvironmentKey(scope: ScopeAddress, entry?: MechanicEntry): string {
     const {project: pid, target} = scope;
-    const project = this.document?.projects.find(p => p.id === pid);
-    const universe = target.universe != null;
-    const factory = scopeDocument(project ?? null, target);
+    // Cards and the preview index ask once per row. Reuse the active table
+    // and address, but keep off-screen reads pinned to their original owner.
+    const active = isSelectedScope(scope, this);
+    const project = active ? this.projectDefaults : this.document?.projects.find(p => p.id === pid) ?? null;
+    const factory = active ? this.selectedScope : scopeDocument(project, target);
     if (!project || !factory) return '';
-    const cargo = universe && (!entry || isCargoKind(entry.mechanic.type));
-    const key = scopeKey(pid, target) + (cargo ? ":cargo" : "");
+    const cargo = target.universe != null && (!entry || isCargoKind(entry.mechanic.type));
+    const owner = active ? this.selectedPlanKey : scopeKey(pid, target);
+    const key = cargo ? JSON.stringify([pid, target, "cargo"]) : owner;
     let settings = this.flowSettings.get(project);
     if (!settings) {
       settings = new Map();
       this.flowSettings.set(project, settings);
     }
     // A legacy save can inherit a higher ceiling from equipment in a sibling.
-    const grade = this.implicitQuality?.get(scopeKey(pid,target));
+    const grade = this.implicitQuality?.get(owner);
     const game = project.context_id ?? this.activeContextId;
     const stamp = JSON.stringify([this.workspace, this.flowRevision, this.contextGenerations.get(pid), game, grade]);
     const cached = settings.get(key);
@@ -1186,11 +1183,10 @@ class RuntimeStore {
       cargo ? actual.settings.orbital_transport_costs : null]);
     // Scalar edits replace the project shell. Reuse an equal string once
     // per scope so a long milestone list isn't compared for every row.
-    const slot = pid + ':' + key;
-    const old = this.lastEnvironments.get(slot);
+    const old = this.lastEnvironments.get(key);
     const value = old === next ? old : next;
     if (old === undefined && this.lastEnvironments.size >= 64) this.lastEnvironments.clear();
-    this.lastEnvironments.set(slot, value);
+    this.lastEnvironments.set(key, value);
     settings.set(key, {stamp, value});
     return value;
   }
@@ -1367,15 +1363,7 @@ class RuntimeStore {
   }
 
   selectScope({project, target}: ScopeAddress): void {
-    if (project === this.projectId && scopeDocument(this.projectDefaults, target))
-      this.navigate(project, target);
-  }
-
-  async selectUniverse(universe: UniverseId | null): Promise<void> {
-    if (universe != null) {
-      if (scopeDocument(this.projectDefaults, {universe}))
-        this.navigate(this.projectId, {universe});
-    } else if (this.selectedUniverseId != null) await this.selectFactory(this.previousFactoryId);
+    if (project === this.projectId) this.navigate(project, target);
   }
 
   async removeScope(scope: ScopeAddress, expected?: EditGuard): Promise<void> {
@@ -1399,12 +1387,6 @@ class RuntimeStore {
 
   async selectProject(project: ProjectId | null): Promise<void> {
     this.navigate(project);
-  }
-
-  async selectFactory(factory: FactoryId | null): Promise<void> {
-    const factories = this.projectDefaults?.factories;
-    const next = factories?.find(row => row.id === factory) ?? factories?.[0];
-    if (next) this.navigate(this.projectId, {factory:next.id});
   }
 
   private navigate(project: ProjectId | null, target?: AnalysisScope, restore = true) {
@@ -1620,7 +1602,7 @@ class RuntimeStore {
   private locations = $derived.by(() => {
     void this.workspace;
     void this.selectedProjectId;
-    void this.selectedUniverseId;
+    void this.selectedTarget;
     void this.detailGeneration;
     return initialLocations(this.planets);
   });
@@ -1634,9 +1616,10 @@ class RuntimeStore {
       this.selectUniverseLocation({ filter: null });
     }
   }
-  productionTable({project, target}: ScopeAddress) {
-    const defaults = this.document?.projects.find(p => p.id === project);
-    return scopeDocument(defaults ?? null, target);
+  productionTable(scope: ScopeAddress) {
+    if (isSelectedScope(scope, this)) return this.selectedScope;
+    const defaults = this.document?.projects.find(p => p.id === scope.project);
+    return scopeDocument(defaults ?? null, scope.target);
   }
   /** Scope captured once; subsequent tab changes cannot redirect an edit. */
   mechanicCommands(scope: ScopeAddress = this.requireScope(), expected?: EditGuard): MechanicCommands {
@@ -1653,7 +1636,7 @@ class RuntimeStore {
         const result = await this.send(message, expected);
         if (sites?.filter && sites === this.locations && this.isCurrentStep(base, result)) {
           const id = result.created.mechanics[0];
-          const row = this.selectedUniverse?.mechanics.find(entry => entry.id === id);
+          const row = this.selectedScope?.mechanics.find(entry => entry.id === id);
           if (row) this.ensureUniverseLocationVisible(row.location);
         }
         return result;
@@ -1790,26 +1773,12 @@ class RuntimeStore {
 
   // ── 派生访问 ────────────────────────────────────────────────────
 
-  /** The editable project defaults never contain a factory's local values. */
-  get projectDefaults() {
-    return (
-      this.document?.projects.find((project) => project.id === this.selectedProjectId) ?? null
-    );
-  }
-
   projectFor(owner: ScopeAddress) {
+    if (isSelectedScope(owner, this)) return this.selectedProject;
     const defaults = this.document?.projects.find(p => p.id === owner.project);
     if (!defaults) return null;
     const scope = scopeDocument(defaults, owner.target);
     return effectiveProject(defaults, scope?.overrides);
-  }
-
-  get selectedFactory() {
-    return this.selectedTarget?.factory != null ? this.selectedScope : null;
-  }
-
-  get selectedUniverse() {
-    return this.selectedTarget?.universe != null ? this.selectedScope : null;
   }
 
   /** 绑定原型查询及其异步回执。相同 ID 重新加载后也不能复用旧设备参数。 */
@@ -1827,23 +1796,13 @@ class RuntimeStore {
   // including A → B → A, must invalidate every open picker.
   private pruneSelection(requested = this.projectId, focus?: AnalysisScope): boolean {
     const projects = this.document?.projects ?? [];
-    const project = projects.find(p => p.id === requested) ?? projects[0];
+    const project = projects.find(p => p.id === requested) ?? projects[0] ?? null;
     const projectId = project?.id ?? null;
     const changed = projectId !== this.projectId;
     const old = changed ? null : this.target;
-    const factories = project?.factories ?? [];
-    if (changed || !factories.some(f => f.id === this.previousFactoryId)) this.previousFactoryId = null;
-
-    let target = focus && requested === projectId && scopeDocument(project, focus) ? focus : old;
-    if (!target || !scopeDocument(project, target)) {
-      const factory = this.previousFactoryId ?? factories[0]?.id;
-      const universe = project?.universes?.[0]?.id;
-      target = factory != null ? {factory} : universe != null ? {universe} : null;
-    }
-    if (!changed && target?.factory === old?.factory && target?.universe === old?.universe)
-      return false;
-    if (target?.universe == null) this.previousFactoryId = null;
-    else if (old?.factory != null) this.previousFactoryId = old.factory;
+    const target = scopeDocument(project, requested === projectId ? focus ?? null : null)?.id
+      ?? scopeDocument(project, old)?.id ?? project?.scopes[0]?.id ?? null;
+    if (!changed && sameScope(target, old)) return false;
 
     this.selectedMechanic = null;
     this.projectId = projectId;

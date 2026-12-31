@@ -187,7 +187,7 @@ impl RuntimeState {
             if migrate {
                 p.migrate_major_quality();
             }
-            let warning = siblings.check(p, Some(&mut ids));
+            let warning = siblings.check(p, &mut ids, None);
             bindings.rebase(p);
             let mut notices = import::normalize_flows(p, document.origin);
             if let Some(warning) = warning {
@@ -1586,7 +1586,7 @@ mod tests {
         let owner = created.project_rows().next().unwrap();
         let project = owner.id();
         assert_eq!(result.created.projects, vec![project]);
-        assert_eq!(owner.factories().len(), 1);
+        assert_eq!(owner.factories().count(), 1);
         let (factory_id, factory) = owner.factories().next().unwrap();
         assert_eq!(result.created.scopes, [AnalysisScope::Factory(factory_id)]);
         assert!(factory.is_empty());
@@ -1774,18 +1774,20 @@ mod tests {
         let imported = AppDocument {
             origin: Default::default(),
             projects: vec![ProjectDocument {
-                id: ProjectId(100),
-                name: "imported".to_string(),
-                universes: vec![
+                scopes: vec![
                     crate::document::UniverseDocument {
                         id: crate::id::UniverseId(2),
                         ..Default::default()
-                    },
+                    }
+                    .into(),
                     crate::document::UniverseDocument {
                         id: crate::id::UniverseId(11),
                         ..Default::default()
-                    },
+                    }
+                    .into(),
                 ],
+                id: ProjectId(100),
+                name: "imported".to_string(),
                 ..ProjectDocument::default()
             }],
         };
@@ -2871,23 +2873,29 @@ mod tests {
             origin: Default::default(),
             projects: vec![
                 ProjectDocument {
+                    scopes: vec![
+                        FactoryDocument {
+                            id: FactoryId(200),
+                            name: "f1".to_string(),
+                            ..Default::default()
+                        }
+                        .into(),
+                    ],
                     id: ProjectId(100),
                     name: "p1".to_string(),
-                    factories: vec![FactoryDocument {
-                        id: FactoryId(200),
-                        name: "f1".to_string(),
-                        ..Default::default()
-                    }],
                     ..Default::default()
                 },
                 ProjectDocument {
+                    scopes: vec![
+                        FactoryDocument {
+                            id: FactoryId(200),
+                            name: "f2".to_string(),
+                            ..Default::default()
+                        }
+                        .into(),
+                    ],
                     id: ProjectId(101),
                     name: "p2".to_string(),
-                    factories: vec![FactoryDocument {
-                        id: FactoryId(200),
-                        name: "f2".to_string(),
-                        ..Default::default()
-                    }],
                     ..Default::default()
                 },
             ],

@@ -56,12 +56,12 @@ fn assert_order(rt: &Runtime, original: &ProjectDocument, moved: Option<Analysis
             assert_eq!(rows.mechanic_version(MechanicId(id)), Some(0));
             match target {
                 AnalysisScope::Factory(_) => assert_eq!(
-                    saved.factories[0].mechanics[i],
-                    original.factories[0].mechanics[j]
+                    saved.factories().next().unwrap().mechanics[i],
+                    original.factories().next().unwrap().mechanics[j]
                 ),
                 AnalysisScope::Universe(_) => assert_eq!(
-                    saved.universes[0].mechanics[i],
-                    original.universes[0].mechanics[j]
+                    saved.universes().next().unwrap().mechanics[i],
+                    original.universes().next().unwrap().mechanics[j]
                 ),
             }
         }

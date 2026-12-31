@@ -9,7 +9,6 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   await page.addInitScript(()=>{
    const doc=window.__layoutDocument,raw=window.__TAURI_INTERNALS__.invoke,edits=window.__layoutEdits;
    let next=100;
-   doc.projects[0].universes=[];
    doc.projects[0].settings.time_scale='seconds';
    window.__additions=[];
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
@@ -19,13 +18,13 @@ withBrowser({ port: 5224 }, async (browser, url) => {
      const created={};
      if(args.message.scope==='project' && a['add-universe']) {
       const id=next++;
-      const universe={id,name:a['add-universe'].name,mechanics:[],targets:[],external_inputs:[],target_expressions:[],strict_source:true,strict_sink:false};
-      project.universes.push(universe);
-      created.scopes=[{universe:id}];
+      const universe={id:{universe:id},name:a['add-universe'].name,mechanics:[],targets:[],external_inputs:[],target_expressions:[],strict_source:true,strict_sink:false};
+      project.scopes.push(universe);
+      created.scopes=[universe.id];
       edits.publishChange(project,[universe]);
      }
      else if(args.message.scope==='edit' && a['add-mechanic']?.mechanic?.kind==='item-fuel'){
-      const factory=project.factories.find(fa=>fa.id===target.factory);
+      const factory=edits.findScope(project,target);
       window.__additions.push(JSON.parse(JSON.stringify(args.message)));
       const id=next++, {kind,fields}=a['add-mechanic'].mechanic;
       const item=fields.find(f=>f.select?.role==='item').select.value;
@@ -47,7 +46,12 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   await page.getByLabel('网络显示大小').selectOption('1.5');
   await page.getByLabel('能量与污染').check();
   await page.getByLabel('搜索网络节点').fill('universe marker');
-  await page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.selectFactory(r.selectedProject.factories[0].id);});
+  const select = kind => page.evaluate(async kind => {
+    const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+    const {id:project, scopes} = runtime.selectedProject;
+    runtime.selectScope({project, target:scopes.find(({id}) => kind in id).id});
+  }, kind);
+  await select('factory');
   await waitFor(async()=>await page.getByRole('region',{name:'机制网络视图'}).getAttribute('data-network-ready')==='true');
   assert.equal(await page.getByLabel('网络显示大小').inputValue(),'1');
   assert.equal(await page.getByLabel('搜索网络节点').inputValue(),'');
@@ -62,7 +66,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   };
   const owner=await page.evaluate(async()=>{
     const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');
-    return {project:r.selectedProjectId,target:{factory:r.selectedFactoryId}};
+    return r.selectedAddress;
   });
   await chooseFuel();
   assert.deepEqual(await page.evaluate(() => window.__layoutCalls
@@ -76,19 +80,19 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   assert.deepEqual(await page.evaluate(()=>window.__additions),[]);
   assert.equal(await page.evaluate(async()=>{
     const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');
-    return r.selectedFactory.mechanics.length;
+    return r.selectedScope.mechanics.length;
   }),0,'canceling a template leaves no row on the network');
   await chooseFuel();
   await picker.locator('.q-chip[aria-label="稀有"]').click();
   await picker.getByRole('button',{name:'煤炭',exact:true}).click();
   await picker.waitFor({state:'detached'});
-  await waitFor(async()=>page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.selectedFactory.mechanics.length===1}));
+  await waitFor(async()=>page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.selectedScope.mechanics.length===1}));
   assert.deepEqual(await page.evaluate(()=>window.__additions),[{scope:'edit',action:{...owner,action:{
     'add-mechanic':{mechanic:{kind:'item-fuel',fields:[{select:{role:'item',value:{id:'coal',quality:'rare'}}}]}},
   }}}]);
   const canvas=page.locator('.network-canvas');
   await waitFor(async()=>canvas.evaluate(el=>el._cyreg?.cy.nodes('[kind="mechanic"]').length===1)).catch(async error=>{
-   console.log('STALE STATE',await page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return {project:r.selectedProjectId,factory:r.selectedFactoryId,universe:r.selectedUniverseId,mechanics:r.selectedFactory.mechanics.length,search:document.querySelector('[aria-controls^="network-search"]')?.outerHTML,toolbar:document.querySelector('.center .toolbar')?.textContent,graph:document.querySelector('.network-status')?.textContent,nodes:document.querySelector('.network-canvas')._cyreg.cy.nodes().map(n=>({id:n.id(),kind:n.data('kind')})),calls:window.__layoutCalls.slice(-15)}}));throw error;
+   console.log('STALE STATE',await page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return {scope:r.selectedAddress,mechanics:r.selectedScope.mechanics.length,search:document.querySelector('[aria-controls^="network-search"]')?.outerHTML,toolbar:document.querySelector('.center .toolbar')?.textContent,graph:document.querySelector('.network-status')?.textContent,nodes:document.querySelector('.network-canvas')._cyreg.cy.nodes().map(n=>({id:n.id(),kind:n.data('kind')})),calls:window.__layoutCalls.slice(-15)}}));throw error;
   });
   await page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.addTargetFlow({Item:{id:'iron-plate',quality:'normal'}},2);});
   await waitFor(async()=>await page.locator('.targets-panel .row-item').count()===1);
@@ -98,15 +102,15 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   await targetAmount.fill('5');await targetAmount.press('Tab');
   const externalCost=page.getByRole('region',{name:'外部输入',exact:true}).getByRole('spinbutton');
   await externalCost.fill('7');await externalCost.press('Tab');
-  await waitFor(async()=>page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.selectedFactory.targets[0].amount===5&&r.selectedFactory.external_inputs[0].penalty===7e-6}));
+  await waitFor(async()=>page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.selectedScope.targets[0].amount===5&&r.selectedScope.external_inputs[0].penalty===7e-6}));
   assert.equal(await page.locator('.targets-panel .row-item input').first().inputValue(),'5');
   assert.equal(await page.getByRole('region',{name:'外部输入',exact:true}).getByRole('spinbutton').inputValue(),'7');
-  await page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.selectUniverse(r.selectedProject.universes[0].id);});
+  await select('universe');
   await waitFor(async()=>await page.getByRole('region',{name:'机制网络视图'}).getAttribute('data-network-ready')==='true');
   assert.equal(await page.getByLabel('网络显示大小').inputValue(),'1.5');
   assert.equal(await page.getByLabel('搜索网络节点').inputValue(),'universe marker');
   assert.equal(await page.getByLabel('能量与污染').isChecked(),true);
-  await page.evaluate(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.selectFactory(r.selectedProject.factories[0].id);});
+  await select('factory');
   await waitFor(async()=>await page.getByRole('region',{name:'机制网络视图'}).getAttribute('data-network-ready')==='true');
   assert.equal(await page.getByLabel('网络显示大小').inputValue(),'0.75');
   assert.equal(await page.getByLabel('搜索网络节点').inputValue(),'ordinary marker');

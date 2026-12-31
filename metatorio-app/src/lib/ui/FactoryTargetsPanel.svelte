@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { scopeKey } from "$lib/runtime/solve-versions";
   import TargetAmount from './TargetAmount.svelte';
   import { rateUnit } from '$lib/target-rate';
   import { reorderIds } from '$lib/reorder';
@@ -28,7 +27,7 @@
     onSuggest?: (flow: DualVar, location?: Location) => void;
   } = $props();
   const scope = $derived(inputs.scope);
-  const key = $derived(scopeKey(scope.project, scope.target));
+  const key = $props.id();
   let expressionsOpen=$state(false), rows=$state<FlowTarget[]>([]);
   $effect(() => { rows=targets; });
   let exprRows=$state<TargetExpression[]>([]);
@@ -40,7 +39,7 @@
   const timeUnit=$derived(rateUnit(timeScale));
 
   function reader() {
-    const destination = {...scope};
+    const destination = scope;
     return () => runtime.productionTable(destination);
   }
   function editTerm(expression: number, term: TargetExpression['terms'][number], next?: DualVar,
@@ -154,7 +153,7 @@
           </label>
           <button class="icon-btn danger" title="移除表达式" onclick={()=>inputs.writeTarget({'target-expression':{remove:{expression:expression.id}}})}>×</button>
         </div>
-        <div use:dndzone={{items:expression.terms,type:`expression-terms-${expression.id}`,flipDurationMs:120}}
+        <div use:dndzone={{items:expression.terms,type:`expression-terms-${key}-${expression.id}`,flipDurationMs:120}}
           onconsider={e => { if (expressionDrag.consider(e.detail.info, expressions)) expression.terms = e.detail.items; }}
           onfinalize={e => expressionDrag.finalize(e.detail.info, expressions, expected => {
             expression.terms = e.detail.items;

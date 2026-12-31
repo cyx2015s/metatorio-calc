@@ -23,7 +23,7 @@ impl Workbench {
         // boiler, a disabled incompatible row and unrelated transport rows.
         let mut doc = scenario::demo();
         let project = &mut doc.projects[0];
-        let factory = &mut project.factories[0];
+        let factory = project.factories_mut().next().unwrap();
         for row in &mut factory.mechanics[1..=3] {
             incompatible(&mut row.mechanic);
         }
@@ -33,7 +33,9 @@ impl Workbench {
             other.id = MechanicId(100 + i);
             factory.mechanics.push(other);
         }
-        let LocatedMechanic::Local(local) = &mut project.universes[0].mechanics[1].mechanic else {
+        let LocatedMechanic::Local(local) =
+            &mut project.universes_mut().next().unwrap().mechanics[1].mechanic
+        else {
             unreachable!()
         };
         incompatible(&mut local.mechanic);
@@ -135,7 +137,12 @@ fn explicitly_selected_conflicts_disable_as_one_undoable_command() {
     assert_eq!(ui.session.pending(), 1);
     ui.settle();
     let mut disabled = Workbench::fixture(0);
-    for row in &mut disabled.projects[0].factories[0].mechanics[1..=2] {
+    for row in &mut disabled.projects[0]
+        .factories_mut()
+        .next()
+        .unwrap()
+        .mechanics[1..=2]
+    {
         row.enabled = false;
     }
     assert_eq!(ui.session.revision(), 1);
@@ -171,7 +178,12 @@ fn selected_ids_span_pages_without_disabling_every_conflict() {
     assert!(text(&ui.frame(vec![]), "已选 2 / 14 项").is_some());
     ui.tap("确认停用所选机制");
     ui.settle();
-    for row in &mut expected.projects[0].factories[0].mechanics {
+    for row in &mut expected.projects[0]
+        .factories_mut()
+        .next()
+        .unwrap()
+        .mechanics
+    {
         if matches!(row.id, MechanicId(11 | 111)) {
             row.enabled = false;
         }
@@ -196,7 +208,12 @@ fn a_late_factory_inspection_cannot_take_over_the_universe_review() {
     ui.tap("机制 #23");
     ui.tap("确认停用所选机制");
     ui.settle();
-    expected.projects[0].universes[0].mechanics[1].enabled = false;
+    expected.projects[0]
+        .universes_mut()
+        .next()
+        .unwrap()
+        .mechanics[1]
+        .enabled = false;
     ui.assert_disabled(&before, &[23], &expected);
 }
 

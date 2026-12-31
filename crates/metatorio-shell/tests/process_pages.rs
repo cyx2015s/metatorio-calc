@@ -25,8 +25,7 @@ fn project(racks: u16) -> metatorio_runtime::document::ProjectDocument {
             "provider": plating::ID, "revision": plating::REVISION,
             "facets": {"current": "4", "rack": (racks - 1).to_string()}
         }]},
-        "factories": [{"id": 2, "settings": {"planet": "nauvis"}}],
-        "universes": [{"id": 3}]
+        "scopes": [{"factory":{"id": 2, "settings": {"planet": "nauvis"}}}, {"universe":{"id": 3}}]
     }))
     .unwrap()
 }
@@ -86,21 +85,17 @@ async fn add_and_preview_rated(
     let (after, document) = frame(host).await?;
     assert_eq!(after.revision, result.revision);
     let project = &document.projects[0];
-    let (rows, other) = match target {
-        AnalysisScope::Factory(_) => (
-            &project.factories[0].mechanics,
-            &project.universes[0].mechanics,
-        ),
-        AnalysisScope::Universe(_) => (
-            &project.universes[0].mechanics,
-            &project.factories[0].mechanics,
-        ),
-    };
-    assert!(other.is_empty());
-    assert_eq!(rows.len(), 1);
-    assert_eq!(result.created.mechanics, [rows[0].id]);
-    assert_eq!(rows[0].location, location);
-    let row = &rows[0].mechanic;
+    assert_eq!(project.scopes.len(), 2);
+    let mut inserted = project
+        .scopes
+        .iter()
+        .flat_map(|table| table.mechanics.iter().map(move |row| (table.id, row)));
+    let (id, row) = inserted.next().unwrap();
+    assert_eq!(id, target);
+    assert!(inserted.next().is_none());
+    assert_eq!(result.created.mechanics, [row.id]);
+    assert_eq!(row.location, location);
+    let row = &row.mechanic;
     let focus = ProcessMechanic {
         process: row.process.clone().unwrap(),
         machine: row.machine.clone().unwrap(),
@@ -136,7 +131,12 @@ async fn the_game_contract_and_desktop_page_the_same_gross_returns() -> Result<(
     let (host, _, pin) = open(65).await;
     let state = host.state();
     let (guard, document) = frame(&host).await?;
-    let target = AnalysisScope::Universe(document.projects[0].universes[0].id);
+    let target = document.projects[0]
+        .scopes
+        .iter()
+        .find(|s| s.id.universe().is_some())
+        .unwrap()
+        .id;
     let file = metatorio_runtime::AppDocument::from_projects(vec![project(65)]);
     let saved = serde_json::to_string(&file).unwrap();
     let games = state.games()?;
@@ -265,7 +265,12 @@ async fn saved_rack_and_paged_offer_address_the_same_installed_point() -> Result
     let offer = offers.entries.into_iter().next().unwrap();
     assert_eq!(offer.ordinal, 3 * 65 + 64);
     assert_eq!(offer.suggestion.role, "producer");
-    let target = AnalysisScope::Factory(project.factories[0].id);
+    let target = project
+        .scopes
+        .iter()
+        .find(|s| s.id.factory().is_some())
+        .unwrap()
+        .id;
     let focus = add_and_preview_rated(&host, guard, target, offer.suggestion.preset).await?;
     let reopened = app::process_page(
         state,

@@ -10,12 +10,12 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5298) }, async (browser, 
   await seed(page, 3);
   await page.addInitScript(() => {
     const p = window.__layoutDocument.projects[0];
-    p.factories[0].name = '起点';
-    p.factories.push({ ...structuredClone(p.factories[0]), id: 4, name: '物流用品与电路板生产基地' });
-    p.factories.push({ ...structuredClone(p.factories[0]), id: 3, name: '齿轮' });
+    p.scopes[0].name = '起点';
+    p.scopes.push({ ...structuredClone(p.scopes[0]), id: {factory: 4}, name: '物流用品与电路板生产基地' });
+    p.scopes.push({ ...structuredClone(p.scopes[0]), id: {factory: 3}, name: '齿轮' });
     // Same numeric id, distinct operation destinations.
-    p.universes = [{ id: 3, name: '轨道', mechanics: [], targets: [], external_inputs: [],
-      target_expressions: [], strict_source: true, strict_sink: false }];
+    p.scopes.push({ id: {universe: 3}, name: '轨道', mechanics: [], targets: [], external_inputs: [],
+      target_expressions: [], strict_source: true, strict_sink: false });
     p.settings.milestones = [{ node: { Item: 'iron-plate' }, unlocked: true }];
     const api = window.__TAURI_INTERNALS__, raw = api.invoke;
     api.invoke = async (command, args) => {

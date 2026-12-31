@@ -147,14 +147,13 @@ fn build_runtime(store: PrototypeStore, factory: FactoryDocument, remote: bool) 
     };
     let mut rt = Runtime::from_document(AppDocument {
         projects: vec![ProjectDocument {
+            scopes: vec![factory.into(), universe.into()],
             id: P,
             context_id: Some("test".into()),
             settings: ProjectSettings {
                 all_accessible: true,
                 ..Default::default()
             },
-            factories: vec![factory],
-            universes: vec![universe],
             ..Default::default()
         }],
         ..Default::default()

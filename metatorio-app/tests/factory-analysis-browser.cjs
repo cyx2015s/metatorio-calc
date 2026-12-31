@@ -69,7 +69,7 @@ withBrowser({
     window.budgetGuards=[];
     const doc = window.__layoutDocument;
     const project = doc.projects[0];
-    const factory = project.factories[0];
+    const factory = project.scopes[0];
     if (data.real) {
       factory.external_inputs=[{id:111,flow:{Entity:{id:"iron-ore",quality:"normal"}},penalty:1}];
     }
@@ -88,10 +88,10 @@ withBrowser({
         window.moveSibling = insert => {
           // Undo restores another factory before the selected owner, redo
           // removes it again. The selected solve generation is unchanged.
-          if (insert) project.factories.unshift({ ...structuredClone(factory), id:9, name:'另一个工厂',
+          if (insert) project.scopes.unshift({ ...structuredClone(factory), id:{factory:9}, name:'另一个工厂',
             mechanics:[], targets:[], external_inputs:[], target_expressions:[],
             budgets:[{metric:'cost',min:null,max:90,penalty:null}] });
-          else project.factories.shift();
+          else project.scopes.shift();
           callbacks.get(args.handler)({payload:++revision});
         };
         window.externalFactoryEdit = () => {
@@ -109,7 +109,7 @@ withBrowser({
         return committed();
       }
       if (cmd === 'dispatch' && args.message.action.action?.['set-budgets']) {
-        if (args.message.scope !== 'edit' || args.message.action.target.factory !== factory.id)
+        if (args.message.scope !== 'edit' || args.message.action.target.factory !== factory.id.factory)
           throw Error('budget edit targeted a different owner');
         const request = structuredClone(args.message.action.action['set-budgets']);
         window.budgetWrites.push(request);
@@ -354,7 +354,7 @@ withBrowser({
         window.moveSibling(insert);
         await runtime.refresh();
         await new Promise(requestAnimationFrame);
-        return [runtime.selectedFactory.id, runtime.selectedProject.factories.length];
+        return [runtime.selectedTarget.factory, runtime.selectedProject.scopes.length];
       }, insert);
       assert.deepEqual(selected,[2,insert ? 2 : 1]);
       assert.equal(await dialog.getByLabel('上限',{exact:true}).last().inputValue(),'750');
@@ -377,10 +377,10 @@ withBrowser({
     assert.deepEqual(q.y,{linear:metric});
     assert.deepEqual(q.budgets.at(-1).metric,q.y);
     assert.equal(q.budgets.at(-1).max,750);
-    assert.ok(await page.evaluate(() => !window.__layoutDocument.projects[0].factories[0].budgets.some(b=>b.metric.linear)));
+    assert.ok(await page.evaluate(() => !window.__layoutDocument.projects[0].scopes[0].budgets.some(b=>b.metric.linear)));
     await button('仅保存预算并重算').click();
     await dialog.waitFor({state:'detached'});
-    assert.deepEqual(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].budgets.at(-1)),q.budgets.at(-1));
+    assert.deepEqual(await page.evaluate(() => window.__layoutDocument.projects[0].scopes[0].budgets.at(-1)),q.budgets.at(-1));
     assert.deepEqual(await page.evaluate(() => window.budgetWrites[0].expected),
       [{metric:'power',min:null,max:2,penalty:null}], 'send the unedited starting snapshot');
     assert.deepEqual(await page.evaluate(() => window.budgetGuards[0]),guard,'do not refresh a live draft guard');
@@ -400,7 +400,7 @@ withBrowser({
     await page.waitForFunction(() => !!window.resumeBudgetSave);
     assert.ok(await max.isDisabled());
     await page.evaluate(() => {
-      const factory=window.__layoutDocument.projects[0].factories[0];
+      const factory=window.__layoutDocument.projects[0].scopes[0];
       factory.name='并发编辑';
       factory.budgets=[{metric:'external-cost',min:null,max:12,penalty:null}];
       window.externalFactoryEdit();
@@ -431,7 +431,7 @@ withBrowser({
     assert.equal(await max.inputValue(),'8');
     await save.click();
     await dialog.waitFor({state:'detached'});
-    assert.equal(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].budgets[0].max),8);
+    assert.equal(await page.evaluate(() => window.__layoutDocument.projects[0].scopes[0].budgets[0].max),8);
     assert.equal(await page.evaluate(() => window.budgetWrites.at(-1).expected[0].max),9);
 
     // The draft can already be stale when the server starts a new analysis.
@@ -451,7 +451,7 @@ withBrowser({
     assert.equal(await max.inputValue(),'7');
     assert.equal(await save.count(),0);
     assert.equal(await dialog.locator('.plot').count(),0);
-    assert.equal(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].budgets[0].max),7);
+    assert.equal(await page.evaluate(() => window.__layoutDocument.projects[0].scopes[0].budgets[0].max),7);
 
     // Only the weight changes. A cached ID alone must not make the old
     // report reusable, retain the old option, or mark the new draft dirty.
@@ -477,7 +477,7 @@ withBrowser({
     const legacy = {metric:{supply:{location:null,flow:'HeatSupply'}},min:null,max:4,penalty:null};
     const grade = {HeatAt:{temperature:500}};
     await page.evaluate(({legacy,grade}) => {
-      window.__layoutDocument.projects[0].factories[0].external_inputs = [
+      window.__layoutDocument.projects[0].scopes[0].external_inputs = [
         {id:111,flow:'Heat',penalty:0},{id:112,flow:grade,penalty:0},
       ];
       window.externalBudgetEdit([legacy]);

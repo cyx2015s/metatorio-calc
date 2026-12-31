@@ -110,9 +110,9 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
         ..Default::default()
     };
     let mut project = ProjectDocument {
+        scopes: vec![factory.into()],
         id: ProjectId(1),
         context_id: Some(case.into()),
-        factories: vec![factory],
         ..Default::default()
     };
     project.settings.ignore_productivity = true;

@@ -19,7 +19,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5225)}, async (browser, ur
   const page = await browser.newPage({viewport:{width:1500,height:910}});
   const errors = [], writes = [];
   page.on('pageerror', error => errors.push(String(error)));
-  await seed(page, project.factories[0].mechanics.length);
+  await seed(page, project.scopes[0].mechanics.length);
   await page.exposeFunction('holdPlanningEdit', request => new Promise(resolve => {
     writes.push({request:JSON.parse(request), resolve});
   }));

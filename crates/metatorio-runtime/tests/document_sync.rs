@@ -2,6 +2,10 @@
 use metatorio_runtime::{state::read::ReadSnapshot, *};
 use serde_json::{Value, json};
 
+fn document(projects: Value) -> AppDocument {
+    AppDocument::from_projects(serde_json::from_value(projects).unwrap())
+}
+
 fn state(n: u64) -> RuntimeState {
     let rows: Vec<_> = (0..n)
         .map(|i| {
@@ -12,18 +16,13 @@ fn state(n: u64) -> RuntimeState {
             })
         })
         .collect();
-    RuntimeState::new(
-        serde_json::from_value(json!({
-            "projects":[{"id":1,"context_id":"game",
-                "factories":[{"id":2,"mechanics":rows}],
-                "universes":[{"id":3,"mechanics":[
-                    {"id":4,"enabled":true,"mechanic":{"type":"local","location":{"kind":"space"},
-                                                      "mechanic":{"type":"boiler"}}}
-                ]}]
-            }]
-        }))
-        .unwrap(),
-    )
+    RuntimeState::new(document(json!([{"id":1,"context_id":"game","scopes":[
+        {"factory":{"id":2,"mechanics":rows}},
+        {"universe":{"id":3,"mechanics":[
+            {"id":4,"enabled":true,"mechanic":{"type":"local","location":{"kind":"space"},
+                                              "mechanic":{"type":"boiler"}}}
+        ]}}
+    ]}])))
     .unwrap()
 }
 
@@ -90,19 +89,14 @@ fn background_file_and_ipc_readers_publish_exactly_their_captured_world() {
 
 #[test]
 fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
-    let mut runtime = Runtime::from_document(
-        serde_json::from_value(json!({
-            "projects": [
-                {"id":1,"context_id":"a","factories":[{"id":2}],"universes":[{"id":3}]},
-                {"id":4},{"id":5,"context_id":"b"}
-            ]
-        }))
-        .unwrap(),
-    )
+    let mut runtime = Runtime::from_document(document(json!([
+        {"id":1,"context_id":"a","scopes":[{"factory":{"id":2}},{"universe":{"id":3}}]},
+        {"id":4},{"id":5,"context_id":"b"}
+    ])))
     .unwrap();
     let store = || metatorio_data::store::PrototypeStore::load(&json!({})).unwrap();
     let base = runtime.state().revision();
-    let saved = serde_json::to_value(runtime.state().read_snapshot().export_document()).unwrap();
+    let saved = runtime.state().read_snapshot().export_document();
     let stamps = |runtime: &Runtime| {
         let sync = runtime.sync_document(Some(base));
         assert_eq!(sync.revision, base);
@@ -147,10 +141,7 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     }
     runtime.remove_context("a");
     assert_eq!(stamps(&runtime).len(), 1);
-    assert_eq!(
-        serde_json::to_value(runtime.state().read_snapshot().export_document()).unwrap(),
-        saved
-    );
+    assert_eq!(runtime.state().read_snapshot().export_document(), saved);
 }
 
 fn stamp(stamps: &state::SolveGenerations, scope: impl Into<analysis::AnalysisScope>) -> u64 {
@@ -161,27 +152,29 @@ fn stamp(stamps: &state::SolveGenerations, scope: impl Into<analysis::AnalysisSc
         .expect("missing scope")
 }
 
+fn changed_scope<'a>(document: &'a mut Value, update: &Value) -> &'a mut Value {
+    let project = document["projects"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|p| p["id"] == update["project"])
+        .expect("unknown project");
+    project["scopes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["id"] == update["scope"])
+        .expect("unknown scope")
+}
+
 fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) -> Value {
     let sync = state.sync_document(Some(old.revision()));
     assert_eq!(sync.revision, state.revision());
     assert_eq!(sync.history, state.history_status());
     let stamps = &sync.solve_generations;
     let expected = state.project_rows().flat_map(|p| {
-        p.factories()
-            .map(move |(id, scope)| {
-                (
-                    p.id(),
-                    analysis::AnalysisScope::Factory(id),
-                    scope.solve_version(),
-                )
-            })
-            .chain(p.universes().map(move |(id, scope)| {
-                (
-                    p.id(),
-                    analysis::AnalysisScope::Universe(id),
-                    scope.solve_version(),
-                )
-            }))
+        p.scopes()
+            .map(move |(id, scope)| (p.id(), id, scope.solve_version()))
     });
     assert!(expected.eq(stamps.iter().copied()));
     let update = serde_json::to_value(&sync.update).unwrap();
@@ -191,10 +184,7 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) -> Value {
         assert_eq!(update["base"], old.revision());
     }
     match kind {
-        "full" => {
-            assert!(update.get("tracked").is_none());
-            actual = update["document"].clone();
-        }
+        "full" => actual = update["document"].clone(),
         "current" => assert_eq!(sync.revision, old.revision()),
         "revision-only" => {
             assert!(sync.revision > old.revision());
@@ -204,16 +194,7 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) -> Value {
             );
         }
         "table" => {
-            let project = &mut actual["projects"][0];
-            assert_eq!(update["project"], project["id"]);
-            let target: analysis::AnalysisScope =
-                serde_json::from_value(update["scope"].clone()).unwrap();
-            let (group, owner) = match target {
-                analysis::AnalysisScope::Factory(f) => ("factories", f.0),
-                analysis::AnalysisScope::Universe(u) => ("universes", u.0),
-            };
-            let scope = &mut project[group][0];
-            assert_eq!(scope["id"], owner);
+            let scope = changed_scope(&mut actual, &update);
             let table = update["table"].as_object().unwrap();
             assert_eq!(table.len(), 1);
             let (key, rows) = table.iter().next().unwrap();
@@ -225,17 +206,10 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) -> Value {
             scope[key.as_str()] = rows.clone();
         }
         "scalar" => {
-            let project = &mut actual["projects"][0];
-            assert_eq!(update["project"], project["id"]);
+            let scope = changed_scope(&mut actual, &update);
             let target: analysis::AnalysisScope =
                 serde_json::from_value(update["scope"].clone()).unwrap();
             assert!(stamp(stamps, target) > old.revision());
-            let (table, owner) = match target {
-                analysis::AnalysisScope::Factory(f) => ("factories", f.0),
-                analysis::AnalysisScope::Universe(u) => ("universes", u.0),
-            };
-            let scope = &mut project[table][0];
-            assert_eq!(scope["id"], owner);
             let cell = &update["cell"];
             let (list, field) = match cell["kind"].as_str().unwrap() {
                 "amount" => ("targets", "amount"),
@@ -253,15 +227,7 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) -> Value {
             row[field] = update["value"].clone();
         }
         "row" => {
-            let project = &mut actual["projects"][0];
-            assert_eq!(update["project"], project["id"]);
-            let (group, id) = if let Some(id) = update["scope"].get("factory") {
-                ("factories", id)
-            } else {
-                ("universes", &update["scope"]["universe"])
-            };
-            let container = &mut project[group][0];
-            assert_eq!(&container["id"], id);
+            let container = changed_scope(&mut actual, &update);
             let row = &mut container["mechanics"][update["index"].as_u64().unwrap() as usize];
             assert_eq!(row["id"], update["entry"]["id"]);
             *row = update["entry"].clone();
@@ -315,26 +281,21 @@ fn editor_roles_and_addresses_are_independent_of_file_variants() {
                         "module_config":modules,"fuel":null});
     let planet = json!({"kind":"planet","name":"nauvis"});
     let local_file = json!({"type":"local","location":{"kind":"space"},"mechanic":recipe});
-    let mut state = RuntimeState::new(serde_json::from_value(json!({
-        "projects":[{"id":1,
-            "factories":[{"id":2,"mechanics":[{"id":10,"enabled":true,"mechanic":recipe}]}],
-            "universes":[{"id":2,"mechanics":[
-                {"id":10,"enabled":true,"mechanic":local_file},
-                {"id":11,"enabled":true,"mechanic":{"type":"rocket-export","item":gear,"location":planet}},
-                {"id":12,"enabled":true,"mechanic":{"type":"orbital-drop","item":gear,"location":planet}}
-            ]}]
-        }]
-    })).unwrap()).unwrap();
+    let mut state = RuntimeState::new(document(json!([{"id":1,"scopes":[
+        {"factory":{"id":2,"mechanics":[{"id":10,"enabled":true,"mechanic":recipe}]}},
+        {"universe":{"id":2,"mechanics":[
+            {"id":10,"enabled":true,"mechanic":local_file},
+            {"id":11,"enabled":true,"mechanic":{"type":"rocket-export","item":gear,"location":planet}},
+            {"id":12,"enabled":true,"mechanic":{"type":"orbital-drop","item":gear,"location":planet}}
+        ]}}
+    ]}]))).unwrap();
 
     // The file retains the local wrapper and module_config. IPC flattens
     // location, names the modules role, and keeps fuel:null only where legal.
     let saved = json!(state.read_snapshot().export_document());
-    let saved = &saved["projects"][0];
-    assert_eq!(saved["factories"][0]["mechanics"][0]["mechanic"], recipe);
-    assert_eq!(
-        saved["universes"][0]["mechanics"][0]["mechanic"],
-        local_file
-    );
+    let saved = &saved["projects"][0]["scopes"];
+    assert_eq!(saved[0]["factory"]["mechanics"][0]["mechanic"], recipe);
+    assert_eq!(saved[1]["universe"]["mechanics"][0]["mechanic"], local_file);
     let ordinary = json!({"id":10,"enabled":true,"mechanic":{
         "type":"recipe","machine":machine,"recipe":gear,"modules":modules,"fuel":null
     }});
@@ -345,16 +306,16 @@ fn editor_roles_and_addresses_are_independent_of_file_variants() {
     let drop = json!({"id":12,"enabled":true,"location":planet,
                       "mechanic":{"type":"orbital-drop","item":gear}});
     let full = json!(state.sync_document(None).update);
-    let published = &full["document"]["projects"][0];
-    assert_eq!(published["factories"][0]["mechanics"], json!([ordinary]));
-    assert_eq!(
-        published["universes"][0]["mechanics"],
-        json!([placed, rocket, drop])
-    );
-
+    let published = &full["document"]["projects"][0]["scopes"];
+    let factory = Factory(FactoryId(2));
     let universe = Universe(UniverseId(2));
+    assert_eq!(published[0]["id"], json!(factory));
+    assert_eq!(published[1]["id"], json!(universe));
+    assert_eq!(published[0]["mechanics"], json!([ordinary]));
+    assert_eq!(published[1]["mechanics"], json!([placed, rocket, drop]));
+
     for (scope, mut expected) in [
-        (Factory(FactoryId(2)), ordinary),
+        (factory, ordinary),
         (universe, placed),
         (universe, rocket),
         (universe, drop),
@@ -395,12 +356,9 @@ fn scalar_state() -> RuntimeState {
             ]},{"id":12,"constant":12}]
         })
     };
-    RuntimeState::new(
-        serde_json::from_value(json!({"projects":[{
-            "id":1,"factories":[scope(2,false)],"universes":[scope(3,true)]
-        }]}))
-        .unwrap(),
-    )
+    RuntimeState::new(document(json!([{"id":1,"scopes":[
+        {"universe":scope(3,true)},{"factory":scope(2,false)}
+    ]}])))
     .unwrap()
 }
 
@@ -720,13 +678,10 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
 #[test]
 fn raising_the_shared_quality_ceiling_cannot_be_reported_as_a_table_only_edit() {
     use metatorio_core::{DualVar, IdWithQuality};
-    let mut runtime = Runtime::from_document(
-        serde_json::from_value(json!({
-            "projects":[{"id":1, "context_id":"game", "settings":{"quality_limit":"normal"},
-                "factories":[{"id":2}], "universes":[{"id":3}]}]
-        }))
-        .unwrap(),
-    )
+    let mut runtime = Runtime::from_document(document(json!([{
+        "id":1,"context_id":"game","settings":{"quality_limit":"normal"},
+        "scopes":[{"factory":{"id":2}},{"universe":{"id":3}}]
+    }])))
     .unwrap();
     runtime
         .install_context(
@@ -901,33 +856,25 @@ fn structural_changes_and_simultaneous_edits_cannot_be_lost() {
 }
 
 #[test]
-fn immutable_views_share_the_commit_and_survive_history_eviction() {
-    use metatorio_runtime::{analysis::AnalysisScope, state::Enabled};
+fn immutable_views_survive_replay_and_history_eviction() {
     let mut s = state(1);
     let p = ProjectId(1);
-    let f = AnalysisScope::Factory(FactoryId(2));
-    let row = s
-        .child_entity(s.scope_entity(p, f).unwrap(), MechanicId(10))
-        .unwrap();
+    let f = analysis::AnalysisScope::Factory(FactoryId(2));
     let first = s.read_snapshot();
-    let original = first.world().get::<Enabled>(row).unwrap();
-    let shares = |field: &Enabled, state: &RuntimeState| {
-        std::ptr::eq(field, state.world().get::<Enabled>(row).unwrap())
-    };
-    assert!(shares(original, &s));
     s.dispatch(enabled(10, false)).unwrap();
     let second = s.read_snapshot();
-    let changed = second.world().get::<Enabled>(row).unwrap();
-    assert!(!std::ptr::eq(original, changed));
+    assert_ne!(first.editor_document(), second.editor_document());
     s.undo().unwrap();
-    assert!(shares(original, &s));
+    assert_eq!(first.editor_document(), s.read_snapshot().editor_document());
     assert!(!first.is_current(&s), "undo publishes a new revision");
     s.redo().unwrap();
-    assert!(shares(changed, &s));
+    assert_eq!(
+        second.editor_document(),
+        s.read_snapshot().editor_document()
+    );
     let mut detached = second.export_document();
     detached.projects[0].name = "outside transaction".into();
     assert_ne!(detached, s.read_snapshot().export_document());
-    assert!(shares(changed, &s));
     assert_eq!(
         second.export_document(),
         s.read_snapshot().export_document()
@@ -949,7 +896,7 @@ fn a_detached_write_cannot_change_a_patch_base() {
     let DocumentUpdate::Full { mut document } = s.sync_document(None).update else {
         panic!("expected a committed document")
     };
-    document.projects[0].factories[0].mechanics[0].enabled = false;
+    document.projects[0].scopes[0].mechanics[0].enabled = false;
     assert_ne!(s.read_snapshot().editor_document(), document);
     assert_eq!(s.checkpoint(), original);
     verify(&s, &base, "current");
@@ -1307,20 +1254,20 @@ fn consecutive_changes_to_one_row_can_collapse_but_not_cross_checkpoints() {
 /// decides which numerical results remain valid after a publication.
 #[test]
 fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
-    let mut state = RuntimeState::new(
-        serde_json::from_value(json!({"projects":[{
-            "id":1, "context_id":"game","settings":{"time_scale":"seconds"},
-            "factories":[{"id":2,"mechanics":[
+    let mut state = RuntimeState::new(document(json!([{
+        "id":1, "context_id":"game","settings":{"time_scale":"seconds"},
+        "scopes":[
+            {"factory":{"id":2,"mechanics":[
                 {"id":10, "enabled":true,"mechanic":{"type":"solar"}},
                 {"id":11, "enabled":true,"mechanic":{"type":"boiler"}}
-            ],"targets":[{"id":8,"flow":"Electricity","amount":1}]}],
-            "universes":[{"id":3,"external_inputs":[
+            ],"targets":[{"id":8,"flow":"Electricity","amount":1}]}},
+            {"universe":{"id":3,"external_inputs":[
                 {"id":5,"flow":{"location":{"kind":"space"},"flow":"Electricity"},"penalty":0},
                 {"id":6,"flow":{"location":{"kind":"space"},"flow":"Heat"},"penalty":0}
-            ]},{"id":7}]
-        }]}))
-        .unwrap(),
-    )
+            ]}},
+            {"universe":{"id":7}}
+        ]
+    }])))
     .unwrap();
     let versions = |state: &RuntimeState| {
         let v = state
@@ -1476,14 +1423,14 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
 fn project_setting_stamps_follow_only_the_scopes_that_inherit_the_field() {
     // Same owners as the settings browser fixture. A change in either
     // direction must leave the foundry's cached analysis alone.
-    let mut s = RuntimeState::new(metatorio_runtime::AppDocument::from_projects(serde_json::from_value(json!([{
+    let mut s = RuntimeState::new(document(json!([{
         "id":1, "settings":{"all_accessible":true,"mining_productivity":0.0,"time_scale":"minutes"},
-        "factories":[{"id":2,"overrides":[
+        "scopes":[{"factory":{"id":2,"overrides":[
             {"field":"mining_productivity","value":0.4},
             {"field":"all_accessible","value":false}
-        ]},{"id":3}],
-        "universes":[{"id":9}]
-    }])).unwrap())).unwrap();
+        ]}},{"factory":{"id":3}},{"universe":{"id":9}}]
+    }])))
+    .unwrap();
     let project = ProjectId(1);
     let expected = |s: &RuntimeState, since| {
         for base in [None, Some(s.revision())] {

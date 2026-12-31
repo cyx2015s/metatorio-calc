@@ -274,8 +274,11 @@ fn a_bad_field_only_in_redo_cannot_publish_new_passes_even_after_catalog_validat
         .install_context("main".into(), catalog(loader.catalog_passes()))
         .unwrap();
     let mut invalid = doc();
-    invalid.projects[0].universes[0].inspection_settings =
-        serde_json::from_value(json!({"audit.limit@1":"0"})).unwrap();
+    invalid.projects[0]
+        .universes_mut()
+        .next()
+        .unwrap()
+        .inspection_settings = serde_json::from_value(json!({"audit.limit@1":"0"})).unwrap();
     runtime.import_projects(invalid).unwrap();
     runtime.undo().unwrap();
     let before = runtime.state().checkpoint();

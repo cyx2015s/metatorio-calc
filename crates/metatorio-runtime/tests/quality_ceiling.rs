@@ -159,10 +159,10 @@ fn world_quality_inputs_match_the_original_file_without_changing_it() {
                 p.planning.enumerate_beacons.push(template);
             }
             "major"=>p.settings.major_quality="rare".into(),
-            "other-factory"=>p.factories.push(serde_json::from_value(json!({"id":44,
-                "targets":[{"id":45,"amount":1.0,"flow":{"Item":q("part","rare")}}]})).unwrap()),
-            "located"=>p.universes.push(serde_json::from_value(json!({"id":77,
-                "external_inputs":[{"id":78,"flow":{"location":{"kind":"space"},"flow":{"Item":q("ore","rare")}},"penalty":1.0}]})).unwrap()),
+            "other-factory"=>p.scopes.push(metatorio_runtime::StoredScope::Factory(serde_json::from_value(json!({"id":44,
+                "targets":[{"id":45,"amount":1.0,"flow":{"Item":q("part","rare")}}]})).unwrap())),
+            "located"=>p.scopes.push(metatorio_runtime::StoredScope::Universe(serde_json::from_value(json!({"id":77,
+                "external_inputs":[{"id":78,"flow":{"location":{"kind":"space"},"flow":{"Item":q("ore","rare")}},"penalty":1.0}]})).unwrap())),
             _=>unreachable!()
         }
         let mut r = Runtime::from_document(doc.clone()).unwrap();
@@ -253,23 +253,21 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
             let p = &mut doc.projects[0];
             let old = json!({"type":"recipe","machine":q("assembler","rare"),"recipe":q("part","normal")});
             let scope = if universe {
-                p.universes.push(
-                    serde_json::from_value(json!({"id":44,"strict_source":true,
+                p.scopes.push(metatorio_runtime::StoredScope::Universe(serde_json::from_value(json!({"id":44,"strict_source":true,
                 "targets":[{"id":46,"flow":{"location":{"kind":"space"},"flow":{"Item":q("ore","normal")}},"amount":1.0}],
                 "external_inputs":[{"id":47,"flow":{"location":{"kind":"space"},"flow":{"Item":q("ore","normal")}},"penalty":0.5}],
                 "mechanics":[{"id":45,"enabled":false,"mechanic":{"type":"local",
                                     "location":{"kind":"space"},"mechanic":old}}]}))
-                    .unwrap(),
-                );
+                    .unwrap()));
                 AnalysisScope::Universe(UniverseId(44))
             } else {
-                p.factories.push(
+                p.scopes.push(metatorio_runtime::StoredScope::Factory(
                     serde_json::from_value(json!({"id":44,"strict_source":true,
                 "targets":[{"id":46,"flow":{"Item":q("ore","normal")},"amount":1.0}],
                 "external_inputs":[{"id":47,"flow":{"Item":q("ore","normal")},"penalty":0.5}],
                 "mechanics":[{"id":45,"enabled":false,"mechanic":old}]}))
                     .unwrap(),
-                );
+                ));
                 AnalysisScope::Factory(FactoryId(44))
             };
             let mut r = Runtime::from_document(doc.clone()).unwrap();
@@ -305,7 +303,10 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
             assert!(r.state().read_scope(P, scope).unwrap().is_empty());
             assert_eq!(stored_limit(&r), Some("rare"));
             let after = r.state().read_snapshot().export_document();
-            assert_eq!(after.projects[0].factories[0], doc.projects[0].factories[0]);
+            assert_eq!(
+                after.projects[0].factories().next().unwrap(),
+                doc.projects[0].factories().next().unwrap()
+            );
             r.undo().unwrap();
             assert_eq!(r.state().read_snapshot().export_document(), doc);
             r.redo().unwrap();
@@ -335,18 +336,18 @@ fn implicit_document(universe: bool, local: bool) -> AppDocument {
     );
     let p = &mut doc.projects[0];
     if universe {
-        p.universes.push(
+        p.scopes.push(metatorio_runtime::StoredScope::Universe(
             serde_json::from_value(json!({"id":5,"overrides":owner,
             "mechanics":[{"id":6,"enabled":false,"mechanic":{"type":"local",
                 "location":{"kind":"space"},"mechanic":row}}]}))
             .unwrap(),
-        );
+        ));
     } else {
-        p.factories.push(
+        p.scopes.push(metatorio_runtime::StoredScope::Factory(
             serde_json::from_value(json!({"id":5,"overrides":owner,
             "mechanics":[{"id":6,"enabled":false,"mechanic":row}]}))
             .unwrap(),
-        );
+        ));
     }
     doc
 }
@@ -466,7 +467,7 @@ fn remaining_requirement_keeps_shared_solutions_and_pending_plans_live() {
     let mut doc = implicit_document(true, false);
     let project = &mut doc.projects[0];
     project.context_id = None;
-    project.factories[0].targets.push(
+    project.factories_mut().next().unwrap().targets.push(
         serde_json::from_value(json!({"id":7,"flow":{"Item":q("part","rare")},"amount":1.0}))
             .unwrap(),
     );
@@ -638,7 +639,10 @@ fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
             );
             let saved = r.state().export_project(P).unwrap();
             assert_eq!(saved.settings, original.settings);
-            assert_eq!(saved.universes, original.universes);
+            assert_eq!(
+                saved.universes().collect::<Vec<_>>(),
+                original.universes().collect::<Vec<_>>()
+            );
             assert!(source.current(&r));
         }
         assert_eq!(r.state().read_snapshot().export_document(), before);
@@ -754,12 +758,17 @@ fn ceiling_read_pins_the_world_and_catalog_and_disambiguates_reused_ids() {
 // universe. Give the two rows the same file ID to exercise scope ownership.
 fn quality_pair(local: bool) -> Runtime {
     let mut doc = implicit_document(true, local);
-    doc.projects[0].factories[0].mechanics.push(
-        serde_json::from_value(json!({"id":6,"enabled":false,"mechanic":{
-            "type":"recipe","machine":q("assembler","normal"),"recipe":q("part","normal")
-        }}))
-        .unwrap(),
-    );
+    doc.projects[0]
+        .factories_mut()
+        .next()
+        .unwrap()
+        .mechanics
+        .push(
+            serde_json::from_value(json!({"id":6,"enabled":false,"mechanic":{
+                "type":"recipe","machine":q("assembler","normal"),"recipe":q("part","normal")
+            }}))
+            .unwrap(),
+        );
     Runtime::from_document(doc).unwrap()
 }
 
@@ -931,7 +940,7 @@ fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
 fn sparse_quality_sources_preserve_project_order_and_scope_kind() {
     let mut doc = implicit_document(true, true);
     let mut sample = doc.projects.remove(0);
-    sample.universes.last_mut().unwrap().id = UniverseId(F.0);
+    sample.universes_mut().next_back().unwrap().id = UniverseId(F.0);
     for (id, context) in [(8, "game"), (1, "offline"), (5, "flat"), (3, "game")] {
         let mut project = sample.clone();
         project.id = ProjectId(id);

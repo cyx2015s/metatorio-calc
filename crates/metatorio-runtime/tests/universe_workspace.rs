@@ -34,9 +34,9 @@ fn installed(store: PrototypeStore, mut universe: UniverseDocument) -> Runtime {
     universe.id = U;
     let mut runtime = Runtime::from_document(AppDocument {
         projects: vec![ProjectDocument {
+            scopes: vec![universe.into()],
             id: P,
             context_id: Some("test".into()),
-            universes: vec![universe],
             ..Default::default()
         }],
         ..Default::default()
@@ -141,7 +141,14 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
     let (_, cloned) = frame.project(p).unwrap().universes().nth(1).unwrap();
     assert_ne!(cloned.external_input_id(0).unwrap(), id);
     let mut imported = Runtime::new();
-    imported.import_projects(frame.export_document()).unwrap();
+    imported
+        .import_project_file(
+            metatorio_runtime::ProjectImport::parse(
+                &serde_json::to_string(&frame.export_document()).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
     let imported_frame = imported.state().read_snapshot();
     let (_, first) = imported_frame
         .project_rows()
@@ -151,8 +158,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         .next()
         .unwrap();
     let imported_id = first.external_input_id(0).unwrap();
-    let wire = serde_json::to_value(imported_frame.export_document()).unwrap();
-    assert!(wire["projects"][0]["universes"][0]["external_inputs"].is_array());
+    assert_eq!(first.external_input(0), cloned.external_input(0));
     send(
         &mut runtime,
         json!({"external-input":{"remove":{"input":id}}}),
@@ -280,7 +286,10 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
     let before = runtime.state().read_snapshot();
     assert_eq!(before.scope(p, scope).unwrap().len(), 1);
     let expected = before.export_document();
-    assert_eq!(expected.projects[0].factories[0], initial.factories[0]);
+    assert_eq!(
+        expected.projects[0].factories().next().unwrap(),
+        initial.factories().next().unwrap()
+    );
     let invalid:AppMessage=serde_json::from_value(json!({"scope":"edit","action":{"project":p,"target": scope,"action":{"mechanic":{"mechanic":m,"action":{"select":{"role":"item","value":{"id":"missing","quality":"normal"}}}}}}})).unwrap();
     assert!(runtime.dispatch(invalid).is_err());
     assert!(before.is_current(runtime.state()));

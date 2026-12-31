@@ -1,4 +1,7 @@
-use crate::settings::{SettingField as _, fields};
+use crate::{
+    analysis::AnalysisScope,
+    settings::{SettingField as _, fields},
+};
 use metatorio_core::{
     Accessible, DualVar, IdWithQuality, LocalActivity, LocatedDualVar, LocatedMechanic,
     ModuleConfig,
@@ -46,7 +49,7 @@ impl AppDocument {
         let legacy = self
             .projects
             .iter()
-            .flat_map(|p| &p.factories)
+            .flat_map(ProjectDocument::factories)
             .any(|f| !f.settings.legacy_major_quality.is_empty());
         if legacy
             && (!self.origin.is_legacy()
@@ -72,16 +75,46 @@ impl AppDocument {
 }
 
 impl ProjectDocument {
+    pub fn factories(&self) -> impl DoubleEndedIterator<Item = &FactoryDocument> {
+        self.scopes.iter().filter_map(|scope| match scope {
+            StoredScope::Factory(f) => Some(f),
+            StoredScope::Universe(_) => None,
+        })
+    }
+
+    pub fn factories_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut FactoryDocument> {
+        self.scopes.iter_mut().filter_map(|scope| match scope {
+            StoredScope::Factory(f) => Some(f),
+            StoredScope::Universe(_) => None,
+        })
+    }
+
+    pub fn universes(&self) -> impl DoubleEndedIterator<Item = &UniverseDocument> {
+        self.scopes.iter().filter_map(|scope| match scope {
+            StoredScope::Factory(_) => None,
+            StoredScope::Universe(u) => Some(u),
+        })
+    }
+
+    pub fn universes_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut UniverseDocument> {
+        self.scopes.iter_mut().filter_map(|scope| match scope {
+            StoredScope::Factory(_) => None,
+            StoredScope::Universe(u) => Some(u),
+        })
+    }
+
     pub(crate) fn migrate_major_quality(&mut self) {
-        if let Some(first) = self.factories.first()
-            && !first.settings.legacy_major_quality.is_empty()
+        let first = self.factories().next();
+        if let Some(factory) = first
+            && !factory.settings.legacy_major_quality.is_empty()
             && self.settings.major_quality == default_major_quality()
         {
-            self.settings
-                .major_quality
-                .clone_from(&first.settings.legacy_major_quality);
+            self.settings.major_quality = factory.settings.legacy_major_quality.clone();
         }
-        for f in &mut self.factories {
+        for scope in &mut self.scopes {
+            let StoredScope::Factory(f) = scope else {
+                continue;
+            };
             let quality = std::mem::take(&mut f.settings.legacy_major_quality);
             if !quality.is_empty()
                 && quality != self.settings.major_quality
@@ -96,18 +129,16 @@ impl ProjectDocument {
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ProjectContent<F, U> {
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProjectContent<T> {
     pub id: ProjectId,
     pub name: String,
     pub settings: ProjectSettings,
     pub planning: PlanningPreferences,
     /// 该项目使用的游戏上下文（缓存 id）。`None` = 使用应用当前激活的上下文。
     pub context_id: Option<String>,
-    pub factories: Vec<F>,
-    /// 宇宙工厂与普通工厂并列。每座工厂逐项继承项目默认值。
-    pub universes: Vec<U>,
+    /// Ordinary and multi-location tables share the user's ordering.
+    pub scopes: Vec<T>,
     /// Display-only extensions. Addresses are local to this file's project.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub row_annotations: Vec<SavedRowAnnotation>,
@@ -118,20 +149,66 @@ pub struct ProjectContent<F, U> {
     pub inspection_settings: crate::settings::InspectionSettings,
 }
 
-pub type ProjectDocument = ProjectContent<FactoryDocument, UniverseDocument>;
+pub type ProjectDocument = ProjectContent<StoredScope>;
 
-impl<F, U> Default for ProjectContent<F, U> {
+/// Only the persisted payloads differ. A scope's kind is part of its ID.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StoredScope {
+    Factory(FactoryDocument),
+    Universe(UniverseDocument),
+}
+
+impl From<FactoryDocument> for StoredScope {
+    fn from(factory: FactoryDocument) -> Self {
+        Self::Factory(factory)
+    }
+}
+
+impl From<UniverseDocument> for StoredScope {
+    fn from(universe: UniverseDocument) -> Self {
+        Self::Universe(universe)
+    }
+}
+
+impl StoredScope {
+    pub fn id(&self) -> AnalysisScope {
+        match self {
+            Self::Factory(f) => f.id.into(),
+            Self::Universe(u) => u.id.into(),
+        }
+    }
+
+    pub(crate) fn budgets(&self) -> &[crate::analysis::Budget] {
+        match self {
+            Self::Factory(f) => &f.budgets,
+            Self::Universe(u) => &u.budgets,
+        }
+    }
+
+    pub(crate) fn overrides(&self) -> &crate::LocalSettings {
+        match self {
+            Self::Factory(f) => &f.overrides,
+            Self::Universe(u) => &u.overrides,
+        }
+    }
+}
+
+fn default_project_name() -> String {
+    "Unnamed project".to_string()
+}
+
+impl<T> Default for ProjectContent<T> {
     fn default() -> Self {
         Self {
             id: ProjectId::default(),
-            name: "Unnamed project".to_string(),
+            name: default_project_name(),
             row_annotations: Vec::new(),
             settings: ProjectSettings::default(),
             planning: PlanningPreferences::default(),
             inspection_settings: Default::default(),
             context_id: None,
-            factories: Vec::new(),
-            universes: Vec::new(),
+            scopes: Vec::new(),
         }
     }
 }
@@ -545,13 +622,10 @@ impl ProjectDocument {
             rows.iter()
                 .any(|row| row.terms.iter().any(|t| t.active_flow().is_none()))
         }
-        self.factories
-            .iter()
-            .any(|f| contains_zero(&f.target_expressions))
-            || self
-                .universes
-                .iter()
-                .any(|u| contains_zero(&u.target_expressions))
+        self.scopes.iter().any(|scope| match scope {
+            StoredScope::Factory(f) => contains_zero(&f.target_expressions),
+            StoredScope::Universe(u) => contains_zero(&u.target_expressions),
+        })
     }
 }
 
@@ -837,11 +911,10 @@ mod tests {
         document.migrate_legacy_major_quality();
         assert_eq!(document.projects[0].settings.major_quality, "epic");
         let encoded = serde_json::to_value(&document).unwrap();
-        assert!(
-            encoded["projects"][0]["factories"][0]["settings"]
-                .get("major_quality")
-                .is_none()
-        );
+        let settings = encoded["projects"][0]["scopes"][0]["factory"]["settings"]
+            .as_object()
+            .unwrap();
+        assert!(!settings.contains_key("major_quality"));
     }
 
     #[test]
@@ -861,26 +934,32 @@ mod tests {
     }
 
     #[test]
-    fn document_roundtrip_keeps_ordered_mechanic_entries() {
-        let project = ProjectDocument {
+    fn document_roundtrip_keeps_the_order_and_kind_of_same_numbered_tables() {
+        let id = 9_007_199_254_740_993;
+        let factory = FactoryDocument {
+            id: FactoryId(id),
+            mechanics: vec![MechanicEntry::new(MechanicId(12), MechanicKind::Mining).unwrap()]
+                .into(),
+            ..FactoryDocument::default()
+        };
+        let universe = UniverseDocument {
+            id: UniverseId(id),
+            ..UniverseDocument::default()
+        };
+        let document = AppDocument::from_projects(vec![ProjectDocument {
             id: ProjectId(7),
+            scopes: vec![universe.into(), factory.into()],
             ..ProjectDocument::default()
-        };
-        let project = ProjectDocument {
-            factories: vec![FactoryDocument {
-                id: FactoryId(9),
-                mechanics: vec![MechanicEntry::new(MechanicId(12), MechanicKind::Mining).unwrap()]
-                    .into(),
-                ..FactoryDocument::default()
-            }],
-            ..project
-        };
-        let document = AppDocument {
-            projects: vec![project],
-            ..AppDocument::default()
-        };
-        let encoded = serde_json::to_string(&document).unwrap();
-        let decoded: AppDocument = serde_json::from_str(&encoded).unwrap();
+        }]);
+        let encoded = serde_json::to_value(&document).unwrap();
+        let project = &encoded["projects"][0];
+        assert_eq!(project["scopes"][0]["universe"]["id"], id);
+        assert_eq!(project["scopes"][1]["factory"]["id"], id);
+        assert!(project.get("factories").is_none() && project.get("universes").is_none());
+        let decoded = crate::ProjectImport::parse(&encoded.to_string())
+            .unwrap()
+            .into_document()
+            .unwrap();
         assert_eq!(decoded, document);
     }
 }

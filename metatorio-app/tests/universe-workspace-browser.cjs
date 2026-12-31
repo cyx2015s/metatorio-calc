@@ -42,13 +42,16 @@ async function checkEditing(browser,url) {
   }});
   await editSession(page,[{
     id:1,name:'宇宙外供',settings:{time_scale:'minutes',all_accessible:true},
-    factories:[{id:2,name:'本地',settings:{planet:'nauvis'},strict_source:true,
-      targets:[{id:1,flow:deposit,amount:2}],external_inputs:[{id:10,flow:'Heat',penalty:5}]}],
-    universes:[{id:7,name:'星港',strict_source:true,targets:[{id:1,flow:vulcanus,amount:2}],
-      target_expressions:[{id:301,constant:8,terms}]},{id:8,name:'生产线',mechanics:[
-      assembly(101,'nauvis',false),assembly(102,'fulgora',true),
-      {id:103,enabled:true,mechanic:{type:'rocket-export',location:planet('nauvis'),item:normal('iron-plate')}},
-    ]}],
+    scopes:[
+      {factory:{id:7,name:'本地',settings:{planet:'nauvis'},strict_source:true,
+        targets:[{id:1,flow:deposit,amount:2}],external_inputs:[{id:10,flow:'Heat',penalty:5}]}},
+      {universe:{id:7,name:'星港',strict_source:true,targets:[{id:1,flow:vulcanus,amount:2}],
+        target_expressions:[{id:301,constant:8,terms}]}},
+      {universe:{id:8,name:'生产线',mechanics:[
+        assembly(101,'nauvis',false),assembly(102,'fulgora',true),
+        {id:103,enabled:true,mechanic:{type:'rocket-export',location:planet('nauvis'),item:normal('iron-plate')}},
+      ]}},
+    ],
   }],{solve:true});
   await addPlanetLabels(page,[...planets,'fulgora']);
   await page.goto(url,{timeout:60000});
@@ -60,9 +63,9 @@ async function checkEditing(browser,url) {
   const snapshot=()=>page.evaluate(()=>{
     const editor=window.editor;
     return {
-      inputs:editor.document.projects[0].universes[0].external_inputs,
+      inputs:editor.document.projects[0].scopes.find(({id})=>id.universe===7).external_inputs,
       revision:editor.captureEdit(1).revision,diagnostic:editor.lastDiagnostic?.code??null,
-      localSolve:editor.analysisVersion({project:1,target:{factory:2}}).since,
+      localSolve:editor.analysisVersion({project:1,target:{factory:7}}).since,
       universeSolve:editor.analysisVersion({project:1,target:{universe:7}}).since,
       history:editor.history,
     };
@@ -92,8 +95,8 @@ async function checkEditing(browser,url) {
   const purchases=(amount,cost)=>checkPurchases(cost,[
     {resource:nauvis,amount,cost},{resource:vulcanus,amount:2,cost:0},
   ]);
-  const factories=()=>page.evaluate(()=>window.editor.document.projects[0].factories);
-  const ordinary=await factories();
+  const ordinaryTable=()=>page.evaluate(()=>window.editor.document.projects[0].scopes.find(({id})=>id.factory===7));
+  const ordinary=await ordinaryTable();
   await checkPurchases(0,[{resource:{location:null,flow:deposit},amount:2,cost:0}]);
   await harbor.click();
   const inputsPanel=page.getByRole('region',{name:'外部输入',exact:true});
@@ -231,8 +234,19 @@ async function checkEditing(browser,url) {
   }
   assert.equal((await snapshot()).universeSolve,beforeOrders.universeSolve,'whole-list moves preserve the solution');
   await checkMechanicMenus(page);
+  // Both tables are #7. Moving the inactive harbor past the local factory
+  // crosses namespaces without selecting it or changing either table's inputs.
+  const tabs = page.getByTitle(/^(当前|切换到)(宇宙)?工厂：/);
+  await harbor.click({button:'right'});
+  await page.getByRole('button',{name:'向前移动一位'}).click();
+  await page.waitForFunction(()=>!window.editor.busy && window.editor.selectedProject.scopes[0].id.universe===7);
+  assert.deepEqual(await tabs.allInnerTexts(), ['星港','本地','生产线']);
+  assert.deepEqual(await page.evaluate(()=>window.editor.selectedTarget), {universe:8});
   assert.deepEqual(await readInputs(),allInputs);
-  assert.deepEqual(await factories(),ordinary);
+  assert.deepEqual(await ordinaryTable(),ordinary);
+  await page.getByRole('button',{name:'撤销',exact:true}).click();
+  await page.waitForFunction(()=>!window.editor.busy && window.editor.selectedProject.scopes[0].id.factory===7);
+  assert.deepEqual(await tabs.allInnerTexts(), ['本地','星港','生产线']);
   assert.deepEqual(errors,[]);
   await page.close();
   console.log('Universe desktop edits passed: purchases, expressions, prices, ordering, locations and stale row menus after undo.');
@@ -327,21 +341,22 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await addPlanetLabels(page,['nauvis','fulgora']);
   await page.addInitScript(()=>{
    const doc=window.__layoutDocument,p=doc.projects[0],planet=name=>({kind:'planet',name}),q=id=>({id,quality:'normal'}),flow={Item:q('iron-plate')};
-   const local=(id,location)=>({id,enabled:true,location,mechanic:structuredClone(p.factories[0].mechanics[0].mechanic)});
-   p.universes=[{id:7,name:'宇宙工厂',external_inputs:[],strict_source:true,strict_sink:false,
+   const local=(id,location)=>({id,enabled:true,location,mechanic:structuredClone(p.scopes[0].mechanics[0].mechanic)});
+   const u={id:{universe:7},name:'宇宙工厂',external_inputs:[],strict_source:true,strict_sink:false,
     mechanics:[local(101,planet('nauvis')),local(102,planet('fulgora')),
      {id:103,enabled:true,location:planet('nauvis'),mechanic:{type:'rocket-export',item:q('iron-plate')}}],
     targets:[{id:201,location:planet('nauvis'),flow:{Fluid:{name:'water',temperature:[15,15]}},amount:1},
      {id:202,location:{kind:'space'},flow,amount:2}],
-    target_expressions:[]}];
-   const u=p.universes[0],raw=window.__TAURI_INTERNALS__.invoke;let next=500,revision=0,inputs=0;
+    target_expressions:[]};
+   p.scopes.push(u);
+   const raw=window.__TAURI_INTERNALS__.invoke;let next=500,revision=0,inputs=0;
    window.__universeWrites=[];window.__universeSolves=0;window.__locationIcons=[];window.__pngExports=[];
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
     if(command==='sync_document') {
      const snapshot=await raw(command,args);
      window.__universeRevision=()=>revision;
      snapshot.revision=revision;
-     snapshot.solve_generations.find(([id,t])=>id===p.id && t.universe===u.id)[2]=inputs;
+     snapshot.solve_generations.find(([id,t])=>id===p.id && t.universe===u.id.universe)[2]=inputs;
      return snapshot;
     }
     if(command==='cancel_analysis') return;
@@ -395,7 +410,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      return {id,flows,error:null,solar_balance:null};
     });
     if(command==='dispatch' && args.message.scope==='edit' && args.message.action.target.universe != null){
-     if(args.message.action.target.universe!==u.id || args.message.action.project!==1)throw Error('wrong universe');
+     if(args.message.action.target.universe!==u.id.universe || args.message.action.project!==1)throw Error('wrong universe');
      const message=JSON.parse(JSON.stringify(args.message)),a=message.action.action;
      window.__universeWrites.push(message);
      const list=a['mechanic-list'];
@@ -428,7 +443,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      ++revision;
      if(!orderOnly){
       inputs=revision;
-      await window.__publishSolve(await window.__TAURI_INTERNALS__.invoke('solve_scope',{project:p.id,target:{universe:u.id}}));
+      await window.__publishSolve(await window.__TAURI_INTERNALS__.invoke('solve_scope',{project:p.id,target:u.id}));
      }
      return {revision,changed:true,created:receipt?.created??created,commands:[],history:window.__layoutEdits.history};
     }
@@ -443,7 +458,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await page.evaluate(async()=>{
     const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
     window.__publishedUniverse=()=>runtime.captureEdit(1).revision === window.__universeRevision()
-      ? runtime.document?.projects[0].universes[0] : undefined;
+      ? runtime.document?.projects[0].scopes[1] : undefined;
   });
 
   await page.getByRole('button',{name:'宇宙工厂',exact:true}).click();
@@ -494,13 +509,13 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     }}});
   }
   const card=page.locator('[data-mechanic-id="101"]');
-  const ordinaryBeforeModuleEdit=await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories));
+  const ordinaryBeforeModuleEdit=await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].scopes[0]));
   await card.locator('button.config-preview').click();
   await page.getByTitle('移除塔内插件',{exact:true}).click();
-  await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics[0].mechanic.modules.beacons[0].modules.length===0));
+  await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].scopes[1].mechanics[0].mechanic.modules.beacons[0].modules.length===0));
   const moduleWrite=await page.evaluate(()=>window.__universeWrites.find(w=>w.action.action.mechanic?.action.module?.['remove-beacon-module']));
   assert.deepEqual(moduleWrite,{scope:'edit',action:{project:1,target:{universe:7},action:{mechanic:{mechanic:101,action:{module:{'remove-beacon-module':{beacon:0,module:0}}}}}}});
-  assert.equal(await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories)),ordinaryBeforeModuleEdit);
+  assert.equal(await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].scopes[0])),ordinaryBeforeModuleEdit);
   await page.keyboard.press('Escape');
   await waitFor(async()=>page.evaluate(()=>!!window.__publishedUniverse()));
   const solvesBefore=await page.evaluate(()=>window.__universeSolves);
@@ -512,7 +527,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   const menuItem=name=>page.getByRole('menuitem',{name,exact:true});
   const rows=()=>page.evaluate(()=>window.__publishedUniverse()?.mechanics);
   await waitFor(async()=>!!(await rows()));
-  const before=await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories));
+  const before=await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].scopes[0]));
   // Crossing the endpoints sorts them but preserves a wide range touching
   // the default grade, including the fractional upper bound in the projection.
   await page.getByLabel('期望温度下限（℃）').fill('120.125');await page.getByLabel('期望温度下限（℃）').press('Tab');
@@ -606,9 +621,9 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await page.evaluate(()=>window.__failPngTile=false);
   await page.getByRole('button',{name:'列表',exact:true}).click();
   assert.equal(await page.locator('.location-heading').count(),2);
-  const originalOrder=await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics.map(e=>e.id));
+  const originalOrder=await page.evaluate(()=>window.__layoutDocument.projects[0].scopes[1].mechanics.map(e=>e.id));
   await page.getByLabel('按地点聚类').uncheck();assert.equal(await page.locator('.location-heading').count(),0);
-  assert.deepEqual(await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics.map(e=>e.id)),originalOrder);
+  assert.deepEqual(await page.evaluate(()=>window.__layoutDocument.projects[0].scopes[1].mechanics.map(e=>e.id)),originalOrder);
   for(const label of ['火箭发运','轨道投送']) {
    await page.locator('[data-guide="manual"]').click();
    await page.getByRole('dialog',{name:'选择要添加的机制'}).getByRole('button',{name:label,exact:true}).click();
@@ -617,12 +632,12 @@ withBrowser({ port: 5214 }, async (browser, url) => {
    await dialog.getByRole('button',{name:'铁板',exact:true}).dblclick();
    await dialog.waitFor({state:'detached'});
   }
-  assert.deepEqual(await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics.slice(-2).map(e=>e.mechanic.type)),['rocket-export','orbital-drop']);
+  assert.deepEqual(await page.evaluate(()=>window.__layoutDocument.projects[0].scopes[1].mechanics.slice(-2).map(e=>e.mechanic.type)),['rocket-export','orbital-drop']);
   await page.getByRole('button',{name:'网络',exact:true}).click();
   await page.getByLabel('按地点聚类').check();
   await waitFor(async()=>canvas.evaluate(el=>el._cyreg.cy.nodes('[kind="location"]').length===3),600);
   const grouped=await canvas.evaluate(el=>{
-    const cy=el._cyreg.cy,transports=window.__layoutDocument.projects[0].universes[0].mechanics.filter(e=>['rocket-export','orbital-drop'].includes(e.mechanic.type));
+    const cy=el._cyreg.cy,transports=window.__layoutDocument.projects[0].scopes[1].mechanics.filter(e=>['rocket-export','orbital-drop'].includes(e.mechanic.type));
     return {edges:cy.edges().map(e=>({from:e.source().parent().id(),to:e.target().parent().id()})),
       transports:transports.map(t=>({type:t.mechanic.type,links:cy.getElementById(`m:${t.id}`).connectedEdges().map(e=>({source:e.source().id(),target:e.target().id()}))}))};
   });
@@ -639,14 +654,14 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     return (from.includes('火箭发运')&&to.includes('铁板'))||(from.includes('铁板')&&to.includes('轨道投送'));
   })), 'ordinary mode restores transport connections');
   await page.getByRole('button',{name:'列表',exact:true}).click();
-  assert.equal(await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories)),before);
+  assert.equal(await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].scopes[0])),before);
   const scopeStrip = page.getByRole('group', { name: '宇宙星球快速筛选', exact: true });
   await scopeStrip.getByRole('button',{name:/fulgora/}).click();
   await page.locator('.targets-panel .row-item').first().locator('.hover-icon').first().click({button:'right'});
   const beforeSuggestion=await page.evaluate(()=>window.__universeWrites.length);
   await page.getByRole('button',{name:'添加',exact:true}).click();
   await waitFor(async()=>page.evaluate(()=>window.__universeWrites.some(w=>w.action.action['add-mechanic']?.mechanic.fields?.length)));
-  assert.equal(await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics.at(-1).location.kind),'space');
+  assert.equal(await page.evaluate(()=>window.__layoutDocument.projects[0].scopes[1].mechanics.at(-1).location.kind),'space');
   await page.getByRole('button',{name:'✓ 已添加',exact:true}).waitFor();
   const insertion=(location,kind,role,quality)=>({scope:'edit',action:{project:1,target:{universe:7},action:{
     'add-mechanic':{location,mechanic:{kind,fields:[{select:{role,value:{id:'iron-plate',quality}}}]}},

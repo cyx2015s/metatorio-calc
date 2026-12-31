@@ -29,10 +29,7 @@ impl<'a> read::ReadScope<'a> {
 
 impl serde::Serialize for TableRead<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match scope_key(self.world, self.owner) {
-            AnalysisScope::Factory(_) => self.editor::<FactoryId>().serialize(serializer),
-            AnalysisScope::Universe(_) => self.editor::<UniverseId>().serialize(serializer),
-        }
+        self.editor().serialize(serializer)
     }
 }
 
@@ -111,7 +108,7 @@ impl<'a> TableRead<'a> {
             .collect()
     }
 
-    fn editor<I: TableId>(&self) -> ProductionTable<I> {
+    fn editor(&self) -> ProductionTable {
         let (w, id) = (self.world, self.owner);
         let c = part::<rows::Constraints>(w, id);
         ProductionTable {
@@ -155,15 +152,11 @@ impl DocumentWorld {
         let table = |id| TableRead::full(w, id);
         let projects = nodes::<ProjectId>(w, self.root)
             .map(|id| {
-                let factories = nodes::<FactoryId>(w, id)
+                let scopes = nodes::<AnalysisScope>(w, id)
                     .map(table)
-                    .map(|t| t.editor::<FactoryId>())
+                    .map(|t| t.editor())
                     .collect();
-                let universes = nodes::<UniverseId>(w, id)
-                    .map(table)
-                    .map(|t| t.editor::<UniverseId>())
-                    .collect();
-                rows::read_project(w, id, factories, universes)
+                rows::read_project(w, id, scopes)
             })
             .collect();
         crate::editor::EditorDocument { projects }

@@ -33,7 +33,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       get rev() { return this.guard.revision; },
       owner(kind) {
         const project = this.runtime.document.projects[0];
-        return (kind === 'factory' ? project.factories : project.universes)[0];
+        return project.scopes.find(({id}) => kind in id);
       },
       async aba(kind) {
         // Another editor changes and restores the unit between two UI reads.

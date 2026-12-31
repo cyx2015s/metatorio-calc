@@ -194,16 +194,20 @@ fn manual_anonymous_energy_does_not_remove_a_narrow_inlet_from_physical_planning
         filter: "oil".into(),
     };
     let mut p = energy_project(anonymous.clone(), &[(key, demand)]);
-    p.factories[0].mechanics.push(MechanicEntry {
-        id: MechanicId(50),
-        enabled: true,
-        mechanic: LocalActivity::recipe(metatorio_core::RecipeMechanic {
-            recipe: IdWithQuality::new("make", "normal"),
-            machine: IdWithQuality::new("plant", "normal"),
-            fuel: None,
-            ..Default::default()
-        }),
-    });
+    p.factories_mut()
+        .next()
+        .unwrap()
+        .mechanics
+        .push(MechanicEntry {
+            id: MechanicId(50),
+            enabled: true,
+            mechanic: LocalActivity::recipe(metatorio_core::RecipeMechanic {
+                recipe: IdWithQuality::new("make", "normal"),
+                machine: IdWithQuality::new("plant", "normal"),
+                fuel: None,
+                ..Default::default()
+            }),
+        });
     let mut rt = install(&d, p);
     let manual = rt.solve_factory(P, F).unwrap();
     let SolveStatus::Solved { cost, .. } = manual.status else {

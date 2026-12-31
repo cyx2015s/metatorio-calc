@@ -274,7 +274,7 @@ async fn success(asset: &str, args: Value) {
     let runtime = mcp.host.state().runtime.lock().unwrap();
     assert_eq!(runtime.state().project_rows().len(), 1);
     let project = runtime.state().project_rows().next().unwrap();
-    assert_eq!(project.factories().len(), 1);
+    assert_eq!(project.scopes().len(), 1);
     let (_, factory) = project.factories().next().unwrap();
     if let Some(name) = args["project_name"].as_str() {
         assert_eq!(project.name(), name);
@@ -455,7 +455,7 @@ async fn concurrent_distinct_requests_do_not_overwrite_each_other() {
     let runtime = mcp.host.state().runtime.lock().unwrap();
     assert_eq!(runtime.state().project_rows().len(), 2);
     for project in runtime.state().project_rows() {
-        assert_eq!(project.factories().len(), 1);
+        assert_eq!(project.scopes().len(), 1);
         let (_, factory) = project.factories().next().unwrap();
         assert_eq!(factory.target_count(), 1);
     }
@@ -528,7 +528,7 @@ async fn dispatch_new_project_returns_its_empty_factory_and_replays_ids() {
         project.id().0,
         a["created"]["projects"][0].as_u64().unwrap()
     );
-    assert_eq!(project.factories().len(), 1);
+    assert_eq!(project.scopes().len(), 1);
     let (id, factory) = project.factories().next().unwrap();
     assert_eq!(id.0, a["created"]["scopes"][0]["factory"].as_u64().unwrap());
     assert!(factory.is_empty());
@@ -557,14 +557,12 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
         detail.editor.boiler_mode.as_deref(),
         Some("output-to-separate-pipe")
     );
-    let doc: AppDocument = serde_json::from_value(json!({
-        "schema_version":{"game":"factorio","requires":[]},
-        "projects": [{"id": 1, "context_id": "asset", "settings":{"all_accessible": true},
-            "factories": [{"id": 2, "mechanics": [{"id": 3, "mechanic":{
-                "type":"boiler", "boiler":{"id":"heat-exchanger","quality":"normal"}, "fluid":"water"
-            }}]}]
-        }]
-    })).unwrap();
+    let doc = AppDocument::from_projects(serde_json::from_value(json!([{
+        "id": 1, "context_id": "asset", "settings":{"all_accessible": true},
+        "scopes":[{"factory":{"id": 2, "mechanics": [{"id": 3, "mechanic":{
+            "type":"boiler", "boiler":{"id":"heat-exchanger","quality":"normal"}, "fluid":"water"
+        }}]}}]
+    }])).unwrap());
     state
         .runtime
         .lock()
@@ -592,7 +590,8 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     let saved = payload(mcp.dispatch(args(500.01)).await.unwrap());
     assert_eq!(saved["changed"], true);
     let edited = read();
-    let saved_row = serde_json::to_value(&edited.projects[0].factories[0].mechanics[0]).unwrap();
+    let saved_row =
+        serde_json::to_value(&edited.projects[0].factories().next().unwrap().mechanics[0]).unwrap();
     assert_eq!(saved_row["mechanic"]["heat_temperature"], 500.01);
     // File keys are independent of editor roles. Automatic temperatures are
     // editable slots even after undo, so they must survive as explicit nulls.
@@ -684,22 +683,20 @@ async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
     ))
     .unwrap();
     let metric = json!({"linear": area});
-    let doc: AppDocument = serde_json::from_value(json!({
-        "schema_version":{"game":"factorio","requires":[]},
-        "projects": [{"id":1,"context_id":"asset","settings":{"all_accessible":true},
-            "factories": [{"id":2, "settings":{"planet":"nauvis"}, "strict_source":true,
-                "mechanics":[{"id":3, "enabled":true, "mechanic":{
-                    "type":"recipe","machine":{"id":"electric-furnace","quality":"normal"},
-                    "recipe":{"id":"iron-plate","quality":"normal"}
-                }}],
-                "targets":[{"id":4,"flow":{"Item":{"id":"iron-plate","quality":"normal"}},"amount":10.}],
-                "external_inputs":[
-                    {"id":5,"flow":{"Item":{"id":"iron-ore","quality":"normal"}},"penalty":1.},
-                    {"id":6,"flow":"Electricity","penalty":1e-6}
-                ]
-            }]
-        }]
-    })).unwrap();
+    let doc = AppDocument::from_projects(serde_json::from_value(json!([{
+        "id":1,"context_id":"asset","settings":{"all_accessible":true},
+        "scopes":[{"factory":{"id":2, "settings":{"planet":"nauvis"}, "strict_source":true,
+            "mechanics":[{"id":3, "enabled":true, "mechanic":{
+                "type":"recipe","machine":{"id":"electric-furnace","quality":"normal"},
+                "recipe":{"id":"iron-plate","quality":"normal"}
+            }}],
+            "targets":[{"id":4,"flow":{"Item":{"id":"iron-plate","quality":"normal"}},"amount":10.}],
+            "external_inputs":[
+                {"id":5,"flow":{"Item":{"id":"iron-ore","quality":"normal"}},"penalty":1.},
+                {"id":6,"flow":"Electricity","penalty":1e-6}
+            ]
+        }}]
+    }])).unwrap());
     state
         .runtime
         .lock()
@@ -758,7 +755,7 @@ async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
     assert!(mcp.apply_frontier(choice()).await.is_err());
     let read = || serde_json::from_slice::<AppDocument>(&std::fs::read(&path).unwrap()).unwrap();
     let applied = read();
-    let budget = &applied.projects[0].factories[0].budgets[0];
+    let budget = &applied.projects[0].factories().next().unwrap().budgets[0];
     assert_eq!(serde_json::to_value(&budget.metric).unwrap(), metric);
     assert!((budget.max.unwrap() - 144.).abs() < 1e-6);
     crate::app::dispatch(
@@ -989,7 +986,7 @@ async fn auto_plan_draft_publishes_ordered_resources_and_project_defaults() {
     let ids = prepared.publish(&mut runtime).unwrap().created;
     let project = runtime.state().read_project(ids.projects[0]).unwrap();
     let factory = project.scope(ids.single_factory().unwrap().into()).unwrap();
-    assert_eq!(project.factories().len(), 1);
+    assert_eq!(project.scopes().len(), 1);
     assert_eq!(
         factory.factory_environment().unwrap().planet.as_deref(),
         Some("vulcanus")

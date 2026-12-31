@@ -39,6 +39,30 @@ pub enum AnalysisScope {
 }
 
 impl AnalysisScope {
+    /// The numeric portion alone is not an identity. It is used only by
+    /// file ID allocation, where both coordinate systems share a counter.
+    pub(crate) fn number(self) -> u64 {
+        match self {
+            Self::Factory(f) => f.0,
+            Self::Universe(u) => u.0,
+        }
+    }
+
+    pub fn factory(self) -> Option<FactoryId> {
+        if let Self::Factory(id) = self {
+            Some(id)
+        } else {
+            None
+        }
+    }
+    pub fn universe(self) -> Option<UniverseId> {
+        if let Self::Universe(id) = self {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
     /// A resource in this scope must carry a site on each balance.
     pub fn requires_location(self) -> bool {
         matches!(self, Self::Universe(_))

@@ -212,7 +212,7 @@ pub(super) fn present(w: &World) -> bool {
 }
 
 fn scopes(w: &World, project: Entity) -> impl Iterator<Item = Entity> {
-    nodes::<FactoryId>(w, project).chain(nodes::<UniverseId>(w, project))
+    nodes::<AnalysisScope>(w, project)
 }
 
 pub(super) fn load(w: &mut World, project: Entity, annotations: &[SavedRowAnnotation]) {

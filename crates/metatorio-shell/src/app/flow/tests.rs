@@ -55,20 +55,23 @@ fn with_heat_input(size: usize, temperature: Option<i32>) -> Arc<dyn Host> {
     dump["quality"] = json!({"normal":{"level":0,"next":"rare"},"rare":{"level":2}});
     dump["fluid"]["water"] =
         json!({"heat_capacity":"200J","default_temperature":15,"max_temperature":100});
-    let mut document: AppDocument = serde_json::from_value(json!({
-        "projects":[{"id":1,"context_id":"demo","settings":{"all_accessible":true},
-            "universes":[{"id":3}],
-            "factories":[{"id":2, "settings":{"planet":"home","surface":"space-platform"},"mechanics":[
-                {"id":10,"enabled":false,"mechanic":{"type":"recipe",
-                 "recipe":{"id":"iron-gear-wheel","quality":"rare"},
-                 "machine":{"id":"assembling-machine-1","quality":"normal"}}},
-                {"id":11,"mechanic":{"type":"fluid-heat","fluid":"water","temperature":65}},
-                {"id":12,"mechanic":{"type":"fluid-heat","fluid":"water","temperature":temperature}},
-                {"id":13,"mechanic":{"type":"solar","solar_panel":{"id":"panel","quality":"normal"}}}
-            ]}]
-        }]
-    })).unwrap();
-    let entries = &mut document.projects[0].factories[0].mechanics;
+    let mut document = AppDocument::from_projects(serde_json::from_value(json!([{
+        "id":1,"context_id":"demo","settings":{"all_accessible":true},
+        "scopes":[{"factory":{"id":2, "settings":{"planet":"home","surface":"space-platform"},"mechanics":[
+            {"id":10,"enabled":false,"mechanic":{"type":"recipe",
+             "recipe":{"id":"iron-gear-wheel","quality":"rare"},
+             "machine":{"id":"assembling-machine-1","quality":"normal"}}},
+            {"id":11,"mechanic":{"type":"fluid-heat","fluid":"water","temperature":65}},
+            {"id":12,"mechanic":{"type":"fluid-heat","fluid":"water","temperature":temperature}},
+            {"id":13,"mechanic":{"type":"solar","solar_panel":{"id":"panel","quality":"normal"}}}
+        ]}},
+        {"universe":{"id":3}}]
+    }])).unwrap());
+    let entries = &mut document.projects[0]
+        .factories_mut()
+        .next()
+        .unwrap()
+        .mechanics;
     for index in entries.len()..size {
         let mut row = entries[0].clone();
         row.id = MechanicId(10 + index as u64);
@@ -131,10 +134,9 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
             ])
         },
     ));
-    let document = serde_json::from_value(json!({
-        "projects":[{"id":1,"context_id":"modes","factories":[{"id":2,"settings":{"planet":"cold"}}],"universes":[{"id":3}]}]
-    }))
-    .unwrap();
+    let document = AppDocument::from_projects(serde_json::from_value(json!([{
+        "id":1,"context_id":"modes","scopes":[{"factory":{"id":2,"settings":{"planet":"cold"}}},{"universe":{"id":3}}]
+    }])).unwrap());
     let mut runtime = Runtime::from_document(document).unwrap();
     runtime
         .install_games(app.try_finish(Games::assemble).unwrap())
@@ -378,19 +380,18 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
         "recipe":IdWithQuality::from("craft")});
     let mut stale = valid.clone();
     stale["module_config"] = json!({"modules":[IdWithQuality::from("script-module")]});
-    let mut runtime = Runtime::from_document(
-        serde_json::from_value(json!({
-            "projects":[{"id":1,"context_id":"demo","settings":{"all_accessible":true},
-                "factories":[{"id":2,"mechanics":[
-                    {"id":10,"enabled":false,"mechanic":stale},
-                    {"id":11,"enabled":false,"mechanic":valid}
-                ]}],
-                "universes":[{"id":3,"mechanics":[{"id":12,"enabled":true,
-                    "mechanic":{"type":"local","location":Location::Space,"mechanic":stale}}]}]
-            }]
-        }))
+    let mut runtime = Runtime::from_document(AppDocument::from_projects(
+        serde_json::from_value(json!([{
+            "id":1,"context_id":"demo","settings":{"all_accessible":true},
+            "scopes":[{"factory":{"id":2,"mechanics":[
+                {"id":10,"enabled":false,"mechanic":stale},
+                {"id":11,"enabled":false,"mechanic":valid}
+            ]}},
+            {"universe":{"id":3,"mechanics":[{"id":12,"enabled":true,
+                "mechanic":{"type":"local","location":Location::Space,"mechanic":stale}}]}}]
+        }]))
         .unwrap(),
-    )
+    ))
     .unwrap();
     runtime.install_context("demo".into(), store).unwrap();
     let version = runtime.input_version();

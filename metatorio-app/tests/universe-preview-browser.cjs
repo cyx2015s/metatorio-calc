@@ -7,7 +7,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
   page.on('pageerror', error => errors.push(String(error)));
   await seed(page, 1);
   await page.addInitScript(() => {
-    const p = window.__layoutDocument.projects[0], factory = p.factories[0];
+    const p = window.__layoutDocument.projects[0], factory = p.scopes[0];
     const at = name => ({kind:'planet', name}), item = id => ({id,quality:'normal'});
     // Same scope and row numbers on purpose. A local launch and the two
     // cargo directions must not share a picker, coefficients or search terms.
@@ -18,13 +18,13 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     mechanics[1].mechanic = {type:'solar', machine:item('solar-panel'), accumulator:item('accumulator')};
     mechanics[2].mechanic = {type:'rocket-export', item:item('iron-plate')};
     const located = {location:at('vulcanus'), flow:{Item:item('iron-plate')}};
-    const u = {id:2,name:'分页验证',mechanics,strict_source:true,strict_sink:false,
+    const u = {id:{universe:2},name:'分页验证',mechanics,strict_source:true,strict_sink:false,
       external_inputs:[{id:8,...located,penalty:1}],targets:[{id:9,...located,amount:1}],target_expressions:[]};
-    p.universes = [u];
+    p.scopes.push(u);
     const s = window.__pages = {p,u,revision:0,session:'browser',game:1,level:0,calls:[],updates:[],sources:0,invalid:0,
       relocate(index, name) {
         mechanics[index].location = at(name);
-        this.patch = {kind:'row', base:this.revision, project:p.id, scope:{universe:u.id},
+        this.patch = {kind:'row', base:this.revision, project:p.id, scope:u.id,
           index, entry:structuredClone(mechanics[index])};
         this.revision++;
       },
@@ -44,17 +44,17 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
           ? structuredClone(s.patch) : sync.update;
         s.updates.push(update.kind);
         return {...sync,update,session:s.session,revision:s.revision,context_generations:[[1,s.game]],
-          implicit_quality:s.level ? [[1,{universe:u.id},s.level]] : [],
+          implicit_quality:s.level ? [[1,u.id,s.level]] : [],
           solve_generations:window.__scopeVersions(sync.update.document,s.revision)};
       }
-      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:s.session,scope:'universe',result:{project:p.id,universe:u.id,revision:s.revision,
+      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:s.session,scope:'universe',result:{project:p.id,...u.id,revision:s.revision,
         status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{context_generation:s.game}}};
       if (cmd === 'natural_sources' && 'factory' in args.request.scope) {
         return [{location:null, flow:{Entity:item('ground')}}];
       }
       if (cmd !== 'natural_sources' && (cmd !== 'mechanic_preview_batch' || !('universe' in args.request.scope))) return original(cmd,args);
       const request = args.request;
-      if (request.project !== p.id || request.scope.universe !== u.id || request.revision !== s.revision ||
+      if (request.project !== p.id || request.scope.universe !== u.id.universe || request.revision !== s.revision ||
           request.session !== s.session || request.context_generation !== s.game ||
           (args.rows && (args.rows.length>512 || args.rows.some(([i,id]) => mechanics[i]?.id!==id)))) {
         s.invalid++;
@@ -91,7 +91,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
   await page.evaluate(async () => {
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
     window.__pages.runtime=runtime;
-    await runtime.selectUniverse(2);
+    await runtime.selectScope({project:1,target:{universe:2}});
   });
   await waitFor(() => page.evaluate(() => window.__pages.calls.length && window.__pages.sources));
   await page.locator('.mech-card .flow-chip').first().waitFor();
@@ -113,13 +113,13 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
   }
   await query.fill('');
   await page.getByRole('button',{name:'筛选',exact:true}).click();
-  await page.evaluate(() => window.__pages.runtime.selectFactory(2));
+  await page.evaluate(() => window.__pages.runtime.selectScope({project:1,target:{factory:2}}));
   await page.locator('.mech-card .flow-chip').first().waitFor();
 
   const result = await page.evaluate(async () => {
     const s=window.__pages, r=s.runtime;
     const local = {project:1,target:{factory:2}}, scope = {project:1,target:{universe:2}};
-    const row = i => r.document.projects[0].universes[0].mechanics[i];
+    const row = i => r.document.projects[0].scopes[1].mechanics[i];
     const read = i => r.loadMechanicPreview(scope,row(i));
     const first = async i => (await read(i)).flows[0];
     const failed = promise => promise.then(()=>false,()=>true);
@@ -128,7 +128,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     r.clearMechanicFlowCache();
     calls();
     const [ordinary, located, solar] = await Promise.all([
-      r.loadMechanicPreview(local, r.selectedFactory.mechanics[0]),
+      r.loadMechanicPreview(local, r.selectedScope.mechanics[0]),
       Promise.all([0,1,2].map(first)), r.loadSolarBalance(scope,row(1)),
     ]);
     const mixed = [ordinary.flows[0].location ?? null, located[0].location.name,
@@ -153,10 +153,10 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     // The ordinary factory and the universe both own row #1 in table #2.
     // A location-only patch must touch exactly the latter, and invalidate
     // its preview even when the mechanism components keep their identity.
-    const old=row(0), factoryRow=r.selectedFactory.mechanics[0], cursor=s.updates.length;
+    const old=row(0), factoryRow=r.selectedScope.mechanics[0], cursor=s.updates.length;
     s.relocate(0, 'gleba');
     await r.refresh();
-    const relocated=[s.updates.slice(cursor), factoryRow===r.selectedFactory.mechanics[0],
+    const relocated=[s.updates.slice(cursor), factoryRow===r.selectedScope.mechanics[0],
       !('location' in factoryRow), row(0)!==old, row(0).mechanic===old.mechanic, row(0).location.name];
     const gate=s.hold('mechanic_preview_batch'), pending=failed(read(0));
     await gate.started;
@@ -211,7 +211,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
 
   // The panel reads the active scope. Its request can still be outstanding
   // when an identical document is opened in a different workspace.
-  await page.evaluate(() => window.__pages.runtime.selectUniverse(2));
+  await page.evaluate(() => window.__pages.runtime.selectScope({project:1,target:{universe:2}}));
   const implicit = page.locator('.inputs-panel .implicit');
   await implicit.filter({hasText:'source-next'}).waitFor();
   await page.evaluate(() => {

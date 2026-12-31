@@ -87,7 +87,7 @@ fn legacy_passthrough_flows_keep_known_fields_and_reject_unread_constraints() {
     rt.load_document_file(&source).unwrap();
     let id = rt.state().project_rows().next().unwrap().id();
     let imported = rt.document_for_save(id).unwrap();
-    let f = &imported.projects[0].factories[1];
+    let f = imported.projects[0].factories().nth(1).unwrap();
     assert_eq!(f.targets[0].flow, DualVar::heat_at(200.));
     assert_eq!(
         f.target_expressions[0].terms[0].flow,

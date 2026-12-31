@@ -19,7 +19,7 @@ pub fn demo() -> AppDocument {
 
     let mut document = document(7);
     let project = &mut document.projects[0];
-    let f = &mut project.factories[0];
+    let f = project.factories_mut().next().unwrap();
     f.name = "冶炼与电路".into();
     for (row, (recipe, machine)) in f.mechanics[2..].iter_mut().zip([
         ("copper-plate", "electric-furnace"),
@@ -115,7 +115,7 @@ pub fn demo() -> AppDocument {
         flow: LocatedDualVar::new(origin, DualVar::RocketWeightCapacity),
         penalty: 0.,
     });
-    project.universes.push(u);
+    project.scopes.push(u.into());
     document
 }
 
@@ -187,13 +187,13 @@ pub fn document(rows: usize) -> AppDocument {
     };
     AppDocument {
         projects: vec![ProjectDocument {
+            scopes: vec![factory.into()],
             id: ProjectId(1),
             name: "冶炼试验线".into(),
             settings: ProjectSettings {
                 all_accessible: true,
                 ..Default::default()
             },
-            factories: vec![factory],
             ..Default::default()
         }],
         ..Default::default()

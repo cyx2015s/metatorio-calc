@@ -35,13 +35,15 @@ async fn setup(name: &str, dump: &[u8]) -> (tempfile::TempDir, MetatorioMcp, Str
 
 fn document_with_pinned_game(id: &str) -> metatorio_runtime::RuntimeState {
     let item = json!({"Item":{"id":"ore","quality":"rare"}});
-    let doc = serde_json::from_value(json!({"projects":[{
-        "id":1,"context_id":id,"settings":{"quality_limit":"normal","all_accessible":false},
-        "factories":[{"id":2,"targets":[{"id":4,"amount":1,"flow":item}]}],
-        "universes":[{"id":3,"targets":[{"id":5,"amount":2,
-            "flow":{"location":{"kind":"space"},"flow":item}}]}]
-    }]}))
-    .unwrap();
+    let doc = metatorio_runtime::AppDocument::from_projects(
+        serde_json::from_value(json!([{
+            "id":1,"context_id":id,"settings":{"quality_limit":"normal","all_accessible":false},
+            "scopes":[{"factory":{"id":2,"targets":[{"id":4,"amount":1,"flow":item}]}},
+            {"universe":{"id":3,"targets":[{"id":5,"amount":2,
+                "flow":{"location":{"kind":"space"},"flow":item}}]}}]
+        }]))
+        .unwrap(),
+    );
     metatorio_runtime::RuntimeState::new(doc).unwrap()
 }
 

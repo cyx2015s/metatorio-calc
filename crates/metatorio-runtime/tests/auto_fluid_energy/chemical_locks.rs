@@ -41,8 +41,9 @@ fn project(generator: bool, supply: f64) -> ProjectDocument {
     };
     let mut p = energy_project(fluid("oil", supply), &[demand]);
     p.settings.solver = LpSolver::Highs;
-    p.factories[0].external_inputs[0].penalty = 2.;
-    p.universes[0].external_inputs[0].penalty = 2.;
+    let (local, universe) = crate::planner::paired(&mut p);
+    local.external_inputs[0].penalty = 2.;
+    universe.external_inputs[0].penalty = 2.;
     p
 }
 
@@ -53,8 +54,9 @@ fn meter(
     max: Option<f64>,
 ) -> ProjectDocument {
     // The oil may not be disposed of via an idle heat converter.
-    p.factories[0].strict_sink = true;
-    p.universes[0].strict_sink = true;
+    let (local, universe) = crate::planner::paired(&mut p);
+    local.strict_sink = true;
+    universe.strict_sink = true;
     let budget = |location| Budget {
         metric: Indicator::Linear(Box::new(LinearIndicator {
             version: 1,
@@ -72,8 +74,8 @@ fn meter(
         max,
         penalty: None,
     };
-    p.factories[0].budgets.push(budget(None));
-    p.universes[0]
+    local.budgets.push(budget(None));
+    universe
         .budgets
         .push(budget(Some(Location::planet("nauvis"))));
     p
@@ -114,12 +116,13 @@ fn witness(generator: bool) -> LocalActivity {
 
 fn manual(d: &Value, mut p: ProjectDocument, generator: bool) -> Runtime {
     let row = witness(generator);
-    p.factories[0].mechanics.push(MechanicEntry {
+    let (local, universe) = crate::planner::paired(&mut p);
+    local.mechanics.push(MechanicEntry {
         id: MechanicId(80),
         mechanic: row.clone(),
         enabled: true,
     });
-    p.universes[0].mechanics.push(UniverseMechanicEntry {
+    universe.mechanics.push(UniverseMechanicEntry {
         id: MechanicId(81),
         mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
             location: Location::planet("nauvis"),
@@ -344,17 +347,18 @@ fn exact_cooling(power: f64) -> ProjectDocument {
 }
 
 fn add_heat(mut p: ProjectDocument, power: f64) -> ProjectDocument {
-    p.factories[0].strict_sink = true;
-    p.universes[0].strict_sink = true;
+    let (local, universe) = crate::planner::paired(&mut p);
+    local.strict_sink = true;
+    universe.strict_sink = true;
     let heat = DualVar::FluidHeat {
         filter: "oil".into(),
     };
-    p.factories[0].targets.push(FlowTarget {
+    local.targets.push(FlowTarget {
         id: TargetId(15),
         flow: heat.clone(),
         amount: power,
     });
-    p.universes[0].targets.push(LocatedTarget {
+    universe.targets.push(LocatedTarget {
         id: TargetId(25),
         flow: LocatedDualVar::new(Location::planet("nauvis"), heat),
         amount: power,
@@ -394,8 +398,9 @@ fn economic_case(mode: PlanMode, cap: bool) {
             max: Some(3.1),
             penalty: None,
         };
-        p.factories[0].budgets.push(cap.clone());
-        p.universes[0].budgets.push(cap);
+        let (local, universe) = crate::planner::paired(&mut p);
+        local.budgets.push(cap.clone());
+        universe.budgets.push(cap);
     }
     replay(&manual(&d, p.clone(), false), Some(100.));
     plan(&d, p, mode, Some(100.));
@@ -430,10 +435,11 @@ fn a_metered_standalone_extractor_can_use_a_proven_hotter_source() {
     let heat = DualVar::FluidHeat {
         filter: "oil".into(),
     };
-    p.factories[0].targets[0].flow = heat.clone();
-    p.factories[0].targets[0].amount = 85_000.;
-    p.universes[0].targets[0].flow.flow = heat;
-    p.universes[0].targets[0].amount = 85_000.;
+    let (local, universe) = crate::planner::paired(&mut p);
+    local.targets[0].flow = heat.clone();
+    local.targets[0].amount = 85_000.;
+    universe.targets[0].flow.flow = heat;
+    universe.targets[0].amount = 85_000.;
     // Cooling: 64.25 kW. Final chemical-free extraction: 20.75 kW.
     check_column(
         &d,

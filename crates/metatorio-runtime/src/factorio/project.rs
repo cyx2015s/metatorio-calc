@@ -17,8 +17,8 @@ use std::sync::Arc;
 #[serde(deny_unknown_fields)]
 pub struct Selection {
     /// File ID. Omit only for a single project.
-    pub project: Option<u64>,
-    /// File factory or universe. Defaults to the sole regular factory.
+    pub project: Option<ProjectId>,
+    /// Complete file scope. Omit only for a project with exactly one table.
     pub scope: Option<AnalysisScope>,
 }
 
@@ -209,9 +209,9 @@ impl<T> Answer<'_, T> {
 /// File IDs precede session-local collision repair. Locate the exact
 /// object while its file identity is still available. The importer
 /// preserves project and scope order, including for legacy prices.
-fn unique(
-    ids: impl Iterator<Item = u64>,
-    expected: Option<u64>,
+fn unique<K: Copy + Eq + std::fmt::Debug>(
+    ids: impl Iterator<Item = K>,
+    expected: Option<K>,
     flag: &str,
 ) -> Result<usize, String> {
     let mut matches = ids
@@ -220,8 +220,8 @@ fn unique(
     match (matches.next(), matches.next(), expected) {
         (Some((index, _)), None, _) => Ok(index),
         (_, _, None) => Err(format!("请指定文件中唯一的 {flag} ID")),
-        (None, _, Some(id)) => Err(format!("工程中找不到 {flag} ID {id}")),
-        (_, Some(_), Some(id)) => Err(format!("工程中存在重复的 {flag} ID {id}，无法唯一定位")),
+        (None, _, Some(id)) => Err(format!("工程中找不到 {flag} ID {id:?}")),
+        (_, Some(_), Some(id)) => Err(format!("工程中存在重复的 {flag} ID {id:?}，无法唯一定位")),
     }
 }
 
@@ -241,12 +241,6 @@ impl Project {
             .install_context(context_id.clone(), store)
             .map_err(|e| e.to_string())?;
         runtime.set_active_context(Some(context_id.clone()));
-        let (flag, expected) = match scope {
-            Some(AnalysisScope::Universe(id)) => ("universe", Some(id.0)),
-            Some(AnalysisScope::Factory(id)) => ("factory", Some(id.0)),
-            None => ("factory", None),
-        };
-        let universe = matches!(scope, Some(AnalysisScope::Universe(_)));
         let mut notices = Vec::new();
         let original = if file.is_legacy() {
             // Pre-document projects only acquire IDs during migration.
@@ -256,15 +250,10 @@ impl Project {
             None
         } else {
             let doc = file.into_document().map_err(|e| e.to_string())?;
-            let i = unique(doc.projects.iter().map(|p| p.id.0), project, "project")?;
+            let i = unique(doc.projects.iter().map(|p| p.id), project, "project")?;
             let p = &doc.projects[i];
-            let (j, file_scope) = if universe {
-                let j = unique(p.universes.iter().map(|u| u.id.0), expected, flag)?;
-                (j, AnalysisScope::Universe(p.universes[j].id))
-            } else {
-                let j = unique(p.factories.iter().map(|f| f.id.0), expected, flag)?;
-                (j, AnalysisScope::Factory(p.factories[j].id))
-            };
+            let j = unique(p.scopes.iter().map(crate::StoredScope::id), scope, "scope")?;
+            let file_scope = p.scopes[j].id();
             let file_id = p.id;
             runtime.import_projects(doc).map_err(|e| e.to_string())?;
             Some((i, j, file_id, file_scope))
@@ -272,7 +261,7 @@ impl Project {
         let view = runtime.state().read_snapshot();
         let i = match original {
             Some((i, ..)) => i,
-            None => unique(view.projects().map(|(p, _)| p.0), project, "project")?,
+            None => unique(view.projects().map(|(p, _)| p), project, "project")?,
         };
         let (id, _) = view.projects().nth(i).ok_or("导入后未找到原项目")?;
         if let Some(expected) = view.project_context(id).map_err(|e| e.to_string())?
@@ -282,18 +271,11 @@ impl Project {
                 "工程需要上下文 {expected}，当前文件为 {context_id}"
             ));
         }
-        let scopes = || {
-            view.scopes(id).filter_map(|(scope, _)| match scope {
-                AnalysisScope::Factory(f) if !universe => Some((scope, f.0)),
-                AnalysisScope::Universe(u) if universe => Some((scope, u.0)),
-                _ => None,
-            })
-        };
         let j = match original {
             Some((_, j, ..)) => j,
-            None => unique(scopes().map(|(_, key)| key), expected, flag)?,
+            None => unique(view.scopes(id).map(|(key, _)| key), scope, "scope")?,
         };
-        let (selected, _) = scopes().nth(j).ok_or("导入后未找到原工厂")?;
+        let (selected, _) = view.scopes(id).nth(j).ok_or("导入后未找到原工厂")?;
         notices.extend_from_slice(runtime.state().import_notices(id));
         if original.is_some_and(|(_, _, p, s)| p != id || s != selected) {
             notices.push(Diagnostic::new("remapped-scope",
@@ -401,7 +383,7 @@ impl Writable for Project {
 
     fn selection(&self) -> Selection {
         Selection {
-            project: Some(self.id.0),
+            project: Some(self.id),
             scope: Some(self.scope),
         }
     }

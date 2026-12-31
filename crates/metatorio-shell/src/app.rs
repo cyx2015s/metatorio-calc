@@ -3418,10 +3418,9 @@ mod tests {
         let project = ProjectId(1);
         let scope = Some(AnalysisScope::Factory(FactoryId(2)));
         let doc = || {
-            serde_json::from_value(serde_json::json!({"projects":[{
-                "id":1,"context_id":"game","settings":{"all_accessible":true},"factories":[{"id":2}]
-            }]}))
-            .unwrap()
+            AppDocument::from_projects(serde_json::from_value(serde_json::json!([{
+                "id":1,"context_id":"game","settings":{"all_accessible":true},"scopes":[{"factory":{"id":2}}]
+            }])).unwrap())
         };
         let state = AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap());
         *state.runtime.lock().unwrap() = Runtime::from_document(doc()).unwrap();
@@ -3626,14 +3625,18 @@ mod tests {
         let runtime = Runtime::from_document(AppDocument {
             projects: vec![ProjectDocument {
                 id: project,
-                factories: vec![FactoryDocument {
-                    id: factory,
-                    ..Default::default()
-                }],
-                universes: vec![UniverseDocument {
-                    id: universe,
-                    ..Default::default()
-                }],
+                scopes: vec![
+                    FactoryDocument {
+                        id: factory,
+                        ..Default::default()
+                    }
+                    .into(),
+                    UniverseDocument {
+                        id: universe,
+                        ..Default::default()
+                    }
+                    .into(),
+                ],
                 ..Default::default()
             }],
             ..Default::default()
@@ -3781,21 +3784,24 @@ mod tests {
             projects: vec![ProjectDocument {
                 id: project,
                 context_id: Some(cached.id.clone()),
-                factories: vec![FactoryDocument {
-                    id: factory,
-                    strict_source: true,
-                    targets: vec![FlowTarget {
-                        id: TargetId(3),
-                        flow: ore.clone(),
-                        amount: 2.,
-                    }],
-                    external_inputs: vec![ExternalInput {
-                        id: ExternalInputId(4),
-                        flow: ore,
-                        penalty: 3.,
-                    }],
-                    ..Default::default()
-                }],
+                scopes: vec![
+                    FactoryDocument {
+                        id: factory,
+                        strict_source: true,
+                        targets: vec![FlowTarget {
+                            id: TargetId(3),
+                            flow: ore.clone(),
+                            amount: 2.,
+                        }],
+                        external_inputs: vec![ExternalInput {
+                            id: ExternalInputId(4),
+                            flow: ore,
+                            penalty: 3.,
+                        }],
+                        ..Default::default()
+                    }
+                    .into(),
+                ],
                 ..Default::default()
             }],
             ..Default::default()
@@ -3844,14 +3850,18 @@ mod tests {
             projects: vec![ProjectDocument {
                 id: project,
                 context_id: Some("pinned".into()),
-                factories: vec![FactoryDocument {
-                    id: factory,
-                    ..Default::default()
-                }],
-                universes: vec![UniverseDocument {
-                    id: universe,
-                    ..Default::default()
-                }],
+                scopes: vec![
+                    FactoryDocument {
+                        id: factory,
+                        ..Default::default()
+                    }
+                    .into(),
+                    UniverseDocument {
+                        id: universe,
+                        ..Default::default()
+                    }
+                    .into(),
+                ],
                 ..Default::default()
             }],
             ..Default::default()
@@ -3930,21 +3940,24 @@ mod tests {
             projects: vec![ProjectDocument {
                 id: project,
                 context_id: Some("test".into()),
-                factories: vec![FactoryDocument {
-                    id: factory,
-                    strict_source: true,
-                    targets: vec![FlowTarget {
-                        id: TargetId(3),
-                        flow: flow.clone(),
-                        amount: 1.,
-                    }],
-                    external_inputs: vec![ExternalInput {
-                        id: ExternalInputId(4),
-                        flow,
-                        penalty: 1.,
-                    }],
-                    ..Default::default()
-                }],
+                scopes: vec![
+                    FactoryDocument {
+                        id: factory,
+                        strict_source: true,
+                        targets: vec![FlowTarget {
+                            id: TargetId(3),
+                            flow: flow.clone(),
+                            amount: 1.,
+                        }],
+                        external_inputs: vec![ExternalInput {
+                            id: ExternalInputId(4),
+                            flow,
+                            penalty: 1.,
+                        }],
+                        ..Default::default()
+                    }
+                    .into(),
+                ],
                 ..Default::default()
             }],
             ..Default::default()
@@ -4072,7 +4085,7 @@ mod tests {
         let universe = UniverseId(2);
         let host = memory(AppState::default());
         let projects = serde_json::from_value(json!([{
-            "id":1,"context_id":"demo","universes":[{"id":2,
+            "id":1,"context_id":"demo","scopes":[{"universe":{"id":2,
                 "overrides":[{"field":"all_accessible","value":true}],
                 "mechanics":[{"id":3,"enabled":false,"mechanic":{
                     "type":"local","location":{"kind":"planet","name":"home"},
@@ -4080,7 +4093,7 @@ mod tests {
                         "recipe":IdWithQuality::from("iron-gear-wheel"),
                         "machine":IdWithQuality::from("assembling-machine-1")}
                 }}]
-            }]
+            }}]
         }]))
         .unwrap();
         let mut runtime = Runtime::from_document(AppDocument::from_projects(projects)).unwrap();
@@ -5711,17 +5724,16 @@ mod tests {
                 target: metatorio_runtime::UniverseId(2).into(),
             },
         ] {
-            let runtime = Runtime::from_document(
-                serde_json::from_value(serde_json::json!({
-                    "projects":[{"id":1,"context_id":"late",
-                        "factories":[{"id":2,"mechanics":[
-                            {"id":7,"enabled":false,"mechanic":{"type":"recipe"}}
-                        ]}],
-                        "universes":[{"id":2}]
-                    }]
-                }))
+            let runtime = Runtime::from_document(AppDocument::from_projects(
+                serde_json::from_value(serde_json::json!([{
+                    "id":1,"context_id":"late",
+                    "scopes":[{"factory":{"id":2,"mechanics":[
+                        {"id":7,"enabled":false,"mechanic":{"type":"recipe"}}
+                    ]}},
+                    {"universe":{"id":2}}]
+                }]))
                 .unwrap(),
-            )
+            ))
             .unwrap();
             let concrete = Arc::new(DiagnosticHost {
                 state: AppState::default().with_workspace(runtime).unwrap(),
@@ -5782,12 +5794,12 @@ mod tests {
     #[cfg(feature = "highs")]
     #[tokio::test]
     async fn a_delayed_failure_or_cancel_cannot_end_a_replacement_poll() {
-        let mut runtime = Runtime::from_document(
-            serde_json::from_value(serde_json::json!({
-                "projects":[{"id":1, "context_id":"game", "factories":[{"id":2}], "universes":[{"id":2}]}]
-            }))
+        let mut runtime = Runtime::from_document(AppDocument::from_projects(
+            serde_json::from_value(serde_json::json!([{
+                "id":1, "context_id":"game", "scopes":[{"factory":{"id":2}},{"universe":{"id":2}}]
+            }]))
             .unwrap(),
-        )
+        ))
         .unwrap();
         runtime
             .install_context(

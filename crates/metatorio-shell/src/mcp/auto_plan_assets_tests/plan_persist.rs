@@ -17,20 +17,25 @@ fn fixture(supply_plate: bool) -> MetatorioMcp {
     let gear = json!({"Item": IdWithQuality::from("iron-gear-wheel")});
     let plate = json!({"Item": IdWithQuality::from("iron-plate")});
     let nauvis = |flow: &Value| json!({"location":{"kind":"planet","name":"nauvis"},"flow":flow});
-    let mut doc: AppDocument = serde_json::from_value(json!({"projects":[{
+    let mut doc = AppDocument::from_projects(serde_json::from_value(json!([{
         "id":P, "context_id":"game", "settings":{"all_accessible":true,"solver":LpSolver::Highs},
-        "factories":[{"id":F, "settings":{"planet":"nauvis"},
+        "scopes":[{"factory":{"id":F, "settings":{"planet":"nauvis"},
             "targets":[{"id":3,"flow":gear,"amount":1}],
             "external_inputs":[{"id":4,"flow":"Electricity","penalty":0},
-                               {"id":5,"flow":plate,"penalty":1}]}],
-        "universes":[{"id":2,
+                               {"id":5,"flow":plate,"penalty":1}]}},
+        {"universe":{"id":2,
             "targets":[{"id":6,"flow":nauvis(&gear),"amount":1}],
             "external_inputs":[{"id":7,"flow":nauvis(&json!("Electricity")),"penalty":0},
-                               {"id":8,"flow":nauvis(&plate),"penalty":1}]}]
-    }]}))
-    .unwrap();
+                               {"id":8,"flow":nauvis(&plate),"penalty":1}]}}]
+    }])).unwrap());
     if !supply_plate {
-        doc.projects[0].factories[0].external_inputs.pop().unwrap();
+        doc.projects[0]
+            .factories_mut()
+            .next()
+            .unwrap()
+            .external_inputs
+            .pop()
+            .unwrap();
     }
     let mut runtime = Runtime::from_document(doc).unwrap();
     runtime
@@ -95,7 +100,7 @@ async fn conflict(target: AnalysisScope) {
     );
     assert_eq!(first["changed"], true);
     assert_eq!(first["revision"], before + 1);
-    assert_eq!(first["history"]["can_undo"], true);
+    assert!(first["history"]["workspace"]["undo"].is_string());
     assert_line(&first, target);
 
     // Repeating the same plan could otherwise look like a successful no-op.
@@ -139,7 +144,10 @@ async fn failed_plan_without_a_commit_can_retry_with_the_same_key() {
     let mcp = fixture(false);
     let failure = failed(plan(&mcp, FACTORY).await);
     assert_eq!(failure["changed"], false);
-    assert_eq!(failure["history"]["can_undo"], false);
+    assert_eq!(
+        failure["history"]["workspace"].get("undo"),
+        Some(&Value::Null)
+    );
     let repaired = {
         let mut runtime = mcp.host.state().runtime.lock().unwrap();
         assert_eq!(failure["revision"], runtime.state().revision());

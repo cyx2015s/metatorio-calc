@@ -80,7 +80,7 @@ impl<'a> ReadScope<'a> {
     /// establish locations, as for a full solve. Keep budget-only sites
     /// separate until the worker has computed this scope's reachability.
     pub fn universe_sites(self) -> Option<crate::universe::SourceSites> {
-        self.w.get::<UniverseId>(self.id)?;
+        self.key().universe()?;
         let place = self.w.reader::<Location>();
         let locations = self
             .rows
@@ -97,7 +97,7 @@ impl<'a> ReadScope<'a> {
     }
 
     pub fn universe_entry(self, index: usize) -> Option<crate::UniverseMechanicEntry> {
-        self.w.get::<UniverseId>(self.id)?;
+        self.key().universe()?;
         Some(crate::UniverseMechanicEntry::read(
             self.w,
             *self.rows.get(index)?,

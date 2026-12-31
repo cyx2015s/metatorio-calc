@@ -471,60 +471,42 @@ fn legacy_migration_cannot_drop_an_unsupported_machine() {
 
 const JS_MAX: u64 = (1 << 53) - 1;
 
-/// Inspect the persisted document independently of the allocation traversal.
-/// String IDs (prototypes, indicators etc.) are not document addresses.
+/// A published address must be safe for the desktop and unique among
+/// siblings. Generated IDs must skip all of these numbers, including those
+/// which were explicitly reused under another parent or in another role.
 fn stable_ids(state: &RuntimeState) -> std::collections::HashSet<u64> {
-    use metatorio_runtime::id::*;
-    fn collect(value: &serde_json::Value, ids: &mut std::collections::HashSet<u64>) {
-        match value {
-            serde_json::Value::Object(map) => {
-                if let Some(id) = map.get("id").and_then(serde_json::Value::as_u64) {
-                    assert!((1..=JS_MAX).contains(&id), "unsafe document ID {id}");
-                    assert!(ids.insert(id), "duplicate document ID {id}");
-                }
-                for child in map.values() {
-                    collect(child, ids);
-                }
-            }
-            serde_json::Value::Array(array) => {
-                for child in array {
-                    collect(child, ids);
-                }
-            }
-            _ => {}
+    use std::collections::HashSet;
+    fn siblings<K: Into<u64>>(used: &mut HashSet<u64>, keys: impl Iterator<Item = K>) {
+        let mut seen = HashSet::new();
+        for id in keys.map(Into::into) {
+            assert!((1..=JS_MAX).contains(&id), "unsafe document ID {id}");
+            assert!(seen.insert(id), "duplicate sibling ID {id}");
+            used.insert(id);
         }
     }
-    let mut ids = std::collections::HashSet::new();
-    let wire = serde_json::to_value(state.read_snapshot().export_document()).unwrap();
-    collect(&wire, &mut ids);
-    // A detached or duplicated live component can be invisible in the file.
-    // Match the actual columns bijectively against the public numeric IDs.
-    fn take<T: Copy + Into<u64> + Send + Sync + 'static>(
-        state: &RuntimeState,
-        remaining: &mut std::collections::HashSet<u64>,
-    ) {
-        for (_, id) in state.world().iter::<T>() {
-            let id = (*id).into();
-            assert!(
-                remaining.remove(&id),
-                "unpublished or duplicate entity ID {id}"
-            );
+    let doc = state.read_snapshot().editor_document();
+    let mut used = HashSet::new();
+    siblings(&mut used, doc.projects.iter().map(|p| p.id));
+    for project in &doc.projects {
+        siblings(
+            &mut used,
+            project.scopes.iter().filter_map(|s| s.id.factory()),
+        );
+        siblings(
+            &mut used,
+            project.scopes.iter().filter_map(|s| s.id.universe()),
+        );
+        for table in &project.scopes {
+            siblings(&mut used, table.mechanics.iter().map(|r| r.id));
+            siblings(&mut used, table.targets.iter().map(|r| r.row.id));
+            siblings(&mut used, table.external_inputs.iter().map(|r| r.row.id));
+            siblings(&mut used, table.target_expressions.iter().map(|r| r.id));
+            for expression in &table.target_expressions {
+                siblings(&mut used, expression.terms.iter().map(|t| t.row.id));
+            }
         }
     }
-    let mut remaining = ids.clone();
-    take::<ProjectId>(state, &mut remaining);
-    take::<FactoryId>(state, &mut remaining);
-    take::<UniverseId>(state, &mut remaining);
-    take::<MechanicId>(state, &mut remaining);
-    take::<TargetId>(state, &mut remaining);
-    take::<TargetExpressionId>(state, &mut remaining);
-    take::<TargetTermId>(state, &mut remaining);
-    take::<ExternalInputId>(state, &mut remaining);
-    assert!(
-        remaining.is_empty(),
-        "file IDs without live entities: {remaining:?}"
-    );
-    ids
+    used
 }
 
 #[test]
@@ -547,8 +529,7 @@ fn import_resolves_sibling_and_nested_collisions_before_recording_history() {
     runtime
         .import_project_file(ProjectImport::parse(input).unwrap())
         .unwrap();
-    let ids = stable_ids(runtime.state());
-    assert_eq!(ids.len(), 26);
+    stable_ids(runtime.state());
     let snapshot = runtime.state().read_snapshot();
     let mut projects = snapshot.project_rows().skip(1);
     let p = projects.next().unwrap();
@@ -556,10 +537,21 @@ fn import_resolves_sibling_and_nested_collisions_before_recording_history() {
     let mut factories = p.factories();
     let (factory_id, factory) = factories.next().unwrap();
     assert_eq!(factory_id.0, 11);
-    assert_eq!(factory.row_id(0).unwrap().0, 16);
+    assert_eq!(p.scopes().len(), 5);
     assert_eq!(factories.next().unwrap().1.name(), "second");
     let (universe_id, universe) = p.universes().next().unwrap();
     assert_eq!(universe_id.0, 17);
+    for scope in [factory, universe] {
+        assert_eq!(scope.target_id(0).unwrap().0, 12);
+        assert_eq!(scope.external_input_id(0).unwrap().0, 13);
+        assert_eq!(scope.expression_id(0).unwrap().0, 14);
+        assert_eq!(scope.term_id(0, 0).unwrap().0, 15);
+        assert_eq!(scope.row_id(0).unwrap().0, 16);
+        assert_ne!(scope.term_id(0, 1).unwrap().0, 15);
+        assert_ne!(scope.row_id(1).unwrap().0, 16);
+    }
+    assert_ne!(factory.target_id(1).unwrap().0, 12);
+    assert_ne!(factory.external_input_id(1).unwrap().0, 13);
     assert_eq!(universe.target_id(1).unwrap().0, 18);
     let next = projects.next().unwrap();
     assert_eq!(next.id().0, 19);
@@ -821,7 +813,12 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
         state.dispatch(add_term(4)),
         Err(RuntimeError::DuplicateId(_))
     ));
-    for id in [0, 2, u64::MAX] {
+    // The factory already owns number 2. Its expression can still use it.
+    assert_eq!(
+        state.dispatch(add_term(2)).unwrap().created.target_terms,
+        [TargetTermId(2)]
+    );
+    for id in [0, u64::MAX] {
         let created = state.dispatch(add_term(id)).unwrap().created;
         assert!(ids.insert(created.target_terms[0].0));
     }

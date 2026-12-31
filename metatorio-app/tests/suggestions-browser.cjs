@@ -10,7 +10,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   page.on('pageerror', e => errors.push(e.message));
   await seed(page, 3);
   await page.addInitScript(() => {
-    const factory = window.__layoutDocument.projects[0].factories[0];
+    const factory = window.__layoutDocument.projects[0].scopes[0];
     const q = (id, quality='normal') => ({id, quality});
     const engine = quality => ({type:'generator', machine:q('steam-engine', quality), fluid:'steam', input:165});
     factory.mechanics[1].mechanic = engine('normal');

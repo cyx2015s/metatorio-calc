@@ -139,7 +139,7 @@ fn gear_order(amount: f64, budgets: Vec<Budget>) -> (serde_json::Value, ProjectD
             )
         }),
     );
-    let universe = &mut project.universes[0];
+    let universe = project.universes_mut().next().unwrap();
     universe.budgets = budgets.clone();
     universe.mechanics = mechanics
         .iter()
@@ -152,7 +152,7 @@ fn gear_order(amount: f64, budgets: Vec<Budget>) -> (serde_json::Value, ProjectD
             }),
         })
         .collect();
-    let factory = &mut project.factories[0];
+    let factory = project.factories_mut().next().unwrap();
     factory.budgets = budgets;
     factory.mechanics = mechanics.into();
     (dump, project)
@@ -392,8 +392,13 @@ fn located_resource_prices_and_caps_do_not_leak_across_locations() {
             .read_snapshot()
             .export_project(PROJECT)
             .unwrap()
-            .factories,
-        original.export_project(PROJECT).unwrap().factories
+            .factories()
+            .collect::<Vec<_>>(),
+        original
+            .export_project(PROJECT)
+            .unwrap()
+            .factories()
+            .collect::<Vec<_>>()
     );
     rt.dispatch(AppMessage::History {
         project: None,
@@ -750,8 +755,15 @@ fn a_detached_frontier_cannot_replace_columns_or_redirect_the_commit() {
         located_rows(&before).solve_version()
     );
     assert_eq!(
-        next.export_project(PROJECT).unwrap().universes,
-        before.export_project(PROJECT).unwrap().universes
+        next.export_project(PROJECT)
+            .unwrap()
+            .universes()
+            .collect::<Vec<_>>(),
+        before
+            .export_project(PROJECT)
+            .unwrap()
+            .universes()
+            .collect::<Vec<_>>()
     );
     rt.undo().unwrap();
     assert_saved_state(&rt, &before);

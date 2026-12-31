@@ -42,8 +42,8 @@ pub use document::{
     AppDocument, AutoBeaconPlan, BeaconLayoutStrategy, ExternalInput, FactoryDocument,
     FactorySettings, FlowTarget, InfiniteTechLevel, LocatedExternalInput, LocatedTarget,
     MechanicEntry, MechanicKind, MechanicRows, Milestone, PlanningPreferences, ProcessFilter,
-    ProjectDocument, ProjectSettings, RecipeProductivity, TargetExpression, TargetTerm, TimeScale,
-    UniverseDocument, UniverseMechanicEntry,
+    ProjectDocument, ProjectSettings, RecipeProductivity, StoredScope, TargetExpression,
+    TargetTerm, TimeScale, UniverseDocument, UniverseMechanicEntry,
 };
 pub use id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
@@ -61,8 +61,8 @@ pub use solve::{
 };
 pub use state::mechanism::{ActivityKind, Transport};
 pub use state::{
-    DispatchResult, DocumentSync, DocumentUpdate, HistoryFocus, HistoryStatus, RuntimeError,
-    RuntimeState,
+    DispatchResult, DocumentSync, DocumentUpdate, HistoryActions, HistoryFocus, HistoryStatus,
+    RuntimeError, RuntimeState,
 };
 pub use state::{MachineIssue, MachineReview, MachineReviewSnapshot};
 pub use universe::{

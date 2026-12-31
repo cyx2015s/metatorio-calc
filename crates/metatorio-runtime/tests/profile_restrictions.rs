@@ -342,8 +342,8 @@ fn hard_caps_in_old_documents_do_not_become_free_on_other_machines() {
             penalty: None,
         };
         let mut doc = document(recipe("assemble", "upgraded"));
-        doc.projects[0].factories[0].budgets = vec![cap(None)];
-        doc.projects[0].universes[0].budgets = vec![cap(Some(Location::Space))];
+        doc.projects[0].factories_mut().next().unwrap().budgets = vec![cap(None)];
+        doc.projects[0].universes_mut().next().unwrap().budgets = vec![cap(Some(Location::Space))];
         let mut rt = load(rules, doc);
         reject(rt.solve_factory(P, F), key);
         reject(rt.solve_universe(P, U), key);
@@ -359,11 +359,11 @@ fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
     let flow = DualVar::Item("script-module".into());
     let project = &mut doc.projects[0];
     project.planning.preserve_existing_mechanics = false;
-    project.factories[0].target_expressions = serde_json::from_value(json!([{
+    project.factories_mut().next().unwrap().target_expressions = serde_json::from_value(json!([{
         "id":8,"terms":[{"id":9,"flow":flow,"coefficient":1},{"id":10,"flow":flow,"coefficient":-1}]
     }]))
     .unwrap();
-    project.universes[0].external_inputs = serde_json::from_value(json!([{
+    project.universes_mut().next().unwrap().external_inputs = serde_json::from_value(json!([{
         "id":11,"flow":{"location":Location::Space,"flow":flow},"penalty":0
     }]))
     .unwrap();
@@ -380,10 +380,15 @@ fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
     let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
     reject(snapshot.plan(|_| {}), "script-module");
     let project = &mut doc.projects[0];
-    project.universes[0].external_inputs.clear();
+    project
+        .universes_mut()
+        .next()
+        .unwrap()
+        .external_inputs
+        .clear();
     project.planning.preserve_existing_mechanics = true;
     for kind in ["rocket-export", "orbital-drop"] {
-        project.universes[0].mechanics[0].mechanic = serde_json::from_value(json!({
+        project.universes_mut().next().unwrap().mechanics[0].mechanic = serde_json::from_value(json!({
             "type":kind,"location":Location::planet("nauvis"),"item":IdWithQuality::from("script-module")
         })).unwrap();
         rt.replace_workspace(

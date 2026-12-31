@@ -108,8 +108,9 @@ fn a_direct_heating_step_is_not_a_sequence_when_the_intermediate_flow_is_budgete
         max: Some(0.),
         penalty: None,
     };
-    p.factories[0].budgets.push(budget(None));
-    p.universes[0]
+    let (local, universe) = crate::planner::paired(&mut p);
+    local.budgets.push(budget(None));
+    universe
         .budgets
         .push(budget(Some(Location::planet("nauvis"))));
     let rt = install(&d, p.clone());
@@ -274,12 +275,13 @@ fn real_py_hot_water_and_custom_salt_grade_reach_the_same_cost_after_writeback()
             let converter = LocalActivity::item_fuel(metatorio_core::ItemFuelMechanic {
                 item: "coal".into(),
             });
-            p.factories[0].mechanics.push(MechanicEntry {
+            let (local, universe) = crate::planner::paired(&mut p);
+            local.mechanics.push(MechanicEntry {
                 id: MechanicId(50),
                 mechanic: converter.clone(),
                 ..Default::default()
             });
-            p.universes[0].mechanics.push(UniverseMechanicEntry {
+            universe.mechanics.push(UniverseMechanicEntry {
                 id: MechanicId(51),
                 mechanic: LocatedMechanic::Local(metatorio_core::LocalLocatedMechanic {
                     location: here.clone(),
@@ -287,23 +289,23 @@ fn real_py_hot_water_and_custom_salt_grade_reach_the_same_cost_after_writeback()
                 }),
                 ..Default::default()
             });
-            p.factories[0].external_inputs.push(ExternalInput {
+            local.external_inputs.push(ExternalInput {
                 id: ExternalInputId(31),
                 flow: fuel.clone(),
                 penalty: 1.,
             });
-            p.universes[0].external_inputs.push(LocatedExternalInput {
+            universe.external_inputs.push(LocatedExternalInput {
                 id: ExternalInputId(41),
                 flow: LocatedDualVar::new(here.clone(), fuel),
                 penalty: 1.,
             });
             let amount = 3.70125 / 4.;
-            p.factories[0].targets.push(FlowTarget {
+            local.targets.push(FlowTarget {
                 id: TargetId(11),
                 flow: ash.clone(),
                 amount,
             });
-            p.universes[0].targets.push(LocatedTarget {
+            universe.targets.push(LocatedTarget {
                 id: TargetId(21),
                 flow: LocatedDualVar::new(here, ash),
                 amount,

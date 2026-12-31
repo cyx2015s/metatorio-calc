@@ -110,7 +110,12 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
     let serialized = serde_json::to_string(&document).unwrap();
     let reloaded: AppDocument = serde_json::from_str(&serialized).unwrap();
     assert_eq!(
-        reloaded.projects[0].factories[0].external_inputs[0].penalty,
+        reloaded.projects[0]
+            .factories()
+            .next()
+            .unwrap()
+            .external_inputs[0]
+            .penalty,
         3.0
     );
     runtime

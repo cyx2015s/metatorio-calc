@@ -301,7 +301,7 @@ impl Edit<'_> {
             }
         }
         if result.changed {
-            self.rows_changed(target, owner, true);
+            self.rows_changed(owner, true);
         }
         if !part::<rows::Constraints>(self.ecs(), owner).strict_source {
             result.changed |=

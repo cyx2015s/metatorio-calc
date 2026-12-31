@@ -7,7 +7,7 @@ use crate::solve::{FactoryFrame, ProductionFrame, UniverseFrame};
 mod persisted;
 pub(super) use persisted::check_numbers;
 mod transfer;
-use crate::document::{FactoryDocument, UniverseDocument, UniverseMechanicEntry};
+use crate::document::{FactoryDocument, StoredScope, UniverseDocument, UniverseMechanicEntry};
 use crate::document::{FrozenRows, MechanicRows};
 use metatorio_core::{DualVar, LocatedDualVar};
 use read::{ReadContent, ReadRow};
@@ -201,9 +201,22 @@ fn setup_project(
     inspectors(w, id).write(w, id, None, inspection);
 }
 
+/// A typed frozen vector is needed only at the native calculation boundary.
+/// A World edit invalidates the cache of its actual owner.
+pub(super) fn reset_rows(w: &mut World, id: Entity) {
+    match scope_key(w, id) {
+        AnalysisScope::Factory(_) => {
+            w.insert(id, FrozenRows::<MechanicEntry>::default());
+        }
+        AnalysisScope::Universe(_) => {
+            w.insert(id, FrozenRows::<UniverseMechanicEntry>::default());
+        }
+    }
+}
+
 // Installation and new edits share the same initial components. No complete
 // file DTO or computed frame is needed to create a table.
-fn finish_scope<M: Clone + Send + Sync + 'static>(
+fn finish_scope(
     w: &mut World,
     id: Entity,
     parent: Entity,
@@ -216,7 +229,7 @@ fn finish_scope<M: Clone + Send + Sync + 'static>(
         .write_scope(w, id, parent, overrides)
         .expect("validated scoped settings");
     inspectors(w, parent).write(w, id, Some(parent), inspection);
-    w.insert(id, FrozenRows::<M>::default());
+    reset_rows(w, id);
     quality::rebuild(w, id, true, true);
 }
 
@@ -247,13 +260,13 @@ impl Edit<'_> {
         project
     }
 
-    fn new_scope<K: TableId>(&mut self, parent: Entity, key: K, title: String) -> Entity {
+    fn new_scope(&mut self, parent: Entity, key: AnalysisScope, title: String) -> Entity {
         let w = &mut self.world.w;
         let id = spawn_key(w, parent, key, self.rev);
         w.insert(id, Title(title));
         w.insert(id, Constraints::default());
-        link::<K>(w, parent, id, None);
-        finish_scope::<K::Entry>(
+        link::<AnalysisScope>(w, parent, id, None);
+        finish_scope(
             w,
             id,
             parent,
@@ -266,7 +279,7 @@ impl Edit<'_> {
     }
 
     pub(in crate::state) fn new_factory(&mut self, parent: Entity, key: FactoryId, name: String) {
-        let id = self.new_scope(parent, key, non_empty(name, "Unnamed factory"));
+        let id = self.new_scope(parent, key.into(), non_empty(name, "Unnamed factory"));
         self.world.w.insert(
             id,
             crate::FactoryEnvironment {
@@ -277,7 +290,7 @@ impl Edit<'_> {
     }
 
     pub(in crate::state) fn new_universe(&mut self, parent: Entity, key: UniverseId, name: String) {
-        self.new_scope(parent, key, non_empty(name, "Unnamed universe"));
+        self.new_scope(parent, key.into(), non_empty(name, "Unnamed universe"));
     }
 }
 
@@ -309,21 +322,21 @@ impl<M: Node<Id = MechanicId> + Clone + Send + Sync + 'static, F: FlowKey> Conte
         install(w, id, self.external_inputs, rev);
         install(w, id, self.targets, rev);
         install(w, id, self.target_expressions, rev);
-        finish_scope::<M>(w, id, parent, rev, self.overrides, self.inspectors);
+        finish_scope(w, id, parent, rev, self.overrides, self.inspectors);
     }
 }
 
 /// Reissue file IDs in legacy allocation order after duplicating a
 /// subtree. The World has already rebound all entity references and
 /// copied every extension column. Only file IDs and caches remain.
-fn rekey_scope<S: TableId>(w: &mut World, id: Entity, ids: &mut ids::IdSpace, rev: u64) {
+fn rekey_scope(w: &mut World, id: Entity, ids: &mut ids::IdSpace, rev: u64) {
     rekey_table::<TargetId>(w, id, ids, rev);
     rekey_children::<TargetExpressionId>(w, id, ids, rev, |w, e, ids| {
         rekey_table::<TargetTermId>(w, e, ids, rev);
     });
     rekey_table::<ExternalInputId>(w, id, ids, rev);
     rekey_table::<MechanicId>(w, id, ids, rev);
-    w.insert(id, FrozenRows::<S::Entry>::default());
+    reset_rows(w, id);
 }
 
 fn rekey_table<K: Key + From<u64>>(
@@ -358,32 +371,24 @@ impl Edit<'_> {
         p: ProjectId,
         scope: AnalysisScope,
     ) -> Result<AnalysisScope, RuntimeError> {
-        match scope {
-            AnalysisScope::Factory(key) => self.duplicate_scope(p, key),
-            AnalysisScope::Universe(key) => self.duplicate_scope(p, key),
-        }
-    }
-
-    fn duplicate_scope<T: TableId>(
-        &mut self,
-        p: ProjectId,
-        from: T,
-    ) -> Result<AnalysisScope, RuntimeError> {
-        let source = self.world.owner(p, Some(from.into()))?;
+        let source = self.world.owner(p, Some(scope))?;
         let w = &mut self.world.w;
         let mut group = vec![source];
-        T::children(w, source, &mut group);
+        AnalysisScope::children(w, source, &mut group);
         let copies = w.duplicate_group(&group).expect("live scope tree");
         let id = copies.get(source).unwrap();
         let project = part::<ChildOf>(w, id).0;
-        let key: T = self.ids.allocate();
+        let key = match scope {
+            AnalysisScope::Factory(_) => AnalysisScope::Factory(self.ids.allocate()),
+            AnalysisScope::Universe(_) => AnalysisScope::Universe(self.ids.allocate()),
+        };
         w.insert(id, key);
         w.get_mut::<Title>(id).unwrap().0.push_str(" copy");
         invalidate(w, id, self.rev);
-        link::<T>(w, project, id, None);
-        rekey_scope::<T>(w, id, &mut self.ids, self.rev);
+        link::<AnalysisScope>(w, project, id, None);
+        rekey_scope(w, id, &mut self.ids, self.rev);
         self.touch(project);
-        Ok(key.into())
+        Ok(key)
     }
 }
 
@@ -498,7 +503,7 @@ impl UniverseDocument {
 
 impl read::ReadScope<'_> {
     pub(crate) fn matches_factory(self, draft: &FactoryFrame) -> bool {
-        self.w.get::<FactoryId>(self.id) == Some(&draft.id)
+        self.key() == draft.id.into()
             && self.factory_environment() == Some(&draft.environment)
             && draft.matches(self, |m, row| {
                 m.id == row.id
@@ -508,7 +513,7 @@ impl read::ReadScope<'_> {
     }
 
     pub(crate) fn matches_universe(self, draft: &UniverseFrame) -> bool {
-        self.w.get::<UniverseId>(self.id) == Some(&draft.id)
+        self.key() == draft.id.into()
             && draft.matches(self, |m, row| {
                 m.id == row.id && m.enabled == row.enabled && row.matches_located(&m.mechanic)
             })
@@ -524,84 +529,79 @@ fn inspectors(w: &World, project: Entity) -> Arc<InspectionRegistry> {
 #[derive(Clone, Copy)]
 struct LegacyDebug;
 
-impl Node for FactoryDocument {
-    type Id = FactoryId;
-    fn key(&self) -> Self::Id {
-        self.id
+impl Node for StoredScope {
+    type Id = AnalysisScope;
+    fn key(&self) -> AnalysisScope {
+        self.id()
     }
     fn put(&self, w: &mut World, id: Entity, parent: Entity, rev: u64) {
-        let crate::FactorySettings {
-            planet,
-            surface,
-            debug,
-            legacy_major_quality,
-        } = &self.settings;
-        debug_assert!(legacy_major_quality.is_empty(), "unmigrated quality");
-        w.insert(
-            id,
-            crate::FactoryEnvironment {
-                planet: planet.clone(),
-                surface: surface.clone(),
-            },
-        );
-        if *debug {
-            w.insert(id, LegacyDebug);
-        }
-        self.table_data().install(w, id, parent, rev);
-    }
-    fn read(w: &World, id: Entity) -> Self {
-        let c = part::<Constraints>(w, id);
-        Self {
-            name: part::<Title>(w, id).0.clone(),
-            overrides: builtin_settings()
-                .overrides(w, id)
-                .expect("factory settings"),
-            inspection_settings: InspectionSettings::read(w, id),
-            id: *part(w, id),
-            settings: {
-                let site = part::<crate::FactoryEnvironment>(w, id);
-                crate::FactorySettings {
-                    planet: site.planet.clone(),
-                    surface: site.surface.clone(),
-                    debug: w.get::<LegacyDebug>(id).is_some(),
-                    legacy_major_quality: String::new(),
+        match self {
+            Self::Factory(table) => {
+                let crate::FactorySettings {
+                    planet,
+                    surface,
+                    debug,
+                    legacy_major_quality,
+                } = &table.settings;
+                debug_assert!(legacy_major_quality.is_empty(), "unmigrated quality");
+                w.insert(
+                    id,
+                    crate::FactoryEnvironment {
+                        planet: planet.clone(),
+                        surface: surface.clone(),
+                    },
+                );
+                if *debug {
+                    w.insert(id, LegacyDebug);
                 }
-            },
-            mechanics: read::frame::freeze_rows(w, id, false, read::ReadRow::factory_entry),
-            external_inputs: materialize(w, id),
-            targets: materialize(w, id),
-            target_expressions: materialize(w, id),
-            strict_source: c.strict_source,
-            strict_sink: c.strict_sink,
-            budgets: c.budgets.clone(),
+                table.table_data().install(w, id, parent, rev);
+            }
+            Self::Universe(table) => table.table_data().install(w, id, parent, rev),
         }
-    }
-}
-
-impl Node for UniverseDocument {
-    type Id = UniverseId;
-    fn key(&self) -> Self::Id {
-        self.id
-    }
-    fn put(&self, w: &mut World, id: Entity, parent: Entity, rev: u64) {
-        self.table_data().install(w, id, parent, rev);
     }
     fn read(w: &World, id: Entity) -> Self {
         let c = part::<Constraints>(w, id);
-        Self {
-            name: part::<Title>(w, id).0.clone(),
-            overrides: builtin_settings()
-                .overrides(w, id)
-                .expect("universe settings"),
-            inspection_settings: InspectionSettings::read(w, id),
-            id: *part(w, id),
-            mechanics: read::frame::freeze_rows(w, id, false, read::ReadRow::universe_entry),
-            external_inputs: materialize(w, id),
-            targets: materialize(w, id),
-            target_expressions: materialize(w, id),
-            strict_source: c.strict_source,
-            strict_sink: c.strict_sink,
-            budgets: c.budgets.clone(),
+        let name = part::<Title>(w, id).0.clone();
+        let overrides = builtin_settings()
+            .overrides(w, id)
+            .expect("committed scope settings");
+        let inspection_settings = InspectionSettings::read(w, id);
+        match scope_key(w, id) {
+            AnalysisScope::Factory(factory) => {
+                let site = part::<crate::FactoryEnvironment>(w, id);
+                Self::Factory(FactoryDocument {
+                    id: factory,
+                    name,
+                    overrides,
+                    inspection_settings,
+                    settings: crate::FactorySettings {
+                        planet: site.planet.clone(),
+                        surface: site.surface.clone(),
+                        debug: w.get::<LegacyDebug>(id).is_some(),
+                        legacy_major_quality: String::new(),
+                    },
+                    mechanics: read::frame::freeze_rows(w, id, false, ReadRow::factory_entry),
+                    external_inputs: materialize(w, id),
+                    targets: materialize(w, id),
+                    target_expressions: materialize(w, id),
+                    strict_source: c.strict_source,
+                    strict_sink: c.strict_sink,
+                    budgets: c.budgets.clone(),
+                })
+            }
+            AnalysisScope::Universe(universe) => Self::Universe(UniverseDocument {
+                id: universe,
+                name,
+                overrides,
+                inspection_settings,
+                mechanics: read::frame::freeze_rows(w, id, false, ReadRow::universe_entry),
+                external_inputs: materialize(w, id),
+                targets: materialize(w, id),
+                target_expressions: materialize(w, id),
+                strict_source: c.strict_source,
+                strict_sink: c.strict_sink,
+                budgets: c.budgets.clone(),
+            }),
         }
     }
 }
@@ -624,22 +624,20 @@ impl Node for ProjectDocument {
             &self.planning,
             &self.inspection_settings,
         );
-        install(w, id, &self.factories, rev);
-        install(w, id, &self.universes, rev);
+        install(w, id, &self.scopes, rev);
         annotations::load(w, id, &self.row_annotations);
     }
 
     fn read(w: &World, id: Entity) -> Self {
-        read_project(w, id, materialize(w, id), materialize(w, id))
+        read_project(w, id, materialize(w, id))
     }
 }
 
-pub(super) fn read_project<F, U>(
+pub(super) fn read_project<T>(
     w: &World,
     id: Entity,
-    factories: Vec<F>,
-    universes: Vec<U>,
-) -> crate::document::ProjectContent<F, U> {
+    scopes: Vec<T>,
+) -> crate::document::ProjectContent<T> {
     let settings = builtin_settings().project(w, id).expect("project settings");
     crate::document::ProjectContent {
         id: *part(w, id),
@@ -649,7 +647,6 @@ pub(super) fn read_project<F, U>(
         planning: settings.planning,
         row_annotations: annotations::save(w, id),
         inspection_settings: InspectionSettings::read(w, id),
-        factories,
-        universes,
+        scopes,
     }
 }

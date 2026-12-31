@@ -21,7 +21,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
       { strategy: 'custom', module_config: { modules: [], beacons: [tower('rare', 1), tower('normal', 2)] } },
       { strategy: 'custom', module_config: { modules: [], beacons: [] } },
     );
-    doc.projects.push({ ...structuredClone(doc.projects[0]), id: 50, name: '乙', factories: [] });
+    doc.projects.push({ ...structuredClone(doc.projects[0]), id: 50, name: '乙', scopes: [] });
     doc.projects[0].planning.process_filters = [{provider:'field/test',revision:2,facets:{feed:'old'}}];
     const axis = window.__testProcessAxis;
     const mode = axis(0,'__proto__','工况',null,[['quiet','自定义'],['fast','自定义']]);

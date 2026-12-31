@@ -8,7 +8,7 @@
   const scope = $derived(runtime.selectedScope);
   const local = $derived(runtime.settingsOwner.target != null);
   const overrides = $derived(new Set(scope?.overrides?.map(o => o.field)));
-  const name = $derived((runtime.selectedUniverseId != null ? "宇宙工厂" : "工厂") + " · " + scope?.name);
+  const name = $derived((scope?.id.universe != null ? "宇宙工厂" : "工厂") + " · " + scope?.name);
   let checked = $state<SettingKey[]>([]);
   let base: { guard: EditGuard; owner: typeof runtime.settingsOwner } | undefined;
   let pending = $state(false);

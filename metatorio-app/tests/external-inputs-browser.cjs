@@ -21,7 +21,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     const snapshot = () => page.evaluate(() => {
       const r = window.editor;
       return {
-        inputs:r.document.projects[0].factories[0].external_inputs,
+        inputs:r.document.projects[0].scopes[0].external_inputs,
         revision:r.captureEdit(1).revision, diagnostic:r.lastDiagnostic?.code ?? null,
         busy:r.busy, canUndo:r.activeHistory?.undo != null, canRedo:r.activeHistory?.redo != null,
       };

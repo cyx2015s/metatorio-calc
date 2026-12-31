@@ -10,10 +10,10 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
     const p = window.__layoutDocument.projects[0];
     const located = (i, name) => ({location: {kind: 'planet', name}, flow: {Entity: {id: `source-${i}`, quality:'normal'}}});
     const sources = Array.from({length: 300}, (_, i) => [located(i, 'nauvis'), located(i, 'fulgora')]).flat();
-    p.universes = [{id: 9, name: 'Large sources', mechanics: [], target_expressions: [],
+    p.scopes.push({id: {universe: 9}, name: 'Large sources', mechanics: [], target_expressions: [],
       targets:[{id:10, ...located(0, 'fulgora'), amount:0}],
       external_inputs: Array.from({length: 300}, (_, i) => ({id: i + 100, ...located(i, 'nauvis'),
-        penalty: i === 0 ? 0 : i === 1 ? 1e12 : 1})), strict_source: true, strict_sink: false}];
+        penalty: i === 0 ? 0 : i === 1 ? 1e12 : 1})), strict_source: true, strict_sink: false});
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__sourceKeys = 0; window.__sourceRequests = [];
     const stringify = JSON.stringify;
@@ -24,7 +24,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
       if (command === 'natural_sources') {
         const {request} = args;
-        if (request.scope.factory === p.factories[0].id) return [];
+        if (request.scope.factory === p.scopes[0].id.factory) return [];
         window.__sourceRequests.push(request);
         return structuredClone(sources);
       }
@@ -38,7 +38,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
     window.__runtime = runtime;
     window.__sourceKeys = 0;
-    await runtime.selectUniverse(9);
+    await runtime.selectScope({project:1,target:{universe:9}});
   });
   const implicit = page.locator('.inputs-panel .implicit');
   await waitFor(async () => await implicit.count() === 300);
@@ -58,7 +58,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
     await runtime.setTimeScale('hours'); await paint();
     await runtime.setProjectName('Renamed'); await paint();
     const project = window.__layoutDocument.projects[0];
-    project.universes[0].external_inputs.reverse();
+    project.scopes[1].external_inputs.reverse();
     window.__layoutEdits.publishChange(project);
     await runtime.refresh(); await paint();
     const displayReads = requests.length - before;
@@ -74,7 +74,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
   assert.deepEqual(metrics, {displayReads: 0, numericRequests: 1, reloadRequests: 1});
   assert.equal(await implicit.count(), 300, 'same flow on another planet stays implicit');
   await page.evaluate(async () => {
-    const r = window.__runtime, input = r.selectedUniverse.external_inputs.find(row => row.id === 100);
+    const r = window.__runtime, input = r.selectedScope.external_inputs.find(row => row.id === 100);
     await r.setExternalInputFlow(input.id, input.flow, {project:1, target:{universe:9}}, r.captureEdit(1),
       {kind:'planet', name:'fulgora'});
   });

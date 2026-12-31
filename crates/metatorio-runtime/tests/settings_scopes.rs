@@ -137,22 +137,8 @@ fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps
         assert!(keys.iter().all(|key| local.contains(key)));
         let saved = frame.export_project(P).unwrap();
         let layer = match scope {
-            Scope::Factory(id) => {
-                &saved
-                    .factories
-                    .iter()
-                    .find(|f| f.id == id)
-                    .unwrap()
-                    .overrides
-            }
-            Scope::Universe(id) => {
-                &saved
-                    .universes
-                    .iter()
-                    .find(|u| u.id == id)
-                    .unwrap()
-                    .overrides
-            }
+            Scope::Factory(id) => &saved.factories().find(|f| f.id == id).unwrap().overrides,
+            Scope::Universe(id) => &saved.universes().find(|u| u.id == id).unwrap().overrides,
         };
         assert_eq!(layer.iter().count(), keys.len());
         let wire = serde_json::to_value(layer).unwrap();

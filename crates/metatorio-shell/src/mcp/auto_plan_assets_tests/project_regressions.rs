@@ -37,7 +37,7 @@ async fn ammonia_quantum_dot_existing_and_auto_plan() {
             let project_id = project.id;
             project.planning.preserve_existing_mechanics = preserve_control;
             project.context_id = Some("asset".into());
-            let factory = &mut project.factories[0];
+            let factory = project.factories_mut().next().unwrap();
             let factory_id = factory.id;
             factory.strict_sink = strict;
             if let Ok(surface) = std::env::var("AMMONIA_TEST_SURFACE") {
@@ -98,30 +98,41 @@ async fn project_file_auto_plan_benchmark() {
     } else {
         store(BASE).clone()
     };
-    let mut source: Value = if let Some(path) = std::env::var_os("LP_BENCH_PROJECT") {
+    let mut document: AppDocument = if let Some(path) = std::env::var_os("LP_BENCH_PROJECT") {
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     } else {
         serde_json::from_str(include_str!("fixtures/legendary-biter-prod.json")).unwrap()
     };
-    let target = &mut source["projects"][0]["factories"][0]["targets"][0]["flow"]["Item"];
-    if let Ok(item) = std::env::var("LP_BENCH_TARGET") {
-        target["id"] = item.into();
-    }
-    if let Ok(quality) = std::env::var("LP_BENCH_QUALITY") {
-        target["quality"] = quality.into();
-    }
-    let mut document: AppDocument = serde_json::from_value(source).unwrap();
     let project = &mut document.projects[0];
     project.context_id = Some("asset".into());
     let project_id = project.id;
-    let factory_id = project.factories[0].id;
+    let solver = project.settings.solver;
+    let factory = project
+        .factories_mut()
+        .next()
+        .expect("LP_BENCH_PROJECT requires a factory");
+    let factory_id = factory.id;
+    let item = std::env::var("LP_BENCH_TARGET").ok();
+    let quality = std::env::var("LP_BENCH_QUALITY").ok();
+    if item.is_some() || quality.is_some() {
+        let DualVar::Item(target) = &mut factory.targets[0].flow else {
+            panic!("LP_BENCH_TARGET and LP_BENCH_QUALITY require an item target")
+        };
+        if let Some(item) = item {
+            target.id = item;
+        }
+        if let Some(quality) = quality {
+            target.quality = quality;
+        }
+    }
+    let targets = json!(factory.targets);
     // A saved factory can override the project backend. Do not benchmark a
     // different solver or create an empty report on a rejected input.
-    let effective = project.factories[0]
+    let effective = factory
         .overrides
         .value::<fields::Solver>()
         .copied()
-        .unwrap_or(project.settings.solver);
+        .unwrap_or(solver);
     assert_eq!(
         effective,
         metatorio_solver::LpSolver::Highs,
@@ -136,10 +147,7 @@ async fn project_file_auto_plan_benchmark() {
     let mut runtime = Runtime::from_document(document).unwrap();
     runtime.install_context("asset".into(), context).unwrap();
     let load_ms = begun.elapsed().as_millis();
-    eprintln!(
-        "[PROJECT-BENCH] load_ms={load_ms} targets={}",
-        input["factories"][0]["targets"]
-    );
+    eprintln!("[PROJECT-BENCH] load_ms={load_ms} targets={targets}");
     let begun = Instant::now();
     let result = runtime.auto_plan(project_id, factory_id);
     let outcome = match &result {
@@ -176,7 +184,7 @@ async fn lengden_legendary_lds_auto_plan() {
     let project = &mut document.projects[0];
     project.context_id = Some("asset".into());
     let project_id = project.id;
-    let factory_id = project.factories[0].id;
+    let factory_id = project.factories().next().unwrap().id;
     let missing_machines: Vec<_> = project
         .planning
         .machine_preferences

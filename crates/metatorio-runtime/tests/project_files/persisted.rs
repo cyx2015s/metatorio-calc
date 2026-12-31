@@ -6,7 +6,7 @@ use metatorio_core::{
 };
 use metatorio_runtime::{
     AppMessage, BudgetEdit, FactoryId, MechanicEntry, MechanicId, MechanicKind, ProjectImport,
-    ScopeAction, UniverseId, UniverseMechanicEntry,
+    ScopeAction, StoredScope, UniverseId, UniverseMechanicEntry,
     analysis::{AnalysisScope, Budget, Indicator, Resource},
 };
 use serde_json::json;
@@ -33,11 +33,15 @@ fn draft() -> AppDocument {
     let p = &mut d.projects[0];
     let mut recipe = RecipeMechanic::default();
     recipe.module_config.beacons.push(BeaconConfig::default());
-    p.factories[0].mechanics.push(MechanicEntry {
-        id: MechanicId(8),
-        enabled: false,
-        mechanic: LocalActivity::recipe(recipe),
-    });
+    p.factories_mut()
+        .next()
+        .unwrap()
+        .mechanics
+        .push(MechanicEntry {
+            id: MechanicId(8),
+            enabled: false,
+            mechanic: LocalActivity::recipe(recipe),
+        });
     let mut row = UniverseMechanicEntry {
         id: MechanicId(9),
         enabled: false,
@@ -50,7 +54,7 @@ fn draft() -> AppDocument {
         heat_temperature: Some(250.5),
         ..Default::default()
     });
-    p.universes[0].mechanics.push(row);
+    p.universes_mut().next().unwrap().mechanics.push(row);
     d
 }
 
@@ -96,9 +100,11 @@ fn invalid_values_do_not_replace_a_file_or_install_part_of_an_import() {
     .enumerate()
     {
         let mut d = original.clone();
-        let p = &mut d.projects[0];
-        let f = &mut p.factories[0];
-        let u = &mut p.universes[0];
+        let [StoredScope::Factory(f), StoredScope::Universe(u)] =
+            d.projects[0].scopes.as_mut_slice()
+        else {
+            panic!()
+        };
         match case {
             0 => f.budgets[0].max = Some(f64::NAN),
             1 => f.budgets[0].min = Some(f64::NEG_INFINITY),
@@ -237,7 +243,8 @@ fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
     let mut saved = draft();
     // A legacy draft can still be opened and repaired even if it does
     // not have a location. New edits must be independently meaningful.
-    saved.projects[0].universes[0].budgets[0].metric = quote(None, DualVar::Electricity);
+    saved.projects[0].universes_mut().next().unwrap().budgets[0].metric =
+        quote(None, DualVar::Electricity);
     let mut rt = Runtime::from_document(saved.clone()).unwrap();
     let before = rt.state().read_snapshot();
     for (target, metric) in [
@@ -259,7 +266,10 @@ fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
     for metric in [metered, line(custom)] {
         rt.dispatch(change(orbital, metric.clone())).unwrap();
         let after = rt.state().read_snapshot().export_document();
-        assert_eq!(after.projects[0].universes[0].budgets[0].metric, metric);
+        assert_eq!(
+            after.projects[0].universes().next().unwrap().budgets[0].metric,
+            metric
+        );
         assert!(Runtime::from_document(after).is_ok());
     }
     for _ in 0..2 {

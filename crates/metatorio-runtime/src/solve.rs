@@ -4793,7 +4793,7 @@ mod tests {
             .unwrap();
         let owner = runtime.state.read_project(project).unwrap();
         // Check both the implicit starter factory and the newly added one.
-        assert_eq!(owner.factories().len(), 2);
+        assert_eq!(owner.factories().count(), 2);
         for (_, rows) in owner.factories() {
             assert_eq!(
                 rows.factory_environment().unwrap().planet.as_deref(),
@@ -4963,7 +4963,11 @@ mod tests {
         let doc = file.into_document().expect("expected a typed project file");
         let owner = doc.projects.first().expect("fixture needs a project");
         let project = owner.id;
-        let factory = owner.factories.first().expect("fixture needs a factory").id;
+        let factory = owner
+            .factories()
+            .next()
+            .expect("fixture needs a factory")
+            .id;
         let context_id = owner
             .context_id
             .clone()

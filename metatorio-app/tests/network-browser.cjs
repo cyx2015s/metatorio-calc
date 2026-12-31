@@ -245,7 +245,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
       await modal.getByRole('button', {name, exact: true}).dblclick();
       await modal.waitFor({state: 'hidden'});
       await ready();
-      assert.equal(await page.evaluate(field => window.__layoutDocument.projects[0].factories[0]
+      assert.equal(await page.evaluate(field => window.__layoutDocument.projects[0].scopes[0]
         .mechanics.find(m => m.id === 2).mechanic[field].id, field), id);
       assert.equal(await editor.evaluate(node => node.isConnected), true, 'editing does not remount the card');
       assert.equal(await card.getAttribute('data-mechanic-editor'), '2', 'keep the same mechanism, not the first group member');

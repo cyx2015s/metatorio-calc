@@ -31,9 +31,8 @@ fn document(mut factory: FactoryDocument, mut universe: UniverseDocument) -> App
     factory.id = F;
     universe.id = U;
     let mut p = ProjectDocument {
+        scopes: vec![factory.into(), universe.into()],
         id: P,
-        factories: vec![factory],
-        universes: vec![universe],
         ..Default::default()
     };
     p.settings.all_accessible = false;

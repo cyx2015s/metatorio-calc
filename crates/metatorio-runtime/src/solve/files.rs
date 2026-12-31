@@ -167,13 +167,11 @@ impl ProjectImport {
         // contract here and recheck prototype identities on first use.
         for project in &document.projects {
             RowBindings::check(project)?;
-            let scopes = project
-                .factories
-                .iter()
-                .map(|f| (&f.budgets, false))
-                .chain(project.universes.iter().map(|u| (&u.budgets, true)));
-            for (budgets, located) in scopes {
-                crate::analysis::Budget::validate_persisted(budgets, located)?;
+            for scope in &project.scopes {
+                crate::analysis::Budget::validate_persisted(
+                    scope.budgets(),
+                    scope.id().requires_location(),
+                )?;
             }
         }
         Ok(Self(Contents::Current(document)))
@@ -299,6 +297,12 @@ mod tests {
 
     #[test]
     fn an_empty_workspace_is_not_a_readable_project_file() {
+        let empty = AppDocument::default();
+        let encoded = serde_json::to_value(&empty).unwrap();
+        assert_eq!(
+            serde_json::from_value::<AppDocument>(encoded).unwrap(),
+            empty
+        );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("safe.metatorio");
         let original = br#"{"projects":[{"id":1}]}"#;
@@ -306,6 +310,57 @@ mod tests {
         assert!(write_document_file(&AppDocument::default(), &path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn ordered_scopes_require_an_explicit_contract_and_one_unambiguous_layout() {
+        let file = |projects: &str| {
+            format!(
+                r#"{{"schema_version":{{"game":"factorio","requires":["ordered-scopes"]}},"projects":[{projects}]}}"#
+            )
+        };
+        let empty = file(r#"{"scopes":[]}"#);
+        ProjectImport::parse(&empty).unwrap();
+        for header in [
+            serde_json::json!(2),
+            serde_json::json!({"game":"factorio","requires":[]}),
+        ] {
+            let mut missing: Value = serde_json::from_str(&empty).unwrap();
+            missing["schema_version"] = header;
+            assert!(ProjectImport::parse(&missing.to_string()).is_err());
+        }
+        for projects in [
+            r#"{"scopes":[],"factories":[]}"#,
+            r#"{"universes":[]},{"scopes":[]}"#,
+            r#"{"scopes":[],"scopes":[]}"#,
+            r#"{"scopes":null}"#,
+            r#"{"scopes":[{"factory":{},"universe":{}}]}"#,
+            r#"[1,"project",{},{},null,[],[],[],{},[]]"#,
+        ] {
+            assert!(ProjectImport::parse(&file(projects)).is_err(), "{projects}");
+        }
+    }
+
+    #[test]
+    fn scope_tags_do_not_hide_unrecognized_mechanic_fields() {
+        let input = r#"{"schema_version":{"game":"factorio","requires":["ordered-scopes"]},"projects":[{"scopes":[
+            {"universe":{"id":1,"mechanics":[{"mechanic":{"type":"local","mechanic":{"type":"mining"}}}]}},
+            {"factory":{"id":1,"mechanics":[{"mechanic":{"type":"recipe"}}]}}
+        ]}]}"#;
+        ProjectImport::parse(input).unwrap();
+        let mut runtime = Runtime::new();
+        runtime
+            .import_document_value(serde_json::from_str(input).unwrap())
+            .unwrap();
+        for kind in ["recipe", "local", "mining"] {
+            let bad = input.replace(
+                &format!(r#""type":"{kind}""#),
+                &format!(r#""type":"{kind}","extra":42"#),
+            );
+            assert!(ProjectImport::parse(&bad).is_err(), "{kind}");
+            let decoded = serde_json::from_str(&bad).unwrap();
+            assert!(runtime.import_document_value(decoded).is_err(), "{kind}");
+        }
     }
 
     #[test]
@@ -320,7 +375,10 @@ mod tests {
         .unwrap();
         write_document_file(&decoded, &path).unwrap();
         assert_eq!(
-            decoded.projects[0].factories[0]
+            decoded.projects[0]
+                .factories()
+                .next()
+                .unwrap()
                 .settings
                 .legacy_major_quality,
             "rare"
@@ -346,7 +404,7 @@ mod tests {
         let path = dir.path().join("safe.metatorio");
         let mut document = AppDocument {
             projects: vec![crate::ProjectDocument {
-                universes: vec![crate::UniverseDocument::default()],
+                scopes: vec![crate::UniverseDocument::default().into()],
                 ..Default::default()
             }],
             ..Default::default()
@@ -355,7 +413,10 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         // An internal caller bypassing message validation must not let
         // serde_json serialize NaN as null in an otherwise readable project.
-        document.projects[0].universes[0]
+        document.projects[0]
+            .universes_mut()
+            .next()
+            .unwrap()
             .overrides
             .set(crate::SettingValue::new::<
                 crate::settings::fields::MiningProductivity,
@@ -392,16 +453,27 @@ mod tests {
     }
 
     #[test]
-    fn no_unknown_selector_inside_an_ordinary_budget() {
-        for metric in [
-            r#"{"machine":{"id":"mill","quality":"normal","tier":3}}"#,
-            r#"{"supply":{"flow":{"Item":{"id":"gear","quality":"normal","tier":3}}}}"#,
-            r#"{"supply":{"flow":"Electricity","station":"north"}}"#,
+    fn unknown_budget_selectors_do_not_turn_into_less_restrictive_limits() {
+        let file = |metric: &str| {
+            r#"{"projects":[{"factories":[{"budgets":[{"metric":METRIC,"max":10}]}]}]}"#
+                .replace("METRIC", metric)
+        };
+        for (metric, extra) in [
+            (
+                r#"{"machine":{"id":"mill","quality":"normal","tier":3}}"#,
+                r#","tier":3"#,
+            ),
+            (
+                r#"{"supply":{"flow":{"Item":{"id":"gear","quality":"normal","tier":3}}}}"#,
+                r#","tier":3"#,
+            ),
+            (
+                r#"{"supply":{"flow":"Electricity","station":"north"}}"#,
+                r#","station":"north""#,
+            ),
         ] {
-            let file = r#"{"projects":[{"universes":[{"budgets":[{"metric":METRIC,"max":10}]}]}]}"#
-                .replace("METRIC", metric);
-            let e = ProjectImport::parse(&file).err().unwrap();
-            assert!(e.to_string().contains("未知字段"), "{e}");
+            ProjectImport::parse(&file(&metric.replace(extra, ""))).unwrap();
+            assert!(ProjectImport::parse(&file(metric)).is_err(), "{metric}");
         }
     }
 
@@ -462,8 +534,8 @@ mod tests {
                     rt.set_active_context(Some("asset".into()));
                     rt.import_project_file(parsed).unwrap();
                     eprintln!(
-                        "legacy: {} factories",
-                        rt.state.project_rows().next().unwrap().factories().len()
+                        "legacy: {} scopes",
+                        rt.state.project_rows().next().unwrap().scopes().len()
                     );
                 } else {
                     measure(raw, 3, &path.to_string_lossy());

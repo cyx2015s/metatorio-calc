@@ -77,8 +77,8 @@ for (const line of result.stdout.split(/\r?\n/)) {
     // Change just the owner kind. The other table can have the very same
     // numeric address and row key, so checking only IDs cannot catch this.
     const other = owner === 'factory' ? 'universe' : 'factory';
-    const tables = previous.projects.find(p => p.id === project)[other === 'factory' ? 'factories' : 'universes'];
-    const opposite = tables?.find(table => table.id === scope[owner]);
+    const tables = previous.projects.find(p => p.id === project).scopes;
+    const opposite = tables.find(table => table.id[other] === scope[owner]);
     if (opposite?.mechanics[index]?.id === entry.id) {
       collisions.add(owner);
       assert.equal(misdirect({ scope: { [other]: scope[owner] } }), undefined);

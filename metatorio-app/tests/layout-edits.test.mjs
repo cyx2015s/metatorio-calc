@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { installLayoutEdits } from './layout-edits.cjs';
 
 function fixture() {
-  const factory = {id:3, name:'local', mechanics:[{id:5, enabled:true}]};
-  const universe = {...structuredClone(factory), name:'space'};
-  const project = {id:1, factories:[factory], universes:[universe]};
+  const factory = {id:{factory:3}, name:'local', mechanics:[{id:5, enabled:true}]};
+  const universe = {...structuredClone(factory), id:{universe:3}, name:'space'};
+  const project = {id:1, scopes:[factory, universe]};
   const errors = [];
   const host = {
     __layoutDocument:{projects:[project]},

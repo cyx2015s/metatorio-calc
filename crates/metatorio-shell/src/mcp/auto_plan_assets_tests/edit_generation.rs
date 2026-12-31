@@ -1,7 +1,9 @@
 use super::*;
 
 mod processes;
-use metatorio_runtime::{AppMessage, ApplicationAction, HistoryAction, ScopeAction, SelectionEdit};
+use metatorio_runtime::{
+    AppDocument, AppMessage, ApplicationAction, HistoryAction, ScopeAction, SelectionEdit,
+};
 
 fn params<T: serde::de::DeserializeOwned>(json: Value) -> Parameters<T> {
     Parameters(serde_json::from_value(json).unwrap())
@@ -30,12 +32,12 @@ async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
         let mut rt = state.runtime.lock().unwrap();
         // Direct mount intentionally exercises matching numeric IDs. A
         // file import would reassign those collisions before the trial.
-        let doc=serde_json::from_value(json!({"projects":[{
+        let doc=AppDocument::from_projects(serde_json::from_value(json!([{
             "id":project,"context_id":"asset",
-            "factories":[{"id":2,"mechanics":[{"id":id,"enabled":true,"mechanic":row("speed-module-3",4)}]}],
-            "universes":[{"id":2,"mechanics":[{"id":id,"enabled":true,"mechanic":{
-            "type":"local","location":{"kind":"planet","name":"nauvis"},"mechanic":row("productivity-module",1)}}]}]
-        }]})).unwrap();
+            "scopes":[{"factory":{"id":2,"mechanics":[{"id":id,"enabled":true,"mechanic":row("speed-module-3",4)}]}},
+            {"universe":{"id":2,"mechanics":[{"id":id,"enabled":true,"mechanic":{
+            "type":"local","location":{"kind":"planet","name":"nauvis"},"mechanic":row("productivity-module",1)}}]}}]
+        }])).unwrap());
         rt.replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
             .unwrap();
         assert_eq!(rt.state().read_scope(project, u).unwrap().row(0).id, id);
@@ -162,8 +164,7 @@ async fn mcp_history_cursor_pins_the_shared_stack_even_without_an_open_project()
     let redo = json!({"scope":"history","action":{"project":null,"action":"redo"}});
     payload(send(json!({"message":add("A")})).await.unwrap());
     let first = payload(index().await.unwrap());
-    assert_eq!(first["history"]["can_undo"], true);
-    assert!(first["history"]["undo_label"].is_string());
+    assert!(first["history"]["workspace"]["undo"].is_string());
     assert_eq!(first["history_cursor"]["revision"], first["revision"]);
     assert!(first["history_cursor"]["session"].is_string());
 
@@ -200,7 +201,7 @@ async fn mcp_history_cursor_pins_the_shared_stack_even_without_an_open_project()
     payload(send(json!({"message":undo})).await.unwrap());
     let empty = payload(index().await.unwrap());
     assert_eq!(empty["projects"], json!([]));
-    assert_eq!(empty["history"]["can_redo"], true);
+    assert!(empty["history"]["workspace"]["redo"].is_string());
     {
         let mut runtime = mcp.host.state().runtime.lock().unwrap();
         let other = runtime.state().clone();
@@ -226,11 +227,13 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
     let mcp = handler(BASE);
     let host = &mcp.host;
     host.state().runtime.lock().unwrap().import_document_value(json!({
+        "schema_version":{"game":"factorio","requires":["ordered-scopes"]},
         "projects":[{"id":1,"context_id":"asset",
-            "factories":[{"id":2,"mechanics":[
+            "scopes":[{"factory":{"id":2,"mechanics":[
                 {"id":3, "enabled":true,"mechanic":{"type":"solar","solar_panel":{"id":"solar-panel","quality":"normal"},
                     "accumulator":{"id":"accumulator","quality":"normal"}}}
-            ]}],"universes":[{"id":4}]}]
+            ]}},
+            {"universe":{"id":4}}]}]
     })).unwrap();
     let read = |request| mcp.get_planning_state(params(request));
     let project = payload(read(json!({"project":1})).await.unwrap());
@@ -297,7 +300,7 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
 #[cfg(any(feature = "highs", feature = "microlp"))]
 #[tokio::test]
 async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_changes() {
-    use metatorio_runtime::{AppDocument, RuntimeState, UniverseId};
+    use metatorio_runtime::{RuntimeState, UniverseId};
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
     let state = mcp.host.state();
@@ -320,7 +323,7 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
     ]);
     let projects = serde_json::from_value(json!([{
         "id":1, "context_id":"asset",
-        "universes":[{"id":4,"overrides":[{"field":"all_accessible","value":true}],"mechanics":rows}]
+        "scopes":[{"universe":{"id":4,"overrides":[{"field":"all_accessible","value":true}],"mechanics":rows}}]
     }])).unwrap();
     let replacement = RuntimeState::new(AppDocument::from_projects(projects)).unwrap();
     state
@@ -511,9 +514,13 @@ async fn recompute_cannot_lend_a_guard_from_a_replacement_world() {
         fn emit(&self, _: &str, _: Value) {}
     }
     for target in ["factory", "universe"] {
-        let mut r = metatorio_runtime::Runtime::from_document(serde_json::from_value(json!({
-            "projects":[{"id":1,"context_id":"game","factories":[{"id":2}],"universes":[{"id":2}]}]
-        })).unwrap()).unwrap();
+        let mut r = metatorio_runtime::Runtime::from_document(AppDocument::from_projects(
+            serde_json::from_value(json!([{
+                "id":1,"context_id":"game","scopes":[{"factory":{"id":2}},{"universe":{"id":2}}]
+            }]))
+            .unwrap(),
+        ))
+        .unwrap();
         r.install_context("game".into(), PrototypeStore::load(&json!({})).unwrap())
             .unwrap();
         let host = Arc::new(Swap {
@@ -595,9 +602,11 @@ async fn import_and_repeated_add_report_the_price_that_will_be_used() {
     let mcp = handler(BASE);
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("dups.metatorio");
-    let doc=serde_json::from_value(json!({"projects":[{"id":1,"context_id":"asset","factories":[{"id":2,
-        "external_inputs":[{"id":3,"flow":"Electricity","penalty":5},{"id":4,"flow":"Electricity","penalty":1}]
-    }]}]})).unwrap();
+    let doc = AppDocument::from_projects(serde_json::from_value(json!([{
+        "id":1, "context_id":"asset", "scopes":[{"factory":{"id":2,
+            "external_inputs":[{"id":3,"flow":"Electricity","penalty":5},{"id":4,"flow":"Electricity","penalty":1}]
+        }}]
+    }])).unwrap());
     metatorio_runtime::write_document_file(&doc, &source).unwrap();
     let open = AppMessage::Application(ApplicationAction::OpenProject {
         path: source.to_string_lossy().into_owned(),
@@ -746,7 +755,7 @@ async fn undo_configuration_never_resurrects_an_intermediate_form() {
     let want = |snapshot: &metatorio_runtime::state::read::ReadSnapshot| {
         let p = snapshot.project_rows().next().unwrap();
         assert_eq!(p.id().0, ids["project"]);
-        assert_eq!(p.factories().len(), 1);
+        assert_eq!(p.scopes().len(), 1);
         let (id, f) = p.factories().next().unwrap();
         assert_eq!(id.0, ids["factory"]);
         assert_eq!(f.target_id(0).unwrap().0, ids["created"]["targets"][0]);
@@ -784,8 +793,12 @@ async fn per_factory_settings_and_effective_reads_share_the_same_document_and_gu
         .runtime
         .lock()
         .unwrap()
-        .import_document_value(json!({"projects":[{
-        "id":1,"context_id":"asset","factories":[{"id":2},{"id":3}],"universes":[{"id":4}]}]}))
+        .import_document_value(json!({
+            "schema_version":{"game":"factorio","requires":["ordered-scopes"]},
+            "projects":[{"id":1,"context_id":"asset","scopes":[
+                {"factory":{"id":2}}, {"factory":{"id":3}}, {"universe":{"id":4}}
+            ]}]
+        }))
         .unwrap();
     let read = |request| mcp.get_planning_state(params(request));
     let initial = payload(
@@ -809,20 +822,25 @@ async fn per_factory_settings_and_effective_reads_share_the_same_document_and_gu
     assert_eq!(stale.data.unwrap()["code"], "stale-edit");
     let parent = payload(read(json!({"project":1})).await.unwrap());
     assert_eq!(parent["settings"]["mining_productivity"], 0.0);
-    assert_eq!(
-        parent["universes"][0]["local_fields"],
-        json!(["mining_productivity"])
-    );
-    assert_eq!(
-        parent["factories"][0]["local_fields"],
-        json!(["mining_productivity"])
-    );
-    for (request, cost) in [
-        (json!({"project":1,"target":{"factory":2}}), 0.5),
-        (json!({"project":1,"target":{"factory":3}}), 0.0),
-        (json!({"project":1,"target":{"universe":4}}), 0.8),
-    ] {
-        let value = payload(read(request).await.unwrap());
+    let scopes = parent["scopes"].as_array().unwrap();
+    assert_eq!(scopes.len(), 3);
+    for (scope, (target, cost)) in scopes.iter().zip([
+        (json!({"factory":2}), 0.5),
+        (json!({"factory":3}), 0.0),
+        (json!({"universe":4}), 0.8),
+    ]) {
+        assert_eq!(scope["id"], target);
+        let fields = if cost == 0.0 {
+            json!([])
+        } else {
+            json!(["mining_productivity"])
+        };
+        assert_eq!(scope["local_fields"], fields);
+        let value = payload(
+            read(json!({"project":1, "target":scope["id"]}))
+                .await
+                .unwrap(),
+        );
         assert_eq!(value["effective"]["settings"]["mining_productivity"], cost);
         assert_eq!(
             value["effective"]["planning"].get("alternative_count"),
@@ -840,14 +858,16 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
         "machine":{"id":"stone-furnace","quality":"normal"},
         "recipe":{"id":"iron-gear-wheel","quality":"normal"}});
     mcp.host.state().runtime.lock().unwrap().import_document_value(json!({
+        "schema_version":{"game":"factorio","requires":["ordered-scopes"]},
         "projects":[{"id":1,"context_id":"asset",
-            "factories":[{"id":2,"mechanics":[
+            "scopes":[{"factory":{"id":2,"mechanics":[
                 {"id":3,"enabled":true,"mechanic":bad},
                 {"id":4,"enabled":true,"mechanic":bad},
                 {"id":5,"enabled":false,"mechanic":bad}
-            ]}],"universes":[{"id":6,"mechanics":[
+            ]}},
+            {"universe":{"id":6,"mechanics":[
                 {"id":7,"enabled":true,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":bad}}
-            ]}]}]
+            ]}}]}]
     })).unwrap();
     let read = |request| mcp.get_planning_state(params(request));
     for invalid in [
@@ -944,17 +964,17 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
     let mcp = handler(BASE);
     // Installing a workspace preserves separate address domains. Appending
     // an imported project would deliberately renumber the colliding IDs.
-    let doc = serde_json::from_value(json!({"projects":[{
+    let doc = AppDocument::from_projects(serde_json::from_value(json!([{
         "id":1,"context_id":"asset",
-        "factories":[{"id":2,"mechanics":[
+        "scopes":[{"factory":{"id":2,"mechanics":[
             {"id":7,"enabled":false,"mechanic":{"type":"plant"}},
             {"id":8,"mechanic":{"type":"spoil"}}
-        ]}],
-        "universes":[{"id":2,"mechanics":[
+        ]}},
+        {"universe":{"id":2,"mechanics":[
             {"id":7,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}},
             {"id":8,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":{"type":"fluid-fuel"}}}
-        ]}]
-    }]})).unwrap();
+        ]}}]
+    }])).unwrap());
     mcp.host
         .state()
         .runtime
@@ -1045,12 +1065,14 @@ async fn field_choices_share_the_world_even_before_expansion_and_page_before_del
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
     let row = json!({"type":"recipe","recipe":{"id":"iron-gear-wheel","quality":"normal"}});
-    mcp.host.state().runtime.lock().unwrap().import_document_value(json!({"projects":[{"id":1,"context_id":"asset",
-        "factories":[{"id":2,"mechanics":[{"id":3,"enabled":true,"mechanic":row}]}],
-        "universes":[{"id":6,"mechanics":[
+    mcp.host.state().runtime.lock().unwrap().import_document_value(json!({
+        "schema_version":{"game":"factorio","requires":["ordered-scopes"]},
+        "projects":[{"id":1,"context_id":"asset",
+        "scopes":[{"factory":{"id":2,"mechanics":[{"id":3,"enabled":true,"mechanic":row}]}},
+        {"universe":{"id":6,"mechanics":[
            {"id":7,"enabled":false,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":row}},
            {"id":8,"enabled":false,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}}
-        ]}]
+        ]}}]
     }]})).unwrap();
     let read = |request| mcp.get_planning_state(params(request));
     for invalid in [

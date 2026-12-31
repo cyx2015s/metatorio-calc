@@ -81,31 +81,20 @@ fn set_default_revision(w: &mut World, id: Entity, key: crate::SettingKey, rev: 
     stored::<Defaults>(w, id).0.insert(key, rev);
 }
 fn scope_key(w: &World, scope: Entity) -> AnalysisScope {
-    match (w.get::<FactoryId>(scope), w.get::<UniverseId>(scope)) {
-        (Some(id), None) => AnalysisScope::Factory(*id),
-        (None, Some(id)) => AnalysisScope::Universe(*id),
-        _ => panic!("expected exactly one production table ID on {scope:?}"),
-    }
+    *part(w, scope)
 }
 
-/// Live production tables in document order. The scope tag stays with
-/// the World entity even when a factory and universe share a file ID.
-fn scope_nodes(w: &World, project: Entity) -> impl Iterator<Item = (AnalysisScope, Entity)> + '_ {
-    nodes::<FactoryId>(w, project)
-        .map(move |e| (AnalysisScope::Factory(*part(w, e)), e))
-        .chain(
-            nodes::<UniverseId>(w, project).map(move |e| (AnalysisScope::Universe(*part(w, e)), e)),
-        )
-}
-
-fn scope_index(w: &World, project: Entity, scope: AnalysisScope) -> Option<(usize, Entity)> {
-    match scope {
-        AnalysisScope::Factory(id) => lookup(w, project, id),
-        AnalysisScope::Universe(id) => lookup(w, project, id),
-    }
+/// The complete address is one component and the sibling key. The project
+/// has one order even if two tables use the same numeric ID.
+fn scope_nodes(
+    w: &World,
+    project: Entity,
+) -> impl ExactSizeIterator<Item = (AnalysisScope, Entity)> + '_ {
+    let keys = w.reader::<AnalysisScope>();
+    nodes::<AnalysisScope>(w, project).map(move |e| (*keys(e).expect("scope key"), e))
 }
 fn scope_id(w: &World, project: Entity, scope: AnalysisScope) -> Option<Entity> {
-    Some(scope_index(w, project, scope)?.1)
+    Some(lookup(w, project, scope)?.1)
 }
 
 #[derive(Clone)]

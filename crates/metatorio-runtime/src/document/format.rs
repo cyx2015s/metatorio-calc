@@ -2,8 +2,9 @@
 //! `schema_version`. Writing the contract at the same key makes that reader
 //! reject a new document even if it ignores all other unknown fields.
 use super::{
-    AppDocument, DualVar, ExternalInput, FlowTarget, LocatedMechanic, ProjectDocument,
-    TargetExpression, fields,
+    AppDocument, DualVar, ExternalInput, FactoryDocument, FlowTarget, LocatedMechanic,
+    PlanningPreferences, ProjectDocument, ProjectId, ProjectSettings, SavedRowAnnotation,
+    StoredScope, TargetExpression, UniverseDocument, default_project_name, fields,
 };
 use crate::{
     analysis::{Budget, Indicator, Measure},
@@ -66,11 +67,80 @@ impl<'de> Deserialize<'de> for Header {
     }
 }
 
+// Preserve the released positional layout. The new field comes after every
+// old slot, so it can only be supplied by name without mixing both layouts.
+// Decode directly into the typed rows to retain unknown-field diagnostics.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct IncomingProject {
+    id: ProjectId,
+    #[serde(default = "default_project_name")]
+    name: String,
+    settings: ProjectSettings,
+    planning: PlanningPreferences,
+    context_id: Option<String>,
+    #[serde(deserialize_with = "present")]
+    factories: Option<Vec<FactoryDocument>>,
+    #[serde(deserialize_with = "present")]
+    universes: Option<Vec<UniverseDocument>>,
+    row_annotations: Vec<SavedRowAnnotation>,
+    inspection_settings: crate::settings::InspectionSettings,
+    #[serde(deserialize_with = "present")]
+    scopes: Option<Vec<StoredScope>>,
+}
+
+// Missing and explicitly empty lists have different wire contracts. A
+// supplied null is not a list, including in a positional project.
+fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(de: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(de).map(Some)
+}
+
+impl IncomingProject {
+    fn finish<E: de::Error>(self, ordered: bool) -> Result<ProjectDocument, E> {
+        if ordered && (self.factories.is_some() || self.universes.is_some()) {
+            return Err(E::custom(
+                "同一工程文件不能混用 scopes 和 factories、universes",
+            ));
+        }
+        // Released documents displayed every factory before every universe.
+        let scopes = self.scopes.unwrap_or_else(|| {
+            self.factories
+                .unwrap_or_default()
+                .into_iter()
+                .map(StoredScope::Factory)
+                .chain(
+                    self.universes
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(StoredScope::Universe),
+                )
+                .collect()
+        });
+        Ok(ProjectDocument {
+            id: self.id,
+            name: self.name,
+            settings: self.settings,
+            planning: self.planning,
+            context_id: self.context_id,
+            scopes,
+            row_annotations: self.row_annotations,
+            inspection_settings: self.inspection_settings,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectDocument {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let project = IncomingProject::deserialize(de)?;
+        let ordered = project.scopes.is_some();
+        project.finish(ordered)
+    }
+}
+
 fn local_rows(p: &ProjectDocument) -> impl Iterator<Item = &metatorio_core::LocalActivity> {
-    p.factories
-        .iter()
+    p.factories()
         .flat_map(|f| f.mechanics.iter().map(|r| &r.mechanic))
-        .chain(p.universes.iter().flat_map(|u| {
+        .chain(p.universes().flat_map(|u| {
             u.mechanics.iter().filter_map(|r| match &r.mechanic {
                 LocatedMechanic::Local(r) => Some(&r.mechanic),
                 LocatedMechanic::Cargo(_) => None,
@@ -95,11 +165,11 @@ impl ProjectDocument {
             ),
             (
                 "普通工厂覆盖",
-                self.factories.iter().any(|f| local(&f.overrides)),
+                self.factories().any(|f| local(&f.overrides)),
             ),
             (
                 "宇宙工厂覆盖",
-                self.universes.iter().any(|u| local(&u.overrides)),
+                self.universes().any(|u| local(&u.overrides)),
             ),
         ]
         .into_iter()
@@ -107,9 +177,10 @@ impl ProjectDocument {
     }
 
     fn uses_mode_limits(&self) -> bool {
-        self.factories.iter().flat_map(|f| &f.budgets)
-            .chain(self.universes.iter().flat_map(|u| &u.budgets))
-            .any(|b|matches!(&b.metric,Indicator::Linear(d) if d.terms.iter().any(|t|matches!(t.measure, Measure::Mode(_)))))
+        self.scopes.iter().flat_map(StoredScope::budgets).any(|b| {
+            matches!(&b.metric, Indicator::Linear(d)
+                if d.terms.iter().any(|t| matches!(t.measure, Measure::Mode(_))))
+        })
     }
 
     // Include *saved* terms, even if a zero coefficient keeps them out
@@ -144,51 +215,41 @@ impl ProjectDocument {
                     _ => false,
                 })
         }
-        self.factories.iter().any(|f| {
-            table(
+        self.scopes.iter().any(|scope| match scope {
+            StoredScope::Factory(f) => table(
                 &f.targets,
                 &f.external_inputs,
                 &f.target_expressions,
                 &f.budgets,
-            )
-        }) || self.universes.iter().any(|u| {
-            table(
+            ),
+            StoredScope::Universe(u) => table(
                 &u.targets,
                 &u.external_inputs,
                 &u.target_expressions,
                 &u.budgets,
-            )
+            ),
         })
     }
 
     fn uses_filters(&self) -> bool {
         !self.planning.process_filters.is_empty()
-            || self
-                .factories
-                .iter()
-                .map(|f| &f.overrides)
-                .chain(self.universes.iter().map(|u| &u.overrides))
-                .any(|l| {
-                    l.value::<fields::ProcessFilters>()
-                        .is_some_and(|v| !v.is_empty())
-                })
+            || self.scopes.iter().map(StoredScope::overrides).any(|l| {
+                l.value::<fields::ProcessFilters>()
+                    .is_some_and(|v| !v.is_empty())
+            })
     }
 
     fn extensions(&self) -> bool {
         !self.row_annotations.is_empty()
             || !self.inspection_settings.is_empty()
-            || self
-                .factories
-                .iter()
-                .any(|f| !f.inspection_settings.is_empty())
-            || self
-                .universes
-                .iter()
-                .any(|u| !u.inspection_settings.is_empty())
+            || self.scopes.iter().any(|scope| match scope {
+                StoredScope::Factory(f) => !f.inspection_settings.is_empty(),
+                StoredScope::Universe(u) => !u.inspection_settings.is_empty(),
+            })
     }
 }
 
-fn features(projects: &[ProjectDocument]) -> FileFeatures {
+fn features(projects: &[ProjectDocument], ordered: bool) -> FileFeatures {
     let mut launch = false;
     let mut process = false;
     for row in projects.iter().flat_map(local_rows) {
@@ -230,6 +291,7 @@ fn features(projects: &[ProjectDocument]) -> FileFeatures {
             "gross-item-flow",
             projects.iter().any(|p| p.rate_scopes().next().is_some()),
         )
+        .uses("ordered-scopes", ordered)
 }
 
 impl<'de> Deserialize<'de> for AppDocument {
@@ -238,14 +300,22 @@ impl<'de> Deserialize<'de> for AppDocument {
         #[serde(default)]
         struct File {
             schema_version: Header,
-            projects: Vec<ProjectDocument>,
+            projects: Vec<IncomingProject>,
         }
         let File {
             schema_version,
             projects,
         } = File::deserialize(de)?;
+        let ordered = projects.iter().any(|p| p.scopes.is_some());
+        let projects = projects
+            .into_iter()
+            .map(|p| p.finish(ordered))
+            .collect::<Result<Vec<_>, D::Error>>()?;
         let origin = match schema_version {
             Header::Released(n) => {
+                if ordered {
+                    return Err(de::Error::custom("scopes 需要工程能力声明 ordered-scopes"));
+                }
                 if projects.iter().any(|p| {
                     p.has_local_settings()
                         || p.extensions()
@@ -260,7 +330,7 @@ impl<'de> Deserialize<'de> for AppDocument {
                 FileOrigin { released: Some(n) }
             }
             Header::Declared(header) => {
-                features(&projects)
+                features(&projects, ordered)
                     .check(&header)
                     .map_err(de::Error::custom)?;
                 FileOrigin::default()
@@ -288,7 +358,7 @@ impl Serialize for AppDocument {
             return migrated.serialize(serializer);
         }
         File {
-            schema_version: features(&self.projects).contract(),
+            schema_version: features(&self.projects, !self.projects.is_empty()).contract(),
             projects: &self.projects,
         }
         .serialize(serializer)

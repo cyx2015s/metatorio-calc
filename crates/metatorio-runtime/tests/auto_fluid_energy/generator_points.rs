@@ -51,12 +51,13 @@ fn thermal_generators_can_use_a_local_grade_absent_from_the_dump() {
         let p = energy_project(fluid("steam", 120), &[(DualVar::Electricity, want)]);
         let mut manual = p.clone();
         let expected = unit(fusion, 120);
-        manual.factories[0].mechanics.push(MechanicEntry {
+        let (factory, universe) = crate::planner::paired(&mut manual);
+        factory.mechanics.push(MechanicEntry {
             id: MechanicId(62),
             enabled: true,
             mechanic: expected.clone(),
         });
-        manual.universes[0].mechanics.push(UniverseMechanicEntry {
+        universe.mechanics.push(UniverseMechanicEntry {
             id: MechanicId(68),
             enabled: true,
             mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
@@ -139,7 +140,7 @@ fn explicit_pricing_sees_the_same_signed_expression_in_both_scopes() {
     let key = fluid("steam", 120);
     let mut p = signed_project(key.clone(), 1., (DualVar::Electricity, 105.));
     // As in the located case, the expression is the only mention of 120°C.
-    let f = &mut p.factories[0];
+    let f = p.factories_mut().next().unwrap();
     f.targets.retain(|t| t.flow != key);
     f.target_expressions.push(TargetExpression {
         id: TargetExpressionId(15),
@@ -285,8 +286,9 @@ fn only_retained_local_outlets_can_supply_a_turbine_at_a_non_catalog_grade() {
     // A 500°C engine would consume only 105/485 units of the required 1/s.
     let mut p = signed_project(fluid("steam", 15), 1., (DualVar::Electricity, 105.));
     p.planning.preserve_existing_mechanics = true;
-    p.factories[0].strict_sink = true;
-    p.universes[0].strict_sink = true;
+    let (local, universe) = crate::planner::paired(&mut p);
+    local.strict_sink = true;
+    universe.strict_sink = true;
     let heater = LocalActivity::boiler(BoilerMechanic {
         boiler: "heater".into(),
         fluid: "steam".into(),
@@ -294,12 +296,12 @@ fn only_retained_local_outlets_can_supply_a_turbine_at_a_non_catalog_grade() {
         output_temperature: Some(120.into()),
         ..Default::default()
     });
-    p.factories[0].mechanics.push(MechanicEntry {
+    local.mechanics.push(MechanicEntry {
         id: MechanicId(70),
         mechanic: heater.clone(),
         ..Default::default()
     });
-    p.universes[0].mechanics.push(UniverseMechanicEntry {
+    universe.mechanics.push(UniverseMechanicEntry {
         id: MechanicId(71),
         mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
             location: Location::planet("nauvis"),
@@ -311,7 +313,7 @@ fn only_retained_local_outlets_can_supply_a_turbine_at_a_non_catalog_grade() {
     for (preserve, enabled) in [(true, false), (false, true)] {
         let mut draft = p.clone();
         draft.planning.preserve_existing_mechanics = preserve;
-        draft.factories[0].mechanics[0].enabled = enabled;
+        draft.factories_mut().next().unwrap().mechanics[0].enabled = enabled;
         let rt = install(&d, draft);
         assert!(
             !factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())

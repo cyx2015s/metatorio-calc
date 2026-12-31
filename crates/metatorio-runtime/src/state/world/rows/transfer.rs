@@ -19,20 +19,17 @@ impl ProjectDraft {
         let world = state.world;
         let project = world.owner(key, None)?;
         let w = &world.w;
-        let &[id] = order::<FactoryId>(w, project) else {
+        let &[id] = order::<AnalysisScope>(w, project) else {
             return Err(invalid_scope());
         };
-        if *part::<FactoryId>(w, id) != factory
-            || !order::<UniverseId>(w, project).is_empty()
+        if scope_key(w, id) != factory.into()
             || order::<ProjectId>(w, world.root) != [project]
             || world.inspectors().keys().next().is_some()
         {
             return Err(invalid_scope());
         }
-        let price = w.reader::<ExternalInput>();
-        crate::supply::explicit_prices(
-            nodes::<ExternalInputId>(w, id).map(|e| price(e).expect("draft price")),
-        )?;
+        // Only dispatched edits can build this private World. All purchases
+        // have already passed the same uniqueness checks as a live project.
         Ok(Self {
             world,
             project,
@@ -76,17 +73,17 @@ impl ProjectDraft {
 
         // The root binding also covers plugin links to the workspace.
         w.insert(project, project_key);
-        w.insert(factory, factory_key);
+        w.insert(factory, AnalysisScope::Factory(factory_key));
         Arc::make_mut(issued).insert(project_key);
         link::<ProjectId>(w, *root, project, None);
-        set_order::<FactoryId>(w, project, vec![factory]);
+        set_order::<AnalysisScope>(w, project, vec![factory]);
         w.remove::<Defaults>(project);
         w.insert(*root, Changed(rev));
         invalidate(w, project, rev);
         invalidate(w, factory, rev);
         inspectors.write(w, project, None, &Default::default());
         inspectors.write(w, factory, Some(project), &Default::default());
-        rekey_scope::<FactoryId>(w, factory, &mut edit.ids, rev);
+        rekey_scope(w, factory, &mut edit.ids, rev);
 
         let mut out = Outcome::created_scope(project_key, factory_key.into());
         let ids = &mut out.created;

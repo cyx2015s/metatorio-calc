@@ -43,8 +43,7 @@ fn scenario(fuel: Option<&str>, cap: bool) -> Runtime {
     };
     let mut p = project(DualVar::Electricity, 60e6, source, price);
     let here = Location::planet("nauvis");
-    let f = &mut p.factories[0];
-    let u = &mut p.universes[0];
+    let (f, u) = crate::planner::paired(&mut p);
 
     // A generator row itself never specifies an item. Install a matching
     // conversion explicitly. With an abstract import its only item is

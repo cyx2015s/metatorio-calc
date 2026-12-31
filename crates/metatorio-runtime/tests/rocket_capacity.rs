@@ -116,18 +116,19 @@ fn permissive_sources_check_declared_supply_on_the_public_row_before_classifying
     let data = catalog(true);
     let run = |p| delivered(&runtime(&data, p));
     let mut p = heavy();
-    p.universes[0].strict_source = false;
+    p.universes_mut().next().unwrap().strict_source = false;
     // Even one enabled small silo closes the public weight balance. Missing
     // large lift must not open a second, implicit supply on a private row.
     check(&run(p.clone()).status, None);
-    p.universes[0].mechanics[1].enabled = false;
+    p.universes_mut().next().unwrap().mechanics[1].enabled = false;
     let open = run(p);
     check(&open.status, Some(3.));
     weight_boundary(&open, BoundaryRole::OpenInput, -1500.);
 
     let mut p = local([launch("large")]);
-    p.factories[0].strict_source = false;
-    p.universes[0].strict_source = false;
+    let (factory, universe) = crate::planner::paired(&mut p);
+    factory.strict_source = false;
+    universe.strict_source = false;
     both(&runtime(&data, p), Some(16.));
 }
 
@@ -150,7 +151,9 @@ fn continuous_weight_charges_the_eligible_silo_and_counts_only_true_outside_supp
     ship(&mut p, HOME, "light", 1.);
     check(&run(p).status, Some(32. + 16. / 4. + 1.));
     let mut p = heavy();
-    p.universes[0]
+    p.universes_mut()
+        .next()
+        .unwrap()
         .external_inputs
         .push(supply(21, at(HOME, W), 0.01));
     let paid = run(p.clone());
@@ -175,7 +178,7 @@ fn continuous_weight_charges_the_eligible_silo_and_counts_only_true_outside_supp
 fn signed_public_targets_charge_only_the_net_unassigned_lift() {
     for (amount, rocket_cost) in [(500., 12. + 2.), (0., 12.), (-500., 8.)] {
         let mut p = heavy();
-        let u = &mut p.universes[0];
+        let u = p.universes_mut().next().unwrap();
         u.mechanics.push(row(20, on(HOME, parts("large"))));
         u.targets.push(FlowTarget {
             id: TargetId(21),
@@ -213,7 +216,7 @@ fn mixed_expression_does_not_exchange_physical_surplus_for_abstract_lift() {
             (true, -500., 5., 8.),
         ] {
             let mut p = heavy();
-            let u = &mut p.universes[0];
+            let u = p.universes_mut().next().unwrap();
             u.strict_sink = strict;
             if large {
                 u.mechanics.push(row(20, on(HOME, parts("large"))));
@@ -251,7 +254,7 @@ fn opposite_shortfalls_on_two_planets_cannot_trade_eligibility() {
     data["planet"]["distant"] = json!({"surface_properties":{"pressure":1000}});
     let mut p = heavy();
     ship(&mut p, "distant", "light", 3.);
-    let u = &mut p.universes[0];
+    let u = p.universes_mut().next().unwrap();
     u.external_inputs
         .push(supply(20, at("distant", item("plate")), 1.));
     u.mechanics.push(row(21, on("distant", parts("large"))));
@@ -300,7 +303,7 @@ fn delayed_silo_loadouts_and_freight_agree_with_full_physics_and_replay() {
             both(&rt, Some(expected));
         }
         let mut p = heavy();
-        p.universes[0].mechanics.clear();
+        p.universes_mut().next().unwrap().mechanics.clear();
         let mut rt = runtime(&catalog(true), p);
         mode.install(&mut rt);
         let u = rt.auto_plan_universe(P, U).unwrap();
@@ -343,7 +346,7 @@ fn stock_space_age_silo_lifts_a_reactor_but_cannot_split_an_atomic_bomb() {
     for name in ["nuclear-reactor", "atomic-bomb"] {
         let mut p = order();
         ship(&mut p, HOME, name, 1.);
-        let u = &mut p.universes[0];
+        let u = p.universes_mut().next().unwrap();
         u.mechanics.push(row(10, on(HOME, parts("rocket-silo"))));
         for (i, flow) in [
             item("rocket-fuel"),
@@ -386,7 +389,7 @@ fn a_single_grade_matches_the_routed_model_including_disabled_oversize_and_quote
         for strict_sink in [false, true] {
             let mut doc = local([parts("small"), launch("small")]);
             ship(&mut doc, HOME, "light", 2.);
-            doc.universes[0].strict_sink = strict_sink;
+            doc.universes_mut().next().unwrap().strict_sink = strict_sink;
             // Four 500g batches and 1000g of export, six plates, six
             // machines, four launches and 1 kg of freight.
             let expected = Some(6. * 2. + 4. * 16. + 2.);
@@ -410,7 +413,7 @@ fn a_single_grade_matches_the_routed_model_including_disabled_oversize_and_quote
                 check(&plan.status, expected);
                 check(&delivered(&rt).status, expected);
                 let mut bad = heavy();
-                bad.universes[0].strict_sink = strict_sink;
+                bad.universes_mut().next().unwrap().strict_sink = strict_sink;
                 let mut rt = runtime(data, bad);
                 mode.install(&mut rt);
                 let failure = delivered(&rt);

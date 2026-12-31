@@ -70,7 +70,7 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
     let project = r.created.projects[0];
     let default_factory = r.created.single_factory().unwrap();
     let owner = runtime.state().read_project(project).unwrap();
-    assert_eq!(owner.factories().len(), 1);
+    assert_eq!(owner.factories().count(), 1);
     assert!(
         owner
             .scope(AnalysisScope::Factory(default_factory))
@@ -606,8 +606,8 @@ fn frontend_settings_keep_explicit_null_distinct_from_following_the_project() {
     );
     let sync = serde_json::to_value(runtime.sync_document(None)).unwrap();
     let wire = &sync["update"]["document"]["projects"][0];
-    assert_eq!(wire["factories"][0]["overrides"], json!([explicit_null]));
-    assert_eq!(wire["universes"][0]["overrides"], json!([project_value]));
+    assert_eq!(wire["scopes"][0]["overrides"], json!([explicit_null]));
+    assert_eq!(wire["scopes"][1]["overrides"], json!([project_value]));
     // A missing payload must never become a request to clear this field.
     let absent = message(
         "settings",

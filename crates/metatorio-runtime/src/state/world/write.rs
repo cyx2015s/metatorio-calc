@@ -5,21 +5,6 @@ use super::*;
 use crate::settings::{Setting, SettingField, live_changes};
 use rows::{CatalogId, Constraints};
 
-impl DocumentWorld {
-    pub(in crate::state) fn stable_ids(&self) -> impl Iterator<Item = u64> + '_ {
-        let w = &self.w;
-        w.iter::<ProjectId>()
-            .map(|(_, v)| v.0)
-            .chain(w.iter::<FactoryId>().map(|(_, v)| v.0))
-            .chain(w.iter::<UniverseId>().map(|(_, v)| v.0))
-            .chain(w.iter::<TargetId>().map(|(_, v)| v.0))
-            .chain(w.iter::<TargetExpressionId>().map(|(_, v)| v.0))
-            .chain(w.iter::<TargetTermId>().map(|(_, v)| v.0))
-            .chain(w.iter::<MechanicId>().map(|(_, v)| v.0))
-            .chain(w.iter::<ExternalInputId>().map(|(_, v)| v.0))
-    }
-}
-
 impl Edit<'_> {
     pub(in crate::state) fn ecs(&self) -> &World {
         &self.world.w
@@ -87,11 +72,8 @@ impl Edit<'_> {
     ) -> Result<(), RuntimeError> {
         self.world.owner(p, Some(s))?;
         let owner = self.world.owner(p, None)?;
-        let (i, _) = scope_index(&self.world.w, owner, s).unwrap();
-        match s {
-            AnalysisScope::Factory(_) => erase::<FactoryId>(&mut self.world.w, owner, i),
-            AnalysisScope::Universe(_) => erase::<UniverseId>(&mut self.world.w, owner, i),
-        }
+        let (i, _) = lookup(&self.world.w, owner, s).unwrap();
+        erase::<AnalysisScope>(&mut self.world.w, owner, i);
         self.touch(owner);
         Ok(())
     }
@@ -104,13 +86,8 @@ impl Edit<'_> {
     ) -> Result<bool, RuntimeError> {
         self.world.owner(p, Some(s))?;
         let owner = self.world.owner(p, None)?;
-        let (i, _) = scope_index(&self.world.w, owner, s).unwrap();
-        let changed = match s {
-            AnalysisScope::Factory(_) => move_child::<FactoryId>(&mut self.world.w, owner, i, pos),
-            AnalysisScope::Universe(_) => {
-                move_child::<UniverseId>(&mut self.world.w, owner, i, pos)
-            }
-        };
+        let (i, _) = lookup(&self.world.w, owner, s).unwrap();
+        let changed = move_child::<AnalysisScope>(&mut self.world.w, owner, i, pos);
         if changed {
             self.touch(owner);
         }
@@ -206,9 +183,7 @@ impl Edit<'_> {
         for change in &defaults {
             set_default_revision(w, project, change.key, self.rev);
         }
-        let scopes = nodes::<FactoryId>(w, project)
-            .chain(nodes::<UniverseId>(w, project))
-            .collect::<Vec<_>>();
+        let scopes = nodes::<AnalysisScope>(w, project).collect::<Vec<_>>();
         let mut inherited = Vec::new();
         for id in scopes {
             if !old.contains(id) {

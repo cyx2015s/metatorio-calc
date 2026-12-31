@@ -92,6 +92,7 @@ fn make_nauvis_project(
     let factory =
         planet_factory::nauvis(&format!("{item_id}-{target_quality}"), [(target, amount)]);
     AppDocument::from_projects(vec![ProjectDocument {
+        scopes: vec![factory.into()],
         id: ProjectId(1),
         name: "bench".into(),
         context_id: Some("bench".into()),
@@ -113,14 +114,13 @@ fn make_nauvis_project(
             enumerate_beacons: beacons,
             ..Default::default()
         },
-        factories: vec![factory],
         ..Default::default()
     }])
 }
 
 fn run_one(label: &str, store: &PrototypeStore, doc: &AppDocument) {
     let project_id = doc.projects[0].id;
-    let factory_id = doc.projects[0].factories[0].id;
+    let factory_id = doc.projects[0].factories().next().unwrap().id;
     let ctx_id = doc.projects[0]
         .context_id
         .clone()
@@ -354,6 +354,7 @@ fn make_universe_project(
     AppDocument {
         origin: Default::default(),
         projects: vec![ProjectDocument {
+            scopes: vec![universe.into()],
             row_annotations: Default::default(),
             inspection_settings: Default::default(),
             id: project_id,
@@ -361,8 +362,6 @@ fn make_universe_project(
             settings,
             planning,
             context_id: Some("bench".to_string()),
-            factories: Vec::new(),
-            universes: vec![universe],
         }],
     }
 }
@@ -374,7 +373,7 @@ fn measure_universe(
     mode: PlanMode,
 ) -> (f64, f64) {
     let project = &doc.projects[0];
-    let universe = &project.universes[0];
+    let universe = project.universes().next().unwrap();
     let mut rt = Runtime::from_document(doc.clone()).unwrap();
     mode.install(&mut rt);
     rt.install_context(project.context_id.clone().unwrap(), store.clone())
@@ -488,7 +487,9 @@ fn pricing_timings() {
                 )
                 .unwrap();
                 let start = Instant::now();
-                let result = rt.auto_plan(project.id, project.factories[0].id).unwrap();
+                let result = rt
+                    .auto_plan(project.id, project.factories().next().unwrap().id)
+                    .unwrap();
                 let SolveStatus::Solved { cost, .. } = result.status else {
                     panic!("planning failed")
                 };
@@ -512,7 +513,7 @@ fn stress_universe_file() {
         let [project] = doc.projects.as_mut_slice() else {
             panic!("expected one project")
         };
-        let [universe] = project.universes.as_slice() else {
+        let [metatorio_runtime::StoredScope::Universe(universe)] = project.scopes.as_slice() else {
             panic!("expected one universe")
         };
         let id = project.id;

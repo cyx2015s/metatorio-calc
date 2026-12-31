@@ -10,16 +10,16 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5368)}, async (browser, url
   await seed(page, 1);
   await page.addInitScript(() => {
     const project = window.__layoutDocument.projects[0];
-    const universe = {id:7, name:'分批构图', mechanics:[], external_inputs:[], targets:[],
+    const universe = {id:{universe:7}, name:'分批构图', mechanics:[], external_inputs:[], targets:[],
       target_expressions:[], strict_source:true, strict_sink:false};
-    project.universes=[universe];
+    project.scopes.push(universe);
     const control = window.__index = {
       rev:0, calls:[], blocked:new Map(), fail:true,
       replace(n, planet) {
         this.rev++;
         universe.mechanics=Array.from({length:n}, (_,i)=>({
           id:100+i, enabled:true, location:{kind:'planet',name:planet},
-          mechanic:structuredClone(project.factories[0].mechanics[0].mechanic),
+          mechanic:structuredClone(project.scopes[0].mechanics[0].mechanic),
         }));
       },
     };
@@ -58,7 +58,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5368)}, async (browser, url
     const {FLOW_PAGE_SIZE}=await import('/src/lib/mechanic-filter.ts');
     window.__index.runtime=runtime;
     window.__index.size=FLOW_PAGE_SIZE;
-    await runtime.selectUniverse(7);
+    await runtime.selectScope({project:1,target:{universe:7}});
     return FLOW_PAGE_SIZE;
   });
   await page.getByRole('button',{name:'网络',exact:true}).click();

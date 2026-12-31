@@ -32,7 +32,7 @@ fn legacy_import_keeps_explicit_neighbours_and_inherits_when_missing() {
         metatorio_runtime::migrate::migrate_old_project(&old, None, &["normal".into()], None)
             .unwrap();
     let doc: metatorio_runtime::document::AppDocument = serde_json::from_value(migrated).unwrap();
-    let entries = &doc.projects[0].factories[0].mechanics;
+    let entries = &doc.projects[0].factories().next().unwrap().mechanics;
     for (entry, expected) in entries.iter().zip([None, Some(0), Some(5)]) {
         let reactor = entry.mechanic.components();
         assert_eq!(reactor.kind, MechanicKind::Reactor);

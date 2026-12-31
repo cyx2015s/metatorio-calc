@@ -262,11 +262,15 @@ fn a_fully_disabled_constant_panel_must_not_take_the_one_available_slot() {
             "factories":[{"id":F,"strict_source":true,"settings":{"planet":"nauvis"}}]
         }))
         .unwrap();
-        p.factories[0].mechanics.push(MechanicEntry {
-            id: MechanicId(3),
-            enabled: false,
-            mechanic: panel("large"),
-        });
+        p.factories_mut()
+            .next()
+            .unwrap()
+            .mechanics
+            .push(MechanicEntry {
+                id: MechanicId(3),
+                enabled: false,
+                mechanic: panel("large"),
+            });
         let rt = order::install_store(store.clone(), p);
         let snap = rt.solve_snapshot_inputs(P, F).unwrap();
         let candidates = factory_candidates_with_coverage(&snap).unwrap();
@@ -312,7 +316,7 @@ fn solar_ranking_counts_usable_pairs_and_ignores_dormant_storage() {
             "factories":[{"id":F,"strict_source":true,"settings":{"planet":"nauvis"}}]
         }))
         .unwrap();
-        p.factories[0].mechanics = disabled
+        p.factories_mut().next().unwrap().mechanics = disabled
             .into_iter()
             .enumerate()
             .map(|(i, mechanic)| MechanicEntry {

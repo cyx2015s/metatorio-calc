@@ -56,8 +56,9 @@ fn pump_order(grid: bool, cap: Option<f64>) -> ProjectDocument {
             max: Some(limit),
             penalty: None,
         };
-        p.factories[0].budgets.push(budget.clone());
-        p.universes[0].budgets.push(budget);
+        let (local, universe) = crate::planner::paired(&mut p);
+        local.budgets.push(budget.clone());
+        universe.budgets.push(budget);
     }
     let pump = LocalActivity::from(metatorio_core::process::offshore::Choice {
         tile: "deepwater".into(),

@@ -277,8 +277,9 @@ fn a_budget_alone_can_require_an_intermediate_temperature() {
         max: None,
         penalty: None,
     };
-    p.factories[0].budgets.push(budget(None));
-    p.universes[0]
+    let (local, universe) = crate::planner::paired(&mut p);
+    local.budgets.push(budget(None));
+    universe
         .budgets
         .push(budget(Some(Location::planet("nauvis"))));
     let mut rt = install(&hot_output(), p);
@@ -315,7 +316,7 @@ fn disabled_hot_output_is_not_a_local_temperature_witness() {
     );
     // With free unlimited supply a second purchase could be turned
     // into heat in a standalone converter. Fix total steam at one.
-    let f = &mut p.factories[0];
+    let f = p.factories_mut().next().unwrap();
     f.strict_sink = true;
     f.targets.push(FlowTarget {
         id: TargetId(41),

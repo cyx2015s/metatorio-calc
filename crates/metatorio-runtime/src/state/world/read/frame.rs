@@ -82,8 +82,9 @@ pub(in crate::state::world) fn freeze_rows<'a, M: Send + Sync + 'static>(
 }
 
 impl<'a> ReadScope<'a> {
-    fn freeze<I: Key, S, M: Send + Sync + 'static, F>(
+    fn freeze<I, S, M: Send + Sync + 'static, F>(
         self,
+        id: Option<I>,
         environment: S,
         active_only: bool,
         own: impl Fn(ReadRow<'a>) -> M,
@@ -93,7 +94,7 @@ impl<'a> ReadScope<'a> {
         ExternalInput<F>: Node<Id = ExternalInputId>,
         TargetExpression<F>: Node<Id = TargetExpressionId>,
     {
-        let id = *self.w.get::<I>(self.id)?;
+        let id = id?;
         let mechanics = freeze_rows(self.w, self.id, active_only, own);
         let requirements = Requirements {
             targets: materialize(self.w, self.id),
@@ -114,6 +115,7 @@ impl<'a> ReadScope<'a> {
     /// Freeze this table for planning, analysis or a physical consumer.
     pub fn factory_frame(self) -> Option<FactoryFrame> {
         self.freeze(
+            self.key().factory(),
             self.factory_environment()?.clone(),
             false,
             ReadRow::factory_entry,
@@ -122,6 +124,7 @@ impl<'a> ReadScope<'a> {
 
     pub fn universe_frame(self) -> Option<UniverseFrame> {
         self.freeze(
+            self.key().universe(),
             UniverseEnvironment::default(),
             false,
             ReadRow::universe_entry,
@@ -130,6 +133,7 @@ impl<'a> ReadScope<'a> {
 
     pub(crate) fn numerical_factory(self) -> FactoryFrame {
         self.freeze(
+            self.key().factory(),
             self.factory_environment().expect("factory").clone(),
             true,
             ReadRow::factory_entry,
@@ -140,6 +144,7 @@ impl<'a> ReadScope<'a> {
     pub(crate) fn numerical_universe(self) -> UniverseFrame {
         let mut frame: UniverseFrame = self
             .freeze(
+                self.key().universe(),
                 UniverseEnvironment::default(),
                 true,
                 ReadRow::universe_entry,
@@ -195,11 +200,15 @@ mod tests {
             let local = f.numerical_factory();
             let located = u.numerical_universe();
             let saved = saved.unwrap_or_else(export);
-            assert!(local.mechanics.same_storage(&saved.factories[0].mechanics));
+            assert!(
+                local
+                    .mechanics
+                    .same_storage(&saved.factories().next().unwrap().mechanics)
+            );
             assert!(
                 located
                     .mechanics
-                    .same_storage(&saved.universes[0].mechanics)
+                    .same_storage(&saved.universes().next().unwrap().mechanics)
             );
             assert!(
                 local
@@ -232,8 +241,14 @@ mod tests {
         let a = f.factory_frame().unwrap();
         let b = u.universe_frame().unwrap();
         assert_eq!((a.mechanics.len(), b.mechanics.len()), (2, 2));
-        assert!(a.mechanics.same_storage(&doc.factories[0].mechanics));
-        assert!(b.mechanics.same_storage(&doc.universes[0].mechanics));
+        assert!(
+            a.mechanics
+                .same_storage(&doc.factories().next().unwrap().mechanics)
+        );
+        assert!(
+            b.mechanics
+                .same_storage(&doc.universes().next().unwrap().mechanics)
+        );
         assert!(
             local
                 .mechanics

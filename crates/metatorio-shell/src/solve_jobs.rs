@@ -615,10 +615,12 @@ mod tests {
 
         let mut registry = InspectionRegistry::default();
         registry.register::<Probe>().unwrap();
-        let doc = serde_json::from_value(serde_json::json!({
-            "projects":[{"id":1,"context_id":"demo","factories":[{"id":2}]}]
-        }))
-        .unwrap();
+        let doc = metatorio_runtime::AppDocument::from_projects(
+            serde_json::from_value(serde_json::json!([{
+                "id":1,"context_id":"demo","scopes":[{"factory":{"id":2}}]
+            }]))
+            .unwrap(),
+        );
         let mut runtime = Runtime::with_document_and_inspectors(doc, registry).unwrap();
         runtime
             .install_context(
@@ -717,12 +719,15 @@ mod tests {
                 projects: vec![ProjectDocument {
                     id: project,
                     name: "p".into(),
-                    factories: vec![FactoryDocument {
-                        id: factory,
-                        name: "f".into(),
-                        strict_source: strict,
-                        ..Default::default()
-                    }],
+                    scopes: vec![
+                        FactoryDocument {
+                            id: factory,
+                            name: "f".into(),
+                            strict_source: strict,
+                            ..Default::default()
+                        }
+                        .into(),
+                    ],
                     ..Default::default()
                 }],
                 ..Default::default()

@@ -138,8 +138,9 @@ fn fixture_slots(games: Games, cap: bool, pinned: bool, slots: u16) -> Runtime {
             max: Some(4.),
             penalty: None,
         };
-        p.factories[0].budgets.push(budget.clone());
-        p.universes[0].budgets.push(budget);
+        let (local, universe) = crate::planner::paired(&mut p);
+        local.budgets.push(budget.clone());
+        universe.budgets.push(budget);
     }
     p.planning.alternative_count = Some(1);
     p.planning.enumerate_modules = vec!["speed".into()];

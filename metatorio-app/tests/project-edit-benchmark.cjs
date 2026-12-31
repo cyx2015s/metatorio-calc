@@ -8,7 +8,7 @@ withBrowser({port:5223},async(browser,url)=>{
   await seed(page,600);
   await page.addInitScript(()=>{
     const doc=window.__layoutDocument,p=doc.projects[0];
-    p.factories.push({...structuredClone(p.factories[0]),id:3,name:'empty',mechanics:[],targets:[]});
+    p.scopes.push({...structuredClone(p.scopes[0]),id:{factory:3},name:'empty',mechanics:[],targets:[]});
   });
   await page.goto(url);await page.locator('.mech-card').first().waitFor();await pause(600);
   const result=await page.evaluate(async()=>{
@@ -16,18 +16,18 @@ withBrowser({port:5223},async(browser,url)=>{
     const paint=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
     const rows=[];
     for(const factory of [3,2]){
-      await runtime.selectFactory(factory);await paint();await new Promise(r=>setTimeout(r,200));
+      await runtime.selectScope({project:1,target:{factory}});await paint();await new Promise(r=>setTimeout(r,200));
       for(const kind of ['name','time','numeric']){
         const samples=[];
         for(let i=0;i<6;i++){
-          const old=runtime.selectedFactory.mechanics;
+          const old=runtime.selectedScope.mechanics;
           const calls=window.__layoutCalls.length;
           const start=performance.now();
           if(kind==='name')await runtime.setProjectName(`name${factory}-${i}`);
           if(kind==='time')await runtime.setTimeScale(i%2?'hours':'seconds');
           if(kind==='numeric')await runtime.setValue({field:'mining_productivity',value:i%2?0.5:0.25});
           await paint();
-          samples.push({ms:performance.now()-start,retained:old===runtime.selectedFactory.mechanics,
+          samples.push({ms:performance.now()-start,retained:old===runtime.selectedScope.mechanics,
             flows:window.__layoutCalls.slice(calls).filter(c=>c.command==='fixture:expand').length});
         }
         rows.push({factory,kind,samples});

@@ -789,10 +789,15 @@ fn an_unconfigured_row_cannot_supply_a_network_member() {
         json!({"targets":[{"id":10,"amount":1,"flow":wire()}]}),
     );
     let mut doc = rt.state().read_snapshot().export_document();
-    doc.projects[0].factories[0].mechanics.push(
-        serde_json::from_value(json!({"id":4,"enabled":true,"mechanic":{"type":"recipe"}}))
-            .unwrap(),
-    );
+    doc.projects[0]
+        .factories_mut()
+        .next()
+        .unwrap()
+        .mechanics
+        .push(
+            serde_json::from_value(json!({"id":4,"enabled":true,"mechanic":{"type":"recipe"}}))
+                .unwrap(),
+        );
     rt.replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
         .unwrap();
     let capture = snapshot(&rt);
@@ -828,7 +833,7 @@ fn disabled_alias_cannot_relabel_the_active_graph_node() {
         json!({"targets":[{"id":10,"amount":1,"flow":wire()}]}),
     );
     let mut doc = rt.state().read_snapshot().export_document();
-    let rows = &mut doc.projects[0].factories[0].mechanics;
+    let rows = &mut doc.projects[0].factories_mut().next().unwrap().mechanics;
     for row in rows.iter_mut() {
         row.id = MechanicId(0);
         row.enabled = row

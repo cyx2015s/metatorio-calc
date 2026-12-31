@@ -466,8 +466,8 @@ pub(crate) mod tests {
     ) -> crate::Runtime {
         let mut runtime = crate::Runtime::from_document(crate::AppDocument {
             projects: vec![ProjectDocument {
+                scopes: vec![universe.clone().into()],
                 context_id: Some("test".into()),
-                universes: vec![universe.clone()],
                 ..project.clone()
             }],
             ..Default::default()
@@ -835,6 +835,7 @@ pub(crate) mod tests {
             ..FactoryDocument::default()
         };
         let project = ProjectDocument {
+            scopes: vec![factory.into()],
             id: ProjectId(1),
             name: "vanilla".to_string(),
             context_id: Some("vanilla".to_string()),
@@ -842,7 +843,6 @@ pub(crate) mod tests {
                 all_accessible: true,
                 ..ProjectSettings::default()
             },
-            factories: vec![factory],
             ..ProjectDocument::default()
         };
         let mut runtime =

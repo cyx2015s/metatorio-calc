@@ -39,8 +39,9 @@ fn permit(name: &str, grade: &str) -> offshore::Choice {
 fn project() -> AppDocument {
     let mut doc = document(true, None);
     let p = &mut doc.projects[0];
-    p.factories[0].mechanics.clear();
-    p.universes[0].mechanics.clear();
+    let (local, universe) = crate::planner::paired(p);
+    local.mechanics.clear();
+    universe.mechanics.clear();
     p.planning.preserve_existing_mechanics = true;
     p.settings.all_accessible = false;
     p.settings.quality_limit = Some("rare".into());
@@ -65,12 +66,13 @@ fn block(doc: &mut AppDocument, grade: &str) {
         machine: m.machine,
     });
     let p = &mut doc.projects[0];
-    p.factories[0].mechanics.push(MechanicEntry {
+    let (local, universe) = crate::planner::paired(p);
+    local.mechanics.push(MechanicEntry {
         id: MechanicId(6),
         enabled: false,
         mechanic: row.clone(),
     });
-    p.universes[0].mechanics.push(UniverseMechanicEntry {
+    universe.mechanics.push(UniverseMechanicEntry {
         id: MechanicId(7),
         enabled: false,
         mechanic: LocatedMechanic::Local(LocalLocatedMechanic {

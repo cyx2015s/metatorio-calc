@@ -1,5 +1,5 @@
 import { untrack } from 'svelte';
-import type { MechanicEntry } from '../runtime/types';
+import type { MechanicEntry, ProductionTable } from '../runtime/types';
 import { FLOW_PAGE_SIZE, matchesMechanic, type ExpandedFlow, type FlowFilter } from '../mechanic-filter';
 import { displayIndex } from './rates';
 import type { MechanicSolutionMap } from './workspace';
@@ -9,15 +9,13 @@ import { machineKind, mechanicKindLabels, mechanicPrimary } from './presentation
 import { addProcessTerms, matchesProcess, type ProcessIndex } from './processes';
 
 export interface MechanicWorkspaceSource {
-  project: number | null;
-  factory: number | null;
+  scope: ProductionTable['id'] | undefined;
   entries: MechanicEntry[];
   expanded: boolean;
   /** A view may request a full index even when the filter panel is closed. */
   needsAllFlows?: boolean;
   readonly solutions?: MechanicSolutionMap;
   environmentKey: string;
-  scopeKey?: string;
   localize?: (kind: string, name: string) => string;
   readonly processes?: ProcessIndex;
 }
@@ -86,7 +84,6 @@ export class MechanicWorkspaceState {
   retry = $state(0);
   private source: () => MechanicWorkspaceSource;
   private loadPorts: (entry: MechanicEntry) => Promise<ExpandedFlow[] | null>;
-  private previousScope = '';
 
   get input() { return this.filters.input; }
   set input(value: FlowFilter | null) { this.filters.input = value; }
@@ -99,12 +96,9 @@ export class MechanicWorkspaceState {
     this.loadPorts = load;
   }
 
-  syncScope() {
-    const {project, factory, scopeKey} = this.source();
-    const scope = scopeKey ?? `${project ?? 0}:${factory ?? 0}`;
-    if (scope === this.previousScope) return;
-    this.previousScope = scope;
-    untrack(() => { this.clearFilters(); this.resetIndex(); });
+  resetScope() {
+    this.clearFilters();
+    this.resetIndex();
   }
 
   private resetIndex() {
@@ -116,8 +110,8 @@ export class MechanicWorkspaceState {
 
   /** Called by a host effect; its cleanup prevents stale batches from publishing. */
   loadIndex() {
-    const {project, factory, entries, expanded, needsAllFlows, environmentKey} = this.source();
-    if ((!expanded && !this.flowFilterActive && !needsAllFlows) || project === null || factory === null) return;
+    const {scope, entries, expanded, needsAllFlows, environmentKey} = this.source();
+    if (!scope || (!expanded && !this.flowFilterActive && !needsAllFlows)) return;
     void environmentKey;
     void this.retry;
     // A reactive entry per row made every page rebuild the entire graph

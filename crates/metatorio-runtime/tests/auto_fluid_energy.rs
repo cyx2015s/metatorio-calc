@@ -86,12 +86,13 @@ fn signed_project(key: DualVar, rate: f64, demand: (DualVar, f64)) -> ProjectDoc
         [([TargetId(10), TargetId(20)], demand.0, demand.1)],
         [],
     );
-    p.factories[0].targets.push(FlowTarget {
+    let (local, universe) = crate::planner::paired(&mut p);
+    local.targets.push(FlowTarget {
         id: TargetId(14),
         flow: key.clone(),
         amount: -rate,
     });
-    p.universes[0].target_expressions.push(TargetExpression {
+    universe.target_expressions.push(TargetExpression {
         id: TargetExpressionId(23),
         constant: 2. * rate,
         terms: vec![TargetTerm {
@@ -123,12 +124,13 @@ fn expect_cost(f: SolveStatus, u: UniverseSolveStatus, expected: f64) {
 fn check_column(dump: &Value, project: ProjectDocument, expected: LocalActivity, cost: f64) {
     use metatorio_core::LocalLocatedMechanic;
     let mut manual = project.clone();
-    manual.factories[0].mechanics.push(MechanicEntry {
+    let (factory, universe) = crate::planner::paired(&mut manual);
+    factory.mechanics.push(MechanicEntry {
         id: MechanicId(63),
         mechanic: expected.clone(),
         ..Default::default()
     });
-    manual.universes[0].mechanics.push(UniverseMechanicEntry {
+    universe.mechanics.push(UniverseMechanicEntry {
         id: MechanicId(69),
         mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
             location: Location::planet("nauvis"),

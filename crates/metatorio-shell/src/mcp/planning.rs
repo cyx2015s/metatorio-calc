@@ -287,25 +287,19 @@ fn counts<'a>(scopes: impl IntoIterator<Item = ReadScope<'a>>) -> Value {
 }
 
 fn project_summary(project: ReadProject<'_>) -> Value {
-    let factories = project.factories();
-    let universes = project.universes();
-    let (ordinary, located) = (factories.len(), universes.len());
-    let mut summary = counts(factories.map(|(_, f)| f).chain(universes.map(|(_, u)| u)));
+    let scopes = project.scopes();
+    let size = scopes.len();
+    let mut summary = counts(scopes.map(|(_, scope)| scope));
+    summary["scopes"] = json!(size);
     summary["id"] = json!(project.id());
     summary["name"] = json!(project.name());
     summary["context_id"] = json!(project.context_id());
-    summary["factories"] = json!(ordinary);
-    summary["universes"] = json!(located);
     summary
 }
 
-fn scope_summary<Id: Copy + serde::Serialize + Into<AnalysisScope>>(
-    (id, scope): (Id, ReadScope<'_>),
-) -> Value {
+fn scope_summary((id, scope): (AnalysisScope, ReadScope<'_>)) -> Value {
     let mut summary = counts([scope]);
     summary["id"] = json!(id);
-    let target: AnalysisScope = id.into();
-    summary["target"] = json!(target);
     summary["name"] = json!(scope.name());
     summary["major_quality"] = json!(scope.setting::<MajorQuality>().expect("committed setting"));
     summary["local_fields"] = json!(scope.local_fields().collect::<Vec<_>>());
@@ -358,8 +352,7 @@ pub(super) fn project_index(
         "settings":defaults.settings, "planning":defaults.planning,
     });
     report.page_settings(&mut value, "", page);
-    value["factories"] = report.index("factories", page, project.factories(), scope_summary);
-    value["universes"] = report.index("universes", page, project.universes(), scope_summary);
+    value["scopes"] = report.index("scopes", page, project.scopes(), scope_summary);
     if !view.inspection_controls().is_empty() {
         let (items, total) = page.slice(view.inspection_controls());
         report.record("inspection_catalog", total, items.len());

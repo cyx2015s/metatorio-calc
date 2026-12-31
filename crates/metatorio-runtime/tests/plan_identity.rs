@@ -109,7 +109,12 @@ fn exact_cargo_replacement_keeps_order_ids_and_both_kinds_of_metadata() {
     check(&runtime, true);
     assert!(mechanics.iter().any(|row| row.mechanic == MechanicId(7)));
     let mut expected = before.document_for_save(P).unwrap();
-    expected.projects[0].universes[0].mechanics[0].enabled = true;
+    expected.projects[0]
+        .universes_mut()
+        .next()
+        .unwrap()
+        .mechanics[0]
+        .enabled = true;
     assert_eq!(after.document_for_save(P).unwrap(), expected);
     runtime.auto_plan_universe(P, U).unwrap();
     assert!(after.is_current(runtime.state()));

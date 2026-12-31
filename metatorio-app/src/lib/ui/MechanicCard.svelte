@@ -14,9 +14,9 @@
   import SecondaryMenu from "./SecondaryMenu.svelte";
   import MechanicEditor from "./MechanicEditor.svelte";
 
-  let {entry, solution = null, project, actions, onInteractionChange, onTraceFlow, onRevealInNetwork}: {
+  let {entry, solution = null, actions, onInteractionChange, onTraceFlow, onRevealInNetwork}: {
     entry: MechanicEntry; solution?: MechanicLoad | null;
-    project: number; actions: MechanicActions;
+    actions: MechanicActions;
     onInteractionChange?: (active: boolean) => void;
     onTraceFlow?: FlowTraceHandler;
     onRevealInNetwork?: (mechanicId: number) => void;
@@ -73,7 +73,7 @@
 </script>
 
 <article data-mechanic-id={entry.id} class="mech-card" class:off={!entry.enabled} aria-label={`${kindLabel[kind]}：${primaryLabel}`}>
-  <MechanicEditor {entry} {solution} {project} {actions} {onRevealInNetwork} onInteractionChange={active => editorActive = active} />
+  <MechanicEditor {entry} {solution} {actions} {onRevealInNetwork} onInteractionChange={active => editorActive = active} />
   <div class="flow-lanes" aria-label="机制流量">
     {#if failure}
       <div class="preview-error" class:invalid={failure.invalid} title={failure.message}>

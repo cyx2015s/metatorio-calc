@@ -32,12 +32,17 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
             }]
         }))
         .unwrap();
-        doc.projects[0].universes[0].budgets.push(Budget {
-            metric: Indicator::ExternalCost,
-            min: Some(1.),
-            max: None,
-            penalty: None,
-        });
+        doc.projects[0]
+            .universes_mut()
+            .next()
+            .unwrap()
+            .budgets
+            .push(Budget {
+                metric: Indicator::ExternalCost,
+                min: Some(1.),
+                max: None,
+                penalty: None,
+            });
 
         let patch = LocatedDualVar::new(
             Location::planet("remote"),
@@ -68,7 +73,7 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
             ),
         ] {
             let mut doc = doc.clone();
-            let table = &mut doc.projects[0].universes[0];
+            let table = doc.projects[0].universes_mut().next().unwrap();
             table.budgets[0].metric = metric;
             if let Some(penalty) = price {
                 table

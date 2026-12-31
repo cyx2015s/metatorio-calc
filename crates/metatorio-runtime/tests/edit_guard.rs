@@ -21,19 +21,24 @@ fn document() -> AppDocument {
         UniverseId(6),
         [([MechanicId(3), MechanicId(7)], boiler.clone())],
     );
-    first.factories[0].mechanics.push(MechanicEntry {
-        id: MechanicId(4),
-        enabled: true,
-        mechanic: boiler,
-    });
+    first
+        .factories_mut()
+        .next()
+        .unwrap()
+        .mechanics
+        .push(MechanicEntry {
+            id: MechanicId(4),
+            enabled: true,
+            mechanic: boiler,
+        });
     let empty = |id| FactoryDocument {
         id: FactoryId(id),
         ..Default::default()
     };
-    first.factories.push(empty(5));
+    first.scopes.push(empty(5).into());
     let second = ProjectDocument {
+        scopes: vec![empty(9).into()],
         id: ProjectId(8),
-        factories: vec![empty(9)],
         ..Default::default()
     };
     AppDocument::from_projects(vec![first, second])

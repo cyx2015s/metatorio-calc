@@ -10,7 +10,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     page.on('pageerror', error => errors.push(String(error)));
     await seed(page, 16);
     await page.addInitScript(() => {
-      window.__layoutDocument.projects[0].factories[0].targets = [
+      window.__layoutDocument.projects[0].scopes[0].targets = [
         {id: 1, flow: {Item: {id: 'iron-plate', quality: 'rare'}}, amount: 1},
         {id: 2, flow: {Item: {id: 'steel-plate', quality: 'normal'}}, amount: 2},
         {id: 3, flow: {Fluid: {name: 'steam', temperature: [165, 500]}}, amount: 3},
@@ -87,7 +87,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       const {scopeDocument} = await import('/src/lib/runtime/project-settings.ts');
       const document = structuredClone(window.__layoutDocument), requests = [], messages = [], notices = [];
       const machine = {id:'fusion',quality:'rare'};
-      document.projects[0].factories[0].mechanics.push(
+      document.projects[0].scopes[0].mechanics.push(
         {id:17,enabled:true,mechanic:{type:'fusion-reactor',machine,neighbours:null,fuel:null}},
         {id:18,enabled:true,mechanic:{type:'fusion-generator',machine,input:null}},
       );
@@ -96,8 +96,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       let selected = owner.target;
       const host = {
         document, selectedProjectId: owner.project, effectiveContextId: 'test',
-        get selectedFactoryId() { return selected.factory ?? null; },
-        get selectedUniverseId() { return selected.universe ?? null; },
+        get selectedTarget() { return selected; },
         captureEdit: project => ({...guard, project}),
         previewRequest: ({project, target}) => ({...guard, project, scope:target}),
         localizedName: (_kind, name) => name,
@@ -179,20 +178,20 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
       const project = window.__layoutDocument.projects[0];
-      project.factories[0].external_inputs = [{id: 700, flow: 'Electricity', penalty: 1}];
-      project.factories.push({...structuredClone(project.factories[0]), id: 99, name: 'Other factory'});
+      project.scopes[0].external_inputs = [{id: 700, flow: 'Electricity', penalty: 1}];
+      project.scopes.push({...structuredClone(project.scopes[0]), id: {factory: 99}, name: 'Other factory'});
       await runtime.refresh();
     });
     const inputPanel = page.getByRole('region', {name: '外部输入', exact: true});
     const inputs = () => page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      return Object.fromEntries(runtime.selectedProject.factories.map(f => [f.id, f.external_inputs]));
+      return Object.fromEntries(runtime.selectedProject.scopes.map(f => [f.id.factory, f.external_inputs]));
     });
     await inputPanel.locator('.rows .flow-ref').first().locator('.hover-icon').click();
     assert.equal(await modal.locator('.kind-tabs .active').textContent(), '电');
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      await runtime.selectFactory(99);
+      await runtime.selectScope({project:1,target:{factory:99}});
     });
     await modal.locator('.kind-tabs').getByRole('button', {name: '热', exact: true}).click();
     await modal.getByRole('button', {name: '确定', exact: true}).click();
@@ -200,7 +199,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     await inputPanel.getByRole('button', {name: '+ 添加外部输入', exact: true}).click();
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      await runtime.selectFactory(2);
+      await runtime.selectScope({project:1,target:{factory:2}});
     });
     await modal.locator('.kind-tabs').getByRole('button', {name: '热', exact: true}).click();
     await modal.getByRole('button', {name: '添加', exact: true}).click();
@@ -212,7 +211,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     // Full keyboard loop in Selector: Space in search box does not close modal, ArrowDown + Enter confirms selection.
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      await runtime.selectFactory(2);
+      await runtime.selectScope({project:1,target:{factory:2}});
     });
     await page.locator('[data-mechanic-id="1"] .primary').click();
     await modal.waitFor();
@@ -253,7 +252,7 @@ async function checkInitialChoices(browser, url) {
       if (command === 'dispatch' && args.message.action?.action?.['add-mechanic']?.mechanic.kind === 'plant') {
         game.writes.push(structuredClone(args));
         const project = window.__layoutDocument.projects.find(p => p.id === args.message.action.project);
-        const owner = project.factories.find(f => f.id === args.message.action.target.factory);
+        const owner = window.__layoutEdits.findScope(project, args.message.action.target);
         owner.mechanics.push({id:50, enabled:true, mechanic:{type:'plant', item:{id:'',quality:'normal'}}});
         const edits = window.__layoutEdits;
         edits.publishChange(project,[owner]);
@@ -288,7 +287,7 @@ async function checkInitialChoices(browser, url) {
   }}});
   await page.locator('[data-mechanic-id="50"]').waitFor();
   assert.deepEqual(await page.evaluate(async () =>
-    (await import('/src/lib/runtime/store.svelte.ts')).runtime.selectedFactory.mechanics.at(-1).mechanic),
+    (await import('/src/lib/runtime/store.svelte.ts')).runtime.selectedScope.mechanics.at(-1).mechanic),
     {type:'plant', item:{id:'',quality:'normal'}});
   assert.deepEqual(errors,[]);
   await page.close();
@@ -302,10 +301,10 @@ async function checkProcessEdits(browser, url) {
   await seed(page, 16);
   await page.addInitScript(() => {
     const project = window.__layoutDocument.projects[0];
-    const row = project.factories[0].mechanics[14];
+    const row = project.scopes[0].mechanics[14];
     const placed = {id:101,enabled:true,location:{kind:'planet',name:'fulgora'}, mechanic:structuredClone(row.mechanic)};
-    project.universes = [{id:7,name:'外星',external_inputs:[],targets:[],target_expressions:[],
-      strict_source:true,strict_sink:false,mechanics:[placed]}];
+    project.scopes.push({id:{universe:7},name:'外星',external_inputs:[],targets:[],target_expressions:[],
+      strict_source:true,strict_sink:false,mechanics:[placed]});
     const game = window.game = {revision:3, writes:[], reads:[], row, placed};
     const [water,brine,boiler,high,closed] = window.__testProcesses;
     const reply = window.__testProcessReply;
@@ -363,8 +362,7 @@ async function checkProcessEdits(browser, url) {
       const mode = window.__testProcess(key);
       if (!mode) throw Error('not a complete catalog choice');
       const mechanic = {type:'process',process:{...key},machine:{...mode.machine}};
-      const owner = 'factory' in target ? project.factories.find(f => f.id === target.factory)
-        : project.universes.find(u => u.id === target.universe);
+      const owner = window.__layoutEdits.findScope(project, target);
       const created = {mechanics:[]};
       if (edit) owner.mechanics.find(entry => entry.id === edit.mechanic).mechanic = mechanic;
       else {
@@ -474,7 +472,7 @@ async function checkProcessEdits(browser, url) {
     game.runtime.catalogIndex = {...game.catalog, entries: [...game.catalog.entries,
       ...['nauvis', 'fulgora'].map(name => ({kind:'planet', name, localized_name:name, categories:[]}))
     ]};
-    await game.runtime.selectUniverse(7);
+    await game.runtime.selectScope({project:1,target:{universe:7}});
     game.runtime.selectUniverseLocation({entries:{kind:'planet',name:'fulgora'}});
   });
   await add.click();
@@ -517,7 +515,7 @@ async function checkProcessEdits(browser, url) {
   await shown(1);
   await choices.filter({hasText:'循环回收'}).click();
   await committed(3);
-  assert.deepEqual(await page.evaluate(() => game.runtime.selectedUniverse.mechanics.map(row => row.mechanic.process.id)),
+  assert.deepEqual(await page.evaluate(() => game.runtime.selectedScope.mechanics.map(row => row.mechanic.process.id)),
     ['high', 'closed']);
   assert.deepEqual((await writes())[2],{expected:guard(6),message:{scope:'edit',action:{
     project:1,target:{universe:7},action:{'add-mechanic':{
@@ -747,7 +745,7 @@ async function checkMechanicEdits(browser, url) {
   await page.addInitScript(() => {
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
     const game = window.game = {
-      revision: 1, writes: [], rows: window.__layoutDocument.projects[0].factories[0].mechanics,
+      revision: 1, writes: [], rows: window.__layoutDocument.projects[0].scopes[0].mechanics,
     };
     ipc.invoke = async (command, args) => {
       if (command === 'sync_document') {

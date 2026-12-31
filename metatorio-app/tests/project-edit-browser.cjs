@@ -9,8 +9,8 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   await seed(page, 160);
   await page.addInitScript(() => {
     const doc = window.__layoutDocument, p = doc.projects[0];
-    p.factories.push({ ...structuredClone(p.factories[0]), id: 3, name: 'empty', mechanics: [] });
-    p.universes = [{ id: 9, name: 'universe', mechanics: [], targets: [], external_inputs: [], target_expressions: [], strict_source: true, strict_sink: false }];
+    p.scopes.push({ ...structuredClone(p.scopes[0]), id: {factory: 3}, name: 'empty', mechanics: [] });
+    p.scopes.push({ id: {universe: 9}, name: 'universe', mechanics: [], targets: [], external_inputs: [], target_expressions: [], strict_source: true, strict_sink: false });
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__sourceCalls = [];
     window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
@@ -37,31 +37,31 @@ withBrowser({ port: 5224 }, async (browser, url) => {
     const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
     const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const flows = () => window.__layoutCalls.filter(c => c.command === 'fixture:expand').length;
-    const before = runtime.document, factories = runtime.selectedProject.factories, mechanics = runtime.selectedFactory.mechanics;
+    const before = runtime.document, scopes = runtime.selectedProject.scopes, mechanics = runtime.selectedScope.mechanics;
     const solve = runtime.solve;
     const reads = window.__sourceCalls.length;
     let count = flows();
     await runtime.setProjectName('renamed'); await paint();
-    const name = { same: factories === runtime.selectedProject.factories, solve: solve === runtime.solve, flows: flows() - count };
+    const name = { same: scopes === runtime.selectedProject.scopes, solve: solve === runtime.solve, flows: flows() - count };
     count = flows();
     await runtime.setTimeScale('hours'); await paint();
-    const display = { same: mechanics === runtime.selectedFactory.mechanics, flows: flows() - count };
+    const display = { same: mechanics === runtime.selectedScope.mechanics, flows: flows() - count };
     count = flows();
     await runtime.setValue({ field: 'mining_productivity', value: 0.5 }); await paint();
-    const numeric = { same: mechanics === runtime.selectedFactory.mechanics, invalidated: runtime.solve === null, flows: flows() - count };
+    const numeric = { same: mechanics === runtime.selectedScope.mechanics, invalidated: runtime.solve === null, flows: flows() - count };
     count = flows();
     runtime.clearMechanicFlowCache(); await paint();
     const reload = flows() - count;
     const oldValue = before.projects[0].settings.mining_productivity;
     // One changed mechanic replaces its path, retaining siblings and the empty factory.
-    const previous = runtime.selectedFactory.mechanics;
+    const previous = runtime.selectedScope.mechanics;
     const project = window.__layoutDocument.projects[0];
-    project.factories[0].mechanics[0].mechanic.recipe.id = 'steel-plate';
-    window.__layoutEdits.publishChange(project, [project.factories[0]]);
+    project.scopes[0].mechanics[0].mechanic.recipe.id = 'steel-plate';
+    window.__layoutEdits.publishChange(project, [project.scopes[0]]);
     await runtime.refresh(); await paint();
-    const changed = { array: previous !== runtime.selectedFactory.mechanics,
-      entry: previous[0] !== runtime.selectedFactory.mechanics[0], sibling: previous[1] === runtime.selectedFactory.mechanics[1],
-      factory: factories[1] === runtime.selectedProject.factories[1] };
+    const changed = { array: previous !== runtime.selectedScope.mechanics,
+      entry: previous[0] !== runtime.selectedScope.mechanics[0], sibling: previous[1] === runtime.selectedScope.mechanics[1],
+      factory: scopes[1] === runtime.selectedProject.scopes[1] };
     // A superseded refresh cannot publish its older snapshot.
     const hold = () => new Promise(resolve => { window.__delayDocument = resolve; });
     const original = runtime.selectedProject.name;
@@ -101,7 +101,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
     const state = () => [pending.length, r.sourcesPending, !!r.sourceError,
       r.implicitSources.map(row => [row.location ?? null, row.flow.Entity.id])];
     const ore = id => ({Entity:{id,quality:'normal'}});
-    const project = window.__layoutDocument.projects[0], factory = project.factories[0];
+    const project = window.__layoutDocument.projects[0], factory = project.scopes[0];
 
     // While an ordinary read is in flight, another editor changes the planet
     // and undoes it before the UI sees either publication. The final document
@@ -131,7 +131,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
 
     // An old failure must not end the new read or suppress a successful
     // empty result. A display-only refresh must keep that empty result.
-    await r.selectUniverse(9);
+    await r.selectScope({project:1,target:{universe:9}});
     await paint();
     await r.setValue({field:'mining_productivity',value:1});
     await paint();

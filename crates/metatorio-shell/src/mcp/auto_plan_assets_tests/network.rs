@@ -57,14 +57,15 @@ fn setup() -> MetatorioMcp {
             "type":"recipe","recipe":IdWithQuality::from(recipe),"machine":IdWithQuality::from("mill")
         }})
     };
-    let doc = serde_json::from_value(json!({"schema_version":{"game":"factorio","requires":["scoped-settings"]},"projects":[{
-        "id":1,"context_id":"test","factories":[{"id":2,"strict_source":true,
+    let doc = metatorio_runtime::AppDocument::from_projects(serde_json::from_value(json!([{
+        "id":1,"context_id":"test","scopes":[{"factory":{"id":2,"strict_source":true,
             "overrides":[{"field":"recipe_productivity","value":[{"recipe":"plate","productivity":1.0}]}],
             "mechanics":[row(3,"plate"),row(4,"gear"),row(5,"cable")],
             "targets":[{"id":6,"amount":90.0,"flow":{"Item":IdWithQuality::from("gear")}},
                        {"id":7,"amount":90.0,"flow":{"Item":IdWithQuality::from("cable")}}]
-        },{"id":8,"mechanics":[row(9,"plate")]}]
-    }]})).unwrap();
+        }},
+        {"factory":{"id":8,"mechanics":[row(9,"plate")]}}]
+    }])).unwrap());
     {
         let mut runtime = state.runtime.lock().unwrap();
         runtime

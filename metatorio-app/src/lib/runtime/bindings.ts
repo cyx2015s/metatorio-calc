@@ -1640,11 +1640,11 @@ export type EditGuard = {
 export type EditorDocument = EditorDocument_Serialize | EditorDocument_Deserialize;
 
 export type EditorDocument_Deserialize = {
-	projects: (ProjectContent_Deserialize<ProductionTable_Deserialize<FactoryId>, ProductionTable_Deserialize<UniverseId>>)[],
+	projects: ProjectContent_Deserialize<ProductionTable_Deserialize>[],
 };
 
 export type EditorDocument_Serialize = {
-	projects: (ProjectContent_Serialize<ProductionTable_Serialize<FactoryId>, ProductionTable_Serialize<UniverseId>>)[],
+	projects: ProjectContent_Serialize<ProductionTable_Serialize>[],
 };
 
 export type EditorFacts = EditorFacts_Serialize | EditorFacts_Deserialize;
@@ -3997,14 +3997,14 @@ export type ProductionStatus<M, F> = { status: "solved"; cost: number | null; me
  *  Committed editor data. Both kinds of table use exactly the same
  *  selectors and prices. Only a local factory owns an ambient site.
  */
-export type ProductionTable<I> = ProductionTable_Serialize<I> | ProductionTable_Deserialize<I>;
+export type ProductionTable = ProductionTable_Serialize | ProductionTable_Deserialize;
 
 /**
  *  Committed editor data. Both kinds of table use exactly the same
  *  selectors and prices. Only a local factory owns an ambient site.
  */
-export type ProductionTable_Deserialize<I> = {
-	id: I,
+export type ProductionTable_Deserialize = {
+	id: AnalysisScope,
 	name: string,
 	settings?: FactoryEnvironment_Deserialize | null,
 	mechanics: ProductionRow_Deserialize[],
@@ -4022,8 +4022,8 @@ export type ProductionTable_Deserialize<I> = {
  *  Committed editor data. Both kinds of table use exactly the same
  *  selectors and prices. Only a local factory owns an ambient site.
  */
-export type ProductionTable_Serialize<I> = {
-	id: I,
+export type ProductionTable_Serialize = {
+	id: AnalysisScope,
 	name: string,
 	settings?: FactoryEnvironment_Serialize,
 	mechanics: ProductionRow_Serialize[],
@@ -4184,33 +4184,31 @@ export type ProjectAction_Serialize = ({ "set-name": {
 	context: string | null,
 } }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-name"?: never };
 
-export type ProjectContent<F, U> = ProjectContent_Serialize<F, U> | ProjectContent_Deserialize<F, U>;
+export type ProjectContent<T> = ProjectContent_Serialize<T> | ProjectContent_Deserialize<T>;
 
-export type ProjectContent_Deserialize<F, U> = {
-	id?: ProjectId,
-	name?: string,
-	settings?: ProjectSettings_Deserialize,
-	planning?: PlanningPreferences_Deserialize,
+export type ProjectContent_Deserialize<T> = {
+	id: ProjectId,
+	name: string,
+	settings: ProjectSettings_Deserialize,
+	planning: PlanningPreferences_Deserialize,
 	/**  该项目使用的游戏上下文（缓存 id）。`None` = 使用应用当前激活的上下文。 */
 	context_id?: string | null,
-	factories?: F[],
-	/**  宇宙工厂与普通工厂并列。每座工厂逐项继承项目默认值。 */
-	universes?: U[],
+	/**  Ordinary and multi-location tables share the user's ordering. */
+	scopes: T[],
 	/**  Display-only extensions. Addresses are local to this file's project. */
 	row_annotations?: SavedRowAnnotation[],
 	inspection_settings?: InspectionSettings,
 };
 
-export type ProjectContent_Serialize<F, U> = {
+export type ProjectContent_Serialize<T> = {
 	id: ProjectId,
 	name: string,
 	settings: ProjectSettings_Serialize,
 	planning: PlanningPreferences_Serialize,
 	/**  该项目使用的游戏上下文（缓存 id）。`None` = 使用应用当前激活的上下文。 */
 	context_id: string | null,
-	factories: F[],
-	/**  宇宙工厂与普通工厂并列。每座工厂逐项继承项目默认值。 */
-	universes: U[],
+	/**  Ordinary and multi-location tables share the user's ordering. */
+	scopes: T[],
 	/**  Display-only extensions. Addresses are local to this file's project. */
 	row_annotations?: SavedRowAnnotation[],
 	inspection_settings?: InspectionSettings,

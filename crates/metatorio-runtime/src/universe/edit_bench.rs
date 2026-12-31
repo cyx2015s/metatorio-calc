@@ -43,6 +43,7 @@ fn seed(product: &str, sites: &[Location]) -> AppDocument {
     AppDocument {
         origin: Default::default(),
         projects: vec![ProjectDocument {
+            scopes: vec![universe.into()],
             id: P,
             context_id: Some("edit-bench".into()),
             settings: ProjectSettings {
@@ -51,7 +52,6 @@ fn seed(product: &str, sites: &[Location]) -> AppDocument {
                 quality_limit: Some("normal".into()),
                 ..Default::default()
             },
-            universes: vec![universe],
             ..Default::default()
         }],
     }
@@ -77,7 +77,7 @@ fn planned(store: &PrototypeStore) -> AppDocument {
     let plan = rt.auto_plan_universe(P, U).unwrap();
     assert!(matches!(plan.status, UniverseSolveStatus::Solved { .. }));
     let doc = rt.state().read_snapshot().export_document();
-    let rows = &doc.projects[0].universes[0].mechanics;
+    let rows = &doc.projects[0].universes().next().unwrap().mechanics;
     assert!(rows.iter().any(|r| r.enabled
         && matches!(
             r.mechanic,
@@ -99,7 +99,7 @@ fn planned(store: &PrototypeStore) -> AppDocument {
 
 fn smelter(disabled: u64) -> AppDocument {
     let mut doc = seed("iron-plate", &[Location::planet("nauvis")]);
-    let u = &mut doc.projects[0].universes[0];
+    let u = doc.projects[0].universes_mut().next().unwrap();
     u.external_inputs.push(LocatedExternalInput {
         id: ExternalInputId(5),
         flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::Item(item("iron-ore"))),
@@ -175,7 +175,9 @@ fn edit(rt: &mut Runtime, amount: f64, target: &LocatedDualVar) -> (f64, Duratio
 fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
     const WARMUP: usize = 5;
     const SAMPLES: usize = 30;
-    let target = doc.projects[0].universes[0].targets[0].flow.clone();
+    let target = doc.projects[0].universes().next().unwrap().targets[0]
+        .flow
+        .clone();
     // Identical independent edit sessions, each sees the same RHS sequence.
     // One has an additional reader holding the mechanism array. A third
     // runtime measures projection cost with no solve template of its own.

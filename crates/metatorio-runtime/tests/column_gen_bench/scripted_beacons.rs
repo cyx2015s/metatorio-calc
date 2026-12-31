@@ -70,7 +70,7 @@ fn scripted_beacon_changes_the_machine_shortlist_without_using_a_slot() {
             let p = &mut doc.projects[0];
             p.planning.alternative_count = Some(1);
             p.planning.enumerate_modules = vec!["ordinary".into()];
-            p.factories[0].external_inputs = vec![ExternalInput {
+            p.factories_mut().next().unwrap().external_inputs = vec![ExternalInput {
                 id: ExternalInputId(3),
                 flow: DualVar::Electricity,
                 penalty: 0.,
@@ -166,17 +166,20 @@ fn stored_plans(plans: Vec<AutoBeaconPlan>) -> Runtime {
     let mut doc = make_nauvis_project("part", "normal", "normal", 1., plans);
     let p = &mut doc.projects[0];
     p.planning.enumerate_modules.clear();
-    p.factories[0].external_inputs.clear();
-    p.universes.push(UniverseDocument {
-        id: UniverseId(3),
-        targets: vec![LocatedTarget {
-            id: TargetId(40),
-            flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::Item("part".into())),
-            amount: 1.,
-        }],
-        strict_source: true,
-        ..Default::default()
-    });
+    p.factories_mut().next().unwrap().external_inputs.clear();
+    p.scopes.push(
+        UniverseDocument {
+            id: UniverseId(3),
+            targets: vec![LocatedTarget {
+                id: TargetId(40),
+                flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::Item("part".into())),
+                amount: 1.,
+            }],
+            strict_source: true,
+            ..Default::default()
+        }
+        .into(),
+    );
     let mut rt = Runtime::from_document(doc).unwrap();
     rt.install_context("bench".into(), store).unwrap();
     rt

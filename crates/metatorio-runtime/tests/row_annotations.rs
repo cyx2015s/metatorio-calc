@@ -33,18 +33,19 @@ fn note(links: Vec<Option<Entity>>) -> RowAnnotation<Review> {
 // Same scope and row numbers in two namespaces. The second local row is
 // deliberately a different configuration even when its file ID repeats.
 fn fixture(second: u64) -> AppDocument {
-    serde_json::from_value(json!({
-        "projects":[{"id":1,"planning":{"preserve_existing_mechanics":false},
-            "factories":[{"id":2,"mechanics":[
+    AppDocument::from_projects(serde_json::from_value(json!([
+        {"id":1,"planning":{"preserve_existing_mechanics":false},"scopes":[
+            {"factory":{"id":2,"mechanics":[
                 {"id":3,"mechanic":{"type":"generator","temperature":165}},
                 {"id":second,"mechanic":{"type":"generator","temperature":500}}
-            ]}],
-            "universes":[{"id":2,"mechanics":[
+            ]}},
+            {"universe":{"id":2,"mechanics":[
                 {"id":3,"mechanic":{"type":"rocket-export","location":{"kind":"planet","name":"a"}}},
                 {"id":second,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"a"}}}
-            ]}]
-        },{"id":8,"factories":[{"id":9,"mechanics":[{"id":10,"mechanic":{"type":"solar"}}]}]}]
-    })).unwrap()
+            ]}}
+        ]},
+        {"id":8,"scopes":[{"factory":{"id":9,"mechanics":[{"id":10,"mechanic":{"type":"solar"}}]}}]}
+    ])).unwrap())
 }
 
 fn row(s: &RuntimeState, scope: AnalysisScope, i: usize) -> Entity {
@@ -400,34 +401,90 @@ fn clone_relinks_within_the_copied_set_and_preserves_external_links() {
             ]))
         );
 
-        // Both lists have a movable first entry with the same numeric ID.
-        s.dispatch(project(ProjectAction::CloneScope { target: other }))
-            .unwrap();
+        // Both kinds now occupy a single ordered list. Moving the source to
+        // the end must leave the opposite kind and both copies in order.
+        let created = s
+            .dispatch(project(ProjectAction::CloneScope { target: other }))
+            .unwrap()
+            .created;
+        let [other_copy] = created.scopes.as_slice() else {
+            panic!()
+        };
         let order = |s: &RuntimeState| {
             s.read_snapshot()
                 .scopes(P)
                 .map(|(key, _)| key)
                 .collect::<Vec<_>>()
         };
-        let mut expected = order(&s);
-        let index = expected.iter().position(|&key| key == scope).unwrap();
-        assert_eq!(expected[index + 1], copy);
-        expected.swap(index, index + 1);
+        assert_eq!(order(&s), [F, U, copy, *other_copy]);
         s.dispatch(project(ProjectAction::ReorderScope {
             target: scope,
-            position: 1,
+            position: 3,
         }))
         .unwrap();
-        assert_eq!(order(&s), expected);
+        assert_eq!(order(&s), [other, copy, *other_copy, scope]);
         assert_eq!(row(&s, other, 1), external);
         let retained = inspect(&s);
         s.dispatch(project(ProjectAction::RemoveScope { target: scope }))
             .unwrap();
-        expected.remove(index + 1);
-        assert_eq!(order(&s), expected);
+        assert_eq!(order(&s), [other, copy, *other_copy]);
         assert_eq!(row(&s, other, 1), external);
         assert_eq!(read(&s, retained), Some(links(retained, row(&s, copy, 1))));
     }
+}
+
+#[test]
+fn same_numbered_rows_keep_their_links_across_reorder_edit_and_reopen() {
+    let mut s = RuntimeState::new(fixture(4)).unwrap();
+    s.set_row_annotation(
+        &s.read_snapshot(),
+        row(&s, F, 0),
+        Some(note(vec![Some(row(&s, U, 0))])),
+    )
+    .unwrap();
+    let before = save(&s);
+    s.dispatch(AppMessage::Project {
+        project: P,
+        action: ProjectAction::ReorderScope {
+            target: U,
+            position: 0,
+        },
+    })
+    .unwrap();
+    s.dispatch(list(
+        F,
+        MechanicListAction::SetEnabled {
+            mechanic: MechanicId(3),
+            enabled: false,
+        },
+    ))
+    .unwrap();
+    let check = |state: &RuntimeState| {
+        let editor = state.read_snapshot().editor_document();
+        let [remote, local] = editor.projects[0].scopes.as_slice() else {
+            panic!()
+        };
+        assert_eq!((remote.id, local.id), (U, F));
+        assert!(remote.mechanics[0].enabled && !local.mechanics[0].enabled);
+        assert_eq!(
+            read(state, row(state, F, 0)),
+            Some(note(vec![Some(row(state, U, 0))]))
+        );
+    };
+    check(&s);
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert_eq!(save(&s), before);
+    s.redo().unwrap();
+    s.redo().unwrap();
+    check(&s);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.metatorio");
+    write_document_file(&save(&s), &path).unwrap();
+    let mut fresh = Runtime::new();
+    fresh.load_document_file(&path).unwrap();
+    check(fresh.state());
 }
 
 #[test]
@@ -448,8 +505,8 @@ fn no_decoder_round_trip_duplicate_legacy_leaves_and_conflicting_import() {
     // A live World now always has unique sibling keys. Recreate the actual
     // legacy file, including links to *both* occurrences of the old key.
     let project = &mut doc.projects[0];
-    project.factories[0].mechanics[1].id = MechanicId(3);
-    project.universes[0].mechanics[1].id = MechanicId(3);
+    project.factories_mut().next().unwrap().mechanics[1].id = MechanicId(3);
+    project.universes_mut().next().unwrap().mechanics[1].id = MechanicId(3);
     let annotation = &mut project.row_annotations[0];
     annotation.json = raw.into();
     for r in [&mut annotation.owner, annotation.links[0].as_mut().unwrap()] {
@@ -464,7 +521,7 @@ fn no_decoder_round_trip_duplicate_legacy_leaves_and_conflicting_import() {
     assert_eq!(stored.links[0].unwrap().occurrence, 1);
     assert_eq!(stored.links[1].unwrap().occurrence, 0);
 
-    // Import into an open workspace rekeys an even wider set of addresses.
+    // Import repairs duplicate rows without confusing the two scope kinds.
     let mut fresh = RuntimeState::default();
     fresh.import_projects(reloaded.clone()).unwrap();
     let project = fresh.read_project(P).unwrap();
@@ -534,7 +591,7 @@ fn invalid_or_semantically_unknown_records_never_mount_or_replace_a_file() {
     let json = serde_json::to_value(&good).unwrap();
     assert_eq!(
         json["schema_version"]["requires"],
-        json!(["extension-records"])
+        json!(["extension-records", "ordered-scopes"])
     );
     assert_eq!(
         ProjectImport::parse(&json.to_string())
@@ -543,11 +600,9 @@ fn invalid_or_semantically_unknown_records_never_mount_or_replace_a_file() {
             .unwrap(),
         good
     );
-    for header in [json!(1), json!(2), json!({"game":"factorio","requires":[]})] {
-        let mut bad = json.clone();
-        bad["schema_version"] = header;
-        assert!(ProjectImport::parse(&bad.to_string()).is_err());
-    }
+    let mut undeclared = json.clone();
+    undeclared["schema_version"]["requires"] = json!(["ordered-scopes"]);
+    assert!(ProjectImport::parse(&undeclared.to_string()).is_err());
     for kind in [
         json!(null),
         json!("constraint"),
@@ -576,7 +631,7 @@ fn invalid_or_semantically_unknown_records_never_mount_or_replace_a_file() {
             3 => r.json = r#"{"a":0,"a":1}"#.into(),
             4 => r.json = r#"{"value":1e-799}"#.into(),
             5 => p.row_annotations.push(p.row_annotations[0].clone()),
-            _ => p.factories.push(p.factories[0].clone()),
+            _ => p.scopes.push(p.scopes[0].clone()),
         }
         assert!(
             ProjectImport::parse(&serde_json::to_string(&bad).unwrap()).is_err(),

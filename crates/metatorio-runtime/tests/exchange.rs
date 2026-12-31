@@ -40,6 +40,7 @@ fn open(input: FactoryDocument) -> Runtime {
     .unwrap();
     let mut rt = Runtime::from_document(AppDocument {
         projects: vec![ProjectDocument {
+            scopes: vec![input.into()],
             id: P,
             context_id: Some("fixture".into()),
             settings: ProjectSettings {
@@ -47,7 +48,6 @@ fn open(input: FactoryDocument) -> Runtime {
                 solver: LpSolver::default(),
                 ..Default::default()
             },
-            factories: vec![input],
             ..Default::default()
         }],
         ..Default::default()

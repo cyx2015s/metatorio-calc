@@ -3,7 +3,7 @@
 use super::{AppDocument, Arc, Host, ProjectId, TestHost, UniverseId, app, host, scenario};
 use metatorio_runtime::{
     AppMessage, DispatchResult, ExternalInput, FactoryId, FlowTarget, LpSolver, ScopeAction,
-    SolveAction, analysis::AnalysisScope,
+    SolveAction, StoredScope, analysis::AnalysisScope,
 };
 
 const P: ProjectId = ProjectId(1);
@@ -16,8 +16,9 @@ fn paired() -> AppDocument {
     let mut doc = scenario();
     let p = &mut doc.projects[0];
     p.settings.solver = LpSolver::Highs;
-    let f = &mut p.factories[0];
-    let u = &p.universes[0];
+    let [StoredScope::Factory(f), StoredScope::Universe(u)] = p.scopes.as_mut_slice() else {
+        panic!("expected local and orbital tables")
+    };
     f.id = FactoryId(u.id.0);
     f.settings.planet = Some("nauvis".into());
     for t in &u.targets {
@@ -42,11 +43,11 @@ async fn equal_ids_and_versions_keep_distinct_numeric_slots() {
     use metatorio_runtime::{ScopedSolution, SolveStatus, UniverseSolveStatus};
     let mut doc = paired();
     let project = &mut doc.projects[0];
-    let local = &mut project.factories[0];
+    let local = project.factories_mut().next().unwrap();
     local.strict_source = true;
     local.targets[0].flow = local.external_inputs[0].flow.clone();
     local.external_inputs[0].penalty = 3.;
-    let remote = &mut project.universes[0];
+    let remote = project.universes_mut().next().unwrap();
     remote.strict_source = true;
     remote.targets[0].flow = remote.external_inputs[0].flow.clone();
     remote.external_inputs[0].penalty = 5.;

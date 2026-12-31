@@ -440,8 +440,10 @@ fn independent_plugin_field_requires_explicit_registration() {
     assert_eq!(r.overrides(&world, child).unwrap(), layer);
     let mut file = metatorio_runtime::AppDocument::default();
     let mut project = doc;
-    project.factories.push(Default::default());
-    project.factories.last_mut().unwrap().overrides = layer;
+    project
+        .scopes
+        .push(metatorio_runtime::StoredScope::Factory(Default::default()));
+    project.factories_mut().next_back().unwrap().overrides = layer;
     file.projects.push(project);
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("not-registered.metatorio");
@@ -510,7 +512,7 @@ fn large_integers_never_pass_through_a_float_in_the_rust_reader() {
         .unwrap();
     let p = &document.projects[0];
     assert_eq!(p.planning.alternative_count, Some(9_007_199_254_740_993));
-    let local = &p.factories[0].overrides;
+    let local = &p.factories().next().unwrap().overrides;
     assert_eq!(
         local.value::<fields::AlternativeCount>(),
         Some(&Some(9_007_199_254_740_995))
@@ -592,9 +594,9 @@ fn foreign_settings_are_rejected_before_an_import_starts() {
         ]}))
         .unwrap();
         if universe {
-            batch.projects[1].universes[0].overrides = foreign.clone();
+            batch.projects[1].universes_mut().next().unwrap().overrides = foreign.clone();
         } else {
-            batch.projects[1].factories[0].overrides = foreign.clone();
+            batch.projects[1].factories_mut().next().unwrap().overrides = foreign.clone();
         }
         accepts_error(RuntimeState::new(batch.clone()).unwrap_err());
         let Err(error) = Runtime::from_document(batch.clone()) else {

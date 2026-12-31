@@ -78,9 +78,9 @@ fn workshop() -> MetatorioMcp {
             "process":metatorio_core::ProcessKey::default()});
         let doc = metatorio_runtime::AppDocument::from_projects(
             serde_json::from_value(json!([{"id":1,"context_id":"shop",
-                "factories":[{"id":2,"mechanics":[{"id":3,"enabled":false,"mechanic":draft}]}],
-                "universes":[{"id":6,"mechanics":[{"id":7,"enabled":false,
-                    "mechanic":{"type":"local","location":{"kind":"space"},"mechanic":draft}}]}]
+                "scopes":[{"factory":{"id":2,"mechanics":[{"id":3,"enabled":false,"mechanic":draft}]}},
+                {"universe":{"id":6,"mechanics":[{"id":7,"enabled":false,
+                    "mechanic":{"type":"local","location":{"kind":"space"},"mechanic":draft}}]}}]
             }]))
             .unwrap(),
         );

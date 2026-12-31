@@ -187,7 +187,7 @@ fn frontier_apply_reload_undo_redo_and_store_replacement() {
     let restored: AppDocument = serde_json::from_str(&json).unwrap();
     assert_eq!(applied, restored);
     assert_eq!(
-        restored.projects[0].factories[0].budgets,
+        restored.projects[0].factories().next().unwrap().budgets,
         vec![bound(definition(), 5.)]
     );
     rt.dispatch(AppMessage::History {
@@ -450,11 +450,11 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
     let mut rt = Runtime::from_document(doc.clone()).unwrap();
     let b = bound(definition(), 7.5);
     let mut incoming = serde_json::to_value(&doc).unwrap();
-    incoming["projects"][0]["factories"][0]["budgets"] = json!([b]);
+    incoming["projects"][0]["scopes"][0]["factory"]["budgets"] = json!([b]);
     // A legal minimum does not make a misspelled maximum or penalty optional.
     for field in ["max", "penalty"] {
         let mut invalid = incoming.clone();
-        let budget = &mut invalid["projects"][0]["factories"][0]["budgets"][0];
+        let budget = &mut invalid["projects"][0]["scopes"][0]["factory"]["budgets"][0];
         budget["min"] = json!(0);
         budget.as_object_mut().unwrap().remove(field);
         budget[format!("{field}_typo")] = json!(1);
@@ -473,7 +473,7 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
         assert_eq!(rt.state().revision(), revision);
     }
     let mut unsupported = incoming.clone();
-    unsupported["projects"][0]["factories"][0]["budgets"][0]["metric"]["linear"]["version"] =
+    unsupported["projects"][0]["scopes"][0]["factory"]["budgets"][0]["metric"]["linear"]["version"] =
         json!(2);
     assert!(rt.import_document_value(unsupported).is_err());
     assert_eq!(rt.state().read_snapshot().export_document(), doc);
@@ -623,8 +623,7 @@ fn duplicate_rows(enabled: bool, maximum: f64) -> Runtime {
     let mut rt = fixture();
     let mut doc = rt.state().read_snapshot().export_document();
     let p = &mut doc.projects[0];
-    let f = &mut p.factories[0];
-    let u = &mut p.universes[0];
+    let (f, u) = crate::planner::paired(p);
     for i in 0..2 {
         f.mechanics[i].id = MechanicId(0);
         u.mechanics[i].id = MechanicId(0);
@@ -774,8 +773,9 @@ fn repaired_aliases_have_the_same_solver_and_price_owners_on_both_entry_paths() 
     close(enabled.report.budgets[0].value, 0.); // only lean is active
     // Feed the same ambiguous input to the file importer, not a clean export.
     let mut raw = before.export_document();
-    raw.projects[0].factories[0].mechanics[1].id = MechanicId(0);
-    raw.projects[0].universes[0].mechanics[1].id = MechanicId(0);
+    let (factory, universe) = crate::planner::paired(&mut raw.projects[0]);
+    factory.mechanics[1].id = MechanicId(0);
+    universe.mechanics[1].id = MechanicId(0);
     rt.replace_workspace(RuntimeState::default()).unwrap();
     rt.import_document_value(serde_json::to_value(raw).unwrap())
         .unwrap();

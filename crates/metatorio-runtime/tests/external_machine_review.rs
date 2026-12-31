@@ -73,7 +73,12 @@ fn disable_only_the_known_fixed_recipe_conflicts() {
         }
         // Preserve file equivalence, including inactive rows and all other projects.
         let mut expected = before.export_document();
-        for row in &mut expected.projects[0].factories[0].mechanics {
+        for row in &mut expected.projects[0]
+            .factories_mut()
+            .next()
+            .unwrap()
+            .mechanics
+        {
             if ids.contains(&row.id.0) {
                 row.enabled = false;
             }

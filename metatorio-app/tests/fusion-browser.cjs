@@ -47,7 +47,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5222)}, async (browser, url
   assert.equal(await page.locator('.mech-card').count(), 2);
   await page.evaluate(async () => { window.editor = (await import('/src/lib/runtime/store.svelte.ts')).runtime; });
   const preview = id => page.evaluate(async id => {
-    const row = window.editor.selectedFactory.mechanics.find(row => row.id === id);
+    const row = window.editor.selectedScope.mechanics.find(row => row.id === id);
     const result = await window.editor.loadMechanicPreview({project:1, target:{factory:2}}, row);
     return result.flows;
   }, id);
@@ -65,11 +65,11 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5222)}, async (browser, url
   const neighbours = page.getByLabel('反应堆邻居数');
   await neighbours.fill('4');
   await neighbours.press('Tab');
-  await page.waitForFunction(() => window.editor.selectedFactory.mechanics[0].mechanic.neighbours === 4);
+  await page.waitForFunction(() => window.editor.selectedScope.mechanics[0].mechanic.neighbours === 4);
   rate(await preview(3), plasma(5e6), 6.4);
   await neighbours.fill('');
   await neighbours.press('Tab');
-  await page.waitForFunction(() => window.editor.selectedFactory.mechanics[0].mechanic.neighbours === null);
+  await page.waitForFunction(() => window.editor.selectedScope.mechanics[0].mechanic.neighbours === null);
   rate(await preview(3), plasma(6e6), 6.4);
 
   await page.getByRole('button', {name:'燃料：自动', exact:true}).click();
@@ -79,7 +79,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5222)}, async (browser, url
   await choice.waitFor();
   assert.equal(await fuels.locator('.sg-items > button').count(), 1);
   await choice.dblclick();
-  await page.waitForFunction(() => window.editor.selectedFactory.mechanics[0].mechanic.fuel?.item.id === 'fusion-power-cell');
+  await page.waitForFunction(() => window.editor.selectedScope.mechanics[0].mechanic.fuel?.item.id === 'fusion-power-cell');
   const burning = await preview(3);
   rate(burning, cell, -0.004);
   rate(burning, cold, -6.4);
@@ -98,7 +98,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5222)}, async (browser, url
   const inlet = page.getByLabel('聚变发电机输入温度');
   await inlet.fill('6000000');
   await inlet.press('Tab');
-  await page.waitForFunction(() => window.editor.selectedFactory.mechanics[1].mechanic.input === 6e6);
+  await page.waitForFunction(() => window.editor.selectedScope.mechanics[1].mechanic.input === 6e6);
   generation(await preview(4), 6e6, 8/15);
   await page.keyboard.press('Escape');
 

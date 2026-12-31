@@ -1683,7 +1683,12 @@ async fn duplicate_expression_alone_protects_the_source_until_save_as() {
     fresh.load_document_file(&output).unwrap();
     let doc = fresh.state().read_snapshot().export_document();
     assert!(fresh.state().import_notices(doc.projects[0].id).is_empty());
-    let terms = &doc.projects[0].factories[0].target_expressions[0].terms;
+    let terms = &doc.projects[0]
+        .factories()
+        .next()
+        .unwrap()
+        .target_expressions[0]
+        .terms;
     assert_eq!(terms.len(), 1);
     assert_eq!(terms[0].coefficient, 3.);
     assert_eq!(std::fs::read(&source).unwrap(), original);
@@ -1842,7 +1847,7 @@ async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
     assert_eq!(untouched.projects.len(), 1);
     assert_eq!(untouched.projects[0].id, plain);
 
-    let universe = on_disk(&local).projects[0].universes[0].id;
+    let universe = on_disk(&local).projects[0].universes().next().unwrap().id;
     file.state
         .runtime
         .lock()
@@ -1860,7 +1865,14 @@ async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
         .unwrap();
     let inherited = on_disk(&local);
     assert!(!inherited.origin.is_legacy());
-    assert!(inherited.projects[0].universes[0].overrides.is_empty());
+    assert!(
+        inherited.projects[0]
+            .universes()
+            .next()
+            .unwrap()
+            .overrides
+            .is_empty()
+    );
 
     file.state.runtime.lock().unwrap().undo().unwrap();
     persist_project(&host, project, SaveTo::Automatic)
@@ -1870,12 +1882,13 @@ async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
     assert!(!restored.origin.is_legacy());
     let scoped = &restored.projects[0];
     assert_eq!(scoped.settings.quality_limit.as_deref(), Some("rare"));
-    let layer = &scoped.universes[0].overrides;
+    let universe = scoped.universes().next().unwrap();
+    let layer = &universe.overrides;
     assert!(layer.contains(fields::QualityLimit::KEY));
     assert_eq!(layer.value::<fields::QualityLimit>(), Some(&None));
     let reloaded = metatorio_runtime::RuntimeState::new(restored.clone()).unwrap();
     let settings = reloaded
-        .resolved_settings(scoped.id, Some(scoped.universes[0].id.into()))
+        .resolved_settings(scoped.id, Some(universe.id.into()))
         .unwrap();
     assert_eq!(settings.settings.quality_limit, None);
     assert_eq!(on_disk(&plain_path), untouched);

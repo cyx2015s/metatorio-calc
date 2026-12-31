@@ -133,7 +133,12 @@ fn verify(rt: &Runtime, result: &UniverseSolveResult, n_caps: usize) -> f64 {
         .unwrap();
     assert_eq!(
         rows.budgets(),
-        document(n_caps).projects[0].universes[0].budgets.as_slice()
+        document(n_caps).projects[0]
+            .universes()
+            .next()
+            .unwrap()
+            .budgets
+            .as_slice()
     );
     assert_eq!(result.report.budgets.len(), n_caps);
     for (usage, cap) in result.report.budgets.iter().zip([2., 0.25, 60.35]) {
@@ -330,7 +335,7 @@ fn compare_plans() {
         plan.report
     );
     let mut low = document(3);
-    low.projects[0].universes[0].budgets[2].max = Some(60.34);
+    low.projects[0].universes_mut().next().unwrap().budgets[2].max = Some(60.34);
     let mut rt = installed(&store, low);
     let rev = rt.state().revision();
     let error = metatorio_runtime::Diagnostic::from(rt.auto_plan_universe(P, U).unwrap_err());
@@ -345,7 +350,7 @@ fn compare_plans() {
     // lower bound proves optimality, but does not force this particular
     // shipment mix. The committed physical plan must meet it as well.
     let mut floor = document(3);
-    let spend = &mut floor.projects[0].universes[0].budgets[2];
+    let spend = &mut floor.projects[0].universes_mut().next().unwrap().budgets[2];
     spend.min = Some(67.25);
     spend.max = None;
     let mut rt = installed(&store, floor);

@@ -117,8 +117,9 @@
   const failure = $derived(solve?.status.status === "not-solved" ? solve.status : null);
   const ordinaryFailure = $derived(solve && "factory" in solve && solve.status.status === "not-solved" ? solve.status : null);
   const locatedFailure = $derived(solve && "universe" in solve && solve.status.status === "not-solved" ? solve.status : null);
-  const factorySolved = $derived(!!solution && !!solve && "factory" in solve);
-  const budgets = $derived((runtime.selectedUniverse ?? runtime.selectedFactory)?.budgets ?? []);
+  const clusterScope = $derived(solution && solve && "factory" in solve &&
+    runtime.selectedAddress?.target.factory != null ? runtime.selectedAddress : null);
+  const budgets = $derived(runtime.selectedScope?.budgets ?? []);
   const budgetUsage = $derived(solve?.report?.budgets ?? []);
   const budgetName = (kind: string, id: string) => richTextPlain(runtime.localizedName(kind, id));
   const planning = $derived(phase === "planning");
@@ -128,17 +129,15 @@
   const timeScale = $derived(runtime.selectedProject?.settings.time_scale ?? "seconds");
   // Equal costs and row counts do not identify a solved network.
   const solveKey = $derived.by(() => {
-    const project = runtime.selectedProjectId, factory = runtime.selectedFactoryId;
-    if (!factorySolved || project == null || factory == null) return "";
+    if (!clusterScope) return "";
     void runtime.publicationVersion;
-    const { session, context_generation } = runtime.captureEdit(project);
-    const version = runtime.analysisVersion({ project, target: {factory} });
-    return JSON.stringify([session, project, factory, context_generation, version?.since, solve?.revision]);
+    const { session, context_generation } = runtime.captureEdit(clusterScope.project);
+    const version = runtime.analysisVersion(clusterScope);
+    return JSON.stringify([session, clusterScope, context_generation, version?.since, solve?.revision]);
   });
 
   const canShowBom = $derived(mechanics.length > 0);
-  const canShowClusters = $derived(!!(factorySolved && runtime.selectedProjectId != null &&
-    runtime.selectedFactoryId != null && factorioSelectable("network")));
+  const canShowClusters = $derived(!!clusterScope && factorioSelectable("network"));
   const currentTab = $derived(
     activeTab === "clusters" && canShowClusters
       ? "clusters"
@@ -281,7 +280,7 @@
     </span>
   </div>
 
-  {#if (runtime.selectedFactory || runtime.selectedUniverse) && runtime.effectiveContextId}
+  {#if runtime.selectedScope && runtime.effectiveContextId}
     <div class="analyses">
       <button class="btn" onclick={() => (analysisOpen = "frontier")} title="比较两个指标或编辑工厂预算">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2v12h12M4 3l2.5 5L10 10l4 1"/></svg>
@@ -447,11 +446,11 @@
       </div>
     {/if}
 
-    {#if currentTab === "clusters" && canShowClusters}
+    {#if currentTab === "clusters" && canShowClusters && clusterScope}
       <div class="tab-body">
         <FactoryClusterSummary
-          projectId={runtime.selectedProjectId}
-          factoryId={runtime.selectedFactoryId}
+          projectId={clusterScope.project}
+          factoryId={clusterScope.target.factory ?? null}
           bind:provider={clusterProvider}
           {solveKey}
           {mechanics}

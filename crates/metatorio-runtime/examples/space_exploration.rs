@@ -125,7 +125,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 });
             }
         }
-        project.factories.push(doc);
+        project.scopes.push(doc.into());
     }
     let document = AppDocument {
         projects: vec![project],
@@ -149,8 +149,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut ground = runtime.document_for_save(ProjectId(1))?;
     ground.projects[0].name = "太空探索 · 本地四色与常规表面".into();
     ground.projects[0]
-        .factories
-        .retain(|f| f.id == FactoryId(6));
+        .scopes
+        .retain(|s| s.id() == FactoryId(6).into());
     write_document_file(&ground, &output.join("ground.metatorio"))?;
     runtime.dispatch(AppMessage::Settings {
         project: ProjectId(1),
@@ -161,7 +161,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &runtime.document_for_save(ProjectId(1))?,
         &output.join("space-exploration.metatorio"),
     )?;
-    for (i, doc) in document.projects[0].factories.iter().enumerate() {
+    for (i, doc) in document.projects[0].factories().enumerate() {
         let snapshot = runtime.analysis_snapshot(ProjectId(1), AnalysisScope::Factory(doc.id))?;
         let report = match snapshot.analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {}) {
             Ok(report) => report,
@@ -236,7 +236,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let selected = runtime.state().read_snapshot().export_document();
             let solved = runtime.solve_factory(ProjectId(1), six)?;
             if let SolveStatus::Solved { flows, cost, .. } = &solved.status {
-                let targets = &selected.projects[0].factories[0].targets;
+                let targets = &selected.projects[0].factories().next().unwrap().targets;
                 for target in targets {
                     let delivered = flows
                         .iter()
@@ -316,7 +316,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )?;
             let mut point = selected.clone();
             point.projects[0].name = format!("太空探索 · 六色科研折点 {}", i + 1);
-            point.projects[0].factories.retain(|f| f.id == six);
+            point.projects[0].scopes.retain(|s| s.id() == six.into());
             write_document_file(&point, &output.join(format!("point-{i}.metatorio")))?;
             runtime.dispatch(AppMessage::History {
                 project: None,
@@ -366,7 +366,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let mut materialised = runtime.document_for_save(ProjectId(1))?;
-    materialised.projects[0].factories.retain(|f| f.id == full);
+    materialised.projects[0]
+        .scopes
+        .retain(|s| s.id() == full.into());
     materialised.projects[0].name = "太空探索 · 全科研定价".into();
     write_document_file(&materialised, &output.join("current-factory.metatorio"))?;
     println!(
@@ -417,7 +419,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         controls.push(serde_json::json!({"tag": tag, "error":error, "recipes":ids,"mechanisms":candidates.len()}));
         snapshot.publish(&mut runtime, candidates)?;
         let mut project = runtime.document_for_save(ProjectId(1))?;
-        project.projects[0].factories.retain(|f| f.id == factory);
+        project.projects[0]
+            .scopes
+            .retain(|s| s.id() == factory.into());
         project.projects[0].name = if ignore {
             "太空探索 · 默认科技放宽表面"
         } else {
@@ -459,19 +463,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .project_rows()
             .last()
             .unwrap()
-            .factories()
+            .scopes()
             .len(),
-        document.projects[0].factories.len()
+        document.projects[0].scopes.len()
     );
     for (name, reference) in &exports {
         runtime.load_document_file(output.join(format!("{name}.metatorio")))?;
         let project = runtime.state().project_rows().last().unwrap();
         assert_ne!(project.id(), ProjectId(1));
-        assert_eq!(project.factories().len(), 1);
-        let (factory, _) = project.factories().next().unwrap();
-        let imported = runtime
-            .analysis_snapshot(project.id(), AnalysisScope::Factory(factory))?
-            .analyze(name == "ground", &AnalysisQuery::RecipeLoss, |_, _| {})?;
+        assert_eq!(project.scopes().len(), 1);
+        let (scope, _) = project.scopes().next().unwrap();
+        let imported = runtime.analysis_snapshot(project.id(), scope)?.analyze(
+            name == "ground",
+            &AnalysisQuery::RecipeLoss,
+            |_, _| {},
+        )?;
         let AnalysisResult::RecipeLoss(actual) = &imported.result else {
             unreachable!()
         };
@@ -554,7 +560,7 @@ fn verify_script_inputs(
     )?;
     let mut doc = runtime.document_for_save(ProjectId(1))?;
     doc.projects[0].name = "太空探索 · 脚本产物外供".into();
-    doc.projects[0].factories.retain(|f| f.id == factory);
+    doc.projects[0].scopes.retain(|s| s.id() == factory.into());
     write_document_file(&doc, &output.join("script-inputs.metatorio"))?;
     runtime.dispatch(AppMessage::History {
         project: None,
@@ -582,35 +588,40 @@ fn verify_universe(
     let mut document: AppDocument =
         serde_json::from_slice(&fs::read(output.join("space-exploration.metatorio"))?)?;
     let project = &mut document.projects[0];
-    let six = project.factories.remove(0);
-    project.factories.clear();
+    let metatorio_runtime::StoredScope::Factory(six) = project.scopes.remove(0) else {
+        return Err("expected a local factory".into());
+    };
+    project.scopes.clear();
     project.name = "太空探索 · 六色科研与轨道候选".into();
     let planet = Location::planet("nauvis");
     let located = |flow| LocatedDualVar::new(planet.clone(), flow);
-    project.universes.push(UniverseDocument {
-        id: UniverseId(six.id.0),
-        name: six.name,
-        strict_source: true,
-        targets: six
-            .targets
-            .into_iter()
-            .map(|t| FlowTarget {
-                id: t.id,
-                flow: located(t.flow),
-                amount: t.amount,
-            })
-            .collect(),
-        external_inputs: six
-            .external_inputs
-            .into_iter()
-            .map(|s| LocatedExternalInput {
-                id: s.id,
-                flow: located(s.flow),
-                penalty: s.penalty,
-            })
-            .collect(),
-        ..Default::default()
-    });
+    project.scopes.push(
+        UniverseDocument {
+            id: UniverseId(six.id.0),
+            name: six.name,
+            strict_source: true,
+            targets: six
+                .targets
+                .into_iter()
+                .map(|t| FlowTarget {
+                    id: t.id,
+                    flow: located(t.flow),
+                    amount: t.amount,
+                })
+                .collect(),
+            external_inputs: six
+                .external_inputs
+                .into_iter()
+                .map(|s| LocatedExternalInput {
+                    id: s.id,
+                    flow: located(s.flow),
+                    penalty: s.penalty,
+                })
+                .collect(),
+            ..Default::default()
+        }
+        .into(),
+    );
     let file = output.join("universe.metatorio");
     write_document_file(&document, &file)?;
     runtime.load_document_file(&file)?;

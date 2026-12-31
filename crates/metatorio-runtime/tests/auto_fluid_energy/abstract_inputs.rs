@@ -60,8 +60,9 @@ fn scoped_candidate_notices_match_planning_without_blaming_the_current_solution(
         serde_json::from_value(json!([{"field": "enumerate_beacons", "value": plans}])).unwrap()
     };
     let mut project = energy_project(abstract_oil(), &[(product(), 1.)]);
-    project.factories[0].overrides = local(1);
-    project.universes[0].overrides = local(2);
+    let (factory, universe) = crate::planner::paired(&mut project);
+    factory.overrides = local(1);
+    universe.overrides = local(2);
     let mut rt = install(&data(), project);
     another_source(&mut rt, fluid("oil", 15));
     let f = rt.auto_plan(P, F).unwrap().report.planning_notices;
@@ -134,10 +135,9 @@ fn exchangeable_external_energy_and_manual_legacy_mechanics_stay_available() {
     // An explicit user choice to retain this hand-authored anonymous inlet
     // must preserve its pre-existing abstract semantics even with a rate cap.
     let mut q = energy_project(abstract_oil(), &[(product(), 1.)]);
-    q.factories[0]
-        .mechanics
-        .push(factory.factory_entry(0).unwrap());
-    q.universes[0].mechanics = (0..universe.len())
+    let (ground, remote) = crate::planner::paired(&mut q);
+    ground.mechanics.push(factory.factory_entry(0).unwrap());
+    remote.mechanics = (0..universe.len())
         .map(|i| universe.universe_entry(i).unwrap())
         .collect();
     let mut manual = install(&data(), q);

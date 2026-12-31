@@ -8,15 +8,13 @@
   import { relaunch } from "@tauri-apps/plugin-process";
   import { nativeGames } from "$lib/runtime/games.svelte";
   import { runtime } from "$lib/runtime/store.svelte.ts";
-  import { isSelectedScope } from "$lib/runtime/scope";
-  import { scopeKey } from "$lib/runtime/solve-versions";
   import type {
     ContextInfo,
+    ProductionTable,
     ProjectDocument,
   } from "$lib/runtime/types";
   import { contextSummary } from "$lib/ui/GameDataModal.svelte";
   import type {
-    FactoryTab,
     FactoryTarget,
     CloseProjectState,
     ConfirmState,
@@ -83,36 +81,42 @@
   let projectMenuOpen = $state(false);
   let factoryMenuOpen = $state(false);
   let barWidth = $state(0);
-  let factoryTarget = $state.raw<FactoryTarget | null>(null);
+  let factoryTarget = $state.raw<(FactoryTarget & { position: number }) | null>(null);
   let menuAnchor = $state<HTMLElement>();
   let factoryMenu = $state<HTMLDivElement>();
   let menuLeft = $state(0);
-  const tabs = $derived.by((): FactoryTab[] => {
-    if (!project) return [];
-    const {id, factories, universes} = project;
-    return [
-      ...factories.map(({id: factory, name}) => ({name, scope: {project: id, target: {factory}}})),
-      ...(universes ?? []).map(({id: universe, name}) => ({name, scope: {project: id, target: {universe}}})),
-    ];
-  });
-  const currentTab = $derived(tabs.find(tab => isSelectedScope(tab.scope, runtime)) ?? null);
+  const tabs = $derived(project?.scopes ?? []);
+  const currentTab = $derived(runtime.selectedScope);
   // Use the available width of this group. Project names, zoom and the
   // other tool groups also affect how much space is left for the tabs.
   const compactActions = $derived(barWidth < 234);
   const textActions = $derived(barWidth >= 464);
-  function openFactoryMenu(event: MouseEvent, tab: FactoryTab | null, context = false) {
+  function openFactoryMenu(event: MouseEvent, tab: ProductionTable | null, context = false) {
     event.preventDefault();
     if (!context && factoryMenuOpen) {
       closeMenus();
       return;
     }
     closeMenus();
+    const position = tab ? tabs.indexOf(tab) : -1;
+    if (!project || (tab && position < 0)) return;
     menuAnchor = event.currentTarget as HTMLElement;
     const rect = menuAnchor.getBoundingClientRect();
     menuLeft = context ? rect.left : rect.right - 232;
-    factoryTarget = tab ? { ...tab, expected: runtime.captureEdit(tab.scope.project) } : null;
+    factoryTarget = tab ? {
+      name: tab.name, position, scope: {project: project.id, target: tab.id},
+      expected: runtime.captureEdit(project.id),
+    } : null;
     factoryMenuOpen = true;
     void tick().then(() => factoryMenu?.querySelector("button")?.focus());
+  }
+
+  function moveScope({scope: {project, target}, expected}: FactoryTarget, position: number) {
+    closeMenus();
+    runtime.send({
+      scope: "project",
+      action: { project, action: { "reorder-scope": {target, position} } },
+    }, expected).catch(() => {});
   }
 
   function confirmRemove(tab: FactoryTarget) {
@@ -130,8 +134,8 @@
   let factoryTabWidth = $state(0);
   const useFactoryPicker = $derived(factoryTabWidth > factorySpace);
 
-  function selectFactoryTab(tab: FactoryTab | null) {
-    if (tab) runtime.selectScope(tab.scope);
+  function selectFactoryTab(tab: ProductionTable | null) {
+    if (project && tab) runtime.selectScope({project: project.id, target: tab.id});
   }
 
   let appMenuOpen = $state(false);
@@ -259,7 +263,7 @@
             }}
           >
             <span class="menu-item-main">{item.name}</span>
-            <span class="menu-meta">{item.factories.length} 工厂</span>
+            <span class="menu-meta">{item.scopes.length} 工厂</span>
           </button>
         {:else}
           <div class="menu-empty">还没有项目</div>
@@ -343,8 +347,8 @@
       <!-- 保留完整的标签行用于测量，空间不足时改用下拉框。 -->
       <div class="factory-switch" bind:clientWidth={factorySpace}>
         <div class="factory-tabs" class:measuring={useFactoryPicker} bind:clientWidth={factoryTabWidth}>
-          {#each tabs as tab (scopeKey(tab.scope.project, tab.scope.target))}
-            {@const universe = tab.scope.target.universe != null}
+          {#each tabs as tab (tab.id)}
+            {@const universe = tab.id.universe != null}
             {@const active = tab === currentTab}
             <button
               class="ftab" class:universe class:active
@@ -362,8 +366,8 @@
             bind:value={() => currentTab, selectFactoryTab}
             oncontextmenu={(event) => openFactoryMenu(event, currentTab, true)}
           >
-            {#each tabs as tab (scopeKey(tab.scope.project, tab.scope.target))}
-              <option value={tab}>{tab.scope.target.universe != null ? "宇宙 · " : ""}{tab.name}</option>
+            {#each tabs as tab (tab.id)}
+              <option value={tab}>{tab.id.universe != null ? "宇宙 · " : ""}{tab.name}</option>
             {/each}
           </select>
         {/if}
@@ -415,6 +419,10 @@
                 <div class="menu-label" title={tab.name}>{tab.name}</div>
                 <button onclick={() => { closeMenus(); onRenameFactory(tab); }}>重命名{noun}…</button>
                 <button onclick={() => { closeMenus(); runtime.cloneScope(tab.scope, tab.expected).catch(() => {}); }}>克隆{noun}</button>
+                {#if tabs.length > 1}
+                  <button disabled={tab.position <= 0} onclick={() => moveScope(tab, tab.position - 1)}>向前移动一位</button>
+                  <button disabled={tab.position >= tabs.length - 1} onclick={() => moveScope(tab, tab.position + 1)}>向后移动一位</button>
+                {/if}
                 <button class="danger" onclick={() => confirmRemove(tab)}>删除{noun}…</button>
               {/if}
             </div>

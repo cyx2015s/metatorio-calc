@@ -25,11 +25,12 @@ fn cost_floor_needs_an_expensive_loadout_even_with_no_material_price() {
         orbital_drop_per_stack: 0.,
         orbital_drop_spoil_penalty: 0.,
     };
-    p.factories[0].budgets.push(Budget {
+    let (f, u) = crate::planner::paired(p);
+    f.budgets.push(Budget {
         metric: Indicator::Machines,
         ..cap(1., None)
     });
-    p.universes[0].budgets = p.factories[0].budgets.clone();
+    u.budgets.clone_from(&f.budgets);
     compare(install(data, doc), 3., 3., 0., Some(Phase::Feasibility));
 }
 
@@ -126,7 +127,7 @@ fn site_local_positive_parts_do_not_cancel_when_global_emissions_vanish() {
         machines["scrubber"]["surface_conditions"][0]["min"] = json!(2);
         let home = Location::planet("nauvis");
         let remote = Location::planet("remote");
-        let u = &mut doc.projects[0].universes[0];
+        let u = doc.projects[0].universes_mut().next().unwrap();
         u.targets.push(LocatedTarget {
             id: TargetId(10),
             flow: LocatedDualVar::new(remote.clone(), DualVar::Item("plate".into())),
@@ -218,8 +219,9 @@ fn opposite_directions_at_one_site_can_share_only_a_signed_price() {
             penalty: None,
         };
         let p = &mut doc.projects[0];
-        p.factories[0].budgets.push(floor.clone());
-        p.universes[0].budgets.push(floor);
+        let (local, universe) = crate::planner::paired(p);
+        local.budgets.push(floor.clone());
+        universe.budgets.push(floor);
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = install(data.clone(), doc.clone());
             mode.install(&mut rt);
@@ -281,8 +283,9 @@ fn gross_pollutant_meter_keeps_the_actual_load_on_a_non_neutral_fuel() {
         });
         let cell = DualVar::Item("cell".into());
         let p = &mut doc.projects[0];
-        p.factories[0].external_inputs[0].flow = cell.clone();
-        p.universes[0].external_inputs[0].flow.flow = cell;
+        let (local, universe) = crate::planner::paired(p);
+        local.external_inputs[0].flow = cell.clone();
+        universe.external_inputs[0].flow.flow = cell;
         compare(install(data, doc), 2., 1., 0., None);
     }
 }

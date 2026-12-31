@@ -97,8 +97,8 @@ fn replay(rt: &Runtime, expected: f64) {
 }
 
 fn check(store: &PrototypeStore, project: &ProjectDocument, site: &str, capacity: f64) {
-    let price = project.factories[0].external_inputs[1].penalty;
-    let port = &project.factories[0].external_inputs[1].flow;
+    let price = project.factories().next().unwrap().external_inputs[1].penalty;
+    let port = &project.factories().next().unwrap().external_inputs[1].flow;
     let by_weight = *port == DualVar::RocketWeightCapacity;
     let count = if by_weight {
         (capacity / 500.).floor()
@@ -352,7 +352,7 @@ fn each_planet_has_its_own_batch_and_legacy_exclusion() {
     let catalog = PrototypeStore::load(&data).unwrap();
     let distant = Location::planet("distant");
     let mut p = project(DualVar::RocketSlotCapacity, 1.);
-    let u = &mut p.universes[0];
+    let u = p.universes_mut().next().unwrap();
     let mut order = u.targets[0].clone();
     order.id = TargetId(24);
     order.flow.location = distant.clone();
@@ -395,7 +395,7 @@ fn each_planet_has_its_own_batch_and_legacy_exclusion() {
             );
         }
         let mut local = p.clone();
-        local.universes[0].targets.remove(0);
+        local.universes_mut().next().unwrap().targets.remove(0);
         row(&mut local, false, None, false);
         let mut rt = installed(&catalog, local, mode);
         let solved = rt.auto_plan_universe(P, U).unwrap();
@@ -420,15 +420,19 @@ fn an_item_field_only_checks_the_launch_role_when_installed() {
     let catalog = PrototypeStore::load(&data).unwrap();
     let mut p = project(DualVar::RocketWeightCapacity, 0.);
     row(&mut p, true, Some("fits"), true);
-    p.universes[0].mechanics.push(UniverseMechanicEntry {
-        id: MechanicId(13),
-        enabled: true,
-        mechanic: LocatedMechanic::Cargo(OrbitalCargoMechanic {
-            transport: metatorio_core::Transport::OrbitalDrop,
-            location: Location::planet("nauvis"),
-            item: "payload".into(),
-        }),
-    });
+    p.universes_mut()
+        .next()
+        .unwrap()
+        .mechanics
+        .push(UniverseMechanicEntry {
+            id: MechanicId(13),
+            enabled: true,
+            mechanic: LocatedMechanic::Cargo(OrbitalCargoMechanic {
+                transport: metatorio_core::Transport::OrbitalDrop,
+                location: Location::planet("nauvis"),
+                item: "payload".into(),
+            }),
+        });
     let mut rt = installed(&catalog, p, PlanMode::Optimized);
     let edit = |scope, id, action| {
         AppMessage::edit(

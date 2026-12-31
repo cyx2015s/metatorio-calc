@@ -5,9 +5,9 @@ import { solveVersions, scopeKey } from '../src/lib/runtime/solve-versions.ts';
 import { mechanicFlowSettings } from '../src/lib/runtime/flow-settings.ts';
 
 const empty = () => ({mechanics:[], targets:[], external_inputs:[], target_expressions:[]});
-const fixture = () => ({ projects: [{ id: 1, settings: { time_scale: 'seconds', mining_productivity: 0 }, universes: [], factories: [
-  { ...empty(), id: 2, settings:{}, mechanics: [{ id: 3, mechanic: { type: 'recipe', modules: ['a', 'b'] } }] },
-  { ...empty(), id: 4, settings:{} },
+const fixture = () => ({ projects: [{ id: 1, settings: { time_scale: 'seconds', mining_productivity: 0 }, scopes: [
+  { ...empty(), id: {factory: 2}, settings:{}, mechanics: [{ id: 3, mechanic: { type: 'recipe', modules: ['a', 'b'] } }] },
+  { ...empty(), id: {factory: 4}, settings:{} },
 ] }] });
 
 test('local coefficient identity excludes display/backend/prices and retains physical project settings', () => {
@@ -26,7 +26,7 @@ test('project edits retain untouched factories and mechanics without modifying t
   const shared = reconcileSnapshot(before, next);
   assert.notEqual(shared, before);
   assert.notEqual(shared.projects[0].settings, before.projects[0].settings);
-  assert.equal(shared.projects[0].factories, before.projects[0].factories);
+  assert.equal(shared.projects[0].scopes, before.projects[0].scopes);
   assert.deepEqual(before, saved);
   assert.deepEqual(shared.projects[0].settings, { time_scale: 'seconds', mining_productivity: 0.5 });
   assert.equal(reconcileSnapshot(shared, structuredClone(shared)), shared);
@@ -34,13 +34,13 @@ test('project edits retain untouched factories and mechanics without modifying t
 
 test('mechanic edits replace their path while retaining sibling data', () => {
   const before = fixture(), next = structuredClone(before);
-  next.projects[0].factories[0].mechanics[0].mechanic.modules[1] = 'c';
+  next.projects[0].scopes[0].mechanics[0].mechanic.modules[1] = 'c';
   const expected = structuredClone(next), shared = reconcileSnapshot(before, next);
   assert.deepEqual(shared, expected);
-  assert.notEqual(shared.projects[0].factories[0].mechanics, before.projects[0].factories[0].mechanics);
-  assert.equal(shared.projects[0].factories[1], before.projects[0].factories[1]);
+  assert.notEqual(shared.projects[0].scopes[0].mechanics, before.projects[0].scopes[0].mechanics);
+  assert.equal(shared.projects[0].scopes[1], before.projects[0].scopes[1]);
   assert.equal(shared.projects[0].settings, before.projects[0].settings);
-  assert.deepEqual(before.projects[0].factories[0].mechanics[0].mechanic.modules, ['a', 'b']);
+  assert.deepEqual(before.projects[0].scopes[0].mechanics[0].mechanic.modules, ['a', 'b']);
 });
 
 test('removal, ordering, null and type changes preserve the exact incoming JSON', () => {
@@ -58,27 +58,28 @@ test('removal, ordering, null and type changes preserve the exact incoming JSON'
 });
 
 test('document updates replace the addressed row and retain all other identities', () => {
-  for (const located of [false, true]) {
+  for (const index of [0, 1]) {
     const previous = fixture();
     const project = previous.projects[0];
-    project.universes = [{ ...empty(), id: 5, mechanics: [{id: 3, location:{kind:'space'}, mechanic:{type:'recipe'}}] }];
-    const scope = located ? 'universes' : 'factories';
-    const row = project[scope][0].mechanics[0];
+    project.scopes.splice(1, 0, { ...empty(), id: {universe: 2},
+      mechanics: [{id: 3, location:{kind:'space'}, mechanic:{type:'recipe'}}] });
+    const row = project.scopes[index].mechanics[0];
     const saved = structuredClone(previous);
     const next = structuredClone(saved);
-    const entry = next.projects[0][scope][0].mechanics[0];
+    const entry = next.projects[0].scopes[index].mechanics[0];
     entry.enabled = false;
     const update = { kind: 'row', project: 1, base: 8,
-      scope: located ? {universe: 5} : {factory: 2}, index: 0, entry: structuredClone(entry) };
+      scope: index ? {universe: 2} : {factory: 2}, index: 0, entry: structuredClone(entry) };
     const merged = mergeDocument(previous, 8, {revision: 9, update});
     assert.deepEqual(merged, next);
     assert.deepEqual(previous, saved);
     assert.notEqual(previous, merged);
     const changed = merged.projects[0];
-    assert.equal(changed[scope][0].mechanics[0].mechanic, row.mechanic);
+    assert.equal(changed.scopes[index].mechanics[0].mechanic, row.mechanic);
     assert.equal(changed.settings, project.settings);
-    const other = located ? 'factories' : 'universes';
-    assert.equal(changed[other], project[other]);
+    for (const [i, table] of project.scopes.entries()) {
+      if (i !== index) assert.equal(changed.scopes[i], table);
+    }
     assert.equal(mergeDocument(merged, 9, {revision: 9, update: {kind: 'current', base: 9}}), merged);
     assert.equal(mergeDocument(merged, 9, {revision: 9, update: {kind: 'full', document: next}}), merged);
   }
@@ -94,10 +95,10 @@ test('session-only revisions retain the exact file and require the accepted base
   assert.equal(mergeDocument(previous, 4, ack), undefined);
   for (const revision of [4, 5]) assert.equal(mergeDocument(previous, 5, {revision, update}), undefined);
   assert.equal(mergeDocument(previous, 5, {revision: 8, update: {kind:'current', base:5}}), undefined);
-  const entry = {...previous.projects[0].factories[0].mechanics[0], enabled:false};
+  const entry = {...previous.projects[0].scopes[0].mechanics[0], enabled:false};
   const next = {revision:10, update:{kind:'row', project:1, scope:{factory:2}, index:0, base:8, entry}};
   assert.equal(mergeDocument(previous, 5, next), undefined);
-  assert.equal(mergeDocument(previous, 8, next).projects[0].factories[0].mechanics[0].enabled, false);
+  assert.equal(mergeDocument(previous, 8, next).projects[0].scopes[0].mechanics[0].enabled, false);
 });
 
 test('wrong revisions, positions, IDs and scopes request a complete snapshot without mutation', () => {
@@ -110,7 +111,7 @@ test('wrong revisions, positions, IDs and scopes request a complete snapshot wit
     assert.equal(mergeDocument(previous, 5, {revision: 6, update: {...update,...patch}}), undefined);
   }
   const located = fixture();
-  located.projects[0].universes = [{id: 4, mechanics: [{id: 3}]}];
+  located.projects[0].scopes.push({id:{universe:4}, mechanics:[{id: 3}]});
   const unknown = {...update, kind: 'future-row', universe: 4};
   assert.equal(mergeDocument(located, 5, {revision: 6, update: unknown}), undefined);
   assert.equal(mergeDocument(previous, 5, {revision: 6, update: null}), undefined);
@@ -126,8 +127,7 @@ test('wrong revisions, positions, IDs and scopes request a complete snapshot wit
 
 function scalarFixture() {
   const before = flowFixture();
-  const {factories, universes} = before.projects[0];
-  for (const owner of [factories[0], universes[0]]) {
+  for (const owner of before.projects[0].scopes.slice(0, 2)) {
     owner.external_inputs[0].penalty = 6;
     const first = owner.target_expressions[0];
     owner.target_expressions.push({id:8, constant:10, terms:[{...first.terms[0], coefficient:2}]});
@@ -137,9 +137,7 @@ function scalarFixture() {
 
 test('scalar updates copy only the addressed path across overlapping owner, table and term IDs', () => {
   const before = scalarFixture(), saved = structuredClone(before);
-  for (const [scope, table, sibling] of [
-    [{factory:2}, 'factories', 'universes'], [{universe:2}, 'universes', 'factories'],
-  ]) {
+  for (const [table, scope] of [{factory:2}, {universe:2}].entries()) {
     for (const [kind, id, list] of [
       ['amount',5,'targets'], ['penalty',6,'external_inputs'],
       ['constant',7,'target_expressions'], ['coefficient',7,'target_expressions'],
@@ -148,11 +146,11 @@ test('scalar updates copy only the addressed path across overlapping owner, tabl
       const update = {kind:'scalar', project:1, scope, base:1, cell, value:0};
       const after = mergeDocument(before, 1, {revision:4, update});
       const expected = structuredClone(before);
-      const row = expected.projects[0][table][0][list][0];
+      const row = expected.projects[0].scopes[table][list][0];
       (kind === 'coefficient' ? row.terms[0] : row)[kind] = 0;
       assert.deepEqual(after, expected);
-      const old = before.projects[0][table][0], next = after.projects[0][table][0];
-      assert.equal(after.projects[0][sibling], before.projects[0][sibling]);
+      const old = before.projects[0].scopes[table], next = after.projects[0].scopes[table];
+      assert.equal(after.projects[0].scopes[1 - table], before.projects[0].scopes[1 - table]);
       assert.equal(next.mechanics, old.mechanics);
       assert.equal(next[list][1], old[list][1]);
       for (const untouched of ['targets','external_inputs','target_expressions'].filter(l => l !== list)) {
@@ -202,9 +200,9 @@ function flowFixture() {
       (flow, i) => ({ id:8 + i, flow, ...at(i), coefficient:8 * (i + 1) })
     ) }],
   });
-  Object.assign(doc.projects[0].factories[0], lists(() => ({})));
-  doc.projects[0].universes = [{ id:2, mechanics:[], ...lists(i =>
-    ({ location:i ? {kind:'planet', name:'retired-planet'} : {kind:'space'} })) }];
+  Object.assign(doc.projects[0].scopes[0], lists(() => ({})));
+  doc.projects[0].scopes.splice(1, 0, { id:{universe:2}, mechanics:[], ...lists(i =>
+    ({ location:i ? {kind:'planet', name:'retired-planet'} : {kind:'space'} })) });
   return doc;
 }
 
@@ -217,8 +215,7 @@ function tableReply(update, revision, stamp = revision) {
 
 test('full publications reject repeated sibling IDs but allow reuse across parents and tables', () => {
   const doc = flowFixture();
-  const factory = doc.projects[0].factories[0];
-  const universe = doc.projects[0].universes[0];
+  const [factory, universe] = doc.projects[0].scopes;
   // Reusing 0 and the same term ID under different parents is unambiguous.
   factory.targets[0].id = 0;
   universe.targets[0].id = 0;
@@ -230,17 +227,20 @@ test('full publications reject repeated sibling IDs but allow reuse across paren
   assert.deepEqual(before, doc);
   for (const select of [
     d => d.projects,
-    d => d.projects[0].factories,
-    d => d.projects[0].universes,
-    d => d.projects[0].factories[0].mechanics,
-    d => d.projects[0].factories[0].targets,
-    d => d.projects[0].universes[0].external_inputs,
-    d => d.projects[0].universes[0].target_expressions,
-    d => d.projects[0].factories[0].target_expressions[1].terms,
+    d => d.projects[0].scopes[0].mechanics,
+    d => d.projects[0].scopes[0].targets,
+    d => d.projects[0].scopes[1].external_inputs,
+    d => d.projects[0].scopes[1].target_expressions,
+    d => d.projects[0].scopes[0].target_expressions[1].terms,
   ]) {
     const invalid = structuredClone(doc);
     const siblings = select(invalid);
     siblings.push(structuredClone(siblings[0]));
+    assert.equal(full(invalid, before), undefined);
+  }
+  for (const owner of [factory, universe]) {
+    const invalid = structuredClone(doc);
+    invalid.projects[0].scopes.push(structuredClone(owner));
     assert.equal(full(invalid, before), undefined);
   }
   assert.deepEqual(before, doc);
@@ -248,17 +248,17 @@ test('full publications reject repeated sibling IDs but allow reuse across paren
 
 test('full updates follow each owner across sibling moves, removal and undo without disturbing a draft', () => {
   const doc = flowFixture(), selected = doc.projects[0];
-  selected.factories = [selected.factories[0]];
+  const [factory, universe] = selected.scopes;
   selected.settings.milestones = [{ node: 'start' }];
-  for (const group of ['factories','universes']) {
-    const local = selected[group][0];
+  for (const local of [factory, universe]) {
     local.overrides = [{field:'quality_limit', value:null}];
     local.budgets = [{metric:'cost', max:100}];
-    selected[group].unshift({...structuredClone(local), id:0, budgets:[{metric:'cost',max:70}]});
   }
+  const copy = (source, id) => ({...structuredClone(source), id, budgets:[{metric:'cost',max:70}]});
+  selected.scopes = [copy(factory, {factory:0}), copy(universe, {universe:0}), factory, universe];
   const sibling = structuredClone(selected);
   sibling.id = 9;
-  sibling.factories[1].budgets[0].max = 1;
+  sibling.scopes[2].budgets[0].max = 1;
   doc.projects.unshift(sibling);
   const saved = structuredClone(doc);
   const full = (old, incoming) => mergeDocument(old, 3, {
@@ -266,49 +266,48 @@ test('full updates follow each owner across sibling moves, removal and undo with
   });
   const reordered = structuredClone(doc);
   reordered.projects.reverse();
-  for (const group of ['factories','universes']) reordered.projects[0][group].reverse();
+  reordered.projects[0].scopes.reverse();
   const moved = full(doc, reordered);
   assert.deepEqual(moved, reordered);
   assert.equal(moved.projects[1], sibling);
   assert.equal(moved.projects[0].settings, selected.settings);
-  for (const group of ['factories','universes']) {
-    const current = moved.projects[0][group].find(row=>row.id === 2);
-    assert.equal(current.budgets, selected[group][1].budgets);
-    assert.equal(current, selected[group][1]);
-    assert.notEqual(current, sibling[group][1]);
+  for (const [i, table] of selected.scopes.entries()) {
+    const current = moved.projects[0].scopes.at(-1 - i);
+    assert.equal(current, table);
+    assert.notEqual(current, sibling.scopes[i]);
   }
   const removed = structuredClone(doc);
   removed.projects.shift();
-  for (const group of ['factories','universes']) removed.projects[0][group].shift();
+  removed.projects[0].scopes.splice(0, 2);
   const after = full(doc, removed);
   const restored = full(after, doc);
   assert.deepEqual(restored, saved);
   assert.deepEqual(doc, saved);
-  for (const group of ['factories','universes']) {
-    assert.equal(after.projects[0][group][0], selected[group][1]);
-    assert.equal(restored.projects[1][group][1], selected[group][1]);
+  for (const [i, table] of [factory, universe].entries()) {
+    assert.equal(after.projects[0].scopes[i], table);
+    assert.equal(restored.projects[1].scopes[i + 2], table);
     // Re-creating the deleted owner cannot borrow another scope's data.
-    assert.notEqual(restored.projects[1][group][0].overrides, selected[group][1].overrides);
+    assert.notEqual(restored.projects[1].scopes[i].overrides, table.overrides);
   }
   const changed = structuredClone(removed);
   changed.projects[0].settings.milestones.push({node:'next'});
-  changed.projects[0].factories[0].budgets[0].max = 5;
-  delete changed.projects[0].universes[0].overrides;
+  changed.projects[0].scopes[0].budgets[0].max = 5;
+  delete changed.projects[0].scopes[1].overrides;
   const latest = full(doc, changed);
   assert.deepEqual(latest, changed);
   assert.notEqual(latest.projects[0].settings, selected.settings);
-  assert.notEqual(latest.projects[0].factories[0].budgets, selected.factories[1].budgets);
-  assert.equal(latest.projects[0].universes[0].budgets, selected.universes[1].budgets);
+  assert.notEqual(latest.projects[0].scopes[0].budgets, factory.budgets);
+  assert.equal(latest.projects[0].scopes[1].budgets, universe.budgets);
 });
 
 test('only known World siblings align by ID, within their own parent, independently of solve stamps', () => {
-  const doc = flowFixture(), owner = doc.projects[0].factories[0];
+  const doc = flowFixture(), owner = doc.projects[0].scopes[0];
   owner.mechanics.push({id:4, mechanic:{type:'mining'}});
   owner.target_expressions.push({...structuredClone(owner.target_expressions[0]), id:15});
   // Opaque data may contain ID-like fields, repeated IDs and arbitrary array order.
   const data = [{id:1,n:'a'}, {id:1,n:'b'}, {id:7,n:'c'}];
   owner.extra = { mechanics:structuredClone(data) };
-  const wire = structuredClone(doc), next = wire.projects[0].factories[0];
+  const wire = structuredClone(doc), next = wire.projects[0].scopes[0];
   next.mechanics.reverse();
   next.targets.reverse();
   next.external_inputs.reverse();
@@ -321,7 +320,7 @@ test('only known World siblings align by ID, within their own parent, independen
     solve_generations:[[1,{factory:2},4],[1,{factory:4},0],[1,{universe:2},0]]};
   const shared = mergeDocument(doc, 1, reply);
   assert.deepEqual(shared, wire);
-  const current = shared.projects[0].factories[0];
+  const current = shared.projects[0].scopes[0];
   for (const list of ['mechanics','targets','external_inputs','target_expressions']) {
     assert.equal(current[list][0], owner[list][1]);
   }
@@ -334,14 +333,14 @@ test('only known World siblings align by ID, within their own parent, independen
 
 test('even a fresh solve stamp cannot publish ambiguous table or term IDs', () => {
   const doc = flowFixture();
-  for (const [owner, group] of [['factory','factories'], ['universe','universes']]) {
+  for (const original of doc.projects[0].scopes.slice(0, 2)) {
     for (const name of ['targets', 'external_inputs', 'target_expressions', 'terms']) {
       const key = name === 'terms' ? 'target_expressions' : name;
-      const rows = structuredClone(doc.projects[0][group][0][key]);
+      const rows = structuredClone(original[key]);
       const siblings = name === 'terms' ? rows[0].terms : rows;
       if (siblings.length === 1) siblings.push(structuredClone(siblings[0]));
       siblings[1].id = siblings[0].id;
-      const update = {kind:'table', project:1, scope:{[owner]:2}, base:1, table:{[key]:rows}};
+      const update = {kind:'table', project:1, scope:original.id, base:1, table:{[key]:rows}};
       assert.equal(mergeDocument(doc, 1, tableReply(update, 2)), undefined);
     }
   }
@@ -349,21 +348,20 @@ test('even a fresh solve stamp cannot publish ambiguous table or term IDs', () =
 
 test('flow table replacements preserve repeated demands and share untouched lists and production rows', () => {
   const before = flowFixture(), saved = structuredClone(before);
-  for (const [owner, group, other] of [['factory','factories','universes'], ['universe','universes','factories']]) {
-    const original = before.projects[0][group][0];
+  for (const [i, original] of before.projects[0].scopes.slice(0, 2).entries()) {
     for (const name of ['targets', 'external_inputs', 'target_expressions']) {
       const expected = structuredClone(before);
-      const rows = expected.projects[0][group][0][name];
+      const rows = expected.projects[0].scopes[i][name];
       if (name === 'targets') rows.shift(); // same resource, distinct target rows
       if (name === 'external_inputs') rows[1].penalty = 12;
       if (name === 'target_expressions') rows[0].terms[1].coefficient = -4;
-      const update = {kind:'table', project:1, scope:{[owner]:2}, base:7,
+      const update = {kind:'table', project:1, scope:original.id, base:7,
         table:{ [name]:structuredClone(rows) }};
       assert.equal(mergeDocument(before, 7, tableReply(structuredClone(update), 11, 4)), undefined);
       const after = mergeDocument(before, 7, tableReply(update, 11));
       assert.deepEqual(after, expected);
-      assert.equal(after.projects[0][other], before.projects[0][other]);
-      const scope = after.projects[0][group][0];
+      assert.equal(after.projects[0].scopes[1 - i], before.projects[0].scopes[1 - i]);
+      const scope = after.projects[0].scopes[i];
       for (const key of ['mechanics', 'targets', 'external_inputs', 'target_expressions']) {
         if (key !== name) assert.equal(scope[key], original[key]);
       }
@@ -406,10 +404,10 @@ test('full and table replies enforce the same site for targets, inputs and indiv
   const full = (previous, document) => mergeDocument(previous, previous ? 1 : null,
     {revision:2, update:{kind:'full', document:structuredClone(document)}});
   assert.deepEqual(full(null, before), before);
-  for (const [scope, group] of [[{factory:2},'factories'], [{universe:2},'universes']]) {
+  for (const [i, scope] of [{factory:2}, {universe:2}].entries()) {
     for (const name of ['targets','external_inputs','target_expressions']) {
       for (const nested of [false,true]) {
-        const document = structuredClone(before), rows = document.projects[0][group][0][name];
+        const document = structuredClone(before), rows = document.projects[0].scopes[i][name];
         const row = name === 'target_expressions' ? rows[0].terms[1] : rows[1];
         if (nested) row.flow = {location:{kind:'space'}, flow:row.flow};
         else if ('universe' in scope) delete row.location;
@@ -429,15 +427,15 @@ test('order-only flow tables keep the previous solve while a numerical edit requ
   const initial = {session:'x', revision:2, update:{kind:'full',document:doc},
     solve_generations:[[1,{factory:2},0],[1,{factory:4},1],[1,{universe:2},2]]};
   const old = solveVersions(doc, initial, new Map());
-  const list = doc.projects[0].universes[0].external_inputs;
+  const list = doc.projects[0].scopes[1].external_inputs;
   const update = {kind:'table', project:1, scope:{universe:2}, base:2,
     table:{external_inputs:structuredClone(list).reverse()}};
   const reply = {...initial, revision:4, update};
   const changed = mergeDocument(doc, 2, reply);
   const versions = variant => solveVersions(changed, variant, old);
   const kept = versions(reply);
-  assert.deepEqual(changed.projects[0].universes[0].external_inputs, [...list].reverse());
-  assert.equal(changed.projects[0].universes[0].external_inputs[1], list[0]);
+  assert.deepEqual(changed.projects[0].scopes[1].external_inputs, [...list].reverse());
+  assert.equal(changed.projects[0].scopes[1].external_inputs[1], list[0]);
   assert.equal(kept.get(scopeKey(1,{universe:2})), old.get(scopeKey(1,{universe:2})));
   const fake = structuredClone(reply);
   fake.update.table.external_inputs[0].penalty++;
@@ -449,7 +447,7 @@ test('order-only flow tables keep the previous solve while a numerical edit requ
   // A coalesced edit and undo can advance the stamp even when the
   // result looks like a simple permutation.
   const fresh = [[1,{factory:2},0],[1,{factory:4},1],[1,{universe:2},4]];
-  const moved = mergeDocument(doc, 2, {...relocated, solve_generations:fresh}).projects[0].universes[0].external_inputs;
+  const moved = mergeDocument(doc, 2, {...relocated, solve_generations:fresh}).projects[0].scopes[1].external_inputs;
   assert.deepEqual(moved[0], {...list[1], location:{kind:'space'}});
   assert.equal(moved[1], list[0]);
   assert.equal(list[1].location.kind, 'planet');
@@ -460,18 +458,18 @@ test('order-only flow tables keep the previous solve while a numerical edit requ
 });
 
 test('table ABA and nested reorders preserve membership within each expression only', () => {
-  const doc = flowFixture(), scope = doc.projects[0].factories[0];
+  const doc = flowFixture(), scope = doc.projects[0].scopes[0];
   const table = (list, rows, stamp) => tableReply({
     kind:'table', base:1, project:1, scope:{factory:2}, table:{[list]:structuredClone(rows)},
   }, 4, stamp);
   const expression = scope.target_expressions[0];
   const reversed = [{...expression, terms:[...expression.terms].reverse()}];
   const ordered = mergeDocument(doc, 1, table('target_expressions', reversed, 1));
-  assert.deepEqual(ordered.projects[0].factories[0].target_expressions, reversed);
+  assert.deepEqual(ordered.projects[0].scopes[0].target_expressions, reversed);
   const other = {...expression, id:15, terms:expression.terms.map(t => ({...t, coefficient:t.coefficient+5}))};
   scope.target_expressions.push(other);
   const moved = mergeDocument(doc, 1, table('target_expressions', [other, ...reversed], 1));
-  const expressions = moved.projects[0].factories[0].target_expressions;
+  const expressions = moved.projects[0].scopes[0].target_expressions;
   assert.equal(expressions[0], other);
   assert.equal(expressions[1].terms[1], expression.terms[0]);
   assert.equal(expressions[1].terms[0], expression.terms[1]);
@@ -483,11 +481,11 @@ test('table ABA and nested reorders preserve membership within each expression o
 
   const [a,b] = scope.targets, c = {...a, id:7};
   scope.targets.push(c);
-  assert.deepEqual(mergeDocument(doc, 1, table('targets', [b,a,c], 1)).projects[0].factories[0].targets, [b,a,c]);
+  assert.deepEqual(mergeDocument(doc, 1, table('targets', [b,a,c], 1)).projects[0].scopes[0].targets, [b,a,c]);
   assert.equal(mergeDocument(doc, 1, table('targets', [a,b,b], 1)), undefined);
   assert.equal(mergeDocument(doc, 1, table('targets', [a,b,{...c,id:10}], 1)), undefined);
   assert.equal(mergeDocument(doc, 1, table('targets', [], 1)), undefined);
-  assert.deepEqual(mergeDocument(doc, 1, table('targets', [], 4)).projects[0].factories[0].targets, []);
+  assert.deepEqual(mergeDocument(doc, 1, table('targets', [], 4)).projects[0].scopes[0].targets, []);
 
   const aba = table('targets', scope.targets, 4);
   assert.equal(mergeDocument(doc, 1, aba), doc);

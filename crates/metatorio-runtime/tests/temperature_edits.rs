@@ -26,13 +26,18 @@ fn runtime(mechanic: Value) -> Runtime {
 fn initial_document(activity: LocalActivity) -> AppDocument {
     let rows = [([MechanicId(3), MechanicId(5)], activity)];
     let mut project = edit_project::project("game", U, rows);
-    project.universes[0].mechanics.push(UniverseMechanicEntry {
-        id: MechanicId(6),
-        enabled: true,
-        mechanic: LocatedMechanic::Cargo(
-            Transport::OrbitalDrop.at(&Location::planet("nauvis"), Default::default()),
-        ),
-    });
+    project
+        .universes_mut()
+        .next()
+        .unwrap()
+        .mechanics
+        .push(UniverseMechanicEntry {
+            id: MechanicId(6),
+            enabled: true,
+            mechanic: LocatedMechanic::Cargo(
+                Transport::OrbitalDrop.at(&Location::planet("nauvis"), Default::default()),
+            ),
+        });
     AppDocument::from_projects(vec![project])
 }
 
@@ -173,9 +178,10 @@ fn temperature_roles_match_independent_file_values_in_both_scopes() {
             let mut file = before.export_document();
             let project = &mut file.projects[0];
             if id == 3 {
-                project.factories[0].mechanics[0].mechanic = expected.clone();
+                project.factories_mut().next().unwrap().mechanics[0].mechanic = expected.clone();
             } else {
-                let LocatedMechanic::Local(row) = &mut project.universes[0].mechanics[0].mechanic
+                let LocatedMechanic::Local(row) =
+                    &mut project.universes_mut().next().unwrap().mechanics[0].mechanic
                 else {
                     unreachable!()
                 };
@@ -473,7 +479,7 @@ fn direct_thermal_fuel_requires_just_the_declared_fluid() {
         let mut doc = thermal_reactor_document();
         let p = &mut doc.projects[0];
         p.settings.all_accessible = true;
-        let factory = &mut p.factories[0];
+        let factory = p.factories_mut().next().unwrap();
         factory.strict_source = true;
         factory.targets.push(FlowTarget {
             id: TargetId(7),

@@ -165,6 +165,7 @@ fn fixture(pairs: &[(&str, &str)], budgets: Vec<Budget>, buy_x: bool) -> Runtime
     }
     let mut runtime = Runtime::from_document(AppDocument {
         projects: vec![ProjectDocument {
+            scopes: vec![factory.into(), universe.into()],
             id: PROJECT,
             context_id: Some("press".into()),
             settings: ProjectSettings {
@@ -177,8 +178,6 @@ fn fixture(pairs: &[(&str, &str)], budgets: Vec<Budget>, buy_x: bool) -> Runtime
                 enumerate_modules: vec![id("fast")],
                 ..Default::default()
             },
-            factories: vec![factory],
-            universes: vec![universe],
             ..Default::default()
         }],
         ..Default::default()

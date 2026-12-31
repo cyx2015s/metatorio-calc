@@ -29,8 +29,6 @@
   import { rememberMechanicScroll } from '$lib/mechanics/view-scroll';
 
   let {
-    project,
-    factory,
     entries,
     visibleIds,
     solutions,
@@ -70,7 +68,7 @@
   let container = $state<HTMLDivElement>();
   let detailsPanel = $state<HTMLElement>(), searchBox = $state<HTMLDivElement>(), searchInput = $state<HTMLInputElement>();
   let searchOpen = $state(false), searchIndex = $state(0);
-  const searchResultsId = $derived(`network-search-${project}-${factory}`);
+  const searchResultsId = $props.id();
   let ready = $state(false), busy = $state(false), error = $state('');
   let missingPort = $state(false);
   let exporting = $state(false), exportCancelled = $state(false), exportStatus = $state(''), exportError = $state('');
@@ -693,13 +691,15 @@
   }
   async function exportPng() {
     if (!cy || !currentGraph || exporting) return;
+    const {project, target} = actions.commands.scope;
+    const name = target.factory ?? `universe-${target.universe}`;
     exporting = true; exportCancelled = false; exportError = ''; exportStatus = '正在准备分区渲染…';
     let exportId:number|null=null;
     let snapshot:Awaited<ReturnType<typeof createNetworkPngSnapshot>>|undefined;
     try {
       snapshot=await createNetworkPngSnapshot(cy,palette().panel,()=>exportCancelled||!mounted);
       exportStatus='请选择保存位置并确认保存…';
-      const session=await beginNetworkPng(`metatorio-network-${project}-${factory}.png`,snapshot.width,snapshot.height);
+      const session=await beginNetworkPng(`metatorio-network-${project}-${name}.png`,snapshot.width,snapshot.height);
       if(!session){exportStatus='已取消导出';return;}
       exportId=session.id;
       const total=Math.ceil(snapshot.width/session.tile_width)*Math.ceil(snapshot.height/session.tile_height);
@@ -942,7 +942,7 @@
             {/each}
           </div>
         {/if}
-        {#if editing}<div class="edit-card"><MechanicEditor entry={editing} {project} {actions} solution={solutions.get(editing.id) ?? (solved ? {amount: 0, cost: 0} : null)} /></div>{/if}
+        {#if editing}<div class="edit-card"><MechanicEditor entry={editing} {actions} solution={solutions.get(editing.id) ?? (solved ? {amount: 0, cost: 0} : null)} /></div>{/if}
         {#if neighbours.length}<details class="neighbours"><summary>相邻对象（{neighbours.length}）</summary><div class="node-options">{#each neighbours as node (node.id)}<button type="button" class="btn" onclick={() => choose(node.id)}>{#if node.location}<LocationIcon location={node.location} size={18}/>{/if}{node.label.replaceAll('\n', ' · ')}</button>{/each}</div></details>{/if}
       {:else if selectedEdge}
         <p class="details-meta">{edgeDescription(selectedEdge)}</p>

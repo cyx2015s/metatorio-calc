@@ -10,7 +10,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT||5198), externalUrl: process
   await page.addInitScript(()=>{
    const raw='[color=#FF4040]量[/color][color=#FFA020]子[/color][color=#FFE040]点[/color][color=#40E080]催[/color][color=#40C0FF]化[/color][color=#B060FF]剂[/color]';
    const names={'quantum-dot-catalyst':raw,reference:'[item=iron-plate,quality=rare][font=default-bold]催化剂[/font]',untrusted:'<img src=x onerror="window.__richInjected=true">[color=red]安全[/color]'};
-   window.__layoutDocument.projects[0].factories[0].targets[0].flow={Item:{id:'quantum-dot-catalyst',quality:'normal'}};
+   window.__layoutDocument.projects[0].scopes[0].targets[0].flow={Item:{id:'quantum-dot-catalyst',quality:'normal'}};
    const invoke=window.__TAURI_INTERNALS__.invoke;
    window.__TAURI_INTERNALS__.invoke=async(command,args)=>{
     const result=await invoke(command,args);

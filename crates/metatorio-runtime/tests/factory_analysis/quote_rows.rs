@@ -77,8 +77,9 @@ fn a_trace_order_stays_used_in_candidate_prices_and_after_adoption() {
     // and "lean" can source their inputs. Each assembler makes one gear/s.
     let amount = 2_f64.powi(-27);
     let (data, mut project) = gear_order(amount, vec![]);
-    project.factories[0].mechanics.clear();
-    project.universes[0].mechanics.clear();
+    let (factory, universe) = crate::planner::paired(&mut project);
+    factory.mechanics.clear();
+    universe.mechanics.clear();
     let mut rt = order::install(&data, project);
     for scope in SCOPES {
         let check = |report: &AnalysisReport| {

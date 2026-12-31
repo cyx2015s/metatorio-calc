@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { scopeKey, solveVersions } from '../src/lib/runtime/solve-versions.ts';
 
-const doc = { projects: [{ id: 1, factories: [{id: 3}], universes: [{ id: 3 }, { id: 7 }] }] };
 const home = {universe: 3}, other = {universe: 7}, factory = {factory: 3};
+const doc = { projects: [{ id: 1, scopes: [factory, home, other].map(id => ({id})) }] };
 const stamps = (a, b) => [[1, home, a], [1, other, b], [1, factory, b]];
 function read(a, b, previous = new Map(), session = 'one') {
   return solveVersions(doc, {session, revision: 10, solve_generations: stamps(a, b)}, previous);

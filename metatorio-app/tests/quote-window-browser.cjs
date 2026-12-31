@@ -241,7 +241,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5377) }, async (browser, 
   await page.evaluate(async () => {
     const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
     window.quotes.generation = ++window.quotes.revision;
-    window.__layoutDocument.projects[0].factories[0].targets[0].amount++;
+    window.__layoutDocument.projects[0].scopes[0].targets[0].amount++;
     await runtime.refresh();
   });
   await release();

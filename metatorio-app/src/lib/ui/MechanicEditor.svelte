@@ -26,19 +26,18 @@
   let {
     entry,
     solution = null,
-    project,
     actions,
     onInteractionChange,
     onRevealInNetwork,
   }: {
     entry: MechanicEntry;
     solution?: { amount: number; cost: number } | null;
-    project: number;
     actions: MechanicActions;
     onInteractionChange?: (active: boolean) => void;
     onRevealInNetwork?: (mechanicId: number) => void;
   } = $props();
 
+  const project = $derived(actions.commands.scope.project);
   const onPick = (kind: MechanicPickKind, a?: number, b?: number) => actions.pick(entry.id, kind, a, b);
   const onToggleEnabled = () => actions.commands.setMechanicEnabled(entry.id, !entry.enabled).catch(() => {});
   const onPickFuel = () => actions.pickFuel(entry.id);

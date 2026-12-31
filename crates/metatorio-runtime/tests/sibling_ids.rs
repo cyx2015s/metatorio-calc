@@ -53,13 +53,14 @@ fn reopen(document: &AppDocument) -> AppDocument {
 
 #[test]
 fn direct_rows_are_addressable_within_their_own_parent_and_type() {
-    let state = RuntimeState::new(input()).unwrap();
+    let mut state = RuntimeState::new(input()).unwrap();
     let p = ProjectId(0);
     assert_eq!(state.revision(), 0);
     assert!(state.dirty_projects().is_empty());
     let projects: Vec<_> = state.project_rows().collect();
     assert_eq!(projects[0].id(), p);
-    assert!(projects[1].id().0 > 3);
+    assert_ne!(projects[1].id(), p);
+    assert_ne!(projects[1].id(), projects[2].id());
     assert_eq!(projects[2].id(), ProjectId(1));
     assert_eq!(projects[1].factories().next().unwrap().0, FactoryId(0));
     assert_eq!(state.import_notices(p)[0].code, "remapped-duplicate-id");
@@ -70,12 +71,11 @@ fn direct_rows_are_addressable_within_their_own_parent_and_type() {
     assert!(state.import_notices(ProjectId(1)).is_empty());
     let (factory, _) = projects[0].factories().nth(1).unwrap();
     let (universe, _) = projects[0].universes().nth(1).unwrap();
-    assert!(factory.0 > 3);
-    assert!(universe.0 > 3);
-    for target in [
-        AnalysisScope::Factory(FactoryId(0)),
-        AnalysisScope::Universe(UniverseId(0)),
-    ] {
+    assert_ne!(factory, FactoryId(0));
+    assert_ne!(universe, UniverseId(0));
+    let local = AnalysisScope::Factory(FactoryId(0));
+    let remote = AnalysisScope::Universe(UniverseId(0));
+    for target in [local, remote] {
         let scope = state.read_scope(p, target).unwrap();
         assert_eq!(scope.target_id(0), Some(TargetId(0)));
         assert_eq!(scope.external_input_id(0), Some(ExternalInputId(0)));
@@ -85,27 +85,33 @@ fn direct_rows_are_addressable_within_their_own_parent_and_type() {
         assert_eq!(scope.row_id(0), Some(MechanicId(0)));
         assert_eq!(scope.target(1).2, 2.);
         assert_eq!(scope.external_input(1).2, 4.);
-        assert!(scope.target_id(1).unwrap().0 > 3);
-        assert!(scope.external_input_id(1).unwrap().0 > 3);
-        assert!(scope.expression_id(1).unwrap().0 > 3);
-        assert!(scope.term_id(0, 1).unwrap().0 > 3);
-        assert!(scope.row_id(1).unwrap().0 > 3);
-        for i in 0..2 {
-            let key = scope.row_id(i).unwrap();
-            assert_eq!(state.child_entity(scope.entity(), key), scope.row_entity(i));
-            let expr = state
-                .child_entity(scope.entity(), scope.expression_id(i).unwrap())
-                .unwrap();
-            let term = state.child_entity(expr, TargetTermId(0)).unwrap();
-            assert_eq!(
-                state.world().get::<TargetTermId>(term),
-                Some(&TargetTermId(0))
-            );
-        }
+        assert_ne!(scope.target_id(1).unwrap(), TargetId(0));
+        assert_ne!(scope.external_input_id(1).unwrap(), ExternalInputId(0));
+        assert_ne!(scope.expression_id(1).unwrap(), TargetExpressionId(0));
+        assert_ne!(scope.term_id(0, 1).unwrap(), TargetTermId(0));
+        assert_ne!(scope.row_id(1).unwrap(), MechanicId(0));
     }
+    // The same term key names four different cells. Only the one identified
+    // by the full project, scope and expression address should change.
+    state
+        .dispatch(AppMessage::edit(
+            p,
+            local,
+            ScopeAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
+                expression: TargetExpressionId(0),
+                term: TargetTermId(0),
+                coefficient: 9.,
+            }),
+        ))
+        .unwrap();
     let saved = state.read_snapshot().export_document();
     let clean = RuntimeState::new(reopen(&saved)).unwrap();
     assert_eq!(clean.read_snapshot().export_document(), saved);
+    for (scope, first) in [(local, 9.), (remote, 5.)] {
+        let read = clean.read_scope(p, scope).unwrap();
+        assert!(read.terms(0).map(|(_, _, c)| c).eq([first, 6.]));
+        assert!(read.terms(1).map(|(_, _, c)| c).eq([7.]));
+    }
     assert!(
         clean
             .project_rows()
@@ -134,6 +140,10 @@ fn only_a_collision_in_the_source_requires_a_save_as_notice() {
     let other = s.project_rows().nth(1).unwrap().id();
     assert_ne!(p, other);
     assert!(s.import_notices(other).is_empty());
+    assert_eq!(
+        s.export_project(other).unwrap().scopes,
+        repaired.projects[0].scopes
+    );
 }
 
 #[test]

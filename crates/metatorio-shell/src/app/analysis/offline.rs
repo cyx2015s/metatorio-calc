@@ -56,9 +56,14 @@ fn read_with(
 ) -> Result<Project, String> {
     let file = ProjectImport::read(project_path).map_err(|e| e.to_string())?;
     let raw = std::fs::read(dump_path).map_err(|e| e.to_string())?;
-    providers
-        .project_loader()
-        .open(file, &raw, Selection { project, scope })
+    providers.project_loader().open(
+        file,
+        &raw,
+        Selection {
+            project: project.map(Into::into),
+            scope,
+        },
+    )
 }
 
 /// Same analysis and inspectors as the live hosts, without a writable

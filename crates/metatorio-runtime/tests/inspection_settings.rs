@@ -194,8 +194,11 @@ fn malformed_or_uninstalled_options_never_partially_publish() {
     let entity = r.state().scope_entity(P, F);
     let mut later = doc();
     later.projects.push(later.projects[0].clone());
-    later.projects[1].universes[0].inspection_settings =
-        serde_json::from_value(json!({KEY:"0"})).unwrap();
+    later.projects[1]
+        .universes_mut()
+        .next()
+        .unwrap()
+        .inspection_settings = serde_json::from_value(json!({KEY:"0"})).unwrap();
     assert!(r.import_projects(later.clone()).is_err());
     for raw in ["0", "-1", "null", "[]", "1.5", r#"{"x":1,"x":2}"#] {
         assert!(
@@ -250,7 +253,10 @@ fn an_inspector_cannot_install_a_hidden_constraint_or_round_an_integer() {
 fn binding_a_prepared_runtime_invalidates_old_guards_and_normalized_row_bases() {
     let mut initial = doc();
     initial.projects[0].inspection_settings = serde_json::from_value(json!({KEY:" 19 "})).unwrap();
-    initial.projects[0].factories[0]
+    initial.projects[0]
+        .factories_mut()
+        .next()
+        .unwrap()
         .mechanics
         .push(MechanicEntry::new(MechanicId(4), MechanicKind::Generator).unwrap());
     let mut r = Runtime::from_document(initial).unwrap();
@@ -331,7 +337,11 @@ fn a_prepared_workspace_cannot_install_a_foreign_inspector_on_an_empty_host() {
 fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
     let mut original = doc();
     original.projects[0].inspection_settings = serde_json::from_value(json!({KEY: "19"})).unwrap();
-    original.projects[0].factories[0].overrides = serde_json::from_value(json!([
+    original.projects[0]
+        .factories_mut()
+        .next()
+        .unwrap()
+        .overrides = serde_json::from_value(json!([
         {"field":"quality_limit", "value":null}
     ]))
     .unwrap();
@@ -344,8 +354,11 @@ fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
     let owner = state.project_entity(P).unwrap();
     let child = state.scope_entity(P, F).unwrap();
     let mut invalid = doc();
-    invalid.projects[0].universes[0].inspection_settings =
-        serde_json::from_value(json!({KEY:"0"})).unwrap();
+    invalid.projects[0]
+        .universes_mut()
+        .next()
+        .unwrap()
+        .inspection_settings = serde_json::from_value(json!({KEY:"0"})).unwrap();
     state.import_projects(invalid).unwrap();
     state.undo().unwrap();
     let before = state.checkpoint();
@@ -511,7 +524,8 @@ fn editing_one_inspector_never_clones_another_plugins_column() {
     let layer = json!({"extra.notes@1": "[1,2,3]", "missing.notes@1": " [ 9007199254740993 ] "});
     let p = &mut initial.projects[0];
     p.inspection_settings = serde_json::from_value(layer.clone()).unwrap();
-    p.factories[0].inspection_settings = serde_json::from_value(layer.clone()).unwrap();
+    p.factories_mut().next().unwrap().inspection_settings =
+        serde_json::from_value(layer.clone()).unwrap();
     let mut r = Runtime::with_document_and_inspectors(initial, registry).unwrap();
     let pinned = r.state().read_snapshot();
     COPIES.store(0, Relaxed);
@@ -622,8 +636,11 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
     let mut initial = doc();
     let absent = " [ 9007199254740993 ] ";
     let data = json!({KEY: BIG.to_string(), "unavailable.list@1":absent});
-    initial.projects[0].factories[0].inspection_settings =
-        serde_json::from_value(data.clone()).unwrap();
+    initial.projects[0]
+        .factories_mut()
+        .next()
+        .unwrap()
+        .inspection_settings = serde_json::from_value(data.clone()).unwrap();
     let mut r = Runtime::with_document_and_inspectors(initial, registry).unwrap();
     r.install_context(
         "game".into(),

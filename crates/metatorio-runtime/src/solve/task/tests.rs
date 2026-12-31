@@ -133,7 +133,11 @@ fn delayed_work_keeps_its_world_and_never_seeds_a_replaced_workspace() {
     let before = r.solve_snapshot_inputs(P, F).unwrap();
     let published = r.state.read_snapshot();
     let mut next = published.export_document();
-    next.projects[0].factories[0].strict_source = false;
+    next.projects[0]
+        .factories_mut()
+        .next()
+        .unwrap()
+        .strict_source = false;
     let workspace = RuntimeState::new(next).unwrap();
     let detached = workspace.read_snapshot();
     r.replace_workspace(workspace).unwrap();

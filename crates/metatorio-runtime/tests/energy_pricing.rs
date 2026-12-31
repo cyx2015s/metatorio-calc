@@ -77,21 +77,23 @@ fn inputs(mut budget: Budget, drain: &str, surplus: bool) -> (serde_json::Value,
     })).unwrap();
     let p = &mut doc.projects[0];
     p.planning.enumerate_modules = vec!["test".into()];
-    p.factories[0].settings.planet = Some("nauvis".into());
-    p.factories[0].budgets = vec![budget.clone()];
+    let (local, universe) = crate::planner::paired(p);
+    local.settings.planet = Some("nauvis".into());
+    local.budgets = vec![budget.clone()];
     if let Indicator::Linear(metric) = &mut budget.metric {
         for t in &mut metric.terms {
             t.location = Some(home.clone());
         }
     }
-    p.universes[0].budgets = vec![budget];
+    universe.budgets = vec![budget];
     if surplus {
-        p.factories[0].external_inputs.push(ExternalInput {
+        let (local, universe) = crate::planner::paired(p);
+        local.external_inputs.push(ExternalInput {
             id: ExternalInputId(8),
             flow: order,
             penalty: 0.,
         });
-        p.universes[0].external_inputs.push(LocatedExternalInput {
+        universe.external_inputs.push(LocatedExternalInput {
             id: ExternalInputId(9),
             flow: located,
             penalty: 0.,
@@ -252,14 +254,15 @@ fn charged_and_hard_emission_rows_keep_the_sign_of_absorption() {
             let (mut data, mut doc) = inputs(b, "0W", false);
             data["assembling-machine"]["press"]["energy_source"]["emissions_per_minute"] =
                 json!({"mist":60,"spores":-60});
-            doc.projects[0].factories[0].budgets.extend([
+            let (f, u) = planner::paired(&mut doc.projects[0]);
+            f.budgets.extend([
                 cap(1.5, None),
                 Budget {
                     metric: Indicator::Cost,
                     ..cap(ceiling, None)
                 },
             ]);
-            doc.projects[0].universes[0].budgets = doc.projects[0].factories[0].budgets.clone();
+            u.budgets.clone_from(&f.budgets);
             for replace in [false, true] {
                 let mut rt = install(data.clone(), doc.clone());
                 if replace {
@@ -373,8 +376,9 @@ fn fuel_generation_does_not_cancel_local_electric_load() {
     }});
     let p = &mut doc.projects[0];
     let fuel = DualVar::Item("fuel".into());
-    p.factories[0].external_inputs[0].flow = fuel.clone();
-    p.universes[0].external_inputs[0].flow.flow = fuel;
+    let (local, universe) = crate::planner::paired(p);
+    local.external_inputs[0].flow = fuel.clone();
+    universe.external_inputs[0].flow.flow = fuel;
     // Generation matches demand in both plans. A net-grid cap would
     // incorrectly allow the cheap 1 MW press and one full generator.
     compare(install(data, doc), 2.5, 0.5, 0., Some(Phase::Feasibility));
@@ -467,10 +471,11 @@ fn a_meter_minimum_can_be_the_only_requirement_without_inventing_an_order() {
     };
     let (data, mut doc) = inputs(budget, "0W", true);
     for p in &mut doc.projects {
-        p.factories[0].targets.clear();
-        p.universes[0].targets.clear();
-        p.factories[0].external_inputs.truncate(1);
-        p.universes[0].external_inputs.truncate(1);
+        let (local, universe) = crate::planner::paired(p);
+        local.targets.clear();
+        universe.targets.clear();
+        local.external_inputs.truncate(1);
+        universe.external_inputs.truncate(1);
     }
     // Only electricity is purchased. Running a 2 MW press costs 1.
     // No output row, binding or route may be fabricated by the planner.
@@ -484,12 +489,12 @@ fn no_requirements_cannot_erase_the_factory_or_commit_an_empty_replacement() {
     let (data, mut doc) = inputs(cap(2., None), "0W", false);
     let p = &mut doc.projects[0];
     let press = json!({"type":"recipe","machine":{"id":"press","quality":"normal"},"recipe":{"id":"make","quality":"normal"}});
-    let f = &mut p.factories[0];
+    let f = p.factories_mut().next().unwrap();
     f.targets.clear();
     f.budgets.clear();
     f.mechanics =
         serde_json::from_value(json!([{"id":30,"enabled":true,"mechanic":press}])).unwrap();
-    let u = &mut p.universes[0];
+    let u = p.universes_mut().next().unwrap();
     u.targets.clear();
     u.budgets.clear();
     u.mechanics=serde_json::from_value(json!([{"id":31,"enabled":true,"mechanic":{"type":"local","location":Location::planet("nauvis"),"mechanic":press}}])).unwrap();

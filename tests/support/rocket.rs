@@ -101,7 +101,7 @@ fn launch_project(mut p: ProjectDocument) -> ProjectDocument {
 
 pub fn order() -> ProjectDocument {
     let mut p = paired::project("launch", [], []);
-    p.factories.clear();
+    p.scopes.retain(|s| s.id().universe().is_some());
     launch_project(p)
 }
 
@@ -131,7 +131,7 @@ pub fn local(rows: impl IntoIterator<Item = LocalActivity>) -> ProjectDocument {
 }
 
 pub fn ship(p: &mut ProjectDocument, site: &str, name: &str, amount: f64) {
-    let u = &mut p.universes[0];
+    let u = p.universes_mut().next().unwrap();
     let next = 100 + 3 * u.targets.len() as u64;
     u.targets.push(FlowTarget {
         id: TargetId(next),
@@ -153,7 +153,7 @@ pub fn ship(p: &mut ProjectDocument, site: &str, name: &str, amount: f64) {
 pub fn heavy() -> ProjectDocument {
     let mut p = order();
     ship(&mut p, HOME, "heavy", 1.);
-    let u = &mut p.universes[0];
+    let u = p.universes_mut().next().unwrap();
     u.external_inputs
         .push(supply(10, at(HOME, item("plate")), 1.));
     u.mechanics.push(row(11, on(HOME, parts("small"))));

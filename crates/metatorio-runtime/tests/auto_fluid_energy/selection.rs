@@ -9,12 +9,13 @@ use metatorio_runtime::SelectionEdit;
 fn retained(p: &mut ProjectDocument, row: &LocalActivity, enabled: bool) {
     p.planning.preserve_existing_mechanics = true;
     p.settings.solver = LpSolver::Highs;
-    p.factories[0].mechanics.push(MechanicEntry {
+    let (local, universe) = crate::planner::paired(p);
+    local.mechanics.push(MechanicEntry {
         id: MechanicId(72),
         enabled,
         mechanic: row.clone(),
     });
-    p.universes[0].mechanics.push(UniverseMechanicEntry {
+    universe.mechanics.push(UniverseMechanicEntry {
         id: MechanicId(73),
         enabled,
         mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
@@ -293,8 +294,9 @@ fn a_solar_cell_is_dormant_only_on_the_actual_site() {
     d["solar-panel"]["backup"] = d["solar-panel"]["panel"].clone();
     d["solar-panel"]["backup"]["production"] = json!("50W");
     let mut p = energy_project(DualVar::Electricity, &[(DualVar::Electricity, 100.)]);
-    p.factories[0].external_inputs.clear();
-    p.universes[0].external_inputs.clear();
+    let (local, universe) = crate::planner::paired(&mut p);
+    local.external_inputs.clear();
+    universe.external_inputs.clear();
     let pair = |id: &str| {
         LocalActivity::solar(metatorio_core::SolarMechanic {
             solar_panel: "panel".into(),

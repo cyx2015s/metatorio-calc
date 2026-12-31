@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MechanicCommands } from '../src/lib/runtime/mechanic-commands.ts';
+import { scopeDocument } from '../src/lib/runtime/project-settings.ts';
 
 import { PRODUCTION_FORMS } from '../src/lib/runtime/bindings.ts';
 
@@ -13,21 +14,18 @@ const recipePreset = () => ({
 });
 
 function fixture(kind = 'factory') {
-  const first = {mechanics: [
+  const factory = {id: {factory: 20}, mechanics: [
     {id: 1, mechanic: {type: 'recipe'}},
     {id: 2, mechanic: {type: 'mining'}},
     {id: 3, mechanic: {type: 'tile-dispose'}},
   ]};
-  const second = {mechanics: [{id: 1, mechanic: {type: 'boiler'}}]};
-  const tables = {
-    10: {factory: {20: first}, universe: {20: structuredClone(first)}},
-    11: {factory: {20: second}},
+  const projects = {
+    10: {scopes: [factory, {...structuredClone(factory), id: {universe: 20}}]},
+    11: {scopes: [{id: {factory: 20}, mechanics: [{id: 1, mechanic: {type: 'boiler'}}]}]},
   };
   const messages = [];
   const host = {
-    getFactory: ({project, target}) => 'factory' in target
-      ? tables[project]?.factory?.[target.factory] ?? null
-      : tables[project]?.universe?.[target.universe] ?? null,
+    getFactory: ({project, target}) => scopeDocument(projects[project], target),
     async send(message) {
       messages.push(message);
       const action = message.action.action;
@@ -36,7 +34,7 @@ function fixture(kind = 'factory') {
     },
   };
   const scope = {project: 10, target: {[kind]: 20}};
-  return {first: tables[10][kind][20], tables, messages, host, scope, commands: new MechanicCommands(host, scope)};
+  return {first: host.getFactory(scope), projects, messages, host, scope, commands: new MechanicCommands(host, scope)};
 }
 
 test('the captured scope does not follow later selection or caller mutation', async () => {
@@ -121,8 +119,8 @@ test('accepting a suggestion uses its typed selection and original location in t
 });
 
 test('deleted factory cannot redirect an old editor callback to another factory', async () => {
-  const {commands, tables, messages} = fixture();
-  delete tables[10].factory[20];
+  const {commands, projects, messages} = fixture();
+  projects[10].scopes.shift();
   await assert.rejects(commands.cloneMechanic(1), /目标工厂已不存在/);
   await assert.rejects(commands.addMechanic(recipePreset()), /目标工厂已不存在/);
   assert.equal(messages.length, 0);

@@ -81,31 +81,31 @@ function installServer({fixture, games}) {
   // projection, including IDs and row order from a Rust replay.
   const document = window.__layoutDocument;
   if (fixture?.document) document.projects = fixture.document.projects;
-  const project = document.projects[0], factory = project.factories[0];
+  const project = document.projects[0], factory = project.scopes[0];
   const rows = factory.mechanics;
-  const implicit = () => fixture?.quality && project.universes?.length;
+  const implicit = () => fixture?.quality && project.scopes.some(({id}) => id.universe === 5);
   if (fixture?.quality) {
     rows.length = 1;
     rows[0].mechanic.modules = {modules:[],beacons:[]};
     Object.assign(project.settings, {all_accessible:false, quality_limit:null});
     const mechanism = structuredClone(rows[0].mechanic);
     mechanism.machine.quality = 'rare';
-    project.universes = [{id:5, name:'高品质', targets:[], external_inputs:[], target_expressions:[],
-      mechanics:[{id:6, enabled:false, location:{kind:'space'}, mechanic:mechanism}]}];
+    project.scopes.push({id:{universe:5}, name:'高品质', targets:[], external_inputs:[], target_expressions:[],
+      mechanics:[{id:6, enabled:false, location:{kind:'space'}, mechanic:mechanism}]});
   }
   const universeVersions = new Map(), transports = [];
-  if (fixture?.secondFactory) project.factories.push({
-    ...factory, id:7, name:'另一个地面工厂', mechanics:[], targets:[], external_inputs:[],
+  if (fixture?.secondFactory) project.scopes.push({
+    ...factory, id:{factory:7}, name:'另一个地面工厂', mechanics:[], targets:[], external_inputs:[],
   });
-  if (games) project.universes = [7, 9].map(id => ({
-    id, name:'外星' + id, strict_source:true, strict_sink:false,
+  if (games) for (const id of [7, 9]) project.scopes.push({
+    id:{universe:id}, name:'外星' + id, strict_source:true, strict_sink:false,
     external_inputs:['Electricity','Heat'].map((flow, i) => ({
       id:10 * id + i, location:i ? {kind:'planet', name:'nauvis'} : {kind:'space'}, flow, penalty:0,
     })),
     mechanics:[], targets:[], target_expressions:[],
-  }));
+  });
   const coal = {Entity:{id:'coal', quality:'normal'}};
-  if (fixture?.natural) project.universes[0].external_inputs = [
+  if (fixture?.natural) window.__layoutEdits.findScope(project, {universe:7}).external_inputs = [
     {id:70, location:{kind:'planet', name:'nauvis'}, flow:coal, penalty:4},
   ];
   const listeners = new Map();
@@ -122,7 +122,7 @@ function installServer({fixture, games}) {
   function apply(index, entry) {
     if (entry.id !== rows[index].id) throw Error('unrelated row');
     rows[index] = entry;
-    patch = { kind:'row', base:revision, project:project.id, scope:{factory:factory.id}, index, entry };
+    patch = { kind:'row', base:revision, project:project.id, scope:factory.id, index, entry };
     revision++;
     const label = 'edit-' + revision;
     history = projectHistory(project.id, previous.length ? label : null, future.length ? label : null);
@@ -136,7 +136,7 @@ function installServer({fixture, games}) {
     const next = fixture.edits[i];
     const { update } = next;
     if (update.kind !== 'row' || update.base !== revision ||
-        update.project !== project.id || update.scope.factory !== factory.id ||
+        update.project !== project.id || update.scope.factory !== factory.id.factory ||
         update.entry.id !== rows[update.index]?.id) throw Error('incompatible fixture at ' + i);
     ({revision, history, context_generations: versions, solve_generations: inputs, update: patch} = next);
     rows[patch.index] = patch.entry;
@@ -184,19 +184,20 @@ function installServer({fixture, games}) {
     rejectNextSolve: () => rejectSolve = true,
     addTarget(base, flow) {
       factory.targets.push({id:1000 + revision, flow, amount:1});
-      patch = {kind:'table', base, project:project.id, scope:{factory:factory.id},
+      patch = {kind:'table', base, project:project.id, scope:factory.id,
         table:{targets:factory.targets}};
       history = projectHistory(project.id, 'add ' + flow);
       revision++;
     },
     addSupply(flow) {
       factory.external_inputs.push({id:1000 + revision, flow, penalty:0});
-      patch = {kind:'table', base:revision, project:project.id, scope:{factory:factory.id},
+      patch = {kind:'table', base:revision, project:project.id, scope:factory.id,
         table:{external_inputs:factory.external_inputs}};
       revision++;
     },
     swapSibling() {
-      [project.universes, fixture.saved] = [fixture.saved ?? [], project.universes];
+      if (implicit()) fixture.saved = project.scopes.pop();
+      else project.scopes.push(fixture.saved);
       patch = undefined;
       revision++;
     },
@@ -220,10 +221,10 @@ function installServer({fixture, games}) {
     force: kind => forced = kind,
     // Simulate an external commit before either its notification or solve.
     changeStrict(strict) {
-      const u = project.universes[0];
+      const u = window.__layoutEdits.findScope(project, {universe:7});
       u.strict_source = strict;
       patch = undefined;
-      universeVersions.set(u.id, ++revision);
+      universeVersions.set(u.id.universe, ++revision);
     },
     get session() { return session; },
     get revision() { return revision; },
@@ -272,15 +273,15 @@ function installServer({fixture, games}) {
       else if (patch && patch.base === base && forced !== 'full') {
         update = forced === 'bad-base' ? {...patch, base:base + 1} : patch;
       }
-      const solve_generations = inputs ?? [
-        ...project.factories.map(f => [project.id, {factory:f.id}, patch?.kind === 'revision-only' ? patch.base :
-          patch?.scope?.universe !== undefined ? untouchedFactoryStamp : revision]),
-        ...(project.universes ?? []).map(u => [project.id, {universe:u.id}, universeVersions.get(u.id) ?? 0]),
-      ];
+      const solve_generations = inputs ?? project.scopes.map(({id}) => [
+        project.id, id, 'universe' in id ? universeVersions.get(id.universe) ?? 0
+          : patch?.kind === 'revision-only' ? patch.base
+          : patch?.scope?.universe !== undefined ? untouchedFactoryStamp : revision,
+      ]);
       const value = {...window.__catalogFrame(), revision, history, dirty_projects: [], project_paths: [], offline_generations:fixture?.offline_generations
           ?? (games && !versions.length ? [[project.id,44],[8,89]] : []),
         context_generations: versions, solve_generations, update,
-        implicit_quality: implicit() ? [[project.id, {factory:factory.id}, 1]] : undefined};
+        implicit_quality: implicit() ? [[project.id, factory.id, 1]] : undefined};
       if (update.kind === 'full' && window.__server.controls?.length) value.inspection_catalog = window.__server.controls;
       if (forced === 'bad-catalog' && update.kind !== 'full') value.inspection_catalog = [];
       const start = performance.now();
@@ -302,8 +303,7 @@ function installServer({fixture, games}) {
           request.context_generation !== new Map(versions).get(project.id)) throw Error('incorrect natural source frame');
       const {scope} = request;
       const local = 'factory' in scope;
-      const owner = local ? project.factories.find(f => f.id === scope.factory)
-        : project.universes.find(u => u.id === scope.universe);
+      const owner = window.__layoutEdits.findScope(project, scope);
       if (!owner) throw Error('wrong natural source owner');
       const call = window.__server.naturalReads.push([{...scope}, revision, request.context_generation]);
       // Natural resources are returned even when a manual price covers one.
@@ -340,12 +340,12 @@ function installServer({fixture, games}) {
       const list = action?.['mechanic-list'];
       const universe = message.scope === 'edit' ? message.action.target.universe : undefined;
       if (games && universe != null) {
-        const u = project.universes.find(u => u.id === universe);
+        const u = window.__layoutEdits.findScope(project, message.action.target);
         const move = action['external-input']?.reorder;
         const price = action['external-input']?.['set-penalty'];
         const cargo = action['add-mechanic'];
         const receipt = {revision, history, changed:false, commands:[], created:{mechanics:[]}};
-        const solution = cost => ({session, revision, project:1, universe:u.id,
+        const solution = cost => ({session, revision, project:1, universe,
           report:{context_generation:versions[0]?.[1]},
           status:{status:'solved', cost, mechanics:[], flows:[]}});
         if (action.solve === 'auto-plan') {
@@ -369,13 +369,13 @@ function installServer({fixture, games}) {
           const index = u.external_inputs.findIndex(row => row.id === price.input);
           if (index < 0) throw Error('removed input');
           u.external_inputs[index].penalty = price.penalty;
-          patch = { kind:'scalar', base:revision, project:project.id, scope:{universe:u.id},
+          patch = { kind:'scalar', base:revision, project:project.id, scope:u.id,
             cell:{kind:'penalty',index,id:price.input}, value:price.penalty };
         } else if (move) {
           const i = u.external_inputs.findIndex(row => row.id === move.input);
           if (i < 0) throw Error('removed input');
           u.external_inputs.splice(move.position, 0, ...u.external_inputs.splice(i, 1));
-          patch = {kind:'table', base:revision, project:project.id, scope:{universe:u.id},
+          patch = {kind:'table', base:revision, project:project.id, scope:u.id,
             table:{external_inputs:u.external_inputs}};
         } else if (action['set-strict-source']) {
           const {strict} = action['set-strict-source'];
@@ -396,7 +396,7 @@ function installServer({fixture, games}) {
         if (!price && !move) patch = undefined;
         receipt.revision = ++revision;
         receipt.changed = true;
-        if (!move) universeVersions.set(u.id, revision);
+        if (!move) universeVersions.set(universe, revision);
         const result = solution(73);
         await reply(command, null);
         if (!move) await window.__server.emit('solve-result', result);
@@ -469,7 +469,7 @@ async function regressions(browser, url) {
   const {page, close} = await open(browser, url, 96);
   const state = await page.evaluate(async () => {
     const {runtime:r, tick} = window.__syncProbe, s = window.__server;
-    const rows = () => r.selectedFactory.mechanics;
+    const rows = () => r.selectedScope.mechanics;
     const before = rows(), unaffected = document.querySelector('[data-mechanic-row="2"]');
     const first = document.querySelector('[data-mechanic-id="1"]');
     const start = s.stats.length;
@@ -586,17 +586,17 @@ async function regressions(browser, url) {
   assert.equal(new Set(dom).size, 96);
   const restarted = await page.evaluate(async () => {
     const r = window.__syncProbe.runtime, s = window.__server;
-    const old = r.captureEdit(1), before = r.selectedFactory.mechanics[0].enabled;
+    const old = r.captureEdit(1), before = r.selectedScope.mechanics[0].enabled;
     const count = s.stats.length;
     s.restart(false);
     await r.refresh();
-    const changed = r.selectedFactory.mechanics[0].enabled !== before;
+    const changed = r.selectedScope.mechanics[0].enabled !== before;
     const fresh = r.captureEdit(1);
     const replies = s.stats.slice(count).map(m => m.kind);
     s.restart(true);
     await r.refresh();
     return {replies, changed, session: old.session !== fresh.session, sameRevision: old.revision === fresh.revision,
-      reset: r.revision === 0 && r.selectedFactory.mechanics[0].enabled === before};
+      reset: r.revision === 0 && r.selectedScope.mechanics[0].enabled === before};
   });
   const rejected = await page.evaluate(async () => {
     const r = window.__syncProbe.runtime, s = window.__server;
@@ -614,7 +614,7 @@ async function regressions(browser, url) {
   // The retry still addresses the last *accepted* revision.
   const recovered = await page.evaluate(async () => {
     const r = window.__syncProbe.runtime, s = window.__server;
-    const base = r.captureEdit(1).revision, before = r.selectedFactory;
+    const base = r.captureEdit(1).revision, before = r.selectedScope;
     const begin = s.stats.length;
     const old = s.delay('sync_document');
     s.addTarget(base, 'Electricity');
@@ -624,14 +624,14 @@ async function regressions(browser, url) {
     s.notify();
     old.fail();
     await refreshing;
-    const merged = r.selectedFactory;
+    const merged = r.selectedScope;
     const calls = s.stats.slice(begin).map(m => [m.kind, m.base - base]);
     const live = s.delay('sync_document');
     const pending = r.refresh();
     await live.started;
     live.fail();
     const failed = await pending.then(() => false, () => true);
-    return {calls, failed, kept:r.selectedFactory === merged && merged.mechanics === before.mechanics,
+    return {calls, failed, kept:r.selectedScope === merged && merged.mechanics === before.mechanics,
       added:merged.targets.slice(before.targets.length).map(x => x.flow),
       revision:r.captureEdit(1).revision - base, history:r.activeHistory?.undo};
   });
@@ -649,7 +649,7 @@ async function lateSubscription(browser, url) {
   const {page, close} = await open(browser, url, 4, {lateListener:true, inspection_catalog:[control]});
   assert.deepEqual(await page.evaluate(() => {
     const {runtime:r} = window.__syncProbe;
-    return [r.captureEdit(1).revision, r.selectedFactory.mechanics[0].enabled, r.activeHistory?.undo != null];
+    return [r.captureEdit(1).revision, r.selectedScope.mechanics[0].enabled, r.activeHistory?.undo != null];
   }), [1, false, true]);
   assert.deepEqual(await page.evaluate(() => window.__syncProbe.runtime.inspectionCatalog), [control]);
   await catalogPublication(page);
@@ -734,20 +734,20 @@ async function factoryRaces(browser, url) {
     await publish('solve-result', {factory:7, report:{context_generation:1},
       status:{status:'solved', cost:13, mechanics:[], flows:[]}});
     const finishA = await start();
-    await r.selectFactory(7);
+    await r.selectScope({project:1,target:{factory:7}});
     await fail(2);
     const other = [await finishA(), r.solve?.status.cost, r.solveError, r.isSolvingCurrent];
     const mark = s.factorySolves.length;
-    await r.selectFactory(2);
+    await r.selectScope({project:1,target:{factory:2}});
     await new Promise(resolve => setTimeout(resolve,0));
     const retry = [s.factorySolves.slice(mark), r.isSolvingCurrent];
 
     // An unrelated error while B is selected cannot retire pending A.
     const first = await start();
     const checkpoint = s.factorySolves.length;
-    await r.selectFactory(7);
+    await r.selectScope({project:1,target:{factory:7}});
     await fail(7);
-    await r.selectFactory(2);
+    await r.selectScope({project:1,target:{factory:2}});
     const returned = [r.isSolvingCurrent, s.factorySolves.length === checkpoint];
     const second = await start();
     await first();
@@ -789,14 +789,14 @@ async function naturalSources(browser, url) {
     await publish((p, f) => {
       p.settings.mining_productivity = 0.5;
       f.overrides = [{field:'ignore_surface_conditions',value:true}];
-      p.factories[1].settings = {...f.settings, surface:'mod:other-site'};
+      p.scopes[1].settings = {...f.settings, surface:'mod:other-site'};
     });
     const retained = current() && includes('coal');
 
     // A direct table reply hides coal immediately without fetching another list.
     s.addSupply({Entity:{id:'coal', quality:'normal'}});
     await publish();
-    const overlay = [s.stats.at(-1).kind, r.selectedFactory.external_inputs.at(-1).flow.Entity.id,
+    const overlay = [s.stats.at(-1).kind, r.selectedScope.external_inputs.at(-1).flow.Entity.id,
       r.implicitSources.length, current(), reads.length - mark];
     const delayed = s.delay('natural_sources');
     await publish((_, f) => f.settings.surface = 'mod:custom');
@@ -837,7 +837,7 @@ async function naturalSources(browser, url) {
     stale.fail();
     await new Promise(requestAnimationFrame);
     return {frames:s.stats.slice(start).map(x => x.kind), stamps:s.naturalReads.slice(mark).map(([,v]) => v - base),
-      restored:r.selectedFactory.mechanics[0].enabled === enabled, pending:r.sourcesPending,
+      restored:r.selectedScope.mechanics[0].enabled === enabled, pending:r.sourcesPending,
       error:!!r.sourceError, current:r.implicitSources[0]?.flow.Entity.id === 'source-' + s.naturalReads.length};
   });
   assert.deepEqual(merged, {frames:['full'], stamps:[0,2],
@@ -849,9 +849,9 @@ async function naturalSources(browser, url) {
     const {runtime:r} = window.__syncProbe, s = window.__server;
     const mark = s.naturalReads.length;
     const old = s.delay('natural_sources');
-    await r.selectFactory(7);
+    await r.selectScope({project:1,target:{factory:7}});
     await new Promise(requestAnimationFrame);
-    await r.selectUniverse(7);
+    await r.selectScope({project:1,target:{universe:7}});
     await new Promise(requestAnimationFrame);
     old.release();
     await new Promise(requestAnimationFrame);
@@ -905,7 +905,7 @@ async function gameRaces(browser, url) {
     const failed = await recompute;
     const fresh = [r.solve?.status.cost, r.solveError, failed];
     await universe(1, 92);
-    await r.selectUniverse(7);
+    await r.selectScope({project:1,target:{universe:7}});
     // A stale cached universe would prevent the first fresh solve.
     await new Promise(resolve => setTimeout(resolve, 0));
     const automatic = r.solve?.status.cost;
@@ -997,11 +997,11 @@ async function gameRaces(browser, url) {
     await ack.started;
     s.edit(2, !s.rows[2].enabled);
     await r.refresh();
-    await r.selectUniverse(9);
+    await r.selectScope({project:1,target:{universe:9}});
     ack.release();
     await redo;
     return {refused, paired, replaced, latest:r.activeHistory?.undo === s.actions?.undo,
-      focus:r.selectedUniverseId};
+      focus:r.selectedTarget?.universe};
   });
   assert.deepEqual(history, {refused:true, paired:true, replaced:true, latest:true, focus:9});
   await close();
@@ -1042,7 +1042,7 @@ async function workspaceEvents(browser, url) {
 
     await universe(current, 23);
     await universe(previous, 93);
-    await r.selectUniverse(7);
+    await r.selectScope({project:1,target:{universe:7}});
     const cached = r.solve?.status.cost;
     await universe(previous, 94, s.revision + 500);
     await event('solve-error', previous, {universe:7, ...report, message:'old failure'});
@@ -1091,8 +1091,8 @@ async function scalarEdits(browser, url) {
   const result = await page.evaluate(async () => {
     const {runtime:r} = window.__syncProbe, s = window.__server;
     const price = penalty => r.setExternalInputPenalty(71, penalty, {project:1, target:{universe:7}});
-    await r.selectUniverse(7);
-    const before = r.document.projects[0], old = r.selectedUniverse;
+    await r.selectScope({project:1,target:{universe:7}});
+    const before = r.document.projects[0], old = r.selectedScope;
     const wait = s.delay('solve_scope');
     const pending = r.recompute();
     await wait.started;
@@ -1100,15 +1100,15 @@ async function scalarEdits(browser, url) {
     await price(3);
     wait.release();
     await pending;
-    const now = r.document.projects[0], current = r.selectedUniverse;
+    const now = r.document.projects[0], current = r.selectedScope;
     const first = [current.external_inputs[1].penalty, old.external_inputs[1].penalty,
       current.external_inputs[0] === old.external_inputs[0], current.mechanics === old.mechanics,
-      now.factories === before.factories, now.universes[1] === before.universes[1],
+      now.scopes[0] === before.scopes[0], now.scopes[2] === before.scopes[2],
       r.solve?.status.cost, r.isSolvingCurrent];
     // A valid row with an obsolete numerical stamp still requires a full copy.
     s.force('old-scalar');
     await price(5);
-    return {first, last:r.selectedUniverse.external_inputs[1].penalty,
+    return {first, last:r.selectedScope.external_inputs[1].penalty,
       replies:s.stats.slice(start).map(x => x.kind)};
   });
   assert.deepEqual(result, {first:[3,0,true,true,true,true,73,false], last:5,
@@ -1164,7 +1164,7 @@ async function universePlanning(browser, url) {
       await Promise.race([gate.started, task.then(() => { throw Error('missing guarded plan'); })]);
       return () => { gate.release(); return task; };
     };
-    await r.selectUniverse(7);
+    await r.selectScope({project:1,target:{universe:7}});
     await r.recompute();
     const failure = await start(true);
     await failure();
@@ -1183,10 +1183,10 @@ async function universePlanning(browser, url) {
     const newer = r.solve?.status.cost;
 
     const previous = await start(true);
-    await r.selectUniverse(9);
+    await r.selectScope({project:1,target:{universe:9}});
     await r.recompute();
     const other = r.autoPlanning;
-    await r.selectUniverse(7);
+    await r.selectScope({project:1,target:{universe:7}});
     await previous();
     const switched = [other, r.autoPlanning, r.solveError, r.lastError];
 
@@ -1195,7 +1195,7 @@ async function universePlanning(browser, url) {
     const verify = await start(true);
     s.changeStrict(false);
     await verify();
-    const refreshed = [r.selectedUniverse.strict_source, r.solve === null, r.solveError];
+    const refreshed = [r.selectedScope.strict_source, r.solve === null, r.solveError];
     await s.emit('solve-error', {session:s.session, project:1, universe:7, revision:s.revision,
       context_generation:1, message:'重算失败'});
     await r.refresh();
@@ -1237,11 +1237,11 @@ async function universeEdits(browser, url) {
     // First visit. Reordering distinct sources commits a document revision
     // but neither changes the numerical generation nor requests another LP.
     const first = s.delay('solve_scope');
-    await r.selectUniverse(7);
+    await r.selectScope({project:1,target:{universe:7}});
     await first.started;
-    const sources = r.selectedUniverse.external_inputs, start = s.stats.length;
+    const sources = r.selectedScope.external_inputs, start = s.stats.length;
     await move(70);
-    const order = r.selectedUniverse.external_inputs.map((row, i) =>
+    const order = r.selectedScope.external_inputs.map((row, i) =>
       [row.id, row.flow, row.location, row === sources[1-i]]);
     const updates = s.stats.slice(start).map(row => row.kind);
     const waiting = r.isSolvingCurrent;
@@ -1272,7 +1272,7 @@ async function universeEdits(browser, url) {
       const old = r.recompute();
       await solve.started;
       const write = s.delay('dispatch');
-      const receipt = strict(!r.selectedUniverse.strict_source);
+      const receipt = strict(!r.selectedScope.strict_source);
       await write.started;
       solve.release();
       const rejected = await old.then(() => false, () => true);
@@ -1295,7 +1295,7 @@ async function universeEdits(browser, url) {
       {kind:'planet', name:'fulgora', localized_name:'fulgora', categories:[]}]};
   });
   for (const [label, kind] of [['火箭发运','rocket-export'], ['轨道投送','orbital-drop']]) {
-    await page.evaluate(() => window.__syncProbe.runtime.selectUniverse(7));
+    await page.evaluate(() => window.__syncProbe.runtime.selectScope({project:1,target:{universe:7}}));
     const before = await page.evaluate(() => window.__syncProbe.runtime.captureEdit(1));
     const count = await page.evaluate(() => window.__server.transports.length);
     const add = async () => {
@@ -1316,7 +1316,7 @@ async function universeEdits(browser, url) {
       const {runtime:r} = window.__syncProbe, s = window.__server;
       s.edit(0, !s.rows[0].enabled);
       await r.refresh();
-      await r.selectUniverse(9);
+      await r.selectScope({project:1,target:{universe:9}});
       r.selectUniverseLocation({filter:{kind:'space'}});
     });
     await picker.getByLabel('搜索原型').fill('iron-plate');
@@ -1341,9 +1341,9 @@ async function universeEdits(browser, url) {
         mechanic:{kind,fields:[{select:{role:'item',value:{id:'iron-plate',quality:'normal'}}}]},
       }},
     }}}]);
-    assert.deepEqual(await page.evaluate(() => window.__layoutDocument.projects[0].universes.map(u => u.mechanics.length)),
+    assert.deepEqual(await page.evaluate(() => window.__layoutDocument.projects[0].scopes.filter(({id}) => 'universe' in id).map(u => u.mechanics.length)),
       [0,0], 'a stale addition must not leave an empty row in either universe');
-    assert.equal(await page.evaluate(() => window.__syncProbe.runtime.selectedUniverse.mechanics.length), 0);
+    assert.equal(await page.evaluate(() => window.__syncProbe.runtime.selectedScope.mechanics.length), 0);
     assert.deepEqual(await page.evaluate(() => window.__syncProbe.runtime.universeLocations.filter), {kind:'space'});
   }
   await close();
@@ -1391,15 +1391,15 @@ async function sharedQuality(browser, url) {
   // They must not remove valid or repeated positions from the same page.
   const pages = await page.evaluate(async () => {
     const r = window.__syncProbe.runtime, p = r.selectedProject;
-    const local = p.factories[0], located = p.universes[0];
-    const read = async (kind, owner, peer) => {
-      const request = r.previewRequest({project:p.id, target:{[kind]:owner.id}});
+    const [local, located] = p.scopes;
+    const read = async (owner, peer) => {
+      const request = r.previewRequest({project:p.id, target:owner.id});
       const id = owner.mechanics[0].id;
       const rows = [[0,id], [0,peer.mechanics[0].id], [owner.mechanics.length,id], [0,id]];
       const values = await window.__TAURI_INTERNALS__.invoke('mechanic_preview_batch', {request, rows});
       return values.map(row => row?.id ?? null);
     };
-    return [await read('factory',local,located), await read('universe',located,local)];
+    return [await read(local, located), await read(located, local)];
   });
   assert.deepEqual(pages, [[1,null,null,1], [6,null,null,6]]);
   await close();
@@ -1461,7 +1461,7 @@ async function measure({tasks, full, count}) {
   s.force(full ? 'full' : null);
   for (const [i, task] of steps.entries()) {
     const doc = r.document;
-    const old = r.selectedFactory.mechanics;
+    const old = r.selectedScope.mechanics;
     const index = tasks ? s.replay(i).index : old.length - 1;
     const entry = old[index], stable = index === 0 ? 1 : 0;
     const unchanged = task === 'unchanged';
@@ -1478,7 +1478,7 @@ async function measure({tasks, full, count}) {
     if (s.stats.length !== j+1 || kind !== (full ? 'full' : unchanged ? 'current' : 'row')) {
       throw Error('unexpected IPC ' + JSON.stringify(s.stats.slice(j)));
     }
-    const next = r.selectedFactory.mechanics;
+    const next = r.selectedScope.mechanics;
     if (!height || !first.isConnected || old[stable] !== next[stable] || old[index] !== entry ||
         unchanged !== (r.document === doc) || r.revision !== s.revision ||
         r.activeHistory?.undo !== s.actions?.undo || r.activeHistory?.redo !== s.actions?.redo ||
@@ -1639,7 +1639,7 @@ withSite(async (browser, url) => {
   }
   for (const file of list(process.env.SYNC_FIXTURES)) {
     const fixture = JSON.parse(fs.readFileSync(file,'utf8'));
-    const n = fixture.document.projects[0].factories[0].mechanics.length;
+    const n = fixture.document.projects[0].scopes[0].mechanics.length;
     assert.equal(fixture.edits.length, fixture.tasks.length);
     if (process.env.SYNC_SEARCH) {
       const {page, close} = await open(browser, url, n, fixture);

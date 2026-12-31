@@ -19,11 +19,11 @@ test('the registered toggles retain their typed messages and project projections
 });
 
 function table(id, overrides) {
-  return { id, name: String(id), overrides, targets: [], target_expressions: [], mechanics: [], external_inputs: [],
+  return { id, name: String(id.factory ?? id.universe), overrides, targets: [], target_expressions: [], mechanics: [], external_inputs: [],
     strict_source: true, strict_sink: false };
 }
 function fixture(overrides) {
-  const factory = (id, values) => ({...table(id, values), settings: {planet: 'nauvis', surface: null}});
+  const factory = (id, values) => ({...table({factory:id}, values), settings: {planet: 'nauvis', surface: null}});
   return {
     id: 1, name: 'shop', context_id: 'game',
     settings: {
@@ -40,8 +40,7 @@ function fixture(overrides) {
       enumerate_modules: [{ id: 'speed-module', quality: 'normal' }],
       enumerate_beacons: [{ strategy: 'custom', module_config: { modules: [], beacons: [] } }],
     },
-    factories: [factory(2, overrides), factory(3)],
-    universes: [table(4, structuredClone(overrides)), table(5)],
+    scopes: [factory(2, overrides), factory(3), table({universe:4}, structuredClone(overrides)), table({universe:5})],
   };
 }
 const local = [
@@ -115,18 +114,18 @@ test('inherited productivity and local surface-condition policy change productio
     inventoryKey(project,{factory},'old') === inventoryKey(next,{factory},'new'));
   const display = structuredClone(project);
   display.inspection_settings = { 'demo.layout@1': 'null' };
-  display.factories[0].inspection_settings = { 'demo.layout@1': 'false' };
-  display.universes[0].inspection_settings = { 'missing.layout@1': '18446744073709551615' };
+  display.scopes[0].inspection_settings = { 'demo.layout@1': 'false' };
+  display.scopes[2].inspection_settings = { 'missing.layout@1': '18446744073709551615' };
   assert.deepEqual(unchanged(display),[true,true]);
   const defaults = { ...project, settings: { ...project.settings, mining_productivity: 0.8 } };
-  const actual = p => p.factories.map(f => effectiveProject(p,f.overrides));
-  assert.deepEqual(actual(defaults).map(p => p.settings.mining_productivity),[0,0.8]);
+  const actual = p => p.scopes.map(table => effectiveProject(p,table.overrides));
+  assert.deepEqual(actual(defaults).map(p => p.settings.mining_productivity),[0,0.8,0,0.8]);
   assert.deepEqual(unchanged(defaults),[true,true]);
   const edited = fixture([...local,{field:'time_scale',value:'hours'},{field:'alternative_count',value:3},
     {field:'ignore_surface_conditions',value:true}]);
-  assert.deepEqual(actual(edited).map(p => p.planning.ignore_surface_conditions),[true,false]);
+  assert.deepEqual(actual(edited).map(p => p.planning.ignore_surface_conditions),[true,false,true,false]);
   assert.deepEqual(unchanged(edited),[true,true]);
-  edited.factories[0].settings.surface = 'orbit';
+  edited.scopes[0].settings.surface = 'orbit';
   assert.deepEqual(unchanged(edited),[false,true]);
 });
 

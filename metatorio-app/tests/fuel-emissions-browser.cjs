@@ -10,13 +10,13 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5371)}, async (browser, ur
   page.on('pageerror', error => errors.push(String(error)));
   await seed(page, 2);
   await page.addInitScript(() => {
-    const p = window.__layoutDocument.projects[0], f = p.factories[0];
+    const p = window.__layoutDocument.projects[0], f = p.scopes[0];
     const location = {kind: 'planet', name: 'nauvis'}, air = {Pollution: {name: 'pollution'}};
     f.mechanics[1].mechanic = {type: 'item-fuel', item: {id: 'coal', quality: 'normal'}};
-    p.universes = [{id: f.id, name: '燃料复核', strict_source: f.strict_source, strict_sink: f.strict_sink,
+    p.scopes.push({id: {universe: f.id.factory}, name: '燃料复核', strict_source: f.strict_source, strict_sink: f.strict_sink,
       targets: [], external_inputs: [], target_expressions: [], mechanics: f.mechanics.map(row => ({
       ...row, location,
-    }))}];
+    }))});
     const mix = (amount, delta) => ({mechanic: 1, amount, cost: 9,
       fuel_draws: delta ? [{source: 2, watts: 150000 * delta, emission_delta: [['pollution', delta]]}] : []});
     window.__expandRow = async ({mechanic}) => mechanic === 1 ? [[air, 0.2]] : [];
@@ -30,14 +30,14 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5371)}, async (browser, ur
     ipc.invoke = async (command, args = {}) => {
       if (command === 'plugin:event|listen' && args.event === 'solve-result') {
         window.__publish = delta => callbacks.get(args.handler)({payload: {
-          session: 'browser',scope:'factory',result:{project:p.id,factory:f.id,revision:0,status: {status: 'solved',
+          session: 'browser',scope:'factory',result:{project:p.id,...f.id,revision:0,status: {status: 'solved',
             cost: 18, mechanics: [mix(2, delta)], flows: [{flow: air, amount: 0.4 + delta}],
           }},
         }});
         return 901;
       }
       if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{
-        project: p.id, universe: f.id, revision: 0, status: {status: 'solved', cost: 9,
+        project: p.id, universe: f.id.factory, revision: 0, status: {status: 'solved', cost: 9,
           mechanics: [{...mix(1, 0.5), location}], flows: [{flow: {flow: air, location}, amount: 0.7}]},
       }};
       if (command === 'mechanic_preview_batch' && 'universe' in args.request.scope) {
@@ -71,7 +71,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5371)}, async (browser, ur
   await cardRate('+24/min');
   await page.evaluate(async () => {
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-    await runtime.selectUniverse(2);
+    await runtime.selectScope({project:1,target:{universe:2}});
   });
   await cardRate('+42/min');
   assert.deepEqual(errors, []);

@@ -507,7 +507,11 @@ fn duplicate_expression_moves_keep_attachments_and_cannot_redirect_term_edits() 
         },
     ] {
         let mut doc = base();
-        doc.projects[0].factories[0].target_expressions = [1., 2.]
+        doc.projects[0]
+            .factories_mut()
+            .next()
+            .unwrap()
+            .target_expressions = [1., 2.]
             .map(|constant| TargetExpression {
                 id: expression_id,
                 constant,
@@ -584,7 +588,7 @@ fn duplicate_expression_moves_keep_attachments_and_cannot_redirect_term_edits() 
 #[test]
 fn repaired_leaves_keep_drafts_over_reorder_and_reject_stale_writes_on_removal() {
     let mut doc = base();
-    let u = &mut doc.projects[0].universes[0];
+    let u = doc.projects[0].universes_mut().next().unwrap();
     let target = TargetId(10);
     let input = ExternalInputId(10);
     let expression = TargetExpressionId(10);
@@ -720,7 +724,10 @@ fn renaming_and_editing_a_constant_and_a_term_keep_independent_guards() {
     let expr = TargetExpressionId(10);
     let term = TargetTermId(11);
     let mut doc = base();
-    doc.projects[0].factories[0]
+    doc.projects[0]
+        .factories_mut()
+        .next()
+        .unwrap()
         .target_expressions
         .push(TargetExpression {
             id: expr,

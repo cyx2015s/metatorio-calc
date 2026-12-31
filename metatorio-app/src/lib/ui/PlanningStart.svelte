@@ -68,7 +68,7 @@
         {#if ready}<button class="btn" onclick={onAddTarget}>+ 添加其他目标</button>{/if}
       </div>
       <p>{budgetOnly ? "未指定产品产量。若只设置了上限，停产也可能满足预算。" : ready ? "直接输入产量或算式，例如 60/min、2/s 或 45*4。" : factorioEnabled("plan") ? "选择物品或流体，设置产量，再让自动规划挑选配方和机器。" : "选择物品或流体，设置产量，再添加生产机制。"}</p>
-      {#if runtime.selectedUniverse}
+      {#if inputs.scope.target.universe != null}
         <div class="location">
           新增目标地点
           <LocationPicker forNew="entries" label="起步区新增地点" />

@@ -24,14 +24,14 @@ fn cooling(filter: &str, site: &str) -> ProjectDocument {
     // One hot unit enters via a direct negative target (a signed expression
     // for the universe). It must leave as one cold unit, never be consumed.
     let mut p = signed_project(fluid("steam", 500), 1., (fluid("steam", 165), 1.));
-    let f = &mut p.factories[0];
+    let f = p.factories_mut().next().unwrap();
     f.strict_sink = true;
     f.targets.push(FlowTarget {
         id: TargetId(15),
         flow: heat(filter),
         amount: RELEASED,
     });
-    let u = &mut p.universes[0];
+    let u = p.universes_mut().next().unwrap();
     u.strict_sink = true;
     u.targets.push(LocatedTarget {
         id: TargetId(25),
@@ -129,7 +129,7 @@ fn different_fluids_merge_only_once_and_only_at_their_own_site() {
         ("remote", RELEASED + 10_000., false),
     ] {
         let mut p = cooling("", "nauvis");
-        let u = &mut p.universes[0];
+        let u = p.universes_mut().next().unwrap();
         u.targets[1].amount = wanted;
         // 125 -> 25 at 100 J/K supplies another 10 kW at this site.
         for (id, temperature, amount) in [(26, 125, -1.), (27, 25, 1.)] {
@@ -158,12 +158,13 @@ fn both_planners_replay_cooling_without_retaining_idle_heat_extractors() {
                 &[(fluid("steam", 165), 1.), (heat(""), RELEASED)],
             );
             p.settings.solver = LpSolver::Highs;
-            p.factories[0].strict_sink = strict;
-            p.universes[0].strict_sink = strict;
+            let (local, universe) = crate::planner::paired(&mut p);
+            local.strict_sink = strict;
+            universe.strict_sink = strict;
             // Direct extraction consumes a second purchase. Cooling alone
             // achieves the lower bound set by the single cold fluid target.
-            p.factories[0].external_inputs[0].penalty = 7.;
-            p.universes[0].external_inputs[0].penalty = 7.;
+            local.external_inputs[0].penalty = 7.;
+            universe.external_inputs[0].penalty = 7.;
             let mut rt = install(&dump(), p);
             mode.install(&mut rt);
             let f = rt.auto_plan(P, F).unwrap();

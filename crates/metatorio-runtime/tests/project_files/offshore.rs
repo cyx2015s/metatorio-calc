@@ -50,15 +50,15 @@ fn tile_extract_imports_offline_in_both_scopes_and_reopens_as_a_process() {
             let wire: Value = serde_json::from_slice(&fs::read(&new).unwrap()).unwrap();
             assert_eq!(
                 wire["schema_version"],
-                json!({"game":"factorio","requires":["process-keys"]})
+                json!({"game":"factorio","requires":["process-keys","ordered-scopes"]})
             );
-            let p = &wire["projects"][0];
+            let p = &wire["projects"][0]["scopes"];
             check_saved(
-                &p["factories"][0]["mechanics"][0]["mechanic"],
+                &p[0]["factory"]["mechanics"][0]["mechanic"],
                 "deepwater",
                 "rare",
             );
-            let local = &p["universes"][0]["mechanics"][0]["mechanic"];
+            let local = &p[1]["universe"]["mechanics"][0]["mechanic"];
             assert_eq!(local["location"], json!({"kind":"planet","name":"nauvis"}));
             check_saved(&local["mechanic"], "lava", "normal");
             assert_eq!(

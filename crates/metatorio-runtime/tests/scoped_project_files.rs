@@ -11,6 +11,23 @@ fn read_json(file: &std::path::Path) -> Value {
     serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
 }
 
+/// The capability list describes the saved payload. Its order is immaterial.
+fn assert_requires(file: &Value, extra: &[&str]) {
+    let header = &file["schema_version"];
+    assert_eq!(header["game"], "factorio");
+    let mut actual: Vec<_> = header["requires"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap())
+        .collect();
+    let mut expected = extra.to_vec();
+    expected.push("ordered-scopes");
+    actual.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
+}
+
 fn parse(input: &Value) -> AppDocument {
     ProjectImport::parse(&input.to_string())
         .unwrap()
@@ -53,30 +70,27 @@ fn individual_saves_and_collections_always_write_the_current_format() {
         let saved = rt.document_for_save(ProjectId(id)).unwrap();
         assert!(!saved.origin.is_legacy());
         write_document_file(&saved, &file).unwrap();
-        let bytes = fs::read(&file).unwrap();
-        assert_eq!(bytes, serde_json::to_vec_pretty(&saved).unwrap());
+        let written = read_json(&file);
+        assert_requires(&written, if id == 41 { &[] } else { &["scoped-settings"] });
         assert_eq!(
             ProjectImport::read(&file).unwrap().into_document().unwrap(),
             saved
         );
-        if id == 41 {
-            assert!(!std::str::from_utf8(&bytes).unwrap().contains("overrides"));
-        }
     }
     // Removing the last override removes the requirement. No migration
     // mutates the file DTO or the workspace history to manage these bits.
     write_document_file(&document, &file).unwrap();
-    assert_eq!(
-        read_json(&file)["schema_version"]["requires"],
-        json!(["scoped-settings"])
-    );
+    assert_requires(&read_json(&file), &["scoped-settings"]);
     assert_eq!(parse(&read_json(&file)), parse(&mixed()));
     document.projects.truncate(1);
     write_document_file(&document, &file).unwrap();
-    assert_eq!(read_json(&file)["schema_version"]["requires"], json!([]));
+    assert_requires(&read_json(&file), &[]);
     assert_eq!(parse(&read_json(&file)), document);
     let bytes = fs::read(&file).unwrap();
-    document.projects[0].factories[0]
+    document.projects[0]
+        .factories_mut()
+        .next()
+        .unwrap()
         .settings
         .legacy_major_quality = "epic".into();
     assert!(write_document_file(&document, &file).is_err());
@@ -123,14 +137,11 @@ fn explicit_machine_limit_and_local_unlimited_survive_save_and_reopen() {
     let path = dir.path().join("limits.metatorio");
     rt.save_document_file(project, &path).unwrap();
     let file = read_json(&path);
-    assert_eq!(
-        file["schema_version"],
-        json!({"game":"factorio","requires":["scoped-settings"]})
-    );
+    assert_requires(&file, &["scoped-settings"]);
     assert_eq!(file["projects"][0]["planning"]["alternative_count"], 3);
-    for kind in ["factories", "universes"] {
-        assert_eq!(file["projects"][0][kind][1]["overrides"], unrestricted);
-    }
+    let scopes = &file["projects"][0]["scopes"];
+    assert_eq!(scopes[1]["factory"]["overrides"], unrestricted);
+    assert_eq!(scopes[3]["universe"]["overrides"], unrestricted);
     assert_eq!(parse(&file), current(old));
     let mut reopened = Runtime::new();
     reopened.load_document_file(&path).unwrap();
@@ -151,14 +162,14 @@ fn raw_checked_document_keeps_original_ids_and_explicit_empty_or_null_values() {
     let raw = mixed();
     let doc = parse(&raw);
     let p = &doc.projects[1];
-    let local = &p.factories[0].overrides;
-    assert!(local.contains(fields::QualityLimit::KEY));
-    assert!(local.contains(fields::Milestones::KEY));
+    let local = p.factories().next().unwrap();
+    assert!(local.overrides.contains(fields::QualityLimit::KEY));
+    assert!(local.overrides.contains(fields::Milestones::KEY));
     let mut r = Runtime::new();
     r.import_document_value(raw).unwrap();
     let resolved = r
         .state()
-        .resolved_settings(p.id, Some(p.factories[0].id.into()))
+        .resolved_settings(p.id, Some(local.id.into()))
         .unwrap();
     assert!(resolved.settings.quality_limit.is_none());
     assert!(resolved.settings.milestones.is_empty());
@@ -166,8 +177,8 @@ fn raw_checked_document_keeps_original_ids_and_explicit_empty_or_null_values() {
     assert_eq!(p.settings.quality_limit.as_deref(), Some("epic"));
     assert_eq!(p.settings.milestones.len(), 1);
     assert_eq!(p.id.0, 51);
-    assert_eq!(p.factories[0].id.0, 52);
-    assert_eq!(doc.projects[2].universes[0].id.0, 62);
+    assert_eq!(local.id.0, 52);
+    assert_eq!(doc.projects[2].universes().next().unwrap().id.0, 62);
 
     assert_eq!(r.document_for_save(ProjectId(51)).unwrap().projects[0], *p);
     assert!(
@@ -210,8 +221,8 @@ fn every_setting_round_trips_in_an_unordered_sparse_layer() {
         }]}),
     );
     let project = &doc.projects[0];
-    let layer = &project.factories[0].overrides;
-    assert_eq!(layer, &project.universes[0].overrides);
+    let layer = &project.factories().next().unwrap().overrides;
+    assert_eq!(layer, &project.universes().next().unwrap().overrides);
     assert!(SettingKey::ALL.iter().all(|key| layer.contains(*key)));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("all.metatorio");
@@ -326,16 +337,10 @@ fn gross_item_flow_is_required_even_if_a_default_is_temporarily_shadowed() {
         assert_eq!(doc, parse(&wire));
         assert!(runtime.state().import_notices(ProjectId(id)).is_empty());
         if id == 50 {
-            assert_eq!(
-                wire["schema_version"]["requires"],
-                json!(["scoped-settings"])
-            );
+            assert_requires(&wire, &["scoped-settings"]);
         } else {
-            assert_eq!(
-                wire["schema_version"]["requires"],
-                json!(["scoped-settings", "gross-item-flow"])
-            );
-            wire["schema_version"]["requires"] = json!(["scoped-settings"]);
+            assert_requires(&wire, &["scoped-settings", "gross-item-flow"]);
+            wire["schema_version"]["requires"] = json!(["scoped-settings", "ordered-scopes"]);
             reject_both(&wire.to_string());
         }
     }
@@ -366,11 +371,8 @@ fn headerless_item_flow_warning_keeps_both_duplicate_diagnostics_and_zero_term_w
         assert!(notices.iter().any(|d| d.code == code), "{notices:?}");
     }
     let saved = rt.document_for_save(ProjectId(1)).unwrap();
-    assert_eq!(
-        json!(saved)["schema_version"]["requires"],
-        json!(["inactive-zero-terms", "gross-item-flow"])
-    );
-    let f = &saved.projects[0].factories[0];
+    assert_requires(&json!(saved), &["inactive-zero-terms", "gross-item-flow"]);
+    let f = saved.projects[0].factories().next().unwrap();
     assert_eq!(f.external_inputs[0].penalty, 2.);
     assert_eq!(f.target_expressions[0].terms[0].coefficient, 3.);
 }
@@ -432,20 +434,18 @@ fn checked_overrides_preserve_defaults_numbers_and_uninstalled_inspectors() {
         }]});
         let doc = parse(&input);
         assert_eq!(serde_json::from_value::<AppDocument>(input).unwrap(), doc);
-        let saved = Runtime::from_document(doc.clone())
-            .unwrap()
-            .document_for_save(ProjectId(1))
-            .unwrap();
+        let rt = Runtime::from_document(doc.clone()).unwrap();
+        let saved = rt.document_for_save(ProjectId(1)).unwrap();
         assert_eq!(saved, current(doc));
         assert_eq!(parse(&json!(saved)), saved);
-        let p = &saved.projects[0];
-        let (layer, inspections) = if let Some(f) = p.factories.first() {
-            (&f.overrides, &f.inspection_settings)
-        } else {
-            let u = &p.universes[0];
-            (&u.overrides, &u.inspection_settings)
-        };
-        assert_eq!(inspections.raw("demo.settings@2"), Some(opaque));
+        let editor = rt.state().read_snapshot().editor_document();
+        let p = &editor.projects[0];
+        let table = &p.scopes[0];
+        let layer = &table.overrides;
+        assert_eq!(
+            table.inspection_settings.raw("demo.settings@2"),
+            Some(opaque)
+        );
         assert_eq!(layer.value::<fields::QualityLimit>(), Some(&None));
         let costs = layer.value::<fields::OrbitalTransportCosts>().unwrap();
         assert_eq!(costs.rocket_export_per_kg, 0.);
@@ -473,8 +473,18 @@ fn positional_documents_keep_the_old_indices_and_check_reordered_tags() {
         .unwrap()
         .into_document()
         .unwrap();
-    assert_eq!(doc.projects[0].factories[0].mechanics[0].id.0, 3);
-    assert_eq!(doc.projects[0].universes[0].mechanics[0].id.0, 5);
+    assert_eq!(
+        doc.projects[0].factories().next().unwrap().mechanics[0]
+            .id
+            .0,
+        3
+    );
+    assert_eq!(
+        doc.projects[0].universes().next().unwrap().mechanics[0]
+            .id
+            .0,
+        5
+    );
     for (a, b) in [
         (
             r#""rocket_export_per_kg":2"#,
@@ -498,33 +508,31 @@ fn old_factory_quality_differences_migrate_once_and_never_shadow_a_local_setting
         ]}]})
     };
     let same = parse(&legacy("rare", "rare"));
-    assert_eq!(json!(same)["schema_version"]["requires"], json!([]));
+    assert_requires(&json!(same), &[]);
     let choices = parse(&legacy("rare", "epic"));
-    assert_eq!(
-        json!(choices)["schema_version"]["requires"],
-        json!(["scoped-settings"])
-    );
+    assert_requires(&json!(choices), &["scoped-settings"]);
     let p = &choices.projects[0];
     assert_eq!(p.settings.major_quality, "rare");
-    assert!(p.factories[0].overrides.is_empty() && p.factories[2].overrides.is_empty());
-    assert_eq!(
-        Runtime::from_document(choices.clone())
-            .unwrap()
-            .state()
-            .resolved_settings(p.id, Some(p.factories[1].id.into()))
-            .unwrap()
-            .settings
-            .major_quality,
-        "epic"
-    );
     assert!(
-        p.factories
-            .iter()
+        p.factories()
+            .map(|f| f.overrides.is_empty())
+            .eq([true, false, true])
+    );
+    let rt = Runtime::from_document(choices.clone()).unwrap();
+    let values = rt
+        .state()
+        .read_project(p.id)
+        .unwrap()
+        .scopes()
+        .map(|(_, scope)| scope.setting::<fields::MajorQuality>().unwrap().as_str());
+    assert!(values.eq(["rare", "epic", "rare"]));
+    assert!(
+        p.factories()
             .all(|f| f.settings.legacy_major_quality.is_empty())
     );
     let mut encoded = serde_json::to_value(&choices).unwrap();
     assert_eq!(parse(&encoded), current(choices));
-    encoded["projects"][0]["factories"][1]["settings"]["major_quality"] = json!("rare");
+    encoded["projects"][0]["scopes"][1]["factory"]["settings"]["major_quality"] = json!("rare");
     assert!(ProjectImport::parse(&encoded.to_string()).is_err());
     let mut explicit = legacy("rare", "epic");
     explicit["projects"][0]["settings"] = json!({"major_quality":"legendary"});
@@ -555,72 +563,64 @@ fn old_factory_quality_differences_migrate_once_and_never_shadow_a_local_setting
 
 #[test]
 fn launch_choice_migrates_in_the_file_reader_and_survives_world_export() {
-    let new = json!({"game":"factorio","requires":["launch-selection"]});
-    let row = |old: bool| json!({"type":"item-launch","weight_mode":old,"item":{"id":"satellite","quality":"normal"}});
-    let input = json!({"schema_version":2,"projects":[{"id":1,
-            "factories":[{"id":2,"mechanics":[{"id":11,"enabled":false,"mechanic":row(true)}]}],
-            "universes":[{"id":3,"mechanics":[{"id":12,"enabled":false,"mechanic":{
-                "type":"local","location":{"kind":"planet","name":"nauvis"},"mechanic":row(false)
-            }}]}]
-    }]});
-    let factory = "/projects/0/factories/0/mechanics/0/mechanic";
-    let universe = "/projects/0/universes/0/mechanics/0/mechanic/mechanic";
-    let assert_rejected = |value: &Value| {
-        assert!(
-            ProjectImport::parse(&value.to_string()).is_err(),
-            "file parser accepted {value}"
-        );
-        assert!(
-            Runtime::new().import_document_value(value.clone()).is_err(),
-            "value parser accepted {value}"
-        );
-    };
-    for (keep, delete, choice) in [
-        (factory, "universes", "weight"),
-        (universe, "factories", "slots"),
+    for (kind, collection, suffix, choice) in [
+        ("factory", "factories", "", "weight"),
+        ("universe", "universes", "/mechanic", "slots"),
     ] {
-        let mut old = input.clone();
-        old["projects"][0][delete] = json!([]);
-        let loaded = parse(&old);
-        let rt = Runtime::from_document(loaded).unwrap();
+        let mut row = json!({"type":"item-launch","weight_mode":choice == "weight",
+            "item":{"id":"satellite","quality":"normal"}});
+        if kind == "universe" {
+            row =
+                json!({"type":"local","location":{"kind":"planet","name":"nauvis"},"mechanic":row});
+        }
+        let mut old = json!({"schema_version":2,"projects":[{"id":1,collection:[{
+            "id":2,"mechanics":[{"id":11,"enabled":false,"mechanic":row}]
+        }]}]});
+        let legacy_path = format!("/projects/0/{collection}/0/mechanics/0/mechanic{suffix}");
+        let current_path = format!("/projects/0/scopes/0/{kind}/mechanics/0/mechanic{suffix}");
+        let rt = Runtime::from_document(parse(&old)).unwrap();
         let saved = rt.document_for_save(ProjectId(1)).unwrap();
-        let mut current = json!(saved);
-        assert!(!saved.origin.is_legacy());
-        let l = current.pointer(keep).unwrap();
-        assert_eq!(l["launch"], choice);
-        assert!(l.get("weight_mode").is_none());
-        assert_eq!(parse(&current), saved);
-        assert_eq!(current["schema_version"], new);
-        let mut missing = current.clone();
-        missing["schema_version"]["requires"] = json!([]);
-        assert_rejected(&missing);
         let mut by_value = Runtime::new();
         by_value.import_document_value(old.clone()).unwrap();
-        let old_path = old.pointer_mut(keep).unwrap();
-        old_path["launch"] = json!("weight");
-        assert_rejected(&old);
-        let mut bad = current.clone();
-        bad["schema_version"] = json!(2);
-        assert_rejected(&bad);
+        assert_eq!(by_value.document_for_save(ProjectId(1)).unwrap(), saved);
+        let mut current = json!(saved);
+        assert!(!saved.origin.is_legacy());
+        assert_requires(&current, &["launch-selection"]);
+        let launch = current.pointer(&current_path).unwrap();
+        assert_eq!(launch["launch"], choice);
+        assert!(launch.get("weight_mode").is_none());
+        assert_eq!(parse(&current), saved);
+
+        let mut missing = current.clone();
+        missing["schema_version"]["requires"] = json!(["ordered-scopes"]);
+        reject_both(&missing.to_string());
         for val in [
             json!(true),
             json!(null),
             json!({"silo":2}),
             json!({"silo":"small","extra":true}),
         ] {
-            bad = current.clone();
-            bad.pointer_mut(keep).unwrap()["launch"] = val;
-            assert_rejected(&bad);
+            let mut bad = current.clone();
+            bad.pointer_mut(&current_path).unwrap()["launch"] = val;
+            reject_both(&bad.to_string());
         }
-        current.pointer_mut(keep).unwrap()["launch"] = json!({"silo":"small"});
-        assert_eq!(json!(parse(&current)), current);
-        current["schema_version"] = json!(2);
-        assert_rejected(&current);
-        let mut bad = input.clone();
-        bad.pointer_mut(keep).unwrap()["weight_mode"] = json!("weight");
-        assert_rejected(&bad);
-        let mut bad = input.clone();
-        bad["schema_version"] = json!(new);
-        assert_rejected(&bad);
+        let mut bad = old.clone();
+        bad["schema_version"] = json!({"game":"factorio","requires":["launch-selection"]});
+        reject_both(&bad.to_string());
+        old.pointer_mut(&legacy_path).unwrap()["weight_mode"] = json!("weight");
+        reject_both(&old.to_string());
+
+        // Keep a valid v2 envelope so a mismatched launch field, not the
+        // new scope layout, is what the released reader must reject.
+        old.pointer_mut(&legacy_path).unwrap()["weight_mode"] = json!(choice == "weight");
+        old.pointer_mut(&legacy_path).unwrap()["launch"] = json!(choice);
+        reject_both(&old.to_string());
+        for selection in [json!(choice), json!({"silo":"small"})] {
+            current.pointer_mut(&current_path).unwrap()["launch"] = selection;
+            assert_eq!(json!(parse(&current)), current);
+            *old.pointer_mut(&legacy_path).unwrap() =
+                current.pointer(&current_path).unwrap().clone();
+            reject_both(&old.to_string());
+        }
     }
 }

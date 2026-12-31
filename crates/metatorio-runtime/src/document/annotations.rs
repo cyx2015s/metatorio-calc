@@ -1,5 +1,6 @@
 //! A project file can describe links into either kind of factory. In
 //! memory, annotations and links exist only on the corresponding entities.
+use super::StoredScope;
 use crate::{MechanicId, ProjectDocument, RuntimeError, analysis::AnalysisScope};
 use std::collections::{HashMap, HashSet};
 
@@ -60,6 +61,7 @@ impl RowBindings {
         }
         let mut keys = HashSet::new();
         let mut counts = HashMap::new();
+        let mut referenced = HashMap::new();
         for (i, annotation) in project.row_annotations.iter().enumerate() {
             let at = |reason: &dyn std::fmt::Display| {
                 RuntimeError::InvalidValue(format!(
@@ -74,18 +76,23 @@ impl RowBindings {
             crate::solve::strict_input::<serde_json::Value>(&annotation.json)
                 .map_err(|e| at(&e))?;
             for row in std::iter::once(&annotation.owner).chain(annotation.links.iter().flatten()) {
+                referenced.insert(row.target, false);
                 counts.entry((row.target, row.mechanic)).or_insert(0u32);
             }
         }
         let mut bindings = Self::default();
-        let mut scopes = HashSet::new();
-        let mut scan = |target, index: usize, rows: &mut dyn Iterator<Item = MechanicId>| {
-            if !scopes.insert(target) && counts.keys().any(|&(s, _)| s == target) {
+        for (index, scope) in project.scopes.iter().enumerate() {
+            let target = scope.id();
+            let Some(seen) = referenced.get_mut(&target) else {
+                continue;
+            };
+            if *seen {
                 return Err(RuntimeError::InvalidValue(format!(
                     "行标记引用了重复的工厂 {target:?}"
                 )));
             }
-            for (j, mechanic) in rows.enumerate() {
+            *seen = true;
+            let mut bind = |j, mechanic| {
                 if let Some(n) = counts.get_mut(&(target, mechanic)) {
                     bindings.0.insert(
                         AnnotationRow {
@@ -97,22 +104,19 @@ impl RowBindings {
                     );
                     *n += 1;
                 }
+            };
+            match scope {
+                StoredScope::Factory(f) => {
+                    for (i, row) in f.mechanics.iter().enumerate() {
+                        bind(i, row.id);
+                    }
+                }
+                StoredScope::Universe(u) => {
+                    for (i, row) in u.mechanics.iter().enumerate() {
+                        bind(i, row.id);
+                    }
+                }
             }
-            Ok(())
-        };
-        for (i, scope) in project.factories.iter().enumerate() {
-            scan(
-                scope.id.into(),
-                i,
-                &mut scope.mechanics.iter().map(|m| m.id),
-            )?;
-        }
-        for (i, scope) in project.universes.iter().enumerate() {
-            scan(
-                scope.id.into(),
-                i,
-                &mut scope.mechanics.iter().map(|m| m.id),
-            )?;
         }
         for (i, annotation) in project.row_annotations.iter().enumerate() {
             for row in std::iter::once(&annotation.owner).chain(annotation.links.iter().flatten()) {
@@ -132,18 +136,13 @@ impl RowBindings {
         for note in &mut project.row_annotations {
             for row in std::iter::once(&mut note.owner).chain(note.links.iter_mut().flatten()) {
                 let (scope, index) = self.0[row];
-                let (target, mechanic) = match row.target {
-                    AnalysisScope::Factory(_) => {
-                        let f = &project.factories[scope];
-                        (f.id.into(), f.mechanics[index].id)
-                    }
-                    AnalysisScope::Universe(_) => {
-                        let u = &project.universes[scope];
-                        (u.id.into(), u.mechanics[index].id)
-                    }
+                let scope = &project.scopes[scope];
+                let mechanic = match scope {
+                    StoredScope::Factory(f) => f.mechanics[index].id,
+                    StoredScope::Universe(u) => u.mechanics[index].id,
                 };
                 *row = AnnotationRow {
-                    target,
+                    target: scope.id(),
                     mechanic,
                     occurrence: 0,
                 };

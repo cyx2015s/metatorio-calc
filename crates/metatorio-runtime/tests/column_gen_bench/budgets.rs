@@ -50,7 +50,7 @@ pub(super) fn with_side_recipe(
     let mut doc = make_nauvis_project("gear", "normal", "normal", 1., vec![]);
     let project = &mut doc.projects[0];
     project.planning.enumerate_modules = vec![id("slow")];
-    let f = &mut project.factories[0];
+    let f = project.factories_mut().next().unwrap();
     f.external_inputs = vec![ExternalInput {
         id: ExternalInputId(1),
         flow: DualVar::Item(id("ore")),
@@ -197,13 +197,18 @@ fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
     // Even with the slow fill the ore cap cannot be met. There is one
     // paid excess column, but still just three physical candidates.
     // 1 main + 1 side + 1 ore + (1 - 0.5) * 2 penalty = 4.
-    let ore = &mut doc.projects[0].factories[0].budgets[1];
+    let ore = &mut doc.projects[0].factories_mut().next().unwrap().budgets[1];
     ore.max = Some(0.5);
     ore.penalty = Some(2.);
     // An enabled editor draft survives publication but has no process column.
     let draft = MechanicEntry::new(MechanicId(75), MechanicKind::Recipe).unwrap();
     doc.projects[0].planning.preserve_existing_mechanics = true;
-    doc.projects[0].factories[0].mechanics.push(draft.clone());
+    doc.projects[0]
+        .factories_mut()
+        .next()
+        .unwrap()
+        .mechanics
+        .push(draft.clone());
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let mut rt = runtime(&doc);
         mode.install(&mut rt);
@@ -245,7 +250,7 @@ fn two_sided_soft_requirement_prices_delayed_work_in_physical_units() {
         for weight in [1.0_f64, -1., 1e-13, -1e-13] {
             for (price, amount, expected) in [(1.5, 0., 2.5), (2.5, 0.5, 3.25)] {
                 let (store, mut doc) = side_project(weight, Some(0.5));
-                let budget = &mut doc.projects[0].factories[0].budgets[0];
+                let budget = &mut doc.projects[0].factories_mut().next().unwrap().budgets[0];
                 budget.min = Some(weight);
                 budget.max = Some(weight);
                 budget.penalty = Some(price / weight.abs());
@@ -293,7 +298,7 @@ fn impossible_budget_leaves_no_partial_plan_or_history() {
             assert_infeasible_plan(&mut rt, ProjectId(1), FactoryId(2));
 
             // A side machine with a slow module needs exactly one ore/s.
-            let original = &before.projects[0].factories[0].budgets;
+            let original = &before.projects[0].factories().next().unwrap().budgets;
             let mut budgets = original.clone();
             budgets[1].max = Some(1.);
             rt.dispatch(AppMessage::edit(
@@ -330,7 +335,7 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
         let mut before = initial.state().read_snapshot().export_document();
         let project = &mut before.projects[0];
         assert!(!project.planning.preserve_existing_mechanics);
-        let entries = &mut project.factories[0].mechanics;
+        let entries = &mut project.factories_mut().next().unwrap().mechanics;
         entries.reverse();
         let planned = entries.clone();
         entries
@@ -373,9 +378,8 @@ fn low_level_universe_pricing_cannot_drop_independent_rows() {
     // of work cost two, unless there is nowhere to put the gears.
     let solve = |min, max, strict_sink| {
         let mut doc = doc.clone();
-        doc.projects[0]
-            .universes
-            .push(metatorio_runtime::UniverseDocument {
+        doc.projects[0].scopes.push(
+            metatorio_runtime::UniverseDocument {
                 id,
                 strict_sink,
                 budgets: vec![Budget {
@@ -385,7 +389,9 @@ fn low_level_universe_pricing_cannot_drop_independent_rows() {
                     penalty: None,
                 }],
                 ..Default::default()
-            });
+            }
+            .into(),
+        );
         let mut runtime = Runtime::from_document(doc).unwrap();
         runtime
             .install_context("bench".into(), store.clone())
@@ -417,7 +423,7 @@ fn processing_units_with_a_binding_linear_budget() {
         let store = load_real_store();
         let solve = |cap: f64, mode: PlanMode| {
             let mut doc = make_nauvis_project("processing-unit", "rare", "rare", 1., vec![]);
-            doc.projects[0].factories[0].budgets = vec![Budget {
+            doc.projects[0].factories_mut().next().unwrap().budgets = vec![Budget {
                 metric: Indicator::Linear(Box::new(LinearIndicator {
                     version: 1,
                     id: "test:operating".into(),
@@ -487,8 +493,9 @@ fn epic_circuit() -> AppDocument {
     p.planning.alternative_count = Some(3);
     p.planning.enumerate_modules.rotate_right(1);
     p.settings.all_accessible = false;
-    p.factories[0].strict_source = false;
-    p.factories[0].external_inputs.clear();
+    let local = p.factories_mut().next().unwrap();
+    local.strict_source = false;
+    local.external_inputs.clear();
     base
 }
 
@@ -535,7 +542,7 @@ fn an_epic_circuit_keeps_its_unit_cost_across_disparate_bounds() {
         let mut reference = None;
         for (amount, shared) in [(1., false), (1e-9, false), (1e-9, true), (1e-12, true)] {
             let mut doc = base.clone();
-            let f = &mut doc.projects[0].factories[0];
+            let f = doc.projects[0].factories_mut().next().unwrap();
             f.targets[0].amount = amount;
             let product = f.targets[0].flow.clone();
             if shared {

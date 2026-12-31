@@ -41,7 +41,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5201) }, async (browser, 
       try { await waitFor(async()=>JSON.stringify(await rowIds())===JSON.stringify(ids)); }
       catch { throw Error(JSON.stringify({expected:ids,actual:await rowIds(),errors,selection:await page.evaluate(async()=>{
         const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
-        return {factory:runtime.selectedFactoryId,factories:runtime.document.projects[0].factories.map(f=>({id:f.id,count:f.mechanics.length}))};
+        return {factory:runtime.selectedTarget?.factory,scopes:runtime.document.projects[0].scopes.map(f=>({id:f.id,count:f.mechanics.length}))};
       })})); }
     };
     async function choose(side,name){
@@ -88,7 +88,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5201) }, async (browser, 
     await page.evaluate(async()=>{
       const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
       window.__changed96=true;
-      window.__layoutDocument.projects[0].factories[0].mechanics.find(e=>e.id===96).mechanic.item.quality='rare';
+      window.__layoutDocument.projects[0].scopes[0].mechanics.find(e=>e.id===96).mechanic.item.quality='rare';
       await runtime.refresh();
     });
     await expectIds([]);
@@ -97,7 +97,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5201) }, async (browser, 
     await page.evaluate(async()=>{
       const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
       window.__filterOrbit=true;
-      window.__layoutDocument.projects[0].factories[0].settings.surface='space-platform';
+      window.__layoutDocument.projects[0].scopes[0].settings.surface='space-platform';
       await runtime.refresh();
     });
     await expectIds([2,4]);
@@ -112,7 +112,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5201) }, async (browser, 
     await choose('产出','铁板');
     await page.evaluate(async()=>{
       const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
-      window.__layoutDocument.projects[0].factories[0].mechanics.find(e=>e.id===2).enabled=false;
+      window.__layoutDocument.projects[0].scopes[0].mechanics.find(e=>e.id===2).enabled=false;
       await runtime.refresh();
     });
     await expectIds([1,2,4]);
@@ -120,19 +120,19 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5201) }, async (browser, 
     assert.ok(await panel.evaluate(node=>node.getBoundingClientRect().right<=window.innerWidth),'filter fields wrap within a narrow viewport');
     await page.evaluate(async()=>{
       const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
-      const factory=JSON.parse(JSON.stringify(runtime.document.projects[0].factories[0]));
-      factory.id=99; factory.name='另一个工厂'; factory.mechanics=factory.mechanics.slice(0,2);
+      const factory=JSON.parse(JSON.stringify(runtime.document.projects[0].scopes[0]));
+      factory.id={factory:99}; factory.name='另一个工厂'; factory.mechanics=factory.mechanics.slice(0,2);
       // Switching to an uncached factory recomputes and refreshes the document;
       // keep the mock backend snapshot consistent with the new factory too.
-      window.__layoutDocument.projects[0].factories.push(structuredClone(factory));
+      window.__layoutDocument.projects[0].scopes.push(structuredClone(factory));
       await runtime.refresh();
-      await runtime.selectFactory(99);
+      await runtime.selectScope({project:1,target:{factory:99}});
     });
     await expectIds([1,2]);
     assert.equal(await panel.getByRole('button',{name:'选择产出对象'}).textContent(),'不限 · 选择对象','new factory starts without inherited criteria');
     await page.evaluate(async()=>{
       const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
-      await runtime.selectFactory(2);
+      await runtime.selectScope({project:1,target:{factory:2}});
     });
     await expectIds(Array.from({length:96},(_,i)=>i+1));
     assert.deepEqual(errors,[]);
@@ -147,7 +147,7 @@ async function checkCardDiagnostics(browser, url) {
   page.on('pageerror', error => errors.push(String(error)));
   await seed(page, 4);
   await page.addInitScript(() => {
-    const row = window.__layoutDocument.projects[0].factories[0].mechanics[0];
+    const row = window.__layoutDocument.projects[0].scopes[0].mechanics[0];
     row.enabled = false; // No solve failure to explain this invalid saved configuration.
     const game = window.cards = {revision: 0, row};
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
