@@ -54,7 +54,11 @@ impl<K: Eq + Hash + Clone, F> Program<K, F> {
     /// Each declared output receives one rule. Other names are traversed
     /// for distances and forcing, but never automatically produced. The
     /// caller must supply a finite closure of referenced names.
-    pub fn compile(declared: Vec<K>, extra: &[K], rule: impl Fn(&K) -> Requirement<K, F>) -> Self {
+    pub fn compile(
+        declared: Vec<K>,
+        extra: &[K],
+        mut rule: impl FnMut(&K) -> Requirement<K, F>,
+    ) -> Self {
         let mut names: Nodes<_> = declared.into_iter().collect();
         let outputs = names.len();
         // Orphaned references can carry a milestone path or a forced

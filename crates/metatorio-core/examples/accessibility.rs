@@ -22,21 +22,23 @@ fn main() {
     let report = |case: &str, options: &AccessibilityOptions, start: Instant| {
         let result = graph.compute(options);
         let elapsed = start.elapsed();
-        let visible = result.accessible();
         println!(
             "{}",
             serde_json::json!({
-                "case":case, "us":elapsed.as_micros(), "count":visible.len(),
-                "order":trace.then(|| visible.iter().collect::<Vec<_>>())
+                "case":case, "us":elapsed.as_micros(), "count":result.entities().len(),
+                "order":trace.then(|| result.addresses().collect::<Vec<_>>())
             })
         );
     };
     report("cold", &options, start);
     report("repeat", &options, Instant::now());
     for (case, blocked) in [
-        ("pack", Accessible::Item("automation-science-pack".into())),
-        ("tech", Accessible::Tech("production-science-pack".into())),
-        ("origin", Accessible::Planet("nauvis".into())),
+        ("pack", Accessible::item("automation-science-pack".into())),
+        (
+            "tech",
+            Accessible::technology("production-science-pack".into()),
+        ),
+        ("origin", Accessible::planet("nauvis".into())),
     ] {
         options.forced_inaccessible.clear();
         options.forced_inaccessible.insert(blocked);
@@ -52,7 +54,7 @@ fn main() {
     names.sort_unstable();
     let packs: Vec<_> = names
         .into_iter()
-        .map(|name| Accessible::Item(name.to_owned()))
+        .map(|name| Accessible::item(name.to_owned()))
         .collect();
     let start = Instant::now();
     let order = graph.milestone_order(&packs);

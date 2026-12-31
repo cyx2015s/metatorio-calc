@@ -6,7 +6,8 @@ use super::{ExpandedVarId, RuntimeError, check_solve_cancelled};
 use crate::document::UniverseMechanicEntry;
 use crate::flow::FlowKey as Key;
 use crate::id::MechanicId;
-use metatorio_core::{DualVar, LocalActivity, LocatedMechanic};
+use metatorio_core::dual_var::role as port;
+use metatorio_core::{LocalActivity, LocatedMechanic};
 use metatorio_production::{BalanceModel, ProductionSolution};
 use metatorio_solver::{AIndexMap, Sparse as Flow};
 
@@ -22,7 +23,7 @@ pub(crate) struct ConversionSupport<K> {
 impl<K: Key> ConversionSupport<K> {
     pub(crate) fn collect<'a>(
         problem: &'a BalanceModel<K, ExpandedVarId>,
-        routing: &'a super::routing::Routing<K>,
+        vents: &'a [(ExpandedVarId, K, f64)],
     ) -> Result<Self, RuntimeError> {
         // Both native builders append conversions as a contiguous suffix.
         // Read it *before* CG defers/prunes any real candidates. A pure item
@@ -48,8 +49,8 @@ impl<K: Key> ConversionSupport<K> {
         };
         // A metered surplus is subtracted before crossing the public
         // bridge. Its real discharge coordinate lives only on the receipt.
-        for (id, key, _) in &routing.vent {
-            if matches!(key.flow(), DualVar::ItemFuel { .. }) {
+        for (id, key, _) in vents {
+            if key.flow().is::<port::ItemFuel>() {
                 record(id, key);
             }
         }
@@ -61,42 +62,37 @@ impl<K: Key> ConversionSupport<K> {
                 break;
             }
             for (key, amount) in &spec.coefficients {
-                match key.flow() {
+                let needs_witness = if key.flow().is::<port::Fluid>() {
                     // A loose sink may dispose of the cooled fluid after
                     // recovering its heat. An otherwise idle consumer can
                     // be the only declaration of that outlet. In relaxed
                     // supply mode a missing input can itself be borrowed.
-                    DualVar::Fluid { .. }
-                        if (*amount > 0.
-                            && !problem.strict_sink
-                            && spec.coefficients.iter().any(|(k, q)| {
-                                *q > 0. && matches!(k.flow(), DualVar::FluidHeat { .. })
-                            }))
-                            || (*amount < 0. && !problem.strict_source) =>
-                    {
-                        record(id, key)
-                    }
+                    (*amount > 0.
+                        && !problem.strict_sink
+                        && spec
+                            .coefficients
+                            .iter()
+                            .any(|(k, q)| *q > 0. && k.flow().is::<port::FluidHeat>()))
+                        || (*amount < 0. && !problem.strict_source)
+                } else {
                     // Without a target on the supply, an ordinary fuel can
                     // already discard at its origin. With one, an unspent
                     // demand key may be the only outlet for a forced excess.
-                    DualVar::ItemFuel {
-                        has_burnt_result: false,
-                        ..
-                    } if *amount > 0.
+                    *amount > 0.
                         && !problem.strict_sink
+                        && key
+                            .flow()
+                            .get::<port::ItemFuel>()
+                            .is_some_and(|fuel| !fuel.has_burnt_result)
                         && spec.coefficients.keys().any(|s| {
-                            matches!(
-                                s.flow(),
-                                DualVar::ItemFuelSupply {
-                                    has_burnt_result: false,
-                                    ..
-                                }
-                            ) && owned(s)
-                        }) =>
-                    {
-                        record(id, key)
-                    }
-                    _ => {}
+                            s.flow()
+                                .get::<port::ItemFuelSupply>()
+                                .is_some_and(|fuel| !fuel.has_burnt_result)
+                                && owned(s)
+                        })
+                };
+                if needs_witness {
+                    record(id, key);
                 }
             }
         }
@@ -317,11 +313,11 @@ pub(crate) fn factory<'a>(
         witnesses,
         expected.verify_support || !budgets.is_empty(),
         |entries| {
-            let (probe, routing) =
+            let (probe, mut routing) =
                 plan.candidates(entries, &crate::auto_plan::Enumeration::Physical, true)?;
             let result = super::planning::solve_support(
                 probe,
-                &routing,
+                &mut routing,
                 budgets,
                 |id| local_candidate(entries, id).map(crate::analysis::PlanEntry::candidate),
                 |_| {},
@@ -381,6 +377,7 @@ pub(crate) fn universe<'a>(
 mod tests {
     use super::*;
     use crate::solve::ExpandedVarId;
+    use metatorio_core::DualVar;
 
     #[test]
     fn used_candidates_uses_the_vertex_support() {
@@ -405,7 +402,10 @@ mod tests {
         .collect();
         let conversions = ConversionSupport::<DualVar> {
             edges: vec![(ExpandedVarId::Conversion(0), 0); 2],
-            grades: vec![(DualVar::Electricity, ExpandedVarId::Mechanic(MechanicId(4)))],
+            grades: vec![(
+                DualVar::electricity(),
+                ExpandedVarId::Mechanic(MechanicId(4)),
+            )],
         };
         let (filtered, witnesses) = conversions
             .select(&prim, |id| local_candidate(&candidates, id).copied())
@@ -445,7 +445,7 @@ mod tests {
     #[test]
     fn no_dynamic_conversion_or_budget_needs_no_second_solve() {
         let mut flows = AIndexMap::default();
-        let plate = DualVar::Item(metatorio_core::IdWithQuality::new("plate", "normal"));
+        let plate = DualVar::item(metatorio_core::IdWithQuality::new("plate", "normal"));
         for id in 0..1024 {
             flows.insert(
                 ExpandedVarId::Mechanic(MechanicId(id)),
@@ -453,7 +453,7 @@ mod tests {
             );
         }
         let problem = BalanceModel::new_simple(Flow::default(), flows);
-        let conversions = ConversionSupport::collect(&problem, &Default::default()).unwrap();
+        let conversions = ConversionSupport::collect(&problem, &[]).unwrap();
         assert!(conversions.is_empty());
         let mut used = vec![ExpandedVarId::Mechanic(MechanicId(1))];
         let prim = Flow::default();

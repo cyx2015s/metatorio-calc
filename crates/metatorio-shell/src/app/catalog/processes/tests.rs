@@ -30,10 +30,10 @@ fn modes(name: &str) -> Vec<Declaration> {
             ports,
         },
     };
-    let item = |name: &str| DualVar::Item(name.into());
+    let item = |name: &str| DualVar::item(name.into());
     if name == "survey" {
         // This reading shares its local ID with a stock item and a pollutant.
-        let reading = DualVar::Resource(ResourceId::new("海岸/测量", 2, "mist").unwrap());
+        let reading = DualVar::resource(ResourceId::new("海岸/测量", 2, "mist").unwrap());
         return vec![
             point(
                 "E",
@@ -51,14 +51,9 @@ fn modes(name: &str) -> Vec<Declaration> {
     }
     // A shares the brine tile with B and C. It handles only fish and a returned bait.
     let lake = Some("lake");
-    let bait = DualVar::Item(IdWithQuality::new("bait", "rare"));
-    let fluid = |name: &str| DualVar::Fluid {
-        name: name.into(),
-        temperature: [15.into(); 2],
-    };
-    let mist = DualVar::Pollution {
-        name: "mist".into(),
-    };
+    let bait = DualVar::item(IdWithQuality::new("bait", "rare"));
+    let fluid = |name: &str| DualVar::fluid(name.into(), [15.into(); 2]);
+    let mist = DualVar::pollution("mist".into());
     let fishing = vec![(item("catch"), 1.), (bait.clone(), -1.), (bait, 1.)];
     let cooling = vec![(item("brine"), 1.), (fluid("coolant"), -1.)];
     vec![
@@ -238,7 +233,7 @@ async fn suggestions_search_typed_fields_even_with_identical_titles() -> Result<
     let survey = suggest_page(
         &state,
         pin.clone(),
-        DualVar::Resource(reading),
+        DualVar::resource(reading),
         None,
         "测量".into(),
         0,
@@ -252,7 +247,7 @@ async fn suggestions_search_typed_fields_even_with_identical_titles() -> Result<
             .collect::<Vec<_>>(),
         ["producer", "consumer"]
     );
-    let flow = DualVar::Item("catch".into());
+    let flow = DualVar::item("catch".into());
     let offers = |provider, text: &str| {
         suggest_page(&state, pin.clone(), flow.clone(), provider, text.into(), 0)
     };

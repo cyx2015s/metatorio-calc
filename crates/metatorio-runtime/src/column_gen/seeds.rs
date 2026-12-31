@@ -4,31 +4,16 @@
 use super::{CargoRoutes, LocationPricing, PricingGroup};
 use crate::{flow::FlowKey, id::MechanicId, solve::ExpandedVarId};
 use metatorio_core::{DualVar, LocalActivity, LocatedDualVar, LocatedMechanic, Location};
+use metatorio_data::store::PrototypeGroup;
 use metatorio_production::BalanceModel;
 use metatorio_solver::{AIndexMap, AIndexSet, IndexKey, Sparse};
 
 // The layering collapses quality and temperature, never site or namespace.
 // No owned prototype name is copied per nonzero or per route.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum MaterialKey<'a> {
-    Item(&'a str),
-    Fluid(&'a str),
-    Entity(&'a str),
-}
-
-fn material_key(var: &DualVar) -> Option<MaterialKey<'_>> {
-    match var {
-        DualVar::Item(id) => Some(MaterialKey::Item(&id.id)),
-        DualVar::Fluid { name, .. } => Some(MaterialKey::Fluid(name)),
-        DualVar::Entity(id) => Some(MaterialKey::Entity(&id.id)),
-        _ => None,
-    }
-}
-
-type Node<'a> = (Option<&'a Location>, MaterialKey<'a>);
+type Node<'a> = (Option<&'a Location>, (PrototypeGroup, &'a str));
 
 fn node(key: &impl FlowKey) -> Option<Node<'_>> {
-    Some((key.location(), material_key(key.flow())?))
+    Some((key.location(), key.flow().access_prototype()?))
 }
 
 // A self-propagating field has no purchase column for its initial seed.
@@ -63,15 +48,15 @@ fn classifier<'a, I: FlowKey, V: IndexKey>(
             }
             let Some(key) = node(flow) else { continue };
             if crop && coefficient > 0. {
-                roots.insert(key.clone());
+                roots.insert(key);
             }
             if problem.unconstrained.contains(flow) {
                 continue;
             }
             if routes.is_some()
-                && let MaterialKey::Item(name) = &key.1
+                && let (PrototypeGroup::Item, name) = key.1
             {
-                items.insert(*name);
+                items.insert(name);
             }
             let part = if coefficient < 0. {
                 &mut inputs
@@ -88,9 +73,9 @@ fn classifier<'a, I: FlowKey, V: IndexKey>(
     }
     let mut transfers = Vec::new();
     if let Some(routes) = routes {
-        for (_, material) in &roots {
-            if let MaterialKey::Item(name) = material {
-                items.insert(*name);
+        for &(_, (group, name)) in &roots {
+            if group == PrototypeGroup::Item {
+                items.insert(name);
             }
         }
         for name in items {
@@ -99,11 +84,11 @@ fn classifier<'a, I: FlowKey, V: IndexKey>(
             if !export && !drop {
                 continue;
             }
-            let space = (Some(&Location::Space), MaterialKey::Item(name));
+            let space = (Some(&Location::Space), (PrototypeGroup::Item, name));
             let planets = routes
                 .planets
                 .iter()
-                .map(|p| (Some(p), MaterialKey::Item(name)))
+                .map(|p| (Some(p), (PrototypeGroup::Item, name)))
                 .collect();
             transfers.push((space, planets, export, drop));
         }
@@ -364,14 +349,11 @@ mod tests {
     use super::*;
     use metatorio_core::IdWithQuality;
     fn item_var(name: &str) -> DualVar {
-        DualVar::Item(IdWithQuality::new(name, "normal"))
+        DualVar::item(IdWithQuality::new(name, "normal"))
     }
 
     fn fluid_var(name: &str) -> DualVar {
-        DualVar::Fluid {
-            name: name.to_string(),
-            temperature: [15.into(); 2],
-        }
+        DualVar::fluid(name.to_string(), [15.into(); 2])
     }
 
     fn flow_from<I: metatorio_solver::IndexKey>(
@@ -382,20 +364,17 @@ mod tests {
 
     #[test]
     fn forward_depth_keeps_source_extraction_and_defers_strict_back_edge() {
-        let mk_scrap = MaterialKey::Item("raw-scrap");
-        let mk_ore = MaterialKey::Item("rare-ore");
-        let mk_gear = MaterialKey::Item("gear");
-        let mk_plate = MaterialKey::Item("rare-plate");
+        let mk_scrap = (PrototypeGroup::Item, "raw-scrap");
+        let mk_ore = (PrototypeGroup::Item, "rare-ore");
+        let mk_gear = (PrototypeGroup::Item, "gear");
+        let mk_plate = (PrototypeGroup::Item, "rare-plate");
 
         let depths = compute_forward_depths(
-            vec![mk_scrap.clone()],
+            vec![mk_scrap],
             vec![
-                (
-                    vec![mk_scrap.clone()],
-                    vec![mk_ore.clone(), mk_gear.clone()],
-                ),
-                (vec![mk_ore.clone()], vec![mk_plate.clone()]),
-                (vec![mk_plate.clone()], vec![mk_ore.clone()]),
+                (vec![mk_scrap], vec![mk_ore, mk_gear]),
+                (vec![mk_ore], vec![mk_plate]),
+                (vec![mk_plate], vec![mk_ore]),
             ],
             &[],
         );
@@ -408,7 +387,7 @@ mod tests {
         let unconstrained: metatorio_solver::AIndexSet<DualVar> = Default::default();
         let target: metatorio_solver::AIndexSet<DualVar> =
             [item_var("rare-plate")].into_iter().collect();
-        let lookup = |v: &DualVar| match material_key(v) {
+        let lookup = |v: &DualVar| match v.access_prototype() {
             Some(mk) => (true, depths.get(&mk).copied()),
             None => (false, None),
         };
@@ -443,13 +422,13 @@ mod tests {
 
     #[test]
     fn dissipative_self_loop_respects_strict_sink_and_target() {
-        let mk_x = MaterialKey::Item("widget");
-        let depths = compute_forward_depths(vec![mk_x.clone()], vec![], &[]);
+        let mk_x = (PrototypeGroup::Item, "widget");
+        let depths = compute_forward_depths(vec![mk_x], vec![], &[]);
         let unconstrained: metatorio_solver::AIndexSet<DualVar> = Default::default();
         let empty_target: metatorio_solver::AIndexSet<DualVar> = Default::default();
         let x_target: metatorio_solver::AIndexSet<DualVar> =
             [item_var("widget")].into_iter().collect();
-        let lookup = |v: &DualVar| match material_key(v) {
+        let lookup = |v: &DualVar| match v.access_prototype() {
             Some(mk) => (true, depths.get(&mk).copied()),
             None => (false, None),
         };
@@ -457,7 +436,7 @@ mod tests {
         // 自回收（1 widget -> 0.25 widget）展开后净流为 -0.75 widget，无任何正产出。
         let self_recycle = flow_from(vec![
             (item_var("widget"), -0.75),
-            (DualVar::Electricity, -100.0),
+            (DualVar::electricity(), -100.0),
         ]);
         assert!(is_back_edge_seed_flow(
             &self_recycle,
@@ -486,17 +465,17 @@ mod tests {
 
     #[test]
     fn catalytic_cycle_and_non_material_outputs_are_not_deferred() {
-        let mk_a = MaterialKey::Item("cat-a");
-        let mk_b = MaterialKey::Item("cat-b");
-        let mk_raw = MaterialKey::Item("raw");
-        let mk_fuel = MaterialKey::Item("processed-fuel");
+        let mk_a = (PrototypeGroup::Item, "cat-a");
+        let mk_b = (PrototypeGroup::Item, "cat-b");
+        let mk_raw = (PrototypeGroup::Item, "raw");
+        let mk_fuel = (PrototypeGroup::Item, "processed-fuel");
 
         let depths = compute_forward_depths(
-            vec![mk_raw.clone()],
+            vec![mk_raw],
             vec![
-                (vec![mk_a.clone()], vec![mk_b.clone()]),
-                (vec![mk_b.clone()], vec![mk_a.clone()]),
-                (vec![mk_raw.clone()], vec![mk_fuel.clone()]),
+                (vec![mk_a], vec![mk_b]),
+                (vec![mk_b], vec![mk_a]),
+                (vec![mk_raw], vec![mk_fuel]),
             ],
             &[],
         );
@@ -507,7 +486,7 @@ mod tests {
 
         let unconstrained: metatorio_solver::AIndexSet<DualVar> = Default::default();
         let target: metatorio_solver::AIndexSet<DualVar> = Default::default();
-        let lookup = |v: &DualVar| match material_key(v) {
+        let lookup = |v: &DualVar| match v.access_prototype() {
             Some(mk) => (true, depths.get(&mk).copied()),
             None => (false, None),
         };
@@ -526,7 +505,7 @@ mod tests {
         let power_gen = flow_from(vec![
             (item_var("processed-fuel"), -1.0),
             (item_var("raw"), 0.1),
-            (DualVar::Electricity, 1000.0),
+            (DualVar::electricity(), 1000.0),
         ]);
         assert!(!is_back_edge_seed_flow(
             &power_gen,
@@ -541,72 +520,57 @@ mod tests {
     fn universe_one_hop_item_transfer_distinguishes_local_vs_remote_unbarreling() {
         let aquilo = Location::planet("aquilo");
         let nauvis = Location::planet("nauvis");
-        let mk_steel = MaterialKey::Item("steel-plate");
-        let mk_barrel = MaterialKey::Item("cold-fluid-barrel");
-        let mk_fluid = MaterialKey::Fluid("cold-fluid");
+        let mk_steel = (PrototypeGroup::Item, "steel-plate");
+        let mk_barrel = (PrototypeGroup::Item, "cold-fluid-barrel");
+        let mk_fluid = (PrototypeGroup::Fluid, "cold-fluid");
 
         let roots = vec![
-            (aquilo.clone(), mk_steel.clone()),
-            (aquilo.clone(), mk_fluid.clone()),
-            (nauvis.clone(), mk_steel.clone()),
+            (aquilo.clone(), mk_steel),
+            (aquilo.clone(), mk_fluid),
+            (nauvis.clone(), mk_steel),
         ];
         let raw_edges = vec![
             // Aquilo 装桶与本地拆桶
             (
-                vec![
-                    (aquilo.clone(), mk_steel.clone()),
-                    (aquilo.clone(), mk_fluid.clone()),
-                ],
-                vec![(aquilo.clone(), mk_barrel.clone())],
+                vec![(aquilo.clone(), mk_steel), (aquilo.clone(), mk_fluid)],
+                vec![(aquilo.clone(), mk_barrel)],
             ),
             (
-                vec![(aquilo.clone(), mk_barrel.clone())],
-                vec![
-                    (aquilo.clone(), mk_steel.clone()),
-                    (aquilo.clone(), mk_fluid.clone()),
-                ],
+                vec![(aquilo.clone(), mk_barrel)],
+                vec![(aquilo.clone(), mk_steel), (aquilo.clone(), mk_fluid)],
             ),
             // Nauvis 拆桶（Nauvis 本地无 cold-fluid 源）
             (
-                vec![(nauvis.clone(), mk_barrel.clone())],
-                vec![
-                    (nauvis.clone(), mk_steel.clone()),
-                    (nauvis.clone(), mk_fluid.clone()),
-                ],
+                vec![(nauvis.clone(), mk_barrel)],
+                vec![(nauvis.clone(), mk_steel), (nauvis.clone(), mk_fluid)],
             ),
         ];
         // 物品支持跨星 0 跳运送，流体不跨星运输。
         let transfers = vec![
             (
-                (Location::Space, mk_barrel.clone()),
-                vec![
-                    (aquilo.clone(), mk_barrel.clone()),
-                    (nauvis.clone(), mk_barrel.clone()),
-                ],
+                (Location::Space, mk_barrel),
+                vec![(aquilo.clone(), mk_barrel), (nauvis.clone(), mk_barrel)],
                 true,
                 true,
             ),
             (
-                (Location::Space, mk_steel.clone()),
-                vec![
-                    (aquilo.clone(), mk_steel.clone()),
-                    (nauvis.clone(), mk_steel.clone()),
-                ],
+                (Location::Space, mk_steel),
+                vec![(aquilo.clone(), mk_steel), (nauvis.clone(), mk_steel)],
                 true,
                 true,
             ),
         ];
 
         let depths = compute_forward_depths(roots, raw_edges, &transfers);
-        assert_eq!(depths.get(&(aquilo.clone(), mk_fluid.clone())), Some(&0));
-        assert_eq!(depths.get(&(aquilo.clone(), mk_barrel.clone())), Some(&1));
-        assert_eq!(depths.get(&(Location::Space, mk_barrel.clone())), Some(&2));
-        assert_eq!(depths.get(&(nauvis.clone(), mk_barrel.clone())), Some(&3));
-        assert_eq!(depths.get(&(nauvis.clone(), mk_fluid.clone())), Some(&4));
+        assert_eq!(depths.get(&(aquilo.clone(), mk_fluid)), Some(&0));
+        assert_eq!(depths.get(&(aquilo.clone(), mk_barrel)), Some(&1));
+        assert_eq!(depths.get(&(Location::Space, mk_barrel)), Some(&2));
+        assert_eq!(depths.get(&(nauvis.clone(), mk_barrel)), Some(&3));
+        assert_eq!(depths.get(&(nauvis.clone(), mk_fluid)), Some(&4));
 
         let unconstrained: metatorio_solver::AIndexSet<LocatedDualVar> = Default::default();
         let target: metatorio_solver::AIndexSet<LocatedDualVar> = Default::default();
-        let lookup = |located: &LocatedDualVar| match material_key(&located.flow) {
+        let lookup = |located: &LocatedDualVar| match located.flow.access_prototype() {
             Some(mk) => (true, depths.get(&(located.location.clone(), mk)).copied()),
             None => (false, None),
         };

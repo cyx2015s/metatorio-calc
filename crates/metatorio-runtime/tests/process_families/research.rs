@@ -25,14 +25,14 @@ impl Mechanism for Drives {
 
 fn milestones(unlocked: bool) -> Value {
     json!([
-        {"node":Accessible::Planet("nauvis".into()),"unlocked":true},
-        {"node":Accessible::Entity("sorter".into()),"unlocked":true},
-        {"node":Accessible::Entity("press".into()),"unlocked":true},
-        {"node":Accessible::Item("fast".into()),"unlocked":true},
-        {"node":Accessible::Item("ore".into()),"unlocked":true},
-        {"node":Accessible::Item("die".into()),"unlocked":true},
-        {"node":Accessible::Electricity,"unlocked":true},
-        {"node":Accessible::Tech("precision".into()),"unlocked":unlocked}
+        {"node":Accessible::planet("nauvis".into()),"unlocked":true},
+        {"node":Accessible::entity("sorter".into()),"unlocked":true},
+        {"node":Accessible::entity("press".into()),"unlocked":true},
+        {"node":Accessible::item("fast".into()),"unlocked":true},
+        {"node":Accessible::item("ore".into()),"unlocked":true},
+        {"node":Accessible::item("die".into()),"unlocked":true},
+        {"node":Accessible::electricity(),"unlocked":true},
+        {"node":Accessible::technology("precision".into()),"unlocked":unlocked}
     ])
 }
 

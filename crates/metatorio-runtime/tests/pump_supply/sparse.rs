@@ -46,10 +46,10 @@ fn project() -> AppDocument {
     p.settings.all_accessible = false;
     p.settings.quality_limit = Some("rare".into());
     for node in [
-        Accessible::Entity("pump".into()),
-        Accessible::Entity("backup".into()),
-        Accessible::Quality("fine".into()),
-        Accessible::Quality("rare".into()),
+        Accessible::entity("pump".into()),
+        Accessible::entity("backup".into()),
+        Accessible::quality("fine".into()),
+        Accessible::quality("rare".into()),
     ] {
         p.settings.milestones.push(Milestone {
             node,
@@ -131,7 +131,7 @@ fn open(doc: AppDocument, grades: &[&str], variants: bool) -> Runtime {
 fn research_filters_operating_points_before_reserving_a_ranked_slot() {
     let mut doc = project();
     doc.projects[0].settings.milestones.push(Milestone {
-        node: Accessible::Tech("deep-drilling".into()),
+        node: Accessible::technology("deep-drilling".into()),
         unlocked: false,
     });
     // The locked rare pump would win at 1800/s. The fine pump is still a
@@ -245,7 +245,7 @@ fn no_fallback_around_an_exclusion_a_locked_default_or_a_quality_ceiling() {
     check(&open(doc, &["normal", "rare"], false), &expected, false);
     let mut doc = project();
     doc.projects[0].settings.milestones.push(Milestone {
-        node: Accessible::Quality("normal".into()),
+        node: Accessible::quality("normal".into()),
         unlocked: false,
     });
     check(&open(doc, &["normal", "rare"], false), &[], false);

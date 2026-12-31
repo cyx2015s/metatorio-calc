@@ -165,8 +165,8 @@ fn capacities_are_quality_aware_and_towers_cannot_borrow_slots_from_neighbours()
     let ctx = Context::new(&store, &game);
     let expansion = expand_components([((), first_row(&rt))], &ctx);
     let flow = &expansion.variables[0].flow;
-    assert_eq!(flow[&DualVar::Item(IdWithQuality::from("part"))], 1.);
-    assert_eq!(flow[&DualVar::Electricity], -6000.);
+    assert_eq!(flow[&DualVar::item(IdWithQuality::from("part"))], 1.);
+    assert_eq!(flow[&DualVar::electricity()], -6000.);
 }
 
 #[cfg(feature = "highs")]

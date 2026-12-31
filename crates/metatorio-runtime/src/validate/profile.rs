@@ -39,13 +39,13 @@ pub(super) fn check_milestone(
     store: &PrototypeStore,
     node: &Accessible,
 ) -> Result<(), RuntimeError> {
-    let issue = match node {
-        Accessible::Resource(id) => super::resource_issue(store, id),
-        Accessible::Recipe(name) => retired(store, PrototypeGroup::Recipe, name),
-        Accessible::Entity(name) => retired(store, PrototypeGroup::Entity, name),
-        Accessible::Item(name) => retired(store, PrototypeGroup::Item, name),
-        _ => None,
-    };
+    let issue = node
+        .prototype()
+        .and_then(|(group, name)| retired(store, group, name))
+        .or_else(|| {
+            node.resource_id()
+                .and_then(|id| super::resource_issue(store, id))
+        });
     if let Some(issue) = issue {
         return Err(RuntimeError::InvalidValue(issue));
     }
@@ -180,24 +180,30 @@ pub(crate) fn check_profile_selection(
     row_result(id, issue)
 }
 
+pub(super) fn balance_issue(store: &PrototypeStore, flow: &DualVar) -> Option<String> {
+    use metatorio_core::dual_var::role;
+    if let Some(fluid) = flow.get::<role::Fluid>() {
+        return super::fluid_issue(store, &fluid.name, fluid.temperature);
+    }
+    if let Some(id) = flow.resource_id() {
+        return super::resource_issue(store, id);
+    }
+    store.restrictions()?;
+    if let Some(pack) = flow.get::<role::VirtualScience>() {
+        return retired(store, PrototypeGroup::Item, &pack.0);
+    }
+    let (group, name) = flow.access_prototype()?;
+    retired(store, group, name)
+}
+
 // Check original terms before they can cancel or become a free source.
 // Only known restrictions matter: an unrelated missing mod remains editable.
 fn check_flows<'a>(
     store: &PrototypeStore,
     flows: impl Iterator<Item = &'a DualVar>,
 ) -> Result<(), RuntimeError> {
-    let restricted = store.restrictions().is_some();
     for flow in flows {
-        let issue = match flow {
-            DualVar::Fluid { name, temperature } => super::fluid_issue(store, name, *temperature),
-            DualVar::Resource(id) => super::resource_issue(store, id),
-            _ if !restricted => None,
-            DualVar::Entity(id) => retired(store, PrototypeGroup::Entity, &id.id),
-            DualVar::Item(id) => retired(store, PrototypeGroup::Item, &id.id),
-            DualVar::VirtualScience(name) => retired(store, PrototypeGroup::Item, name),
-            _ => None,
-        };
-        if let Some(issue) = issue {
+        if let Some(issue) = balance_issue(store, flow) {
             let mut diagnostic = crate::Diagnostic::new("invalid-flow", issue);
             diagnostic.flows.push(flow.clone());
             return Err(RuntimeError::Diagnostic(Box::new(diagnostic)));

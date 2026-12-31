@@ -77,10 +77,10 @@ impl specta::Type for FuelCategories {
 impl FuelCategories {
     /// Explicit selections borrow the raw prototype lists. Automatic
     /// conversion borrows the normalized keys. Neither needs a new set.
-    pub(crate) fn check_burner(
-        fuels: &[String],
+    pub(crate) fn check_burner<T: PartialEq>(
+        fuels: &[T],
         spent: bool,
-        accepts: &[String],
+        accepts: &[T],
         slot: bool,
     ) -> Result<(), &'static str> {
         if !fuels.iter().any(|name| accepts.contains(name)) {

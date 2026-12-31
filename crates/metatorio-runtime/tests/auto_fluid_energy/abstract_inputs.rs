@@ -1,9 +1,7 @@
 use super::*;
 
 fn abstract_oil() -> DualVar {
-    DualVar::FluidFuel {
-        filter: "oil".into(),
-    }
+    DualVar::fluid_fuel("oil".into())
 }
 
 #[test]

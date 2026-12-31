@@ -13,15 +13,17 @@ use metatorio_solver::Sparse;
 /// the public physical surplus from their solution, in its original unit.
 #[derive(Debug)]
 pub(crate) struct Routing<K> {
+    pub(crate) stocks: super::stocks::StockBook,
     pub(crate) fuel: combustion::Routing<K>,
-    pub(super) vent: Vec<(ExpandedVarId, K, f64)>,
+    pub(crate) vent: Vec<(ExpandedVarId, K, f64)>,
     pub(crate) exclusive: Vec<[ExpandedVarId; 2]>,
     private_rockets: bool,
     terminals: u64,
 }
-impl<K> Default for Routing<K> {
-    fn default() -> Self {
+impl<K> Routing<K> {
+    fn new(stocks: super::stocks::StockBook) -> Self {
         Self {
+            stocks,
             fuel: Default::default(),
             vent: vec![],
             exclusive: vec![],
@@ -102,6 +104,31 @@ impl<K: Key> Routing<K> {
         self.private_rockets || self.fuel.active()
     }
 
+    pub(crate) fn solve_document<I, S, M: crate::analysis::PlanEntry>(
+        &mut self,
+        problem: BalanceModel<K, ExpandedVarId>,
+        frame: &super::ProductionFrame<I, S, crate::MechanicEntry<M>, K>,
+        session: Option<&metatorio_solver::EditSession>,
+        prepared: Option<&mut Option<super::stocks::Prepared>>,
+    ) -> Result<
+        (
+            ProductionSolution<K, ExpandedVarId>,
+            Vec<crate::analysis::BudgetUsage>,
+        ),
+        RuntimeError,
+    > {
+        let problem = self.stocks.freeze(problem)?;
+        let (solution, usage) = if frame.budgets.is_empty() && !self.ambiguous() {
+            (
+                problem.solve_and_prepare(session, |_| {}, prepared),
+                Vec::new(),
+            )
+        } else {
+            crate::analysis::solve_document_budgets(problem, frame, &self.exclusive, session)?
+        };
+        Ok((super::stocks::publish(solution), usage))
+    }
+
     pub fn decode(
         &self,
         result: &mut ProductionSolution<K, ExpandedVarId>,
@@ -143,14 +170,15 @@ pub(crate) fn with_conversions<K: Key>(
 ) -> Result<Routing<K>, RuntimeError> {
     let mut conversions = (0..).map(ExpandedVarId::Conversion);
     let mut next = || conversions.next().unwrap();
+    let mut stocks = super::stocks::StockBook::new(store);
     super::conversion::append(
         problem,
-        store,
+        &mut stocks,
         record.as_deref_mut().map(|r| &mut r.transfers),
         &mut next,
-    );
+    )?;
 
-    let mut routing = Routing::default();
+    let mut routing = Routing::new(stocks);
     routing.fuel = fuel.lower(problem, &mut next, &mut routing, record.as_deref_mut())?;
     let mut sites = super::classify_balances(problem, record.as_deref_mut());
     sites.extend(pending);

@@ -32,7 +32,7 @@ fn press() -> LocalActivity {
 #[test]
 fn a_cooler_return_cannot_pay_for_the_next_hot_inlet() {
     let demand = [(product(), 1.)];
-    let doc = energy_project(DualVar::Electricity, &demand);
+    let doc = energy_project(DualVar::electricity(), &demand);
     check_column(&cycle(0.875), doc.clone(), press(), 1.);
     let cooled = cycle(0.125);
     for mode in [PlanMode::Physical, PlanMode::Optimized] {

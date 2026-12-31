@@ -103,7 +103,7 @@ fn output(snapshot: &UniverseSnapshot, quality: &str) -> f64 {
     let preview = snapshot.preview();
     let m = &preview.mechanics[0];
     assert!(m.expansion.error.is_none(), "{m:?}");
-    let item = DualVar::Item(IdWithQuality::new("part", quality));
+    let item = DualVar::item(IdWithQuality::new("part", quality));
     m.expansion
         .flows
         .as_ref()
@@ -146,7 +146,7 @@ fn a_scope_owns_its_research_even_for_target_only_jobs_and_late_replay() {
     // Both frames have identical revision, project, prototype and epoch. Only
     // the universe can research the technology that doubles output. A foreign
     // reachability set used to produce the *other* load with all stamps intact.
-    let tech = metatorio_core::Accessible::Tech("double".into());
+    let tech = metatorio_core::Accessible::technology("double".into());
     let mut rt = setup_with(|dump, raw| {
         dump["technology"]["double"] = json!({"enabled":true, "prerequisites":[],
             "unit":{"count":1, "time":1, "ingredients":[]},
@@ -245,10 +245,11 @@ fn cancelled_cold_jobs_never_build_a_reachability_graph() {
     let clone = local.clone();
     assert!(local.solve().is_ok());
     assert!(clone.has_cached_accessibility());
-    assert!(std::ptr::eq(
-        local.resolve_accessibility().accessible(),
-        clone.resolve_accessibility().accessible()
-    ));
+    assert!(
+        local
+            .resolve_accessibility()
+            .shares_result(clone.resolve_accessibility())
+    );
 }
 
 #[test]
@@ -259,7 +260,7 @@ fn snapshot_quality_uses_its_own_rows_and_only_shared_siblings() {
         u["mechanics"][0]["mechanic"]["mechanic"]["module_config"] =
             json!({"modules":[IdWithQuality::from("upgrade")]});
     });
-    let rare = DualVar::Item(IdWithQuality::new("part", "rare"));
+    let rare = DualVar::item(IdWithQuality::new("part", "rare"));
     let local_target = AppMessage::edit(
         P,
         U,
@@ -303,7 +304,7 @@ fn public_column_generation_uses_the_captured_scopes_reachability() {
     // No external Accessibility can bypass the bound graph. Use an enabled
     // recipe blocked by a milestone. An orphan with enabled=false cannot
     // become usable even with all_accessible, as it has no live grant.
-    let recipe = Accessible::Recipe("part".into());
+    let recipe = Accessible::recipe("part".into());
     let check = |snapshot: &UniverseSnapshot, all: bool, cost: f64| {
         assert_eq!(snapshot.selected.settings.all_accessible, all);
         assert_eq!(snapshot.resolve_accessibility().is_accessible(&recipe), all);
@@ -394,7 +395,7 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
         panic!("missing universe frame")
     };
     assert_eq!(load(&snap.solve().unwrap()), 0.5);
-    let part = DualVar::Item(IdWithQuality::from("part"));
+    let part = DualVar::item(IdWithQuality::from("part"));
     let preview = snap.preview();
     assert_eq!(
         preview.mechanics[0]
@@ -471,7 +472,7 @@ fn universe_preview_reuses_only_the_matching_planets_solar_environment() {
             .as_ref()
             .unwrap()
             .iter()
-            .find(|f| f.1 == DualVar::Electricity)
+            .find(|f| f.1 == DualVar::electricity())
             .unwrap();
         assert!((power.2 - expected).abs() < 1e-8, "{row:?}");
         let balance = row.expansion.solar_balance.as_ref().unwrap();

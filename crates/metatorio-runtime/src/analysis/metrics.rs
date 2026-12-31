@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use metatorio_core::dual_var::role as port;
 use metatorio_core::{DualVar, IdWithQuality, Location, mechanic::MechanicRefs};
 use metatorio_production::{
     BalanceModel, ProblemSize, ProductionSolution,
@@ -15,7 +16,7 @@ use super::linear::{LinearIndicator, WeightsByKind, validate_definitions};
 use super::{BudgetUsage, Candidate, Measure, PlanEntry, RuntimeError, analysis_error};
 use crate::{ExpandedVarId, MechanicEntry, MechanicId, solve::ProductionFrame};
 
-use crate::flow::{FlowKey as Key, Resource};
+use crate::flow::{FlowView as Key, Resource};
 
 const WATTS_PER_MW: f64 = 1e6;
 
@@ -116,8 +117,12 @@ impl<'a> MeasuredGrades<'a> {
             };
             for term in &definition.terms {
                 let key = match &term.measure {
-                    Measure::NetInput(key @ DualVar::HeatAt { .. }) => key,
-                    Measure::NetInput(key) | Measure::NetOutput(key) if matches!(key,DualVar::Fluid{temperature:[lo,hi],..} if lo==hi) => {
+                    Measure::NetInput(key) if key.is::<port::HeatAt>() => key,
+                    Measure::NetInput(key) | Measure::NetOutput(key)
+                        if key
+                            .get::<port::Fluid>()
+                            .is_some_and(|f| f.temperature[0] == f.temperature[1]) =>
+                    {
                         key
                     }
                     _ => continue,
@@ -384,11 +389,11 @@ impl<'a> Evaluator<'a> {
         use Indicator::*;
         Ok(match self.kind {
             Power => flows
-                .filter(|(_, k, v)| matches!(k, DualVar::Electricity) && *v < 0.)
+                .filter(|(_, k, v)| k.is::<port::Electricity>() && *v < 0.)
                 .map(|(_, _, v)| -v / WATTS_PER_MW)
                 .sum(),
             Pollution(name) => flows
-                .filter(|(_, k, _)| matches!(k,DualVar::Pollution{name:n} if n==name))
+                .filter(|(_, k, _)| k.get::<port::Pollution>().is_some_and(|p| p.name == *name))
                 .map(|(_, _, v)| v)
                 .sum(),
             Machines | Machine(_) => {
@@ -411,13 +416,13 @@ impl<'a> Evaluator<'a> {
         use Indicator::*;
         Ok(match self.kind {
             Cost | ExternalCost | Supply(_) | Machines | Machine(_) => vec![],
-            Pollution(name) => vec![DualVar::Pollution { name: name.clone() }],
-            Power => vec![DualVar::Electricity],
+            Pollution(name) => vec![DualVar::pollution(name.clone())],
+            Power => vec![DualVar::electricity()],
             Linear(metric) => {
                 let mut keys = metatorio_solver::AIndexSet::default();
                 for term in &metric.terms {
                     if let Measure::NetInput(key) | Measure::NetOutput(key) = &term.measure {
-                        if !matches!(key, DualVar::Electricity | DualVar::Pollution { .. }) {
+                        if !key.is::<port::Electricity>() && !key.is::<port::Pollution>() {
                             return Err("自定义预算含依赖具体生产流的项，需要完整候选模型");
                         }
                         keys.insert(key);
@@ -573,23 +578,15 @@ fn project_metric<'a, K: Key, C: IndexKey>(
                         // The physical energy has already been charged on
                         // the burner and the item converter. Only their
                         // allocated emissions belong to this metric.
-                        if spec
-                            .coefficients
-                            .keys()
-                            .any(|k| matches!(k.flow(), DualVar::Pollution { .. }))
+                        if matches!(kind, Indicator::Pollution(_) | Indicator::Linear(_))
                             && spec.coefficients.keys().any(|k| k.flow().internal())
                         {
-                            let emissions = metatorio_production::FlowSpec {
-                                coefficients: spec
-                                    .coefficients
-                                    .iter()
-                                    .filter(|(k, _)| matches!(k.flow(), DualVar::Pollution { .. }))
-                                    .map(|(k, &v)| (k.clone(), v))
-                                    .collect(),
-                                cost: 0.,
-                                fixed: None,
-                            };
-                            return evaluator.coefficient(None, &emissions);
+                            let emissions = spec
+                                .coefficients
+                                .iter()
+                                .filter(|(k, _)| k.flow().is::<port::Pollution>())
+                                .map(|(k, &v)| (k.location(), k.flow(), v));
+                            return evaluator.measured_rate(None, emissions);
                         }
                         return Ok(0.);
                     }
@@ -678,9 +675,9 @@ fn solve<'a, K: Key>(
     }
 }
 
-pub(crate) fn solve_document_budgets<'a, I, S, M: 'a, K: Key>(
+pub(crate) fn solve_document_budgets<'a, I, S, M: 'a, K: Key, F>(
     problem: BalanceModel<K, ExpandedVarId>,
-    frame: &'a ProductionFrame<I, S, MechanicEntry<M>, K>,
+    frame: &'a ProductionFrame<I, S, MechanicEntry<M>, F>,
     pairs: &[[ExpandedVarId; 2]],
     session: Option<&EditSession>,
 ) -> Result<BudgetSolution<K>, RuntimeError>

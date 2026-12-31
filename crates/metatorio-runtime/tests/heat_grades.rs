@@ -20,7 +20,7 @@ const U: UniverseId = UniverseId(3);
 const MW: f64 = 1e6;
 
 fn item(name: &str) -> DualVar {
-    DualVar::Item(IdWithQuality::new(name, "normal"))
+    DualVar::item(IdWithQuality::new(name, "normal"))
 }
 fn heat(t: f64) -> DualVar {
     DualVar::heat_at(t)
@@ -71,7 +71,7 @@ fn fixture(
     }
     for (i, &(name, amount)) in demand.iter().enumerate() {
         let flow = if name == "heating" {
-            DualVar::Heat
+            DualVar::heat()
         } else {
             factory.mechanics.push(MechanicEntry {
                 id: MechanicId(20 + i as u64),
@@ -203,19 +203,13 @@ fn exchanger(t: f64) -> Runtime {
         strict_source: true,
         targets: vec![FlowTarget {
             id: TargetId(30),
-            flow: DualVar::Fluid {
-                name: "steam".into(),
-                temperature: [5000.into(); 2],
-            },
+            flow: DualVar::fluid("steam".into(), [5000.into(); 2]),
             amount: 60. / 0.997,
         }],
         external_inputs: vec![
             ExternalInput {
                 id: ExternalInputId(40),
-                flow: DualVar::Fluid {
-                    name: "water".into(),
-                    temperature: [15.into(); 2],
-                },
+                flow: DualVar::fluid("water".into(), [15.into(); 2]),
                 penalty: 0.,
             },
             ExternalInput {
@@ -568,7 +562,7 @@ fn check_ungraded_input(solver: metatorio_solver::LpSolver) {
     let mut rt = fixture(
         &[],
         &[("hot", 1.), ("cool", 2.), ("heating", MW)],
-        &[DualVar::Heat],
+        &[DualVar::heat()],
         false,
     );
     rt.dispatch(AppMessage::Settings {
@@ -578,7 +572,7 @@ fn check_ungraded_input(solver: metatorio_solver::LpSolver) {
     })
     .unwrap();
     let metric = Indicator::Supply(Resource {
-        flow: DualVar::Heat,
+        flow: DualVar::heat(),
         location: None,
     });
     for limit in [4., 3.] {
@@ -644,7 +638,7 @@ fn marginal_cost_reflects_the_cheapest_adequate_temperature() {
 fn neither_graded_nor_legacy_heat_can_cross_locations() {
     for (reactors, supplies) in [
         (vec!["antimatter"], vec![]),
-        (vec![], vec![DualVar::Heat]),
+        (vec![], vec![DualVar::heat()]),
         (vec![], vec![heat(5010.)]),
     ] {
         let mut rt = fixture(&reactors, &[("hot", 1.)], &supplies, true);

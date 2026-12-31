@@ -12,10 +12,7 @@ use serde_json::json;
 use std::sync::Arc;
 
 fn steam(t: i32) -> DualVar {
-    DualVar::Fluid {
-        name: "steam".into(),
-        temperature: [t.into(); 2],
-    }
+    DualVar::fluid("steam".into(), [t.into(); 2])
 }
 
 fn pick<'a>(choices: &'a [Suggestion], name: &str, role: &str) -> Option<&'a Suggestion> {
@@ -100,7 +97,7 @@ fn connects(store: &PrototypeStore, source: &DualVar, sink: &DualVar) -> bool {
     let balances: Flow = [(source.clone(), 1.), (sink.clone(), 1.)]
         .into_iter()
         .collect();
-    add_conversion_flows(&mut flows, store, &balances, &Flow::default());
+    add_conversion_flows(&mut flows, store, &balances, &Flow::default()).unwrap();
     source == sink
         || flows.values().any(|(f, _)| {
             f.get(source).is_some_and(|q| *q < 0.) && f.get(sink).is_some_and(|q| *q > 0.)
@@ -124,12 +121,9 @@ fn fuel_supply_identity_is_not_burner_compatibility() {
         expand_one((), MechanicComponents::item_fuel(&row), &ctx)?
             .flow
             .into_iter()
-            .find_map(|(k, v)| (v > 0. && matches!(k, DualVar::ItemFuelSupply { .. })).then_some(k))
+            .find_map(|(k, v)| (v > 0. && k.is::<port::ItemFuelSupply>()).then_some(k))
     };
-    let demand = |id: &str, slot| DualVar::ItemFuel {
-        category: [id].into(),
-        has_burnt_result: slot,
-    };
+    let demand = |id: &str, slot| DualVar::item_fuel([id].into(), slot);
     for (wanted, expected) in [
         (supply("ab").unwrap(), vec!["ab", "ba"]),
         (supply("a").unwrap(), vec!["a"]),
@@ -198,10 +192,7 @@ fn steam_ports_are_directional_and_conditionally_cool() {
             .unwrap()
             .contains("降温")
     );
-    let range = DualVar::Fluid {
-        name: "steam".into(),
-        temperature: [15, 165].map(Into::into),
-    };
+    let range = DualVar::fluid("steam".into(), [15, 165].map(Into::into));
     assert!(connects(&store, &steam(500), &range));
     assert!(!connects(&store, &range, &steam(165)));
     assert!(
@@ -213,13 +204,7 @@ fn steam_ports_are_directional_and_conditionally_cool() {
             .contains("降温")
     );
     assert!(pick(&suggest_for_flow(&store, range), "low-in", "consumer").is_none());
-    let unknown = suggest_for_flow(
-        &store,
-        DualVar::Fluid {
-            name: "undeclared".into(),
-            temperature: [165.into(); 2],
-        },
-    );
+    let unknown = suggest_for_flow(&store, DualVar::fluid("undeclared".into(), [165.into(); 2]));
     assert!(
         pick(&unknown, "unknown", "producer")
             .unwrap()
@@ -286,7 +271,7 @@ fn equipment_uses_real_inlets_not_rated_temperature_or_filter_alone() {
                 ))))
         );
     }
-    let electricity = suggest_for_flow(&store, DualVar::Electricity);
+    let electricity = suggest_for_flow(&store, DualVar::electricity());
     for name in ["rated", "hot", "fusion", "burner"] {
         assert!(pick(&electricity, name, "producer").is_some());
     }
@@ -301,7 +286,7 @@ fn equipment_uses_real_inlets_not_rated_temperature_or_filter_alone() {
                 assert!(fields.fluid.is_none());
                 assert_eq!(fields.input, Some(&Some(500.into())));
                 assert_eq!(flow[&steam(500)], -60.);
-                assert_eq!(flow[&DualVar::Electricity], 6_000_000.);
+                assert_eq!(flow[&DualVar::electricity()], 6_000_000.);
                 return;
             }
             if s.name == "separate" {
@@ -346,15 +331,7 @@ fn a_fusion_temperature_depends_on_the_actual_neighbour_choice() {
         }}
     }))
     .unwrap();
-    let at = |t: i32| {
-        suggest_for_flow(
-            &store,
-            DualVar::Fluid {
-                name: "plasma".into(),
-                temperature: [t.into(); 2],
-            },
-        )
-    };
+    let at = |t: i32| suggest_for_flow(&store, DualVar::fluid("plasma".into(), [t.into(); 2]));
     // With one neighbour it delivers 200 directly. The catalog default of
     // three would require cooling 400 down to 200.
     let two = at(200);
@@ -393,13 +370,7 @@ fn a_fusion_temperature_depends_on_the_actual_neighbour_choice() {
     assert!(hit.preset.fields.contains(&Field::SetNeighbours(Some(1))));
     replay(store, &[hot], |_, fields, flow| {
         assert_eq!(fields.neighbours, Some(&Some(4)));
-        assert_eq!(
-            flow[&DualVar::Fluid {
-                name: "plasma".into(),
-                temperature: [500.into(); 2]
-            }],
-            60.
-        );
+        assert_eq!(flow[&DualVar::fluid("plasma".into(), [500.into(); 2])], 60.);
     });
 }
 
@@ -419,13 +390,10 @@ fn an_open_generator_must_select_a_working_inlet_even_for_an_exhaust_query() {
         }}
     }))
     .unwrap();
-    let waste = DualVar::Fluid {
-        name: "waste".into(),
-        temperature: [75.into(); 2],
-    };
+    let waste = DualVar::fluid("waste".into(), [75.into(); 2]);
     let cold = suggest_for_flow(&store, steam(15));
     let hot = suggest_for_flow(&store, steam(165));
-    let power = suggest_for_flow(&store, DualVar::Electricity);
+    let power = suggest_for_flow(&store, DualVar::electricity());
     let spent = suggest_for_flow(&store, waste.clone());
     let sink = pick(&cold, "open", "consumer").unwrap();
     let direct = pick(&hot, "open", "consumer").unwrap();
@@ -466,7 +434,7 @@ fn an_open_generator_must_select_a_working_inlet_even_for_an_exhaust_query() {
                 // A cold inlet destroys fluid but has no useful exhaust or power.
                 assert_eq!(s.role, "consumer");
                 assert_eq!(flow[&steam(15)], -60.);
-                assert!(!flow.contains_key(&DualVar::Electricity));
+                assert!(!flow.contains_key(&DualVar::electricity()));
                 assert!(!flow.contains_key(&waste));
             } else {
                 // 60 units/s × 200 J/(unit °C) × 150 °C rated temperature rise.
@@ -474,7 +442,7 @@ fn an_open_generator_must_select_a_working_inlet_even_for_an_exhaust_query() {
                     flow[&steam(if s.role == "consumer" { 165 } else { 500 })],
                     -60.
                 );
-                assert_eq!(flow[&DualVar::Electricity], 1_800_000.);
+                assert_eq!(flow[&DualVar::electricity()], 1_800_000.);
                 assert_eq!(flow[&waste], 30.);
             }
         },
@@ -510,10 +478,7 @@ fn a_host_can_select_only_stocked_fuels_without_replacing_the_catalog() {
         "wood":{"fuel_value":"2MJ","fuel_categories":["chemical"]}
     }}))
     .unwrap();
-    let flow = DualVar::ItemFuel {
-        category: ["chemical"].into(),
-        has_burnt_result: false,
-    };
+    let flow = DualVar::item_fuel(["chemical"].into(), false);
     games
         .set_preference(
             "factorio",
@@ -541,11 +506,11 @@ fn a_host_can_select_only_stocked_fuels_without_replacing_the_catalog() {
 fn an_impossible_catalog_inlet_hides_both_item_and_fluid_suggestions() {
     // An invalid catalyst inlet invalidates the whole operation, including
     // its unrelated item output. Use the same fractions as auto_fluid_energy.
-    let item = DualVar::Item("product".into());
-    let returned = DualVar::Fluid {
-        name: "f".into(),
-        temperature: metatorio_core::Temperature::new(0.125).unwrap().point(),
-    };
+    let item = DualVar::item("product".into());
+    let returned = DualVar::fluid(
+        "f".into(),
+        metatorio_core::Temperature::new(0.125).unwrap().point(),
+    );
     for (inlet, valid) in [(0.875, true), (1.0001, false)] {
         let store = PrototypeStore::load(&json!({
             "quality":{"normal":{"level":0}},
@@ -591,9 +556,7 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
                 .into())
         }
         fn expand(&self, _: &PrototypeCatalog, id: &Self::Choice) -> Result<Process, String> {
-            let pollution = DualVar::Pollution {
-                name: "pollution".into(),
-            };
+            let pollution = DualVar::pollution("pollution".into());
             if id == "scrub" {
                 return Ok(Process {
                     machine: "screen".into(),
@@ -608,7 +571,7 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
                 "exhaust" => 1.,
                 _ => return Err(id.into()),
             };
-            let die = DualVar::Item("die".into());
+            let die = DualVar::item("die".into());
             Ok(Process {
                 machine: "screen".into(),
                 required_tile: None,
@@ -652,7 +615,7 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
     ]
     .into_iter();
     let catalog = rt.games().select::<Recommendations>(None).unwrap();
-    (catalog.provider)(&store, DualVar::Item("die".into()), &mut |choice: Suggestion| {
+    (catalog.provider)(&store, DualVar::item("die".into()), &mut |choice: Suggestion| {
         let (id, role) = expected.next().expect("unexpected extra mode");
         assert_eq!(choice.name, format!("screen/{id}@1"));
         assert_eq!(choice.role, role);
@@ -665,7 +628,7 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
     assert!(
         suggest_for_flow(
             &store,
-            DualVar::Item(IdWithQuality {
+            DualVar::item(IdWithQuality {
                 id: "die".into(),
                 quality: "rare".into()
             })
@@ -679,20 +642,10 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
             .all(|s| s.role == "producer" && s.note.as_deref().unwrap().contains("降温"))
     );
     assert!(suggest_for_flow(&store, steam(200)).is_empty());
-    assert!(suggest_for_flow(&store, DualVar::Electricity).is_empty());
-    assert!(
-        suggest_for_flow(
-            &store,
-            DualVar::Pollution {
-                name: "spores".into()
-            }
-        )
-        .is_empty()
-    );
+    assert!(suggest_for_flow(&store, DualVar::electricity()).is_empty());
+    assert!(suggest_for_flow(&store, DualVar::pollution("spores".into())).is_empty());
 
-    let pollution = DualVar::Pollution {
-        name: "pollution".into(),
-    };
+    let pollution = DualVar::pollution("pollution".into());
     let points = suggest_for_flow(&store, pollution.clone());
     assert_eq!(points.len(), 4);
     let rows = [

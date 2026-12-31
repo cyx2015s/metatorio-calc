@@ -36,7 +36,7 @@ pub fn demo() -> AppDocument {
     }
     f.external_inputs.push(ExternalInput {
         id: ExternalInputId(17),
-        flow: DualVar::Item(item("copper-ore")),
+        flow: DualVar::item(item("copper-ore")),
         penalty: 1.,
     });
     for (i, product) in ["steel-plate", "iron-gear-wheel", "electronic-circuit"]
@@ -45,7 +45,7 @@ pub fn demo() -> AppDocument {
     {
         f.targets.push(FlowTarget {
             id: TargetId(18 + i as u64),
-            flow: DualVar::Item(item(product)),
+            flow: DualVar::item(item(product)),
             amount: 2.,
         });
     }
@@ -112,7 +112,7 @@ pub fn demo() -> AppDocument {
     };
     u.external_inputs.push(LocatedExternalInput {
         id: ExternalInputId(34),
-        flow: LocatedDualVar::new(origin, DualVar::RocketWeightCapacity),
+        flow: LocatedDualVar::new(origin, DualVar::rocket_weight()),
         penalty: 0.,
     });
     project.scopes.push(u.into());
@@ -121,10 +121,7 @@ pub fn demo() -> AppDocument {
 
 pub fn document(rows: usize) -> AppDocument {
     assert!(rows >= 3);
-    let fluid = |name: &str, t: Temperature| DualVar::Fluid {
-        name: name.into(),
-        temperature: t.point(),
-    };
+    let fluid = |name: &str, t: Temperature| DualVar::fluid(name.into(), t.point());
     let furnace = LocalActivity::recipe(RecipeMechanic {
         recipe: item("iron-plate"),
         machine: item("electric-furnace"),
@@ -159,7 +156,7 @@ pub fn document(rows: usize) -> AppDocument {
         targets: vec![
             FlowTarget {
                 id: TargetId(3),
-                flow: DualVar::Item(item("iron-plate")),
+                flow: DualVar::item(item("iron-plate")),
                 amount: 10.,
             },
             FlowTarget {
@@ -169,9 +166,9 @@ pub fn document(rows: usize) -> AppDocument {
             },
         ],
         external_inputs: [
-            (DualVar::Item(item("iron-ore")), 1.),
-            (DualVar::Item(item("coal")), 1.),
-            (DualVar::Electricity, 1e-6),
+            (DualVar::item(item("iron-ore")), 1.),
+            (DualVar::item(item("coal")), 1.),
+            (DualVar::electricity(), 1e-6),
             (fluid("water", 15.into()), 0.),
             (fluid("water", 35.into()), 0.),
         ]

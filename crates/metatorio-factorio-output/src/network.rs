@@ -1,7 +1,7 @@
 //! Read-only Factorio partition contract. Implementing a partition algorithm
 //! needs neither a document host nor a solver.
 use crate::{MechanicId, Solution};
-use metatorio_core::DualVar;
+use metatorio_core::{DualVar, dual_var::role as port};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -74,7 +74,7 @@ impl FactoryClusterReport {
                     return Err(format!("网络分区的依据引用了当前解中不存在的机制 {}", id.0));
                 }
                 Some(FactoryClusterAnchor::Flow(flow)) => {
-                    if flow.internal() || matches!(flow, DualVar::Unknown) {
+                    if flow.internal() || flow.is::<port::Unknown>() {
                         return Err("网络分区引用了未知资源或求解内部流".into());
                     }
                     // A settled port can carry traffic even when its net rate is zero.

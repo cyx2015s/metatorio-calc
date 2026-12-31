@@ -50,7 +50,7 @@ fn an_independent_provider_can_run_on_the_original_project_without_a_catalog_fal
             "Guide",
             "Suggest an approved iron recipe",
             Arc::new(|store, flow, emit| {
-                if flow != DualVar::Item("iron-plate".into())
+                if flow != DualVar::item("iron-plate".into())
                     || store.get(PrototypeGroup::Recipe, "smelt").is_none()
                 {
                     return Err("no approved recipe".into());
@@ -76,7 +76,7 @@ fn an_independent_provider_can_run_on_the_original_project_without_a_catalog_fal
         )),
     };
     let session = games.open("factorio", source, "{}").unwrap();
-    let input = serde_json::json!({"flow": DualVar::Item("iron-plate".into())}).to_string();
+    let input = serde_json::json!({"flow": DualVar::item("iron-plate".into())}).to_string();
     let reply = session.run(Some("recommend"), None, &input).unwrap();
     assert_eq!(reply.provider.as_deref(), Some("guide"));
     assert_eq!(reply.result["scope"]["factory"], 2);
@@ -91,7 +91,7 @@ fn an_independent_provider_can_run_on_the_original_project_without_a_catalog_fal
             .run(Some("recommend"), Some("catalog"), &input)
             .is_err()
     );
-    let unsupported = serde_json::json!({"flow":DualVar::Electricity}).to_string();
+    let unsupported = serde_json::json!({"flow":DualVar::electricity()}).to_string();
     let error = session
         .run(Some("recommend"), None, &unsupported)
         .unwrap_err();

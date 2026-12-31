@@ -96,10 +96,7 @@ impl<'a> Parameter<'a> {
             Self::StrictSink(_) => return "严格消耗".into(),
         };
         let site = location.map_or_else(String::new, |p| format!(" · {p}"));
-        let resource = match flow {
-            DualVar::Item(item) => format!("{} · {}", item.id, item.quality),
-            other => format!("{other:?}"),
-        };
+        let resource = flow.label();
         let unit = if matches!(self, Self::Target(..)) {
             if flow.is_energy() {
                 "（W）"

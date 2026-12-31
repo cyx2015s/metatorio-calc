@@ -65,7 +65,7 @@ impl ActivityFlow for Balance {
 impl FlowSink for Balance {
     #[inline]
     fn add(&mut self, key: DualVar, amount: f64) {
-        if matches!(key, DualVar::Item(_)) {
+        if key.item_id().is_some() {
             self.items_per_second += amount.abs();
         }
         self.net.add(key, amount);

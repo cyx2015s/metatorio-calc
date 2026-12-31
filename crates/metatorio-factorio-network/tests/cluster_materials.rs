@@ -1,5 +1,5 @@
 //! Fixed solves, real physical columns and their activated transfer diagnostics.
-use metatorio_core::{DualVar, IdWithQuality, Temperature};
+use metatorio_core::{DualVar, IdWithQuality, Temperature, dual_var::role as port};
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_network::{FactoryGraph, extract_factory_graph, partition};
 use metatorio_network::{FlowEdge, Graph, Node, Role, SplitCostConfig, fafp_ns_partition};
@@ -125,7 +125,7 @@ fn returned_catalyst_and_a_cancelled_order_need_no_transport() {
     let g = graph(&snapshot(&rt));
     assert_eq!(g.nodes.len(), 2);
     assert_eq!(g.edges.len(), 1);
-    assert_eq!(shipment(&g, DualVar::Item("wire".into())).rate, 1.);
+    assert_eq!(shipment(&g, DualVar::item("wire".into())).rate, 1.);
 }
 
 #[test]
@@ -142,15 +142,15 @@ fn purchased_rare_wire_cannot_supply_the_normal_order() {
     );
     let g = graph(&snapshot(&rt));
     assert_eq!(g.edges.len(), 3, "{:?}", g.edges);
-    let normal = shipment(&g, DualVar::Item("wire".into()));
-    let imported = shipment(&g, DualVar::Item(IdWithQuality::new("wire", "rare")));
+    let normal = shipment(&g, DualVar::item("wire".into()));
+    let imported = shipment(&g, DualVar::item(IdWithQuality::new("wire", "rare")));
     assert_eq!(
         (g.nodes[normal.from].data.name.as_str(), normal.rate),
         ("press", 1.)
     );
     assert!(g.nodes[imported.from].role == Role::Boundary);
     assert_eq!(imported.rate, 2.);
-    let tagged = shipment(&g, DualVar::Item("wire@rare".into()));
+    let tagged = shipment(&g, DualVar::item("wire@rare".into()));
     assert_eq!(tagged.rate, 3.);
     assert_ne!(tagged.to, imported.to);
     assert_ne!(g.nodes[tagged.to].data.name, g.nodes[imported.to].data.name);
@@ -187,8 +187,8 @@ fn overlapping_weighted_targets_use_each_observed_export_once() {
     );
     let g = graph(&snapshot(&rt));
     assert_eq!(g.edges.len(), 2, "{:?}", g.edges);
-    assert_eq!(shipment(&g, DualVar::Item("ore".into())).rate, 2.);
-    assert_eq!(shipment(&g, DualVar::Item("wire".into())).rate, 1.);
+    assert_eq!(shipment(&g, DualVar::item("ore".into())).rate, 2.);
+    assert_eq!(shipment(&g, DualVar::item("wire".into())).rate, 1.);
 }
 
 #[test]
@@ -211,7 +211,7 @@ fn the_heater_cannot_be_bypassed_by_pooling_cold_and_hot_water() {
     let mut paths: Vec<_> = g
         .edges
         .iter()
-        .filter(|e| matches!(e.material.as_ref(), DualVar::Fluid { .. }))
+        .filter(|e| e.material.is::<port::Fluid>())
         .map(|e| {
             (
                 g.nodes[e.from].data.name.as_str(),
@@ -270,10 +270,7 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
         assert!(g.nodes[edge.to].role == Role::Demand);
         assert_eq!(
             *edge.material,
-            DualVar::Fluid {
-                name: "water".into(),
-                temperature: Temperature::range([15., 30.]).unwrap(),
-            }
+            DualVar::fluid("water".into(), Temperature::range([15., 30.]).unwrap())
         );
         assert!(matches!(
             &g.nodes[edge.to].data.anchor,
@@ -290,9 +287,7 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
         .heat
         .as_mut()
         .unwrap()
-        .0 = DualVar::FluidHeat {
-        filter: "steam".into(),
-    };
+        .0 = DualVar::fluid_heat("steam".into());
     assert!(s.frame().settlement(&crossed, &s.store).is_err());
     result.report.transfers[0].transfer.heat.as_mut().unwrap().1 += 1.;
     result.report.transfers[1].transfer.heat.as_mut().unwrap().1 -= 1.;
@@ -341,7 +336,7 @@ fn purchases_and_production_mix_only_after_cooling_and_the_provider_replays_the_
     let mut paths: Vec<_> = g
         .edges
         .iter()
-        .filter(|e| matches!(e.material.as_ref(), DualVar::Fluid { .. }))
+        .filter(|e| e.material.is::<port::Fluid>())
         .map(|e| {
             assert!(g.nodes[e.to].role == Role::Demand);
             (g.nodes[e.from].data.name.as_str(), e.rate)
@@ -600,7 +595,7 @@ fn an_explicit_sale_is_a_separate_shipment_even_at_a_purchase_port() {
     let point = metatorio_runtime::solve_snapshot(&s).unwrap();
     let mut delivery = s.delivery(&point).unwrap();
     let mut result = point.clone().into_result();
-    let item = DualVar::Item(IdWithQuality::from("wire"));
+    let item = DualVar::item(IdWithQuality::from("wire"));
     let data = BalanceModel::<_, u64>::new_simple(
         [(item.clone(), 3.)].into_iter().collect(),
         Default::default(),
@@ -675,7 +670,7 @@ fn large_batches_keep_the_real_fraction_of_a_machine_and_small_purchases() {
         .find(|(_, n)| n.data.mechanic_id() == Some(MechanicId(3)))
         .unwrap();
     assert!((row.units / 5e-10 - 1.).abs() < 1e-12);
-    let ore = shipment(&g, DualVar::Item("ore".into()));
+    let ore = shipment(&g, DualVar::item("ore".into()));
     assert!(g.nodes[ore.from].role == Role::Boundary);
     assert_eq!(ore.to, id);
     assert!((ore.rate / 5e-7 - 1.).abs() < 1e-12);
@@ -895,13 +890,10 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
                     watts: 0.,
                     ports: vec![
                         (
-                            DualVar::Fluid {
-                                name: "water".into(),
-                                temperature: Temperature::from(15).point(),
-                            },
+                            DualVar::fluid("water".into(), Temperature::from(15).point()),
                             -2.,
                         ),
-                        (DualVar::Item("wire".into()), 1.),
+                        (DualVar::item("wire".into()), 1.),
                     ],
                 },
             }])
@@ -946,7 +938,7 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
     });
     rt.dispatch(add(ScopeAction::Target(TargetAction::Add {
         id: None,
-        resource: DualVar::Item("wire".into()).into(),
+        resource: DualVar::item("wire".into()).into(),
         amount: 1.,
     })))
     .unwrap();
@@ -974,10 +966,7 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
     ));
     let supply = shipment(
         &g,
-        DualVar::Fluid {
-            name: "water".into(),
-            temperature: Temperature::from(15).point(),
-        },
+        DualVar::fluid("water".into(), Temperature::from(15).point()),
     );
     assert_eq!((supply.from, supply.to), (source_id, processor_id));
     assert!((supply.rate - 2.).abs() < 1e-9);
@@ -1002,21 +991,19 @@ fn parallel_links_share_only_identical_receiving_materials() {
                     to: (from + 1) % 8,
                     rate,
                     logistics_weight: rate,
-                    material: DualVar::Item(format!("product-{from}").into()).into(),
+                    material: DualVar::item(format!("product-{from}").into()).into(),
                 }
             })
             .collect(),
     };
-    let literal = DualVar::Item("gear@rare".into());
+    let literal = DualVar::item("gear@rare".into());
     g.edges[3].material = literal.clone().into();
-    let water = |lo: f64, hi: f64| DualVar::Fluid {
-        name: "water".into(),
-        temperature: Temperature::range([lo, hi]).unwrap(),
-    };
+    let water =
+        |lo: f64, hi: f64| DualVar::fluid("water".into(), Temperature::range([lo, hi]).unwrap());
     for material in [
         literal, // Same value in another allocation shares its interface.
-        DualVar::Item(IdWithQuality::new("gear", "rare")),
-        DualVar::Item("water".into()),
+        DualVar::item(IdWithQuality::new("gear", "rare")),
+        DualVar::item("water".into()),
         water(15., 15.),
         water(15., 200.),
         water(200., 200.),
@@ -1057,8 +1044,8 @@ fn two_items_spoiling_in_inventory_are_not_two_installed_machines() {
     );
     let s = snapshot(&rt);
     let g = graph(&s);
-    let ore = shipment(&g, DualVar::Item("ore".into()));
-    let wire = shipment(&g, DualVar::Item("wire".into()));
+    let ore = shipment(&g, DualVar::item("ore".into()));
+    let wire = shipment(&g, DualVar::item("wire".into()));
     assert_eq!((ore.rate, wire.rate), (1., 1.));
     assert_eq!(ore.to, wire.from);
     let inventory = &g.nodes[ore.to];

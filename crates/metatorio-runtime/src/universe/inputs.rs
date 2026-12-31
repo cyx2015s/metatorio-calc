@@ -134,7 +134,7 @@ impl CandidateSites<'_> {
         let (store, _, _, access) = self.inputs.parts();
         store
             .group(PrototypeGroup::Planet)
-            .filter(|record| access.is_accessible(&Accessible::Planet(record.name.clone())))
+            .filter(|record| access.is_accessible(&Accessible::planet(record.name.clone())))
             .map(|record| Location::planet(record.name.clone()))
             .chain(std::iter::once(Location::Space))
             .collect()

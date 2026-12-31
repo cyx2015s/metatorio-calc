@@ -234,7 +234,7 @@ fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
     let mut r = runtime();
     let before = r.state().read_snapshot();
     let price = ExternalPrice {
-        resource: DualVar::Item(IdWithQuality::new("gear", "rare")).into(),
+        resource: DualVar::item(IdWithQuality::new("gear", "rare")).into(),
         penalty: 5.0,
     };
     let msg = AppMessage::edit(

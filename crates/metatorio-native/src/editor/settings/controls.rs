@@ -385,12 +385,14 @@ impl Form {
             if resources.len() > 0 {
                 ui.menu_button("添加扩展资源", |ui| {
                     for key in resources {
-                        let node = metatorio_core::Accessible::Resource(Box::new(key.clone()));
-                        if !s.milestones.iter().any(|m| m.node == node)
+                        if !s
+                            .milestones
+                            .iter()
+                            .any(|m| m.node.resource_id() == Some(key))
                             && ui.button(key.to_string()).clicked()
                         {
                             result = Some(Edit::AddMilestone {
-                                node,
+                                node: metatorio_core::Accessible::resource(key.clone()),
                                 unlocked: true,
                             });
                             ui.close_menu();

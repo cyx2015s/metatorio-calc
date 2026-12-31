@@ -94,11 +94,11 @@ impl Mechanism for Bath {
             required_tile: None,
             watts: 1e6 * (1. + (rate - 1.).powi(2)),
             ports: vec![
-                (DualVar::Item("blank".into()), -rate),
-                (DualVar::Item("plated".into()), rate),
+                (DualVar::item("blank".into()), -rate),
+                (DualVar::item("plated".into()), rate),
                 // Every hanger returns. Both transfers still require handling.
-                (DualVar::Item("hanger".into()), -hangers),
-                (DualVar::Item("hanger".into()), hangers),
+                (DualVar::item("hanger".into()), -hangers),
+                (DualVar::item("hanger".into()), hangers),
             ],
         })
     }

@@ -1,12 +1,8 @@
 //! 可达性（accessibility）：科技/配方/物品/流体/实体/品质/空间位置等
 //! 原型从游戏起点是否可达。
 //!
-//! 模型为纯 ADT（不用继承体系）：
-//! - [`Accessible`]：可达性对象（原型级——无品质/温度，可达性是原型属性）
-//! - [`Requirement`]：依赖声明（`All` = 全部满足 / `Any` = 任一满足 / `Node` = 叶子）
-//!
-//! 规则按对象类型 `match` 分发（编译器保证穷尽），正向 BFS 从根种子传播：
-//! child 可达 ⟺ 其依赖声明全部满足（对应 yafc 的 `WalkAccessibilityGraph`）。
+//! [`Accessible`] 是跨存档、跨进程的地址。一个目录中的静态依赖和每次
+//! 求解的覆盖都引用 [`PrototypeWorld`] 中的实体。传播只读共享图。
 //!
 //! 两层语义：
 //! 1. **自动层**：`enabled` 配方/科技（游戏开始可用）与无依赖对象作为根种子，
@@ -17,16 +13,18 @@
 //!    / [`AccessibilityOptions::all_accessible`]（无视一切，全可达）。
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
+use crate::PrototypeWorld;
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
-use metatorio_data::types::{BoilerMode, Ingredient, Modifier, Product, TriggerEffect};
+use metatorio_data::types::{BoilerMode, Modifier};
 use metatorio_data::{
     AsteroidChunkComponent, BoilerComponent, EnemySpawnerComponent, EntityComponent,
-    EntityWithHealthComponent, ItemComponent, PlantComponent, PrototypeBaseComponent,
-    RecipeComponent, SpaceConnectionComponent, SpaceLocationComponent, TechnologyComponent,
-    TileComponent,
+    EntityWithHealthComponent, ItemComponent, PlanetComponent, PlantComponent,
+    PrototypeBaseComponent, RecipeComponent, SpaceConnectionComponent, SpaceLocationComponent,
+    TechnologyComponent, TileComponent,
 };
+use metatorio_ecs::Entity;
 
 use crate::dual_var::DualVar;
 use crate::id::NORMAL_QUALITY;
@@ -36,79 +34,9 @@ mod research;
 /// 保序哈希集合（与 core 其余部分一致）。
 pub use metatorio_reachability::Nodes as AIndexSet;
 
-/// 可达性对象。原型级：物品/实体不携带品质、流体不携带温度——
-/// 可达性是原型属性（品质解锁由 `UnlockQuality` 科技经 [`Accessible::Quality`] 表达）。
-///
-/// serde 采用外部标签（默认）：`{"Tech":"automation-science-pack"}`、
-/// 单元变体 `"Electricity"`。runtime 文档持久化与前端消息共用此格式。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(
-    Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
-)]
-pub enum Accessible {
-    Tech(String),
-    Recipe(String),
-    Quality(String),
-    Space(String),
-    Item(String),
-    Fluid(String),
-    Entity(String),
-    /// 星球：由 unlock-space-location 效果解锁，不推测科技名称。
-    /// 未声明解锁效果的 Nauvis 作为默认起点；其他起点可通过里程碑覆盖。
-    Planet(String),
-    /// A registered contract retains its namespace and revision. Keep the
-    /// uncommon, larger key out of ordinary prototype nodes.
-    Resource(Box<crate::ResourceId>),
-    Electricity,
-    Heat,
-}
-
-impl Accessible {
-    /// Possible grants for a disabled recipe, in dependency propagation order.
-    /// Keep the prototype group: a machine and a technology may share a name.
-    pub fn recipe_grants(recipe: PrototypeRecord<'_>) -> impl ExactSizeIterator<Item = Self> {
-        recipe.recipe_unlocks().map(|source| {
-            let name = source.name.clone();
-            if source.group == PrototypeGroup::Technology {
-                Self::Tech(name)
-            } else {
-                Self::Entity(name)
-            }
-        })
-    }
-
-    /// 从流标识提取可达性对象（虚拟流如燃料/污染/火箭容量不参与可达性）。
-    pub fn from_flow(flow: &DualVar) -> Option<Accessible> {
-        match flow {
-            DualVar::Item(id) => Some(Accessible::Item(id.id.clone())),
-            DualVar::Fluid { name, .. } => Some(Accessible::Fluid(name.clone())),
-            DualVar::Entity(id) => Some(Accessible::Entity(id.id.clone())),
-            DualVar::Resource(key) => Some(Accessible::Resource(Box::new(key.clone()))),
-            DualVar::Electricity => Some(Accessible::Electricity),
-            DualVar::Heat | DualVar::HeatAt { .. } | DualVar::HeatSupply => Some(Accessible::Heat),
-            _ => None,
-        }
-    }
-}
-
-impl std::fmt::Display for Accessible {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (kind, name) = match self {
-            Accessible::Tech(name) => ("technology", name),
-            Accessible::Recipe(name) => ("recipe", name),
-            Accessible::Quality(name) => ("quality", name),
-            Accessible::Space(name) => ("space-location", name),
-            Accessible::Item(name) => ("item", name),
-            Accessible::Fluid(name) => ("fluid", name),
-            Accessible::Entity(name) => ("entity", name),
-            Accessible::Planet(name) => ("planet", name),
-            Accessible::Resource(key) => return write!(f, "资源 · {key}"),
-            Accessible::Electricity => return f.write_str("electricity"),
-            Accessible::Heat => return f.write_str("heat"),
-        };
-        write!(f, "{kind} · {name}")
-    }
-}
+mod address;
+mod wire;
+pub use address::Accessible;
 
 /// Conditions evaluated per query, independently of the shared catalog.
 #[derive(Clone, Debug)]
@@ -117,10 +45,10 @@ pub enum AccessFact {
     RelaxPlacement,
     /// An explicit ban also rules out an action, even when it has its
     /// own route to a placement item or depends on an unmodelled script.
-    NotBanned(Accessible),
+    NotBanned(Entity),
 }
-pub type Requirement = metatorio_reachability::Requirement<Accessible, AccessFact>;
-type Program = metatorio_reachability::Program<Accessible, AccessFact>;
+pub type Requirement = metatorio_reachability::Requirement<Entity, AccessFact>;
+type Program = metatorio_reachability::Program<Entity, AccessFact>;
 
 /// 用户层可达性选项。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -137,87 +65,143 @@ pub struct AccessibilityOptions {
     pub all_accessible: bool,
 }
 
-/// 可达性计算结果。
-#[derive(Debug, Clone, Default)]
-pub struct Accessibility {
-    // A solved reachability set is immutable. Share it with concurrent
-    // queries and snapshots instead of cloning all of its prototype names.
-    accessible: std::sync::Arc<AIndexSet<Accessible>>,
-    // A data set may provide usable grades but no unlock rule for them.
-    // Only an explicit machine selection may use this fallback.
-    // Automatic discovery still requires an unlocked grade.
-    ungated_grades: std::sync::Arc<[String]>,
-    // Keep only direct module bans. A graph can omit all equipment supply
-    // recipes while a planner still has modules in stock.
-    locked_modules: std::sync::Arc<[String]>,
+/// A scope owns only its propagation result and a CoW branch for overrides.
+/// The shared prototype catalog is never mutated by a solve.
+#[derive(Debug, Clone)]
+pub struct Accessibility(Arc<Scope>);
+
+#[derive(Debug)]
+struct Scope {
+    world: PrototypeWorld,
+    declared: Arc<AIndexSet<Entity>>,
+    // The unrestricted view uses the declaration set itself.
+    reached: Option<AIndexSet<Entity>>,
+}
+
+/// Direct milestones differ from a missing production route. In particular,
+/// previously owned modules remain usable unless the player explicitly bans them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Override {
+    Granted,
+    Blocked,
+}
+
+#[derive(Clone, Copy)]
+struct UngatedQuality;
+
+impl Default for Accessibility {
+    fn default() -> Self {
+        Self::catalog(
+            PrototypeWorld::new(&PrototypeStore::default()),
+            AIndexSet::default(),
+        )
+    }
 }
 
 impl Accessibility {
+    fn catalog(world: PrototypeWorld, declared: AIndexSet<Entity>) -> Self {
+        Self(Arc::new(Scope {
+            world,
+            declared: Arc::new(declared),
+            reached: None,
+        }))
+    }
+
+    pub fn prototype_world(&self) -> &PrototypeWorld {
+        &self.0.world
+    }
+
+    pub fn shares_result(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub fn entities(&self) -> &AIndexSet<Entity> {
+        self.0.reached.as_ref().unwrap_or(&self.0.declared)
+    }
+
+    /// Include blocked declarations so a client can distinguish an unavailable
+    /// group from an unmodelled one. A local milestone never adds a catalog row.
+    pub fn declared_prototypes(&self) -> impl Iterator<Item = (Entity, PrototypeGroup, &str)> {
+        self.0.declared.iter().filter_map(|&id| {
+            let (group, name) = self.0.world.prototype_ref(id)?;
+            Some((id, group, name))
+        })
+    }
+
+    pub fn addresses(&self) -> impl ExactSizeIterator<Item = Accessible> + '_ {
+        self.entities()
+            .iter()
+            .map(|&id| self.0.world.address(id).expect("declared access subject"))
+    }
+
+    pub fn contains_entity(&self, id: Entity) -> bool {
+        self.entities().contains(&id)
+    }
+
     pub fn is_accessible(&self, node: &Accessible) -> bool {
-        self.accessible.contains(node)
+        self.0
+            .world
+            .resolve(node)
+            .is_some_and(|id| self.contains_entity(id))
     }
 
-    /// Preserve an authored grade when the dump declares no technology
-    /// for it. A locked technology or an explicit ban remains binding.
+    /// An authored grade can have no tech gate. Automatic discovery still
+    /// requires actual access, and an explicit ban overrides this fallback.
     pub fn allows_preferred_quality(&self, name: &str) -> bool {
-        self.is_accessible(&Accessible::Quality(name.to_owned()))
-            || self.ungated_grades.iter().any(|q| q == name)
+        let world = &self.0.world;
+        let Some(id) = world.prototype(PrototypeGroup::Quality, name) else {
+            return self.is_accessible(&Accessible::quality(name.into()));
+        };
+        self.contains_entity(id)
+            || world.world().get::<UngatedQuality>(id).is_some()
+                && world.world().get::<Override>(id) != Some(&Override::Blocked)
     }
 
-    /// The player explicitly disabled this module item. An unavailable
-    /// source alone does not forbid using previously selected equipment.
     pub fn module_locked(&self, name: &str) -> bool {
-        self.locked_modules
-            .binary_search_by(|n| n.as_str().cmp(name))
-            .is_ok()
+        let world = &self.0.world;
+        world
+            .prototype(PrototypeGroup::Item, name)
+            .is_some_and(|id| {
+                world.world().get::<Override>(id) == Some(&Override::Blocked)
+                    && world
+                        .world()
+                        .get::<metatorio_data::ModuleComponent>(id)
+                        .is_some()
+            })
     }
 
-    pub fn accessible(&self) -> &AIndexSet<Accessible> {
-        &self.accessible
-    }
-
-    /// 便捷查询：物品名。
-    pub fn is_item_accessible(&self, name: &str) -> bool {
-        self.accessible
-            .contains(&Accessible::Item(name.to_string()))
-    }
-
-    /// 便捷查询：流是否可达（虚拟流默认视为可达——燃料/污染等不参与科技链）。
-    pub fn is_flow_accessible(&self, flow: &DualVar) -> bool {
-        match Accessible::from_flow(flow) {
-            Some(node) => self.is_accessible(&node),
-            None => true,
+    pub fn is_prototype_accessible(&self, group: PrototypeGroup, name: &str) -> bool {
+        match self.0.world.prototype(group, name) {
+            Some(id) => self.contains_entity(id),
+            None => self.is_accessible(&Accessible::for_prototype(group, name.into())),
         }
     }
+
+    pub fn is_item_accessible(&self, name: &str) -> bool {
+        self.is_prototype_accessible(PrototypeGroup::Item, name)
+    }
+
+    pub fn is_flow_accessible(&self, flow: &DualVar) -> bool {
+        if let Some((group, name)) = flow.access_prototype() {
+            return self.is_prototype_accessible(group, name);
+        }
+        flow.access_subject()
+            .is_none_or(|node| self.is_accessible(&node))
+    }
 }
 
-/// An enabled recipe needs no grant. A disabled recipe with no live
-/// sources cannot run, even when its name is visible in the catalog.
-fn required_grants<'a>(
-    record: PrototypeRecord<'a>,
-    recipe: &RecipeComponent,
-) -> Option<impl ExactSizeIterator<Item = Accessible> + use<'a>> {
-    (!recipe.enabled).then(|| Accessible::recipe_grants(record))
-}
-
-fn recipe_gate<'a>(
-    store: &'a PrototypeStore,
-    name: &str,
-) -> Option<impl ExactSizeIterator<Item = Accessible> + use<'a>> {
-    let row = store.get(PrototypeGroup::Recipe, name)?;
-    required_grants(row, row.component()?)
-}
-
-/// Use the same grant edges as the dependency graph. The catalog also
-/// exposes explicit milestones and the unrestricted view to the picker.
+/// A manually visible recipe still needs a live grant to run. Read grant
+/// entities directly so a recipe from another catalog cannot borrow access.
 pub fn recipe_available(
     access: &Accessibility,
     record: PrototypeRecord<'_>,
     recipe: &RecipeComponent,
 ) -> bool {
-    access.is_accessible(&Accessible::Recipe(record.name.clone()))
-        && required_grants(record, recipe)
-            .is_none_or(|mut grants| grants.any(|source| access.is_accessible(&source)))
+    access.contains_entity(record.id())
+        && (recipe.enabled
+            || record
+                .recipe_unlocks()
+                .any(|grant| access.contains_entity(grant.id())))
 }
 
 /// All handles to one sealed catalog share compilation, including readers
@@ -242,25 +226,40 @@ pub struct GraphData<'a> {
 
 #[derive(Debug)]
 struct Index {
+    world: PrototypeWorld,
     rules: Program,
-    unguarded: Vec<Accessible>,
+    power: [Entity; 2],
+    relaxed_plants: Vec<Entity>,
 }
 
 impl Index {
-    fn compile(store: &PrototypeStore, extra: &[Accessible]) -> Self {
-        let sources = sources(store);
-        let rules = Program::compile(collect_nodes(store), extra, |node| {
-            requirements(store, &sources, node)
-        });
-        let unguarded = store
-            .quality_order()
-            .iter()
-            .cloned()
-            .map(Accessible::Quality)
-            .filter(|node| !sources.techs_by_unlock.contains_key(node))
+    fn compile(store: &PrototypeStore, all: &Accessibility) -> Self {
+        let mut world = all.prototype_world().clone();
+        let mut sources = sources(store, &mut world);
+        // A referenced but undeclared output (e.g. spoilage in a partial
+        // dump) has edges for milestone ordering, never an automatic rule.
+        let extra: Vec<_> = world
+            .extra_entities()
+            .filter(|&id| !all.contains_entity(id))
             .collect();
-        // The reverse maps and temporary Requirement trees can now be dropped.
-        Self { rules, unguarded }
+        let rules = Program::compile(all.entities().iter().copied().collect(), &extra, |&id| {
+            requirements(store, &mut world, &mut sources, id)
+        });
+        for grade in store.quality_order() {
+            if let Some(id) = world.prototype(PrototypeGroup::Quality, grade)
+                && !sources.techs_by_unlock.contains_key(&id)
+            {
+                world.world_mut().insert(id, UngatedQuality);
+            }
+        }
+        let power = [Accessible::electricity(), Accessible::heat()]
+            .map(|key| world.resolve(&key).expect("declared energy subject"));
+        Self {
+            world,
+            rules,
+            power,
+            relaxed_plants: sources.relaxed_plants,
+        }
     }
 }
 
@@ -280,7 +279,15 @@ impl GraphData<'_> {
     fn index(&self) -> &Index {
         self.shared
             .index
-            .get_or_init(|| Index::compile(self.store, &[]))
+            .get_or_init(|| Index::compile(self.store, self.all()))
+    }
+
+    fn all(&self) -> &Accessibility {
+        self.shared.all.get_or_init(|| {
+            let mut world = PrototypeWorld::new(self.store);
+            let declared = collect_nodes(self.store, &mut world);
+            Accessibility::catalog(world, declared)
+        })
     }
 
     /// Has an unrestricted catalog view or a first propagation been requested?
@@ -289,119 +296,107 @@ impl GraphData<'_> {
     }
 
     pub fn compute(&self, options: &AccessibilityOptions) -> Accessibility {
-        let store = self.store;
         if options.all_accessible {
-            return self
-                .shared
-                .all
-                .get_or_init(|| Accessibility {
-                    accessible: collect_nodes(store)
-                        .into_iter()
-                        .collect::<AIndexSet<_>>()
-                        .into(),
-                    ..Default::default()
-                })
-                .clone();
+            return self.all().clone();
         }
         let index = self.index();
+        let mut world = index.world.clone();
+        let mut blocked = AIndexSet::default();
+        for key in &options.forced_inaccessible {
+            let id = bind(&mut world, key);
+            world.world_mut().insert(id, Override::Blocked);
+            blocked.insert(id);
+        }
         let mut visible_recipes = Vec::new();
-        let mut accessible = index.rules.resolve(
-            &options.forced_inaccessible,
+        let mut reached = index.rules.resolve(
+            &blocked,
             |fact| match fact {
                 AccessFact::RelaxPlacement => options.ignore_surface_conditions,
-                AccessFact::NotBanned(target) => !options.forced_inaccessible.contains(target),
+                AccessFact::NotBanned(id) => !blocked.contains(id),
             },
             |seed| {
-                initial_inputs(store, options, seed, &mut visible_recipes);
+                for key in &options.forced_accessible {
+                    // A force retirement is not a missing user-supplied root.
+                    if key
+                        .prototype()
+                        .is_some_and(|(g, n)| self.store.retired(g, n).is_some())
+                    {
+                        continue;
+                    }
+                    let id = bind(&mut world, key);
+                    if blocked.contains(&id) {
+                        continue;
+                    }
+                    world.world_mut().insert(id, Override::Granted);
+                    if self
+                        .store
+                        .record(id)
+                        .and_then(|row| row.component::<RecipeComponent>())
+                        .is_some_and(|r| !r.enabled)
+                    {
+                        visible_recipes.push(id);
+                    } else {
+                        seed(id);
+                    }
+                }
+                for id in index.power {
+                    seed(id);
+                }
+                if options.ignore_surface_conditions {
+                    for &plant in &index.relaxed_plants {
+                        seed(plant);
+                    }
+                }
             },
         );
-        // Only a live grant can propagate through a disabled recipe to
-        // its products or to a craft trigger. Keep one gate per recipe.
-        accessible.extend(visible_recipes);
-        let ungated_grades = index
-            .unguarded
-            .iter()
-            .filter_map(|node| {
-                let Accessible::Quality(name) = node else {
-                    return None;
-                };
-                (!accessible.contains(node) && !options.forced_inaccessible.contains(node))
-                    .then(|| name.clone())
-            })
-            .collect();
-        let mut locked_modules = Vec::new();
-        for node in &options.forced_inaccessible {
-            if let Accessible::Item(name) = node
-                && store
-                    .item(name)
-                    .is_some_and(|r| r.component::<metatorio_data::ModuleComponent>().is_some())
-            {
-                locked_modules.push(name.clone());
-            }
-        }
-        locked_modules.sort_unstable();
-        Accessibility {
-            accessible: accessible.into(),
-            ungated_grades,
-            locked_modules: locked_modules.into(),
-        }
+        // A disabled recipe is visible to the picker, but only a real grant
+        // propagates through its products or a crafting trigger.
+        reached.extend(visible_recipes);
+        Accessibility(Arc::new(Scope {
+            world,
+            declared: self.all().0.declared.clone(),
+            reached: Some(reached),
+        }))
     }
 
     pub fn milestone_order(&self, milestones: &[Accessible]) -> Vec<Accessible> {
         if milestones.len() < 2 {
             return milestones.to_vec();
         }
-        let rules = &self.index().rules;
-        let extra;
-        // An old file may name an undeclared result (for example a spoil
-        // product). Expand missing origins in a throwaway graph only for
-        // that request. Never add them to the shared propagation domain.
-        let rules = if milestones.iter().all(|node| rules.knows(node)) {
-            rules
-        } else {
-            extra = Index::compile(self.store, milestones);
-            &extra.rules
-        };
-        ordered(milestones, rules)
+        let index = self.index();
+        let mut world = index.world.clone();
+        let ids: Vec<_> = milestones.iter().map(|k| bind(&mut world, k)).collect();
+        ordered(&ids, &index.rules)
+            .into_iter()
+            .map(|i| milestones[i].clone())
+            .collect()
     }
 }
 
-/// 依赖图构建的辅助反向表（一次遍历缓存，避免每次查询全量扫描）。
-#[derive(Debug)]
+fn bind(world: &mut PrototypeWorld, key: &Accessible) -> Entity {
+    world
+        .resolve(key)
+        .unwrap_or_else(|| world.intern(key.clone()))
+}
+
+fn flow_subject(world: &mut PrototypeWorld, flow: &DualVar) -> Option<Entity> {
+    if let Some((group, name)) = flow.access_prototype() {
+        return Some(world.subject_id(group, name));
+    }
+    flow.access_subject().map(|key| world.intern(key))
+}
+
+/// Temporary reverse edges used once while compiling the catalog program.
+#[derive(Default)]
 struct Sources<'a> {
     devices: DeviceOutputs,
-    mined_outputs: HashMap<Accessible, Vec<Requirement>>,
-    /// Borrow the resolved recipe entity while compiling. Identical names in
-    /// two material groups are different products, even in a single recipe.
-    recipes_by_product: HashMap<Accessible, Vec<(&'a str, &'a RecipeComponent)>>,
-    /// 变质产物名 → 可变质成它的物品名（`item.spoil_result`，隐含 `"spoil.<item>"` 配方）。
-    spoil_sources: HashMap<String, Vec<String>>,
-    /// 燃烧产物 → 可燃烧成它的燃料物品（ItemFuel 机制）。
-    burnt_sources: HashMap<String, Vec<String>>,
-    /// 实体名 → 放置后成为该实体的物品名（`item.place_result`）。
-    items_by_place_result: HashMap<String, Vec<String>>,
-    /// 科技名 → 科技依赖的物品。
-    tech_units: HashMap<String, Vec<String>>,
-    /// 带类别的品质/地点节点 → 解锁科技；不同原型类别允许同名。
-    techs_by_unlock: HashMap<Accessible, Vec<String>>,
-    /// 自动生成的实体或掉落物品 → 所在星球。
-    resource_planets: HashMap<Accessible, Vec<String>>,
-    /// 实体名 → 会产生它的触发实体（反查生成的实体）。如星岩碎片 ← 小星岩。
-    generated_by: HashMap<String, Vec<String>>,
-    /// 星岩/小行星实体名 → 生成它的空间地点（SpaceLocation 自带星岩：
-    /// 停靠该地点即可得，如深空地带 solar-system-edge / shattered-planet）。
-    asteroid_locations: HashMap<String, Vec<Accessible>>,
-    /// 星岩/小行星实体名 → 生成它的空间连接 (from, to)。SpaceConnection 星岩
-    /// 只在飞船**飞行**时沿途生成，需两端地点都可达才飞得过去。
-    asteroid_connections: HashMap<String, Vec<(String, String)>>,
-    /// 物品名 → 发射出它的物品（某物品可通过把另一个物品发射上太空得到）。
-    /// 逆向表：产物 → 发射它的基物品（`item.rocket_launch_products`）。
-    launch_sources: HashMap<String, Vec<String>>,
-    /// 输出流体名 → [(锅炉实体, 输入流体名)]（输入流体为空串 = 不限定）。
-    /// `OutputToSeparatePipe` 锅炉把输入流体加热成输出流体（如 water→steam）；
-    /// 该流体可达 ⟸ 锅炉实体可达 + 输入流体（若限定）可达。复刻
-    /// `expand_boiler` 的 `OutputToSeparatePipe` 分支。
-    boiler_outputs: HashMap<String, Vec<(String, String)>>,
+    materials: HashMap<Entity, Vec<Requirement>>,
+    recipes_by_product: HashMap<Entity, Vec<(Entity, &'a RecipeComponent)>>,
+    placement: HashMap<Entity, Vec<Entity>>,
+    techs_by_unlock: HashMap<Entity, Vec<Entity>>,
+    resource_planets: HashMap<Entity, Vec<Entity>>,
+    relaxed_plants: Vec<Entity>,
+    generated: HashMap<Entity, Vec<Requirement>>,
 }
 
 /// 生成实体或掉落物品 → 所在星球。
@@ -409,80 +404,48 @@ struct Sources<'a> {
 /// - 可挖掘实体（矿藏/岩石/卵筏等），采掘产物另由实体和所需流体推导；
 /// - 击杀掉落（loot）实体 → 实体本身 + loot 产物；
 /// - 虫巢（unit-spawner）→ 捕获产物（captured_spawner_entity 产卵器）；
-/// - 植物（seed_available_on_planet）。
 ///
-/// 星球解锁（[`Accessible::Planet`] 节点可达）后资源可自由移动到任何星球。
-fn build_resource_planets(store: &PrototypeStore) -> HashMap<Accessible, Vec<String>> {
-    let mut map: HashMap<Accessible, Vec<String>> = HashMap::new();
-    for planet_record in store.group(PrototypeGroup::Planet) {
-        let planet = &planet_record.name;
-        let map_gen = crate::planet::planet_map_gen(store, planet);
-        // 所有自动放置实体（autoplace 命中该星球）的可采集内容
-        if let Some(map_gen) = &map_gen {
-            let entity_settings: std::collections::HashSet<String> = map_gen
-                .autoplace_settings
-                .get("entity")
-                .map(|settings| settings.settings.keys().cloned().collect())
-                .unwrap_or_default();
-            for record in store.group(PrototypeGroup::Entity) {
-                let Some(entity) = record.component::<EntityComponent>() else {
-                    continue;
-                };
-                let autoplaced = entity.autoplace.as_ref().is_some_and(|autoplace| {
-                    autoplace
-                        .control
-                        .as_ref()
-                        .is_some_and(|control| map_gen.autoplace_controls.contains_key(control))
-                        || entity_settings.contains(&record.name)
-                });
-                if !autoplaced {
-                    continue;
-                }
-                // 可采集内容：可挖掘 / 击杀掉落 / 可捕获虫巢
-                let loot_items = record
-                    .component::<EntityWithHealthComponent>()
-                    .map(|health| health.loot.as_slice())
-                    .unwrap_or_default();
-                let spawner = record.component::<EnemySpawnerComponent>();
-                if entity.minable().is_some() || !loot_items.is_empty() || spawner.is_some() {
-                    map.entry(Accessible::Entity(record.name.clone()))
-                        .or_default()
-                        .push(planet.clone());
-                }
-                for loot in loot_items {
-                    map.entry(Accessible::Item(loot.name.clone()))
-                        .or_default()
-                        .push(planet.clone());
-                }
-                // 捕获虫巢 → 产卵器实体（biter-egg 获取途径）
-                if let Some(captured) = spawner.and_then(|s| s.captured_spawner_entity.as_ref()) {
-                    map.entry(Accessible::Entity(captured.clone()))
-                        .or_default()
-                        .push(planet.clone());
-                }
-            }
-        }
-        // 植物实体：存在种子且该星球可种（seed_available_on_planet）
-        for record in store.group(PrototypeGroup::Entity) {
-            if record.component::<PlantComponent>().is_none() {
+/// 星球解锁后资源可自由移动到任何星球。
+fn build_resource_planets(
+    store: &PrototypeStore,
+    world: &mut PrototypeWorld,
+) -> HashMap<Entity, Vec<Entity>> {
+    let mut map: HashMap<Entity, Vec<Entity>> = HashMap::new();
+    for (planet_record, planet) in store.query::<PlanetComponent>() {
+        let Some(map_gen) = &planet.map_gen_settings else {
+            continue;
+        };
+        let settings = map_gen.autoplace_settings.get("entity");
+        for (record, entity) in store.query::<EntityComponent>() {
+            let autoplaced = entity.autoplace.as_ref().is_some_and(|autoplace| {
+                autoplace
+                    .control
+                    .as_ref()
+                    .is_some_and(|control| map_gen.autoplace_controls.contains_key(control))
+                    || settings.is_some_and(|s| s.settings.contains_key(&record.name))
+            });
+            if !autoplaced {
                 continue;
             }
-            let plant_entity = &record.name;
-            let seed_available = store.group(PrototypeGroup::Item).any(|item| {
-                item.component::<ItemComponent>().is_some_and(|item| {
-                    item.plant_result.as_deref() == Some(plant_entity.as_str())
-                        && crate::planet::seed_available_on_planet(
-                            store,
-                            item,
-                            plant_entity,
-                            Some(planet),
-                        )
-                })
-            });
-            if seed_available {
-                map.entry(Accessible::Entity(plant_entity.clone()))
+            // 可采集内容：可挖掘 / 击杀掉落 / 可捕获虫巢
+            let loot_items = record
+                .component::<EntityWithHealthComponent>()
+                .map(|health| health.loot.as_slice())
+                .unwrap_or_default();
+            let spawner = record.component::<EnemySpawnerComponent>();
+            if entity.minable().is_some() || !loot_items.is_empty() || spawner.is_some() {
+                map.entry(record.id()).or_default().push(planet_record.id());
+            }
+            for loot in loot_items {
+                map.entry(world.subject_id(PrototypeGroup::Item, &loot.name))
                     .or_default()
-                    .push(planet.clone());
+                    .push(planet_record.id());
+            }
+            // 捕获虫巢 → 产卵器实体（biter-egg 获取途径）
+            if let Some(captured) = spawner.and_then(|s| s.captured_spawner_entity.as_ref()) {
+                map.entry(world.subject_id(PrototypeGroup::Entity, captured))
+                    .or_default()
+                    .push(planet_record.id());
             }
         }
     }
@@ -497,7 +460,7 @@ struct Sites<'s> {
     store: &'s PrototypeStore,
     platforms: Vec<crate::planet::BuildSite<'s>>,
     ground_surfaces: Vec<&'s metatorio_data::SurfaceComponent>,
-    locations: Vec<(Accessible, Option<crate::planet::BuildSite<'s>>)>,
+    locations: Vec<(Entity, Option<crate::planet::BuildSite<'s>>)>,
 }
 
 impl<'s> Sites<'s> {
@@ -520,12 +483,12 @@ impl<'s> Sites<'s> {
         let mut locations = vec![];
         for p in store.group(PrototypeGroup::Planet) {
             locations.push((
-                Accessible::Planet(p.name.clone()),
+                p.id(),
                 Some(BuildSite::new(store, Some(&p.name), None, false)),
             ));
         }
         for site in store.group(PrototypeGroup::SpaceLocation) {
-            locations.push((space_node(store, &site.name), None));
+            locations.push((site.id(), None));
         }
         Self {
             store,
@@ -561,7 +524,7 @@ impl<'s> Sites<'s> {
             self.locations
                 .iter()
                 .filter(|(_, surface)| orbit || surface.as_ref().is_some_and(supports))
-                .map(|(location, _)| Requirement::Node(location.clone()))
+                .map(|(location, _)| Requirement::Node(*location))
                 .chain([Requirement::Fact(AccessFact::RelaxPlacement)])
                 .collect(),
         )
@@ -574,33 +537,27 @@ impl<'s> Sites<'s> {
 #[derive(Debug, Default)]
 struct DeviceOutputs {
     placement: Vec<Requirement>,
-    inputs: Vec<Accessible>,
-    startup: Vec<(usize, Vec<usize>)>,
-    producers: HashMap<Accessible, AIndexSet<usize>>,
+    startup: Vec<(usize, Vec<Entity>)>,
+    producers: HashMap<Entity, AIndexSet<usize>>,
 }
 
 impl DeviceOutputs {
-    fn routes(&self, node: &Accessible) -> Vec<Requirement> {
+    fn routes(&self, node: Entity) -> Vec<Requirement> {
         let mut any = Vec::new();
-        if let Some(routes) = self.producers.get(node) {
+        if let Some(routes) = self.producers.get(&node) {
             for &id in routes {
                 let (machine, inputs) = &self.startup[id];
                 let mut needs = Vec::with_capacity(1 + inputs.len());
                 needs.push(self.placement[*machine].clone());
-                needs.extend(
-                    inputs
-                        .iter()
-                        .map(|&i| Requirement::Node(self.inputs[i].clone())),
-                );
+                needs.extend(inputs.iter().copied().map(Requirement::Node));
                 any.push(Requirement::All(needs));
             }
         }
         any
     }
 
-    fn compile(store: &PrototypeStore) -> Self {
+    fn compile(store: &PrototypeStore, world: &mut PrototypeWorld) -> Self {
         let mut devices = DeviceOutputs::default();
-        let mut nodes = AIndexSet::default();
         let mut devices_at_sites = AIndexSet::default();
         let mut routes = AIndexSet::default();
         let mut products = Vec::new();
@@ -608,20 +565,19 @@ impl DeviceOutputs {
             // Compare typed prototype identities, independent of port order,
             // throughput and outlet temperature. Qualities are separate unlocks.
             let mut needs = Vec::new();
-            let mut index = |node| nodes.insert_full(node).0;
-            needs.extend(mode.research_node().cloned().map(&mut index));
+            needs.extend(mode.research_node().map(|key| bind(world, key)));
             if !store.quality_order().is_empty() {
                 needs.extend(
                     mode.grades()
-                        .map(|q| index(Accessible::Quality(q.to_owned()))),
+                        .map(|q| world.subject_id(PrototypeGroup::Quality, q)),
                 );
             }
             for (flow, &rate) in mode.net() {
-                if let Some(node) = Accessible::from_flow(flow) {
+                if let Some(node) = flow_subject(world, flow) {
                     if rate > 0. {
                         products.push(node);
                     } else {
-                        needs.push(index(node));
+                        needs.push(node);
                     }
                 }
             }
@@ -633,8 +589,7 @@ impl DeviceOutputs {
             needs.extend(
                 mode.returns
                     .iter()
-                    .filter_map(|(flow, ..)| Accessible::from_flow(flow))
-                    .map(index),
+                    .filter_map(|(flow, ..)| flow_subject(world, flow)),
             );
             needs.sort_unstable();
             needs.dedup();
@@ -647,12 +602,12 @@ impl DeviceOutputs {
         }
         // Store compact references, even when every mode needs different
         // starting materials. Expand only the product being wired by Program.
-        devices.inputs = nodes.into_iter().collect();
         devices.startup = routes.into_iter().collect();
         let sites = std::cell::OnceCell::new();
         for (device, tile) in devices_at_sites {
-            let node = Requirement::Node(Accessible::Entity(device.to_owned()));
-            let gate = if let Some(machine) = store.entity(device)
+            let id = world.subject_id(PrototypeGroup::Entity, device);
+            let node = Requirement::Node(id);
+            let gate = if let Some(machine) = store.record(id)
                 && (tile.is_some() || crate::planet::BuildSite::constrained(machine))
             {
                 let site = sites
@@ -668,261 +623,193 @@ impl DeviceOutputs {
     }
 }
 
-fn product_node(product: &Product) -> Accessible {
-    match product {
-        Product::Item(item) => Accessible::Item(item.name.clone()),
-        Product::Fluid(fluid) => Accessible::Fluid(fluid.name.clone()),
-    }
-}
-
 fn minable_sources(
     store: &PrototypeStore,
-) -> impl Iterator<Item = (&str, &metatorio_data::MinableProperties)> {
+) -> impl Iterator<Item = (Entity, &metatorio_data::MinableProperties)> {
     store
         .query::<EntityComponent>()
-        .filter_map(|(r, entity)| Some((r.identity().name.as_str(), entity.minable()?)))
+        .filter_map(|(r, entity)| Some((r.id(), entity.minable()?)))
         .chain(
             store
                 .query::<AsteroidChunkComponent>()
-                .filter_map(|(r, chunk)| {
-                    Some((r.identity().name.as_str(), chunk.minable.as_ref()?))
-                }),
+                .filter_map(|(r, chunk)| Some((r.id(), chunk.minable.as_ref()?))),
         )
 }
 
-fn mining_route(source: &str, mine: &metatorio_data::MinableProperties) -> Requirement {
-    let entity = Requirement::Node(Accessible::Entity(source.to_owned()));
+fn mining_route(
+    world: &mut PrototypeWorld,
+    source: Entity,
+    mine: &metatorio_data::MinableProperties,
+) -> Requirement {
+    let entity = Requirement::Node(source);
     if mine.fluid_amount > 0.
         && let Some(fluid) = &mine.required_fluid
     {
         Requirement::All(vec![
             entity,
-            Requirement::Node(Accessible::Fluid(fluid.clone())),
+            Requirement::Node(world.subject_id(PrototypeGroup::Fluid, fluid)),
         ])
     } else {
         entity
     }
 }
 
-fn sources(store: &PrototypeStore) -> Sources<'_> {
-    let mut recipes_by_product: HashMap<Accessible, Vec<_>> = HashMap::new();
-    let mut mined_outputs = HashMap::<Accessible, Vec<Requirement>>::new();
-    let mut spoil_sources: HashMap<String, Vec<String>> = HashMap::new();
-    let mut burnt_sources: HashMap<String, Vec<String>> = HashMap::new();
-    let mut items_by_place_result: HashMap<String, Vec<String>> = HashMap::new();
-    let mut techs_by_unlock: HashMap<Accessible, Vec<String>> = HashMap::new();
-    let mut tech_units: HashMap<String, Vec<String>> = HashMap::new();
-    let mut launch_sources: HashMap<String, Vec<String>> = HashMap::new();
-    let mut boiler_outputs: HashMap<String, Vec<(String, String)>> = HashMap::new();
-
-    for record in store.group(PrototypeGroup::Item) {
-        if let Some(item) = record.component::<ItemComponent>() {
-            if let Some(result) = fuel_burnt_result(item) {
-                burnt_sources
-                    .entry(result.to_owned())
-                    .or_default()
-                    .push(record.name.clone());
+fn sources<'a>(store: &'a PrototypeStore, world: &mut PrototypeWorld) -> Sources<'a> {
+    use PrototypeGroup::{Fluid, Item};
+    let mut routes = Sources {
+        devices: DeviceOutputs::compile(store, world),
+        resource_planets: build_resource_planets(store, world),
+        ..Default::default()
+    };
+    for (record, item) in store.query::<ItemComponent>() {
+        if let Some(name) = &item.plant_result
+            && let Some(plant) = store.entity(name)
+            && plant.component::<PlantComponent>().is_some()
+        {
+            routes.relaxed_plants.push(plant.id());
+            for planet in store.group(PrototypeGroup::Planet) {
+                if crate::planet::seed_available_on_planet(store, item, name, Some(&planet.name)) {
+                    routes
+                        .resource_planets
+                        .entry(plant.id())
+                        .or_default()
+                        .push(planet.id());
+                }
             }
-            if !item.place_result.is_empty() {
-                items_by_place_result
-                    .entry(item.place_result.clone())
+        }
+        if !item.place_result.is_empty() {
+            routes
+                .placement
+                .entry(world.subject_id(PrototypeGroup::Entity, &item.place_result))
+                .or_default()
+                .push(record.id());
+        }
+        // Burning, spoilage and launching all require a reachable source item.
+        let mut output = |name: &str| {
+            routes
+                .materials
+                .entry(world.subject_id(Item, name))
+                .or_default()
+                .push(Requirement::Node(record.id()));
+        };
+        if let Some(result) = fuel_burnt_result(item) {
+            output(result);
+        }
+        if let Some(spoil) = &item.spoil_result
+            && item.spoilage().is_some()
+            && !spoil.is_empty()
+        {
+            output(spoil);
+        }
+        for product in item
+            .rocket_launch_products
+            .iter()
+            .filter(|p| p.normalized_output().base > 0.)
+        {
+            output(&product.name);
+        }
+    }
+    for (record, entity) in store.query::<EntityComponent>() {
+        if let Some(placeable) = &entity.placeable_by {
+            for name in &placeable.items {
+                routes
+                    .placement
+                    .entry(record.id())
                     .or_default()
-                    .push(record.name.clone());
-            }
-            if let Some(spoil) = &item.spoil_result
-                && item.spoilage().is_some()
-                && !spoil.is_empty()
-            {
-                spoil_sources
-                    .entry(spoil.clone())
-                    .or_default()
-                    .push(record.name.clone());
-            }
-            // 发射产物：把该物品发射上太空（ItemLaunch 机制）可得到的物品。
-            for product in item
-                .rocket_launch_products
-                .iter()
-                .filter(|p| p.normalized_output().base > 0.)
-            {
-                launch_sources
-                    .entry(product.name.clone())
-                    .or_default()
-                    .push(record.name.clone());
+                    .push(world.subject_id(Item, name));
             }
         }
     }
     for (record, recipe) in store.query::<RecipeComponent>() {
-        for result in recipe.results.iter().filter(|p| p.has_output()) {
-            recipes_by_product
-                .entry(product_node(result))
+        for product in recipe.results.iter().filter(|p| p.has_output()) {
+            let (group, name) = product.identity();
+            routes
+                .recipes_by_product
+                .entry(world.subject_id(group, name))
                 .or_default()
-                .push((record.identity().name.as_str(), recipe));
+                .push((record.id(), recipe));
         }
     }
     for (source, mine) in minable_sources(store) {
-        for product in mine
-            .results
-            .iter()
-            .filter(|p| p.has_output())
-            .map(product_node)
-        {
-            mined_outputs
-                .entry(product)
+        for product in mine.results.iter().filter(|p| p.has_output()) {
+            let (group, name) = product.identity();
+            routes
+                .materials
+                .entry(world.subject_id(group, name))
                 .or_default()
-                .push(mining_route(source, mine));
+                .push(mining_route(world, source, mine));
         }
     }
-    for record in store.group(PrototypeGroup::Technology) {
-        let Some(tech) = record.component::<TechnologyComponent>() else {
-            continue;
-        };
+    for (record, tech) in store.query::<TechnologyComponent>() {
         for effect in &tech.effects {
-            match effect {
-                Modifier::UnlockQuality(unlock) => techs_by_unlock
-                    .entry(Accessible::Quality(unlock.quality.clone()))
-                    .or_default()
-                    .push(record.name.clone()),
-                Modifier::UnlockSpaceLocation(unlock) => techs_by_unlock
-                    .entry(space_node(store, &unlock.space_location))
-                    .or_default()
-                    .push(record.name.clone()),
-                _ => {}
-            }
-        }
-        if let Some(unit) = &tech.unit {
-            for ingredient in &unit.ingredients {
-                if let Some(item) = store.item(&ingredient.0)
-                    && let Some(base) = item.component::<PrototypeBaseComponent>()
-                    && !base.hidden
-                {
-                    tech_units
-                        .entry(record.name.clone())
-                        .or_default()
-                        .push(item.name.clone());
+            let target = match effect {
+                Modifier::UnlockQuality(unlock) => {
+                    world.subject_id(PrototypeGroup::Quality, &unlock.quality)
                 }
-            }
-        }
-    }
-    // 死亡触发效果：`dying_trigger_effect` 中 create-asteroid-chunk /
-    // create-entity 生成的实体。小星岩死亡 → 小一号星岩碎片（碎片链）。
-    // 只保留反查表 generated_by（实体 → 生成它的触发实体）。
-    let mut generated_by: HashMap<String, Vec<String>> = HashMap::new();
-    for record in store.group(PrototypeGroup::Entity) {
-        let Some(health) = record.component::<EntityWithHealthComponent>() else {
-            continue;
-        };
-        let Some(effects) = &health.dying_trigger_effect else {
-            continue;
-        };
-        for effect in &effects.0 {
-            let generated = match effect {
-                TriggerEffect::CreateAsteroidChunk { asteroid_name } => asteroid_name.clone(),
-                TriggerEffect::CreateEntity { entity_name } => entity_name.clone(),
-                _ => None,
+                Modifier::UnlockSpaceLocation(unlock) => space_node(world, &unlock.space_location),
+                _ => continue,
             };
-            if let Some(generated) = generated {
-                generated_by
-                    .entry(generated)
-                    .or_default()
-                    .push(record.name.clone());
-            }
-        }
-    }
-    // 星岩/小行星的空间地点生成：SpaceLocation / Planet（星球 orbit）的
-    // asteroid_spawn_definitions。深空地点（solar-system-edge / shattered-planet）
-    // 生成对应星岩；星球（nauvis 等，Planet 可达）的 orbit 也生成基础星岩。
-    // 星岩在该地点可达后（Accessible::Space / Accessible::Planet）才可得。
-    let mut asteroid_locations: HashMap<String, Vec<Accessible>> = HashMap::new();
-    for record in store.group(PrototypeGroup::SpaceLocation) {
-        let Some(location) = record.component::<SpaceLocationComponent>() else {
-            continue;
-        };
-        for definition in &location.asteroid_spawn_definitions {
-            let Some(asteroid) = &definition.asteroid else {
-                continue;
-            };
-            asteroid_locations
-                .entry(asteroid.clone())
+            routes
+                .techs_by_unlock
+                .entry(target)
                 .or_default()
-                .push(Accessible::Space(record.name.clone()));
-        }
-    }
-    // 星球 orbit：planet 继承 space-location，其 asteroid_spawn_definitions
-    // 是**星球轨道**的星岩（如 nauvis orbit 初始就有基础星岩）。按星球地点
-    // 推断（Planet 可达，nauvis 恒解锁）。
-    for record in store.group(PrototypeGroup::Planet) {
-        let Some(location) = record.component::<SpaceLocationComponent>() else {
-            continue;
-        };
-        for definition in &location.asteroid_spawn_definitions {
-            let Some(asteroid) = &definition.asteroid else {
-                continue;
-            };
-            asteroid_locations
-                .entry(asteroid.clone())
-                .or_default()
-                .push(Accessible::Planet(record.name.clone()));
-        }
-    }
-    // 星岩的空间连接生成：SpaceConnection.asteroid_spawn_definitions。
-    // 该星岩只在飞船飞行沿途生成，需两端地点都可达（导航通过）。
-    let mut asteroid_connections: HashMap<String, Vec<(String, String)>> = HashMap::new();
-    for record in store.group(PrototypeGroup::SpaceConnection) {
-        let Some(connection) = record.component::<SpaceConnectionComponent>() else {
-            continue;
-        };
-        for definition in &connection.asteroid_spawn_definitions {
-            let Some(asteroid) = &definition.asteroid else {
-                continue;
-            };
-            asteroid_connections
-                .entry(asteroid.clone())
-                .or_default()
-                .push((connection.from.clone(), connection.to.clone()));
+                .push(record.id());
         }
     }
 
-    // 输出流体 → [(锅炉实体, 输入流体)]。
-    // `OutputToSeparatePipe` 锅炉把输入流体加热成输出流体(如 water→steam)；
-    // steam 这类流体单纯靠配方产出会被科技链卡死,须考虑锅炉机制这一
-    // 基础产能路径(复刻 expand_boiler 的 OutputToSeparatePipe 分支)。
-    for record in store.group(PrototypeGroup::Entity) {
-        let Some(boiler) = record.component::<BoilerComponent>() else {
-            continue;
-        };
-        if boiler.mode() != BoilerMode::OutputToSeparatePipe {
-            continue;
+    // Share typed, positive spawn and trigger edges with orbital production.
+    // Planet inherits SpaceLocation. Flying a connection needs both endpoints.
+    for (record, location) in store.query::<SpaceLocationComponent>() {
+        for spawned in crate::planet::asteroid_spawns(store, &location.asteroid_spawn_definitions) {
+            routes
+                .generated
+                .entry(spawned.id())
+                .or_default()
+                .push(Requirement::Node(record.id()));
         }
-        let Some(output) = boiler.output_fluid_box.filter.as_deref() else {
-            continue;
-        };
-        if output.is_empty() {
-            continue;
+    }
+    for (_, connection) in store.query::<SpaceConnectionComponent>() {
+        for spawned in crate::planet::asteroid_spawns(store, &connection.asteroid_spawn_definitions)
+        {
+            routes
+                .generated
+                .entry(spawned.id())
+                .or_default()
+                .push(Requirement::All(vec![
+                    Requirement::Node(space_node(world, &connection.from)),
+                    Requirement::Node(space_node(world, &connection.to)),
+                ]));
         }
-        // 输入流体名(可能为空 = 不限定,即加热任意送入流体)。
-        let input = boiler.fluid_box.filter.clone().unwrap_or_default();
-        boiler_outputs
-            .entry(output.to_string())
-            .or_default()
-            .push((record.name.clone(), input));
     }
-
-    Sources {
-        devices: DeviceOutputs::compile(store),
-        mined_outputs,
-        recipes_by_product,
-        spoil_sources,
-        burnt_sources,
-        items_by_place_result,
-        tech_units,
-        techs_by_unlock,
-        resource_planets: build_resource_planets(store),
-        generated_by,
-        asteroid_locations,
-        asteroid_connections,
-        launch_sources,
-        boiler_outputs,
+    for (record, health) in store.query::<EntityWithHealthComponent>() {
+        for child in crate::planet::fragments(store, health) {
+            routes
+                .generated
+                .entry(child.id())
+                .or_default()
+                .push(Requirement::Node(record.id()));
+        }
     }
+    // OutputToSeparatePipe boilers require the device and any filtered input.
+    for (record, boiler) in store.query::<BoilerComponent>() {
+        if boiler.mode() == BoilerMode::OutputToSeparatePipe
+            && let Some(output) = boiler.output_fluid_box.filter.as_deref()
+            && !output.is_empty()
+        {
+            let mut all = vec![Requirement::Node(record.id())];
+            if let Some(input) = boiler.fluid_box.filter.as_deref()
+                && !input.is_empty()
+            {
+                all.push(Requirement::Node(world.subject_id(Fluid, input)));
+            }
+            routes
+                .materials
+                .entry(world.subject_id(Fluid, output))
+                .or_default()
+                .push(Requirement::All(all));
+        }
+    }
+    routes
 }
 
 /// 与 ItemFuel 展开一致：无热值或无燃料类别的物品不会产生燃烧产物。
@@ -935,12 +822,10 @@ fn fuel_burnt_result(item: &ItemComponent) -> Option<&str> {
 
 /// 空间地点名 → 可达性节点：星球（planet，planet 是 space-location 子类）
 /// 归 Planet 组；深空地点归 Space。两类都按 unlock-space-location 效果解锁。
-fn space_node(store: &PrototypeStore, name: &str) -> Accessible {
-    if store.get(PrototypeGroup::Planet, name).is_some() {
-        Accessible::Planet(name.to_string())
-    } else {
-        Accessible::Space(name.to_string())
-    }
+fn space_node(world: &mut PrototypeWorld, name: &str) -> Entity {
+    world
+        .prototype(PrototypeGroup::Planet, name)
+        .unwrap_or_else(|| world.subject_id(PrototypeGroup::SpaceLocation, name))
 }
 
 /// 里程碑节点按依赖关系**拓扑排序**（依赖在前）。
@@ -953,7 +838,7 @@ pub fn milestone_order(store: &PrototypeStore, milestones: &[Accessible]) -> Vec
     build_graph(store).milestone_order(milestones)
 }
 
-fn ordered(milestones: &[Accessible], rules: &Program) -> Vec<Accessible> {
+fn ordered(milestones: &[Entity], rules: &Program) -> Vec<usize> {
     // 依赖图本身存在环：`Any` 节点只需满足其中一支，但闭包会把两支都当作
     // 依赖，于是同一对里程碑可能互相"依赖"。不过真实的解锁链是**更短**的那
     // 条（例如 logistic→automation 直接可达，而 automation→logistic 要绕行整
@@ -961,305 +846,176 @@ fn ordered(milestones: &[Accessible], rules: &Program) -> Vec<Accessible> {
     // 定方向：较短的即为真实依赖，据此有向即可打破环。
     let dist = rules.distances(milestones);
 
-    // 有向边：前置 → 后置；indeg = 该节点"必须先满足"的里程碑数（去重）。
-    let mut adj: HashMap<Accessible, Vec<Accessible>> = HashMap::new();
-    let mut indeg: HashMap<Accessible, usize> = HashMap::new();
-    for m in milestones {
-        indeg.entry(m.clone()).or_insert(0);
-    }
-    for a in milestones {
-        for b in milestones {
-            if a == b {
-                continue;
-            }
-            // a 依赖 b（b 更短即真实前置）→ b 排在 a 前。
-            let d_ab = dist
-                .get(a)
-                .and_then(|m| m.get(b))
-                .copied()
-                .unwrap_or(usize::MAX);
-            let d_ba = dist
-                .get(b)
-                .and_then(|m| m.get(a))
-                .copied()
-                .unwrap_or(usize::MAX);
-            match d_ab.cmp(&d_ba) {
-                // a→b 更短：a 依赖 b。
-                std::cmp::Ordering::Less => {
-                    adj.entry(b.clone()).or_default().push(a.clone());
-                    *indeg.entry(a.clone()).or_insert(0) += 1;
-                }
-                // b→a 更短：b 依赖 a。
-                std::cmp::Ordering::Greater => {
-                    adj.entry(a.clone()).or_default().push(b.clone());
-                    *indeg.entry(b.clone()).or_insert(0) += 1;
-                }
-                // 等距（真 Any 互相或无关）：不建边，维持原序。
-                std::cmp::Ordering::Equal => {}
-            }
+    // Sort positions, retaining the caller's addresses (including duplicate
+    // references) without round-tripping through prototype names.
+    let mut adj = vec![Vec::new(); milestones.len()];
+    let mut indeg = vec![0usize; milestones.len()];
+    let distance = |from: &Entity, to: &Entity| {
+        dist.get(from)
+            .and_then(|m| m.get(to))
+            .copied()
+            .unwrap_or(usize::MAX)
+    };
+    for (i, a) in milestones.iter().enumerate() {
+        for (j, b) in milestones.iter().enumerate().skip(i + 1) {
+            let (before, after) = match distance(a, b).cmp(&distance(b, a)) {
+                std::cmp::Ordering::Less => (j, i),
+                std::cmp::Ordering::Greater => (i, j),
+                std::cmp::Ordering::Equal => continue,
+            };
+            adj[before].push(after);
+            indeg[after] += 1;
         }
     }
 
-    // Kahn：无里程碑依赖（入度 0）的先出队；按里程碑原序稳定排序保证确定性。
-    let mut queue: VecDeque<Accessible> = milestones
-        .iter()
-        .filter(|node| indeg.get(*node).copied().unwrap_or(0) == 0)
-        .cloned()
-        .collect();
-    let mut out: Vec<Accessible> = Vec::new();
+    // Stable Kahn order, followed by residual cycles in the input order.
+    let mut queue: VecDeque<_> = (0..milestones.len()).filter(|&i| indeg[i] == 0).collect();
+    let mut out = Vec::with_capacity(milestones.len());
     while let Some(node) = queue.pop_front() {
-        out.push(node.clone());
-        if let Some(dependents) = adj.get(&node) {
-            for dependent in dependents {
-                if let Some(deg) = indeg.get_mut(dependent) {
-                    *deg = deg.saturating_sub(1);
-                    if *deg == 0 {
-                        queue.push_back(dependent.clone());
-                    }
-                }
+        out.push(node);
+        for &dependent in &adj[node] {
+            indeg[dependent] -= 1;
+            if indeg[dependent] == 0 {
+                queue.push_back(dependent);
             }
         }
     }
-    // 残余环（等距互依）按原序补在后面。
-    for node in milestones {
-        if !out.contains(node) {
-            out.push(node.clone());
-        }
-    }
+    out.extend((0..milestones.len()).filter(|&i| indeg[i] > 0));
     out
 }
 
 impl Sources<'_> {
-    fn placement_routes(&self, store: &PrototypeStore, name: &str) -> Vec<Requirement> {
-        let record = store.entity(name);
-        // Placement items from both directions:
-        //   a) place_result 是该实体的物品（放置后成为该实体），
-        //   b) entity.placeable_by 中的物品（机器人/蓝图放置物），
-        let mut any: Vec<Requirement> = Vec::new();
-        if let Some(items) = self.items_by_place_result.get(name) {
-            any.extend(
-                items
-                    .iter()
-                    .map(|item| Requirement::Node(Accessible::Item(item.clone()))),
-            );
-        }
-        if let Some(placeable) = record
-            .and_then(|r| r.component::<EntityComponent>())
-            .and_then(|e| e.placeable_by.as_ref())
-        {
-            any.extend(
-                placeable
-                    .items
-                    .iter()
-                    .map(|item| Requirement::Node(Accessible::Item(item.clone()))),
-            );
-        }
-        any
-    }
-
-    fn material_routes(&self, node: &Accessible) -> Vec<Requirement> {
-        let mut any = self.devices.routes(node);
-        if let Some(mined) = self.mined_outputs.get(node) {
-            any.extend_from_slice(mined);
-        }
-        self.append_recipe_routes(node, &mut any);
-        any
+    fn placement_routes(&self, node: Entity) -> Vec<Requirement> {
+        self.placement
+            .get(&node)
+            .into_iter()
+            .flatten()
+            .copied()
+            .map(Requirement::Node)
+            .collect()
     }
 
     // Recipe grants control unlocks. A route to a material additionally
     // requires all of its ingredients, including a returned catalyst.
-    fn append_recipe_routes(&self, node: &Accessible, any: &mut Vec<Requirement>) {
-        for &(name, recipe) in self.recipes_by_product.get(node).into_iter().flatten() {
-            let inputs = &recipe.ingredients;
-            let mut needs = Vec::with_capacity(inputs.len() + 1);
-            needs.push(Requirement::Node(Accessible::Recipe(name.to_owned())));
-            needs.extend(inputs.iter().map(|input| {
-                Requirement::Node(match input {
-                    Ingredient::Item(item) => Accessible::Item(item.name.clone()),
-                    Ingredient::Fluid(fluid) => Accessible::Fluid(fluid.name.clone()),
-                })
+    fn append_recipe_routes(
+        &self,
+        world: &mut PrototypeWorld,
+        node: Entity,
+        any: &mut Vec<Requirement>,
+    ) {
+        for &(recipe_id, recipe) in self.recipes_by_product.get(&node).into_iter().flatten() {
+            let mut needs = Vec::with_capacity(recipe.ingredients.len() + 1);
+            needs.push(Requirement::Node(recipe_id));
+            needs.extend(recipe.ingredients.iter().map(|input| {
+                let (group, name) = input.identity();
+                Requirement::Node(world.subject_id(group, name))
             }));
             any.push(Requirement::All(needs));
         }
     }
 }
 
-/// 对象 → 依赖声明（按类型 match 分发）。
-fn requirements(store: &PrototypeStore, graph: &Sources<'_>, node: &Accessible) -> Requirement {
-    match node {
-        Accessible::Tech(name) => {
-            let tech = store
-                .get(PrototypeGroup::Technology, name)
-                .and_then(|record| record.component::<TechnologyComponent>());
-
-            match tech {
-                // 科技的初始 enabled 不代表已研究。自动进度需要前置科技、
-                // 非隐藏研究原料和可推断的触发条件。显式科技授权直接入队。
-                Some(tech) => {
-                    let mut all: Vec<Requirement> = Vec::new();
-                    for prereq in &tech.prerequisites {
-                        all.push(Requirement::Node(Accessible::Tech(prereq.clone())));
-                    }
-                    if let Some(items) = graph.tech_units.get(name) {
-                        for item in items {
-                            all.push(Requirement::Node(Accessible::Item(item.clone())));
-                        }
-                    }
-                    if let Some(trigger) = &tech.research_trigger {
-                        all.extend(graph.trigger_requirement(store, trigger));
-                    }
-                    Requirement::All(all)
-                }
-                // 缺失科技（不会作为节点，也不会被 seed）。
-                None => Requirement::Any(Vec::new()),
-            }
-        }
-        Accessible::Recipe(name) => {
-            let Some(grants) = recipe_gate(store, name) else {
-                // 原料限制物品生产，不限制配方解锁。已启用的配方（包括隐藏配方）是根。
-                return Requirement::All(Vec::new());
+fn requirements(
+    store: &PrototypeStore,
+    world: &mut PrototypeWorld,
+    graph: &mut Sources<'_>,
+    node: Entity,
+) -> Requirement {
+    let Some((group, name)) = world.prototype_ref(node) else {
+        // Only a reachable issuer or an explicit milestone grants a contract.
+        // Electricity and heat are seeded explicitly, subject to player bans.
+        return Requirement::Any(graph.devices.routes(node));
+    };
+    match group {
+        PrototypeGroup::Technology => {
+            let Some(tech) = store
+                .record(node)
+                .and_then(|r| r.component::<TechnologyComponent>())
+            else {
+                return Requirement::Any(Vec::new());
             };
-            // 科技或固定配方建筑均能解锁配方。Py 的 bioport 可解锁 guano。
-            Requirement::Any(grants.map(Requirement::Node).collect())
-        }
-        Accessible::Item(name) => {
-            let mut any = graph.material_routes(node);
-            if let Some(spoils) = graph.spoil_sources.get(name) {
-                // 变质来源：可变质成该物品的任一物品（隐含 spoil.<item> 配方）
-                any.extend(
-                    spoils
-                        .iter()
-                        .map(|source| Requirement::Node(Accessible::Item(source.clone()))),
-                );
+            // enabled doesn't imply researched. Require real prerequisites,
+            // visible research packs and any known action trigger.
+            let mut all = Vec::new();
+            for prereq in &tech.prerequisites {
+                all.push(Requirement::Node(
+                    world.subject_id(PrototypeGroup::Technology, prereq),
+                ));
             }
-            if let Some(fuels) = graph.burnt_sources.get(name) {
-                any.extend(
-                    fuels
-                        .iter()
-                        .map(|fuel| Requirement::Node(Accessible::Item(fuel.clone()))),
-                );
-            }
-            // 击杀掉落。矿藏产物须通过对应矿藏实体的采掘路径。
-            if let Some(planets) = graph.resource_planets.get(node) {
-                any.extend(
-                    planets
-                        .iter()
-                        .map(|planet| Requirement::Node(Accessible::Planet(planet.clone()))),
-                );
-            }
-            // 发射产物：把其它物品发射上太空可得到该物品（ItemLaunch 机制）。
-            // 物品可通过发射另一物品得到——发射的基物品可达即可。
-            if let Some(bases) = graph.launch_sources.get(name) {
-                any.extend(
-                    bases
-                        .iter()
-                        .map(|base| Requirement::Node(Accessible::Item(base.clone()))),
-                );
-            }
-            Requirement::Any(any)
-        }
-        Accessible::Fluid(name) => {
-            let mut any = graph.material_routes(node);
-            // 锅炉产流体：能产出该流体的锅炉实体可达 + 其输入流体（若限定）可达。
-            if let Some(sources) = graph.boiler_outputs.get(name) {
-                for (boiler, input) in sources {
-                    let mut all = vec![Requirement::Node(Accessible::Entity(boiler.clone()))];
-                    if !input.is_empty() {
-                        all.push(Requirement::Node(Accessible::Fluid(input.clone())));
+            if let Some(unit) = &tech.unit {
+                for ingredient in &unit.ingredients {
+                    if let Some(item) = store.item(&ingredient.0)
+                        && let Some(base) = item.component::<PrototypeBaseComponent>()
+                        && !base.hidden
+                    {
+                        all.push(Requirement::Node(item.id()));
                     }
-                    any.push(Requirement::All(all));
                 }
+            }
+            if let Some(trigger) = &tech.research_trigger {
+                all.extend(graph.trigger_requirement(store, world, trigger));
+            }
+            Requirement::All(all)
+        }
+        PrototypeGroup::Recipe => {
+            if let Some(row) = store.record(node)
+                && row
+                    .component::<RecipeComponent>()
+                    .is_some_and(|recipe| !recipe.enabled)
+            {
+                // Both research and fixed-recipe machines are grants.
+                Requirement::Any(
+                    row.recipe_unlocks()
+                        .map(|r| Requirement::Node(r.id()))
+                        .collect(),
+                )
+            } else {
+                Requirement::All(Vec::new())
+            }
+        }
+        PrototypeGroup::Item | PrototypeGroup::Fluid => {
+            let mut any = graph.devices.routes(node);
+            if let Some(materials) = graph.materials.remove(&node) {
+                any.extend(materials);
+            }
+            graph.append_recipe_routes(world, node, &mut any);
+            if let Some(planets) = graph.resource_planets.remove(&node) {
+                any.extend(planets.into_iter().map(Requirement::Node));
             }
             Requirement::Any(any)
         }
-        Accessible::Entity(name) => {
-            // 星岩/小行星（含星岩碎片 chunk）：来源 = 生成它的空间地点
-            // （SpaceLocation 自带 / SpaceConnection 飞行沿途）+ 死亡 trigger
-            // 产物（大星岩 dying_trigger_effect → create-asteroid-chunk）。
-            // 不从名称或"碎片"特判为根——都按星球地点 / 死亡链推断。
-            let mut sources: Vec<Requirement> = Vec::new();
-            if let Some(locations) = graph.asteroid_locations.get(name) {
-                sources.extend(locations.iter().map(|loc| Requirement::Node(loc.clone())));
+        PrototypeGroup::AsteroidChunk | PrototypeGroup::Entity => {
+            if let Some(routes) = graph.generated.remove(&node) {
+                return Requirement::Any(routes);
             }
-            if let Some(connections) = graph.asteroid_connections.get(name) {
-                for (from, to) in connections {
-                    // space-connection 星岩：飞船飞行沿途生成，需两端地点都可达。
-                    sources.push(Requirement::All(vec![
-                        Requirement::Node(space_node(store, from)),
-                        Requirement::Node(space_node(store, to)),
-                    ]));
-                }
+            if let Some(planets) = graph.resource_planets.remove(&node) {
+                return Requirement::Any(planets.into_iter().map(Requirement::Node).collect());
             }
-            if let Some(parents) = graph.generated_by.get(name) {
-                sources.extend(
-                    parents
-                        .iter()
-                        .map(|parent| Requirement::Node(Accessible::Entity(parent.clone()))),
-                );
-            }
-            if !sources.is_empty() {
-                return Requirement::Any(sources);
-            }
-            // 无地点/连接/死亡来源：星岩严格按数据来源判定，无来源 → 不可达
-            // （不引入"初始轨道恒有"等额外假设）。以下是普通实体的原逻辑。
-            if let Some(planets) = graph.resource_planets.get(node) {
-                // 星球刷新的可采集实体（矿藏/植物/可挖掘/loot/产卵器）：
-                // 任一生成星球解锁即可采集（星球解锁后资源可自由移动）。
-                Requirement::Any(
-                    planets
-                        .iter()
-                        .cloned()
-                        .map(|planet| Requirement::Node(Accessible::Planet(planet)))
-                        .collect(),
-                )
-            } else {
-                Requirement::Any(graph.placement_routes(store, name))
-            }
+            // Chunks have no placement items. Even an entity with the same
+            // prototype name has a separate ID and separate routes.
+            Requirement::Any(graph.placement_routes(node))
         }
-        Accessible::Quality(name) => {
-            if name == NORMAL_QUALITY {
-                Requirement::All(Vec::new())
-            } else {
-                let any: Vec<Requirement> = graph
-                    .techs_by_unlock
-                    .get(node)
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|tech| Requirement::Node(Accessible::Tech(tech)))
-                    .collect();
-                Requirement::Any(any)
-            }
-        }
-        Accessible::Space(_) | Accessible::Planet(_) => {
-            if let Some(techs) = graph.techs_by_unlock.get(node) {
-                Requirement::Any(
-                    techs
-                        .iter()
-                        .cloned()
-                        .map(|tech| Requirement::Node(Accessible::Tech(tech)))
-                        .collect(),
-                )
-            } else if matches!(node, Accessible::Planet(name) if name == "nauvis") {
-                // 产品默认起点，而非游戏引擎内置的通用出生点：
-                // 原型 dump 不包含场景或玩家力量的初始解锁状态；若显式声明了解锁效果，以效果为准。
+        PrototypeGroup::Quality if name == NORMAL_QUALITY => Requirement::All(Vec::new()),
+        PrototypeGroup::Quality | PrototypeGroup::SpaceLocation | PrototypeGroup::Planet => {
+            if let Some(techs) = graph.techs_by_unlock.get(&node) {
+                Requirement::Any(techs.iter().copied().map(Requirement::Node).collect())
+            } else if group == PrototypeGroup::Planet && name == "nauvis" {
+                // Default scenario start only when no explicit unlock exists.
                 Requirement::All(Vec::new())
             } else {
                 Requirement::Any(Vec::new())
             }
         }
-        // A purchasing option is a price, not a starting stock. Only a
-        // reachable issuer or an explicit milestone grants a contract.
-        Accessible::Resource(_) => Requirement::Any(graph.devices.routes(node)),
-        Accessible::Electricity | Accessible::Heat => Requirement::All(Vec::new()),
+        _ => Requirement::Any(Vec::new()),
     }
 }
 
-/// 收集全部可达性节点（科技/配方/物品/流体/实体/品质/空间/星球）。
-/// 物品/流体以**配方引用**为准（原料+产物）——某些物品类型不在
-/// Item 组（如 rail-planner 的 rail），但它们可经配方获得，必须入图。
-fn collect_nodes(store: &PrototypeStore) -> Vec<Accessible> {
-    let mut out = Vec::new();
+/// Keep catalog order. Item and fluid references in partial dumps can
+/// legitimately lack a prototype, but must still have distinct subjects.
+fn collect_nodes(store: &PrototypeStore, world: &mut PrototypeWorld) -> AIndexSet<Entity> {
+    use PrototypeGroup::{Fluid, Item};
+    let mut out = AIndexSet::default();
+    let mut fluids = AIndexSet::default();
     for group in [
         PrototypeGroup::Technology,
         PrototypeGroup::Recipe,
@@ -1268,81 +1024,51 @@ fn collect_nodes(store: &PrototypeStore) -> Vec<Accessible> {
         PrototypeGroup::Quality,
         PrototypeGroup::SpaceLocation,
         PrototypeGroup::Planet,
+        Item,
+        Fluid,
     ] {
-        for record in store.group(group) {
-            let node = match group {
-                PrototypeGroup::Technology => Accessible::Tech(record.name.clone()),
-                PrototypeGroup::Recipe => Accessible::Recipe(record.name.clone()),
-                PrototypeGroup::Entity | PrototypeGroup::AsteroidChunk => {
-                    Accessible::Entity(record.name.clone())
-                }
-                PrototypeGroup::Quality => Accessible::Quality(record.name.clone()),
-                PrototypeGroup::SpaceLocation => Accessible::Space(record.name.clone()),
-                PrototypeGroup::Planet => Accessible::Planet(record.name.clone()),
-                _ => continue,
-            };
-            out.push(node);
+        let nodes = if group == Fluid {
+            &mut fluids
+        } else {
+            &mut out
+        };
+        nodes.extend(store.group(group).map(|record| record.id()));
+    }
+    for (_, item) in store.query::<ItemComponent>() {
+        if let Some(result) = fuel_burnt_result(item) {
+            out.insert(world.subject_id(Item, result));
         }
     }
-    // 物品/流体：Item/Fluid 组 ∪ 全部配方的原料与产物。
-    let mut items: AIndexSet<String> = store
-        .group(PrototypeGroup::Item)
-        .map(|record| record.name.clone())
-        .collect();
-    let mut fluids: AIndexSet<String> = store
-        .group(PrototypeGroup::Fluid)
-        .map(|record| record.name.clone())
-        .collect();
-    // 非配方机制的产物也必须入图（含关注类型之外、仅通过名称引用的物品）。
-    for record in store.group(PrototypeGroup::Item) {
-        if let Some(result) = record
-            .component::<ItemComponent>()
-            .and_then(fuel_burnt_result)
-        {
-            items.insert(result.to_owned());
-        }
-    }
-    for record in store.group(PrototypeGroup::Tile) {
-        if let Some(fluid) = record
-            .component::<TileComponent>()
-            .and_then(|tile| tile.fluid.as_ref())
+    for (_, tile) in store.query::<TileComponent>() {
+        if let Some(fluid) = &tile.fluid
             && !fluid.is_empty()
         {
-            fluids.insert(fluid.clone());
+            fluids.insert(world.subject_id(Fluid, fluid));
         }
     }
-    for record in store.group(PrototypeGroup::Recipe) {
-        let Some(recipe) = record.component::<RecipeComponent>() else {
-            continue;
-        };
-        for ingredient in &recipe.ingredients {
-            match ingredient {
-                Ingredient::Item(item) => {
-                    items.insert(item.name.clone());
-                }
-                Ingredient::Fluid(fluid) => {
-                    fluids.insert(fluid.name.clone());
-                }
-            }
-        }
-        for result in &recipe.results {
-            match result {
-                Product::Item(product) => {
-                    items.insert(product.name.clone());
-                }
-                Product::Fluid(product) => {
-                    fluids.insert(product.name.clone());
-                }
-            }
+    for (_, recipe) in store.query::<RecipeComponent>() {
+        for (group, name) in recipe
+            .ingredients
+            .iter()
+            .map(|i| i.identity())
+            .chain(recipe.results.iter().map(|p| p.identity()))
+        {
+            let nodes = if group == Fluid {
+                &mut fluids
+            } else {
+                &mut out
+            };
+            nodes.insert(world.subject_id(group, name));
         }
     }
-    out.extend(items.into_iter().map(Accessible::Item));
-    out.extend(fluids.into_iter().map(Accessible::Fluid));
+    out.extend(fluids);
     out.extend(
         crate::Processes::active(store)
             .resources()
-            .map(|id| Accessible::Resource(Box::new(id.clone()))),
+            .map(|id| world.intern(Accessible::resource(id.clone()))),
     );
+    out.insert(world.intern(Accessible::electricity()));
+    out.insert(world.intern(Accessible::heat()));
     out
 }
 
@@ -1352,56 +1078,6 @@ pub fn compute_accessibility(
     options: &AccessibilityOptions,
 ) -> Accessibility {
     build_graph(store).compute(options)
-}
-
-fn initial_inputs(
-    store: &PrototypeStore,
-    options: &AccessibilityOptions,
-    seed: &mut dyn FnMut(Accessible),
-    visible_recipes: &mut Vec<Accessible>,
-) {
-    // 强制可达（里程碑 unlocked=true）：并入根种子。
-    for node in &options.forced_accessible {
-        // Force-specific exclusions outrank milestones. Unknown sources
-        // without such a restriction are still valid user-supplied roots.
-        if match node {
-            Accessible::Recipe(name) => store.recipe_retired(name),
-            Accessible::Entity(name) => store.retired(PrototypeGroup::Entity, name).is_some(),
-            Accessible::Item(name) => store.retired(PrototypeGroup::Item, name).is_some(),
-            _ => false,
-        } {
-            continue;
-        }
-        if let Accessible::Recipe(name) = node
-            && recipe_gate(store, name).is_some()
-        {
-            if !options.forced_inaccessible.contains(node) {
-                visible_recipes.push(node.clone());
-            }
-        } else {
-            seed(node.clone());
-        }
-    }
-    // 恒真根：电/热
-    seed(Accessible::Electricity);
-    seed(Accessible::Heat);
-    // Terrain-bound devices activate the placement clause in the compiled
-    // graph. Only the plant source itself still needs an initial seed.
-    if options.ignore_surface_conditions {
-        for item in store.group(PrototypeGroup::Item) {
-            if let Some(plant) = item
-                .component::<ItemComponent>()
-                .and_then(|item| item.plant_result.as_ref())
-                .filter(|name| {
-                    store
-                        .entity(name)
-                        .is_some_and(|entity| entity.component::<PlantComponent>().is_some())
-                })
-            {
-                seed(Accessible::Entity(plant.clone()));
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1528,12 +1204,12 @@ mod tests {
             "机器（enabled 配方产出）应可达"
         );
         // 科技链：tech-base(enabled) → tech-iron → tech-steel → tech-engine 全部可达
-        assert!(result.is_accessible(&Accessible::Tech("tech-base".into())));
-        assert!(result.is_accessible(&Accessible::Tech("tech-iron".into())));
-        assert!(result.is_accessible(&Accessible::Tech("tech-steel".into())));
-        assert!(result.is_accessible(&Accessible::Tech("tech-engine".into())));
+        assert!(result.is_accessible(&Accessible::technology("tech-base".into())));
+        assert!(result.is_accessible(&Accessible::technology("tech-iron".into())));
+        assert!(result.is_accessible(&Accessible::technology("tech-steel".into())));
+        assert!(result.is_accessible(&Accessible::technology("tech-engine".into())));
         // 死胡同科技（前置不存在）不可达
-        assert!(!result.is_accessible(&Accessible::Tech("tech-void".into())));
+        assert!(!result.is_accessible(&Accessible::technology("tech-void".into())));
         // steel-plate：原料 iron-plate + 机器 + 解锁科技 tech-steel 全可达 → 可达
         assert!(result.is_item_accessible("steel-plate"));
         // engine-unit：需要 tech-engine（可达）→ 可达
@@ -1542,17 +1218,17 @@ mod tests {
         assert!(!result.is_item_accessible("magic-item"));
         // 实体解锁：place_result 反查（机器由同名 item 放置）→ 可达
         assert!(
-            result.is_accessible(&Accessible::Entity("assembling-machine-1".to_string())),
+            result.is_accessible(&Accessible::entity("assembling-machine-1".to_string())),
             "机器实体应通过 place_result 物品可达"
         );
         // 实体解锁：placeable_by（b 分支）——rail 可达 → 实体可达；
         // magic-item 不可达 → 实体不可达
         assert!(
-            result.is_accessible(&Accessible::Entity("test-entity-b".to_string())),
+            result.is_accessible(&Accessible::entity("test-entity-b".to_string())),
             "placeable_by 指向可达物品时应可达"
         );
         assert!(
-            !result.is_accessible(&Accessible::Entity("test-entity-dead".to_string())),
+            !result.is_accessible(&Accessible::entity("test-entity-dead".to_string())),
             "placeable_by 指向不可达物品时应不可达"
         );
         // 变质来源：fish-food（enabled 配方产物）变质为 spoilage-fish → 后者可达
@@ -1566,7 +1242,7 @@ mod tests {
     fn user_forced_inaccessible_prunes_descendants() {
         let store = load(chain_dump());
         let options = AccessibilityOptions {
-            forced_inaccessible: [Accessible::Item("iron-plate".to_string())]
+            forced_inaccessible: [Accessible::item("iron-plate".to_string())]
                 .into_iter()
                 .collect(),
             ..Default::default()
@@ -1584,7 +1260,7 @@ mod tests {
     fn user_forced_accessible_overrides_missing_sources() {
         let store = load(chain_dump());
         let options = AccessibilityOptions {
-            forced_accessible: [Accessible::Item("magic-item".to_string())]
+            forced_accessible: [Accessible::item("magic-item".to_string())]
                 .into_iter()
                 .collect(),
             ..Default::default()
@@ -1605,7 +1281,7 @@ mod tests {
         };
         let result = compute_accessibility(&store, &options);
         assert!(result.is_item_accessible("magic-item"));
-        assert!(result.is_accessible(&Accessible::Tech("tech-void".into())));
+        assert!(result.is_accessible(&Accessible::technology("tech-void".into())));
     }
 
     /// 锅炉机制：`OutputToSeparatePipe` 锅炉把输入流体(water)加热成输出流体
@@ -1649,15 +1325,15 @@ mod tests {
         let store = load(dump);
         let result = compute_accessibility(&store, &AccessibilityOptions::default());
         assert!(
-            result.is_accessible(&Accessible::Entity("boiler".to_string())),
+            result.is_accessible(&Accessible::entity("boiler".to_string())),
             "锅炉实体应可达(enabled 配方产出 place_result 物品)"
         );
         assert!(
-            result.is_accessible(&Accessible::Fluid("water".to_string())),
+            result.is_accessible(&Accessible::fluid("water".to_string())),
             "水应可达"
         );
         assert!(
-            result.is_accessible(&Accessible::Fluid("steam".to_string())),
+            result.is_accessible(&Accessible::fluid("steam".to_string())),
             "蒸汽应经锅炉机制可达(锅炉实体可达 + 输入水可达)"
         );
     }
@@ -1693,11 +1369,11 @@ mod tests {
         let store = load(dump);
         let result = compute_accessibility(&store, &AccessibilityOptions::default());
         assert!(
-            result.is_accessible(&Accessible::Entity("bioport".to_string())),
+            result.is_accessible(&Accessible::entity("bioport".to_string())),
             "bioport 建筑应可达(其 place_result 物品由 enabled 配方产出)"
         );
         assert!(
-            result.is_accessible(&Accessible::Recipe("bioport-hidden-recipe".to_string())),
+            result.is_accessible(&Accessible::recipe("bioport-hidden-recipe".to_string())),
             "建筑 fixed_recipe 应视为解锁该配方(无需 enabled/解锁科技)"
         );
         assert!(
@@ -1724,11 +1400,11 @@ mod tests {
             assert!(REACHABLE.is_item_accessible(item), "物品应可达: {item}");
         }
         for node in [
-            Accessible::Fluid("crude-oil".into()),
-            Accessible::Fluid("petroleum-gas".into()),
-            Accessible::Tech("oil-processing".into()),
-            Accessible::Tech("plastics".into()),
-            Accessible::Recipe("plastic-bar".into()),
+            Accessible::fluid("crude-oil".into()),
+            Accessible::fluid("petroleum-gas".into()),
+            Accessible::technology("oil-processing".into()),
+            Accessible::technology("plastics".into()),
+            Accessible::recipe("plastic-bar".into()),
         ] {
             assert!(REACHABLE.is_accessible(&node), "石油链应可达: {node:?}");
         }
@@ -1769,26 +1445,26 @@ mod tests {
         );
 
         let graph = build_graph(&VANILLA);
-        let recipe = Accessible::Recipe("rail".into());
+        let recipe = Accessible::recipe("rail".into());
         let mut options = AccessibilityOptions::default();
         options.forced_inaccessible.insert(recipe.clone());
         let blocked = graph.compute(&options);
         options
             .forced_accessible
-            .insert(Accessible::Item("rail".into()));
+            .insert(Accessible::item("rail".into()));
         let supplied = graph.compute(&options);
 
         assert!(REACHABLE.is_accessible(&recipe));
         assert!(!blocked.is_accessible(&recipe));
         assert!(!supplied.is_accessible(&recipe));
         // 解锁科技仍有效，但没有铁轨就做不出生产科技瓶。回收环也不能自举。
-        assert!(blocked.is_accessible(&Accessible::Recipe("production-science-pack".into())));
+        assert!(blocked.is_accessible(&Accessible::recipe("production-science-pack".into())));
         for node in [
-            Accessible::Item("rail".into()),
-            Accessible::Entity("straight-rail".into()),
-            Accessible::Item("production-science-pack".into()),
-            Accessible::Tech("mining-productivity-3".into()),
-            Accessible::Tech("steel-plate-productivity".into()),
+            Accessible::item("rail".into()),
+            Accessible::entity("straight-rail".into()),
+            Accessible::item("production-science-pack".into()),
+            Accessible::technology("mining-productivity-3".into()),
+            Accessible::technology("steel-plate-productivity".into()),
         ] {
             assert!(REACHABLE.is_accessible(&node), "默认应可达: {node:?}");
             assert!(!blocked.is_accessible(&node), "铁轨断供应阻断: {node:?}");
@@ -1920,17 +1596,19 @@ mod tests {
             "oxide-asteroid-chunk",
         ] {
             assert!(
-                result.is_accessible(&Accessible::Entity(e.to_string())),
+                result.is_accessible(&Accessible::asteroid_chunk(e.to_string())),
                 "基础星岩（初始轨道）应可达: {e}"
             );
         }
         // promethium 星岩：huge（深空地点生成）→ small → chunk，且碎片可采集为物品。
         assert!(
-            result.is_accessible(&Accessible::Entity("huge-promethium-asteroid".to_string())),
+            result.is_accessible(&Accessible::entity("huge-promethium-asteroid".to_string())),
             "promethium 大星岩应可达（shattered-planet 地点）"
         );
         assert!(
-            result.is_accessible(&Accessible::Entity("promethium-asteroid-chunk".to_string())),
+            result.is_accessible(&Accessible::asteroid_chunk(
+                "promethium-asteroid-chunk".to_string()
+            )),
             "promethium 星岩碎片应可达（死亡链）"
         );
         assert!(
@@ -1941,13 +1619,13 @@ mod tests {
         // 大星岩不可达（地点判定生效）。星岩碎片（AsteroidChunk 组）初始可采集，
         // 不受地点锁定影响。
         let mut locked = AccessibilityOptions::default();
-        locked.forced_inaccessible = [Accessible::Space("shattered-planet".to_string())]
+        locked.forced_inaccessible = [Accessible::space("shattered-planet".to_string())]
             .into_iter()
             .collect();
         let locked_result = compute_accessibility(&VANILLA, &locked);
         assert!(
             !locked_result
-                .is_accessible(&Accessible::Entity("huge-promethium-asteroid".to_string())),
+                .is_accessible(&Accessible::entity("huge-promethium-asteroid".to_string())),
             "锁定 shattered-planet 后 promethium 大星岩应不可达（地点判定生效）"
         );
         assert!(
@@ -1963,7 +1641,7 @@ mod tests {
         let mut options = AccessibilityOptions::default();
         options
             .forced_inaccessible
-            .insert(Accessible::Item("automation-science-pack".into()));
+            .insert(Accessible::item("automation-science-pack".into()));
         let result = compute_accessibility(&VANILLA, &options);
         assert!(result.is_item_accessible("iron-plate"));
         assert!(!result.is_item_accessible("logistic-science-pack"));
@@ -1972,7 +1650,7 @@ mod tests {
         let mut total = 0;
         let mut blocked = 0;
         for record in technologies {
-            let node = Accessible::Tech(record.name.clone());
+            let node = Accessible::technology(record.name.clone());
             total += 1;
             if REACHABLE.is_accessible(&node) && !result.is_accessible(&node) {
                 blocked += 1;
@@ -1989,15 +1667,15 @@ mod tests {
     #[test]
     fn milestone_order_follows_transitive_dependencies() {
         let nodes = [
-            Accessible::Item("logistic-science-pack".to_string()),
-            Accessible::Item("automation-science-pack".to_string()),
-            Accessible::Item("military-science-pack".to_string()),
+            Accessible::item("logistic-science-pack".to_string()),
+            Accessible::item("automation-science-pack".to_string()),
+            Accessible::item("military-science-pack".to_string()),
         ];
         let order = milestone_order(&VANILLA, &nodes);
         let pos = |name: &str| {
             order
                 .iter()
-                .position(|n| n == &Accessible::Item(name.to_string()))
+                .position(|n| n == &Accessible::item(name.to_string()))
                 .expect("节点应在排序结果中")
         };
         assert!(

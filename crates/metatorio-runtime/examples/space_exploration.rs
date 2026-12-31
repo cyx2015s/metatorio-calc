@@ -90,7 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             next += 1;
             doc.targets.push(FlowTarget {
                 id: TargetId(next),
-                flow: DualVar::Item(normal(name)),
+                flow: DualVar::item(normal(name)),
                 amount: if i == 0 || i == 6 { 2. } else { 1. },
             });
         }
@@ -108,7 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 next += 1;
                 doc.external_inputs.push(ExternalInput {
                     id: ExternalInputId(next),
-                    flow: DualVar::Entity(normal(name)),
+                    flow: DualVar::entity(normal(name)),
                     penalty: 1.,
                 });
             }
@@ -123,7 +123,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 next += 1;
                 doc.external_inputs.push(ExternalInput {
                     id: ExternalInputId(next),
-                    flow: DualVar::Item(normal(name)),
+                    flow: DualVar::item(normal(name)),
                     penalty: import_cost,
                 });
             }
@@ -207,7 +207,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let query = AnalysisQuery::Frontier {
         x: Indicator::Supply(Resource {
             location: None,
-            flow: DualVar::Entity(normal("iron-ore")),
+            flow: DualVar::entity(normal("iron-ore")),
         }),
         y: Indicator::Power,
         budgets: vec![],
@@ -254,7 +254,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 let iron = flows
                     .iter()
-                    .find(|f| f.resource.is_balance(&DualVar::Entity(normal("iron-ore"))))
+                    .find(|f| f.resource.is_balance(&DualVar::entity(normal("iron-ore"))))
                     .map(|f| -f.amount)
                     .unwrap_or_default();
                 assert!((iron - p.x).abs() < 1e-5, "replay iron {iron} vs {}", p.x);

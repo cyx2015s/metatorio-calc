@@ -22,13 +22,10 @@ fn at(t: impl Into<f64>) -> metatorio_core::Temperature {
     metatorio_core::Temperature::new(t.into()).unwrap()
 }
 fn fluid(name: &str, t: impl Into<f64>) -> DualVar {
-    DualVar::Fluid {
-        name: name.into(),
-        temperature: at(t).point(),
-    }
+    DualVar::fluid(name.into(), at(t).point())
 }
 fn product() -> DualVar {
-    DualVar::Item(IdWithQuality::new("product", "normal"))
+    DualVar::item(IdWithQuality::new("product", "normal"))
 }
 
 fn data() -> Value {

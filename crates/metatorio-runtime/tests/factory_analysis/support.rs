@@ -31,16 +31,10 @@ fn setup(
     let site = Location::planet("nauvis");
     let located = |flow| LocatedDualVar::new(site.clone(), flow);
     let mut targets = vec![item("plate")];
-    let mut inputs = vec![DualVar::Electricity];
+    let mut inputs = vec![DualVar::electricity()];
     if cooling {
-        targets.push(DualVar::Fluid {
-            name: "steam".into(),
-            temperature: [120, 200].map(Into::into),
-        });
-        inputs.push(DualVar::Fluid {
-            name: "steam".into(),
-            temperature: [500.into(); 2],
-        });
+        targets.push(DualVar::fluid("steam".into(), [120, 200].map(Into::into)));
+        inputs.push(DualVar::fluid("steam".into(), [500.into(); 2]));
     }
     let mut factory = FactoryDocument {
         id: FACTORY,
@@ -110,7 +104,7 @@ fn recipe(name: &str) -> LocalActivity {
 
 fn resource_metric(linear: bool) -> Indicator {
     let location = Some(Location::planet("remote"));
-    let flow = DualVar::Entity(id("patch"));
+    let flow = DualVar::entity(id("patch"));
     if linear {
         Indicator::Linear(Box::new(LinearIndicator {
             version: 1,
@@ -138,10 +132,7 @@ fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
             let f = p.factories_mut().next().unwrap();
             f.strict_source = false;
             f.targets.remove(0);
-            f.targets[0].flow = DualVar::Fluid {
-                name: "steam".into(),
-                temperature: destination.map(Into::into),
-            };
+            f.targets[0].flow = DualVar::fluid("steam".into(), destination.map(Into::into));
             f.external_inputs.clear();
             f.mechanics.push(MechanicEntry {
                 id: MechanicId(77),
@@ -330,7 +321,7 @@ fn unused_remote_cards_can_be_removed_without_invalidating_natural_supply_budget
             let preview = snapshot.preview();
             assert!(preview.sources.contains(&LocatedDualVar::new(
                 Location::planet("remote"),
-                DualVar::Entity(id("patch"))
+                DualVar::entity(id("patch"))
             )));
             assert!(matches!(
                 rt.solve(PROJECT, UNIVERSE).unwrap().status,
@@ -482,10 +473,8 @@ fn disabled_candidate_is_not_resurrected_to_supply_a_temperature_in_either_scope
 fn a_target_already_naming_its_grade_needs_no_temperature_witness() {
     for mode in [PlanMode::Optimized, PlanMode::Physical] {
         let mut rt = setup(LpSolver::Highs, false, true, |p| {
-            p.factories_mut().next().unwrap().targets[1].flow = DualVar::Fluid {
-                name: "steam".into(),
-                temperature: [165.into(); 2],
-            };
+            p.factories_mut().next().unwrap().targets[1].flow =
+                DualVar::fluid("steam".into(), [165.into(); 2]);
         });
         mode.install(&mut rt);
         let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
@@ -562,10 +551,10 @@ fn an_axis_can_measure_a_real_remote_source_before_any_budget_has_been_saved() {
 fn lock_remote(project: &mut ProjectDocument) {
     project.settings.all_accessible = false;
     project.settings.milestones = [
-        (Accessible::Tech("survey".into()), false),
-        (Accessible::Item("plate".into()), true),
-        (Accessible::Entity("assembler".into()), true),
-        (Accessible::Recipe("smelt".into()), true),
+        (Accessible::technology("survey".into()), false),
+        (Accessible::item("plate".into()), true),
+        (Accessible::entity("assembler".into()), true),
+        (Accessible::recipe("smelt".into()), true),
     ]
     .into_iter()
     .map(|(node, unlocked)| document::Milestone { node, unlocked })
@@ -730,10 +719,8 @@ fn only_the_source_at_the_receiving_site_can_cool_to_its_order() {
 #[test]
 fn strict_sink_cooling_delivers_the_exact_enthalpy_without_an_intermediate_device() {
     for mode in [PlanMode::Optimized, PlanMode::Physical] {
+        let heat = DualVar::fluid_heat("steam".into());
         let mut rt = setup(LpSolver::Highs, false, true, |p| {
-            let heat = DualVar::FluidHeat {
-                filter: "steam".into(),
-            };
             let released = (500. - 165.) * 200.;
             let (local, universe) = crate::planner::paired(p);
             local.strict_sink = true;
@@ -745,33 +732,24 @@ fn strict_sink_cooling_delivers_the_exact_enthalpy_without_an_intermediate_devic
             universe.strict_sink = true;
             universe.targets.push(LocatedTarget {
                 id: TargetId(71),
-                flow: LocatedDualVar::new(Location::planet("nauvis"), heat),
+                flow: LocatedDualVar::new(Location::planet("nauvis"), heat.clone()),
                 amount: released,
             });
         });
         mode.install(&mut rt);
-        let f = rt.auto_plan(PROJECT, FACTORY).unwrap().into_result();
-        let SolveStatus::Solved { cost, flows, .. } = f.status else {
-            panic!("{f:?}")
-        };
-        close(cost, 1.);
-        let heat = flows
-            .iter()
-            .find(|f| matches!(f.resource.flow, DualVar::FluidHeat { .. }))
-            .unwrap();
-        close(heat.amount, 67000.);
-        assert_eq!(f.report.conversion_witnesses, None);
-        let u = rt.auto_plan(PROJECT, UNIVERSE).unwrap().into_result();
-        let SolveStatus::Solved { cost, flows, .. } = u.status else {
-            panic!("{u:?}")
-        };
-        close(cost, 1.);
-        let heat = flows
-            .iter()
-            .find(|f| matches!(f.resource.flow, DualVar::FluidHeat { .. }))
-            .unwrap();
-        close(heat.amount, 67000.);
-        assert_eq!(u.report.conversion_witnesses, None);
+        for scope in [
+            AnalysisScope::Factory(FACTORY),
+            AnalysisScope::Universe(UNIVERSE),
+        ] {
+            let plan = rt.auto_plan(PROJECT, scope).unwrap();
+            let SolveStatus::Solved { cost, flows, .. } = &plan.status else {
+                panic!("{plan:?}")
+            };
+            close(*cost, 1.);
+            let released = flows.iter().find(|f| f.resource.flow == heat).unwrap();
+            close(released.amount, 67000.);
+            assert_eq!(plan.report.conversion_witnesses, None);
+        }
     }
 }
 

@@ -48,9 +48,7 @@ fn reference(
 }
 
 fn flow(i: u64) -> DualVar {
-    DualVar::Custom {
-        name: format!("item-{i}"),
-    }
+    DualVar::custom(format!("item-{i}"))
 }
 
 const LOCAL: AnalysisScope = AnalysisScope::Factory(FactoryId(2));
@@ -127,12 +125,7 @@ fn sample(scope: AnalysisScope, n: u64) -> SolveResult {
                         to: flow(i + 1),
                         amount: 1.,
 
-                        heat: Some((
-                            DualVar::FluidHeat {
-                                filter: "steam".into(),
-                            },
-                            10.,
-                        )),
+                        heat: Some((DualVar::fluid_heat("steam".into()), 10.)),
                     },
                 })
                 .collect(),
@@ -168,7 +161,7 @@ fn recompute_and_poll_preserve_both_namespaces_and_their_order() {
                 no_consumer: if scope.requires_location() {
                     vec![]
                 } else {
-                    vec![DualVar::Heat.into()]
+                    vec![DualVar::heat().into()]
                 },
                 description: "missing inputs".into(),
             },

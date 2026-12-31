@@ -114,13 +114,7 @@ impl Physical for Choice {
         };
         let mut net = Flow::default();
         let rate = load.rate;
-        net.insert(
-            DualVar::Fluid {
-                name: name.into(),
-                temperature,
-            },
-            rate,
-        );
+        net.insert(DualVar::fluid(name.into(), temperature), rate);
         load.add_energy(&mut net);
         if !net.values().all(|rate| rate.is_finite()) {
             return Ok(unavailable("抽取的流量或能量无效"));

@@ -816,11 +816,11 @@ mod tests {
             action(Change::SetPrices {
                 prices: vec![
                     ExternalPrice {
-                        resource: DualVar::Electricity.into(),
+                        resource: DualVar::electricity().into(),
                         penalty: cost,
                     },
                     ExternalPrice {
-                        resource: DualVar::Heat.into(),
+                        resource: DualVar::heat().into(),
                         penalty: 2.0,
                     },
                 ],
@@ -865,7 +865,7 @@ mod tests {
             let mut r = runtime.lock().unwrap();
             assert!(frozen.current(&r));
             let again = r
-                .dispatch(action(Change::add(DualVar::Electricity, 999.0)))
+                .dispatch(action(Change::add(DualVar::electricity(), 999.0)))
                 .unwrap();
             assert!(!again.changed);
             assert_eq!(again.existing_external_input.unwrap().penalty, 5.0);

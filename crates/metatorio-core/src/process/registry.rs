@@ -247,8 +247,8 @@ fn shared_nets_preserve_port_order_and_rate_bits_with_bounded_storage() {
     let mut cache = AIndexMap::default();
     let mut freeze = |rate: f64, reverse: bool| {
         let mut flow = Flow::default();
-        flow.insert(DualVar::Item("plate".into()), rate);
-        flow.insert(DualVar::Electricity, -100.);
+        flow.insert(DualVar::item("plate".into()), rate);
+        flow.insert(DualVar::electricity(), -100.);
         if reverse {
             flow.reverse();
         }
@@ -258,7 +258,7 @@ fn shared_nets_preserve_port_order_and_rate_bits_with_bounded_storage() {
     };
     let first = freeze(1., false);
     assert!(Arc::ptr_eq(&first, &freeze(1., false)));
-    assert_eq!(freeze(1., true).first().unwrap().0, &DualVar::Electricity);
+    assert_eq!(freeze(1., true).first().unwrap().0, &DualVar::electricity());
     assert_eq!(freeze(1. + f64::EPSILON, false)[0], 1. + f64::EPSILON);
     for n in 2..MAX_SHARED_NETS + 16 {
         assert_eq!(freeze(n as f64, false)[0], n as f64);

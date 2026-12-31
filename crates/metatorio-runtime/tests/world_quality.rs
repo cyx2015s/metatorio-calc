@@ -112,7 +112,7 @@ fn configured_roles_and_inactive_terms_respect_each_quality_limit() {
     });
     f.targets.push(FlowTarget {
         id: TargetId(7),
-        flow: DualVar::Entity(item("target")),
+        flow: DualVar::entity(item("target")),
         amount: 0.,
     });
     f.target_expressions.push(TargetExpression {
@@ -120,13 +120,13 @@ fn configured_roles_and_inactive_terms_respect_each_quality_limit() {
         constant: 0.,
         terms: vec![TargetTerm {
             id: TargetTermId(9),
-            flow: DualVar::Item(item("term")),
+            flow: DualVar::item(item("term")),
             coefficient: 0.,
         }],
     });
     f.external_inputs.push(ExternalInput {
         id: ExternalInputId(10),
-        flow: DualVar::Item(item("source")),
+        flow: DualVar::item(item("source")),
         penalty: 0.,
     });
 
@@ -149,7 +149,7 @@ fn configured_roles_and_inactive_terms_respect_each_quality_limit() {
     });
     u.targets.push(LocatedTarget {
         id: TargetId(7),
-        flow: located(DualVar::Entity(item("located-target"))),
+        flow: located(DualVar::entity(item("located-target"))),
         amount: 0.,
     });
     u.target_expressions.push(TargetExpression {
@@ -157,13 +157,13 @@ fn configured_roles_and_inactive_terms_respect_each_quality_limit() {
         constant: 0.,
         terms: vec![TargetTerm {
             id: TargetTermId(9),
-            flow: located(DualVar::Item(item("located-term"))),
+            flow: located(DualVar::item(item("located-term"))),
             coefficient: 0.,
         }],
     });
     u.external_inputs.push(LocatedExternalInput {
         id: ExternalInputId(10),
-        flow: located(DualVar::Entity(item("located-source"))),
+        flow: located(DualVar::entity(item("located-source"))),
         penalty: 0.,
     });
 
@@ -312,7 +312,7 @@ fn offline_deltas_preserve_duplicate_references_across_bulk_edits_and_history() 
     let target = AppMessage::edit(
         P,
         F,
-        ScopeAction::Target(TargetAction::add(DualVar::Item(item("rare")), 1.)),
+        ScopeAction::Target(TargetAction::add(DualVar::item(item("rare")), 1.)),
     );
     assert_state(&state, true);
     for (action, needed) in [(edit(5), true), (edit(6), false), (target, true)] {
@@ -379,13 +379,13 @@ fn scoped_flow_edits_match_the_full_quality_scan_through_history() {
     ))
     .unwrap();
     let store = only("rare");
-    let rare = || DualVar::Item(item("rare"));
+    let rare = || DualVar::item(item("rare"));
     let expr = TargetExpressionId(10);
     let ordinary = |action| AppMessage::edit(P, F, ScopeAction::TargetExpression(action));
     let remote = |action| AppMessage::edit(P, U, action);
     let term = |n| ExpressionTerm {
         id: Some(TargetTermId(n)),
-        resource: DualVar::Item(IdWithQuality::new(format!("part-{n}"), "rare")).into(),
+        resource: DualVar::item(IdWithQuality::new(format!("part-{n}"), "rare")).into(),
         coefficient: 0.,
     };
     let steps = [
@@ -417,7 +417,7 @@ fn scoped_flow_edits_match_the_full_quality_scan_through_history() {
             ordinary(TargetExpressionAction::SetTermFlow {
                 expression: expr,
                 term: TargetTermId(11),
-                resource: DualVar::Heat.into(),
+                resource: DualVar::heat().into(),
             }),
             true,
         ),
@@ -445,7 +445,7 @@ fn scoped_flow_edits_match_the_full_quality_scan_through_history() {
         (
             remote(ScopeAction::ExternalInput(ExternalInputAction::SetFlow {
                 input: ExternalInputId(13),
-                resource: located(DualVar::Heat).into(),
+                resource: located(DualVar::heat()).into(),
             })),
             false,
         ),

@@ -12,7 +12,7 @@ fn report() -> AnalysisReport {
     let site = |amount, quality: &str, location| SupplyUsage {
         resource: Resource {
             location: Some(location),
-            flow: DualVar::Item(IdWithQuality {
+            flow: DualVar::item(IdWithQuality {
                 id: "se-arcosphere".into(),
                 quality: quality.into(),
             }),
@@ -165,7 +165,7 @@ fn an_unweighted_table_refuses_to_change_the_meaning_of_a_rule() {
     weighted.terms[0].factor = 0.5;
     assert!(SupplyBreakdown::from_definition(weighted).is_err());
     let mut other = rule.clone();
-    other.terms[0].measure = Measure::NetInput(DualVar::Electricity);
+    other.terms[0].measure = Measure::NetInput(DualVar::electricity());
     assert!(SupplyBreakdown::from_definition(other).is_err());
     let mut located = rule;
     located.terms[0].location = Some(Location::Space);

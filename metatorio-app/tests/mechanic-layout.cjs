@@ -195,7 +195,8 @@ async function seed(page, count, withHeat = false) {
     if(command==='process_coverage' && !args.rules.length) return [];
     if(command==='icon') return null;
     if(command==='project_save_path') return null;
-    if(command==='milestones_ordered' || command==='natural_sources' || command==='accessibility') return [];
+    if(command==='milestones_ordered' || command==='natural_sources') return [];
+      if(command==='accessibility') return {};
     if(command==='productivity') return {recipes:[],mining:0,auto_mining:0,infinite_levels:[],ignore:false};
     if(command==='editor_facts') {
      const device=args.kind?.device?.kind;

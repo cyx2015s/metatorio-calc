@@ -195,7 +195,7 @@ async fn assert_conflict_result(target: AnalysisScope) {
         && written.rows().any(|r| r.enabled && m.mechanic == r.id)));
     assert!(flows.iter().any(|b| b.resource.location == site
         && b.resource.flow
-            == metatorio_core::DualVar::Item(metatorio_core::IdWithQuality::from("plate"))
+            == metatorio_core::DualVar::item(metatorio_core::IdWithQuality::from("plate"))
         && (b.amount - 1.).abs() < 1e-9));
 }
 

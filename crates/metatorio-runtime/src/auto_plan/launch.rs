@@ -28,7 +28,7 @@ pub(crate) fn preferences(
         game.launch_silos.insert(
             record.name.clone(),
             LaunchSite {
-                unlocked: access.is_accessible(&Accessible::Entity(record.name.clone())),
+                unlocked: access.is_accessible(&Accessible::entity(record.name.clone())),
                 local: (!ignore_surface).then_some(true),
             },
         );
@@ -67,7 +67,7 @@ fn groups<'a>(
     let mut groups = BTreeMap::new();
     for (r, silo) in store.query::<RocketSiloComponent>() {
         if !env.site.allows(r)
-            || access.is_some_and(|a| !a.is_accessible(&Accessible::Entity(r.name.clone())))
+            || access.is_some_and(|a| !a.is_accessible(&Accessible::entity(r.name.clone())))
         {
             continue;
         }

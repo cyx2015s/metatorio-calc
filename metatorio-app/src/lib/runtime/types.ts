@@ -11,7 +11,7 @@ export type ExternalInputId = Wire.ExternalInputId;
 export type TargetExpressionId = Wire.TargetExpressionId;
 export type TargetTermId = Wire.TargetTermId;
 export type IdWithQuality = Wire.IdWithQuality;
-export type DualVar = Wire.DualVar_Serialize;
+export type DualVar = Wire.DualVar;
 export type FlowChannel = Wire.FlowChannel;
 export type ApplicationAction = Variant<Wire.ApplicationAction_Deserialize>;
 export type TimeScale = Wire.TimeScale;
@@ -103,30 +103,8 @@ export function flowQuality(flow: DualVar): string | null {
 
 export type ResourceId = Wire.ResourceId;
 
-// 只映射真实原型。扩展资源保留完整契约，电和热没有原型名称。
-const tags = {
-  item: "Item", fluid: "Fluid", recipe: "Recipe", technology: "Tech", planet: "Planet",
-  quality: "Quality", "space-location": "Space", entity: "Entity",
-} as const satisfies Record<string, Exclude<keyof Exclude<Accessible, string>, "Resource">>;
-
-export function accessibleTagFor(kind: string) {
-  const group = prototypeGroup(kind);
-  return Object.hasOwn(tags, group) ? tags[group as keyof typeof tags] : null;
-}
+export type VisiblePrototypes = Awaited<ReturnType<typeof import("./bindings").commands.accessibility>>;
 
 export function prototypeMilestone(kind: string, name: string): Accessible {
-  const tag = accessibleTagFor(kind);
-  if (!tag) throw new Error(`目录 ${kind} 没有对应的里程碑`);
-  const node: Partial<Record<typeof tag, string>> = { [tag]: name };
-  return node as Accessible;
-}
-
-export function milestonePrototype(node: Accessible) {
-  if (typeof node !== "string") {
-    for (const [kind, tag] of Object.entries(tags)) {
-      const name = node[tag];
-      if (name != null) return { kind, name };
-    }
-  }
-  return null;
+  return { Prototype: { group: prototypeGroup(kind), name } };
 }

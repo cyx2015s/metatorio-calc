@@ -1900,7 +1900,7 @@ mod tests {
                     project,
                     factory,
                     ScopeAction::Target(TargetAction::add(
-                        DualVar::Item(IdWithQuality::new(name, "normal")),
+                        DualVar::item(IdWithQuality::new(name, "normal")),
                         1.0,
                     )),
                 ))
@@ -1912,7 +1912,7 @@ mod tests {
                     project,
                     factory,
                     ScopeAction::ExternalInput(ExternalInputAction::add(
-                        DualVar::Item(IdWithQuality::new(name, "normal")),
+                        DualVar::item(IdWithQuality::new(name, "normal")),
                         1.0,
                     )),
                 ))
@@ -2316,7 +2316,7 @@ mod tests {
                 project,
                 factory,
                 ScopeAction::Target(TargetAction::add(
-                    DualVar::Item(IdWithQuality::new("iron-plate", "normal")),
+                    DualVar::item(IdWithQuality::new("iron-plate", "normal")),
                     1.0,
                 )),
             ))
@@ -2328,7 +2328,7 @@ mod tests {
                 project,
                 factory,
                 ScopeAction::ExternalInput(ExternalInputAction::add(
-                    DualVar::Item(IdWithQuality::new("iron-ore", "normal")),
+                    DualVar::item(IdWithQuality::new("iron-ore", "normal")),
                     1.0,
                 )),
             ))
@@ -2407,14 +2407,14 @@ mod tests {
                 project,
                 factory,
                 ScopeAction::Target(TargetAction::add(
-                    DualVar::Item(IdWithQuality::new("iron-plate", "uncommon")),
+                    DualVar::item(IdWithQuality::new("iron-plate", "uncommon")),
                     1.0,
                 )),
             ))
             .unwrap();
         assert_eq!(
             factory_rows(&state, project, factory).target(0).1,
-            &DualVar::Item(IdWithQuality::new("iron-plate", "uncommon"))
+            &DualVar::item(IdWithQuality::new("iron-plate", "uncommon"))
         );
         assert_eq!(
             result.commands,
@@ -2548,7 +2548,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                ScopeAction::Target(TargetAction::add(DualVar::Electricity, 100.0)),
+                ScopeAction::Target(TargetAction::add(DualVar::electricity(), 100.0)),
             ))
             .unwrap();
         let target = factory_rows(&state, project, factory).target_id(0).unwrap();
@@ -2564,7 +2564,7 @@ mod tests {
             .unwrap();
         let edited = factory_rows(&state, project, factory);
         assert_eq!(edited.target_id(0), Some(target));
-        assert_eq!(edited.target(0), (None, &DualVar::Electricity, 200.0));
+        assert_eq!(edited.target(0), (None, &DualVar::electricity(), 200.0));
 
         state
             .dispatch(AppMessage::edit(
@@ -2814,7 +2814,7 @@ mod tests {
                 ScopeAction::Target(TargetAction::add(
                     metatorio_core::LocatedDualVar {
                         location: metatorio_core::Location::Planet("nauvis".to_string()),
-                        flow: DualVar::Item(IdWithQuality::new("iron-plate", "normal")),
+                        flow: DualVar::item(IdWithQuality::new("iron-plate", "normal")),
                     },
                     10.0,
                 )),

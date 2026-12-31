@@ -391,7 +391,7 @@ fn typed_and_wire_settings_commit_the_same_state_including_undo_and_accessibilit
             assert_eq!(stamps(a), stamps(b));
         }
     };
-    let ore = Accessible::Item("ore".into());
+    let ore = Accessible::item("ore".into());
     for r in [&mut native, &mut ipc] {
         r.dispatch(project(SettingAction::AddMilestone {
             node: ore.clone(),
@@ -683,7 +683,7 @@ fn different_levels_in_one_project_are_visible_in_productivity_and_both_lps() {
 #[test]
 fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id() {
     let mut r = setup();
-    let ore = Accessible::Item("ore".into());
+    let ore = Accessible::item("ore".into());
     let force = |unlocked| SettingAction::AddMilestone {
         node: ore.clone(),
         unlocked,
@@ -711,12 +711,12 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
                 .unwrap();
             let other = effective(&copy, target);
             let isolated = other.resolve_accessibility();
-            assert_eq!(isolated.accessible(), access.accessible());
+            assert!(isolated.addresses().eq(access.addresses()));
             assert!(r.cache_accessibility_if_current(&snap));
             let cached = effective(&r, target);
             assert!(cached.has_cached_accessibility());
             let replay = cached.resolve_accessibility();
-            assert!(std::ptr::eq(access.accessible(), replay.accessible()));
+            assert!(access.shares_result(replay));
             assert_eq!(cold, cached.base_game_state());
             assert!(!r.project_accessibility(P).unwrap().is_accessible(&ore));
         }
@@ -735,7 +735,7 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
         .unwrap();
     assert_eq!(
         setting::<fields::Milestones>(&r, A)[0].node,
-        Accessible::Item("science".into())
+        Accessible::item("science".into())
     );
     r.dispatch(inherit(A, &[fields::Milestones::KEY])).unwrap();
     assert!(!effective(&r, A).resolve_accessibility().is_accessible(&ore));
@@ -972,7 +972,7 @@ mod best_modules;
 #[test]
 fn only_a_resolved_result_from_the_same_snapshot_can_be_published() {
     let mut r = setup();
-    let ore = Accessible::Item("ore".to_owned());
+    let ore = Accessible::item("ore".to_owned());
     r.dispatch(project(SettingAction::AddMilestone {
         node: ore.clone(),
         unlocked: false,
@@ -994,10 +994,7 @@ fn only_a_resolved_result_from_the_same_snapshot_can_be_published() {
     let other = b.clone();
     let worker = std::thread::spawn(move || other.resolve_accessibility().clone());
     let access = b.resolve_accessibility();
-    assert!(std::ptr::eq(
-        access.accessible(),
-        worker.join().unwrap().accessible()
-    ));
+    assert!(access.shares_result(&worker.join().unwrap()));
     assert!(!access.is_accessible(&ore));
     assert!(!effective(&r, B).has_cached_accessibility());
     assert!(r.cache_accessibility_if_current(&b));

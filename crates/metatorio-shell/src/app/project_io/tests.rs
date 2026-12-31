@@ -535,9 +535,7 @@ async fn cancelling_a_desktop_plan_leaves_other_saves_and_accepted_edits_alone()
     use metatorio_runtime::{ExternalInputId, ScopeAction, SolveAction, TargetId};
     use order::{F, P};
 
-    let flow = DualVar::Custom {
-        name: "credit".into(),
-    };
+    let flow = DualVar::custom("credit".into());
     let mut project = order::project(
         "trade",
         [([TargetId(4), TargetId(6)], flow.clone(), 3.)],

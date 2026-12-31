@@ -17,10 +17,7 @@ fn degrees(t: f64) -> Temperature {
 }
 
 fn fluid(name: &str, lo: f64, hi: f64) -> DualVar {
-    DualVar::Fluid {
-        name: name.into(),
-        temperature: [degrees(lo), degrees(hi)],
-    }
+    DualVar::fluid(name.into(), [degrees(lo), degrees(hi)])
 }
 
 fn point(t: f64) -> DualVar {
@@ -61,7 +58,7 @@ fn only_a_return_at_the_same_grade_cancels_a_material_input() {
         assert_eq!(gross_out[&point(returned)], 1.);
         let column = expand([((), &LocalActivity::recipe(m.clone()))], &ctx);
         let net = &column.variables[0].flow;
-        assert_eq!(net[&DualVar::Item("p".into())], 1.);
+        assert_eq!(net[&DualVar::item("p".into())], 1.);
         if returned == 0.875 {
             assert!(!net.contains_key(&point(0.875)));
         } else {
@@ -102,7 +99,7 @@ fn negative_default_is_not_a_zero_degree_source_of_free_heat() {
             if let Some(expected) = watts {
                 let flow = &column.variables[0].flow;
                 assert_eq!(flow[&point(t)], -1.);
-                assert_eq!(flow[&DualVar::FluidHeat { filter: "f".into() }], expected);
+                assert_eq!(flow[&DualVar::fluid_heat("f".into())], expected);
             } else {
                 assert!(column.variables.is_empty());
             }
@@ -199,7 +196,7 @@ fn subdegree_heater_and_generator_share_a_real_grade() {
     assert_eq!(output.variables[0].flow[&point(-0.25)], -1.);
     assert_eq!(output.variables[0].flow[&point(0.5)], 1.);
     assert_eq!(output.variables[1].flow[&point(0.5)], -60.);
-    assert_eq!(output.variables[1].flow[&DualVar::Electricity], 45_000.);
+    assert_eq!(output.variables[1].flow[&DualVar::electricity()], 45_000.);
 }
 
 #[test]
@@ -238,7 +235,7 @@ fn projected_py_uf6_inlets_keep_subdegree_bounds_without_an_extra_zero_grade() {
         };
         let (inputs, outputs) = recipe_port_flows(&m, &ctx).unwrap();
         assert_eq!(inputs[&fluid("uf6", 0.01, 10.)], -20.);
-        assert_eq!(outputs[&DualVar::Item("u-238".into())], 20.);
+        assert_eq!(outputs[&DualVar::item("u-238".into())], 20.);
         let mut count = 0;
         let mut recipes = 0;
         let mut fractional = 0;

@@ -14,6 +14,7 @@ use burner::*;
 #[path = "burner_pollution/generated.rs"]
 mod generated;
 
+use metatorio_core::dual_var::role as port;
 use metatorio_core::{Accessible, DualVar, Fuel, IdWithQuality, LocalActivity, RecipeMechanic};
 use metatorio_data::{
     profile,
@@ -39,7 +40,7 @@ fn fixture() -> PrototypeStore {
 }
 
 fn item(name: &str) -> DualVar {
-    DualVar::Item(IdWithQuality::from(name))
+    DualVar::item(IdWithQuality::from(name))
 }
 
 fn cap(metric: Indicator, max: f64) -> Budget {
@@ -119,20 +120,20 @@ fn runtime(store: PrototypeStore, factories: Vec<FactoryDocument>) -> Runtime {
     for r in store.group(PrototypeGroup::Entity) {
         if r.name != MACHINE {
             roots.push(Milestone {
-                node: Accessible::Entity(r.name.clone()),
+                node: Accessible::entity(r.name.clone()),
                 unlocked: false,
             });
         }
     }
     for r in store.group(PrototypeGroup::Recipe) {
         roots.push(Milestone {
-            node: Accessible::Recipe(r.name.clone()),
+            node: Accessible::recipe(r.name.clone()),
             unlocked: r.name == RECIPE,
         });
     }
     for name in [MACHINE, "soil", CARBON, "wood"] {
         roots.push(Milestone {
-            node: Accessible::Item(name.into()),
+            node: Accessible::item(name.into()),
             unlocked: true,
         });
     }
@@ -223,9 +224,7 @@ fn direct_pollution_target_prices_the_fuel_in_both_planners() {
         f.budgets.clear();
         f.targets.push(FlowTarget {
             id: TargetId(f.id.0 * 10 + 8),
-            flow: DualVar::Pollution {
-                name: "pollution".into(),
-            },
+            flow: DualVar::pollution("pollution".into()),
             amount: 0.7,
         });
     }
@@ -287,18 +286,16 @@ fn anonymous(id: u64, limit: f64, wood: bool) -> FactoryDocument {
 }
 
 fn air() -> DualVar {
-    DualVar::Pollution {
-        name: "pollution".into(),
-    }
+    DualVar::pollution("pollution".into())
 }
 
 fn linear(measure: Measure, factor: f64) -> Indicator {
     Indicator::Linear(Box::new(LinearIndicator {
         id: match &measure {
-            Measure::NetOutput(DualVar::ItemFuelSupply { .. }) => "meter:fuel",
+            Measure::NetOutput(key) if key.is::<port::ItemFuelSupply>() => "meter:fuel",
             Measure::NetOutput(_) => "meter:emit",
-            Measure::NetInput(DualVar::ItemFuel { .. }) => "meter:demand",
-            Measure::NetInput(DualVar::ItemFuelSupply { .. }) => "meter:supply",
+            Measure::NetInput(key) if key.is::<port::ItemFuel>() => "meter:demand",
+            Measure::NetInput(key) if key.is::<port::ItemFuelSupply>() => "meter:supply",
             _ => "meter:absorb",
         }
         .into(),
@@ -339,7 +336,7 @@ fn no_internal_balances_escape_full_or_windowed_prices_and_emission_costs_arrive
         let energy = used
             .terms
             .iter()
-            .find(|t| matches!(t.resource.flow, DualVar::ItemFuel { .. }))
+            .find(|t| t.resource.flow.is::<port::ItemFuel>())
             .unwrap();
         near(energy.amount, -75000.);
         let pollution = used
@@ -368,16 +365,14 @@ fn no_internal_balances_escape_full_or_windowed_prices_and_emission_costs_arrive
 }
 
 fn demand() -> DualVar {
-    DualVar::ItemFuel {
-        category: ["chemical", "biomass"].into(),
-        has_burnt_result: true,
-    }
+    burner_demand(true)
+}
+
+fn burner_demand(has_burnt_result: bool) -> DualVar {
+    DualVar::item_fuel(["chemical", "biomass"].into(), has_burnt_result)
 }
 fn supply() -> DualVar {
-    DualVar::ItemFuelSupply {
-        category: ["biomass"].into(),
-        has_burnt_result: false,
-    }
+    DualVar::item_fuel_supply(["biomass"].into(), false)
 }
 
 #[test]
@@ -387,11 +382,11 @@ fn signed_caps_count_gross_demand_only_on_the_equipment_and_keep_a_real_receipt(
     let mut data = raw();
     data.as_object_mut().unwrap().remove("fuel-category");
     data["item"]["wood"]["fuel_categories"] = json!(["timber", "biomass"]);
-    let wood = DualVar::ItemFuelSupply {
+    let wood = DualVar::item_fuel_supply(
         // Meter the same fuel across a differently ordered prototype list.
-        category: ["biomass", "timber"].into(),
-        has_burnt_result: false,
-    };
+        ["biomass", "timber"].into(),
+        false,
+    );
     let mut f = anonymous(2, 1., true);
     // Wood now costs 1.5. The negative weight forces the opposite end
     // of the same segment. It cannot be met with fictional burned watts.
@@ -517,7 +512,7 @@ fn planetary_burns_and_supply_caps_do_not_borrow_a_multiplier_across_sites() {
     }
     let mut doc = rt.state().read_snapshot().export_document();
     doc.projects[0].settings.milestones.push(Milestone {
-        node: Accessible::Planet("other".into()),
+        node: Accessible::planet("other".into()),
         unlocked: true,
     });
     doc.projects[0].scopes.push(universe.into());
@@ -677,7 +672,7 @@ fn free_non_spent_surplus_can_cross_a_zero_target_without_losing_its_meter() {
     near(
         flows
             .iter()
-            .find(|f| matches!(f.resource.flow, DualVar::ItemFuel { .. }))
+            .find(|f| f.resource.flow.is::<port::ItemFuel>())
             .unwrap()
             .amount,
         75000.,

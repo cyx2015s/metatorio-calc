@@ -27,14 +27,11 @@ const SCOPES: [AnalysisScope; 2] = [
 ];
 
 fn item(name: &str) -> DualVar {
-    DualVar::Item(IdWithQuality::new(name, "normal"))
+    DualVar::item(IdWithQuality::new(name, "normal"))
 }
 
 fn effluent() -> DualVar {
-    DualVar::Fluid {
-        name: "waste".into(),
-        temperature: [15.into(); 2],
-    }
+    DualVar::fluid("waste".into(), [15.into(); 2])
 }
 
 fn at(flow: DualVar) -> LocatedDualVar {
@@ -128,7 +125,7 @@ fn runtime(supply: bool, keep_waste: bool, cap: Option<f64>, cargo: bool) -> Run
         // even idle alternatives have a provider for each of their inputs.
         universe.external_inputs.push(LocatedExternalInput {
             id: ExternalInputId(10),
-            flow: at(DualVar::RocketWeightCapacity),
+            flow: at(DualVar::rocket_weight()),
             penalty: 1.,
         });
     }

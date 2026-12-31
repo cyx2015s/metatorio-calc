@@ -53,7 +53,7 @@ pub(super) fn with_side_recipe(
     let f = project.factories_mut().next().unwrap();
     f.external_inputs = vec![ExternalInput {
         id: ExternalInputId(1),
-        flow: DualVar::Item(id("ore")),
+        flow: DualVar::item(id("ore")),
         penalty: 1.,
     }];
     f.budgets.push(Budget {
@@ -79,7 +79,7 @@ pub(super) fn with_side_recipe(
     if let Some(max) = cap {
         f.budgets.push(Budget {
             metric: Indicator::Supply(Resource {
-                flow: DualVar::Item(id("ore")),
+                flow: DualVar::item(id("ore")),
                 location: None,
             }),
             min: None,
@@ -432,7 +432,7 @@ fn processing_units_with_a_binding_linear_budget() {
                     assumptions: vec![],
                     terms: vec![
                         LinearTerm {
-                            measure: Measure::Supply(DualVar::Electricity),
+                            measure: Measure::Supply(DualVar::electricity()),
                             location: None,
                             factor: 1.,
                         },
@@ -553,9 +553,7 @@ fn an_epic_circuit_keeps_its_unit_cost_across_disparate_bounds() {
                     penalty: None,
                 });
             } else if amount < 1. {
-                let flow = DualVar::Custom {
-                    name: "independent".into(),
-                };
+                let flow = DualVar::custom("independent".into());
                 f.targets.push(FlowTarget {
                     id: TargetId(999),
                     flow: flow.clone(),
@@ -592,10 +590,8 @@ fn an_epic_circuit_keeps_its_unit_cost_across_disparate_bounds() {
             assert!((delivered / amount - 1.).abs() < 1e-8);
             assert!(mechanics.iter().all(|m| m.amount >= 0.));
             for f in flows {
-                if !matches!(
-                    f.resource.flow,
-                    DualVar::Entity(_) | DualVar::Pollution { .. }
-                ) {
+                if !f.resource.flow.is::<port::Entity>() && !f.resource.flow.is::<port::Pollution>()
+                {
                     assert!(f.amount >= -1e-7 * amount, "{amount} {f:?}");
                 }
             }
@@ -619,9 +615,7 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
     use metatorio_runtime::{SolveStatus, UniverseId};
     column_generation_session(|| {
         let (store, _) = side_project(1., None);
-        let key = DualVar::Custom {
-            name: "water-credit".into(),
-        };
+        let key = DualVar::custom("water-credit".into());
         let site = LocatedDualVar::new(Location::planet("nauvis"), key.clone());
         for (cap, penalty) in [
             (None, None),

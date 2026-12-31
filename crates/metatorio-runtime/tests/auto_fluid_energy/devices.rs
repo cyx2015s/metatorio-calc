@@ -1,4 +1,5 @@
 use super::*;
+use metatorio_core::dual_var::role as port;
 
 #[test]
 fn a_preferred_drill_without_the_required_port_cannot_crowd_out_a_working_one() {
@@ -32,7 +33,7 @@ fn a_preferred_drill_without_the_required_port_cannot_crowd_out_a_working_one() 
     }
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let mut rt = install(&d, p.clone());
-        another_source(&mut rt, DualVar::Entity("patch".into()));
+        another_source(&mut rt, DualVar::entity("patch".into()));
         mode.install(&mut rt);
         let choices = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         let drills: Vec<_> = choices
@@ -92,12 +93,7 @@ fn fuel_emissions_and_spent_output_come_from_the_same_load() {
         &[
             (product(), 1.),
             (fluid("used", 35), 1.5),
-            (
-                DualVar::Pollution {
-                    name: "mist".into(),
-                },
-                20.,
-            ),
+            (DualVar::pollution("mist".into()), 20.),
         ],
     );
     check_both(
@@ -187,7 +183,7 @@ fn mines_boilers_and_reactors_pay_for_the_same_physical_fuel() {
     let mut rt = make_runtime(&mine, fluid("oil", 15), &[(product(), 1.)]);
     another_source(
         &mut rt,
-        DualVar::Entity(IdWithQuality::new("patch", "normal")),
+        DualVar::entity(IdWithQuality::new("patch", "normal")),
     );
     let f = rt.auto_plan(P, F).unwrap().into_result();
     let u = rt.auto_plan(P, U).unwrap().into_result();
@@ -261,7 +257,7 @@ fn mines_boilers_and_reactors_pay_for_the_same_physical_fuel() {
     );
     another_source(
         &mut rt,
-        DualVar::Entity(IdWithQuality::new("patch", "normal")),
+        DualVar::entity(IdWithQuality::new("patch", "normal")),
     );
     check_both(&mut rt, oil(), 10.);
 
@@ -286,7 +282,7 @@ fn mines_boilers_and_reactors_pay_for_the_same_physical_fuel() {
     let mut rt = make_runtime(
         &reactor,
         fluid("oil", 15),
-        &[(DualVar::Heat, 600.), (fluid("used", 35), 0.375)],
+        &[(DualVar::heat(), 600.), (fluid("used", 35), 0.375)],
     );
     // The default three neighbours raise the 60 W of thermal power to 240 W.
     check_both(&mut rt, oil(), 2.5);
@@ -313,11 +309,15 @@ fn check_spent_balance<'a>(
     assert!((0.0..=1.5 + 1e-7).contains(&converted));
     let mut spent = 0.;
     let mut heat = 0.;
+    let used = fluid("used", 35);
     for (key, value) in flows {
-        match key {
-            DualVar::FluidHeat { filter } if filter.is_empty() || filter == "used" => heat += value,
-            key if key == fluid("used", 35) => spent += value,
-            _ => (),
+        if key
+            .get::<port::FluidHeat>()
+            .is_some_and(|h| h.filter.is_empty() || h.filter == "used")
+        {
+            heat += value;
+        } else if key == used {
+            spent += value;
         }
     }
     close(spent + converted, 1.5);

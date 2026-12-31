@@ -47,9 +47,9 @@ fn expression_import_reserves_explicit_ids_in_order_and_undoes_as_a_unit() {
         id: Some(TargetExpressionId(7)),
         constant: 0.0,
         terms: vec![
-            term(0, DualVar::Heat),
-            term(8, DualVar::Electricity),
-            term(8, DualVar::HeatSupply),
+            term(0, DualVar::heat()),
+            term(8, DualVar::electricity()),
+            term(8, DualVar::heat_supply()),
             term(F.0, DualVar::heat_at(165.)),
         ],
     });
@@ -79,7 +79,7 @@ fn expression_import_reserves_explicit_ids_in_order_and_undoes_as_a_unit() {
     let duplicate = expression(TargetExpressionAction::AddTerm {
         expression: TargetExpressionId(7),
         id: Some(TargetTermId(8)),
-        resource: DualVar::Heat.into(),
+        resource: DualVar::heat().into(),
         coefficient: -2.,
     });
     assert_eq!(
@@ -166,18 +166,15 @@ fn expression_flows_are_unique_per_equation_even_offline() {
         assert!(state.redo().unwrap().changed);
         assert_eq!(state.read_scope(P, scope).unwrap().expression_count(), 2);
     }
-    let water = |temperature: [i32; 2]| DualVar::Fluid {
-        name: "water".into(),
-        temperature: temperature.map(Into::into),
-    };
+    let water = |temperature: [i32; 2]| DualVar::fluid("water".into(), temperature.map(Into::into));
     let flows = [
         water([15, 100]),
         water([15, 165]),
         water([100, 165]),
-        DualVar::Item(metatorio_core::IdWithQuality::new("gear", "normal")),
-        DualVar::Item(metatorio_core::IdWithQuality::new("gear", "rare")),
-        DualVar::Heat,
-        DualVar::HeatSupply,
+        DualVar::item(metatorio_core::IdWithQuality::new("gear", "normal")),
+        DualVar::item(metatorio_core::IdWithQuality::new("gear", "rare")),
+        DualVar::heat(),
+        DualVar::heat_supply(),
         DualVar::heat_at(165.),
         DualVar::heat_at(165.5),
     ];
@@ -192,7 +189,7 @@ fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
     let mut state = RuntimeState::new(base()).unwrap();
     let receipt = state
         .dispatch(ordinary(ScopeAction::Target(TargetAction::add(
-            DualVar::Electricity,
+            DualVar::electricity(),
             -1.0,
         ))))
         .unwrap();
@@ -206,7 +203,7 @@ fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
     )));
     let duplicate = ordinary(ScopeAction::Target(TargetAction::Add {
         id: Some(target),
-        resource: DualVar::Heat.into(),
+        resource: DualVar::heat().into(),
         amount: 0.0,
     }));
     assert_eq!(
@@ -229,7 +226,7 @@ fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
             TargetExpressionAction::AddTerm {
                 id: None,
                 expression,
-                resource: space(DualVar::Heat).into(),
+                resource: space(DualVar::heat()).into(),
                 coefficient: 1.0,
             },
         )))
@@ -255,7 +252,7 @@ fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
     assert!(!noop.changed && noop.commands.is_empty() && noop.revision == receipt.revision);
     let factory = state.read_scope(P, FACTORY).unwrap();
     assert_eq!(factory.target_id(0), Some(target));
-    assert_eq!(factory.target(0), (None, &DualVar::Electricity, -1.));
+    assert_eq!(factory.target(0), (None, &DualVar::electricity(), -1.));
     let scope = state.read_scope(P, UNIVERSE).unwrap();
     let parent = state.child_entity(scope.entity(), expression).unwrap();
     let entity = state.child_entity(parent, term).unwrap();
@@ -267,7 +264,7 @@ fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
         assert_eq!(s.child_entity(parent, term), Some(entity));
         assert_eq!(
             u.terms(0).next(),
-            Some((Some(&Location::Space), &DualVar::Heat, coefficient))
+            Some((Some(&Location::Space), &DualVar::heat(), coefficient))
         );
     };
     check(&state, 1.);
@@ -300,15 +297,15 @@ fn additions_find_an_existing_quote_but_edits_require_the_addressed_row_in_both_
             penalty: 3.0,
         })
     };
-    state.dispatch(add(10, DualVar::Electricity)).unwrap();
-    state.dispatch(add(11, DualVar::Heat)).unwrap();
+    state.dispatch(add(10, DualVar::electricity())).unwrap();
+    state.dispatch(add(11, DualVar::heat())).unwrap();
     state
         .dispatch(located(ScopeAction::ExternalInput(
-            ExternalInputAction::add(space(DualVar::Heat), 0.0),
+            ExternalInputAction::add(space(DualVar::heat()), 0.0),
         )))
         .unwrap();
     let before = state.read_snapshot();
-    let alias = state.dispatch(add(10, DualVar::HeatSupply)).unwrap();
+    let alias = state.dispatch(add(10, DualVar::heat_supply())).unwrap();
     assert_eq!(
         alias.existing_external_input.unwrap().id,
         ExternalInputId(11)
@@ -322,7 +319,7 @@ fn additions_find_an_existing_quote_but_edits_require_the_addressed_row_in_both_
     let input = ExternalInputId(9999);
     let missing = external(ExternalInputAction::SetFlow {
         input,
-        resource: DualVar::Heat.into(),
+        resource: DualVar::heat().into(),
     });
     assert_eq!(
         state.dispatch(missing).unwrap_err(),
@@ -330,7 +327,7 @@ fn additions_find_an_existing_quote_but_edits_require_the_addressed_row_in_both_
     );
     let missing = located(ScopeAction::ExternalInput(ExternalInputAction::SetFlow {
         input,
-        resource: space(DualVar::Heat).into(),
+        resource: space(DualVar::heat()).into(),
     }));
     assert_eq!(
         state.dispatch(missing).unwrap_err(),
@@ -339,12 +336,12 @@ fn additions_find_an_existing_quote_but_edits_require_the_addressed_row_in_both_
     assert!(before.is_current(&state));
     let f = state.read_scope(P, FACTORY).unwrap();
     assert_eq!(f.external_input_count(), 2);
-    assert_eq!(f.external_input(1), (None, &DualVar::Heat, 3.));
+    assert_eq!(f.external_input(1), (None, &DualVar::heat(), 3.));
     let u = state.read_scope(P, UNIVERSE).unwrap();
     assert_eq!(u.external_input_count(), 1);
     assert_eq!(
         u.external_input(0),
-        (Some(&Location::Space), &DualVar::Heat, 0.)
+        (Some(&Location::Space), &DualVar::heat(), 0.)
     );
 }
 
@@ -363,21 +360,21 @@ fn every_insertion_path_rejects_nonfinite_values_without_publishing() {
     let before = state.read_snapshot();
     let term = ExpressionTerm {
         id: None,
-        resource: DualVar::Heat.into(),
+        resource: DualVar::heat().into(),
         coefficient: f64::NEG_INFINITY,
     };
     for message in [
         ordinary(ScopeAction::Target(TargetAction::Add {
             id: None,
-            resource: DualVar::Heat.into(),
+            resource: DualVar::heat().into(),
             amount: f64::NAN,
         })),
         ordinary(ScopeAction::Target(TargetAction::add(
-            DualVar::Heat,
+            DualVar::heat(),
             f64::INFINITY,
         ))),
         located(ScopeAction::Target(TargetAction::add(
-            space(DualVar::Heat),
+            space(DualVar::heat()),
             f64::NAN,
         ))),
         expression(TargetExpressionAction::Add {
@@ -442,8 +439,8 @@ fn adding_an_individual_term_checks_the_flow_when_a_catalog_is_installed() {
     };
     let before = runtime.state().read_snapshot();
     for flow in [
-        DualVar::Unknown,
-        DualVar::Item(metatorio_core::IdWithQuality::new(
+        DualVar::default(),
+        DualVar::item(metatorio_core::IdWithQuality::new(
             "not-installed",
             "normal",
         )),
@@ -463,9 +460,7 @@ fn adding_an_individual_term_checks_the_flow_when_a_catalog_is_installed() {
     }
     assert!(
         runtime
-            .dispatch(add(DualVar::Custom {
-                name: "extension".into()
-            }))
+            .dispatch(add(DualVar::custom("extension".into())))
             .unwrap()
             .changed
     );
@@ -517,7 +512,7 @@ fn duplicate_expression_moves_keep_attachments_and_cannot_redirect_term_edits() 
                 constant,
                 terms: vec![TargetTerm {
                     id: term,
-                    flow: DualVar::Electricity,
+                    flow: DualVar::electricity(),
                     coefficient: 1.,
                 }],
             })
@@ -594,7 +589,7 @@ fn repaired_leaves_keep_drafts_over_reorder_and_reject_stale_writes_on_removal()
     let expression = TargetExpressionId(10);
     let term = TargetTermId(10);
     let mut terms = Vec::new();
-    for flow in [space(DualVar::Heat), space(DualVar::Electricity)] {
+    for flow in [space(DualVar::heat()), space(DualVar::electricity())] {
         u.targets.push(FlowTarget {
             id: target,
             flow: flow.clone(),
@@ -627,7 +622,7 @@ fn repaired_leaves_keep_drafts_over_reorder_and_reject_stale_writes_on_removal()
                 TargetExpressionAction::SetTermFlow {
                     expression,
                     term,
-                    resource: space(DualVar::Electricity).into()
+                    resource: space(DualVar::electricity()).into()
                 }
             )))
             .unwrap_err(),
@@ -734,7 +729,7 @@ fn renaming_and_editing_a_constant_and_a_term_keep_independent_guards() {
             constant: 1.,
             terms: vec![TargetTerm {
                 id: term,
-                flow: DualVar::Electricity,
+                flow: DualVar::electricity(),
                 coefficient: 1.,
             }],
         });

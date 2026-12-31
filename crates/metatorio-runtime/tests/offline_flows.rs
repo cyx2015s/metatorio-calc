@@ -40,7 +40,7 @@ fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
     ) {
         use ScopeAction::{ExternalInput, Target, TargetExpression};
         let edit = |action| AppMessage::edit(P, scope, action);
-        let unknown = locate(DualVar::Unknown);
+        let unknown = locate(DualVar::default());
         let mut doc = document();
         let key = match scope {
             Scope::Factory(_) => "factories",
@@ -73,10 +73,7 @@ fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
                 resource,
             })
         };
-        let valid: analysis::Resource = locate(DualVar::Custom {
-            name: "mod:uninstalled".into(),
-        })
-        .into();
+        let valid: analysis::Resource = locate(DualVar::custom("mod:uninstalled".into())).into();
         state.dispatch(edit(target(valid.clone()))).unwrap();
         state.undo().unwrap();
         let before = state.read_snapshot();
@@ -121,7 +118,7 @@ fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
         ] {
             let diagnostic = Diagnostic::from(state.dispatch(edit(action)).unwrap_err());
             assert_eq!(diagnostic.code, "invalid-flow");
-            assert_eq!(diagnostic.flows, [DualVar::Unknown]);
+            assert_eq!(diagnostic.flows, [DualVar::default()]);
         }
         assert!(before.is_current(&state));
         assert_eq!(state.history_status(), history);
@@ -135,9 +132,7 @@ fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
         );
         let receipt = state
             .dispatch(edit(Target(TargetAction::add(
-                locate(DualVar::FluidFuel {
-                    filter: String::new(),
-                }),
+                locate(DualVar::fluid_fuel(String::new())),
                 0.,
             ))))
             .unwrap();
@@ -164,14 +159,9 @@ fn goals<T: Into<analysis::Resource>>(first: T, last: T) -> ScopeAction {
 
 #[test]
 fn batch_rejects_invalid_final_key_with_or_without_a_catalog() {
-    let water = |temperature: [i32; 2]| DualVar::Fluid {
-        name: "water".into(),
-        temperature: temperature.map(Into::into),
-    };
-    let heat = |value| DualVar::HeatAt {
-        temperature: HeatTemperature(value),
-    };
-    let first = DualVar::Item(IdWithQuality::new("mod:part", "rare"));
+    let water = |temperature: [i32; 2]| DualVar::fluid("water".into(), temperature.map(Into::into));
+    let heat = |value| DualVar::heat_grade(HeatTemperature(value));
+    let first = DualVar::item(IdWithQuality::new("mod:part", "rare"));
     let mut runtime = Runtime::from_document(serde_json::from_value(document()).unwrap()).unwrap();
     for mounted in [false, true] {
         if mounted {
@@ -179,14 +169,14 @@ fn batch_rejects_invalid_final_key_with_or_without_a_catalog() {
         }
         let before = runtime.state().read_snapshot();
         for bad in [
-            DualVar::Unknown,
+            DualVar::default(),
             heat(f64::NAN),
             heat(f64::INFINITY),
             heat(15.),
             water([165, 15]),
-            DualVar::Entity(IdWithQuality::new("", "normal")),
-            DualVar::Item(IdWithQuality::new("mod:part", "")),
-            DualVar::VirtualScience(String::new()),
+            DualVar::entity(IdWithQuality::new("", "normal")),
+            DualVar::item(IdWithQuality::new("mod:part", "")),
+            DualVar::virtual_science(String::new()),
         ] {
             for message in [
                 factory(goals(first.clone(), bad.clone())),
@@ -197,7 +187,7 @@ fn batch_rejects_invalid_final_key_with_or_without_a_catalog() {
                 assert_eq!(error.flows.as_slice(), std::slice::from_ref(&bad));
             }
         }
-        let missing = LocatedDualVar::new(Location::planet(""), DualVar::Heat);
+        let missing = LocatedDualVar::new(Location::planet(""), DualVar::heat());
         assert!(
             runtime
                 .dispatch(universe(goals(space(first.clone()), missing)))
@@ -230,7 +220,7 @@ fn batch_rejects_invalid_final_key_with_or_without_a_catalog() {
 #[test]
 fn offline_repeated_signed_targets_solve_at_their_actual_grade_after_mount() {
     let mut runtime = Runtime::from_document(serde_json::from_value(document()).unwrap()).unwrap();
-    let part = DualVar::Item(IdWithQuality::new("mod:part", "rare"));
+    let part = DualVar::item(IdWithQuality::new("mod:part", "rare"));
     for message in [
         factory(goals(part.clone(), part.clone())),
         universe(goals(space(part.clone()), space(part.clone()))),

@@ -35,7 +35,7 @@ fn dump(generator: bool) -> Value {
 
 fn project(generator: bool, supply: f64) -> ProjectDocument {
     let demand = if generator {
-        (DualVar::Electricity, 60_000.)
+        (DualVar::electricity(), 60_000.)
     } else {
         (product(), 1.)
     };
@@ -350,9 +350,7 @@ fn add_heat(mut p: ProjectDocument, power: f64) -> ProjectDocument {
     let (local, universe) = crate::planner::paired(&mut p);
     local.strict_sink = true;
     universe.strict_sink = true;
-    let heat = DualVar::FluidHeat {
-        filter: "oil".into(),
-    };
+    let heat = DualVar::fluid_heat("oil".into());
     local.targets.push(FlowTarget {
         id: TargetId(15),
         flow: heat.clone(),
@@ -432,9 +430,7 @@ fn a_metered_standalone_extractor_can_use_a_proven_hotter_source() {
         Some(1.),
         None,
     );
-    let heat = DualVar::FluidHeat {
-        filter: "oil".into(),
-    };
+    let heat = DualVar::fluid_heat("oil".into());
     let (local, universe) = crate::planner::paired(&mut p);
     local.targets[0].flow = heat.clone();
     local.targets[0].amount = 85_000.;

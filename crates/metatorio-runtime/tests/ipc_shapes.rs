@@ -348,7 +348,7 @@ fn frontend_json_external_price_shortcut_sets_explicit_prices() {
     assert_eq!(scope.external_input_count(), 1);
     assert_eq!(
         scope.external_input(0),
-        (None, &metatorio_core::DualVar::Electricity, 7.)
+        (None, &metatorio_core::DualVar::electricity(), 7.)
     );
 }
 
@@ -443,18 +443,11 @@ fn frontend_json_supports_all_dual_var_flow_kinds() {
     assert_eq!(scope.target_count(), 2);
     assert_eq!(
         scope.target(0),
-        (
-            None,
-            &DualVar::Fluid {
-                name: "water".into(),
-                temperature: [15.into(); 2]
-            },
-            100.
-        )
+        (None, &DualVar::fluid("water".into(), [15.into(); 2]), 100.)
     );
-    assert_eq!(scope.target(1), (None, &DualVar::RocketWeightCapacity, 10.));
+    assert_eq!(scope.target(1), (None, &DualVar::rocket_weight(), 10.));
     assert_eq!(scope.external_input_count(), 1);
-    assert_eq!(scope.external_input(0), (None, &DualVar::Electricity, 1.));
+    assert_eq!(scope.external_input(0), (None, &DualVar::electricity(), 1.));
 }
 
 #[test]

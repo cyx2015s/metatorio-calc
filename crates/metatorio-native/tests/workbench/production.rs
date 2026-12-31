@@ -778,7 +778,7 @@ pub(super) fn install_stir(rt: &mut Runtime, next: &'static str) {
                     machine: "box".into(),
                     required_tile: None,
                     watts,
-                    ports: vec![(DualVar::Item("plate".into()), 1.)],
+                    ports: vec![(DualVar::item("plate".into()), 1.)],
                 },
             };
             Ok(vec![

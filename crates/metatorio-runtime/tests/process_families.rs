@@ -58,7 +58,7 @@ fn raw() -> Value {
 }
 
 fn item(name: &str) -> DualVar {
-    DualVar::Item(name.into())
+    DualVar::item(name.into())
 }
 
 #[derive(Default)]
@@ -117,21 +117,16 @@ impl Mechanism for Sorter {
             ],
         };
         if let Some(id) = &self.permit {
-            p.ports.push((DualVar::Resource(id.clone()), -q));
+            p.ports.push((DualVar::resource(id.clone()), -q));
         }
         match self.fault {
             "free" => p.machine = "press".into(),
             "grade" => p.machine.quality = "missing".into(),
             "cost" => p.watts = -1.,
-            "hidden" => p.ports.push((DualVar::Electricity, 1.)),
-            "private" => p.ports.push((DualVar::HeatSupply, 1.)),
+            "hidden" => p.ports.push((DualVar::electricity(), 1.)),
+            "private" => p.ports.push((DualVar::heat_supply(), 1.)),
             "internal" => p.ports.push((DualVar::private::<Sorter>(1), 1.)),
-            "custom" => p.ports.push((
-                DualVar::Custom {
-                    name: "permit".into(),
-                },
-                1.,
-            )),
+            "custom" => p.ports.push((DualVar::custom("permit".into()), 1.)),
             "unknown" => p.ports.push((item("missing"), 1.)),
             "twice" => p.ports.push((item("die"), 1.)),
             "nan" => p.ports[0].1 = f64::NAN,
@@ -641,15 +636,15 @@ fn editor_and_delivery_share_equipment_and_gross_returns() {
         .try_into()
         .unwrap_or_else(|_: Vec<_>| panic!());
     assert_eq!(column.cost, 1.);
-    assert_eq!(column.flow[&DualVar::Electricity], -3e6);
+    assert_eq!(column.flow[&DualVar::electricity()], -3e6);
     assert_eq!(column.flow[&item("plate")], 3.);
     assert!(!column.flow.contains_key(&item("die")));
     let gross = port_flows(&row, &ctx).unwrap();
     assert_eq!(gross[0][&item("die")], -6.);
     assert_eq!(gross[1][&item("die")], 6.);
-    assert_eq!(gross[0][&DualVar::Electricity], -3e6);
-    assert_eq!(gross[0][&DualVar::Heat], -120_000.);
-    assert_eq!(column.flow[&DualVar::Heat], gross[0][&DualVar::Heat]);
+    assert_eq!(gross[0][&DualVar::electricity()], -3e6);
+    assert_eq!(gross[0][&DualVar::heat()], -120_000.);
+    assert_eq!(column.flow[&DualVar::heat()], gross[0][&DualVar::heat()]);
 }
 
 fn reject_family(games: Games, fault: &str) {
@@ -831,10 +826,7 @@ impl Mechanism for Heater {
         Ok(vec!["vapor".into(), "exchanger".into(), "lake".into()])
     }
     fn expand(&self, _: &PrototypeCatalog, choice: &Self::Choice) -> Result<Process, String> {
-        let steam = |lo: i32, hi: i32| DualVar::Fluid {
-            name: "steam".into(),
-            temperature: [lo.into(), hi.into()],
-        };
+        let steam = |lo: i32, hi: i32| DualVar::fluid("steam".into(), [lo.into(), hi.into()]);
         let ports = match choice.as_str() {
             "vapor" => vec![(item("ore"), -1.), (steam(165, 165), 1.)],
             "exchanger" => vec![
@@ -984,7 +976,7 @@ fn rare_die() -> (Games, Value) {
             Ok(vec!["precise".into()])
         }
         fn expand(&self, _: &PrototypeCatalog, _: &Self::Choice) -> Result<Process, String> {
-            let rare = DualVar::Item(metatorio_core::IdWithQuality::new("die", "rare"));
+            let rare = DualVar::item(metatorio_core::IdWithQuality::new("die", "rare"));
             Ok(Process {
                 required_tile: None,
                 machine: "sorter".into(),
@@ -1055,10 +1047,10 @@ fn bootstrap_requires_a_catalyst_but_only_net_product_unlocks_a_downstream_machi
     let games = installed(Sorter::default(), 3);
     let rt = setup(document(), games.clone(), data.clone());
     let store = rt.context_store_by_id("book").unwrap();
-    let machine = Accessible::Entity("sorter".into());
-    let press = Accessible::Entity("press".into());
-    let ore = Accessible::Item("ore".into());
-    let die = Accessible::Item("die".into());
+    let machine = Accessible::entity("sorter".into());
+    let press = Accessible::entity("press".into());
+    let ore = Accessible::item("ore".into());
+    let die = Accessible::item("die".into());
     let mut access = AccessibilityOptions::default();
     access
         .forced_accessible
@@ -1072,8 +1064,8 @@ fn bootstrap_requires_a_catalyst_but_only_net_product_unlocks_a_downstream_machi
     assert!(seeded.is_item_accessible("plate"));
     assert!(seeded.is_accessible(&press));
     assert!(seeded.is_item_accessible("gear"));
-    assert!(!seeded.is_accessible(&Accessible::Fluid("plate".into())));
-    access.forced_inaccessible.insert(Accessible::Electricity);
+    assert!(!seeded.is_accessible(&Accessible::fluid("plate".into())));
+    access.forced_inaccessible.insert(Accessible::electricity());
     assert!(!compute_accessibility(store, &access).is_accessible(&press));
 
     // A real proposal needs an unlocked press. A non-recipe source can
@@ -1084,7 +1076,7 @@ fn bootstrap_requires_a_catalyst_but_only_net_product_unlocks_a_downstream_machi
         {"node":machine,"unlocked":true},
         {"node":ore,"unlocked":true},
         {"node":die,"unlocked":true},
-        {"node":Accessible::Item("fast".into()),"unlocked":true}
+        {"node":Accessible::item("fast".into()),"unlocked":true}
     ]);
     let mut rt = setup(doc, games, data);
     close(plan(&mut rt, F.into()).objective, 10.);
@@ -1150,8 +1142,8 @@ fn native_and_declared_returns_have_the_same_bootstrap_and_steady_state() {
             project["settings"]["all_accessible"] = json!(false);
             let machine = if scripted { "sorter" } else { "press" };
             project["settings"]["milestones"] = json!([
-                {"node":Accessible::Entity(machine.into()),"unlocked":true},
-                {"node":Accessible::Item("ore".into()),"unlocked":true}
+                {"node":Accessible::entity(machine.into()),"unlocked":true},
+                {"node":Accessible::item("ore".into()),"unlocked":true}
             ]);
             project["planning"]["enumerate_modules"] = json!([]);
             for (scope, id) in [("factories", 10), ("universes", 11)] {
@@ -1180,7 +1172,7 @@ fn native_and_declared_returns_have_the_same_bootstrap_and_steady_state() {
                     let graph = rt.project_accessibility(P).unwrap();
                     assert!(!graph.is_item_accessible("plate"));
                     assert!(!graph.is_item_accessible("die"));
-                    assert!(!graph.is_accessible(&Accessible::Entity("downstream".into())));
+                    assert!(!graph.is_accessible(&Accessible::entity("downstream".into())));
                     // Six machines and six ore at 0.5, also in the located model.
                     for scope in SCOPES {
                         close(plan(&mut rt, scope).objective, expected);

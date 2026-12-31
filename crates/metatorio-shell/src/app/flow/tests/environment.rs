@@ -47,7 +47,7 @@ async fn cold_queries_use_the_pinned_world_and_preserve_exact_sources_and_panel_
     )
     .unwrap();
     // Simulate a restart with a different, already active catalog.
-    let entity = |name, grade| DualVar::Entity(IdWithQuality::new(name, grade));
+    let entity = |name, grade| DualVar::entity(IdWithQuality::new(name, grade));
     let mut runtime = Runtime::from_document(AppDocument::from_projects(
         serde_json::from_value(json!([{
         "id":1,"context_id":catalog.id,"scopes":[{"factory":{

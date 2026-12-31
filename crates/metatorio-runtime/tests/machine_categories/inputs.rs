@@ -424,7 +424,7 @@ fn uranium_requires_a_drill_with_an_acid_inlet() {
     let row =
         json!({"type":"mining","resource":"uranium-ore","machine":IdWithQuality::from(burner)});
     let mut doc = document(row, true);
-    let uranium = DualVar::Item("uranium-ore".into());
+    let uranium = DualVar::item("uranium-ore".into());
     let (factory, universe) = crate::planner::paired(&mut doc.projects[0]);
     factory.targets[0].flow = uranium.clone();
     universe.targets[0].flow.flow = uranium.clone();
@@ -471,10 +471,7 @@ fn uranium_requires_a_drill_with_an_acid_inlet() {
         let flow = &expanded.variables[0].flow;
         // 0.5 mining speed / 2 seconds, 1 unit of acid per ore.
         assert_eq!(flow[&uranium], 0.25);
-        let acid = DualVar::Fluid {
-            name: "sulfuric-acid".into(),
-            temperature: [25.into(); 2],
-        };
+        let acid = DualVar::fluid("sulfuric-acid".into(), [25.into(); 2]);
         assert_eq!(flow[&acid], -0.25);
         let before_rejection = rt.state().checkpoint();
         assert!(

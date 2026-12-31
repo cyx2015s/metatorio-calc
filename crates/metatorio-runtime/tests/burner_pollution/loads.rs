@@ -199,19 +199,13 @@ fn fusion_gross_emissions_split_by_draw_and_recover_a_cancelled_pollutant() {
         neighbours: Some(0),
         fuel: None,
     });
-    f.external_inputs[0].flow = DualVar::Fluid {
-        name: "cold".into(),
-        temperature: [15.into(); 2],
-    };
+    f.external_inputs[0].flow = DualVar::fluid("cold".into(), [15.into(); 2]);
     f.external_inputs.push(ExternalInput {
         id: ExternalInputId(24),
-        flow: DualVar::Electricity,
+        flow: DualVar::electricity(),
         penalty: 0.,
     });
-    f.targets[0].flow = DualVar::Fluid {
-        name: "plasma".into(),
-        temperature: [1_000_000.into(); 2],
-    };
+    f.targets[0].flow = DualVar::fluid("plasma".into(), [1_000_000.into(); 2]);
     f.targets[0].amount = 2.;
     // 2 x 1 MW, split equally. A dirty MW emits +1.5 and a neutral MW
     // removes 1. Their signed net is 0.5, but gross output + input is 2.5.
@@ -221,9 +215,7 @@ fn fusion_gross_emissions_split_by_draw_and_recover_a_cancelled_pollutant() {
         [
             Measure::NetOutput(air()),
             Measure::NetInput(air()),
-            Measure::NetOutput(DualVar::Pollution {
-                name: "trace".into(),
-            }),
+            Measure::NetOutput(DualVar::pollution("trace".into())),
         ],
     ));
     audit(

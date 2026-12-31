@@ -120,11 +120,12 @@ pub(super) struct CandidateModel<'a, K: IndexKey> {
 /// exclusive assignments. Only a published solve needs a billing receipt.
 pub(super) fn solve_support<'a, K: crate::flow::FlowKey>(
     problem: BalanceModel<K, ExpandedVarId>,
-    routing: &routing::Routing<K>,
+    routing: &mut routing::Routing<K>,
     budgets: &[Budget],
     origin: impl Fn(MechanicId) -> Result<Candidate<'a>, RuntimeError>,
     progress: impl FnMut(metatorio_production::ProblemSize),
 ) -> Result<ProductionSolution<K, ExpandedVarId>, RuntimeError> {
+    let problem = routing.stocks.freeze(problem)?;
     let solution = if budgets.is_empty() && !routing.ambiguous() {
         problem.solve_support_with_progress(progress)
     } else {
@@ -140,12 +141,12 @@ pub(super) fn solve_support<'a, K: crate::flow::FlowKey>(
     if let ProductionSolution::Solved { prim, .. } = &solution {
         routing.fuel.assign(prim, None)?;
     }
-    Ok(solution)
+    Ok(super::stocks::publish(solution))
 }
 
 impl<K: crate::flow::FlowKey> CandidateModel<'_, K> {
     pub(super) fn solve<'a, M: Clone + 'a>(
-        self,
+        mut self,
         mut progress: impl FnMut(AutoPlanProgress),
         candidate: impl Fn(MechanicId) -> Result<&'a M, RuntimeError>,
         restore: impl Fn(MechanicId, &mut M),
@@ -161,11 +162,11 @@ impl<K: crate::flow::FlowKey> CandidateModel<'_, K> {
             .problem
             .flows
             .partition_point(|id, _| id.mechanic().is_some());
-        let conversions = support::ConversionSupport::collect(&self.problem, &self.routing)?;
+        let conversions = support::ConversionSupport::collect(&self.problem, &self.routing.vent)?;
         check_solve_cancelled()?;
         let solution = solve_support(
             self.problem,
-            &self.routing,
+            &mut self.routing,
             self.budgets,
             |id| candidate(id).map(PlanEntry::candidate),
             |size| progress(AutoPlanProgress::sized(AutoPlanStage::Solving, size)),

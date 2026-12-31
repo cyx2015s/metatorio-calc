@@ -57,19 +57,19 @@ fn store() -> PrototypeStore {
 
 fn runtime(recipe: &str, machine: &str, enabled: bool, preserve: bool) -> Runtime {
     let row = json!({"type":"recipe","recipe":IdWithQuality::from(recipe),"machine":IdWithQuality::from(machine)});
-    let target = DualVar::Item(IdWithQuality::from("resin"));
+    let target = DualVar::item(IdWithQuality::from("resin"));
     let mut rt = Runtime::from_document(serde_json::from_value(json!({"projects":[{
         "id":P, "context_id":"effective",
         "settings":{"all_accessible":true, "solver":LpSolver::default(),
-            "milestones":[{"node":Accessible::Recipe("basic".into()),"unlocked":true}],
+            "milestones":[{"node":Accessible::recipe("basic".into()),"unlocked":true}],
             "recipe_productivity":[{"recipe":"basic","productivity":2.0}]},
         "planning":{"preserve_existing_mechanics":preserve, "machine_preferences":[IdWithQuality::from("fixed")]},
         "factories":[{"id":F,"strict_source":true,
-            "external_inputs":[{"id":8,"flow":DualVar::Electricity,"penalty":0.0}],
+            "external_inputs":[{"id":8,"flow":DualVar::electricity(),"penalty":0.0}],
             "targets":[{"id":6,"flow":target,"amount":5}],
             "mechanics":[{"id":F_ROW,"enabled":enabled,"mechanic":row}]}],
         "universes":[{"id":U,"strict_source":true,
-            "external_inputs":[{"id":9,"flow":{"location":Location::Space,"flow":DualVar::Electricity},"penalty":0.0}],
+            "external_inputs":[{"id":9,"flow":{"location":Location::Space,"flow":DualVar::electricity()},"penalty":0.0}],
             "targets":[{"id":7,"flow":{"location":Location::Space,"flow":target},"amount":5}],
             "mechanics":[{"id":U_ROW,"enabled":enabled,"mechanic":{"type":"local","location":Location::Space,"mechanic":row}}]}]
     }]})).unwrap())
@@ -130,14 +130,14 @@ fn explanation(error: &str) {
 #[test]
 fn force_flags_fixed_machines_and_technology_cannot_revive_a_retired_recipe() {
     let store = store();
-    let old = Accessible::Recipe("basic".into());
+    let old = Accessible::recipe("basic".into());
     for all_accessible in [false, true] {
         let options = AccessibilityOptions {
             all_accessible,
             forced_accessible: [
                 old.clone(),
-                Accessible::Entity("fixed".into()),
-                Accessible::Tech("research".into()),
+                Accessible::entity("fixed".into()),
+                Accessible::technology("research".into()),
             ]
             .into_iter()
             .collect(),
@@ -321,7 +321,7 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
         target: None,
         action,
     };
-    let node = Accessible::Recipe("basic".into());
+    let node = Accessible::recipe("basic".into());
     rejected(rt.dispatch(project(SettingAction::AddMilestone {
         node: node.clone(),
         unlocked: true,
@@ -479,8 +479,8 @@ fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
     let expanded = expand_components([((), recipes[0].components())], &ctx);
     let flow = &expanded.variables[0].flow;
     // 2 products every 2 s at +25% speed. The old machine had +10%.
-    assert_eq!(flow[&DualVar::Item("resin".into())], 1.25);
-    assert!((flow[&DualVar::Electricity] + 130_000.).abs() < 1e-8);
+    assert_eq!(flow[&DualVar::item("resin".into())], 1.25);
+    assert!((flow[&DualVar::electricity()] + 130_000.).abs() < 1e-8);
     let SolveStatus::Solved { mechanics, .. } = rt.auto_plan(P, F).unwrap().into_result().status
     else {
         panic!("factory")

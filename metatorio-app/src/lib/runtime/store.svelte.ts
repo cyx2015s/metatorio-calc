@@ -71,6 +71,7 @@ import {
 } from "./client";
 import type {
   Accessible,
+  VisiblePrototypes,
   AutoPlanProgress,
   BeaconLayoutStrategy,
   AppDocument,
@@ -381,8 +382,8 @@ class RuntimeStore {
    * `null` = 未拉取/不可用（未绑定上下文等）；任意 dispatch 后失效，
    * 打开选择器时经 `ensureAccessibility()` 惰性重拉。
    */
-  accessibility = $state<Accessible[] | null>(null);
-  private defaultAccessibility?: { generation: number; owner: RuntimeStore["settingsOwner"]; nodes: Accessible[] };
+  accessibility = $state.raw<VisiblePrototypes | null>(null);
+  private defaultAccessibility?: { generation: number; owner: RuntimeStore["settingsOwner"]; nodes: VisiblePrototypes };
 
   /** Subscribe to backend events; call once at app start. */
   async init(acceptsFiles: () => boolean): Promise<void> {
@@ -729,7 +730,7 @@ class RuntimeStore {
    * 无选中项目 / 未绑定上下文 / 拉取失败时返回 `null`（表示"不可用，
    * 不做可达性过滤"），避免把全部条目标记为不可达而误滤。
    */
-  async ensureAccessibility(target = this.selectedTarget): Promise<Accessible[] | null> {
+  async ensureAccessibility(target = this.selectedTarget): Promise<VisiblePrototypes | null> {
     const generation = this.accessibilityGeneration;
     const current = target === this.selectedTarget;
     if (current && this.accessibility != null) return this.accessibility;

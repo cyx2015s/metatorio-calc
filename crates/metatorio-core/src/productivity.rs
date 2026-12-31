@@ -54,7 +54,7 @@ pub fn compute_productivity(
         let level = if let Some((_, lvl)) = infinite_levels.iter().find(|(t, _)| *t == name) {
             // 用户覆盖（2.b）恒生效（0 即无贡献）。
             *lvl
-        } else if !ignore && accessibility.is_accessible(&Accessible::Tech(name)) {
+        } else if !ignore && accessibility.is_accessible(&Accessible::technology(name)) {
             1
         } else {
             0

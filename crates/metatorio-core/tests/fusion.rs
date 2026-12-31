@@ -36,10 +36,7 @@ fn run(dump: Value, m: &LocalActivity, game: &GameState) -> Expansion<usize> {
     expand([(0, m)], &Context::new(&store, game))
 }
 fn fluid(name: &str, t: i32) -> DualVar {
-    DualVar::Fluid {
-        name: name.into(),
-        temperature: [t.into(); 2],
-    }
+    DualVar::fluid(name.into(), [t.into(); 2])
 }
 fn amount(e: &Expansion<usize>, key: DualVar) -> f64 {
     *e.variables[0].flow.get(&key).unwrap_or(&0.0)
@@ -62,8 +59,8 @@ fn fusion_reactor_uses_project_estimates_but_keeps_fuel_and_coolant_fixed() {
             4.0,
         );
         close(amount(&e, fluid("cold", -150)), -4.0);
-        close(amount(&e, DualVar::Item(id("cell"))), -0.0025);
-        close(amount(&e, DualVar::Electricity), -10e6);
+        close(amount(&e, DualVar::item(id("cell"))), -0.0025);
+        close(amount(&e, DualVar::electricity()), -10e6);
         close(e.variables[0].cost, 36.0);
     }
     let e = run(dump(), &reactor(Some(1)), &game);
@@ -81,9 +78,9 @@ fn fusion_quality_scales_materials_not_temperature_or_sustaining_electricity() {
     let e = run(dump(), &m, &game);
     close(amount(&e, fluid("plasma", 4000000)), 6.4);
     close(amount(&e, fluid("cold", -150)), -6.4);
-    close(amount(&e, DualVar::Item(id("cell"))), -0.004);
-    close(amount(&e, DualVar::Electricity), -10e6);
-    close(amount(&e, DualVar::Heat), -1e6);
+    close(amount(&e, DualVar::item(id("cell"))), -0.004);
+    close(amount(&e, DualVar::electricity()), -10e6);
+    close(amount(&e, DualVar::heat()), -1e6);
 }
 #[test]
 fn fusion_generator_limits_power_and_returns_actual_consumed_fluid() {
@@ -91,7 +88,7 @@ fn fusion_generator_limits_power_and_returns_actual_consumed_fluid() {
         let e = run(dump(), &generator(t), &game());
         close(amount(&e, fluid("plasma", t)), -rate);
         close(amount(&e, fluid("hot", 180)), rate);
-        close(amount(&e, DualVar::Electricity), 50e6);
+        close(amount(&e, DualVar::electricity()), 50e6);
         close(e.variables[0].cost, 15.0);
     }
     let mut m = generator(4000000);
@@ -100,9 +97,9 @@ fn fusion_generator_limits_power_and_returns_actual_consumed_fluid() {
     let mut game = game();
     game.entities_require_heating = true;
     let e = run(dump(), &m, &game);
-    close(amount(&e, DualVar::Electricity), 80e6);
+    close(amount(&e, DualVar::electricity()), 80e6);
     close(amount(&e, fluid("hot", 180)), 0.8);
-    close(amount(&e, DualVar::Heat), -2e6);
+    close(amount(&e, DualVar::heat()), -2e6);
 }
 #[test]
 fn fusion_generator_respects_bounds_efficiency_and_burning_mode() {
@@ -119,11 +116,11 @@ fn fusion_generator_respects_bounds_efficiency_and_burning_mode() {
     d["fusion-generator"]["g"]["burns_fluid"] = json!(true);
     let e = run(d, &generator(1000000), &game());
     close(amount(&e, fluid("hot", 180)), 1.0);
-    close(amount(&e, DualVar::Electricity), 50e6);
+    close(amount(&e, DualVar::electricity()), 50e6);
     let mut d = dump();
     d["fluid"]["plasma"]["default_temperature"] = json!(100);
     let e = run(d, &generator(100), &game());
-    close(amount(&e, DualVar::Electricity), 5000.0);
+    close(amount(&e, DualVar::electricity()), 5000.0);
 }
 #[test]
 fn invalid_explicit_fuels_cannot_generate_free_heat_or_plasma() {
@@ -162,7 +159,7 @@ fn nuclear_and_fusion_share_estimate_policy_and_legacy_explicit_values() {
         });
         let output = run(dump(), &m, &game);
         close(amount(&output, DualVar::heat_at(1000.0)), expected);
-        close(amount(&output, DualVar::Heat), 0.0);
+        close(amount(&output, DualVar::heat()), 0.0);
     }
     let m: LocalActivity = serde_json::from_value(
         json!({"type":"reactor","reactor":{"id":"n","quality":"normal"},"neighbours":0}),
@@ -191,10 +188,7 @@ fn fractional_output_matches_the_fusion_table_and_generator_inlet() {
     let ctx = Context::new(&store, &game);
     let t = Temperature::new(2_000_000.25).unwrap();
     assert!(store.fluid_temperatures()["plasma"].contains(&t));
-    let key = DualVar::Fluid {
-        name: "plasma".into(),
-        temperature: t.point(),
-    };
+    let key = DualVar::fluid("plasma".into(), t.point());
     let generator = LocalActivity::fusion_generator(FusionGeneratorMechanic {
         generator: id("g"),
         temperature: Some(t),
@@ -219,10 +213,10 @@ fn vanilla_asset_fusion_flows_match_documented_rates() {
     close(amount(&e, fluid("fusion-plasma", 4000000)), 4.0);
     close(amount(&e, fluid("fluoroketone-cold", -150)), -4.0);
     close(
-        amount(&e, DualVar::Item(id("fusion-power-cell"))),
+        amount(&e, DualVar::item(id("fusion-power-cell"))),
         -1.0 / 400.0,
     );
-    close(amount(&e, DualVar::Electricity), -10e6);
+    close(amount(&e, DualVar::electricity()), -10e6);
     let g = LocalActivity::fusion_generator(FusionGeneratorMechanic {
         generator: id("fusion-generator"),
         temperature: Some(4000000.into()),
@@ -230,5 +224,5 @@ fn vanilla_asset_fusion_flows_match_documented_rates() {
     let e = expand([(0, &g)], &ctx);
     close(amount(&e, fluid("fusion-plasma", 4000000)), -0.5);
     close(amount(&e, fluid("fluoroketone-hot", 180)), 0.5);
-    close(amount(&e, DualVar::Electricity), 50e6);
+    close(amount(&e, DualVar::electricity()), 50e6);
 }

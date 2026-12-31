@@ -937,13 +937,13 @@ mod tests {
         for (owner, resource) in [
             (
                 AnalysisScope::Factory(FactoryId(2)),
-                Resource::from(DualVar::Heat),
+                Resource::from(DualVar::heat()),
             ),
             (
                 AnalysisScope::Universe(crate::UniverseId(2)),
                 Resource {
                     location: Some(Location::Space),
-                    flow: DualVar::Heat,
+                    flow: DualVar::heat(),
                 },
             ),
         ] {

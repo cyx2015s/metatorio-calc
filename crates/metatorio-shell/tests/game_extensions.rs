@@ -28,7 +28,7 @@ fn local(extensions: Extensions) -> Arc<dyn Host> {
                 "mechanics":[{"id":3,"enabled":true,"mechanic":{
                     "type":"recipe","recipe":{"id":"stamp","quality":"normal"},
                     "machine":{"id":"mill","quality":"normal"}
-                }}],"targets":[{"id":4,"amount":6,"flow":DualVar::Item("plate".into())}]}}]}]))
+                }}],"targets":[{"id":4,"amount":6,"flow":DualVar::item("plate".into())}]}}]}]))
         .unwrap(),
     ))
     .unwrap();
@@ -102,7 +102,7 @@ async fn no_extra_service_is_required_for_manual_edits_or_solving() {
         app::suggest(
             host.state(),
             "press",
-            DualVar::Item("plate".into()),
+            DualVar::item("plate".into()),
             None,
             0,
             50
@@ -137,7 +137,7 @@ async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
         )
         .unwrap_err();
         assert!(error.contains("factorio/browse"), "{error}");
-        let error = app::suggest(bare.state(), context, DualVar::Electricity, None, 0, 50)
+        let error = app::suggest(bare.state(), context, DualVar::electricity(), None, 0, 50)
             .await
             .unwrap_err();
         assert!(error.contains("factorio/recommend"), "{error}");
@@ -145,21 +145,28 @@ async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
     let contract = local(
         Extensions::assemble(base().add(metatorio_runtime::suggestion::install_service)).unwrap(),
     );
-    let error = app::suggest(contract.state(), "press", DualVar::Electricity, None, 0, 50)
-        .await
-        .unwrap_err();
+    let error = app::suggest(
+        contract.state(),
+        "press",
+        DualVar::electricity(),
+        None,
+        0,
+        50,
+    )
+    .await
+    .unwrap_err();
     assert!(error.contains("未安装任何实现"), "{error}");
 
     let installed = local(Extensions::assemble(base().add(metatorio_recommend::install)).unwrap());
     assert!(
-        app::suggest(installed.state(), "", DualVar::Electricity, None, 0, 50)
+        app::suggest(installed.state(), "", DualVar::electricity(), None, 0, 50)
             .await
             .is_err()
     );
     let none = app::suggest(
         installed.state(),
         "press",
-        DualVar::Electricity,
+        DualVar::electricity(),
         None,
         0,
         50,
@@ -171,7 +178,7 @@ async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
     let hits = app::suggest(
         installed.state(),
         "press",
-        DualVar::Item("plate".into()),
+        DualVar::item("plate".into()),
         None,
         0,
         50,
@@ -405,7 +412,7 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
         app::suggest(
             host.state(),
             "press",
-            DualVar::Item("plate".into()),
+            DualVar::item("plate".into()),
             None,
             0,
             50
@@ -418,7 +425,7 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
     let catalog = app::suggest(
         host.state(),
         "press",
-        DualVar::Item("plate".into()),
+        DualVar::item("plate".into()),
         Some("catalog"),
         0,
         50,

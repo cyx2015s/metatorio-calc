@@ -56,7 +56,7 @@ fn inputs(mut budget: Budget, drain: &str, surplus: bool) -> (serde_json::Value,
             "results":[{"type":"item","name":"plate","amount":1}]}}
     });
     let home = Location::planet("nauvis");
-    let order = DualVar::Item((if surplus { "order" } else { "plate" }).into());
+    let order = DualVar::item((if surplus { "order" } else { "plate" }).into());
     let site = if surplus {
         Location::Space
     } else {
@@ -69,10 +69,10 @@ fn inputs(mut budget: Budget, drain: &str, surplus: bool) -> (serde_json::Value,
             "planning":{"preserve_existing_mechanics":false,"ignore_surface_conditions":false},
             "factories":[{"id":F,"strict_source":true,"strict_sink":false,
                 "targets":[{"id":4,"flow":order,"amount":1}],
-                "external_inputs":[{"id":5,"flow":DualVar::Electricity,"penalty":0}]}],
+                "external_inputs":[{"id":5,"flow":DualVar::electricity(),"penalty":0}]}],
             "universes":[{"id":U,"strict_source":true,"strict_sink":false,
                 "targets":[{"id":6,"flow":located,"amount":1}],
-                "external_inputs":[{"id":7,"flow":LocatedDualVar::new(home.clone(),DualVar::Electricity),"penalty":0}]}]
+                "external_inputs":[{"id":7,"flow":LocatedDualVar::new(home.clone(),DualVar::electricity()),"penalty":0}]}]
         }]
     })).unwrap();
     let p = &mut doc.projects[0];
@@ -130,16 +130,14 @@ impl Algorithm for Meter {
                     let cost = round.cost_factor();
                     // A paired outlet and absorber have signed rates.
                     // No budget exposed to the replacement pricer.
-                    let emission = (pi(DualVar::Pollution {
-                        name: "mist".into(),
-                    }) - pi(DualVar::Pollution {
-                        name: "spores".into(),
-                    })) * (1. + eff.consumption)
+                    let emission = (pi(DualVar::pollution("mist".into()))
+                        - pi(DualVar::pollution("spores".into())))
+                        * (1. + eff.consumption)
                         * (1. + eff.pollution);
                     predicted = Some(
                         cost + proposal.budget_adjustment - emission
-                            + pi(DualVar::Electricity) * 1e6 * (1. + eff.consumption)
-                            - pi(DualVar::Item("plate".into())) * (1. + eff.speed),
+                            + pi(DualVar::electricity()) * 1e6 * (1. + eff.consumption)
+                            - pi(DualVar::item("plate".into())) * (1. + eff.speed),
                     );
                     true
                 },
@@ -336,7 +334,7 @@ fn scaled_signed_load_penalties_keep_the_unavoidable_excess() {
     // converted back before it is applied to the full wattage.
     for weight in [1e-13_f64, -1e-13] {
         let budget = Budget {
-            metric: linear([(Measure::NetInput(DualVar::Electricity), weight)]),
+            metric: linear([(Measure::NetInput(DualVar::electricity()), weight)]),
             min: (weight < 0.).then_some(0.25 * weight),
             max: (weight > 0.).then_some(0.25 * weight),
             penalty: Some(3. / weight.abs()),
@@ -362,7 +360,7 @@ fn fuel_generation_does_not_cancel_local_electric_load() {
         "energy_source":{"type":"electric","usage_priority":"secondary-output"}
     }});
     let p = &mut doc.projects[0];
-    let fuel = DualVar::Item("fuel".into());
+    let fuel = DualVar::item("fuel".into());
     let (local, universe) = crate::planner::paired(p);
     local.external_inputs[0].flow = fuel.clone();
     universe.external_inputs[0].flow.flow = fuel;
@@ -375,8 +373,8 @@ fn fuel_generation_does_not_cancel_local_electric_load() {
 fn a_signed_meter_can_mix_actual_draw_with_equipment_and_drains() {
     let budget = Budget {
         metric: linear([
-            (Measure::NetInput(DualVar::Electricity), -2.),
-            (Measure::NetOutput(DualVar::Electricity), 100.),
+            (Measure::NetInput(DualVar::electricity()), -2.),
+            (Measure::NetOutput(DualVar::electricity()), 100.),
             (Measure::Machine("press".into()), 0.25),
         ]),
         min: Some(-1.),
@@ -411,8 +409,8 @@ fn rejected_before_master(rt: &Runtime, expected: &str) {
 fn a_mixed_indicator_must_not_silently_drop_a_non_electrical_rate() {
     let budget = Budget {
         metric: linear([
-            (Measure::NetInput(DualVar::Electricity), 1.),
-            (Measure::NetOutput(DualVar::Item("plate".into())), 1.),
+            (Measure::NetInput(DualVar::electricity()), 1.),
+            (Measure::NetOutput(DualVar::item("plate".into())), 1.),
         ]),
         ..cap(1.5, None)
     };

@@ -66,10 +66,7 @@ fn choosing_a_grade_narrows_the_port_without_changing_fuel_value() {
         Some(window[0]),
         Some(window[1]),
     ] {
-        let key = DualVar::Fluid {
-            name: "oil".into(),
-            temperature: selected.map_or(window, Temperature::point),
-        };
+        let key = DualVar::fluid("oil".into(), selected.map_or(window, Temperature::point));
         let m = mill("oil", selected);
         let (inputs, _) = recipe_port_flows(&m, &ctx).unwrap();
         assert!(inputs.contains_key(&key), "{selected:?} {inputs:?}");
@@ -83,8 +80,8 @@ fn choosing_a_grade_narrows_the_port_without_changing_fuel_value() {
         };
         assert_eq!(mill.flow[&key], inputs[&key]);
         close(generator.flow[&key], -1.);
-        assert_eq!(mill.flow[&DualVar::Item("plate".into())], 1.);
-        close(generator.flow[&DualVar::Electricity], 60_000.);
+        assert_eq!(mill.flow[&DualVar::item("plate".into())], 1.);
+        close(generator.flow[&DualVar::electricity()], 60_000.);
     }
 }
 
@@ -107,12 +104,7 @@ fn invalid_locks_cannot_be_relaxed_or_replaced_by_anonymous_energy() {
     automatic.fuel = None;
     let (inputs, _) = recipe_port_flows(&automatic, &ctx).unwrap();
     assert_eq!(inputs.len(), 1);
-    close(
-        inputs[&DualVar::FluidFuel {
-            filter: "oil".into(),
-        }],
-        -60_000.,
-    );
+    close(inputs[&DualVar::fluid_fuel("oil".into())], -60_000.);
 }
 
 #[test]

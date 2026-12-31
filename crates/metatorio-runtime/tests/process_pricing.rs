@@ -14,6 +14,7 @@ mod plating;
 mod policy;
 
 use ecs_app::App;
+use metatorio_core::dual_var::role as port;
 use metatorio_core::{
     DualVar, IdWithQuality, LocatedMechanic, Location, ProcessKey, Processes,
     mechanic::MechanicComponents,
@@ -45,18 +46,18 @@ fn order() -> AppDocument {
         "plating",
         [(
             [TargetId(4), TargetId(5)],
-            DualVar::Item("plated".into()),
+            DualVar::item("plated".into()),
             1.,
         )],
         [
             (
                 [ExternalInputId(6), ExternalInputId(7)],
-                DualVar::Item("blank".into()),
+                DualVar::item("blank".into()),
                 0.5,
             ),
             (
                 [ExternalInputId(8), ExternalInputId(9)],
-                DualVar::Electricity,
+                DualVar::electricity(),
                 0.,
             ),
         ],
@@ -180,7 +181,7 @@ fn check_delivery<const N: usize>(
         ports: &metatorio_factorio_output::ActivityPorts<K>,
         site: Option<&Location>,
     ) -> [f64; 2] {
-        let hanger = DualVar::Item("hanger".into());
+        let hanger = DualVar::item("hanger".into());
         let mut totals = [0.; 2];
         for (key, rate) in ports.iter().filter(|(k, _)| k.flow() == &hanger) {
             assert_eq!(key.location(), site);
@@ -200,13 +201,13 @@ fn check_delivery<const N: usize>(
             assert_eq!(report.budgets.len(), snapshot.frame().budgets.len());
             let plated = delivery
                 .settlement
-                .get(&DualVar::Item("plated".into()))
+                .get(&DualVar::item("plated".into()))
                 .unwrap();
             close(plated.goal.unwrap(), 1.);
             close(plated.solved.unwrap(), 1.);
             let blank = delivery
                 .settlement
-                .get(&DualVar::Item("blank".into()))
+                .get(&DualVar::item("blank".into()))
                 .unwrap();
             close(blank.exchange.purchase, 1.);
             for activity in &delivery.activities {
@@ -242,8 +243,8 @@ fn check_delivery<const N: usize>(
     close(megawatts.value, 1.);
     assert_eq!(report.supplies.len(), 2);
     for (flow, amount, charge) in [
-        (DualVar::Item("blank".into()), 1., 0.5),
-        (DualVar::Electricity, 1e6, 0.),
+        (DualVar::item("blank".into()), 1., 0.5),
+        (DualVar::electricity(), 1e6, 0.),
     ] {
         let bought = report
             .supplies
@@ -324,7 +325,7 @@ fn no_mix_of_off_rated_currents_can_meet_both_limits() {
             // structural gaps. None of the bath's actual inputs are missing.
             for key in &error.no_provider {
                 assert!(
-                    !matches!(key.flow, DualVar::Electricity | DualVar::Item(_)),
+                    !key.flow.is::<port::Electricity>() && !key.flow.is::<port::Item>(),
                     "{error:?}"
                 );
             }
@@ -530,7 +531,7 @@ fn the_small_nonzero_demand_above_a_device_allowance_survives_late_admission() {
                 unit: "MW".into(),
                 assumptions: vec![],
                 terms: vec![
-                    term(Measure::NetInput(DualVar::Electricity), 1.),
+                    term(Measure::NetInput(DualVar::electricity()), 1.),
                     term(Measure::Machine(plating::BATH.into()), -(1. - excess)),
                 ],
             };

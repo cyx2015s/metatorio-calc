@@ -157,7 +157,7 @@ fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
     let mut rt = empty();
     for msg in [
         ordinary(ScopeAction::ExternalInput(ExternalInputAction::add(
-            DualVar::Heat,
+            DualVar::heat(),
             0.,
         ))),
         ordinary(ScopeAction::Target(TargetAction::add(
@@ -165,7 +165,7 @@ fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
             2.5e6,
         ))),
         located(ScopeAction::ExternalInput(ExternalInputAction::add(
-            LocatedDualVar::new(Location::planet("nauvis"), DualVar::Heat),
+            LocatedDualVar::new(Location::planet("nauvis"), DualVar::heat()),
             0.,
         ))),
         located(ScopeAction::Target(TargetAction::add(
@@ -181,7 +181,7 @@ fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
         let [edge] = r.transfers.as_slice() else {
             panic!("{r:?}")
         };
-        assert_eq!(edge.from, DualVar::HeatSupply);
+        assert_eq!(edge.from, DualVar::heat_supply());
         assert_eq!(edge.to, DualVar::heat_at(550.));
         close(edge.amount, 2.5e6);
     }
@@ -194,7 +194,7 @@ fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
     let planet_port = |flow| LocatedDualVar::new(Location::planet("nauvis"), flow);
     let at = settle(&planet).unwrap();
     close(
-        at.get(&planet_port(DualVar::HeatSupply))
+        at.get(&planet_port(DualVar::heat_supply()))
             .unwrap()
             .exchange
             .purchase,
@@ -213,10 +213,10 @@ fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
     let mut billed = local.clone().into_result();
     billed.report.supplies[0].cost = 1.;
     assert!(f.frame().settlement(&billed, &f.store).is_err());
-    check(&local, DualVar::Heat, None, 2.5e6, 0.);
+    check(&local, DualVar::heat(), None, 2.5e6, 0.);
     check(
         &planet,
-        DualVar::Heat,
+        DualVar::heat(),
         Some(Location::planet("nauvis")),
         2.5e6,
         0.,
@@ -240,7 +240,7 @@ fn an_implicit_asteroid_source_needs_no_user_price_row() {
 fn a_legacy_heat_quote_and_a_current_meter_share_one_purchase() {
     let mut rt = empty();
     for action in [
-        ScopeAction::ExternalInput(ExternalInputAction::add(DualVar::HeatSupply, 0.)),
+        ScopeAction::ExternalInput(ExternalInputAction::add(DualVar::heat_supply(), 0.)),
         ScopeAction::Target(TargetAction::add(DualVar::heat_at(550.), 2.5e6)),
     ] {
         rt.dispatch(ordinary(action)).unwrap();
@@ -251,8 +251,8 @@ fn a_legacy_heat_quote_and_a_current_meter_share_one_purchase() {
             flow,
         })
     };
-    let old = heat(DualVar::HeatSupply);
-    let meter = heat(DualVar::Heat);
+    let old = heat(DualVar::heat_supply());
+    let meter = heat(DualVar::heat());
     let limit = Budget {
         metric: old.clone(),
         ..cap(3.)

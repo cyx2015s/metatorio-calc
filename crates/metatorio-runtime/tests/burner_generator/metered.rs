@@ -8,9 +8,7 @@ use metatorio_runtime::{
 };
 
 fn air() -> DualVar {
-    DualVar::Pollution {
-        name: "pollution".into(),
-    }
+    DualVar::pollution("pollution".into())
 }
 
 // Both generators are rated at 120 MW and limited to 60 MW. At efficiency
@@ -32,16 +30,10 @@ fn scenario(fuel: Option<&str>, cap: bool) -> Runtime {
     d["burner-generator"]["clean"] = clean;
 
     let (source, price) = match fuel {
-        Some(name) => (DualVar::Item(name.into()), 800.),
-        None => (
-            DualVar::ItemFuel {
-                category: ["cell"].into(),
-                has_burnt_result: true,
-            },
-            1e-6,
-        ),
+        Some(name) => (DualVar::item(name.into()), 800.),
+        None => (DualVar::item_fuel(["cell"].into(), true), 1e-6),
     };
-    let mut p = project(DualVar::Electricity, 60e6, source, price);
+    let mut p = project(DualVar::electricity(), 60e6, source, price);
     let here = Location::planet("nauvis");
     let (f, u) = crate::planner::paired(&mut p);
 
@@ -136,9 +128,9 @@ fn check(rt: &Runtime, (f, u): &Pair, generator: &str, fuel: Option<&str>, emitt
     check_cost(*u_cost, cost_expected);
     let cells = if fuel.is_some() { 0.0375 } else { 0. };
     for (flow, expected) in [
-        (DualVar::Electricity, 60e6),
+        (DualVar::electricity(), 60e6),
         (air(), emitted),
-        (DualVar::Item("spent".into()), cells),
+        (DualVar::item("spent".into()), cells),
     ] {
         check_cost(
             flows

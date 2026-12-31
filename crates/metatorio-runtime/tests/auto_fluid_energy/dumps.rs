@@ -1,4 +1,5 @@
 use super::*;
+use metatorio_core::dual_var::role as port;
 
 #[path = "../../../../tests/support/factorio.rs"]
 mod factorio;
@@ -78,11 +79,7 @@ fn se_transmitter_candidates_pay_for_the_filtered_fuel_directly() {
         // 100 MW / 1 GJ per unit. Checks prototype interpretation only,
         // not the mod's scripted behaviour or factorio's inferred rate.
         close(v.flow[&key], -0.1);
-        assert!(
-            !v.flow
-                .keys()
-                .any(|k| matches!(k, DualVar::FluidFuel { .. }))
-        );
+        assert!(!v.flow.keys().any(|k| k.is::<port::FluidFuel>()));
         checked += 1;
     }
     assert!(checked > 0, "no transmitter candidate");
@@ -94,12 +91,7 @@ fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
     use metatorio_runtime::analysis::{Budget, Indicator, Resource};
     let mut p = energy_project(
         fluid("steam", 165),
-        &[(
-            DualVar::FluidHeat {
-                filter: "steam".into(),
-            },
-            30_000.,
-        )],
+        &[(DualVar::fluid_heat("steam".into()), 30_000.)],
     );
     let budget = Budget {
         metric: Indicator::Machines,
@@ -199,27 +191,24 @@ fn se_and_k2_fluid_burners_convert_the_expected_amount_without_a_filter() {
         let [col] = e.variables.as_slice() else {
             panic!("{id}")
         };
-        close(col.flow[&DualVar::Electricity], power);
+        close(col.flow[&DualVar::electricity()], power);
         close(
             col.flow
                 .iter()
-                .filter_map(|(key, v)| {
-                    matches!(key,DualVar::Fluid{name,..} if name==carrier).then_some(*v)
-                })
+                .filter(|(key, _)| key.get::<port::Fluid>().is_some_and(|f| f.name == carrier))
+                .map(|(_, &v)| v)
                 .sum(),
             -usage,
         );
         if id.starts_with("kr-") {
             close(
-                col.flow[&DualVar::Pollution {
-                    name: "pollution".into(),
-                }],
+                col.flow[&DualVar::pollution("pollution".into())],
                 30. / 60. * 1.25,
             );
         }
         check_column(
             &d,
-            energy_project(fluid(carrier, 25), &[(DualVar::Electricity, power)]),
+            energy_project(fluid(carrier, 25), &[(DualVar::electricity(), power)]),
             expected.clone(),
             area,
         );

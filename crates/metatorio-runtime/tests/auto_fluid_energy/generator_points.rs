@@ -48,7 +48,7 @@ fn thermal_generators_can_use_a_local_grade_absent_from_the_dump() {
         let d = turbine(fusion);
         // 1/s at 1 J/K, using a 15°C reference for the regular turbine only.
         let want = if fusion { 120. } else { 105. };
-        let p = energy_project(fluid("steam", 120), &[(DualVar::Electricity, want)]);
+        let p = energy_project(fluid("steam", 120), &[(DualVar::electricity(), want)]);
         let mut manual = p.clone();
         let expected = unit(fusion, 120);
         let (factory, universe) = crate::planner::paired(&mut manual);
@@ -123,7 +123,7 @@ fn signed_fluid_balances_can_feed_turbines_without_a_purchase_row() {
         // 1/s steam at 120°C, 15°C ambient for the conventional turbine.
         let dump = turbine(fusion);
         let want = if fusion { 120. } else { 105. };
-        let project = signed_project(fluid("steam", 120), 1., (DualVar::Electricity, want));
+        let project = signed_project(fluid("steam", 120), 1., (DualVar::electricity(), want));
         let expected = unit(fusion, 120);
         check_column(&dump, project, expected, 1.);
     }
@@ -136,7 +136,7 @@ fn explicit_pricing_sees_the_same_signed_expression_in_both_scopes() {
     };
 
     let key = fluid("steam", 120);
-    let mut p = signed_project(key.clone(), 1., (DualVar::Electricity, 105.));
+    let mut p = signed_project(key.clone(), 1., (DualVar::electricity(), 105.));
     // As in the located case, the expression is the only mention of 120°C.
     let f = p.factories_mut().next().unwrap();
     f.targets.retain(|t| t.flow != key);
@@ -183,7 +183,7 @@ fn an_unfiltered_inlet_uses_the_local_carrier_with_one_interval_per_fuel() {
     for burns in [true, false] {
         let mut dump = open_engine(burns);
         dump["generator"]["engine"]["minimum_input_temperature"] = json!(110.5);
-        let project = energy_project(fluid("steam", 120), &[(DualVar::Electricity, 105.)]);
+        let project = energy_project(fluid("steam", 120), &[(DualVar::electricity(), 105.)]);
         let expected = LocalActivity::generator(GeneratorMechanic {
             generator: "engine".into(),
             fluid: "steam".into(),
@@ -282,7 +282,7 @@ fn only_retained_local_outlets_can_supply_a_turbine_at_a_non_catalog_grade() {
     });
     // The user's 120°C outlet isn't in the dump (15 and 500) or balances.
     // A 500°C engine would consume only 105/485 units of the required 1/s.
-    let mut p = signed_project(fluid("steam", 15), 1., (DualVar::Electricity, 105.));
+    let mut p = signed_project(fluid("steam", 15), 1., (DualVar::electricity(), 105.));
     p.planning.preserve_existing_mechanics = true;
     let (local, universe) = crate::planner::paired(&mut p);
     local.strict_sink = true;

@@ -36,6 +36,7 @@ mod universe_hard_budget;
 
 use std::time::Instant;
 
+use metatorio_core::dual_var::role as port;
 use metatorio_core::mechanic::BeaconConfig;
 use metatorio_core::{DualVar, IdWithQuality, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
@@ -87,7 +88,7 @@ fn make_nauvis_project(
     amount: f64,
     beacons: Vec<AutoBeaconPlan>,
 ) -> AppDocument {
-    let target = DualVar::Item(IdWithQuality::new(item_id, target_quality));
+    let target = DualVar::item(IdWithQuality::new(item_id, target_quality));
     let factory =
         planet_factory::nauvis(&format!("{item_id}-{target_quality}"), [(target, amount)]);
     AppDocument::from_projects(vec![ProjectDocument {
@@ -323,7 +324,7 @@ fn make_universe_project(
     ] {
         external_inputs.push(metatorio_runtime::document::LocatedExternalInput {
             id: ExternalInputId(next_ext),
-            flow: LocatedDualVar::new(loc, DualVar::Electricity),
+            flow: LocatedDualVar::new(loc, DualVar::electricity()),
             penalty: 1e-6,
         });
         next_ext += 1;
@@ -340,7 +341,7 @@ fn make_universe_project(
             id: TargetId(1),
             flow: LocatedDualVar::new(
                 target_location,
-                DualVar::Item(IdWithQuality::new(item_id, target_quality)),
+                DualVar::item(IdWithQuality::new(item_id, target_quality)),
             ),
             amount,
         }],
@@ -518,7 +519,7 @@ fn stress_universe_file() {
         let uid = universe.id;
         let mut expected = std::collections::HashMap::new();
         for target in &universe.targets {
-            if matches!(target.flow.flow, DualVar::VirtualScience(_))
+            if target.flow.flow.is::<port::VirtualScience>()
                 && !universe
                     .external_inputs
                     .iter()

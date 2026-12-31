@@ -605,7 +605,7 @@ mod tests {
         assert_eq!(loaded.flow, base.flow);
         assert!(config.installed(&VANILLA, burner).beacons.is_empty());
         assert_eq!(config.beacons.len(), 1);
-        let ore = DualVar::Item("iron-ore".into());
+        let ore = DualVar::item("iron-ore".into());
         let baseline = drill(electric, ModuleConfig::default());
         let faster = drill(electric, config.clone());
         assert_eq!(faster.flow[&ore], baseline.flow[&ore] * 1.3);

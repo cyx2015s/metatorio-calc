@@ -71,7 +71,7 @@ fn output(ctx: &Context, machine: &str, modules: &[&str], towers: &[(&str, &str,
         ..Default::default()
     });
     let flow = expand([((), &mechanic)], ctx).variables.pop().unwrap().flow;
-    flow.get(&DualVar::Item(IdWithQuality::new("plate", "rare")))
+    flow.get(&DualVar::item(IdWithQuality::new("plate", "rare")))
         .copied()
         .unwrap_or(0.)
 }

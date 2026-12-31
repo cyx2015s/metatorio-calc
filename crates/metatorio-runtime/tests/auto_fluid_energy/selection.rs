@@ -238,7 +238,7 @@ fn a_fixed_neighbour_count_tracks_only_the_current_effective_estimate() {
     });
     d["reactor"]["backup"] = d["reactor"]["core"].clone();
     d["reactor"]["backup"]["consumption"] = json!("30W");
-    let mut p = energy_project(DualVar::Electricity, &[(DualVar::Heat, 180.)]);
+    let mut p = energy_project(DualVar::electricity(), &[(DualVar::heat(), 180.)]);
     p.settings.reactor_neighbours = [("core".into(), 2), ("backup".into(), 2)].into();
     let fixed = LocalActivity::reactor(metatorio_core::ReactorMechanic {
         reactor: "core".into(),
@@ -292,7 +292,7 @@ fn a_solar_cell_is_dormant_only_on_the_actual_site() {
     });
     d["solar-panel"]["backup"] = d["solar-panel"]["panel"].clone();
     d["solar-panel"]["backup"]["production"] = json!("50W");
-    let mut p = energy_project(DualVar::Electricity, &[(DualVar::Electricity, 100.)]);
+    let mut p = energy_project(DualVar::electricity(), &[(DualVar::electricity(), 100.)]);
     let (local, universe) = crate::planner::paired(&mut p);
     local.external_inputs.clear();
     universe.external_inputs.clear();
@@ -338,7 +338,7 @@ fn solar_storage_needs_both_ports_before_ranking_or_expanding_a_saved_row() {
     };
     let mut p = order::project(
         "energy",
-        [([TargetId(10), TargetId(20)], DualVar::Electricity, 70.)],
+        [([TargetId(10), TargetId(20)], DualVar::electricity(), 70.)],
         [],
     );
     p.planning.alternative_count = Some(1);
@@ -390,7 +390,7 @@ fn fixed_turbine_inlet_is_the_same_choice_when_implicit() {
     });
     d["generator"]["backup"] = d["generator"]["engine"].clone();
     d["generator"]["backup"]["fluid_usage_per_tick"] = json!(0.5 / 60.);
-    let p = energy_project(fluid("steam", 165), &[(DualVar::Electricity, 150.)]);
+    let p = energy_project(fluid("steam", 165), &[(DualVar::electricity(), 150.)]);
     verify(
         &d,
         &p,
@@ -585,7 +585,7 @@ fn electric_lines() -> (Value, ProjectDocument, LocalActivity) {
     });
     (
         d,
-        energy_project(DualVar::Electricity, &[(product(), 1.)]),
+        energy_project(DualVar::electricity(), &[(product(), 1.)]),
         row,
     )
 }

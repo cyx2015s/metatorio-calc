@@ -48,7 +48,7 @@ pub fn catalog(weight: bool) -> Value {
 }
 
 pub fn item(name: &str) -> DualVar {
-    DualVar::Item(name.into())
+    DualVar::item(name.into())
 }
 
 pub fn at(site: &str, flow: DualVar) -> LocatedDualVar {

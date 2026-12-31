@@ -8,47 +8,44 @@ use crate::{
     state::read::ReadScope,
     universe::{self, UniverseInputs},
 };
-use metatorio_core::LocatedDualVar;
-use metatorio_production::PreparedTargets;
 use metatorio_solver::EditSession;
-use metatorio_solver::IndexKey;
 use std::borrow::Cow;
 
-type FactoryTemplate = Template<FactoryFrame, DualVar, ()>;
-type UniverseTemplate = Template<UniverseFrame, LocatedDualVar, metatorio_core::Location>;
+type FactoryTemplate = Template<FactoryFrame, ()>;
+type UniverseTemplate = Template<UniverseFrame, metatorio_core::Location>;
 type Slot<T> = Mutex<Option<Arc<T>>>;
 pub(super) type FactorySlot = Slot<FactoryTemplate>;
 pub(super) type UniverseSlot = Slot<UniverseTemplate>;
-type FactoryInput<'a> = Input<'a, FactoryFrame, DualVar, ()>;
-type UniverseInput<'a> = Input<'a, UniverseFrame, LocatedDualVar, metatorio_core::Location>;
+type FactoryInput<'a> = Input<'a, FactoryFrame, ()>;
+type UniverseInput<'a> = Input<'a, UniverseFrame, metatorio_core::Location>;
 
 // One immutable template per scope kind and Runtime, never per project
 // or history frame. Do not retain a ProjectSnapshot here: it owns the slots.
 #[derive(Debug)]
-pub(super) struct Template<D, F: IndexKey, Site> {
+pub(super) struct Template<D, Site> {
     store: StoreIdentity,
     game: GameState,
     table: D,
     merged: Option<inputs::MergeOrder>,
     costs: crate::document::OrbitalTransportCosts,
     solver: metatorio_solver::LpSolver,
-    lp: PreparedTargets<F, ExpandedVarId>,
+    lp: stocks::Prepared,
     origins: Origins<Site>,
 }
 
 #[derive(Clone)]
-enum Input<'a, D: Clone, F: IndexKey, Site> {
+enum Input<'a, D: Clone, Site> {
     Full(Cow<'a, D>),
     Targets {
-        base: Arc<Template<D, F, Site>>,
+        base: Arc<Template<D, Site>>,
         values: Vec<f64>,
     },
 }
 
-impl<D: Clone, F: IndexKey, Site> Input<'_, D, F, Site> {
+impl<D: Clone, Site> Input<'_, D, Site> {
     fn bind(
         inputs: &ProjectSnapshot,
-        slot: &Slot<Template<D, F, Site>>,
+        slot: &Slot<Template<D, Site>>,
         read: impl FnOnce(&D) -> Option<Vec<f64>>,
     ) -> Option<Self> {
         let base = slot.lock().ok()?.clone()?;
@@ -87,14 +84,14 @@ fn restore<F>(
     }
 }
 
-impl<D, F: IndexKey, Site> Template<D, F, Site> {
+impl<D, Site> Template<D, Site> {
     fn install(
         slot: &Slot<Self>,
         inputs: &ProjectSnapshot,
         game: GameState,
         table: D,
         merged: Option<inputs::MergeOrder>,
-        lp: PreparedTargets<F, ExpandedVarId>,
+        lp: stocks::Prepared,
         origins: Origins<Site>,
     ) {
         let next = Arc::new(Self {
@@ -110,7 +107,7 @@ impl<D, F: IndexKey, Site> Template<D, F, Site> {
         let _retired = slot.lock().ok().and_then(|mut guard| guard.replace(next));
     }
 
-    fn resolve(
+    fn resolve<F: crate::flow::FlowKey>(
         &self,
         game: &GameState,
         rhs: &[f64],
@@ -123,7 +120,7 @@ impl<D, F: IndexKey, Site> Template<D, F, Site> {
         let result = self.lp.resolve(rhs, session);
         // Never convert cancellation into a second solve for diagnostics.
         check_solve_cancelled()?;
-        Ok(result)
+        Ok(result.map(stocks::publish))
     }
 
     fn rhs<'a>(&self, values: &'a [f64]) -> Cow<'a, [f64]> {
@@ -221,7 +218,7 @@ impl FactoryInput<'_> {
             Self::Full(doc) => &**doc,
             Self::Targets { base, values } => {
                 let rhs = base.rhs(values);
-                if let Some(solution) = base.resolve(&game, &rhs, session)? {
+                if let Some(solution) = base.resolve::<DualVar>(&game, &rhs, session)? {
                     return Ok(base.origins.result(
                         solution,
                         base.table.boundary(rhs.iter().copied()),
@@ -325,7 +322,7 @@ fn solve_cold(
     crate::validate::indicators(prototype, factory.budgets.iter().map(|b| &b.metric), false)?;
     let (target, merged) = inputs::merged_targets(&factory.targets);
     let mut origins = Origins::default();
-    let (problem, routing) = build_factory_problem(
+    let (problem, mut routing) = build_factory_problem(
         prototype,
         project,
         factory,
@@ -335,21 +332,15 @@ fn solve_cold(
     )?;
     let conversions = witnesses
         .as_ref()
-        .map(|_| support::ConversionSupport::collect(&problem, &routing))
+        .map(|_| support::ConversionSupport::collect(&problem, &routing.vent))
         .transpose()?;
     check_solve_cancelled()?;
     let mut prepared = None;
     // Explicit energy outlets have RHS-dependent direction and capacity.
     let templates = templates.filter(|_| !routing.active());
     let boundary = factory.boundary(problem.target.iter().map(|t| t.constant));
-    let (mut solution, budgets) = if factory.budgets.is_empty() && !routing.ambiguous() {
-        (
-            problem.solve_and_prepare(session, |_| {}, templates.map(|_| &mut prepared)),
-            vec![],
-        )
-    } else {
-        crate::analysis::solve_document_budgets(problem, factory, &routing.exclusive, session)?
-    };
+    let (mut solution, budgets) =
+        routing.solve_document(problem, factory, session, templates.map(|_| &mut prepared))?;
     check_solve_cancelled()?;
     if let (Some(conversions), Some(witnesses), ProductionSolution::Solved { prim, .. }) =
         (conversions, witnesses, &solution)
@@ -401,7 +392,9 @@ impl UniverseInput<'_> {
             Self::Targets { base, values } => {
                 let game = inputs.base_game_state();
                 let rhs = base.rhs(values);
-                if let Some(solution) = base.resolve(&game, &rhs, session)? {
+                if let Some(solution) =
+                    base.resolve::<metatorio_core::LocatedDualVar>(&game, &rhs, session)?
+                {
                     return Ok(inputs.stamp(base.origins.result(
                         solution,
                         base.table.boundary(rhs.iter().copied()),
@@ -582,7 +575,7 @@ mod tests {
         let [electricity, ore] = pinned.report.boundary.as_slice() else {
             panic!("three duplicate orders and one expression must yield two ports")
         };
-        assert_eq!(electricity.resource.flow, DualVar::Electricity);
+        assert_eq!(electricity.resource.flow, DualVar::electricity());
         assert_eq!(electricity.direct_target, Some(7.));
         assert_eq!(ore.direct_target, None);
         assert_eq!(ore.amount, 3.);
@@ -628,7 +621,7 @@ mod tests {
             &mut rt,
             crate::ScopeAction::Target(TargetAction::SetFlow {
                 target: TargetId(5),
-                resource: DualVar::Heat.into(),
+                resource: DualVar::heat().into(),
             }),
         );
         compare(&mut rt, 29.);
@@ -644,7 +637,7 @@ mod tests {
         };
         assert_eq!(base.rhs(&values).as_ref(), &[3., 1., 4.]);
         assert!(matches!(compare_cold(&mut rt),
-            SolveStatus::NotSolved { no_provider, .. } if no_provider.contains(&DualVar::Heat.into())));
+            SolveStatus::NotSolved { no_provider, .. } if no_provider.contains(&DualVar::heat().into())));
         rt.dispatch(AppMessage::History {
             project: None,
             action: HistoryAction::Undo,

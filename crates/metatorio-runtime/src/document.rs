@@ -337,6 +337,8 @@ pub enum TimeScale {
 #[serde(default)]
 pub struct Milestone {
     /// 里程碑节点（默认是科技瓶物品；也支持科技/配方等可达性对象）。
+    #[serde(deserialize_with = "format::milestone_address")]
+    #[cfg_attr(feature = "specta", specta(type = Accessible))]
     pub node: Accessible,
     /// true = 已解锁；false = 未解锁（剪枝自身并阻断依赖它的对象）。
     pub unlocked: bool,
@@ -345,7 +347,7 @@ pub struct Milestone {
 impl Default for Milestone {
     fn default() -> Self {
         Self {
-            node: Accessible::Item(String::new()),
+            node: Accessible::item(String::new()),
             unlocked: true,
         }
     }
@@ -822,7 +824,7 @@ mod tests {
                 ExternalInput::default(),
                 ExternalInput {
                     id: ExternalInputId(9),
-                    flow: DualVar::Heat,
+                    flow: DualVar::heat(),
                     penalty: 1.
                 }
             ]
@@ -833,7 +835,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             u.external_inputs[0].flow,
-            LocatedDualVar::new(metatorio_core::Location::Space, DualVar::Heat)
+            LocatedDualVar::new(metatorio_core::Location::Space, DualVar::heat())
         );
         assert!(
             serde_json::from_str::<UniverseDocument>(

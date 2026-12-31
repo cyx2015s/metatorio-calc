@@ -148,7 +148,7 @@ async fn failed_plan_without_a_commit_can_retry_with_the_same_key() {
     let repaired = {
         let mut runtime = mcp.host.state().runtime.lock().unwrap();
         assert_eq!(failure["revision"], runtime.state().revision());
-        let input = ExternalInputAction::add(DualVar::Item(IdWithQuality::from("iron-plate")), 1.);
+        let input = ExternalInputAction::add(DualVar::item(IdWithQuality::from("iron-plate")), 1.);
         runtime
             .dispatch(AppMessage::edit(
                 P,
@@ -228,7 +228,7 @@ async fn background_poll_keeps_its_committed_solution_and_reports_a_save_conflic
 }
 
 fn demand() -> Parameters<DispatchParams> {
-    let add = TargetAction::add(DualVar::Electricity, 1.);
+    let add = TargetAction::add(DualVar::electricity(), 1.);
     let message = AppMessage::edit(P, FACTORY, ScopeAction::Target(add));
     Parameters(
         serde_json::from_value(json!({"message":message, "request_id":"load-power"})).unwrap(),

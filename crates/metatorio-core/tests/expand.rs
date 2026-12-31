@@ -79,8 +79,8 @@ fn item_recipe_expands_single_variable() {
     assert_eq!(expansion.len(), 1);
     let v = &expansion.variables[0];
     assert_eq!(v.config, "iron-plate");
-    assert_eq!(v.flow.get(&DualVar::Item("iron-ore".into())), Some(&-1.0));
-    assert_eq!(v.flow.get(&DualVar::Item("iron-plate".into())), Some(&1.0));
+    assert_eq!(v.flow.get(&DualVar::item("iron-ore".into())), Some(&-1.0));
+    assert_eq!(v.flow.get(&DualVar::item("iron-plate".into())), Some(&1.0));
 }
 
 #[test]
@@ -103,16 +103,17 @@ fn stable_key_order_from_caller() {
     let configs_used: Vec<&String> = a.variables.iter().map(|v| &v.config).collect();
     assert_eq!(configs_used, vec!["iron-plate", "heat-water"]);
     assert_eq!(
-        a.variables[1].flow.get(&DualVar::Fluid {
-            name: "water".to_string(),
-            temperature: [15, 500].map(Into::into),
-        }),
+        a.variables[1].flow.get(&DualVar::fluid(
+            "water".to_string(),
+            [15, 500].map(Into::into)
+        )),
         Some(&-10.0)
     );
-    assert!(!a.variables[1].flow.keys().any(|key| matches!(
-        key,
-        DualVar::FluidHeat { filter } if filter == "water"
-    )));
+    assert!(
+        !a.variables[1]
+            .flow
+            .contains_key(&DualVar::fluid_heat("water".into()))
+    );
 }
 
 /// 流体燃料/流体热机制：热值流体 → FluidFuel 抽象能量；高温流体 → FluidHeat。
@@ -148,17 +149,15 @@ fn fluid_fuel_and_fluid_heat_mechanics_expand() {
     // 燃料只看热值：消耗覆盖**整个可行温度区间**的该流体（default..max），
     // 而不是钉在某个温度点上。
     assert_eq!(
-        fuel_var.flow.get(&DualVar::Fluid {
-            name: "steam".to_string(),
-            temperature: [100, 500].map(Into::into),
-        }),
+        fuel_var.flow.get(&DualVar::fluid(
+            "steam".to_string(),
+            [100, 500].map(Into::into)
+        )),
         Some(&-1.0)
     );
     // steam: 4MJ/单位 → 4e6 J/s（数值单位 J/s，与 energy.rs 一致）
     assert_eq!(
-        fuel_var.flow.get(&DualVar::FluidFuel {
-            filter: "steam".to_string(),
-        }),
+        fuel_var.flow.get(&DualVar::fluid_fuel("steam".to_string())),
         Some(&4e6)
     );
 
@@ -169,9 +168,7 @@ fn fluid_fuel_and_fluid_heat_mechanics_expand() {
         .expect("fluid-heat 机制应展开");
     // heat_capacity 默认 1kJ/单位/℃：500-100=400℃ → 400_000 J/s
     assert_eq!(
-        heat_var.flow.get(&DualVar::FluidHeat {
-            filter: "steam".to_string(),
-        }),
+        heat_var.flow.get(&DualVar::fluid_heat("steam".to_string())),
         Some(&400_000.0)
     );
     // 温度不高于默认温度时（None → steam 默认 100℃）不产热
@@ -200,7 +197,7 @@ fn vitamelange_extract_recovers_one_catalyst_outside_the_productivity_bonus() {
         machine: "kr-advanced-chemical-plant".into(),
         ..Default::default()
     };
-    let extract = DualVar::Item(id.into());
+    let extract = DualVar::item(id.into());
     let (inputs, products) = metatorio_core::expand::recipe_port_flows(&row, &ctx).unwrap();
     let mechanic = LocalActivity::recipe(row);
     let column = expand([((), &mechanic)], &ctx);
@@ -212,7 +209,7 @@ fn vitamelange_extract_recovers_one_catalyst_outside_the_productivity_bonus() {
     close(products[&extract], (6. + 0.25 * 5.) * rate);
     close(column.variables[0].flow[&extract], 10. / 3.);
     close(
-        column.variables[0].flow[&DualVar::Item("se-vitamelange-spice".into())],
+        column.variables[0].flow[&DualVar::item("se-vitamelange-spice".into())],
         -10. * rate,
     );
 }
@@ -259,10 +256,10 @@ fn conversion_ports_keep_fractional_bounds_on_both_sides_of_zero() {
         .unwrap()
         .flow;
     assert_eq!(
-        valid.get(&DualVar::Fluid {
-            name: "cold".into(),
-            temperature: metatorio_core::Temperature::range([-10.9, -5.5]).unwrap()
-        }),
+        valid.get(&DualVar::fluid(
+            "cold".into(),
+            metatorio_core::Temperature::range([-10.9, -5.5]).unwrap()
+        )),
         Some(&-1.)
     );
     let narrow = result
@@ -271,10 +268,10 @@ fn conversion_ports_keep_fractional_bounds_on_both_sides_of_zero() {
         .find(|v| v.config == "thin")
         .unwrap();
     assert_eq!(
-        narrow.flow.get(&DualVar::Fluid {
-            name: "thin".into(),
-            temperature: metatorio_core::Temperature::range([15.2, 15.9]).unwrap(),
-        }),
+        narrow.flow.get(&DualVar::fluid(
+            "thin".into(),
+            metatorio_core::Temperature::range([15.2, 15.9]).unwrap()
+        )),
         Some(&-1.)
     );
     assert_eq!(result.len(), 2);

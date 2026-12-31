@@ -204,7 +204,7 @@ fn empty_filter_names_use_the_same_open_boxes_in_the_picker_and_expansion() {
     let rate = |ports: &[metatorio_core::Flow], flow: DualVar| {
         ports.iter().filter_map(|p| p.get(&flow)).sum::<f64>()
     };
-    assert!((rate(&powered, DualVar::Electricity) - 120.).abs() < 1e-10);
+    assert!((rate(&powered, DualVar::electricity()) - 120.).abs() < 1e-10);
     assert!((rate(&powered, fluid("oil", 15)) + 1.).abs() < 1e-10);
     let steam = metatorio_core::expand::port_flows_components(heater.components(), &ctx).unwrap();
     assert!((rate(&steam, fluid("water", 50)) - 100. / 35.).abs() < 1e-10);

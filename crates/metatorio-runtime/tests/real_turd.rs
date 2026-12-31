@@ -23,14 +23,11 @@ mod bench;
 mod plan;
 
 fn item(id: &str) -> DualVar {
-    DualVar::Item(IdWithQuality::from(id))
+    DualVar::item(IdWithQuality::from(id))
 }
 
 fn fluid(id: &str, temperature: [i32; 2]) -> DualVar {
-    DualVar::Fluid {
-        name: id.into(),
-        temperature: temperature.map(Into::into),
-    }
+    DualVar::fluid(id.into(), temperature.map(Into::into))
 }
 
 fn recipe(machine: &str, id: &str) -> RecipeMechanic {
@@ -81,7 +78,7 @@ fn incubator(ctx: &Context, choice: &str) {
         let absent = LocalActivity::recipe(recipe(INCUBATOR, retired));
         assert!(expand([((), &absent)], ctx).variables.is_empty());
         let output = flow(ctx, LocalActivity::recipe(recipe(INCUBATOR, active)));
-        close(output[&DualVar::Electricity], -620_000.);
+        close(output[&DualVar::electricity()], -620_000.);
         output
     };
     let fish = choice == "gs";
@@ -140,7 +137,7 @@ fn script_towers(ctx: &Context, case: &str) {
     };
     close(array[&item("earth-generic-sample")], -speed / 300.);
     close(array[&item(SAMPLE)], speed * yield_per_craft / 300.);
-    close(array[&DualVar::Electricity], -watts);
+    close(array[&DualVar::electricity()], -watts);
     if case == "path2" {
         // dbwt grants a recipe; the returned sample is not new production.
         let row = recipe("data-array", "earth-generic-sample-duplication");
@@ -189,19 +186,10 @@ fn generator(ctx: &Context, upgraded: bool) {
         }),
     );
     let categories = metatorio_core::FuelCategories::from(["auog"]);
-    close(unit[&DualVar::Electricity], power);
+    close(unit[&DualVar::electricity()], power);
+    close(unit[&DualVar::item_fuel(categories.clone(), true)], -demand);
     close(
-        unit[&DualVar::ItemFuel {
-            category: categories.clone(),
-            has_burnt_result: true,
-        }],
-        -demand,
-    );
-    close(
-        fuel[&DualVar::ItemFuelSupply {
-            category: categories,
-            has_burnt_result: true,
-        }],
+        fuel[&DualVar::item_fuel_supply(categories, true)],
         800_000_000.,
     );
     close(fuel[&item("charged-auog")], -1.);

@@ -31,7 +31,7 @@ fn sorter(speeds: u32, extra_tools: usize) -> PrototypeStore {
         "map_gen_settings":{"autoplace_settings":{"tile":{"settings":{"lake":{}}}}}
     });
     let family = Family::compiled("sorter", 1, "Sorter", "Die and screen", move |_| {
-        let item = |name: &str, rate| (DualVar::Item(name.into()), rate);
+        let item = |name: &str, rate| (DualVar::item(name.into()), rate);
         let cycle = |id: &str, speed: u32, tool: &str, returned: f64| {
             let rate = f64::from(speed);
             Declaration {
@@ -98,18 +98,18 @@ fn a_recipe_or_a_declared_device_can_start_research_with_its_own_inputs() {
     let graph = build_graph(&store);
     let mut options = AccessibilityOptions::default();
     options.forced_accessible.extend([
-        Accessible::Entity("sorter".into()),
-        Accessible::Planet("remote".into()),
-        Accessible::Item("ore".into()),
-        Accessible::Item("washed".into()),
+        Accessible::entity("sorter".into()),
+        Accessible::planet("remote".into()),
+        Accessible::item("ore".into()),
+        Accessible::item("washed".into()),
     ]);
-    let rinse = Accessible::Tech("rinsing".into());
+    let rinse = Accessible::technology("rinsing".into());
     assert!(!graph.compute(&options).is_accessible(&rinse));
     for input in ["soap", "die"] {
         let mut supplied = options.clone();
         supplied
             .forced_accessible
-            .insert(Accessible::Item(input.into()));
+            .insert(Accessible::item(input.into()));
         assert!(graph.compute(&supplied).is_accessible(&rinse), "{input}");
     }
 }
@@ -130,11 +130,11 @@ fn shared_startup_preserves_alternative_tools_coproducts_and_independent_gates()
             ..Default::default()
         };
         for (available, node) in [
-            (true, Accessible::Entity("sorter".into())),
-            (true, Accessible::Item("ore".into())),
-            (die, Accessible::Item("die".into())),
-            (stencil, Accessible::Item("stencil".into())),
-            (remote, Accessible::Planet("remote".into())),
+            (true, Accessible::entity("sorter".into())),
+            (true, Accessible::item("ore".into())),
+            (die, Accessible::item("die".into())),
+            (stencil, Accessible::item("stencil".into())),
+            (remote, Accessible::planet("remote".into())),
         ] {
             if available {
                 options.forced_accessible.insert(node);
@@ -143,10 +143,12 @@ fn shared_startup_preserves_alternative_tools_coproducts_and_independent_gates()
         if !technology {
             options
                 .forced_inaccessible
-                .insert(Accessible::Tech("polishing".into()));
+                .insert(Accessible::technology("polishing".into()));
         }
         if !power {
-            options.forced_inaccessible.insert(Accessible::Electricity);
+            options
+                .forced_inaccessible
+                .insert(Accessible::electricity());
         }
         let facts = graph.compute(&options);
         for (item, expected) in [
@@ -170,7 +172,7 @@ fn shared_startup_preserves_alternative_tools_coproducts_and_independent_gates()
         }
     }
 
-    let plate = DualVar::Item("plate".into());
+    let plate = DualVar::item("plate".into());
     assert_eq!(Processes::modes(&store).len(), SPEEDS as usize + 3);
     for speed in 1..=SPEEDS {
         let key = ProcessKey::new("sorter", 1, &format!("drive-{speed}")).unwrap();
@@ -189,9 +191,9 @@ fn repeated_startup_routes() {
         let graph = build_graph(&store);
         let mut inputs = AccessibilityOptions::default();
         inputs.forced_accessible.extend([
-            Accessible::Entity("sorter".into()),
-            Accessible::Item("ore".into()),
-            Accessible::Item("die".into()),
+            Accessible::entity("sorter".into()),
+            Accessible::item("ore".into()),
+            Accessible::item("die".into()),
         ]);
         // Compiler installation and physical columns are outside this window.
         heap::enable(true);
@@ -199,7 +201,7 @@ fn repeated_startup_routes() {
         heap::enable(false);
         assert!(first.is_item_accessible("gear") && first.is_item_accessible("scrap"));
         let start = std::time::Instant::now();
-        let power = Accessible::Electricity;
+        let power = Accessible::electricity();
         for i in 0..64 {
             if i % 2 == 0 {
                 inputs.forced_inaccessible.insert(power.clone());

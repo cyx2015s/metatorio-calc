@@ -135,7 +135,7 @@ fn exposed_commands_and_internal_capabilities_are_distinct() {
     let rev = view.runtime().state().revision();
     let detail = doc.run(Some("browse"), None, purchases::LOOKUP).unwrap();
     assert_eq!(detail.result["result"]["stack_size"], 100.0);
-    let flow = json!({"flow":DualVar::Item("se-arcosphere".into())}).to_string();
+    let flow = json!({"flow":DualVar::item("se-arcosphere".into())}).to_string();
     let recommended = doc.run(Some("recommend"), Some("catalog"), &flow).unwrap();
     assert_eq!(recommended.provider.as_deref(), Some("catalog"));
     assert!(recommended.result["result"]["entries"].is_array());
@@ -392,7 +392,7 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
         };
         games.open("factorio", source, "{}").unwrap()
     };
-    let flow = json!({"flow":DualVar::Item("iron-plate".into())}).to_string();
+    let flow = json!({"flow":DualVar::item("iron-plate".into())}).to_string();
     let note = |doc: &Session, provider: Option<&str>| {
         let reply = doc.run(Some("recommend"), provider, &flow).unwrap();
         let first = &reply.result["result"]["entries"][0]["suggestion"];

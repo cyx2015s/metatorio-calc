@@ -453,10 +453,7 @@ fn a_fluid_powered_reactor_uses_the_same_fuel_edit_in_actual_expansion() {
         let ctx = Context::new(rt.context_store(P).unwrap(), &game);
         let result = expand_components([(0, components)], &ctx);
         let flow = &result.variables[0].flow;
-        let input = DualVar::Fluid {
-            name: "steam".into(),
-            temperature: [t.into(); 2],
-        };
+        let input = DualVar::fluid("steam".into(), [t.into(); 2]);
         assert!((flow[&input] + rate).abs() < 1e-9);
         assert!((flow[&DualVar::heat_at(1000.)] - 1_000_000.).abs() < 1e-6);
     }
@@ -486,10 +483,7 @@ fn direct_thermal_fuel_requires_just_the_declared_fluid() {
             flow: DualVar::heat_at(1000.),
             amount: 1e6,
         });
-        let input = DualVar::Fluid {
-            name: "steam".into(),
-            temperature: [115.into(); 2],
-        };
+        let input = DualVar::fluid("steam".into(), [115.into(); 2]);
         if supply {
             factory.external_inputs.push(ExternalInput {
                 id: ExternalInputId(8),

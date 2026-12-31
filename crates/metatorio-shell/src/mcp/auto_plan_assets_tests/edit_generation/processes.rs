@@ -42,17 +42,15 @@ fn workshop() -> MetatorioMcp {
                         watts: 0.,
                         ports: {
                             let mut ports = vec![
-                                (DualVar::Item("scrap-ore".into()), -1.),
-                                (DualVar::Item("plate".into()), 1. + i as f64),
+                                (DualVar::item("scrap-ore".into()), -1.),
+                                (DualVar::item("plate".into()), 1. + i as f64),
                             ];
                             // Only the first mode has balanced returns.
                             // Neither appears in its net production column.
                             if i == 0 {
                                 for key in [
-                                    DualVar::Item(IdWithQuality::new("plate", "rare")),
-                                    DualVar::Pollution {
-                                        name: "mist".into(),
-                                    },
+                                    DualVar::item(IdWithQuality::new("plate", "rare")),
+                                    DualVar::pollution("mist".into()),
                                 ] {
                                     ports.extend([(key.clone(), -1.), (key, 1.)]);
                                 }

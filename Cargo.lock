@@ -3510,6 +3510,7 @@ name = "metatorio-core"
 version = "0.1.0"
 dependencies = [
  "metatorio-data",
+ "metatorio-ecs",
  "metatorio-json",
  "metatorio-reachability",
  "metatorio-sparse",

@@ -61,7 +61,7 @@ fn build_nauvis_doc(
         settings.milestones = milestones
             .into_iter()
             .map(|m| Milestone {
-                node: Accessible::Planet(m.into()),
+                node: Accessible::planet(m.into()),
                 unlocked: false,
             })
             .collect();
@@ -70,7 +70,7 @@ fn build_nauvis_doc(
 }
 
 fn build_fulgora_doc(name: &str, amount: f64) -> AppDocument {
-    let target = DualVar::Item(IdWithQuality::new("electromagnetic-science-pack", "normal"));
+    let target = DualVar::item(IdWithQuality::new("electromagnetic-science-pack", "normal"));
     cluster_doc(
         "cluster-fulgora",
         planet_factory::with_resources("fulgora", name, &["scrap"], [(target, amount)]),
@@ -237,7 +237,7 @@ fn real_factory_clustering_experiments() {
         store,
         build_nauvis_doc(
             "Nauvis 经典火箭发射场 (100 rocket-part/min, 原版科技)",
-            vec![(DualVar::RocketWeightCapacity, 1_000_000.0 / 60.0)],
+            vec![(DualVar::rocket_weight(), 1_000_000.0 / 60.0)],
             true,
             vec![],
         ),
@@ -250,27 +250,27 @@ fn real_factory_clustering_experiments() {
             "Nauvis 六瓶科研包联合工厂 (各 5/s, 原版科技)",
             vec![
                 (
-                    DualVar::Item(IdWithQuality::new("automation-science-pack", "normal")),
+                    DualVar::item(IdWithQuality::new("automation-science-pack", "normal")),
                     5.0,
                 ),
                 (
-                    DualVar::Item(IdWithQuality::new("logistic-science-pack", "normal")),
+                    DualVar::item(IdWithQuality::new("logistic-science-pack", "normal")),
                     5.0,
                 ),
                 (
-                    DualVar::Item(IdWithQuality::new("military-science-pack", "normal")),
+                    DualVar::item(IdWithQuality::new("military-science-pack", "normal")),
                     5.0,
                 ),
                 (
-                    DualVar::Item(IdWithQuality::new("chemical-science-pack", "normal")),
+                    DualVar::item(IdWithQuality::new("chemical-science-pack", "normal")),
                     5.0,
                 ),
                 (
-                    DualVar::Item(IdWithQuality::new("production-science-pack", "normal")),
+                    DualVar::item(IdWithQuality::new("production-science-pack", "normal")),
                     5.0,
                 ),
                 (
-                    DualVar::Item(IdWithQuality::new("utility-science-pack", "normal")),
+                    DualVar::item(IdWithQuality::new("utility-science-pack", "normal")),
                     5.0,
                 ),
             ],

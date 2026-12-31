@@ -24,13 +24,10 @@ fn row(tile: &str, quality: &str) -> LocalActivity {
 }
 
 fn fluid(name: &str, t: i32) -> DualVar {
-    DualVar::Fluid {
-        name: name.into(),
-        temperature: [t.into(); 2],
-    }
+    DualVar::fluid(name.into(), [t.into(); 2])
 }
 fn pollutant(name: &str) -> DualVar {
-    DualVar::Pollution { name: name.into() }
+    DualVar::pollution(name.into())
 }
 
 fn close(actual: f64, expected: f64) {
@@ -70,7 +67,7 @@ fn electric_and_void_pumps_draw_different_power_on_the_same_tile() {
         assert_eq!(v.flow.len(), 1 + usize::from(watts > 0.));
         assert_eq!(v.flow[&fluid("water", 15)], 1_200.);
         close(
-            -v.flow.get(&DualVar::Electricity).copied().unwrap_or(0.),
+            -v.flow.get(&DualVar::electricity()).copied().unwrap_or(0.),
             watts,
         );
     }
@@ -95,8 +92,8 @@ fn pump_quality_changes_rate_but_not_heat_demand_or_fluid_identity() {
         let out = expand([(1, &extract)], &ctx);
         let flow = &out.variables[0].flow;
         close(flow[&fluid("brine", 42)], rate);
-        close(flow[&DualVar::Heat], -300_000.);
-        close(flow[&DualVar::Electricity], -50_000.);
+        close(flow[&DualVar::heat()], -300_000.);
+        close(flow[&DualVar::electricity()], -50_000.);
         close(flow[&pollutant("pollution")], 0.5);
         close(flow[&pollutant("spores")], -0.1);
     }
@@ -151,7 +148,7 @@ fn input_power_and_pumping_speed_each_receive_the_quality_multiplier() {
         let out = expand([(1, &extract)], &ctx);
         let flow = &out.variables[0].flow;
         close(flow[&fluid("water", 15)], rate);
-        close(flow[&DualVar::Electricity], -watts);
+        close(flow[&DualVar::electricity()], -watts);
         close(flow[&pollutant("pollution")] * 60., emitted);
     }
 }

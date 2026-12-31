@@ -11,6 +11,7 @@
 //! item × quality. Each real activity retains its cost, identity and energy.
 use super::{ExpandedVarId, FuelDraw, MechanicId, RuntimeError};
 use crate::flow::FlowKey as Key;
+use metatorio_core::dual_var::role as port;
 use metatorio_core::{DualVar, LocalActivity};
 use metatorio_data::{ItemComponent, store::PrototypeStore};
 use metatorio_factorio_output::{BalanceTransfer, FlowChannel};
@@ -68,7 +69,7 @@ pub(crate) fn emission_rates<K: Key>(
 ) -> Vec<(K, u64, u64)> {
     let mut rates = Vec::new();
     for (key, &value) in flow {
-        if let DualVar::Pollution { name } = key.flow() {
+        if let Some(port::Pollution { name }) = key.flow().get() {
             let fixed = electric
                 .iter()
                 .find(|(n, _)| n == name)
@@ -79,7 +80,7 @@ pub(crate) fn emission_rates<K: Key>(
     // Opposing electric and burner terms can cancel exactly in the
     // sparse expansion. A different fuel breaks that cancellation.
     for (name, value) in electric {
-        let key = demand.at_site(DualVar::Pollution { name: name.clone() });
+        let key = demand.at_site(DualVar::pollution(name.clone()));
         if *value != 0. && !flow.contains_key(&key) {
             rates.push((key, 0f64.to_bits(), (value / mw).to_bits()));
         }
@@ -165,7 +166,7 @@ impl Inputs {
             let Some((s, &power)) = column
                 .coefficients
                 .iter()
-                .find(|(k, v)| matches!(k.flow(), DualVar::ItemFuelSupply { .. }) && **v > 0.)
+                .find(|(k, v)| k.flow().is::<port::ItemFuelSupply>() && **v > 0.)
             else {
                 continue;
             };
@@ -192,7 +193,7 @@ impl Inputs {
             let Some((d, &power)) = spec
                 .coefficients
                 .iter()
-                .find(|(k, v)| matches!(k.flow(), DualVar::ItemFuel { .. }) && **v < 0.)
+                .find(|(k, v)| k.flow().is::<port::ItemFuel>() && **v < 0.)
             else {
                 continue;
             };
@@ -258,7 +259,7 @@ impl Inputs {
             for &(id, mw) in &rows {
                 qualify(id, &load.demand, burner);
                 let spec = &mut problem.flows.get_mut(&id).unwrap().coefficients;
-                spec.retain(|k, _| !matches!(k.flow(), DualVar::Pollution { .. }));
+                spec.retain(|k, _| !k.flow().is::<port::Pollution>());
                 spec.insert(slot.clone(), -mw);
             }
             let mut make = |fuel: Option<&(K, f64, K)>| {
@@ -315,10 +316,8 @@ impl Inputs {
                 load.rates
                     .into_iter()
                     .map(|(k, p, e)| {
-                        let DualVar::Pollution { name } = k.flow() else {
-                            unreachable!()
-                        };
-                        (name.clone(), f64::from_bits(p), f64::from_bits(e))
+                        let emission = k.flow().get::<port::Pollution>().expect("emission rate");
+                        (emission.name.clone(), f64::from_bits(p), f64::from_bits(e))
                     })
                     .collect(),
             );
@@ -498,7 +497,7 @@ impl<K: Key> Routing<K> {
         let mut out = spec.clone();
         out.coefficients.shift_remove(slot);
         for (key, &rate) in &data.flows[id].coefficients {
-            if matches!(key.flow(), DualVar::Pollution { .. }) {
+            if key.flow().is::<port::Pollution>() {
                 out.coefficients.insert(key.clone(), -mw * rate);
             }
         }
@@ -610,7 +609,7 @@ pub(crate) fn emission_sites<'a, K: Key>(
                 .flat_map(|e| e.active_terms())
                 .map(|t| &t.flow),
         )
-        .filter(|k| matches!(k.flow(), DualVar::Pollution { .. }))
+        .filter(|k| k.flow().is::<port::Pollution>())
         .map(|k| k.location())
         .collect::<std::collections::HashSet<_>>();
     for b in budgets {
@@ -621,11 +620,9 @@ pub(crate) fn emission_sites<'a, K: Key>(
             }
             Indicator::Linear(def) => {
                 for term in &def.terms {
-                    if matches!(
-                        term.measure,
-                        Measure::NetInput(DualVar::Pollution { .. })
-                            | Measure::NetOutput(DualVar::Pollution { .. })
-                    ) {
+                    if let Measure::NetInput(key) | Measure::NetOutput(key) = &term.measure
+                        && key.is::<port::Pollution>()
+                    {
                         sites.insert(term.location.as_ref());
                     }
                 }

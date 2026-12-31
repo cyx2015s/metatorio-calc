@@ -86,12 +86,7 @@ fn a_local_supply_can_also_feed_a_standalone_heat_converter() {
     let mut rt = make_runtime(
         &data(),
         fluid("steam", 165),
-        &[(
-            DualVar::FluidHeat {
-                filter: "steam".into(),
-            },
-            150.,
-        )],
+        &[(DualVar::fluid_heat("steam".into()), 150.)],
     );
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert!(candidates.iter().any(steam_converter));
@@ -121,12 +116,7 @@ fn local_recipe_can_supply_both_heat_extraction_and_an_explicit_inlet() {
     for standalone in [true, false] {
         let mut d = hot_output();
         let target = if standalone {
-            (
-                DualVar::FluidHeat {
-                    filter: "steam".into(),
-                },
-                150.,
-            )
+            (DualVar::fluid_heat("steam".into()), 150.)
         } else {
             d["assembling-machine"]["plant"]["energy_source"] = json!({
                 "type":"fluid","fluid_box":{"filter":"steam"},"burns_fluid":false,
@@ -163,12 +153,7 @@ fn a_productivity_module_can_be_the_only_source_of_a_thermal_grade() {
         json!({"category":"a","tier":1,"stack_size":10,"effect":{"productivity":0.5}});
     let mut p = energy_project(
         fluid("oil", 15),
-        &[(
-            DualVar::FluidHeat {
-                filter: "steam".into(),
-            },
-            150.,
-        )],
+        &[(DualVar::fluid_heat("steam".into()), 150.)],
     );
     p.planning.enumerate_modules = vec![IdWithQuality::new("boost", "normal")];
     let mut rt = install(&d, p);
@@ -227,7 +212,7 @@ fn newly_available_thermal_inlet_can_make_another_usable_spent_grade() {
     let mut rt = make_runtime(
         &d,
         fluid("oil", 15),
-        &[(DualVar::Item(IdWithQuality::new("dry", "normal")), 1.)],
+        &[(DualVar::item(IdWithQuality::new("dry", "normal")), 1.)],
     );
     let candidate = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
         .unwrap()
@@ -264,9 +249,7 @@ fn a_budget_alone_can_require_an_intermediate_temperature() {
             assumptions: vec![],
             terms: vec![LinearTerm {
                 location,
-                measure: Measure::NetOutput(DualVar::FluidHeat {
-                    filter: "steam".into(),
-                }),
+                measure: Measure::NetOutput(DualVar::fluid_heat("steam".into())),
                 factor: 1e6,
             }],
         })),
@@ -296,18 +279,10 @@ fn disabled_hot_output_is_not_a_local_temperature_witness() {
         fluid("steam", 500),
         &[
             (
-                DualVar::Fluid {
-                    name: "steam".into(),
-                    temperature: [120, 200].map(Into::into),
-                },
+                DualVar::fluid("steam".into(), [120, 200].map(Into::into)),
                 1.,
             ),
-            (
-                DualVar::FluidHeat {
-                    filter: "steam".into(),
-                },
-                335.,
-            ),
+            (DualVar::fluid_heat("steam".into()), 335.),
         ],
     );
     // With free unlimited supply a second purchase could be turned
@@ -350,9 +325,7 @@ fn disabled_hot_output_is_not_a_local_temperature_witness() {
 
 #[test]
 fn a_disabled_duplicate_does_not_hide_the_enabled_rows_steam_grade() {
-    let target = DualVar::FluidHeat {
-        filter: "steam".into(),
-    };
+    let target = DualVar::fluid_heat("steam".into());
     let mut rt = make_runtime(&hot_output(), fluid("oil", 15), &[(target, 150.)]);
     let hot = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
         .unwrap()

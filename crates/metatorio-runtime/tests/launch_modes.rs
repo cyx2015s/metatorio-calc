@@ -42,11 +42,11 @@ fn dump(silos: Value) -> Value {
 fn project(port: DualVar, unit_cost: f64) -> ProjectDocument {
     let mut p = order::project(
         "launch",
-        [([4, 7].map(TargetId), DualVar::Item("science".into()), 4.)],
+        [([4, 7].map(TargetId), DualVar::item("science".into()), 4.)],
         [
             (
                 [5, 8].map(ExternalInputId),
-                DualVar::Item("payload".into()),
+                DualVar::item("payload".into()),
                 3.,
             ),
             ([6, 9].map(ExternalInputId), port, unit_cost),
@@ -99,7 +99,7 @@ fn replay(rt: &Runtime, expected: f64) {
 fn check(store: &PrototypeStore, project: &ProjectDocument, site: &str, capacity: f64) {
     let price = project.factories().next().unwrap().external_inputs[1].penalty;
     let port = &project.factories().next().unwrap().external_inputs[1].flow;
-    let by_weight = *port == DualVar::RocketWeightCapacity;
+    let by_weight = *port == DualVar::rocket_weight();
     let count = if by_weight {
         (capacity / 500.).floor()
     } else {
@@ -143,7 +143,7 @@ fn check(store: &PrototypeStore, project: &ProjectDocument, site: &str, capacity
                 "{report:?}"
             );
             near(order::purchased(target, &report, port), times * capacity);
-            let payload = DualVar::Item("payload".into());
+            let payload = DualVar::item("payload".into());
             near(order::purchased(target, &report, &payload), 2.);
             let scope = rt.state().read_scope(P, target).unwrap();
             let mut active = scope.rows().filter(|r| r.enabled);
@@ -162,7 +162,7 @@ fn check(store: &PrototypeStore, project: &ProjectDocument, site: &str, capacity
 #[test]
 fn the_supported_weight_launch_is_not_a_slot_launch() {
     let catalog = store(json!({"heavy":weight(1200)}));
-    let project = project(DualVar::RocketWeightCapacity, 0.01);
+    let project = project(DualVar::rocket_weight(), 0.01);
     let mut manual = project.clone();
     row(&mut manual, true, None, true);
     replay(&installed(&catalog, manual, PlanMode::Physical), 34.);
@@ -176,22 +176,17 @@ fn capacity_price_changes_the_best_launch_batch_in_both_scopes() {
     // maximum utilization wins for all supply prices.
     check(
         &catalog,
-        &project(DualVar::RocketWeightCapacity, 0.),
+        &project(DualVar::rocket_weight(), 0.),
         "large",
         1600.,
     );
     check(
         &catalog,
-        &project(DualVar::RocketWeightCapacity, 1.),
+        &project(DualVar::rocket_weight(), 1.),
         "full",
         1000.,
     );
-    check(
-        &catalog,
-        &project(DualVar::RocketSlotCapacity, 1.),
-        "slots",
-        2.,
-    );
+    check(&catalog, &project(DualVar::rocket_slots(), 1.), "slots", 2.);
 }
 
 #[test]
@@ -200,7 +195,7 @@ fn a_different_mode_cannot_unlock_a_foreign_silo() {
     foreign["surface_conditions"] = json!([{"property":"pressure","max":0}]);
     let catalog = store(json!({"orbital":foreign,"local":weight(1200)}));
     for mode in MODES {
-        let mut rt = installed(&catalog, project(DualVar::RocketSlotCapacity, 1.), mode);
+        let mut rt = installed(&catalog, project(DualVar::rocket_slots(), 1.), mode);
         let before = rt.state().revision();
         assert!(rt.auto_plan(P, F).is_err());
         assert!(rt.auto_plan(P, U).is_err());
@@ -213,23 +208,23 @@ fn no_catalog_first_shortcut_for_legacy_rows_or_new_offers() {
     let mut foreign = slots(7);
     foreign["surface_conditions"] = json!([{"property":"pressure","max":0}]);
     let catalog = store(json!({"a-orbital":foreign,"b-locked":slots(8),"c-local":slots(2)}));
-    let mut project = project(DualVar::RocketSlotCapacity, 1.);
+    let mut project = project(DualVar::rocket_slots(), 1.);
     project.settings.all_accessible = false;
     project.settings.milestones = vec![
         Milestone {
-            node: Accessible::Entity("a-orbital".into()),
+            node: Accessible::entity("a-orbital".into()),
             unlocked: true,
         },
         Milestone {
-            node: Accessible::Entity("b-locked".into()),
+            node: Accessible::entity("b-locked".into()),
             unlocked: false,
         },
         Milestone {
-            node: Accessible::Entity("c-local".into()),
+            node: Accessible::entity("c-local".into()),
             unlocked: true,
         },
         Milestone {
-            node: Accessible::Planet("nauvis".into()),
+            node: Accessible::planet("nauvis".into()),
             unlocked: true,
         },
     ];
@@ -242,7 +237,7 @@ fn no_catalog_first_shortcut_for_legacy_rows_or_new_offers() {
 #[test]
 fn exclusions_precede_alias_selection_and_legacy_rows_block_the_whole_mode() {
     let catalog = store(json!({"a":slots(2),"b":slots(2),"weight":weight(1000)}));
-    let mut by_name = project(DualVar::RocketSlotCapacity, 1.);
+    let mut by_name = project(DualVar::rocket_slots(), 1.);
     let rt = installed(&catalog, by_name.clone(), PlanMode::Physical);
     let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert_eq!(
@@ -253,14 +248,14 @@ fn exclusions_precede_alias_selection_and_legacy_rows_block_the_whole_mode() {
     );
     row(&mut by_name, false, Some("a"), false);
     check(&catalog, &by_name, "b", 2.);
-    let mut legacy = project(DualVar::RocketSlotCapacity, 1.);
+    let mut legacy = project(DualVar::rocket_slots(), 1.);
     row(&mut legacy, false, None, false);
     for mode in MODES {
         let mut rt = installed(&catalog, legacy.clone(), mode);
         assert!(rt.auto_plan(P, F).is_err());
         assert!(rt.auto_plan(P, U).is_err());
     }
-    let mut other_mode = project(DualVar::RocketWeightCapacity, 0.);
+    let mut other_mode = project(DualVar::rocket_weight(), 0.);
     row(&mut other_mode, false, None, false);
     check(&catalog, &other_mode, "weight", 1000.);
 }
@@ -268,7 +263,7 @@ fn exclusions_precede_alias_selection_and_legacy_rows_block_the_whole_mode() {
 #[test]
 fn mode_changes_unbind_only_the_selected_row_and_undo_restores_it() {
     let catalog = store(json!({"slot":slots(2),"heavy":weight(1200)}));
-    let mut project = project(DualVar::RocketWeightCapacity, 0.01);
+    let mut project = project(DualVar::rocket_weight(), 0.01);
     row(&mut project, true, Some("heavy"), true);
     let mut rt = installed(&catalog, project, PlanMode::Physical);
     for (scope, mechanic) in [
@@ -316,7 +311,7 @@ fn mode_changes_unbind_only_the_selected_row_and_undo_restores_it() {
 #[test]
 fn a_rocket_cannot_lift_half_an_item_or_rebind_an_incompatible_pin() {
     let catalog = store(json!({"slot":slots(2),"too-small":weight(499)}));
-    let p = project(DualVar::RocketWeightCapacity, 0.);
+    let p = project(DualVar::rocket_weight(), 0.);
     for mode in MODES {
         let mut rt = installed(&catalog, p.clone(), mode);
         let offers = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
@@ -351,7 +346,7 @@ fn each_planet_has_its_own_batch_and_legacy_exclusion() {
     data["planet"]["distant"] = json!({"surface_properties":{"pressure":250}});
     let catalog = PrototypeStore::load(&data).unwrap();
     let distant = Location::planet("distant");
-    let mut p = project(DualVar::RocketSlotCapacity, 1.);
+    let mut p = project(DualVar::rocket_slots(), 1.);
     let u = p.universes_mut().next().unwrap();
     let mut order = u.targets[0].clone();
     order.id = TargetId(24);
@@ -421,7 +416,7 @@ fn an_item_field_only_checks_the_launch_role_when_installed() {
     let mut data = dump(json!({"too-small":weight(499),"fits":weight(500),"slot":slots(1)}));
     data["item"]["huge"] = json!({"stack_size":1,"weight":600,"rocket_launch_products":[{"name":"science","amount":1}]});
     let catalog = PrototypeStore::load(&data).unwrap();
-    let mut p = project(DualVar::RocketWeightCapacity, 0.);
+    let mut p = project(DualVar::rocket_weight(), 0.);
     row(&mut p, true, Some("fits"), true);
     p.universes_mut()
         .next()

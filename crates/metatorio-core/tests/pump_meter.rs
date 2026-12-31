@@ -48,20 +48,9 @@ fn offshore_pump_columns_fit_measured_energy_water_and_emissions() {
         assert_eq!(table.variables.len(), 1, "{label}");
         let flow = &table.variables[0].flow;
         for (var, expected) in [
-            (
-                DualVar::Fluid {
-                    name: "water".into(),
-                    temperature: [15.into(); 2],
-                },
-                units,
-            ),
-            (DualVar::Electricity, slope("source") + slope("load")),
-            (
-                DualVar::Pollution {
-                    name: "pollution".into(),
-                },
-                slope("pollution"),
-            ),
+            (DualVar::fluid("water".into(), [15.into(); 2]), units),
+            (DualVar::electricity(), slope("source") + slope("load")),
+            (DualVar::pollution("pollution".into()), slope("pollution")),
         ] {
             let actual = flow.get(&var).copied().unwrap_or(0.);
             // The game stores quality and fluid amounts with float precision.

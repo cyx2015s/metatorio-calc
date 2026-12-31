@@ -115,15 +115,14 @@ async fn project_file_auto_plan_benchmark() {
     let item = std::env::var("LP_BENCH_TARGET").ok();
     let quality = std::env::var("LP_BENCH_QUALITY").ok();
     if item.is_some() || quality.is_some() {
-        let DualVar::Item(target) = &mut factory.targets[0].flow else {
-            panic!("LP_BENCH_TARGET and LP_BENCH_QUALITY require an item target")
-        };
-        if let Some(item) = item {
-            target.id = item;
-        }
-        if let Some(quality) = quality {
-            target.quality = quality;
-        }
+        let flow = &mut factory.targets[0].flow;
+        let target = flow
+            .item_id()
+            .expect("LP_BENCH_TARGET and LP_BENCH_QUALITY require an item target");
+        *flow = DualVar::item(IdWithQuality::new(
+            item.unwrap_or_else(|| target.id.clone()),
+            quality.unwrap_or_else(|| target.quality.clone()),
+        ));
     }
     let targets = json!(factory.targets);
     // A saved factory can override the project backend. Do not benchmark a

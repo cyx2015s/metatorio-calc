@@ -20,6 +20,7 @@ use super::ExpandedVarId;
 use super::routing::{Exit, Routing};
 use crate::RuntimeError;
 use crate::flow::FlowKey as Key;
+use metatorio_core::dual_var::role as port;
 use metatorio_core::{
     DualVar,
     expand::{launch::batch_port, launch_capacity},
@@ -67,7 +68,7 @@ impl Lifts {
             && frame.strict_source
             && !frame
                 .balance_keys()
-                .any(|v| matches!(v.flow, DualVar::RocketWeightCapacity))
+                .any(|v| v.flow.is::<port::RocketWeightCapacity>())
             && classes(store, false).len() <= 1
         {
             return Self::Uniform(*capacity);
@@ -110,7 +111,7 @@ pub(crate) enum Debit {
 impl Debit {
     pub(crate) fn port(self) -> DualVar {
         match self {
-            Self::Public => DualVar::RocketWeightCapacity,
+            Self::Public => DualVar::rocket_weight(),
             Self::Freight(capacity) => freight(capacity),
             // Keep user-authored rows observable even if their value must
             // be zero. No physical producer can offer this coordinate.
@@ -144,7 +145,7 @@ pub(super) fn lower<K: Key>(
     let mut grades = [None, None];
     for port in sites {
         super::check_solve_cancelled()?;
-        let weight = matches!(port.flow(), DualVar::RocketWeightCapacity);
+        let weight = port.flow().is::<port::RocketWeightCapacity>();
         let values = grades[usize::from(weight)].get_or_insert_with(|| classes(store, weight));
         if values.is_empty() {
             continue;

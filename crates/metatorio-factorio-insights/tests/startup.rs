@@ -8,7 +8,7 @@ mod rocket;
 
 use metatorio_core::{
     DualVar, Fuel, ItemFuelMechanic, ItemLaunchMechanic, LaunchChoice, LocalActivity,
-    LocatedDualVar, Location, RecipeMechanic,
+    LocatedDualVar, Location, RecipeMechanic, dual_var::role as port,
 };
 use metatorio_factorio_insights::startup;
 use metatorio_factorio_output::{FlowChannel, ResourceTransfer, Settlement, SolvedActivity};
@@ -81,7 +81,7 @@ fn waits<D, K: FlowKey>(
     assert!(rows.iter().all(|a| a.row.amount == 1.));
     let port = |key: DualVar| point.ports().find(|(k, _)| k.flow() == &key).unwrap().1;
     assert_eq!(port(item("token")).exchange.purchase, purchased);
-    assert_eq!(port(DualVar::RocketWeightCapacity).solved, Some(0.));
+    assert_eq!(port(DualVar::rocket_weight()).solved, Some(0.));
     let report = startup::inspect(rows, point);
     assert_eq!(report.active, 4);
     report.blocked
@@ -117,7 +117,7 @@ fn purchase(report: &startup::Report, flow: &DualVar) -> f64 {
 
 #[test]
 fn freight_can_start_with_purchased_lift_or_a_larger_physical_rocket() {
-    let weight = DualVar::RocketWeightCapacity;
+    let weight = DualVar::rocket_weight();
     let mut purchased = heavy();
     purchased
         .universes_mut()
@@ -342,10 +342,7 @@ fn equivalent_fuels_can_start_in_either_row_order() {
 
 #[test]
 fn a_neutral_burn_and_an_energy_order_on_the_same_ports_keep_their_sources() {
-    let demand = DualVar::ItemFuel {
-        category: ["chemical", "biomass"].into(),
-        has_burnt_result: true,
-    };
+    let demand = DualVar::item_fuel(["chemical", "biomass"].into(), true);
     // The cap permits only the neutral fuel to burn. The other 75 kW
     // leaves on the very same public supply -> demand pair.
     for (neutral, exported, blocked) in [("wood", burner::CARBON, 2), (burner::CARBON, "wood", 0)] {
@@ -355,7 +352,7 @@ fn a_neutral_burn_and_an_energy_order_on_the_same_ports_keep_their_sources() {
         for transfers in check_startup(&data, p, 1., (3, blocked)) {
             let edges: Vec<_> = transfers
                 .iter()
-                .filter(|t| matches!(t.from, DualVar::ItemFuelSupply { .. }) && t.to == demand)
+                .filter(|t| t.from.is::<port::ItemFuelSupply>() && t.to == demand)
                 .collect();
             assert_eq!(edges.len(), 2, "{transfers:?}");
             assert_eq!(edges[0].from, edges[1].from);

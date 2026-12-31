@@ -114,7 +114,7 @@ fn add_chunk_products(
             && product.has_output()
             && store.item(&item.name).is_some()
         {
-            flow.insert(DualVar::Item(IdWithQuality::new(
+            flow.insert(DualVar::item(IdWithQuality::new(
                 &item.name,
                 NORMAL_QUALITY,
             )));
@@ -122,10 +122,38 @@ fn add_chunk_products(
     }
 }
 
-/// 从轨道生成表追踪死亡碎裂链，只将 asteroid-chunk 的物品产物视为免费来源。
+pub(crate) fn asteroid_spawns<'s>(
+    store: &'s PrototypeStore,
+    definitions: &'s [metatorio_data::types::AsteroidSpawnDefinition],
+) -> impl Iterator<Item = PrototypeRecord<'s>> {
+    definitions.iter().filter_map(|d| {
+        let (group, name) = d.source()?;
+        store.get(group, name)
+    })
+}
+
+pub(crate) fn fragments<'s>(
+    store: &'s PrototypeStore,
+    health: &'s metatorio_data::EntityWithHealthComponent,
+) -> impl Iterator<Item = PrototypeRecord<'s>> {
+    use metatorio_data::types::TriggerEffect;
+    health
+        .dying_trigger_effect
+        .iter()
+        .chain(health.damaged_trigger_effect.iter())
+        .flat_map(|effects| &effects.0)
+        .filter_map(|effect| match effect {
+            TriggerEffect::CreateAsteroidChunk { asteroid_name } => {
+                store.get(PrototypeGroup::AsteroidChunk, asteroid_name.as_deref()?)
+            }
+            TriggerEffect::CreateEntity { entity_name } => store.entity(entity_name.as_deref()?),
+            _ => None,
+        })
+}
+
+/// 从轨道生成表追踪受损和死亡碎裂链，只将 asteroid-chunk 的物品产物视为免费来源。
 /// 不采用空间连接生成表，也不将可攻击的星岩实体直接交给采矿机制。
 pub fn orbit_asteroid_flows(store: &PrototypeStore, location: &str) -> NaturalSources {
-    use metatorio_data::types::TriggerEffect;
     use metatorio_data::{
         AsteroidChunkComponent, EntityWithHealthComponent, SpaceLocationComponent,
     };
@@ -137,47 +165,17 @@ pub fn orbit_asteroid_flows(store: &PrototypeStore, location: &str) -> NaturalSo
     else {
         return flow;
     };
-    let mut pending: Vec<String> = location
-        .asteroid_spawn_definitions
-        .iter()
-        .filter(|definition| {
-            definition
-                .probability
-                .is_none_or(|probability| probability > 0.0)
-        })
-        .filter_map(|definition| definition.asteroid.clone())
-        .collect();
+    let mut pending: Vec<_> =
+        asteroid_spawns(store, &location.asteroid_spawn_definitions).collect();
     let mut visited = HashSet::new();
-    while let Some(name) = pending.pop() {
-        if !visited.insert(name.clone()) {
+    while let Some(record) = pending.pop() {
+        if !visited.insert(record.id()) {
             continue;
         }
-        if let Some(chunk) = store
-            .get(PrototypeGroup::AsteroidChunk, &name)
-            .and_then(|record| record.component::<AsteroidChunkComponent>())
-        {
+        if let Some(chunk) = record.component::<AsteroidChunkComponent>() {
             add_chunk_products(store, chunk, &mut flow);
-        }
-        if let Some(health) = store
-            .entity(&name)
-            .and_then(|record| record.component::<EntityWithHealthComponent>())
-        {
-            for effect in health
-                .dying_trigger_effect
-                .iter()
-                .chain(health.damaged_trigger_effect.iter())
-                .flat_map(|effects| &effects.0)
-            {
-                match effect {
-                    TriggerEffect::CreateAsteroidChunk {
-                        asteroid_name: Some(name),
-                    }
-                    | TriggerEffect::CreateEntity {
-                        entity_name: Some(name),
-                    } => pending.push(name.clone()),
-                    _ => {}
-                }
-            }
+        } else if let Some(health) = record.component::<EntityWithHealthComponent>() {
+            pending.extend(fragments(store, health));
         }
     }
     flow
@@ -524,7 +522,7 @@ fn tile_closures(
 /// 星球自动生成的可用流（免费源）：autoplaced 资源实体（供给**实体**流，
 /// 由采矿机制消耗并产出物品）。地格流体由 地格抽取 产出，不在这里返回。
 ///
-/// 资源实体改为供给 `DualVar::Entity`（而非直接给 minable 产物物品）：
+/// 资源实体改为供给 `DualVar::entity`（而非直接给 minable 产物物品）：
 /// 这样自动规划会选中采矿机制（消耗实体、产出物品），而不是绕过采矿
 /// 直接免费取物品。外部输入显式覆盖同名流时仍以外部输入为准。
 pub fn planet_autoplaced_flows(store: &PrototypeStore, planet: &str) -> NaturalSources {
@@ -576,14 +574,14 @@ pub fn planet_autoplaced_flows(store: &PrototypeStore, planet: &str) -> NaturalS
         if !minable.results.iter().any(|p| p.has_output()) {
             continue;
         }
-        flow.insert(DualVar::Entity(IdWithQuality::new(
+        flow.insert(DualVar::entity(IdWithQuality::new(
             &record.name,
             NORMAL_QUALITY,
         )));
     }
     // **地格流体不再是隐式免费流。**
     //
-    // 原来这里会把「自动生成且带流体的 tile」直接变成一条 free 的 `DualVar::Fluid`
+    // 原来这里会把「自动生成且带流体的 tile」直接变成一条 free 的 `DualVar::fluid`
     // 来源（水就藏在这里）。现在改由 注册的地格抽取设备 显式产出：
     // 水会作为一个**机制**出现在机制面板上，并作为真实候选参与成本优化——mod 里
     // 可能有别的产同种流体的方式，摆在明面上更利于解读，也才能比较贵贱。
@@ -781,7 +779,9 @@ mod tests {
         let store = test_store();
         let flows = planet_autoplaced_flows(&store, "aquilo");
         assert!(
-            !flows.iter().any(|key| matches!(key, DualVar::Fluid { .. })),
+            !flows
+                .iter()
+                .any(|key| key.is::<crate::dual_var::role::Fluid>()),
             "地格流体不应再走隐式来源: {:?}",
             flows.iter().collect::<Vec<_>>()
         );
@@ -796,11 +796,11 @@ mod tests {
         let store = test_store();
         let flows = planet_autoplaced_flows(&store, "nauvis");
         // resource 类（iron-ore）→ 免费**实体**流（由采矿机制消耗并产出物品）
-        assert!(flows.contains(&DualVar::Entity(IdWithQuality::new("iron-ore", "normal"))));
+        assert!(flows.contains(&DualVar::entity(IdWithQuality::new("iron-ore", "normal"))));
         // 不应直接给物品流（否则绕过采矿机制）
-        assert!(!flows.contains(&DualVar::Item(IdWithQuality::new("iron-ore", "normal"))));
+        assert!(!flows.contains(&DualVar::item(IdWithQuality::new("iron-ore", "normal"))));
         // 非 resource 的自动放置实体（rock，可挖掘）→ 不入免费列表
-        assert!(!flows.contains(&DualVar::Entity(IdWithQuality::new("rock", "normal"))));
+        assert!(!flows.contains(&DualVar::entity(IdWithQuality::new("rock", "normal"))));
     }
 }
 

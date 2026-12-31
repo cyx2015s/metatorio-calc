@@ -391,7 +391,7 @@ fn loose_inputs_keep_the_actual_model_boundary_after_serialization() {
     use metatorio_core::{DualVar, IdWithQuality};
     use serde_json::json;
 
-    let item = |name: &str| DualVar::Item(name.into());
+    let item = |name: &str| DualVar::item(name.into());
     let recipe = |input: &str, output: &str| {
         json!({
             "category":"crafting", "enabled":true, "energy_required":1,

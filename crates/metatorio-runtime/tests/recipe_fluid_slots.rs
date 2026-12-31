@@ -16,10 +16,7 @@ use planner::PlanMode;
 use serde_json::json;
 
 fn fluid(name: &str) -> DualVar {
-    DualVar::Fluid {
-        name: name.into(),
-        temperature: [15.into(); 2],
-    }
+    DualVar::fluid(name.into(), [15.into(); 2])
 }
 
 fn fixture(machine: &str) -> Runtime {
@@ -52,7 +49,7 @@ fn fixture(machine: &str) -> Runtime {
     }
     let mut p = order::project(
         "wash",
-        [([6, 7].map(TargetId), DualVar::Item("part".into()), 3.)],
+        [([6, 7].map(TargetId), DualVar::item("part".into()), 3.)],
         [
             ([8, 10].map(ExternalInputId), fluid("a"), 0.),
             ([9, 11].map(ExternalInputId), fluid("b"), 0.),

@@ -232,10 +232,7 @@ pub(super) fn level(qualities: &[String], name: &str) -> usize {
 }
 
 pub(super) fn flow_quality(flow: &DualVar) -> Option<&str> {
-    match flow {
-        DualVar::Item(id) | DualVar::Entity(id) => Some(&id.quality),
-        _ => None,
-    }
+    flow.graded().map(|id| id.quality.as_str())
 }
 
 /// Include explicit references even when the current expansion doesn't

@@ -62,7 +62,7 @@ fn id(s: &str) -> IdWithQuality {
     IdWithQuality::new(s, "normal")
 }
 fn item(s: &str) -> DualVar {
-    DualVar::Item(id(s))
+    DualVar::item(id(s))
 }
 fn supply(location: Option<Location>) -> Indicator {
     Indicator::Supply(Resource {

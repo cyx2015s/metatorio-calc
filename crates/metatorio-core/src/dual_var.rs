@@ -1,18 +1,23 @@
-//! 流标识（DualVar）：工厂中一切可流动/守恒的东西的身份枚举。
-//!
-//! 命名来源：线性规划中配方是原始变量（PrimVar），物品守恒约束对应
-//! 对偶变量（DualVar）——每个变体是一条守恒约束（流）的身份。
-//!
-//! 流体热量模型：
-//! - `Fluid { name, temperature }`：带温度状态的流体本体
-//! - `FluidHeat { filter }`：**纯筛选**的虚拟流体热量流（不含温度）。
-//!   它只在机制明确需要抽象热量时显式加入；普通流体温度通过区间子类型
-//!   和区间转换流表达。
+//! Authoring and transport vocabulary for physical balances.
+//! Roles are independent Rust component types. The graph and the bound
+//! calculation use the catalog's entity IDs, never the wire discriminant.
+use crate::prototype_world::value::{Structural, Value};
+use crate::{Accessible, PrototypeWorld, Temperature};
+use metatorio_data::store::{PrototypeCatalog, PrototypeGroup};
+use metatorio_ecs::Entity;
+use std::{
+    fmt::Debug,
+    hash::Hash,
+    sync::{Arc, LazyLock},
+};
 
+mod binding;
+pub use binding::FlowId;
+pub mod role;
+mod wire;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::Temperature;
 use crate::id::IdWithQuality;
 
 mod fuel;
@@ -48,169 +53,228 @@ pub struct PrivatePort {
     key: u64,
 }
 
-/// 流标识。
-///
-/// `Flow<DualVar>` 中每个键代表一种流，值为流量。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Default, Clone, Hash, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[repr(u8)]
-#[non_exhaustive]
-pub enum DualVar {
-    #[default]
-    Unknown,
-    Item(IdWithQuality),
-    /// 流体本体；单点温度与允许温区共用同一有限数值域。
-    Fluid {
-        name: String,
-        temperature: [Temperature; 2],
-    },
-    Entity(IdWithQuality),
-    /// 无最低温度要求的热量（含环境供暖）。外部输入中的 Heat 表示不限温级的外供。
-    Heat,
-    Electricity,
-    /// 虚拟流体热量流（**数值单位 = 焦耳 J**）：纯筛选，不含温度。
-    ///
-    /// 由需要抽象热量的机制显式加入，数值单位为焦耳；
-    FluidHeat {
-        filter: String,
-    },
-    /// 虚拟流体燃料流（**数值单位 = 焦耳 J**）：纯筛选，不含温度。
-    ///
-    /// 由流体燃料机制（燃烧热值流体）显式加入；`filter` 为流体名，
-    /// 空串表示"任意"。带 filter 的流可经零成本转换流归并为空串流。
-    FluidFuel {
-        filter: String,
-    },
-    /// 物品燃料需求流（**数值单位 = 焦耳 J**）：BurnerEnergySource / 用户流。
-    ///
-    /// `category`：机器接受的燃料类别集合；`has_burnt_result`：机器是否带
-    /// 燃尽产物物品栏。燃料物品侧的供给见 `ItemFuelSupply`，二者由
-    /// `add_conversion_flows` 按"类别集合有重叠"生成零成本转换。
-    ItemFuel {
-        category: FuelCategories,
-        #[serde(default)]
-        has_burnt_result: bool,
-    },
-    /// 物品燃料供给流（**数值单位 = 焦耳 J**）：燃料物品侧的燃料类别集合。
-    ///
-    /// 与需求侧 `ItemFuel` 分列，使"燃料与 BurnerEnergySource 的
-    /// fuel_categories 只要有重叠即兼容"能建模为 `ItemFuelSupply →
-    /// ItemFuel` 的单向零成本转换：供给侧不会成为中转，避免无关类别集合
-    /// 经中间键互相桥接（重叠关系不可传递）。
-    ItemFuelSupply {
-        category: FuelCategories,
-        #[serde(default)]
-        has_burnt_result: bool,
-    },
-    /// 按堆叠数限制的火箭运力，1 单位 = 1 个槽位
-    RocketSlotCapacity,
-    /// 按重量限制的火箭运力，1 单位 = 1 重量单位
-    RocketWeightCapacity,
-    Pollution {
-        name: String,
-    },
-    Custom {
-        name: String,
-    },
-    /// An installed process port, in contract units per second. No implied
-    /// inventory, transport, temperature conversion or power scaling.
-    Resource(ResourceId),
-    /// 按科研包原型名区分的科研价值，不带品质。
-    VirtualScience(String),
-    /// 热网的温级（°C）。产出取热缓冲器上限，消耗取维持当前负荷所需的温度。
-    HeatAt {
-        temperature: HeatTemperature,
-    },
-    /// 仅用于求解的外供热量入口。与普通供暖分开，避免反向升温。
-    HeatSupply,
-    /// An equation local to one compiled model. No project, extension or
-    /// IPC payload can name it, including via a custom flow of the same name.
-    #[doc(hidden)]
-    #[serde(skip)]
-    #[schemars(skip)]
-    #[cfg_attr(feature = "specta", specta(skip))]
-    Internal(PrivatePort),
+/// An independent role may be implemented outside the core. The owning
+/// prototype and the role's typed state must determine the complete key.
+/// A public resource contract implements this trait directly. Native
+/// model-only roles do not acquire a file representation implicitly.
+pub trait Role: Debug + Send + Sync + 'static {
+    type State: Eq + Hash + Clone + Send + Sync + 'static
+    where
+        Self: Sized;
+    fn resolve(&self, world: &mut PrototypeWorld) -> (Entity, Self::State)
+    where
+        Self: Sized;
+    fn is_energy(&self) -> bool {
+        false
+    }
+
+    /// Device ports require explicit physical admission. Model-only roles
+    /// cannot be injected from a game script.
+    fn device_port(&self, _store: &PrototypeCatalog, _rate: f64) -> bool {
+        false
+    }
+
+    /// No projected dependency for costs, emissions and other services.
+    fn access_prototype(&self) -> Option<(PrototypeGroup, &str)> {
+        None
+    }
+    fn access_subject(&self) -> Option<Accessible> {
+        self.access_prototype()
+            .map(|(group, name)| Accessible::for_prototype(group, name.to_owned()))
+    }
+    fn label(&self) -> String {
+        format!("{self:?}")
+    }
 }
 
+// Erasure is confined to the declaration. ECS storage and state queries
+// remain typed. Equality also includes the concrete type of the role.
+trait Declaration: Structural + Role {
+    fn private(&self) -> bool;
+    fn bind(&self, world: &mut PrototypeWorld, key: &DualVar) -> Result<FlowId, String>;
+}
+impl<R: Role + Eq + Hash + Clone> Declaration for R {
+    fn private(&self) -> bool {
+        !wire::published::<R>()
+    }
+    fn bind(&self, world: &mut PrototypeWorld, key: &DualVar) -> Result<FlowId, String> {
+        world.attach(self, key)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct DualVar(Value<dyn Declaration>);
+impl std::ops::Deref for DualVar {
+    type Target = dyn Role;
+    fn deref(&self) -> &Self::Target {
+        self.0.get_ref()
+    }
+}
+impl Debug for DualVar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.get_ref().fmt(f)
+    }
+}
+impl Default for DualVar {
+    fn default() -> Self {
+        Self::new(role::Unknown)
+    }
+}
+
+pub static HEAT: LazyLock<DualVar> = LazyLock::new(|| DualVar::new(role::Heat));
+pub static HEAT_SUPPLY: LazyLock<DualVar> = LazyLock::new(|| DualVar::new(role::HeatSupply));
+pub static ELECTRICITY: LazyLock<DualVar> = LazyLock::new(|| DualVar::new(role::Electricity));
+
 impl DualVar {
-    /// Distinct roles may allocate the same key without coordinating IDs.
-    pub fn private<Role: 'static>(key: u64) -> Self {
-        Self::Internal(PrivatePort {
-            role: std::any::TypeId::of::<Role>(),
+    pub fn new<R: Role + Eq + Hash + Clone>(role: R) -> Self {
+        Self(Value(Arc::new(role)))
+    }
+    pub fn get<R: Role>(&self) -> Option<&R> {
+        self.0.get()
+    }
+    pub fn is<R: Role>(&self) -> bool {
+        self.get::<R>().is_some()
+    }
+    pub fn item(id: IdWithQuality) -> Self {
+        Self::new(role::Item(id))
+    }
+    pub fn entity(id: IdWithQuality) -> Self {
+        Self::new(role::Entity(id))
+    }
+    pub fn resource(id: ResourceId) -> Self {
+        Self::new(id)
+    }
+    pub fn fluid(name: String, temperature: [Temperature; 2]) -> Self {
+        Self::new(role::Fluid { name, temperature })
+    }
+    pub fn pollution(name: String) -> Self {
+        Self::new(role::Pollution { name })
+    }
+    pub fn custom(name: String) -> Self {
+        Self::new(role::Custom { name })
+    }
+    pub fn fluid_fuel(filter: String) -> Self {
+        Self::new(role::FluidFuel { filter })
+    }
+    pub fn fluid_heat(filter: String) -> Self {
+        Self::new(role::FluidHeat { filter })
+    }
+    pub fn item_fuel(category: FuelCategories, has_burnt_result: bool) -> Self {
+        Self::new(role::ItemFuel {
+            category,
+            has_burnt_result,
+        })
+    }
+    pub fn item_fuel_supply(category: FuelCategories, has_burnt_result: bool) -> Self {
+        Self::new(role::ItemFuelSupply {
+            category,
+            has_burnt_result,
+        })
+    }
+    pub fn virtual_science(name: String) -> Self {
+        Self::new(role::VirtualScience(name))
+    }
+    pub fn rocket_slots() -> Self {
+        Self::new(role::RocketSlotCapacity)
+    }
+    pub fn rocket_weight() -> Self {
+        Self::new(role::RocketWeightCapacity)
+    }
+    pub fn heat_grade(temperature: HeatTemperature) -> Self {
+        Self::new(role::HeatAt { temperature })
+    }
+    pub fn electricity() -> Self {
+        ELECTRICITY.clone()
+    }
+    pub fn heat() -> Self {
+        HEAT.clone()
+    }
+    pub fn heat_supply() -> Self {
+        HEAT_SUPPLY.clone()
+    }
+
+    pub fn item_id(&self) -> Option<&IdWithQuality> {
+        Some(&self.get::<role::Item>()?.0)
+    }
+    pub fn entity_id(&self) -> Option<&IdWithQuality> {
+        Some(&self.get::<role::Entity>()?.0)
+    }
+    pub fn resource_id(&self) -> Option<&ResourceId> {
+        self.get()
+    }
+    pub fn is_heat(&self) -> bool {
+        self.is::<role::Heat>() || self.is::<role::HeatSupply>() || self.is::<role::HeatAt>()
+    }
+    pub fn graded(&self) -> Option<&IdWithQuality> {
+        self.item_id().or_else(|| self.entity_id())
+    }
+    pub fn fuel_categories(&self) -> Option<&FuelCategories> {
+        self.get::<role::ItemFuel>()
+            .map(|f| &f.category)
+            .or_else(|| self.get::<role::ItemFuelSupply>().map(|f| &f.category))
+    }
+    pub fn fluid_filter(&self) -> Option<&str> {
+        self.get::<role::FluidFuel>()
+            .map(|f| f.filter.as_str())
+            .or_else(|| self.get::<role::FluidHeat>().map(|f| f.filter.as_str()))
+            .filter(|s| !s.is_empty())
+    }
+    pub fn is_material(&self) -> bool {
+        self.is::<role::Item>() || self.is::<role::Fluid>()
+    }
+
+    /// Distinct rules may allocate the same key without coordinating IDs.
+    pub fn private<R: 'static>(key: u64) -> Self {
+        Self::new(PrivatePort {
+            role: std::any::TypeId::of::<R>(),
             key,
         })
     }
 
-    pub fn private_key<Role: 'static>(&self) -> Option<u64> {
-        if let Self::Internal(port) = self
-            && port.role == std::any::TypeId::of::<Role>()
-        {
-            Some(port.key)
-        } else {
-            None
-        }
+    pub fn private_key<R: 'static>(&self) -> Option<u64> {
+        let port = self.get::<PrivatePort>()?;
+        (port.role == std::any::TypeId::of::<R>()).then_some(port.key)
     }
 
     pub fn internal(&self) -> bool {
-        matches!(self, Self::Internal(_))
+        self.0.get_ref().private()
     }
 
     /// Compatibility is directed and non-transitive. Keep physical fuel and
     /// ordinary category conversions on exactly the same acceptance rule.
     pub fn supplies_burner(&self, demand: &Self) -> bool {
-        match (self, demand) {
-            (
-                Self::ItemFuelSupply {
-                    category: fuels,
-                    has_burnt_result: spent,
-                },
-                Self::ItemFuel {
-                    category: accepts,
-                    has_burnt_result: slot,
-                },
-            ) => FuelCategories::check_burner(fuels, *spent, accepts, *slot).is_ok(),
-            _ => false,
-        }
+        let (Some(feed), Some(need)) = (
+            self.get::<role::ItemFuelSupply>(),
+            demand.get::<role::ItemFuel>(),
+        ) else {
+            return false;
+        };
+        FuelCategories::check_burner(
+            &feed.category,
+            feed.has_burnt_result,
+            &need.category,
+            need.has_burnt_result,
+        )
+        .is_ok()
     }
 
-    /// The item conversion emits its spent item up front. A free surplus on
-    /// either side of the compatibility link would manufacture it without
-    /// any compatible burner consuming the corresponding energy.
+    /// A free surplus would manufacture spent items with no consumer.
     pub fn requires_energy_use(&self) -> bool {
-        matches!(
-            self,
-            Self::ItemFuelSupply {
-                has_burnt_result: true,
-                ..
-            } | Self::ItemFuel {
-                has_burnt_result: true,
-                ..
-            }
-        )
+        self.get::<role::ItemFuelSupply>()
+            .is_some_and(|p| p.has_burnt_result)
+            || self
+                .get::<role::ItemFuel>()
+                .is_some_and(|p| p.has_burnt_result)
     }
 
     pub fn heat_at(temperature: f64) -> Self {
         if temperature.is_finite() && temperature > 15.0 {
-            Self::HeatAt {
+            Self::new(role::HeatAt {
                 temperature: HeatTemperature(temperature),
-            }
+            })
         } else {
-            Self::Heat
+            Self::heat()
         }
-    }
-
-    pub fn is_energy(&self) -> bool {
-        matches!(
-            self,
-            DualVar::Heat
-                | DualVar::HeatAt { .. }
-                | DualVar::HeatSupply
-                | DualVar::Electricity
-                | DualVar::FluidHeat { .. }
-                | DualVar::FluidFuel { .. }
-                | DualVar::ItemFuel { .. }
-                | DualVar::ItemFuelSupply { .. }
-        )
     }
 }
 

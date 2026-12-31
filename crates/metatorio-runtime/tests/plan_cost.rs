@@ -11,6 +11,7 @@ mod meter;
 #[path = "support/planner.rs"]
 mod planner;
 
+use metatorio_core::dual_var::role as port;
 use metatorio_core::{AIndexMap, DualVar, LocatedDualVar};
 use metatorio_data::dump::Source;
 use metatorio_runtime::{
@@ -89,11 +90,12 @@ fn ledger(rt: &Runtime, result: &SolveResult, doc: &UniverseDocument) -> Value {
     for (supply, trades) in [(true, &report.supplies), (false, &report.disposals)] {
         for trade in trades {
             let r = &trade.resource;
-            let port = match &r.flow {
-                DualVar::Heat if supply => DualVar::HeatSupply,
-                x => x.clone(),
+            let flow = if supply && r.flow.is::<port::Heat>() {
+                DualVar::heat_supply()
+            } else {
+                r.flow.clone()
             };
-            let key = LocatedDualVar::new(r.location.clone().unwrap(), port);
+            let key = LocatedDualVar::new(r.location.clone().unwrap(), flow);
             let row = rows.entry(key).or_default();
             if supply {
                 row.bought += trade.amount;
@@ -136,12 +138,9 @@ fn ledger(rt: &Runtime, result: &SolveResult, doc: &UniverseDocument) -> Value {
         // allocation rows differently. No guessed volumes for those ports.
         if amount == 0.
             || key.flow.internal()
-            || matches!(
-                key.flow,
-                DualVar::RocketSlotCapacity
-                    | DualVar::RocketWeightCapacity
-                    | DualVar::Pollution { .. }
-            )
+            || key.flow.is::<port::RocketSlotCapacity>()
+            || key.flow.is::<port::RocketWeightCapacity>()
+            || key.flow.is::<port::Pollution>()
         {
             return;
         }
@@ -181,7 +180,7 @@ fn ledger(rt: &Runtime, result: &SolveResult, doc: &UniverseDocument) -> Value {
                 "target"
             } else if row.expression {
                 "expression"
-            } else if matches!(key.flow, DualVar::Pollution { .. }) {
+            } else if key.flow.is::<port::Pollution>() {
                 "indicator"
             } else if doc.strict_sink || key.flow.requires_energy_use() {
                 "equal"

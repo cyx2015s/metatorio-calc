@@ -45,7 +45,7 @@ use rmcp::{
 use schemars::JsonSchema;
 use std::sync::Arc;
 
-use metatorio_core::{BeaconConfig, DualVar, IdWithQuality, ModuleConfig};
+use metatorio_core::{BeaconConfig, DualVar, IdWithQuality, ModuleConfig, dual_var::role as port};
 use metatorio_data::FluidComponent;
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 #[cfg(test)]
@@ -1840,7 +1840,7 @@ fn resolve_auto_plan_targets(
                     })?
                 }
             };
-            let flow = DualVar::Fluid { name, temperature };
+            let flow = DualVar::fluid(name, temperature);
             metatorio_runtime::validate::require_flow(store, &flow)
                 .map_err(|err| err.to_string())?;
             flow
@@ -1849,7 +1849,7 @@ fn resolve_auto_plan_targets(
                 .quality
                 .clone()
                 .unwrap_or_else(|| "normal".to_string());
-            DualVar::Item(IdWithQuality::new(name, quality))
+            DualVar::item(IdWithQuality::new(name, quality))
         };
         resolved.push((flow, target.amount));
     }
@@ -1899,15 +1899,17 @@ fn missing_plan_id<'a>(store: &PrototypeStore, params: &'a AutoPlanParams) -> Op
         .beacons
         .iter()
         .map(|b| (Entity, b.beacon.id.as_str()));
-    let inputs = params
-        .external_inputs
-        .iter()
-        .filter_map(|input| match &input.flow {
-            DualVar::Item(item) => Some((Item, item.id.as_str())),
-            DualVar::Fluid { name, .. } => Some((Fluid, name.as_str())),
-            DualVar::Entity(entity) => Some((Entity, entity.id.as_str())),
-            _ => None,
-        });
+    let inputs = params.external_inputs.iter().filter_map(|input| {
+        let flow = &input.flow;
+        if let Some(item) = flow.item_id() {
+            Some((Item, item.id.as_str()))
+        } else if let Some(entity) = flow.entity_id() {
+            Some((Entity, entity.id.as_str()))
+        } else {
+            flow.get::<port::Fluid>()
+                .map(|fluid| (Fluid, fluid.name.as_str()))
+        }
+    });
     modules
         .chain(beacons)
         .chain(inputs)
@@ -2563,7 +2565,7 @@ mod tests {
         };
         factory.targets.push(FlowTarget {
             id: TargetId(3),
-            flow: DualVar::Item(IdWithQuality::new("iron-plate", "normal")),
+            flow: DualVar::item(IdWithQuality::new("iron-plate", "normal")),
             amount: 60.0,
         });
         let project = ProjectDocument {
@@ -2681,20 +2683,16 @@ mod tests {
         for name in ["iron-plate", "铁板", "IRON_PLATE", "iron plate"] {
             let resolved =
                 resolve_auto_plan_targets(&index, &store, &[target(name, 1.0)]).expect(name);
-            let DualVar::Item(item) = &resolved[0].0 else {
-                panic!("应当是物品流: {:?}", resolved[0].0)
-            };
-            assert_eq!(item.id, "iron-plate");
-            assert_eq!(item.quality, "normal");
-            assert_eq!(resolved[0].1, 1.0);
+            assert_eq!(
+                resolved,
+                [(DualVar::item("iron-plate".into()), 1.0)],
+                "{name}"
+            );
         }
         // 同名跨 item/recipe 时取物品（目标同时接受物品与流体）。
         let resolved =
             resolve_auto_plan_targets(&index, &store, &[target("processing unit", 5.0)]).unwrap();
-        let DualVar::Item(item) = &resolved[0].0 else {
-            panic!("应当是物品流")
-        };
-        assert_eq!(item.id, "processing-unit");
+        assert_eq!(resolved, [(DualVar::item("processing-unit".into()), 5.0)]);
         // 品质原样带上。
         let resolved = resolve_auto_plan_targets(
             &index,
@@ -2707,10 +2705,13 @@ mod tests {
             }],
         )
         .unwrap();
-        let DualVar::Item(item) = &resolved[0].0 else {
-            panic!("应当是物品流")
-        };
-        assert_eq!(item.quality, "legendary");
+        assert_eq!(
+            resolved,
+            [(
+                DualVar::item(IdWithQuality::new("iron-plate", "legendary")),
+                2.0
+            )]
+        );
         // 拼错 → 报错并附错拼候选，不猜。
         let error =
             resolve_auto_plan_targets(&index, &store, &[target("iron-plte", 1.0)]).unwrap_err();
@@ -2733,9 +2734,8 @@ mod tests {
                 temperature: temperature.map(|t| t.map(Into::into)),
                 amount: 1.0,
             };
-        let fluid = |temperature: [i32; 2]| DualVar::Fluid {
-            name: "steam".to_string(),
-            temperature: temperature.map(Into::into),
+        let fluid = |temperature: [i32; 2]| {
+            DualVar::fluid("steam".to_string(), temperature.map(Into::into))
         };
 
         // 本地化名 + 温度区间。
@@ -2815,12 +2815,9 @@ mod tests {
     /// 被读成「产出 2」。这里按数组名承载方向、数值一律正数。
     #[test]
     fn mechanic_flow_splits_into_positive_inputs_and_outputs() {
-        let iron = DualVar::Item(IdWithQuality::new("iron-plate", "normal"));
-        let gear = DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal"));
-        let water = DualVar::Fluid {
-            name: "water".to_string(),
-            temperature: [15.into(); 2],
-        };
+        let iron = DualVar::item(IdWithQuality::new("iron-plate", "normal"));
+        let gear = DualVar::item(IdWithQuality::new("iron-gear-wheel", "normal"));
+        let water = DualVar::fluid("water".to_string(), [15.into(); 2]);
 
         let (inputs, outputs) = split_mechanic_flow(vec![
             (None, iron.clone(), -2.0),
@@ -2838,7 +2835,7 @@ mod tests {
         assert_eq!(outputs[0], (None, gear, 1.0));
 
         // 只有消耗（例如采矿机吃电）或只有产出（例如太阳能）都不能丢。
-        let (inputs, outputs) = split_mechanic_flow(vec![(None, DualVar::Electricity, -0.09)]);
+        let (inputs, outputs) = split_mechanic_flow(vec![(None, DualVar::electricity(), -0.09)]);
         assert_eq!(inputs.len(), 1);
         assert!(outputs.is_empty());
     }
@@ -3087,14 +3084,17 @@ mod tests {
         let remote = project.scope(UniverseId(3).into()).unwrap();
         assert_eq!(
             local.target(0),
-            (None, &DualVar::Item(IdWithQuality::from("iron-plate")), 60.)
+            (None, &DualVar::item(IdWithQuality::from("iron-plate")), 60.)
         );
         assert_eq!(local.external_input_count(), 0);
         let site = Location::planet("nauvis");
-        assert_eq!(remote.target(0), (Some(&site), &DualVar::Electricity, 10.));
+        assert_eq!(
+            remote.target(0),
+            (Some(&site), &DualVar::electricity(), 10.)
+        );
         assert_eq!(
             remote.external_input(0),
-            (Some(&site), &DualVar::Electricity, 1.)
+            (Some(&site), &DualVar::electricity(), 1.)
         );
     }
 

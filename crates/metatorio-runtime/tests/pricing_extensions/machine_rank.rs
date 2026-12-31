@@ -77,12 +77,12 @@ fn quotes_and_candidate_prices_see_the_replacement_only_at_the_blocked_site() {
     let (local, universe) = crate::planner::paired(p);
     local.external_inputs.push(ExternalInput {
         id: ExternalInputId(11),
-        flow: DualVar::Item("plate".into()),
+        flow: DualVar::item("plate".into()),
         penalty: 9.,
     });
     universe.external_inputs.push(LocatedExternalInput {
         id: ExternalInputId(11),
-        flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::Item("plate".into())),
+        flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::item("plate".into())),
         penalty: 9.,
     });
     rt.replace_workspace(RuntimeState::new(doc).unwrap())

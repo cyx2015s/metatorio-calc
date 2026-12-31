@@ -15,9 +15,7 @@ fn dump() -> Value {
 }
 
 fn heat(filter: &str) -> DualVar {
-    DualVar::FluidHeat {
-        filter: filter.into(),
-    }
+    DualVar::fluid_heat(filter.into())
 }
 
 fn cooling(filter: &str, site: &str) -> ProjectDocument {

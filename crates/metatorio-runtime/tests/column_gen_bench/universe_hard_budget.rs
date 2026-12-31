@@ -39,7 +39,7 @@ fn fixture() -> (PrototypeStore, AppDocument) {
     }))
     .unwrap();
 
-    let ore = DualVar::Item(id("ore"));
+    let ore = DualVar::item(id("ore"));
     let located = |site: &str, flow| LocatedDualVar::new(Location::planet(site), flow);
     let doc: AppDocument = serde_json::from_value(json!({
         "projects":[{"id":P,"context_id":"bench",
@@ -58,11 +58,11 @@ fn fixture() -> (PrototypeStore, AppDocument) {
                     }}},
                     {"max":1,"metric":{"supply":{"location":Location::planet("b"),"flow":ore}}}
                 ],
-                "targets":[{"id":3,"flow":located("b",DualVar::Item(id("gear"))),"amount":6}],
+                "targets":[{"id":3,"flow":located("b",DualVar::item(id("gear"))),"amount":6}],
                 "external_inputs":[
                     {"id":4,"flow":located("a",ore.clone()),"penalty":1},
                     {"id":5,"flow":located("b",ore.clone()),"penalty":5},
-                    {"id":6,"flow":located("a",DualVar::RocketWeightCapacity),"penalty":0.001}
+                    {"id":6,"flow":located("a",DualVar::rocket_weight()),"penalty":0.001}
                 ]
             }]
         }]
@@ -241,7 +241,7 @@ fn located_side(weight: f64, cap: Option<f64>, needs_ore: bool) -> (PrototypeSto
         }
     }
     let (target, source, penalty) = if needs_ore {
-        (home.clone(), DualVar::Item(id("ore")), 1.)
+        (home.clone(), DualVar::item(id("ore")), 1.)
     } else {
         // The target can be purchased for free in space. On Nauvis the only
         // incentive to operate the side recipe is its independent lower bound.
@@ -249,7 +249,7 @@ fn located_side(weight: f64, cap: Option<f64>, needs_ore: bool) -> (PrototypeSto
             .settings
             .orbital_transport_costs
             .item_flow_penalty_per_sec = 2.;
-        (Location::Space, DualVar::Item(id("gear")), 0.)
+        (Location::Space, DualVar::item(id("gear")), 0.)
     };
     project.scopes.push(
         UniverseDocument {
@@ -258,7 +258,7 @@ fn located_side(weight: f64, cap: Option<f64>, needs_ore: bool) -> (PrototypeSto
             budgets,
             targets: vec![FlowTarget {
                 id: TargetId(3),
-                flow: LocatedDualVar::new(target.clone(), DualVar::Item(id("gear"))),
+                flow: LocatedDualVar::new(target.clone(), DualVar::item(id("gear"))),
                 amount: 1.,
             }],
             external_inputs: vec![LocatedExternalInput {
@@ -420,7 +420,7 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
         u.budgets = vec![Budget {
             metric: Indicator::Supply(Resource {
                 location: Some(Location::Space),
-                flow: DualVar::Item(id("gear")),
+                flow: DualVar::item(id("gear")),
             }),
             min: Some(1.),
             max: None,

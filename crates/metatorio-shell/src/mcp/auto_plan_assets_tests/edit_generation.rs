@@ -377,7 +377,7 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
     let enrichment = &full.mechanics[4].expansion;
     assert_eq!(enrichment.returns.len(), 2);
     for (isotope, consumed, produced) in [("uranium-235", 40., 41.), ("uranium-238", 5., 2.)] {
-        let key = DualVar::Item(isotope.into());
+        let key = DualVar::item(isotope.into());
         let (_, input, output) = enrichment.returns.iter().find(|(k, ..)| k == &key).unwrap();
         let (site, _, net) = enrichment
             .flows
@@ -628,7 +628,7 @@ async fn import_and_repeated_add_report_the_price_that_will_be_used() {
     let add = AppMessage::edit(
         ProjectId(1),
         FactoryId(2),
-        ScopeAction::ExternalInput(ExternalInputAction::add(DualVar::Electricity, 9.0)),
+        ScopeAction::ExternalInput(ExternalInputAction::add(DualVar::electricity(), 9.0)),
     );
     let receipt = payload(
         mcp.dispatch(params(json!({"message":add,"expected":read["edit_guard"]})))

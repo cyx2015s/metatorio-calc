@@ -6,9 +6,10 @@ use super::*;
 /// unlisted point or interval boundary, but supplies no heat or material.
 fn observe_net(grades: &mut Grades, mut controls: Option<&mut Grades>, net: &metatorio_core::Flow) {
     for (key, &amount) in net {
-        let DualVar::Fluid { name, temperature } = key else {
+        let Some(fluid) = key.get::<port::Fluid>() else {
             continue;
         };
+        let port::Fluid { name, temperature } = fluid;
         // Many settings can share one temperature. Only allocate a fluid
         // name when a previously unseen point needs to be recorded.
         if amount > 0.
@@ -16,7 +17,7 @@ fn observe_net(grades: &mut Grades, mut controls: Option<&mut Grades>, net: &met
                 .get(name)
                 .is_none_or(|points| !points.contains(&temperature[0]))
         {
-            include_grade(grades, key);
+            include_grade(grades, fluid);
         } else if amount < 0.
             && let Some(requested) = controls.as_deref_mut()
         {

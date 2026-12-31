@@ -190,7 +190,7 @@ fn marginal_fuel_routes_cannot_cross_planets() {
         .read_snapshot()
         .export_document();
     doc.projects[0].settings.milestones.push(Milestone {
-        node: Accessible::Planet("remote".into()),
+        node: Accessible::planet("remote".into()),
         unlocked: true,
     });
     let id = UniverseId(42);

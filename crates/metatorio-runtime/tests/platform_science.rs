@@ -12,7 +12,7 @@ fn setup() -> (Runtime, ProjectId, FactoryId) {
         "recipe": {"plate": {"energy_required": 1, "enabled": true, "ingredients": [{"type": "item", "name": "chunk-item", "amount": 1}], "results": [{"type": "item", "name": "plate", "amount": 1}]}},
         "lab": {"lab": {"inputs": ["red"]}},
         "quality": {"normal": {"level": 0, "order": "a", "next": "legendary"}, "legendary": {"level": 5, "order": "b"}},
-        "planet": {"nauvis": {"asteroid_spawn_definitions": [{"asteroid": "chunk-entity", "probability": 1}]}},
+        "planet": {"nauvis": {"asteroid_spawn_definitions": [{"type":"asteroid-chunk","asteroid": "chunk-entity", "probability": 1}]}},
         "surface": {"space-platform": {"surface_properties": {"gravity": 0}}},
         "asteroid-chunk": {"chunk-entity": {"minable": {"mining_time": 1, "result": "chunk-item"}}}
     })).unwrap();
@@ -76,13 +76,13 @@ fn cost(result: ScopedSolution) -> f64 {
 #[test]
 fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload() {
     let (mut runtime, project, factory) = setup();
-    let flow = DualVar::Item(IdWithQuality::new("chunk-item", "normal"));
+    let flow = DualVar::item(IdWithQuality::new("chunk-item", "normal"));
     send(
         &mut runtime,
         project,
         factory,
         ScopeAction::Target(TargetAction::add(
-            DualVar::Item(IdWithQuality::new("plate", "normal")),
+            DualVar::item(IdWithQuality::new("plate", "normal")),
             2.0,
         )),
     );
@@ -182,7 +182,7 @@ fn auto_plan_converts_legendary_science_and_writes_back_zero_cost_mechanism() {
         project,
         factory,
         ScopeAction::Target(TargetAction::add(
-            DualVar::VirtualScience("red".into()),
+            DualVar::virtual_science("red".into()),
             12.0,
         )),
     );
@@ -191,7 +191,7 @@ fn auto_plan_converts_legendary_science_and_writes_back_zero_cost_mechanism() {
         project,
         factory,
         ScopeAction::ExternalInput(ExternalInputAction::add(
-            DualVar::Item(IdWithQuality::new("red", "legendary")),
+            DualVar::item(IdWithQuality::new("red", "legendary")),
             3.0,
         )),
     );
@@ -210,7 +210,10 @@ fn auto_plan_converts_legendary_science_and_writes_back_zero_cost_mechanism() {
         let error = runtime.dispatch(AppMessage::edit(
             project,
             factory,
-            ScopeAction::Target(TargetAction::add(DualVar::VirtualScience(name.into()), 1.0)),
+            ScopeAction::Target(TargetAction::add(
+                DualVar::virtual_science(name.into()),
+                1.0,
+            )),
         ));
         assert!(error.is_err());
     }

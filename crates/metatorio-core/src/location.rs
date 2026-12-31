@@ -66,7 +66,7 @@ impl Default for LocatedDualVar {
     fn default() -> Self {
         Self {
             location: Location::Space,
-            flow: DualVar::Unknown,
+            flow: DualVar::default(),
         }
     }
 }

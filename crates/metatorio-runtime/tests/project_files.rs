@@ -703,11 +703,11 @@ fn automatic_terms_and_subsequent_edits_share_the_same_safe_id_space() {
             .unwrap()
     };
     let mut control = state.clone();
-    let action = || add_term(metatorio_core::DualVar::Electricity);
+    let action = || add_term(metatorio_core::DualVar::electricity());
     // Rejected edits must not consume an ID, even at the safe integer limit.
     assert!(
         state
-            .dispatch(add_term(metatorio_core::DualVar::Unknown))
+            .dispatch(add_term(metatorio_core::DualVar::default()))
             .is_err()
     );
     let created = state.dispatch(action()).unwrap().created;
@@ -776,10 +776,7 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
     let edit = |action| AppMessage::edit(ProjectId(1), FactoryId(2), action);
     let term = |(i, id)| ExpressionTerm {
         id: Some(TargetTermId(id)),
-        resource: metatorio_core::DualVar::Custom {
-            name: format!("initial-{i}"),
-        }
-        .into(),
+        resource: metatorio_core::DualVar::custom(format!("initial-{i}")).into(),
         coefficient: 1.0,
     };
     let add = edit(ScopeAction::TargetExpression(TargetExpressionAction::Add {
@@ -801,10 +798,7 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
             TargetExpressionAction::AddTerm {
                 expression: TargetExpressionId(3),
                 id: Some(TargetTermId(id)),
-                resource: metatorio_core::DualVar::Custom {
-                    name: format!("new-{id}"),
-                }
-                .into(),
+                resource: metatorio_core::DualVar::custom(format!("new-{id}")).into(),
                 coefficient: 1.,
             },
         ))
@@ -824,7 +818,7 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
     }
     let target = edit(ScopeAction::Target(TargetAction::Add {
         id: Some(TargetId(25)),
-        resource: metatorio_core::DualVar::Electricity.into(),
+        resource: metatorio_core::DualVar::electricity().into(),
         amount: 0.0,
     }));
     assert_eq!(
@@ -839,7 +833,7 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
     assert_eq!(state.checkpoint(), before);
     let input = edit(ScopeAction::ExternalInput(ExternalInputAction::Add {
         id: Some(ExternalInputId(u64::MAX)),
-        resource: metatorio_core::DualVar::Electricity.into(),
+        resource: metatorio_core::DualVar::electricity().into(),
         penalty: 1.0,
     }));
     state.dispatch(input).unwrap();

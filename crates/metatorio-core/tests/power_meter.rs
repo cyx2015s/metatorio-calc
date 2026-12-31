@@ -75,9 +75,9 @@ fn expanded_work_per_second_and_electricity_match_the_same_game_run() {
         };
         let expanded = expand([(0, &mechanic)], &ctx);
         let flow = &expanded.variables[0].flow;
-        let watts = -flow[&DualVar::Electricity];
+        let watts = -flow[&DualVar::electricity()];
         let measured = row["watts"].as_f64().unwrap();
-        let per_second = flow[&DualVar::Item(IdWithQuality::new(material, "normal"))] / units;
+        let per_second = flow[&DualVar::item(IdWithQuality::new(material, "normal"))] / units;
         let completed = row["units"].as_f64().unwrap() * 60. / run["ticks"].as_f64().unwrap();
         assert!(
             (watts - measured).abs() < 1e-5,

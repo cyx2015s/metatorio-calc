@@ -95,10 +95,7 @@ fn legacy_passthrough_flows_keep_known_fields_and_reject_unread_constraints() {
     );
     assert_eq!(
         f.external_inputs[0].flow,
-        DualVar::ItemFuelSupply {
-            category: ["chemical"].into(),
-            has_burnt_result: false,
-        }
+        DualVar::item_fuel_supply(["chemical"].into(), false)
     );
     rt.save_document_file(id, &saved).unwrap();
     assert_eq!(fs::read_to_string(&source).unwrap(), raw);
@@ -164,11 +161,11 @@ fn legacy_references_cannot_discard_a_supplied_name_or_quality() {
         .unwrap();
     assert_eq!(
         factory.external_input(0),
-        (None, &DualVar::Entity("furnace".into()), 7.)
+        (None, &DualVar::entity("furnace".into()), 7.)
     );
     assert_eq!(
         factory.terms(0).next(),
-        Some((None, &DualVar::Item(IdWithQuality::new("ore", "rare")), 2.))
+        Some((None, &DualVar::item(IdWithQuality::new("ore", "rare")), 2.))
     );
     for i in 0..2 {
         assert_eq!(
@@ -287,7 +284,7 @@ fn legacy_sort_indices_and_both_expression_formats_are_accepted() {
         .next()
         .unwrap();
     assert_eq!(f.len(), 1);
-    for (index, flow, weight) in [(0, DualVar::Electricity, -2.), (1, DualVar::Heat, 1.)] {
+    for (index, flow, weight) in [(0, DualVar::electricity(), -2.), (1, DualVar::heat(), 1.)] {
         let mut terms = f.terms(index);
         assert_eq!(terms.len(), 1);
         assert_eq!(terms.next(), Some((None, &flow, weight)));
@@ -369,7 +366,7 @@ fn unresolved_legacy_quality_is_atomic_and_can_be_retried_with_the_matching_chai
     let (_, factory) = projects.nth(1).unwrap().factories().nth(1).unwrap();
     assert_eq!(
         factory.target(0).1,
-        &DualVar::Item(IdWithQuality::new("gear", "legendary"))
+        &DualVar::item(IdWithQuality::new("gear", "legendary"))
     );
 }
 

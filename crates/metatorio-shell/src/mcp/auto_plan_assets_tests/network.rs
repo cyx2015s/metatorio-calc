@@ -315,7 +315,7 @@ async fn flow_anchors_belong_to_the_solved_factory_even_at_zero_net_flow() {
         ("die", true),
         ("spare", false),
     ] {
-        let flow = DualVar::Item(IdWithQuality::from(name));
+        let flow = DualVar::item(IdWithQuality::from(name));
         let anchor = FactoryClusterAnchor::Flow(flow.clone());
         install(&mcp, move |input| {
             // The plate has 180/s on both sides. The die cancels before settlement.
@@ -358,7 +358,7 @@ async fn provider_cannot_publish_invalid_members_or_race_a_reinstallation() {
                 }
                 3 => r.inter_zone_transport = f64::INFINITY,
                 4 => r.zones[0].anchor = Some(FactoryClusterAnchor::Mechanic(MechanicId(9))),
-                _ => r.zones[0].anchor = Some(FactoryClusterAnchor::Flow(DualVar::Unknown)),
+                _ => r.zones[0].anchor = Some(FactoryClusterAnchor::Flow(DualVar::default())),
             }
             Ok(r)
         });

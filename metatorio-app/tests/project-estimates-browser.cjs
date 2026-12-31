@@ -36,7 +36,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5221) }, async (browser, 
         }
         return reply;
       }
-      if (command === 'accessibility') return ['normal', 'rare', 'legendary'].map(Quality => ({Quality}));
+      if (command === 'accessibility') return { quality: ['normal', 'rare', 'legendary'] };
       const edit = window.__projectSetting(args.message)?.['set-value'];
       if (command === 'dispatch' && edit) {
         const log = edit.field === 'quality_limit' ? probe.quality

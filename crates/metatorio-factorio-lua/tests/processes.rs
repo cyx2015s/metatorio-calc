@@ -98,8 +98,8 @@ fn lua_ports_keep_the_same_resource_contract_as_native_consumers() {
         unreachable!()
     };
     let mode = key.get(&store).unwrap();
-    let permit = DualVar::Resource(ResourceId::new("甲/乙", 2, "验收@1").unwrap());
-    let token = DualVar::Resource(ResourceId::new("甲", 2, "乙/验收@1").unwrap());
+    let permit = DualVar::resource(ResourceId::new("甲/乙", 2, "验收@1").unwrap());
+    let token = DualVar::resource(ResourceId::new("甲", 2, "乙/验收@1").unwrap());
     assert_eq!(mode.net()[&permit], 2.);
     assert_eq!(mode.returns(), &[(token, -1., 1.)]);
     assert_eq!(mode.items_per_second(), 0.);
@@ -115,7 +115,7 @@ fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
         .remove("fine-plate")
         .unwrap();
     let basic = load(&games, &dump).unwrap();
-    let item = |id: &str| DualVar::Item(id.into());
+    let item = |id: &str| DualVar::item(id.into());
     for (id, rate, watts) in [("fast", 3., 3e6), ("quiet", 1., 5e5)] {
         let Select(SelectionEdit::Process(key)) = selection("sorter", 3, id) else {
             unreachable!()
@@ -131,7 +131,7 @@ fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
                 .collect::<Vec<_>>(),
             [("drive", id), ("screen", "coarse")]
         );
-        assert_eq!(mode.net()[&DualVar::Electricity], -watts);
+        assert_eq!(mode.net()[&DualVar::electricity()], -watts);
         assert_eq!(mode.net()[&item("ore")], -rate);
         assert_eq!(mode.net()[&item("plate")], rate);
         assert!(!mode.net().contains_key(&item("die")));
@@ -214,10 +214,7 @@ fn technology_is_a_runtime_prerequisite_for_discovery_and_for_downstream_unlocks
         assert!(access.is_item_accessible("ore"));
         assert_eq!(access.is_item_accessible("plate"), unlocked);
         assert_eq!(
-            access
-                .accessible()
-                .iter()
-                .any(|node| node.category_name() == ("entity", "press")),
+            access.is_prototype_accessible(metatorio_data::store::PrototypeGroup::Entity, "press"),
             unlocked
         );
         let rows =
@@ -267,15 +264,12 @@ fn registration_snapshots_code_but_every_import_gets_a_fresh_bounded_view() {
         assert_eq!(mode.machine().quality, "rare");
         for (range, expected) in [([15., 79.25], -1.), ([500., 500.], 1.)] {
             assert_eq!(
-                mode.net()[&DualVar::Fluid {
-                    name: "steam".into(),
-                    temperature: Temperature::range(range).unwrap()
-                }],
+                mode.net()[&DualVar::fluid("steam".into(), Temperature::range(range).unwrap())],
                 expected
             );
         }
         assert_eq!(
-            mode.net()[&DualVar::Item(IdWithQuality::new("plate", "rare"))],
+            mode.net()[&DualVar::item(IdWithQuality::new("plate", "rare"))],
             1.6
         );
     }
@@ -341,8 +335,8 @@ fn malformed_or_unsupported_declarations_reject_the_entire_catalog() {
             unreachable!()
         };
         let mode = key.get(&valid).unwrap();
-        assert_eq!(mode.net()[&DualVar::Electricity], -10.);
-        assert_eq!(mode.net()[&DualVar::Item("plate".into())], 1.);
+        assert_eq!(mode.net()[&DualVar::electricity()], -10.);
+        assert_eq!(mode.net()[&DualVar::item("plate".into())], 1.);
     }
     for change in [
         "bad.id='ok'",

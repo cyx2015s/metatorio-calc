@@ -66,7 +66,7 @@ pub(super) fn candidate_limits(
             return;
         }
         let mut report = |issue: String| {
-            if !access.is_accessible(&Accessible::Entity(r.name.clone())) {
+            if !access.is_accessible(&Accessible::entity(r.name.clone())) {
                 return;
             }
             if environments.is_empty() {
@@ -85,7 +85,7 @@ pub(super) fn candidate_limits(
                     );
                 } else {
                     for p in store.group(PrototypeGroup::Planet) {
-                        if access.is_accessible(&Accessible::Planet(p.name.clone())) {
+                        if access.is_accessible(&Accessible::planet(p.name.clone())) {
                             add(Some(p.identity().name.as_str()), None);
                         }
                     }

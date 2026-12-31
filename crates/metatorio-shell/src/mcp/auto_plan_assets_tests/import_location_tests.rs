@@ -222,7 +222,7 @@ async fn run_case(
         );
         assert_eq!(
             factory.target(0).1,
-            &DualVar::Item(IdWithQuality::new(&item.item, config.target))
+            &DualVar::item(IdWithQuality::new(&item.item, config.target))
         );
         let plans = project.setting::<fields::EnumerateBeacons>().unwrap();
         let requested = args["beacons"].as_array().unwrap();
@@ -563,7 +563,7 @@ async fn fulgora_strict_quality_comparison() {
             factory.target_expressions.clear();
             factory.targets = vec![FlowTarget {
                 id: TargetId(10000),
-                flow: DualVar::Item(IdWithQuality::new("electromagnetic-science-pack", quality)),
+                flow: DualVar::item(IdWithQuality::new("electromagnetic-science-pack", quality)),
                 amount: 240.0,
             }];
         }

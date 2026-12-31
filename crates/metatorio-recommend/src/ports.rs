@@ -155,28 +155,23 @@ impl<'a> Ports<'a> {
             return;
         }
         let produces = amount > 0.;
-        let path = match (key, wanted) {
-            (DualVar::Electricity, DualVar::Electricity) if !produces => return,
-            _ if key == wanted => Some(Route::Direct),
-            (
-                DualVar::Fluid {
-                    name,
-                    temperature: port,
-                },
-                DualVar::Fluid {
-                    name: id,
-                    temperature: demand,
-                },
-            ) if name == id => {
-                if produces {
-                    route(*port, *demand)
-                } else {
-                    route(*demand, *port)
-                }
+        if key == wanted {
+            if produces || !key.is::<port::Electricity>() {
+                self.record(produces, Some(Route::Direct), point);
             }
-            _ => return,
+            return;
+        }
+        let (from, to) = if produces {
+            (key, wanted)
+        } else {
+            (wanted, key)
         };
-        self.record(produces, path, point);
+        let (Some(from), Some(to)) = (from.get::<port::Fluid>(), to.get::<port::Fluid>()) else {
+            return;
+        };
+        if from.name == to.name {
+            self.record(produces, route(from.temperature, to.temperature), point);
+        }
     }
 
     fn emit(
@@ -205,9 +200,10 @@ impl<'a> Ports<'a> {
 // internal return. Use the same directional temperature matching as native
 // devices. A balanced catalyst is neither a source nor a disposal route.
 pub(super) fn fixed(store: &PrototypeStore, wanted: &DualVar, emit: &mut dyn Suggestions) {
+    let fluid = wanted.is::<port::Fluid>();
     for (key, mode) in metatorio_core::Processes::modes(store) {
         let mut ports = Ports::default();
-        if matches!(wanted, DualVar::Fluid { .. }) {
+        if fluid {
             for (flow, &rate) in mode.net() {
                 ports.flow(flow, rate, wanted, Point::default());
             }
@@ -246,11 +242,9 @@ pub(super) fn fixed(store: &PrototypeStore, wanted: &DualVar, emit: &mut dyn Sug
 pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar, emit: &mut dyn FnMut(Suggestion)) {
     let game = catalog_game(store);
     let ctx = Context::new(store, &game);
-    let fluid = match wanted {
-        DualVar::Fluid { name, temperature } => Some((name.as_str(), *temperature)),
-        DualVar::Electricity => None,
-        _ => unreachable!(),
-    };
+    let fluid = wanted
+        .get::<port::Fluid>()
+        .map(|f| (f.name.as_str(), f.temperature));
     for entity in store.group(PrototypeGroup::Entity) {
         let id = entity.name.as_str();
         let mut ports = Ports::default();

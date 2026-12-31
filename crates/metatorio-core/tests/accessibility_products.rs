@@ -37,29 +37,29 @@ fn burnt_and_tile_products_propagate_into_the_recorded_set_and_technology_depend
     let graph = build_graph(&store);
     let result = graph.compute(&AccessibilityOptions::default());
     for node in [
-        Accessible::Item("fuel".into()),
-        Accessible::Item("ash".into()),
-        Accessible::Item("slag".into()),
-        Accessible::Fluid("water".into()),
-        Accessible::Item("pack".into()),
-        Accessible::Tech("advanced".into()),
+        Accessible::item("fuel".into()),
+        Accessible::item("ash".into()),
+        Accessible::item("slag".into()),
+        Accessible::fluid("water".into()),
+        Accessible::item("pack".into()),
+        Accessible::technology("advanced".into()),
     ] {
-        assert!(result.accessible().contains(&node), "{node:?}");
+        assert!(result.is_accessible(&node), "{node:?}");
     }
     for node in [
-        Accessible::Item("water".into()),
-        Accessible::Item("locked-ash".into()),
-        Accessible::Item("ghost".into()),
-        Accessible::Item("cycle-a".into()),
-        Accessible::Fluid("acid".into()),
+        Accessible::item("water".into()),
+        Accessible::item("locked-ash".into()),
+        Accessible::item("ghost".into()),
+        Accessible::item("cycle-a".into()),
+        Accessible::fluid("acid".into()),
     ] {
         assert!(!result.is_accessible(&node), "{node:?}");
     }
     let milestones = [
-        Accessible::Tech("advanced".into()),
-        Accessible::Item("ash".into()),
-        Accessible::Fluid("water".into()),
-        Accessible::Item("fuel".into()),
+        Accessible::technology("advanced".into()),
+        Accessible::item("ash".into()),
+        Accessible::fluid("water".into()),
+        Accessible::item("fuel".into()),
     ];
     let ordered = graph.milestone_order(&milestones);
     let position = |node: &Accessible| {
@@ -82,32 +82,32 @@ fn forced_overrides_and_alternative_burnt_sources_work_with_the_cached_graph() {
     let mut options = AccessibilityOptions::default();
     options
         .forced_inaccessible
-        .insert(Accessible::Item("fuel".into()));
+        .insert(Accessible::item("fuel".into()));
     options
         .forced_accessible
-        .insert(Accessible::Item("invalid-fuel".into()));
+        .insert(Accessible::item("invalid-fuel".into()));
     let blocked = graph.compute(&options);
     for item in ["fuel", "ash", "slag", "pack"] {
         assert!(!blocked.is_item_accessible(item));
     }
-    assert!(!blocked.is_accessible(&Accessible::Tech("advanced".into())));
+    assert!(!blocked.is_accessible(&Accessible::technology("advanced".into())));
     assert!(!blocked.is_item_accessible("ghost"));
     options
         .forced_accessible
-        .insert(Accessible::Item("backup-fuel".into()));
+        .insert(Accessible::item("backup-fuel".into()));
     options
         .forced_accessible
-        .insert(Accessible::Planet("remote".into()));
+        .insert(Accessible::planet("remote".into()));
     let forced = graph.compute(&options);
     assert!(forced.is_item_accessible("slag"));
-    assert!(forced.is_accessible(&Accessible::Tech("advanced".into())));
-    assert!(forced.is_accessible(&Accessible::Fluid("acid".into())));
+    assert!(forced.is_accessible(&Accessible::technology("advanced".into())));
+    assert!(forced.is_accessible(&Accessible::fluid("acid".into())));
     options
         .forced_inaccessible
-        .insert(Accessible::Fluid("water".into()));
+        .insert(Accessible::fluid("water".into()));
     let no_water = graph.compute(&options);
     assert!(!no_water.is_item_accessible("pack"));
-    assert!(!no_water.is_accessible(&Accessible::Tech("advanced".into())));
+    assert!(!no_water.is_accessible(&Accessible::technology("advanced".into())));
 }
 
 #[test]
@@ -125,8 +125,14 @@ fn an_unresolved_fluid_is_a_named_node_but_has_no_physical_pump() {
             },
         );
         assert!(result.is_item_accessible("untyped-ash"));
+        // A declared tile reference is listed even before the pump is accessible.
+        let (water, ..) = result
+            .declared_prototypes()
+            .find(|(_, group, name)| *group == PrototypeGroup::Fluid && *name == "untyped-water")
+            .unwrap();
+        assert_eq!(result.contains_entity(water), all_accessible);
         assert_eq!(
-            result.is_accessible(&Accessible::Fluid("untyped-water".into())),
+            result.is_accessible(&Accessible::fluid("untyped-water".into())),
             all_accessible,
         );
     }
@@ -141,13 +147,13 @@ fn tile_outputs_follow_recursive_terrain_reachability_on_ground_and_platforms() 
     let store = PrototypeStore::load(&dump).unwrap();
     assert!(
         compute_accessibility(&store, &AccessibilityOptions::default())
-            .is_accessible(&Accessible::Fluid("acid".into()))
+            .is_accessible(&Accessible::fluid("acid".into()))
     );
     dump["tile"]["deck"]["allows_being_covered"] = json!(false);
     let blocked = PrototypeStore::load(&dump).unwrap();
     assert!(
         !compute_accessibility(&blocked, &AccessibilityOptions::default())
-            .is_accessible(&Accessible::Fluid("acid".into()))
+            .is_accessible(&Accessible::fluid("acid".into()))
     );
     // 独立轨道地点：平台初始地格也能成为抽取来源，仍需地点解锁。
     dump["planet"] = json!({});
@@ -156,14 +162,14 @@ fn tile_outputs_follow_recursive_terrain_reachability_on_ground_and_platforms() 
     let space = PrototypeStore::load(&dump).unwrap();
     assert!(
         !compute_accessibility(&space, &AccessibilityOptions::default())
-            .is_accessible(&Accessible::Fluid("acid".into()))
+            .is_accessible(&Accessible::fluid("acid".into()))
     );
     let mut options = AccessibilityOptions::default();
     options
         .forced_accessible
-        .insert(Accessible::Space("orbit".into()));
+        .insert(Accessible::space("orbit".into()));
     assert!(
-        compute_accessibility(&space, &options).is_accessible(&Accessible::Fluid("acid".into()))
+        compute_accessibility(&space, &options).is_accessible(&Accessible::fluid("acid".into()))
     );
 }
 
@@ -185,8 +191,13 @@ fn recipe_grants_do_not_supply_any_of_their_item_or_fluid_reagents() {
         "technology":{"brine":{"unit":{"count":1,"time":1,"ingredients":[["salt",1]]}}}
     })).unwrap();
     let graph = build_graph(&store);
-    let water = Accessible::Fluid("water".into());
-    let ore = Accessible::Item("ore".into());
+    let other = PrototypeStore::load(&json!({"recipe":{"wash":{"enabled":true}}})).unwrap();
+    let available = |access: &metatorio_core::Accessibility, catalog: &PrototypeStore| {
+        let row = catalog.get(PrototypeGroup::Recipe, "wash").unwrap();
+        metatorio_core::accessibility::recipe_available(access, row, row.component().unwrap())
+    };
+    let water = Accessible::fluid("water".into());
+    let ore = Accessible::item("ore".into());
     for mask in 0..4 {
         let mut options = AccessibilityOptions::default();
         if mask & 1 != 0 {
@@ -196,20 +207,21 @@ fn recipe_grants_do_not_supply_any_of_their_item_or_fluid_reagents() {
             options.forced_accessible.insert(water.clone());
         }
         let a = graph.compute(&options);
-        assert!(a.is_accessible(&Accessible::Recipe("wash".into())));
+        assert!(available(&a, &store));
+        assert!(!available(&a, &other));
         assert!(a.is_item_accessible("water"));
         assert_eq!(a.is_accessible(&water), mask & 2 != 0);
         assert_eq!(a.is_item_accessible("salt"), mask == 3);
         assert_eq!(
-            a.is_accessible(&Accessible::Fluid("slurry".into())),
+            a.is_accessible(&Accessible::fluid("slurry".into())),
             mask == 3
         );
         assert_eq!(
-            a.is_accessible(&Accessible::Tech("brine".into())),
+            a.is_accessible(&Accessible::technology("brine".into())),
             mask == 3
         );
         assert!(!a.is_item_accessible("slurry"));
-        assert!(!a.is_accessible(&Accessible::Fluid("salt".into())));
+        assert!(!a.is_accessible(&Accessible::fluid("salt".into())));
     }
 }
 
@@ -224,7 +236,17 @@ fn a_deposit_its_products_and_the_required_fluid_keep_their_own_namespaces() {
             }},
             "patch":{"autoplace":{"control":"field"},"minable":{"mining_time":1,"result":"ore"}}
         },
-        "asteroid-chunk":{"chunk":{"minable":{"mining_time":1,"results":[
+        "space-location":{"edge":{}},
+        "space-connection":{"route":{"from":"nauvis","to":"edge","asteroid_spawn_definitions":[
+            {"type":"asteroid-chunk","asteroid":"patch","spawn_points":[
+                {"distance":0,"probability":0,"speed":1},{"distance":1,"probability":1,"speed":1}
+            ]},
+            {"type":"asteroid-chunk","asteroid":"trace","spawn_points":[
+                {"distance":0,"probability":0,"speed":1},{"distance":1,"probability":0,"speed":1}
+            ]}
+        ]}},
+        "asteroid-chunk":{"trace":{"minable":{"mining_time":1,"result":"dust"}},
+                          "patch":{"minable":{"mining_time":1,"results":[
             {"type":"item","name":"rock","amount":2},
             {"type":"item","name":"dust","amount":3,"probability":0}
         ]}}},
@@ -235,34 +257,42 @@ fn a_deposit_its_products_and_the_required_fluid_keep_their_own_namespaces() {
     .unwrap();
     let graph = build_graph(&store);
     let mut options = AccessibilityOptions::default();
-    options.forced_accessible.extend([
-        Accessible::Item("acid".into()),
-        Accessible::Entity("chunk".into()),
-    ]);
+    options
+        .forced_accessible
+        .insert(Accessible::item("acid".into()));
+    // A deposit on the home planet cannot supply a namesake chunk in space.
+    let ground = graph.compute(&options);
+    assert!(ground.is_item_accessible("ore"));
+    assert!(!ground.is_item_accessible("rock"));
+    options
+        .forced_accessible
+        .insert(Accessible::space("edge".into()));
     let dry = graph.compute(&options);
     for deposit in ["spring", "patch"] {
-        assert!(dry.is_accessible(&Accessible::Entity(deposit.into())));
+        assert!(dry.is_accessible(&Accessible::entity(deposit.into())));
         assert!(!dry.is_item_accessible(deposit));
     }
     assert!(!dry.is_item_accessible("dust"));
     for solid in ["ore", "rock"] {
         assert!(dry.is_item_accessible(solid));
-        assert!(!dry.is_accessible(&Accessible::Fluid(solid.into())));
+        assert!(!dry.is_accessible(&Accessible::fluid(solid.into())));
     }
-    assert!(!dry.is_accessible(&Accessible::Entity("ore".into())));
-    let oil = Accessible::Fluid("oil".into());
+    assert!(!dry.is_accessible(&Accessible::entity("ore".into())));
+    let oil = Accessible::fluid("oil".into());
     assert!(!dry.is_accessible(&oil));
     options
         .forced_accessible
-        .insert(Accessible::Fluid("acid".into()));
+        .insert(Accessible::fluid("acid".into()));
     let wet = graph.compute(&options);
     assert!(wet.is_accessible(&oil));
     assert!(!wet.is_item_accessible("oil"));
-    assert!(!wet.is_accessible(&Accessible::Entity("oil".into())));
+    assert!(!wet.is_accessible(&Accessible::entity("oil".into())));
     options
         .forced_inaccessible
-        .insert(Accessible::Entity("patch".into()));
-    assert!(!graph.compute(&options).is_item_accessible("ore"));
+        .insert(Accessible::entity("patch".into()));
+    let space = graph.compute(&options);
+    assert!(!space.is_item_accessible("ore"));
+    assert!(space.is_item_accessible("rock"));
 }
 
 #[test]
@@ -283,7 +313,7 @@ fn real_assets_expose_burnt_fuel_products_and_nauvis_water() {
             {
                 options
                     .forced_accessible
-                    .insert(Accessible::Item(record.name.clone()));
+                    .insert(Accessible::item(record.name.clone()));
                 products.push(item.burnt_result.clone());
             }
         }
@@ -292,6 +322,6 @@ fn real_assets_expose_burnt_fuel_products_and_nauvis_water() {
         for product in products {
             assert!(result.is_item_accessible(&product), "{product}");
         }
-        assert!(result.is_accessible(&Accessible::Fluid("water".into())));
+        assert!(result.is_accessible(&Accessible::fluid("water".into())));
     }
 }

@@ -580,12 +580,12 @@ fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
             verify(&s, &before, "full"); // obsolete publication of this checkpoint
         }
     }
-    let ore = DualVar::Item(IdWithQuality::new("ore", "normal"));
-    exercise(FactoryId(2).into(), ore.clone(), DualVar::Electricity);
+    let ore = DualVar::item(IdWithQuality::new("ore", "normal"));
+    exercise(FactoryId(2).into(), ore.clone(), DualVar::electricity());
     exercise(
         UniverseId(3).into(),
         LocatedDualVar::new(Location::Planet("nauvis".into()), ore),
-        LocatedDualVar::new(Location::Space, DualVar::Electricity),
+        LocatedDualVar::new(Location::Space, DualVar::electricity()),
     );
 }
 
@@ -595,7 +595,7 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
     let here = |action| AppMessage::edit(ProjectId(1), FactoryId(2), action);
     let mut s = scalar_state();
     let aba = s.read_snapshot();
-    for flow in [DualVar::Heat, DualVar::Electricity] {
+    for flow in [DualVar::heat(), DualVar::electricity()] {
         s.dispatch(here(ScopeAction::Target(TargetAction::SetFlow {
             target: TargetId(8),
             resource: flow.into(),
@@ -627,7 +627,7 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
             target: repaired,
             amount: 9.0,
         },
-        TargetAction::add(DualVar::Heat, 2.0),
+        TargetAction::add(DualVar::heat(), 2.0),
     ] {
         assert!(
             s.dispatch(here(ScopeAction::Target(action)))
@@ -646,7 +646,7 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
     verify(&s, &end, "table");
     let branch = s.read_snapshot();
     s.dispatch(here(ScopeAction::Target(TargetAction::add(
-        DualVar::Heat,
+        DualVar::heat(),
         5.0,
     ))))
     .unwrap();
@@ -667,7 +667,7 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
         ProjectId(1),
         UniverseId(3),
         ScopeAction::Target(TargetAction::add(
-            LocatedDualVar::new(Location::Space, DualVar::Heat),
+            LocatedDualVar::new(Location::Space, DualVar::heat()),
             2.0,
         )),
     ))
@@ -698,7 +698,7 @@ fn raising_the_shared_quality_ceiling_cannot_be_reported_as_a_table_only_edit() 
             ProjectId(1),
             FactoryId(2),
             ScopeAction::Target(TargetAction::add(
-                DualVar::Item(IdWithQuality::new("ore", "rare")),
+                DualVar::item(IdWithQuality::new("ore", "rare")),
                 1.0,
             )),
         ))

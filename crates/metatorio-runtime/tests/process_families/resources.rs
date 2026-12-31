@@ -52,7 +52,7 @@ fn equipment(required: Option<&'static str>) -> (Games, Value) {
                             machine: "cabinet".into(),
                             required_tile: None,
                             watts: 0.,
-                            ports: vec![(DualVar::Resource(key), 2.)],
+                            ports: vec![(DualVar::resource(key), 2.)],
                         },
                     },
                 })
@@ -85,7 +85,7 @@ fn quote(flow: DualVar, site: Option<Location>, penalty: f64) -> AppMessage {
 fn a_saved_order_can_buy_a_declared_contract_but_cannot_rebind_it_by_name() {
     // The consumer alone declares the balance. No cabinet and no production
     // row can mask a stale purchase by causing a missing-machine error.
-    let key = DualVar::Resource(permit());
+    let key = DualVar::resource(permit());
     let mut doc = document();
     doc["projects"][0]["factories"][0]["targets"][0]["flow"] = json!(key);
     doc["projects"][0]["universes"][0]["targets"][0]["flow"]["flow"] = json!(key);
@@ -123,7 +123,7 @@ fn check(rt: &Runtime, solved: &ScopedSolution, bought: f64, expected: f64) {
         site: Option<&Location>,
         bought: f64,
     ) {
-        let wanted = DualVar::Resource(permit());
+        let wanted = DualVar::resource(permit());
         let (mut cabinets, mut issued, mut used) = (0., 0., 0.);
         for row in rows {
             for (key, rate) in row.ports.iter().filter(|(k, _)| k.flow() == &wanted) {
@@ -173,10 +173,10 @@ fn check(rt: &Runtime, solved: &ScopedSolution, bought: f64, expected: f64) {
     );
     let mut imported = purchases
         .iter()
-        .filter(|p| matches!(p.resource.flow, DualVar::Resource(_)));
+        .filter(|p| p.resource.flow.resource_id().is_some());
     if bought > 0. {
         let receipt = imported.next().unwrap();
-        assert_eq!(receipt.resource.flow, DualVar::Resource(permit()));
+        assert_eq!(receipt.resource.flow, DualVar::resource(permit()));
         assert_eq!(receipt.resource.location, site);
         close(receipt.amount, bought);
         close(receipt.cost, bought * 0.25);
@@ -196,7 +196,7 @@ fn local_quota(rt: &mut Runtime, scope: AnalysisScope, location: Option<Location
             terms: vec![LinearTerm {
                 location,
                 factor: 1.,
-                measure: Measure::NetOutput(DualVar::Resource(permit())),
+                measure: Measure::NetOutput(DualVar::resource(permit())),
             }],
         })),
         min: Some(4.),
@@ -227,16 +227,14 @@ fn independent_devices_share_only_the_selected_local_contract() {
             let before = rt.input_version();
             let unknown = ResourceId::new("分拣/质检", 3, "验收@1").unwrap();
             assert!(
-                rt.dispatch(quote(DualVar::Resource(unknown), site.clone(), 0.))
+                rt.dispatch(quote(DualVar::resource(unknown), site.clone(), 0.))
                     .is_err()
             );
             assert_eq!(rt.input_version(), before);
             // None of these free offers can replace a cabinet.
-            let custom = DualVar::Custom {
-                name: permit().id().into(),
-            };
+            let custom = DualVar::custom(permit().id().into());
             for key in alternatives()
-                .map(DualVar::Resource)
+                .map(DualVar::resource)
                 .into_iter()
                 .chain([custom])
             {
@@ -244,7 +242,7 @@ fn independent_devices_share_only_the_selected_local_contract() {
             }
         }
         rt.dispatch(quote(
-            DualVar::Resource(permit()),
+            DualVar::resource(permit()),
             Some(Location::Space),
             0.,
         ))
@@ -264,7 +262,7 @@ fn independent_devices_share_only_the_selected_local_contract() {
         let mut rt = reopen(saved, games.clone(), data.clone());
         for (scope, site) in SCOPES.into_iter().zip([None, here]) {
             check(&rt, &rt.solve(P, scope).unwrap(), 0., 13.);
-            rt.dispatch(quote(DualVar::Resource(permit()), site.clone(), 0.25))
+            rt.dispatch(quote(DualVar::resource(permit()), site.clone(), 0.25))
                 .unwrap();
             check(&rt, &rt.solve(P, scope).unwrap(), 6., 11.5);
             // A cheap import meets the order but cannot count as local output.
@@ -302,13 +300,13 @@ fn inspection_needs_its_first_permit_before_it_can_unlock_the_issuer() {
     assert!(
         alternatives()
             .into_iter()
-            .all(|id| before.is_flow_accessible(&DualVar::Resource(id)))
+            .all(|id| before.is_flow_accessible(&DualVar::resource(id)))
     );
-    let tech = Accessible::Tech("inspect".into());
+    let tech = Accessible::technology("inspect".into());
     assert!(!before.is_accessible(&tech));
     assert!(!before.is_item_accessible("plate"));
 
-    let node = Accessible::Resource(Box::new(permit()));
+    let node = Accessible::resource(permit());
     rt.dispatch(AppMessage::Settings {
         project: P,
         target: None,

@@ -130,10 +130,7 @@ fn inside_heaters_can_serve_an_interval_at_its_economical_endpoint() {
     let mut d = fixture();
     d["boiler"]["unit"]["mode"] = json!("heat-fluid-inside");
     d["boiler"]["unit"]["output_fluid_box"] = json!({});
-    let interval = |lo, hi| DualVar::Fluid {
-        name: "water".into(),
-        temperature: [lo, hi].map(Into::into),
-    };
+    let interval = |lo, hi| DualVar::fluid("water".into(), [lo, hi].map(Into::into));
     check_column(
         &d,
         energy_project(fluid("water", 15), &[(interval(115, 160), 1.)]),
@@ -269,8 +266,8 @@ fn real_py_hot_water_and_custom_salt_grade_reach_the_same_cost_after_writeback()
             // Py gives this burner a spent-item slot. Use the unmodified
             // fuel and require the actual ash byproduct in the same plan.
             d["item"] = json!({"coal":raw["item"]["coal"],"ash":raw["item"]["ash"]});
-            let fuel = DualVar::Item("coal".into());
-            let ash = DualVar::Item("ash".into());
+            let fuel = DualVar::item("coal".into());
+            let ash = DualVar::item("ash".into());
             let here = Location::planet("nauvis");
             let converter = LocalActivity::item_fuel(metatorio_core::ItemFuelMechanic {
                 item: "coal".into(),

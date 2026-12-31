@@ -175,10 +175,10 @@ pub fn check_burner_item(
 }
 
 fn burner_demand(source: &BurnerEnergySource) -> DualVar {
-    DualVar::ItemFuel {
-        category: source.fuel_categories.as_slice().into(),
-        has_burnt_result: source.burnt_inventory_size.is_some_and(|size| size > 0),
-    }
+    DualVar::item_fuel(
+        source.fuel_categories.as_slice().into(),
+        source.burnt_inventory_size.is_some_and(|size| size > 0),
+    )
 }
 
 /// One pump at the maximum sustained rate of its electrical connection.
@@ -256,7 +256,7 @@ fn add_electric_load(
     watts: f64,
     fraction: f64,
 ) {
-    flow.add(DualVar::Electricity, -watts);
+    flow.add(DualVar::electricity(), -watts);
     add_emissions(flow, &source.emissions_per_minute, effects, fraction);
 }
 
@@ -307,7 +307,7 @@ pub(crate) fn burner_generator_flow<A: FlowSink + Default>(
         return None;
     }
     let mut flow = A::default();
-    flow.add(DualVar::Electricity, watts);
+    flow.add(DualVar::electricity(), watts);
     flow.add(burner_demand(source), -demand);
     add_emissions(
         &mut flow,
@@ -327,7 +327,7 @@ fn add_emissions(
     let multiplier = (1.0 + effects.pollution) * (1.0 + effects.consumption);
     for (name, amount) in emissions_per_minute {
         flow.add(
-            DualVar::Pollution { name: name.clone() },
+            DualVar::pollution(name.clone()),
             amount * multiplier * scale / 60.0,
         );
     }
@@ -460,7 +460,7 @@ pub(crate) fn add_energy(
         fulfillment,
     )?;
     let drain = electric_drain_watts(energy_source, energy_usage, is_assembling_machine);
-    flow.add(DualVar::Electricity, -drain);
+    flow.add(DualVar::electricity(), -drain);
     Some(())
 }
 
@@ -511,7 +511,7 @@ pub(crate) fn add_operating_flow(
                     let item = burner_item(ctx.prototype, source, item_spec.name).ok()?;
                     let burn_rate = usage / item.fuel_value().amount;
                     flow.fuel(
-                        DualVar::Item(crate::id::IdWithQuality::new(
+                        DualVar::item(crate::id::IdWithQuality::new(
                             item_spec.name,
                             item_spec.quality,
                         )),
@@ -519,7 +519,7 @@ pub(crate) fn add_operating_flow(
                     );
                     if !item.burnt_result.is_empty() {
                         flow.fuel(
-                            DualVar::Item(crate::id::IdWithQuality::new(
+                            DualVar::item(crate::id::IdWithQuality::new(
                                 item.burnt_result.clone(),
                                 item_spec.quality,
                             )),
@@ -561,13 +561,7 @@ pub(crate) fn add_operating_flow(
                     // requested = usage / (capacity * temperature_difference).
                     // A separate FluidHeat demand would require a *second* batch
                     // of fluid. Only the unspecified-fuel branch needs that row.
-                    flow.fuel(
-                        DualVar::Fluid {
-                            name: spec.fuel.to_string(),
-                            temperature,
-                        },
-                        -used,
-                    );
+                    flow.fuel(DualVar::fluid(spec.fuel.to_string(), temperature), -used);
                     if let Some(spent) = source.effective_spent_fluid(fluid) {
                         flow.fuel(spent_fluid_key(ctx, spent)?, used * spent.amount);
                     }
@@ -585,10 +579,10 @@ pub(crate) fn add_operating_flow(
                     let filter = source.fluid_box.filter().unwrap_or_default().to_owned();
                     if burns_fluid {
                         // 燃烧流体：消耗"流体燃料"抽象能量（热值流体被燃烧）。
-                        flow.add(DualVar::FluidFuel { filter }, -usage);
+                        flow.add(DualVar::fluid_fuel(filter), -usage);
                     } else {
                         // 利用流体热源：消耗"流体热量"抽象能量。
-                        flow.add(DualVar::FluidHeat { filter }, -usage);
+                        flow.add(DualVar::fluid_heat(filter), -usage);
                     }
                     add_emissions(flow, &source.emissions_per_minute, effects, 1.0);
                 }
@@ -603,8 +597,5 @@ pub(crate) fn spent_fluid_key(
     spent: &metatorio_data::SpentFluidSpecification,
 ) -> Option<DualVar> {
     let temperature = Temperature::new(ctx.prototype.spent_fluid_temperature(spent))?;
-    Some(DualVar::Fluid {
-        name: spent.name.clone(),
-        temperature: temperature.point(),
-    })
+    Some(DualVar::fluid(spent.name.clone(), temperature.point()))
 }

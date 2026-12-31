@@ -80,8 +80,7 @@ impl<'s> Pending<'s> {
                     }
                     // A single signed price at a site cannot in general
                     // represent separate capture and emission limits.
-                    Measure::NetInput(k @ DualVar::Pollution { .. })
-                    | Measure::NetOutput(k @ DualVar::Pollution { .. }) => {
+                    Measure::NetInput(k) | Measure::NetOutput(k) if k.is::<port::Pollution>() => {
                         directional.insert(k.clone());
                     }
                     _ => {}
@@ -129,7 +128,7 @@ impl<'s> Pending<'s> {
             for (key, &rate) in seed.mode.net() {
                 support.include(key, rate);
             }
-            support.include(&DualVar::Heat, -heating);
+            support.include(&DualVar::heat(), -heating);
             groups.push(PricingGroup {
                 template,
                 added: vec![false; points.len()],
@@ -187,7 +186,7 @@ impl<'s> Modes<'s> {
     fn net(&self, point: &OperatingPoint<'s>) -> impl Iterator<Item = (&'s DualVar, f64)> {
         // Process ports cannot declare ambient heat. The device load is
         // appended last, just as in physical expansion.
-        let heat = (self.heating > 0.).then_some((&DualVar::Heat, -self.heating));
+        let heat = (self.heating > 0.).then_some((&*HEAT, -self.heating));
         point.mode.net().iter().map(|(k, &v)| (k, v)).chain(heat)
     }
 

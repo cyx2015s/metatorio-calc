@@ -17,10 +17,12 @@ pub(crate) fn planning_notices<'a>(
         if metatorio_tasks::check_cancelled().is_err() {
             return notes;
         }
-        let (kind, filter) = match supply {
-            DualVar::FluidHeat { filter } => ("流体热量", filter),
-            DualVar::FluidFuel { filter } => ("流体燃料", filter),
-            _ => continue,
+        let (kind, filter) = if let Some(heat) = supply.get::<port::FluidHeat>() {
+            ("流体热量", &heat.filter)
+        } else if let Some(fuel) = supply.get::<port::FluidFuel>() {
+            ("流体燃料", &fuel.filter)
+        } else {
+            continue;
         };
         if !checked.insert((location, supply)) {
             continue;
@@ -28,7 +30,7 @@ pub(crate) fn planning_notices<'a>(
         let (planet, surface) = if let Some(here) = location {
             if here
                 .planet_name()
-                .is_some_and(|p| !access.is_accessible(&Accessible::Planet(p.into())))
+                .is_some_and(|p| !access.is_accessible(&Accessible::planet(p.into())))
             {
                 continue;
             }
@@ -42,17 +44,13 @@ pub(crate) fn planning_notices<'a>(
             (None, None)
         };
         let environment = SurfaceEnvironment::at(store, planet, surface, ignore_surface);
-        let inputs = LocalInputs {
-            abstract_balance: vec![supply],
-            ..Default::default()
-        };
         let affected: Vec<_> = store
             .group(PrototypeGroup::Entity)
             .filter_map(|r| {
                 let s = source(r)?;
-                (inputs.has_abstract_balance(s)
+                (accepts_abstract(s, supply)
                     && !lossless(store, s)
-                    && access.is_accessible(&Accessible::Entity(r.name.clone()))
+                    && access.is_accessible(&Accessible::entity(r.name.clone()))
                     && environment.site.allows(r))
                 .then_some(r.identity().name.as_str())
             })

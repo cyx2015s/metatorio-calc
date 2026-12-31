@@ -9,7 +9,7 @@ use metatorio_runtime::{SolveStatus, UniverseId};
 use serde_json::{Value, json};
 
 fn item(quality: &str) -> DualVar {
-    DualVar::Item(IdWithQuality::new("sample", quality))
+    DualVar::item(IdWithQuality::new("sample", quality))
 }
 
 fn sample_store(energy_source: Value, effect: Value, ingredients: Value) -> PrototypeStore {
@@ -149,7 +149,7 @@ fn a_nonuniform_quality_chain_keeps_the_only_reachable_rare_route() {
     check_model(
         PrototypeStore::load(&data).unwrap(),
         item("rare"),
-        Some((DualVar::Item("raw".into()), 1.)),
+        Some((DualVar::item("raw".into()), 1.)),
         2.,
     );
 }
@@ -174,7 +174,7 @@ fn a_drill_can_reach_the_target_only_by_combining_a_roll_and_an_offset() {
     check_model(
         PrototypeStore::load(&data).unwrap(),
         item("rare"),
-        Some((DualVar::Entity("vein".into()), 1.)),
+        Some((DualVar::entity("vein".into()), 1.)),
         2.,
     );
 }
@@ -193,10 +193,7 @@ fn a_productivity_cycle_returns_only_the_eligible_part_of_a_fluid_range() {
         "type":"fluid","name":"juice","amount_min":90,"amount_max":100,
         "ignored_by_productivity":10
     }]);
-    let target = DualVar::Fluid {
-        name: "juice".into(),
-        temperature: [25.into(); 2],
-    };
+    let target = DualVar::fluid("juice".into(), [25.into(); 2]);
     let mut doc = model_project(target, None);
     let project = &mut doc.projects[0];
     project.settings.quality_limit = Some("normal".into());
@@ -263,7 +260,7 @@ fn phase_two_must_retain_speed_savings_between_large_dual_prices() {
         json!([{"type":"item","name":"raw","amount":1}]),
     );
     data["item"]["raw"] = json!({"stack_size":50,"weight":1000});
-    let raw = DualVar::Item(IdWithQuality::new("raw", "normal"));
+    let raw = DualVar::item(IdWithQuality::new("raw", "normal"));
     let mut doc = model_project(item("normal"), Some((raw.clone(), 2f64.powi(24))));
     let project = &mut doc.projects[0];
     project.settings.quality_limit = Some("normal".into());
@@ -305,7 +302,7 @@ fn small_net_return_is_not_hidden_by_the_gross_catalyst_flow() {
     check_model(
         PrototypeStore::load(&data).unwrap(),
         item("normal"),
-        Some((DualVar::Electricity, 0.)),
+        Some((DualVar::electricity(), 0.)),
         256.,
     );
 }
@@ -335,7 +332,7 @@ fn signed_expression_and_zero_member_match_in_both_scopes() {
             project.planning.enumerate_modules = vec![IdWithQuality::new("upgrade", "normal")];
             let mut terms = vec![(item("normal"), -2. * sign), (item("rare"), sign)];
             if electricity {
-                terms.push((DualVar::Electricity, 0.));
+                terms.push((DualVar::electricity(), 0.));
             }
             let factory = project.factories_mut().next().unwrap();
             factory.targets.clear();
@@ -386,12 +383,12 @@ fn signed_expression_and_zero_member_match_in_both_scopes() {
                 let (local, universe) = crate::planner::paired(p);
                 local.external_inputs.push(ExternalInput {
                     id: ExternalInputId(12),
-                    flow: DualVar::Electricity,
+                    flow: DualVar::electricity(),
                     penalty: 0.,
                 });
                 universe.external_inputs.push(LocatedExternalInput {
                     id: ExternalInputId(13),
-                    flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::Electricity),
+                    flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::electricity()),
                     penalty: 0.,
                 });
             }
@@ -422,10 +419,8 @@ fn explicit_pollution_target_prices_electric_modules() {
         json!({"type":"electric","emissions_per_minute":{"pollution":60}}),
         json!({"pollution":1}),
         json!([]),
-        DualVar::Pollution {
-            name: "pollution".into(),
-        },
-        Some((DualVar::Electricity, 0.0)),
+        DualVar::pollution("pollution".into()),
+        Some((DualVar::electricity(), 0.0)),
         0.5,
     );
 }
@@ -438,7 +433,7 @@ fn costly_upgrades_do_not_force_filled_slots() {
         json!({"speed":1,"consumption":3}),
         json!([]),
         item("normal"),
-        Some((DualVar::Electricity, 1e-4)),
+        Some((DualVar::electricity(), 1e-4)),
         7.0,
     );
 }
@@ -856,7 +851,7 @@ fn signed_planet_targets_can_force_export_into_surplus() {
         here(item("normal")),
         -1.,
         false,
-        Some((here(DualVar::RocketWeightCapacity), 0.002)),
+        Some((here(DualVar::rocket_weight()), 0.002)),
         5.,
     );
 }
@@ -867,7 +862,7 @@ fn signed_weight_capacity_target_prices_unmentioned_cargo() {
     // An external sample at 0.5 is cheaper than dropping one back for 1.
     check_transport(
         true,
-        here(DualVar::RocketWeightCapacity),
+        here(DualVar::rocket_weight()),
         -1000.,
         false,
         Some((here(item("normal")), 0.5)),

@@ -12,6 +12,7 @@
 //! 未命中时再查目录，已知键允许重复删除，拼错名称或品质则报错。
 
 use crate::SelectionEdit;
+use metatorio_core::dual_var::role;
 use metatorio_core::{
     BeaconConfig, DualVar, Fuel, IdWithQuality, LocalActivity, Processes, ResourceId,
 };
@@ -250,24 +251,18 @@ fn check_indicators<'a>(
                     // Legacy virtual flows use open names. New indicator
                     // definitions also check their prototype-backed filters.
                     // A typo here otherwise turns a binding limit into 0 <= cap.
-                    match flow {
-                        DualVar::FluidHeat { filter } | DualVar::FluidFuel { filter }
-                            if !filter.is_empty() =>
-                        {
-                            require(store, PrototypeGroup::Fluid, "流体", filter)?;
-                        }
-                        DualVar::Pollution { name } => {
-                            require_pollutant(store, name)?;
-                        }
-                        DualVar::ItemFuel { category, .. }
-                        | DualVar::ItemFuelSupply { category, .. } => {
-                            for name in category {
-                                if !store.knows_fuel_category(name) {
-                                    return Err(missing("燃料类别", name));
-                                }
+                    if let Some(filter) = flow.fluid_filter() {
+                        require(store, PrototypeGroup::Fluid, "流体", filter)?;
+                    }
+                    if let Some(pollution) = flow.get::<role::Pollution>() {
+                        require_pollutant(store, &pollution.name)?;
+                    }
+                    if let Some(categories) = flow.fuel_categories() {
+                        for name in categories {
+                            if !store.knows_fuel_category(name) {
+                                return Err(missing("燃料类别", name));
                             }
                         }
-                        _ => {}
                     }
                 }
             }
@@ -869,15 +864,18 @@ pub fn require_flow(store: &PrototypeStore, flow: &DualVar) -> Result<(), Runtim
 /// Even a draft that cannot currently be solved must round-trip its key.
 /// Solver-only variables have no file representation. JSON maps NaN to null.
 pub(crate) fn persisted_flow(flow: &DualVar) -> Result<(), RuntimeError> {
-    match flow {
-        DualVar::Internal(_) => Err(RuntimeError::InvalidValue(
+    if flow.internal() {
+        return Err(RuntimeError::InvalidValue(
             "工程不能引用求解器的内部平衡行".into(),
-        )),
-        DualVar::HeatAt { temperature } if !temperature.0.is_finite() => {
-            Err(RuntimeError::InvalidValue("供热温度必须是有限数".into()))
-        }
-        _ => Ok(()),
+        ));
     }
+    if flow
+        .get::<role::HeatAt>()
+        .is_some_and(|heat| !heat.temperature.0.is_finite())
+    {
+        return Err(RuntimeError::InvalidValue("供热温度必须是有限数".into()));
+    }
+    Ok(())
 }
 
 /// Preserve an explicit interval as a key. It can deliberately be wider
@@ -914,64 +912,65 @@ fn check_flow(store: Option<&PrototypeStore>, flow: &DualVar) -> Result<(), Runt
     if flow.internal() {
         return persisted_flow(flow);
     }
-    // FluidHeat/FluidFuel allow an empty filter. HeatSupply also has
-    // established expression and external price semantics.
-    let result = match (flow, store) {
-        (DualVar::Unknown, _) => Err(RuntimeError::InvalidValue(
-            "流未指定：目标 / 外部输入必须给出具体的物品、流体或实体".into(),
-        )),
-        (DualVar::HeatAt { temperature }, _)
-            if !temperature.0.is_finite() || temperature.0 <= 15. =>
-        {
-            Err(RuntimeError::InvalidValue(
-                "供热温度必须高于 15 ℃；未指定温度请使用普通热量".into(),
-            ))
-        }
-        (
-            DualVar::Fluid {
-                temperature: [lo, hi],
-                ..
-            },
-            _,
-        ) if lo > hi => Err(RuntimeError::InvalidValue("流体温度下限高于上限".into())),
-        (DualVar::Item(id) | DualVar::Entity(id), _)
-            if id.id.is_empty() || id.quality.is_empty() =>
-        {
-            Err(RuntimeError::InvalidValue(
-                "物品或实体的名称和品质不能为空".into(),
-            ))
-        }
-        (
-            DualVar::VirtualScience(name)
-            | DualVar::Fluid { name, .. }
-            | DualVar::Pollution { name }
-            | DualVar::Custom { name },
-            _,
-        ) if name.is_empty() => Err(RuntimeError::InvalidValue("流名称不能为空".into())),
-        (DualVar::VirtualScience(name), Some(store)) => require_science_pack(store, name),
-        (DualVar::Resource(id), Some(store)) => match resource_issue(store, id) {
-            Some(reason) => Err(RuntimeError::InvalidValue(reason)),
-            None => Ok(()),
-        },
-        (DualVar::Item(item), Some(store)) => require_id(store, PrototypeGroup::Item, "物品", item),
-        (DualVar::Entity(entity), Some(store)) => {
-            require_id(store, PrototypeGroup::Entity, "实体", entity)
-        }
-        (DualVar::Fluid { name, temperature }, Some(store)) => {
-            require(store, PrototypeGroup::Fluid, "流体", name).and_then(|_| {
-                match fluid_issue(store, name, *temperature) {
-                    Some(reason) => Err(RuntimeError::InvalidValue(reason)),
-                    None => Ok(()),
-                }
-            })
-        }
-        _ => Ok(()),
-    };
+    let result = valid_reference(store, flow);
     result.map_err(|error| {
         let mut diagnostic = crate::Diagnostic::new("invalid-flow", error.to_string());
         diagnostic.flows.push(flow.clone());
         RuntimeError::Diagnostic(Box::new(diagnostic))
     })
+}
+
+// A name can remain unresolved while no catalog is selected. Bounds and
+// non-empty identity fields are already meaningful on the detached document.
+fn valid_reference(store: Option<&PrototypeStore>, flow: &DualVar) -> Result<(), RuntimeError> {
+    let invalid = |reason: &str| RuntimeError::InvalidValue(reason.into());
+    if flow.is::<role::Unknown>() {
+        return Err(invalid(
+            "流未指定：目标 / 外部输入必须给出具体的物品、流体或实体",
+        ));
+    }
+    if let Some(heat) = flow.get::<role::HeatAt>()
+        && (!heat.temperature.0.is_finite() || heat.temperature.0 <= 15.)
+    {
+        return Err(invalid("供热温度必须高于 15 ℃；未指定温度请使用普通热量"));
+    }
+    if let Some(id) = flow.graded()
+        && (id.id.is_empty() || id.quality.is_empty())
+    {
+        return Err(invalid("物品或实体的名称和品质不能为空"));
+    }
+    if let Some(fluid) = flow.get::<role::Fluid>()
+        && fluid.temperature[0] > fluid.temperature[1]
+    {
+        return Err(invalid("流体温度下限高于上限"));
+    }
+    if flow.get::<role::Fluid>().is_some_and(|f| f.name.is_empty())
+        || flow
+            .get::<role::VirtualScience>()
+            .is_some_and(|s| s.0.is_empty())
+        || flow
+            .get::<role::Pollution>()
+            .is_some_and(|p| p.name.is_empty())
+        || flow
+            .get::<role::Custom>()
+            .is_some_and(|c| c.name.is_empty())
+    {
+        return Err(invalid("流名称不能为空"));
+    }
+    let Some(store) = store else { return Ok(()) };
+    if let Some(id) = flow.item_id() {
+        require_id(store, PrototypeGroup::Item, "物品", id)?;
+    } else if let Some(id) = flow.entity_id() {
+        require_id(store, PrototypeGroup::Entity, "实体", id)?;
+    } else if let Some(pack) = flow.get::<role::VirtualScience>() {
+        require_science_pack(store, &pack.0)?;
+    } else if let Some(fluid) = flow.get::<role::Fluid>() {
+        require(store, PrototypeGroup::Fluid, "流体", &fluid.name)?;
+    }
+    if let Some(reason) = profile::balance_issue(store, flow) {
+        return Err(RuntimeError::InvalidValue(reason));
+    }
+    Ok(())
 }
 
 fn check_target(
@@ -1456,16 +1455,11 @@ mod tests {
     #[test]
     fn invalid_flows_preserve_complete_identity_in_diagnostics() {
         for flow in [
-            DualVar::Item(IdWithQuality::new("missing-item", "normal")),
-            DualVar::Fluid {
-                name: "missing-fluid".into(),
-                temperature: [165, 500].map(Into::into),
-            },
-            DualVar::VirtualScience("coal".into()),
-            DualVar::HeatAt {
-                temperature: metatorio_core::dual_var::HeatTemperature(15.0),
-            },
-            DualVar::Unknown,
+            DualVar::item(IdWithQuality::new("missing-item", "normal")),
+            DualVar::fluid("missing-fluid".into(), [165, 500].map(Into::into)),
+            DualVar::virtual_science("coal".into()),
+            DualVar::heat_grade(metatorio_core::dual_var::HeatTemperature(15.0)),
+            DualVar::default(),
         ] {
             let error = require_flow(&store(), &flow).unwrap_err();
             let diagnostic = crate::Diagnostic::from(error);
@@ -1702,11 +1696,8 @@ mod tests {
         let factory = |action: ScopeAction| {
             AppMessage::edit(crate::id::ProjectId(1), crate::id::FactoryId(1), action)
         };
-        let item = |id: &str| DualVar::Item(IdWithQuality::new(id, "normal"));
-        let fluid = |name: &str| DualVar::Fluid {
-            name: name.to_string(),
-            temperature: [15.into(); 2],
-        };
+        let item = |id: &str| DualVar::item(IdWithQuality::new(id, "normal"));
+        let fluid = |name: &str| DualVar::fluid(name.to_string(), [15.into(); 2]);
         let target = |flow| factory(ScopeAction::Target(TargetAction::add(flow, 1.0)));
         let input = |flow| {
             factory(ScopeAction::ExternalInput(ExternalInputAction::add(
@@ -1719,26 +1710,24 @@ mod tests {
         assert!(validate_message(&store, &input(fluid("not-a-real-fluid"))).is_err());
         // 虚拟流没有对应原型，一律放行。
         for flow in [
-            DualVar::Electricity,
-            DualVar::Heat,
+            DualVar::electricity(),
+            DualVar::heat(),
             DualVar::heat_at(5000.),
-            DualVar::Pollution {
-                name: "pollution".to_string(),
-            },
-            DualVar::ItemFuel {
-                category: ["chemical"].into(),
-                has_burnt_result: false,
-            },
+            DualVar::pollution("pollution".to_string()),
+            DualVar::item_fuel(["chemical"].into(), false),
         ] {
             let message = target(flow.clone());
             assert!(validate_message(&store, &message).is_ok(), "{flow:?}");
         }
 
         // Unknown 是占位：任何位置出现都要报错，而不是写进文档。
-        let unknown = target(DualVar::Unknown);
+        let unknown = target(DualVar::default());
         let error = validate_message(&store, &unknown).unwrap_err();
         assert!(error.to_string().contains("流未指定"), "{error}");
-        assert_eq!(crate::Diagnostic::from(error).flows, vec![DualVar::Unknown]);
+        assert_eq!(
+            crate::Diagnostic::from(error).flows,
+            vec![DualVar::default()]
+        );
 
         // A reserved document key does not change validation.
         for (name, ok) in [("coal", true), ("not-a-real-item", false)] {

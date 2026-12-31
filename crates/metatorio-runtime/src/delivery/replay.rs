@@ -45,10 +45,7 @@ pub(super) fn check<D, K: FlowKey>(
         for draw in activity.row.fuel_draws.iter().flatten() {
             let (site, _) = activity.ports.iter().next().expect("checked burner inlet");
             for (name, delta) in &draw.emission_delta {
-                record(
-                    &site.at_site(DualVar::Pollution { name: name.clone() }),
-                    *delta,
-                );
+                record(&site.at_site(DualVar::pollution(name.clone())), *delta);
             }
         }
     }

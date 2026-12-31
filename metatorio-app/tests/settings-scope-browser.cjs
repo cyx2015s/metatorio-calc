@@ -92,9 +92,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
         probe.reads.push({ cmd, ...args });
         const id = args.target?.factory ?? args.target?.universe ?? 0;
         const result = cmd === 'productivity' ? { recipes: [], auto_mining: id / 100, mining: id }
-          : cmd === 'milestones_ordered' ? [{ node: { Item: 'mark-' + id }, unlocked: true }]
-            : [{ Item: 'scope-' + id }, ...(id ? [] : [{ Item: 'mark-0' }]), { Quality: 'legendary' }, { Quality: 'normal' },
-              ...technologies.map(([Tech]) => ({ Tech }))];
+          : cmd === 'milestones_ordered' ? [{ node: { Prototype: { group: 'item', name: 'mark-' + id } }, unlocked: true }]
+            : { item: ['scope-' + id, ...(id ? [] : ['mark-0'])], quality: ['legendary', 'normal'],
+              technology: technologies.map(([name]) => name) };
         if (probe.hold === id) await new Promise(resolve => probe.delayed.push(resolve));
         return result;
       }
@@ -225,7 +225,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   assert.equal(await page.locator('#quality-limit').inputValue(), '');
   assert.equal(await page.getByLabel('采矿产能加成百分比').inputValue(), '40');
   await page.waitForFunction(() => window.probe.runtime.productivityInfo?.mining === 2);
-  assert.equal(await page.evaluate(() => window.probe.runtime.orderedMilestones[0].node.Item), 'mark-2');
+  assert.equal(await page.evaluate(() => window.probe.runtime.orderedMilestones[0].node.Prototype.name), 'mark-2');
   await badge('不可达');
   await page.locator('summary').filter({ hasText: '管理继承' }).click();
   await page.setViewportSize({ width: 1024, height: 690 });
@@ -387,7 +387,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   });
   assert.deepEqual(await page.evaluate(() => {
     const r = window.probe.runtime;
-    return [r.accessibility[0].Item, r.orderedMilestones[0].node.Item, r.productivityInfo.mining];
+    return [r.accessibility.item[0], r.orderedMilestones[0].node.Prototype.name, r.productivityInfo.mining];
   }), ['scope-9', 'mark-9', 9]);
   assert.equal(await scale.inputValue(), 'minutes');
   await write(() => scale.selectOption('hours'),

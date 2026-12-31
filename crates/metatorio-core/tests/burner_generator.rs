@@ -43,10 +43,7 @@ fn component(store: &PrototypeStore) -> &BurnerGeneratorComponent {
 
 #[test]
 fn generator_matches_the_sixty_second_factorio_probe() {
-    let demand = DualVar::ItemFuel {
-        category: ["chemical"].into(),
-        has_burnt_result: false,
-    };
+    let demand = DualVar::item_fuel(["chemical"].into(), false);
     // In tests/factorio/burner the ordinary and rare machines consume 3
     // and 4.8 cells at full power, half that at a 60 kW outlet limit.
     for (quality, limit, electricity, input, emitted) in [
@@ -75,14 +72,9 @@ fn generator_matches_the_sixty_second_factorio_probe() {
         assert_eq!(column.cost, 6.);
         assert_eq!(column.flow.len(), 3);
         for (key, expected) in [
-            (DualVar::Electricity, electricity),
+            (DualVar::electricity(), electricity),
             (demand.clone(), -input),
-            (
-                DualVar::Pollution {
-                    name: "pollution".into(),
-                },
-                emitted,
-            ),
+            (DualVar::pollution("pollution".into()), emitted),
         ] {
             let observed = column.flow[&key] * 60.;
             assert!(
@@ -149,7 +141,7 @@ fn catalog_multipliers_preserve_generator_load_and_the_actual_spent_item() {
             max_quality: 1,
             ..Default::default()
         };
-        let rare = |id| DualVar::Item(IdWithQuality::new(id, "rare"));
+        let rare = |id| DualVar::item(IdWithQuality::new(id, "rare"));
         let cell = LocalActivity::item_fuel(ItemFuelMechanic {
             item: IdWithQuality::new("dirty-cell", "rare"),
         });
@@ -160,23 +152,15 @@ fn catalog_multipliers_preserve_generator_load_and_the_actual_spent_item() {
         let supply = &expansion.variables[1].flow;
         // No fuel has been assigned yet. Even the sole available item cannot
         // alter nominal emissions: an abstract import is still possible.
-        assert!((load[&DualVar::Electricity] - 192_000.).abs() < 1e-8);
-        let demand = DualVar::ItemFuel {
-            category: ["biomass", "chemical"].into(),
-            has_burnt_result: ash_slot,
-        };
+        assert!((load[&DualVar::electricity()] - 192_000.).abs() < 1e-8);
+        let demand = DualVar::item_fuel(["biomass", "chemical"].into(), ash_slot);
         assert!((load[&demand] + 96_000.).abs() < 1e-8);
-        let air = DualVar::Pollution {
-            name: "pollution".into(),
-        };
+        let air = DualVar::pollution("pollution".into());
         assert!((load.get(&air).copied().unwrap_or_default() - emitted * 1.6 / 60.).abs() < 1e-12);
         assert!(!supply.contains_key(&air));
         assert_eq!(supply[&rare("dirty-cell")], -1.);
         assert_eq!(supply[&rare("spent")], 1.);
-        let energy = DualVar::ItemFuelSupply {
-            category: ["chemical"].into(),
-            has_burnt_result: true,
-        };
+        let energy = DualVar::item_fuel_supply(["chemical"].into(), true);
         assert_eq!(supply[&energy], 1_200_000.);
         assert_eq!(energy.supplies_burner(&demand), ash_slot);
     }

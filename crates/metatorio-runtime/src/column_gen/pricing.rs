@@ -9,6 +9,7 @@ mod providers;
 pub(super) use providers::price_using;
 pub use providers::{Algorithm, Decision, Expanded, Fast, Offer, Pricing, Proposal, Round, Scan};
 
+use metatorio_core::dual_var::{ELECTRICITY, HEAT, role as port};
 use metatorio_core::expand::{
     RecipeProduct, RecipeTerms, mining_effects, quality_count, quality_limit, recipe_effects,
 };
@@ -163,11 +164,11 @@ impl PricingGroup<'_> {
                 recipe.fixed_watts.is_finite()
                     && recipe.fixed_watts >= 0.
                     && recipe.energy.iter().all(|(k, rate)| {
-                        !matches!(k, DualVar::Electricity) || *rate <= 0. && rate.is_finite()
+                        !k.is::<port::Electricity>() || *rate <= 0. && rate.is_finite()
                     })
             }
             PricingKernel::Expanded(support, _) | PricingKernel::Frozen(support, _) => {
-                !support.outputs.contains(&DualVar::Electricity)
+                !support.outputs.contains(&*ELECTRICITY)
             }
         }
     }
@@ -185,26 +186,28 @@ impl PricingGroup<'_> {
         if input == output {
             return Ok(Some(input));
         }
-        let directions = match key {
-            DualVar::Electricity if self.electricity_is_load() => (true, false),
-            DualVar::Electricity => {
-                return Err(format!(
-                    "{} 的延迟列无法确认用电方向，需要完整候选模型",
-                    self.machine().id
-                ));
+        if key.is::<port::Electricity>() {
+            if self.electricity_is_load() {
+                return Ok(Some(input));
             }
-            DualVar::Pollution { .. } => match &self.kernel {
-                PricingKernel::Scalable(recipe, _) => {
-                    let Some((_, rate)) = recipe.energy.iter().find(|(k, _)| k == key) else {
-                        return Ok(None);
-                    };
-                    (*rate < 0., *rate > 0.)
-                }
-                PricingKernel::Expanded(support, _) | PricingKernel::Frozen(support, _) => {
-                    (support.inputs.contains(key), support.outputs.contains(key))
-                }
-            },
-            _ => return Err(format!("延迟列无法为 {key:?} 计价，需要完整候选模型")),
+            return Err(format!(
+                "{} 的延迟列无法确认用电方向，需要完整候选模型",
+                self.machine().id
+            ));
+        }
+        if !key.is::<port::Pollution>() {
+            return Err(format!("延迟列无法为 {key:?} 计价，需要完整候选模型"));
+        }
+        let directions = match &self.kernel {
+            PricingKernel::Scalable(recipe, _) => {
+                let Some((_, rate)) = recipe.energy.iter().find(|(k, _)| k == key) else {
+                    return Ok(None);
+                };
+                (*rate < 0., *rate > 0.)
+            }
+            PricingKernel::Expanded(support, _) | PricingKernel::Frozen(support, _) => {
+                (support.inputs.contains(key), support.outputs.contains(key))
+            }
         };
         match directions {
             (false, false) => Ok(None),
@@ -295,7 +298,7 @@ impl PricingGroup<'_> {
         seen: &mut HashSet<DualVar>,
     ) {
         if let PricingKernel::Scalable(fast, _) = &self.kernel {
-            if fast.heating_watts > 0.0 && seen.insert(DualVar::Heat) && !self.added[0] {
+            if fast.heating_watts > 0.0 && seen.insert(DualVar::heat()) && !self.added[0] {
                 seeds.push(self.materialize(0));
                 self.added[0] = true;
             }
@@ -322,10 +325,10 @@ impl PricingGroup<'_> {
                     if matches!(self.kernel, PricingKernel::Expanded(..)) {
                         support.include(key, amount);
                     }
-                    if matches!(
-                        key,
-                        DualVar::Heat | DualVar::HeatAt { .. } | DualVar::Fluid { .. }
-                    ) && seen.insert(key.clone())
+                    if (key.is::<port::Heat>()
+                        || key.is::<port::HeatAt>()
+                        || key.is::<port::Fluid>())
+                        && seen.insert(key.clone())
                     {
                         witness = true;
                     }
@@ -372,15 +375,12 @@ fn compile_recipe(
 ) -> Option<ScalableRecipe> {
     let terms = RecipeTerms::from_components(template.components(), ctx)?;
     let energy = terms.scalable_energy_flows()?;
-    if energy.keys().any(|v| {
-        !matches!(
-            v,
-            DualVar::Electricity
-                | DualVar::Pollution { .. }
-                | DualVar::ItemFuel { .. }
-                | DualVar::FluidHeat { .. }
-                | DualVar::FluidFuel { .. }
-        )
+    if !energy.keys().all(|v| {
+        v.is::<port::Electricity>()
+            || v.is::<port::Pollution>()
+            || v.is::<port::ItemFuel>()
+            || v.is::<port::FluidHeat>()
+            || v.is::<port::FluidFuel>()
     }) {
         return None;
     }
@@ -803,7 +803,7 @@ fn scan_recipe_prices(
     let mut emissions = Dot::default();
     for (var, rate) in &fast.energy {
         let term = -pi(var) * rate;
-        if matches!(var, DualVar::Pollution { .. }) {
+        if var.is::<port::Pollution>() {
             emissions.add(term);
         } else {
             power.add(term);
@@ -813,12 +813,12 @@ fn scan_recipe_prices(
     let mut fixed = Dot::default();
     fixed.add(prices.objective.factor * fast.fixed_cost);
     fixed.add(adjustment);
-    fixed.add(pi(&DualVar::Heat) * fast.heating_watts);
-    fixed.add(pi(&DualVar::Electricity) * fast.fixed_watts);
+    fixed.add(pi(&HEAT) * fast.heating_watts);
+    fixed.add(pi(&ELECTRICITY) * fast.fixed_watts);
     let mut inputs = Dot::default();
     for (var, amt) in &fast.ingredients {
         inputs.add(pi(var) * amt);
-        if matches!(var, DualVar::Item(_)) {
+        if var.is::<port::Item>() {
             inputs.add(item_penalty * amt);
         }
     }
@@ -1089,10 +1089,10 @@ pub(super) fn pricing_group_io(
         inputs.push(var.clone());
     }
     if fast.fixed_watts > 0.0 {
-        inputs.push(DualVar::Electricity);
+        inputs.push(DualVar::electricity());
     }
     if fast.heating_watts > 0.0 {
-        inputs.push(DualVar::Heat);
+        inputs.push(DualVar::heat());
     }
     let mut outputs =
         Vec::with_capacity(fast.item_outputs.len() * 2 + fast.fixed_quality_outputs.len() + 1);
@@ -1132,7 +1132,7 @@ pub(super) fn pricing_group_io(
     );
     for (var, rate) in &fast.energy {
         if *rate < 0. {
-            if fast.fixed_watts <= 0. || !matches!(var, DualVar::Electricity) {
+            if fast.fixed_watts <= 0. || !var.is::<port::Electricity>() {
                 inputs.push(var.clone());
             }
         } else if *rate > 0. {

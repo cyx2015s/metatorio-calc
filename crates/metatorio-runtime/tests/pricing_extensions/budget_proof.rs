@@ -111,7 +111,7 @@ fn infeasible_without_reenumerating(budgets: Vec<Budget>) {
                 Some(FailureReason::Infeasible),
                 "{failure:?}"
             );
-            let plate = DualVar::Item("plate".into());
+            let plate = DualVar::item("plate".into());
             assert!(!failure.no_provider.iter().any(|key| key.flow == plate));
             assert_eq!(rt.state().revision(), revision);
             generator.0.swap(0, Ordering::SeqCst)

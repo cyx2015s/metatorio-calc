@@ -128,9 +128,7 @@ fn invalid_values_do_not_replace_a_file_or_install_part_of_an_import() {
             9 => f.targets[0].flow = DualVar::private::<()>(1),
             10 => u.target_expressions[0].terms[0].flow.flow = DualVar::private::<()>(1),
             11 => {
-                u.external_inputs[0].flow.flow = DualVar::HeatAt {
-                    temperature: HeatTemperature(f64::INFINITY),
-                }
+                u.external_inputs[0].flow.flow = DualVar::heat_grade(HeatTemperature(f64::INFINITY))
             }
             12 => {
                 f.budgets[0].metric = serde_json::from_value(json!({"linear":{
@@ -220,7 +218,7 @@ fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
             assumptions: vec![],
             terms: vec![LinearTerm {
                 location: site,
-                measure: Measure::Supply(DualVar::Electricity),
+                measure: Measure::Supply(DualVar::electricity()),
                 factor: 1.,
             }],
         }))
@@ -244,25 +242,25 @@ fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
     // A legacy draft can still be opened and repaired even if it does
     // not have a location. New edits must be independently meaningful.
     saved.projects[0].universes_mut().next().unwrap().budgets[0].metric =
-        quote(None, DualVar::Electricity);
+        quote(None, DualVar::electricity());
     let mut rt = Runtime::from_document(saved.clone()).unwrap();
     let before = rt.state().read_snapshot();
     for (target, metric) in [
-        (local, quote(Some(Location::Space), DualVar::Electricity)),
-        (orbital, quote(None, DualVar::Electricity)),
+        (local, quote(Some(Location::Space), DualVar::electricity())),
+        (orbital, quote(None, DualVar::electricity())),
         (
             orbital,
-            quote(Some(Location::planet("")), DualVar::Electricity),
+            quote(Some(Location::planet("")), DualVar::electricity()),
         ),
         (orbital, line(Some(Location::planet("")))),
-        (local, quote(None, DualVar::Unknown)),
+        (local, quote(None, DualVar::default())),
     ] {
         assert!(rt.dispatch(change(target, metric)).is_err());
         assert!(before.is_current(rt.state()));
         assert!(rt.state().history_status().workspace.undo.is_none());
     }
     let custom = Some(Location::planet("not-yet-installed"));
-    let metered = quote(custom.clone(), DualVar::Item("mod-stock".into()));
+    let metered = quote(custom.clone(), DualVar::item("mod-stock".into()));
     for metric in [metered, line(custom)] {
         rt.dispatch(change(orbital, metric.clone())).unwrap();
         let after = rt.state().read_snapshot().export_document();

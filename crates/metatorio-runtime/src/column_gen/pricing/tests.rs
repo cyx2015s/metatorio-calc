@@ -25,7 +25,7 @@ fn enumerate_seed_and_groups<'s>(
 }
 
 fn item_var(name: &str) -> DualVar {
-    DualVar::Item(IdWithQuality::new(name, "normal"))
+    DualVar::item(IdWithQuality::new(name, "normal"))
 }
 
 #[test]
@@ -440,7 +440,7 @@ fn a_downgraded_output_can_be_the_only_priced_provider() {
     assert!(group.scalable_recipe().is_some());
     group.added.fill(false);
     let target = item_var("plate");
-    let upper = DualVar::Item(IdWithQuality::new("plate", "epic"));
+    let upper = DualVar::item(IdWithQuality::new("plate", "epic"));
     let costs = OrbitalTransportCosts::default();
     let duals = [(target.clone(), 1000.)].into_iter().collect();
     let prices = Prices::new(
@@ -495,13 +495,8 @@ fn fuels_share_module_templates_but_never_column_identity_or_prices() {
         &groups[0].loadouts().unwrap().combos,
         &groups[1].loadouts().unwrap().combos
     ));
-    let spent = DualVar::Fluid {
-        name: "spent".into(),
-        temperature: [45.into(); 2],
-    };
-    let mist = DualVar::Pollution {
-        name: "mist".into(),
-    };
+    let spent = DualVar::fluid("spent".into(), [45.into(); 2]);
+    let mist = DualVar::pollution("mist".into());
     let costs = OrbitalTransportCosts::default();
     for group in &mut groups {
         assert!(group.scalable_recipe().is_none());
@@ -520,10 +515,7 @@ fn fuels_share_module_templates_but_never_column_identity_or_prices() {
             "dense" => (0.096, 0.5),
             _ => panic!("unexpected fuel {fluid}"),
         };
-        let fuel = DualVar::Fluid {
-            name: fluid.clone(),
-            temperature: [15.into(); 2],
-        };
+        let fuel = DualVar::fluid(fluid.clone(), [15.into(); 2]);
         let (inputs, outputs) = pricing_group_io(group, &ctx);
         assert!(inputs.contains(&fuel));
         assert!(outputs.contains(&spent) && outputs.contains(&mist));
@@ -582,10 +574,8 @@ fn all_columns_and_signed_dependencies_cover_full_expansion() {
                         rate == 0.0 || deps.contains(&key),
                         "missing {rate} {key:?} in {mech:?}"
                     );
-                    if matches!(
-                        key,
-                        DualVar::Heat | DualVar::HeatAt { .. } | DualVar::Fluid { .. }
-                    ) {
+                    if key.is::<port::Heat>() || key.is::<port::HeatAt>() || key.is::<port::Fluid>()
+                    {
                         assert!(seeded.contains(&key), "missing conversion key {key:?}");
                     }
                 }
@@ -708,7 +698,7 @@ fn reduced_costs_match_direct_matrix_products_in_both_phases() {
                         .unwrap()
                         .iter()
                         .flatten()
-                        .filter_map(|(k, r)| matches!(k, DualVar::Item(_)).then_some(r.abs()))
+                        .filter_map(|(k, r)| k.is::<port::Item>().then_some(r.abs()))
                         .sum();
                     assert!((v.items_per_second - items).abs() <= 1e-12 * (1. + items));
                     items * penalty
@@ -720,7 +710,7 @@ fn reduced_costs_match_direct_matrix_products_in_both_phases() {
                 .collect();
             for sample in 0..6 {
                 for (index, (key, value)) in duals.iter_mut().enumerate() {
-                    let scale = if matches!(key, DualVar::Item(_) | DualVar::Pollution { .. }) {
+                    let scale = if key.is::<port::Item>() || key.is::<port::Pollution>() {
                         11.
                     } else {
                         0.00014
@@ -730,7 +720,7 @@ fn reduced_costs_match_direct_matrix_products_in_both_phases() {
                             0 => 0.,
                             1 => 1.,
                             2 => -1.,
-                            3 if matches!(key, DualVar::Pollution { .. }) => 7.,
+                            3 if key.is::<port::Pollution>() => 7.,
                             3 => 0.,
                             _ => ((index * 43 + sample * 7) % 17) as f64 - 8.,
                         };

@@ -66,7 +66,7 @@ fn main() {
         let targets: Vec<_> = (1..=n)
             .map(|i| {
                 (
-                    DualVar::Item(IdWithQuality::new("part", "normal")),
+                    DualVar::item(IdWithQuality::new("part", "normal")),
                     i as f64,
                 )
             })

@@ -136,7 +136,7 @@ impl<'a> RecipeTerms<'a> {
                     Ingredient::Item(item) => {
                         let q = recipe_ingredient_quality(self.ctx, self.quality, item);
                         (
-                            DualVar::Item(IdWithQuality::new(
+                            DualVar::item(IdWithQuality::new(
                                 &item.name,
                                 quality_name(self.ctx, q),
                             )),
@@ -144,10 +144,10 @@ impl<'a> RecipeTerms<'a> {
                         )
                     }
                     Ingredient::Fluid(fluid) => (
-                        DualVar::Fluid {
-                            name: fluid.name.clone(),
-                            temperature: *inlets.next().expect("one inlet per fluid ingredient"),
-                        },
+                        DualVar::fluid(
+                            fluid.name.clone(),
+                            *inlets.next().expect("one inlet per fluid ingredient"),
+                        ),
                         fluid.amount,
                     ),
                 })
@@ -156,16 +156,16 @@ impl<'a> RecipeTerms<'a> {
 
     pub fn item_key(&self, item: &ItemProduct, level: usize) -> DualVar {
         let q = recipe_output_quality(self.ctx, self.quality, item, level);
-        DualVar::Item(IdWithQuality::new(&item.name, quality_name(self.ctx, q)))
+        DualVar::item(IdWithQuality::new(&item.name, quality_name(self.ctx, q)))
     }
 
     pub fn for_each_product(&self, mut emit: impl FnMut(RecipeProduct<'a>)) {
         if let Some(silo) = self.silo {
             let parts = silo.rocket_parts_required.max(1) as f64;
             let flow = if silo.launch_to_space_platforms {
-                DualVar::RocketWeightCapacity
+                DualVar::rocket_weight()
             } else {
-                DualVar::RocketSlotCapacity
+                DualVar::rocket_slots()
             };
             let capacity = launch_capacity(self.ctx.prototype, silo);
             emit(RecipeProduct::RocketCapacity(flow, capacity / parts));
@@ -181,10 +181,8 @@ impl<'a> RecipeTerms<'a> {
             match product {
                 Product::Item(item) => emit(RecipeProduct::Item(item, item.normalized_output())),
                 Product::Fluid(fluid) => {
-                    let flow = DualVar::Fluid {
-                        name: fluid.name.clone(),
-                        temperature: recipe_fluid_outlet(self.ctx, fluid),
-                    };
+                    let flow =
+                        DualVar::fluid(fluid.name.clone(), recipe_fluid_outlet(self.ctx, fluid));
                     emit(RecipeProduct::Fluid(flow, fluid.normalized_output()));
                 }
             }
@@ -215,7 +213,7 @@ pub(super) fn expand_recipe_into(
     let mut fulfillment = 1.0;
     terms.energy(temp, &effects, &mut fulfillment)?;
     if terms.fixed_watts != 0.0 {
-        temp.add(DualVar::Electricity, -terms.fixed_watts);
+        temp.add(DualVar::electricity(), -terms.fixed_watts);
     }
     let scale = terms.base_rate * (1.0 + effects.speed).max(0.0) * fulfillment;
     for (flow, amount) in terms.ingredients() {

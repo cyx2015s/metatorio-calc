@@ -162,16 +162,7 @@ fn verify<'a>(
     near(read(&air()), 0.2 * multiplier * product);
     near(read(&supply()), 0.);
     near(read(&demand()), 0.);
-    let DualVar::ItemFuel { category, .. } = demand() else {
-        unreachable!()
-    };
-    near(
-        read(&DualVar::ItemFuel {
-            category,
-            has_burnt_result: false,
-        }),
-        150_000. - 75_000. * product,
-    );
+    near(read(&burner_demand(false)), 150_000. - 75_000. * product);
 }
 
 fn verify_written(rt: &Runtime, result: &SolveResult, product: f64, multiplier: f64) {

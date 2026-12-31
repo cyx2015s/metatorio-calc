@@ -35,16 +35,16 @@ fn fixture(enabled: bool, complete: bool) -> Runtime {
     let mut project = order::project_at(
         Location::Space,
         "game",
-        [([6, 7].map(TargetId), DualVar::Item("gear".into()), 1.)],
+        [([6, 7].map(TargetId), DualVar::item("gear".into()), 1.)],
         [
             (
                 [8, 9].map(ExternalInputId),
-                DualVar::Item("coal".into()),
+                DualVar::item("coal".into()),
                 1.,
             ),
             (
                 [10, 11].map(ExternalInputId),
-                DualVar::Item("iron-plate".into()),
+                DualVar::item("iron-plate".into()),
                 1.,
             ),
         ],

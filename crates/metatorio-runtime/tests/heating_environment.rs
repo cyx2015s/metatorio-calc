@@ -65,12 +65,12 @@ fn heat(store: &PrototypeStore, state: &GameState, mechanic: &LocalActivity) -> 
     assert!(!expansion.is_empty(), "{mechanic:?} must actually expand");
     let first = expansion.variables[0]
         .flow
-        .get(&DualVar::Heat)
+        .get(&DualVar::heat())
         .copied()
         .unwrap_or(0.0);
     for variable in &expansion.variables {
         near(
-            variable.flow.get(&DualVar::Heat).copied().unwrap_or(0.0),
+            variable.flow.get(&DualVar::heat()).copied().unwrap_or(0.0),
             first,
         );
     }
@@ -177,9 +177,9 @@ fn all_stationary_mechanisms_add_heating_without_scaling_existing_flows() {
         for (a, b) in a.variables.iter().zip(&b.variables) {
             near(a.cost, b.cost);
             let mut a = a.flow.clone();
-            a.shift_remove(&DualVar::Heat);
+            a.shift_remove(&DualVar::heat());
             let mut b = b.flow.clone();
-            b.shift_remove(&DualVar::Heat);
+            b.shift_remove(&DualVar::heat());
             assert_eq!(a, b, "{mechanic:?}");
         }
     }
@@ -348,7 +348,7 @@ fn runtime_solver_balances_heating_against_net_reactor_output() {
                         ..Default::default()
                     },
                     targets: vec![FlowTarget {
-                        flow: DualVar::Item("product".into()),
+                        flow: DualVar::item("product".into()),
                         amount: 1.,
                         ..Default::default()
                     }],

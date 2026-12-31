@@ -78,9 +78,9 @@ fn recipe(machine: &str) -> RecipeMechanic {
 
 fn check(ctx: &Context, row: RecipeMechanic, speed: f64, yield_per_craft: f64, kw: f64, cost: f64) {
     let (input, output) = recipe_port_flows(&row, ctx).unwrap();
-    let key = DualVar::Item(IdWithQuality::from("out"));
+    let key = DualVar::item(IdWithQuality::from("out"));
     if row.recipe.id == "run" {
-        assert_eq!(input[&DualVar::Item(IdWithQuality::from("in"))], -speed);
+        assert_eq!(input[&DualVar::item(IdWithQuality::from("in"))], -speed);
     }
     assert_eq!(output[&key], speed * yield_per_craft);
     let columns = expand([(0, &LocalActivity::recipe(row))], ctx);
@@ -88,7 +88,7 @@ fn check(ctx: &Context, row: RecipeMechanic, speed: f64, yield_per_craft: f64, k
     assert_eq!(column.flow[&key], speed * yield_per_craft);
     // The 1/30 default drain and the tick-to-second conversion round in
     // different places than the reference calculation in whole kilowatts.
-    let actual = column.flow[&DualVar::Electricity];
+    let actual = column.flow[&DualVar::electricity()];
     let expected = -kw * 1000.;
     assert!(
         actual.to_bits().abs_diff(expected.to_bits()) <= 2,
@@ -178,5 +178,5 @@ fn dormant_towers_change_neither_flows_nor_cost() {
     // now costs each receiver two tiles, 5 kW of power and 6 kW of heating.
     row.machine = "plain".into();
     check(&ctx, row.clone(), 1.625, 1., 129., 3.);
-    assert_eq!(column(row).flow[&DualVar::Heat], -6000.);
+    assert_eq!(column(row).flow[&DualVar::heat()], -6000.);
 }

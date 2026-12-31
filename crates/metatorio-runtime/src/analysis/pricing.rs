@@ -15,8 +15,9 @@ use crate::{
     MechanicId,
     auto_plan::{RecipeIndex, RecipeValues},
 };
+use metatorio_core::dual_var::role as port;
 use metatorio_core::expand::launch::batch_capacity;
-use metatorio_core::{DualVar, IdWithQuality, Location, ModuleConfig};
+use metatorio_core::{IdWithQuality, Location, ModuleConfig};
 use metatorio_production::analysis::{Model, Sensitivity};
 use metatorio_solver::CompensatedSum;
 use serde::Serialize;
@@ -347,7 +348,7 @@ fn price_recipe<K: Key>(
         && let Some((d, &raw)) = spec
             .coefficients
             .iter()
-            .find(|(k, v)| **v < 0. && matches!(k.flow(), DualVar::ItemFuel { .. }))
+            .find(|(k, v)| **v < 0. && k.flow().is::<port::ItemFuel>())
         && let (Some(neutral), false) = lookup(d)
         && (current.is_some() || fuels.iter().any(|f| f.multiplier != 1. && f.accepts(d)))
     {
@@ -406,10 +407,10 @@ fn price_recipe<K: Key>(
         physical = spec.clone();
         physical
             .coefficients
-            .sort_by_key(|k, _| matches!(k.flow(), DualVar::Pollution { .. }));
+            .sort_by_key(|k, _| k.flow().is::<port::Pollution>());
         if let Some((_, fuel, _)) = chosen {
             for (key, v) in &mut physical.coefficients {
-                if matches!(key.flow(), DualVar::Pollution { .. }) {
+                if key.flow().is::<port::Pollution>() {
                     *v *= fuel.multiplier;
                 }
             }
@@ -446,7 +447,7 @@ fn emission_cost<K: Key>(
     let emissions = metatorio_production::FlowSpec::variable(
         spec.coefficients
             .iter()
-            .filter(|(k, _)| matches!(k.flow(), DualVar::Pollution { .. }))
+            .filter(|(k, _)| k.flow().is::<port::Pollution>())
             .map(|(k, &v)| (k.clone(), v * m))
             .collect(),
         0.,
@@ -494,17 +495,15 @@ fn value_recipe<K: Key>(
             continue;
         }
         let (mut price, mut missing) = lookup(flow);
-        if matches!(
-            flow.flow(),
-            DualVar::RocketWeightCapacity | DualVar::RocketSlotCapacity
-        ) && spec
-            .coefficients
-            .keys()
-            .any(|k| batch_capacity(k.flow()).is_some())
+        let weight = flow.flow().is::<port::RocketWeightCapacity>();
+        if (weight || flow.flow().is::<port::RocketSlotCapacity>())
+            && spec
+                .coefficients
+                .keys()
+                .any(|k| batch_capacity(k.flow()).is_some())
         {
             // One physical output, two constraints. The batch size is
             // encoded in its key and is not the per-second output rate.
-            let weight = matches!(flow.flow(), DualVar::RocketWeightCapacity);
             let Some((batch, _)) = spec.coefficients.iter().find(|(k, v)| {
                 **v == qty
                     && k.location() == flow.location()
@@ -747,20 +746,17 @@ impl<'a> QuoteValues<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flow::FlowView;
+    use metatorio_core::DualVar;
     use metatorio_core::expand::launch::batch_port;
 
     #[test]
     fn batch_quotes_keep_one_physical_value_and_the_selected_fuel() {
         let recipe = metatorio_core::LocalActivity::recipe(Default::default());
-        let slots = DualVar::RocketSlotCapacity;
+        let slots = DualVar::rocket_slots();
         let batch = batch_port(false, 4.);
-        let demand = DualVar::ItemFuel {
-            category: ["chemical"].into(),
-            has_burnt_result: false,
-        };
-        let air = DualVar::Pollution {
-            name: "smoke".into(),
-        };
+        let demand = DualVar::item_fuel(["chemical"].into(), false);
+        let air = DualVar::pollution("smoke".into());
         let mut spec = metatorio_production::FlowSpec {
             coefficients: [
                 (batch.clone(), 2.),

@@ -58,7 +58,7 @@ impl SourceSites {
         for location in self.metrics {
             if let Location::Planet(name) = &location
                 && store.get(PrototypeGroup::Planet, name).is_some()
-                && accessibility.is_accessible(&Accessible::Planet(name.clone()))
+                && accessibility.is_accessible(&Accessible::planet(name.clone()))
             {
                 locations.insert(location);
             }

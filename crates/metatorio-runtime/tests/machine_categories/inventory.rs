@@ -84,11 +84,11 @@ fn buying_two_batches_cannot_substitute_for_a_missing_slot() {
                      {"type":"item","name":"sheet","amount":1,"independent_probability":0.5}]}},
        "assembling-machine":{"feed-limited":press(20,1,2),"tray-limited":press(30,2,1),"wide":press(1,2,2)}
     })).unwrap();
-    let ore = DualVar::Item("ore".into());
-    let carbon = DualVar::Item("carbon".into());
+    let ore = DualVar::item("ore".into());
+    let carbon = DualVar::item("carbon".into());
     let mut job = order::project(
         "press",
-        [([4, 5].map(TargetId), DualVar::Item("sheet".into()), 3.)],
+        [([4, 5].map(TargetId), DualVar::item("sheet".into()), 3.)],
         [
             ([6, 7].map(ExternalInputId), ore.clone(), 1.),
             ([8, 9].map(ExternalInputId), carbon.clone(), 1.),

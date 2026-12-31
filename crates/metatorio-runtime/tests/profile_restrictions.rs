@@ -56,7 +56,7 @@ fn load(mut selection: Value, doc: AppDocument) -> Runtime {
 }
 
 fn document(row: Value) -> AppDocument {
-    let target = DualVar::Item("part".into());
+    let target = DualVar::item("part".into());
     serde_json::from_value(json!({"projects":[{
         "id":P,"context_id":"force","settings":{"all_accessible":true},
         "planning":{"preserve_existing_mechanics":true},
@@ -263,9 +263,9 @@ fn old_references_can_be_removed_without_unlocking_or_aliasing_them() {
     .unwrap();
     let mut rt = load(rule, doc);
     for (name, node) in [
-        ("locked", Accessible::Recipe("locked".into())),
-        ("press", Accessible::Entity("press".into())),
-        ("script-module", Accessible::Item("script-module".into())),
+        ("locked", Accessible::recipe("locked".into())),
+        ("press", Accessible::entity("press".into())),
+        ("script-module", Accessible::item("script-module".into())),
     ] {
         reject(
             rt.dispatch(project(SettingAction::AddMilestone {
@@ -307,10 +307,10 @@ fn old_references_can_be_removed_without_unlocking_or_aliasing_them() {
     // The placeable item retains its name. Only the old entity was retired.
     let target = |flow| AppMessage::edit(P, F, ScopeAction::Target(TargetAction::add(flow, 1.)));
     reject(
-        rt.dispatch(target(DualVar::Entity("press".into()))),
+        rt.dispatch(target(DualVar::entity("press".into()))),
         "upgraded",
     );
-    rt.dispatch(target(DualVar::Item("press".into()))).unwrap();
+    rt.dispatch(target(DualVar::item("press".into()))).unwrap();
 }
 
 #[cfg(feature = "highs")]
@@ -356,7 +356,7 @@ fn hard_caps_in_old_documents_do_not_become_free_on_other_machines() {
 #[test]
 fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
     let mut doc = document(recipe("assemble", "upgraded"));
-    let flow = DualVar::Item("script-module".into());
+    let flow = DualVar::item("script-module".into());
     let project = &mut doc.projects[0];
     project.planning.preserve_existing_mechanics = false;
     project.factories_mut().next().unwrap().target_expressions = serde_json::from_value(json!([{

@@ -122,27 +122,27 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
     for r in store.group(PrototypeGroup::Entity) {
         if !machines.contains(&r.name.as_str()) {
             roots.push(Milestone {
-                node: Accessible::Entity(r.name.clone()),
+                node: Accessible::entity(r.name.clone()),
                 unlocked: false,
             });
         }
     }
     for r in store.group(PrototypeGroup::Recipe) {
         roots.push(Milestone {
-            node: Accessible::Recipe(r.name.clone()),
+            node: Accessible::recipe(r.name.clone()),
             unlocked: recipes.contains(&r.name.as_str()),
         });
     }
     for name in machines {
         let placement = if name == wheel { "generator-1" } else { name };
         roots.push(Milestone {
-            node: Accessible::Item(placement.into()),
+            node: Accessible::item(placement.into()),
             unlocked: true,
         });
     }
     // The non-TURD sample route is unlocked by the auog technology.
     roots.push(Milestone {
-        node: Accessible::Tech("auog".into()),
+        node: Accessible::technology("auog".into()),
         unlocked: true,
     });
     let mut runtime = Runtime::from_document(AppDocument {

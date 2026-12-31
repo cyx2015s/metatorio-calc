@@ -2,14 +2,15 @@
 //! existence of a heat producer. It does not depend on the number of
 //! columns mentioning a port. Compute the same closure for both scopes.
 use super::{
-    ExpandedVarId, MechanicId, MechanicSolution, ResourceBalance, SolveDiagnostics, SolveResult,
-    SolveStatus,
+    ExpandedVarId, MechanicId, MechanicSolution, ResourceBalance, RuntimeError, SolveDiagnostics,
+    SolveResult, SolveStatus, stocks::StockBook,
 };
 use crate::flow::FlowKey as Key;
-use metatorio_core::{DualVar, Flow, Location, Temperature};
+use metatorio_core::dual_var::role as port;
+use metatorio_core::{DualVar, Flow, FlowId, Location, Temperature};
 use metatorio_data::{
     FluidComponent,
-    store::{PrototypeGroup, PrototypeStore},
+    store::{PrototypeGroup, PrototypeId, PrototypeStore},
 };
 use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution};
 use metatorio_solver::{AIndexMap, Sparse};
@@ -29,16 +30,16 @@ pub(crate) fn bind_transfers<K: Key>(
 ) -> Result<Vec<BalanceTransfer<K>>, String> {
     let mut grades = SiteGrades::new();
     for edge in transfers {
-        if let DualVar::Fluid { name, .. } = &edge.from {
+        if let Some(port::Fluid { name, .. }) = edge.from.get() {
             grades.entry((edge.location.as_ref(), name)).or_default();
         }
     }
     if !grades.is_empty() {
         for row in flows {
-            if let DualVar::Fluid {
+            if let Some(port::Fluid {
                 name,
                 temperature: [a, b],
-            } = &row.resource.flow
+            }) = row.resource.flow.get()
                 && a == b
                 && let Some(points) =
                     grades.get_mut(&(row.resource.location.as_ref(), name.as_str()))
@@ -87,79 +88,102 @@ fn valid_at_site(
     prototype: &PrototypeStore,
     grades: &SiteGrades<'_>,
 ) -> bool {
-    use DualVar::*;
-    let watts = match (&edge.from, &edge.heat) {
-        (_, None) => 0.,
-        (Fluid { name, .. }, Some((FluidHeat { filter }, watts)))
-            if name == filter && *watts > 0. =>
-        {
-            *watts
-        }
-        _ => return false,
-    };
-    if !edge.amount.is_finite() || edge.amount <= 0. || !watts.is_finite() || watts < 0. {
+    if !edge.amount.is_finite() || edge.amount <= 0. {
         return false;
     }
     if edge.from_channel != FlowChannel::Shared || edge.to_channel != FlowChannel::Shared {
         // An allocation is not a new resource conversion. Only metered
         // supply can simultaneously cross a compatibility bridge.
-        return watts == 0.
+        return edge.heat.is_none()
             && edge.from_channel != edge.to_channel
             && (edge.from == edge.to || edge.from.supplies_burner(&edge.to));
     }
     if edge.from == edge.to {
         return false;
     }
-    match (&edge.from, &edge.to) {
-        (
-            Fluid {
-                name,
-                temperature: a,
-            },
-            Fluid {
-                name: other,
-                temperature: b,
-            },
-        ) => {
-            if name != other || a[0] > a[1] || b[0] > b[1] {
-                return false;
+    if let Some(port::Fluid {
+        name,
+        temperature: a,
+    }) = edge.from.get()
+    {
+        let Some(port::Fluid {
+            name: other,
+            temperature: b,
+        }) = edge.to.get()
+        else {
+            return false;
+        };
+        let watts = match &edge.heat {
+            None => 0.,
+            Some((heat, watts))
+                if watts.is_finite()
+                    && *watts > 0.
+                    && heat
+                        .get::<port::FluidHeat>()
+                        .is_some_and(|h| h.filter == *name) =>
+            {
+                *watts
             }
-            if watts == 0. && b[0] <= a[0] && a[1] <= b[1] {
-                return true;
-            }
-            if a[0] != a[1] {
-                return false;
-            }
-            let Some(fluid) = prototype
-                .get(PrototypeGroup::Fluid, name)
-                .and_then(|r| r.component::<FluidComponent>())
-            else {
-                return false;
-            };
-            let capacity = fluid.heat_capacity().amount;
-            let fixed = &grades[&(edge.location.as_ref(), name.as_str())];
-            // Origins::diagnostics multiplies this same native yield by
-            // the same unscaled activity. No feasibility tolerance or
-            // division by a tiny rate belongs in this identity.
-            let matches = |delta: f64| capacity * delta * edge.amount == watts;
-            if b[0] == b[1] {
-                let index = fixed.partition_point(|&t| t <= b[0]);
-                fixed.get(index) == Some(&a[0]) && matches(a[0].degrees() - b[0].degrees())
-            } else {
-                let mut found = false;
-                cooling_steps(fixed, *b, Some(fluid), capacity, |point, delta| {
-                    found |= point == a[0] && matches(delta);
-                });
-                found
-            }
+            _ => return false,
+        };
+        if name != other || a[0] > a[1] || b[0] > b[1] {
+            return false;
         }
-        _ if watts != 0. => false,
-        (HeatSupply, Heat | HeatAt { .. }) | (HeatAt { .. }, Heat) => true,
-        (HeatAt { temperature: a }, HeatAt { temperature: b }) => a.0 > b.0,
-        (FluidHeat { filter: a }, FluidHeat { filter: b })
-        | (FluidFuel { filter: a }, FluidFuel { filter: b }) => !a.is_empty() && b.is_empty(),
-        _ => edge.from.supplies_burner(&edge.to),
+        if watts == 0. && b[0] <= a[0] && a[1] <= b[1] {
+            return true;
+        }
+        if a[0] != a[1] {
+            return false;
+        }
+        let Some(fluid) = prototype
+            .get(PrototypeGroup::Fluid, name)
+            .and_then(|r| r.component::<FluidComponent>())
+        else {
+            return false;
+        };
+        let capacity = fluid.heat_capacity().amount;
+        let fixed = &grades[&(edge.location.as_ref(), name.as_str())];
+        // Origins::diagnostics multiplies this same native yield by
+        // the same unscaled activity. No feasibility tolerance or
+        // division by a tiny rate belongs in this identity.
+        let matches = |delta: f64| capacity * delta * edge.amount == watts;
+        return if b[0] == b[1] {
+            let index = fixed.partition_point(|&t| t <= b[0]);
+            fixed.get(index) == Some(&a[0]) && matches(a[0].degrees() - b[0].degrees())
+        } else {
+            cooling_steps(fixed, |t| t, *b, Some(fluid), capacity)
+                .into_iter()
+                .flatten()
+                .any(|(point, delta)| point == a[0] && matches(delta))
+        };
     }
+    if edge.heat.is_some() {
+        return false;
+    }
+    if edge.from.is::<port::HeatSupply>() {
+        return edge.to.is_heat();
+    }
+    if let Some(from) = edge.from.get::<port::HeatAt>() {
+        return edge.to.is::<port::Heat>()
+            || edge
+                .to
+                .get::<port::HeatAt>()
+                .is_some_and(|to| from.temperature.0 > to.temperature.0);
+    }
+    edge.from.supplies_burner(&edge.to) || unfiltered(&edge.from) == Some(&edge.to)
+}
+
+/// A named fuel or heat stream may discharge into its own wildcard only.
+fn unfiltered(key: &DualVar) -> Option<&'static DualVar> {
+    use std::sync::LazyLock;
+    static HEAT: LazyLock<DualVar> = LazyLock::new(|| DualVar::fluid_heat(String::new()));
+    static FUEL: LazyLock<DualVar> = LazyLock::new(|| DualVar::fluid_fuel(String::new()));
+    key.fluid_filter()?;
+    Some(if key.is::<port::FluidHeat>() {
+        &HEAT
+    } else {
+        &FUEL
+    })
 }
 
 /// Sparse physical qualifications recorded only when publishing a fixed
@@ -318,7 +342,7 @@ pub fn add_conversion_flows(
     prototype: &PrototypeStore,
     target: &Flow,
     sources: &Flow,
-) {
+) -> Result<(), RuntimeError> {
     let mut next = flows
         .keys()
         .filter_map(|id| match id {
@@ -328,57 +352,59 @@ pub fn add_conversion_flows(
         .max()
         .unwrap_or(0)..;
     let columns = infer(
-        prototype,
+        &mut StockBook::new(prototype),
         target.keys(),
         sources,
         flows.values().map(|(flow, _)| flow),
         None,
         || ExpandedVarId::Conversion(next.next().unwrap()),
-    );
+    )?;
     flows.extend(columns.into_iter().map(|(id, flow)| (id, (flow, 0.))));
+    Ok(())
 }
 
 /// Production models already have a fresh ID allocator. Read the actual
 /// equations, including zero RHS, without inventing a second target map.
 pub(crate) fn append<K: Key>(
     model: &mut BalanceModel<K, ExpandedVarId>,
-    prototype: &PrototypeStore,
+    stocks: &mut StockBook,
     record: Option<&mut Vec<(ExpandedVarId, ResourceTransfer)>>,
     allocate: impl FnMut() -> ExpandedVarId,
-) {
+) -> Result<(), RuntimeError> {
     let columns = infer(
-        prototype,
+        stocks,
         model.target.iter().flat_map(|row| row.coefficients.keys()),
         &model.sources,
         model.flows.values().map(|spec| &spec.coefficients),
         record,
         allocate,
-    );
+    )?;
     model.flows.reserve(columns.len());
     for (id, flow) in columns {
         let previous = model.flows.insert(id, FlowSpec::variable(flow, 0.));
         assert!(previous.is_none(), "conversion column ID reused");
     }
+    Ok(())
 }
 
 fn infer<'a, K: Key + 'a>(
-    prototype: &PrototypeStore,
+    stocks: &mut StockBook,
     target: impl Iterator<Item = &'a K>,
     sources: &'a Sparse<K>,
     flows: impl Iterator<Item = &'a Sparse<K>>,
     mut record: Option<&mut Vec<(ExpandedVarId, ResourceTransfer)>>,
     mut allocate: impl FnMut() -> ExpandedVarId,
-) -> Vec<(ExpandedVarId, Sparse<K>)> {
+) -> Result<Vec<(ExpandedVarId, Sparse<K>)>, RuntimeError> {
     let mut sites = BTreeMap::<Option<&Location>, (&K, Ports)>::new();
     for key in target {
-        observe(&mut sites, key, Origin::Target);
+        observe(stocks, &mut sites, key, Origin::Target)?;
     }
     for key in sources.keys() {
-        observe(&mut sites, key, Origin::Source);
+        observe(stocks, &mut sites, key, Origin::Source)?;
     }
     for flow in flows {
         for (key, &value) in flow {
-            observe(&mut sites, key, Origin::Column(value));
+            observe(stocks, &mut sites, key, Origin::Column(value))?;
         }
     }
 
@@ -386,16 +412,11 @@ fn infer<'a, K: Key + 'a>(
     // Never materialize a local copy of each universe column per location.
     let mut columns = Vec::new();
     for (site, ports) in sites.into_values() {
-        ports.emit(prototype, |from, to, amount, heat| {
+        ports.emit(stocks, |stocks, from, to, amount, heat| {
             let id = allocate();
-            let heat = heat.map(|(name, value)| {
-                (
-                    DualVar::FluidHeat {
-                        filter: name.to_owned(),
-                    },
-                    value,
-                )
-            });
+            let from = stocks.key(from).clone();
+            let to = stocks.key(to).clone();
+            let heat = heat.map(|(port, value)| (stocks.key(port).clone(), value));
             if let Some(entries) = record.as_deref_mut() {
                 entries.push((
                     id,
@@ -407,7 +428,7 @@ fn infer<'a, K: Key + 'a>(
                             from: from.clone(),
                             to: to.clone(),
                             amount,
-                            heat: heat.clone().filter(|(_, watts)| *watts != 0.),
+                            heat: heat.clone(),
                         },
                     },
                 ));
@@ -422,9 +443,9 @@ fn infer<'a, K: Key + 'a>(
                 flow.insert(site.at_site(port), value);
             }
             columns.push((id, flow));
-        });
+        })?;
     }
-    columns
+    Ok(columns)
 }
 
 enum Origin {
@@ -434,11 +455,11 @@ enum Origin {
 }
 
 #[derive(Default)]
-struct Ports<'a> {
+struct Ports {
     // True if a heat grade can start a downgrade path. Membership in a
     // target matters even at zero RHS since an edit can reverse its sign.
-    keys: AIndexMap<&'a DualVar, Directions>,
-    external_heat: bool,
+    keys: AIndexMap<FlowId, Directions>,
+    external_heat: Option<FlowId>,
 }
 
 #[derive(Default)]
@@ -448,31 +469,25 @@ struct Directions {
 }
 
 fn observe<'a, K: Key>(
-    sites: &mut BTreeMap<Option<&'a Location>, (&'a K, Ports<'a>)>,
+    stocks: &mut StockBook,
+    sites: &mut BTreeMap<Option<&'a Location>, (&'a K, Ports)>,
     key: &'a K,
     origin: Origin,
-) {
+) -> Result<(), RuntimeError> {
     let flow = key.flow();
-    if !matches!(
-        flow,
-        DualVar::Fluid { .. }
-            | DualVar::HeatSupply
-            | DualVar::Heat
-            | DualVar::HeatAt { .. }
-            | DualVar::FluidHeat { .. }
-            | DualVar::FluidFuel { .. }
-            | DualVar::ItemFuel { .. }
-            | DualVar::ItemFuelSupply { .. }
-    ) {
-        return;
+    if !flow.is::<port::Fluid>() && (!flow.is_energy() || flow.is::<port::Electricity>()) {
+        return Ok(());
     }
+    let id = stocks.bind(flow)?;
     let (_, ports) = sites
         .entry(key.location())
         .or_insert_with(|| (key, Ports::default()));
-    if *flow == DualVar::HeatSupply {
-        ports.external_heat |= matches!(origin, Origin::Source);
+    if flow.is::<port::HeatSupply>() {
+        if matches!(origin, Origin::Source) {
+            ports.external_heat = Some(id);
+        }
     } else {
-        let roles = ports.keys.entry(flow).or_default();
+        let roles = ports.keys.entry(id).or_default();
         match origin {
             Origin::Target => {
                 roles.supplies = true;
@@ -485,34 +500,38 @@ fn observe<'a, K: Key>(
             }
         }
     }
+    Ok(())
 }
 
-impl Ports<'_> {
+impl Ports {
     fn emit(
-        &self,
-        prototype: &PrototypeStore,
-        mut transfer: impl FnMut(DualVar, DualVar, f64, Option<(&str, f64)>),
-    ) {
-        let keys = || self.keys.keys().copied();
+        self,
+        stocks: &mut StockBook,
+        mut transfer: impl FnMut(&StockBook, FlowId, FlowId, f64, Option<(FlowId, f64)>),
+    ) -> Result<(), RuntimeError> {
+        let world = stocks.world();
         let mut grades = Vec::new();
-        let mut fluids = BTreeMap::<&str, FluidPorts>::new();
+        let mut fluids = AIndexMap::<PrototypeId, FluidPorts>::default();
         let mut demands = Vec::new();
         let mut supplies = Vec::new();
-        let mut wildcard = false;
-        for (&key, roles) in &self.keys {
-            match key {
-                DualVar::HeatAt { temperature } => {
-                    grades.push((temperature.0, key, roles.supplies))
-                }
-                DualVar::Heat => grades.push((f64::NEG_INFINITY, key, roles.supplies)),
-                DualVar::Fluid { name, temperature } => fluids
-                    .entry(name)
+        let wildcard = world
+            .port::<port::FluidHeat>(world.services(), &())
+            .is_some_and(|id| self.keys.contains_key(&id));
+        for (&id, roles) in &self.keys {
+            if let Some(&temperature) = world.state::<port::Fluid>(id) {
+                let subject = world.subject(id).expect("bound fluid");
+                fluids
+                    .entry(subject)
                     .or_default()
-                    .push(*temperature, roles.receives),
-                DualVar::ItemFuel { .. } => demands.push(key),
-                DualVar::ItemFuelSupply { .. } => supplies.push(key),
-                DualVar::FluidHeat { filter } if filter.is_empty() => wildcard = true,
-                _ => {}
+                    .push(id, temperature, roles.receives);
+            } else if let Some(heat) = world.state::<port::HeatAt>(id) {
+                grades.push((heat.0, id, roles.supplies));
+            } else if world.state::<port::Heat>(id).is_some() {
+                grades.push((f64::NEG_INFINITY, id, roles.supplies));
+            } else if world.state::<port::ItemFuel>(id).is_some() {
+                demands.push(id);
+            } else if world.state::<port::ItemFuelSupply>(id).is_some() {
+                supplies.push(id);
             }
         }
 
@@ -520,50 +539,48 @@ impl Ports<'_> {
         // even in an open model. An ungraded external supply is a separate
         // inlet. Use MW activity for the thermal network (coefficients in W).
         grades.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-        let mut higher = self.external_heat.then_some(&DualVar::HeatSupply);
+        let mut higher = self.external_heat;
         for (_, grade, can_supply) in grades {
             if let Some(from) = higher {
-                transfer(from.clone(), grade.clone(), 1e6, None);
+                transfer(stocks, from, grade, 1e6, None);
             } else if !can_supply {
                 continue;
             }
             higher = Some(grade);
         }
 
+        // Retain the portable column order even when different catalogs
+        // assign different entities to the same fluid declarations.
+        let name = |&subject: &PrototypeId| world.prototype_ref(subject).expect("bound fluid").1;
+        fluids.sort_unstable_by(|a, _, b, _| name(a).cmp(name(b)));
         let mut extra_heat = Vec::new();
-        for (name, ports) in fluids {
-            let produced = ports.emit(name, prototype, &mut transfer);
+        for (subject, ports) in fluids {
             // Cooling may be the only producer of this named heat.
-            if produced && wildcard {
-                let key = DualVar::FluidHeat {
-                    filter: name.into(),
-                };
-                if !self.keys.contains_key(&key) {
-                    extra_heat.push(key);
-                }
+            if let Some(id) = ports.emit(subject, stocks, &mut transfer)?
+                && wildcard
+                && !self.keys.contains_key(&id)
+            {
+                extra_heat.push(id);
             }
         }
 
+        let world = stocks.world();
         for supply in supplies {
+            let feed = world.state::<port::ItemFuelSupply>(supply).unwrap();
             for &demand in &demands {
                 // Compatibility is directional and not transitive.
-                if supply.supplies_burner(demand) {
-                    transfer(supply.clone(), demand.clone(), 1., None);
+                if feed.supplies(world.state::<port::ItemFuel>(demand).unwrap()) {
+                    transfer(stocks, supply, demand, 1., None);
                 }
             }
         }
-        for key in keys().chain(extra_heat.iter()) {
-            let to = match key {
-                DualVar::FluidHeat { filter } if !filter.is_empty() => DualVar::FluidHeat {
-                    filter: String::new(),
-                },
-                DualVar::FluidFuel { filter } if !filter.is_empty() => DualVar::FluidFuel {
-                    filter: String::new(),
-                },
-                _ => continue,
-            };
-            transfer(key.clone(), to, 1., None);
+        for from in self.keys.into_keys().chain(extra_heat) {
+            if let Some(wildcard) = unfiltered(stocks.key(from)) {
+                let to = stocks.bind(wildcard)?;
+                transfer(stocks, from, to, 1., None);
+            }
         }
+        Ok(())
     }
 }
 
@@ -572,107 +589,117 @@ impl Ports<'_> {
 /// the published flows and the balance matrix unless actually observed.
 #[derive(Default)]
 struct FluidPorts {
-    fixed: Vec<Temperature>,
-    ranges: Vec<([Temperature; 2], bool)>,
+    fixed: Vec<(Temperature, FlowId)>,
+    ranges: Vec<([Temperature; 2], FlowId, bool)>,
 }
 
 /// A point S can enter [l,h] at any T in [l,min(S,h)]. Material and heat
 /// are affine in T, so the two extreme yields span every feasible mixture.
 /// LP construction and receipt validation use the very same sparse edges.
-fn cooling_steps(
-    fixed: &[Temperature],
+fn cooling_steps<T: Copy>(
+    fixed: &[T],
+    temperature: impl Fn(T) -> Temperature,
     broad: [Temperature; 2],
     physical: Option<&FluidComponent>,
     capacity: f64,
-    mut step: impl FnMut(Temperature, f64),
-) {
+) -> [Option<(T, f64)>; 2] {
     let [lo, hi] = broad.map(Temperature::degrees);
     let [lo, hi] = physical.map_or([lo, hi], |f| f.input_bounds(Some(lo), Some(hi)));
     if lo > hi {
-        return;
+        return [None, None];
     }
     // With zero capacity either endpoint suffices. Ordinary containment
     // already handles a point inside the range.
     if capacity == 0. {
-        let first = fixed.partition_point(|t| *t < broad[0]);
-        if let Some(&point) = fixed.get(first)
-            && point > broad[1]
-        {
-            step(point, 0.);
-        }
-        return;
+        let first = fixed.partition_point(|&p| temperature(p) < broad[0]);
+        let cold = fixed
+            .get(first)
+            .copied()
+            .filter(|&p| temperature(p) > broad[1]);
+        return [cold.map(|p| (p, 0.)), None];
     }
     // Only connect the first grade >= each endpoint. Hotter grades can
     // reach it via the adjacent chain: c*(S-M) + c*(M-T) = c*(S-T).
     // For S == T there is a direct containment edge.
-    for t in std::iter::once(lo).chain((hi > lo).then_some(hi)) {
-        let index = fixed.partition_point(|point| point.degrees() < t);
-        if let Some(&point) = fixed.get(index)
-            && point.degrees() > t
-        {
-            step(point, point.degrees() - t);
-        }
-    }
+    let endpoint = |t| {
+        let index = fixed.partition_point(|&p| temperature(p).degrees() < t);
+        let point = *fixed.get(index)?;
+        let from = temperature(point).degrees();
+        (from > t).then_some((point, from - t))
+    };
+    [endpoint(lo), if hi > lo { endpoint(hi) } else { None }]
 }
 
 impl FluidPorts {
-    fn push(&mut self, interval: [Temperature; 2], receives: bool) {
+    fn push(&mut self, id: FlowId, interval: [Temperature; 2], receives: bool) {
         if interval[0] == interval[1] {
-            self.fixed.push(interval[0]);
+            self.fixed.push((interval[0], id));
         } else if interval[0] < interval[1] {
-            self.ranges.push((interval, receives));
+            self.ranges.push((interval, id, receives));
         }
     }
 
     fn emit(
         mut self,
-        name: &str,
-        prototype: &PrototypeStore,
-        transfer: &mut impl FnMut(DualVar, DualVar, f64, Option<(&str, f64)>),
-    ) -> bool {
-        let fluid = |temperature| DualVar::Fluid {
-            name: name.into(),
-            temperature,
-        };
-        self.fixed.sort_unstable();
-        let physical = prototype
-            .get(PrototypeGroup::Fluid, name)
-            .and_then(|r| r.component::<FluidComponent>());
-        let capacity = physical.map_or(0., |f| f.heat_capacity().amount);
-        let mut heat_output = false;
-        let mut step = |from, to, delta: f64| {
+        subject: PrototypeId,
+        stocks: &mut StockBook,
+        transfer: &mut impl FnMut(&StockBook, FlowId, FlowId, f64, Option<(FlowId, f64)>),
+    ) -> Result<Option<FlowId>, RuntimeError> {
+        self.fixed.sort_unstable_by_key(|&(t, _)| t);
+        let capacity = stocks
+            .world()
+            .world()
+            .get::<FluidComponent>(subject)
+            .map_or(0., |f| f.heat_capacity().amount);
+        let mut heat = None;
+        let mut step = |stocks: &mut StockBook, from, to, delta: f64| -> Result<(), RuntimeError> {
             let watts = capacity * delta;
-            heat_output |= watts > 0.;
+            // Most fluids never cool. Only a real heat yield requires a
+            // third port. Reuse it across all grades and sites in this solve.
+            if watts != 0. && heat.is_none() {
+                let world = stocks.world();
+                heat = Some(match world.port::<port::FluidHeat>(subject, &()) {
+                    Some(id) => id,
+                    None => {
+                        let name = world.prototype_ref(subject).expect("bound fluid").1;
+                        stocks.bind(&DualVar::fluid_heat(name.to_owned()))?
+                    }
+                });
+            }
             transfer(
-                fluid(from),
-                fluid(to),
+                stocks,
+                from,
+                to,
                 1.,
-                (watts != 0.).then_some((name, watts)),
+                heat.filter(|_| watts != 0.).map(|id| (id, watts)),
             );
+            Ok(())
         };
-        for &(broad, receives) in &self.ranges {
+        for &(broad, to, receives) in &self.ranges {
             // An uncertain supply only satisfies a contract containing
             // the entire interval. Its enthalpy is not known.
-            for &(narrow, _) in &self.ranges {
-                if narrow != broad && narrow[0] >= broad[0] && narrow[1] <= broad[1] {
-                    step(narrow, broad, 0.);
+            for &(narrow, from, _) in &self.ranges {
+                if from != to && narrow[0] >= broad[0] && narrow[1] <= broad[1] {
+                    step(stocks, from, to, 0.)?;
                 }
             }
-            let first = self.fixed.partition_point(|t| *t < broad[0]);
-            let end = self.fixed.partition_point(|t| *t <= broad[1]);
-            for &point in &self.fixed[first..end] {
-                step(point.point(), broad, 0.);
+            let first = self.fixed.partition_point(|&(t, _)| t < broad[0]);
+            let end = self.fixed.partition_point(|&(t, _)| t <= broad[1]);
+            for &(_, from) in &self.fixed[first..end] {
+                step(stocks, from, to, 0.)?;
             }
             if receives && first != self.fixed.len() {
-                cooling_steps(&self.fixed, broad, physical, capacity, |point, delta| {
-                    step(point.point(), broad, delta);
-                });
+                let physical = stocks.world().world().get::<FluidComponent>(subject);
+                let steps = cooling_steps(&self.fixed, |(t, _)| t, broad, physical, capacity);
+                for ((_, from), delta) in steps.into_iter().flatten() {
+                    step(stocks, from, to, delta)?;
+                }
             }
         }
         for pair in self.fixed.windows(2).rev() {
-            let [a, b] = [pair[1], pair[0]];
-            step(a.point(), b.point(), a.degrees() - b.degrees());
+            let [(cold, to), (hot, from)] = [pair[0], pair[1]];
+            step(stocks, from, to, hot.degrees() - cold.degrees())?;
         }
-        heat_output
+        Ok(heat.filter(|_| capacity > 0.))
     }
 }

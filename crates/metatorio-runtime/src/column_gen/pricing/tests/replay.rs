@@ -69,13 +69,10 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
             for (key, rate) in var.flow {
                 let deps = if rate < 0. { &inputs } else { &outputs };
                 assert!(rate == 0. || deps.contains(&key), "{key:?}");
-                if matches!(
-                    key,
-                    DualVar::Heat | DualVar::HeatAt { .. } | DualVar::Fluid { .. }
-                ) {
+                if key.is::<port::Heat>() || key.is::<port::HeatAt>() || key.is::<port::Fluid>() {
                     assert!(thermal_keys.contains(&key), "{key:?}");
                 }
-                let shadow = if matches!(key, DualVar::Item(_)) {
+                let shadow = if key.is::<port::Item>() {
                     3.1
                 } else {
                     -0.00017
@@ -318,7 +315,7 @@ fn rounded_prefix_aliases_cannot_erase_an_upgrade_after_cancellation() {
     options.enumerate_modules = ["tiny", "zero", "alias", "q", "s"].map(Into::into).into();
     options.enumerate_beacons.clear();
     let ctx = Context::new(&store, &game);
-    let rare = DualVar::Item(IdWithQuality::new("plate", "rare"));
+    let rare = DualVar::item(IdWithQuality::new("plate", "rare"));
     let costs = OrbitalTransportCosts {
         item_flow_penalty_per_sec: 0.,
         ..Default::default()

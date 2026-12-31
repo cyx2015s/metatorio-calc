@@ -76,10 +76,7 @@ fn desktop_and_mcp_keep_the_exact_fluid_interval() {
             ..Default::default()
         }],
     };
-    let flow = |temperature| DualVar::Fluid {
-        name: "steam".into(),
-        temperature,
-    };
+    let flow = |temperature| DualVar::fluid("steam".into(), temperature);
     for (low, high) in [
         (15.25, Some(99.75)),
         (-8.75, Some(-1.25)),
@@ -961,9 +958,9 @@ async fn auto_plan_draft_publishes_ordered_resources_and_project_defaults() {
     let index = catalog_for_store(state, "asset", task.store().clone())
         .await
         .unwrap();
-    let iron = DualVar::Item(IdWithQuality::from("iron-plate"));
+    let iron = DualVar::item(IdWithQuality::from("iron-plate"));
     let legendary = |id: &str| IdWithQuality::new(id, "legendary");
-    let copper = DualVar::Item(legendary("copper-plate"));
+    let copper = DualVar::item(legendary("copper-plate"));
     let speed = legendary("speed-module-3");
     let excluded = legendary("efficiency-module-3");
     let params: AutoPlanParams = serde_json::from_value(json!({

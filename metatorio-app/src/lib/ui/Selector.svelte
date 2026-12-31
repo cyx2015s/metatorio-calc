@@ -43,7 +43,7 @@
     markHoverInactive,
     registerHoverDismiss,
   } from "./hover-controller";
-  import { acceptsQuality } from "$lib/catalog";
+  import { acceptsQuality, prototypeGroup } from "$lib/catalog";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import HoverIcon from "./HoverIcon.svelte";
   import Icon from "./Icon.svelte";
@@ -53,8 +53,7 @@
   import { normalizeSearch, richTextPlain } from "$lib/rich-text";
   import { exactFlowKey } from "$lib/flow-key";
   import { flowPreset, flowTabs, matchesResource, type FlowTab } from "$lib/mechanics/flow-selection";
-  import type { DualVar, IndexEntry } from "$lib/runtime/types";
-  import { accessibleTagFor, type Accessible } from "$lib/runtime/types";
+  import type { DualVar, IndexEntry, VisiblePrototypes } from "$lib/runtime/types";
 
   let {
     kind,
@@ -190,7 +189,7 @@
   let searchNeedle = $derived(normalizeSearch(query));
 
   // ── 可达性过滤 ──────────────────────────────────────────────────
-  let nodes = $state.raw<Accessible[] | null>(null);
+  let nodes = $state.raw<VisiblePrototypes | null>(null);
   $effect(() => {
     const allAccessible = projectDefaults ? runtime.projectDefaults?.settings.all_accessible : runtime.allAccessible;
     nodes = null;
@@ -203,13 +202,8 @@
     }
   });
   const accessibleNames = $derived.by(() => {
-    const tag = catalogKind && accessibleTagFor(catalogKind);
-    if (!tag || !nodes) return null;
-    const names = new Set<string>();
-    for (const node of nodes) {
-      if (typeof node !== "string" && node[tag] != null) names.add(node[tag]);
-    }
-    return names;
+    const names = catalogKind ? nodes?.[prototypeGroup(catalogKind)] : null;
+    return names ? new Set(names) : null;
   });
 
   let allowedNameSet = $derived(allowedNames != null ? new Set(allowedNames) : null);

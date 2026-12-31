@@ -1,5 +1,6 @@
 //! Repository dump and the user-facing rule example. Check both material
 //! and power rates, then compare the freshly built and reopened snapshots.
+use metatorio_core::dual_var::role as port;
 use metatorio_core::{Context, DualVar, GameState, IdWithQuality, LocalActivity, expand::expand};
 use metatorio_data::{dump, profile, store::PrototypeStore};
 use serde_json::json;
@@ -30,10 +31,12 @@ fn oil_profile_uses_the_actual_refinery_and_exact_context() {
         let flow = &result.variables[0].flow;
         let rate = |kind: &str| {
             flow.iter()
-                .filter_map(|(resource, amount)| match resource {
-                    DualVar::Fluid { name, .. } if name == kind => Some(*amount),
-                    _ => None,
+                .filter(|(resource, _)| {
+                    resource
+                        .get::<port::Fluid>()
+                        .is_some_and(|f| f.name == kind)
                 })
+                .map(|(_, &amount)| amount)
                 .sum::<f64>()
         };
         // A 5-second craft consumes 100 oil and 50 water.
@@ -50,7 +53,7 @@ fn oil_profile_uses_the_actual_refinery_and_exact_context() {
             );
         }
         assert!(
-            (flow[&DualVar::Electricity] + power).abs() < 1e-7,
+            (flow[&DualVar::electricity()] + power).abs() < 1e-7,
             "{flow:?}"
         );
     };

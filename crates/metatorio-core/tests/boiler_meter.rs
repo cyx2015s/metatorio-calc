@@ -7,10 +7,7 @@ use metatorio_data::store::PrototypeStore;
 use serde_json::{Value, json};
 
 fn key(name: &str, t: impl Into<Temperature>) -> DualVar {
-    DualVar::Fluid {
-        name: name.into(),
-        temperature: t.into().point(),
-    }
+    DualVar::fluid(name.into(), t.into().point())
 }
 fn boiler(id: &str, name: &str, start: impl Into<Temperature>, end: Option<i32>) -> BoilerMechanic {
     BoilerMechanic {

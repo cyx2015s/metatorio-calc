@@ -45,12 +45,12 @@ fn opposite_directions_preserve_quality_and_charge_weight_or_stacks() {
     let game = Default::default();
     let up = expand_located_mechanic(&store, &game, &shipment(Transport::RocketExport)).unwrap();
     let down = expand_located_mechanic(&store, &game, &shipment(Transport::OrbitalDrop)).unwrap();
-    let local = LocatedDualVar::new(Location::planet("a"), DualVar::Item(ore()));
-    let space = LocatedDualVar::new(Location::Space, DualVar::Item(ore()));
+    let local = LocatedDualVar::new(Location::planet("a"), DualVar::item(ore()));
+    let space = LocatedDualVar::new(Location::Space, DualVar::item(ore()));
     assert_eq!(up[0].0[&local], -1.0);
     assert_eq!(up[0].0[&space], 1.0);
     assert_eq!(
-        up[0].0[&LocatedDualVar::new(Location::planet("a"), DualVar::RocketWeightCapacity)],
+        up[0].0[&LocatedDualVar::new(Location::planet("a"), DualVar::rocket_weight())],
         -2000.0
     );
     assert_eq!(up[0].1, 2.0 * 262_144.0);
@@ -88,7 +88,7 @@ fn fallback_weight_applies_only_to_existing_items_on_both_routes() {
         let valid = expand(direction, "ore".into()).unwrap();
         assert_eq!(valid.len(), 1);
         if direction == Transport::RocketExport {
-            let capacity = LocatedDualVar::new(site.clone(), DualVar::RocketWeightCapacity);
+            let capacity = LocatedDualVar::new(site.clone(), DualVar::rocket_weight());
             assert_eq!(
                 valid[0].0[&capacity],
                 -store.weight_constants().default_item_weight
@@ -225,11 +225,11 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
         .unwrap();
     let result = snapshot.solve().unwrap();
     let delivered = snapshot.delivery(&result).unwrap();
-    let item = |location| LocatedDualVar::new(location, DualVar::Item(ore()));
+    let item = |location| LocatedDualVar::new(location, DualVar::item(ore()));
     let source = item(Location::planet("a"));
     let transit = item(Location::Space);
     let destination = item(Location::planet("b"));
-    let capacity = LocatedDualVar::new(Location::planet("a"), DualVar::RocketWeightCapacity);
+    let capacity = LocatedDualVar::new(Location::planet("a"), DualVar::rocket_weight());
     let port = |key| delivered.settlement.get(key).unwrap();
     assert_eq!(port(&source).exchange.purchase, 100.);
     assert_eq!(port(&destination).goal, Some(100.));
@@ -384,7 +384,7 @@ fn default_prices_match_50kg_and_50_item_stack_examples() {
     assert_eq!(up[0].1, 50.0 * 262_144.0);
     assert_eq!(down[0].1, 1.28);
     // A catalog without quality prototypes must retain the declared grade.
-    let rare_in_orbit = LocatedDualVar::new(Location::Space, DualVar::Item(ore()));
+    let rare_in_orbit = LocatedDualVar::new(Location::Space, DualVar::item(ore()));
     assert_eq!(up[0].0[&rare_in_orbit], 1.);
     assert_eq!(down[0].0[&rare_in_orbit], -1.);
 }
@@ -559,9 +559,9 @@ fn inventory_and_drop_share_effective_lifetime_but_exports_are_unaffected() {
         let item = IdWithQuality::new(name, quality);
         let activity = LocalActivity::spoil(SpoilMechanic { item: item.clone() });
         let flow = &expand([((), &activity)], &ctx).variables[0].flow;
-        assert_eq!(flow[&DualVar::Item(item.clone())], -60. / ticks);
+        assert_eq!(flow[&DualVar::item(item.clone())], -60. / ticks);
         assert_eq!(
-            flow[&DualVar::Item(IdWithQuality::new("waste", quality))],
+            flow[&DualVar::item(IdWithQuality::new("waste", quality))],
             60. / ticks
         );
         let expected = 1.28 + 262_144.0 / ticks;

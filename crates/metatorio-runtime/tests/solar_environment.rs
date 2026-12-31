@@ -75,7 +75,7 @@ fn orbit_uses_location_percentage_and_does_not_require_storage() {
             near(balance.recommended_accumulators, 0.0);
             let expansion = expand([(0u32, &LocalActivity::solar(mechanic))], &ctx);
             assert_eq!(expansion.variables.len(), 1);
-            near(expansion.variables[0].flow[&DualVar::Electricity], power);
+            near(expansion.variables[0].flow[&DualVar::electricity()], power);
             near(expansion.variables[0].cost, 9.0);
         }
     }
@@ -95,7 +95,10 @@ fn a_one_way_buffer_cannot_balance_a_cycle_but_is_inert_under_steady_output() {
         near(balance.average_power, 20_000.);
         near(balance.recommended_accumulators, 0.);
         let expansion = expand([(0u32, &LocalActivity::solar(machine))], &ctx);
-        near(expansion.variables[0].flow[&DualVar::Electricity], 20_000.);
+        near(
+            expansion.variables[0].flow[&DualVar::electricity()],
+            20_000.,
+        );
     }
 }
 
@@ -124,7 +127,7 @@ fn a_surface_override_is_not_a_platform_and_a_platform_need_not_use_the_builtin_
     assert!(!space.entities_require_heating);
     assert!(space.solar_continuous_daylight);
     near(space.solar_power_multiplier, 3.);
-    let ore = DualVar::Entity("ore".into());
+    let ore = DualVar::entity("ore".into());
     for (name, platform) in [("orbit", false), ("plain", true)] {
         let site = BuildSite::new(&store, Some("ice"), Some(name), false);
         assert_eq!(site.allows_ground(), !platform);
@@ -161,7 +164,7 @@ fn ground_keeps_ticks_and_uses_storage_quality_and_property_defaults() {
             balance.recommended_accumulators / 3.0,
         );
         let expansion = expand([(0u32, &LocalActivity::solar(rare))], &ctx);
-        near(expansion.variables[0].flow[&DualVar::Electricity], power);
+        near(expansion.variables[0].flow[&DualVar::electricity()], power);
         near(
             expansion.variables[0].cost,
             9.0 + 4.0 * rare_balance.recommended_accumulators,

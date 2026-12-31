@@ -57,8 +57,8 @@ fn runtime(disabled: &[&str]) -> Runtime {
             "energy_usage":"0W","energy_source":{"type":"void"}
         }}
     })).unwrap();
-    let ore = DualVar::Item(IdWithQuality::new("ore", "legendary"));
-    let gear = DualVar::Item(IdWithQuality::new("gear", "legendary"));
+    let ore = DualVar::item(IdWithQuality::new("ore", "legendary"));
+    let gear = DualVar::item(IdWithQuality::new("gear", "legendary"));
     let mut doc: AppDocument = serde_json::from_value(json!({"projects":[{
         "id":1,"context_id":"tile-test","settings":{"all_accessible":true,"solver":"highs"},
         "planning":{"preserve_existing_mechanics":true},

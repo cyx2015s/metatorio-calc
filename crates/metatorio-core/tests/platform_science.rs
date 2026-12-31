@@ -18,14 +18,14 @@ fn orbit_sources_follow_fragment_chains_and_do_not_leak_between_locations() {
         "fluid": {"water": {}},
         "planet": {
             "home": {"asteroid_spawn_definitions": [
-                {"asteroid": "direct", "probability": 1},
+                {"type": "asteroid-chunk", "asteroid": "direct", "probability": 1},
                 {"asteroid": "big", "probability": 1},
-                {"asteroid": "zero"},
-                {"asteroid": "disabled", "probability": 0}
+                {"type": "asteroid-chunk", "asteroid": "zero"},
+                {"type": "asteroid-chunk", "asteroid": "disabled", "probability": 0}
             ]},
-            "other": {"asteroid_spawn_definitions": [{"asteroid": "foreign", "probability": 1}]}
+            "other": {"asteroid_spawn_definitions": [{"type": "asteroid-chunk", "asteroid": "foreign", "probability": 1}]}
         },
-        "space-connection": {"route": {"from": "home", "to": "other", "asteroid_spawn_definitions": [{"asteroid": "foreign"}]}},
+        "space-connection": {"route": {"from": "home", "to": "other", "asteroid_spawn_definitions": [{"type": "asteroid-chunk", "asteroid": "foreign"}]}},
         "asteroid": {
             "big": {"damaged_trigger_effect": {"type": "create-entity", "entity_name": "small"}},
             "small": {"dying_trigger_effect": [
@@ -34,6 +34,7 @@ fn orbit_sources_follow_fragment_chains_and_do_not_leak_between_locations() {
             ]}
         },
         "asteroid-chunk": {
+            "big": {"minable": {"mining_time": 1, "result": "other-chunk"}},
             "direct": {"minable": {"mining_time": 1, "result": "iron-chunk"}},
             "zero": {"minable": {"mining_time": 1, "result": "empty", "count": 0}},
             "ice": {"minable": {"mining_time": 1, "result":"discarded", "results": [
@@ -47,9 +48,26 @@ fn orbit_sources_follow_fragment_chains_and_do_not_leak_between_locations() {
     })).unwrap();
     let expected: metatorio_core::planet::NaturalSources = ["iron-chunk", "ice-chunk"]
         .into_iter()
-        .map(|name| DualVar::Item(IdWithQuality::new(name, "normal")))
+        .map(|name| DualVar::item(IdWithQuality::new(name, "normal")))
         .collect();
     assert_eq!(orbit_asteroid_flows(&store, "home"), expected);
+    let access = metatorio_core::compute_accessibility(
+        &store,
+        &metatorio_core::AccessibilityOptions {
+            forced_accessible: [metatorio_core::Accessible::planet("home".into())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        },
+    );
+    for item in store.group(metatorio_data::store::PrototypeGroup::Item) {
+        assert_eq!(
+            access.is_item_accessible(&item.name),
+            expected.contains(&DualVar::item(item.name.as_str().into())),
+            "{}",
+            item.name,
+        );
+    }
     assert_eq!(
         implicit_source_flows(&store, "home", Some("space-platform")),
         expected
@@ -58,13 +76,13 @@ fn orbit_sources_follow_fragment_chains_and_do_not_leak_between_locations() {
     assert!(implicit_source_flows(&store, "home", Some("custom-surface")).is_empty());
     let other = orbit_asteroid_flows(&store, "other");
     assert_eq!(other.len(), 1);
-    assert!(other.contains(&DualVar::Item(IdWithQuality::new("other-chunk", "normal"))));
+    assert!(other.contains(&DualVar::item(IdWithQuality::new("other-chunk", "normal"))));
     assert!(orbit_asteroid_flows(&store, "missing").is_empty());
     // A joint project merges locations. It also sees a chunk absent from
     // this orbit, but cannot conjure the discarded or zero-yield products.
     let mut global = expected;
     global.extend(other);
-    global.insert(DualVar::Item("disabled-chunk".into()));
+    global.insert(DualVar::item("disabled-chunk".into()));
     assert_eq!(metatorio_core::planet::space_source_flows(&store), global);
 }
 
@@ -78,14 +96,14 @@ fn vanilla_platform_gets_normal_chunk_items_instead_of_ground_resource_entities(
         "carbonic-asteroid-chunk",
         "oxide-asteroid-chunk",
     ] {
-        assert!(orbit.contains(&DualVar::Item(IdWithQuality::new(name, "normal"))));
+        assert!(orbit.contains(&DualVar::item(IdWithQuality::new(name, "normal"))));
     }
     assert!(
         implicit_source_flows(store, "nauvis", None)
             .iter()
-            .any(|flow| matches!(flow, DualVar::Entity(_)))
+            .any(|flow| flow.entity_id().is_some())
     );
-    assert!(!orbit.iter().any(|flow| matches!(flow, DualVar::Entity(_))));
+    assert!(!orbit.iter().any(|flow| flow.entity_id().is_some()));
 }
 
 #[test]
@@ -119,9 +137,9 @@ fn science_values_use_capacity_quality_and_tool_durability_without_machine_bonus
         let variable = &expansion.variables[0];
         assert_eq!(variable.cost, 0.0);
         assert_eq!(variable.flow.len(), 2);
-        assert_eq!(variable.flow[&DualVar::Item(id)], -1.0);
+        assert_eq!(variable.flow[&DualVar::item(id)], -1.0);
         assert_eq!(
-            variable.flow[&DualVar::VirtualScience("red".into())],
+            variable.flow[&DualVar::virtual_science("red".into())],
             2.0 * multiplier
         );
         let serialized = serde_json::to_value(&mechanic).unwrap();
@@ -140,7 +158,7 @@ fn science_values_use_capacity_quality_and_tool_durability_without_machine_bonus
     });
     assert!(expand([(0, &invalid)], &ctx).is_empty());
     assert_eq!(
-        serde_json::to_value(DualVar::VirtualScience("red".into())).unwrap(),
+        serde_json::to_value(DualVar::virtual_science("red".into())).unwrap(),
         json!({"VirtualScience": "red"})
     );
 }

@@ -3,6 +3,7 @@
 
 use metatorio_core::{
     Context, DualVar, IdWithQuality,
+    dual_var::role as port,
     expand::{item_fuel_supply, recipe_ingredient_quality, recipe_output_quality},
 };
 use metatorio_data::{
@@ -64,24 +65,24 @@ pub fn visit_for_flow(store: &PrototypeStore, flow: DualVar, out: &mut dyn Sugge
         role: "producer".into(),
         note: None,
     };
-    match flow {
-        DualVar::VirtualScience(ref name) => emit(item(Kind::VirtualScience, name)),
-        DualVar::Item(ref wanted) => item_suggestions(store, wanted, emit),
-        DualVar::Fluid { .. } | DualVar::Electricity => ports::suggest(store, &flow, emit),
-        DualVar::ItemFuel { .. } | DualVar::ItemFuelSupply { .. } => {
-            for record in store.group(PrototypeGroup::Item) {
-                // Supply rows have exact identities. Only a burner demand
-                // can be matched through the one-way compatibility link.
-                if let Some((supply, _)) = record
-                    .component::<ItemComponent>()
-                    .and_then(item_fuel_supply)
-                    && (supply == flow || supply.supplies_burner(&flow))
-                {
-                    emit(item(Kind::ItemFuel, &record.name));
-                }
+    if let Some(port::VirtualScience(name)) = flow.get::<port::VirtualScience>() {
+        emit(item(Kind::VirtualScience, name));
+    } else if let Some(wanted) = flow.item_id() {
+        item_suggestions(store, wanted, emit);
+    } else if flow.is::<port::Fluid>() || flow.is::<port::Electricity>() {
+        ports::suggest(store, &flow, emit);
+    } else if flow.is::<port::ItemFuel>() || flow.is::<port::ItemFuelSupply>() {
+        for record in store.group(PrototypeGroup::Item) {
+            // Supply rows have exact identities. Only a burner demand
+            // can be matched through the one-way compatibility link.
+            if let Some((supply, _)) = record
+                .component::<ItemComponent>()
+                .and_then(item_fuel_supply)
+                && (supply == flow || supply.supplies_burner(&flow))
+            {
+                emit(item(Kind::ItemFuel, &record.name));
             }
         }
-        _ => {}
     }
     // Fixed points carry their own keys. Discover them independently of
     // which kinds of stock equipment the catalog knows how to assemble.
@@ -243,7 +244,7 @@ mod tests {
         game.max_quality = 2;
         let ctx = Context::new(&store, &game);
         for wanted in ["normal", "middle", "rare", "unknown"] {
-            let flow = DualVar::Item(IdWithQuality::new("gear", wanted));
+            let flow = DualVar::item(IdWithQuality::new("gear", wanted));
             let suggestions = suggest_for_flow(&store, flow.clone());
             assert_eq!(suggestions.len(), 8);
             for pair in suggestions.chunks_exact(2) {
@@ -312,7 +313,7 @@ mod tests {
         .unwrap();
         for level in ["normal", "rare"] {
             let choices =
-                suggest_for_flow(&store, DualVar::Item(IdWithQuality::new("gear", level)));
+                suggest_for_flow(&store, DualVar::item(IdWithQuality::new("gear", level)));
             assert_eq!(choices.len(), 2);
             assert_eq!(
                 choices[0].preset,

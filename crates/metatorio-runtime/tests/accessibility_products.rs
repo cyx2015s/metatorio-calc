@@ -35,11 +35,11 @@ fn cached_accessibility_tracks_product_dependencies_after_milestone_changes_and_
             let result = runtime.project_accessibility(project).unwrap();
             assert_eq!(result.is_item_accessible("ash"), ash);
             assert_eq!(
-                result.is_accessible(&Accessible::Fluid("water".into())),
+                result.is_accessible(&Accessible::fluid("water".into())),
                 water
             );
             assert_eq!(
-                result.is_accessible(&Accessible::Tech("advanced".into())),
+                result.is_accessible(&Accessible::technology("advanced".into())),
                 tech
             );
         }
@@ -50,7 +50,7 @@ fn cached_accessibility_tracks_product_dependencies_after_milestone_changes_and_
             project,
             target: None,
             action: SettingAction::AddMilestone {
-                node: Accessible::Item("fuel".into()),
+                node: Accessible::item("fuel".into()),
                 unlocked: false,
             },
         })
@@ -75,7 +75,7 @@ fn cached_accessibility_tracks_product_dependencies_after_milestone_changes_and_
             project,
             target: None,
             action: SettingAction::RemoveMilestone {
-                node: Accessible::Item("fuel".into()),
+                node: Accessible::item("fuel".into()),
             },
         })
         .unwrap();
@@ -84,7 +84,7 @@ fn cached_accessibility_tracks_product_dependencies_after_milestone_changes_and_
             project,
             target: None,
             action: SettingAction::AddMilestone {
-                node: Accessible::Planet("nauvis".into()),
+                node: Accessible::planet("nauvis".into()),
                 unlocked: false,
             },
         })

@@ -1,5 +1,8 @@
 //! One resource identity for World tables, budget selectors and expanded LPs.
-use metatorio_core::{DualVar, LocatedDualVar, Location};
+use metatorio_core::{
+    DualVar, LocatedDualVar, Location,
+    dual_var::{HEAT, role as port},
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -15,16 +18,17 @@ pub struct Resource {
 /// At a purchase boundary both spellings denote the same unrestricted
 /// inlet. Do not normalize heat in balances, outputs or temperature grades.
 fn supply_flow(flow: &DualVar) -> &DualVar {
-    match flow {
-        DualVar::HeatSupply => &DualVar::Heat,
-        other => other,
+    if flow.is::<port::HeatSupply>() {
+        &HEAT
+    } else {
+        flow
     }
 }
 
 impl Resource {
     /// Compare a published balance with the exact native port. In particular,
     /// heat supply and heat output only share a purchase price, not a row.
-    pub fn is_balance(&self, key: &impl FlowKey) -> bool {
+    pub fn is_balance(&self, key: &impl FlowView) -> bool {
         self.location.as_ref() == key.location() && &self.flow == key.flow()
     }
 
@@ -51,26 +55,10 @@ impl From<LocatedDualVar> for Resource {
     }
 }
 
-/// A Factorio balance identity. Its location and quality remain part of
-/// equality, even when rules for a single physical flow are inspected.
-/// Conversion reachability never makes two prices interchangeable.
-pub trait FlowKey:
-    Into<Resource> + std::fmt::Debug + Clone + Eq + std::hash::Hash + Send + Sync + 'static
-{
-    /// At the pricing boundary an ungraded heat quote may feed any grade.
-    /// Keep that inlet separate from a low-temperature heat output.
-    fn purchase_port(&self) -> Cow<'_, Self> {
-        if *self.flow() == DualVar::Heat {
-            Cow::Owned(self.at_site(DualVar::HeatSupply))
-        } else {
-            Cow::Borrowed(self)
-        }
-    }
-    /// Read a report port in the correct scope. A missing planet is
-    /// never an implicit default for a universe result.
-    fn from_site(location: Option<&Location>, flow: &DualVar) -> Option<Self>;
+/// Site and physical role needed by measurements. A bound balance keeps
+/// this view of the declared resource but compares only resolved entities.
+pub trait FlowView: std::fmt::Debug + Clone + Eq + std::hash::Hash + Send + Sync + 'static {
     fn flow(&self) -> &DualVar;
-    fn at_site(&self, flow: DualVar) -> Self;
     fn location(&self) -> Option<&Location>;
     fn resource(&self) -> Resource {
         Resource {
@@ -93,6 +81,24 @@ pub trait FlowKey:
         self.supply_key() == r.supply_key()
     }
 }
+
+/// Authoring names can create another resource at a given site. A frozen
+/// program cannot invent a new key without resolving it in its own catalog.
+pub trait FlowKey: FlowView + Into<Resource> {
+    /// At the pricing boundary an ungraded heat quote may feed any grade.
+    /// Keep that inlet separate from a low-temperature heat output.
+    fn purchase_port(&self) -> Cow<'_, Self> {
+        if self.flow().is::<port::Heat>() {
+            Cow::Owned(self.at_site(DualVar::heat_supply()))
+        } else {
+            Cow::Borrowed(self)
+        }
+    }
+    /// Read a report port in the correct scope. A missing planet is
+    /// never an implicit default for a universe result.
+    fn from_site(location: Option<&Location>, flow: &DualVar) -> Option<Self>;
+    fn at_site(&self, flow: DualVar) -> Self;
+}
 impl FlowKey for DualVar {
     fn from_site(location: Option<&Location>, flow: &DualVar) -> Option<Self> {
         location.is_none().then(|| flow.clone())
@@ -100,6 +106,8 @@ impl FlowKey for DualVar {
     fn at_site(&self, flow: DualVar) -> Self {
         flow
     }
+}
+impl FlowView for DualVar {
     fn flow(&self) -> &DualVar {
         self
     }
@@ -114,6 +122,8 @@ impl FlowKey for LocatedDualVar {
     fn at_site(&self, flow: DualVar) -> Self {
         LocatedDualVar::new(self.location.clone(), flow)
     }
+}
+impl FlowView for LocatedDualVar {
     fn flow(&self) -> &DualVar {
         &self.flow
     }

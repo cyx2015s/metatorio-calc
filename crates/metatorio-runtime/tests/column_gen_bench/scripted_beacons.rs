@@ -72,7 +72,7 @@ fn scripted_beacon_changes_the_machine_shortlist_without_using_a_slot() {
             p.planning.enumerate_modules = vec!["ordinary".into()];
             p.factories_mut().next().unwrap().external_inputs = vec![ExternalInput {
                 id: ExternalInputId(3),
-                flow: DualVar::Electricity,
+                flow: DualVar::electricity(),
                 penalty: 0.,
             }];
             for mode in [PlanMode::Physical, PlanMode::Optimized] {
@@ -172,7 +172,7 @@ fn stored_plans(plans: Vec<AutoBeaconPlan>) -> Runtime {
             id: UniverseId(3),
             targets: vec![LocatedTarget {
                 id: TargetId(40),
-                flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::Item("part".into())),
+                flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::item("part".into())),
                 amount: 1.,
             }],
             strict_source: true,
@@ -312,9 +312,9 @@ fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
         project.planning.enumerate_modules = vec!["ordinary".into(), "spare".into()];
         project.settings.all_accessible = false;
         for node in [
-            Accessible::Entity("press".into()),
-            Accessible::Entity("tower".into()),
-            Accessible::Recipe("part".into()),
+            Accessible::entity("press".into()),
+            Accessible::entity("tower".into()),
+            Accessible::recipe("part".into()),
         ] {
             project.settings.milestones.push(Milestone {
                 node,
@@ -335,7 +335,7 @@ fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
                 project.settings.all_accessible = bypass;
                 if lock {
                     project.settings.milestones.push(Milestone {
-                        node: Accessible::Item("ordinary".into()),
+                        node: Accessible::item("ordinary".into()),
                         unlocked: false,
                     });
                 }

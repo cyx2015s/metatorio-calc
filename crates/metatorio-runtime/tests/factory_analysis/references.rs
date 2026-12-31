@@ -87,7 +87,7 @@ fn emissions(name: &str) -> Indicator {
         unit: "/s".into(),
         assumptions: vec![],
         terms: vec![LinearTerm {
-            measure: Measure::NetOutput(DualVar::Pollution { name: name.into() }),
+            measure: Measure::NetOutput(DualVar::pollution(name.into())),
             factor: 1.,
             location: None,
         }],

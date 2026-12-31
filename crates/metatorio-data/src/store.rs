@@ -252,7 +252,7 @@ pub struct PrototypeCatalog {
     // Lazily allocated. This owner is not a prototype or a record of
     // any group. Even a completely empty catalog can carry metadata.
     resources: Option<Entity>,
-    index: AIndexMap<PrototypeGroup, Namespace>,
+    index: Arc<AIndexMap<PrototypeGroup, Namespace>>,
     profile: Option<crate::profile::ProfileId>,
     pub(crate) weight_constants: crate::item_weight::WeightConstants,
     references: references::References,
@@ -332,7 +332,24 @@ impl CatalogBuilder<'_> {
     }
 }
 
+/// Name lookup for a fork of the sealed prototype world. The directory
+/// shares only immutable identities. It cannot pin the catalog’s projections.
+#[derive(Clone)]
+pub struct PrototypeNames(Arc<AIndexMap<PrototypeGroup, Namespace>>);
+
+impl PrototypeNames {
+    pub fn find(&self, group: PrototypeGroup, name: &str) -> Option<Entity> {
+        self.0.get(&group)?.ids.get(name).copied()
+    }
+}
+
 impl PrototypeStore {
+    /// Start a derived calculation with the exact same live prototype IDs.
+    /// In particular the fork does not retain the store or its lazy indexes.
+    pub fn fork(&self) -> (World, PrototypeNames) {
+        (self.world.fork_paged(), PrototypeNames(self.index.clone()))
+    }
+
     /// Non-owning identity for indexes derived from this sealed catalog.
     /// Cloned stores share offsets. Rebuilding from identical input does not
     /// make an earlier projection's offsets valid in the new catalog.
@@ -371,7 +388,11 @@ impl PrototypeCatalog {
     }
 
     fn intern(&mut self, group: PrototypeGroup, name: &str, type_: &str) -> Entity {
-        let slot = &mut self.index.entry(group).or_default().ids;
+        let slot = &mut Arc::get_mut(&mut self.index)
+            .expect("only a sealed catalog shares the directory")
+            .entry(group)
+            .or_default()
+            .ids;
         if let Some(id) = slot.get(name) {
             return *id;
         }
@@ -393,7 +414,11 @@ impl PrototypeCatalog {
     fn retire(&mut self, id: Entity, reason: Retired) {
         if self.world.insert(id, reason).is_none() {
             let group = self.borrow(id).group;
-            self.index.get_mut(&group).expect("interned group").hidden += 1;
+            Arc::get_mut(&mut self.index)
+                .expect("only a sealed catalog shares the directory")
+                .get_mut(&group)
+                .expect("interned group")
+                .hidden += 1;
         }
     }
     fn visible(&self, id: Entity) -> bool {

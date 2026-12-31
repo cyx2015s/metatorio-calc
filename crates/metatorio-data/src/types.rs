@@ -1087,20 +1087,48 @@ pub enum TriggerEffect {
 #[serde(default)]
 pub struct TriggerEffects(pub Vec<TriggerEffect>);
 
-/// 星岩/小行星生成定义。
-///
-/// Factorio 两种形态混用：`space-location`（直接 `probability`）与
-/// `space-connection`（按 `spawn_points` 距离分布）。可达性分析只关心
-/// **生成哪种星岩实体**（`asteroid` 名）；轨道来源还读取 probability，距离/速度/
-/// 角度/类型标记）宽松吸收在此忽略。
+/// 星岩生成定义。地点给直接概率，连接给沿途各点的概率。
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct AsteroidSpawnDefinition {
+    /// EntityID 和 AsteroidChunkID 是不同的命名空间。游戏默认选 entity。
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     /// 生成的星岩/小行星实体名（如 `metallic-asteroid-chunk`、
     /// `huge-promethium-asteroid`）。
     pub asteroid: Option<String>,
     /// 静止轨道的生成概率；连接上的生成表可能只声明 spawn_points。
     pub probability: Option<f64>,
+    #[serde(
+        deserialize_with = "crate::lenient::de_vec_lenient",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub spawn_points: Vec<AsteroidSpawnPoint>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AsteroidSpawnPoint {
+    pub probability: f64,
+}
+
+impl AsteroidSpawnDefinition {
+    /// 静止轨道可以关闭某个生成项。航线上仅一端的概率为零仍可能遇到它。
+    pub fn source(&self) -> Option<(crate::store::PrototypeGroup, &str)> {
+        use crate::store::PrototypeGroup;
+        if self.probability.is_some_and(|p| p <= 0.)
+            || (!self.spawn_points.is_empty()
+                && !self.spawn_points.iter().any(|p| p.probability > 0.))
+        {
+            return None;
+        }
+        let group = match self.kind.as_deref() {
+            None | Some("entity") => PrototypeGroup::Entity,
+            Some("asteroid-chunk") => PrototypeGroup::AsteroidChunk,
+            _ => return None,
+        };
+        Some((group, self.asteroid.as_deref()?))
+    }
 }
 
 impl<'de> serde::Deserialize<'de> for TriggerEffects {

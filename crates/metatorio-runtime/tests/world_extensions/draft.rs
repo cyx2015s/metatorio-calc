@@ -47,9 +47,9 @@ fn draft(rt: &Runtime) -> PreparedProject {
                     factory,
                     NewMechanic::new(MechanicKind::Boiler).at(None),
                 ),
-                row(ScopeAction::Target(TargetAction::add(DualVar::Heat, 3.))),
+                row(ScopeAction::Target(TargetAction::add(DualVar::heat(), 3.))),
                 row(ScopeAction::ExternalInput(ExternalInputAction::add(
-                    DualVar::Electricity,
+                    DualVar::electricity(),
                     2.,
                 ))),
                 row(ScopeAction::TargetExpression(TargetExpressionAction::Add {
@@ -57,7 +57,7 @@ fn draft(rt: &Runtime) -> PreparedProject {
                     constant: 4.,
                     terms: vec![ExpressionTerm {
                         id: Some(TargetTermId(9877)),
-                        resource: DualVar::Electricity.into(),
+                        resource: DualVar::electricity().into(),
                         coefficient: 2.,
                     }],
                 })),

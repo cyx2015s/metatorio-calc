@@ -597,7 +597,9 @@ fn analyze<K: Key>(
                 .map_err(|e| search.error(e))?;
             let conversions = search
                 .candidates
-                .then(|| crate::solve::support::ConversionSupport::collect(model.data(), &routing))
+                .then(|| {
+                    crate::solve::support::ConversionSupport::collect(model.data(), &routing.vent)
+                })
                 .transpose()?;
             let mut previous: Option<(f64, f64)> = None;
             let mut points = Vec::with_capacity(frontier.points.len());
@@ -633,7 +635,7 @@ fn analyze<K: Key>(
                     binding: model
                         .binding(sol)
                         .filter(|k| !k.flow().internal())
-                        .map(Key::resource)
+                        .map(crate::flow::FlowView::resource)
                         .collect(),
                     inspections: Vec::new(),
                 });

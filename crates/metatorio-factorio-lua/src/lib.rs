@@ -161,7 +161,7 @@ impl Port {
                 quality,
                 rate,
             } => (
-                DualVar::Item(IdWithQuality::new(name, quality)),
+                DualVar::item(IdWithQuality::new(name, quality)),
                 scalar(rate)?,
             ),
             Self::Fluid {
@@ -171,10 +171,10 @@ impl Port {
             } => {
                 let temperature =
                     Temperature::range([scalar(lo)?, scalar(hi)?]).ok_or("流体温区上下限无效")?;
-                (DualVar::Fluid { name, temperature }, scalar(rate)?)
+                (DualVar::fluid(name, temperature), scalar(rate)?)
             }
-            Self::Pollution { name, rate } => (DualVar::Pollution { name }, scalar(rate)?),
-            Self::Resource { resource, rate } => (DualVar::Resource(resource), scalar(rate)?),
+            Self::Pollution { name, rate } => (DualVar::pollution(name), scalar(rate)?),
+            Self::Resource { resource, rate } => (DualVar::resource(resource), scalar(rate)?),
         })
     }
 }

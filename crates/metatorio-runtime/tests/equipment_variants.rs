@@ -72,8 +72,8 @@ fn project() -> ProjectDocument {
     };
     f.settings.planet = Some("home".into());
     for (i, flow, amount) in [
-        (4, DualVar::Item("plate".into()), 12.),
-        (5, DualVar::Electricity, 63_000.),
+        (4, DualVar::item("plate".into()), 12.),
+        (5, DualVar::electricity(), 63_000.),
     ] {
         f.targets.push(FlowTarget {
             id: TargetId(i),
@@ -350,16 +350,18 @@ fn locked_primary_grade_leaves_only_the_contributed_press_and_storage() {
     p.settings.major_quality = "rare".into();
     p.planning.enumerate_modules.clear();
     p.settings.milestones = [
-        Accessible::Planet("home".into()),
-        Accessible::Recipe("stamp".into()),
-        Accessible::Entity("press".into()),
-        Accessible::Entity("panel".into()),
-        Accessible::Entity("cell".into()),
-        Accessible::Tech("permit".into()),
+        Accessible::planet("home".into()),
+        Accessible::recipe("stamp".into()),
+        Accessible::entity("press".into()),
+        Accessible::entity("panel".into()),
+        Accessible::entity("cell".into()),
+        Accessible::technology("permit".into()),
     ]
     .into_iter()
     .map(|node| Milestone {
-        unlocked: !matches!(node, Accessible::Tech(_)),
+        unlocked: node
+            .name_in(metatorio_data::store::PrototypeGroup::Technology)
+            .is_none(),
         node,
     })
     .collect();
@@ -593,9 +595,9 @@ fn an_independent_shortlist_can_rank_actual_grades_but_not_displace_a_pin() {
     use metatorio_core::Accessible;
     restricted.settings.all_accessible = false;
     restricted.settings.milestones = [
-        Accessible::Planet("home".into()),
-        Accessible::Entity("press".into()),
-        Accessible::Recipe("stamp".into()),
+        Accessible::planet("home".into()),
+        Accessible::entity("press".into()),
+        Accessible::recipe("stamp".into()),
     ]
     .into_iter()
     .map(|node| Milestone {

@@ -34,10 +34,7 @@ fn check(dump: &Value, temp: i32, [input, watts, wasted, emissions]: [f64; 4]) {
         ..Default::default()
     };
     let ctx = Context::new(&store, &game);
-    let fluid = |name: &str, t: i32| DualVar::Fluid {
-        name: name.to_owned(),
-        temperature: [t.into(); 2],
-    };
+    let fluid = |name: &str, t: i32| DualVar::fluid(name.to_owned(), [t.into(); 2]);
     for (quality, scale) in [("normal", 1.), ("rare", 1.6)] {
         let row = LocalActivity::generator(GeneratorMechanic {
             generator: IdWithQuality::new("engine", quality),
@@ -53,14 +50,9 @@ fn check(dump: &Value, temp: i32, [input, watts, wasted, emissions]: [f64; 4]) {
             .unwrap_or_default();
         for (k, v) in [
             (fluid("feed", temp), -input),
-            (DualVar::Electricity, watts),
+            (DualVar::electricity(), watts),
             (fluid("waste", 15), wasted),
-            (
-                DualVar::Pollution {
-                    name: "smog".into(),
-                },
-                emissions / 60.,
-            ),
+            (DualVar::pollution("smog".into()), emissions / 60.),
         ] {
             let observed = actual.shift_remove(&k).unwrap_or_default();
             let expected = v * scale;
@@ -178,10 +170,7 @@ fn expanded_columns_match_the_game_meters() {
                 store.fluid_temperatures()[name].contains(&grade),
                 "{label} {grade}"
             );
-            let key = DualVar::Fluid {
-                name: name.to_owned(),
-                temperature: grade.point(),
-            };
+            let key = DualVar::fluid(name.to_owned(), grade.point());
             let value = actual.shift_remove(&key).unwrap_or_default();
             let expected = rate("output");
             assert!(
@@ -191,19 +180,11 @@ fn expanded_columns_match_the_game_meters() {
         }
         for (key, expected) in [
             (
-                DualVar::Fluid {
-                    name: name.into(),
-                    temperature: t.point(),
-                },
+                DualVar::fluid(name.into(), t.point()),
                 rate("remaining") - rate("fed"),
             ),
-            (DualVar::Electricity, rate("delivered") + rate("buffer")),
-            (
-                DualVar::Pollution {
-                    name: "pollution".into(),
-                },
-                rate("pollution"),
-            ),
+            (DualVar::electricity(), rate("delivered") + rate("buffer")),
+            (DualVar::pollution("pollution".into()), rate("pollution")),
         ] {
             let measured = actual.shift_remove(&key).unwrap_or_default();
             assert!(

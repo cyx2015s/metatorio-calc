@@ -103,8 +103,8 @@ impl CargoItem {
                 (Location::Space, planet.clone(), None, cost)
             }
         };
-        let input = (LocatedDualVar::new(from, DualVar::Item(item.clone())), -1.0);
-        let output = (LocatedDualVar::new(to, DualVar::Item(item.clone())), 1.0);
+        let input = (LocatedDualVar::new(from, DualVar::item(item.clone())), -1.0);
+        let output = (LocatedDualVar::new(to, DualVar::item(item.clone())), 1.0);
         Ok((std::iter::once(input).chain(capacity).chain([output]), cost))
     }
 }

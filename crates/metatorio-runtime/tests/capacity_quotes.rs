@@ -43,12 +43,12 @@ fn workshop(disabled_alternative: bool) -> Runtime {
         "recipe":{"light":recipe("light",1),"heavy":recipe("heavy",4),"extra":recipe("extra",2)},
         "rocket-silo":{"small":silo("light",500,1),"large":silo("heavy",1000,2),"alternative":silo("extra",500,1)}
     });
-    let item = |id: &str| DualVar::Item(id.into());
+    let item = |id: &str| DualVar::item(id.into());
     let mut p = order::project(
         "silos",
         [
             ([4, 8].map(TargetId), item("science"), 1.),
-            ([5, 9].map(TargetId), DualVar::RocketWeightCapacity, 500.),
+            ([5, 9].map(TargetId), DualVar::rocket_weight(), 500.),
         ],
         [
             ([6, 10].map(ExternalInputId), item("ore"), 2.),
@@ -97,7 +97,7 @@ fn verify(report: &PriceReport, site: Option<&Location>, candidates: bool) {
         .prices
         .iter()
         .find(|p| {
-            p.resource.flow == DualVar::RocketWeightCapacity && p.resource.location.as_ref() == site
+            p.resource.flow == DualVar::rocket_weight() && p.resource.location.as_ref() == site
         })
         .unwrap();
     assert!(500. * public.price >= 9. - 1e-8);
@@ -121,7 +121,7 @@ fn verify(report: &PriceReport, site: Option<&Location>, candidates: bool) {
         let mut outputs = row.terms.iter().filter(|t| t.amount > 0.);
         let output = outputs.next().unwrap();
         assert!(outputs.next().is_none());
-        assert_eq!(output.resource.flow, DualVar::RocketWeightCapacity);
+        assert_eq!(output.resource.flow, DualVar::rocket_weight());
         assert_eq!(output.resource.location.as_ref(), site);
         near(output.amount, 500.);
         near(output.price.unwrap(), value / 500.);
@@ -205,7 +205,7 @@ fn sparse_manual_ids_survive_a_disabled_silo_in_delivery_and_prices() {
             let weight = activity
                 .ports
                 .iter()
-                .filter(|(key, _)| key.flow() == &DualVar::RocketWeightCapacity)
+                .filter(|(key, _)| key.flow() == &DualVar::rocket_weight())
                 .map(|(_, rate)| rate)
                 .sum();
             near(weight, grams);

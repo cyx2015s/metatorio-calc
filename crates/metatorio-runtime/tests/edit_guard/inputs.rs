@@ -35,7 +35,7 @@ fn inputs() -> Runtime {
             terms,
         });
     }
-    let flows = [DualVar::Electricity, DualVar::Heat];
+    let flows = [DualVar::electricity(), DualVar::heat()];
     let f = p.factories_mut().next().unwrap();
     populate(
         &mut f.targets,
@@ -172,18 +172,15 @@ fn a_price_or_quantity_follows_its_row_across_a_move_and_rejects_a_changed_resou
     assert_eq!(u.external_input_id(1), Some(input));
     assert_eq!(r.state().child_entity(scope, target), Some(first_target));
     assert_eq!(r.state().child_entity(located, input), Some(first_price));
-    assert_eq!(f.target(1), (None, &DualVar::Electricity, 2.));
+    assert_eq!(f.target(1), (None, &DualVar::electricity(), 2.));
     assert_eq!(
         u.external_input(1),
-        (Some(&Location::Space), &DualVar::Electricity, 2.)
+        (Some(&Location::Space), &DualVar::electricity(), 2.)
     );
     let current = r.edit_guard(P).unwrap();
     r.dispatch(factory(ScopeAction::Target(TargetAction::SetFlow {
         target,
-        resource: DualVar::Custom {
-            name: "other".into(),
-        }
-        .into(),
+        resource: DualVar::custom("other".into()).into(),
     })))
     .unwrap();
     r.dispatch(universe(ScopeAction::ExternalInput(

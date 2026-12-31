@@ -31,7 +31,7 @@ fn fixture() -> Value {
 fn assert_water(store: &PrototypeStore, options: &AccessibilityOptions, expected: bool) {
     let result = build_graph(store).compute(options);
     assert_eq!(
-        result.is_accessible(&Accessible::Fluid("water".into())),
+        result.is_accessible(&Accessible::fluid("water".into())),
         expected,
         "{options:?}"
     );
@@ -55,7 +55,7 @@ fn uninstalling_the_provider_removes_the_supply_not_the_tile() {
         assert_water(&empty, &options, false);
         options
             .forced_accessible
-            .insert(Accessible::Fluid("water".into()));
+            .insert(Accessible::fluid("water".into()));
         assert_water(&empty, &options, true);
     }
 }
@@ -75,11 +75,11 @@ fn relaxing_terrain_never_bypasses_the_device_or_its_recipe() {
         assert_water(&unsupported, &options, false);
         options
             .forced_inaccessible
-            .insert(Accessible::Recipe("kit".into()));
+            .insert(Accessible::recipe("kit".into()));
         assert_water(&stock, &options, false);
         options
             .forced_accessible
-            .insert(Accessible::Entity("pump".into()));
+            .insert(Accessible::entity("pump".into()));
         assert_water(&stock, &options, true);
     }
 }
@@ -97,7 +97,7 @@ fn one_reachable_site_must_match_both_the_device_and_its_tile() {
     assert_water(&stock, &options, false);
     options
         .forced_accessible
-        .insert(Accessible::Planet("remote".into()));
+        .insert(Accessible::planet("remote".into()));
     assert_water(&stock, &options, true);
     raw["planet"]["remote"]["map_gen_settings"] = json!({});
     assert_water(&PrototypeStore::load(&raw).unwrap(), &options, false);

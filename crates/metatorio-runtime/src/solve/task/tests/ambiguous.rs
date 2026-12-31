@@ -39,7 +39,7 @@ fn reject(f: SolveSnapshot, u: UniverseSnapshot, code: &str) {
 #[test]
 fn forged_snapshots_cannot_bypass_the_unique_price_rule() {
     let (mut f, mut u) = snapshots();
-    for (id, flow, penalty) in [(8, DualVar::Heat, 2.0), (9, DualVar::HeatSupply, 3.0)] {
+    for (id, flow, penalty) in [(8, DualVar::heat(), 2.0), (9, DualVar::heat_supply(), 3.0)] {
         f.frame.external_inputs.push(ExternalInput {
             id: ExternalInputId(id),
             flow: flow.clone(),
@@ -61,12 +61,12 @@ fn a_bad_price_fails_before_either_book_is_exposed() {
         for id in [ExternalInputId(8), ExternalInputId(9)] {
             f.frame.external_inputs.push(ExternalInput {
                 id,
-                flow: DualVar::Electricity,
+                flow: DualVar::electricity(),
                 penalty: 2.,
             });
             u.frame.external_inputs.push(LocatedExternalInput {
                 id,
-                flow: space(DualVar::Electricity),
+                flow: space(DualVar::electricity()),
                 penalty: 2.,
             });
         }
@@ -96,7 +96,7 @@ fn solver_and_planning_reject_duplicate_expression_flows() {
         terms: [8, 9]
             .map(|i| TargetTerm {
                 id: TargetTermId(i),
-                flow: DualVar::Electricity,
+                flow: DualVar::electricity(),
                 coefficient: 1.,
             })
             .into(),
@@ -107,7 +107,7 @@ fn solver_and_planning_reject_duplicate_expression_flows() {
         terms: [8, 9]
             .map(|i| LocatedTargetTerm {
                 id: TargetTermId(i),
-                flow: space(DualVar::Electricity),
+                flow: space(DualVar::electricity()),
                 coefficient: 1.,
             })
             .into(),

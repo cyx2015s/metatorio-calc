@@ -19,6 +19,7 @@ mod paired;
 mod rocket;
 
 use metatorio_core::DualVar;
+use metatorio_core::dual_var::role as port;
 use metatorio_factorio_output::FlowChannel;
 use metatorio_runtime::{
     flow::Resource,
@@ -27,8 +28,6 @@ use metatorio_runtime::{
 };
 use rocket::*;
 use serde_json::{Value, json};
-
-const W: DualVar = DualVar::RocketWeightCapacity;
 
 fn near(actual: f64, expected: f64) {
     assert!(
@@ -66,10 +65,13 @@ fn weight_boundary(result: &SolveResult, role: BoundaryRole, amount: f64) {
         .report
         .boundary
         .iter()
-        .filter(|b| b.resource.flow == W);
+        .filter(|b| b.resource.flow.is::<port::RocketWeightCapacity>());
     let port = ports.next().unwrap();
     assert!(ports.next().is_none());
-    assert_eq!(port.resource, Resource::from(at(HOME, W)));
+    assert_eq!(
+        port.resource,
+        Resource::from(at(HOME, DualVar::rocket_weight()))
+    );
     assert_eq!(port.role, role);
     near(port.amount, amount);
 }
@@ -152,7 +154,7 @@ fn continuous_weight_charges_the_eligible_silo_and_counts_only_true_outside_supp
         .next()
         .unwrap()
         .external_inputs
-        .push(supply(21, at(HOME, W), 0.01));
+        .push(supply(21, at(HOME, DualVar::rocket_weight()), 0.01));
     let paid = run(p.clone());
     // Three small rockets cost only 6. No part of that weight can substitute
     // for the purchased 1500 g. Freight is still 2 per kg, with no rounding.
@@ -161,7 +163,7 @@ fn continuous_weight_charges_the_eligible_silo_and_counts_only_true_outside_supp
         paid.report
             .supplies
             .iter()
-            .find(|s| s.resource.flow == W)
+            .find(|s| s.resource.flow.is::<port::RocketWeightCapacity>())
             .unwrap()
             .amount,
         1500.,
@@ -179,7 +181,7 @@ fn signed_public_targets_charge_only_the_net_unassigned_lift() {
         u.mechanics.push(row(20, on(HOME, parts("large"))));
         u.targets.push(FlowTarget {
             id: TargetId(21),
-            flow: at(HOME, W),
+            flow: at(HOME, DualVar::rocket_weight()),
             amount,
         });
         // Positive: 1500 g of heavy lift plus 500 g of public small lift.
@@ -192,7 +194,9 @@ fn signed_public_targets_charge_only_the_net_unassigned_lift() {
             .report
             .transfers
             .iter()
-            .filter(|t| t.to == W && t.to_channel == FlowChannel::Outlet)
+            .filter(|t| {
+                t.to.is::<port::RocketWeightCapacity>() && t.to_channel == FlowChannel::Outlet
+            })
             .map(|t| t.amount)
             .sum();
         near(direct, amount.max(0.));
@@ -226,7 +230,7 @@ fn mixed_expression_does_not_exchange_physical_surplus_for_abstract_lift() {
                 terms: vec![
                     TargetTerm {
                         id: TargetTermId(23),
-                        flow: at(HOME, W),
+                        flow: at(HOME, DualVar::rocket_weight()),
                         coefficient: 1.,
                     },
                     TargetTerm {
@@ -350,7 +354,7 @@ fn stock_space_age_silo_lifts_a_reactor_but_cannot_split_an_atomic_bomb() {
             item("rocket-fuel"),
             item("processing-unit"),
             item("low-density-structure"),
-            DualVar::Electricity,
+            DualVar::electricity(),
         ]
         .into_iter()
         .enumerate()

@@ -40,7 +40,7 @@ fn cost_floor_can_require_a_rare_drop_when_both_suppliers_are_free() {
     // rare orbital drop costs 8 / 4 + 200 / (100 * 2) = 3. No lift.
     // With no residue outlet, strict sink rules out buying extra packs
     // just to run a spoilage activity to meet the spend floor.
-    let rare = DualVar::Item(metatorio_core::IdWithQuality::new("pack", "rare"));
+    let rare = DualVar::item(metatorio_core::IdWithQuality::new("pack", "rare"));
     let ground = LocatedDualVar::new(Location::planet("nauvis"), rare.clone());
     let orbit = LocatedDualVar::new(Location::Space, rare);
     let data = json!({
@@ -97,9 +97,7 @@ fn cost_floor_can_require_a_rare_drop_when_both_suppliers_are_free() {
 }
 
 fn mist() -> DualVar {
-    DualVar::Pollution {
-        name: "mist".into(),
-    }
+    DualVar::pollution("mist".into())
 }
 
 fn presses(budget: Budget) -> (serde_json::Value, AppDocument) {
@@ -130,21 +128,21 @@ fn site_local_positive_parts_do_not_cancel_when_global_emissions_vanish() {
         let u = doc.projects[0].universes_mut().next().unwrap();
         u.targets.push(LocatedTarget {
             id: TargetId(10),
-            flow: LocatedDualVar::new(remote.clone(), DualVar::Item("plate".into())),
+            flow: LocatedDualVar::new(remote.clone(), DualVar::item("plate".into())),
             amount: 1.,
         });
         u.external_inputs.push(LocatedExternalInput {
             id: ExternalInputId(11),
-            flow: LocatedDualVar::new(remote.clone(), DualVar::Electricity),
+            flow: LocatedDualVar::new(remote.clone(), DualVar::electricity()),
             penalty: 0.,
         });
         let mut metric = linear([
             (Measure::NetOutput(mist()), 2.),
             (Measure::NetInput(mist()), -17.),
-            (Measure::NetInput(DualVar::Electricity), 1.),
+            (Measure::NetInput(DualVar::electricity()), 1.),
             (Measure::NetInput(mist()), 3.),
             (Measure::NetOutput(mist()), -19.),
-            (Measure::NetInput(DualVar::Electricity), -1.),
+            (Measure::NetInput(DualVar::electricity()), -1.),
         ]);
         let Indicator::Linear(m) = &mut metric else {
             unreachable!()
@@ -281,7 +279,7 @@ fn gross_pollutant_meter_keeps_the_actual_load_on_a_non_neutral_fuel() {
             "type":"burner","effectivity":1,"fuel_categories":["cell"],"fuel_inventory_size":1,
             "emissions_per_minute":{"mist":60.*sign}
         });
-        let cell = DualVar::Item("cell".into());
+        let cell = DualVar::item("cell".into());
         let p = &mut doc.projects[0];
         let (local, universe) = crate::planner::paired(p);
         local.external_inputs[0].flow = cell.clone();

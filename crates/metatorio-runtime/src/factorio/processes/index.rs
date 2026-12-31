@@ -335,7 +335,7 @@ mod tests {
                                     machine: IdWithQuality::new("box", grade),
                                     required_tile: None,
                                     watts: 1.,
-                                    ports: vec![(DualVar::Item("plate".into()), 1.)],
+                                    ports: vec![(DualVar::item("plate".into()), 1.)],
                                 },
                             }
                         };

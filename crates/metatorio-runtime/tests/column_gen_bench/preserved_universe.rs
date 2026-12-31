@@ -29,7 +29,7 @@ fn route(from: &str, to: &str) -> [LocatedMechanic; 2] {
 
 fn project(from: &str, to: &str, enabled: &[LocatedMechanic]) -> AppDocument {
     let source = |flow| LocatedDualVar::new(Location::planet(from), flow);
-    let ore = DualVar::Item(IdWithQuality::new("ore", "rare"));
+    let ore = DualVar::item(IdWithQuality::new("ore", "rare"));
     let target = LocatedDualVar::new(Location::planet(to), ore.clone());
     let mut doc: AppDocument = serde_json::from_value(json!({
         "schema_version": {"game":"factorio","requires":["scoped-settings"]},
@@ -46,7 +46,7 @@ fn project(from: &str, to: &str, enabled: &[LocatedMechanic]) -> AppDocument {
                 "targets":[{"id":3, "flow":target, "amount":5}],
                 "external_inputs":[
                     {"id":4, "flow":source(ore), "penalty":0},
-                    {"id":5, "flow":source(DualVar::RocketWeightCapacity), "penalty":0}
+                    {"id":5, "flow":source(DualVar::rocket_weight()), "penalty":0}
                 ]
             }]
         }]
@@ -230,7 +230,7 @@ fn replacement_ignores_drafts_and_other_qualities_are_still_possible() {
                         &mut u.targets[0].flow.flow,
                         &mut u.external_inputs[0].flow.flow,
                     ] {
-                        *flow = DualVar::Item("ore".into());
+                        *flow = DualVar::item("ore".into());
                     }
                 }
                 let mut rt = Runtime::from_document(doc).unwrap();

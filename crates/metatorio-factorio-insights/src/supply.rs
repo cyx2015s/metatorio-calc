@@ -1,5 +1,5 @@
 use ecs_app::{App, order::Node};
-use metatorio_core::{DualVar, IdWithQuality};
+use metatorio_core::DualVar;
 use metatorio_runtime::analysis::inspection::{Findings, InspectionFact, Inspector, PointViewV1};
 use metatorio_runtime::analysis::{LinearIndicator, Measure};
 use metatorio_solver::CompensatedSum;
@@ -11,7 +11,7 @@ pub struct SupplyBreakdown {
     title: String,
     notes: Vec<String>,
     unit: String,
-    indices: HashMap<IdWithQuality, usize>,
+    indices: HashMap<DualVar, usize>,
     labels: Vec<String>,
 }
 
@@ -22,15 +22,17 @@ impl SupplyBreakdown {
         definition.validate().map_err(|e| e.to_string())?;
         let mut indices = HashMap::new();
         let mut labels = Vec::new();
-        for term in definition.terms {
-            let Measure::Supply(DualVar::Item(id)) = term.measure else {
-                return Err("外购物品统计只接受物品外供项".into());
+        for (slot, term) in definition.terms.into_iter().enumerate() {
+            let invalid = "外购物品统计只接受物品外供项";
+            let Measure::Supply(flow) = term.measure else {
+                return Err(invalid.into());
             };
+            let id = flow.item_id().ok_or(invalid)?;
             if term.location.is_some() || term.factor != 1. {
                 return Err("外购物品统计要求无地点且权重为 1".into());
             }
-            indices.insert(id.clone(), labels.len());
             labels.push(format!("{} · {}", id.id, id.quality));
+            indices.insert(flow, slot);
         }
         let mut notes = definition.assumptions;
         notes.push("仅汇总此解中的实际外购，宇宙工厂跨地点相加。".into());
@@ -52,9 +54,7 @@ impl Inspector for SupplyBreakdown {
             if i.is_multiple_of(4096) {
                 metatorio_tasks::check_cancelled()?;
             }
-            if let DualVar::Item(id) = &supply.resource.flow
-                && let Some(&slot) = self.indices.get(id)
-            {
+            if let Some(&slot) = self.indices.get(&supply.resource.flow) {
                 totals[slot].add(supply.amount);
                 total.add(supply.amount);
             }

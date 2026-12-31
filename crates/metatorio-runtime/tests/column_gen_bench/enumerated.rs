@@ -255,10 +255,8 @@ fn only_a_required_steam_producer_gets_a_real_module_loadout_after_apply() {
             json!([{"production_type":"output","volume":100,"pipe_connections":[]}]);
         data["recipe"]["witness"] = json!({"category":"pressing","energy_required":1,"enabled":true,
         "ingredients":[], "results":[{"type":"fluid","name":"steam","temperature":165,"amount":1}]});
-        let steam = |temperature: [i32; 2]| DualVar::Fluid {
-            name: "steam".into(),
-            temperature: temperature.map(Into::into),
-        };
+        let steam =
+            |temperature: [i32; 2]| DualVar::fluid("steam".into(), temperature.map(Into::into));
         let mut d = make_nauvis_project("sample", "normal", "normal", 131., vec![]);
         let p = &mut d.projects[0];
         p.planning.enumerate_modules = vec!["a".into(), "b".into()];
@@ -665,15 +663,12 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
             f.external_inputs = vec![
                 ExternalInput {
                     id: ExternalInputId(1),
-                    flow: DualVar::Item("blank".into()),
+                    flow: DualVar::item("blank".into()),
                     penalty: 0.2,
                 },
                 ExternalInput {
                     id: ExternalInputId(2),
-                    flow: DualVar::Fluid {
-                        name: "steam".into(),
-                        temperature: [165.into(); 2],
-                    },
+                    flow: DualVar::fluid("steam".into(), [165.into(); 2]),
                     penalty: 0.1,
                 },
             ];

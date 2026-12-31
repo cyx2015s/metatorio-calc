@@ -14,7 +14,7 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
     column_generation_session(|| {
         let gear = IdWithQuality::from("gear");
         let home = |key| LocatedDualVar::new(Location::planet("nauvis"), key);
-        let power = home(DualVar::Electricity);
+        let power = home(DualVar::electricity());
         let mut doc: AppDocument = serde_json::from_value(json!({
             "projects":[{"id":1, "context_id":"bench",
                 "settings":{"all_accessible":true,"solver":"highs",
@@ -22,10 +22,10 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
                 "planning":{"ignore_surface_conditions":false,"preserve_existing_mechanics":false},
                 "universes":[{"id":2,"strict_source":true,"strict_sink":false,
                     "targets":[{"id":3,"flow":power,"amount":0},
-                               {"id":4,"flow":home(DualVar::Item(gear.clone())),"amount":0}],
+                               {"id":4,"flow":home(DualVar::item(gear.clone())),"amount":0}],
                     "target_expressions":[{"id":5,"constant":1,"terms":[{
                         "id":6,"coefficient":-1,
-                        "flow":LocatedDualVar::new(Location::Space, DualVar::Item(gear.clone()))
+                        "flow":LocatedDualVar::new(Location::Space, DualVar::item(gear.clone()))
                     }]}],
                     "external_inputs":[{"id":7,"flow":power,"penalty":1}]
                 }]
@@ -46,7 +46,7 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
 
         let patch = LocatedDualVar::new(
             Location::planet("remote"),
-            DualVar::Entity(IdWithQuality::from("patch")),
+            DualVar::entity(IdWithQuality::from("patch")),
         );
         // The zero demand at home forces incoming cargo to be consumed.
         // Satisfying the spend floor there needs both a watt and a machine.

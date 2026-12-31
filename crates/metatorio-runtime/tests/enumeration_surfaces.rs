@@ -245,7 +245,7 @@ fn accessible_machines_are_selected_before_truncation_and_locked_fallback_is_rem
         &AccessibilityOptions {
             forced_accessible: ["slow", "slow-drill", "pump"]
                 .into_iter()
-                .map(|name| Accessible::Entity(name.into()))
+                .map(|name| Accessible::entity(name.into()))
                 .collect(),
             ..Default::default()
         },
@@ -405,8 +405,8 @@ fn strict_sink_disposes_the_coproduct_at_its_own_quality_in_both_scopes() {
         }}
     });
     let here = Location::planet("nauvis");
-    let ore = DualVar::Item(IdWithQuality::new("ore", "legendary"));
-    let gear = DualVar::Item(IdWithQuality::new("gear", "legendary"));
+    let ore = DualVar::item(IdWithQuality::new("ore", "legendary"));
+    let gear = DualVar::item(IdWithQuality::new("gear", "legendary"));
     let mut rt = Runtime::from_document(serde_json::from_value(json!({"projects":[{
         "id":1, "context_id":"tiles", "settings":{"all_accessible":true, "major_quality":"normal"},
         "planning":{"preserve_existing_mechanics":false},
@@ -491,8 +491,8 @@ fn locking_the_seed_recipe_still_allows_imports_but_locking_the_plant_stops_grow
             "ingredients":[{"type":"item","name":"wood","amount":2}],
             "results":[{"type":"item","name":"seed","amount":1}]}}
     });
-    let seed = DualVar::Item("seed".into());
-    let wood = DualVar::Item("wood".into());
+    let seed = DualVar::item("seed".into());
+    let wood = DualVar::item("wood".into());
     let mut project = order::project(
         "trees",
         [([TargetId(4), TargetId(5)], wood.clone(), 2.)],
@@ -504,7 +504,7 @@ fn locking_the_seed_recipe_still_allows_imports_but_locking_the_plant_stops_grow
     project.settings.solver = LpSolver::Highs;
     project.settings.all_accessible = false;
     project.settings.milestones.push(Milestone {
-        node: Accessible::Entity("press".into()),
+        node: Accessible::entity("press".into()),
         unlocked: true,
     });
     let lock = |node| AppMessage::Settings {
@@ -532,10 +532,10 @@ fn locking_the_seed_recipe_still_allows_imports_but_locking_the_plant_stops_grow
             }
         };
         check(&mut rt, 2, &[]);
-        rt.dispatch(lock(Accessible::Recipe("seed".into())))
+        rt.dispatch(lock(Accessible::recipe("seed".into())))
             .unwrap();
         check(&mut rt, 1, &[(&seed, 0.5)]);
-        rt.dispatch(lock(Accessible::Entity("tree".into())))
+        rt.dispatch(lock(Accessible::entity("tree".into())))
             .unwrap();
         check(&mut rt, 0, &[(&wood, 2.)]);
     }
@@ -614,10 +614,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
             project,
             factory,
             ScopeAction::Target(TargetAction::add(
-                metatorio_core::DualVar::Fluid {
-                    name: "water".into(),
-                    temperature: [15.into(); 2],
-                },
+                metatorio_core::DualVar::fluid("water".into(), [15.into(); 2]),
                 1.0,
             )),
         ))
@@ -729,7 +726,7 @@ fn only_a_platform_generates_edge_disposal_but_manual_previews_can_be_hypothetic
         );
         assert_eq!(
             preview.expansion.flows,
-            Some(vec![(Some(location), DualVar::Item(item), -1.)])
+            Some(vec![(Some(location), DualVar::item(item), -1.)])
         );
     }
 }
@@ -740,7 +737,7 @@ fn a_named_tile_fluid_remains_reachable_but_needs_physical_data_to_generate_a_pu
     let mut dump = fixture();
     dump["tile"]["water"]["fluid"] = json!("untyped-water");
     let store = PrototypeStore::load(&dump).unwrap();
-    let node = Accessible::Fluid("untyped-water".into());
+    let node = Accessible::fluid("untyped-water".into());
     let has_pump = |store: &PrototypeStore, opts: &EnumerateOptions| {
         enumerate(store, opts).iter().any(|m| {
             m.components()
@@ -756,7 +753,7 @@ fn a_named_tile_fluid_remains_reachable_but_needs_physical_data_to_generate_a_pu
             &store,
             &AccessibilityOptions {
                 ignore_surface_conditions: ignore,
-                forced_accessible: [node.clone(), Accessible::Entity("pump".into())]
+                forced_accessible: [node.clone(), Accessible::entity("pump".into())]
                     .into_iter()
                     .collect(),
                 ..Default::default()
@@ -1096,8 +1093,8 @@ fn relaxed_tiles_reach_dependent_machines_without_unlocking_explicit_milestones(
     })
     .unwrap();
     rt.install_context("tiles".into(), store).unwrap();
-    let machine = Accessible::Entity("fast".into());
-    let fluid = Accessible::Fluid("brine".into());
+    let machine = Accessible::entity("fast".into());
+    let fluid = Accessible::fluid("brine".into());
     let original = rt.project_accessibility(project).unwrap();
     assert!(!original.is_accessible(&fluid));
     assert!(!original.is_accessible(&machine));
@@ -1129,8 +1126,8 @@ fn relaxed_tiles_reach_dependent_machines_without_unlocking_explicit_milestones(
     rt.dispatch(relax).unwrap();
     for ban in [
         fluid.clone(),
-        Accessible::Entity("pump".into()),
-        Accessible::Recipe("pump-kit".into()),
+        Accessible::entity("pump".into()),
+        Accessible::recipe("pump-kit".into()),
     ] {
         let options = AccessibilityOptions {
             ignore_surface_conditions: true,
@@ -1313,9 +1310,9 @@ fn machine_preference_grades_are_explicit_accessible_and_count_as_one_type() {
         &AccessibilityOptions {
             forced_accessible: ["slow", "slow-drill", "fast", "fast-drill", "pump"]
                 .into_iter()
-                .map(|name| Accessible::Entity(name.into()))
+                .map(|name| Accessible::entity(name.into()))
                 .collect(),
-            forced_inaccessible: [Accessible::Quality("legendary".into())]
+            forced_inaccessible: [Accessible::quality("legendary".into())]
                 .into_iter()
                 .collect(),
             ..Default::default()
@@ -1350,7 +1347,7 @@ fn energy_equipment_distinguishes_the_ceiling_a_preference_and_a_ban() {
     let mut access = AccessibilityOptions {
         forced_accessible: ["ground-generator", "ground-panel", "ground-accumulator"]
             .into_iter()
-            .map(|name| Accessible::Entity(name.into()))
+            .map(|name| Accessible::entity(name.into()))
             .collect(),
         ..Default::default()
     };
@@ -1376,7 +1373,7 @@ fn energy_equipment_distinguishes_the_ceiling_a_preference_and_a_ban() {
     // A disabled primary must not silently become a normal battery.
     access
         .forced_inaccessible
-        .insert(Accessible::Quality("legendary".into()));
+        .insert(Accessible::quality("legendary".into()));
     opts.accessibility = Some(metatorio_core::compute_accessibility(&store, &access));
     assert!(
         !enumerate(&store, &opts)

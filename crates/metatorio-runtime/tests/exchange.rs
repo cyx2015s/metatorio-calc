@@ -20,7 +20,7 @@ const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
 
 fn item(id: &str) -> DualVar {
-    DualVar::Item(id.into())
+    DualVar::item(id.into())
 }
 
 fn open(input: FactoryDocument) -> Runtime {
@@ -63,7 +63,7 @@ fn factory() -> FactoryDocument {
             "targets":[{"id":3, "flow":item("part"), "amount":4}],
             "external_inputs":[
                 {"id":4, "flow":item("ore"), "penalty":2.0},
-                {"id":5, "flow":DualVar::Electricity, "penalty":1e-6}
+                {"id":5, "flow":DualVar::electricity(), "penalty":1e-6}
             ],
             "mechanics":[{"id":6,"enabled":true,"mechanic":{
                 "type":"recipe","recipe":IdWithQuality::from("finish"),"machine":IdWithQuality::from("press")
@@ -113,7 +113,7 @@ fn ports() -> Vec<Port> {
         },
         Port {
             row: "grid".into(),
-            flow: DualVar::Electricity,
+            flow: DualVar::electricity(),
             direction: FromFactory,
         },
         Port {
@@ -167,7 +167,7 @@ fn computes_a_single_optimum_without_changing_the_original_factory() {
     }
     let expected = [
         ("feed", item("ore"), FromFactory, 6.),
-        ("grid", DualVar::Electricity, FromFactory, 2_500_000.),
+        ("grid", DualVar::electricity(), FromFactory, 2_500_000.),
         ("out", item("ingot"), ToFactory, 4.),
     ];
     assert_eq!(report.ports.len(), expected.len());
@@ -220,7 +220,7 @@ fn boundary_contributes_to_power_net_flows_and_real_supply_but_is_not_a_machine(
     let terms = [
         (Measure::NetInput(item("ore")), 1.),
         (Measure::NetOutput(item("ingot")), 2.),
-        (Measure::NetInput(DualVar::Electricity), 4.),
+        (Measure::NetInput(DualVar::electricity()), 4.),
     ]
     .into_iter()
     .map(|(measure, factor)| LinearTerm {
@@ -285,7 +285,7 @@ fn direct_and_expression_targets_use_exact_item_qualities() {
     let report = run(&capture(&table));
     assert!(report.mechanics.is_empty());
     close(report.cost, 24.5);
-    let rare = DualVar::Item(IdWithQuality::new("ingot", "rare"));
+    let rare = DualVar::item(IdWithQuality::new("ingot", "rare"));
     table.targets[0].flow = rare.clone();
     assert!(exchange::solve(&capture(&table), &program(), &ports()).is_err());
     table.targets.clear();
@@ -320,8 +320,8 @@ fn generated_watts_can_supply_the_factory_and_do_not_count_as_demand() {
     table.mechanics.clear();
     table
         .external_inputs
-        .retain(|e| e.flow != DualVar::Electricity);
-    table.targets[0].flow = DualVar::Electricity;
+        .retain(|e| e.flow != DualVar::electricity());
+    table.targets[0].flow = DualVar::electricity();
     table.targets[0].amount = 300_000.;
     table.budgets = vec![cap(Indicator::Power, 0.)];
     let mut p = ports();
@@ -398,10 +398,10 @@ fn exchange_ports_require_named_fields_and_explicit_item_quality() {
     for (wire, flow, direction) in [
         (
             &input,
-            DualVar::Item(IdWithQuality::new("iron-ore", "rare")),
+            DualVar::item(IdWithQuality::new("iron-ore", "rare")),
             FromFactory,
         ),
-        (&output, DualVar::Electricity, ToFactory),
+        (&output, DualVar::electricity(), ToFactory),
     ] {
         let port: Port = serde_json::from_str(&wire.to_string()).unwrap();
         assert_eq!(port.flow, flow);
@@ -452,7 +452,7 @@ fn exchange_ports_require_named_fields_and_explicit_item_quality() {
     );
     assert_eq!(
         serde_json::from_str::<DualVar>(r#"{"Electricity":null}"#).unwrap(),
-        DualVar::Electricity
+        DualVar::electricity()
     );
 }
 
@@ -485,11 +485,11 @@ fn bindings_are_typed_and_require_one_unambiguous_direction() {
     assert_eq!(value["direction"], "from-factory");
     value["flow"]["Item"]["ignored"] = json!(true);
     assert!(serde_json::from_value::<Port>(value).is_err());
-    p[0].flow = DualVar::Heat;
+    p[0].flow = DualVar::heat();
     fail(&p, "电力");
     p[0].flow = item("absent");
     fail(&p, "absent");
-    p[0].flow = DualVar::Item(IdWithQuality::new("ore", "mythical"));
+    p[0].flow = DualVar::item(IdWithQuality::new("ore", "mythical"));
     fail(&p, "mythical");
     p[0].flow = item("ore");
     p[0].row = "stress".into();
@@ -497,7 +497,7 @@ fn bindings_are_typed_and_require_one_unambiguous_direction() {
     p[0].row = "grid".into();
     fail(&p, "重复");
     p[0].row = "feed".into();
-    p[0].flow = DualVar::Electricity;
+    p[0].flow = DualVar::electricity();
     fail(&p, "重复");
     p[0].flow = item("ore");
     p[0].direction = ToFactory;

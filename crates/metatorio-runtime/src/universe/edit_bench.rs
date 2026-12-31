@@ -26,7 +26,7 @@ fn seed(product: &str, sites: &[Location]) -> AppDocument {
         strict_source: true,
         targets: vec![LocatedTarget {
             id: TARGET,
-            flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::Item(item(product))),
+            flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::item(item(product))),
             amount: 0.5,
         }],
         external_inputs: sites
@@ -34,7 +34,7 @@ fn seed(product: &str, sites: &[Location]) -> AppDocument {
             .enumerate()
             .map(|(i, site)| LocatedExternalInput {
                 id: ExternalInputId(4 + i as u64),
-                flow: LocatedDualVar::new(site.clone(), DualVar::Electricity),
+                flow: LocatedDualVar::new(site.clone(), DualVar::electricity()),
                 penalty: 1e-6,
             })
             .collect(),
@@ -102,7 +102,7 @@ fn smelter(disabled: u64) -> AppDocument {
     let u = doc.projects[0].universes_mut().next().unwrap();
     u.external_inputs.push(LocatedExternalInput {
         id: ExternalInputId(5),
-        flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::Item(item("iron-ore"))),
+        flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::item(item("iron-ore"))),
         penalty: 1.0,
     });
     u.mechanics = (0..=disabled)

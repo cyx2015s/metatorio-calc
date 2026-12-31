@@ -29,7 +29,7 @@ fn source(kind: &str, lower: f64, upper: f64) -> (Value, DualVar, f64) {
     if kind == "plant" {
         (d, product(), 1.)
     } else {
-        (d, DualVar::Electricity, 60.)
+        (d, DualVar::electricity(), 60.)
     }
 }
 
@@ -44,10 +44,7 @@ fn check_oil(kind: &str, temperature: f64, inlet: [f64; 2], f: ScopedSolution, u
     let (f, u) = (f.into_result(), u.into_result());
     expect_cost(f.status, u.status, cost);
     let source = fluid("oil", temperature);
-    let destination = DualVar::Fluid {
-        name: "oil".into(),
-        temperature: inlet.map(at),
-    };
+    let destination = DualVar::fluid("oil".into(), inlet.map(at));
     for (report, site) in [
         (&f.report, None),
         (&u.report, Some(Location::planet("nauvis"))),
@@ -185,9 +182,7 @@ fn replay_must_respect_narrow_inlets_after_changing_the_catalog() {
 #[test]
 fn manual_anonymous_energy_does_not_remove_a_narrow_inlet_from_physical_planning() {
     let (d, key, demand) = source("plant", 15.5, 15.9);
-    let anonymous = DualVar::FluidFuel {
-        filter: "oil".into(),
-    };
+    let anonymous = DualVar::fluid_fuel("oil".into());
     let mut p = energy_project(anonymous.clone(), &[(key, demand)]);
     p.factories_mut()
         .next()

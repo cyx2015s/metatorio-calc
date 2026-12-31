@@ -122,10 +122,10 @@ async fn add_and_preview_rated(
     .await?;
     assert_eq!(preview.site.planet.as_deref(), Some("nauvis"));
     assert_eq!(preview.machine, focus.machine);
-    assert!(preview.net.contains(&(DualVar::Item("plated".into()), 1.)));
+    assert!(preview.net.contains(&(DualVar::item("plated".into()), 1.)));
     assert_eq!(
         preview.returns,
-        [(DualVar::Item("hanger".into()), -2.25, 2.25)]
+        [(DualVar::item("hanger".into()), -2.25, 2.25)]
     );
     Ok(focus)
 }
@@ -155,7 +155,7 @@ async fn the_game_contract_and_desktop_page_the_same_gross_returns() -> Result<(
         },
         &json!({"scope": target}).to_string(),
     )?;
-    let flow = DualVar::Item("hanger".into());
+    let flow = DualVar::item("hanger".into());
     let mut offset = 0;
     // Every current and rack requires and returns the hanger. Its zero
     // net balance should not hide it in an independent game workspace.
@@ -259,7 +259,7 @@ async fn saved_rack_and_paged_offer_address_the_same_installed_point() -> Result
 
     // The fourth matching recommendation is far from the fourth unfiltered
     // row. Submit its real preset unchanged, including its opaque choice key.
-    let plated = DualVar::Item("plated".into());
+    let plated = DualVar::item("plated".into());
     let offers = app::suggest_page(state, pin.clone(), plated, None, "64".into(), 3).await?;
     assert_eq!(
         (offers.total, offers.matched, offers.entries.len()),
@@ -302,7 +302,7 @@ async fn same_context_name_and_offsets_cannot_reuse_an_old_session() {
     let (_, _, pin) = open(2).await;
     let (other, _, fresh) = open(2).await;
     let state = other.state();
-    let flow = DualVar::Item("plated".into());
+    let flow = DualVar::item("plated".into());
     assert_eq!(pin.context_id, fresh.context_id);
     assert_ne!(pin.session, fresh.session);
     assert!(
@@ -326,7 +326,7 @@ fn plating_ipc_bytes() -> Result<(), String> {
         .unwrap();
     let (host, catalog, pin) = rt.block_on(open(8192));
     let state = host.state();
-    let flow = DualVar::Item("plated".into());
+    let flow = DualVar::item("plated".into());
     let page = rt.block_on(app::process_page(
         state,
         pin.clone(),

@@ -50,3 +50,13 @@ impl From<String> for IdWithQuality {
         IdWithQuality::new(s, NORMAL_QUALITY)
     }
 }
+
+impl std::fmt::Display for IdWithQuality {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.id)?;
+        if self.quality != NORMAL_QUALITY {
+            write!(f, " · {}", self.quality)?;
+        }
+        Ok(())
+    }
+}

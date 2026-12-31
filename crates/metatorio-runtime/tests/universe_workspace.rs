@@ -131,7 +131,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         .unwrap()
         .external_input(0);
     assert_eq!(location, Some(&metatorio_core::Location::Space));
-    assert_eq!(flow, &metatorio_core::DualVar::Heat);
+    assert_eq!(flow, &metatorio_core::DualVar::heat());
     dispatch(
         &mut runtime,
         json!({"scope":"project","action":{"project":p,"action":{"clone-scope":{"target":{"universe":u}}}}}),
@@ -178,7 +178,7 @@ fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery()
     use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
     use metatorio_runtime::{LocatedTarget, SolveStatus, TargetId};
     let store=PrototypeStore::load(&json!({"item":{"chunk":{"stack_size":50}},"asteroid-chunk":{"direct":{"minable":{"mining_time":1,"result":"chunk"}}}})).unwrap();
-    let flow = DualVar::Item(IdWithQuality {
+    let flow = DualVar::item(IdWithQuality {
         id: "chunk".into(),
         quality: "normal".into(),
     });
@@ -484,7 +484,7 @@ fn universe_solar_preview_matches_the_same_location_expansion() {
             .as_ref()
             .unwrap()
             .iter()
-            .find(|f| f.1 == DualVar::Electricity)
+            .find(|f| f.1 == DualVar::electricity())
             .unwrap()
             .2;
         assert!((balance.average_power - power).abs() < 1e-6);

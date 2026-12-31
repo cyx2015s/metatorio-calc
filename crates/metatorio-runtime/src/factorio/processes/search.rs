@@ -5,7 +5,9 @@ use crate::{
     MechanicAction as Edit, ModuleAction as Module, SelectionEdit, TemperatureEdit, editor::form,
     suggestion::Suggestion,
 };
-use metatorio_core::{DualVar, Fuel, IdWithQuality, ProcessKey, Processes, process::FrozenProcess};
+use metatorio_core::{
+    Fuel, IdWithQuality, ProcessKey, Processes, dual_var::role, process::FrozenProcess,
+};
 use metatorio_data::locale::{self as rich_text, normalize_for_match};
 use std::collections::HashMap;
 
@@ -83,15 +85,18 @@ impl<'s> Term<'s> {
                     .into_iter()
                     .any(|s| self.text(s))
             })
-            || mode.port_keys().any(|k| match k {
-                DualVar::Item(i) => {
-                    self.reference(labels, "item", &i.id)
-                        || self.reference(labels, "quality", &i.quality)
-                }
-                DualVar::Fluid { name, .. } => self.reference(labels, "fluid", name),
-                DualVar::Pollution { name } => self.reference(labels, "airborne-pollutant", name),
-                DualVar::Resource(id) => self.text(id.namespace()) || self.text(id.id()),
-                _ => false,
+            || mode.port_keys().any(|port| {
+                port.access_prototype()
+                    .is_some_and(|(group, name)| self.reference(labels, group.key(), name))
+                    || port
+                        .item_id()
+                        .is_some_and(|i| self.reference(labels, "quality", &i.quality))
+                    || port
+                        .get::<role::Pollution>()
+                        .is_some_and(|p| self.reference(labels, "airborne-pollutant", &p.name))
+                    || port
+                        .resource_id()
+                        .is_some_and(|id| self.text(id.namespace()) || self.text(id.id()))
             })
     }
 }

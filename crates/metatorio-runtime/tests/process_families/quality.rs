@@ -11,13 +11,13 @@ fn scenario(unlocked: bool) -> (Runtime, ProcessKey) {
     project["settings"]["all_accessible"] = json!(false);
     project["settings"]["quality_limit"] = json!("normal");
     project["settings"]["milestones"] = json!([
-        {"node":Accessible::Planet("nauvis".into()),"unlocked":true},
-        {"node":Accessible::Entity("sorter".into()),"unlocked":true},
-        {"node":Accessible::Entity("press".into()),"unlocked":true},
-        {"node":Accessible::Item("ore".into()),"unlocked":true},
-        {"node":Accessible::Item("die".into()),"unlocked":true},
-        {"node":Accessible::Item("fast".into()),"unlocked":true},
-        {"node":Accessible::Quality("rare".into()),"unlocked":unlocked}
+        {"node":Accessible::planet("nauvis".into()),"unlocked":true},
+        {"node":Accessible::entity("sorter".into()),"unlocked":true},
+        {"node":Accessible::entity("press".into()),"unlocked":true},
+        {"node":Accessible::item("ore".into()),"unlocked":true},
+        {"node":Accessible::item("die".into()),"unlocked":true},
+        {"node":Accessible::item("fast".into()),"unlocked":true},
+        {"node":Accessible::quality("rare".into()),"unlocked":unlocked}
     ]);
     // U owns its setting. F inherits the project limit.
     project["universes"][0]["overrides"] = json!([{"field":"quality_limit","value":"normal"}]);

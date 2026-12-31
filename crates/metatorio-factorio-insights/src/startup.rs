@@ -1,6 +1,6 @@
 //! Optional first-use analysis of a *realized* Factorio point. No recipe
 //! lookups and no candidate enumeration. A transfer is an activity too.
-use metatorio_core::{AIndexMap, DualVar};
+use metatorio_core::{AIndexMap, dual_var::role as port};
 use metatorio_factorio_output::{FlowChannel, Port, Settlement, SolvedActivity, flow::FlowKey};
 use metatorio_games::{Capability, Empty, Operation, Provider, ReportView, Selected, Service};
 use metatorio_runtime::{
@@ -83,7 +83,7 @@ impl Missing {
         match self.channel {
             FlowChannel::Shared => (),
             FlowChannel::Batch(size) => {
-                let unit = if matches!(self.resource.flow, DualVar::RocketSlotCapacity) {
+                let unit = if self.resource.flow.is::<port::RocketSlotCapacity>() {
                     "槽"
                 } else {
                     "g"
@@ -180,7 +180,7 @@ fn split<'a, K: FlowKey>(
     let mut gives = Vec::new();
     for (port, rate) in ports {
         // Pollution is an indicator, not stock required by a machine.
-        if matches!(port.key.flow(), DualVar::Pollution { .. }) {
+        if port.key.flow().is::<port::Pollution>() {
             continue;
         }
         if rate < 0. {

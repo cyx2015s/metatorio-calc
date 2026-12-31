@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use metatorio_core::{Accessible, DualVar};
+use metatorio_core::DualVar;
 use metatorio_runtime::id::{FactoryId, MechanicId, ProjectId};
 use metatorio_runtime::message::AppMessage;
 use metatorio_runtime::state::DispatchResult;
@@ -558,7 +558,7 @@ async fn accessibility(
     host: HostState<'_>,
     project: ProjectId,
     target: Option<metatorio_runtime::analysis::AnalysisScope>,
-) -> Result<Vec<Accessible>, String> {
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
     metatorio_shell::app::accessibility(&host_of(&host), project, target).await
 }
 

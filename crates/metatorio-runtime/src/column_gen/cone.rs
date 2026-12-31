@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 
+use metatorio_core::dual_var::role as port;
 use metatorio_core::{Context, DualVar, LocatedDualVar, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::BalanceModel;
@@ -42,7 +43,7 @@ pub(super) fn prune_universe_backward_cone(
         || problem.target.iter().any(|t| {
             t.coefficients
                 .keys()
-                .any(|key| matches!(key.flow, DualVar::RocketWeightCapacity))
+                .any(|key| key.flow.is::<port::RocketWeightCapacity>())
         })
     {
         return None;
@@ -65,9 +66,9 @@ pub(super) fn prune_universe_backward_cone(
     // consuming a planet target, even if its output has no use.
     let mut exports = std::collections::HashMap::<_, AIndexSet<_>>::new();
     let (rows, mut keep) = prune(problem, supports, |row, target, push| {
-        let DualVar::Item(item) = &row.flow else {
+        let Some(item) = row.flow.item_id() else {
             // A transport column can also consume launch capacity.
-            return matches!(row.flow, DualVar::RocketWeightCapacity)
+            return row.flow.is::<port::RocketWeightCapacity>()
                 || crate::solve::rockets::freight_capacity(&row.flow).is_some();
         };
         let mut capacity = |location: &Location, push: &mut dyn FnMut(LocatedDualVar)| {
@@ -77,7 +78,7 @@ pub(super) fn prune_universe_backward_cone(
                 .insert(item.clone());
             push(LocatedDualVar::new(
                 location.clone(),
-                DualVar::RocketWeightCapacity,
+                DualVar::rocket_weight(),
             ));
             if let Some(class) = transport.freight_class(item) {
                 push(LocatedDualVar::new(

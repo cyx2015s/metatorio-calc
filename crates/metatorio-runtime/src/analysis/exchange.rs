@@ -4,11 +4,12 @@
 //! Program and factory keys have distinct namespaces, even for identical names.
 
 use super::{BudgetUsage, SupplyUsage, analysis_error, metrics::Columns};
-use crate::flow::FlowKey as Key;
+use crate::flow::FlowView as Key;
 use crate::{
     ExpandedVarId, FactoryId, LpSolver, MechanicId, ProjectId, RuntimeError, SolveSnapshot,
     solve::{self, check_solve_cancelled},
 };
+use metatorio_core::dual_var::role as port;
 use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_json::{json_record, json_string_enum};
 use metatorio_production::{BalanceModel, FlowSpec, analysis::Model};
@@ -98,24 +99,27 @@ fn port_flow<'de, D: Deserializer<'de>>(d: D) -> Result<DualVar, D::Error> {
         }
     }
     Ok(match d.deserialize_any(PortFlow)? {
-        ExchangeFlow::Item(i) => DualVar::Item(IdWithQuality::new(i.id, i.quality)),
-        ExchangeFlow::Electricity => DualVar::Electricity,
+        ExchangeFlow::Item(i) => DualVar::item(IdWithQuality::new(i.id, i.quality)),
+        ExchangeFlow::Electricity => DualVar::electricity(),
     })
 }
 
 impl Port {
     /// No implicit conversion from displayed MW, per-minute or stack rates.
     pub fn expected_unit(&self) -> Result<&'static str, RuntimeError> {
-        match &self.flow {
-            DualVar::Item(i) if !i.id.trim().is_empty() && !i.quality.trim().is_empty() => {
-                Ok("item/s")
-            }
-            DualVar::Electricity => Ok("W"),
-            _ => Err(RuntimeError::InvalidValue(format!(
-                "交换端口 {} 只支持指明品质的物品（item/s）或电力（W）",
-                self.row
-            ))),
+        if self.flow.is::<port::Electricity>() {
+            return Ok("W");
         }
+        if let Some(item) = self.flow.item_id()
+            && !item.id.trim().is_empty()
+            && !item.quality.trim().is_empty()
+        {
+            return Ok("item/s");
+        }
+        Err(RuntimeError::InvalidValue(format!(
+            "交换端口 {} 只支持指明品质的物品（item/s）或电力（W）",
+            self.row
+        )))
     }
 }
 
@@ -281,7 +285,7 @@ fn attach(
     for (i, port) in ports.iter().enumerate() {
         port.expected_unit()?;
         crate::validate::require_flow(&snapshot.store, &port.flow)?;
-        if let DualVar::Item(item) = &port.flow
+        if let Some(item) = port.flow.item_id()
             && snapshot.store.quality_order().is_empty()
             && item.quality != "normal"
         {

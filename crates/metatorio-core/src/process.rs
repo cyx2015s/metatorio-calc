@@ -10,11 +10,12 @@
 //! resume an uninstalled producer, or borrow a same-named mode from a
 //! different family. Each catalog is validated before its World is shared.
 
+use crate::dual_var::role;
 use crate::{
     AIndexMap, Accessibility, Accessible, DualVar, Flow, IdWithQuality, NORMAL_QUALITY, ResourceId,
 };
 use metatorio_data::{
-    ContainerComponent, EntityComponent, FluidComponent, SimpleEntityWithForceComponent,
+    ContainerComponent, EntityComponent, SimpleEntityWithForceComponent,
     SimpleEntityWithOwnerComponent, StorageTankComponent, TechnologyComponent, TileComponent,
     store::{
         Annotation, CatalogBuilder, Projection, PrototypeCatalog, PrototypeGroup, PrototypeStore,
@@ -108,7 +109,7 @@ impl<P: Physical> Physical for WithTechnology<P> {
             if mode.research.is_some() {
                 return Err("工作点重复声明科技要求".into());
             }
-            mode.research = Some(Box::new(Accessible::Tech(name)));
+            mode.research = Some(Accessible::technology(name));
         }
         Ok(support)
     }
@@ -243,33 +244,15 @@ fn check_port(store: &PrototypeCatalog, key: &DualVar, rate: f64) -> Result<(), 
     if !rate.is_finite() || rate == 0. {
         return Err(format!("端口 {key:?} 的速率必须有限且非零"));
     }
-    match key {
-        DualVar::Resource(_) => Ok(()),
-        DualVar::Item(item) if store.item(&item.id).is_some() && quality(store, &item.quality) => {
-            Ok(())
-        }
-        DualVar::Fluid {
-            name,
-            temperature: [lo, hi],
-        } if lo <= hi
-            && (rate < 0. || lo == hi)
-            && store
-                .get(PrototypeGroup::Fluid, name)
-                .and_then(|p| p.component::<FluidComponent>())
-                .is_some_and(|f| {
-                    f64::from(*lo) >= f.default_temperature && f64::from(*hi) <= f.max_temperature()
-                }) =>
-        {
-            Ok(())
-        }
-        DualVar::Pollution { name } if store.knows_pollutant(name) => Ok(()),
-        _ => Err(format!(
+    if !key.device_port(store, rate) || key.internal() {
+        return Err(format!(
             "不能声明未知或不支持的端口 {key:?}，请核对物品品质、流体温区与排放类型"
-        )),
+        ));
     }
+    Ok(())
 }
 
-fn quality(store: &PrototypeCatalog, q: &str) -> bool {
+pub(crate) fn quality(store: &PrototypeCatalog, q: &str) -> bool {
     if store.quality_order().is_empty() {
         q == NORMAL_QUALITY
     } else {
@@ -288,7 +271,7 @@ pub struct FrozenProcess {
     terrain: Option<Terrain>,
     // Borrow the same typed node for every site. Never rebuild a technology
     // name inside the planning or pricing loops.
-    research: Option<Box<Accessible>>,
+    research: Option<Accessible>,
     pub(crate) machine: IdWithQuality,
     net: Arc<Flow>,
     pub(crate) items_per_second: f64,
@@ -331,14 +314,11 @@ impl FrozenProcess {
     }
 
     pub(crate) fn research_node(&self) -> Option<&Accessible> {
-        self.research.as_deref()
+        self.research.as_ref()
     }
 
     pub fn required_technology(&self) -> Option<&str> {
-        match self.research_node()? {
-            Accessible::Tech(name) => Some(name),
-            _ => unreachable!("a process declares only technology requirements"),
-        }
+        self.research_node()?.name_in(PrototypeGroup::Technology)
     }
 
     pub fn research_met(&self, access: &Accessibility) -> bool {
@@ -366,8 +346,7 @@ impl FrozenProcess {
 
     /// Only items and fluids participate in material dependencies.
     pub fn materials(&self) -> impl Iterator<Item = &DualVar> {
-        self.port_keys()
-            .filter(|k| matches!(k, DualVar::Item(_) | DualVar::Fluid { .. }))
+        self.port_keys().filter(|k| k.is_material())
     }
     pub fn returns(&self) -> &[(DualVar, f64, f64)] {
         &self.returns
@@ -375,12 +354,11 @@ impl FrozenProcess {
 
     /// Include item grades that disappear from the balance after netting.
     pub fn grades(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.machine.quality.as_str()).chain(self.materials().filter_map(|flow| {
-            match flow {
-                DualVar::Item(item) => Some(item.quality.as_str()),
-                _ => None,
-            }
-        }))
+        std::iter::once(self.machine.quality.as_str()).chain(
+            self.port_keys()
+                .filter_map(DualVar::item_id)
+                .map(|item| item.quality.as_str()),
+        )
     }
 }
 
@@ -444,7 +422,7 @@ impl Physical for Process {
         let mut returns = Vec::new();
         let mut items_per_second = 0.;
         for (key, [input, output]) in gross {
-            if matches!(key, DualVar::Item(_)) {
+            if key.item_id().is_some() {
                 items_per_second += output - input;
             }
             if input != 0. && output != 0. {
@@ -461,7 +439,7 @@ impl Physical for Process {
             return Err("生产方式没有物料、资源或排放净变化".into());
         }
         if watts > 0. {
-            net.insert(DualVar::Electricity, -watts);
+            net.insert(DualVar::electricity(), -watts);
         }
         Ok(Support::Ready(FrozenProcess {
             machine,
@@ -553,17 +531,12 @@ impl From<(&ProcessKey, &FrozenProcess)> for ProcessOption {
         let mut fluids = std::collections::BTreeSet::new();
         let mut pollutants = std::collections::BTreeSet::new();
         for key in def.port_keys() {
-            match key {
-                DualVar::Item(item) => {
-                    items.insert((&item.id, &item.quality));
-                }
-                DualVar::Fluid { name, .. } => {
-                    fluids.insert(name);
-                }
-                DualVar::Pollution { name } => {
-                    pollutants.insert(name);
-                }
-                _ => {}
+            if let Some(item) = key.item_id() {
+                items.insert((&item.id, &item.quality));
+            } else if let Some(fluid) = key.get::<role::Fluid>() {
+                fluids.insert(&fluid.name);
+            } else if let Some(pollutant) = key.get::<role::Pollution>() {
+                pollutants.insert(&pollutant.name);
             }
         }
         ProcessOption {
@@ -682,11 +655,8 @@ impl Processes {
             }
             positions.insert(mode.machine.quality.clone(), self.modes.len());
         }
-        for port in mode.port_keys() {
-            if let DualVar::Resource(id) = port {
-                self.resources.insert(id.clone());
-            }
-        }
+        self.resources
+            .extend(mode.port_keys().filter_map(DualVar::resource_id).cloned());
         self.modes.insert(key, mode);
         Ok(())
     }

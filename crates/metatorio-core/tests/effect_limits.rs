@@ -9,7 +9,7 @@ use metatorio_data::store::PrototypeStore;
 use serde_json::{Value, json};
 
 fn item(name: &str, quality: &str) -> DualVar {
-    DualVar::Item(IdWithQuality::new(name, quality))
+    DualVar::item(IdWithQuality::new(name, quality))
 }
 
 fn close(actual: f64, expected: f64) {
@@ -106,13 +106,8 @@ fn bounded_effects_reach_production_energy_emissions_and_downgrades() {
     });
     let expanded = expand([(0, &grow), (1, &drill)], &ctx);
     let made = &expanded.variables[0].flow;
-    close(made[&DualVar::Electricity], -50.);
-    close(
-        made[&DualVar::Pollution {
-            name: "mist".into(),
-        }],
-        0.05 * 1.5,
-    );
+    close(made[&DualVar::electricity()], -50.);
+    close(made[&DualVar::pollution("mist".into())], 0.05 * 1.5);
     close(made[&item("stock", "rare")], -1.25);
     // 20% receiver cap + 40% research, finally limited to 50% by the recipe.
     close(made[&item("product", "rare")], 1.25 * 1.5 * 0.75);
@@ -166,7 +161,7 @@ fn zero_bounds_keep_working_power_and_research_outside_module_limits() {
     let flows = &expanded.variables[0].flow;
     close(flows[&item("stock", "normal")], -1.);
     close(flows[&item("product", "normal")], 1.25);
-    close(flows[&DualVar::Electricity], -1000.);
+    close(flows[&DualVar::electricity()], -1000.);
 }
 
 #[test]
@@ -247,7 +242,7 @@ fn metered_working_power_changes_but_drain_does_not() {
                 ];
                 for (mechanic, expected) in cases {
                     let flow = expand([(0, &mechanic)], &ctx);
-                    close(-flow.variables[0].flow[&DualVar::Electricity], expected);
+                    close(-flow.variables[0].flow[&DualVar::electricity()], expected);
                 }
             }
         }
@@ -323,7 +318,7 @@ fn beacon_modules_are_received_before_their_effects_are_added() {
         let expanded = expand([((), &activity)], &ctx);
         let flows = &expanded.variables[0].flow;
         close(flows[&item("part", "normal")] * 20., work);
-        close(-flows[&DualVar::Electricity], kw * 1000.);
+        close(-flows[&DualVar::electricity()], kw * 1000.);
     };
     let pair = || vec![templates(&["fast", "eco"])];
     for machine in ["omit", "empty"] {

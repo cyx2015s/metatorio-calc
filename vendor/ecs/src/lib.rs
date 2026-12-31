@@ -262,6 +262,16 @@ impl World {
         }
     }
 
+    /// Share every existing column and live handle. Columns first added on
+    /// the branch use paged storage, even when the imported catalog is
+    /// packed. Nested snapshots can then edit their own sparse state cheaply.
+    pub fn fork_paged(&self) -> Self {
+        Self {
+            packed: false,
+            ..self.clone()
+        }
+    }
+
     /// The current incarnation of a live entity from a related snapshot.
     /// Returns None if either side is dead or the slot has another birth.
     pub fn counterpart(&self, previous: &Self, entity: Entity) -> Option<Entity> {

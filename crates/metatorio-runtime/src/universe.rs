@@ -300,7 +300,7 @@ pub(crate) fn build_universe_problem<'a>(
         .filter(|_| matches!(inputs.lifts(), crate::solve::rockets::Lifts::Graded(_)))
         .into_iter()
         .flat_map(|sites| sites.planets.iter())
-        .map(|site| LocatedDualVar::new(site.clone(), DualVar::RocketWeightCapacity));
+        .map(|site| LocatedDualVar::new(site.clone(), DualVar::rocket_weight()));
     let routing = crate::solve::routing::with_conversions(
         store,
         &mut problem,
@@ -323,7 +323,7 @@ pub(crate) fn solve_universe_probe(
 pub(crate) struct PreparedUniverse {
     pub direct: usize,
     pub origins: Origins<Location>,
-    pub lp: metatorio_production::PreparedTargets<LocatedDualVar, ExpandedVarId>,
+    pub lp: crate::solve::stocks::Prepared,
 }
 
 /// Only a fixed, manual solve may publish a reusable numeric template.
@@ -351,7 +351,7 @@ pub(crate) fn solve_universe_inner(
     crate::solve::check_solve_cancelled()?;
     crate::validate::indicators(store, universe.budgets.iter().map(|b| &b.metric), true)?;
     let mut origins = Origins::default();
-    let (problem, routing) = build_universe_problem(
+    let (problem, mut routing) = build_universe_problem(
         inputs,
         universe,
         universe.budgets.iter().map(|b| &b.metric),
@@ -361,7 +361,7 @@ pub(crate) fn solve_universe_inner(
     )?;
     let conversions = witnesses
         .as_ref()
-        .map(|_| crate::solve::support::ConversionSupport::collect(&problem, &routing))
+        .map(|_| crate::solve::support::ConversionSupport::collect(&problem, &routing.vent))
         .transpose()?;
     crate::solve::check_solve_cancelled()?;
     // Explicit fuel outlets can change sign with the target. Keep the
@@ -370,14 +370,12 @@ pub(crate) fn solve_universe_inner(
     let mut prepared = None;
     let direct = problem.target.len() - universe.target_expressions.len();
     let boundary = universe.boundary(problem.target.iter().map(|t| t.constant));
-    let (mut solution, budgets) = if universe.budgets.is_empty() && !routing.ambiguous() {
-        (
-            problem.solve_and_prepare(session, |_| {}, output.as_ref().map(|_| &mut prepared)),
-            vec![],
-        )
-    } else {
-        crate::analysis::solve_document_budgets(problem, universe, &routing.exclusive, session)?
-    };
+    let (mut solution, budgets) = routing.solve_document(
+        problem,
+        universe,
+        session,
+        output.as_ref().map(|_| &mut prepared),
+    )?;
     crate::solve::check_solve_cancelled()?;
 
     let receipts = routing.decode(&mut solution)?;
@@ -514,7 +512,7 @@ pub(crate) mod tests {
                 id: crate::id::TargetId(4),
                 flow: LocatedDualVar::new(
                     Location::planet("nauvis"),
-                    DualVar::Item(item("iron-ore")),
+                    DualVar::item(item("iron-ore")),
                 ),
                 amount: 1.0,
             }],
@@ -526,13 +524,13 @@ pub(crate) mod tests {
                         id: crate::id::TargetTermId(7),
                         flow: LocatedDualVar::new(
                             Location::planet("nauvis"),
-                            DualVar::Item(item("iron-ore")),
+                            DualVar::item(item("iron-ore")),
                         ),
                         coefficient: 1.0,
                     },
                     crate::document::LocatedTargetTerm {
                         id: crate::id::TargetTermId(8),
-                        flow: LocatedDualVar::new(Location::Space, DualVar::Item(item("iron-ore"))),
+                        flow: LocatedDualVar::new(Location::Space, DualVar::item(item("iron-ore"))),
                         coefficient: 1.0,
                     },
                 ],
@@ -552,7 +550,7 @@ pub(crate) mod tests {
         assert!(cost >= 0.0);
         assert!(flows.iter().any(|flow| {
             flow.resource.location == Some(Location::planet("nauvis"))
-                && flow.resource.flow == DualVar::Item(item("iron-ore"))
+                && flow.resource.flow == DualVar::item(item("iron-ore"))
                 && flow.amount > 0.9
         }));
 
@@ -668,7 +666,7 @@ pub(crate) mod tests {
             .into(),
             targets: vec![LocatedTarget {
                 id: crate::id::TargetId(5),
-                flow: LocatedDualVar::new(Location::Space, DualVar::Item(item("iron-ore"))),
+                flow: LocatedDualVar::new(Location::Space, DualVar::item(item("iron-ore"))),
                 amount: 1.0,
             }],
             target_expressions: Vec::new(),
@@ -692,7 +690,7 @@ pub(crate) mod tests {
         assert!(cost >= 0.0);
         assert!(flows.iter().any(|flow| {
             flow.resource.location == Some(Location::Space)
-                && flow.resource.flow == DualVar::Item(item("iron-ore"))
+                && flow.resource.flow == DualVar::item(item("iron-ore"))
                 && flow.amount > 0.9
         }));
         // 零成本等价最优解下 LP 可能选取过剩运力；运输量不得超过本地实际运力供给。
@@ -706,7 +704,7 @@ pub(crate) mod tests {
         assert!(
             flows.iter().any(|flow| {
                 flow.resource.location == Some(Location::planet("nauvis"))
-                    && flow.resource.flow == DualVar::RocketWeightCapacity
+                    && flow.resource.flow == DualVar::rocket_weight()
                     && flow.amount >= -0.01
                     && (flow.amount - expected_capacity).abs() < 0.01
             }),
@@ -739,7 +737,7 @@ pub(crate) mod tests {
                 id: crate::id::TargetId(5),
                 flow: LocatedDualVar::new(
                     Location::planet("nauvis"),
-                    DualVar::Item(item("iron-chunk")),
+                    DualVar::item(item("iron-chunk")),
                 ),
                 amount: 1.0,
             }],
@@ -793,7 +791,7 @@ pub(crate) mod tests {
             },
             targets: vec![FlowTarget {
                 id: crate::id::TargetId(3),
-                flow: DualVar::Item(item("iron-plate")),
+                flow: DualVar::item(item("iron-plate")),
                 amount: 1.0,
             }],
             ..FactoryDocument::default()
@@ -873,7 +871,7 @@ pub(crate) mod tests {
     fn vanilla_universe_auto_plan_iron_plate() {
         let iron = LocatedDualVar::new(
             Location::planet("nauvis"),
-            DualVar::Item(item("iron-plate")),
+            DualVar::item(item("iron-plate")),
         );
         let amount = 1000.0;
         let result = plan_vanilla_universe(UniverseDocument {
@@ -915,7 +913,7 @@ pub(crate) mod tests {
                         id: crate::id::TargetTermId(4),
                         flow: LocatedDualVar::new(
                             Location::planet("aquilo"),
-                            DualVar::Item(quantum.clone()),
+                            DualVar::item(quantum.clone()),
                         ),
                         coefficient: 1.0,
                     },
@@ -923,7 +921,7 @@ pub(crate) mod tests {
                         id: crate::id::TargetTermId(5),
                         flow: LocatedDualVar::new(
                             Location::planet("nauvis"),
-                            DualVar::Item(quantum.clone()),
+                            DualVar::item(quantum.clone()),
                         ),
                         coefficient: 1.0,
                     },
@@ -937,7 +935,7 @@ pub(crate) mod tests {
         assert!(
             flows.iter().any(|flow| {
                 flow.resource.location == Some(Location::planet("aquilo"))
-                    && flow.resource.flow == DualVar::Item(quantum.clone())
+                    && flow.resource.flow == DualVar::item(quantum.clone())
                     && flow.amount > 0.9
             }),
             "{flows:?}"

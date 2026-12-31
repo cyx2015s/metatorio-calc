@@ -40,7 +40,7 @@ fn project(
         "game",
         [(
             [6, 7].map(TargetId),
-            metatorio_core::DualVar::Item("part".into()),
+            metatorio_core::DualVar::item("part".into()),
             1.,
         )],
         supplies,
@@ -66,7 +66,7 @@ fn runtime(row: Value, enabled: bool) -> Runtime {
         enabled,
         [(
             [8, 9].map(ExternalInputId),
-            metatorio_core::DualVar::Item("blank".into()),
+            metatorio_core::DualVar::item("blank".into()),
             1.,
         )],
     );

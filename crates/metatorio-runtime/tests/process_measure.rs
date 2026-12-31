@@ -138,7 +138,7 @@ fn fixture(pairs: &[(&str, &str)], budgets: Vec<Budget>, buy_x: bool) -> Runtime
         });
     }
     for (i, name) in ["x", "y"].into_iter().enumerate() {
-        let flow = DualVar::Item(id(name));
+        let flow = DualVar::item(id(name));
         factory.targets.push(FlowTarget {
             id: TargetId(30 + i as u64),
             flow: flow.clone(),
@@ -151,7 +151,7 @@ fn fixture(pairs: &[(&str, &str)], budgets: Vec<Budget>, buy_x: bool) -> Runtime
         });
     }
     if buy_x {
-        let flow = DualVar::Item(id("x"));
+        let flow = DualVar::item(id("x"));
         factory.external_inputs.push(ExternalInput {
             id: ExternalInputId(50),
             flow: flow.clone(),

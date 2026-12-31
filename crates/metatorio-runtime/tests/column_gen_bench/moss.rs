@@ -33,29 +33,23 @@ fn project(store: &PrototypeStore, recipe: &str, second_module: bool) -> AppDocu
     p.settings.all_accessible = false;
     for r in store.group(PrototypeGroup::Entity) {
         p.settings.milestones.push(Milestone {
-            node: Accessible::Entity(r.name.clone()),
+            node: Accessible::entity(r.name.clone()),
             unlocked: FARMS.contains(&r.name.as_str()),
         });
     }
     for r in store.group(PrototypeGroup::Recipe) {
         p.settings.milestones.push(Milestone {
-            node: Accessible::Recipe(r.name.clone()),
+            node: Accessible::recipe(r.name.clone()),
             unlocked: r.name == recipe,
         });
     }
     let f = p.factories_mut().next().unwrap();
     let mut sources = vec![
-        DualVar::Electricity,
-        DualVar::Fluid {
-            name: "carbon-dioxide".into(),
-            temperature: [15.into(); 2],
-        },
+        DualVar::electricity(),
+        DualVar::fluid("carbon-dioxide".into(), [15.into(); 2]),
     ];
     if recipe == "Moss-1" {
-        sources.push(DualVar::Fluid {
-            name: "muddy-sludge".into(),
-            temperature: [10.into(); 2],
-        });
+        sources.push(DualVar::fluid("muddy-sludge".into(), [10.into(); 2]));
     }
     f.external_inputs = sources
         .into_iter()
@@ -286,7 +280,7 @@ fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
                 id: TargetId(2),
                 flow: LocatedDualVar::new(
                     Location::planet("nauvis"),
-                    DualVar::Item("sample".into()),
+                    DualVar::item("sample".into()),
                 ),
                 amount: 1.,
             }],
@@ -500,21 +494,21 @@ fn kmauts_demand(store: &PrototypeStore, rate: f64) -> AppDocument {
         .into();
     for r in store.group(PrototypeGroup::Entity) {
         p.settings.milestones.push(Milestone {
-            node: Accessible::Entity(r.name.clone()),
+            node: Accessible::entity(r.name.clone()),
             unlocked: r.name == HOST,
         });
     }
     for r in store.group(PrototypeGroup::Recipe) {
         p.settings.milestones.push(Milestone {
-            node: Accessible::Recipe(r.name.clone()),
+            node: Accessible::recipe(r.name.clone()),
             unlocked: r.name == "kmauts-1",
         });
     }
     p.factories_mut().next().unwrap().external_inputs = [
-        DualVar::Electricity,
-        DualVar::Item("kmauts-cub".into()),
-        DualVar::Item("caged-ulric".into()),
-        DualVar::Item("water-barrel".into()),
+        DualVar::electricity(),
+        DualVar::item("kmauts-cub".into()),
+        DualVar::item("caged-ulric".into()),
+        DualVar::item("water-barrel".into()),
     ]
     .into_iter()
     .enumerate()

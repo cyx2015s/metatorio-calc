@@ -104,12 +104,7 @@ fn fluid_energy_sources_respect_input_limits_for_heat_and_fuel() {
             } else {
                 assert_eq!(fulfillment, 1.0);
                 let interval = Temperature::new(temperature).unwrap().point();
-                assert!(
-                    flow[&DualVar::Fluid {
-                        name: "steam".into(),
-                        temperature: interval
-                    }] < 0.0
-                );
+                assert!(flow[&DualVar::fluid("steam".into(), interval)] < 0.0);
             }
         }
     }
@@ -161,14 +156,8 @@ fn explicit_fluid_pays_once_while_automatic_fuel_requires_an_energy_provider() {
         };
         let mut fulfillment = 1.;
         let direct = expand(Some(&fuel), &mut fulfillment);
-        let input = DualVar::Fluid {
-            name: "steam".into(),
-            temperature: [115.into(); 2],
-        };
-        let spent = DualVar::Fluid {
-            name: "spent".into(),
-            temperature: [25.into(); 2],
-        };
+        let input = DualVar::fluid("steam".into(), [115.into(); 2]);
+        let spent = DualVar::fluid("spent".into(), [25.into(); 2]);
         assert_eq!(
             direct.len(),
             2,
@@ -182,10 +171,7 @@ fn explicit_fluid_pays_once_while_automatic_fuel_requires_an_energy_provider() {
         let open = expand(Some(&unpinned), &mut unpinned_load);
         if burns {
             assert_eq!(open.len(), 2);
-            let interval = DualVar::Fluid {
-                name: "steam".into(),
-                temperature: [15, 500].map(Into::into),
-            };
+            let interval = DualVar::fluid("steam".into(), [15, 500].map(Into::into));
             assert_eq!(open[&interval], direct[&input]);
             assert_eq!(open[&spent], direct[&spent]);
             assert_eq!(unpinned_load, fulfillment);
@@ -197,13 +183,9 @@ fn explicit_fluid_pays_once_while_automatic_fuel_requires_an_energy_provider() {
         }
 
         let energy = if burns {
-            DualVar::FluidFuel {
-                filter: "steam".into(),
-            }
+            DualVar::fluid_fuel("steam".into())
         } else {
-            DualVar::FluidHeat {
-                filter: "steam".into(),
-            }
+            DualVar::fluid_heat("steam".into())
         };
         let automatic = expand(None, &mut 1.);
         assert_eq!(automatic.len(), 1);

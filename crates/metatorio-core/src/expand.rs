@@ -113,8 +113,8 @@ impl Operation for operands::VirtualScience<'_> {
         }
         let value = crate::science::science_value(ctx.prototype, item)?;
         let mut flow = A::default();
-        flow.add(DualVar::Item(item.clone()), -1.0);
-        flow.add(DualVar::VirtualScience(item.id.clone()), value);
+        flow.add(DualVar::item(item.clone()), -1.0);
+        flow.add(DualVar::virtual_science(item.id.clone()), value);
         Some(Output::new(flow))
     }
 }
@@ -124,7 +124,7 @@ fn expand_row<A: ActivityFlow>(fields: MechanicComponents<'_>, ctx: &Context) ->
     let cost = unit_cost(ctx.prototype, &fields, cells);
     let heating = heating_load(ctx, &fields, cells);
     if heating > 0.0 {
-        flow.add(DualVar::Heat, -heating);
+        flow.add(DualVar::heat(), -heating);
     }
     Some((flow, cost))
 }
@@ -294,10 +294,7 @@ fn add_fluid_interval(
     upper: f64,
 ) -> Option<()> {
     temp.add(
-        DualVar::Fluid {
-            name: name.to_string(),
-            temperature: Temperature::range([lower, upper])?,
-        },
+        DualVar::fluid(name.to_string(), Temperature::range([lower, upper])?),
         amount,
     );
     Some(())
@@ -586,20 +583,17 @@ impl Operation for operands::Mining<'_> {
         let base_speed = machine.mining_speed / minable.mining_time;
         let scale = base_speed * (1.0 + effects.speed).max(0.0) * fulfillment;
         temp.add(
-            DualVar::Entity(IdWithQuality::new(deposit, NORMAL_QUALITY)),
+            DualVar::entity(IdWithQuality::new(deposit, NORMAL_QUALITY)),
             -scale * drain_rate,
         );
 
         let module_consumption = modules.beacon_watts(ctx, host);
         if module_consumption > 0.0 {
-            temp.add(DualVar::Electricity, -module_consumption);
+            temp.add(DualVar::electricity(), -module_consumption);
         }
         if let Some(inlet) = inlet {
             temp.add(
-                DualVar::Fluid {
-                    name: inlet.name.to_owned(),
-                    temperature: inlet.temperature,
-                },
+                DualVar::fluid(inlet.name.to_owned(), inlet.temperature),
                 -scale * minable.fluid_amount / 10.0,
             );
         }
@@ -653,10 +647,10 @@ impl Operation for operands::Spoil<'_> {
             item.spoil_quality_max.as_ref(),
         );
         let mut temp = A::default();
-        temp.add(DualVar::Item(selection.clone()), -spoil_rate);
+        temp.add(DualVar::item(selection.clone()), -spoil_rate);
         if let Some(result) = &item.spoil_result {
             temp.add(
-                DualVar::Item(IdWithQuality::new(
+                DualVar::item(IdWithQuality::new(
                     result,
                     quality_name(ctx, output_quality),
                 )),
@@ -688,7 +682,7 @@ impl Operation for operands::TileDispose<'_> {
         // 消耗 1 单位/秒的物品，没有产出。成本由 `instance_cost` 给
         // （1/16 格 每（个/秒），见那里的注释）。
         let mut temp = A::default();
-        temp.add(DualVar::Item(selection.clone()), -1.0);
+        temp.add(DualVar::item(selection.clone()), -1.0);
         Some(Output::new(temp))
     }
 }
@@ -720,9 +714,9 @@ impl Operation for operands::Plant<'_> {
         }
         let rate = 60.0 / plant.growth_ticks as f64;
         let mut temp = A::default();
-        temp.add(DualVar::Item(selection.clone()), -rate);
+        temp.add(DualVar::item(selection.clone()), -rate);
         for (name, amount) in &plant.harvest_emissions {
-            temp.add(DualVar::Pollution { name: name.clone() }, amount * rate);
+            temp.add(DualVar::pollution(name.clone()), amount * rate);
         }
 
         if let Some(entity) = entity_component(ctx, plant_name)
@@ -757,7 +751,7 @@ fn add_minable_outputs(
                         // with affected_by_quality=false (tests/factorio/products.py).
                         let grade = product_quality(ctx, item, level);
                         temp.add(
-                            DualVar::Item(IdWithQuality::new(&item.name, quality_name(ctx, grade))),
+                            DualVar::item(IdWithQuality::new(&item.name, quality_name(ctx, grade))),
                             rate * probability,
                         );
                     }
@@ -792,10 +786,10 @@ pub fn item_fuel_supply(item: &ItemComponent) -> Option<(DualVar, f64)> {
     check_fuel_item(item).ok()?;
     let fuel_value = item.fuel_value().amount;
     Some((
-        DualVar::ItemFuelSupply {
-            category: item.fuel_categories.as_slice().into(),
-            has_burnt_result: !item.burnt_result.is_empty(),
-        },
+        DualVar::item_fuel_supply(
+            item.fuel_categories.as_slice().into(),
+            !item.burnt_result.is_empty(),
+        ),
         fuel_value,
     ))
 }
@@ -819,14 +813,14 @@ impl Operation for operands::ItemFuel<'_> {
         let item = item_record(ctx, &selection.id)?;
         let (supply, fuel_value) = item_fuel_supply(item)?;
         let mut temp = A::default();
-        temp.add(DualVar::Item(selection.clone()), -1.0);
+        temp.add(DualVar::item(selection.clone()), -1.0);
         // 燃料物品可声明多个燃料类别：以完整类别集合作为供给键。与 burner
         // 需求键的兼容性（两集合**有重叠**即兼容）由求解器的零成本转换流
         // 表达；供给与需求分列两种 DualVar，避免重叠关系被传递桥接。
         temp.add(supply, fuel_value);
         if !item.burnt_result.is_empty() {
             temp.add(
-                DualVar::Item(IdWithQuality::new(
+                DualVar::item(IdWithQuality::new(
                     &item.burnt_result,
                     selection.quality.clone(),
                 )),
@@ -864,13 +858,13 @@ impl Operation for operands::ItemLaunch<'_> {
             weight_mode,
         } = launch::resolve(ctx, &selection.id, launch)?;
         let capacity_var = if weight_mode {
-            DualVar::RocketWeightCapacity
+            DualVar::rocket_weight()
         } else {
-            DualVar::RocketSlotCapacity
+            DualVar::rocket_slots()
         };
 
         let mut temp = A::default();
-        temp.add(DualVar::Item(selection.clone()), -item_count);
+        temp.add(DualVar::item(selection.clone()), -item_count);
         temp.add(capacity_var, -capacity);
         if ctx.batch_balances {
             temp.add(launch::batch_port(weight_mode, capacity), -capacity);
@@ -888,7 +882,7 @@ impl Operation for operands::ItemLaunch<'_> {
                 quality_name(ctx, product_quality(ctx, product, base))
             };
             temp.add(
-                DualVar::Item(IdWithQuality::new(&product.name, quality)),
+                DualVar::item(IdWithQuality::new(&product.name, quality)),
                 product.normalized_output().base * item_count,
             );
         }
@@ -929,13 +923,10 @@ impl Operation for operands::Generator<'_> {
         let output = generator.get_output(fluid_name, fluid, f64::from(temperature[0]));
         let mut temp = A::default();
         temp.add(
-            DualVar::Fluid {
-                name: fluid_name.to_owned(),
-                temperature,
-            },
+            DualVar::fluid(fluid_name.to_owned(), temperature),
             -output.fluid_used_per_second,
         );
-        temp.add(DualVar::Electricity, output.power_per_second);
+        temp.add(DualVar::electricity(), output.power_per_second);
         if output.power_per_second > 0.
             && let Some(spent) = generator.effective_spent_fluid(fluid)
         {
@@ -946,7 +937,7 @@ impl Operation for operands::Generator<'_> {
         }
         for (name, amount) in &generator.energy_source.emissions_per_minute {
             temp.add(
-                DualVar::Pollution { name: name.clone() },
+                DualVar::pollution(name.clone()),
                 amount / 60. * fluid.emissions_multiplier * output.relative_load,
             );
         }
@@ -1100,7 +1091,7 @@ impl Operation for operands::Solar<'_> {
             return None;
         }
         let mut temp = A::default();
-        temp.add(DualVar::Electricity, balance.average_power);
+        temp.add(DualVar::electricity(), balance.average_power);
         Some(Output {
             flow: temp,
             cells: balance.recommended_accumulators,
@@ -1331,19 +1322,8 @@ impl Operation for operands::FluidFuel<'_> {
         let temperature = crate::energy::fluid_fuel_grades(fluid).ok()?;
         let fuel_value = fluid.fuel_value().amount;
         let mut temp = A::default();
-        temp.add(
-            DualVar::Fluid {
-                name: name.to_owned(),
-                temperature,
-            },
-            -1.,
-        );
-        temp.add(
-            DualVar::FluidFuel {
-                filter: name.to_owned(),
-            },
-            fuel_value,
-        );
+        temp.add(DualVar::fluid(name.to_owned(), temperature), -1.);
+        temp.add(DualVar::fluid_fuel(name.to_owned()), fuel_value);
         Some(Output::new(temp))
     }
 }
@@ -1376,17 +1356,9 @@ impl Operation for operands::FluidHeat<'_> {
         }
         let heat_capacity = fluid.heat_capacity().amount;
         let mut temp = A::default();
+        temp.add(DualVar::fluid(name.to_owned(), temperature.point()), -1.);
         temp.add(
-            DualVar::Fluid {
-                name: name.to_owned(),
-                temperature: temperature.point(),
-            },
-            -1.,
-        );
-        temp.add(
-            DualVar::FluidHeat {
-                filter: name.to_owned(),
-            },
+            DualVar::fluid_heat(name.to_owned()),
             heat_capacity * (f64::from(temperature) - fluid.default_temperature),
         );
         Some(Output::new(temp))
@@ -1434,7 +1406,7 @@ mod tests {
         assert_eq!(expansion.variables.len(), 1);
         let electricity = expansion.variables[0]
             .flow
-            .get(&DualVar::Electricity)
+            .get(&DualVar::electricity())
             .copied()
             .expect("太阳能展开应产出电力");
         // 60 kW 峰值 × 0.7 平均 = 42 kW = 42000 J/s
@@ -1479,7 +1451,7 @@ mod tests {
         let expansion = expand([(0u32, &mechanic)], &ctx);
         let electricity = expansion.variables[0]
             .flow
-            .get(&DualVar::Electricity)
+            .get(&DualVar::electricity())
             .copied()
             .expect("太阳能展开应产出电力");
         // 60 kW × 0.7 × 0.5 = 21 kW = 21000 J/s
@@ -1712,7 +1684,7 @@ mod tests {
         let expansion = expand([(0u32, &mechanic)], &ctx);
         let electricity = expansion.variables[0]
             .flow
-            .get(&DualVar::Electricity)
+            .get(&DualVar::electricity())
             .copied()
             .expect("太阳能展开应产出电力");
         // 60 kW × (0.7×1 + 0.3×0.5) = 51 kW = 51000 J/s。
@@ -1725,13 +1697,10 @@ mod tests {
     #[test]
     fn single_flow_preserves_intervals_and_cancels_sparse_coefficients() {
         let mut flow = Flow::default();
-        let water = DualVar::Fluid {
-            name: "water".into(),
-            temperature: [15, 500].map(Into::into),
-        };
+        let water = DualVar::fluid("water".into(), [15, 500].map(Into::into));
         flow.add(water.clone(), 2.0);
-        flow.add(DualVar::Heat, -10.0);
-        flow.add(DualVar::Heat, 10.0);
+        flow.add(DualVar::heat(), -10.0);
+        flow.add(DualVar::heat(), 10.0);
         flow.scale(3.0);
         assert_eq!(flow.len(), 1);
         assert_eq!(flow.get(&water), Some(&6.0));
@@ -1872,13 +1841,7 @@ impl Operation for operands::FusionGenerator<'_> {
             return None;
         }
         let mut temp = A::default();
-        temp.add(
-            DualVar::Fluid {
-                name: input.to_owned(),
-                temperature,
-            },
-            -rate,
-        );
+        temp.add(DualVar::fluid(input.to_owned(), temperature), -rate);
         add_fluid_interval(
             &mut temp,
             output,
@@ -1886,13 +1849,13 @@ impl Operation for operands::FusionGenerator<'_> {
             spent.default_temperature,
             spent.default_temperature,
         )?;
-        temp.add(DualVar::Electricity, rate * energy);
+        temp.add(DualVar::electricity(), rate * energy);
         for (name, amount) in &generator.energy_source.emissions_per_minute {
-            temp.add(DualVar::Pollution { name: name.clone() }, amount / 60.0);
+            temp.add(DualVar::pollution(name.clone()), amount / 60.0);
         }
         temp.scale(default_quality_multiplier(ctx, &device.quality));
         if let Some(drain) = generator.energy_source.drain {
-            temp.add(DualVar::Electricity, -drain.amount * 60.0);
+            temp.add(DualVar::electricity(), -drain.amount * 60.0);
         }
         Some(Output::new(temp))
     }

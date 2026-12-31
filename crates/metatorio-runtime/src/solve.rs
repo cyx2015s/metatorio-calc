@@ -4,6 +4,7 @@ use std::{collections::HashMap, sync::Arc};
 
 mod access;
 mod answer;
+pub(crate) mod stocks;
 pub use answer::ScopedSolution;
 mod calculation;
 mod frame;
@@ -43,6 +44,7 @@ pub use cleanup::PreparedCleanup;
 pub use files::{ProjectImport, parse_document_file, stage_document_file, write_document_file};
 pub(crate) use files::{check_setting_fields, setting_input, strict_input};
 
+use metatorio_core::dual_var::role as port;
 use metatorio_core::{
     Accessibility, AccessibilityOptions, Accessible, Context, DualVar, Flow, GameState,
     IdWithQuality, LocalActivity,
@@ -490,7 +492,7 @@ impl Runtime {
             let milestones = packs
                 .into_iter()
                 .map(|name| crate::Milestone {
-                    node: Accessible::Item(name.clone()),
+                    node: Accessible::item(name.clone()),
                     unlocked: true,
                 })
                 .collect();
@@ -1882,7 +1884,7 @@ fn plan_factory(
 /// A missing shadow price is expected for unregulated indicators. The
 /// balance builder and the quote reader must use the same classification.
 pub(crate) fn unconstrained_flow(flow: &DualVar) -> bool {
-    matches!(flow, DualVar::Pollution { .. })
+    flow.is::<port::Pollution>()
 }
 /// Both factory scopes share the same physical policy. Classify before
 /// building the pricing cone, and preserve the location of every balance.
@@ -1909,15 +1911,15 @@ fn classify_balances<I: crate::flow::FlowKey>(
             {
                 Some((
                     if weight {
-                        DualVar::RocketWeightCapacity
+                        DualVar::rocket_weight()
                     } else {
-                        DualVar::RocketSlotCapacity
+                        DualVar::rocket_slots()
                     },
                     FlowChannel::Batch(size),
                 ))
             } else {
                 rockets::freight_capacity(flow)
-                    .map(|size| (DualVar::RocketWeightCapacity, FlowChannel::Freight(size)))
+                    .map(|size| (DualVar::rocket_weight(), FlowChannel::Freight(size)))
             };
             if let Some((capacity, channel)) = lift {
                 if let (Some(book), Some(ExpandedVarId::Mechanic(row))) = (&mut record, id) {
@@ -2831,7 +2833,7 @@ mod tests {
             &mut runtime,
             project,
             crate::SettingAction::AddMilestone {
-                node: Accessible::Item("magic-item".to_string()),
+                node: Accessible::item("magic-item".to_string()),
                 unlocked: true,
             },
         );
@@ -2856,7 +2858,7 @@ mod tests {
             &mut runtime,
             project,
             crate::SettingAction::AddMilestone {
-                node: Accessible::Item("iron-plate".to_string()),
+                node: Accessible::item("iron-plate".to_string()),
                 unlocked: false,
             },
         );
@@ -2875,7 +2877,7 @@ mod tests {
             &mut runtime,
             project,
             crate::SettingAction::RemoveMilestone {
-                node: Accessible::Item("iron-plate".to_string()),
+                node: Accessible::item("iron-plate".to_string()),
             },
         );
         assert!(
@@ -2890,12 +2892,12 @@ mod tests {
             &mut runtime,
             project,
             crate::SettingAction::AddMilestone {
-                node: Accessible::Tech("tech-base".to_string()),
+                node: Accessible::technology("tech-base".to_string()),
                 unlocked: false,
             },
         );
         let result = runtime.project_accessibility(project).unwrap();
-        assert!(!result.is_accessible(&Accessible::Tech("tech-steel".to_string())));
+        assert!(!result.is_accessible(&Accessible::technology("tech-steel".to_string())));
         assert!(
             !result.is_item_accessible("steel-plate"),
             "未解锁里程碑应阻断科技子树"
@@ -2916,8 +2918,8 @@ mod tests {
     fn readding_a_milestone_preserves_the_new_seed_order_on_cache_hits() {
         let mut runtime = load_accessibility_runtime();
         let project = new_project(&mut runtime);
-        let first = Accessible::Item("iron-plate".into());
-        let second = Accessible::Item("steel-plate".into());
+        let first = Accessible::item("iron-plate".into());
+        let second = Accessible::item("steel-plate".into());
         let add = |runtime: &mut Runtime, node: &Accessible| {
             dispatch_setting(
                 runtime,
@@ -2932,9 +2934,7 @@ mod tests {
             runtime
                 .project_accessibility(project)
                 .unwrap()
-                .accessible()
-                .iter()
-                .cloned()
+                .addresses()
                 .collect::<Vec<_>>()
         };
 
@@ -2969,7 +2969,7 @@ mod tests {
             &mut runtime,
             project,
             crate::SettingAction::AddMilestone {
-                node: Accessible::Item("magic-item".to_string()),
+                node: Accessible::item("magic-item".to_string()),
                 unlocked: true,
             },
         );
@@ -2977,7 +2977,7 @@ mod tests {
             &mut runtime,
             project,
             crate::SettingAction::AddMilestone {
-                node: Accessible::Recipe("steel-plate".to_string()),
+                node: Accessible::recipe("steel-plate".to_string()),
                 unlocked: false,
             },
         );
@@ -2986,11 +2986,11 @@ mod tests {
             owner.setting::<fields::Milestones>().unwrap().as_slice(),
             vec![
                 crate::document::Milestone {
-                    node: Accessible::Item("magic-item".to_string()),
+                    node: Accessible::item("magic-item".to_string()),
                     unlocked: true,
                 },
                 crate::document::Milestone {
-                    node: Accessible::Recipe("steel-plate".to_string()),
+                    node: Accessible::recipe("steel-plate".to_string()),
                     unlocked: false,
                 },
             ]
@@ -3069,13 +3069,13 @@ mod tests {
         assert_eq!(
             nodes,
             vec![
-                Accessible::Item("automation-science-pack".to_string()),
-                Accessible::Item("chemical-science-pack".to_string()),
+                Accessible::item("automation-science-pack".to_string()),
+                Accessible::item("chemical-science-pack".to_string()),
             ],
             "默认里程碑应为实验室输入的科技瓶物品"
         );
         assert!(
-            !nodes.contains(&Accessible::Item("secret-science-pack".to_string())),
+            !nodes.contains(&Accessible::item("secret-science-pack".to_string())),
             "隐藏实验室（hidden）的输入不应进入默认里程碑"
         );
         assert!(milestones.iter().all(|m| m.unlocked));
@@ -3085,7 +3085,7 @@ mod tests {
             &mut runtime,
             project,
             crate::SettingAction::SetMilestoneUnlocked {
-                node: Accessible::Item("automation-science-pack".to_string()),
+                node: Accessible::item("automation-science-pack".to_string()),
                 unlocked: false,
             },
         );
@@ -3098,7 +3098,7 @@ mod tests {
             &mut runtime,
             project,
             crate::SettingAction::RemoveMilestone {
-                node: Accessible::Item("automation-science-pack".to_string()),
+                node: Accessible::item("automation-science-pack".to_string()),
             },
         );
         let owner = runtime.state.read_project(project).unwrap();
@@ -3268,7 +3268,7 @@ mod tests {
                 &mut runtime,
                 project,
                 crate::SettingAction::AddMilestone {
-                    node: Accessible::Item(name.to_string()),
+                    node: Accessible::item(name.to_string()),
                     unlocked: true,
                 },
             );
@@ -3447,7 +3447,7 @@ mod tests {
             &mut runtime,
             project,
             crate::SettingAction::AddMilestone {
-                node: Accessible::Item("speed-module-1".to_string()),
+                node: Accessible::item("speed-module-1".to_string()),
                 unlocked: true,
             },
         );
@@ -3559,7 +3559,7 @@ mod tests {
                 project_id,
                 factory_id,
                 crate::ScopeAction::Target(TargetAction::add(
-                    DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
+                    DualVar::item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
                 )),
             ))
@@ -3645,7 +3645,7 @@ mod tests {
                 project,
                 factory,
                 crate::ScopeAction::Target(TargetAction::add(
-                    DualVar::Item(metatorio_core::IdWithQuality::new(
+                    DualVar::item(metatorio_core::IdWithQuality::new(
                         "iron-gear-wheel",
                         "normal",
                     )),
@@ -3693,7 +3693,7 @@ mod tests {
             &mut runtime,
             project,
             crate::SettingAction::AddMilestone {
-                node: Accessible::Entity("assembling-machine-1".to_string()),
+                node: Accessible::entity("assembling-machine-1".to_string()),
                 unlocked: true,
             },
         );
@@ -3739,7 +3739,7 @@ mod tests {
                 project,
                 factory,
                 crate::ScopeAction::Target(TargetAction::add(
-                    DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
+                    DualVar::item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
                 )),
             ))
@@ -3777,7 +3777,7 @@ mod tests {
         assert!(
             diagnostic
                 .no_provider
-                .contains(&DualVar::Item(IdWithQuality::new("iron-plate", "normal")).into())
+                .contains(&DualVar::item(IdWithQuality::new("iron-plate", "normal")).into())
         );
         assert!(!diagnostic.message.contains("Item("));
         let value = serde_json::to_value(&diagnostic).unwrap();
@@ -3806,7 +3806,7 @@ mod tests {
             &mut runtime,
             project,
             crate::SettingAction::AddMilestone {
-                node: Accessible::Entity("assembling-machine-1".to_string()),
+                node: Accessible::entity("assembling-machine-1".to_string()),
                 unlocked: true,
             },
         );
@@ -3822,8 +3822,8 @@ mod tests {
         // 否则 LP 会把该配方剪掉、规划无解（这本身就是严格供给的语义）。
         // 电同理：合成仓库里没有发电机制。
         for flow in [
-            DualVar::Item(IdWithQuality::new("iron-plate", "normal")),
-            DualVar::Electricity,
+            DualVar::item(IdWithQuality::new("iron-plate", "normal")),
+            DualVar::electricity(),
         ] {
             runtime
                 .dispatch(AppMessage::edit(
@@ -3838,7 +3838,7 @@ mod tests {
                 project,
                 factory,
                 crate::ScopeAction::Target(TargetAction::add(
-                    DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
+                    DualVar::item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
                 )),
             ))
@@ -3885,7 +3885,7 @@ mod tests {
             &mut runtime,
             project,
             crate::SettingAction::AddMilestone {
-                node: Accessible::Entity("assembling-machine-1".into()),
+                node: Accessible::entity("assembling-machine-1".into()),
                 unlocked: true,
             },
         );
@@ -3898,8 +3898,8 @@ mod tests {
         );
         let factory = first_factory(&runtime, project);
         for flow in [
-            DualVar::Item(IdWithQuality::new("iron-plate", "normal")),
-            DualVar::Electricity,
+            DualVar::item(IdWithQuality::new("iron-plate", "normal")),
+            DualVar::electricity(),
         ] {
             runtime
                 .dispatch(AppMessage::edit(
@@ -3914,7 +3914,7 @@ mod tests {
                 project,
                 factory,
                 crate::ScopeAction::Target(TargetAction::add(
-                    DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
+                    DualVar::item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
                 )),
             ))
@@ -4013,7 +4013,7 @@ mod tests {
                 project,
                 factory,
                 crate::ScopeAction::Target(TargetAction::add(
-                    DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
+                    DualVar::item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
                 )),
             ))
@@ -4245,7 +4245,7 @@ mod tests {
                 project,
                 factory,
                 crate::ScopeAction::Target(TargetAction::add(
-                    DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
+                    DualVar::item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
                 )),
             ))
@@ -4276,7 +4276,7 @@ mod tests {
         let gear = mechanics.iter().find(|m| m.mechanic == mechanic).unwrap();
         assert!((gear.amount - 1.).abs() < 1e-7);
         for (item, expected) in [("iron-gear-wheel", 1.), ("iron-plate", -2.)] {
-            let key = DualVar::Item(IdWithQuality::new(item, "normal"));
+            let key = DualVar::item(IdWithQuality::new(item, "normal"));
             let balance = flows.iter().find(|f| f.resource.flow == key).unwrap();
             assert!((balance.amount - expected).abs() < 1e-7);
             let wire = serde_json::to_value(balance).unwrap();
@@ -4443,14 +4443,8 @@ mod tests {
     #[test]
     fn conversion_ids_are_independent_and_not_limited_to_u16() {
         let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
-        let narrow = DualVar::Fluid {
-            name: "water".into(),
-            temperature: [15.into(); 2],
-        };
-        let broad = DualVar::Fluid {
-            name: "water".into(),
-            temperature: [15, 500].map(Into::into),
-        };
+        let narrow = DualVar::fluid("water".into(), [15.into(); 2]);
+        let broad = DualVar::fluid("water".into(), [15, 500].map(Into::into));
         let real_id = ExpandedVarId::Mechanic(MechanicId(u64::MAX));
         let old_conversion = ExpandedVarId::Conversion(65_536);
         let real_flow: Flow = [(narrow, 1.0)].into_iter().collect();
@@ -4461,7 +4455,7 @@ mod tests {
         .into_iter()
         .collect();
         let target = [(broad, 1.0)].into_iter().collect();
-        add_conversion_flows(&mut flows, &store, &target, &Flow::default());
+        add_conversion_flows(&mut flows, &store, &target, &Flow::default()).unwrap();
         assert_eq!(flows.len(), 3);
         assert_eq!(flows[&real_id], (real_flow, 2.0));
         assert!(flows[&old_conversion].0.is_empty());
@@ -4521,20 +4515,14 @@ mod tests {
     #[test]
     fn temperature_conversion_only_cools_never_heats() {
         let store = PrototypeStore::load(&serde_json::json!({})).expect("空 dump 应可加载");
-        let cold = DualVar::Fluid {
-            name: "steam".to_string(),
-            temperature: [165.into(); 2],
-        };
-        let hot = DualVar::Fluid {
-            name: "steam".to_string(),
-            temperature: [415.into(); 2],
-        };
+        let cold = DualVar::fluid("steam".to_string(), [165.into(); 2]);
+        let hot = DualVar::fluid("steam".to_string(), [415.into(); 2]);
         let mut flows = AIndexMap::default();
         let mut flow = Flow::default();
         flow.insert(cold.clone(), 100.0);
         flow.insert(hot.clone(), 100.0);
         flows.insert(ExpandedVarId::Mechanic(MechanicId(1)), (flow, 1.0));
-        add_conversion_flows(&mut flows, &store, &Flow::default(), &Flow::default());
+        add_conversion_flows(&mut flows, &store, &Flow::default(), &Flow::default()).unwrap();
 
         let edge = |from: &DualVar, to: &DualVar| {
             flows.values().any(|(flow, _)| {
@@ -4557,14 +4545,8 @@ mod tests {
     #[test]
     fn narrow_producer_satisfies_a_wide_fluid_target_range() {
         let store = PrototypeStore::load(&serde_json::json!({})).expect("空 dump 应可加载");
-        let produced = DualVar::Fluid {
-            name: "steam".to_string(),
-            temperature: [415.into(); 2],
-        };
-        let target = DualVar::Fluid {
-            name: "steam".to_string(),
-            temperature: [15, 5000].map(Into::into),
-        };
+        let produced = DualVar::fluid("steam".to_string(), [415.into(); 2]);
+        let target = DualVar::fluid("steam".to_string(), [15, 5000].map(Into::into));
         let mut flows = AIndexMap::default();
         let mut flow = Flow::default();
         flow.insert(produced.clone(), 100.0);
@@ -4573,7 +4555,7 @@ mod tests {
         // 目标自己就是其中之一（~seen~ 从 target + sources + flows 收集）。
         let mut target_flow = Flow::default();
         target_flow.insert(target.clone(), -1.0);
-        add_conversion_flows(&mut flows, &store, &target_flow, &Flow::default());
+        add_conversion_flows(&mut flows, &store, &target_flow, &Flow::default()).unwrap();
         let satisfies = flows.values().any(|(flow, _)| {
             flow.get(&produced).copied().unwrap_or(0.0) < 0.0
                 && flow.get(&target).copied().unwrap_or(0.0) > 0.0
@@ -4624,19 +4606,19 @@ mod tests {
         )));
         assert!(message_affects_accessibility(&proj(
             crate::SettingAction::AddMilestone {
-                node: Accessible::Item("x".to_string()),
+                node: Accessible::item("x".to_string()),
                 unlocked: true,
             }
         )));
         assert!(message_affects_accessibility(&proj(
             crate::SettingAction::SetMilestoneUnlocked {
-                node: Accessible::Item("x".to_string()),
+                node: Accessible::item("x".to_string()),
                 unlocked: false,
             }
         )));
         assert!(message_affects_accessibility(&proj(
             crate::SettingAction::RemoveMilestone {
-                node: Accessible::Item("x".to_string()),
+                node: Accessible::item("x".to_string()),
             }
         )));
         assert!(message_affects_accessibility(&AppMessage::Project {
@@ -4739,7 +4721,7 @@ mod tests {
         let t = now();
         let repeated = graph.compute(&options);
         eprintln!("[py] propagation: {:?}", t.elapsed());
-        assert!(first.accessible().iter().eq(repeated.accessible()));
+        assert!(first.addresses().eq(repeated.addresses()));
         let owner = runtime.state.read_project(project).unwrap();
         let nodes: Vec<Accessible> = owner
             .setting::<fields::Milestones>()
@@ -4758,7 +4740,7 @@ mod tests {
             crate::SettingAction::replace::<fields::Milestones>(vec![]),
         );
         let natural = runtime.project_accessibility(project).unwrap();
-        assert_eq!(natural.accessible(), first.accessible());
+        assert!(natural.addresses().eq(first.addresses()));
     }
 
     #[cfg(feature = "highs")]
@@ -4840,7 +4822,7 @@ mod tests {
         let (runtime, project, factory) = legendary_biter_egg_runtime();
         let direct = runtime.solve(project, factory).unwrap();
         let planned = plan_and_reopen(runtime, project, factory);
-        let egg = DualVar::Item(IdWithQuality::new("biter-egg", "legendary"));
+        let egg = DualVar::item(IdWithQuality::new("biter-egg", "legendary"));
         for result in [direct, planned] {
             let SolveStatus::Solved { flows, .. } = &result.status else {
                 panic!("legendary biter eggs must be solvable: {:?}", result.status);

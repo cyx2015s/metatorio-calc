@@ -19,7 +19,7 @@ fn id(name: &str) -> IdWithQuality {
     IdWithQuality::new(name, "normal")
 }
 fn item(name: &str) -> DualVar {
-    DualVar::Item(id(name))
+    DualVar::item(id(name))
 }
 fn at(location: Location, flow: DualVar) -> LocatedDualVar {
     LocatedDualVar::new(location, flow)
@@ -35,12 +35,7 @@ fn nauvis() -> LocatedDualVar {
 }
 
 fn document(n_caps: usize) -> AppDocument {
-    let fluid = |name: &str| {
-        fulgora(DualVar::Fluid {
-            name: name.into(),
-            temperature: [15.into(); 2],
-        })
-    };
+    let fluid = |name: &str| fulgora(DualVar::fluid(name.into(), [15.into(); 2]));
     let caps = [
         json!({"metric":"machines", "max":2}),
         json!({"metric":{"supply":orbit()}, "max":0.25}),
@@ -80,8 +75,8 @@ fn document(n_caps: usize) -> AppDocument {
                     {"id":5, "flow":fulgora(item("accumulator")), "penalty":0},
                     {"id":6, "flow":fluid("electrolyte"), "penalty":0},
                     {"id":7, "flow":fluid("holmium-solution"), "penalty":0},
-                    {"id":8, "flow":fulgora(DualVar::Electricity), "penalty":0},
-                    {"id":9, "flow":fulgora(DualVar::RocketWeightCapacity), "penalty":0},
+                    {"id":8, "flow":fulgora(DualVar::electricity()), "penalty":0},
+                    {"id":9, "flow":fulgora(DualVar::rocket_weight()), "penalty":0},
                     {"id":10,"flow":orbit(), "penalty":30},
                     {"id":11,"flow":nauvis(), "penalty":100}
                 ],
@@ -159,7 +154,7 @@ fn verify(rt: &Runtime, result: &SolveResult, n_caps: usize) -> f64 {
     };
     near(net(fulgora(item(PACK))), 0.);
     near(-net(fulgora(item("supercapacitor"))), 0.7 * plants);
-    near(-net(fulgora(DualVar::RocketWeightCapacity)), 1000. * export);
+    near(-net(fulgora(DualVar::rocket_weight())), 1000. * export);
     near(-net(orbit()), from_space);
     near(2.5 - net(nauvis()), local_buy);
 

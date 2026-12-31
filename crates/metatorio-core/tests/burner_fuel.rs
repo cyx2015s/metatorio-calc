@@ -37,7 +37,7 @@ fn store() -> PrototypeStore {
 }
 
 fn key(name: &str) -> DualVar {
-    DualVar::Item(IdWithQuality::new(name, "rare"))
+    DualVar::item(IdWithQuality::new(name, "rare"))
 }
 
 #[test]
@@ -115,23 +115,14 @@ fn recipe_mine_and_boiler_accept_real_mixed_fuels_only_or_request_automatic_supp
             expand([((), &m)], &ctx).variables
         };
         let anonymous = make(&row);
-        let watts = DualVar::ItemFuel {
-            category: ["chemical"].into(),
-            has_burnt_result: false,
-        };
+        let watts = DualVar::item_fuel(["chemical"].into(), false);
         assert_eq!(anonymous[0].flow[&watts], -1200., "{row}");
         row["fuel"] = json!(item("blend"));
         let explicit = make(&row);
         let flow = &explicit[0].flow;
         assert_eq!(flow[&key("blend")], -1.);
         assert!(!flow.contains_key(&watts));
-        assert!(
-            (flow[&DualVar::Pollution {
-                name: "pollution".into()
-            }] - 0.7)
-                .abs()
-                < 1e-12
-        );
+        assert!((flow[&DualVar::pollution("pollution".into())] - 0.7).abs() < 1e-12);
         for bad in [
             item("unknown"),
             item("junk"),

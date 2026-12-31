@@ -17,7 +17,7 @@ fn located(size: usize) -> Arc<dyn Host> {
         "resource":{"patch":{"autoplace":{"control":"ores"},"minable":{"result":"ore","mining_time":1}}},
         "asteroid-chunk":{"flake":{"minable":{"result":"chunk","mining_time":1}}}
     });
-    let at = |loc| LocatedDualVar::new(Location::planet(loc), DualVar::Electricity);
+    let at = |loc| LocatedDualVar::new(Location::planet(loc), DualVar::electricity());
     let mut doc = AppDocument::from_projects(serde_json::from_value(json!([{
         "id":1,"context_id":"demo","scopes":[{"factory":{"id":2}},
         {"universe":{"id":3,
@@ -79,7 +79,7 @@ async fn only_referenced_sites_contribute_sources_including_disabled_rows_and_bu
         assert!(
             sites.contains(&Resource {
                 location: Some(Location::planet(planet)),
-                flow: DualVar::Entity(IdWithQuality::from("patch"))
+                flow: DualVar::entity(IdWithQuality::from("patch"))
             }),
             "{planet} missing in {sites:?}"
         );
@@ -249,7 +249,7 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() 
         assert_eq!(zero.expansion.flows, Some(MechanicColumn::new()));
         assert_eq!(
             zero.expansion.returns,
-            [(DualVar::Item("die".into()), -1., 1.)]
+            [(DualVar::item("die".into()), -1., 1.)]
         );
         assert!(zero.expansion.error.is_none());
         assert!(unfinished.expansion.flows.is_none() && unfinished.expansion.error.is_none());
@@ -260,26 +260,26 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() 
             trace.expansion.flows,
             Some(vec![(
                 expected_location.clone(),
-                DualVar::Item("sample".into()),
+                DualVar::item("sample".into()),
                 5e-13
             )])
         );
         // The charger burns exactly the cell it produces. The sample is the
         // only net input and the expected case return is 0.1/s. Subtracting
         // already-rounded gross rates 1.1 - 1.0 would alter the net column.
-        let case = DualVar::Item("case".into());
+        let case = DualVar::item("case".into());
         let net = refill.expansion.flows.as_ref().unwrap();
         assert_eq!(net.len(), 2);
         assert!(net.contains(&(
             expected_location.clone(),
-            DualVar::Item("sample".into()),
+            DualVar::item("sample".into()),
             -1.
         )));
         assert!(net.contains(&(expected_location, case.clone(), 0.1)));
         let ports = &refill.expansion.returns;
         assert_eq!(ports.len(), 2);
         assert!(ports.contains(&(case, -1., 1.1)));
-        assert!(ports.contains(&(DualVar::Item("cell".into()), -1., 1.)));
+        assert!(ports.contains(&(DualVar::item("cell".into()), -1., 1.)));
         let values = mechanic_preview_batch(
             &host,
             at(&host, scope, 0),
@@ -299,7 +299,7 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() 
         assert_eq!(json!(values[0])["flows"], json!([]));
         assert_eq!(
             json!(values[0])["returns"],
-            json!([[DualVar::Item("die".into()), -1., 1.]])
+            json!([[DualVar::item("die".into()), -1., 1.]])
         );
         assert_eq!(json!(values[1])["flows"], Value::Null);
         assert!(json!(values[1]).get("returns").is_none());

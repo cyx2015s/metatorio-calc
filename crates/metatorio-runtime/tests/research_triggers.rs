@@ -7,7 +7,7 @@ mod order;
 #[path = "support/planner.rs"]
 mod planner;
 
-use metatorio_core::{Accessible::*, DualVar};
+use metatorio_core::{Accessible, DualVar};
 use metatorio_runtime::{analysis::AnalysisScope, *};
 use order::{F, P, U};
 use planner::PlanMode;
@@ -38,21 +38,21 @@ fn fixture() -> Runtime {
     });
     let mut project = order::project(
         "research",
-        [([TargetId(4), TargetId(5)], DualVar::Item("part".into()), 1.)],
+        [([TargetId(4), TargetId(5)], DualVar::item("part".into()), 1.)],
         [(
             [ExternalInputId(6), ExternalInputId(7)],
-            DualVar::Item("stock".into()),
+            DualVar::item("stock".into()),
             1.,
         )],
     );
     project.settings.solver = LpSolver::Highs;
     project.settings.all_accessible = false;
     project.settings.milestones = [
-        Entity("press".into()),
-        Entity("vein".into()),
-        Item("stock".into()),
-        Item("sample".into()),
-        Fluid("acid".into()),
+        Accessible::entity("press".into()),
+        Accessible::entity("vein".into()),
+        Accessible::item("stock".into()),
+        Accessible::item("sample".into()),
+        Accessible::fluid("acid".into()),
     ]
     .into_iter()
     .map(|node| Milestone {
@@ -72,7 +72,7 @@ fn check(rt: &mut Runtime, expected: [f64; 2]) {
         let [purchase] = solved.report.supplies.as_slice() else {
             panic!("{solved:?}")
         };
-        assert_eq!(purchase.resource.flow, DualVar::Item("stock".into()));
+        assert_eq!(purchase.resource.flow, DualVar::item("stock".into()));
         assert_eq!(purchase.amount, amount);
         let rows = rt.state().read_scope(P, scope).unwrap();
         let selected = rows.row(0).local().unwrap().recipe.unwrap();
@@ -94,7 +94,7 @@ fn editing_a_local_research_grant_bypasses_the_trigger_only_in_that_factory() {
         rt.dispatch(change(
             None,
             SettingAction::SetMilestoneUnlocked {
-                node: Fluid("acid".into()),
+                node: Accessible::fluid("acid".into()),
                 unlocked: false,
             },
         ))
@@ -102,7 +102,7 @@ fn editing_a_local_research_grant_bypasses_the_trigger_only_in_that_factory() {
         check(&mut rt, [4., 4.]);
         // A visible recipe and stocked samples cannot substitute for
         // the missing extraction grant when choosing the cheap process.
-        let prepare = Recipe("prepare".into());
+        let prepare = Accessible::recipe("prepare".into());
         rt.dispatch(change(
             None,
             SettingAction::AddMilestone {
@@ -114,7 +114,7 @@ fn editing_a_local_research_grant_bypasses_the_trigger_only_in_that_factory() {
         assert!(rt.project_accessibility(P).unwrap().is_accessible(&prepare));
         check(&mut rt, [4., 4.]);
         let here = Some(AnalysisScope::Factory(F));
-        let node = Tech("inspect".into());
+        let node = Accessible::technology("inspect".into());
         rt.dispatch(change(
             here,
             SettingAction::AddMilestone {

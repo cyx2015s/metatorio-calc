@@ -1,19 +1,17 @@
 //! Golden observable order and an independent small-graph differential test.
 //! IndexSet equality alone cannot distinguish two different propagation orders.
 use metatorio_core::{
-    Accessibility, AccessibilityOptions,
-    Accessible::{self, Electricity, Entity, Fluid, Heat, Item, Quality, Recipe, Tech},
-    build_graph, compute_accessibility,
+    Accessibility, AccessibilityOptions, Accessible, build_graph, compute_accessibility,
 };
-use metatorio_data::store::PrototypeStore;
+use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use serde_json::json;
 
 fn tech(name: &str) -> Accessible {
-    Tech(name.into())
+    Accessible::technology(name.into())
 }
 
 fn trace(result: &Accessibility) -> Vec<Accessible> {
-    result.accessible().iter().cloned().collect()
+    result.addresses().collect()
 }
 
 #[test]
@@ -38,7 +36,7 @@ fn cached_graph_matches_a_declarative_scan_including_enqueue_order() {
     let store = PrototypeStore::load(&dump).unwrap();
     let graph = build_graph(&store);
     let force = [tech("h"), tech("missing"), tech("a"), tech("i")];
-    let lock = [tech("h"), tech("missing"), tech("b"), Heat];
+    let lock = [tech("h"), tech("missing"), tech("b"), Accessible::heat()];
     for mask in 0..256 {
         let mut options = AccessibilityOptions::default();
         for bit in 0..4 {
@@ -54,8 +52,8 @@ fn cached_graph_matches_a_declarative_scan_including_enqueue_order() {
         let mut expected = Vec::new();
         let allowed = |n: &Accessible| !options.forced_inaccessible.contains(n);
         for n in options.forced_accessible.iter().cloned().chain([
-            Electricity,
-            Heat,
+            Accessible::electricity(),
+            Accessible::heat(),
             tech("a"),
             tech("b"),
         ]) {
@@ -90,7 +88,11 @@ fn cached_graph_matches_a_declarative_scan_including_enqueue_order() {
     let actual = graph.compute(&all);
     assert_eq!(
         trace(&actual),
-        rules.iter().map(|(name, _)| tech(name)).collect::<Vec<_>>()
+        rules
+            .iter()
+            .map(|(name, _)| tech(name))
+            .chain([Accessible::electricity(), Accessible::heat()])
+            .collect::<Vec<_>>()
     );
 }
 
@@ -108,15 +110,31 @@ fn milestone_distance_can_cross_the_catalog_boundary() {
     }))
     .unwrap();
     let graph = build_graph(&store);
-    let fresh = Item("fresh".into());
-    let waste = Item("waste".into());
+    let fresh = Accessible::item("fresh".into());
+    let waste = Accessible::item("waste".into());
+    let imported = Accessible::item("imported".into());
     let mut options = AccessibilityOptions::default();
-    options.forced_accessible.insert(fresh.clone());
+    options
+        .forced_accessible
+        .extend([fresh.clone(), imported.clone()]);
     for all in [false, true] {
         options.all_accessible = all;
         let actual = graph.compute(&options);
         assert!(actual.is_accessible(&fresh));
         assert!(!actual.is_accessible(&waste));
+        assert_eq!(actual.is_accessible(&imported), !all);
+        // Neither the forced input nor the dangling spoilage edge adds a catalog row.
+        assert_eq!(
+            actual
+                .declared_prototypes()
+                .filter(|(_, group, _)| *group == PrototypeGroup::Item)
+                .collect::<Vec<_>>(),
+            [(
+                store.item("fresh").unwrap().id(),
+                PrototypeGroup::Item,
+                "fresh"
+            )]
+        );
     }
     // Spoilage without a corresponding prototype contributes an edge to
     // milestone ordering, but does not create a propagating catalog node.
@@ -152,8 +170,8 @@ fn surface_seeds_propagate_only_for_this_query_and_respect_locks() {
             "effects":[{"type":"unlock-quality","quality":"rare"}]}}
     })).unwrap();
     let graph = build_graph(&store);
-    let water = Fluid("water".into());
-    let tree = Entity("tree".into());
+    let water = Accessible::fluid("water".into());
+    let tree = Accessible::entity("tree".into());
     for (ignore, lock) in [
         (false, false),
         (true, false),
@@ -165,30 +183,33 @@ fn surface_seeds_propagate_only_for_this_query_and_respect_locks() {
             ignore_surface_conditions: ignore,
             ..Default::default()
         };
-        let pump = Entity("pump".into());
+        let pump = Accessible::entity("pump".into());
         options.forced_accessible.insert(pump.clone());
         if lock {
             options.forced_inaccessible.extend([
                 water.clone(),
                 tree.clone(),
-                Item("speed".into()),
-                Quality("wild".into()),
+                Accessible::item("speed".into()),
+                Accessible::quality("wild".into()),
             ]);
         }
-        let mut expected = vec![pump, Electricity, Heat];
+        let mut expected = vec![pump, Accessible::electricity(), Accessible::heat()];
         if ignore && !lock {
             expected.push(tree.clone());
         }
-        expected.extend([Recipe("wet".into()), Quality("normal".into())]);
+        expected.extend([
+            Accessible::recipe("wet".into()),
+            Accessible::quality("normal".into()),
+        ]);
         // The device and its grade precede water. Both products require
         // their common reagent, whatever the output namespace.
         if ignore && !lock {
             expected.extend([
                 water.clone(),
-                Item("pack".into()),
-                Fluid("steam".into()),
+                Accessible::item("pack".into()),
+                Accessible::fluid("steam".into()),
                 tech("field"),
-                Quality("rare".into()),
+                Accessible::quality("rare".into()),
             ]);
         }
         for result in [
@@ -215,11 +236,11 @@ fn even_a_blocked_branch_can_trigger_a_satisfied_alternative() {
     }))
     .unwrap();
     let graph = build_graph(&store);
-    let a = Recipe("a".into());
-    let b = Recipe("b".into());
-    let c = Recipe("c".into());
-    let product = Item("b".into());
-    let shared = Item("shared".into());
+    let a = Accessible::recipe("a".into());
+    let b = Accessible::recipe("b".into());
+    let c = Accessible::recipe("c".into());
+    let product = Accessible::item("b".into());
+    let shared = Accessible::item("shared".into());
     // The event for a sees c already unlocked. Its own missing input does
     // not block the alternative route, and shared comes before b's product.
     for (blocked, expected) in [
@@ -246,15 +267,15 @@ fn even_a_blocked_branch_can_trigger_a_satisfied_alternative() {
         let result = graph.compute(&options);
         assert_eq!(
             trace(&result),
-            [Electricity, Heat]
+            [Accessible::electricity(), Accessible::heat()]
                 .into_iter()
                 .chain(expected)
                 .collect::<Vec<_>>()
         );
     }
     assert_eq!(
-        graph.milestone_order(&[shared.clone(), Item("missing".into())]),
-        [Item("missing".into()), shared]
+        graph.milestone_order(&[shared.clone(), Accessible::item("missing".into())]),
+        [Accessible::item("missing".into()), shared]
     );
 }
 

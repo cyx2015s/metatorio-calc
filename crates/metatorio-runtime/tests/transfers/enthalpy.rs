@@ -1,6 +1,7 @@
 //! Independent LP oracle. Each ordered pair gets its own direct physical
 //! conversions. No reliance on the placement or count of runtime edges.
 use super::*;
+use metatorio_core::dual_var::role as port;
 use metatorio_data::Temperature;
 use metatorio_production::{BalanceModel, FailureReason, ProductionSolution};
 use metatorio_solver::LpSolver;
@@ -12,18 +13,13 @@ const CAPACITY: f64 = 1000.;
 type Columns = AIndexMap<ExpandedVarId, (Flow, f64)>;
 
 fn fluid(lo: f64, hi: f64) -> DualVar {
-    DualVar::Fluid {
-        name: "steam".into(),
-        temperature: Temperature::range([lo, hi]).unwrap(),
-    }
+    DualVar::fluid("steam".into(), Temperature::range([lo, hi]).unwrap())
 }
 fn point(t: f64) -> DualVar {
     fluid(t, t)
 }
 fn any_heat() -> DualVar {
-    DualVar::FluidHeat {
-        filter: String::new(),
-    }
+    DualVar::fluid_heat(String::new())
 }
 fn catalog() -> PrototypeStore {
     PrototypeStore::load(&json!({"fluid":{"steam":{
@@ -36,10 +32,7 @@ fn oracle(targets: &Flow, sources: &Flow) -> Columns {
     let ports: BTreeSet<_> = targets
         .keys()
         .chain(sources.keys())
-        .filter_map(|key| match key {
-            DualVar::Fluid { temperature, .. } => Some(*temperature),
-            _ => None,
-        })
+        .filter_map(|key| key.get::<port::Fluid>().map(|f| f.temperature))
         .collect();
     let mut columns = Columns::default();
     let mut edge = |from, to, watts| {
@@ -101,7 +94,7 @@ fn costs(
         other => panic!("unexpected solver status {other:?}"),
     };
     let mut generated = Columns::default();
-    add_conversion_flows(&mut generated, store, targets, sources);
+    add_conversion_flows(&mut generated, store, targets, sources).unwrap();
     (solve(oracle(targets, sources)), solve(generated))
 }
 

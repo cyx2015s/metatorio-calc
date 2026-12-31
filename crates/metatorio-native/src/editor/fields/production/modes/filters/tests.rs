@@ -45,7 +45,7 @@ fn the_same_parameter_name_can_describe_different_sources_and_revisions() {
                             machine: if value == "absent" { "other" } else { "box" }.into(),
                             required_tile: None,
                             watts: 10.,
-                            ports: vec![(DualVar::Item("plate".into()), 1.)],
+                            ports: vec![(DualVar::item("plate".into()), 1.)],
                         },
                     })
                     .into())
@@ -160,7 +160,7 @@ fn single_source_creation_exposes_only_real_tuples_and_keeps_aliases() {
                         machine: "box".into(),
                         required_tile: None,
                         watts: 5.,
-                        ports: vec![(DualVar::Item("plate".into()), 1.)],
+                        ports: vec![(DualVar::item("plate".into()), 1.)],
                     },
                 })
                 .collect())
@@ -224,7 +224,7 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
     });
     let store = PrototypeStore::load_with(&dump, |builder| {
         let family = Family::compiled("tidal", 1, "script", "test", |_| {
-            let seed = DualVar::Item(IdWithQuality::new("seed", "rare"));
+            let seed = DualVar::item(IdWithQuality::new("seed", "rare"));
             Ok(vec![
                 Declaration {
                     id: "job".into(),
@@ -237,20 +237,12 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
                         ports: vec![
                             (seed.clone(), -1.),
                             (seed, 1.),
+                            (DualVar::pollution("mist".into()), -1.),
                             (
-                                DualVar::Pollution {
-                                    name: "mist".into(),
-                                },
-                                -1.,
-                            ),
-                            (
-                                DualVar::Fluid {
-                                    name: "brine".into(),
-                                    temperature: Temperature::from(15).point(),
-                                },
+                                DualVar::fluid("brine".into(), Temperature::from(15).point()),
                                 -2.,
                             ),
-                            (DualVar::Item("plate".into()), 1.),
+                            (DualVar::item("plate".into()), 1.),
                         ],
                     },
                 },
@@ -262,7 +254,7 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
                         machine: "box".into(),
                         required_tile: None,
                         watts: 5.,
-                        ports: vec![(DualVar::Item("plate".into()), 1.)],
+                        ports: vec![(DualVar::item("plate".into()), 1.)],
                     },
                 },
             ])

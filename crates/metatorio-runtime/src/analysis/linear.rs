@@ -3,7 +3,8 @@
 //! Coefficients are per unit of activity, never per *rounded* building.
 
 use super::{Indicator, RuntimeError};
-use crate::flow::FlowKey as Key;
+use crate::flow::FlowView as Key;
+use metatorio_core::dual_var::role as port;
 use metatorio_core::{DualVar, IdWithQuality, Location, ProcessKey, mechanic::MechanicRefs};
 use metatorio_solver::CompensatedSum;
 use schemars::JsonSchema;
@@ -132,36 +133,33 @@ impl LinearIndicator {
             if !seen.insert((&term.location, &term.measure)) {
                 return Err(error("重复计量，请先合并同一地点同一项的权重"));
             }
-            match &term.measure {
-                Measure::NetInput(flow) | Measure::NetOutput(flow) | Measure::Supply(flow) => {
-                    if in_display_units(flow, term.factor) == 0. {
-                        return Err(error("换算到资源单位后权重下溢，请调整单位"));
+            if let Measure::NetInput(flow) | Measure::NetOutput(flow) | Measure::Supply(flow) =
+                &term.measure
+            {
+                if in_display_units(flow, term.factor) == 0. {
+                    return Err(error("换算到资源单位后权重下溢，请调整单位"));
+                }
+                if flow.internal() || flow.is::<port::Unknown>() || flow.is::<port::HeatSupply>() {
+                    return Err(error("请指定可见的资源键，外供热量用 Heat"));
+                }
+                if let Some(heat) = flow.get::<port::HeatAt>()
+                    && (!heat.temperature.0.is_finite() || heat.temperature.0 <= 15.)
+                {
+                    return Err(error("供热温度须为高于 15 ℃ 的有限数"));
+                }
+                if let Some(fluid) = flow.get::<port::Fluid>()
+                    && fluid.temperature[0] > fluid.temperature[1]
+                {
+                    return Err(error("流体温度下限高于上限"));
+                }
+                if let Some(custom) = flow.get::<port::Custom>() {
+                    if custom.name.trim().is_empty() {
+                        return Err(error("自定义流需要非空名称"));
                     }
-                    match flow {
-                        DualVar::Unknown | DualVar::HeatSupply | DualVar::Internal(_) => {
-                            return Err(error("请指定可见的资源键，外供热量用 Heat"));
-                        }
-                        DualVar::HeatAt { temperature }
-                            if !temperature.0.is_finite() || temperature.0 <= 15. =>
-                        {
-                            return Err(error("供热温度须为高于 15 ℃ 的有限数"));
-                        }
-                        DualVar::Fluid {
-                            temperature: [lo, hi],
-                            ..
-                        } if lo > hi => {
-                            return Err(error("流体温度下限高于上限"));
-                        }
-                        DualVar::Custom { name } if name.trim().is_empty() => {
-                            return Err(error("自定义流需要非空名称"));
-                        }
-                        DualVar::Custom { .. } if !matches!(term.measure, Measure::Supply(_)) => {
-                            return Err(error("当前机制没有自定义流的净输入或净输出"));
-                        }
-                        _ => {}
+                    if !matches!(term.measure, Measure::Supply(_)) {
+                        return Err(error("当前机制没有自定义流的净输入或净输出"));
                     }
                 }
-                _ => {}
             }
         }
         Ok(())

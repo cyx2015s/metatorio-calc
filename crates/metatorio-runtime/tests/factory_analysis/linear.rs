@@ -390,7 +390,7 @@ fn unknown_fields_versions_and_conflicting_definitions_cannot_change_history() {
             3 => invalid.terms[0].factor = f64::NAN,
             4 => invalid.terms[0].measure = Measure::Recipe(id("nonexistent")),
             5 => invalid.terms[0].location = Some(Location::Space),
-            6 => invalid.terms[0].measure = Measure::NetInput(DualVar::Unknown),
+            6 => invalid.terms[0].measure = Measure::NetInput(DualVar::default()),
             7 => invalid.terms.clear(),
             _ => invalid.terms[0].factor = 0.,
         }
@@ -519,9 +519,9 @@ fn exact_temperature_keys_and_rule_weights_survive_json_replay() {
     for i in 1..=256 {
         let value = f64::from(i) / 37.;
         d.terms[0].factor = value;
-        d.terms[0].measure = Measure::NetInput(DualVar::HeatAt {
-            temperature: metatorio_core::dual_var::HeatTemperature(500. + value),
-        });
+        d.terms[0].measure = Measure::NetInput(DualVar::heat_grade(
+            metatorio_core::dual_var::HeatTemperature(500. + value),
+        ));
         let b = bound(d.clone(), 240. + value);
         let text = serde_json::to_string(&b).unwrap();
         let restored: Budget = serde_json::from_str(&text).unwrap();
@@ -534,26 +534,12 @@ fn unknown_filters_and_unrepresentable_coefficients_do_not_become_free() {
     let mut rt = fixture();
     let before = rt.state().read_snapshot();
     for flow in [
-        DualVar::FluidHeat {
-            filter: "typo".into(),
-        },
-        DualVar::FluidFuel {
-            filter: "typo".into(),
-        },
-        DualVar::Pollution {
-            name: "typo".into(),
-        },
-        DualVar::ItemFuelSupply {
-            category: ["typo"].into(),
-            has_burnt_result: false,
-        },
-        DualVar::ItemFuel {
-            category: ["typo"].into(),
-            has_burnt_result: true,
-        },
-        DualVar::Custom {
-            name: "script".into(),
-        },
+        DualVar::fluid_heat("typo".into()),
+        DualVar::fluid_fuel("typo".into()),
+        DualVar::pollution("typo".into()),
+        DualVar::item_fuel_supply(["typo"].into(), false),
+        DualVar::item_fuel(["typo"].into(), true),
+        DualVar::custom("script".into()),
     ] {
         let mut d = definition();
         d.terms.truncate(1);
@@ -572,7 +558,7 @@ fn unknown_filters_and_unrepresentable_coefficients_do_not_become_free() {
     }
     let mut d = definition();
     d.terms.truncate(1);
-    d.terms[0].measure = Measure::NetInput(DualVar::Electricity);
+    d.terms[0].measure = Measure::NetInput(DualVar::electricity());
     d.terms[0].factor = f64::from_bits(1);
     assert!(d.validate().is_err());
     d.terms[0].measure = Measure::NetInput(item("ore"));

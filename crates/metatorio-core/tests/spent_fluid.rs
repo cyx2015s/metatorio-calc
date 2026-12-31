@@ -11,10 +11,7 @@ use metatorio_data::{
 use serde_json::{Value, json};
 
 fn fluid(name: &str, temperature: impl Into<Temperature>) -> DualVar {
-    DualVar::Fluid {
-        name: name.into(),
-        temperature: [temperature.into(); 2],
-    }
+    DualVar::fluid(name.into(), [temperature.into(); 2])
 }
 
 fn devices(
@@ -130,7 +127,10 @@ fn generator_and_explicit_fuel_obey_the_same_outlet_and_override_rules() {
             .pop()
             .unwrap()
             .flow;
-        assert_eq!(produced.shift_remove(&DualVar::Electricity), Some(150_000.));
+        assert_eq!(
+            produced.shift_remove(&DualVar::electricity()),
+            Some(150_000.)
+        );
         assert_eq!(direct, produced);
         assert_eq!(direct.shift_remove(&fluid("steam", 115)), Some(-1.5));
         assert_eq!(direct.len(), usize::from(expected.is_some()));
@@ -174,7 +174,7 @@ fn generator_spent_rate_uses_consumed_volume_after_power_limiting() {
         temperature: Some(215.into()),
     });
     let flow = expand([(0, &engine)], &ctx).variables.pop().unwrap().flow;
-    assert_eq!(flow[&DualVar::Electricity], 150_000.);
+    assert_eq!(flow[&DualVar::electricity()], 150_000.);
     assert_eq!(flow[&fluid("steam", 215)], -0.75);
     assert_eq!(flow[&fluid("water", 78)], 0.75);
 }
@@ -245,18 +245,14 @@ fn unassigned_fuel_and_shared_energy_conversions_do_not_mint_spent_fluid() {
         );
         let (key, provider) = if burn {
             (
-                DualVar::FluidFuel {
-                    filter: "steam".into(),
-                },
+                DualVar::fluid_fuel("steam".into()),
                 LocalActivity::fluid_fuel(FluidFuelMechanic {
                     fluid: "steam".into(),
                 }),
             )
         } else {
             (
-                DualVar::FluidHeat {
-                    filter: "steam".into(),
-                },
+                DualVar::fluid_heat("steam".into()),
                 LocalActivity::fluid_heat(FluidHeatMechanic {
                     fluid: "steam".into(),
                     temperature: Some(115.into()),

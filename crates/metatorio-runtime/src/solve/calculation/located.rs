@@ -22,11 +22,11 @@ fn located(site: Location, flow: DualVar) -> LocatedDualVar {
 }
 
 fn runtime() -> Runtime {
-    let space = located(Location::Space, DualVar::Electricity);
-    let planet = located(Location::planet("nauvis"), DualVar::Electricity);
+    let space = located(Location::Space, DualVar::electricity());
+    let planet = located(Location::planet("nauvis"), DualVar::electricity());
     let ore = located(
         Location::Space,
-        DualVar::Item(IdWithQuality::new("ore", "normal")),
+        DualVar::item(IdWithQuality::new("ore", "normal")),
     );
     let u = UniverseDocument {
         id: U,
@@ -330,7 +330,7 @@ fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
     .unwrap();
     compare(&rt, &rt.solve(P, U).unwrap(), 67.);
     let mut draft = rt.universe_snapshot_inputs(P, U).unwrap();
-    let heat = located(Location::Space, DualVar::Heat);
+    let heat = located(Location::Space, DualVar::heat());
     draft.trial().targets.push(LocatedTarget {
         id: TargetId(12),
         flow: heat.clone(),

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { runtime } from "$lib/runtime/store.svelte";
-  import { milestonePrototype, prototypeMilestone, type CatalogKind, type ProjectDocument } from "$lib/runtime/types";
+  import { prototypeMilestone, type CatalogKind, type ProjectDocument } from "$lib/runtime/types";
   import { flowName } from "$lib/display-labels";
   import Icon from "./Icon.svelte";
   import HoverIcon from "./HoverIcon.svelte";
@@ -53,15 +53,15 @@
       <div class="milestones">
         {#each milestones as milestone, i (i)}
           {@const node = milestone.node}
-          {@const prototype = milestonePrototype(node)}
+          {@const prototype = typeof node !== "string" && node.Prototype}
           {@const plain = typeof node === "string"
             ? flowName(node, runtime.localizedName)
             : node.Resource ? flowName({ Resource: node.Resource }, runtime.localizedName) : ""}
           <div class="milestone">
             {#if prototype}
               <HoverIcon projectDefaults={runtime.settingsOwner.target == null}
-                type={prototype.kind} name={prototype.name} size={22} detailKind={prototype.kind} />
-              <span class="name"><RichText text={runtime.richName(prototype.kind, prototype.name)} /></span>
+                type={prototype.group} name={prototype.name} size={22} detailKind={prototype.group} />
+              <span class="name"><RichText text={runtime.richName(prototype.group, prototype.name)} /></span>
             {:else}
               <Icon type="flow" name={typeof node === "string" ? node : "Resource"} size={22} suppressTitle />
               <span class="name">{plain}</span>
@@ -69,7 +69,7 @@
             <label class="check" title={milestone.unlocked ? "点击锁定该里程碑及其依赖" : "点击解锁该里程碑"}>
               <input
                 type="checkbox"
-                aria-label={prototype ? runtime.localizedName(prototype.kind, prototype.name) : plain}
+                aria-label={prototype ? runtime.localizedName(prototype.group, prototype.name) : plain}
                 checked={milestone.unlocked}
                 onchange={e => commitToggle(e.currentTarget, () => milestone.unlocked,
                   unlocked => runtime.setMilestoneUnlocked(milestone.node, unlocked))}

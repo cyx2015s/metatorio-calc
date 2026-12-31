@@ -31,16 +31,13 @@ fn t(x: f64) -> Temperature {
     Temperature::new(x).unwrap()
 }
 fn flow(lo: f64, hi: f64) -> DualVar {
-    DualVar::Fluid {
-        name: "steam".into(),
-        temperature: [t(lo), t(hi)],
-    }
+    DualVar::fluid("steam".into(), [t(lo), t(hi)])
 }
 fn steam(x: f64) -> DualVar {
     flow(x, x)
 }
 fn item() -> DualVar {
-    DualVar::Item("gear".into())
+    DualVar::item("gear".into())
 }
 
 struct Device(Vec<(DualVar, f64)>);
@@ -173,7 +170,7 @@ fn turbine_observes_actual_enabled_outlets_including_a_retained_duplicate() {
             &d,
             vec![(steam(165.), 1.)],
             None,
-            DualVar::Electricity,
+            DualVar::electricity(),
             150.,
         )
     };
@@ -343,7 +340,7 @@ fn minable_working_points_are_not_local_supply_without_a_harvester() {
     d["item"]["seed"] = json!({"plant_result":"reed","stack_size":1});
     d["plant"] = json!({"reed":{"growth_ticks":60,"minable":vent(180)["minable"]},
                       "orphan":{"growth_ticks":60,"minable":vent(185)["minable"]}});
-    let mut rt = runtime(&d, vec![], None, DualVar::Electricity, 1.);
+    let mut rt = runtime(&d, vec![], None, DualVar::electricity(), 1.);
     let cs = choices(&rt);
     // A seed is a real harvesting route. Remove just that site while
     // retaining the same catalog and the same possible working temperatures.
@@ -398,8 +395,8 @@ fn a_real_drill_can_operate_a_turbine_below_its_rating() {
         let mut rt = runtime(
             &d,
             vec![],
-            Some(DualVar::Entity("vent".into())),
-            DualVar::Electricity,
+            Some(DualVar::entity("vent".into())),
+            DualVar::electricity(),
             150.,
         );
         let cs = choices(&rt);

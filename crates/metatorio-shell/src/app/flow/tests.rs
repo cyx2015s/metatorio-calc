@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::DEMO_DUMP;
 use crate::host::testing::NoEffects as MemoryHost;
-use metatorio_core::IdWithQuality;
+use metatorio_core::{IdWithQuality, dual_var::role as port};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppDocument, AppMessage, FactoryId, HistoryAction, MechanicAction, Runtime, ScopeAction,
@@ -97,7 +97,7 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn item(name: &str) -> DualVar {
-        DualVar::Item(IdWithQuality::new(name, "normal"))
+        DualVar::item(IdWithQuality::new(name, "normal"))
     }
     let imports = Arc::new(AtomicUsize::new(0));
     let count = imports.clone();
@@ -199,7 +199,7 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     assert_eq!(single.net, cycle.net);
     assert_eq!(cycle.net.len(), 2);
     assert!(cycle.net.contains(&(item("plate"), -1.)));
-    assert!(cycle.net.contains(&(DualVar::Electricity, -25.)));
+    assert!(cycle.net.contains(&(DualVar::electricity(), -25.)));
     assert!(single.returns.is_empty());
     assert_eq!(cycle.returns.len(), 2);
     assert!(cycle.returns.contains(&(item("plate"), -20., 19.)));
@@ -222,7 +222,7 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
             .expansion
             .flows
             .unwrap()
-            .contains(&(None, DualVar::Heat, -3000.))
+            .contains(&(None, DualVar::heat(), -3000.))
     );
     assert_eq!(rated.expansion.returns, cycle.returns);
     assert_eq!(rated.configuration.machine.unwrap(), cycle.machine);
@@ -322,27 +322,17 @@ async fn batch_preserves_order_empty_rows_quality_temperature_and_environment() 
         assert_eq!(result.as_ref().unwrap(), &full);
     }
     // Disabled rows still preview coefficients. Empty is not a failed lookup.
-    let Some([(DualVar::Electricity, watts)]) = flows[0].as_deref() else {
+    let Some([(flow, watts)]) = flows[0].as_deref() else {
         panic!("unexpected solar flows: {:?}", flows[0]);
     };
+    assert!(flow.is::<port::Electricity>());
     // Prototype energy unit conversion can round 60 kW * 300% by one ULP.
     assert!(watts.to_bits().abs_diff(180_000_f64.to_bits()) <= 1);
     let heat = flows[1].as_ref().unwrap();
-    assert!(heat.contains(&(
-        DualVar::Fluid {
-            name: "water".into(),
-            temperature: [65.into(); 2]
-        },
-        -1.0
-    )));
-    assert!(heat.contains(&(
-        DualVar::FluidHeat {
-            filter: "water".into()
-        },
-        10_000.0
-    )));
+    assert!(heat.contains(&(DualVar::fluid("water".into(), [65.into(); 2]), -1.0)));
+    assert!(heat.contains(&(DualVar::fluid_heat("water".into()), 10_000.0)));
     assert!(flows[2].as_ref().unwrap().contains(&(
-        DualVar::Item(IdWithQuality::new("iron-plate", "rare")),
+        DualVar::item(IdWithQuality::new("iron-plate", "rare")),
         -2.0
     )));
     assert_eq!(flows[3], Some(vec![]));
@@ -413,7 +403,7 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
     assert_eq!(good.expansion.error, None);
     assert!(good.expansion.flows.as_ref().unwrap().contains(&(
         None,
-        DualVar::Item("part".into()),
+        DualVar::item("part".into()),
         1.
     )));
     for error in [

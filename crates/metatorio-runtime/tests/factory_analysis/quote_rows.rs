@@ -1,5 +1,6 @@
 //! Cross-check frozen book windows against the eager physical model.
 use super::*;
+use metatorio_core::dual_var::role as port;
 use metatorio_runtime::ScopeAction;
 use metatorio_runtime::document::OrbitalTransportCosts;
 
@@ -51,14 +52,14 @@ fn model() -> Runtime {
     rt.dispatch(AppMessage::edit(
         PROJECT,
         FACTORY,
-        ScopeAction::ExternalInput(ExternalInputAction::add(DualVar::Electricity, 1e-6)),
+        ScopeAction::ExternalInput(ExternalInputAction::add(DualVar::electricity(), 1e-6)),
     ))
     .unwrap();
     rt.dispatch(AppMessage::edit(
         PROJECT,
         UNIVERSE,
         ScopeAction::ExternalInput(ExternalInputAction::add(
-            LocatedDualVar::new(Location::planet("nauvis"), DualVar::Electricity),
+            LocatedDualVar::new(Location::planet("nauvis"), DualVar::electricity()),
             1e-6,
         )),
     ))
@@ -161,9 +162,16 @@ fn pages_keep_local_emissions_budget_values_and_activity_costs() {
                 close(row.budget_cost, 2.);
             }
             for r in &p.recipes {
-                let pollution = r.terms.iter().find(|t| {
-                    matches!(&t.resource.flow, DualVar::Pollution { name } if name == "pollution")
-                }).unwrap();
+                let pollution = r
+                    .terms
+                    .iter()
+                    .find(|t| {
+                        t.resource
+                            .flow
+                            .get::<port::Pollution>()
+                            .is_some_and(|p| p.name == "pollution")
+                    })
+                    .unwrap();
                 assert_eq!(pollution.resource.location, r.location);
                 close(pollution.amount, 1.);
                 assert!(!pollution.missing);
@@ -179,7 +187,7 @@ fn pages_keep_local_emissions_budget_values_and_activity_costs() {
                     other
                         .terms
                         .iter()
-                        .any(|t| t.resource.flow == DualVar::Electricity && t.missing)
+                        .any(|t| t.resource.flow == DualVar::electricity() && t.missing)
                 );
             }
         }
@@ -196,7 +204,7 @@ fn repeated_price_edits_leave_both_quote_sources_pinned() {
             AppMessage::edit(
                 PROJECT,
                 FACTORY,
-                ScopeAction::ExternalInput(ExternalInputAction::add(DualVar::Electricity, 999.)),
+                ScopeAction::ExternalInput(ExternalInputAction::add(DualVar::electricity(), 999.)),
             ),
         ),
         (
@@ -205,7 +213,7 @@ fn repeated_price_edits_leave_both_quote_sources_pinned() {
                 PROJECT,
                 UNIVERSE,
                 ScopeAction::ExternalInput(ExternalInputAction::add(
-                    LocatedDualVar::new(Location::planet("nauvis"), DualVar::Electricity),
+                    LocatedDualVar::new(Location::planet("nauvis"), DualVar::electricity()),
                     999.,
                 )),
             ),
@@ -235,10 +243,7 @@ fn measure_thermal_quote_windows() {
         for n in [0_i32, 192] {
             let mut rt = model();
             for i in 0..n {
-                let flow = DualVar::Fluid {
-                    name: "steam".into(),
-                    temperature: [(15 + i).into(); 2],
-                };
+                let flow = DualVar::fluid("steam".into(), [(15 + i).into(); 2]);
                 rt.dispatch(match scope {
                     AnalysisScope::Factory(factory) => AppMessage::edit(
                         PROJECT,

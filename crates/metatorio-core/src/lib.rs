@@ -12,6 +12,8 @@ pub mod accessibility;
 pub mod beacon;
 pub mod context;
 pub mod dual_var;
+mod prototype_world;
+pub use prototype_world::PrototypeWorld;
 pub mod energy;
 pub mod expand;
 pub mod id;
@@ -35,7 +37,7 @@ pub use accessibility::{
     compute_accessibility, milestone_order,
 };
 pub use context::{Context, GameState};
-pub use dual_var::{DualVar, FuelCategories, ResourceId, ResourceName, ResourceNamespace};
+pub use dual_var::{DualVar, FlowId, FuelCategories, ResourceId, ResourceName, ResourceNamespace};
 pub use expand::{SolarBalance, instance_cost, solar_balance};
 pub use id::{IdWithQuality, NORMAL_QUALITY};
 pub use location::{

@@ -61,7 +61,7 @@ fn catalog() -> PrototypeStore {
 }
 
 fn workshop(planning: Value, manual: Option<&str>) -> Runtime {
-    let item = |id: &str| DualVar::Item(id.into());
+    let item = |id: &str| DualVar::item(id.into());
     let mut p = order::project(
         "test",
         [([4, 5].map(TargetId), item("science"), 1.)],
@@ -113,7 +113,7 @@ fn both(rt: &Runtime, silos: Option<f64>) {
             ) => continue,
             _ => panic!("expected {silos:?} heavy silos, got {result:?}"),
         };
-        let plates = order::purchased(scope, &result.report, &DualVar::Item("plate".into()));
+        let plates = order::purchased(scope, &result.report, &DualVar::item("plate".into()));
         assert!((plates - 2.).abs() < 1e-6, "{plates}");
         let rows = rt.state().read_scope(P, scope).unwrap();
         let builder = rows

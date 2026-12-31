@@ -33,13 +33,13 @@ fn data() -> Value {
 }
 
 fn runtime(data: &Value, target: f64) -> Runtime {
-    with_target(data, DualVar::Electricity, target)
+    with_target(data, DualVar::electricity(), target)
 }
 
 fn with_target(data: &Value, flow: DualVar, target: f64) -> Runtime {
     install(
         data,
-        project(flow, target, DualVar::Item("charged".into()), 800.),
+        project(flow, target, DualVar::item("charged".into()), 800.),
     )
 }
 
@@ -132,7 +132,7 @@ fn both_scopes_dispatch_by_prototype_and_pay_for_the_fuel() {
 }
 
 fn spent_target(data: &Value) -> Runtime {
-    with_target(data, DualVar::Item("spent".into()), 1.)
+    with_target(data, DualVar::item("spent".into()), 1.)
 }
 
 #[test]
@@ -166,7 +166,7 @@ fn spent_fuel_requires_a_sink_on_both_sides_of_the_compatibility_link() {
         F,
         ScopeAction::Target(TargetAction::Add {
             id: Some(TargetId(100)),
-            resource: DualVar::Electricity.into(),
+            resource: DualVar::electricity().into(),
             amount: 111_000_000.,
         }),
     ))

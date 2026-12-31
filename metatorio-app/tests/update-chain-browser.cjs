@@ -26,7 +26,7 @@ withBrowser({ port: 5223 }, async (browser, url) => {
    internals.invoke=async(command,args={})=>{
     if(command==='plugin:event|listen')events.set(args.event,args.handler);
     if(window.__updateDeferred.has(command)) {
-     const value=command==='accessibility'?[{Item:'iron-plate'}]:command==='milestones_ordered'?[{node:{Item:'iron-plate'},unlocked:true}]:await invoke(command,args);
+     const value=command==='accessibility'?{item:['iron-plate']}:command==='milestones_ordered'?[{node:{Prototype:{group:'item',name:'iron-plate'}},unlocked:true}]:await invoke(command,args);
      return new Promise(resolve=>window.__updatePending.push({command,args,revision:value?.revision,resolve:()=>resolve(value)}));
     }
     if(command==='productivity'&&args.project===10)return {recipes:[],mining:10,auto_mining:0,infinite_levels:[],ignore:false};

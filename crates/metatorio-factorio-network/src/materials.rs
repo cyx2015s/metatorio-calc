@@ -5,14 +5,11 @@
 
 use super::{FactoryGraph, FactoryNode};
 use metatorio_core::{
-    DualVar, IdWithQuality, NORMAL_QUALITY, mechanic::MechanicComponents, process::FrozenProcess,
+    DualVar, IdWithQuality, NORMAL_QUALITY, dual_var::role as port, mechanic::MechanicComponents,
+    process::FrozenProcess,
 };
 use metatorio_factorio_output::{Solution, network::FactoryClusterAnchor};
 use metatorio_network::{Role, Routing};
-
-fn material(flow: &DualVar) -> bool {
-    matches!(flow, DualVar::Item(_) | DualVar::Fluid { .. })
-}
 
 /// Extract a transport estimate from a verified [Solution]. Physical item and fluid
 /// amounts use the same enabled row IDs and active transfers as the LP.
@@ -41,7 +38,7 @@ pub fn extract_factory_graph(
         let mut terms = activity
             .ports
             .iter()
-            .filter(|(flow, rate)| material(flow) && *rate != 0.)
+            .filter(|(flow, rate)| flow.is_material() && *rate != 0.)
             .map(|(flow, rate)| (flow.clone(), rate))
             .peekable();
         if terms.peek().is_none() {
@@ -72,11 +69,15 @@ pub fn extract_factory_graph(
     }
 
     for transfer in &solved.settlement.transfers {
-        if material(&transfer.from) {
+        if transfer.from.is_material() {
             routes.transfer(transfer.from.clone(), transfer.to.clone(), transfer.amount)?;
         }
     }
-    for (key, balance) in solved.settlement.ports().filter(|(key, _)| material(key)) {
+    for (key, balance) in solved
+        .settlement
+        .ports()
+        .filter(|(key, _)| key.is_material())
+    {
         let e = balance.exchange;
         let order = balance.goal.unwrap_or_default();
         // An open inlet can never replace a missing physical conversion.
@@ -109,25 +110,30 @@ pub fn extract_factory_graph(
     }
     // Both weights are Factorio display conventions. No layout or
     // throughput constraint is added to the solved model.
-    routes.finish(|key, rate| match key {
-        DualVar::Item(_) => rate / belt_speed,
-        DualVar::Fluid { .. } => rate / 4800.,
-        _ => unreachable!("material ports checked above"),
+    routes.finish(|key, rate| {
+        rate / if key.item_id().is_some() {
+            belt_speed
+        } else {
+            4800.
+        }
     })
 }
 
 fn boundary(key: &DualVar, label: &str, amount: f64) -> FactoryNode {
-    let item = match key {
-        DualVar::Item(item) => qualified_name(item),
-        DualVar::Fluid {
+    let item = if let Some(item) = key.item_id() {
+        qualified_name(item)
+    } else {
+        let port::Fluid {
             name,
             temperature: [lo, hi],
-        } if lo == hi => format!("{name} ({lo} °C)"),
-        DualVar::Fluid {
-            name,
-            temperature: [lo, hi],
-        } => format!("{name} ({lo}–{hi} °C)"),
-        _ => unreachable!("only material ports have a transport boundary"),
+        } = key
+            .get::<port::Fluid>()
+            .expect("only material ports have a transport boundary");
+        if lo == hi {
+            format!("{name} ({lo} °C)")
+        } else {
+            format!("{name} ({lo}–{hi} °C)")
+        }
     };
     FactoryNode {
         anchor: FactoryClusterAnchor::Flow(key.clone()),

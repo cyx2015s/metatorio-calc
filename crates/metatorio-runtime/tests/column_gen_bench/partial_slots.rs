@@ -39,12 +39,12 @@ fn vanilla_gears_can_prefer_partial_modules_or_an_empty_beaconed_machine() {
             p.factories_mut().next().unwrap().external_inputs = vec![
                 ExternalInput {
                     id: ExternalInputId(1),
-                    flow: DualVar::Item(id("iron-plate")),
+                    flow: DualVar::item(id("iron-plate")),
                     penalty: plates,
                 },
                 ExternalInput {
                     id: ExternalInputId(2),
-                    flow: DualVar::Electricity,
+                    flow: DualVar::electricity(),
                     penalty: 0.,
                 },
             ];

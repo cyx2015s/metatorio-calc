@@ -61,12 +61,12 @@ fn a_project_can_research_an_independent_route_but_cannot_reopen_a_retired_grant
     let unlocked = |r: &Runtime, recipe: &str| {
         r.project_accessibility(project)
             .unwrap()
-            .is_accessible(&Accessible::Recipe(recipe.into()))
+            .is_accessible(&Accessible::recipe(recipe.into()))
     };
     const SHARED: &str = "xeno-codex";
     const EXCLUSIVE: &str = "acid-gas-fawogae";
     const UNFLAGGED: &str = "desulfurizator-unit";
-    let xeno = Accessible::Tech("xeno".into());
+    let xeno = Accessible::technology("xeno".into());
 
     // The observed force does not have this recipe. A user setting cannot
     // reintroduce an excluded production route into the frozen catalog.
@@ -107,7 +107,7 @@ fn a_project_can_research_an_independent_route_but_cannot_reopen_a_retired_grant
     edit(
         &mut runtime,
         SettingAction::AddMilestone {
-            node: Accessible::Tech("desulfurization".into()),
+            node: Accessible::technology("desulfurization".into()),
             unlocked: false,
         },
     );

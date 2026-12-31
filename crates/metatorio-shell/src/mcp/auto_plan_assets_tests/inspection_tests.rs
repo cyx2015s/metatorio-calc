@@ -499,10 +499,8 @@ async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loade
     planet.amount = 6.;
     planet.cost = 3.;
     let mut rare = planet.clone();
-    let DualVar::Item(item) = &mut rare.resource.flow else {
-        unreachable!()
-    };
-    item.quality = "rare".into();
+    let item = planet.resource.flow.item_id().unwrap();
+    rare.resource.flow = DualVar::item(IdWithQuality::new(&item.id, "rare"));
     rare.amount = 1000.;
     rare.cost = 1000.;
     supplies.extend([planet, rare]);

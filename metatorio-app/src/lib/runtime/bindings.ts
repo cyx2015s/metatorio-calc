@@ -37,7 +37,7 @@ export const commands = {
 	catalogIndex: (contextId: string) => __TAURI_INVOKE<PublishedCatalog_Serialize>("catalog_index", { contextId }),
 	editorFacts: (contextId: string, kind: EditorTarget_Deserialize, name: string) => __TAURI_INVOKE<EditorFacts_Serialize | null>("editor_facts", { contextId, kind, name }),
 	prototypeDetail: (contextId: string, kind: string, name: string, provider: string | null) => __TAURI_INVOKE<PrototypeDetail_Serialize | null>("prototype_detail", { contextId, kind, name, provider }),
-	suggest: (pin: CatalogPin_Deserialize, flow: DualVar_Deserialize, provider: string | null, search: string, offset: number) => __TAURI_INVOKE<SuggestionPage_Serialize>("suggest", { pin, flow, provider, search, offset }),
+	suggest: (pin: CatalogPin_Deserialize, flow: DualVar, provider: string | null, search: string, offset: number) => __TAURI_INVOKE<SuggestionPage_Serialize>("suggest", { pin, flow, provider, search, offset }),
 	naturalSources: (request: PreviewRequest_Deserialize) => __TAURI_INVOKE<Resource_Serialize[]>("natural_sources", { request }),
 	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
 	processPage: (pin: CatalogPin_Deserialize, query: ProcessQuery_Deserialize) => __TAURI_INVOKE<ProcessPage_Serialize>("process_page", { pin, query }),
@@ -65,7 +65,7 @@ export const commands = {
 	solveScope: (project: ProjectId, target: AnalysisScope) => __TAURI_INVOKE<SolutionEvent<SolveResult_Serialize>>("solve_scope", { project, target }),
 	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId, provider: string | null, expected: EditGuard | null) => __TAURI_INVOKE<FactoryClusterAnalysis_Serialize>("analyze_factory_clusters", { project, factory, provider, expected }),
 	syncDocument: (base: number | null) => __TAURI_INVOKE<WorkspaceSync_Serialize>("sync_document", { base }),
-	accessibility: (project: ProjectId, target: AnalysisScope | null) => __TAURI_INVOKE<Accessible[]>("accessibility", { project, target }),
+	accessibility: (project: ProjectId, target: AnalysisScope | null) => __TAURI_INVOKE<{ [key in string]: string[] }>("accessibility", { project, target }),
 	machineReview: (project: ProjectId, target: AnalysisScope) => __TAURI_INVOKE<MachineReview_Serialize>("machine_review", { project, target }),
 	effectiveQualityLimit: (expected: EditGuard, target: AnalysisScope | null) => __TAURI_INVOKE<string | null>("effective_quality_limit", { expected, target }),
 	milestonesOrdered: (project: ProjectId, target: AnalysisScope | null) => __TAURI_INVOKE<Milestone_Serialize[]>("milestones_ordered", { project, target }),
@@ -113,24 +113,10 @@ export const PRODUCTION_FORMS = [{"allows_fluid_fuel":true,"cargo":false,"compon
 export const SETTINGS_CATALOG = [{"field":"major_quality","group":"品质与求解","impact":"影响求解与自动规划","label":"主品质","planning":false,"toggle":null},{"field":"quality_limit","group":"品质与求解","impact":"影响求解与自动规划","label":"品质上限","planning":false,"toggle":null},{"field":"time_scale","group":"品质与求解","impact":"只影响显示","label":"时间刻度","planning":false,"toggle":null},{"field":"solver","group":"品质与求解","impact":"影响求解与自动规划","label":"线性规划后端","planning":false,"toggle":null},{"field":"all_accessible","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"无视可达性","planning":false,"toggle":{"help":"开启后绕过科技与里程碑限制，并可使用全部品质。已配置的进度会保留。","title":"全部原型可用"}},{"field":"milestones","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"科技里程碑","planning":false,"toggle":null},{"field":"infinite_levels","group":"科技与产能","impact":"影响求解与自动规划","label":"无限科技等级","planning":false,"toggle":null},{"field":"ignore_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"忽略产能加成","planning":false,"toggle":{"help":"手动设置的配方产能、采矿产能与无限科技研究次数仍然生效。","title":"忽略自动推算的产能加成"}},{"field":"mining_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"采矿产能","planning":false,"toggle":null},{"field":"recipe_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"配方产能","planning":false,"toggle":null},{"field":"preserve_existing_mechanics","group":"自动规划","impact":"影响自动规划","label":"保留已有机制","planning":true,"toggle":{"help":"停用的配置不会在原地点重新生成。已有同配置的启用行仍可参与。关闭保留后，规划按候选重新选择。","title":"保留已启用的手动机制并追加规划结果"}},{"field":"ignore_surface_conditions","group":"自动规划","impact":"影响可达性、求解与自动规划","label":"忽略表面条件","planning":true,"toggle":{"help":"放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。","title":"放宽地表条件和地格限制"}},{"field":"alternative_count","group":"自动规划","impact":"影响自动规划","label":"备选机器数量","planning":true,"toggle":null},{"field":"machine_preferences","group":"自动规划","impact":"影响自动规划","label":"机器偏好","planning":true,"toggle":null},{"field":"process_filters","group":"自动规划","impact":"影响自动规划","label":"工作点限制","planning":true,"toggle":null},{"field":"enumerate_modules","group":"自动规划","impact":"影响自动规划","label":"枚举插件","planning":true,"toggle":null},{"field":"enumerate_beacons","group":"自动规划","impact":"影响自动规划","label":"枚举插件塔","planning":true,"toggle":null},{"field":"reactor_neighbours","group":"成本估算","impact":"影响求解与自动规划","label":"反应堆邻接数量","planning":false,"toggle":null},{"field":"orbital_transport_costs","group":"成本估算","impact":"影响求解与自动规划","label":"轨道运输与流速成本","planning":false,"toggle":null}] as const;
 
 /* Types */
-/**
- *  可达性对象。原型级：物品/实体不携带品质、流体不携带温度——
- *  可达性是原型属性（品质解锁由 `UnlockQuality` 科技经 [`Accessible::Quality`] 表达）。
- *
- *  serde 采用外部标签（默认）：`{"Tech":"automation-science-pack"}`、
- *  单元变体 `"Electricity"`。runtime 文档持久化与前端消息共用此格式。
- */
-export type Accessible = ({ Tech: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Resource?: never; Space?: never } | ({ Recipe: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Resource?: never; Space?: never; Tech?: never } | ({ Quality: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Recipe?: never; Resource?: never; Space?: never; Tech?: never } | ({ Space: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Resource?: never; Tech?: never } | ({ Item: string }) & { Entity?: never; Fluid?: never; Planet?: never; Quality?: never; Recipe?: never; Resource?: never; Space?: never; Tech?: never } | ({ Fluid: string }) & { Entity?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Resource?: never; Space?: never; Tech?: never } | ({ Entity: string }) & { Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Resource?: never; Space?: never; Tech?: never } |
-/**
- *  星球：由 unlock-space-location 效果解锁，不推测科技名称。
- *  未声明解锁效果的 Nauvis 作为默认起点；其他起点可通过里程碑覆盖。
- */
-({ Planet: string }) & { Entity?: never; Fluid?: never; Item?: never; Quality?: never; Recipe?: never; Resource?: never; Space?: never; Tech?: never } |
-/**
- *  A registered contract retains its namespace and revision. Keep the
- *  uncommon, larger key out of ordinary prototype nodes.
- */
-({ Resource: ResourceId }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Space?: never; Tech?: never } | "Electricity" | "Heat";
+export type Accessible = ({ Prototype: {
+	group: string,
+	name: string,
+} }) & { Resource?: never } | ({ Resource: ResourceId }) & { Prototype?: never } | "Electricity" | "Heat";
 
 export type ActivityBalance = ActivityBalance_Serialize | ActivityBalance_Deserialize;
 
@@ -1233,7 +1219,7 @@ export type Diagnostic_Deserialize = {
 	message: string,
 	no_provider?: Resource_Deserialize[],
 	no_consumer?: Resource_Deserialize[],
-	flows?: DualVar_Deserialize[],
+	flows?: DualVar[],
 };
 
 export type Diagnostic_Serialize = {
@@ -1243,7 +1229,7 @@ export type Diagnostic_Serialize = {
 	message: string,
 	no_provider: Resource_Serialize[],
 	no_consumer: Resource_Serialize[],
-	flows: DualVar_Serialize[],
+	flows: DualVar[],
 };
 
 /**
@@ -1441,13 +1427,13 @@ export type DocumentTable = DocumentTable_Serialize | DocumentTable_Deserialize;
  *  One complete ordered list, with the same key and rows as the editor.
  *  An expression owns its ordered terms. Their IDs are local to that expression.
  */
-export type DocumentTable_Deserialize = ({ targets: SiteRow_Deserialize<FlowTarget_Deserialize<DualVar_Deserialize>>[] }) & { external_inputs?: never; target_expressions?: never } | ({ target_expressions: ExpressionRow_Deserialize[] }) & { external_inputs?: never; targets?: never } | ({ external_inputs: SiteRow_Deserialize<ExternalInput<DualVar_Deserialize>>[] }) & { target_expressions?: never; targets?: never };
+export type DocumentTable_Deserialize = ({ targets: SiteRow_Deserialize<FlowTarget_Deserialize>[] }) & { external_inputs?: never; target_expressions?: never } | ({ target_expressions: ExpressionRow_Deserialize[] }) & { external_inputs?: never; targets?: never } | ({ external_inputs: SiteRow_Deserialize<ExternalInput>[] }) & { target_expressions?: never; targets?: never };
 
 /**
  *  One complete ordered list, with the same key and rows as the editor.
  *  An expression owns its ordered terms. Their IDs are local to that expression.
  */
-export type DocumentTable_Serialize = ({ targets: SiteRow_Serialize<FlowTarget_Serialize<DualVar_Serialize>>[] }) & { external_inputs?: never; target_expressions?: never } | ({ target_expressions: ExpressionRow_Serialize[] }) & { external_inputs?: never; targets?: never } | ({ external_inputs: SiteRow_Serialize<ExternalInput<DualVar_Serialize>>[] }) & { target_expressions?: never; targets?: never };
+export type DocumentTable_Serialize = ({ targets: SiteRow_Serialize<FlowTarget_Serialize>[] }) & { external_inputs?: never; target_expressions?: never } | ({ target_expressions: ExpressionRow_Serialize[] }) & { external_inputs?: never; targets?: never } | ({ external_inputs: SiteRow_Serialize<ExternalInput>[] }) & { target_expressions?: never; targets?: never };
 
 /**
  *  Replacements carry committed data, never operations to replay.
@@ -1473,162 +1459,30 @@ export type DocumentUpdate_Deserialize = { kind: "full"; document: EditorDocumen
  */
 export type DocumentUpdate_Serialize = { kind: "full"; document: EditorDocument_Serialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "table"; base: number; project: ProjectId; scope: AnalysisScope; table: DocumentTable_Serialize } | { kind: "row"; base: number; project: ProjectId; scope: AnalysisScope; index: number; entry: ProductionRow_Serialize };
 
-/**
- *  流标识。
- *
- *  `Flow<DualVar>` 中每个键代表一种流，值为流量。
- */
-export type DualVar = DualVar_Serialize | DualVar_Deserialize;
-
-/**
- *  流标识。
- *
- *  `Flow<DualVar>` 中每个键代表一种流，值为流量。
- */
-export type DualVar_Deserialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } |
-/**  流体本体；单点温度与允许温区共用同一有限数值域。 */
-({ Fluid: {
+export type DualVar = "Unknown" | "Electricity" | "Heat" | "HeatSupply" | "RocketSlotCapacity" | "RocketWeightCapacity" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Fluid: {
 	name: string,
 	temperature: [number, number],
-} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } |
-/**  无最低温度要求的热量（含环境供暖）。外部输入中的 Heat 表示不限温级的外供。 */
-"Heat" | "Electricity" |
-/**
- *  虚拟流体热量流（**数值单位 = 焦耳 J**）：纯筛选，不含温度。
- *
- *  由需要抽象热量的机制显式加入，数值单位为焦耳；
- */
-({ FluidHeat: {
+} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Pollution: {
+	name: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Resource?: never; VirtualScience?: never } | ({ Resource: {
+	namespace: string,
+	id: string,
+	revision: number,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | ({ HeatAt: {
+	temperature: HeatTemperature,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ FluidHeat: {
 	filter: string,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } |
-/**
- *  虚拟流体燃料流（**数值单位 = 焦耳 J**）：纯筛选，不含温度。
- *
- *  由流体燃料机制（燃烧热值流体）显式加入；`filter` 为流体名，
- *  空串表示"任意"。带 filter 的流可经零成本转换流归并为空串流。
- */
-({ FluidFuel: {
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ FluidFuel: {
 	filter: string,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } |
-/**
- *  物品燃料需求流（**数值单位 = 焦耳 J**）：BurnerEnergySource / 用户流。
- *
- *  `category`：机器接受的燃料类别集合；`has_burnt_result`：机器是否带
- *  燃尽产物物品栏。燃料物品侧的供给见 `ItemFuelSupply`，二者由
- *  `add_conversion_flows` 按"类别集合有重叠"生成零成本转换。
- */
-({ ItemFuel: {
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ ItemFuel: {
 	category: string[],
 	has_burnt_result?: boolean,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } |
-/**
- *  物品燃料供给流（**数值单位 = 焦耳 J**）：燃料物品侧的燃料类别集合。
- *
- *  与需求侧 `ItemFuel` 分列，使"燃料与 BurnerEnergySource 的
- *  fuel_categories 只要有重叠即兼容"能建模为 `ItemFuelSupply →
- *  ItemFuel` 的单向零成本转换：供给侧不会成为中转，避免无关类别集合
- *  经中间键互相桥接（重叠关系不可传递）。
- */
-({ ItemFuelSupply: {
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ ItemFuelSupply: {
 	category: string[],
 	has_burnt_result?: boolean,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; Pollution?: never; Resource?: never; VirtualScience?: never } |
-/**  按堆叠数限制的火箭运力，1 单位 = 1 个槽位 */
-"RocketSlotCapacity" |
-/**  按重量限制的火箭运力，1 单位 = 1 重量单位 */
-"RocketWeightCapacity" | ({ Pollution: {
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Custom: {
 	name: string,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Resource?: never; VirtualScience?: never } | ({ Custom: {
-	name: string,
-} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } |
-/**
- *  An installed process port, in contract units per second. No implied
- *  inventory, transport, temperature conversion or power scaling.
- */
-({ Resource: ResourceId }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
-/**  按科研包原型名区分的科研价值，不带品质。 */
-({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never } |
-/**  热网的温级（°C）。产出取热缓冲器上限，消耗取维持当前负荷所需的温度。 */
-({ HeatAt: {
-	temperature: HeatTemperature,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } |
-/**  仅用于求解的外供热量入口。与普通供暖分开，避免反向升温。 */
-"HeatSupply";
-
-/**
- *  流标识。
- *
- *  `Flow<DualVar>` 中每个键代表一种流，值为流量。
- */
-export type DualVar_Serialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } |
-/**  流体本体；单点温度与允许温区共用同一有限数值域。 */
-({ Fluid: {
-	name: string,
-	temperature: [number, number],
-} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } |
-/**  无最低温度要求的热量（含环境供暖）。外部输入中的 Heat 表示不限温级的外供。 */
-"Heat" | "Electricity" |
-/**
- *  虚拟流体热量流（**数值单位 = 焦耳 J**）：纯筛选，不含温度。
- *
- *  由需要抽象热量的机制显式加入，数值单位为焦耳；
- */
-({ FluidHeat: {
-	filter: string,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } |
-/**
- *  虚拟流体燃料流（**数值单位 = 焦耳 J**）：纯筛选，不含温度。
- *
- *  由流体燃料机制（燃烧热值流体）显式加入；`filter` 为流体名，
- *  空串表示"任意"。带 filter 的流可经零成本转换流归并为空串流。
- */
-({ FluidFuel: {
-	filter: string,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } |
-/**
- *  物品燃料需求流（**数值单位 = 焦耳 J**）：BurnerEnergySource / 用户流。
- *
- *  `category`：机器接受的燃料类别集合；`has_burnt_result`：机器是否带
- *  燃尽产物物品栏。燃料物品侧的供给见 `ItemFuelSupply`，二者由
- *  `add_conversion_flows` 按"类别集合有重叠"生成零成本转换。
- */
-({ ItemFuel: {
-	category: string[],
-	has_burnt_result: boolean,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } |
-/**
- *  物品燃料供给流（**数值单位 = 焦耳 J**）：燃料物品侧的燃料类别集合。
- *
- *  与需求侧 `ItemFuel` 分列，使"燃料与 BurnerEnergySource 的
- *  fuel_categories 只要有重叠即兼容"能建模为 `ItemFuelSupply →
- *  ItemFuel` 的单向零成本转换：供给侧不会成为中转，避免无关类别集合
- *  经中间键互相桥接（重叠关系不可传递）。
- */
-({ ItemFuelSupply: {
-	category: string[],
-	has_burnt_result: boolean,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; Pollution?: never; Resource?: never; VirtualScience?: never } |
-/**  按堆叠数限制的火箭运力，1 单位 = 1 个槽位 */
-"RocketSlotCapacity" |
-/**  按重量限制的火箭运力，1 单位 = 1 重量单位 */
-"RocketWeightCapacity" | ({ Pollution: {
-	name: string,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Resource?: never; VirtualScience?: never } | ({ Custom: {
-	name: string,
-} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } |
-/**
- *  An installed process port, in contract units per second. No implied
- *  inventory, transport, temperature conversion or power scaling.
- */
-({ Resource: ResourceId }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
-/**  按科研包原型名区分的科研价值，不带品质。 */
-({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never } |
-/**  热网的温级（°C）。产出取热缓冲器上限，消耗取维持当前负荷所需的温度。 */
-({ HeatAt: {
-	temperature: HeatTemperature,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } |
-/**  仅用于求解的外供热量入口。与普通供暖分开，避免反向升温。 */
-"HeatSupply";
+} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never };
 
 /**
  *  Capture this with the values shown to the user, before any async work.
@@ -1754,7 +1608,7 @@ export type ExchangePort = ExchangePort_Serialize | ExchangePort_Deserialize;
  */
 export type ExchangePort_Deserialize = {
 	row: string,
-	flow: DualVar_Deserialize,
+	flow: DualVar,
 	direction: ExchangeDirection,
 };
 
@@ -1764,7 +1618,7 @@ export type ExchangePort_Deserialize = {
  */
 export type ExchangePort_Serialize = {
 	row: string,
-	flow: DualVar_Serialize,
+	flow: DualVar,
 	direction: ExchangeDirection,
 };
 
@@ -1806,13 +1660,13 @@ export type ExpressionRow = ExpressionRow_Serialize | ExpressionRow_Deserialize;
 export type ExpressionRow_Deserialize = {
 	id: TargetExpressionId,
 	constant: number | null,
-	terms: SiteRow_Deserialize<TargetTerm_Deserialize<DualVar_Deserialize>>[],
+	terms: SiteRow_Deserialize<TargetTerm_Deserialize>[],
 };
 
 export type ExpressionRow_Serialize = {
 	id: TargetExpressionId,
 	constant: number | null,
-	terms: SiteRow_Serialize<TargetTerm_Serialize<DualVar_Serialize>>[],
+	terms: SiteRow_Serialize<TargetTerm_Serialize>[],
 };
 
 export type ExpressionTerm = ExpressionTerm_Serialize | ExpressionTerm_Deserialize;
@@ -1828,7 +1682,30 @@ export type ExpressionTerm_Serialize = {
 	coefficient: number | null,
 };
 
-export type ExternalInput<F = DualVar_Serialize | DualVar_Deserialize> = {
+export type ExternalInput<F = "Unknown" | "Electricity" | "Heat" | "HeatSupply" | "RocketSlotCapacity" | "RocketWeightCapacity" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Fluid: {
+	name: string,
+	temperature: [number, number],
+} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Pollution: {
+	name: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Resource?: never; VirtualScience?: never } | ({ Resource: {
+	namespace: string,
+	id: string,
+	revision: number,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | ({ HeatAt: {
+	temperature: HeatTemperature,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ FluidHeat: {
+	filter: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ FluidFuel: {
+	filter: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ ItemFuel: {
+	category: string[],
+	has_burnt_result?: boolean,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ ItemFuelSupply: {
+	category: string[],
+	has_burnt_result?: boolean,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Custom: {
+	name: string,
+} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never }> = {
 	id: ExternalInputId,
 	flow: F,
 	penalty: number | null,
@@ -1929,11 +1806,7 @@ export type FactoryClusterAnalysis_Serialize = {
 	report: FactoryClusterReport_Serialize,
 };
 
-export type FactoryClusterAnchor = FactoryClusterAnchor_Serialize | FactoryClusterAnchor_Deserialize;
-
-export type FactoryClusterAnchor_Deserialize = ({ mechanic: MechanicId }) & { flow?: never } | ({ flow: DualVar_Deserialize }) & { mechanic?: never };
-
-export type FactoryClusterAnchor_Serialize = ({ mechanic: MechanicId }) & { flow?: never } | ({ flow: DualVar_Serialize }) & { mechanic?: never };
+export type FactoryClusterAnchor = ({ mechanic: MechanicId }) & { flow?: never } | ({ flow: DualVar }) & { mechanic?: never };
 
 export type FactoryClusterMember = {
 	mechanic: MechanicId,
@@ -1987,7 +1860,7 @@ export type FactoryClusterZone_Deserialize = {
 	 *  the localized production row or material that seeded the zone.
 	 */
 	name: string,
-	anchor?: FactoryClusterAnchor_Deserialize | null,
+	anchor?: FactoryClusterAnchor | null,
 	members: FactoryClusterMember[],
 };
 
@@ -1997,7 +1870,7 @@ export type FactoryClusterZone_Serialize = {
 	 *  the localized production row or material that seeded the zone.
 	 */
 	name: string,
-	anchor?: FactoryClusterAnchor_Serialize,
+	anchor?: FactoryClusterAnchor,
 	members: FactoryClusterMember[],
 };
 
@@ -2239,15 +2112,84 @@ export type FlowChannel = "shared" | ({ fuel: number }) & { batch?: never; freig
 /**  Already committed to an order or released as surplus. */
 "outlet";
 
-export type FlowTarget<F = DualVar_Serialize | DualVar_Deserialize> = FlowTarget_Serialize<F> | FlowTarget_Deserialize<F>;
+export type FlowTarget<F = "Unknown" | "Electricity" | "Heat" | "HeatSupply" | "RocketSlotCapacity" | "RocketWeightCapacity" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Fluid: {
+	name: string,
+	temperature: [number, number],
+} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Pollution: {
+	name: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Resource?: never; VirtualScience?: never } | ({ Resource: {
+	namespace: string,
+	id: string,
+	revision: number,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | ({ HeatAt: {
+	temperature: HeatTemperature,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ FluidHeat: {
+	filter: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ FluidFuel: {
+	filter: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ ItemFuel: {
+	category: string[],
+	has_burnt_result?: boolean,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ ItemFuelSupply: {
+	category: string[],
+	has_burnt_result?: boolean,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Custom: {
+	name: string,
+} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never }> = FlowTarget_Serialize<F> | FlowTarget_Deserialize<F>;
 
-export type FlowTarget_Deserialize<F = DualVar_Serialize | DualVar_Deserialize> = {
+export type FlowTarget_Deserialize<F = "Unknown" | "Electricity" | "Heat" | "HeatSupply" | "RocketSlotCapacity" | "RocketWeightCapacity" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Fluid: {
+	name: string,
+	temperature: [number, number],
+} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Pollution: {
+	name: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Resource?: never; VirtualScience?: never } | ({ Resource: {
+	namespace: string,
+	id: string,
+	revision: number,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | ({ HeatAt: {
+	temperature: HeatTemperature,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ FluidHeat: {
+	filter: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ FluidFuel: {
+	filter: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ ItemFuel: {
+	category: string[],
+	has_burnt_result?: boolean,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ ItemFuelSupply: {
+	category: string[],
+	has_burnt_result?: boolean,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Custom: {
+	name: string,
+} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never }> = {
 	id?: TargetId,
 	flow?: F,
 	amount?: number | null,
 };
 
-export type FlowTarget_Serialize<F = DualVar_Serialize | DualVar_Deserialize> = {
+export type FlowTarget_Serialize<F = "Unknown" | "Electricity" | "Heat" | "HeatSupply" | "RocketSlotCapacity" | "RocketWeightCapacity" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Fluid: {
+	name: string,
+	temperature: [number, number],
+} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Pollution: {
+	name: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Resource?: never; VirtualScience?: never } | ({ Resource: {
+	namespace: string,
+	id: string,
+	revision: number,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | ({ HeatAt: {
+	temperature: HeatTemperature,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ FluidHeat: {
+	filter: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ FluidFuel: {
+	filter: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ ItemFuel: {
+	category: string[],
+	has_burnt_result?: boolean,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ ItemFuelSupply: {
+	category: string[],
+	has_burnt_result?: boolean,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Custom: {
+	name: string,
+} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never }> = {
 	id: TargetId,
 	flow: F,
 	amount: number | null,
@@ -2925,7 +2867,7 @@ export type Measure_Deserialize = ({ machine: IdWithQuality }) & { "net-input"?:
  *  Compare the entire native key. Different modes may have identical
  *  hosts, rates, costs and even identical material balances.
  */
-({ mode: ProcessKey_Deserialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ "net-input": DualVar_Deserialize }) & { "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ "net-output": DualVar_Deserialize }) & { "net-input"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ supply: DualVar_Deserialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never };
+({ mode: ProcessKey_Deserialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ "net-input": DualVar }) & { "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ "net-output": DualVar }) & { "net-input"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ supply: DualVar }) & { "net-input"?: never; "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never };
 
 /**
  *  Process measures the load of one exact machine and recipe pair, including
@@ -2943,7 +2885,7 @@ export type Measure_Serialize = ({ machine: IdWithQuality }) & { "net-input"?: n
  *  Compare the entire native key. Different modes may have identical
  *  hosts, rates, costs and even identical material balances.
  */
-({ mode: ProcessKey_Serialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ "net-input": DualVar_Serialize }) & { "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ "net-output": DualVar_Serialize }) & { "net-input"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ supply: DualVar_Serialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never };
+({ mode: ProcessKey_Serialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ "net-input": DualVar }) & { "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ "net-output": DualVar }) & { "net-input"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ supply: DualVar }) & { "net-input"?: never; "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never };
 
 /**
  *  修改行上已有的字段。由当前 World 校验字段是否存在及原型限制。
@@ -3087,7 +3029,7 @@ export type MechanicSolution_Deserialize = {
 	 *  The exposed flow keeps its public unit. A channel qualifies that
 	 *  same rate, never adds a second source or consumption.
 	 */
-	channels?: ([DualVar_Deserialize, FlowChannel])[],
+	channels?: ([DualVar, FlowChannel])[],
 	/**
 	 *  None for a plain compatibility group. In a metered group only these
 	 *  draws may have a non-unit multiplier. The remainder burns at 1x.
@@ -3107,7 +3049,7 @@ export type MechanicSolution_Serialize = {
 	 *  The exposed flow keeps its public unit. A channel qualifies that
 	 *  same rate, never adds a second source or consumption.
 	 */
-	channels?: ([DualVar_Serialize, FlowChannel])[],
+	channels?: ([DualVar, FlowChannel])[],
 	/**
 	 *  None for a plain compatibility group. In a metered group only these
 	 *  draws may have a non-unit multiplier. The remainder burns at 1x.
@@ -3823,8 +3765,8 @@ export type ProcessPreview = ProcessPreview_Serialize | ProcessPreview_Deseriali
 export type ProcessPreview_Deserialize = {
 	site: ProcessSite_Deserialize,
 	machine: IdWithQuality,
-	net: ([DualVar_Deserialize, number | null])[],
-	returns: ([DualVar_Deserialize, number | null, number | null])[],
+	net: ([DualVar, number | null])[],
+	returns: ([DualVar, number | null, number | null])[],
 };
 
 /**
@@ -3834,8 +3776,8 @@ export type ProcessPreview_Deserialize = {
 export type ProcessPreview_Serialize = {
 	site: ProcessSite_Serialize,
 	machine: IdWithQuality,
-	net: ([DualVar_Serialize, number | null])[],
-	returns: ([DualVar_Serialize, number | null, number | null])[],
+	net: ([DualVar, number | null])[],
+	returns: ([DualVar, number | null, number | null])[],
 };
 
 export type ProcessQuery = ProcessQuery_Serialize | ProcessQuery_Deserialize;
@@ -4006,9 +3948,9 @@ export type ProductionTable_Deserialize = {
 	name: string,
 	settings?: FactoryEnvironment_Deserialize | null,
 	mechanics: ProductionRow_Deserialize[],
-	targets: SiteRow_Deserialize<FlowTarget_Deserialize<DualVar_Deserialize>>[],
+	targets: SiteRow_Deserialize<FlowTarget_Deserialize>[],
 	target_expressions: ExpressionRow_Deserialize[],
-	external_inputs: SiteRow_Deserialize<ExternalInput<DualVar_Deserialize>>[],
+	external_inputs: SiteRow_Deserialize<ExternalInput>[],
 	strict_source: boolean,
 	strict_sink: boolean,
 	budgets: Budget_Deserialize[],
@@ -4025,9 +3967,9 @@ export type ProductionTable_Serialize = {
 	name: string,
 	settings?: FactoryEnvironment_Serialize,
 	mechanics: ProductionRow_Serialize[],
-	targets: SiteRow_Serialize<FlowTarget_Serialize<DualVar_Serialize>>[],
+	targets: SiteRow_Serialize<FlowTarget_Serialize>[],
 	target_expressions: ExpressionRow_Serialize[],
-	external_inputs: SiteRow_Serialize<ExternalInput<DualVar_Serialize>>[],
+	external_inputs: SiteRow_Serialize<ExternalInput>[],
 	strict_source: boolean,
 	strict_sink: boolean,
 	budgets?: Budget_Serialize[],
@@ -4718,7 +4660,7 @@ export type ResourceTransfer = ResourceTransfer_Serialize | ResourceTransfer_Des
  */
 export type ResourceTransfer_Deserialize = {
 	location?: Location | null,
-} & BalanceTransfer_Deserialize<DualVar_Deserialize>;
+} & BalanceTransfer_Deserialize<DualVar>;
 
 /**
  *  A nonzero transfer at one site. A movement between channels of the
@@ -4728,16 +4670,16 @@ export type ResourceTransfer_Deserialize = {
  */
 export type ResourceTransfer_Serialize = {
 	location: Location | null,
-} & BalanceTransfer_Serialize<DualVar_Serialize>;
+} & BalanceTransfer_Serialize<DualVar>;
 
 export type Resource_Deserialize = {
 	location?: Location | null,
-	flow: DualVar_Deserialize,
+	flow: DualVar,
 };
 
 export type Resource_Serialize = {
 	location: Location | null,
-	flow: DualVar_Serialize,
+	flow: DualVar,
 };
 
 /**  No default. An unknown or numerical effect cannot be downgraded to a note. */
@@ -5609,17 +5551,86 @@ export type TargetPrice_Serialize = {
 	price: number | null,
 };
 
-export type TargetTerm<F = DualVar_Serialize | DualVar_Deserialize> = TargetTerm_Serialize<F> | TargetTerm_Deserialize<F>;
+export type TargetTerm<F = "Unknown" | "Electricity" | "Heat" | "HeatSupply" | "RocketSlotCapacity" | "RocketWeightCapacity" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Fluid: {
+	name: string,
+	temperature: [number, number],
+} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Pollution: {
+	name: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Resource?: never; VirtualScience?: never } | ({ Resource: {
+	namespace: string,
+	id: string,
+	revision: number,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | ({ HeatAt: {
+	temperature: HeatTemperature,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ FluidHeat: {
+	filter: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ FluidFuel: {
+	filter: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ ItemFuel: {
+	category: string[],
+	has_burnt_result?: boolean,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ ItemFuelSupply: {
+	category: string[],
+	has_burnt_result?: boolean,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Custom: {
+	name: string,
+} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never }> = TargetTerm_Serialize<F> | TargetTerm_Deserialize<F>;
 
 export type TargetTermId = number;
 
-export type TargetTerm_Deserialize<F = DualVar_Serialize | DualVar_Deserialize> = {
+export type TargetTerm_Deserialize<F = "Unknown" | "Electricity" | "Heat" | "HeatSupply" | "RocketSlotCapacity" | "RocketWeightCapacity" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Fluid: {
+	name: string,
+	temperature: [number, number],
+} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Pollution: {
+	name: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Resource?: never; VirtualScience?: never } | ({ Resource: {
+	namespace: string,
+	id: string,
+	revision: number,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | ({ HeatAt: {
+	temperature: HeatTemperature,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ FluidHeat: {
+	filter: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ FluidFuel: {
+	filter: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ ItemFuel: {
+	category: string[],
+	has_burnt_result?: boolean,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ ItemFuelSupply: {
+	category: string[],
+	has_burnt_result?: boolean,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Custom: {
+	name: string,
+} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never }> = {
 	id?: TargetTermId,
 	flow?: F,
 	coefficient?: number | null,
 };
 
-export type TargetTerm_Serialize<F = DualVar_Serialize | DualVar_Deserialize> = {
+export type TargetTerm_Serialize<F = "Unknown" | "Electricity" | "Heat" | "HeatSupply" | "RocketSlotCapacity" | "RocketWeightCapacity" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Fluid: {
+	name: string,
+	temperature: [number, number],
+} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Pollution: {
+	name: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Resource?: never; VirtualScience?: never } | ({ Resource: {
+	namespace: string,
+	id: string,
+	revision: number,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | ({ HeatAt: {
+	temperature: HeatTemperature,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ FluidHeat: {
+	filter: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ FluidFuel: {
+	filter: string,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ ItemFuel: {
+	category: string[],
+	has_burnt_result?: boolean,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ ItemFuelSupply: {
+	category: string[],
+	has_burnt_result?: boolean,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ Custom: {
+	name: string,
+} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never; VirtualScience?: never } | ({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; Resource?: never }> = {
 	id: TargetTermId,
 	flow: F,
 	coefficient: number | null,
@@ -5695,9 +5706,9 @@ export type UnitExpansion_Deserialize = {
 	 *  None means no physical column. A validation failure also carries
 	 *  a diagnostic. An unfinished selection can still be edited.
 	 */
-	flows?: ([Location | null, DualVar_Deserialize, number | null])[] | null,
+	flows?: ([Location | null, DualVar, number | null])[] | null,
 	/**  Same-site gross input and output, including ports absent from the net column. */
-	returns: ([DualVar_Deserialize, number | null, number | null])[],
+	returns: ([DualVar, number | null, number | null])[],
 	error?: string | null,
 	solar_balance?: SolarBalance | null,
 	/**  A saved channel is dormant on this device. Absent on an unrestricted loadout. */
@@ -5710,9 +5721,9 @@ export type UnitExpansion_Serialize = {
 	 *  None means no physical column. A validation failure also carries
 	 *  a diagnostic. An unfinished selection can still be edited.
 	 */
-	flows: ([Location | null, DualVar_Serialize, number | null])[] | null,
+	flows: ([Location | null, DualVar, number | null])[] | null,
 	/**  Same-site gross input and output, including ports absent from the net column. */
-	returns?: ([DualVar_Serialize, number | null, number | null])[],
+	returns?: ([DualVar, number | null, number | null])[],
 	error?: string,
 	solar_balance?: SolarBalance,
 	/**  A saved channel is dormant on this device. Absent on an unrestricted loadout. */

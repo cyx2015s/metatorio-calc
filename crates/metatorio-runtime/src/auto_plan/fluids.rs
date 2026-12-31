@@ -1,6 +1,7 @@
 //! Physical fuels are a machine choice, not an interchangeable number of joules.
 //! The only extra temperature keys introduced here belong to the local plant.
 use super::{existing::Indexed, *};
+use metatorio_core::dual_var::role as port;
 use metatorio_core::{
     DualVar, FluidHeatMechanic, Fuel, LocatedMechanic, Location, energy::fluid_energy_bounds,
 };
@@ -39,9 +40,10 @@ impl<'a> LocalInputs<'a> {
     /// balances, interval measurements match neither endpoint individually.
     pub(crate) fn requesting(mut self, measured: &[&DualVar]) -> Self {
         for key in measured {
-            match key {
-                DualVar::HeatAt { temperature } => self.heat_temperatures.push(temperature.0),
-                _ => include_grade(&mut self.measured, key),
+            if let Some(heat) = key.get::<port::HeatAt>() {
+                self.heat_temperatures.push(heat.temperature.0);
+            } else if let Some(fluid) = key.get::<port::Fluid>() {
+                include_grade(&mut self.measured, fluid);
             }
         }
         self
@@ -64,22 +66,21 @@ impl<'a> LocalInputs<'a> {
             ..Default::default()
         };
         for key in balances {
-            match key {
-                DualVar::HeatAt { temperature } => result.heat_temperatures.push(temperature.0),
-                DualVar::FluidHeat { .. } | DualVar::FluidFuel { .. } => {
-                    result.abstract_balance.push(key)
-                }
-                DualVar::Fluid {
-                    name,
-                    temperature: [lo, hi],
-                } if lo < hi => {
+            if let Some(heat) = key.get::<port::HeatAt>() {
+                result.heat_temperatures.push(heat.temperature.0);
+            } else if key.is::<port::FluidHeat>() || key.is::<port::FluidFuel>() {
+                result.abstract_balance.push(key);
+            } else if let Some(fluid) = key.get::<port::Fluid>() {
+                let [lo, hi] = fluid.temperature;
+                if lo < hi {
                     result
                         .requested
-                        .entry(name.to_owned())
+                        .entry(fluid.name.clone())
                         .or_default()
                         .extend([lo, hi]);
+                } else {
+                    include_grade(&mut result.grades, fluid);
                 }
-                _ => include_grade(&mut result.grades, key),
             }
         }
         result
@@ -212,25 +213,25 @@ impl<'a> LocalInputs<'a> {
     }
 
     fn has_abstract_balance(&self, source: &FluidEnergySource) -> bool {
-        self.abstract_balance.iter().any(|key| {
-            let filter = match key {
-                DualVar::FluidFuel { filter } if source.burns_fluid() => filter,
-                DualVar::FluidHeat { filter } if !source.burns_fluid() => filter,
-                _ => return false,
-            };
-            source.fluid_box.filter().is_none_or(|f| f == filter)
-        })
+        self.abstract_balance
+            .iter()
+            .any(|key| accepts_abstract(source, key))
     }
 }
 
-fn include_grade(grades: &mut Grades, key: &DualVar) {
-    if let DualVar::Fluid {
-        name,
-        temperature: [lo, hi],
-    } = key
-        && lo == hi
-    {
-        grades.entry(name.clone()).or_default().insert(*lo);
+fn accepts_abstract(source: &FluidEnergySource, key: &DualVar) -> bool {
+    let filter = if source.burns_fluid() {
+        key.get::<port::FluidFuel>().map(|fuel| &fuel.filter)
+    } else {
+        key.get::<port::FluidHeat>().map(|heat| &heat.filter)
+    };
+    filter.is_some_and(|filter| source.fluid_box.filter().is_none_or(|f| f == filter))
+}
+
+fn include_grade(grades: &mut Grades, fluid: &port::Fluid) {
+    let [lo, hi] = fluid.temperature;
+    if lo == hi {
+        grades.entry(fluid.name.clone()).or_default().insert(lo);
     }
 }
 

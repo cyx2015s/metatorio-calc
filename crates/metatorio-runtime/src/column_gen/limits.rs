@@ -8,7 +8,8 @@ use super::{
 };
 use crate::analysis::{Budget, Candidate, Indicator, metrics::Evaluator};
 use crate::document::OrbitalTransportCosts;
-use crate::flow::FlowKey as Key;
+use crate::flow::{FlowKey as Key, FlowView};
+use crate::solve::stocks::{Stock, StockBook};
 use metatorio_core::{Context, DualVar, Location};
 use metatorio_production::{FlowSpec, column_gen::SideRow};
 use metatorio_solver::study::{metric_penalty, metric_scale};
@@ -53,9 +54,9 @@ struct Meter<'a> {
 
 /// A single dual solution and its prices for all sites. Keep the original
 /// shadow prices for verifying the columns selected under folded prices.
-pub(super) struct Quote<'a, K> {
+pub(super) struct Quote<'a> {
     rows: &'a GroupRows<'a>,
-    material: &'a Flow<K>,
+    material: &'a Flow<Stock>,
     side: &'a [f64],
     pub objective: Objective,
     adjustments: Vec<f64>,
@@ -96,10 +97,10 @@ impl Objective {
 impl<'b> GroupRows<'b> {
     pub fn quote<'a, K: Key, V: IndexKey>(
         &'a self,
-        round: &'a PriceRound<K, V>,
+        round: &'a PriceRound<Stock, V>,
         algorithm: &'a dyn Algorithm,
         costs: &'a OrbitalTransportCosts,
-    ) -> Result<Quote<'a, K>, Failure<K>> {
+    ) -> Result<Quote<'a>, Failure<K>> {
         let side = &round.side;
         if self.width != side.len() {
             return Err(Failure::invalid("预算对偶价格不完整"));
@@ -136,7 +137,7 @@ impl<'b> GroupRows<'b> {
 
     /// Bind only the family-constant part up front. The same evaluator
     /// supplies the true coefficients for seeds and admitted loadouts.
-    pub fn compile<'a, K: Key, V: IndexKey + Copy>(
+    pub fn compile<'a, K: FlowView, V: IndexKey + Copy>(
         budgets: &'b [Budget],
         seed: &BalanceModel<K, V>,
         origin: impl Fn(&V) -> Result<Option<Candidate<'a>>, String>,
@@ -333,13 +334,13 @@ impl<'b> GroupRows<'b> {
     }
 }
 
-impl<K: Key> Quote<'_, K> {
+impl Quote<'_> {
     /// A factory is one site without a location tag. Universes pass one
     /// disjoint group range per site, with the same dual and objective.
-    pub fn price_site(
+    pub fn price_site<K: Key>(
         &self,
         site: Option<&Location>,
-        mut prices: Cow<'_, Flow<DualVar>>,
+        mut prices: Flow<DualVar>,
         first: usize,
         groups: &[PricingGroup],
         ctx: &Context,
@@ -380,12 +381,11 @@ impl<K: Key> Quote<'_, K> {
     /// The delayed rate r is priced with π' = π + Σλ*s*w, where λ
     /// is the signed row dual, s its scale and w its coefficient of r.
     /// Leave the original solution intact for checking actual admissions.
-    /// The ordinary unmetered path borrows it. Site partitions are already
-    /// scratch maps. Never copy a price table per family or candidate.
+    /// Each site owns a single scratch map for the entire pricing round.
     fn fold_rates(
         &self,
         site: Option<&Location>,
-        prices: &mut Cow<'_, Flow<DualVar>>,
+        prices: &mut Flow<DualVar>,
     ) -> Result<(), String> {
         if self.rows.rates.is_empty() {
             return Ok(());
@@ -410,7 +410,7 @@ impl<K: Key> Quote<'_, K> {
                 return Err(format!("{key:?} 预算的合计边际价格超出浮点范围"));
             }
             if price != original {
-                prices.to_mut().insert(key.clone(), price);
+                prices.insert(key.clone(), price);
             }
         }
         Ok(())
@@ -419,14 +419,16 @@ impl<K: Key> Quote<'_, K> {
     /// Re-evaluate only the metered rows of admitted columns, in the
     /// original physical model. This is also an independent check of the
     /// folded price against the unfolded dual in either phase.
-    pub fn append<V: IndexKey>(
+    pub fn append<K: Key, V: IndexKey>(
         &self,
-        master: &mut HighsColumnGenMaster<K, V>,
+        stocks: &mut StockBook,
+        master: &mut HighsColumnGenMaster<Stock, V>,
         id: V,
         group: usize,
         origin: Candidate<'_>,
         spec: FlowSpec<K>,
     ) -> Result<(), Failure<K>> {
+        let spec = FlowSpec::variable(stocks.terms(spec.coefficients)?, spec.cost);
         let mut side = Cow::Borrowed(
             &self.rows.coefficients[group * self.rows.width..(group + 1) * self.rows.width],
         );

@@ -79,14 +79,14 @@ fn recipe_with_automatic_fuel_includes_catalyst_ports_and_site_heat_once() {
     assert_eq!(expand_one(9, row, &ctx).as_ref(), Some(a));
     assert_eq!(a.flow, b.flow);
     assert_eq!(a.cost, 4.);
-    let die = DualVar::Item("die".into());
-    let foil = DualVar::Item("foil".into());
+    let die = DualVar::item("die".into());
+    let foil = DualVar::item("foil".into());
     assert!(!a.flow.contains_key(&die));
     assert_eq!(a.flow[&foil], 6.);
-    near(a.flow[&DualVar::Heat], -3000.);
+    near(a.flow[&DualVar::heat()], -3000.);
     let (take, make) = recipe_port_flows_components(row, &ctx).unwrap();
     assert_eq!((take[&die], make[&die], make[&foil]), (-2., 2., 6.));
-    near(take[&DualVar::Heat], -3000.);
+    near(take[&DualVar::heat()], -3000.);
     near(a.items_per_second, 10.);
     assert_eq!(port_flows_components(row, &ctx).unwrap(), [take, make]);
     assert_eq!(
@@ -114,10 +114,7 @@ fn missing_temperature_role_never_means_automatic() {
         fuel: Some(&None),
         ..Default::default()
     };
-    let water = |t: i32| DualVar::Fluid {
-        name: "water".into(),
-        temperature: [t.into(); 2],
-    };
+    let water = |t: i32| DualVar::fluid("water".into(), [t.into(); 2]);
     let flow = &expand_components([((), row)], &ctx).variables[0].flow;
     near(flow[&water(15)], -2.);
     near(flow[&water(65)], 2.);
@@ -162,12 +159,12 @@ fn accumulator_cost_and_heat_use_the_same_fraction_of_a_cell() {
         let v = &expanded.variables[0];
         let heat = 1000. + cells * 2000.;
         near(balance.recommended_accumulators, cells);
-        near(v.flow[&DualVar::Electricity], power);
+        near(v.flow[&DualVar::electricity()], power);
         near(v.cost, 9. + cells * 4.);
-        near(v.flow[&DualVar::Heat], -heat);
+        near(v.flow[&DualVar::heat()], -heat);
         assert_eq!(
             mechanic_heating_components(&ctx, row),
-            Some(-v.flow[&DualVar::Heat])
+            Some(-v.flow[&DualVar::heat()])
         );
         rejected(
             &ctx,
@@ -213,14 +210,11 @@ fn process_key_cannot_borrow_another_device() {
         },
     );
     let ports = port_flows_components(row, &ctx).unwrap();
-    let fluid = DualVar::Fluid {
-        name: "water".into(),
-        temperature: [15.into(); 2],
-    };
-    near(ports[0][&DualVar::Heat], -1000.);
+    let fluid = DualVar::fluid("water".into(), [15.into(); 2]);
+    near(ports[0][&DualVar::heat()], -1000.);
     assert_eq!(ports[1][&fluid], 600.);
     let v = &expand_components([((), row)], &ctx).variables[0];
-    assert_eq!(v.flow[&DualVar::Heat], ports[0][&DualVar::Heat]);
+    assert_eq!(v.flow[&DualVar::heat()], ports[0][&DualVar::heat()]);
     assert_eq!(v.flow[&fluid], 600.);
 }
 
@@ -243,11 +237,11 @@ fn returned_seed_does_not_disappear_from_plant_ports_or_handling() {
     };
     let v = expand_one((), row, &ctx).unwrap();
     let [take, make] = port_flows_components(row, &ctx).unwrap();
-    let seed = DualVar::Item("seed".into());
+    let seed = DualVar::item("seed".into());
     assert!(!v.flow.contains_key(&seed));
     near(take[&seed], -0.5);
     near(make[&seed], 0.5);
-    near(make[&DualVar::Item("fruit".into())], 1.5);
+    near(make[&DualVar::item("fruit".into())], 1.5);
     near(v.items_per_second, 2.5);
 }
 
@@ -264,7 +258,7 @@ fn explicit_and_metered_burning_charge_the_same_physical_items() {
     })).unwrap();
     let game = GameState::default();
     let ctx = Context::new(&store, &game);
-    let cell = DualVar::Item("cell".into());
+    let cell = DualVar::item("cell".into());
     let burner = Row {
         kind: Kind::Recipe,
         recipe: Some(&"stamp".into()),

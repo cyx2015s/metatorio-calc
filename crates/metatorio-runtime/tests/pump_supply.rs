@@ -37,14 +37,11 @@ fn data() -> Value {
 }
 
 fn pump_order(grid: bool, cap: Option<f64>) -> ProjectDocument {
-    let water = DualVar::Fluid {
-        name: "water".into(),
-        temperature: [15.into(); 2],
-    };
+    let water = DualVar::fluid("water".into(), [15.into(); 2]);
     let mut p = order::project(
         "se",
         [([4, 5].map(TargetId), water, 1200.)],
-        grid.then_some(([8, 9].map(ExternalInputId), DualVar::Electricity, 0.0003)),
+        grid.then_some(([8, 9].map(ExternalInputId), DualVar::electricity(), 0.0003)),
     );
     p.settings.solver = LpSolver::Highs;
     p.planning.alternative_count = Some(1);
@@ -103,14 +100,14 @@ fn paid((f, u): (SolveStatus, SolveStatus)) {
     for load in [
         flows
             .iter()
-            .find(|f| f.resource.is_balance(&DualVar::Electricity))
+            .find(|f| f.resource.is_balance(&DualVar::electricity()))
             .unwrap()
             .amount,
         remote
             .iter()
             .find(|f| {
                 f.resource.location.as_ref() == Some(&here)
-                    && f.resource.flow == DualVar::Electricity
+                    && f.resource.flow == DualVar::electricity()
             })
             .unwrap()
             .amount,

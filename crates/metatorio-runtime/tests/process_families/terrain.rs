@@ -24,11 +24,11 @@ fn project(relax: bool) -> Value {
     let project = &mut doc["projects"][0];
     project["settings"]["all_accessible"] = json!(false);
     project["settings"]["milestones"] = json!([
-        {"node":Accessible::Planet("nauvis".into()),"unlocked":true},
-        {"node":Accessible::Entity("sorter".into()),"unlocked":true},
-        {"node":Accessible::Item("ore".into()),"unlocked":true},
-        {"node":Accessible::Item("die".into()),"unlocked":true},
-        {"node":Accessible::Item("fast".into()),"unlocked":true}
+        {"node":Accessible::planet("nauvis".into()),"unlocked":true},
+        {"node":Accessible::entity("sorter".into()),"unlocked":true},
+        {"node":Accessible::item("ore".into()),"unlocked":true},
+        {"node":Accessible::item("die".into()),"unlocked":true},
+        {"node":Accessible::item("fast".into()),"unlocked":true}
     ]);
     project["planning"]["alternative_count"] = json!(1);
     project["planning"]["ignore_surface_conditions"] = json!(relax);
@@ -46,7 +46,7 @@ fn even_a_collision_mask_alone_requires_a_site_in_the_unlock_graph() {
         let access = rt.project_accessibility(P).unwrap();
         assert_eq!(access.is_item_accessible("plate"), dry || relax);
         assert_eq!(
-            access.is_accessible(&Accessible::Entity("press".into())),
+            access.is_accessible(&Accessible::entity("press".into())),
             dry || relax
         );
         let modes = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
@@ -87,7 +87,7 @@ fn a_ground_override_changes_pressure_without_supplying_terrain() {
         let access = rt.project_accessibility(P).unwrap();
         assert_eq!(access.is_item_accessible("plate"), wet);
         assert_eq!(
-            access.is_accessible(&Accessible::Entity("press".into())),
+            access.is_accessible(&Accessible::entity("press".into())),
             wet
         );
         let rows = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();

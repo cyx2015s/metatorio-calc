@@ -53,10 +53,13 @@ fn setup(
         )))
         .unwrap();
     for (node, unlocked) in [
-        (Accessible::Tech("survey-other-world".into()), unlocked),
-        (Accessible::Item("plate".into()), true),
-        (Accessible::Entity("assembler".into()), true),
-        (Accessible::Recipe("plate".into()), local_production),
+        (
+            Accessible::technology("survey-other-world".into()),
+            unlocked,
+        ),
+        (Accessible::item("plate".into()), true),
+        (Accessible::entity("assembler".into()), true),
+        (Accessible::recipe("plate".into()), local_production),
     ] {
         runtime
             .dispatch(action(SettingAction::AddMilestone { node, unlocked }))
@@ -72,7 +75,7 @@ fn setup(
     use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar};
     use metatorio_runtime::{ExternalInputAction, ScopeAction, TargetAction};
     let plate =
-        |site| LocatedDualVar::new(site, DualVar::Item(IdWithQuality::new("plate", "normal")));
+        |site| LocatedDualVar::new(site, DualVar::item(IdWithQuality::new("plate", "normal")));
     if space_input {
         runtime
             .dispatch(AppMessage::edit(

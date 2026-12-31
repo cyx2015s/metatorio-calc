@@ -236,26 +236,22 @@ impl ProjectDocument {
         })
     }
 
+    fn milestones(&self) -> impl Iterator<Item = &super::Milestone> {
+        self.settings.milestones.iter().chain(
+            self.scopes
+                .iter()
+                .filter_map(|scope| scope.overrides().value::<fields::Milestones>())
+                .flatten(),
+        )
+    }
+
     fn uses_resources(&self) -> bool {
-        let contracts = |list: &[super::Milestone]| {
-            list.iter()
-                .any(|m| matches!(m.node, metatorio_core::Accessible::Resource(_)))
-        };
-        contracts(&self.settings.milestones)
-            || self.scopes.iter().map(StoredScope::overrides).any(|l| {
-                l.value::<fields::Milestones>()
-                    .is_some_and(|v| contracts(v))
-            })
-            || self.any_saved_flow(|flow| matches!(flow, DualVar::Resource(_)))
+        self.milestones().any(|m| m.node.resource_id().is_some())
+            || self.any_saved_flow(|flow| flow.resource_id().is_some())
     }
 
     pub(crate) fn uses_fuel_ports(&self) -> bool {
-        self.any_saved_flow(|flow| {
-            matches!(
-                flow,
-                DualVar::ItemFuel { .. } | DualVar::ItemFuelSupply { .. }
-            )
-        })
+        self.any_saved_flow(|flow| flow.fuel_categories().is_some())
     }
 
     fn uses_filters(&self) -> bool {
@@ -274,6 +270,44 @@ impl ProjectDocument {
                 StoredScope::Universe(u) => !u.inspection_settings.is_empty(),
             })
     }
+}
+
+/// Only project data may use the old per-kind spelling. A loaded node
+/// immediately shares the same address as a new editor command.
+pub(super) fn milestone_address<'de, D: Deserializer<'de>>(
+    de: D,
+) -> Result<metatorio_core::Accessible, D::Error> {
+    use metatorio_core::Accessible;
+    #[derive(Deserialize)]
+    enum Released {
+        Tech(String),
+        Recipe(String),
+        Quality(String),
+        Space(String),
+        Item(String),
+        Fluid(String),
+        Entity(String),
+        Planet(String),
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Address(Accessible),
+        Legacy(Released),
+    }
+    Ok(match Stored::deserialize(de)? {
+        Stored::Address(node) => node,
+        Stored::Legacy(old) => match old {
+            Released::Tech(name) => Accessible::technology(name),
+            Released::Recipe(name) => Accessible::recipe(name),
+            Released::Quality(name) => Accessible::quality(name),
+            Released::Space(name) => Accessible::space(name),
+            Released::Item(name) => Accessible::item(name),
+            Released::Fluid(name) => Accessible::fluid(name),
+            Released::Entity(name) => Accessible::entity(name),
+            Released::Planet(name) => Accessible::planet(name),
+        },
+    })
 }
 
 const FUEL_SETS: &str = "fuel-category-sets";
@@ -304,6 +338,13 @@ fn features(projects: &[ProjectDocument], ordered: bool, origin: FileOrigin) -> 
         )
         .uses("launch-selection", launch)
         .uses("process-keys", process)
+        .uses(
+            "prototype-milestones",
+            projects
+                .iter()
+                .flat_map(ProjectDocument::milestones)
+                .any(|m| m.node.prototype().is_some()),
+        )
         .uses(
             "resource-keys",
             projects.iter().any(ProjectDocument::uses_resources),

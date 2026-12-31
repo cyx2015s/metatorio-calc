@@ -44,7 +44,7 @@ fn with_games(games: Games) -> MetatorioMcp {
 async fn mcp_honours_explicit_choice_paging_and_disabled_services() {
     let get = |id: &str| {
         Parameters(serde_json::from_value(json!({
-        "flow":DualVar::Item(IdWithQuality::from("plate")),"provider":id,"limit":1,"offset":1,
+        "flow":DualVar::item(IdWithQuality::from("plate")),"provider":id,"limit":1,"offset":1,
     })).unwrap())
     };
     let on = configured("factorio/recommend=quiet");
@@ -146,7 +146,7 @@ async fn explicit_only_plugins_are_discoverable_without_defaults_or_bundled_algo
     let ask = |provider: Option<&str>| {
         Parameters(
             serde_json::from_value(json!({
-                "flow":DualVar::Electricity, "provider":provider,
+                "flow":DualVar::electricity(), "provider":provider,
             }))
             .unwrap(),
         )
@@ -241,7 +241,7 @@ async fn detached_game_commands_cannot_write_or_consult_the_active_workspace() {
             json!({
                 "game":"factorio", "selection":LOCAL,
                 "capability":"recommend",
-                "input":json!({"flow":DualVar::Item(IdWithQuality::from("plate"))}).to_string(),
+                "input":json!({"flow":DualVar::item(IdWithQuality::from("plate"))}).to_string(),
             }),
         ))
         .await
@@ -318,7 +318,7 @@ async fn check_native_cancellation(mounted: bool) {
             ORDERS,
             Some(DUMP),
             json!({"game":"factorio","selection":LOCAL,"capability":"recommend","provider":"slow",
-            "input":json!({"flow":DualVar::Item(IdWithQuality::from("plate"))}).to_string()}),
+            "input":json!({"flow":DualVar::item(IdWithQuality::from("plate"))}).to_string()}),
         )
     };
     let stop = async {

@@ -126,7 +126,7 @@ fn fixture_slots(games: Games, cap: bool, pinned: bool, slots: u16) -> Runtime {
         "press",
         [(
             [TargetId(4), TargetId(5)],
-            DualVar::Item("plate".into()),
+            DualVar::item("plate".into()),
             12.,
         )],
         [],
@@ -377,9 +377,7 @@ fn purchasing_an_entire_order_needs_no_equipment_pricing_in_either_scope() {
     let data = json!({
         "planet":{"nauvis":{}}, "quality":{"normal":{"level":0}}
     });
-    let flow = DualVar::Custom {
-        name: "credit".into(),
-    };
+    let flow = DualVar::custom("credit".into());
     let project = order::project(
         "trade",
         [([TargetId(4), TargetId(6)], flow.clone(), 3.)],
@@ -498,7 +496,7 @@ fn third_party_can_propose_only_the_full_speed_load_from_an_independent_formula(
         fn price<'a>(&self, round: &'a Round<'_>) -> Result<Decision<'a>, String> {
             let plate = round
                 .prices()
-                .get(&DualVar::Item("plate".into()))
+                .get(&DualVar::item("plate".into()))
                 .copied()
                 .unwrap_or_default();
             let cost = round.cost_factor();

@@ -37,7 +37,7 @@ pub fn best_modules(
         let Some(module) = record.component::<ModuleComponent>() else {
             continue;
         };
-        if !accessibility.is_accessible(&Accessible::Item(record.name.clone())) {
+        if !accessibility.is_accessible(&Accessible::item(record.name.clone())) {
             continue;
         }
         best.entry(module.category.clone())
@@ -718,7 +718,7 @@ impl<'a> SurfaceEnvironment<'a> {
         );
         env.generator = providers.generator;
         env.automatic_qualities = allowed_qualities(store, options, |a, q| {
-            a.is_accessible(&Accessible::Quality(q.to_owned()))
+            a.is_accessible(&Accessible::quality(q.to_owned()))
         });
         env.preferred_qualities =
             allowed_qualities(store, options, Accessibility::allows_preferred_quality);
@@ -773,7 +773,7 @@ fn entity_available_on(
 ) -> bool {
     environment.site.allows_on(record, tile)
         && options.accessibility.as_ref().is_none_or(|accessibility| {
-            accessibility.is_accessible(&Accessible::Entity(record.name.clone()))
+            accessibility.is_accessible(&Accessible::entity(record.name.clone()))
         })
 }
 
@@ -1811,11 +1811,11 @@ mod tests {
                 // Deliberately expose every recipe node, independent of grants.
                 options
                     .forced_accessible
-                    .extend(recipes.map(|name| Accessible::Recipe(name.into())));
+                    .extend(recipes.map(|name| Accessible::recipe(name.into())));
                 for (node, allowed) in [
-                    (Accessible::Tech("plant".into()), research),
-                    (Accessible::Entity("plant".into()), machines),
-                    (Accessible::Entity("second".into()), machines),
+                    (Accessible::technology("plant".into()), research),
+                    (Accessible::entity("plant".into()), machines),
+                    (Accessible::entity("second".into()), machines),
                 ] {
                     if allowed {
                         options.forced_accessible.insert(node);
@@ -1878,7 +1878,7 @@ mod tests {
         let accessibility = metatorio_core::compute_accessibility(
             &store,
             &metatorio_core::AccessibilityOptions {
-                forced_inaccessible: std::iter::once(metatorio_core::Accessible::Recipe(
+                forced_inaccessible: std::iter::once(metatorio_core::Accessible::recipe(
                     "belt".to_string(),
                 ))
                 .collect(),
@@ -1938,7 +1938,7 @@ mod tests {
         );
         for options in [
             metatorio_core::AccessibilityOptions {
-                forced_inaccessible: [Accessible::Recipe("blocked".into())].into_iter().collect(),
+                forced_inaccessible: [Accessible::recipe("blocked".into())].into_iter().collect(),
                 ..Default::default()
             },
             metatorio_core::AccessibilityOptions {

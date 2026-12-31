@@ -125,15 +125,13 @@ impl Picker {
                     title(ui, name.clone(), 82.);
                     match self.key {
                         fields::Milestones::KEY => {
-                            let node = match group {
-                                Group::Item => Accessible::Item(name.clone()),
-                                Group::Technology => Accessible::Tech(name.clone()),
-                                Group::Recipe => Accessible::Recipe(name.clone()),
-                                _ => unreachable!(),
-                            };
-                            if pick(ui, s.milestones.iter().any(|m| m.node == node)) {
+                            let exists = s
+                                .milestones
+                                .iter()
+                                .any(|m| m.node.name_in(group) == Some(name.as_str()));
+                            if pick(ui, exists) {
                                 action = Some(Edit::AddMilestone {
-                                    node,
+                                    node: Accessible::for_prototype(group, name.clone()),
                                     unlocked: true,
                                 });
                             }

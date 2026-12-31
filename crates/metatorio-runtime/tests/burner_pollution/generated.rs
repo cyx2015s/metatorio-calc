@@ -30,7 +30,7 @@ fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
     f.budgets.clear();
     f.external_inputs.push(ExternalInput {
         id: ExternalInputId(24),
-        flow: DualVar::Electricity,
+        flow: DualVar::electricity(),
         penalty: 0.,
     });
     for (id, flow, amount) in [(25, item("wire"), 1.), (26, air(), 0.45)] {

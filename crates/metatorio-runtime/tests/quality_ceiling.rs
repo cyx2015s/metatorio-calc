@@ -28,10 +28,10 @@ fn game() -> PrototypeStore {
 }
 fn base_document() -> AppDocument {
     let milestones = [
-        Accessible::Item("ore".into()),
-        Accessible::Item("part".into()),
-        Accessible::Entity("assembler".into()),
-        Accessible::Recipe("part".into()),
+        Accessible::item("ore".into()),
+        Accessible::item("part".into()),
+        Accessible::entity("assembler".into()),
+        Accessible::recipe("part".into()),
     ]
     .map(|node| Milestone {
         node,
@@ -110,7 +110,7 @@ fn changed_ingredient_grade_is_seen_before_planning_and_after_replay() {
             F,
             ScopeAction::ExternalInput(ExternalInputAction::SetFlow {
                 input: ExternalInputId(5),
-                resource: DualVar::Item(q("ore", "rare")).into(),
+                resource: DualVar::item(q("ore", "rare")).into(),
             }),
         ))
         .unwrap();
@@ -194,7 +194,7 @@ fn prepared_project_never_publishes_against_a_replaced_store() {
                 vec![AppMessage::edit(
                     p,
                     f,
-                    ScopeAction::Target(TargetAction::add(DualVar::Item(q("part", "rare")), 1.0)),
+                    ScopeAction::Target(TargetAction::add(DualVar::item(q("part", "rare")), 1.0)),
                 )]
             })
             .unwrap()
@@ -886,7 +886,7 @@ fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
         assert_eq!(
             expansion.variables[0]
                 .flow
-                .get(&DualVar::Item(q("ore", expected))),
+                .get(&DualVar::item(q("ore", expected))),
             Some(&-1.0)
         );
         assert_eq!(stored_limit(r), None);

@@ -57,15 +57,12 @@ fn item_fuel_preserves_burnt_result() {
         LocalActivity::item_fuel(ItemFuelMechanic { item: id("coal") }),
     );
 
-    assert_eq!(flow[&DualVar::Item(id("coal"))], -1.0);
+    assert_eq!(flow[&DualVar::item(id("coal"))], -1.0);
     assert_eq!(
-        flow[&DualVar::ItemFuelSupply {
-            category: ["chemical"].into(),
-            has_burnt_result: true,
-        }],
+        flow[&DualVar::item_fuel_supply(["chemical"].into(), true)],
         8_000_000.0
     );
-    assert_eq!(flow[&DualVar::Item(id("ash"))], 1.0);
+    assert_eq!(flow[&DualVar::item(id("ash"))], 1.0);
 }
 
 /// 多燃料类别物品：以完整类别集合作为**单个**供给键（一个变量），
@@ -90,13 +87,10 @@ fn item_fuel_keeps_multi_category_supply_key() {
         item: id("biofuel"),
     });
     let flow = flow_loaded(store, game, mechanic);
-    assert_eq!(flow[&DualVar::Item(id("biofuel"))], -1.0);
-    assert_eq!(flow[&DualVar::Item(id("ash"))], 1.0);
+    assert_eq!(flow[&DualVar::item(id("biofuel"))], -1.0);
+    assert_eq!(flow[&DualVar::item(id("ash"))], 1.0);
     assert_eq!(
-        flow[&DualVar::ItemFuelSupply {
-            category: ["biological", "chemical"].into(),
-            has_burnt_result: true,
-        }],
+        flow[&DualVar::item_fuel_supply(["biological", "chemical"].into(), true)],
         2_000_000.0
     );
     assert_eq!(flow.len(), 3, "1 消耗 + 1 燃尽产物 + 1 燃料供给流");
@@ -125,9 +119,9 @@ fn spoil_changes_quality_and_consumes_the_source() {
     );
 
     dbg!(&flow);
-    assert_eq!(flow[&DualVar::Item(id("fresh"))], -1.0);
+    assert_eq!(flow[&DualVar::item(id("fresh"))], -1.0);
     assert_eq!(
-        flow[&DualVar::Item(IdWithQuality::new("spoiled", "uncommon"))],
+        flow[&DualVar::item(IdWithQuality::new("spoiled", "uncommon"))],
         1.0
     );
 }
@@ -149,10 +143,7 @@ fn tile_extract_produces_the_tiles_fluid() {
     );
 
     assert_eq!(
-        flow[&DualVar::Fluid {
-            name: "water".to_string(),
-            temperature: [15.into(); 2],
-        }],
+        flow[&DualVar::fluid("water".to_string(), [15.into(); 2])],
         1200.0
     );
 }
@@ -172,7 +163,7 @@ fn tile_dispose_consumes_the_item_without_output() {
             }),
         );
 
-        assert_eq!(flow[&DualVar::Item(id("stone"))], -1.0);
+        assert_eq!(flow[&DualVar::item(id("stone"))], -1.0);
         assert_eq!(flow.len(), 1, "销毁只消耗物品、没有产出: {flow:?}");
     }
 }
@@ -214,14 +205,9 @@ fn plant_is_a_per_second_cycle() {
         LocalActivity::plant(PlantMechanic { seed: id("seed") }),
     );
 
-    assert_eq!(flow[&DualVar::Item(id("seed"))], -1.0);
-    assert_eq!(flow[&DualVar::Item(id("fruit"))], 2.0);
-    assert_eq!(
-        flow[&DualVar::Pollution {
-            name: "pollution".to_string(),
-        }],
-        2.0
-    );
+    assert_eq!(flow[&DualVar::item(id("seed"))], -1.0);
+    assert_eq!(flow[&DualVar::item(id("fruit"))], 2.0);
+    assert_eq!(flow[&DualVar::pollution("pollution".to_string())], 2.0);
 }
 
 #[test]
@@ -247,13 +233,10 @@ fn generator_consumes_fluid_and_produces_electricity() {
     );
 
     assert_eq!(
-        flow[&DualVar::Fluid {
-            name: "steam".to_string(),
-            temperature: [100.into(); 2],
-        }],
+        flow[&DualVar::fluid("steam".to_string(), [100.into(); 2])],
         -60.0
     );
-    assert_eq!(flow[&DualVar::Electricity], 60_000_000.0);
+    assert_eq!(flow[&DualVar::electricity()], 60_000_000.0);
 }
 
 #[test]
@@ -285,18 +268,8 @@ fn boiler_output_mode_converts_fluid() {
         }),
     );
 
-    assert!(
-        flow[&DualVar::Fluid {
-            name: "water".to_string(),
-            temperature: [15.into(); 2],
-        }] < 0.0
-    );
-    assert!(
-        flow[&DualVar::Fluid {
-            name: "steam".to_string(),
-            temperature: [165.into(); 2],
-        }] > 0.0
-    );
+    assert!(flow[&DualVar::fluid("water".to_string(), [15.into(); 2])] < 0.0);
+    assert!(flow[&DualVar::fluid("steam".to_string(), [165.into(); 2])] > 0.0);
 }
 
 #[test]
@@ -325,13 +298,8 @@ fn exchanger_uses_its_heat_source_threshold_independently_of_the_steam_target() 
         }),
     );
     assert!((flow[&DualVar::heat_at(4999.75 + 560. / 60.)] + 560e6).abs() < 1e-6);
-    assert!(!flow.contains_key(&DualVar::Heat));
-    assert!(
-        flow[&DualVar::Fluid {
-            name: "steam".into(),
-            temperature: [5000.into(); 2],
-        }] > 0.
-    );
+    assert!(!flow.contains_key(&DualVar::heat()));
+    assert!(flow[&DualVar::fluid("steam".into(), [5000.into(); 2])] > 0.);
 }
 
 /// heat-fluid-inside 模式：原型不换流体，把**同一种流体**从输入温度加热到
@@ -362,14 +330,8 @@ fn boiler_heat_fluid_inside_raises_same_fluid_temperature() {
         }),
     );
 
-    let cold = flow[&DualVar::Fluid {
-        name: "water".to_string(),
-        temperature: [15.into(); 2],
-    }];
-    let hot = flow[&DualVar::Fluid {
-        name: "water".to_string(),
-        temperature: [100.into(); 2],
-    }];
+    let cold = flow[&DualVar::fluid("water".to_string(), [15.into(); 2])];
+    let hot = flow[&DualVar::fluid("water".to_string(), [100.into(); 2])];
     assert!(cold < 0.0, "输入温度那一档应被消耗：{cold}");
     assert!(hot > 0.0, "输出温度那一档应被产出：{hot}");
     assert!(
@@ -409,13 +371,10 @@ fn fuel_burning_generator_consumes_a_full_temperature_interval() {
         }),
     );
     assert!(
-        flow[&DualVar::Fluid {
-            name: "fuel-oil".to_string(),
-            temperature: [25, 500].map(Into::into),
-        }] < 0.0,
+        flow[&DualVar::fluid("fuel-oil".to_string(), [25, 500].map(Into::into))] < 0.0,
         "燃料应以 [25,500] 的区间被消耗"
     );
-    assert!(flow[&DualVar::Electricity] > 0.0);
+    assert!(flow[&DualVar::electricity()] > 0.0);
 }
 
 #[test]
@@ -450,9 +409,9 @@ fn reactor_outputs_heat() {
         }),
     );
 
-    assert!((flow[&DualVar::Item(id("fuel"))] + 1.0).abs() < 1e-12);
+    assert!((flow[&DualVar::item(id("fuel"))] + 1.0).abs() < 1e-12);
     assert!((flow[&DualVar::heat_at(1000.)] - 3_000_000.0).abs() < 1e-6);
-    assert!(!flow.contains_key(&DualVar::Heat));
+    assert!(!flow.contains_key(&DualVar::heat()));
 }
 
 #[test]
@@ -498,7 +457,7 @@ fn reactor_quality_uses_default_multiplier() {
         game,
     );
 
-    assert!((flow[&DualVar::Item(IdWithQuality::new("fuel", "quality"))] + 2.0).abs() < 1e-12);
+    assert!((flow[&DualVar::item(IdWithQuality::new("fuel", "quality"))] + 2.0).abs() < 1e-12);
     assert!((flow[&DualVar::heat_at(1000.)] - 2_000_000.0).abs() < 1e-6);
 }
 
@@ -527,9 +486,9 @@ fn item_launch_uses_rocket_silo_capacity() {
         }),
     );
 
-    assert_eq!(flow[&DualVar::Item(id("satellite"))], -10.0);
-    assert_eq!(flow[&DualVar::RocketSlotCapacity], -10.0);
-    assert_eq!(flow[&DualVar::Item(id("science"))], 1000.0);
+    assert_eq!(flow[&DualVar::item(id("satellite"))], -10.0);
+    assert_eq!(flow[&DualVar::rocket_slots()], -10.0);
+    assert_eq!(flow[&DualVar::item(id("science"))], 1000.0);
 }
 
 #[test]
@@ -565,14 +524,14 @@ fn a_harvested_payload_and_its_launch_returns_balance_at_the_correct_grades() {
     let [grow, send] = plan.variables.as_slice() else {
         panic!("expected one harvest and one launch")
     };
-    assert_eq!(grow.flow[&DualVar::Item(seed)], -1.);
-    assert_eq!(grow.flow[&DualVar::Item(pod.clone())], 1.);
-    assert_eq!(send.flow[&DualVar::Item(pod)], -1.);
+    assert_eq!(grow.flow[&DualVar::item(seed)], -1.);
+    assert_eq!(grow.flow[&DualVar::item(pod.clone())], 1.);
+    assert_eq!(send.flow[&DualVar::item(pod)], -1.);
     assert_eq!(
-        send.flow[&DualVar::Item(IdWithQuality::new("sample", "rare"))],
+        send.flow[&DualVar::item(IdWithQuality::new("sample", "rare"))],
         2.
     );
-    assert_eq!(send.flow[&DualVar::Item(id("husk"))], 1.);
+    assert_eq!(send.flow[&DualVar::item(id("husk"))], 1.);
 }
 
 #[test]
@@ -593,12 +552,12 @@ fn weighted_launch_uses_resolved_weight_and_whole_items_at_every_quality() {
         );
         // Intermediate 500 > simple 120: no rounding, only 2 whole items fit.
         assert_eq!(
-            result[&DualVar::Item(IdWithQuality::new("payload", quality))],
+            result[&DualVar::item(IdWithQuality::new("payload", quality))],
             -2.0
         );
-        assert_eq!(result[&DualVar::RocketWeightCapacity], -1200.0);
+        assert_eq!(result[&DualVar::rocket_weight()], -1200.0);
         assert_eq!(
-            result[&DualVar::Item(IdWithQuality::new("science", quality))],
+            result[&DualVar::item(IdWithQuality::new("science", quality))],
             4.0
         );
     }
@@ -642,12 +601,12 @@ fn recipe_in_rocket_silo_produces_launch_capacity() {
         }),
     );
     // 每次合成产出 整枚火箭容量(10) / rocket_parts_required(5) = 2.
-    assert_eq!(flow[&DualVar::RocketSlotCapacity], 2.0);
+    assert_eq!(flow[&DualVar::rocket_slots()], 2.0);
     assert!(
-        !flow.contains_key(&DualVar::Item(id("space-part"))),
+        !flow.contains_key(&DualVar::item(id("space-part"))),
         "rocket parts are consumed by the silo, not available as output items"
     );
-    assert_eq!(flow[&DualVar::Item(id("rocket-part"))], -5.0);
+    assert_eq!(flow[&DualVar::item(id("rocket-part"))], -5.0);
 }
 
 /// 配方 + 品质插件：品质效果把产出拆分为多品质流（normal + 升级品质），
@@ -714,11 +673,11 @@ fn recipe_with_quality_module_produces_multi_quality_flow() {
     let flow = &expansion.variables[0].flow;
     // 品质插件生效：产出含 normal 与 uncommon 两种品质的铁板流。
     let normal = flow
-        .get(&DualVar::Item(IdWithQuality::new("iron-plate", "normal")))
+        .get(&DualVar::item(IdWithQuality::new("iron-plate", "normal")))
         .copied()
         .unwrap_or(0.0);
     let uncommon = flow
-        .get(&DualVar::Item(IdWithQuality::new("iron-plate", "uncommon")))
+        .get(&DualVar::item(IdWithQuality::new("iron-plate", "uncommon")))
         .copied()
         .unwrap_or(0.0);
     assert!(
@@ -732,7 +691,7 @@ fn recipe_with_quality_module_produces_multi_quality_flow() {
     );
     // 原料仍是 normal 铁矿石（配方品质 normal 输入）。
     assert!(
-        flow.get(&DualVar::Item(IdWithQuality::new("iron-ore", "normal")))
+        flow.get(&DualVar::item(IdWithQuality::new("iron-ore", "normal")))
             .is_some(),
         "应消耗 normal 铁矿石"
     );

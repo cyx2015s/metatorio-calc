@@ -16,7 +16,6 @@ use std::{
 };
 
 use crate::host::Host;
-use metatorio_core::Accessible;
 #[cfg(test)]
 use metatorio_core::{DualVar, IdWithQuality, LocalActivity};
 use metatorio_data::locale::{self as rich_text, localized_name, normalize_for_match};
@@ -3164,13 +3163,21 @@ pub async fn accessibility(
     host: &Arc<dyn Host>,
     project: ProjectId,
     target: Option<metatorio_runtime::analysis::AnalysisScope>,
-) -> Result<Vec<Accessible>, String> {
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
     read_project_accessibility(host, project, target, |snapshot| {
-        snapshot
-            .resolve_accessibility()
-            .accessible()
-            .iter()
-            .cloned()
+        let access = snapshot.resolve_accessibility();
+        // A missing group has no graph rule. An empty group has rules but
+        // no reachable member. Neither contracts nor power are prototypes.
+        let mut groups = std::collections::BTreeMap::<&str, Vec<String>>::new();
+        for (id, group, name) in access.declared_prototypes() {
+            let visible = groups.entry(group.key()).or_default();
+            if access.contains_entity(id) {
+                visible.push(name.to_owned());
+            }
+        }
+        groups
+            .into_iter()
+            .map(|(group, names)| (group.to_owned(), names))
             .collect()
     })
     .await
@@ -3289,7 +3296,7 @@ mod tests {
             let suggestions = suggest(
                 &state,
                 "gears",
-                DualVar::Item(IdWithQuality::new("gear", quality)),
+                DualVar::item(IdWithQuality::new("gear", quality)),
                 None,
                 0,
                 50,
@@ -3812,7 +3819,7 @@ mod tests {
 
         let project = ProjectId(1);
         let factory = FactoryId(2);
-        let ore = DualVar::Item(IdWithQuality::new("ore", "normal"));
+        let ore = DualVar::item(IdWithQuality::new("ore", "normal"));
         // The manifest remains registered. The new workspace only has
         // its active catalog in memory, as after a restart.
         let mut runtime = Runtime::from_document(AppDocument {
@@ -3967,7 +3974,7 @@ mod tests {
         let state = host.state();
         let project = ProjectId(1);
         let factory = FactoryId(2);
-        let flow = DualVar::Item(IdWithQuality::new("ore", "normal"));
+        let flow = DualVar::item(IdWithQuality::new("ore", "normal"));
         let original = AppDocument {
             projects: vec![ProjectDocument {
                 id: project,
@@ -4855,7 +4862,7 @@ mod tests {
         let flow = mechanic_flow_from_snapshot(&snapshot, mechanic).expect("机制流");
         let amount = |id: &str| {
             flow.iter()
-                .find(|(flow, _)| *flow == DualVar::Item(IdWithQuality::new(id, "normal")))
+                .find(|(flow, _)| *flow == DualVar::item(IdWithQuality::new(id, "normal")))
                 .map(|(_, amount)| *amount)
         };
         let iron = amount("iron-plate").expect("消耗铁板");
@@ -5663,7 +5670,7 @@ mod tests {
             async move {
                 if failed {
                     let mut diagnostic = metatorio_runtime::Diagnostic::new("test", "boom");
-                    diagnostic.flows.push(DualVar::Heat);
+                    diagnostic.flows.push(DualVar::heat());
                     CommandOutcome::failed(diagnostic)
                 } else {
                     CommandOutcome::done(
@@ -5689,7 +5696,7 @@ mod tests {
         assert!(solve.is_some(), "应保留求解产出");
         assert_eq!(errors, vec!["boom".to_string()], "错误必须被收集");
         assert_eq!(diagnostics[0].message, "boom");
-        assert_eq!(diagnostics[0].flows, vec![DualVar::Heat]);
+        assert_eq!(diagnostics[0].flows, vec![DualVar::heat()]);
         assert_eq!(
             serde_json::to_value(&commands).unwrap(),
             serde_json::json!([
@@ -5918,7 +5925,7 @@ mod tests {
                     project,
                     factory,
                     ScopeAction::Target(metatorio_runtime::TargetAction::add(
-                        DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
+                        DualVar::item(IdWithQuality::new("iron-gear-wheel", "normal")),
                         1.0,
                     )),
                 ))
@@ -5952,7 +5959,7 @@ mod tests {
         assert!(
             diagnostic
                 .no_provider
-                .contains(&DualVar::Item(IdWithQuality::new("iron-plate", "normal")).into())
+                .contains(&DualVar::item(IdWithQuality::new("iron-plate", "normal")).into())
         );
         let events = concrete.events.lock().unwrap();
         let (_, payload) = events
@@ -6198,7 +6205,7 @@ mod fusion_tests {
             .install_context("fusion".into(), store)
             .unwrap();
         assert!(
-            suggest(&state, "fusion", DualVar::Electricity, None, 0, 50)
+            suggest(&state, "fusion", DualVar::electricity(), None, 0, 50)
                 .await
                 .unwrap()
                 .into_suggestions()

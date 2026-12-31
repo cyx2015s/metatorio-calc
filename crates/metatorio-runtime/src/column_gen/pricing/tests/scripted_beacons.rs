@@ -86,7 +86,7 @@ fn check_scripted_beacon(restrict: Option<&str>) {
     }];
     let ctx = Context::new(&store, &game);
     let set = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default());
-    let rare = DualVar::Item(IdWithQuality::new("plate", "rare"));
+    let rare = DualVar::item(IdWithQuality::new("plate", "rare"));
     // Half of 1.25 plates per craft are rare when the module is admitted.
     // Rejection also removes the +25% consumption penalty. Both machines
     // draw 120 kW before effects plus the default 1/30 drain.
@@ -95,7 +95,7 @@ fn check_scripted_beacon(restrict: Option<&str>) {
     } else {
         (rare.clone(), 0.625, 154_000.)
     };
-    let duals = [(product.clone(), 8.), (DualVar::Electricity, 1. / 32768.)]
+    let duals = [(product.clone(), 8.), (DualVar::electricity(), 1. / 32768.)]
         .into_iter()
         .collect();
     let costs = OrbitalTransportCosts {
@@ -131,7 +131,8 @@ fn check_scripted_beacon(restrict: Option<&str>) {
             assert_eq!(column.flow[&product], 1.125);
             assert_eq!(column.flow.get(&rare).copied().unwrap_or(0.), 0.);
             assert!(
-                (column.flow[&DualVar::Electricity] + 134_000.).abs() <= 4. * f64::EPSILON * watts
+                (column.flow[&DualVar::electricity()] + 134_000.).abs()
+                    <= 4. * f64::EPSILON * watts
             );
         }
         group.added.fill(false);
@@ -207,13 +208,13 @@ fn private_tower_changes_the_drill_shortlist_and_the_price_of_the_remaining_load
             .unwrap();
         assert_eq!(row.components().machine.unwrap().id, winner);
         let column = metatorio_core::expand::expand_one((), row.components(), &ctx).unwrap();
-        let water = DualVar::Fluid {
-            name: "water".into(),
-            temperature: metatorio_data::Temperature::range([15., 50.]).unwrap(),
-        };
+        let water = DualVar::fluid(
+            "water".into(),
+            metatorio_data::Temperature::range([15., 50.]).unwrap(),
+        );
         assert_eq!(column.flow[&water], -cycles * 3. / 10.);
         assert_eq!(column.flow[&item_var("ore")], ore);
-        assert_eq!(column.flow[&DualVar::Electricity], -watts);
+        assert_eq!(column.flow[&DualVar::electricity()], -watts);
 
         let set = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default());
         let group = set

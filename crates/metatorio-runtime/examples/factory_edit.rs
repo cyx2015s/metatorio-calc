@@ -42,7 +42,7 @@ fn scenario(idle: usize, extra: usize) -> Runtime {
     for n in 0..extra {
         table.targets.push(FlowTarget {
             id: TargetId(7 + (idle + n) as u64),
-            flow: DualVar::Item("plate".into()),
+            flow: DualVar::item("plate".into()),
             amount: 1. / 1024.,
         });
     }

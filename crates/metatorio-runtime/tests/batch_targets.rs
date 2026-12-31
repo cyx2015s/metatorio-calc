@@ -133,8 +133,8 @@ fn exercise<T: Clone + Into<analysis::Resource>>(scope: Scope, first: T, rare: T
 
 #[test]
 fn factory_and_universe_append_atomically_and_preserve_id_order() {
-    let item = |quality| DualVar::Item(IdWithQuality::new("part", quality));
-    let unknown = DualVar::Item(IdWithQuality::new("unknown", "normal"));
+    let item = |quality| DualVar::item(IdWithQuality::new("part", quality));
+    let unknown = DualVar::item(IdWithQuality::new("unknown", "normal"));
     exercise(
         Scope::Factory(F),
         item("normal"),
@@ -164,7 +164,7 @@ fn new_targets_require_named_fields_without_file_defaults_or_id_reservations() {
         decode(r#"{"resource":{"location":null,"flow":"Electricity"},"amount":0}"#).unwrap(),
         ScopeAction::Target(TargetAction::AddMany {
             targets: vec![NewTarget {
-                resource: DualVar::Electricity.into(),
+                resource: DualVar::electricity().into(),
                 amount: 0.
             }]
         })

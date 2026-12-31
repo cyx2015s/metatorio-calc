@@ -392,11 +392,11 @@ fn legacy_universe_file_defaults_to_space() {
     }
     assert_eq!(
         doc.target_expressions[0].terms[0].flow.flow,
-        metatorio_core::DualVar::Heat
+        metatorio_core::DualVar::heat()
     );
     assert_eq!(
         doc.external_inputs[0].flow.flow,
-        metatorio_core::DualVar::Electricity
+        metatorio_core::DualVar::electricity()
     );
 }
 

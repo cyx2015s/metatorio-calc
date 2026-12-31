@@ -51,7 +51,7 @@ fn missing_sides<'a, K: Key>(
             continue;
         }
         for (key, &rate) in &problem.flows[id].coefficients {
-            if matches!(key.flow(), DualVar::Item(_))
+            if key.flow().is::<port::Item>()
                 && ((rate < 0. && problem.strict_source && !problem.sources.contains_key(key))
                     || (rate > 0. && problem.strict_sink && !problem.sinks.contains_key(key)))
             {
@@ -67,7 +67,7 @@ fn missing_sides<'a, K: Key>(
             check_solve_cancelled()?;
         }
         for (key, &rate) in &spec.coefficients {
-            if rate != 0. && matches!(key.flow(), DualVar::Item(_)) {
+            if rate != 0. && key.flow().is::<port::Item>() {
                 needed.remove(&(key, rate > 0.));
             }
         }
@@ -92,12 +92,7 @@ pub(super) fn offers<K: Key>(
             .or_insert(value);
         *old = old.cheapest(value);
     };
-    let fuel = |k: &K| {
-        matches!(
-            k.flow(),
-            DualVar::ItemFuel { .. } | DualVar::ItemFuelSupply { .. }
-        )
-    };
+    let fuel = |k: &K| k.flow().is::<port::ItemFuel>() || k.flow().is::<port::ItemFuelSupply>();
     for (key, &cost) in &problem.sources {
         if fuel(key) {
             let mut value = CompensatedSum::default();
@@ -141,7 +136,7 @@ pub(super) fn offers<K: Key>(
         let Some((supply, &watts)) = spec
             .coefficients
             .iter()
-            .find(|(k, v)| **v > 0. && matches!(k.flow(), DualVar::ItemFuelSupply { .. }))
+            .find(|(k, v)| **v > 0. && k.flow().is::<port::ItemFuelSupply>())
         else {
             continue;
         };

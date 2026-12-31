@@ -199,7 +199,7 @@ mod tests {
                 supplies: vec![SupplyUsage {
                     resource: Resource {
                         location: None,
-                        flow: DualVar::Item(IdWithQuality::new("A", "normal")),
+                        flow: DualVar::item(IdWithQuality::new("A", "normal")),
                     },
                     amount: 3.,
                     cost: 3.,
@@ -229,7 +229,7 @@ mod tests {
                 supplies: vec![SupplyUsage {
                     resource: Resource {
                         location: Some(Location::planet("fulgora")),
-                        flow: DualVar::Electricity,
+                        flow: DualVar::electricity(),
                     },
                     amount: 900.,
                     cost: 0.,
@@ -237,7 +237,7 @@ mod tests {
                 disposals: vec![SupplyUsage {
                     resource: Resource {
                         location: Some(Location::planet("nauvis")),
-                        flow: DualVar::Item(IdWithQuality::new("A", "rare")),
+                        flow: DualVar::item(IdWithQuality::new("A", "rare")),
                     },
                     amount: 1e-20,
                     cost: -2.,

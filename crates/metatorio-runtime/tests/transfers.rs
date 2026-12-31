@@ -16,16 +16,11 @@ fn store() -> PrototypeStore {
 }
 
 fn steam(grade: i32) -> DualVar {
-    DualVar::Fluid {
-        name: "steam".into(),
-        temperature: [grade.into(); 2],
-    }
+    DualVar::fluid("steam".into(), [grade.into(); 2])
 }
 
 fn heat() -> DualVar {
-    DualVar::FluidHeat {
-        filter: "steam".into(),
-    }
+    DualVar::fluid_heat("steam".into())
 }
 
 #[test]
@@ -35,7 +30,7 @@ fn many_fixed_grades_take_linear_space() {
     let target = (0..N).map(|i| (steam(i + 20), 0.)).collect();
     let mut columns = AIndexMap::default();
     let t = std::time::Instant::now();
-    add_conversion_flows(&mut columns, &store, &target, &Flow::default());
+    add_conversion_flows(&mut columns, &store, &target, &Flow::default()).unwrap();
     let elapsed = t.elapsed();
     eprintln!(
         "{N} grades, {} edges, {} coefficients in {elapsed:?}",
@@ -64,7 +59,7 @@ fn every_direct_edge_factors_through_observed_temperatures_with_identical_heat()
         .map(|&t| (steam(t), 1.))
         .collect();
     let mut columns = AIndexMap::default();
-    add_conversion_flows(&mut columns, &store, &target, &sources);
+    add_conversion_flows(&mut columns, &store, &target, &sources).unwrap();
     for (i, &from) in grades.iter().enumerate() {
         let mut coefficients = Flow::default();
         for j in (0..i).rev() {
@@ -121,17 +116,9 @@ fn path_and_complete_graph_agree_on_prices_and_infeasibility() {
     complete.insert(
         ExpandedVarId::Conversion(complete.len()),
         (
-            [
-                (heat(), -1.),
-                (
-                    DualVar::FluidHeat {
-                        filter: String::new(),
-                    },
-                    1.,
-                ),
-            ]
-            .into_iter()
-            .collect(),
+            [(heat(), -1.), (DualVar::fluid_heat(String::new()), 1.)]
+                .into_iter()
+                .collect(),
             0.,
         ),
     );
@@ -152,7 +139,7 @@ fn path_and_complete_graph_agree_on_prices_and_infeasibility() {
                 .into_iter()
                 .collect::<Flow>();
                 let mut sparse = AIndexMap::default();
-                add_conversion_flows(&mut sparse, &store, &targets, &sources);
+                add_conversion_flows(&mut sparse, &store, &targets, &sources).unwrap();
                 let solve = |flows| match BalanceModel::new_simple(targets.clone(), flows)
                     .with_sources(sources.clone())
                     .with_solver(LpSolver::Highs)

@@ -46,10 +46,10 @@ fn gear_selects_a_tile_and_never_implies_a_fluid_port() {
         assert_eq!(mode.required_tile(), Some(tile));
         assert_eq!(mode.intake_rate(), None);
         assert_eq!(mode.facets().next().unwrap().value, id);
-        assert_eq!(mode.net()[&DualVar::Item(item.into())], rate);
+        assert_eq!(mode.net()[&DualVar::item(item.into())], rate);
         assert_eq!(mode.net().len(), if id == "trap" { 2 } else { 1 });
         if id == "trap" {
-            assert_eq!(mode.net()[&DualVar::Item("algae".into())], -1.);
+            assert_eq!(mode.net()[&DualVar::item("algae".into())], -1.);
         }
         assert!(key.get(&dry).is_err());
         assert!(key.get(&absent).is_err());
@@ -127,7 +127,7 @@ fn highs_needs_both_shallow_water_choices_and_replays_their_saved_keys() {
         let plan = runtime.auto_plan(P, F).unwrap();
         // 6 fish/s need two traps. Their two algae/s require one rake.
         // Each basket costs one square, with no external supplies.
-        assert!((plan.report.plan.unwrap().objective - 3.).abs() < 1e-8);
+        assert!((plan.report.plan.as_ref().unwrap().objective - 3.).abs() < 1e-8);
         let file = serde_json::to_string(&runtime.document_for_save(P).unwrap()).unwrap();
         assert!(!file.contains("required_tile"));
         let input = Source {
@@ -136,7 +136,7 @@ fn highs_needs_both_shallow_water_choices_and_replays_their_saved_keys() {
         };
         let session = games.open("factorio", input, "{}").unwrap();
         let replay = session.read::<Project>().unwrap().runtime();
-        let solved = replay.solve_factory(P, F).unwrap();
+        let solved = replay.solve(P, F).unwrap().into_result();
         let SolveStatus::Solved {
             cost, mechanics, ..
         } = solved.status

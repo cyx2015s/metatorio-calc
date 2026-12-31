@@ -148,7 +148,7 @@ async fn change_demand(amount: f64, direct: bool) -> (Value, metatorio_runtime::
     };
     let (reply, solve) =
         run_with_edit(AppMessage::edit(P, F, ScopeAction::Target(target)), direct).await;
-    let gear = metatorio_runtime::analysis::Resource::from(DualVar::Item(IdWithQuality::from(
+    let gear = metatorio_runtime::analysis::Resource::from(DualVar::item(IdWithQuality::from(
         "iron-gear-wheel",
     )));
     let SolveStatus::Solved { flows, .. } = &solve.status else {

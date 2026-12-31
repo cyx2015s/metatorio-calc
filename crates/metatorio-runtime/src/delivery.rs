@@ -5,6 +5,7 @@ use crate::{
     flow::FlowKey,
     solve::{ScopeSnapshot, UniverseSnapshot},
 };
+use metatorio_core::dual_var::role as port;
 use metatorio_core::{
     Context, DualVar, GameState, LocalActivity, LocatedDualVar, LocatedMechanic, Location,
     expand::physical_flows_components,
@@ -206,7 +207,7 @@ fn check_draws<D, K: FlowKey>(activities: &[SolvedActivity<'_, D, K>]) -> Result
             let (key, supplied) = a
                 .ports
                 .iter()
-                .find(|(k, v)| matches!(k.flow(), DualVar::ItemFuelSupply { .. }) && *v > 0.)?;
+                .find(|(k, v)| k.flow().is::<port::ItemFuelSupply>() && *v > 0.)?;
             matches!(a.row.channel(key.flow()), FlowChannel::Fuel(_))
                 .then_some((a.row.mechanic, (key, supplied, 0.)))
         })
@@ -221,7 +222,7 @@ fn check_draws<D, K: FlowKey>(activities: &[SolvedActivity<'_, D, K>]) -> Result
         let Some((demand, rate)) = a
             .ports
             .iter()
-            .find(|(k, v)| matches!(k.flow(), DualVar::ItemFuel { .. }) && *v < 0.)
+            .find(|(k, v)| k.flow().is::<port::ItemFuel>() && *v < 0.)
         else {
             return Err(format!("机制 #{} 没有对应的燃料需求。", id.0));
         };

@@ -5,6 +5,7 @@ use crate::{
     solution::{label, unit},
 };
 use egui::{Align, Layout, Ui};
+use metatorio_core::dual_var::role as port;
 use metatorio_runtime::{InputVersion, MechanicId};
 use metatorio_shell::{Host, app};
 use std::sync::Arc;
@@ -58,9 +59,10 @@ impl Preview {
             ui.weak("单位负荷下的净流量为零。");
             return;
         }
-        if column.iter().any(|(_, flow, value)| {
-            matches!(flow, metatorio_core::DualVar::ItemFuel { .. }) && *value < 0.
-        }) {
+        if column
+            .iter()
+            .any(|(_, flow, value)| flow.is::<port::ItemFuel>() && *value < 0.)
+        {
             ui.weak("物品燃料按基础排放率预览。求解后的流量平衡包含实际燃料倍率。");
         }
         for (location, flow, amount) in column {

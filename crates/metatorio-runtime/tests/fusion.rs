@@ -247,11 +247,8 @@ fn fusion_order(rt: &mut Runtime, project: ProjectId, scope: AnalysisScope) {
     };
     edit(ScopeAction::SetStrictSink { strict: false });
     for flow in [
-        DualVar::Item(IdWithQuality::new("cell", "normal")),
-        DualVar::Fluid {
-            name: "cold".into(),
-            temperature: Temperature::from(-150).point(),
-        },
+        DualVar::item(IdWithQuality::new("cell", "normal")),
+        DualVar::fluid("cold".into(), Temperature::from(-150).point()),
     ] {
         edit(ScopeAction::ExternalInput(ExternalInputAction::add(
             at(flow),
@@ -259,7 +256,7 @@ fn fusion_order(rt: &mut Runtime, project: ProjectId, scope: AnalysisScope) {
         )));
     }
     edit(ScopeAction::Target(TargetAction::add(
-        at(DualVar::Electricity),
+        at(DualVar::electricity()),
         50_000_000.,
     )));
 }

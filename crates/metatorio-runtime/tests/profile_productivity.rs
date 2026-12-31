@@ -84,7 +84,7 @@ fn inferred_productivity_tracks_live_variants_but_saved_overrides_remain_removab
         let local = Factory(FactoryId(2));
         for action in [
             SettingAction::AddMilestone {
-                node: metatorio_core::Accessible::Tech("microfilters".into()),
+                node: metatorio_core::Accessible::technology("microfilters".into()),
                 unlocked: false,
             },
             SettingAction::replace::<metatorio_runtime::settings::fields::AllAccessible>(false),
