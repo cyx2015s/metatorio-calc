@@ -81,9 +81,10 @@ fn set_default_revision(w: &mut World, id: Entity, key: crate::SettingKey, rev: 
     stored::<Defaults>(w, id).0.insert(key, rev);
 }
 fn scope_key(w: &World, scope: Entity) -> AnalysisScope {
-    match w.get::<FactoryId>(scope) {
-        Some(id) => AnalysisScope::Factory(*id),
-        None => AnalysisScope::Universe(*part(w, scope)),
+    match (w.get::<FactoryId>(scope), w.get::<UniverseId>(scope)) {
+        (Some(id), None) => AnalysisScope::Factory(*id),
+        (None, Some(id)) => AnalysisScope::Universe(*id),
+        _ => panic!("expected exactly one production table ID on {scope:?}"),
     }
 }
 

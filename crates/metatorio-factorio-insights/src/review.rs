@@ -3,9 +3,9 @@
 use ecs_app::App;
 use metatorio_games::{Capability, Editor, Provider, Selected, Service};
 use metatorio_runtime::{
-    AppMessage, InspectionAction, MechanicId, ProjectId, SettingKey,
+    AppMessage, InspectionAction, SettingKey,
     analysis::AnalysisScope,
-    factorio::{self, Project, ScopeDraft},
+    factorio::{self, Project, ScopeDraft, ScopePath},
     settings::{Definition, InspectionRegistry, Setting, SettingField, SettingImpact},
     state::{
         DisplayAnnotation, Entity, RowAnnotation,
@@ -96,25 +96,6 @@ fn summary(row: ReadRow<'_>) -> String {
     }
 }
 
-fn scopes(project: ReadProject<'_>) -> impl Iterator<Item = (AnalysisScope, ReadScope<'_>)> {
-    project
-        .factories()
-        .map(|(id, s)| (AnalysisScope::Factory(id), s))
-        .chain(
-            project
-                .universes()
-                .map(|(id, s)| (AnalysisScope::Universe(id), s)),
-        )
-}
-
-fn prefix(project: ProjectId, scope: AnalysisScope) -> String {
-    let (kind, id) = match scope {
-        AnalysisScope::Factory(id) => ("factory", id.0),
-        AnalysisScope::Universe(id) => ("universe", id.0),
-    };
-    format!("project/{}/{kind}/{id}", project.0)
-}
-
 fn visible<'a>(
     scope: ReadScope<'_>,
     provider: &'a <Review as Capability>::Provider,
@@ -140,13 +121,13 @@ fn resolve(
     provider: &<Review as Capability>::Provider,
 ) -> Result<Entity, String> {
     let invalid = || format!("找不到可复核的行 {key}，请重新读取表单");
-    let (path, raw) = key.rsplit_once("/row/").ok_or_else(invalid)?;
-    let id = raw.parse::<u64>().map_err(|_| invalid())?;
-    let (_, scope) = scopes(project)
-        .find(|(s, _)| owner.is_none_or(|wanted| wanted == *s) && path == prefix(project.id(), *s))
-        .ok_or_else(invalid)?;
-    let index = scope.index(MechanicId(id)).ok_or_else(invalid)?;
-    if id.to_string() != raw || visible(scope, provider)?(scope.row(index)).is_none() {
+    let (path, id) = ScopePath::parse_row(key).ok_or_else(invalid)?;
+    if path.project != project.id() || owner.is_some_and(|wanted| wanted != path.scope) {
+        return Err(invalid());
+    }
+    let scope = project.scope(path.scope).ok_or_else(invalid)?;
+    let index = scope.index(id).ok_or_else(invalid)?;
+    if visible(scope, provider)?(scope.row(index)).is_none() {
         return Err(invalid());
     }
     scope.row_entity(index).ok_or_else(invalid)
@@ -200,8 +181,12 @@ impl Editor for Review {
         let mut targets = vec![json!({"const":"","title":"解除关联"})];
         let mut addresses = HashMap::new();
         let mut owners = Vec::new();
-        for (target, scope) in scopes(project) {
-            let path = prefix(project.id(), target);
+        for (target, scope) in project.scopes() {
+            let path = ScopePath {
+                project: project.id(),
+                scope: target,
+            }
+            .to_string();
             let label = visible(scope, selected.provider)?;
             for (index, row) in scope.rows().enumerate() {
                 let Some(summary) = label(row) else { continue };

@@ -30,10 +30,9 @@ impl<'a> read::ReadScope<'a> {
 
 impl serde::Serialize for TableRead<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if self.world.get::<FactoryId>(self.owner).is_some() {
-            self.editor::<FactoryId>().serialize(serializer)
-        } else {
-            self.editor::<UniverseId>().serialize(serializer)
+        match scope_key(self.world, self.owner) {
+            AnalysisScope::Factory(_) => self.editor::<FactoryId>().serialize(serializer),
+            AnalysisScope::Universe(_) => self.editor::<UniverseId>().serialize(serializer),
         }
     }
 }
@@ -152,10 +151,9 @@ impl<'a> TableRead<'a> {
 impl ReadScope<'_> {
     pub(in crate::state) fn flow_table(self, table: row::Table) -> DocumentTable {
         let view = TableRead::full(self.w, self.id);
-        if self.w.get::<FactoryId>(self.id).is_some() {
-            view.table::<DualVar>(table)
-        } else {
-            view.table::<LocatedDualVar>(table)
+        match scope_key(self.w, self.id) {
+            AnalysisScope::Factory(_) => view.table::<DualVar>(table),
+            AnalysisScope::Universe(_) => view.table::<LocatedDualVar>(table),
         }
     }
 }

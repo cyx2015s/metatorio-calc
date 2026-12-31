@@ -31,6 +31,12 @@ fn native(session: &Session) -> &Project {
     session.read::<Project>().unwrap()
 }
 
+fn assert_cost(session: &Session, expected: f64) {
+    let solved = session.run(None, None, "{}").unwrap().result;
+    let cost = solved["result"]["status"]["cost"].as_f64().unwrap();
+    assert!((cost - expected).abs() < 1e-6, "{solved}");
+}
+
 #[test]
 fn both_scopes_share_one_atomic_form_and_keep_the_original_catalog() {
     let games = factorio::bundled();
@@ -99,9 +105,7 @@ fn both_scopes_share_one_atomic_form_and_keep_the_original_catalog() {
         assert!(reopened.warnings().is_empty());
         assert!(reopened.save().unwrap().warnings.is_empty());
         assert_eq!(properties(&reopened), after);
-        let solved = reopened.run(None, None, "{}").unwrap().result;
-        let cost = solved["result"]["status"]["cost"].as_f64().unwrap();
-        assert!((cost - expected).abs() < 1e-6, "{solved}");
+        assert_cost(&reopened, expected);
     }
 }
 
@@ -134,20 +138,28 @@ fn redistributing_a_target_keeps_the_same_lp_but_changes_the_document() {
         "2"
     );
     for session in [&before, &reopened] {
-        let result = session.run(None, None, "{}").unwrap().result;
-        assert!((result["result"]["status"]["cost"].as_f64().unwrap() - 35.).abs() < 1e-6);
+        assert_cost(session, 35.);
     }
 }
 
 #[test]
 fn field_identity_and_numeric_syntax_are_checked_even_without_a_form_read() {
     let games = factorio::bundled();
-    let source = open(&games, ORDERS, "{}");
+    let mut file: Value = serde_json::from_str(ORDERS).unwrap();
+    let peer = &mut file["projects"][0]["universes"][0];
+    peer["id"] = json!(2);
+    peer["targets"][0]["id"] = json!(3);
+    let input = file.to_string();
+    let source = open(&games, &input, "{}");
+    let peer = open(&games, &input, r#"{"scope":{"universe":2}}"#);
+    let repaired = peer.save().unwrap().selection;
     let original = source.save().unwrap().document;
     let key = "project/1/factory/2/target/3/amount";
     let strict = "project/1/factory/2/strict-sink";
     for invalid in [
-        json!({(key): "3", "project/1/universe/5/target/6/amount": "5"}),
+        json!({(key): "3", "project/1/universe/2/target/3/amount": "5"}),
+        json!({(key): "3", "project/1/factory/2/target/03/amount": "5"}),
+        json!({"project/+1/factory/2/target/3/amount": "5"}),
         json!({"project/2/factory/2/target/3/amount": "3"}),
         json!({"project/1/factory/2/external-input/3/penalty": "3"}),
         json!({(key): "NaN"}),
@@ -175,6 +187,9 @@ fn field_identity_and_numeric_syntax_are_checked_even_without_a_form_read() {
         .unwrap();
     assert_eq!(properties(&after)[strict]["default"], toggle);
     assert_eq!(properties(&after)[key]["default"], "-2");
+    let saved = after.save().unwrap();
+    let peer = open(&games, &saved.document, &repaired);
+    assert_cost(&peer, 2. * 7. + 6. * 0.5 + 100.);
 }
 
 #[test]
@@ -246,6 +261,7 @@ fn the_writer_keeps_offline_projects_and_surfaces_their_price_repairs() {
 
 #[test]
 fn a_host_can_replace_disable_or_omit_the_editor_without_losing_the_writer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let games = App::new()
         .add(factorio::install_game)
         .try_finish(Games::assemble)
@@ -254,11 +270,16 @@ fn a_host_can_replace_disable_or_omit_the_editor_without_losing_the_writer() {
     assert!(plain.save().is_ok());
     assert!(plain.edited("parameters", None, "{}").is_err());
     let mut app = App::new().add(factorio::install);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
     app.provide::<Provider>(Provider::new::<Parameters>(
         "quotes",
         "报价",
         "仅编辑外供",
-        Arc::new(|p| matches!(p, Parameter::ExternalInput(..)).then(|| p.title())),
+        Arc::new(move |p| {
+            observed.fetch_add(1, Ordering::Relaxed);
+            matches!(p, Parameter::ExternalInput(..)).then(|| p.title())
+        }),
     ));
     let mut games = app.try_finish(Games::assemble).unwrap();
     games
@@ -269,11 +290,33 @@ fn a_host_can_replace_disable_or_omit_the_editor_without_losing_the_writer() {
         )
         .unwrap();
     let quotes = open(&games, ORDERS, "{}");
-    assert_eq!(properties(&quotes).as_object().unwrap().len(), 1);
+    let fields = properties(&quotes);
+    assert_eq!(
+        fields["project/1/factory/2/external-input/4/penalty"]["default"],
+        "7"
+    );
+    assert!(fields.get("project/1/factory/2/target/3/amount").is_none());
     let target = r#"{"project/1/factory/2/target/3/amount":"4"}"#;
     let price = r#"{"project/1/factory/2/external-input/4/penalty":"0"}"#;
     assert!(quotes.edited("parameters", None, target).is_err());
     assert!(quotes.edited("parameters", None, price).unwrap().is_some());
+
+    // A direct quote for the last input checks just that field.
+    // Other sites and qualities keep their prices.
+    let orbit = open(&games, ORDERS, ORBIT);
+    calls.store(0, Ordering::Relaxed);
+    let changed = orbit
+        .edited(
+            "parameters",
+            None,
+            r#"{"project/1/universe/5/external-input/11/penalty":"8"}"#,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    let saved = changed.save().unwrap();
+    let reopened = open(&games, &saved.document, &saved.selection);
+    assert_cost(&reopened, 2. * 7. + 6. * 0.5 + 8.);
     games
         .set_preference("factorio", "parameters", Preference::Disabled)
         .unwrap();

@@ -144,7 +144,10 @@ fn a_note_and_one_link_survive_an_unaware_writer_in_both_directions() {
         let note = first(&again).unwrap();
         assert_eq!(note.value.note, " A\nB ");
         assert_eq!(note.value.status, Status::Reviewed);
-        assert!(matches!(note.links.as_slice(), [Some(_)]));
+        let p = native(&again);
+        let project = p.runtime().state().read_project(p.id()).unwrap();
+        let (_, peer) = project.scopes().find(|(s, _)| *s != p.scope()).unwrap();
+        assert_eq!(note.links, [Some(peer.row_entity(0).unwrap())]);
         let unlinked = edit(
             &again,
             json!({"row":owner,"status":"pending","related":"","note":""}),
@@ -348,6 +351,8 @@ fn no_partial_or_ambiguous_change_can_erase_a_saved_note() {
         json!({"row":F,"status":"reviewed","related":OTHER}),
         json!({"row":U,"status":"reviewed"}),
         json!({"row":"project/1/universe/2/row/3","status":"pending"}),
+        json!({"row":"project/1/factory/2/row/03","status":"pending"}),
+        json!({"row":F,"status":"pending","related":"project/1/universe/+5/row/6"}),
         json!({"row":3,"status":"clear"}),
         json!({"row":F,"note":"B"}),
     ] {

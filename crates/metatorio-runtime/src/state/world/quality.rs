@@ -143,10 +143,9 @@ pub(super) fn rebuild(w: &mut World, scope: Entity, rows_changed: bool, flows_ch
         refs.processes = Arc::new(rows.processes);
     }
     if new || flows_changed {
-        let flows = if w.get::<FactoryId>(scope).is_some() {
-            flow_counts::<DualVar>(w, scope)
-        } else {
-            flow_counts::<LocatedDualVar>(w, scope)
+        let flows = match scope_key(w, scope) {
+            AnalysisScope::Factory(_) => flow_counts::<DualVar>(w, scope),
+            AnalysisScope::Universe(_) => flow_counts::<LocatedDualVar>(w, scope),
         };
         stored::<QualityRefs>(w, scope).flows = Arc::new(flows);
     }

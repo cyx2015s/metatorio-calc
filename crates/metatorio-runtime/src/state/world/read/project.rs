@@ -93,6 +93,9 @@ impl<'a> ReadProject<'a> {
     pub fn universes(self) -> impl ExactSizeIterator<Item = (UniverseId, ReadScope<'a>)> + 'a {
         self.children()
     }
+    pub fn scopes(self) -> impl Iterator<Item = (AnalysisScope, ReadScope<'a>)> + 'a {
+        scope_nodes(&self.document.w, self.id).map(move |(key, id)| (key, self.at(id)))
+    }
     pub fn scope(self, target: AnalysisScope) -> Option<ReadScope<'a>> {
         Some(self.at(scope_id(&self.document.w, self.id, target)?))
     }
@@ -126,6 +129,12 @@ impl<'a> ReadScope<'a> {
     }
     pub fn row_entity(self, index: usize) -> Option<Entity> {
         self.rows.get(index).copied()
+    }
+    pub(crate) fn target_index(self, id: TargetId) -> Option<usize> {
+        Some(lookup(self.w, self.id, id)?.0)
+    }
+    pub(crate) fn external_input_index(self, id: ExternalInputId) -> Option<usize> {
+        Some(lookup(self.w, self.id, id)?.0)
     }
     pub fn target_id(self, index: usize) -> Option<TargetId> {
         Some(*part(

@@ -4,7 +4,10 @@
 
 use crate::RuntimeError;
 use crate::state::{ChildOf, DisplayAnnotation, Entity, RowAnnotation, read::ReadSnapshot};
-use crate::{Diagnostic, ProjectId, ProjectImport, Runtime, analysis::AnalysisScope};
+use crate::{
+    Diagnostic, FactoryId, MechanicId, ProjectId, ProjectImport, Runtime, UniverseId,
+    analysis::AnalysisScope,
+};
 use metatorio_data::store::PrototypeStore;
 use metatorio_games::{Document, Empty, Games, Source, Writable};
 use serde::{Deserialize, Serialize};
@@ -17,6 +20,53 @@ pub struct Selection {
     pub project: Option<u64>,
     /// File factory or universe. Defaults to the sole regular factory.
     pub scope: Option<AnalysisScope>,
+}
+
+/// The scope prefix in editor forms uses the live IDs after file repairs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopePath {
+    pub project: ProjectId,
+    pub scope: AnalysisScope,
+}
+
+impl std::fmt::Display for ScopePath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (kind, id) = match self.scope {
+            AnalysisScope::Factory(id) => ("factory", id.0),
+            AnalysisScope::Universe(id) => ("universe", id.0),
+        };
+        write!(f, "project/{}/{kind}/{id}", self.project.0)
+    }
+}
+
+// Each key must have just one spelling, including zero. In particular a
+// patch cannot update a field twice via an initial '+' or leading zeroes.
+pub(super) fn path_id(raw: &str) -> Option<u64> {
+    match raw.as_bytes() {
+        [b'0'] | [b'1'..=b'9', ..] => raw.parse().ok(),
+        _ => None,
+    }
+}
+
+impl ScopePath {
+    pub fn split(key: &str) -> Option<(Self, &str)> {
+        let (project, rest) = key.strip_prefix("project/")?.split_once('/')?;
+        let (kind, rest) = rest.split_once('/')?;
+        let (id, suffix) = rest.split_once('/')?;
+        let project = ProjectId(path_id(project)?);
+        let id = path_id(id)?;
+        let scope = match kind {
+            "factory" => AnalysisScope::Factory(FactoryId(id)),
+            "universe" => AnalysisScope::Universe(UniverseId(id)),
+            _ => return None,
+        };
+        Some((Self { project, scope }, suffix))
+    }
+
+    pub fn parse_row(key: &str) -> Option<(Self, MechanicId)> {
+        let (owner, suffix) = Self::split(key)?;
+        Some((owner, MechanicId(path_id(suffix.strip_prefix("row/")?)?)))
+    }
 }
 
 pub struct Project {
@@ -268,6 +318,12 @@ impl Project {
     }
     pub fn scope(&self) -> AnalysisScope {
         self.scope
+    }
+    pub fn scope_path(&self) -> ScopePath {
+        ScopePath {
+            project: self.id,
+            scope: self.scope,
+        }
     }
     pub fn context_id(&self) -> &str {
         &self.context_id

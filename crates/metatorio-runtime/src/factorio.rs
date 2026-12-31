@@ -15,7 +15,7 @@ mod plan;
 pub mod processes;
 pub use parameters::{Parameter, Parameters};
 mod project;
-pub use project::{Answer, Project, ScopeDraft, Selection};
+pub use project::{Answer, Project, ScopeDraft, ScopePath, Selection};
 
 pub const ID: &str = "factorio";
 
