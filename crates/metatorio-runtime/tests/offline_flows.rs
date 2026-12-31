@@ -81,7 +81,7 @@ fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
         state.undo().unwrap();
         let before = state.read_snapshot();
         let history = state.history_status();
-        assert!(history.can_redo);
+        assert!(history.workspace.redo.is_some());
 
         // Even a no-op on the same ID or a hit on an existing quote must
         // check the supplied key. These edits must leave redo available.
@@ -214,7 +214,7 @@ fn batch_rejects_invalid_final_key_with_or_without_a_catalog() {
             }
         }
         assert!(before.is_current(runtime.state()));
-        assert!(!runtime.state().history_status().can_undo);
+        assert!(runtime.state().history_status().workspace.undo.is_none());
     }
     let receipt = runtime
         .dispatch(factory(goals(water([-80, -40]), water([-40, -40]))))

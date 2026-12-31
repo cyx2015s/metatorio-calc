@@ -249,7 +249,7 @@ async function checkMechanicMenus(page) {
   const snapshot=()=>page.evaluate(()=>({
     rows:window.editor.selectedScope.mechanics,
     guard:window.editor.captureEdit(1),
-    history:window.editor.history,
+    history:window.editor.activeHistory,
     generation:window.editor.analysisVersion({project:1,target:{universe:8}}).since,
   }));
   const writes=()=>page.evaluate(()=>window.__layoutCalls.filter(c=>c.command==='dispatch').map(c=>c.args));
@@ -261,12 +261,12 @@ async function checkMechanicMenus(page) {
       scope:'edit',action:{project:1,target:{universe:8},action:{
         'mechanic-list':{'set-enabled':{mechanic:101,enabled:true}},
       }},
-    },{scope:'history',action:'undo'});
+    },{scope:'history',action:{project:1,action:'undo'}});
     const restored=await snapshot();
     assert.deepEqual(restored.rows,before.rows);
     assert.ok(restored.guard.revision>expected.revision);
     assert.ok(restored.generation>before.generation);
-    assert.ok(restored.history.can_redo);
+    assert.ok(restored.history?.redo);
     const count=(await writes()).length;
     await choice.click();
     await page.waitForFunction(n=>window.__layoutCalls.filter(c=>c.command==='dispatch').length>n &&

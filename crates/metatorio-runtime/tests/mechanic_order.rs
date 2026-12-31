@@ -96,14 +96,14 @@ fn whole_order_is_one_guarded_edit_without_solve_or_row_changes() {
         let edit = rt.dispatch_checked(&guard, order(target, &MOVED)).unwrap();
         assert_persist_only(&edit);
         assert_eq!(edit.revision, noop.revision + 1);
-        assert!(edit.history.can_undo && !edit.history.can_redo);
+        assert!(edit.history.workspace.undo.is_some() && edit.history.workspace.redo.is_none());
         assert!(rt.state().dirty_projects().contains(&P));
         assert_order(&rt, &original, Some(target));
         rt.check_edit(&guard, &order(sibling, &MOVED)).unwrap();
 
         let undo = rt.undo().unwrap();
         assert_persist_only(&undo);
-        assert!(!undo.history.can_undo && undo.history.can_redo);
+        assert!(undo.history.workspace.undo.is_none() && undo.history.workspace.redo.is_some());
         assert_order(&rt, &original, None);
 
         // The visible permutation is back to the guard's original value (ABA).
@@ -115,7 +115,7 @@ fn whole_order_is_one_guarded_edit_without_solve_or_row_changes() {
         assert_eq!(rt.state().checkpoint(), restored);
         let redo = rt.redo().unwrap();
         assert_persist_only(&redo);
-        assert!(redo.history.can_undo && !redo.history.can_redo);
+        assert!(redo.history.workspace.undo.is_some() && redo.history.workspace.redo.is_none());
         assert_order(&rt, &original, Some(target));
     }
 }

@@ -186,8 +186,14 @@ fn trace() -> Result<Value, RuntimeError> {
             "sync":checksum(&sync),"stamps":stamps(&state,row)}));
         new_id
     };
-    let undo = || AppMessage::History(HistoryAction::Undo);
-    let redo = || AppMessage::History(HistoryAction::Redo);
+    let undo = || AppMessage::History {
+        project: None,
+        action: HistoryAction::Undo,
+    };
+    let redo = || AppMessage::History {
+        project: None,
+        action: HistoryAction::Redo,
+    };
     step("temperature", temperature(row, 180));
     step("noop", temperature(row, 180));
     step("error-type", temperature(MechanicId(101), 180));
@@ -232,7 +238,7 @@ fn trace() -> Result<Value, RuntimeError> {
     step("branch-base", undo());
     step("branch", temperature(copy, 210));
     step("no-redo", redo());
-    assert!(!state.history_status().can_redo);
+    assert!(state.history_status().workspace.redo.is_none());
     Ok(json!(log))
 }
 
@@ -430,11 +436,13 @@ fn online(rows: usize, edits: usize, path: String) -> Result<Value, RuntimeError
         measure("sibling", edits, &|i| {
             temperature(LOCAL, 200 + (i % 20) as i32)
         });
-        measure("undo", edits.min(12), &|_| {
-            AppMessage::History(HistoryAction::Undo)
+        measure("undo", edits.min(12), &|_| AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
         });
-        measure("redo", edits.min(12), &|_| {
-            AppMessage::History(HistoryAction::Redo)
+        measure("redo", edits.min(12), &|_| AppMessage::History {
+            project: None,
+            action: HistoryAction::Redo,
         });
         measure("after", edits, &|i| temperature(row, 240 + (i % 20) as i32));
         sig[if accessible { "all_final" } else { "final" }] =
@@ -523,8 +531,14 @@ fn settings_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     });
     // The log includes the current document in its 128 slots.
     let steps = edits.min(127);
-    measure("undo", steps, &|_| AppMessage::History(HistoryAction::Undo));
-    measure("redo", steps, &|_| AppMessage::History(HistoryAction::Redo));
+    measure("undo", steps, &|_| AppMessage::History {
+        project: None,
+        action: HistoryAction::Undo,
+    });
+    measure("redo", steps, &|_| AppMessage::History {
+        project: None,
+        action: HistoryAction::Redo,
+    });
     assert_eq!(sig["initial"], checksum(&initial));
     assert_eq!(original.export_document(), initial);
     assert_eq!(sig["set"]["view"], sig["redo"]["view"]);
@@ -593,7 +607,7 @@ fn world_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
             Some(0)
         );
         assert!(initial.world().contains(id));
-        assert!(!state.history_status().can_undo);
+        assert!(state.history_status().workspace.undo.is_none());
         let start = Instant::now();
         for _ in 0..steps {
             receipts.push(state.redo()?);

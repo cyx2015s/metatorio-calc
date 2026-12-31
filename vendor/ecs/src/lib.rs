@@ -32,7 +32,13 @@ trait Column: Any + Send + Sync {
     fn has_links(&self) -> bool;
     fn relink(&mut self, map: &EntityMap);
     fn register_in(&self, target: &mut World) -> Option<usize>;
-    fn copy_row(&self, from: Entity, target: &mut dyn Column, to: Entity, links: &EntityMap);
+    fn copy_row(
+        &self,
+        from: Entity,
+        target: &mut dyn Column,
+        to: Entity,
+        links: &EntityMap,
+    ) -> bool;
     fn erase(&mut self, entity: Entity);
 }
 
@@ -80,15 +86,22 @@ impl<T: Clone + Send + Sync + 'static> Column for SparseSet<T> {
         // reinterpret values that were already present in the receiver.
         (target.columns[id].has_links() == self.has_links()).then_some(id)
     }
-    fn copy_row(&self, from: Entity, target: &mut dyn Column, to: Entity, links: &EntityMap) {
+    fn copy_row(
+        &self,
+        from: Entity,
+        target: &mut dyn Column,
+        to: Entity,
+        links: &EntityMap,
+    ) -> bool {
         let set = target.set_mut::<T>();
         let value = self.get(from).expect("member column");
-        let copy = set
-            .remap
-            .and_then(|f| f(value, links))
-            .unwrap_or_else(|| value.clone());
-        let previous = set.insert(to, copy, || {});
-        debug_assert!(previous.is_none());
+        let mapped = set.remap.and_then(|f| f(value, links));
+        // A detached column can still share this particular value page.
+        if from == to && mapped.is_none() && set.get(to).is_some_and(|v| std::ptr::eq(v, value)) {
+            return false;
+        }
+        set.insert(to, mapped.unwrap_or_else(|| value.clone()), || {})
+            .is_none()
     }
 
     fn erase(&mut self, entity: Entity) {
@@ -312,15 +325,39 @@ impl World {
         entities: &[Entity],
         bindings: &[(Entity, Entity)],
     ) -> Option<EntityMap> {
-        let mut pairs = Vec::with_capacity(entities.len() + bindings.len());
-        for &(from, to) in bindings {
+        self.restore_group_from(source, entities, &[], bindings, &[])
+    }
+
+    /// Restore a subset of a checkpoint without replacing the receiving world.
+    /// Fresh rows get new handles. Survivors (source, current) keep their
+    /// handles and local components. All their other columns, including
+    /// membership and registered links, come from the checkpoint.
+    /// Bindings redirect links without copying their endpoints.
+    /// As with [Self::copy_group_from], failure leaves the receiver untouched.
+    pub fn restore_group_from(
+        &mut self,
+        source: &Self,
+        fresh: &[Entity],
+        survivors: &[(Entity, Entity)],
+        bindings: &[(Entity, Entity)],
+        local: &[TypeId],
+    ) -> Option<EntityMap> {
+        let mut pairs = Vec::with_capacity(fresh.len() + survivors.len() + bindings.len());
+        for &(from, to) in survivors.iter().chain(bindings) {
             if !source.contains(from) || !self.contains(to) {
                 return None;
             }
             pairs.push((from, to));
         }
+        // Unmoved destinations are already covered by the source check below.
+        if !survivors.is_empty() && pairs.iter().any(|(from, to)| from != to) {
+            let mut seen = std::collections::HashSet::with_capacity(pairs.len());
+            if pairs.iter().any(|&(_, to)| !seen.insert(to)) {
+                return None;
+            }
+        }
         let mut draft = self.clone();
-        for &from in entities {
+        for &from in fresh {
             if !source.contains(from) {
                 return None;
             }
@@ -331,6 +368,26 @@ impl World {
             return None;
         }
         let links = EntityMap(pairs);
+        // Avoid detaching every linked child list on a scalar edit.
+        let remapped = (!survivors.is_empty())
+            .then(|| EntityMap(links.iter().filter(|(from, to)| from != to).collect()));
+        let changes = remapped.as_ref().unwrap_or(&links);
+        let mut retained = vec![
+            None;
+            if survivors.is_empty() {
+                0
+            } else {
+                self.columns.len()
+            }
+        ];
+        let local_ids = |world: &World| {
+            local
+                .iter()
+                .filter_map(|ty| world.indices.get(ty).copied())
+                .collect::<Vec<_>>()
+        };
+        let source_local = local_ids(source);
+        let live_local = local_ids(self);
         // The common in-world case already shares the column numbering.
         // Otherwise resolve only encountered types, once per group.
         let same = Arc::ptr_eq(&source.columns, &self.columns);
@@ -339,12 +396,17 @@ impl World {
         } else {
             vec![None; source.columns.len()]
         };
-        for (from, to) in links.iter() {
-            // A newly allocated handle is never live in the previous world.
-            if !bindings.is_empty() && self.contains(to) {
-                continue;
-            }
+        let all_fresh = survivors.is_empty() && bindings.is_empty();
+        let revived = links
+            .iter()
+            .filter(|&(_, to)| all_fresh || !self.contains(to))
+            .take(fresh.len());
+        for (index, (from, to)) in survivors.iter().copied().chain(revived).enumerate() {
+            let existing = index < survivors.len();
             for id in source.members.columns(from) {
+                if existing && source_local.contains(&id) {
+                    continue;
+                }
                 let column = &source.columns[id];
                 let dest = if same {
                     id
@@ -355,12 +417,30 @@ impl World {
                     ids[id] = Some(known);
                     known
                 };
+                if existing && dest < retained.len() {
+                    retained[dest] = Some(to);
+                    if from == to
+                        && Arc::ptr_eq(column, &self.columns[dest])
+                        && (!column.has_links() || changes.0.is_empty())
+                    {
+                        continue;
+                    }
+                }
                 let target = writable(&mut Arc::make_mut(&mut draft.columns)[dest]);
-                column.copy_row(from, target, to, &links);
-                draft.members.insert(to, dest);
+                if column.copy_row(from, target, to, changes) {
+                    draft.members.insert(to, dest);
+                }
+            }
+            if existing {
+                for id in self.members.columns(to) {
+                    if retained[id] != Some(to) && !live_local.contains(&id) {
+                        writable(&mut Arc::make_mut(&mut draft.columns)[id]).erase(to);
+                        draft.members.remove(to, id);
+                    }
+                }
             }
         }
-        if !entities.is_empty() {
+        if !fresh.is_empty() || !survivors.is_empty() {
             *self = draft;
         }
         Some(links)

@@ -203,7 +203,7 @@ fn independent_drafts_commit_and_aba_is_rejected_in_either_scope() {
             .unwrap()
             .changed
     );
-    assert!(!r.state().history_status().can_redo);
+    assert!(r.state().history_status().workspace.redo.is_none());
 }
 
 #[test]
@@ -299,7 +299,14 @@ fn close_and_game_replacement_are_checked_even_on_equal_bytes() {
             },
         ),
     );
-    stale(&mut r, &first, AppMessage::History(HistoryAction::Undo));
+    stale(
+        &mut r,
+        &first,
+        AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        },
+    );
     let future = EditGuard {
         revision: 1,
         ..first.clone()
@@ -738,8 +745,20 @@ fn moving_projects_changes_the_workspace_without_saving_an_unchanged_file() {
     });
     for (op, order) in [
         (action.clone(), [ProjectId(8), P]),
-        (AppMessage::History(HistoryAction::Undo), [P, ProjectId(8)]),
-        (AppMessage::History(HistoryAction::Redo), [ProjectId(8), P]),
+        (
+            AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            },
+            [P, ProjectId(8)],
+        ),
+        (
+            AppMessage::History {
+                project: None,
+                action: HistoryAction::Redo,
+            },
+            [ProjectId(8), P],
+        ),
     ] {
         let receipt = r.dispatch(op).unwrap();
         assert!(

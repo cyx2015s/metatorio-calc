@@ -332,8 +332,11 @@ fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
         UniverseSolveStatus::NotSolved { .. }
     ));
     assert!(Arc::ptr_eq(&first, &slot(&rt)));
-    rt.dispatch(AppMessage::History(crate::HistoryAction::Undo))
-        .unwrap();
+    rt.dispatch(AppMessage::History {
+        project: None,
+        action: crate::HistoryAction::Undo,
+    })
+    .unwrap();
     compare(&rt, &rt.solve_universe(P, U).unwrap(), 67.);
     let mut draft = rt.universe_snapshot_inputs(P, U).unwrap();
     let heat = located(Location::Space, DualVar::Heat);

@@ -101,7 +101,7 @@ fn ambiguous_or_newer_documents_do_not_commit_a_partial_import() {
         );
         assert_eq!(runtime.state().read_snapshot().export_document(), sample());
         assert_eq!(runtime.state().revision(), first);
-        assert!(!runtime.state().history_status().can_undo);
+        assert!(runtime.state().history_status().workspace.undo.is_none());
     }
 }
 
@@ -660,7 +660,7 @@ fn high_project_ids_remain_distinct_across_close_undo_redo_and_reimport() {
     let c = runtime.state().project_rows().next().unwrap().id();
     assert_ne!(c, b);
     assert_ne!(c.0, JS_MAX);
-    assert!(!runtime.state().history_status().can_redo);
+    assert!(runtime.state().history_status().workspace.redo.is_none());
     runtime.save_document_file(c, &c_path).unwrap();
     let mut fresh = Runtime::new();
     for (file, id, name) in [

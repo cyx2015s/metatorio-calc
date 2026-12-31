@@ -100,7 +100,10 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         &mut runtime,
         json!({"external-input":{"set-penalty":{"input":id,"penalty":0}}}),
     );
-    dispatch(&mut runtime, json!({"scope":"history","action":"undo"}));
+    dispatch(
+        &mut runtime,
+        json!({"scope":"history","action":{"project":null,"action":"undo"}}),
+    );
     let before = runtime.state().read_snapshot();
     let original = before.scope(p, scope).unwrap();
     assert_eq!(original.external_input_id(0), Some(id));
@@ -270,7 +273,10 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
     assert_eq!(first.location, second.location);
     assert_eq!(a.id, "copper");
     assert_eq!(a, b);
-    dispatch(&mut runtime, json!({"scope":"history","action":"undo"}));
+    dispatch(
+        &mut runtime,
+        json!({"scope":"history","action":{"project":null,"action":"undo"}}),
+    );
     let before = runtime.state().read_snapshot();
     assert_eq!(before.scope(p, scope).unwrap().len(), 1);
     let expected = before.export_document();

@@ -22,13 +22,15 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
     b.factories[0].name = '乙工厂';
     doc.projects.push(b);
     window.edits = [];
-    let revision = 1, history = { can_undo: true, can_redo: false };
+    const {projectHistory} = window.__layoutEdits;
+    let revision = 1, history = window.__layoutEdits.history;
     let noteBase, session = 'browser';
     window.__catalogSource = () => ({session});
     window.mountPeers = () => {
       // A direct World mount may reuse scope IDs across projects. File import
       // normally rekeys them, so attach the snapshot directly.
       noteBase = undefined;
+      history = window.__layoutEdits.history;
       session = 'mounted';
       revision = 0;
       doc.projects = [a, b];
@@ -41,7 +43,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
     window.showPeer = open => { doc.projects = open ? [a, b] : [b]; revision++; };
     window.addSessionNote = () => {
       noteBase = revision++;
-      history = { can_undo: true, can_redo: false, undo_label: '临时标注' };
+      history = projectHistory(b.id, '临时标注');
     };
     window.externalEdit = () => {
       a.factories[0].strict_source = !a.factories[0].strict_source;
@@ -60,10 +62,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
       }};
       if (command !== 'dispatch') return invoke(command, args);
       const { message, expected } = args, created = {};
-      if (message.scope === 'history' && ['undo','redo'].includes(message.action)) {
-        history = noteBase == null
-          ? { can_undo: false, can_redo: true, focus: { project: b.id, target: { factory: b.factories[0].id } } }
-          : { can_undo: message.action === 'redo', can_redo: message.action === 'undo' };
+      if (message.scope === 'history') {
+        const {project, action} = message.action;
+        if (noteBase == null || project !== b.id || !['undo', 'redo'].includes(action))
+          throw Error('expected project B session history');
+        history = action === 'undo'
+          ? projectHistory(b.id, null, '临时标注')
+          : projectHistory(b.id, '临时标注');
       } else {
         if (expected?.session !== session || expected.revision !== revision || expected.project !== a.id)
           throw Error('stale workspace edit');
@@ -101,17 +106,17 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
   const name = modal.locator('input');
   const busyDone = () => page.waitForFunction(() => !window.workspace.busy);
 
-  // Real global undo shortcut moves the selected project behind the modal.
+  // A project switch behind the modal must not redirect a close request.
   await openProjectAction('关闭项目…');
   await button('不保存关闭').focus();
-  await page.keyboard.press('Control+z');
+  await select(3);
   await project.filter({ hasText: '项目乙' }).waitFor();
   assert.match(await modal.innerText(), /项目甲/);
   await button('不保存关闭').click();
   await page.getByText(/当前项目已切换/).first().waitFor();
   assert.deepEqual(await edits(), [], 'never discard B from the dialog for A');
 
-  // An external file open can also change the selection without a keypress.
+  // The other drafts must also retain their original destination.
   for (const open of [
     () => openProjectAction('重命名项目…'),
     () => button('新建工厂').click(),
@@ -164,22 +169,26 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
   assert.equal(renamed.action['set-name'].name, '新名称');
   assert.deepEqual(closed, { 'close-project': { project: 1, decision: 'discard' } });
   assert.deepEqual(await page.evaluate(() => window.edits.map(e => e.expected?.project)), [1, 1, 1]);
-  // Session-only history updates the publication and buttons, never the
-  // selected document. Above, a real document focus still moved us to B.
+  // A session-only entry for B belongs to B's shortcuts even though the
+  // document projection has not changed.
   await select(3);
   await busyDone();
-  const steps = await page.evaluate(async () => {
-    const r = window.workspace, doc = r.document, start = r.captureEdit(3).revision;
+  await page.evaluate(async () => {
+    window.beforeNote = window.workspace.document;
     window.addSessionNote();
-    await r.refresh();
-    const seen = [];
-    for (const step of ['undo', 'redo']) {
-      await r[step]();
-      seen.push([r.captureEdit(3).revision - start, r.document === doc, r.selectedProjectId, r.selectedFactoryId]);
-    }
-    return seen;
+    await window.workspace.refresh();
   });
-  assert.deepEqual(steps, [[2, true, 3, 4], [3, true, 3, 4]]);
+  const note = () => page.evaluate(() => {
+    const r = window.workspace;
+    return [r.document === window.beforeNote, r.selectedProjectId, r.selectedFactoryId];
+  });
+  await button('撤销').focus();
+  await page.keyboard.press('Control+z');
+  await button('重做').and(page.locator(':enabled')).waitFor();
+  assert.deepEqual(await note(), [true, 3, 4]);
+  await button('重做').click();
+  await button('撤销').and(page.locator(':enabled')).waitFor();
+  assert.deepEqual(await note(), [true, 3, 4]);
   await checkMountedPeers(page);
   assert.deepEqual(errors, []);
   await page.close();
@@ -287,7 +296,7 @@ async function environmentControls(browser, url) {
         const id = probe.nextId++;
         rows.push({ ...structuredClone(source), id, name: options.name ?? '副本' + id });
         const result = { revision: ++probe.revision, changed: true, created: { scopes: [{[kind]:id}] },
-          commands: [], history: { can_undo: true, can_redo: false } };
+          commands: [], history: window.__layoutEdits.history };
         // Exercise the real result subscriptions before the dialog can
         // select the copy. Rust tests cover which edit schedules the job.
         if (copy && !probe.delay) {
@@ -332,7 +341,7 @@ async function environmentControls(browser, url) {
         else throw Error('Unexpected environment edit: ' + JSON.stringify(action));
       }
       return { revision: ++probe.revision, changed: true, created: {}, commands: [],
-        history: { can_undo: true, can_redo: false } };
+        history: window.__layoutEdits.history };
     };
   });
   await page.goto(url);

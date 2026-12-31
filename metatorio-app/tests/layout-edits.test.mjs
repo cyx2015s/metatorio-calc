@@ -24,7 +24,7 @@ function fixture() {
 test('unsupported fixture commands and invalid guards cannot publish a revision', () => {
   const {edits, errors, send, factory} = fixture();
   assert.throws(() => send({factory:3}, {solve:'auto-plan'}), /Unhandled fixture dispatch/);
-  assert.throws(() => edits.dispatch({message:{scope:'history', action:'undo'}}), /Unhandled fixture dispatch/);
+  assert.throws(() => edits.dispatch({message:{scope:'history', action:{project:1, action:'undo'}}}), /Unhandled fixture dispatch/);
   assert.equal(errors.length, 2, 'unhandled calls surface even if the page catches the error');
   const rename = {'set-name':{name:'renamed'}};
   assert.throws(() => send({factory:3}, rename, {session:'previous'}), /project guard/);

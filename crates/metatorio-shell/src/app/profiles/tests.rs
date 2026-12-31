@@ -124,7 +124,15 @@ async fn duplicate_import_is_idempotent_and_rebinding_is_explicit_and_undoable()
             .any(|c| c.id == a.id && c.loaded)
     );
     for (action, expected) in [(HistoryAction::Undo, &id), (HistoryAction::Redo, &a.id)] {
-        dispatch(&host, AppMessage::History(action)).await.unwrap();
+        dispatch(
+            &host,
+            AppMessage::History {
+                project: None,
+                action,
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(&pinned(), expected);
     }
     dispatch(&host, bind(&id)).await.unwrap();

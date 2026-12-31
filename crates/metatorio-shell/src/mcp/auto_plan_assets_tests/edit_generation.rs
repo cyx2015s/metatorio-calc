@@ -158,8 +158,8 @@ async fn mcp_history_cursor_pins_the_shared_stack_even_without_an_open_project()
     let send = |args| mcp.dispatch(params(args));
     let add =
         |name: &str| AppMessage::Application(ApplicationAction::NewProject { name: name.into() });
-    let undo = json!({"scope":"history","action":"undo"});
-    let redo = json!({"scope":"history","action":"redo"});
+    let undo = json!({"scope":"history","action":{"project":null,"action":"undo"}});
+    let redo = json!({"scope":"history","action":{"project":null,"action":"redo"}});
     payload(send(json!({"message":add("A")})).await.unwrap());
     let first = payload(index().await.unwrap());
     assert_eq!(first["history"]["can_undo"], true);
@@ -267,9 +267,15 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
 
     // A desktop undo restores the exact displayed values. No old handle
     // can reclaim that row or clear redo. A failed claim can be retried.
-    crate::app::dispatch(host, AppMessage::History(HistoryAction::Undo))
-        .await
-        .unwrap();
+    crate::app::dispatch(
+        host,
+        AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        },
+    )
+    .await
+    .unwrap();
     let before = host.state().runtime.lock().unwrap().state().checkpoint();
     let conflict = edit("two", guard).await.unwrap_err();
     assert_eq!(conflict.data.unwrap()["code"], "stale-edit");
@@ -759,7 +765,7 @@ async fn undo_configuration_never_resurrects_an_intermediate_form() {
     want(&r.state().read_snapshot());
     r.undo().unwrap();
     assert_eq!(r.state().project_rows().len(), 0);
-    assert!(!r.state().history_status().can_undo);
+    assert!(r.state().history_status().workspace.undo.is_none());
     r.redo().unwrap();
     want(&r.state().read_snapshot());
     r.redo().unwrap();
@@ -913,9 +919,15 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
         .unwrap(),
     );
     assert_eq!(repaired["changed"], true);
-    crate::app::dispatch(&mcp.host, AppMessage::History(HistoryAction::Undo))
-        .await
-        .unwrap();
+    crate::app::dispatch(
+        &mcp.host,
+        AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        },
+    )
+    .await
+    .unwrap();
     let rt = mcp.host.state().runtime.lock().unwrap();
     let project = rt.state().read_project(ProjectId(1)).unwrap();
     let universe = project

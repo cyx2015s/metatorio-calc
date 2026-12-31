@@ -317,6 +317,20 @@
             }}
           >关闭项目…</button>
         {/if}
+        <div class="menu-sep"></div>
+        <div class="menu-label">工作区历史 · 所有异星工厂项目</div>
+        {#each ["undo", "redo"] as direction}
+          {@const back = direction === "undo"}
+          {@const operation = back ? runtime.history.workspace.undo : runtime.history.workspace.redo}
+          <button disabled={runtime.busy || operation == null}
+            onclick={() => {
+              projectMenuOpen = false;
+              void (back ? runtime.undo(null) : runtime.redo(null)).catch(() => {});
+            }}>
+            <span class="menu-item-main">{back ? "撤销工作区操作" : "重做工作区操作"}</span>
+            <span class="menu-meta">{operation ?? "—"}</span>
+          </button>
+        {/each}
       </div>
     {/if}
   </div>

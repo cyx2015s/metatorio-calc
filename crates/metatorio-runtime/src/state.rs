@@ -242,11 +242,8 @@ impl RuntimeState {
         store: Option<&PrototypeStore>,
         active: Option<&str>,
     ) -> Result<DispatchResult, RuntimeError> {
-        if let AppMessage::History(action) = message {
-            return match action {
-                HistoryAction::Undo => self.undo(),
-                HistoryAction::Redo => self.redo(),
-            };
+        if let AppMessage::History { project, action } = message {
+            return self.step_history(project, action, |_| None);
         }
 
         // Settings validate against the mounted catalog in apply_setting.
@@ -281,7 +278,7 @@ impl RuntimeState {
                 target,
                 action,
             } => edit.apply_scope(project, target, action, store)?,
-            AppMessage::History(_) => unreachable!("history handled above"),
+            AppMessage::History { .. } => unreachable!("history handled above"),
         };
 
         edit.commit_edit(outcome, label, store)
@@ -289,50 +286,40 @@ impl RuntimeState {
 
     /// 当前撤销/重做可用性（随每次 DispatchResult 回传，也供只读查询）。
     pub fn history_status(&self) -> HistoryStatus {
-        HistoryStatus {
-            can_undo: self.history.can_undo(),
-            can_redo: self.history.can_redo(),
-            undo_label: self.history.undo_label().map(str::to_string),
-            redo_label: self.history.redo_label().map(str::to_string),
-            focus: None,
-        }
+        self.history.status(&self.world)
     }
 
     /// Document-only history. With loaded game data, dispatch the history
     /// action through Runtime so implicit quality requirements are observed.
     pub fn undo(&mut self) -> Result<DispatchResult, RuntimeError> {
-        self.step_history(HistoryAction::Undo, |_| None)
+        self.step_history(None, HistoryAction::Undo, |_| None)
     }
 
     /// Document-only replay. See [Self::undo] for the online entry point.
     pub fn redo(&mut self) -> Result<DispatchResult, RuntimeError> {
-        self.step_history(HistoryAction::Redo, |_| None)
+        self.step_history(None, HistoryAction::Redo, |_| None)
     }
 
     pub(crate) fn step_history<'a>(
         &mut self,
+        project: Option<ProjectId>,
         action: HistoryAction,
         catalog: impl Fn(Option<&str>) -> Option<&'a PrototypeStore>,
     ) -> Result<DispatchResult, RuntimeError> {
-        let redo = action == HistoryAction::Redo;
-        if !(if redo {
-            self.history.can_redo()
-        } else {
-            self.history.can_undo()
-        }) {
-            return self.finish(Outcome::none());
-        }
         let rev = self
             .session
             .revision
             .checked_add(1)
             .expect("session revision exhausted");
-        let history::Step {
+        let Some(history::Step {
             world: mut next,
             focus,
             row,
             clean_on_return,
-        } = self.history.step(&self.world, redo, rev);
+        }) = self.history.step(&self.world, project, action, rev)?
+        else {
+            return self.finish(Outcome::none());
+        };
         let mut outcome = Outcome {
             changed: true,
             ..Default::default()
@@ -468,7 +455,7 @@ impl RuntimeState {
     ) -> (ProjectId, FactoryId) {
         let mut edit = self.transaction();
         let ids = edit.create_project(name, factory_name, active);
-        edit.record("新建项目");
+        edit.record("新建项目", None);
         ids
     }
 }
@@ -519,7 +506,11 @@ impl Edit<'_> {
             }
         }
         let state = if outcome.changed {
-            self.record(label)
+            // Membership, unlike a project change, belongs to the window.
+            let project = outcome
+                .project
+                .filter(|p| !outcome.created.projects.contains(p));
+            self.record(label, project)
         } else {
             self.state
         };
@@ -850,16 +841,21 @@ pub struct DispatchResult {
     pub history: HistoryStatus,
 }
 
-/// 撤销/重做可用性（随每次 DispatchResult 回传）。
+/// A missing label means this direction is unavailable.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
+pub struct HistoryActions {
+    pub undo: Option<String>,
+    pub redo: Option<String>,
+}
+
+/// The chronological timeline includes membership changes. A project's
+/// actions only move that document, independently of the current tab order.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct HistoryStatus {
-    pub can_undo: bool,
-    pub can_redo: bool,
-    /// 下一步撤销/重做的动作标签（供菜单/工具提示显示）。
-    pub undo_label: Option<String>,
-    pub redo_label: Option<String>,
+    pub workspace: HistoryActions,
+    pub projects: Vec<(ProjectId, HistoryActions)>,
     /// 本次若是撤销/重做，受影响的对象（供前端聚焦）；其余为 None。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub focus: Option<HistoryFocus>,
@@ -934,7 +930,7 @@ fn message_label(message: &AppMessage) -> &'static str {
             ..
         } => "宇宙工厂操作",
         AppMessage::Edit { .. } => "工厂操作",
-        AppMessage::History(_) => "撤销/重做",
+        AppMessage::History { .. } => "撤销/重做",
     }
 }
 
@@ -1496,8 +1492,8 @@ mod tests {
             })
             .unwrap();
         let status = state.history_status();
-        assert!(status.can_undo && !status.can_redo);
-        assert_eq!(status.undo_label.as_deref(), Some("重命名项目"));
+        assert!(status.workspace.undo.is_some() && status.workspace.redo.is_none());
+        assert_eq!(status.workspace.undo.as_deref(), Some("重命名项目"));
 
         let undone = state.undo().unwrap();
         assert_eq!(state.read_project(project).unwrap().name(), "project");
@@ -1513,11 +1509,11 @@ mod tests {
             "撤销后应落盘：{:?}",
             undone.commands
         );
-        assert!(state.history_status().can_redo);
+        assert!(state.history_status().workspace.redo.is_some());
 
         state.redo().unwrap();
         assert_eq!(state.read_project(project).unwrap().name(), "renamed");
-        assert!(!state.history_status().can_redo);
+        assert!(state.history_status().workspace.redo.is_none());
     }
 
     #[test]
@@ -1541,7 +1537,7 @@ mod tests {
     #[test]
     fn noop_edit_does_not_push_history() {
         let (mut state, project, _factory) = state_with_factory();
-        let before = state.history_status().undo_label;
+        let before = state.history_status().workspace.undo;
         state
             .dispatch(AppMessage::Project {
                 project,
@@ -1551,7 +1547,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            state.history_status().undo_label,
+            state.history_status().workspace.undo,
             before,
             "同名写入不应入历史"
         );
@@ -1568,9 +1564,12 @@ mod tests {
         };
         state.dispatch(rename("a")).unwrap();
         state.undo().unwrap();
-        assert!(state.history_status().can_redo);
+        assert!(state.history_status().workspace.redo.is_some());
         state.dispatch(rename("b")).unwrap();
-        assert!(!state.history_status().can_redo, "新编辑应清空重做栈");
+        assert!(
+            state.history_status().workspace.redo.is_none(),
+            "新编辑应清空重做栈"
+        );
         state.redo().unwrap();
         assert_eq!(state.read_project(project).unwrap().name(), "b");
     }
@@ -1663,7 +1662,10 @@ mod tests {
         );
         state.import_projects(imported).unwrap();
         assert_eq!(state.project_rows().len(), 2);
-        assert!(state.history_status().can_undo, "导入应记入历史");
+        assert!(
+            state.history_status().workspace.undo.is_some(),
+            "导入应记入历史"
+        );
         state.mark_unsaved(ProjectId(2));
         state.undo().unwrap();
         assert_eq!(state.project_rows().len(), 0, "撤销导入应移除项目");

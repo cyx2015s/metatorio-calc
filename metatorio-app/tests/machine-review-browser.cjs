@@ -35,7 +35,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   }]);
   await page.addInitScript(() => {
     const probe = window.probe = {
-      path: 'C:/example/SE.metatorio', reads: [], writes: [], receipts: [], undos: 0, deferred: [],
+      path: 'C:/example/SE.metatorio', reads: [], writes: [], receipts: [], deferred: [],
     };
     const ipc = window.__TAURI_INTERNALS__, base = ipc.invoke;
     const pause = () => new Promise(resolve => probe.deferred.push(resolve));
@@ -54,10 +54,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
         return review;
       }
       if (cmd !== 'dispatch') return base(cmd, args);
-      if (args.message.scope === 'history') {
-        if (args.message.action === 'undo') probe.undos++;
-        return base(cmd, args);
-      }
+      if (args.message.scope === 'history') return base(cmd, args);
       if (args.message.scope !== 'disable-incompatible') throw Error('unexpected review command');
       probe.writes.push(structuredClone(args));
       await pause();
@@ -146,8 +143,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   await release();
   await dialog.getByText(/已提交 2 条/).waitFor();
   await page.keyboard.press('Control+z');
-  assert.equal(await page.evaluate(() => window.probe.undos), 0);
   await close();
+  assert.equal((await guard()).revision, renamed.revision + 1, 'modal shortcuts did not undo the submitted batch');
   assert.deepEqual(await writes(), [{ message: disable({ factory: 2 }, [2210, 1842]), expected: checked }]);
   assert.deepEqual(await receipts(), [{ changed: true, revision: renamed.revision + 1 }]);
   const repaired = await rows();
@@ -155,7 +152,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   assert.deepEqual(repaired[1], original[1], 'the compatible gear assembler is untouched');
   assert.deepEqual(repaired.map(m => m.mechanic), original.map(m => m.mechanic), 'disable preserves configurations');
   await button('撤销').click();
-  await page.waitForFunction(() => window.probe.undos === 1 && !window.probe.runtime.busy);
+  await page.waitForFunction(() => window.probe.runtime.activeHistory?.redo && !window.probe.runtime.busy);
   assert.deepEqual(await rows(), original, 'one undo restores the entire batch');
   assert.equal(await page.evaluate(() => window.probe.runtime.document.projects[0].factories[1].name), '精炼 2');
 

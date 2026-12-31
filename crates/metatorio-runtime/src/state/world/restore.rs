@@ -5,6 +5,8 @@ use super::*;
 use metatorio_ecs::Replay;
 use std::any::TypeId;
 
+mod project;
+
 fn carry<T: Clone + PartialEq + Send + Sync + 'static>(
     next: &mut World,
     live: &World,
@@ -51,20 +53,15 @@ impl DocumentWorld {
                 carry::<Dependencies>(w, &live.w, &self.w);
                 carry::<Defaults>(w, &live.w, &self.w);
             }
-            Self::restamp(w, before, after, authored, rev);
+            Self::restamp(w, before, after, authored, rev, |w, id| {
+                w.counterpart(&after.w, id)
+            });
             let Some(map) = map else { return };
             for (_, id) in map.iter() {
                 if live.w.contains(id) {
                     continue;
                 }
-                if w.get::<ProjectId>(id).is_some()
-                    || w.get::<FactoryId>(id).is_some()
-                    || w.get::<UniverseId>(id).is_some()
-                {
-                    invalidate(w, id, rev);
-                } else {
-                    w.insert(id, Changed(rev));
-                }
+                Self::revive(w, id, rev);
             }
         });
         Self {
@@ -75,17 +72,35 @@ impl DocumentWorld {
         }
     }
 
-    fn restamp(w: &mut World, before: &Self, after: &Self, authored: u64, rev: u64) {
+    fn revive(w: &mut World, id: Entity, rev: u64) {
+        if w.get::<ProjectId>(id).is_some()
+            || w.get::<FactoryId>(id).is_some()
+            || w.get::<UniverseId>(id).is_some()
+        {
+            invalidate(w, id, rev);
+        } else {
+            w.insert(id, Changed(rev));
+        }
+    }
+
+    fn restamp(
+        w: &mut World,
+        before: &Self,
+        after: &Self,
+        authored: u64,
+        rev: u64,
+        current: impl Fn(&World, Entity) -> Option<Entity>,
+    ) {
         for (e, stamp) in after.w.changed_pages::<Changed>(&before.w) {
             if stamp.0 == authored
-                && let Some(now) = w.counterpart(&after.w, e)
+                && let Some(now) = current(w, e)
             {
                 w.insert(now, Changed(rev));
             }
         }
         for (e, deps) in after.w.changed_pages::<Dependencies>(&before.w) {
             if (deps.inputs == authored || deps.solve == authored || deps.planning == authored)
-                && let Some(now) = w.counterpart(&after.w, e)
+                && let Some(now) = current(w, e)
             {
                 let active = invalidation(w, now);
                 if deps.inputs == authored {
@@ -100,7 +115,7 @@ impl DocumentWorld {
             }
         }
         for (e, keys) in after.w.changed_pages::<Defaults>(&before.w) {
-            if let Some(now) = w.counterpart(&after.w, e) {
+            if let Some(now) = current(w, e) {
                 for (&key, &stamp) in &keys.0 {
                     if stamp == authored {
                         set_default_revision(w, now, key, rev);

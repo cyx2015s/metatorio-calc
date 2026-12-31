@@ -276,7 +276,7 @@ impl RuntimeState {
             }
             edit.add_project(project);
         }
-        edit.record("导入项目");
+        edit.record("导入项目", None);
         Ok(())
     }
 }

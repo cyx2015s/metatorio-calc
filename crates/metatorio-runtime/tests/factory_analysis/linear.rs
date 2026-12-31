@@ -190,11 +190,17 @@ fn frontier_apply_reload_undo_redo_and_store_replacement() {
         restored.projects[0].factories[0].budgets,
         vec![bound(definition(), 5.)]
     );
-    rt.dispatch(AppMessage::History(HistoryAction::Undo))
-        .unwrap();
+    rt.dispatch(AppMessage::History {
+        project: None,
+        action: HistoryAction::Undo,
+    })
+    .unwrap();
     assert_saved_state(&rt, &before);
-    rt.dispatch(AppMessage::History(HistoryAction::Redo))
-        .unwrap();
+    rt.dispatch(AppMessage::History {
+        project: None,
+        action: HistoryAction::Redo,
+    })
+    .unwrap();
     assert_eq!(rt.state().read_snapshot().export_document(), restored);
     close(cost(&mut rt), f.points[0].cost);
     let old = snapshot(&rt);
@@ -252,11 +258,17 @@ fn frontier_rejects_edits_that_predate_its_snapshot_in_both_scopes() {
             rt.state().read_snapshot().export_document(),
             edited.export_document()
         );
-        rt.dispatch(AppMessage::History(HistoryAction::Undo))
-            .unwrap();
+        rt.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
+        .unwrap();
         assert_saved_state(&rt, &edited);
-        rt.dispatch(AppMessage::History(HistoryAction::Undo))
-            .unwrap();
+        rt.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
+        .unwrap();
         assert_saved_state(&rt, &before);
     }
 }
@@ -494,8 +506,11 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
     assert_untouched(&rt, &current);
     assert_eq!(rt.state().revision(), revision);
     rt.dispatch(commit(Some(vec![b.clone()]), vec![])).unwrap();
-    rt.dispatch(AppMessage::History(HistoryAction::Undo))
-        .unwrap();
+    rt.dispatch(AppMessage::History {
+        project: None,
+        action: HistoryAction::Undo,
+    })
+    .unwrap();
     assert_saved_state(&rt, &current);
     rt.import_document_value(incoming).unwrap();
     let frame = rt.state().read_snapshot();

@@ -351,24 +351,32 @@ impl Editor {
             .exact_height(46.)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let history = state.history.clone();
+                    let project = self.scope.map(|s| s.project);
+                    let history = match project {
+                        Some(id) => state
+                            .history
+                            .projects
+                            .iter()
+                            .find(|(p, _)| *p == id)
+                            .map(|(_, a)| a),
+                        None => Some(&state.history.workspace),
+                    };
                     let keys = !blocked
                         && !ctx.wants_keyboard_input()
                         && ui.memory(|m| m.top_modal_layer().is_none());
-                    for (enabled, action, label, help) in [
+                    for (action, label, help) in [
                         (
-                            history.can_undo,
                             HistoryAction::Undo,
                             "撤销",
-                            history.undo_label,
+                            history.and_then(|h| h.undo.as_deref()),
                         ),
                         (
-                            history.can_redo,
                             HistoryAction::Redo,
                             "重做",
-                            history.redo_label,
+                            history.and_then(|h| h.redo.as_deref()),
                         ),
                     ] {
+                        let enabled = help.is_some();
                         let shortcut = keys
                             && ui.input(|i| {
                                 i.modifiers.command
@@ -385,7 +393,7 @@ impl Editor {
                             || shortcut)
                             && enabled
                         {
-                            intent = Some(Intent::Send(AppMessage::History(action)));
+                            intent = Some(Intent::Send(AppMessage::History { project, action }));
                         }
                     }
                     if let Some(scope) = self.scope {

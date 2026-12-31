@@ -114,7 +114,10 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
         3.0
     );
     runtime
-        .dispatch(AppMessage::History(HistoryAction::Undo))
+        .dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
         .unwrap();
     assert_eq!(
         runtime
@@ -129,7 +132,10 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
         baseline
     );
     runtime
-        .dispatch(AppMessage::History(HistoryAction::Redo))
+        .dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Redo,
+        })
         .unwrap();
     assert_eq!(
         cost(runtime.auto_plan(project, factory).unwrap()),

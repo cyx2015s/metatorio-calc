@@ -15,17 +15,32 @@ pub(super) enum Delta {
     Row(row::Address),
 }
 
+/// An ordinary change, a project-local inverse, or one indivisible operation
+/// on several documents. Workspace membership never edits an open document.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Effect {
+    Workspace,
+    Edit(ProjectId),
+    Replay(ProjectId, HistoryAction),
+    Joint,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Entry {
+    pub label: &'static str,
+    pub focus: Option<HistoryFocus>,
+    pub delta: Delta,
+    pub effect: Effect,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Frame<W = DocumentWorld> {
     world: W,
-    label: &'static str,
+    entry: Entry,
     /// The edit which produced this content, constant across replays.
     authored: u64,
     /// The last revision at which a reader could have observed this state.
     published: Option<u64>,
-    /// An override when derived invalidations also stamped unedited peers.
-    focus: Option<HistoryFocus>,
-    delta: Delta,
     /// Only projects absent after crossing this edge. Reopening consumes
     /// these IDs. This never restores file paths, versions or entity handles.
     clean_on_return: BTreeSet<ProjectId>,
@@ -54,30 +69,23 @@ pub(super) struct HistoryId {
     cursor: usize,
 }
 
+#[derive(Default)]
+struct Actions {
+    undo: Vec<usize>,
+    redo: Vec<usize>,
+}
+
 impl History {
     pub(super) fn snapshot_id(&self) -> HistoryId {
         let frames = self
             .frames
             .iter()
-            .map(|frame| {
-                let Frame {
-                    world,
-                    label,
-                    authored,
-                    published,
-                    focus,
-                    delta,
-                    clean_on_return,
-                } = frame;
-                Frame {
-                    world: world.snapshot_id(),
-                    label,
-                    authored: *authored,
-                    published: *published,
-                    focus: *focus,
-                    delta: *delta,
-                    clean_on_return: clean_on_return.clone(),
-                }
+            .map(|frame| Frame {
+                world: frame.world.snapshot_id(),
+                entry: frame.entry,
+                authored: frame.authored,
+                published: frame.published,
+                clean_on_return: frame.clean_on_return.clone(),
             })
             .collect();
         HistoryId {
@@ -94,11 +102,14 @@ impl History {
         Self {
             frames: vec![Frame {
                 world: world.clone(),
-                label: "",
                 authored: revision,
                 published: Some(revision),
-                focus: None,
-                delta: Delta::Full,
+                entry: Entry {
+                    label: "",
+                    focus: None,
+                    delta: Delta::Full,
+                    effect: Effect::Workspace,
+                },
                 clean_on_return: BTreeSet::new(),
             }],
             cursor: 0,
@@ -106,17 +117,63 @@ impl History {
         }
     }
 
-    pub(super) fn can_undo(&self) -> bool {
-        self.cursor > 0
+    /// Indices point to real adjacent World snapshots, including inverses.
+    /// A second undo never needs the original entity handles. Replaying an
+    /// undo restores its own preceding snapshot even after older frames expire.
+    fn actions(&self) -> HashMap<ProjectId, Actions> {
+        let mut projects = HashMap::<ProjectId, Actions>::new();
+        for (i, frame) in self.frames.iter().enumerate().take(self.cursor + 1).skip(1) {
+            match frame.entry.effect {
+                Effect::Workspace => {}
+                Effect::Joint => projects.clear(),
+                Effect::Edit(project) => {
+                    let actions = projects.entry(project).or_default();
+                    actions.undo.push(i);
+                    actions.redo.clear();
+                }
+                Effect::Replay(project, direction) => {
+                    let actions = projects.entry(project).or_default();
+                    let (pop, push) = match direction {
+                        HistoryAction::Undo => (&mut actions.undo, &mut actions.redo),
+                        HistoryAction::Redo => (&mut actions.redo, &mut actions.undo),
+                    };
+                    pop.pop();
+                    push.push(i);
+                }
+            }
+        }
+        projects
     }
-    pub(super) fn can_redo(&self) -> bool {
-        self.cursor + 1 < self.frames.len()
-    }
-    pub(super) fn undo_label(&self) -> Option<&str> {
-        self.can_undo().then(|| self.frames[self.cursor].label)
-    }
-    pub(super) fn redo_label(&self) -> Option<&str> {
-        self.frames.get(self.cursor + 1).map(|s| s.label)
+
+    pub(super) fn status(&self, live: &DocumentWorld) -> HistoryStatus {
+        let label = |i: &usize| self.frames[*i].entry.label.to_owned();
+        let mut available = self.actions();
+        let projects = live
+            .project_ids()
+            .filter_map(|id| available.remove(&id).map(|a| (id, a)))
+            .map(|(id, actions)| {
+                (
+                    id,
+                    HistoryActions {
+                        undo: actions.undo.last().map(label),
+                        redo: actions.redo.last().map(label),
+                    },
+                )
+            })
+            .collect();
+        let name = |frame: &Frame| match frame.entry.effect {
+            Effect::Replay(_, HistoryAction::Undo) => format!("撤销「{}」", frame.entry.label),
+            Effect::Replay(_, HistoryAction::Redo) => format!("重做「{}」", frame.entry.label),
+            _ => frame.entry.label.to_owned(),
+        };
+        HistoryStatus {
+            workspace: HistoryActions {
+                undo: (self.cursor > 0).then(|| name(&self.frames[self.cursor])),
+                redo: self.frames.get(self.cursor + 1).map(name),
+            },
+            projects,
+            focus: None,
+        }
     }
 
     /// Only a still-published checkpoint can authorize a delta. Undo
@@ -128,7 +185,7 @@ impl History {
         let (lo, hi) = (at.min(self.cursor), at.max(self.cursor));
         let mut edits = self.frames[lo + 1..=hi]
             .iter()
-            .map(|s| s.delta)
+            .map(|s| s.entry.delta)
             .filter(|d| *d != Delta::Session);
         let first = edits.next().unwrap_or(Delta::Session);
         // A reorder or insertion can change the meaning of a position.
@@ -154,10 +211,8 @@ impl History {
     pub(super) fn record(
         &mut self,
         world: &DocumentWorld,
-        delta: Delta,
-        focus: Option<HistoryFocus>,
-        label: &'static str,
         revision: u64,
+        entry: Entry,
         clean_closed: Option<ProjectId>,
     ) {
         self.frames.truncate(self.cursor + 1);
@@ -165,13 +220,23 @@ impl History {
             world: world.clone(),
             authored: revision,
             published: Some(revision),
-            delta,
+            entry,
             clean_on_return: clean_closed.into_iter().collect(),
-            focus,
-            label,
         });
+        // A full run of project undos needs room for its inverse edges.
+        // Ordinary edits retain the original bound; replay cannot grow forever.
         if self.frames.len() > CAPACITY {
-            self.frames.remove(0);
+            let oldest_edit = self
+                .frames
+                .iter()
+                .enumerate()
+                .skip(1)
+                .rev()
+                .filter(|(_, f)| !matches!(f.entry.effect, Effect::Replay(..)))
+                .nth(CAPACITY - 1)
+                .map_or(0, |(i, _)| i);
+            let drop = oldest_edit.max(self.frames.len().saturating_sub(2 * CAPACITY - 1));
+            self.frames.drain(..drop);
         }
         self.cursor = self.frames.len() - 1;
     }
@@ -204,39 +269,83 @@ impl History {
         }
     }
 
-    pub(super) fn step(&mut self, live: &DocumentWorld, redo: bool, revision: u64) -> Step<'_> {
-        let later = self.cursor + usize::from(redo);
-        let next = if redo { later } else { later - 1 };
-        let after = &self.frames[later];
-        let before = &self.frames[later - 1];
-        let revived = self.frames[next].world.restore(
-            live,
-            &self.frames[self.cursor].world,
-            &mut self.replay,
-            redo,
-            after.authored,
-            revision,
-        );
-        // A session-only annotation has no document destination. In contrast,
-        // closing a project keeps its ID even when it is no longer present.
-        let focus = after.focus.or_else(|| {
-            if after.delta == Delta::Session {
-                None
+    fn entry_at(&self, i: usize) -> Entry {
+        let frame = &self.frames[i];
+        let mut entry = frame.entry;
+        if entry.focus.is_none() && entry.delta != Delta::Session {
+            entry.focus = frame.world.focus(&self.frames[i - 1].world, frame.authored);
+        }
+        entry
+    }
+
+    pub(super) fn step(
+        &mut self,
+        live: &DocumentWorld,
+        project: Option<ProjectId>,
+        action: HistoryAction,
+        revision: u64,
+    ) -> Result<Option<Step<'_>>, RuntimeError> {
+        let redo = action == HistoryAction::Redo;
+        let (world, entry, edge) = if let Some(p) = project {
+            live.owner(p, None)?;
+            let Some(i) = self
+                .actions()
+                .get(&p)
+                .and_then(|a| if redo { a.redo.last() } else { a.undo.last() })
+                .copied()
+            else {
+                return Ok(None);
+            };
+            let after = &self.frames[i];
+            let before = &self.frames[i - 1];
+            let mut entry = self.entry_at(i);
+            entry.effect = Effect::Replay(p, action);
+            // Only this project's state matches the source checkpoint.
+            // A replay is itself a reversible change on the workspace timeline.
+            let world = if i == self.cursor {
+                before.world.restore(
+                    live,
+                    &after.world,
+                    &mut self.replay,
+                    false,
+                    after.authored,
+                    revision,
+                )
             } else {
-                after.world.focus(&before.world, after.authored)
+                before
+                    .world
+                    .restore_project(live, &after.world, p, after.authored, revision)?
+            };
+            self.record(&world, revision, entry, None);
+            (world, entry, self.cursor)
+        } else {
+            let later = self.cursor + usize::from(redo);
+            if later == 0 || later >= self.frames.len() {
+                return Ok(None);
             }
-        });
-        let row = match after.delta {
+            let next = if redo { later } else { later - 1 };
+            let entry = self.entry_at(later);
+            let world = self.frames[next].world.restore(
+                live,
+                &self.frames[self.cursor].world,
+                &mut self.replay,
+                redo,
+                self.frames[later].authored,
+                revision,
+            );
+            self.cursor = next;
+            self.frames[next].published = Some(revision);
+            (world, entry, later)
+        };
+        let row = match entry.delta {
             Delta::Row(key) => Some(key),
             Delta::Session | Delta::Full => None,
         };
-        self.cursor = next;
-        self.frames[next].published = Some(revision);
-        Step {
-            world: revived,
-            focus,
+        Ok(Some(Step {
+            world,
+            focus: entry.focus,
             row,
-            clean_on_return: &mut self.frames[later].clean_on_return,
-        }
+            clean_on_return: &mut self.frames[edge].clean_on_return,
+        }))
     }
 }

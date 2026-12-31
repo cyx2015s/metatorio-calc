@@ -125,14 +125,20 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
                 assert!(rt.dispatch(edit(scope, bad)).is_err());
                 assert_eq!(rt.state().checkpoint(), switched);
             }
-            rt.dispatch(AppMessage::History(HistoryAction::Undo))
-                .unwrap();
+            rt.dispatch(AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            })
+            .unwrap();
             assert_eq!(rt.state().read_snapshot().export_document(), before);
-            assert!(!rt.state().history_status().can_undo);
-            rt.dispatch(AppMessage::History(HistoryAction::Redo))
-                .unwrap();
+            assert!(rt.state().history_status().workspace.undo.is_none());
+            rt.dispatch(AppMessage::History {
+                project: None,
+                action: HistoryAction::Redo,
+            })
+            .unwrap();
             assert_eq!(rt.state().read_snapshot().export_document(), expected);
-            assert!(!rt.state().history_status().can_redo);
+            assert!(rt.state().history_status().workspace.redo.is_none());
             // A genuine fluid machine must restore both editing capabilities.
             for action in [
                 select("steam-generator"),
@@ -166,7 +172,10 @@ fn offline_state_cannot_infer_that_a_new_machine_name_removes_the_inlet() {
         document(&expected, &row)
     );
     state
-        .dispatch(AppMessage::History(HistoryAction::Undo))
+        .dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
         .unwrap();
     assert_eq!(state.read_snapshot().export_document(), before);
 }

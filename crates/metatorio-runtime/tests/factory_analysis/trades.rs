@@ -313,7 +313,10 @@ fn a_legacy_heat_quote_and_a_current_meter_share_one_purchase() {
     assert_eq!(saved.metric, old);
     close(saved.max.unwrap(), 2.5);
     close(cost(&mut rt), 0.);
-    rt.dispatch(AppMessage::History(HistoryAction::Undo))
-        .unwrap();
+    rt.dispatch(AppMessage::History {
+        project: None,
+        action: HistoryAction::Undo,
+    })
+    .unwrap();
     assert_saved_state(&rt, &point);
 }

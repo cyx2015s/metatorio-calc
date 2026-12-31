@@ -104,8 +104,8 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5379)}, async (browser, url
     window.live = (await import('/src/lib/runtime/store.svelte.ts')).runtime;
   });
   // Both history shortcuts have real work to do if the modal leaks a key.
-  await peerEdit(page, productivity(0.1), productivity(0.2), {scope:'history', action:'undo'});
-  assert.ok(await page.evaluate(() => window.live.history.can_undo && window.live.history.can_redo));
+  await peerEdit(page, productivity(0.1), productivity(0.2), {scope:'history', action:{project:1, action:'undo'}});
+  assert.ok(await page.evaluate(() => window.live.activeHistory?.undo && window.live.activeHistory.redo));
   const row = id => page.evaluate(id => window.live.selectedScope.mechanics.find(r => r.id === id).mechanic, id);
   const cursor = () => page.evaluate(() => window.live.captureEdit(1));
   const writes = () => page.evaluate(() => window.__layoutCalls.filter(c => c.command === 'dispatch').length);

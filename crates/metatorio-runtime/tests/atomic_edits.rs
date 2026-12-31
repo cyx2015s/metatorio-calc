@@ -161,17 +161,23 @@ fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
         );
         assert!(after.is_current(r.state()));
         assert_published(r.state(), &after);
-        r.dispatch(AppMessage::History(HistoryAction::Undo))
-            .unwrap();
+        r.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
+        .unwrap();
         assert_published(r.state(), &before);
         assert!(!after.is_current(r.state()));
-        assert!(!r.state().history_status().can_undo);
+        assert!(r.state().history_status().workspace.undo.is_none());
         assert_eq!(
             r.dispatch_checked(&guard, msg).unwrap_err().code,
             "stale-edit"
         );
-        r.dispatch(AppMessage::History(HistoryAction::Redo))
-            .unwrap();
+        r.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Redo,
+        })
+        .unwrap();
         assert_published(r.state(), &after);
     }
 }

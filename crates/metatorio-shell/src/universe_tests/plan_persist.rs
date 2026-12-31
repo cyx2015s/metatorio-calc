@@ -126,7 +126,7 @@ async fn conflicting_plan(target: AnalysisScope) -> (Arc<TestHost>, DispatchResu
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     assert!(receipt.changed);
     assert_eq!(receipt.revision, previous + 1);
-    assert!(receipt.history.can_undo);
+    assert!(receipt.history.workspace.undo.is_some());
     {
         let runtime = concrete.state.runtime.lock().unwrap();
         let state = runtime.state();

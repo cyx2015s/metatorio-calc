@@ -371,7 +371,7 @@ async function checkProcessEdits(browser, url) {
         owner.mechanics.push({id:102, enabled:true, location:add.location, mechanic});
         created.mechanics.push(102);
       }
-      return {revision:++game.revision,changed:true,commands:[],created,history:{}};
+      return {revision:++game.revision,changed:true,commands:[],created,history:window.__layoutEdits.history};
     };
   });
   await page.goto(url);
@@ -800,7 +800,7 @@ async function checkMechanicEdits(browser, url) {
           machine:{id:'assembling-machine-2',quality:recipe.quality}, modules:{modules:[],beacons:[]}, fuel:null}});
         game.revision++;
         await new Promise(resolve => game.releaseAdd = resolve);
-        return {revision:game.revision, changed:true, history:{}, commands:[], created:{mechanics:[901]}};
+        return {revision:game.revision, changed:true, history:window.__layoutEdits.history, commands:[], created:{mechanics:[901]}};
       }
       const edit = args?.message?.action?.action?.mechanic;
       if (command !== 'dispatch' || !edit) return invoke(command, args);

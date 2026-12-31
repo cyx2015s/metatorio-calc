@@ -61,8 +61,11 @@ fn async_selection_matches_the_synchronous_transaction_across_sibling_edits() {
         let unchanged = task(&r, target).resolve().unwrap().publish(&mut r).unwrap();
         assert!(!unchanged.changed);
         assert_eq!(r.state().revision(), applied.revision);
-        r.dispatch(AppMessage::History(HistoryAction::Undo))
-            .unwrap();
+        r.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
+        .unwrap();
         assert_eq!(
             r.state().read_snapshot().export_document(),
             original.export_document()
@@ -74,7 +77,7 @@ fn async_selection_matches_the_synchronous_transaction_across_sibling_edits() {
         );
         assert_eq!(sync.commands, applied.commands);
         assert_eq!(sync.history.focus, applied.history.focus);
-        assert_eq!(sync.history.undo_label, applied.history.undo_label);
+        assert_eq!(sync.history.workspace.undo, applied.history.workspace.undo);
     }
 }
 
@@ -87,8 +90,11 @@ fn rejects_accessibility_and_destination_aba_including_equal_ownership_changes()
             true,
         )))
         .unwrap();
-        r.dispatch(AppMessage::History(HistoryAction::Undo))
-            .unwrap();
+        r.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
+        .unwrap();
         reject(&mut r, work.resolve().unwrap());
 
         let prepared = task(&r, target).resolve().unwrap();
@@ -101,8 +107,11 @@ fn rejects_accessibility_and_destination_aba_including_equal_ownership_changes()
                 module: IdWithQuality::from("boost"),
             };
             r.dispatch(project(SettingAction::Planning(add))).unwrap();
-            r.dispatch(AppMessage::History(HistoryAction::Undo))
-                .unwrap();
+            r.dispatch(AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            })
+            .unwrap();
         }
         reject(&mut r, prepared);
     }

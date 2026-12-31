@@ -204,7 +204,9 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
             .unwrap()
             .state()
             .history_status()
-            .can_undo
+            .workspace
+            .undo
+            .is_some()
     );
 }
 #[tokio::test]

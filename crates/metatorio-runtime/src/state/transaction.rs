@@ -1,7 +1,7 @@
 //! A command owns an isolated CoW branch of the live World. Only recording a
 //! successful edit can publish that branch, the reserved file IDs and notices.
 use super::*;
-use history::Delta;
+use history::{Delta, Effect};
 
 pub(super) struct Edit<'a> {
     pub(super) state: &'a mut RuntimeState,
@@ -36,24 +36,40 @@ impl RuntimeState {
 }
 
 impl<'a> Edit<'a> {
-    pub(super) fn record(self, label: &'static str) -> &'a mut RuntimeState {
+    pub(super) fn record(
+        self,
+        label: &'static str,
+        project: Option<ProjectId>,
+    ) -> &'a mut RuntimeState {
         // Only value edits within a single row can emit a delta. Structural
         // and settings edits already require a complete boundary projection.
         let delta = self.row.map_or(Delta::Full, Delta::Row);
-        self.publish(label, delta)
+        self.publish(
+            label,
+            delta,
+            project.map_or(Effect::Workspace, Effect::Edit),
+        )
     }
 
-    pub(super) fn publish(self, label: &'static str, delta: Delta) -> &'a mut RuntimeState {
+    pub(super) fn publish(
+        self,
+        label: &'static str,
+        delta: Delta,
+        effect: Effect,
+    ) -> &'a mut RuntimeState {
         let state = self.state;
         let clean_closed = self
             .closed
             .filter(|id| !state.session.dirty_projects.remove(id));
         state.history.record(
             &self.world,
-            delta,
-            self.focus,
-            label,
             self.rev,
+            history::Entry {
+                label,
+                delta,
+                effect,
+                focus: self.focus,
+            },
             clean_closed,
         );
         state.world = self.world;

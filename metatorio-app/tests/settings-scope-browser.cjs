@@ -485,7 +485,7 @@ async function checkResearchCounts(page, button, write, settings, project, overr
   await button('项目默认').click();
   assert.equal(await number.inputValue(), '1');
   await button('当前工厂').click();
-  await write(() => page.evaluate(() => window.probe.runtime.undo()), { scope: 'history', action: 'undo' });
+  await write(() => page.evaluate(() => window.probe.runtime.undo()), { scope: 'history', action: { project: 1, action: 'undo' } });
   assert.deepEqual(await overrides(true), { time_scale: 'minutes' });
   assert.deepEqual((await project()).settings.infinite_levels, [mining, { ...finite, level: 8 }]);
   assert.equal(await number.inputValue(), '1');
@@ -595,12 +595,12 @@ async function checkInspectionSettings(browser, url, errors) {
     const document = window.__layoutDocument, project = document.projects[0];
     project.universes = [{ id: 9, name: '星港', targets: [], target_expressions: [], mechanics: [], external_inputs: [] }];
     const probe = window.probe = { writes: [], revision: 0 };
-    const history = { can_undo: false, can_redo: false };
+    let history = window.__layoutEdits.history;
     const ipc = window.__TAURI_INTERNALS__, base = ipc.invoke;
     window.__catalogSource = () => ({ session: probe.session ?? 'inspections', installation: 1 });
     ipc.invoke = async (cmd, args) => {
       if (cmd === 'sync_document') return {
-        ...await base(cmd, args), revision: probe.revision, history: { ...history },
+        ...await base(cmd, args), revision: probe.revision, history,
         inspection_catalog: probe.controls, context_generations: [[1, 1]],
       };
       if (cmd === 'solve_scope' && 'universe' in args.target) return { session:'inspections', scope:'universe', result:{
@@ -618,8 +618,9 @@ async function checkInspectionSettings(browser, url, errors) {
       for (const [scope, settings] of Object.entries(next.inspections)) {
         ({ project, factory: project.factories[0], universe: project.universes[0] })[scope].inspection_settings = settings;
       }
-      Object.assign(history, next.history);
-      return { history: { ...history }, changed: true, revision: ++probe.revision, created: {}, commands: [] };
+      const label = '设置分析参数';
+      history = window.__layoutEdits.projectHistory(project.id, label, args.message.action.action === 'undo' ? label : null);
+      return { history, changed: true, revision: ++probe.revision, created: {}, commands: [] };
     };
   });
   const button = await openProjectPanel(page, url);
@@ -722,17 +723,16 @@ async function checkInspectionSettings(browser, url, errors) {
   assert.equal(await editor.inputValue(), '{"key":1}');
   await editor.fill(text);
   const saved = { ...off, [config]: '{"key":18446744073709551615}' };
-  const history = { can_undo: true, can_redo: false, focus: { project: 1 } };
-  await send(null, config, set(text), { inspections: { project: saved }, history }, submit);
+  await send(null, config, set(text), { inspections: { project: saved } }, submit);
   assert.equal(await layout.locator('code').innerText(), saved[config]);
   await page.setViewportSize({ width: 1024, height: 690 });
   assert.ok(await panel.evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1));
   await page.setViewportSize({ width: 1420, height: 880 });
-  await write({ inspections: { project: { ...off, [config]: '{"key":1}' } }, history: { ...history, can_redo: true } },
-    () => page.evaluate(() => window.probe.runtime.undo()), { scope: 'history', action: 'undo' });
+  await write({ inspections: { project: { ...off, [config]: '{"key":1}' } } },
+    () => page.evaluate(() => window.probe.runtime.undo()), { scope: 'history', action: { project: 1, action: 'undo' } });
   assert.equal(await layout.locator('code').innerText(), '{"key":1}');
-  await write({ inspections: { project: saved }, history },
-    () => page.evaluate(() => window.probe.runtime.redo()), { scope: 'history', action: 'redo' });
+  await write({ inspections: { project: saved } },
+    () => page.evaluate(() => window.probe.runtime.redo()), { scope: 'history', action: { project: 1, action: 'redo' } });
   assert.equal(await layout.locator('code').innerText(), saved[config]);
 
   await button('当前工厂').click();

@@ -473,11 +473,11 @@ export type AppMessage_Deserialize = { scope: "application"; action: Application
 	target: AnalysisScope,
 	mechanics: MechanicId[],
 } } |
-/**
- *  撤销/重做：与普通编辑走同一条 dispatch 管线，GUI 与 MCP 共享同一入口
- *  与同一份历史（见 RuntimeState 的 undo/redo）。
- */
-{ scope: "history"; action: HistoryAction };
+/**  指定项目时只撤销该项目的一步。显式传 null 才沿工作区时间线移动。 */
+{ scope: "history"; action: {
+	project: ProjectId | null,
+	action: HistoryAction,
+} };
 
 /**  与框架无关的「用户意图」。渲染层应当发出这些消息，而不是直接改项目文档。 */
 export type AppMessage_Serialize = { scope: "application"; action: ApplicationAction_Serialize } | { scope: "project"; action: {
@@ -509,11 +509,11 @@ export type AppMessage_Serialize = { scope: "application"; action: ApplicationAc
 	target: AnalysisScope,
 	mechanics: MechanicId[],
 } } |
-/**
- *  撤销/重做：与普通编辑走同一条 dispatch 管线，GUI 与 MCP 共享同一入口
- *  与同一份历史（见 RuntimeState 的 undo/redo）。
- */
-{ scope: "history"; action: HistoryAction };
+/**  指定项目时只撤销该项目的一步。显式传 null 才沿工作区时间线移动。 */
+{ scope: "history"; action: {
+	project: ProjectId | null,
+	action: HistoryAction,
+} };
 
 /**  文件、游戏数据上下文、更新与进程级操作。 */
 export type ApplicationAction = ApplicationAction_Serialize | ApplicationAction_Deserialize;
@@ -2458,6 +2458,21 @@ export type HeatTemperature = number | null;
 /**  撤销/重做动作（scope = "history"）。 */
 export type HistoryAction = "undo" | "redo";
 
+/**  A missing label means this direction is unavailable. */
+export type HistoryActions = HistoryActions_Serialize | HistoryActions_Deserialize;
+
+/**  A missing label means this direction is unavailable. */
+export type HistoryActions_Deserialize = {
+	undo?: string | null,
+	redo?: string | null,
+};
+
+/**  A missing label means this direction is unavailable. */
+export type HistoryActions_Serialize = {
+	undo: string | null,
+	redo: string | null,
+};
+
 /**  撤销/重做后前端应聚焦的对象。 */
 export type HistoryFocus = HistoryFocus_Serialize | HistoryFocus_Deserialize;
 
@@ -2473,27 +2488,30 @@ export type HistoryFocus_Serialize = {
 	target?: AnalysisScope,
 };
 
-/**  撤销/重做可用性（随每次 DispatchResult 回传）。 */
+/**
+ *  The chronological timeline includes membership changes. A project's
+ *  actions only move that document, independently of the current tab order.
+ */
 export type HistoryStatus = HistoryStatus_Serialize | HistoryStatus_Deserialize;
 
-/**  撤销/重做可用性（随每次 DispatchResult 回传）。 */
+/**
+ *  The chronological timeline includes membership changes. A project's
+ *  actions only move that document, independently of the current tab order.
+ */
 export type HistoryStatus_Deserialize = {
-	can_undo?: boolean,
-	can_redo?: boolean,
-	/**  下一步撤销/重做的动作标签（供菜单/工具提示显示）。 */
-	undo_label?: string | null,
-	redo_label?: string | null,
+	workspace: HistoryActions_Deserialize,
+	projects: ([ProjectId, HistoryActions_Deserialize])[],
 	/**  本次若是撤销/重做，受影响的对象（供前端聚焦）；其余为 None。 */
 	focus?: HistoryFocus_Deserialize | null,
 };
 
-/**  撤销/重做可用性（随每次 DispatchResult 回传）。 */
+/**
+ *  The chronological timeline includes membership changes. A project's
+ *  actions only move that document, independently of the current tab order.
+ */
 export type HistoryStatus_Serialize = {
-	can_undo: boolean,
-	can_redo: boolean,
-	/**  下一步撤销/重做的动作标签（供菜单/工具提示显示）。 */
-	undo_label: string | null,
-	redo_label: string | null,
+	workspace: HistoryActions_Serialize,
+	projects: ([ProjectId, HistoryActions_Serialize])[],
 	/**  本次若是撤销/重做，受影响的对象（供前端聚焦）；其余为 None。 */
 	focus?: HistoryFocus_Serialize,
 };

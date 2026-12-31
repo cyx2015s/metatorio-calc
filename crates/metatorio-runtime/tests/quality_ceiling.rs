@@ -419,7 +419,10 @@ fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_pla
             let b = r.universe_snapshot_inputs(P, U).unwrap();
             let guard = r.edit_guard(P).unwrap();
             let undo = r
-                .dispatch(AppMessage::History(HistoryAction::Undo))
+                .dispatch(AppMessage::History {
+                    project: None,
+                    action: HistoryAction::Undo,
+                })
                 .unwrap();
             assert_peers(&r, &undo, Some("rare"), true);
             assert_eq!(
@@ -427,7 +430,10 @@ fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_pla
                 original.export_document()
             );
             let redo = r
-                .dispatch(AppMessage::History(HistoryAction::Redo))
+                .dispatch(AppMessage::History {
+                    project: None,
+                    action: HistoryAction::Redo,
+                })
                 .unwrap();
             assert_peers(&r, &redo, None, true);
             assert!(!a.current(&r));
@@ -443,11 +449,14 @@ fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_pla
                 r.check_edit(&guard, &inherit).unwrap_err().code,
                 "stale-edit"
             );
-            r.dispatch(AppMessage::History(HistoryAction::Undo))
-                .unwrap();
+            r.dispatch(AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            })
+            .unwrap();
             let branch = r.dispatch(remove).unwrap();
             assert_peers(&r, &branch, None, true);
-            assert!(!branch.history.can_redo);
+            assert!(branch.history.workspace.redo.is_none());
         }
     }
 }
@@ -473,8 +482,14 @@ fn remaining_requirement_keeps_shared_solutions_and_pending_plans_live() {
                 target: UniverseId(5).into(),
             },
         },
-        AppMessage::History(HistoryAction::Undo),
-        AppMessage::History(HistoryAction::Redo),
+        AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        },
+        AppMessage::History {
+            project: None,
+            action: HistoryAction::Redo,
+        },
     ] {
         let result = r.dispatch(action).unwrap();
         assert_peers(&r, &result, Some("rare"), false);
@@ -500,7 +515,10 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
             r.install_context("game".into(), game()).unwrap();
             let guard = r.edit_guard(P).unwrap();
             let undo = r
-                .dispatch(AppMessage::History(HistoryAction::Undo))
+                .dispatch(AppMessage::History {
+                    project: None,
+                    action: HistoryAction::Undo,
+                })
                 .unwrap();
             let update = r.sync_document(Some(base)).update;
             let expected = if universe {
@@ -535,7 +553,10 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
             );
             assert_eq!(r.check_edit(&guard, &localize).is_ok(), local);
             let redo = r
-                .dispatch(AppMessage::History(HistoryAction::Redo))
+                .dispatch(AppMessage::History {
+                    project: None,
+                    action: HistoryAction::Redo,
+                })
                 .unwrap();
             assert_peers(&r, &redo, None, !local);
             for receipt in [&undo, &redo] {
@@ -785,8 +806,11 @@ fn comparing_quality_orders_uses_the_entire_chain() {
     r.dispatch(toggle(false)).unwrap();
     assert_eq!(limit(&r).as_deref(), Some("rare"));
     assert_eq!(stored_limit(&r), None);
-    r.dispatch(AppMessage::History(HistoryAction::Undo))
-        .unwrap();
+    r.dispatch(AppMessage::History {
+        project: None,
+        action: HistoryAction::Undo,
+    })
+    .unwrap();
     assert_eq!(limit(&r).as_deref(), Some("epic"));
     r.dispatch(toggle(false)).unwrap();
     assert_eq!(limit(&r).as_deref(), Some("rare"));
@@ -826,8 +850,11 @@ fn offline_rows_history_and_bulk_changes_invalidate_project_quality() {
         let before = r.state().read_snapshot();
         r.dispatch(toggle(mode == "undo")).unwrap();
         assert_eq!(stored_limit(&r), Some("rare"), "{mode}");
-        r.dispatch(AppMessage::History(HistoryAction::Undo))
-            .unwrap();
+        r.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
+        .unwrap();
         assert_eq!(
             r.state().read_snapshot().export_document(),
             before.export_document()
@@ -873,8 +900,11 @@ fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
         .unwrap();
     ore_grade(&r, "normal");
     let after = r.sync_task(Some(0));
-    r.dispatch(AppMessage::History(HistoryAction::Undo))
-        .unwrap();
+    r.dispatch(AppMessage::History {
+        project: None,
+        action: HistoryAction::Undo,
+    })
+    .unwrap();
     ore_grade(&r, "rare");
     let restored = r.sync_document(Some(deletion.revision));
 

@@ -232,8 +232,11 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
                 .is_empty()
         );
         for _ in 0..4 {
-            rt.dispatch(AppMessage::History(HistoryAction::Undo))
-                .unwrap();
+            rt.dispatch(AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            })
+            .unwrap();
         }
         assert_eq!(
             rt.state().read_snapshot().export_document(),

@@ -106,7 +106,10 @@ async fn conflict(target: AnalysisScope) {
         assert!(state.dirty_projects().contains(&P));
         assert!(!state.read_scope(P, target).unwrap().is_empty());
         runtime
-            .dispatch(AppMessage::History(HistoryAction::Undo))
+            .dispatch(AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            })
             .unwrap()
             .revision
     };
@@ -117,7 +120,7 @@ async fn conflict(target: AnalysisScope) {
     assert_eq!(std::fs::read(path).unwrap().as_slice(), outside);
     let runtime = runtime.lock().unwrap();
     assert_eq!(runtime.state().revision(), undone);
-    assert!(runtime.state().history_status().can_redo);
+    assert!(runtime.state().history_status().workspace.redo.is_some());
     assert!(runtime.state().read_scope(P, target).unwrap().is_empty());
 }
 

@@ -158,8 +158,11 @@ fn explicit_burn_grade_and_automatic_interval_have_distinct_feasible_supplies() 
         panic!()
     };
     close(cost, 10.);
-    rt.dispatch(AppMessage::History(HistoryAction::Undo))
-        .unwrap();
+    rt.dispatch(AppMessage::History {
+        project: None,
+        action: HistoryAction::Undo,
+    })
+    .unwrap();
     assert!(matches!(
         rt.solve_factory(P, F).unwrap().status,
         SolveStatus::NotSolved { .. }

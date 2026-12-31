@@ -633,9 +633,15 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
         serde_json::to_value(&delta.update).unwrap(),
         editor_delta(0, Some(500.01))
     );
-    let undo = crate::app::dispatch(&mcp.host, AppMessage::History(HistoryAction::Undo))
-        .await
-        .unwrap();
+    let undo = crate::app::dispatch(
+        &mcp.host,
+        AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(
         undo.history.focus.unwrap().target,
         Some(metatorio_runtime::FactoryId(2).into())
@@ -645,7 +651,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
         .unwrap()
         .snapshot;
     assert_eq!(restored.revision, undo.revision);
-    assert!(restored.history.can_redo);
+    assert!(restored.history.workspace.redo.is_some());
     assert_eq!(
         serde_json::to_value(&restored.update).unwrap(),
         editor_delta(delta.revision, None)
@@ -654,9 +660,15 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     let replay = payload(mcp.dispatch(args(500.01)).await.unwrap());
     assert_eq!(replay["idempotent_replay"], true);
     assert_eq!(export_for_comparison(state), doc);
-    crate::app::dispatch(&mcp.host, AppMessage::History(HistoryAction::Redo))
-        .await
-        .unwrap();
+    crate::app::dispatch(
+        &mcp.host,
+        AppMessage::History {
+            project: None,
+            action: HistoryAction::Redo,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(read(), edited);
 }
 
@@ -749,13 +761,25 @@ async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
     let budget = &applied.projects[0].factories[0].budgets[0];
     assert_eq!(serde_json::to_value(&budget.metric).unwrap(), metric);
     assert!((budget.max.unwrap() - 144.).abs() < 1e-6);
-    crate::app::dispatch(&mcp.host, AppMessage::History(HistoryAction::Undo))
-        .await
-        .unwrap();
+    crate::app::dispatch(
+        &mcp.host,
+        AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(read(), doc);
-    crate::app::dispatch(&mcp.host, AppMessage::History(HistoryAction::Redo))
-        .await
-        .unwrap();
+    crate::app::dispatch(
+        &mcp.host,
+        AppMessage::History {
+            project: None,
+            action: HistoryAction::Redo,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(read(), applied);
 }
 

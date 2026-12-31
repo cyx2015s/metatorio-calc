@@ -154,7 +154,7 @@ fn invalid_values_do_not_replace_a_file_or_install_part_of_an_import() {
         assert!(runtime.import_projects(batch).is_err(), "{field}");
         assert!(before.is_current(runtime.state()));
         assert_eq!(runtime.state().read_snapshot().export_document(), sample());
-        assert!(!runtime.state().history_status().can_undo);
+        assert!(runtime.state().history_status().workspace.undo.is_none());
     }
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
@@ -192,7 +192,7 @@ fn private_balance_rows_cannot_enter_through_offline_supply_budgets() {
             .to_string();
         assert!(err.contains("内部平衡行"), "{err}");
         assert!(before.is_current(runtime.state()));
-        assert!(!runtime.state().history_status().can_undo);
+        assert!(runtime.state().history_status().workspace.undo.is_none());
     }
 }
 
@@ -252,7 +252,7 @@ fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
     ] {
         assert!(rt.dispatch(change(target, metric)).is_err());
         assert!(before.is_current(rt.state()));
-        assert!(!rt.state().history_status().can_undo);
+        assert!(rt.state().history_status().workspace.undo.is_none());
     }
     let custom = Some(Location::planet("not-yet-installed"));
     let metered = quote(custom.clone(), DualVar::Item("mod-stock".into()));
@@ -263,8 +263,11 @@ fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
         assert!(Runtime::from_document(after).is_ok());
     }
     for _ in 0..2 {
-        rt.dispatch(AppMessage::History(HistoryAction::Undo))
-            .unwrap();
+        rt.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
+        .unwrap();
     }
     assert_eq!(rt.state().read_snapshot().export_document(), saved);
 }

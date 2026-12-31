@@ -319,7 +319,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     | ScopeAction::Mechanic { .. },
                                 ..
                             }
-                            | AppMessage::History(_)
+                            | AppMessage::History { .. }
                     )
                 {
                     return Err("unsupported browser fixture edit".into());

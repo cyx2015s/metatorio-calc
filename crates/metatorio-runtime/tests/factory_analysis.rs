@@ -309,11 +309,17 @@ fn frontier_caps_are_persistent_undoable_and_bound_to_the_input_snapshot() {
     let restored: AppDocument =
         serde_json::from_str(&serde_json::to_string(&applied).unwrap()).unwrap();
     assert_eq!(restored, applied);
-    rt.dispatch(AppMessage::History(HistoryAction::Undo))
-        .unwrap();
+    rt.dispatch(AppMessage::History {
+        project: None,
+        action: HistoryAction::Undo,
+    })
+    .unwrap();
     assert_saved_state(&rt, &before);
-    rt.dispatch(AppMessage::History(HistoryAction::Redo))
-        .unwrap();
+    rt.dispatch(AppMessage::History {
+        project: None,
+        action: HistoryAction::Redo,
+    })
+    .unwrap();
     assert_saved_state(&rt, &frame);
     close(cost(&mut rt), f.points[0].y);
 }
@@ -338,8 +344,11 @@ fn auto_candidates_are_not_written_until_confirmation() {
     run.apply(&mut rt, 0).unwrap();
     assert_eq!(ordinary(&rt.state().read_snapshot()).len(), 1);
     close(cost(&mut rt), f.points[0].cost);
-    rt.dispatch(AppMessage::History(HistoryAction::Undo))
-        .unwrap();
+    rt.dispatch(AppMessage::History {
+        project: None,
+        action: HistoryAction::Undo,
+    })
+    .unwrap();
     assert_saved_state(&rt, &before);
 }
 
@@ -386,8 +395,11 @@ fn located_resource_prices_and_caps_do_not_leak_across_locations() {
             .factories,
         original.export_project(PROJECT).unwrap().factories
     );
-    rt.dispatch(AppMessage::History(HistoryAction::Undo))
-        .unwrap();
+    rt.dispatch(AppMessage::History {
+        project: None,
+        action: HistoryAction::Undo,
+    })
+    .unwrap();
     assert_saved_state(&rt, &original);
 }
 

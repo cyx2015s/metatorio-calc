@@ -95,7 +95,7 @@ fn setting_checkpoints_share_tables_but_a_real_edit_detaches_only_the_changed_sc
         assert_eq!(tables(&snapshot.export_document()), original);
         assert_eq!(enabled(&snapshot), enabled(&base));
     }
-    assert!(!s.history_status().can_undo);
+    assert!(s.history_status().workspace.undo.is_none());
     for _ in 0..127 {
         assert!(s.redo().unwrap().changed);
     }
@@ -714,7 +714,12 @@ fn inheriting_a_project_setting_updates_inputs_without_stealing_focus() {
     })
     .unwrap();
     for action in [HistoryAction::Undo, HistoryAction::Redo] {
-        let r = s.dispatch(AppMessage::History(action)).unwrap();
+        let r = s
+            .dispatch(AppMessage::History {
+                project: None,
+                action,
+            })
+            .unwrap();
         let focus = r.history.focus.unwrap();
         assert_eq!((focus.project, focus.target), (P, None));
         for scope in [HERE, THERE] {
@@ -779,8 +784,14 @@ fn mixed_history_branches_keep_the_world_and_read_model_identical() {
         let row = rows.row((random >> 20) as usize % rows.len());
         let fields = vec![SettingKey::of::<QualityLimit>()];
         let msg = match random % 14 {
-            0..=1 => AppMessage::History(HistoryAction::Undo),
-            2 => AppMessage::History(HistoryAction::Redo),
+            0..=1 => AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            },
+            2 => AppMessage::History {
+                project: None,
+                action: HistoryAction::Redo,
+            },
             3 if rows.len() > 1 => list(MechanicListAction::Remove { mechanic: row.id }),
             4 if rows.len() < 32 => list(MechanicListAction::Clone { mechanic: row.id }),
             5 => list(MechanicListAction::Reorder {

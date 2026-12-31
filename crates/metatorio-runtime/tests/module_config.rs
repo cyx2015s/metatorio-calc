@@ -272,15 +272,21 @@ fn both_scopes_match_individual_edits_with_one_history_step() {
         let repeat = rt.dispatch(msg).unwrap();
         assert!(!repeat.changed && repeat.commands.is_empty());
         assert_eq!(repeat.revision, first.revision);
-        rt.dispatch(AppMessage::History(HistoryAction::Undo))
-            .unwrap();
+        rt.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
+        .unwrap();
         assert_saved_state(&rt, &before);
-        assert!(!rt.state().history_status().can_undo);
+        assert!(rt.state().history_status().workspace.undo.is_none());
         let mut invalid = config();
         invalid.beacons[1].share = f64::INFINITY;
         reject(&mut rt, replace(row, invalid));
-        rt.dispatch(AppMessage::History(HistoryAction::Redo))
-            .unwrap();
+        rt.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Redo,
+        })
+        .unwrap();
         assert_saved_state(&rt, &after);
     }
 }

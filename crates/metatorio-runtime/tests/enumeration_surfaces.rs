@@ -651,7 +651,10 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
     let (mechanics, _) = snapshot.plan(|_| {}).unwrap();
     assert!(mechanics.iter().any(offshore));
     runtime
-        .dispatch(AppMessage::History(HistoryAction::Undo))
+        .dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
         .unwrap();
     assert_eq!(runtime.state().read_snapshot().export_document(), before);
     assert!(!snapshot.current(&runtime));
@@ -1108,8 +1111,11 @@ fn relaxed_tiles_reach_dependent_machines_without_unlocking_explicit_milestones(
             .unwrap()
             .is_accessible(&machine)
     );
-    rt.dispatch(AppMessage::History(HistoryAction::Undo))
-        .unwrap();
+    rt.dispatch(AppMessage::History {
+        project: None,
+        action: HistoryAction::Undo,
+    })
+    .unwrap();
     assert!(
         !rt.project_accessibility(project)
             .unwrap()
@@ -1442,7 +1448,10 @@ fn explicitly_selected_second_grade_is_available_to_a_hard_machine_budget() {
     assert!(solved.report.planning_notices.is_empty());
     check(&runtime, "rare");
     runtime
-        .dispatch(AppMessage::History(HistoryAction::Undo))
+        .dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
         .unwrap();
     check(&runtime, "normal");
 }

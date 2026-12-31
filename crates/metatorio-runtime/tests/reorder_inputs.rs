@@ -182,10 +182,22 @@ fn unchanged_effective_values_only_move_in_the_document() {
         for action in [
             factory,
             universe,
-            AppMessage::History(HistoryAction::Undo),
-            AppMessage::History(HistoryAction::Undo),
-            AppMessage::History(HistoryAction::Redo),
-            AppMessage::History(HistoryAction::Redo),
+            AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            },
+            AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            },
+            AppMessage::History {
+                project: None,
+                action: HistoryAction::Redo,
+            },
+            AppMessage::History {
+                project: None,
+                action: HistoryAction::Redo,
+            },
         ] {
             r.mark_saved(P);
             let result = r.dispatch(action).unwrap();
@@ -228,8 +240,14 @@ fn undo_and_redo_project_inputs_recompute_even_when_scope_documents_match() {
         let mut r = runtime(Case::Sum(10.0));
         for message in [
             message,
-            AppMessage::History(HistoryAction::Undo),
-            AppMessage::History(HistoryAction::Redo),
+            AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            },
+            AppMessage::History {
+                project: None,
+                action: HistoryAction::Redo,
+            },
         ] {
             let result = r.dispatch(message).unwrap();
             assert!(result.changed);
@@ -262,10 +280,38 @@ fn changed_inputs_invalidate_only_the_affected_scope_even_after_an_unseen_undo()
         for (action, scope, versions) in [
             (factory, 0, [1, 0]),
             (universe, 1, [1, 2]),
-            (AppMessage::History(HistoryAction::Undo), 1, [1, 3]),
-            (AppMessage::History(HistoryAction::Undo), 0, [4, 3]),
-            (AppMessage::History(HistoryAction::Redo), 0, [5, 3]),
-            (AppMessage::History(HistoryAction::Redo), 1, [5, 6]),
+            (
+                AppMessage::History {
+                    project: None,
+                    action: HistoryAction::Undo,
+                },
+                1,
+                [1, 3],
+            ),
+            (
+                AppMessage::History {
+                    project: None,
+                    action: HistoryAction::Undo,
+                },
+                0,
+                [4, 3],
+            ),
+            (
+                AppMessage::History {
+                    project: None,
+                    action: HistoryAction::Redo,
+                },
+                0,
+                [5, 3],
+            ),
+            (
+                AppMessage::History {
+                    project: None,
+                    action: HistoryAction::Redo,
+                },
+                1,
+                [5, 6],
+            ),
         ] {
             let result = r.dispatch(action).unwrap();
             assert!(result.changed);

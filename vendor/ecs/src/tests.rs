@@ -509,6 +509,40 @@ fn duplicate_a_group_preserves_external_links_and_closes_cycles_locally() {
 }
 
 #[test]
+fn restoring_survivors_replaces_membership_except_for_live_local_components() {
+    for mut live in [World::default(), World::packed()] {
+        let parent = live.spawn();
+        let child = live.spawn();
+        live.insert_linked(parent, Link(child));
+        live.insert(child, String::from("child"));
+        live.insert(parent, 3u32);
+        let checkpoint = live.clone();
+        live.despawn(child);
+        let peer = live.spawn();
+        live.insert(parent, String::from("later"));
+        live.insert(peer, String::from("peer"));
+        live.remove::<u32>(parent);
+        live.insert(parent, 4u64);
+        let restored = live
+            .restore_group_from(
+                &checkpoint,
+                &[child],
+                &[(parent, parent)],
+                &[],
+                &[TypeId::of::<u32>(), TypeId::of::<u64>()],
+            )
+            .unwrap();
+        let back = restored.resolve(child);
+        assert_eq!(live.get::<Link>(parent), Some(&Link(back)));
+        assert_eq!(live.get::<String>(back).map(String::as_str), Some("child"));
+        assert_eq!(live.get::<String>(peer).map(String::as_str), Some("peer"));
+        assert_eq!(live.get::<String>(parent), None);
+        assert_eq!(live.get::<u32>(parent), None);
+        assert_eq!(live.get::<u64>(parent), Some(&4));
+    }
+}
+
+#[test]
 fn group_transfer_rebinds_foreign_columns_cycles_and_later_copies() {
     for (mut src, mut dst) in [
         (World::default(), World::packed()),

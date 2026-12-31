@@ -89,11 +89,17 @@ impl Runtime {
     }
 
     pub fn undo(&mut self) -> Result<DispatchResult, RuntimeError> {
-        self.dispatch(AppMessage::History(HistoryAction::Undo))
+        self.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
     }
 
     pub fn redo(&mut self) -> Result<DispatchResult, RuntimeError> {
-        self.dispatch(AppMessage::History(HistoryAction::Redo))
+        self.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Redo,
+        })
     }
 
     /// Edit session-only components against the view on which the user acted.

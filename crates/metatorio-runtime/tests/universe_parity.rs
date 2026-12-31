@@ -96,7 +96,7 @@ fn equivalent_replacement_plan_preserves_original_ids_without_history_noise() {
         before.export_document()
     );
     assert_eq!(runtime.state().revision(), 0);
-    assert!(!runtime.state().history_status().can_undo);
+    assert!(runtime.state().history_status().workspace.undo.is_none());
 }
 #[test]
 fn edit_side_effects_parity() {
@@ -178,8 +178,8 @@ fn auto_plan_commit_parity() {
         rev,
         r.state().revision(),
         r.state().dirty_projects(),
-        before.can_undo,
-        r.state().history_status().can_undo,
+        before.workspace.undo.is_some(),
+        r.state().history_status().workspace.undo.is_some(),
         u.strict_source(),
         original_disabled,
         result.report.plan.as_ref().unwrap().candidates,
@@ -188,7 +188,7 @@ fn auto_plan_commit_parity() {
     assert!(!u.is_empty());
     assert!(r.state().revision() > rev);
     assert!(r.state().dirty_projects().contains(&ProjectId(1)));
-    assert!(r.state().history_status().can_undo);
+    assert!(r.state().history_status().workspace.undo.is_some());
     assert!(u.strict_source());
     assert!(original_disabled);
     let rev = r.state().revision();
@@ -200,7 +200,12 @@ fn auto_plan_commit_parity() {
         after.export_document()
     );
     let undone = r
-        .dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
+        .dispatch(
+            serde_json::from_value(
+                json!({"scope":"history","action":{"project":null,"action":"undo"}}),
+            )
+            .unwrap(),
+        )
         .unwrap();
     assert_eq!(
         undone.history.focus.unwrap().target,
@@ -339,7 +344,12 @@ fn universe_cleanup_is_one_undoable_commit_with_the_solved_machine() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows.row_id(0), Some(metatorio_runtime::MechanicId(20)));
     runtime
-        .dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
+        .dispatch(
+            serde_json::from_value(
+                json!({"scope":"history","action":{"project":null,"action":"undo"}}),
+            )
+            .unwrap(),
+        )
         .unwrap();
     assert_eq!(
         runtime.state().read_snapshot().export_document(),
@@ -361,7 +371,7 @@ fn cancelled_universe_planning_never_mutates_document() {
         result,
         Err(metatorio_runtime::RuntimeError::SolveCancelled)
     ));
-    assert!(!runtime.state().history_status().can_undo);
+    assert!(runtime.state().history_status().workspace.undo.is_none());
 }
 
 #[test]
@@ -395,7 +405,12 @@ fn headless_cleanup_executes_the_universe_command() {
     ));
     assert_eq!(universe_rows(&runtime).len(), 1);
     runtime
-        .dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
+        .dispatch(
+            serde_json::from_value(
+                json!({"scope":"history","action":{"project":null,"action":"undo"}}),
+            )
+            .unwrap(),
+        )
         .unwrap();
     assert_eq!(
         runtime.state().read_snapshot().export_document(),

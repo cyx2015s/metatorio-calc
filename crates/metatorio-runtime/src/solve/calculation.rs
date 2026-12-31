@@ -570,8 +570,11 @@ mod tests {
         );
         assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
         compare(&mut rt, 84.);
-        rt.dispatch(AppMessage::History(HistoryAction::Undo))
-            .unwrap();
+        rt.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
+        .unwrap();
         edit(
             &mut rt,
             crate::ScopeAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
@@ -654,8 +657,11 @@ mod tests {
         assert_eq!(base.rhs(&values).as_ref(), &[3., 1., 4.]);
         assert!(matches!(compare_cold(&mut rt),
             SolveStatus::NotSolved { no_provider, .. } if no_provider.contains(&DualVar::Heat)));
-        rt.dispatch(AppMessage::History(HistoryAction::Undo))
-            .unwrap();
+        rt.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
+        .unwrap();
         compare(&mut rt, 29.);
     }
 

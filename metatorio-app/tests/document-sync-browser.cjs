@@ -114,7 +114,8 @@ function installServer({fixture, games}) {
   window.__catalogSource = () => ({session, active:project.context_id ?? 'test', installation:versions.find(([id]) => id === project.id)?.[1] ?? null});
   let inputs = fixture?.solve_generations, untouchedFactoryStamp;
   let revision = fixture?.revision ?? 0;
-  let history = fixture?.history ?? { can_undo: false, can_redo: false };
+  const {projectHistory} = window.__layoutEdits;
+  let history = fixture?.history ?? window.__layoutEdits.history;
   let patch, forced, hold, changed, response, rejectSolve = false;
   const previous = [], future = [];
   const stats = [];
@@ -123,7 +124,8 @@ function installServer({fixture, games}) {
     rows[index] = entry;
     patch = { kind:'row', base:revision, project:project.id, scope:{factory:factory.id}, index, entry };
     revision++;
-    history = { can_undo:!!previous.length, can_redo:!!future.length, undo_label:'edit-' + revision };
+    const label = 'edit-' + revision;
+    history = projectHistory(project.id, previous.length ? label : null, future.length ? label : null);
   }
   function edit(index, enabled) {
     previous.push([index, rows[index]]);
@@ -184,7 +186,7 @@ function installServer({fixture, games}) {
       factory.targets.push({id:1000 + revision, flow, amount:1});
       patch = {kind:'table', base, project:project.id, scope:{factory:factory.id},
         table:{targets:factory.targets}};
-      history = {can_undo:true, can_redo:false, undo_label:'add ' + flow};
+      history = projectHistory(project.id, 'add ' + flow);
       revision++;
     },
     addSupply(flow) {
@@ -201,7 +203,7 @@ function installServer({fixture, games}) {
     note() {
       patch = {kind:'revision-only', base:revision};
       revision++;
-      history = {can_undo:true, can_redo:false, undo_label:'session-note'};
+      history = projectHistory(project.id, 'session-note');
     },
     change(index, diff) {
       const entry = rows[index];
@@ -225,7 +227,7 @@ function installServer({fixture, games}) {
     },
     get session() { return session; },
     get revision() { return revision; },
-    get history() { return history; },
+    get actions() { return history.projects.find(([id]) => id === project.id)?.[1]; },
     get response() { return response; },
   };
   const expand = window.__expandRow;
@@ -406,7 +408,9 @@ function installServer({fixture, games}) {
           throw Error('history needs the displayed workspace cursor');
         if (cursor.session !== session || cursor.revision !== revision)
           throw {code:'stale-edit', message:'history has changed'};
-        const undo = message.action === 'undo';
+        if (message.action.project !== project.id || !['undo','redo'].includes(action))
+          throw Error('row history must target the selected project');
+        const undo = action === 'undo';
         const [index, entry] = (undo ? previous : future).pop();
         (undo ? future : previous).push([index, rows[index]]);
         apply(index, entry);
@@ -478,9 +482,9 @@ async function regressions(browser, url) {
     const identity = [rows()[1] === before[1], rows()[0] !== before[0], before[0].enabled,
       unaffected === document.querySelector('[data-mechanic-row="2"]'), first.classList.contains('off')];
     await r.undo();
-    const undo = [rows()[0].enabled, r.history.can_redo];
+    const undo = [rows()[0].enabled, r.activeHistory?.redo != null];
     await r.redo();
-    const redo = [!rows()[0].enabled, r.history.can_undo];
+    const redo = [!rows()[0].enabled, r.activeHistory?.undo != null];
     const pending = s.delay('dispatch');
     const commands = r.mechanicCommands({project:1, target:{factory:2}});
     const older = commands.setMechanicEnabled(2, false);
@@ -488,11 +492,11 @@ async function regressions(browser, url) {
     // rejection instead of waiting for a signal that can no longer arrive.
     await Promise.race([pending.started, older.then(() => {throw Error('expected a delayed edit');})]);
     await commands.setMechanicEnabled(3, false);
-    const latest = r.history.undo_label;
+    const latest = r.activeHistory?.undo;
     pending.release();
     await older;
-    const ack = [r.revision === s.revision, latest === r.history.undo_label,
-      latest === s.history.undo_label, !r.busy, !rows()[1].enabled, !rows()[2].enabled];
+    const ack = [r.revision === s.revision, latest === r.activeHistory?.undo,
+      latest === s.actions?.undo, !r.busy, !rows()[1].enabled, !rows()[2].enabled];
     const slow = s.delay('sync_document');
     s.edit(3, false);
     const updating = r.refresh();
@@ -509,7 +513,7 @@ async function regressions(browser, url) {
     s.note();
     await r.refresh();
     const note = [r.document === doc, r.revision === s.revision,
-      r.history.undo_label === 'session-note', r.captureEdit(1).revision === cursor + 1,
+      r.activeHistory?.undo === 'session-note', r.captureEdit(1).revision === cursor + 1,
       solve != null && r.analysisVersion(owner) === solve,
       s.stats[mark]?.kind === 'revision-only', s.stats[mark]?.base === cursor,
       !s.stats.slice(mark).some(request => request.kind === 'full')];
@@ -596,11 +600,11 @@ async function regressions(browser, url) {
   });
   const rejected = await page.evaluate(async () => {
     const r = window.__syncProbe.runtime, s = window.__server;
-    const before = r.document, revision = r.captureEdit(1).revision, undo = r.history.undo_label;
+    const before = r.document, revision = r.captureEdit(1).revision, undo = r.activeHistory?.undo;
     s.edit(0, !s.rows[0].enabled);
     s.force('bad-generation');
     const failed = await r.refresh().then(() => false, () => true);
-    const safe = before === r.document && r.captureEdit(1).revision === revision && undo === r.history.undo_label;
+    const safe = before === r.document && r.captureEdit(1).revision === revision && undo === r.activeHistory?.undo;
     s.force(null);
     await r.refresh();
     return [failed, safe, r.captureEdit(1).revision === revision + 1, before !== r.document];
@@ -629,7 +633,7 @@ async function regressions(browser, url) {
     const failed = await pending.then(() => false, () => true);
     return {calls, failed, kept:r.selectedFactory === merged && merged.mechanics === before.mechanics,
       added:merged.targets.slice(before.targets.length).map(x => x.flow),
-      revision:r.captureEdit(1).revision - base, history:r.history.undo_label};
+      revision:r.captureEdit(1).revision - base, history:r.activeHistory?.undo};
   });
   assert.deepEqual(recovered, {
     calls:[['table',0],['table',0]], failed:true, kept:true,
@@ -645,7 +649,7 @@ async function lateSubscription(browser, url) {
   const {page, close} = await open(browser, url, 4, {lateListener:true, inspection_catalog:[control]});
   assert.deepEqual(await page.evaluate(() => {
     const {runtime:r} = window.__syncProbe;
-    return [r.captureEdit(1).revision, r.selectedFactory.mechanics[0].enabled, r.history.can_undo];
+    return [r.captureEdit(1).revision, r.selectedFactory.mechanics[0].enabled, r.activeHistory?.undo != null];
   }), [1, false, true]);
   assert.deepEqual(await page.evaluate(() => window.__syncProbe.runtime.inspectionCatalog), [control]);
   await catalogPublication(page);
@@ -827,7 +831,7 @@ async function naturalSources(browser, url) {
     const enabled = s.rows[0].enabled;
     s.edit(0, !enabled);
     await window.__TAURI_INTERNALS__.invoke('dispatch', {
-      expected:{revision:s.revision, session:s.session}, message:{scope:'history', action:'undo'},
+      expected:{revision:s.revision, session:s.session}, message:{scope:'history', action:{project:1, action:'undo'}},
     });
     await r.refresh();
     stale.fail();
@@ -959,7 +963,7 @@ async function gameRaces(browser, url) {
       const revision = s.revision;
       const code = await r[action]().then(() => 'accepted', e => e.code);
       return code === 'stale-edit' && !r.busy && revision === s.revision &&
-        r.captureEdit(1).revision === revision && r.history.undo_label === s.history.undo_label;
+        r.captureEdit(1).revision === revision && r.activeHistory?.undo === s.actions?.undo;
     };
     s.edit(0, !s.rows[0].enabled);
     await r.refresh();
@@ -967,13 +971,13 @@ async function gameRaces(browser, url) {
     s.edit(1, !s.rows[1].enabled);
     const refused = await stale('undo');
     if (!refused) throw Error('a stale undo was accepted or failed to refresh');
-    const shown = r.history.undo_label, revision = s.revision;
+    const shown = r.activeHistory?.undo, revision = s.revision;
     const sync = s.delay('sync_document');
     const undo = r.undo();
     await sync.started;
     // The receipt may precede the visible document. Keep its cursor and
     // label paired until the matching publication arrives.
-    const paired = r.history.undo_label === shown && r.captureEdit(1).revision === revision;
+    const paired = r.activeHistory?.undo === shown && r.captureEdit(1).revision === revision;
     sync.release();
     await undo;
     // Following the affected factory may enqueue a background recompute.
@@ -981,7 +985,7 @@ async function gameRaces(browser, url) {
     for (let frame = 0; r.busy && frame < 120; ++frame) {
       await new Promise(requestAnimationFrame);
     }
-    if (r.busy || !r.history.can_redo) throw Error('redo unavailable after a completed undo');
+    if (r.busy || !r.activeHistory?.redo) throw Error('redo unavailable after a completed undo');
     const session = r.captureEdit(1).session;
     s.restart(false, false);
     const replaced = await stale('redo') && session !== r.captureEdit(1).session;
@@ -996,7 +1000,7 @@ async function gameRaces(browser, url) {
     await r.selectUniverse(9);
     ack.release();
     await redo;
-    return {refused, paired, replaced, latest:r.history.undo_label === s.history.undo_label,
+    return {refused, paired, replaced, latest:r.activeHistory?.undo === s.actions?.undo,
       focus:r.selectedUniverseId};
   });
   assert.deepEqual(history, {refused:true, paired:true, replaced:true, latest:true, focus:9});
@@ -1477,7 +1481,7 @@ async function measure({tasks, full, count}) {
     const next = r.selectedFactory.mechanics;
     if (!height || !first.isConnected || old[stable] !== next[stable] || old[index] !== entry ||
         unchanged !== (r.document === doc) || r.revision !== s.revision ||
-        r.history.can_undo !== s.history.can_undo || r.history.can_redo !== s.history.can_redo ||
+        r.activeHistory?.undo !== s.actions?.undo || r.activeHistory?.redo !== s.actions?.redo ||
         JSON.stringify(next[index]) !== JSON.stringify(s.rows[index])) {
       throw Error('inconsistent snapshot or remounted card at ' + i);
     }

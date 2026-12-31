@@ -226,10 +226,13 @@ impl Session {
     }
 
     pub fn send(&mut self, message: AppMessage) {
-        let base = message
-            .project()
-            .and_then(|id| self.view.guard(id))
-            .cloned();
+        let base = match &message {
+            AppMessage::History { .. } => None, // The receipt names a specific workspace cursor.
+            _ => message
+                .project()
+                .and_then(|id| self.view.guard(id))
+                .cloned(),
+        };
         self.submit(message, base, Submission::Command);
     }
 
@@ -537,7 +540,10 @@ mod tests {
             .block_on(app::dispatch_at(
                 &session.host(),
                 Some(session.view.version),
-                AppMessage::History(metatorio_runtime::HistoryAction::Undo),
+                AppMessage::History {
+                    project: None,
+                    action: metatorio_runtime::HistoryAction::Undo,
+                },
             ))
             .unwrap();
         assert_eq!(first.revision, second.revision);

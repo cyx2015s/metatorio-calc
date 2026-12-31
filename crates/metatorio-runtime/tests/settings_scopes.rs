@@ -563,8 +563,14 @@ fn inherited_planning_changes_expire_plans_but_only_changed_lps_are_scheduled() 
     ] {
         for change in [
             message,
-            AppMessage::History(HistoryAction::Undo),
-            AppMessage::History(HistoryAction::Redo),
+            AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            },
+            AppMessage::History {
+                project: None,
+                action: HistoryAction::Redo,
+            },
         ] {
             let previous = r.state().read_snapshot();
             let plans = [A, B, U].map(|s| r.analysis_snapshot(P, s).unwrap());
@@ -977,8 +983,11 @@ fn display_units_are_independent_of_an_in_flight_plan() {
     assert!(u.current(&r));
     r.dispatch(edit(U, tech(2))).unwrap();
     assert!(!u.current(&r));
-    r.dispatch(AppMessage::History(HistoryAction::Undo))
-        .unwrap();
+    r.dispatch(AppMessage::History {
+        project: None,
+        action: HistoryAction::Undo,
+    })
+    .unwrap();
     assert!(!u.current(&r));
     assert!(a.current(&r));
 }

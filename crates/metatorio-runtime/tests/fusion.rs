@@ -160,14 +160,20 @@ fn hidden_neighbour_estimates_validate_persist_undo_and_invalidate_snapshots() {
     let wire = serde_json::to_string(&rt.state().read_snapshot().export_document()).unwrap();
     let restored: metatorio_runtime::document::AppDocument = serde_json::from_str(&wire).unwrap();
     assert_eq!(restored.projects[0].settings.reactor_neighbours["n"], 1);
-    send(&mut rt, json!({"scope":"history","action":"undo"}));
+    send(
+        &mut rt,
+        json!({"scope":"history","action":{"project":null,"action":"undo"}}),
+    );
     assert!(
         rt.state()
             .setting::<ReactorNeighbours>(p, None)
             .unwrap()
             .is_empty()
     );
-    send(&mut rt, json!({"scope":"history","action":"redo"}));
+    send(
+        &mut rt,
+        json!({"scope":"history","action":{"project":null,"action":"redo"}}),
+    );
     assert_eq!(
         rt.state().setting::<ReactorNeighbours>(p, None).unwrap()["r"],
         5

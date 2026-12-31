@@ -2928,7 +2928,7 @@ pub(crate) fn commit_dispatch(
         None => None,
         Some(DispatchGuard::Project(guard)) => Some(guard),
         Some(DispatchGuard::History(base)) => {
-            if !matches!(message, AppMessage::History(_)) {
+            if !matches!(message, AppMessage::History { .. }) {
                 return Err(metatorio_runtime::Diagnostic::new(
                     "stale-edit",
                     "工作区历史版本仅用于撤销或重做",
@@ -2946,7 +2946,7 @@ pub async fn dispatch_desktop(
     expected: Option<DispatchGuard>,
     message: AppMessage,
 ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
-    if matches!(message, AppMessage::History(_))
+    if matches!(message, AppMessage::History { .. })
         != matches!(expected, Some(DispatchGuard::History(_)))
     {
         return Err(metatorio_runtime::Diagnostic::new(
@@ -3327,10 +3327,19 @@ mod tests {
             }))
         };
         for (expected, message) in [
-            (None, AppMessage::History(Undo)),
+            (
+                None,
+                AppMessage::History {
+                    project: None,
+                    action: Undo,
+                },
+            ),
             (
                 Some(DispatchGuard::Project(guard)),
-                AppMessage::History(Undo),
+                AppMessage::History {
+                    project: None,
+                    action: Undo,
+                },
             ),
             (at(&before), add("bad")),
         ] {
@@ -3349,23 +3358,35 @@ mod tests {
         both.session.push_str("-reconnected");
         for wrong in [at(&before), at(&both)] {
             assert_eq!(
-                desktop(wrong, AppMessage::History(Undo))
-                    .await
-                    .unwrap_err()
-                    .code,
+                desktop(
+                    wrong,
+                    AppMessage::History {
+                        project: None,
+                        action: Undo
+                    }
+                )
+                .await
+                .unwrap_err()
+                .code,
                 "stale-edit"
             );
         }
         both.session = original;
         let step = |sync: &metatorio_runtime::DocumentSync, action| {
-            desktop(at(sync), AppMessage::History(action))
+            desktop(
+                at(sync),
+                AppMessage::History {
+                    project: None,
+                    action,
+                },
+            )
         };
         assert!(step(&both, Undo).await.unwrap().changed);
         let one = sync_document(&host, None).await.unwrap().snapshot;
-        assert!(one.history.can_redo);
+        assert!(one.history.workspace.redo.is_some());
         assert!(step(&one, Undo).await.unwrap().changed);
         let empty = sync_document(&host, None).await.unwrap().snapshot;
-        assert!(empty.history.can_redo);
+        assert!(empty.history.workspace.redo.is_some());
         assert_eq!(
             host.state()
                 .runtime
@@ -5740,7 +5761,7 @@ mod tests {
             assert_eq!(outcome.diagnostics[0].code, "stale-edit");
             let runtime = state.runtime.lock().unwrap();
             assert_eq!(runtime.state().revision(), old.revision);
-            assert!(!runtime.state().history_status().can_undo);
+            assert!(runtime.state().history_status().workspace.undo.is_none());
             drop(runtime);
             let events = concrete.events.lock().unwrap();
             let (_, error) = events

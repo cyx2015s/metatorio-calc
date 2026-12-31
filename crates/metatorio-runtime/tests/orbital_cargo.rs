@@ -321,7 +321,7 @@ fn joint_planning_writes_both_directions_with_actual_delivery_cost() {
         |e| matches!(e.content, ReadContent::Cargo(Transport::OrbitalDrop, c)
         if e.location == Some(&Location::planet("b")) && c.quality == "rare")
     ));
-    assert!(r.state().history_status().can_undo);
+    assert!(r.state().history_status().workspace.undo.is_some());
 }
 #[test]
 fn transport_commands_are_editable_clonable_and_undoable() {
@@ -357,8 +357,13 @@ fn transport_commands_are_editable_clonable_and_undoable() {
     assert_ne!(cloned.row_entity(0).unwrap(), cloned.row_entity(1).unwrap());
     assert_eq!(cloned.row_id(0), Some(id));
     for _ in 0..3 {
-        r.dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
-            .unwrap();
+        r.dispatch(
+            serde_json::from_value(
+                json!({"scope":"history","action":{"project":null,"action":"undo"}}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
     }
     assert_eq!(r.state().read_snapshot().export_document(), before);
     assert!(serde_json::from_value::<LocatedMechanic>(json!({"type":"transfer"})).is_err());
@@ -457,8 +462,13 @@ fn project_price_overrides_roundtrip_and_reach_joint_planning() {
     assert_eq!(r.state().read_snapshot().export_document(), document);
     // Undo planning, then the price edit; coefficients use the normal history path.
     for _ in 0..2 {
-        r.dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
-            .unwrap();
+        r.dispatch(
+            serde_json::from_value(
+                json!({"scope":"history","action":{"project":null,"action":"undo"}}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
     }
     assert_eq!(
         r.state()

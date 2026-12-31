@@ -77,7 +77,7 @@ withBrowser({
     // clock. A held report keeps the revision at which its request began.
     let revision = 1, generation = 1;
     const advance = () => generation = ++revision;
-    const committed = () => ({revision:advance(),changed:true,created:{},commands:[],history:{can_undo:true,can_redo:false}});
+    const committed = () => ({revision:advance(),changed:true,created:{},commands:[],history:window.__layoutEdits.history});
     window.silentLimit = max => { factory.budgets[0].max = max; advance(); };
     window.changeDisplay = () => { factory.inspection_settings = {'demo.groups@1':'false'}; revision++; };
     ipc.invoke = async (cmd,args={}) => {

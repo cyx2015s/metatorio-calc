@@ -111,14 +111,28 @@ impl RuntimeState {
         apply(&mut batch)?;
         // A batch can undo its own writes. Compare only the final values
         // of the touched keys before committing a new history branch.
-        let changed = batch
+        let mut changed = batch
             .touched
             .iter()
-            .any(|(&(_, id), compare)| compare(base.world(), batch.world, id));
-        if !changed {
+            .filter_map(|(&(_, id), compare)| compare(base.world(), batch.world, id).then_some(id));
+        let Some(first) = changed.next() else {
             return edit.state.finish(Outcome::none());
-        }
-        edit.publish(label, history::Delta::Session)
+        };
+        let owner = |mut e| loop {
+            if let Some(project) = batch.world.get::<ProjectId>(e) {
+                break Some(*project);
+            }
+            let Some(parent) = batch.world.get::<world::ChildOf>(e) else {
+                break None;
+            };
+            e = parent.0;
+        };
+        // Do not split a plugin's atomic transaction across project tabs.
+        let effect = match owner(first) {
+            Some(p) if changed.all(|id| owner(id) == Some(p)) => history::Effect::Edit(p),
+            _ => history::Effect::Joint,
+        };
+        edit.publish(label, history::Delta::Session, effect)
             .finish(Outcome::meta_without_project())
     }
 }

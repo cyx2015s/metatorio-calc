@@ -67,9 +67,14 @@ pub enum AppMessage {
         target: crate::analysis::AnalysisScope,
         mechanics: Vec<MechanicId>,
     },
-    /// 撤销/重做：与普通编辑走同一条 dispatch 管线，GUI 与 MCP 共享同一入口
-    /// 与同一份历史（见 RuntimeState 的 undo/redo）。
-    History(HistoryAction),
+    /// 指定项目时只撤销该项目的一步。显式传 null 才沿工作区时间线移动。
+    History {
+        #[serde(deserialize_with = "Option::deserialize")]
+        #[schemars(schema_with = "Option::<ProjectId>::json_schema")]
+        #[cfg_attr(feature = "specta", specta(type = Option<ProjectId>))]
+        project: Option<ProjectId>,
+        action: HistoryAction,
+    },
 }
 
 impl AppMessage {
@@ -93,7 +98,7 @@ impl AppMessage {
                 ..
             }
             | Self::Application(_)
-            | Self::History(_)
+            | Self::History { .. }
             | Self::DisableIncompatible { .. }
             | Self::Project { .. } => return false,
             Self::Edit { target, .. } => Some(*target),
@@ -106,7 +111,7 @@ impl AppMessage {
     /// reorder has an owner even though it need not load its game data.
     pub fn project(&self) -> Option<ProjectId> {
         match self {
-            Self::History(_) => None,
+            Self::History { project, .. } => *project,
             Self::Application(action) => match action {
                 ApplicationAction::SaveProject { project }
                 | ApplicationAction::SaveProjectAs { project, .. }

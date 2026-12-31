@@ -256,7 +256,10 @@ async fn edited_then_restored_data_cannot_publish_a_late_joint_report() {
             ))
             .unwrap();
         runtime
-            .dispatch(AppMessage::History(metatorio_runtime::HistoryAction::Undo))
+            .dispatch(AppMessage::History {
+                project: None,
+                action: metatorio_runtime::HistoryAction::Undo,
+            })
             .unwrap();
         assert_eq!(
             runtime.state().read_snapshot().export_document(),

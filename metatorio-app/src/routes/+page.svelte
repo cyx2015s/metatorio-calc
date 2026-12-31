@@ -394,10 +394,10 @@
       get blocked() { return runtime.busy || hasOpenModal(); },
       get save() { return project ? saveCurrentProjectAction : undefined; },
       get saveAs() { return project ? saveProjectAsAction : undefined; },
-      get undo() { return runtime.history.can_undo ? () => void runtime.undo().catch(() => {}) : undefined; },
-      get redo() { return runtime.history.can_redo ? () => void runtime.redo().catch(() => {}) : undefined; },
-      get undoLabel() { return runtime.history.undo_label; },
-      get redoLabel() { return runtime.history.redo_label; },
+      get undo() { return runtime.activeHistory?.undo != null ? () => void runtime.undo().catch(() => {}) : undefined; },
+      get redo() { return runtime.activeHistory?.redo != null ? () => void runtime.redo().catch(() => {}) : undefined; },
+      get undoLabel() { return runtime.activeHistory?.undo; },
+      get redoLabel() { return runtime.activeHistory?.redo; },
     },
   };
   onDestroy(() => { tabs.editor = null; });

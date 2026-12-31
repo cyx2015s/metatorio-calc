@@ -235,19 +235,21 @@ async function hiddenProjectRequests(browser, url, clean) {
       await runtime.undo();
     });
     const workspace = () => page.evaluate(() => {
-      const {document, selectedProject, selectedScope, history} = window.editor;
-      return [document.projects.length, selectedProject.name, selectedScope.name, history.can_redo];
+      const {document, selectedProject, selectedScope, activeHistory} = window.editor;
+      return [document.projects.length, selectedProject.name, selectedScope.name, activeHistory?.redo != null];
     });
     assert.deepEqual(await workspace(), [1,'原项目','起点',true]);
     await open.click();
-    const game = page.getByRole('navigation',{name:'已打开的文档'}).getByRole('button').nth(1);
+    const tabs = page.getByRole('navigation',{name:'已打开的文档'});
+    const game = tabs.getByTitle('粘贴的文档',{exact:true});
+    const original = tabs.getByTitle('原项目',{exact:true});
     const draft = page.getByLabel('或粘贴游戏文档');
     await draft.fill('另一份待处理的文档');
     await page.evaluate(file => window.__queueFiles([file]), clean);
     await button('忽略打开请求').waitFor();
     assert.deepEqual(await workspace(), [1,'原项目','起点',true]);
     await button('忽略打开请求').click();
-    await button('项目工作区').click();
+    await original.click();
     await button('重做').click();
     await page.waitForFunction(() => window.editor.selectedScope.name === '恢复后的名称');
     await game.click();
@@ -256,6 +258,27 @@ async function hiddenProjectRequests(browser, url, clean) {
     await button('在项目工作区打开').click();
     await page.waitForFunction(() => !window.editor.busy && window.editor.selectedProject.name === '正常');
     assert.equal((await workspace())[0],2);
+
+    // Opening a project changes membership, with no local edit to undo.
+    // Only the explicit workspace commands may remove and restore it.
+    assert.ok(await button('撤销').isDisabled());
+    const projectAction = async name => {
+      await page.locator('.project-trigger').click();
+      await page.getByRole('button', {name}).click();
+    };
+    await projectAction(/^撤销工作区操作/);
+    await page.waitForFunction(() => !window.editor.busy && window.editor.document.projects.length === 1);
+    assert.deepEqual(await workspace(), [1,'原项目','恢复后的名称',false]);
+    await projectAction(/^重做工作区操作/);
+    await page.waitForFunction(() => !window.editor.busy && window.editor.document.projects.length === 2);
+    await tabs.getByTitle('正常',{exact:true}).waitFor();
+
+    // The newest workspace operation still belongs to the other file.
+    // Undoing the original project's name must keep both projects open.
+    await original.click();
+    await button('撤销').click();
+    await page.waitForFunction(() => !window.editor.busy && window.editor.selectedScope.name === '起点');
+    assert.deepEqual(await workspace(), [2,'原项目','起点',true]);
     await game.click();
     assert.equal(await draft.inputValue(),'另一份待处理的文档');
   } finally {
@@ -296,7 +319,7 @@ async function fileStatus(browser, url) {
       }
       if (command === 'dispatch' && args.message.action?.['save-project']) {
         s.currentGuard = args.expected;
-        return {revision: s.revision, changed: false, commands: [], created: {}, history: {can_undo: true, can_redo: false}};
+        return {revision: s.revision, changed: false, commands: [], created: {}, history: window.__layoutEdits.history};
       }
       if (command === 'dispatch' && args.message.action?.['save-project-as']) {
         const {project, path} = args.message.action['save-project-as'];
@@ -307,7 +330,7 @@ async function fileStatus(browser, url) {
         const saved = s.revision;
         await new Promise(resolve => {s.finish = resolve;});
         s.paths = [...s.paths, [project, path]];
-        return {revision: saved, changed: false, commands: [], created: {}, history: {can_undo: true, can_redo: false}};
+        return {revision: saved, changed: false, commands: [], created: {}, history: window.__layoutEdits.history};
       }
       return invoke(command, args);
     };

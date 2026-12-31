@@ -230,7 +230,19 @@ pub fn cycle(rows: usize, round: usize) -> [(&'static str, AppMessage); 5] {
                 }),
             }),
         ),
-        ("undo", AppMessage::History(HistoryAction::Undo)),
-        ("redo", AppMessage::History(HistoryAction::Redo)),
+        (
+            "undo",
+            AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            },
+        ),
+        (
+            "redo",
+            AppMessage::History {
+                project: None,
+                action: HistoryAction::Redo,
+            },
+        ),
     ]
 }

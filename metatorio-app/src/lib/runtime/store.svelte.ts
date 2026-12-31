@@ -264,12 +264,14 @@ class RuntimeStore {
   }
   ready = $state(false);
   /** 撤销/重做可用性（随文档一同发布）。 */
-  history = $state<HistoryStatus>({
-    can_undo: false,
-    can_redo: false,
-    undo_label: null,
-    redo_label: null,
+  history = $state.raw<HistoryStatus>({
+    workspace: { undo: null, redo: null },
+    projects: [],
   });
+  private historyFor(project: ProjectId | null) {
+    return project == null ? this.history.workspace : this.history.projects.find(([id]) => id === project)?.[1];
+  }
+  readonly activeHistory = $derived(this.historyFor(this.selectedProjectId));
 
   /** 主题模式：system(跟随系统) / light / dark。不会写死，用户可选。 */
   theme = $state<ThemeMode>("system");
@@ -633,9 +635,10 @@ class RuntimeStore {
     const solve = message.scope === "edit" && "solve" in message.action.action ? message.action.action.solve : null;
     // A draft or picker owns its original guard. An immediate button still
     // needs the publication the user saw before crossing the IPC boundary.
-    const guard = expected ?? (message.scope === "application" || message.scope === "history"
-      || solve === "recompute"
-      ? null : this.captureEdit(message.action.project));
+    const guard = message.scope === "history"
+      ? {session: this.session, revision: this.publishedRevision}
+      : expected ?? (message.scope === "application" || solve === "recompute"
+        ? null : this.captureEdit(message.action.project));
     return this.commitDispatch(() => dispatch(message, guard), solve ? "solve" : "banner");
   }
 
@@ -679,24 +682,23 @@ class RuntimeStore {
     return result;
   }
 
-  /** 撤销一步；成功后按后端回传的 focus 聚焦到受影响的项目/工厂。 */
-  async undo(): Promise<void> {
-    await this.applyHistory("undo");
+  undo(project = this.selectedProjectId) {
+    return this.applyHistory("undo", project);
   }
 
-  /** 重做一步。 */
-  async redo(): Promise<void> {
-    await this.applyHistory("redo");
+  redo(project = this.selectedProjectId) {
+    return this.applyHistory("redo", project);
   }
 
-  private async applyHistory(action: "undo" | "redo"): Promise<void> {
-    if (this.busy) return;
-    if (action === "undo" && !this.history.can_undo) return;
-    if (action === "redo" && !this.history.can_redo) return;
+  private async applyHistory(action: "undo" | "redo", project: ProjectId | null) {
+    if (this.busy || this.historyFor(project)?.[action] == null) return;
+    const selected = this.selectedProjectId;
     const cursor = {session: this.session, revision: this.publishedRevision};
-    const result = await this.commitDispatch(() => dispatch({scope: "history", action}, cursor), "banner");
-    // A session-only step does not request a document selection change.
-    if (result.history.focus && cursor.session === this.session && this.isCurrentStep(cursor.revision, result)) {
+    const result = await this.send({scope: "history", action: {project, action}});
+    // A user can switch documents while the shell is writing the result.
+    // A membership change may itself have selected a different project.
+    if (result.history.focus && cursor.session === this.session && this.isCurrentStep(cursor.revision, result)
+      && (project === null || selected === this.selectedProjectId)) {
       this.navigate(result.history.focus.project, result.history.focus.target);
     }
   }

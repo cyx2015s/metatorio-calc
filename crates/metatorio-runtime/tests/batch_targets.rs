@@ -126,7 +126,7 @@ fn exercise<T: Clone + Into<analysis::Resource>>(scope: Scope, first: T, rare: T
         .unwrap();
     assert!(!empty.changed && empty.created.is_empty() && empty.commands.is_empty());
     assert_eq!(empty.revision, undone.revision);
-    assert!(empty.history.can_redo);
+    assert!(empty.history.workspace.redo.is_some());
     r.redo().unwrap();
     assert_eq!(r.state().read_snapshot().export_document(), after);
 }

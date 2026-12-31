@@ -31,9 +31,9 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5268)}, async (browser, url
       game_version:'2.1.22', mods:[], groups:[], icon_root:null,
     };
     const contexts = [source];
-    const history = () => ({
-      can_undo:project.context_id === derived, can_redo:state.revision > 11 && project.context_id === base,
-    });
+    const history = () => window.__layoutEdits.projectHistory(project.id,
+      project.context_id === derived ? '切换上下文' : null,
+      state.revision > 11 && project.context_id === base ? '切换上下文' : null);
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (cmd, args = {}) => {
       if (cmd === 'list_contexts') return {active:state.active, contexts:structuredClone(contexts)};
@@ -83,7 +83,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5268)}, async (browser, url
         const message = args.message;
         if (message.scope === 'project' && message.action.action['set-context']) {
           project.context_id = message.action.action['set-context'].context;
-        } else if (message.scope === 'history' && message.action === 'undo') {
+        } else if (message.scope === 'history' && message.action.project === project.id && message.action.action === 'undo') {
           project.context_id = base;
         } else throw Error('unexpected edit');
         return {revision:++state.revision, changed:true, history:history(), created:{}, commands:[]};
@@ -162,8 +162,6 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5268)}, async (browser, url
   await button(dialog, '关闭游戏数据').click();
   await button(page, '撤销').click();
   await checkCatalog(base, 'basic-oil-processing');
-  assert.deepEqual(await page.evaluate(() => window.profileFixture.writes[1].message),
-    {scope:'history', action:'undo'});
   await data.click();
   await original.getByText('项目使用中').waitFor();
   assert.ok(await button(copy, '应用').isEnabled(), 'undo keeps the independent copy available');

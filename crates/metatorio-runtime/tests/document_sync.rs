@@ -790,7 +790,7 @@ fn either_scope_and_history_navigation_match_fresh_snapshots() {
     verify_row(&s, &old_branch, UniverseId(3));
     s.dispatch(enabled(10, false)).unwrap();
     verify(&s, &old_branch, "full");
-    assert!(!s.history_status().can_redo);
+    assert!(s.history_status().workspace.redo.is_none());
 }
 
 #[test]
@@ -816,7 +816,7 @@ fn filling_empty_module_slots_is_one_edit_and_can_be_replayed() {
         verify(&s, &original, "current");
     }
     let receipt = s.dispatch(slot(1)).unwrap();
-    assert!(receipt.changed && receipt.history.can_undo);
+    assert!(receipt.changed && receipt.history.workspace.undo.is_some());
     assert!(
         receipt
             .commands
@@ -1239,7 +1239,7 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
                     history.truncate(cursor + 1);
                     history.push((
                         s.read_snapshot().export_document(),
-                        result.history.undo_label,
+                        result.history.workspace.undo,
                     ));
                     if history.len() > 128 {
                         history.remove(0);
@@ -1249,11 +1249,11 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
                 }
             }
             let status = s.history_status();
-            assert_eq!(status.can_undo, cursor > 0);
-            assert_eq!(status.can_redo, cursor + 1 < history.len());
-            assert_eq!(status.undo_label, history[cursor].1);
+            assert_eq!(status.workspace.undo.is_some(), cursor > 0);
+            assert_eq!(status.workspace.redo.is_some(), cursor + 1 < history.len());
+            assert_eq!(status.workspace.undo, history[cursor].1);
             assert_eq!(
-                status.redo_label,
+                status.workspace.redo,
                 history.get(cursor + 1).and_then(|x| x.1.clone())
             );
             let frame = s.read_snapshot();

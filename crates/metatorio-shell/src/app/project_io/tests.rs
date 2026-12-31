@@ -125,7 +125,15 @@ fn dirty(state: &AppState, project: ProjectId) -> bool {
 }
 
 async fn replay(host: &Arc<dyn Host>, step: metatorio_runtime::HistoryAction) -> DispatchResult {
-    dispatch(host, AppMessage::History(step)).await.unwrap()
+    dispatch(
+        host,
+        AppMessage::History {
+            project: None,
+            action: step,
+        },
+    )
+    .await
+    .unwrap()
 }
 
 // Only disk fixtures need the complete collection. Release the runtime lock
@@ -1316,7 +1324,7 @@ async fn close_only_after_successful_current_save_but_discard_still_works() {
     assert!(task.await.unwrap().unwrap_err().contains("已修改"));
     assert!(still_open() && dirty(&file.state, p));
     let closed = dispatch(&host, close(CloseDecision::Save)).await.unwrap();
-    assert!(closed.changed && closed.history.can_undo);
+    assert!(closed.changed && closed.history.workspace.undo.is_some());
     assert_eq!(*file.revisions.lock().unwrap(), [closed.revision]);
     assert!(!still_open());
     assert_eq!(disk_name(&path), "edited while saving");
@@ -1371,9 +1379,15 @@ async fn undo_restoring_a_discarded_project_cannot_overwrite_an_imported_file() 
             .await
             .unwrap();
         for _ in 0..2 {
-            dispatch(&host, AppMessage::History(HistoryAction::Undo))
-                .await
-                .unwrap();
+            dispatch(
+                &host,
+                AppMessage::History {
+                    project: None,
+                    action: HistoryAction::Undo,
+                },
+            )
+            .await
+            .unwrap();
         }
         let name = |id| {
             file.state
@@ -1399,9 +1413,15 @@ async fn undo_restoring_a_discarded_project_cannot_overwrite_an_imported_file() 
             assert_eq!(project_save_path(&file.state, p), None);
         }
         for _ in 0..2 {
-            dispatch(&host, AppMessage::History(HistoryAction::Redo))
-                .await
-                .unwrap();
+            dispatch(
+                &host,
+                AppMessage::History {
+                    project: None,
+                    action: HistoryAction::Redo,
+                },
+            )
+            .await
+            .unwrap();
         }
         assert_eq!(name(opened.projects[0]), unrelated.projects[0].name);
         assert_eq!(disk_name(&second), unrelated.projects[0].name);
@@ -1424,9 +1444,15 @@ async fn undo_after_saving_and_closing_allows_explicit_save_to_the_same_file() {
     .await
     .unwrap();
     assert_eq!(project_save_path(&file.state, p), None);
-    dispatch(&host, AppMessage::History(HistoryAction::Undo))
-        .await
-        .unwrap();
+    dispatch(
+        &host,
+        AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        },
+    )
+    .await
+    .unwrap();
     let base = file.state.runtime.lock().unwrap().state().revision();
     let restored = file_status(&host, base).await;
     assert_eq!(restored["dirty_projects"], serde_json::json!([p]));

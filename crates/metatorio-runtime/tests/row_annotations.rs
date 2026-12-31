@@ -232,7 +232,7 @@ fn a_decoder_cannot_round_a_saved_ticket_while_editing_another_field() {
             .is_err()
     );
     assert!(pinned.is_current(&s));
-    assert!(!s.history_status().can_undo && s.dirty_projects().is_empty());
+    assert!(s.history_status().workspace.undo.is_none() && s.dirty_projects().is_empty());
     assert_eq!(save(&s), file);
 
     // The original reader can still edit the record. A representable
@@ -328,7 +328,7 @@ fn failed_writes_do_not_consume_history_or_project_addresses() {
         pinned.export_document(),
         s.read_snapshot().export_document()
     );
-    assert!(!s.history_status().can_undo && s.dirty_projects().is_empty());
+    assert!(s.history_status().workspace.undo.is_none() && s.dirty_projects().is_empty());
     assert!(s.world().iter::<RowAnnotations>().next().is_none());
 }
 

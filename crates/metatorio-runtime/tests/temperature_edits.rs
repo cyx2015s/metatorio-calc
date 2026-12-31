@@ -202,11 +202,17 @@ fn temperature_roles_match_independent_file_values_in_both_scopes() {
             assert!(repeated.commands.is_empty());
             assert_eq!(repeated.revision, result.revision);
             current
-                .dispatch(AppMessage::History(HistoryAction::Undo))
+                .dispatch(AppMessage::History {
+                    project: None,
+                    action: HistoryAction::Undo,
+                })
                 .unwrap();
             assert_rows(current.state(), &before);
             current
-                .dispatch(AppMessage::History(HistoryAction::Redo))
+                .dispatch(AppMessage::History {
+                    project: None,
+                    action: HistoryAction::Redo,
+                })
                 .unwrap();
             assert_rows(current.state(), &after);
             let reset = match change {

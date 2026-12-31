@@ -138,8 +138,11 @@ fn exact_machine_check_is_read_only_and_disabling_is_one_guarded_transaction() {
                 .issues
                 .is_empty()
         );
-        rt.dispatch(AppMessage::History(HistoryAction::Undo))
-            .unwrap();
+        rt.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
+        .unwrap();
         assert_eq!(
             rt.state().read_snapshot().export_document(),
             before_view.export_document()
@@ -152,8 +155,11 @@ fn exact_machine_check_is_read_only_and_disabling_is_one_guarded_transaction() {
             "stale-edit"
         );
         assert_eq!(rt.state().checkpoint(), undone);
-        rt.dispatch(AppMessage::History(HistoryAction::Redo))
-            .unwrap();
+        rt.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Redo,
+        })
+        .unwrap();
         assert_eq!(rt.state().read_snapshot().export_document(), expected);
     }
 }

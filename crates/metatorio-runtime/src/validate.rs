@@ -44,7 +44,7 @@ pub(crate) use profile::{
 pub fn validate_message(store: &PrototypeStore, message: &AppMessage) -> Result<(), RuntimeError> {
     match message {
         // 撤销/重做不改写任何带原型名的字段，无需校验。
-        AppMessage::Application(_) | AppMessage::History(_) => Ok(()),
+        AppMessage::Application(_) | AppMessage::History { .. } => Ok(()),
         AppMessage::Settings { action, .. } => validate_setting(store, action, false, None),
         AppMessage::Project { .. }
         | AppMessage::Inspection { .. }

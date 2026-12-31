@@ -513,7 +513,7 @@ fn price_permutation_is_one_guarded_undo_without_repricing_or_solving() {
         }
         rt.check_edit(&guard, &price_order(sibling, ids)).unwrap();
         let undo = rt.undo().unwrap();
-        assert!(!undo.history.can_undo && undo.history.can_redo);
+        assert!(undo.history.workspace.undo.is_none() && undo.history.workspace.redo.is_some());
         assert_prices(rt.state(), &before);
         let err = rt
             .dispatch_checked(&guard, price_order(scope, ids))

@@ -220,16 +220,25 @@ fn enabled_conflicts_fail_before_planning_and_are_repairable_in_sync() {
                     .issues
                     .is_empty()
             );
-            rt.dispatch(AppMessage::History(HistoryAction::Undo))
-                .unwrap();
-            rt.dispatch(AppMessage::History(HistoryAction::Undo))
-                .unwrap();
+            rt.dispatch(AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            })
+            .unwrap();
+            rt.dispatch(AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            })
+            .unwrap();
             assert_eq!(
                 rt.state().read_snapshot().export_document(),
                 disabled_view.export_document()
             );
-            rt.dispatch(AppMessage::History(HistoryAction::Undo))
-                .unwrap();
+            rt.dispatch(AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            })
+            .unwrap();
             assert_eq!(
                 rt.state().read_snapshot().export_document(),
                 before_view.export_document()

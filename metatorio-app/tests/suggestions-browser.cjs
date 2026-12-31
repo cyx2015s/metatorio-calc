@@ -74,7 +74,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
           : add.kind === 'item-launch' ? {type:add.kind,item:add.fields[0].select.value,launch:add.fields[1]['set-launch']}
           : {type:'reactor', machine:q(''), neighbours:add.fields[0]['set-neighbours'], fuel:null};
         factory.mechanics.push({id, enabled:true, mechanic});
-        return {revision:++revision, changed:true, created:{mechanics:[id]}, commands:[], history:{can_undo:true,can_redo:false}};
+        return {revision:++revision, changed:true, created:{mechanics:[id]}, commands:[], history:window.__layoutEdits.history};
       }
       const result = await invoke(cmd,args);
 

@@ -465,12 +465,12 @@ impl Runtime {
     }
 
     fn reduce(&mut self, message: AppMessage) -> Result<DispatchResult, RuntimeError> {
-        if let AppMessage::History(action) = message {
+        if let AppMessage::History { project, action } = message {
             // A historical project may not exist in the current revision.
             // Resolve its pinned catalog against the same live installation.
             let active = self.active_context.as_deref();
             let contexts = &self.contexts;
-            return self.state.step_history(action, |pinned| {
+            return self.state.step_history(project, action, |pinned| {
                 let id = pinned.or(active)?;
                 contexts.get(id).map(|installed| installed.store.as_ref())
             });
@@ -2142,7 +2142,7 @@ fn message_affects_accessibility(message: &AppMessage) -> bool {
             action: crate::ScopeAction::InheritSettings { fields },
             ..
         } => fields.iter().any(|key| key.impact().accessibility()),
-        AppMessage::History(_)
+        AppMessage::History { .. }
         | AppMessage::Project {
             action: ProjectAction::SetContext { .. },
             ..
@@ -2878,7 +2878,10 @@ mod tests {
         );
 
         let undone = runtime
-            .dispatch(AppMessage::History(HistoryAction::Undo))
+            .dispatch(AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            })
             .unwrap();
         assert!(undone.changed);
         assert_eq!(
@@ -2887,7 +2890,10 @@ mod tests {
         );
 
         runtime
-            .dispatch(AppMessage::History(HistoryAction::Redo))
+            .dispatch(AppMessage::History {
+                project: None,
+                action: HistoryAction::Redo,
+            })
             .unwrap();
         assert_eq!(
             runtime.state.read_project(project).unwrap().name(),

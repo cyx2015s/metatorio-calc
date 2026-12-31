@@ -63,7 +63,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5225)}, async (browser, ur
     const r = window.planningRuntime;
     return {
       selected:r.selectedProjectId, revision:r.captureEdit(r.selectedProjectId).revision,
-      busy:r.busy, diagnostic:r.lastDiagnostic?.code ?? null, canUndo:r.history.can_undo,
+      busy:r.busy, diagnostic:r.lastDiagnostic?.code ?? null, canUndo:r.activeHistory?.undo != null,
       unsaved:r.document.projects.filter(p => r.projectUnsaved(p.id)).map(p => p.id),
       plans:r.document.projects.map(p => p.planning.enumerate_beacons.map(plan =>
         plan.module_config.beacons.map(tower => tower.beacon.quality))),

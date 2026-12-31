@@ -36,7 +36,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
       ['|dry',      {count:2, selected:[[4,dry]]}],
     ]);
     let revision = 1;
-    const history = { can_undo: false, can_redo: false };
+    const {history} = window.__layoutEdits;
     window.probe = { plans, writes: [], stale: 0, advance() { revision++; } };
     api.invoke = async (command, args) => {
       if (command === 'sync_document') return {

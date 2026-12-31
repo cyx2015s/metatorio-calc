@@ -64,6 +64,79 @@ fn verify(s: &RuntimeState) {
 }
 
 #[test]
+fn a_tab_follows_its_own_history_even_when_another_project_uses_the_vacated_slot() {
+    use HistoryAction::{Redo, Undo};
+    let mut s = session();
+    annotate(&mut s);
+    let (_, factory, deleted) = entities(&s);
+    let before = s.export_project(P).unwrap();
+    s.dispatch(change(MechanicListAction::SetEnabled {
+        mechanic: M,
+        enabled: false,
+    }))
+    .unwrap();
+    let disabled = s.export_project(P).unwrap();
+    s.dispatch(change(MechanicListAction::Remove { mechanic: M }))
+        .unwrap();
+    let peer = s
+        .dispatch(AppMessage::Application(ApplicationAction::NewProject {
+            name: "other".into(),
+        }))
+        .unwrap()
+        .created
+        .projects[0];
+    let peer_entity = s.project_entity(peer).unwrap();
+    let step = |action| AppMessage::History {
+        project: Some(P),
+        action,
+    };
+    s.mark_saved(peer);
+
+    let undo = s.dispatch(step(Undo)).unwrap();
+    let (_, _, revived) = entities(&s);
+    assert_ne!(revived, deleted);
+    verify(&s);
+    assert_eq!(s.export_project(P).unwrap(), disabled);
+    assert_eq!(undo.history.focus.unwrap().project, P);
+    assert_eq!(s.dirty_projects(), &[P].into());
+    assert!(!s.world().contains(deleted));
+
+    let created = s
+        .dispatch(AppMessage::Project {
+            project: peer,
+            action: ProjectAction::AddFactory {
+                name: "peer".into(),
+            },
+        })
+        .unwrap()
+        .created;
+    let scope = AnalysisScope::Factory(created.single_factory().unwrap());
+    let other = s.scope_entity(peer, scope).unwrap();
+    let guard = s.project_revision(peer).unwrap();
+    let peer_file = s.export_project(peer).unwrap();
+    s.mark_saved(peer);
+    for (action, document) in [(Undo, &before), (Redo, &disabled)] {
+        let revision = s.dispatch(step(action)).unwrap().revision;
+        assert_eq!(&s.export_project(P).unwrap(), document);
+        verify(&s);
+        assert_eq!(entities(&s).2, revived);
+        assert_eq!(
+            s.read_scope(P, F.into()).unwrap().mechanic_version(M),
+            Some(revision)
+        );
+    }
+    s.dispatch(step(Redo)).unwrap();
+    assert!(s.child_entity(factory, M).is_none());
+    assert!(!s.world().contains(revived));
+    assert!(!s.dispatch(step(Redo)).unwrap().changed);
+    assert_eq!(s.export_project(peer).unwrap(), peer_file);
+    assert_eq!(s.project_revision(peer).unwrap(), guard);
+    assert_eq!(s.project_entity(peer), Some(peer_entity));
+    assert_eq!(s.scope_entity(peer, scope), Some(other));
+    assert!(!s.dirty_projects().contains(&peer));
+}
+
+#[test]
 fn metadata_is_undoable_without_dirtying_files_or_invalidating_solve() {
     let mut s = session();
     let stale = s.read_snapshot();
@@ -79,7 +152,7 @@ fn metadata_is_undoable_without_dirtying_files_or_invalidating_solve() {
     let (_, _, m) = entities(&s);
     let r = annotate(&mut s);
     assert!(r.changed && r.commands.is_empty());
-    assert_eq!(r.history.undo_label.as_deref(), Some("添加标注"));
+    assert_eq!(r.history.workspace.undo.as_deref(), Some("添加标注"));
     assert_eq!(versions(&s.read_snapshot()), versions(&stale));
     assert!(s.dirty_projects().is_empty());
     assert_eq!(s.read_snapshot().export_document(), stale.export_document());
@@ -123,7 +196,12 @@ fn session_history_omits_focus_but_document_removals_keep_the_affected_project()
     let mut s = session();
     annotate(&mut s);
     for step in [HistoryAction::Undo, HistoryAction::Redo] {
-        let result = s.dispatch(AppMessage::History(step)).unwrap();
+        let result = s
+            .dispatch(AppMessage::History {
+                project: None,
+                action: step,
+            })
+            .unwrap();
         assert!(result.changed);
         assert_eq!(result.history.focus, None);
         assert!(
@@ -157,7 +235,12 @@ fn session_history_omits_focus_but_document_removals_keep_the_affected_project()
         let mut s = session();
         assert!(s.dispatch(message).unwrap().changed);
         for step in [HistoryAction::Undo, HistoryAction::Redo] {
-            let result = s.dispatch(AppMessage::History(step)).unwrap();
+            let result = s
+                .dispatch(AppMessage::History {
+                    project: None,
+                    action: step,
+                })
+                .unwrap();
             assert!(result.changed);
             assert_eq!(result.history.focus.unwrap().project, P);
         }
@@ -177,7 +260,7 @@ fn a_successful_batch_with_no_net_change_keeps_the_branch_and_the_original_frame
     s.undo().unwrap();
     let before = s.read_snapshot();
     let history = s.history_status();
-    assert!(history.can_redo);
+    assert!(history.workspace.redo.is_some());
     let result = s
         .edit_components(&before, "临时标注", |edit| {
             edit.set(f, Caption("tmp".into()))?;
@@ -246,7 +329,7 @@ fn a_failed_batch_drops_real_writes_and_preserves_redo_and_pinned_frames() {
     let history = s.history_status();
     let dirty = s.dirty_projects().clone();
     let exported = before.export_document();
-    assert!(history.can_redo);
+    assert!(history.workspace.redo.is_some());
     for cancel in [false, true] {
         let result = s.edit_components(&before, "丢弃修改", |edit| {
             edit.remove::<Pin>(f)?;
@@ -316,7 +399,7 @@ fn restoring_a_deleted_subtree_rebinds_extension_links_in_every_snapshot() {
         verify(s);
         s.dispatch(change(MechanicListAction::Remove { mechanic: M }))
             .unwrap();
-        assert!(!s.history_status().can_redo);
+        assert!(s.history_status().workspace.redo.is_none());
         s.undo().unwrap();
         verify(s);
     }

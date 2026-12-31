@@ -94,7 +94,7 @@ fn both_scopes_share_one_atomic_form_and_keep_the_original_catalog() {
         assert!(std::ptr::eq(native(&source).store(), native(&next).store()));
         let state = native(&next).runtime().state();
         assert!(!old.is_current(state));
-        assert!(!state.history_status().can_undo);
+        assert!(state.history_status().workspace.undo.is_none());
         assert_eq!(source.save().unwrap().document, original.document);
         let after = properties(&next);
         assert_eq!(after[&amount]["default"], "4");
@@ -492,7 +492,10 @@ mod shifts {
             rename(ProjectId(901), scope),
             rename(project, AnalysisScope::Universe(UniverseId(factory.0))),
             rename(project, AnalysisScope::Universe(UniverseId(5))),
-            AppMessage::History(HistoryAction::Undo),
+            AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            },
             AppMessage::Project {
                 project,
                 action: ProjectAction::RemoveScope { target: scope },

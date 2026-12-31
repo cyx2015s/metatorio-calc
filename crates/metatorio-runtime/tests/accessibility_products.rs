@@ -57,11 +57,17 @@ fn cached_accessibility_tracks_product_dependencies_after_milestone_changes_and_
         .unwrap();
     check(&runtime, false, true, false);
     runtime
-        .dispatch(AppMessage::History(HistoryAction::Undo))
+        .dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
         .unwrap();
     check(&runtime, true, true, true);
     runtime
-        .dispatch(AppMessage::History(HistoryAction::Redo))
+        .dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Redo,
+        })
         .unwrap();
     check(&runtime, false, true, false);
     runtime
@@ -85,7 +91,10 @@ fn cached_accessibility_tracks_product_dependencies_after_milestone_changes_and_
         .unwrap();
     check(&runtime, true, false, false);
     runtime
-        .dispatch(AppMessage::History(HistoryAction::Undo))
+        .dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
         .unwrap();
     check(&runtime, true, true, true);
 }

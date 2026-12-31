@@ -602,6 +602,6 @@ mod tests {
             before.export_document(),
             runtime.state().read_snapshot().export_document()
         );
-        assert!(!runtime.state().history_status().can_undo);
+        assert!(runtime.state().history_status().workspace.undo.is_none());
     }
 }

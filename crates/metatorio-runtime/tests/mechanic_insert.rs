@@ -118,14 +118,20 @@ fn inserts_a_configured_row_in_one_publication_and_one_history_step() {
             rt.dispatch_checked(&guard, request).unwrap_err().code,
             "stale-edit"
         );
-        rt.dispatch(AppMessage::History(HistoryAction::Undo))
-            .unwrap();
+        rt.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
+        .unwrap();
         assert_eq!(
             rt.state().read_snapshot().export_document(),
             before.export_document()
         );
-        rt.dispatch(AppMessage::History(HistoryAction::Redo))
-            .unwrap();
+        rt.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Redo,
+        })
+        .unwrap();
         assert_eq!(rt.state().read_snapshot().editor_document(), document);
         assert_eq!(
             rt.state().read_snapshot().export_document(),
@@ -273,7 +279,7 @@ fn failed_selection_neither_publishes_a_blank_nor_consumes_its_key() {
             rt.state().read_snapshot().export_document(),
             before.export_document()
         );
-        assert!(!rt.state().history_status().can_undo);
+        assert!(rt.state().history_status().workspace.undo.is_none());
         let request = create(scope, location, choose());
         let expected = runtime().dispatch(request.clone()).unwrap();
         let actual = rt.dispatch_checked(&guard, request.clone()).unwrap();

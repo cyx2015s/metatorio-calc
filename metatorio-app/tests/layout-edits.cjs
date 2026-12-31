@@ -5,7 +5,7 @@ function installLayoutEdits(host = globalThis) {
   let nextId = 1;
   const versions = new WeakMap();
   const dirty = new Set();
-  const history = {can_undo:false, can_redo:false};
+  const history = {workspace:{undo:null, redo:null}, projects:[]};
   function publishChange(project, affected = []) {
     revision++;
     dirty.add(project.id);
@@ -152,7 +152,7 @@ function installLayoutEdits(host = globalThis) {
       created.scopes = [{factory:id+1}];
       return publish(project, true, project.factories);
     }
-    if (!address?.action) return publish();
+    if (scope === 'history' || !address?.action) return publish();
     const project = find(projects, address.project);
     if (expected?.project !== project.id || expected.session !== host.__catalogFrame().session ||
         !Number.isSafeInteger(expected.revision) || !Number.isSafeInteger(expected.context_generation)) {
@@ -200,6 +200,11 @@ function installLayoutEdits(host = globalThis) {
     publishChange,
     get revision() { return revision; },
     get history() { return history; },
+    // A held publication can expose one project's buttons. Workspace
+    // chronology and actual undo/redo are covered by the Rust host.
+    projectHistory(id, undo, redo = null) {
+      return {...history, projects:[[id, {undo, redo}]]};
+    },
     get dirty() { return host.__layoutDocument.projects.filter(p => dirty.has(p.id)).map(p => p.id); },
     version: owner => versions.get(owner) ?? 0,
   };

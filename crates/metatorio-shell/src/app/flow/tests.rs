@@ -347,7 +347,7 @@ async fn batch_preserves_order_empty_rows_quality_temperature_and_environment() 
     assert_eq!(flows[5..], [None, None]);
     let runtime = host.state().runtime.lock().unwrap();
     assert_eq!(runtime.state().revision(), 0);
-    assert!(!runtime.state().history_status().can_undo);
+    assert!(runtime.state().history_status().workspace.undo.is_none());
     assert!(
         runtime
             .project_settings_snapshot(PROJECT)
@@ -492,10 +492,16 @@ async fn batch_checks_scope_revision_after_edits_undo_redo_and_page_size() {
     assert_eq!(focus.expansion, old[0].as_ref().unwrap().expansion);
     let new = read(changed).await.unwrap();
     assert_ne!(new, old);
-    let undo = edit(AppMessage::History(HistoryAction::Undo));
+    let undo = edit(AppMessage::History {
+        project: None,
+        action: HistoryAction::Undo,
+    });
     assert!(read(changed).await.is_err());
     assert_eq!(read(undo).await.unwrap(), old);
-    let redo = edit(AppMessage::History(HistoryAction::Redo));
+    let redo = edit(AppMessage::History {
+        project: None,
+        action: HistoryAction::Redo,
+    });
     assert_eq!(read(redo).await.unwrap(), new);
     assert!(
         mechanic_preview_batch(

@@ -92,7 +92,7 @@ fn a_clean_document_and_a_pending_redo_survive_repeated_cleanup() {
         ] {
             unchanged(&mut s, scope, action, [2., 2., 1e-12]);
         }
-        assert!(!s.history_status().can_undo);
+        assert!(s.history_status().workspace.undo.is_none());
         let owner = s.scope_entity(P, scope).unwrap();
         let child = s.child_entity(owner, MechanicId(7)).unwrap();
         let first = run(&mut s, scope, CleanupAction::RemoveUnused, [2., 0., 1e-12]);
@@ -122,7 +122,7 @@ fn a_clean_document_and_a_pending_redo_survive_repeated_cleanup() {
         unchanged(&mut s, scope, CleanupAction::RemoveUnused, [2., 0., 1e-12]);
         let after = s.read_snapshot();
         s.undo().unwrap();
-        assert!(s.history_status().can_redo);
+        assert!(s.history_status().workspace.redo.is_some());
         unchanged(
             &mut s,
             scope,
@@ -207,7 +207,10 @@ fn universe_cleanup_is_one_undoable_commit_and_keeps_tiny_support() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows.row_id(0), Some(MechanicId(20)));
     offline
-        .dispatch(AppMessage::History(HistoryAction::Undo))
+        .dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
         .unwrap();
     assert_eq!(
         offline.read_snapshot().export_document(),

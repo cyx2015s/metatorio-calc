@@ -872,7 +872,10 @@ fn native_and_headless_match_real_factory_and_delivery_and_late_publications_are
         (HistoryAction::Undo, &original),
         (HistoryAction::Redo, &edited),
     ] {
-        session.send(AppMessage::History(action));
+        session.send(AppMessage::History {
+            project: None,
+            action,
+        });
         finish(&mut session, &ctx);
         assert_eq!(&published(&session).export_document(), expected);
     }

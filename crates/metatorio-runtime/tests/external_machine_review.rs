@@ -80,14 +80,20 @@ fn disable_only_the_known_fixed_recipe_conflicts() {
         }
         assert_eq!(expected, runtime.state().read_snapshot().export_document());
         runtime
-            .dispatch(AppMessage::History(HistoryAction::Undo))
+            .dispatch(AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            })
             .unwrap();
         assert_eq!(
             runtime.state().read_snapshot().export_document(),
             before.export_document()
         );
         runtime
-            .dispatch(AppMessage::History(HistoryAction::Redo))
+            .dispatch(AppMessage::History {
+                project: None,
+                action: HistoryAction::Redo,
+            })
             .unwrap();
         assert_eq!(runtime.state().read_snapshot().export_document(), expected);
         let SolveStatus::Solved {

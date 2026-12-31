@@ -122,8 +122,11 @@ fn a_sibling_edit_does_not_rebuild_the_settings_under_the_host_lock() {
         reset_probes();
         assert!(snapshot.current(&live));
         assert_idle();
-        live.dispatch(AppMessage::History(HistoryAction::Undo))
-            .unwrap();
+        live.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
+        .unwrap();
     }
 }
 
@@ -167,8 +170,11 @@ fn sealed_frontier_apply_preserves_earlier_budgets_and_avoids_reprojection() {
             live.state.read_scope(P, target).unwrap().budgets()[0].max,
             Some(0.)
         );
-        live.dispatch(AppMessage::History(HistoryAction::Undo))
-            .unwrap();
+        live.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })
+        .unwrap();
         assert!(
             live.state
                 .read_scope(P, target)
@@ -261,7 +267,12 @@ fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
         assert_eq!(local.current(&rt), online);
         let own = independent(&rt);
         for action in [HistoryAction::Undo, HistoryAction::Redo] {
-            let receipt = rt.dispatch(AppMessage::History(action)).unwrap();
+            let receipt = rt
+                .dispatch(AppMessage::History {
+                    project: None,
+                    action,
+                })
+                .unwrap();
             assert!(receipt.commands.contains(&peer));
             assert_eq!(key(&rt).1, receipt.revision);
             assert_ne!(original, key(&rt));

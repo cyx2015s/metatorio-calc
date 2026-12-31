@@ -318,11 +318,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             point.projects[0].name = format!("太空探索 · 六色科研折点 {}", i + 1);
             point.projects[0].factories.retain(|f| f.id == six);
             write_document_file(&point, &output.join(format!("point-{i}.metatorio")))?;
-            runtime.dispatch(AppMessage::History(HistoryAction::Undo))?;
+            runtime.dispatch(AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            })?;
             assert_eq!(runtime.state().read_snapshot().export_document(), baseline);
-            runtime.dispatch(AppMessage::History(HistoryAction::Redo))?;
+            runtime.dispatch(AppMessage::History {
+                project: None,
+                action: HistoryAction::Redo,
+            })?;
             assert_eq!(runtime.state().read_snapshot().export_document(), selected);
-            runtime.dispatch(AppMessage::History(HistoryAction::Undo))?;
+            runtime.dispatch(AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            })?;
         }
     }
     // A second document opens with all columns already present. "Current"
@@ -416,7 +425,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         .into();
         write_document_file(&project, &output.join(format!("{tag}.metatorio")))?;
-        runtime.dispatch(AppMessage::History(HistoryAction::Undo))?;
+        runtime.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })?;
     }
     fs::write(output.join("controls.json"), serde_json::to_vec(&controls)?)?;
     // Use the same import path as the app. All exports deliberately share
@@ -544,7 +556,10 @@ fn verify_script_inputs(
     doc.projects[0].name = "太空探索 · 脚本产物外供".into();
     doc.projects[0].factories.retain(|f| f.id == factory);
     write_document_file(&doc, &output.join("script-inputs.metatorio"))?;
-    runtime.dispatch(AppMessage::History(HistoryAction::Undo))?;
+    runtime.dispatch(AppMessage::History {
+        project: None,
+        action: HistoryAction::Undo,
+    })?;
     assert_eq!(runtime.state().read_snapshot().export_document(), before);
     println!(
         "Verified scripted inputs {:.9}/s, charge {:.9}, cost {:.9} vs {:.9} direct",
@@ -682,7 +697,10 @@ fn verify_universe(
             prices.cost,
             prices.dual_cost
         );
-        runtime.dispatch(AppMessage::History(HistoryAction::Undo))?;
+        runtime.dispatch(AppMessage::History {
+            project: None,
+            action: HistoryAction::Undo,
+        })?;
         assert_eq!(runtime.state().read_snapshot().export_document(), baseline);
     }
     Ok(())

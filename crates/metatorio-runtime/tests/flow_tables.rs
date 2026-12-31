@@ -690,8 +690,14 @@ fn repaired_leaves_keep_drafts_over_reorder_and_reject_stale_writes_on_removal()
         let edited = runtime.edit_guard(P).unwrap();
         for step in [
             located(remove),
-            AppMessage::History(HistoryAction::Undo),
-            AppMessage::History(HistoryAction::Redo),
+            AppMessage::History {
+                project: None,
+                action: HistoryAction::Undo,
+            },
+            AppMessage::History {
+                project: None,
+                action: HistoryAction::Redo,
+            },
         ] {
             let guard = runtime.edit_guard(P).unwrap();
             let result = runtime.dispatch(step).unwrap();

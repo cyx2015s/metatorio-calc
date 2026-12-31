@@ -101,7 +101,7 @@ fn an_empty_order_edit_keeps_redo_but_an_empty_plan_can_still_set_strict_supply(
     let history = runtime.state().history_status();
     let saved = runtime.state().read_snapshot();
     let dirty = runtime.state().dirty_projects().clone();
-    assert!(history.can_redo);
+    assert!(history.workspace.redo.is_some());
     let unchanged = runtime
         .dispatch(AppMessage::edit(
             P,
