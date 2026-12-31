@@ -3,72 +3,54 @@
 //! supports and return one. The host keeps ownership of the physical rows,
 //! objective, budgets, verification and publication guard.
 use super::*;
-use crate::analysis::{Budget, metrics::Origin};
-use crate::state::ProductionPlan;
+use crate::MechanicEntry;
+use crate::analysis::{AnalysisScope, AnalysisSnapshot, Budget, Candidate, PlanColumn, PlanEntry};
+use crate::state::read::ReadRow;
 use metatorio_games::{Capability, Games, Provider, Service};
 use metatorio_solver::IndexKey;
 use std::marker::PhantomData;
 
-pub use super::publication::PlanSource;
-
-impl<'a> PlanSource<'a> {
-    /// Automatic planning inherits the saved orders and budgets. A candidate
-    /// frontier has its own budgets, but the same replacement rules.
-    pub(crate) fn check_automatic(self) -> Result<(), RuntimeError> {
-        fn check<F: crate::flow::FlowKey>(
-            store: &PrototypeStore,
-            r: &Requirements<F>,
-            located: bool,
-        ) -> Result<(), RuntimeError> {
-            if r.targets.is_empty() && r.target_expressions.is_empty() && r.budgets.is_empty() {
-                // An empty request never reaches assembly. Keep price errors visible.
-                crate::supply::explicit_prices(&r.external_inputs)?;
-                return Err(RuntimeError::InvalidOperation(
-                    "自动规划需要生产目标、目标表达式或预算",
-                ));
-            }
-            crate::validate::validate_budgets(store, &r.budgets, located)
+impl<I, S, M, F> ScopeSnapshot<ProductionFrame<I, S, MechanicEntry<M>, F>>
+where
+    F: crate::flow::FlowKey,
+    I: Copy + Into<AnalysisScope>,
+    for<'a> ReadRow<'a>: From<&'a MechanicEntry<M>>,
+{
+    /// The explicit CG entry and the registered planner validate the same
+    /// immutable frame. An empty order cannot hide duplicate purchase prices.
+    pub(crate) fn check_automatic(&self) -> Result<(), RuntimeError> {
+        let frame = self.frame();
+        if frame.targets.is_empty()
+            && frame.target_expressions.is_empty()
+            && frame.budgets.is_empty()
+        {
+            crate::supply::explicit_prices(&frame.external_inputs)?;
+            return Err(RuntimeError::InvalidOperation(
+                "自动规划需要生产目标、目标表达式或预算",
+            ));
         }
-        let store = &self.inputs().0.store;
-        match self {
-            Self::Factory(f) => {
-                check(store, f.frame(), false)?;
-                crate::validate::frame_profile(store, f.frame(), false)?;
-            }
-            Self::Universe(u) => {
-                check(store, u.frame(), true)?;
-                crate::validate::frame_profile(store, u.frame(), false)?;
-            }
-        }
+        crate::validate::validate_budgets(
+            &self.store,
+            &frame.budgets,
+            frame.id.into().requires_location(),
+        )?;
+        crate::validate::frame_profile(&self.store, frame, false)?;
         self.check_replacement()
     }
 
-    /// An enabled authored operation whose provider revision disappeared
-    /// requires an explicit repair or disable even in replacement mode.
-    /// Preserved rows survive at zero load, so all of them must still work.
-    pub(super) fn check_replacement(self) -> Result<(), RuntimeError> {
-        let (inputs, _) = self.inputs();
-        let store = &inputs.store;
-        let preserve = inputs.selected.planning.preserve_existing_mechanics;
-        let check = |row: crate::state::read::ReadRow<'_>| match row.local() {
-            Some(fields) if preserve || fields.process.is_some() => {
-                crate::validate::configured_components(store, row.id, fields)
-            }
-            None if preserve => crate::validate::check_profile_content(store, row),
-            _ => Ok(()),
-        };
-        match self {
-            Self::Factory(f) => f.frame().enabled_rows().try_for_each(check),
-            Self::Universe(u) => u.frame().enabled_rows().try_for_each(check),
-        }
-    }
-
-    #[cfg(feature = "highs")]
-    pub(crate) fn budgets(self) -> &'a [crate::analysis::Budget] {
-        match self {
-            Self::Factory(f) => &f.frame().budgets,
-            Self::Universe(u) => &u.frame().budgets,
-        }
+    /// Preserved rows must work even at zero load. A missing process
+    /// revision always requires a repair or an explicit disable.
+    pub(super) fn check_replacement(&self) -> Result<(), RuntimeError> {
+        let preserve = self.selected.planning.preserve_existing_mechanics;
+        self.frame()
+            .enabled_rows()
+            .try_for_each(|row| match row.local() {
+                Some(fields) if preserve || fields.process.is_some() => {
+                    crate::validate::configured_components(&self.store, row.id, fields)
+                }
+                None if preserve => crate::validate::check_profile_content(&self.store, row),
+                _ => Ok(()),
+            })
     }
 }
 
@@ -140,7 +122,7 @@ pub(super) fn solve_support<'a, K: crate::flow::FlowKey>(
     problem: BalanceModel<K, ExpandedVarId>,
     routing: &routing::Routing<K>,
     budgets: &[Budget],
-    origin: impl Fn(MechanicId) -> Result<Origin<'a>, RuntimeError>,
+    origin: impl Fn(MechanicId) -> Result<Candidate<'a>, RuntimeError>,
     progress: impl FnMut(metatorio_production::ProblemSize),
 ) -> Result<ProductionSolution<K, ExpandedVarId>, RuntimeError> {
     let solution = if budgets.is_empty() && !routing.ambiguous() {
@@ -171,7 +153,7 @@ impl<K: crate::flow::FlowKey> CandidateModel<'_, K> {
         certify: impl FnOnce(&mut Vec<M>, &[M], support::Expected) -> Result<usize, RuntimeError>,
     ) -> Result<(Vec<M>, AutoPlanReport), RuntimeError>
     where
-        Origin<'a>: From<&'a M>,
+        M: PlanEntry,
     {
         // Count the physical prefix. A retained draft without a column
         // is not a candidate and conversions do not inflate coverage.
@@ -185,7 +167,7 @@ impl<K: crate::flow::FlowKey> CandidateModel<'_, K> {
             self.problem,
             &self.routing,
             self.budgets,
-            |id| candidate(id).map(Origin::from),
+            |id| candidate(id).map(PlanEntry::candidate),
             |size| progress(AutoPlanProgress::sized(AutoPlanStage::Solving, size)),
         )?;
         let (prim, model, cost) = match solution {
@@ -322,7 +304,7 @@ impl Planner for Physical {
 /// One provider call per planning request. Results cannot outlive the
 /// originating request or be manufactured from serialized rows.
 pub struct Job<'a> {
-    source: PlanSource<'a>,
+    source: &'a AnalysisSnapshot,
     progress: &'a mut dyn FnMut(AutoPlanProgress),
 }
 
@@ -330,7 +312,7 @@ pub struct Verified<'a> {
     // Only Job::evaluate can issue this result. Keep the request lifetime
     // invariant, so a planner cannot retag a result from an enclosing call.
     request: PhantomData<fn(&'a ()) -> &'a ()>,
-    rows: ProductionPlan,
+    rows: Vec<PlanColumn>,
     report: AutoPlanReport,
 }
 
@@ -344,21 +326,17 @@ impl Verified<'_> {
     }
 }
 
-/// The physical candidates for exactly one request. Selection uses
-/// zero-based positions in this batch, never document or entity IDs.
-#[derive(Clone, Copy)]
-pub enum Candidates<'a> {
-    Factory(&'a [LocalActivity]),
-    Universe(&'a [crate::UniverseMechanicEntry]),
-}
+/// An exact-size view of the real physical rows, with neither synthesized
+/// IDs nor a second batch. The callback returns positions in this iteration.
+pub type Candidates<'a> = dyn ExactSizeIterator<Item = Candidate<'a>> + 'a;
 
 impl<'a> Job<'a> {
-    pub fn source(&self) -> PlanSource<'a> {
-        self.source
+    pub fn inputs(&self) -> (&'a ProjectSnapshot, AnalysisScope) {
+        self.source.inputs()
     }
 
     pub fn accessibility(&self) -> &Accessibility {
-        self.source.inputs().0.resolve_accessibility()
+        self.inputs().0.resolve_accessibility()
     }
 
     /// The normal optimized path. Pricing and family generation are
@@ -378,26 +356,26 @@ impl<'a> Job<'a> {
     /// This option intentionally materializes physical configurations.
     pub fn select(
         &mut self,
-        choose: impl FnOnce(Candidates<'_>) -> Result<Vec<usize>, String>,
+        choose: impl FnOnce(&mut Candidates<'_>) -> Result<Vec<usize>, String>,
     ) -> Result<Verified<'a>, RuntimeError> {
         self.evaluate(Search::Select(Box::new(choose)))
     }
 
     fn evaluate(&mut self, search: Search<'_>) -> Result<Verified<'a>, RuntimeError> {
         let (rows, report) = match self.source {
-            PlanSource::Factory(f) => {
+            AnalysisSnapshot::Factory(f) => {
                 let (rows, report) =
                     with_planning_notices(plan_factory(f, &mut *self.progress, search), |rows| {
                         f.planning_notices(rows)
                     })?;
-                (ProductionPlan::Factory(f.frame().id, rows), report)
+                (rows.into_iter().map(PlanColumn::from).collect(), report)
             }
-            PlanSource::Universe(u) => {
+            AnalysisSnapshot::Universe(u) => {
                 let (rows, report) =
                     with_planning_notices(plan_universe(u, &mut *self.progress, search), |rows| {
                         u.planning_notices(rows)
                     })?;
-                (ProductionPlan::Universe(u.frame().id, rows), report)
+                (rows.into_iter().map(PlanColumn::from).collect(), report)
             }
         };
         Ok(Verified {
@@ -408,7 +386,7 @@ impl<'a> Job<'a> {
     }
 }
 
-type Select<'a> = Box<dyn FnOnce(Candidates<'_>) -> Result<Vec<usize>, String> + 'a>;
+type Select<'a> = Box<dyn FnOnce(&mut Candidates<'_>) -> Result<Vec<usize>, String> + 'a>;
 
 pub(super) enum Search<'a> {
     Optimized,
@@ -432,7 +410,8 @@ impl Search<'_> {
         notes: &mut Vec<String>,
     ) -> Result<(), RuntimeError> {
         if let Self::Select(select) = self {
-            let indices = select(Candidates::Factory(rows)).map_err(RuntimeError::InvalidValue)?;
+            let indices = select(&mut rows.iter().map(PlanEntry::candidate))
+                .map_err(RuntimeError::InvalidValue)?;
             restrict(rows, indices, notes)?;
             if snapshot.selected.planning.preserve_existing_mechanics {
                 include_existing_candidates(ctx, rows, snapshot.frame());
@@ -449,7 +428,8 @@ impl Search<'_> {
         notes: &mut Vec<String>,
     ) -> Result<(), RuntimeError> {
         if let Self::Select(select) = self {
-            let indices = select(Candidates::Universe(rows)).map_err(RuntimeError::InvalidValue)?;
+            let indices = select(&mut rows.iter().map(|row| row.mechanic.candidate()))
+                .map_err(RuntimeError::InvalidValue)?;
             restrict(rows, indices, notes)?;
             if snapshot.selected.planning.preserve_existing_mechanics {
                 for mechanic in
@@ -506,9 +486,9 @@ pub fn check_available(games: &Games) -> Result<(), String> {
 }
 
 pub(super) fn run(
-    source: PlanSource<'_>,
+    source: &AnalysisSnapshot,
     progress: impl FnMut(AutoPlanProgress),
-) -> Result<(ProductionPlan, AutoPlanReport), RuntimeError> {
+) -> Result<(Vec<PlanColumn>, AutoPlanReport), RuntimeError> {
     check_solve_cancelled()?;
     let (inputs, _) = source.inputs();
     let planner = inputs
@@ -519,12 +499,15 @@ pub(super) fn run(
 }
 
 pub(super) fn run_with(
-    source: PlanSource<'_>,
+    source: &AnalysisSnapshot,
     planner: &dyn Planner,
     mut progress: impl FnMut(AutoPlanProgress),
-) -> Result<(ProductionPlan, AutoPlanReport), RuntimeError> {
+) -> Result<(Vec<PlanColumn>, AutoPlanReport), RuntimeError> {
     check_solve_cancelled()?;
-    source.check_automatic()?;
+    match source {
+        AnalysisSnapshot::Factory(f) => f.check_automatic()?,
+        AnalysisSnapshot::Universe(u) => u.check_automatic()?,
+    }
     // Planner::plan must work for every lifetime of this local borrow,
     // independent of both the provider and the longer-lived snapshot.
     let verified = planner.plan(Job {

@@ -16,7 +16,7 @@ use metatorio_runtime::{
     analysis::AnalysisScope,
     solve::{
         PlanMethod,
-        planning::{Candidates, Job, Planner, Planning, Verified},
+        planning::{Job, Planner, Planning, Verified},
     },
     *,
 };
@@ -199,23 +199,15 @@ struct LavaHotOnly;
 impl Planner for LavaHotOnly {
     fn plan<'a>(&self, mut job: Job<'a>) -> Result<Verified<'a>, RuntimeError> {
         job.select(|available| {
-            let keep =
-                |m: &LocalActivity| m.components().tile.is_none_or(|tile| tile == "lava-hot");
-            Ok(match available {
-                Candidates::Factory(rows) => rows
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, m)| keep(m).then_some(i))
-                    .collect(),
-                Candidates::Universe(rows) => rows
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, row)| match &row.mechanic {
-                        LocatedMechanic::Local(m) if keep(&m.mechanic) => Some(i),
-                        _ => None,
-                    })
-                    .collect(),
-            })
+            Ok(available
+                .enumerate()
+                .filter_map(|(i, row)| {
+                    row.local()?
+                        .tile
+                        .is_none_or(|t| t == "lava-hot")
+                        .then_some(i)
+                })
+                .collect())
         })
     }
 }

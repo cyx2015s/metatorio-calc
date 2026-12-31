@@ -162,15 +162,23 @@ pub(crate) fn check_profile_content(
     store: &PrototypeStore,
     row: crate::state::read::ReadRow<'_>,
 ) -> Result<(), RuntimeError> {
-    use crate::state::read::ReadContent;
-    let issue = match row.content {
-        ReadContent::Local(local) => row_issue(store, local.references()),
-        ReadContent::Cargo(_, item) => {
-            cargo_issue(store, row.location.expect("cargo location"), item)
-        }
-    };
-    row_result(row.id, issue)
+    check_profile_selection(store, Some(row.id), row.location, row.content)
 }
+
+pub(crate) fn check_profile_selection(
+    store: &PrototypeStore,
+    id: Option<MechanicId>,
+    site: Option<&metatorio_core::Location>,
+    content: crate::state::read::ReadContent<'_>,
+) -> Result<(), RuntimeError> {
+    use crate::state::read::ReadContent;
+    let issue = match content {
+        ReadContent::Local(local) => row_issue(store, local.references()),
+        ReadContent::Cargo(_, item) => cargo_issue(store, site.expect("cargo site"), item),
+    };
+    row_result(id, issue)
+}
+
 // Check original terms before they can cancel or become a free source.
 // Only known restrictions matter: an unrelated missing mod remains editable.
 fn check_flows<'a>(

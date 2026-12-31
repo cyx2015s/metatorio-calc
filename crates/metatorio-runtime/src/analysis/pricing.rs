@@ -5,8 +5,8 @@
 mod fuel;
 
 use super::metrics::{Budget, BudgetRows, Columns};
-use super::metrics::{Evaluator, Origin};
 use super::{AnalysisReport, AnalysisResult, BudgetUsage, RuntimeError};
+use super::{Candidate, metrics::Evaluator};
 use crate::ExpandedVarId;
 use crate::flow::{FlowKey as Key, Resource};
 use crate::solve::check_solve_cancelled;
@@ -194,7 +194,7 @@ pub(super) fn price<K: Key>(
         let Some((mechanic, origin)) = columns.get(id) else {
             continue;
         };
-        let Some((activity, _)) = origin.local() else {
+        let Some((activity, _)) = origin.activity() else {
             continue;
         };
         let fields = activity.components();
@@ -311,7 +311,7 @@ enum Valuation {
 
 fn budget_cost<K: Key>(
     budgets: &[(f64, Evaluator<'_>)],
-    origin: Origin<'_>,
+    origin: Candidate<'_>,
     spec: &metatorio_production::FlowSpec<K>,
 ) -> Result<f64, RuntimeError> {
     let mut sum = CompensatedSum::default();
@@ -333,7 +333,7 @@ fn budget_cost<K: Key>(
 /// NetInput budgets. The returned terms never expose internal equations.
 fn price_recipe<K: Key>(
     id: MechanicId,
-    origin: Origin<'_>,
+    origin: Candidate<'_>,
     spec: &metatorio_production::FlowSpec<K>,
     lookup: impl Fn(&K) -> (Option<f64>, bool),
     fuels: &[FuelPrice],
@@ -464,12 +464,12 @@ fn emission_cost<K: Key>(
 
 fn value_recipe<K: Key>(
     mechanic: MechanicId,
-    origin: Origin<'_>,
+    origin: Candidate<'_>,
     spec: &metatorio_production::FlowSpec<K>,
     lookup: impl Fn(&K) -> (Option<f64>, bool),
     valuation: Valuation,
 ) -> Result<Option<RecipePrice>, RuntimeError> {
-    let Some((row, location)) = origin.local() else {
+    let Some((row, location)) = origin.activity() else {
         return Ok(None);
     };
     let fields = row.references();
@@ -629,7 +629,7 @@ pub(super) fn quote_additional<K: Key>(
         let Some((id, origin)) = columns.get(var) else {
             continue;
         };
-        let Some((row, location)) = origin.local() else {
+        let Some((row, location)) = origin.activity() else {
             continue;
         };
         let fields = row.references();
@@ -698,7 +698,7 @@ impl<'a> QuoteValues<'a> {
         &self,
         out: &mut Vec<RecipePrice>,
         id: MechanicId,
-        origin: Origin<'_>,
+        origin: Candidate<'_>,
         coefficients: metatorio_solver::Sparse<K>,
         cost: f64,
     ) -> Result<(), RuntimeError> {
@@ -711,7 +711,7 @@ impl<'a> QuoteValues<'a> {
     fn price<K: Key>(
         &self,
         id: MechanicId,
-        origin: Origin<'_>,
+        origin: Candidate<'_>,
         spec: &metatorio_production::FlowSpec<K>,
     ) -> Result<Option<RecipePrice>, RuntimeError> {
         let valuation = if let Some((index, constrained)) = self.current {
@@ -799,7 +799,7 @@ mod tests {
             budgets: vec![],
             current: None,
         };
-        let origin = Origin::Factory(&recipe);
+        let origin = crate::analysis::PlanEntry::candidate(&recipe);
         let row = values.price(MechanicId(1), origin, &spec).unwrap().unwrap();
         // Two slots at (4 - 1), two units of fuel at 1, doubled smoke at -1.
         // Opposite dual signs on a single output must not inflate the burden.

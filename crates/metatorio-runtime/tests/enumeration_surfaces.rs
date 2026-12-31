@@ -647,9 +647,14 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
             action: SettingAction::replace::<settings::fields::IgnoreSurfaceConditions>(true),
         })
         .unwrap();
-    let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
+    let snapshot = runtime.analysis_snapshot(project, factory.into()).unwrap();
     let (mechanics, _) = snapshot.plan(|_| {}).unwrap();
-    assert!(mechanics.iter().any(offshore));
+    assert!(mechanics.iter().any(|row| {
+        row.local()
+            .and_then(|m| m.process)
+            .and_then(metatorio_core::process::offshore::Choice::from_key)
+            .is_some()
+    }));
     runtime
         .dispatch(AppMessage::History {
             project: None,

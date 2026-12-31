@@ -2,9 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use metatorio_core::{
-    DualVar, IdWithQuality, LocalActivity, LocatedMechanic, Location, mechanic::MechanicRefs,
-};
+use metatorio_core::{DualVar, IdWithQuality, Location, mechanic::MechanicRefs};
 use metatorio_production::{
     BalanceModel, ProblemSize, ProductionSolution,
     analysis::{Limit, Metric, Model},
@@ -14,7 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::linear::{LinearIndicator, WeightsByKind, validate_definitions};
-use super::{BudgetUsage, Measure, PlanColumn, RuntimeError, analysis_error};
+use super::{BudgetUsage, Candidate, Measure, PlanEntry, RuntimeError, analysis_error};
 use crate::{ExpandedVarId, MechanicEntry, MechanicId, solve::ProductionFrame};
 
 use crate::flow::{FlowKey as Key, Resource};
@@ -339,40 +337,6 @@ impl Budget {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Origin<'a> {
-    Factory(&'a LocalActivity),
-    Universe(&'a LocatedMechanic),
-}
-
-impl<'a> From<&'a LocalActivity> for Origin<'a> {
-    fn from(row: &'a LocalActivity) -> Self {
-        Self::Factory(row)
-    }
-}
-
-impl<'a> From<&'a LocatedMechanic> for Origin<'a> {
-    fn from(row: &'a LocatedMechanic) -> Self {
-        Self::Universe(row)
-    }
-}
-
-impl<'a> Origin<'a> {
-    pub(super) fn local(self) -> Option<(&'a LocalActivity, Option<&'a Location>)> {
-        match self {
-            Self::Factory(m) => Some((m, None)),
-            Self::Universe(LocatedMechanic::Local(m)) => Some((&m.mechanic, Some(&m.location))),
-            _ => None,
-        }
-    }
-    pub(super) fn owned(self) -> PlanColumn {
-        match self {
-            Self::Factory(m) => PlanColumn::Factory(m.clone()),
-            Self::Universe(m) => PlanColumn::Universe(m.clone()),
-        }
-    }
-}
-
 /// Build the evaluator once before walking the columns. The analysis objective,
 /// budget rows and quotes for additional recipes use exactly the same function.
 pub(crate) struct Evaluator<'a> {
@@ -391,7 +355,7 @@ impl<'a> Evaluator<'a> {
 
     pub(crate) fn coefficient<'o, K: Key>(
         &self,
-        origin: impl Into<Option<Origin<'o>>>,
+        origin: impl Into<Option<Candidate<'o>>>,
         spec: &metatorio_production::FlowSpec<K>,
     ) -> Result<f64, RuntimeError> {
         use Indicator::*;
@@ -401,7 +365,7 @@ impl<'a> Evaluator<'a> {
             _ => self.measured_rate(
                 origin
                     .into()
-                    .and_then(Origin::local)
+                    .and_then(Candidate::activity)
                     .map(|(m, loc)| (m.references(), loc)),
                 spec.coefficients
                     .iter()
@@ -506,32 +470,49 @@ impl<'a> Evaluator<'a> {
     }
 }
 
-pub(super) struct Columns<'a>(HashMap<MechanicId, Origin<'a>>);
+/// Frames built from a catalogue use dense IDs. Resolve directly in that
+/// slice instead of hashing a second copy of every candidate. For sparse
+/// document IDs, index references to the real rows and project on demand.
+pub(super) struct Columns<'a>(Box<dyn Fn(MechanicId) -> Option<Candidate<'a>> + 'a>);
 
 impl<'a> Columns<'a> {
     pub fn of<I, S, M: 'a, K>(frame: &'a ProductionFrame<I, S, MechanicEntry<M>, K>) -> Self
     where
-        Origin<'a>: From<&'a M>,
+        M: PlanEntry,
     {
-        Self(
-            frame
-                .mechanics
-                .iter()
-                .filter(|row| row.enabled)
-                .map(|row| (row.id, Origin::from(&row.mechanic)))
-                .collect(),
-        )
+        let rows: &'a [_] = &frame.mechanics;
+        if rows
+            .iter()
+            .enumerate()
+            .all(|(i, row)| row.id.0 == i as u64 + 1)
+        {
+            return Self(Box::new(move |id| {
+                let row = rows.get(usize::try_from(id.0.checked_sub(1)?).ok()?)?;
+                row.enabled.then(|| row.mechanic.candidate())
+            }));
+        }
+        let enabled: HashMap<_, _> = rows
+            .iter()
+            .filter(|r| r.enabled)
+            .map(|r| (r.id, &r.mechanic))
+            .collect();
+        Self(Box::new(move |id| {
+            enabled.get(&id).copied().map(PlanEntry::candidate)
+        }))
     }
 
-    fn resolve(&self, id: MechanicId) -> Result<Origin<'a>, RuntimeError> {
-        self.0.get(&id).copied().ok_or_else(|| {
+    fn resolve(&self, id: MechanicId) -> Result<Candidate<'a>, RuntimeError> {
+        (self.0)(id).ok_or_else(|| {
             RuntimeError::InvalidValue(format!("预算引用了不存在或未启用的机制 #{}", id.0))
         })
     }
 
-    pub fn get(&self, column: &ExpandedVarId) -> Option<(MechanicId, Origin<'a>)> {
+    pub fn get(&self, column: &ExpandedVarId) -> Option<(MechanicId, Candidate<'a>)> {
         let id = column.mechanic()?;
-        Some((id, self.0[&id]))
+        Some((
+            id,
+            (self.0)(id).expect("expanded column references an enabled row"),
+        ))
     }
 }
 pub(super) use metatorio_production::analysis::LimitRows as BudgetRows;
@@ -568,7 +549,7 @@ impl Columns<'_> {
 fn project_metric<'a, K: Key, C: IndexKey>(
     model: &Model<K, C>,
     kind: &Indicator,
-    origin: impl Fn(MechanicId) -> Result<Origin<'a>, RuntimeError>,
+    origin: impl Fn(MechanicId) -> Result<Candidate<'a>, RuntimeError>,
     native: impl Fn(&C) -> Option<&ExpandedVarId>,
 ) -> Result<Metric, RuntimeError> {
     if *kind == Indicator::Cost {
@@ -625,7 +606,7 @@ fn project_metric<'a, K: Key, C: IndexKey>(
 fn apply_limits<'a, K: Key, C: IndexKey>(
     model: &mut Model<K, C>,
     budgets: &[Budget],
-    origin: impl Fn(MechanicId) -> Result<Origin<'a>, RuntimeError>,
+    origin: impl Fn(MechanicId) -> Result<Candidate<'a>, RuntimeError>,
     native: impl Fn(&C) -> Option<&ExpandedVarId>,
 ) -> Result<Vec<BudgetRows>, RuntimeError> {
     Budget::validate_all(budgets)?;
@@ -658,7 +639,7 @@ fn solve<'a, K: Key>(
     problem: BalanceModel<K, ExpandedVarId>,
     budgets: &[Budget],
     pairs: &[[ExpandedVarId; 2]],
-    origin: impl Fn(MechanicId) -> Result<Origin<'a>, RuntimeError>,
+    origin: impl Fn(MechanicId) -> Result<Candidate<'a>, RuntimeError>,
     readout: Readout<'_>,
     mut progress: impl FnMut(ProblemSize),
 ) -> Result<BudgetSolution<K>, RuntimeError> {
@@ -704,7 +685,7 @@ pub(crate) fn solve_document_budgets<'a, I, S, M: 'a, K: Key>(
     session: Option<&EditSession>,
 ) -> Result<BudgetSolution<K>, RuntimeError>
 where
-    Origin<'a>: From<&'a M>,
+    M: PlanEntry,
 {
     let columns = Columns::of(frame);
     solve(
@@ -723,7 +704,7 @@ pub(crate) fn solve_candidate_budgets<'a, K: Key>(
     problem: BalanceModel<K, ExpandedVarId>,
     budgets: &[Budget],
     pairs: &[[ExpandedVarId; 2]],
-    origin: impl Fn(MechanicId) -> Result<Origin<'a>, RuntimeError>,
+    origin: impl Fn(MechanicId) -> Result<Candidate<'a>, RuntimeError>,
     progress: impl FnMut(ProblemSize),
 ) -> Result<ProductionSolution<K, ExpandedVarId>, RuntimeError> {
     solve(

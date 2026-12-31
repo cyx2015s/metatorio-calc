@@ -23,11 +23,12 @@ pub use quotes::{QuoteWindow, RecipeQuotes};
 use crate::ExpandedVarId;
 use crate::solve::{SolveSnapshot, UniverseSnapshot, check_solve_cancelled};
 use crate::{FactoryId, MechanicEntry, MechanicId, ProjectId, Runtime, RuntimeError, UniverseId};
-use metatorio_core::{LocalActivity, LocatedMechanic};
+mod selection;
 use metatorio_production::analysis::{FrontierOptions, Model};
 use metatorio_solver::{LpSolution, lp_model::ResolutionError};
 use metrics::{Columns, MeasuredGrades};
 use schemars::JsonSchema;
+pub use selection::{Candidate, PlanColumn, PlanEntry};
 use serde::{Deserialize, Serialize};
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -209,51 +210,6 @@ pub struct PlanUsage {
     pub amount: f64,
 }
 
-#[derive(Debug, Clone)]
-pub enum PlanColumn {
-    Factory(LocalActivity),
-    Universe(LocatedMechanic),
-}
-
-impl PlanColumn {
-    /// The exact same borrowed roles used by document rows. A selected
-    /// column has neither a persistent row ID nor an enabled flag.
-    pub fn parts(
-        &self,
-    ) -> (
-        Option<&metatorio_core::Location>,
-        crate::state::read::ReadContent<'_>,
-    ) {
-        use crate::state::read::ReadContent;
-        match self {
-            Self::Factory(row) => (None, ReadContent::Local(row.components())),
-            Self::Universe(row) => {
-                let (location, content) = ReadContent::from_located(row);
-                (Some(location), content)
-            }
-        }
-    }
-
-    pub fn local(&self) -> Option<metatorio_core::mechanic::MechanicComponents<'_>> {
-        self.parts().1.local()
-    }
-
-    pub fn location(&self) -> Option<&metatorio_core::Location> {
-        self.parts().0
-    }
-}
-
-impl Serialize for PlanColumn {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let (location, content) = self.parts();
-        crate::editor::PlanSelection {
-            location: location.cloned(),
-            mechanic: content.editor_components(),
-        }
-        .serialize(s)
-    }
-}
-
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 /// One active external column in native balance units per second (watts
 /// for energy). Cost is the signed total, including zero for free sources.
@@ -313,10 +269,7 @@ impl AnalysisSnapshot {
     /// A read-only provider sees effective values from the same frozen scope
     /// as the candidate plan, never the mutable host or the project default alone.
     pub fn inspection_settings(&self) -> &crate::LocalSettings {
-        match self {
-            Self::Factory(f) => &f.selected.extensions,
-            Self::Universe(u) => &u.selected.extensions,
-        }
+        &self.inputs().0.selected.extensions
     }
 
     /// A report may become stale even though the numerical plan can still
@@ -326,11 +279,8 @@ impl AnalysisSnapshot {
     }
 
     pub(crate) fn inspections_match(&self, view: &crate::state::read::ReadSnapshot) -> bool {
-        let (project, scope) = match self {
-            Self::Factory(f) => (f.project, AnalysisScope::Factory(f.frame().id)),
-            Self::Universe(u) => (u.project, AnalysisScope::Universe(u.frame().id)),
-        };
-        view.inspections_match(project, scope, self.inspection_settings())
+        let (input, scope) = self.inputs();
+        view.inspections_match(input.project, scope, self.inspection_settings())
     }
 
     pub fn analyze(
@@ -554,11 +504,10 @@ impl AnalysisSnapshot {
         let mut report = result?;
         if let AnalysisResult::Frontier(frontier) = &mut report.result {
             for usage in frontier.points.iter_mut().flat_map(|p| &mut p.mechanics) {
-                if enumeration.compact() {
-                    match &mut usage.column {
-                        PlanColumn::Factory(row) => enumeration.restore(usage.id, row),
-                        PlanColumn::Universe(row) => enumeration.restore_located(usage.id, row),
-                    }
+                if enumeration.compact()
+                    && let PlanColumn::Local { activity, .. } = &mut usage.column
+                {
+                    enumeration.restore(usage.id, activity);
                 }
                 usage.reception = usage
                     .column

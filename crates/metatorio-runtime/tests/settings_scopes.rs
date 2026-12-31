@@ -816,17 +816,11 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
         assert!(!snapshot.current(&r));
         assert_eq!(stamps(&r), [0, 0, 0]);
         let before = r.state().read_snapshot();
-        let unchanged = match s {
-            Scope::Factory(f) => r
-                .solve_snapshot_inputs(P, f)
-                .unwrap()
-                .publish(&mut r, vec![]),
-            Scope::Universe(u) => r
-                .universe_snapshot_inputs(P, u)
-                .unwrap()
-                .publish(&mut r, vec![]),
-        }
-        .unwrap();
+        let unchanged = r
+            .analysis_snapshot(P, s)
+            .unwrap()
+            .publish(&mut r, &[] as &[analysis::PlanColumn])
+            .unwrap();
         assert!(!unchanged.changed);
         assert!(before.is_current(r.state()));
         assert_eq!(
@@ -834,17 +828,11 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
             before.export_document()
         );
         r.dispatch(edit(s, preserve(false))).unwrap();
-        let replaced = match s {
-            Scope::Factory(f) => r
-                .solve_snapshot_inputs(P, f)
-                .unwrap()
-                .publish(&mut r, vec![]),
-            Scope::Universe(u) => r
-                .universe_snapshot_inputs(P, u)
-                .unwrap()
-                .publish(&mut r, vec![]),
-        }
-        .unwrap();
+        let replaced = r
+            .analysis_snapshot(P, s)
+            .unwrap()
+            .publish(&mut r, &[] as &[analysis::PlanColumn])
+            .unwrap();
         assert!(replaced.changed);
         assert_eq!(requests(&replaced), [s]);
         r.dispatch(edit(

@@ -57,24 +57,20 @@ fn mount(state: RuntimeState) -> Runtime {
 }
 
 fn apply(runtime: &mut Runtime, target: AnalysisScope, request: &[usize]) -> DispatchResult {
-    match target {
-        AnalysisScope::Factory(id) => {
-            let source = runtime.factory_task(P, id).unwrap().resolve().unwrap();
-            let plan = request
-                .iter()
-                .map(|&i| source.frame().mechanics[i].mechanic.clone())
-                .collect();
-            source.publish(runtime, plan).unwrap()
+    use metatorio_runtime::analysis::AnalysisSnapshot;
+    fn selected<M: Clone>(rows: &[MechanicEntry<M>], request: &[usize]) -> Vec<M> {
+        request.iter().map(|&i| rows[i].mechanic.clone()).collect()
+    }
+    let source = runtime.analysis_snapshot(P, target).unwrap();
+    match &source {
+        AnalysisSnapshot::Factory(f) => {
+            source.publish(runtime, &selected(&f.frame().mechanics, request))
         }
-        AnalysisScope::Universe(id) => {
-            let source = runtime.universe_task(P, id).unwrap().resolve().unwrap();
-            let plan = request
-                .iter()
-                .map(|&i| source.frame().mechanics[i].mechanic.clone())
-                .collect();
-            source.publish(runtime, plan).unwrap()
+        AnalysisSnapshot::Universe(u) => {
+            source.publish(runtime, &selected(&u.frame().mechanics, request))
         }
     }
+    .unwrap()
 }
 
 // An empty order edit does not carry the strict-source semantics of planning.

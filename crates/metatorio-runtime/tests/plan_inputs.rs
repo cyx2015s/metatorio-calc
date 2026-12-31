@@ -42,8 +42,8 @@ fn check_invalid(row: LocalActivity, field: &str) {
     runtime
         .install_context("game".into(), PrototypeStore::load(&json!({})).unwrap())
         .unwrap();
-    let factory = runtime.solve_snapshot_inputs(P, F).unwrap();
-    let universe = runtime.universe_snapshot_inputs(P, U).unwrap();
+    let factory = runtime.analysis_snapshot(P, F.into()).unwrap();
+    let universe = runtime.analysis_snapshot(P, U.into()).unwrap();
     let before = runtime.state().read_snapshot();
     let history = runtime.state().history_status();
     let local = |mechanic| {
@@ -52,14 +52,12 @@ fn check_invalid(row: LocalActivity, field: &str) {
             mechanic,
         })
     };
-    let first = LocalActivity::recipe(RecipeMechanic::default());
-    let err = factory
-        .publish(&mut runtime, vec![first.clone(), row.clone()])
-        .unwrap_err();
+    let rows = [LocalActivity::recipe(RecipeMechanic::default()), row];
+    let err = factory.publish(&mut runtime, &rows).unwrap_err();
     assert!(err.to_string().contains(field), "{err}");
     assert!(before.is_current(runtime.state()));
     let err = universe
-        .publish(&mut runtime, vec![local(first), local(row)])
+        .publish(&mut runtime, &rows.map(local))
         .unwrap_err();
     assert!(err.to_string().contains(field), "{err}");
     assert!(before.is_current(runtime.state()));

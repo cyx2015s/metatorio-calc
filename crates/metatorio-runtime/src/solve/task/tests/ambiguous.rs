@@ -23,13 +23,13 @@ fn snapshots() -> (SolveSnapshot, UniverseSnapshot) {
 fn reject(f: SolveSnapshot, u: UniverseSnapshot, code: &str) {
     for error in [
         crate::solve_snapshot(&f).unwrap_err(),
-        f.plan(|_| {}).unwrap_err(),
         u.solve().unwrap_err(),
-        u.plan(|_| {}).unwrap_err(),
         #[cfg(feature = "highs")]
         crate::column_gen::solve_autoplan_column_gen(&f, |_, _| {}).unwrap_err(),
         #[cfg(feature = "highs")]
         crate::column_gen::solve_universe_autoplan_column_gen(&u, |_, _| {}).unwrap_err(),
+        AnalysisSnapshot::Factory(f).plan(|_| {}).unwrap_err(),
+        AnalysisSnapshot::Universe(u).plan(|_| {}).unwrap_err(),
     ] {
         let diagnostic = crate::Diagnostic::from(error);
         assert_eq!(diagnostic.code, code, "{diagnostic:?}");

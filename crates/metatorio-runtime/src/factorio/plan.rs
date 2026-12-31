@@ -8,7 +8,6 @@ use crate::{
         AutoPlanReport, PlanMethod,
         planning::{Planner, Planning},
     },
-    state::ProductionPlan,
 };
 use metatorio_games::{Empty, Operation, Proposal, ReportView, Response, Selected, present};
 
@@ -63,13 +62,9 @@ pub(super) fn calculate(
         let (rows, report) = prepared.into_result();
         (rows, report, None)
     };
-    let mechanics = match rows {
-        ProductionPlan::Factory(_, rows) => rows.into_iter().map(PlanColumn::Factory).collect(),
-        ProductionPlan::Universe(_, rows) => rows.into_iter().map(PlanColumn::Universe).collect(),
-    };
     Ok(Plan {
         report,
-        mechanics,
+        mechanics: rows,
         preserve,
         changes,
     })

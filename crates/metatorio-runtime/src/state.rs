@@ -59,12 +59,6 @@ use crate::message::{
     TargetExpressionAction, TemperatureEdit,
 };
 
-/// 只能由已核对输入的规划或分析任务提交，消息协议中没有此类型。
-pub(crate) enum ProductionPlan {
-    Factory(FactoryId, Vec<LocalActivity>),
-    Universe(crate::UniverseId, Vec<LocatedMechanic>),
-}
-
 /// 独立于任何 GUI 框架的可变应用状态。
 #[derive(Debug)]
 pub struct RuntimeState {
@@ -2041,12 +2035,7 @@ mod tests {
     ) -> DispatchResult {
         let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
         state
-            .commit_plan(
-                project,
-                &ProductionPlan::Factory(factory, rows),
-                &store,
-                None,
-            )
+            .commit_plan(project, factory.into(), &rows, &store, None)
             .unwrap()
     }
 

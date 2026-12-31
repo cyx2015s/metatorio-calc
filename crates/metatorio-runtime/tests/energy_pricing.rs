@@ -177,37 +177,24 @@ fn near(actual: f64, expected: f64) {
 fn compare(mut rt: Runtime, expected: f64, usage: f64, charge: f64, phase: Option<Phase>) {
     // Freeze both physical references before either planning action publishes.
     PlanMode::Physical.install(&mut rt);
-    for report in [
-        rt.solve_snapshot_inputs(P, F)
+    let scopes = [F.into(), U.into()];
+    for scope in scopes {
+        let (_, report) = rt
+            .analysis_snapshot(P, scope)
             .unwrap()
             .plan(|_| {})
-            .unwrap()
-            .1,
-        rt.universe_snapshot_inputs(P, U)
-            .unwrap()
-            .plan(|_| {})
-            .unwrap()
-            .1,
-    ] {
+            .unwrap();
         assert_eq!(report.plan.method, PlanMethod::Enumerated);
         near(report.plan.objective, expected);
     }
     PlanMode::Optimized.install(&mut rt);
     let selected = rt.games().select::<Pricing>(None).unwrap().id().to_owned();
-    for universe in [false, true] {
-        let (cost, report) = if universe {
-            let r = rt.auto_plan(P, U).unwrap().into_result();
-            let SolveStatus::Solved { cost, .. } = r.status else {
-                panic!("{r:?}")
-            };
-            (cost, r.report)
-        } else {
-            let r = rt.auto_plan(P, F).unwrap().into_result();
-            let SolveStatus::Solved { cost, .. } = r.status else {
-                panic!("{r:?}")
-            };
-            (cost, r.report)
+    for scope in scopes {
+        let result = rt.auto_plan(P, scope).unwrap().into_result();
+        let SolveStatus::Solved { cost, .. } = result.status else {
+            panic!("{result:?}")
         };
+        let report = result.report;
         let plan = report.plan.unwrap();
         near(cost, expected);
         near(plan.objective, expected);

@@ -99,7 +99,7 @@ impl AnalysisRun {
         self.prepare_point(index, None)?(runtime)
     }
 
-    /// 从只读结果准备折点和可选的编辑基线。复制选中机制时无须持有运行时锁。
+    /// 从只读结果借用所选折点的机制，只复制将要调整的预算。
     /// 返回的操作在同一临界区内核对输入代次、编辑基线并提交。
     pub fn prepare_point(
         &self,

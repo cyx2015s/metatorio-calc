@@ -6,10 +6,7 @@ use super::{
     Algorithm, BalanceModel, Failure, HighsColumnGenMaster, PriceRound, PricingGroup,
     pricing::price_using,
 };
-use crate::analysis::{
-    Budget, Indicator,
-    metrics::{Evaluator, Origin},
-};
+use crate::analysis::{Budget, Candidate, Indicator, metrics::Evaluator};
 use crate::document::OrbitalTransportCosts;
 use crate::flow::FlowKey as Key;
 use metatorio_core::{Context, DualVar, Location};
@@ -142,7 +139,7 @@ impl<'b> GroupRows<'b> {
     pub fn compile<'a, K: Key, V: IndexKey + Copy>(
         budgets: &'b [Budget],
         seed: &BalanceModel<K, V>,
-        origin: impl Fn(&V) -> Result<Option<Origin<'a>>, String>,
+        origin: impl Fn(&V) -> Result<Option<Candidate<'a>>, String>,
         groups: impl Iterator<Item = (Option<&'a Location>, &'a PricingGroup<'a>)> + Clone,
     ) -> Result<(Vec<SideRow<K, V>>, Self), String> {
         if budgets.is_empty() {
@@ -427,7 +424,7 @@ impl<K: Key> Quote<'_, K> {
         master: &mut HighsColumnGenMaster<K, V>,
         id: V,
         group: usize,
-        origin: Origin<'_>,
+        origin: Candidate<'_>,
         spec: FlowSpec<K>,
     ) -> Result<(), Failure<K>> {
         let mut side = Cow::Borrowed(

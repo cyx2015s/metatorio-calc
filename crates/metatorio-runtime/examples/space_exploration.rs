@@ -7,7 +7,10 @@ use metatorio_runtime::{
     AppDocument, AppMessage, ExternalInput, ExternalInputId, FactoryDocument, FactoryId,
     FactorySettings, FlowTarget, HistoryAction, ProjectDocument, ProjectId, ProjectSettings,
     Runtime, SettingAction, SolveStatus, TargetId,
-    analysis::{AnalysisQuery, AnalysisResult, AnalysisScope, Indicator, RecipeStatus, Resource},
+    analysis::{
+        AnalysisQuery, AnalysisResult, AnalysisScope, AnalysisSnapshot, Indicator, RecipeStatus,
+        Resource,
+    },
     settings::fields,
     write_document_file,
 };
@@ -340,7 +343,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source = runtime.factory_task(ProjectId(1), full)?.resolve()?;
     let candidates = metatorio_runtime::solve::factory_candidates(&source)?;
     println!("Materialising {} mechanisms", candidates.len());
-    source.publish(&mut runtime, candidates)?;
+    AnalysisSnapshot::Factory(source).publish(&mut runtime, &candidates)?;
     let current = runtime
         .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(full))?
         .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})?;
@@ -417,7 +420,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
         controls.push(serde_json::json!({"tag": tag, "error":error, "recipes":ids,"mechanisms":candidates.len()}));
-        snapshot.publish(&mut runtime, candidates)?;
+        AnalysisSnapshot::Factory(snapshot).publish(&mut runtime, &candidates)?;
         let mut project = runtime.document_for_save(ProjectId(1))?;
         project.projects[0]
             .scopes

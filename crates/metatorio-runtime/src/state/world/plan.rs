@@ -2,7 +2,8 @@
 //! Selection is by physical configuration. File IDs are never used to
 //! resolve a selected row a second time (older files may reuse an ID).
 use super::*;
-use crate::auto_plan::existing::{self, Bucket, Configuration, Index};
+use crate::analysis::{Candidate, PlanEntry};
+use crate::auto_plan::existing::{self, Index};
 use metatorio_core::{Context, GameState};
 use read::{ReadContent, ReadRow, ReadScope};
 
@@ -18,30 +19,17 @@ impl RuntimeState {
     pub(crate) fn commit_plan(
         &mut self,
         project: ProjectId,
-        plan: &ProductionPlan,
+        scope: AnalysisScope,
+        plan: &[impl PlanEntry],
         store: &PrototypeStore,
         limits: Option<crate::BudgetEdit>,
     ) -> Result<DispatchResult, RuntimeError> {
         let mut edit = self.transaction();
-        let (scope, rows, mut label) = match plan {
-            ProductionPlan::Factory(id, plan) => (
-                AnalysisScope::Factory(*id),
-                edit.install_factory_plan(project, *id, plan, store)?,
-                "自动规划",
-            ),
-            ProductionPlan::Universe(id, plan) => (
-                AnalysisScope::Universe(*id),
-                edit.install_universe_plan(project, *id, plan, store)?,
-                "宇宙自动规划",
-            ),
-        };
+        let rows = edit.install_plan(project, scope, plan, store)?;
+        let mut label = "自动规划";
         let mut changed = rows.changed;
         if let Some(limits) = limits {
-            crate::validate::validate_budgets(
-                store,
-                &limits.budgets,
-                matches!(scope, AnalysisScope::Universe(_)),
-            )?;
+            crate::validate::validate_budgets(store, &limits.budgets, scope.requires_location())?;
             changed |= edit.set_budgets(project, scope, limits)?;
             label = "应用工厂预算与前沿方案";
         }
@@ -74,13 +62,16 @@ impl<'a> ReadRow<'a> {
         let (location, content) = ReadContent::from_located(m);
         self.location == Some(location) && self.content == content
     }
+}
 
-    fn bucket(self) -> Bucket<'a> {
-        match self.content {
-            ReadContent::Local(local) => existing::local(local, self.location),
-            ReadContent::Cargo(transport, item) => {
-                Bucket::Cargo(transport, self.location.expect("cargo site"), item)
-            }
+impl<'a> Candidate<'a> {
+    fn row(self, id: MechanicId) -> ReadRow<'a> {
+        let (location, content) = self.parts();
+        ReadRow {
+            id,
+            enabled: true,
+            location,
+            content,
         }
     }
 }
@@ -95,15 +86,16 @@ enum Selection {
 
 // Index only requests. The original table may be much larger than the
 // selected set, and a single row may carry a very large physical loadout.
-fn select<M: Configuration>(
+fn select<M: PlanEntry>(
     ctx: &Context<'_>,
     scope: ReadScope<'_>,
     plan: &[M],
     preserve: bool,
-    matches: impl Fn(&Context<'_>, &M, ReadRow<'_>) -> bool,
 ) -> Selection {
     let lookup = |index: &Index<'_, M>, row: ReadRow<'_>| {
-        index.find_by(row.bucket().saved(ctx.prototype), |m| matches(ctx, m, row))
+        index.find_by(row.content.bucket(row.location).saved(ctx.prototype), |m| {
+            m.candidate().matches(ctx, row.location, row.content)
+        })
     };
     if preserve {
         return Selection::Append(existing::missing(
@@ -142,73 +134,26 @@ fn select<M: Configuration>(
 }
 
 impl Edit<'_> {
-    fn install_factory_plan(
+    fn install_plan(
         &mut self,
-        project: ProjectId,
-        factory: FactoryId,
-        plan: &[LocalActivity],
-        store: &PrototypeStore,
-    ) -> Result<Applied, RuntimeError> {
-        let target = AnalysisScope::Factory(factory);
-        let selection = self.selection(
-            project,
-            target,
-            store,
-            plan,
-            |store, m| crate::validate::check_profile_row(store, None, m),
-            |ctx, m, r| {
-                r.local()
-                    .is_some_and(|row| row.same_operation(m.components(), ctx))
-            },
-        )?;
-        self.publish_rows(project, target, store, plan, selection, |id, mechanic| {
-            ReadRow::local_row(id, true, mechanic.components())
-        })
-    }
-
-    fn install_universe_plan(
-        &mut self,
-        project: ProjectId,
-        universe: UniverseId,
-        plan: &[LocatedMechanic],
-        store: &PrototypeStore,
-    ) -> Result<Applied, RuntimeError> {
-        let target = AnalysisScope::Universe(universe);
-        let selection = self.selection(
-            project,
-            target,
-            store,
-            plan,
-            |store, m| crate::validate::check_located_profile_row(store, None, m),
-            |ctx, m, r| match (m, r.local()) {
-                (LocatedMechanic::Local(s), Some(row)) => {
-                    r.location == Some(&s.location)
-                        && existing::same_at(ctx, &s.location, row, s.mechanic.components())
-                }
-                _ => r.matches_located(m),
-            },
-        )?;
-        self.publish_rows(project, target, store, plan, selection, |id, mechanic| {
-            ReadRow::located(id, true, mechanic)
-        })
-    }
-
-    fn selection<M: Configuration>(
-        &self,
         project: ProjectId,
         target: AnalysisScope,
+        plan: &[impl PlanEntry],
         store: &PrototypeStore,
-        plan: &[M],
-        validate: impl Fn(&PrototypeStore, &M) -> Result<(), RuntimeError>,
-        matches: impl Fn(&Context<'_>, &M, ReadRow<'_>) -> bool,
-    ) -> Result<Selection, RuntimeError> {
+    ) -> Result<Applied, RuntimeError> {
         let owner = self.world.owner(project, Some(target))?;
         let rows = ReadScope::at(&self.world, owner);
         let preserve = *rows.setting::<crate::settings::fields::PreserveExistingMechanics>()?;
         crate::validate::scope_profile(store, rows, preserve)?;
-        if store.restrictions().is_some() {
-            for m in plan {
-                validate(store, m)?;
+        for choice in plan {
+            let (site, content) = choice.candidate().parts();
+            if site.is_some() != target.requires_location() {
+                return Err(RuntimeError::InvalidOperation(
+                    "规划方案中的地点与生产表不匹配",
+                ));
+            }
+            if store.restrictions().is_some() {
+                crate::validate::check_profile_selection(store, None, site, content)?;
             }
         }
         // Resolve the same physical defaults as planning, from this
@@ -228,25 +173,7 @@ impl Edit<'_> {
                 site.surface.as_deref(),
             );
         }
-        Ok(select(
-            &Context::new(store, &game),
-            rows,
-            plan,
-            preserve,
-            matches,
-        ))
-    }
-
-    fn publish_rows<M>(
-        &mut self,
-        project: ProjectId,
-        target: AnalysisScope,
-        store: &PrototypeStore,
-        plan: &[M],
-        selection: Selection,
-        make: impl for<'a> Fn(MechanicId, &'a M) -> ReadRow<'a>,
-    ) -> Result<Applied, RuntimeError> {
-        let owner = self.world.owner(project, Some(target))?;
+        let selection = select(&Context::new(store, &game), rows, plan, preserve);
         let mut result = Applied::default();
         match selection {
             Selection::Append(indices) if indices.is_empty() => {}
@@ -257,7 +184,10 @@ impl Edit<'_> {
                     if wanted.next_if_eq(&i).is_some() {
                         let id = self.allocate_id();
                         result.created.push(id);
-                        let e = make(id, m).spawn(&mut self.world.w, owner, self.rev);
+                        let e = m
+                            .candidate()
+                            .row(id)
+                            .spawn(&mut self.world.w, owner, self.rev);
                         order.push(e);
                         quality::add_row(&mut self.world.w, owner, e);
                     }
@@ -288,7 +218,7 @@ impl Edit<'_> {
                     }
                 }
                 if !exact {
-                    result.created = self.replace_selected(owner, plan, selected, make);
+                    result.created = self.replace_selected(owner, plan, selected);
                 }
                 result.changed = !exact || !enable.is_empty();
             }
@@ -310,12 +240,11 @@ impl Edit<'_> {
         Ok(result)
     }
 
-    fn replace_selected<M>(
+    fn replace_selected(
         &mut self,
         owner: Entity,
-        plan: &[M],
+        plan: &[impl PlanEntry],
         selected: Vec<Option<usize>>,
-        make: impl for<'a> Fn(MechanicId, &'a M) -> ReadRow<'a>,
     ) -> Vec<MechanicId> {
         let mut old: Vec<_> = nodes::<MechanicId>(self.ecs(), owner).map(Some).collect();
         assert_eq!(selected.len(), plan.len());
@@ -327,7 +256,9 @@ impl Edit<'_> {
             } else {
                 let id = self.allocate_id();
                 created.push(id);
-                make(id, m).spawn(&mut self.world.w, owner, self.rev)
+                m.candidate()
+                    .row(id)
+                    .spawn(&mut self.world.w, owner, self.rev)
             };
             order.push(entity);
         }

@@ -204,7 +204,7 @@ fn verify(rt: &Runtime, result: &SolveResult, n_caps: usize) -> f64 {
     *cost
 }
 
-// Same prepare/plan/publish/solve sequence as Runtime::auto_plan_universe.
+// Same prepare/plan/publish/solve sequence as Runtime::auto_plan.
 // Keep the pre-publication report to separate master columns from writeback LP variables.
 fn timed(store: &PrototypeStore, mode: PlanMode) -> (f64, usize) {
     let physical = mode == PlanMode::Physical;
@@ -212,7 +212,7 @@ fn timed(store: &PrototypeStore, mode: PlanMode) -> (f64, usize) {
     let mut rt = installed(store, document(2));
     mode.install(&mut rt);
     let start = Instant::now();
-    let snapshot = rt.universe_task(P, U).unwrap().resolve().unwrap();
+    let snapshot = rt.analysis_snapshot(P, U.into()).unwrap();
     let prepared = start.elapsed();
     let mut matrices = vec![];
     let (rows, report) = snapshot
@@ -250,7 +250,7 @@ fn timed(store: &PrototypeStore, mode: PlanMode) -> (f64, usize) {
         assert!(columns > first_cols, "no delayed columns: {report:?}");
         assert_eq!(columns - first_cols, added_columns);
     }
-    assert!(snapshot.publish(&mut rt, rows).unwrap().changed);
+    assert!(snapshot.publish(&mut rt, &rows).unwrap().changed);
     let result = rt.solve(P, U).unwrap();
     let elapsed = start.elapsed();
     let cost = verify(&rt, &result, 2);

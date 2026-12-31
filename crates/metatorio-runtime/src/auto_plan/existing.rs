@@ -2,6 +2,10 @@
 //! Index only the (small) requested or saved set. A bucket is a lookup
 //! hint. Defaults may alias explicit values on the same machine and site.
 //! Fuel choices, beacon shares and every other physical role still count.
+use crate::{
+    analysis::{Candidate, PlanEntry},
+    state::read::ReadContent,
+};
 use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
 use std::collections::HashMap;
 
@@ -29,7 +33,8 @@ impl<'a> Exclusions<'a> {
             let choice = Indexed::physical(store, row, true);
             // The catalogue walk runs before the site's game state is
             // available. Keep distinct settings until the candidate probe.
-            let index = rows.insert_at(row.bucket().saved(store), choice, PartialEq::eq);
+            let index =
+                rows.insert_at(row.candidate().bucket().saved(store), choice, PartialEq::eq);
             let fields = row.components();
             // A family always admits empty slots and no beacons. Without a
             // disabled bare variant it cannot possibly be fully excluded.
@@ -168,25 +173,54 @@ pub(crate) fn local<'a>(
     }
 }
 
-pub(crate) trait Configuration: PartialEq {
-    fn bucket(&self) -> Bucket<'_>;
-    fn same_operation(&self, other: &Self, ctx: &Context<'_>) -> bool;
+impl<'a> Candidate<'a> {
+    fn bucket(self) -> Bucket<'a> {
+        let (site, content) = self.parts();
+        content.bucket(site)
+    }
+    fn same_operation(self, other: Candidate<'_>, ctx: &Context<'_>) -> bool {
+        let (site, content) = other.parts();
+        self.matches(ctx, site, content)
+    }
 }
 
-impl Configuration for LocalActivity {
-    fn same_operation(&self, other: &Self, ctx: &Context<'_>) -> bool {
-        self.components().same_operation(other.components(), ctx)
+impl<'a> ReadContent<'a> {
+    pub(crate) fn bucket(self, site: Option<&'a Location>) -> Bucket<'a> {
+        match self {
+            Self::Local(row) => local(row, site),
+            Self::Cargo(direction, item) => {
+                Bucket::Cargo(direction, site.expect("cargo site"), item)
+            }
+        }
     }
+}
 
-    fn bucket(&self) -> Bucket<'_> {
-        local(self.components(), None)
+impl Candidate<'_> {
+    /// Same comparison for two candidates and for matching a live ECS row.
+    pub(crate) fn matches(
+        self,
+        ctx: &Context<'_>,
+        site: Option<&Location>,
+        content: ReadContent<'_>,
+    ) -> bool {
+        let (at, selected) = self.parts();
+        if site != at {
+            return false;
+        }
+        match (content, selected) {
+            (ReadContent::Local(a), ReadContent::Local(b)) => match at {
+                Some(site) => same_at(ctx, site, a, b),
+                None => a.same_operation(b, ctx),
+            },
+            _ => content == selected,
+        }
     }
 }
 
 /// Located indices span several sites. Only a differing storage choice
 /// needs a local surface. Avoid cloning the full productivity/launch state
 /// or resolving a planet on every hash collision in the equipment search.
-pub(crate) fn same_at(
+fn same_at(
     ctx: &Context<'_>,
     location: &Location,
     a: MechanicComponents<'_>,
@@ -199,30 +233,6 @@ pub(crate) fn same_at(
         a.same_operation(b, &Context::new(ctx.prototype, &game))
     } else {
         a.same_operation(b, ctx)
-    }
-}
-
-impl Configuration for LocatedMechanic {
-    fn same_operation(&self, other: &Self, ctx: &Context<'_>) -> bool {
-        match (self, other) {
-            (Self::Local(a), Self::Local(b)) => {
-                a.location == b.location
-                    && same_at(
-                        ctx,
-                        &a.location,
-                        a.mechanic.components(),
-                        b.mechanic.components(),
-                    )
-            }
-            _ => self == other,
-        }
-    }
-
-    fn bucket(&self) -> Bucket<'_> {
-        match self {
-            Self::Local(m) => local(m.mechanic.components(), Some(&m.location)),
-            Self::Cargo(m) => Bucket::Cargo(m.transport, &m.location, &m.item),
-        }
     }
 }
 
@@ -282,7 +292,7 @@ pub(crate) struct Index<'a, M> {
     items: Vec<Indexed<'a, M>>,
 }
 
-impl<'a, M: Configuration> Index<'a, M> {
+impl<'a, M: PlanEntry> Index<'a, M> {
     fn new() -> Self {
         Self {
             buckets: HashMap::new(),
@@ -292,9 +302,9 @@ impl<'a, M: Configuration> Index<'a, M> {
 
     fn insert(&mut self, ctx: &Context<'_>, m: &'a M) -> usize {
         self.insert_at(
-            m.bucket().saved(ctx.prototype),
+            m.candidate().bucket().saved(ctx.prototype),
             Indexed::Borrowed(m),
-            |a, b| a.same_operation(b, ctx),
+            |a, b| a.candidate().same_operation(b.candidate(), ctx),
         )
     }
 
@@ -318,7 +328,9 @@ impl<'a, M: Configuration> Index<'a, M> {
     }
 
     pub(crate) fn find(&self, ctx: &Context<'_>, m: &M) -> Option<usize> {
-        self.find_by(m.bucket(), |item| item.same_operation(m, ctx))
+        self.find_by(m.candidate().bucket(), |item| {
+            item.candidate().same_operation(m.candidate(), ctx)
+        })
     }
 
     /// A borrowed component row can use the same index as a complete
@@ -334,7 +346,7 @@ impl<'a, M: Configuration> Index<'a, M> {
 
 /// First occurrences in request order. Scan the enumerator's output without
 /// retaining a key per generated column, even on the full-enumeration path.
-pub(crate) fn additions<'a, 'b, M: Configuration + 'a + 'b>(
+pub(crate) fn additions<'a, 'b, M: PlanEntry + 'a + 'b>(
     ctx: &Context<'_>,
     requested: impl IntoIterator<Item = &'a M>,
     existing: impl IntoIterator<Item = &'b M>,
@@ -349,7 +361,7 @@ pub(crate) fn additions<'a, 'b, M: Configuration + 'a + 'b>(
 
 /// Share the append policy between the frozen candidate list and live
 /// component rows. Return a reference or a position chosen by the caller.
-pub(crate) fn missing<'a, M: Configuration + 'a, T, R>(
+pub(crate) fn missing<'a, M: PlanEntry + 'a, T, R>(
     ctx: &Context<'_>,
     requested: impl IntoIterator<Item = (&'a M, T)>,
     existing: impl IntoIterator<Item = R>,
@@ -380,7 +392,7 @@ pub(crate) fn missing<'a, M: Configuration + 'a, T, R>(
 
 /// One FIFO per distinct request without allocating a vector per occurrence.
 /// The same policy matches frozen records and directly borrowed World rows.
-pub(crate) fn reservations<'a, M: Configuration, R>(
+pub(crate) fn reservations<'a, M: PlanEntry, R>(
     ctx: &Context<'_>,
     planned: &'a [M],
     lookup: impl Fn(&Index<'_, M>, R) -> Option<usize>,
@@ -404,7 +416,7 @@ pub(crate) fn reservations<'a, M: Configuration, R>(
 }
 
 #[cfg(all(test, feature = "highs"))]
-pub(crate) fn assignments<'a, M: Configuration + 'a>(
+pub(crate) fn assignments<'a, M: PlanEntry + 'a>(
     ctx: &Context<'_>,
     original: impl Iterator<Item = Option<&'a M>>,
     planned: &[M],

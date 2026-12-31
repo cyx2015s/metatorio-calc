@@ -307,14 +307,14 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
         )),
     );
     rejected(
-        rt.solve_snapshot_inputs(P, F)
+        rt.analysis_snapshot(P, Factory(F))
             .unwrap()
-            .publish(&mut rt, vec![old]),
+            .publish(&mut rt, &[old]),
     );
     rejected(
-        rt.universe_snapshot_inputs(P, U)
+        rt.analysis_snapshot(P, Universe(U))
             .unwrap()
-            .publish(&mut rt, vec![located]),
+            .publish(&mut rt, &[located]),
     );
     let project = |action| AppMessage::Settings {
         project: P,

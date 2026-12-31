@@ -4,7 +4,6 @@ use super::*;
 use metatorio_core::{LocalLocatedMechanic, LocatedMechanic};
 use metatorio_runtime::{
     CleanupAction, CommandEffect, RuntimeCommand, SolveResult, UniverseMechanicEntry,
-    analysis::PlanColumn,
 };
 
 const F: FactoryId = FactoryId(2);
@@ -274,16 +273,16 @@ fn candidate_frontier_exposes_the_outlet_and_its_point_replays() {
                 .iter()
                 .find(|r| r.amount == 0.)
                 .expect("the supported point must include its zero-load outlet");
-            let row = match (&idle.column, target) {
-                (PlanColumn::Factory(m), AnalysisScope::Factory(_)) => m,
-                (PlanColumn::Universe(LocatedMechanic::Local(m)), AnalysisScope::Universe(_)) => {
-                    assert_eq!(m.location, Location::planet("nauvis"));
-                    &m.mechanic
-                }
-                _ => panic!("wrong site or mechanism"),
-            };
-            assert_eq!(row.kind(), MechanicKind::Recipe);
-            assert_eq!(row.components().machine.unwrap().id, STANDBY);
+            assert_eq!(
+                idle.column.location(),
+                target
+                    .requires_location()
+                    .then(|| Location::planet("nauvis"))
+                    .as_ref()
+            );
+            let row = idle.column.local().unwrap();
+            assert!(row.recipe.is_some());
+            assert_eq!(row.machine.unwrap().id, STANDBY);
             assert!(run.apply(&mut rt, 0).unwrap().changed);
             let effect = rt
                 .run_command(&RuntimeCommand::Recompute { project: P, target })

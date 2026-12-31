@@ -1,12 +1,12 @@
 //! Verify row identity across a real, settled two-site cargo plan.
 #![cfg(feature = "highs")]
 
-use metatorio_core::{IdWithQuality, LocatedMechanic, Location, Transport};
+use metatorio_core::{IdWithQuality, Location, Transport};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppMessage, MechanicAction, MechanicId, MechanicListAction, NewMechanic, ProjectId, Runtime,
     ScopeAction, SelectionEdit, SolveStatus, UniverseId,
-    analysis::AnalysisScope,
+    analysis::{AnalysisScope, PlanColumn},
     document::AppDocument,
     state::{DisplayAnnotation, RowAnnotation, SessionComponent, read::ReadContent},
 };
@@ -239,10 +239,10 @@ fn a_fresh_plan_snapshot_cannot_insert_a_delivery_to_space() {
             .dispatch(add_drop(delivery.location.clone(), delivery.item.clone()))
             .is_err()
     );
-    let input = runtime.universe_snapshot_inputs(P, U).unwrap();
+    let input = runtime.analysis_snapshot(P, SCOPE).unwrap();
     assert!(
         input
-            .publish(&mut runtime, vec![LocatedMechanic::Cargo(delivery)])
+            .publish(&mut runtime, &[PlanColumn::Cargo(delivery)])
             .is_err()
     );
     assert!(before.is_current(runtime.state()));

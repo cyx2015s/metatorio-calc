@@ -8,8 +8,8 @@ pub use answer::ScopedSolution;
 mod calculation;
 mod frame;
 pub use frame::{
-    FactoryEnvironment, FactoryFrame, ProductionFrame, Requirements, UniverseEnvironment,
-    UniverseFrame,
+    CapturedTable, FactoryEnvironment, FactoryFrame, ProductionFrame, Requirements,
+    UniverseEnvironment, UniverseFrame,
 };
 pub(crate) mod combustion;
 pub(crate) mod conversion;
@@ -34,7 +34,6 @@ mod prepare;
 mod publication;
 mod workspace;
 pub use prepare::{NewProjectTask, PreparedProject};
-use publication::PlanSource;
 pub use publication::{CommittedAutoPlan, PreparedAutoPlan};
 pub(crate) mod inputs;
 pub use edit::EditGuard;
@@ -1128,20 +1127,6 @@ impl UniverseSnapshot {
     }
 }
 
-impl UniverseSnapshot {
-    /// Read-only planning with the same provider and inputs as a write task.
-    pub fn plan(
-        &self,
-        progress: impl FnMut(AutoPlanProgress),
-    ) -> Result<(Vec<metatorio_core::LocatedMechanic>, AutoPlanReport), RuntimeError> {
-        let (rows, report) = planning::run(PlanSource::Universe(self), progress)?;
-        let crate::state::ProductionPlan::Universe(_, rows) = rows else {
-            unreachable!()
-        };
-        Ok((rows, report))
-    }
-}
-
 /// A saved scope can request a backend missing from this host. Reject that
 /// before visiting the physical catalogue, even for a pure supply problem.
 fn planning_backend(
@@ -1194,8 +1179,7 @@ fn plan_universe(
     let failure = universe_failure;
     #[cfg(feature = "highs")]
     if matches!(search, planning::Search::Optimized)
-        && let Some(pricing) =
-            crate::column_gen::selected(PlanSource::Universe(snapshot), &mut planning_notices)?
+        && let Some(pricing) = snapshot.selected_pricing(&mut planning_notices)?
     {
         progress(AutoPlanProgress {
             stage: AutoPlanStage::Building,
@@ -1575,21 +1559,6 @@ impl AutoPlanProgress {
     }
 }
 
-impl SolveSnapshot {
-    /// Read-only planning. Accessibility is derived from this snapshot and
-    /// cannot be substituted by a caller from a different installed game.
-    pub fn plan(
-        &self,
-        progress: impl FnMut(AutoPlanProgress),
-    ) -> Result<(Vec<LocalActivity>, AutoPlanReport), RuntimeError> {
-        let (rows, report) = planning::run(PlanSource::Factory(self), progress)?;
-        let crate::state::ProductionPlan::Factory(_, rows) = rows else {
-            unreachable!()
-        };
-        Ok((rows, report))
-    }
-}
-
 pub(crate) fn factory_options(
     snapshot: &SolveSnapshot,
     game: &GameState,
@@ -1831,8 +1800,7 @@ fn plan_factory(
     let failure = factory_failure(snapshot);
     #[cfg(feature = "highs")]
     if matches!(search, planning::Search::Optimized)
-        && let Some(pricing) =
-            crate::column_gen::selected(PlanSource::Factory(snapshot), &mut planning_notices)?
+        && let Some(pricing) = snapshot.selected_pricing(&mut planning_notices)?
     {
         progress(AutoPlanProgress {
             stage: AutoPlanStage::Building,
@@ -3951,21 +3919,20 @@ mod tests {
                 )),
             ))
             .unwrap();
-        let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
+        let snapshot = runtime.analysis_snapshot(project, factory.into()).unwrap();
         let mut updates = Vec::new();
         let (mechanics, report) = snapshot.plan(|update| updates.push(update)).unwrap();
-        assert!(!mechanics.is_empty());
-        assert_eq!(
-            updates.iter().map(|u| u.stage).collect::<Vec<_>>(),
-            vec![
-                AutoPlanStage::Enumerating,
-                AutoPlanStage::Building,
-                AutoPlanStage::Solving,
-            ]
+        let solving = updates
+            .iter()
+            .find(|event| event.stage == AutoPlanStage::Solving)
+            .unwrap();
+        assert_eq!(solving.variables, Some(report.plan.model.columns.total));
+        assert!(solving.constraints.unwrap() > 0);
+        snapshot.publish(&mut runtime, &mechanics).unwrap();
+        let actual = runtime.solve(project, factory).unwrap();
+        assert!(
+            matches!(actual.status,SolveStatus::Solved{cost,..} if (cost-report.plan.objective).abs()<1e-7)
         );
-        assert_eq!(updates[0].variables, None);
-        assert_eq!(updates[2].variables, Some(report.plan.model.columns.total));
-        assert!(updates[2].constraints.unwrap() > 0);
     }
 
     #[cfg(feature = "highs")]
@@ -3981,6 +3948,7 @@ mod tests {
             .unwrap();
         let factory = first_factory(&runtime, project);
         let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
+        let planning = runtime.analysis_snapshot(project, factory.into()).unwrap();
         let token = metatorio_tasks::CancellationToken::default();
         token.cancel();
         token.scope(|| {
@@ -3989,7 +3957,7 @@ mod tests {
                 Err(RuntimeError::SolveCancelled)
             ));
             assert!(matches!(
-                snapshot.plan(|_| panic!("cancelled planning must not start")),
+                planning.plan(|_| panic!("cancelled planning must not start")),
                 Err(RuntimeError::SolveCancelled)
             ));
         });

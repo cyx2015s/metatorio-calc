@@ -916,7 +916,11 @@ mod tests {
         let restored = r.state().export_project(project).unwrap();
         assert_eq!(restored, original);
         let before = r.state().checkpoint();
-        assert!(snapshot.publish(&mut r, Vec::new()).is_err());
+        assert!(
+            metatorio_runtime::analysis::AnalysisSnapshot::Factory(snapshot)
+                .publish(&mut r, &[] as &[metatorio_runtime::analysis::PlanColumn])
+                .is_err()
+        );
         assert_eq!(before, r.state().checkpoint());
     }
 

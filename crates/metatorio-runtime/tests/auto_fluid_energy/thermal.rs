@@ -187,15 +187,14 @@ fn a_productivity_module_can_be_the_only_source_of_a_thermal_grade() {
 fn disable_first(rt: &mut Runtime, rows: Vec<LocalActivity>) -> Vec<MechanicId> {
     // Seed both copies before enabling preservation. In append mode
     // equal requests deliberately collapse to one new configuration.
-    let count = rows.len();
     let ids = rt
-        .solve_snapshot_inputs(P, F)
+        .analysis_snapshot(P, F.into())
         .unwrap()
-        .publish(rt, rows)
+        .publish(rt, &rows)
         .unwrap()
         .created
         .mechanics;
-    assert_eq!(ids.len(), count);
+    assert_eq!(ids.len(), rows.len());
     preserve_existing(rt);
     rt.dispatch(AppMessage::edit(
         P,

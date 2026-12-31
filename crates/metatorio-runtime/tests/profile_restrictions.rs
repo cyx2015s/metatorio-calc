@@ -376,9 +376,10 @@ fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
     // otherwise choose an empty or fully regenerated list.
     let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
     reject(solve::factory_candidates(&snapshot), "script-module");
-    reject(snapshot.plan(|_| {}), "script-module");
-    let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
-    reject(snapshot.plan(|_| {}), "script-module");
+    for scope in [F.into(), U.into()] {
+        let source = rt.analysis_snapshot(P, scope).unwrap();
+        reject(source.plan(|_| {}), "script-module");
+    }
     let project = &mut doc.projects[0];
     project
         .universes_mut()

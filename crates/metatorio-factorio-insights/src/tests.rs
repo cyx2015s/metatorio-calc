@@ -1,8 +1,7 @@
 use super::*;
 use ecs_app::{App, order::Node};
 use metatorio_core::{
-    DualVar, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedMechanic, Location,
-    OrbitalCargoMechanic, SolarMechanic,
+    DualVar, IdWithQuality, LocalActivity, Location, OrbitalCargoMechanic, SolarMechanic,
 };
 use metatorio_runtime::analysis::inspection::{Findings, Inspector, Inspectors, PointViewV1};
 use metatorio_runtime::{MechanicId, UniverseId, analysis::*};
@@ -24,13 +23,13 @@ fn report() -> AnalysisReport {
     let solar = |id, amount, quality: &str| PlanUsage {
         reception: None,
         id: MechanicId(id),
-        column: PlanColumn::Universe(LocatedMechanic::Local(LocalLocatedMechanic {
-            location: Location::Space,
-            mechanic: LocalActivity::solar(SolarMechanic {
+        column: PlanColumn::Local {
+            location: Some(Location::Space),
+            activity: LocalActivity::solar(SolarMechanic {
                 solar_panel: IdWithQuality::new("solar-panel", quality),
                 ..Default::default()
             }),
-        })),
+        },
         amount,
     };
     let point = PlanPoint {
@@ -46,21 +45,21 @@ fn report() -> AnalysisReport {
                 reception: None,
                 id: MechanicId(6),
                 amount: 100.,
-                column: PlanColumn::Universe(LocatedMechanic::Local(LocalLocatedMechanic {
-                    location: Location::Space,
-                    mechanic: LocalActivity::fluid_fuel(Default::default()),
-                })),
+                column: PlanColumn::Local {
+                    location: Some(Location::Space),
+                    activity: LocalActivity::fluid_fuel(Default::default()),
+                },
             },
             // Moving a machine as cargo adds no installed equipment.
             PlanUsage {
                 reception: None,
                 id: MechanicId(7),
                 amount: 100.,
-                column: PlanColumn::Universe(LocatedMechanic::Cargo(OrbitalCargoMechanic {
+                column: PlanColumn::Cargo(OrbitalCargoMechanic {
                     transport: metatorio_core::Transport::RocketExport,
                     location: Location::planet("nauvis"),
                     item: IdWithQuality::new("solar-panel", "rare"),
-                })),
+                }),
             },
         ],
         supplies: vec![

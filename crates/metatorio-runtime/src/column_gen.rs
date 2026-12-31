@@ -27,9 +27,9 @@ use metatorio_solver::{
 };
 
 use crate::analysis::Budget;
-use crate::analysis::metrics::Origin;
+use crate::analysis::PlanEntry;
 use crate::id::MechanicId;
-use crate::solve::{ExpandedVarId, planning::PlanSource};
+use crate::solve::{ExpandedVarId, ProductionFrame, ScopeSnapshot};
 
 mod cone;
 mod failure;
@@ -146,54 +146,60 @@ pub type ColumnPlan<M> = Result<(Vec<M>, f64, ColumnGenStats), crate::RuntimeErr
 
 const DIRECTIONAL_MODEL: &str = "燃料或火箭运力的净出口方向取决于混合目标，需使用完整定向模型";
 
-/// The backend, saved budgets and providers must belong to the same
-/// captured scope, even when a caller bypasses the automatic planner.
-fn pricing_host(source: PlanSource<'_>) -> Result<&metatorio_games::Games, crate::RuntimeError> {
-    let budgets = source.budgets();
-    let (snapshot, _) = source.inputs();
-    if snapshot.selected.settings.solver != LpSolver::Highs {
-        return Err(crate::RuntimeError::InvalidOperation(
-            "列生成要求当前作用域使用 HiGHS",
-        ));
-    }
-    limits::check(budgets).map_err(crate::RuntimeError::InvalidOperation)?;
-    Ok(&snapshot.games)
-}
-
-/// Some requests (e.g. unpriced signed meters) require the complete model by
-/// construction. This is a normal choice, reported in PlanMethod.
-pub(crate) fn selected<'a>(
-    source: PlanSource<'a>,
-    notices: &mut Vec<String>,
-) -> Result<Option<metatorio_games::Selected<'a, Pricing>>, crate::RuntimeError> {
-    let games = match pricing_host(source) {
-        Ok(games) => games,
-        Err(crate::RuntimeError::InvalidOperation(reason)) => {
-            notices.push(format!("此方案未使用列生成，{reason}。"));
-            return Ok(None);
+impl<I, S, M, F> ScopeSnapshot<ProductionFrame<I, S, crate::MechanicEntry<M>, F>> {
+    /// The backend, saved budgets and providers must belong to the same
+    /// captured scope, even when a caller bypasses the automatic planner.
+    fn pricing_host(&self) -> Result<&metatorio_games::Games, crate::RuntimeError> {
+        if self.selected.settings.solver != LpSolver::Highs {
+            return Err(crate::RuntimeError::InvalidOperation(
+                "列生成要求当前作用域使用 HiGHS",
+            ));
         }
-        Err(e) => return Err(e),
-    };
-    let choice = games
-        .optional::<Pricing>()
-        .map_err(crate::RuntimeError::InvalidValue)?;
-    if choice.is_none() {
-        notices.push("未启用列定价，改用完整候选模型。".to_owned());
+        limits::check(&self.frame().budgets).map_err(crate::RuntimeError::InvalidOperation)?;
+        Ok(&self.games)
     }
-    Ok(choice)
-}
 
-/// An explicit request is all-or-error. It never substitutes a backend,
-/// revives disabled services, picks a built-in provider or switches models.
-fn required(source: PlanSource<'_>) -> Result<&dyn Algorithm, crate::RuntimeError> {
-    crate::solve::check_solve_cancelled()?;
-    source.check_automatic()?;
-    let games = pricing_host(source)?;
-    crate::solve::planning::check_available(games).map_err(crate::RuntimeError::InvalidValue)?;
-    games
-        .select::<Pricing>(None)
-        .map(|selected| selected.provider)
-        .map_err(crate::RuntimeError::InvalidValue)
+    /// Some requests (e.g. unpriced signed meters) require the complete model by
+    /// construction. This is a normal choice, reported in PlanMethod.
+    pub(crate) fn selected_pricing(
+        &self,
+        notices: &mut Vec<String>,
+    ) -> Result<Option<metatorio_games::Selected<'_, Pricing>>, crate::RuntimeError> {
+        let games = match self.pricing_host() {
+            Ok(games) => games,
+            Err(crate::RuntimeError::InvalidOperation(reason)) => {
+                notices.push(format!("此方案未使用列生成，{reason}。"));
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        let choice = games
+            .optional::<Pricing>()
+            .map_err(crate::RuntimeError::InvalidValue)?;
+        if choice.is_none() {
+            notices.push("未启用列定价，改用完整候选模型。".to_owned());
+        }
+        Ok(choice)
+    }
+
+    /// An explicit request is all-or-error. It never substitutes a backend,
+    /// revives disabled services, picks a built-in provider or switches models.
+    fn required_pricing(&self) -> Result<&dyn Algorithm, crate::RuntimeError>
+    where
+        F: crate::flow::FlowKey,
+        I: Copy + Into<crate::analysis::AnalysisScope>,
+        for<'a> crate::state::read::ReadRow<'a>: From<&'a crate::MechanicEntry<M>>,
+    {
+        crate::solve::check_solve_cancelled()?;
+        self.check_automatic()?;
+        let games = self.pricing_host()?;
+        crate::solve::planning::check_available(games)
+            .map_err(crate::RuntimeError::InvalidValue)?;
+        games
+            .select::<Pricing>(None)
+            .map(|selected| selected.provider)
+            .map_err(crate::RuntimeError::InvalidValue)
+    }
 }
 
 /// None requests the exact directional model. An unresolved export direction
@@ -268,7 +274,7 @@ pub fn solve_autoplan_column_gen(
     snapshot: &crate::solve::SolveSnapshot,
     on_solving: impl FnMut(usize, usize),
 ) -> ColumnPlan<LocalActivity> {
-    let pricing = required(PlanSource::Factory(snapshot))?;
+    let pricing = snapshot.required_pricing()?;
     let plan = crate::solve::FactoryPlan::new(snapshot)?;
     columns_only(
         solve_factory_columns(&plan, pricing, on_solving),
@@ -359,7 +365,7 @@ pub(crate) fn solve_factory_columns(
                 .map(|i| {
                     active_mechanics
                         .get(i.0 as usize)
-                        .map(Origin::Factory)
+                        .map(PlanEntry::candidate)
                         .ok_or_else(|| "种子列缺少配置".to_string())
                 })
                 .transpose()
@@ -409,7 +415,7 @@ pub(crate) fn solve_factory_columns(
                     master,
                     ExpandedVarId::Mechanic(MechanicId(new_idx)),
                     g_idx,
-                    Origin::Factory(&mech),
+                    mech.candidate(),
                     FlowSpec::variable(flow, cost),
                 )?;
                 active_mechanics.push(mech);
@@ -641,7 +647,7 @@ pub fn solve_universe_autoplan_column_gen(
     snapshot: &crate::solve::UniverseSnapshot,
     on_solving: impl FnMut(usize, usize),
 ) -> ColumnPlan<metatorio_core::LocatedMechanic> {
-    let pricing = required(PlanSource::Universe(snapshot))?;
+    let pricing = snapshot.required_pricing()?;
     let inputs = snapshot.universe_inputs();
     columns_only(
         plan_universe_selected(&inputs, pricing, on_solving),
@@ -856,7 +862,7 @@ pub(crate) fn plan_universe_selected(
             var.mechanic()
                 .map(|id| {
                     crate::solve::support::located_candidate(&active_entries, id)
-                        .map(Origin::Universe)
+                        .map(PlanEntry::candidate)
                         .map_err(|e| e.to_string())
                 })
                 .transpose()
@@ -995,7 +1001,7 @@ pub(crate) fn plan_universe_selected(
                     master,
                     var_id,
                     lp.first_group + g_idx,
-                    Origin::Universe(&mechanic),
+                    mechanic.candidate(),
                     FlowSpec::variable(crate::universe::locate_flow(&lp.location, flow), cost),
                 )?;
                 active_entries.push(UniverseMechanicEntry {

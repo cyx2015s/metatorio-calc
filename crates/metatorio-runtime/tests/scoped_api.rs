@@ -346,6 +346,7 @@ fn public_column_generation_uses_the_captured_scopes_reachability() {
 #[cfg(feature = "highs")]
 #[test]
 fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
+    use metatorio_runtime::analysis::{AnalysisSnapshot, PlanEntry};
     use metatorio_runtime::column_gen::solve_universe_autoplan_column_gen;
 
     let mut runtime = setup_with(|dump, raw| {
@@ -356,44 +357,42 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
         });
     });
     PlanMode::Physical.install(&mut runtime);
-    let physical = runtime.universe_snapshot_inputs(P, U).unwrap();
+    let physical = runtime.analysis_snapshot(P, U.into()).unwrap();
     PlanMode::Optimized.install(&mut runtime);
-    let snap = runtime.universe_snapshot_inputs(P, U).unwrap();
-    assert_eq!(
-        snap.selected.settings.solver,
-        metatorio_runtime::LpSolver::Highs
-    );
-    let recipe = |selected: &[LocatedMechanic]| {
-        let [LocatedMechanic::Local(local)] = selected else {
-            panic!("expected one machine: {selected:?}");
+    let priced = runtime.analysis_snapshot(P, U.into()).unwrap();
+    fn recipe(selected: &[impl PlanEntry]) -> &str {
+        let [row] = selected else {
+            panic!("expected one machine, got {}", selected.len());
         };
-        local
-            .mechanic
-            .components()
-            .recipe
-            .unwrap_or_else(|| panic!("expected a recipe: {local:?}"))
-            .id
-            .clone()
-    };
+        let (site, content) = row.candidate().parts();
+        assert_eq!(site, Some(&Location::Space));
+        &content.local().unwrap().recipe.unwrap().id
+    }
 
     // The original 1 second cycle produces two units (+100%). An alternate
     // machine at 0.4 seconds per unit beats its cost of 0.5 per unit.
     assert_eq!(load(&runtime.solve(P, U).unwrap()), 0.5);
-    let check = |priced: &metatorio_runtime::solve::UniverseSnapshot,
-                 physical: &metatorio_runtime::solve::UniverseSnapshot| {
-        let priced = priced.plan(|_| {}).unwrap().0;
-        let physical = physical.plan(|_| {}).unwrap().0;
-        assert_eq!(recipe(&physical), "alternate");
-        assert_eq!(priced, physical);
+    let check = || {
+        let [full, optimized] = [&physical, &priced].map(|source| {
+            let (rows, report) = source.plan(|_| {}).unwrap();
+            assert_eq!(report.plan.model.solver, metatorio_runtime::LpSolver::Highs);
+            assert_eq!(recipe(&rows), "alternate");
+            assert!((report.plan.objective - 0.4).abs() < 1e-8);
+            rows
+        });
+        assert_eq!(optimized, full);
     };
-    assert!(snap.current(&runtime));
-    check(&snap, &physical);
+    assert!(priced.current(&runtime));
+    check();
 
     // A new World edit invalidates publication without reinterpreting the
     // effective settings held by either captured planning provider.
     boost(&mut runtime, AnalysisScope::Universe(U));
-    assert!(!snap.current(&runtime));
-    check(&snap, &physical);
+    assert!(!priced.current(&runtime));
+    check();
+    let AnalysisSnapshot::Universe(snap) = &priced else {
+        panic!("missing universe frame")
+    };
     assert_eq!(load(&snap.solve().unwrap()), 0.5);
     let part = DualVar::Item(IdWithQuality::from("part"));
     let preview = snap.preview();

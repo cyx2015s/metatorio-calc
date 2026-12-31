@@ -88,9 +88,8 @@ fn same_definition_drives_solve_prices_and_auto_plan() {
     };
     close(initial, p.cost);
     constrained_purchases(&manual.report, None);
-    rt.solve_snapshot_inputs(PROJECT, FACTORY)
-        .unwrap()
-        .publish(&mut rt, vec![])
+    snapshot(&rt)
+        .publish(&mut rt, &[] as &[LocalActivity])
         .unwrap();
     let applied = rt.auto_plan(PROJECT, FACTORY).unwrap();
     constrained_purchases(&applied.report, None);
@@ -124,14 +123,7 @@ fn same_definition_drives_solve_prices_and_auto_plan() {
 #[test]
 fn signed_coefficient_prices_a_column_missing_from_the_current_factory() {
     let mut rt = fixture();
-    let lean = ordinary(&rt.state().read_snapshot())
-        .factory_entry(1)
-        .unwrap()
-        .mechanic;
-    rt.solve_snapshot_inputs(PROJECT, FACTORY)
-        .unwrap()
-        .publish(&mut rt, vec![lean])
-        .unwrap();
+    remove_cheap(&mut rt, FACTORY.into());
     let mut d = definition();
     d.terms.truncate(1);
     // A floor on -2 * cheap with a positive penalty. The existing single

@@ -106,3 +106,11 @@ impl UniverseFrame {
         }
     }
 }
+
+/// Identity and the cold comparison used when an edit changed only display
+/// data. Every frozen table (also when used by an independent numerical
+/// query) checks the same installation, stamps and source header.
+pub trait CapturedTable {
+    fn scope(&self) -> crate::analysis::AnalysisScope;
+    fn matches_source(&self, live: crate::state::read::ReadScope<'_>) -> bool;
+}

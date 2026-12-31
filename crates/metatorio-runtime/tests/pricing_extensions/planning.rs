@@ -6,11 +6,11 @@ use metatorio_runtime::ScopeAction;
 use metatorio_runtime::column_gen::{
     solve_autoplan_column_gen, solve_universe_autoplan_column_gen,
 };
-use metatorio_runtime::solve::planning::{Candidates as Batch, Job, Planner, Planning, Verified};
+use metatorio_runtime::solve::planning::{Job, Planner, Planning, Verified};
 
 struct NoModules;
-fn empty_slots(row: &LocalActivity) -> bool {
-    row.kind() == MechanicKind::Recipe && row.components().modules.unwrap().modules.is_empty()
+fn empty_slots(row: metatorio_core::mechanic::MechanicComponents<'_>) -> bool {
+    row.recipe.is_some() && row.modules.is_some_and(|m| m.modules.is_empty())
 }
 
 impl Planner for NoModules {
@@ -20,23 +20,10 @@ impl Planner for NoModules {
         let best = job.minimize()?;
         assert_eq!(best.cost(), 2.0);
         let plan = job.select(|available| {
-            Ok(match available {
-                Batch::Factory(rows) => rows
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, m)| empty_slots(m).then_some(i))
-                    .collect(),
-                Batch::Universe(rows) => rows
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, row)| {
-                        let LocatedMechanic::Local(m) = &row.mechanic else {
-                            return None;
-                        };
-                        empty_slots(&m.mechanic).then_some(i)
-                    })
-                    .collect(),
-            })
+            Ok(available
+                .enumerate()
+                .filter_map(|(i, row)| empty_slots(row.local()?).then_some(i))
+                .collect())
         })?;
         assert_eq!(plan.cost(), 6.0);
         Ok(plan)
@@ -61,20 +48,27 @@ fn planner(strategy: impl Planner + 'static) -> Games {
 #[test]
 fn custom_subset_runs_through_both_commits_and_keeps_its_scope_notice() {
     let mut rt = fixture(planner(NoModules), true, false);
-    let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
-    let (rows, report) = snapshot.plan(|_| {}).unwrap();
-    assert_eq!(rows.len(), 1);
-    assert!(empty_slots(&rows[0]));
-    assert_eq!(report.plan.objective, 6.);
-    assert!(
-        report
-            .planning_notices
-            .iter()
-            .any(|s| s.contains("最优性只针对所选集合"))
-    );
-    let result = rt.auto_plan(P, F).unwrap();
-    assert!(matches!(result.status,SolveStatus::Solved {cost,..} if cost==6.));
-    assert!(matches!(rt.auto_plan(P,U).unwrap().status,SolveStatus::Solved{cost,..} if cost==6.));
+    for (scope, site) in [
+        (F.into(), None),
+        (U.into(), Some(Location::planet("nauvis"))),
+    ] {
+        let snapshot = rt.analysis_snapshot(P, scope).unwrap();
+        let (rows, report) = snapshot.plan(|_| {}).unwrap();
+        let [row] = rows.as_slice() else {
+            panic!("{rows:?}")
+        };
+        assert!(empty_slots(row.local().unwrap()));
+        assert_eq!(row.location(), site.as_ref());
+        assert_eq!(report.plan.objective, 6.);
+        assert!(
+            report
+                .planning_notices
+                .iter()
+                .any(|s| s.contains("最优性只针对所选集合"))
+        );
+        let result = rt.auto_plan(P, scope).unwrap();
+        assert!(matches!(result.status, SolveStatus::Solved { cost, .. } if cost == 6.));
+    }
 }
 
 struct Indices(Vec<usize>);
@@ -180,17 +174,14 @@ fn a_cheaper_delayed_press_is_not_hidden_by_a_successful_seed_replay() {
     .unwrap();
     PlanMode::Physical.install(&mut rt);
     let objective = |rt: &Runtime| {
-        let (_, f) = rt
-            .solve_snapshot_inputs(P, F)
-            .unwrap()
-            .plan(|_| {})
-            .unwrap();
-        let (_, u) = rt
-            .universe_snapshot_inputs(P, U)
-            .unwrap()
-            .plan(|_| {})
-            .unwrap();
-        [f.plan.objective, u.plan.objective]
+        [F.into(), U.into()].map(|scope| {
+            let (_, report) = rt
+                .analysis_snapshot(P, scope)
+                .unwrap()
+                .plan(|_| {})
+                .unwrap();
+            report.plan.objective
+        })
     };
     rt.dispatch(AppMessage::Settings {
         project: P,
@@ -259,18 +250,12 @@ fn explicit_columns_pin_seed_prices_delayed_prices_and_replay_in_both_scopes() {
     // The selected compact machine produces 1/s empty or 3/s loaded.
     // At 12/s, cost is 12 + 3 for the seed, 4 + 3 after admitting speed.
     // The default generator would instead pick line, with total cost 2 + 3.
-    for reference in [
-        rt.solve_snapshot_inputs(P, F)
+    for scope in [F.into(), U.into()] {
+        let (_, reference) = rt
+            .analysis_snapshot(P, scope)
             .unwrap()
             .plan(|_| {})
-            .unwrap()
-            .1,
-        rt.universe_snapshot_inputs(P, U)
-            .unwrap()
-            .plan(|_| {})
-            .unwrap()
-            .1,
-    ] {
+            .unwrap();
         assert_eq!(reference.plan.objective, 7.);
     }
     assert_eq!(counter.cost.load(Ordering::SeqCst), 0);
@@ -414,18 +399,12 @@ fn soft_machine_caps_and_hard_cost_floors_use_the_selected_pricer() {
     let check = |rt: &mut Runtime| {
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             mode.install(rt);
-            for report in [
-                rt.solve_snapshot_inputs(P, F)
+            for scope in [F.into(), U.into()] {
+                let (_, report) = rt
+                    .analysis_snapshot(P, scope)
                     .unwrap()
                     .plan(|_| {})
-                    .unwrap()
-                    .1,
-                rt.universe_snapshot_inputs(P, U)
-                    .unwrap()
-                    .plan(|_| {})
-                    .unwrap()
-                    .1,
-            ] {
+                    .unwrap();
                 // Four compact machines + 2 per machine above three,
                 // or the hard lower bound on the unpenalized cost.
                 assert_eq!(report.plan.objective, 6.);

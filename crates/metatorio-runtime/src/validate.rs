@@ -35,7 +35,8 @@ pub use picker::{MechanicOptions, MechanicPicker, ModuleOptions, beacon_options,
 mod profile;
 pub use profile::check_profile_row;
 pub(crate) use profile::{
-    check_located_profile_row, check_profile_content, frame_profile, scope_profile,
+    check_located_profile_row, check_profile_content, check_profile_selection, frame_profile,
+    scope_profile,
 };
 
 /// 校验一条消息里引用的原型名。只校验**本次要写入的字段**——文档里已有的

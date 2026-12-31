@@ -1,9 +1,8 @@
 //! Freeze the base optimum and the physical candidate order together. Asking
 //! for another window must never run a solver or select different duals.
 use super::{
-    AnalysisQuery, AnalysisReport, AnalysisResult, AnalysisSnapshot,
-    metrics::{MeasuredGrades, Origin},
-    pricing,
+    AnalysisQuery, AnalysisReport, AnalysisResult, AnalysisSnapshot, PlanEntry,
+    metrics::MeasuredGrades, pricing,
 };
 use crate::{
     MechanicEntry, MechanicId, Runtime, RuntimeError, UniverseMechanicEntry,
@@ -200,13 +199,7 @@ impl RecipeQuotes {
                             &rows,
                             &Enumeration::Physical,
                             |id, row, flow, cost| {
-                                values.append(
-                                    &mut prices.recipes,
-                                    id,
-                                    Origin::Factory(row),
-                                    flow,
-                                    cost,
-                                )
+                                values.append(&mut prices.recipes, id, row.candidate(), flow, cost)
                             },
                         )?;
                         validate(prices)
@@ -236,13 +229,7 @@ impl RecipeQuotes {
                             &rows,
                             &Enumeration::Physical,
                             |id, row, flow, cost| {
-                                values.append(
-                                    &mut prices.recipes,
-                                    id,
-                                    Origin::Universe(row),
-                                    flow,
-                                    cost,
-                                )
+                                values.append(&mut prices.recipes, id, row.candidate(), flow, cost)
                             },
                         )?;
                         validate(prices)

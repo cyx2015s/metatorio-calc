@@ -6,7 +6,7 @@ mod candidate_prices;
 use metatorio_core::{LocalActivity, LocatedDualVar, LocatedMechanic, Location, RecipeMechanic};
 use metatorio_runtime::{
     MechanicEntry, MechanicId, MechanicKind, UniverseId,
-    analysis::{AnalysisQuery, AnalysisResult, AnalysisScope, Budget, Indicator, PlanColumn},
+    analysis::{AnalysisQuery, AnalysisResult, AnalysisScope, Budget, Indicator},
     document::{LocatedExternalInput, LocatedTarget, UniverseDocument},
 };
 use serde_json::json;
@@ -77,13 +77,9 @@ pub(super) fn frontier(rt: &Runtime, scope: AnalysisScope, expected: f64, slots:
         let row = point
             .mechanics
             .iter()
-            .find_map(|usage| match &usage.column {
-                PlanColumn::Factory(row) => Some(row),
-                PlanColumn::Universe(LocatedMechanic::Local(local)) => Some(&local.mechanic),
-                _ => None,
-            })
+            .find_map(|usage| usage.column.local())
             .unwrap();
-        let m = row.references().modules.unwrap();
+        let m = row.modules.unwrap();
         assert_eq!(m.modules.len(), slots);
     }
 }
@@ -330,8 +326,10 @@ fn only_a_required_steam_producer_gets_a_real_module_loadout_after_apply() {
                     assert_eq!(active.len(), 1 + usize::from(cold));
                     assert!(active.iter().all(|row| row.amount > 0.));
                     let witness = active.iter().find(|row| {
-                        matches!(&row.column, PlanColumn::Factory(m)
-                            if m.components().recipe.is_some_and(|r| r.id == "witness"))
+                        row.column
+                            .local()
+                            .and_then(|m| m.recipe)
+                            .is_some_and(|r| r.id == "witness")
                     });
                     assert_eq!(witness.is_some(), cold);
                     if let Some(row) = witness {

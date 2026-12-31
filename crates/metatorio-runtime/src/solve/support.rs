@@ -323,7 +323,7 @@ pub(crate) fn factory<'a>(
                 probe,
                 &routing,
                 budgets,
-                |id| local_candidate(entries, id).map(crate::analysis::metrics::Origin::Factory),
+                |id| local_candidate(entries, id).map(crate::analysis::PlanEntry::candidate),
                 |_| {},
             )?;
             match result {

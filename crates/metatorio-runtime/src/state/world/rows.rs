@@ -501,20 +501,28 @@ impl UniverseDocument {
     }
 }
 
-impl read::ReadScope<'_> {
-    pub(crate) fn matches_factory(self, draft: &FactoryFrame) -> bool {
-        self.key() == draft.id.into()
-            && self.factory_environment() == Some(&draft.environment)
-            && draft.matches(self, |m, row| {
+impl crate::solve::CapturedTable for FactoryFrame {
+    fn scope(&self) -> AnalysisScope {
+        self.id.into()
+    }
+    fn matches_source(&self, live: read::ReadScope<'_>) -> bool {
+        live.key() == self.scope()
+            && live.factory_environment() == Some(&self.environment)
+            && self.matches(live, |m, row| {
                 m.id == row.id
                     && m.enabled == row.enabled
                     && row.local() == Some(m.mechanic.components())
             })
     }
+}
 
-    pub(crate) fn matches_universe(self, draft: &UniverseFrame) -> bool {
-        self.key() == draft.id.into()
-            && draft.matches(self, |m, row| {
+impl crate::solve::CapturedTable for UniverseFrame {
+    fn scope(&self) -> AnalysisScope {
+        self.id.into()
+    }
+    fn matches_source(&self, live: read::ReadScope<'_>) -> bool {
+        live.key() == self.scope()
+            && self.matches(live, |m, row| {
                 m.id == row.id && m.enabled == row.enabled && row.matches_located(&m.mechanic)
             })
     }

@@ -11,7 +11,10 @@ use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     AppMessage, FactoryId, MechanicAction, MechanicId, MechanicKind, ProjectId, Runtime,
     ScopeAction, SolveStatus, UniverseId,
-    analysis::AnalysisScope::{Factory, Universe},
+    analysis::{
+        AnalysisScope::{Factory, Universe},
+        AnalysisSnapshot,
+    },
     column_gen::{solve_autoplan_column_gen, solve_universe_autoplan_column_gen},
     solve::factory_candidates,
 };
@@ -106,8 +109,8 @@ fn local(mechanic: LocalActivity) -> LocatedMechanic {
 #[test]
 fn a_mixed_rust_proposal_cannot_bypass_conversion_eligibility() {
     let mut rt = runtime();
-    let f = rt.solve_snapshot_inputs(P, F).unwrap();
-    let u = rt.universe_snapshot_inputs(P, U).unwrap();
+    let f = rt.analysis_snapshot(P, Factory(F)).unwrap();
+    let u = rt.analysis_snapshot(P, Universe(U)).unwrap();
     let before = rt.state().read_snapshot();
     let history = rt.state().history_status();
     for (bad, name) in [
@@ -138,11 +141,11 @@ fn a_mixed_rust_proposal_cannot_bypass_conversion_eligibility() {
         (heat("thin", 15.2), "thin"),
         (heat("thin", 15.9001), "thin"),
     ] {
-        let rows = vec![item_fuel("fuel"), bad];
-        let err = f.publish(&mut rt, rows.clone()).unwrap_err().to_string();
+        let rows = [item_fuel("fuel"), bad];
+        let err = f.publish(&mut rt, &rows).unwrap_err().to_string();
         assert!(err.contains(name), "{err}");
         let err = u
-            .publish(&mut rt, rows.into_iter().map(local).collect())
+            .publish(&mut rt, &rows.map(local))
             .unwrap_err()
             .to_string();
         assert!(err.contains(name), "{err}");
@@ -177,8 +180,8 @@ fn automatic_conversions_require_a_carrier_and_keep_the_exact_ceiling() {
 #[test]
 fn heat_edits_and_previews_share_the_grade_check_before_commit() {
     let mut rt = runtime();
-    let f = rt.solve_snapshot_inputs(P, F).unwrap();
-    f.publish(&mut rt, vec![heat("cold", -6)]).unwrap();
+    let f = rt.analysis_snapshot(P, Factory(F)).unwrap();
+    f.publish(&mut rt, &[heat("cold", -6)]).unwrap();
     let store = rt.context_store(P).unwrap().clone();
     let before = rt.state().read_snapshot();
     let scope = Factory(F);
@@ -229,11 +232,13 @@ fn natural_expiry_is_a_sink_but_triggers_are_not_automatic_waste_disposal() {
     assert!(rows.contains(&spoil("fade")));
     // The historical manual converter only models material consumption.
     // Explicit rows remain editable, including an unconfigured draft.
-    f.publish(
-        &mut rt,
-        vec![spoil("egg"), LocalActivity::item_fuel(Default::default())],
-    )
-    .unwrap();
+    rt.analysis_snapshot(P, Factory(F))
+        .unwrap()
+        .publish(
+            &mut rt,
+            &[spoil("egg"), LocalActivity::item_fuel(Default::default())],
+        )
+        .unwrap();
 }
 
 #[test]
@@ -262,9 +267,7 @@ fn a_catalog_change_reports_only_active_conflicts_and_allows_repair() {
     let before = rt.state().read_snapshot();
     assert!(rt.solve(P, F).unwrap_err().to_string().contains("part"));
     assert!(rt.solve(P, U).unwrap_err().to_string().contains("part"));
-    let f = rt.solve_snapshot_inputs(P, F).unwrap();
-    let u = rt.universe_snapshot_inputs(P, U).unwrap();
-    let view = u.preview();
+    let view = rt.universe_snapshot_inputs(P, U).unwrap().preview();
     assert!(
         view.mechanics[0]
             .expansion
@@ -275,8 +278,10 @@ fn a_catalog_change_reports_only_active_conflicts_and_allows_repair() {
     assert!(view.mechanics[0].expansion.flows.is_none());
     // Reactivating an exact match is a new decision even when its ECS row
     // and all the attached metadata can be retained.
-    assert!(f.publish(&mut rt, vec![item_fuel("inert")]).is_err());
-    assert!(u.publish(&mut rt, vec![local(item_fuel("inert"))]).is_err());
+    let f = rt.analysis_snapshot(P, Factory(F)).unwrap();
+    let u = rt.analysis_snapshot(P, Universe(U)).unwrap();
+    assert!(f.publish(&mut rt, &[item_fuel("inert")]).is_err());
+    assert!(u.publish(&mut rt, &[local(item_fuel("inert"))]).is_err());
     assert!(before.is_current(rt.state()));
     for (scope, id) in [(Factory(F), MechanicId(10)), (Universe(U), MechanicId(20))] {
         let issues = |rt: &Runtime| {
@@ -330,15 +335,20 @@ fn both_column_masters_use_natural_expiry_and_the_saved_rows_replay() {
     let (located, cost, _) = solve_universe_autoplan_column_gen(&u, |_, _| {}).unwrap();
     assert!(located.contains(&local(spoil("fade"))));
     assert!((cost - expected).abs() < 1e-7, "{cost}");
-    f.publish(&mut rt, rows).unwrap();
-    let SolveStatus::Solved { cost, .. } = rt.solve(P, F).unwrap().status else {
-        panic!("ordinary plan did not replay")
-    };
-    assert!((cost - expected).abs() < 1e-7, "{cost}");
-    let u = rt.universe_snapshot_inputs(P, U).unwrap();
-    u.publish(&mut rt, located).unwrap();
-    let SolveStatus::Solved { cost, .. } = rt.solve(P, U).unwrap().status else {
-        panic!("located plan did not replay")
-    };
-    assert!((cost - expected).abs() < 1e-7, "{cost}");
+    // Both tables have ID 2 and the same planet. Even so, a selected
+    // column must never gain or lose its explicit site on publication.
+    let factory = AnalysisSnapshot::Factory(f);
+    let universe = AnalysisSnapshot::Universe(u);
+    let before = rt.state().read_snapshot();
+    assert!(factory.publish(&mut rt, &located).is_err());
+    assert!(universe.publish(&mut rt, &rows).is_err());
+    assert!(before.is_current(rt.state()));
+    assert!(factory.publish(&mut rt, &rows).unwrap().changed);
+    assert!(universe.publish(&mut rt, &located).unwrap().changed);
+    for scope in [Factory(F), Universe(U)] {
+        let SolveStatus::Solved { cost, .. } = rt.solve(P, scope).unwrap().status else {
+            panic!("{scope:?} plan did not replay")
+        };
+        assert!((cost - expected).abs() < 1e-7, "{cost}");
+    }
 }

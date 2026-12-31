@@ -798,10 +798,7 @@ fn a_new_annotation_invalidates_pending_cleanup_and_frontier_apply_but_not_the_s
 #[test]
 fn plan_publication_guards_both_ends_and_retains_only_the_selected_occurrence() {
     let mut rt = mounted(fixture(3));
-    let factory = FactoryId(2);
-    let universe = UniverseId(2);
-    let first = rt.factory_task(P, factory).unwrap().resolve().unwrap();
-    let second = rt.universe_task(P, universe).unwrap().resolve().unwrap();
+    let stale = [F, U].map(|scope| rt.analysis_snapshot(P, scope).unwrap());
     let pinned = rt.state().read_snapshot();
     let owner = row(rt.state(), F, 1);
     let linked = row(rt.state(), U, 1);
@@ -809,18 +806,25 @@ fn plan_publication_guards_both_ends_and_retains_only_the_selected_occurrence() 
     assert_ne!(key, MechanicId(3));
     rt.set_row_annotation(&pinned, owner, Some(note(vec![Some(linked)])))
         .unwrap();
-    assert!(first.publish(&mut rt, vec![]).is_err());
-    assert!(second.publish(&mut rt, vec![]).is_err());
-    let next = rt.factory_task(P, factory).unwrap().resolve().unwrap();
-    next.publish(&mut rt, vec![next.frame().mechanics[1].mechanic.clone()])
+    for plan in stale {
+        assert!(
+            plan.publish(&mut rt, &[] as &[analysis::PlanColumn])
+                .is_err()
+        );
+    }
+    let retained = pinned.scope(P, F).unwrap().factory_entry(1).unwrap();
+    rt.analysis_snapshot(P, F)
+        .unwrap()
+        .publish(&mut rt, &[retained.mechanic])
         .unwrap();
     assert_eq!(row(rt.state(), F, 0), owner);
     let stored = save(rt.state()).projects[0].row_annotations[0].owner;
     assert_eq!(stored.mechanic, key);
     assert_eq!(stored.occurrence, 0);
-    let after = rt.universe_task(P, universe).unwrap().resolve().unwrap();
-    after
-        .publish(&mut rt, vec![after.frame().mechanics[0].mechanic.clone()])
+    let cargo = pinned.scope(P, U).unwrap().universe_entry(0).unwrap();
+    rt.analysis_snapshot(P, U)
+        .unwrap()
+        .publish(&mut rt, &[cargo.mechanic])
         .unwrap();
     assert_eq!(read(rt.state(), owner), Some(note(vec![None])));
     rt.undo().unwrap();

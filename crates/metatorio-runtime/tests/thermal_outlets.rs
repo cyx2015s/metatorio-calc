@@ -353,9 +353,9 @@ fn minable_working_points_are_not_local_supply_without_a_harvester() {
         .find(|m| m.kind() == MechanicKind::Plant)
         .unwrap();
     let id = rt
-        .solve_snapshot_inputs(P, F)
+        .analysis_snapshot(P, F.into())
         .unwrap()
-        .publish(&mut rt, vec![plant])
+        .publish(&mut rt, &[plant])
         .unwrap()
         .created
         .mechanics[0];

@@ -6,6 +6,17 @@ const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
 const U: UniverseId = UniverseId(3);
 
+fn reject_stale(runtime: &mut Runtime, source: AnalysisSnapshot) {
+    let before = runtime.state().checkpoint();
+    assert!(!source.current(runtime));
+    assert!(
+        source
+            .publish(runtime, &[] as &[crate::analysis::PlanColumn])
+            .is_err()
+    );
+    assert_eq!(before, runtime.state().checkpoint());
+}
+
 fn catalog() -> PrototypeStore {
     PrototypeStore::load(&json!({
         "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1}},
@@ -78,7 +89,6 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     assert_eq!(second.project, P);
     assert_eq!(first.resolved_context_id, "game");
     assert_eq!(second.resolved_context_id, "game");
-    assert!(Arc::ptr_eq(&first.store, &store));
     assert!(first.graph().shares_index(graph));
     assert!(second.graph().shares_index(graph));
     assert!(settings.graph().shares_index(graph));
@@ -86,8 +96,8 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     let _ = first.resolve_accessibility();
     assert!(graph.is_initialized());
     assert!(!r.contexts["game"].graph().is_initialized());
-    assert!(first.publish(&mut r, vec![]).is_err());
-    assert!(second.publish(&mut r, vec![]).is_err());
+    reject_stale(&mut r, AnalysisSnapshot::Factory(first));
+    reject_stale(&mut r, AnalysisSnapshot::Universe(second));
     let new = r.factory_task(P, F).unwrap().resolve().unwrap();
     assert!(!new.frame.strict_source);
     assert!(!new.graph().shares_index(graph));
@@ -111,7 +121,6 @@ fn replacing_an_identical_workspace_changes_only_the_document_lifetime() {
     let current = r.factory_task(P, F).unwrap().resolve().unwrap();
     let second = r.calculation(P, F.into()).unwrap().numerical_key().unwrap();
     assert_eq!(r.active_context(), Some("game"));
-    assert!(Arc::ptr_eq(&original.store, &current.store));
     assert!(original.graph().shares_index(current.graph()));
     assert_eq!(original.revision, current.revision);
     assert_eq!((first.1, first.2), (second.1, second.2));
@@ -122,8 +131,7 @@ fn replacing_an_identical_workspace_changes_only_the_document_lifetime() {
         assert!(r.edit_components(&base, "stale", |_| panic!()).is_err());
     }
     assert!(current.current(&r));
-    assert!(!original.current(&r));
-    assert!(original.publish(&mut r, vec![]).is_err());
+    reject_stale(&mut r, AnalysisSnapshot::Factory(original));
 }
 
 #[test]
@@ -196,8 +204,7 @@ fn pinned_plans_tolerate_sibling_edits_but_keep_the_full_source_check() {
         r.state.solve_version(P, AnalysisScope::Factory(F)),
         factory.solve_generation
     );
-    assert!(!factory.current(&r));
-    assert!(factory.publish(&mut r, vec![]).is_err());
+    reject_stale(&mut r, AnalysisSnapshot::Factory(factory));
 }
 
 #[test]
@@ -216,10 +223,8 @@ fn a_detached_plan_cannot_be_redirected_to_an_identical_sibling() {
     assert!(universe.current(&rt));
     factory.frame.id = FactoryId(4);
     universe.frame.id = UniverseId(5);
-    let matches = [factory.current(&rt), universe.current(&rt)];
-    assert_eq!(matches, [false, false]);
-    assert!(factory.publish(&mut rt, vec![]).is_err());
-    assert!(universe.publish(&mut rt, vec![]).is_err());
+    reject_stale(&mut rt, AnalysisSnapshot::Factory(factory));
+    reject_stale(&mut rt, AnalysisSnapshot::Universe(universe));
     assert_eq!(rt.state.revision(), 0);
 }
 
@@ -244,8 +249,7 @@ fn a_touched_scope_rechecks_the_complete_planning_frame() {
     touch_header(&mut r, F.into());
     assert!(ordinary.current(&r));
     ordinary.frame.strict_source = false;
-    assert!(!ordinary.current(&r));
-    assert!(ordinary.publish(&mut r, vec![]).is_err());
+    reject_stale(&mut r, AnalysisSnapshot::Factory(ordinary));
     let mut universe = r.universe_snapshot_inputs(P, U).unwrap();
     touch_header(&mut r, U.into());
     assert!(universe.current(&r));
@@ -256,8 +260,7 @@ fn a_touched_scope_rechecks_the_complete_planning_frame() {
         .selected
         .settings
         .quality_limit = Some("rare".into());
-    assert!(!universe.current(&r));
-    assert!(universe.publish(&mut r, vec![]).is_err());
+    reject_stale(&mut r, AnalysisSnapshot::Universe(universe));
     assert_eq!(r.state.revision(), 4);
 }
 
@@ -289,8 +292,8 @@ fn a_delayed_worker_prices_the_captured_ordinary_and_located_rows() {
         panic!()
     };
     assert!((cost - 28.).abs() < 1e-6, "{cost}");
-    assert!(f.publish(&mut r, vec![]).is_err());
-    assert!(u.publish(&mut r, vec![]).is_err());
+    reject_stale(&mut r, AnalysisSnapshot::Factory(f));
+    reject_stale(&mut r, AnalysisSnapshot::Universe(u));
 }
 
 #[test]

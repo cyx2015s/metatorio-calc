@@ -605,11 +605,9 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
     doc.projects[0].factories_mut().next().unwrap().mechanics[1].id = repaired;
     assert_eq!(rt.state().read_snapshot().export_document(), doc);
     let base = rt.state().revision();
-    rt.factory_task(P, F)
+    rt.analysis_snapshot(P, HERE)
         .unwrap()
-        .resolve()
-        .unwrap()
-        .publish(&mut rt, plan.clone())
+        .publish(&mut rt, &plan)
         .unwrap();
     assert!(matches!(
         rt.state().sync_document(Some(base)).update,

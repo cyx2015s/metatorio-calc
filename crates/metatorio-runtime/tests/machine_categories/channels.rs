@@ -102,26 +102,30 @@ fn saved_empty_towers_stop_production_preview_review_and_writeback() {
                 .unwrap();
             assert_eq!(review.issues.len(), 1);
             assert!(review.issues[0].diagnostic.message.contains("AM1"));
-        }
-        let f = rt.solve_snapshot_inputs(P, F).unwrap();
-        let u = rt.universe_snapshot_inputs(P, U).unwrap();
-        let preview = u.preview();
-        let entry = &preview.mechanics[0];
-        assert!(entry.expansion.flows.is_none());
-        assert!(entry.expansion.error.as_deref().unwrap().contains("AM1"));
-        for err in [
-            rt.solve(P, F).unwrap_err(),
-            rt.solve(P, U).unwrap_err(),
-            f.publish(&mut rt, vec![f.frame().mechanics[0].mechanic.clone()])
-                .unwrap_err(),
-            u.publish(&mut rt, vec![u.frame().mechanics[0].mechanic.clone()])
-                .unwrap_err(),
-        ] {
-            let message = err.to_string();
-            assert!(
-                message.contains(machine) && message.contains("AM1"),
-                "{message}"
-            );
+            let source = rt.analysis_snapshot(P, scope).unwrap();
+            let rejected = match &source {
+                analysis::AnalysisSnapshot::Factory(f) => source.publish(
+                    &mut rt,
+                    std::slice::from_ref(&f.frame().mechanics[0].mechanic),
+                ),
+                analysis::AnalysisSnapshot::Universe(u) => {
+                    let preview = u.preview();
+                    let entry = &preview.mechanics[0];
+                    assert!(entry.expansion.flows.is_none());
+                    assert!(entry.expansion.error.as_deref().unwrap().contains("AM1"));
+                    source.publish(
+                        &mut rt,
+                        std::slice::from_ref(&u.frame().mechanics[0].mechanic),
+                    )
+                }
+            };
+            for err in [rt.solve(P, scope).unwrap_err(), rejected.unwrap_err()] {
+                let message = err.to_string();
+                assert!(
+                    message.contains(machine) && message.contains("AM1"),
+                    "{message}"
+                );
+            }
         }
         assert_eq!(rt.state().checkpoint(), before);
     }

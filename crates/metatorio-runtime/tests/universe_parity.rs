@@ -354,7 +354,7 @@ fn universe_cleanup_is_one_undoable_commit_with_the_solved_machine() {
 fn cancelled_universe_planning_never_mutates_document() {
     let runtime = setup(json!({"id":2}), json!({"id":3}));
     let snapshot = runtime
-        .universe_snapshot_inputs(ProjectId(1), UniverseId(3))
+        .analysis_snapshot(ProjectId(1), UniverseId(3).into())
         .unwrap();
     let cancellation = metatorio_tasks::CancellationToken::default();
     cancellation.cancel();

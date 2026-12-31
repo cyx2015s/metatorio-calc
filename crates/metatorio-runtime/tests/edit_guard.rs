@@ -630,16 +630,15 @@ fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
     )
     .unwrap();
-    let scope = FactoryId(2);
     let old = local(r.state().read_scope(P, FACTORY).unwrap(), 0)
         .to_activity()
         .unwrap();
-    let original = vec![old.clone(), old.clone()];
-    r.solve_snapshot_inputs(P, scope)
+    let mut plan = [old.clone(), old];
+    r.analysis_snapshot(P, FACTORY)
         .unwrap()
-        .publish(&mut r, original.clone())
+        .publish(&mut r, &plan)
         .unwrap();
-    let changed = LocalActivity::boiler(BoilerMechanic {
+    plan[0] = LocalActivity::boiler(BoilerMechanic {
         output_temperature: Some(500.into()),
         ..Default::default()
     });
@@ -647,9 +646,9 @@ fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor
     let before = r.state().read_snapshot();
     let survivor = before.scope(P, FACTORY).unwrap().row_entity(0).unwrap();
     let patch = r
-        .solve_snapshot_inputs(P, scope)
+        .analysis_snapshot(P, FACTORY)
         .unwrap()
-        .publish(&mut r, vec![changed, old])
+        .publish(&mut r, &plan)
         .unwrap();
     let after = r.state().read_snapshot();
     let entries = after.scope(P, FACTORY).unwrap();

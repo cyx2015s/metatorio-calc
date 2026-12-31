@@ -153,13 +153,13 @@ fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
     };
     let mut rt = runtime(&doc);
     let snapshot = |rt: &Runtime| {
-        rt.solve_snapshot_inputs(ProjectId(1), FactoryId(2))
+        rt.analysis_snapshot(ProjectId(1), FactoryId(2).into())
             .unwrap()
     };
     let optimized = snapshot(&rt);
     PlanMode::Physical.install(&mut rt);
     let physical = snapshot(&rt);
-    let plan = |snapshot: &metatorio_runtime::solve::SolveSnapshot| {
+    let plan = |snapshot: &metatorio_runtime::analysis::AnalysisSnapshot| {
         let mut sizes = Vec::new();
         let (_, report) = snapshot
             .plan(|p| {

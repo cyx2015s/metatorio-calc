@@ -161,21 +161,14 @@ fn verify(rt: &mut Runtime, machine: &str, expected: f64) {
             .count(),
         3
     );
-    let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, F).unwrap().status else {
-        panic!()
-    };
-    assert!(
-        (cost - expected).abs() < 1e-8,
-        "factory {cost} expected {expected}"
-    );
-    let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, U).unwrap().status else {
-        panic!()
-    };
-    assert!(
-        (cost - expected).abs() < 1e-8,
-        "universe {cost} expected {expected}"
-    );
     for target in [F.into(), U.into()] {
+        let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, target).unwrap().status else {
+            panic!("{target:?}")
+        };
+        assert!(
+            (cost - expected).abs() < 1e-8,
+            "{target:?} {cost} expected {expected}"
+        );
         let snap = rt.analysis_snapshot(P, target).unwrap();
         for (candidates, query) in [
             (true, AnalysisQuery::RecipeLoss),
@@ -200,42 +193,26 @@ fn verify(rt: &mut Runtime, machine: &str, expected: f64) {
 // Every extra module raises throughput by 1/64, so First has one real
 // improvement per page. The optimum meets 12/s on four full presses.
 // With the machine cap even the 127-module column is still infeasible.
-fn check_single_column_pages(universe: bool, cap: bool) {
+fn check_single_column_pages(scope: analysis::AnalysisScope, cap: bool) {
     let pricer = Arc::new(First::default());
     let mut rt = fixture_slots(custom(pricer.clone()), cap, false, 128);
     PlanMode::Physical.install(&mut rt);
-    let reference = if universe {
-        rt.universe_snapshot_inputs(P, U)
-            .unwrap()
-            .plan(|_| {})
-            .unwrap()
-            .1
-    } else {
-        rt.solve_snapshot_inputs(P, F)
-            .unwrap()
-            .plan(|_| {})
-            .unwrap()
-            .1
-    };
+    let (_, reference) = rt
+        .analysis_snapshot(P, scope)
+        .unwrap()
+        .plan(|_| {})
+        .unwrap();
     assert_eq!(reference.plan.method, solve::PlanMethod::Enumerated);
     assert_eq!(reference.plan.objective, 4.);
     assert_eq!(pricer.cost.load(Ordering::SeqCst), 0);
     assert_eq!(pricer.feasibility.load(Ordering::SeqCst), 0);
 
     PlanMode::Optimized.install(&mut rt);
-    let (replayed, report) = if universe {
-        let result = rt.auto_plan(P, U).unwrap().into_result();
-        let SolveStatus::Solved { cost, .. } = result.status else {
-            panic!("universe replay failed")
-        };
-        (cost, result.report)
-    } else {
-        let result = rt.auto_plan(P, F).unwrap().into_result();
-        let SolveStatus::Solved { cost, .. } = result.status else {
-            panic!("factory replay failed")
-        };
-        (cost, result.report)
+    let result = rt.auto_plan(P, scope).unwrap().into_result();
+    let SolveStatus::Solved { cost: replayed, .. } = result.status else {
+        panic!("{scope:?} replay failed")
     };
+    let report = result.report;
     let plan = report.plan.as_ref().unwrap();
     assert_eq!(plan.objective, reference.plan.objective);
     assert_eq!(replayed, reference.plan.objective);
@@ -261,22 +238,22 @@ fn check_single_column_pages(universe: bool, cap: bool) {
 
 #[test]
 fn single_column_pages_factory_cost() {
-    check_single_column_pages(false, false);
+    check_single_column_pages(F.into(), false);
 }
 
 #[test]
 fn single_column_pages_factory_feasibility() {
-    check_single_column_pages(false, true);
+    check_single_column_pages(F.into(), true);
 }
 
 #[test]
 fn single_column_pages_universe_cost() {
-    check_single_column_pages(true, false);
+    check_single_column_pages(U.into(), false);
 }
 
 #[test]
 fn single_column_pages_universe_feasibility() {
-    check_single_column_pages(true, true);
+    check_single_column_pages(U.into(), true);
 }
 
 #[test]
@@ -341,22 +318,25 @@ fn registered_families_feed_both_scopes_quotes_and_both_phases() {
 #[test]
 fn candidate_service_is_optional_and_captured_per_snapshot() {
     let mut rt = fixture(custom(Arc::new(First::default())), false, false);
-    let frozen = rt.solve_snapshot_inputs(P, F).unwrap();
-    let frozen_u = rt.universe_snapshot_inputs(P, U).unwrap();
+    let frozen = [F.into(), U.into()].map(|scope| rt.analysis_snapshot(P, scope).unwrap());
     let previous = rt.games().clone();
     let revision = rt.state().revision();
     rt.install_games(factorio::bundled()).unwrap();
-    let rows = factory_candidates(&frozen).unwrap();
-    assert!(rows.iter().any(
-        |m| m.kind() == MechanicKind::Recipe && m.components().machine.unwrap().id == "compact"
-    ));
-    // The old registry remains readable by the running task. Even changing
-    // back to precisely the same installation must not revive its results.
-    let (plan, _) = frozen.plan(|_| {}).unwrap();
-    let (plan_u, _) = frozen_u.plan(|_| {}).unwrap();
+    // Both old tasks still use the community machine. Reinstalling the
+    // original providers cannot revive either proposal.
+    let plans = frozen.each_ref().map(|snapshot| {
+        let (rows, report) = snapshot.plan(|_| {}).unwrap();
+        let [row] = rows.as_slice() else {
+            panic!("{rows:?}")
+        };
+        assert_eq!(row.local().unwrap().machine.unwrap().id, "compact");
+        assert_eq!(report.plan.objective, 4.);
+        rows
+    });
     rt.install_games(previous).unwrap();
-    assert!(frozen.publish(&mut rt, plan).is_err());
-    assert!(frozen_u.publish(&mut rt, plan_u).is_err());
+    for (snapshot, plan) in frozen.iter().zip(plans) {
+        assert!(snapshot.publish(&mut rt, &plan).is_err());
+    }
     assert_eq!(rt.state().revision(), revision);
     rt.install_games(factorio::bundled()).unwrap();
     verify(&mut rt, "line", 2.);

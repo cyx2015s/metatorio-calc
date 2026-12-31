@@ -3,15 +3,9 @@
 //! the host lock, while writes always finish it in the transaction.
 use super::*;
 use crate::{
-    analysis::{AnalysisScope, AnalysisSnapshot},
+    analysis::{AnalysisScope, AnalysisSnapshot, PlanColumn},
     state::read::ReadSnapshot,
 };
-
-#[derive(Clone, Copy)]
-pub enum PlanSource<'a> {
-    Factory(&'a SolveSnapshot),
-    Universe(&'a UniverseSnapshot),
-}
 
 enum Check {
     Known(bool),
@@ -36,18 +30,8 @@ impl ProjectSnapshot {
                     id == self.resolved_context_id && generation == self.context_generation
                 })
     }
-}
-
-impl<'a> PlanSource<'a> {
-    pub fn inputs(self) -> (&'a ProjectSnapshot, AnalysisScope) {
-        match self {
-            Self::Factory(f) => (f, AnalysisScope::Factory(f.frame().id)),
-            Self::Universe(u) => (u, AnalysisScope::Universe(u.frame().id)),
-        }
-    }
-
-    fn check(self, runtime: &Runtime, inspections: bool) -> Check {
-        let (snapshot, scope) = self.inputs();
+    fn check(&self, scope: AnalysisScope, runtime: &Runtime, inspections: bool) -> Check {
+        let snapshot = self;
         if snapshot.target != Some(scope) {
             return Check::Known(false);
         }
@@ -76,45 +60,37 @@ impl<'a> PlanSource<'a> {
             Check::Known(true)
         }
     }
+}
 
-    fn same_inputs(self, view: &ReadSnapshot) -> bool {
-        let (snapshot, scope) = self.inputs();
+impl<F: CapturedTable> ScopeSnapshot<F> {
+    fn same_inputs(&self, view: &ReadSnapshot) -> bool {
+        let scope = self.frame().scope();
         // A local edit can be display-only (e.g. reordering prices). Compare
         // just this scope and its effective inputs, never a whole workspace.
-        let Some(live) =
-            view.plan_scope(snapshot.project, scope, &snapshot.store, &snapshot.selected)
-        else {
+        let Some(live) = view.plan_scope(self.project, scope, &self.store, &self.selected) else {
             return false;
         };
-        match self {
-            Self::Factory(f) => f.matches_header(live) && live.matches_factory(f.frame()),
-            Self::Universe(u) => u.matches_header(live) && live.matches_universe(u.frame()),
-        }
+        self.matches_header(live) && self.frame().matches_source(live)
     }
-
-    fn current(self, runtime: &Runtime) -> bool {
-        match self.check(runtime, false) {
-            Check::Known(valid) => valid,
+    pub fn current(&self, runtime: &Runtime) -> bool {
+        match self.check(self.frame().scope(), runtime, false) {
+            Check::Known(value) => value,
             Check::Read { view, .. } => self.same_inputs(&view),
         }
     }
 }
 
 impl AnalysisSnapshot {
-    fn source(&self) -> PlanSource<'_> {
+    /// Installed game, resolved settings and scope form one publication.
+    pub fn inputs(&self) -> (&ProjectSnapshot, AnalysisScope) {
         match self {
-            Self::Factory(f) => PlanSource::Factory(f),
-            Self::Universe(u) => PlanSource::Universe(u),
+            Self::Factory(f) => (f, f.frame().scope()),
+            Self::Universe(u) => (u, u.frame().scope()),
         }
     }
 
-    /// Resolved settings, installed game and target share one publication.
-    pub fn inputs(&self) -> (&ProjectSnapshot, AnalysisScope) {
-        self.source().inputs()
-    }
-
     pub fn current(&self, runtime: &Runtime) -> bool {
-        self.source().current(runtime)
+        self.report_check(runtime, false)()
     }
 
     /// Pin the report's read version in the critical section. Inspection
@@ -124,68 +100,48 @@ impl AnalysisSnapshot {
         runtime: &Runtime,
         inspections: bool,
     ) -> impl FnOnce() -> bool + use<'a> {
-        let source = self.source();
-        let check = source.check(runtime, inspections);
+        let (source, scope) = self.inputs();
+        let check = source.check(scope, runtime, inspections);
         move || match check {
             Check::Known(valid) => valid,
             Check::Read {
                 view,
                 compare_table,
             } => {
-                (!compare_table || source.same_inputs(&view))
+                (!compare_table
+                    || match self {
+                        Self::Factory(f) => f.same_inputs(&view),
+                        Self::Universe(u) => u.same_inputs(&view),
+                    })
                     && (!inspections || self.inspections_match(&view))
             }
         }
     }
-}
 
-impl SolveSnapshot {
-    pub fn current(&self, runtime: &Runtime) -> bool {
-        PlanSource::Factory(self).current(runtime)
+    /// Run the same installed provider as a publication job without writing.
+    pub fn plan(
+        &self,
+        progress: impl FnMut(AutoPlanProgress),
+    ) -> Result<(Vec<PlanColumn>, AutoPlanReport), RuntimeError> {
+        planning::run(self, progress)
     }
 
-    /// Apply an explicit replacement to this exact factory. Prefer
-    /// PreparedAutoPlan::publish for plans made by a registered provider.
+    /// Explicit proposals are checked before installation. Registered
+    /// providers use PreparedAutoPlan so verified rows and reports stay paired.
     pub fn publish(
         &self,
         runtime: &mut Runtime,
-        rows: Vec<LocalActivity>,
+        rows: &[impl crate::analysis::PlanEntry],
     ) -> Result<DispatchResult, RuntimeError> {
         if !self.current(runtime) {
             return Err(RuntimeError::InvalidOperation(
                 "该工厂或项目设置在自动规划期间被修改，已放弃本次回写，请重试",
             ));
         }
-        runtime.state.commit_plan(
-            self.project,
-            &crate::state::ProductionPlan::Factory(self.frame().id, rows),
-            &self.store,
-            None,
-        )
-    }
-}
-
-impl UniverseSnapshot {
-    pub fn current(&self, runtime: &Runtime) -> bool {
-        PlanSource::Universe(self).current(runtime)
-    }
-
-    pub fn publish(
-        &self,
-        runtime: &mut Runtime,
-        rows: Vec<metatorio_core::LocatedMechanic>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        if !self.current(runtime) {
-            return Err(RuntimeError::InvalidOperation(
-                "该宇宙工厂或项目设置在规划期间被修改，已放弃回写，请重试",
-            ));
-        }
-        runtime.state.commit_plan(
-            self.project,
-            &crate::state::ProductionPlan::Universe(self.frame().id, rows),
-            &self.store,
-            None,
-        )
+        let (input, scope) = self.inputs();
+        runtime
+            .state
+            .commit_plan(input.project, scope, rows, &input.store, None)
     }
 }
 
@@ -194,7 +150,7 @@ impl UniverseSnapshot {
 /// nor pair a report with the rows of a different calculation.
 pub struct PreparedAutoPlan {
     source: AnalysisSnapshot,
-    rows: crate::state::ProductionPlan,
+    rows: Vec<PlanColumn>,
     report: AutoPlanReport,
 }
 
@@ -224,8 +180,8 @@ impl AnalysisSnapshot {
         progress: impl FnMut(AutoPlanProgress),
     ) -> Result<PreparedAutoPlan, RuntimeError> {
         let (rows, report) = match planner {
-            Some(provider) => planning::run_with(self.source(), provider, progress),
-            None => planning::run(self.source(), progress),
+            Some(provider) => planning::run_with(&self, provider, progress),
+            None => self.plan(progress),
         }?;
         Ok(PreparedAutoPlan {
             source: self,
@@ -237,7 +193,7 @@ impl AnalysisSnapshot {
 
 impl PreparedAutoPlan {
     /// A read-only caller can consume the verified rows without publishing.
-    pub(crate) fn into_result(self) -> (crate::state::ProductionPlan, AutoPlanReport) {
+    pub(crate) fn into_result(self) -> (Vec<PlanColumn>, AutoPlanReport) {
         (self.rows, self.report)
     }
 
@@ -252,13 +208,13 @@ impl PreparedAutoPlan {
     pub(crate) fn publish_with_rows(
         self,
         runtime: &mut Runtime,
-    ) -> Result<(CommittedAutoPlan, crate::state::ProductionPlan), RuntimeError> {
+    ) -> Result<(CommittedAutoPlan, Vec<PlanColumn>), RuntimeError> {
         let Self {
             source,
             rows,
             report,
         } = self;
-        let (input, _) = source.inputs();
+        let (input, scope) = source.inputs();
         if !source.current(runtime) {
             return Err(RuntimeError::InvalidOperation(
                 "规划期间工厂、项目设置或游戏数据已变化，已放弃本次回写，请重试",
@@ -267,7 +223,7 @@ impl PreparedAutoPlan {
         runtime.cache_accessibility_if_current(input);
         let written = runtime
             .state
-            .commit_plan(input.project, &rows, &input.store, None)?;
+            .commit_plan(input.project, scope, &rows, &input.store, None)?;
         Ok((
             CommittedAutoPlan {
                 source,
@@ -289,49 +245,33 @@ impl AnalysisSnapshot {
     pub(crate) fn prepare_frontier<'a>(
         &'a self,
         edit: crate::BudgetEdit,
-        rows: Option<&[crate::analysis::PlanUsage]>,
+        rows: Option<&'a [crate::analysis::PlanUsage]>,
     ) -> Result<
         impl FnOnce(&mut Runtime) -> Result<DispatchResult, RuntimeError> + use<'a>,
         RuntimeError,
     > {
-        use crate::{analysis::PlanColumn, state::ProductionPlan};
         let (snapshot, scope) = self.inputs();
         let project = snapshot.project;
         if rows.is_some() {
-            self.source().check_replacement()?;
+            match self {
+                Self::Factory(f) => f.check_replacement()?,
+                Self::Universe(u) => u.check_replacement()?,
+            }
         }
-        let mismatch = || RuntimeError::InvalidOperation("前沿折点包含其他类型工厂的候选");
-        let plan = match (scope, rows) {
-            (_, None) => None,
-            (AnalysisScope::Factory(id), Some(rows)) => Some(ProductionPlan::Factory(
-                id,
-                rows.iter()
-                    .map(|row| match &row.column {
-                        PlanColumn::Factory(m) => Ok(m.clone()),
-                        _ => Err(mismatch()),
-                    })
-                    .collect::<Result<_, _>>()?,
-            )),
-            (AnalysisScope::Universe(id), Some(rows)) => Some(ProductionPlan::Universe(
-                id,
-                rows.iter()
-                    .map(|row| match &row.column {
-                        PlanColumn::Universe(m) => Ok(m.clone()),
-                        _ => Err(mismatch()),
-                    })
-                    .collect::<Result<_, _>>()?,
-            )),
-        };
         Ok(move |runtime: &mut Runtime| {
             if !self.current(runtime) {
                 return Err(RuntimeError::InvalidOperation(
                     "分析后工厂、项目或游戏数据已变化，请重新计算",
                 ));
             }
-            if let Some(plan) = plan {
-                return runtime
-                    .state
-                    .commit_plan(project, &plan, &snapshot.store, Some(edit));
+            if let Some(plan) = rows {
+                return runtime.state.commit_plan(
+                    project,
+                    scope,
+                    plan,
+                    &snapshot.store,
+                    Some(edit),
+                );
             }
             runtime.dispatch(AppMessage::edit(
                 project,

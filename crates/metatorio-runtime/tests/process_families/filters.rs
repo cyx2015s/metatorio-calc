@@ -53,12 +53,12 @@ fn inherited_restrictions_change_both_searches_but_never_the_manual_matrix() {
             rt.auto_plan(P, scope).unwrap();
         }
         rt.dispatch(edit(Some(U.into()), vec![])).unwrap();
-        let f = rt.solve_snapshot_inputs(P, F).unwrap();
-        let u = rt.universe_snapshot_inputs(P, U).unwrap();
+        let f = rt.analysis_snapshot(P, F.into()).unwrap();
+        let u = rt.analysis_snapshot(P, U.into()).unwrap();
         let numeric = rt.factory_task(P, F).unwrap().numerical_key().unwrap();
         rt.dispatch(edit(None, vec![rule("quiet", "fine")]))
             .unwrap();
-        assert!(f.publish(&mut rt, vec![]).is_err());
+        assert!(f.publish(&mut rt, &[] as &[LocalActivity]).is_err());
         assert!(
             u.current(&rt),
             "the local empty list is a complete override"
