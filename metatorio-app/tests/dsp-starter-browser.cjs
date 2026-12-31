@@ -121,9 +121,8 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
   await dialog.getByRole("alert").filter({hasText:"临界光子"}).first().waitFor();
   assert.equal(await targetItems.count(),0);
   const supply = dialog.locator('[data-group="supplies"]');
-  await supply.getByRole('button',{name:/外部供应/}).click();
-  await supply.getByRole('button',{name:/添加外供/}).click();
-  await chooseItem(supply,1208);
+  await dialog.getByRole('group',{name:'查看相关设置'}).getByRole('button',{name:/临界光子/}).click();
+  await supply.getByRole('button',{name:/物品 · .*临界光子/}).waitFor();
   await button("确认添加").click();
   const white = await demand(6006,5);
   assert.ok(Math.abs(white.balances.find(b=>b.item===1208).purchase-5)<1e-9);
@@ -134,17 +133,29 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
   // The energy plugin contributes its own settings on this same page.
   // Each collector uses 20 charged batteries. One every 200 s consumes
   // 0.1 batteries per second, i.e. 54 MW of external charging capacity.
+  await button("一起修改").click();
   await chooseItem(targets,2105);
-  await dialog.getByRole("alert").filter({hasText:"蓄电器"}).first().waitFor();
   await oneRate.fill("0.005");
-  await dialog.getByRole("alert").filter({hasText:"蓄电器"}).first().waitFor();
   const grid = dialog.locator('[data-group="mechanism:exchange"]');
   await grid.getByRole("button",{name:/能量枢纽/}).click();
   await grid.getByLabel("工作方式").selectOption("charge");
+  const commit = dialog.getByRole("button",{name:/应用全部修改/});
+  await commit.click();
+  await dialog.getByRole("alert").filter({hasText:"外网可用功率"}).first().waitFor();
+  assert.equal(await oneRate.inputValue(),"0.005");
+  assert.equal(await grid.getByLabel("工作方式").inputValue(),"charge");
   await grid.getByLabel("外网可用功率").fill("54000");
+  await commit.click();
   const collector = await demand(2105,0.005);
   assert.equal(collector.capacities.find(c=>c.key==="grid.surplus").used,54000);
   assert.ok(Math.abs(collector.balances.find(b=>b.item===2207).feed-0.1)<1e-10);
+  await button("撤销").click();
+  await demand(6006,5);
+  await button("重做").click();
+  await demand(2105,0.005);
+  await grid.getByLabel("外网可用功率").fill("53999");
+  await button("查看可用额度").click();
+  assert.equal(await grid.getByLabel("外网可用功率").inputValue(),"53999");
   await button("更换文档或范围").click();
   await button("放弃修改").click();
 

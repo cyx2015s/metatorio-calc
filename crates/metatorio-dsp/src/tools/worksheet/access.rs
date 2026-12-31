@@ -1,7 +1,11 @@
 //! Progress and equipment restrictions are optional lists. An explicit
 //! empty list and an unrestricted order have different effects.
-use super::{Document, Field, RuleChange, SheetChoice, SheetGroup, Update, Worksheet, row};
+use super::{
+    Document, Field, RuleChange, SheetChoice, SheetGroup, Update, Values, Worksheet, number,
+    record_id, row,
+};
 use crate::catalog::{BuiltBy, Catalog, Fractionation, Item, Recipe, Technology};
+use std::collections::BTreeMap;
 
 fn machines(catalog: &Catalog) -> impl Iterator<Item = (i32, &str)> {
     let world = catalog.world();
@@ -145,7 +149,63 @@ pub(super) fn append(doc: &Document, sheet: &mut Worksheet) {
     }
 }
 
-pub(super) fn change_scope(doc: &Document, row: &str, mode: &str) -> Result<RuleChange, String> {
+/// Apply replacements to original IDs, retaining order and appending inserts
+/// in request order. A replacement may take another row's former ID.
+#[derive(Default)]
+pub(super) struct Members {
+    existing: BTreeMap<i32, Option<i32>>,
+    added: Vec<i32>,
+}
+
+impl Members {
+    pub(super) fn edit(
+        &mut self,
+        row: Option<&str>,
+        values: Option<&Values>,
+        field: &str,
+    ) -> Result<(), String> {
+        let next = values.map(|v| number(v, field)).transpose()?;
+        if let Some(id) = record_id(row)? {
+            self.existing.insert(id, next);
+        } else if let Some(next) = next {
+            self.added.push(next);
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply(self, ids: &[i32]) -> Update<Vec<i32>> {
+        if self.existing.is_empty() && self.added.is_empty() {
+            return Update::Keep;
+        }
+        Update::Set(
+            ids.iter()
+                .filter_map(|&id| self.existing.get(&id).copied().unwrap_or(Some(id)))
+                .chain(self.added)
+                .collect(),
+        )
+    }
+
+    pub(super) fn apply_list(
+        self,
+        ids: Option<&[i32]>,
+        scope: &mut Update<Option<Vec<i32>>>,
+    ) -> Result<(), String> {
+        if let Update::Set(items) = self.apply(ids.unwrap_or_default()) {
+            if matches!(scope, Update::Set(_)) {
+                return Err("不能在清除或重置清单的同时修改其条目".into());
+            }
+            *scope = Update::Set(Some(items));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn change_scope(
+    doc: &Document,
+    change: &mut RuleChange,
+    row: &str,
+    mode: &str,
+) -> Result<(), String> {
     fn selection(
         mode: &str,
         limited: bool,
@@ -164,7 +224,6 @@ pub(super) fn change_scope(doc: &Document, row: &str, mode: &str) -> Result<Rule
         })
     }
     let rules = doc.project().rules();
-    let mut change = RuleChange::default();
     match row {
         "machines" => {
             change.machines = selection(
@@ -182,5 +241,5 @@ pub(super) fn change_scope(doc: &Document, row: &str, mode: &str) -> Result<Rule
         }
         _ => return Err("未知的清单".into()),
     }
-    Ok(change)
+    Ok(())
 }

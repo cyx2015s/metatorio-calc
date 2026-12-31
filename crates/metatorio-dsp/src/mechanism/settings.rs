@@ -1,15 +1,16 @@
 //! A mechanism edits only its own typed settings. The worksheet owns the
 //! group identity, list namespace and application to the private draft.
-use super::{Context, Mechanism};
+use super::{Context, Material, Mechanism};
 use metatorio_games::worksheet::{SheetChoice, SheetField};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
 #[cfg(feature = "editors")]
 use {
-    super::{decode, encode},
+    super::{CapacityOwner, decode, encode},
+    crate::model::Gap,
     crate::order::Draft,
-    metatorio_games::worksheet::{CellInput, RowEdit, SheetGroup, SheetRow, Worksheet},
+    metatorio_games::worksheet::{CellInput, RowEdit, SheetGroup, SheetHint, SheetRow, Worksheet},
     serde_json::Value,
 };
 
@@ -30,6 +31,7 @@ pub struct SettingsRow {
 pub struct SettingsEditor<S> {
     pub read: fn(Context<'_>, Option<S>) -> Result<Option<SettingsRow>, String>,
     pub edit: fn(Context<'_>, Values) -> Result<Option<S>, String>,
+    source: Option<fn(Context<'_>, Option<S>, Material) -> Option<String>>,
     #[cfg(feature = "editors")]
     encode: fn(&S) -> Result<Value, String>,
 }
@@ -44,13 +46,49 @@ impl<S: Serialize> SettingsEditor<S> {
         Self {
             read,
             edit,
+            source: None,
             #[cfg(feature = "editors")]
             encode,
         }
     }
+
+    /// Optional route to these settings when a material has no sufficient
+    /// source. Called only after a proven shortage on an automatic solve.
+    pub fn suggest_source(
+        mut self,
+        suggest: fn(Context<'_>, Option<S>, Material) -> Option<String>,
+    ) -> Self {
+        self.source = Some(suggest);
+        self
+    }
+}
+
+#[cfg(feature = "editors")]
+fn group_id(kind: &str) -> String {
+    format!("mechanism:{kind}")
+}
+
+#[cfg(feature = "editors")]
+fn current<S: serde::de::DeserializeOwned>(
+    ctx: Context<'_>,
+    kind: &str,
+) -> Result<Option<S>, String> {
+    ctx.project
+        .rules()
+        .parameters
+        .get(kind)
+        .map(decode)
+        .transpose()
 }
 
 pub(super) trait Controls {
+    #[cfg(feature = "editors")]
+    fn source(
+        &self,
+        ctx: Context<'_>,
+        kind: &str,
+        material: Material,
+    ) -> Result<Option<String>, String>;
     #[cfg(feature = "editors")]
     fn row(&self, ctx: Context<'_>, kind: &str) -> Result<Option<SettingsRow>, String>;
     #[cfg(feature = "editors")]
@@ -59,18 +97,23 @@ pub(super) trait Controls {
 
 impl<M: Mechanism> Controls for M {
     #[cfg(feature = "editors")]
+    fn source(
+        &self,
+        ctx: Context<'_>,
+        kind: &str,
+        material: Material,
+    ) -> Result<Option<String>, String> {
+        let Some(suggest) = self.settings_editor().and_then(|e| e.source) else {
+            return Ok(None);
+        };
+        Ok(suggest(ctx, current(ctx, kind)?, material))
+    }
+    #[cfg(feature = "editors")]
     fn row(&self, ctx: Context<'_>, kind: &str) -> Result<Option<SettingsRow>, String> {
         let Some(editor) = self.settings_editor() else {
             return Ok(None);
         };
-        let current = ctx
-            .project
-            .rules()
-            .parameters
-            .get(kind)
-            .map(decode)
-            .transpose()?;
-        (editor.read)(ctx, current)
+        (editor.read)(ctx, current(ctx, kind)?)
     }
     #[cfg(feature = "editors")]
     fn change(&self, ctx: Context<'_>, values: Values) -> Result<Option<Value>, String> {
@@ -84,6 +127,30 @@ impl<M: Mechanism> Controls for M {
 
 #[cfg(feature = "editors")]
 impl Context<'_> {
+    pub(crate) fn settings_hints(
+        self,
+        automatic: bool,
+        gap: &Gap,
+    ) -> Result<Vec<SheetHint>, String> {
+        let mut hints = Vec::new();
+        match gap {
+            Gap::Material { material, .. } if automatic => {
+                for (kind, family) in &self.families.0 {
+                    if let Some(label) = family.0.source(self, kind, *material)? {
+                        hints.push(SheetHint::reveal(label, group_id(kind), kind));
+                    }
+                }
+            }
+            Gap::Capacity { key, .. } => {
+                if let CapacityOwner::Mechanism(kind) = &key.owner {
+                    hints.push(SheetHint::reveal("查看可用额度", group_id(kind), kind));
+                }
+            }
+            _ => {}
+        }
+        Ok(hints)
+    }
+
     pub(crate) fn append_settings(self, sheet: &mut Worksheet) -> Result<(), String> {
         for (kind, family) in &self.families.0 {
             let Some(mut row) = family.0.row(self, kind)? else {
@@ -91,7 +158,7 @@ impl Context<'_> {
             };
             // A stock group may be absent from this catalog but still have
             // a native edit handler. Keep all extension groups disjoint.
-            let group = format!("mechanism:{kind}");
+            let group = group_id(kind);
             if sheet.groups.iter().any(|g| g.id == group) {
                 return Err(format!("生产机制 {kind} 与已有工作表分组重名"));
             }

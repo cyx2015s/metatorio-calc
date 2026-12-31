@@ -39,7 +39,7 @@ fn worksheet_repairs_a_mixing_order_without_a_successful_solve() {
     let preset = &controls.presets[0];
     assert!(preset.consent.is_some());
     let solve = |s: &Session| s.run(None, None, &preset.input);
-    let update = |s: &Session, group: &str, title: &str, changes: &[(&str, &str)]| {
+    let row = |s: &Session, group: &str, title: &str, changes: &[(&str, &str)]| {
         let w = sheet(s);
         let group = w.groups.iter().find(|g| g.id == group).unwrap();
         let row = group.rows.iter().find(|r| r.title.contains(title)).unwrap();
@@ -47,33 +47,35 @@ fn worksheet_repairs_a_mixing_order_without_a_successful_solve() {
         for &(field, value) in changes {
             *values.get_mut(field).unwrap() = value.into();
         }
-        let edit = RowEdit::Set {
+        RowEdit::Set {
             group: group.id.clone(),
             row: Some(row.id.clone()),
             values,
-        };
-        s.edited(Orders::ID, None, &serde_json::to_string(&edit).unwrap())
+        }
+    };
+    let update = |s: &Session, rows: &[RowEdit]| {
+        s.edited(Orders::ID, None, &serde_json::to_string(rows).unwrap())
     };
     assert!(!controls.lists["machines"].iter().any(|c| c.value == "cold"));
-    assert!(update(&initial, "order", "brass", &[("machine", "cold")]).is_err());
-    let manual = update(
-        &initial,
-        "order",
-        "brass",
-        &[("target", "40"), ("machine", "mixer@2")],
-    )
-    .unwrap()
-    .unwrap();
+    let order_edit = |machine: &str| {
+        row(
+            &initial,
+            "order",
+            "brass",
+            &[("target", "40"), ("machine", machine)],
+        )
+    };
+    let capacity = || row(&initial, "stress", "mill", &[("capacity", "400")]);
+    assert!(update(&initial, &[capacity(), order_edit("cold")]).is_err());
     // 150 fast mixers use 600 SU. The order is still editable at 400 SU.
-    let limited = update(&manual, "stress", "mill", &[("capacity", "400")])
+    let limited = update(&initial, &[order_edit("mixer@2"), capacity()])
         .unwrap()
         .unwrap();
     assert!(solve(&limited).is_err());
-    let automatic = update(&limited, "order", "brass", &[("machine", "")])
-        .unwrap()
-        .unwrap();
+    let automatic = update(&limited, &[order_edit("")]).unwrap().unwrap();
     assert_eq!(order(&automatic).selected_machine, None);
-    let price = |s: &Session, value: &str| update(s, "supplies", "copper", &[("price", value)]);
+    let price =
+        |s: &Session, value: &str| update(s, &[row(s, "supplies", "copper", &[("price", value)])]);
     assert!(price(&automatic, "0").unwrap().is_none());
     let missing = price(&automatic, "").unwrap().unwrap();
     assert!(solve(&missing).is_err());

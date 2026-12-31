@@ -139,6 +139,8 @@ struct OpenGame {
     saved: Option<Publication>,
     file: Option<local::LocalFile>,
     review: Option<Review>,
+    /// Retain only the displayed controls, independently of the latest solve.
+    sheet: Option<Arc<metatorio_games::worksheet::Worksheet>>,
 }
 
 /// Each panel shows a single interactive result. Reserve its identity at
@@ -447,6 +449,7 @@ async fn open_selected(
         }]),
         cursor: 0,
         review: None,
+        sheet: None,
     };
     let receipt = live.receipt();
     let previous = if replace_panel {
@@ -509,6 +512,11 @@ pub async fn query_game_document(
         return Err("已有更新的请求，请使用最新预览".into());
     };
     pending.actions = actions;
+    if let Some(sheet) = &reply.worksheet {
+        let previous = live.sheet.replace(sheet.clone());
+        drop(documents);
+        drop(previous);
+    }
     Ok(reply)
 }
 
@@ -634,6 +642,7 @@ pub async fn edit_game_document(
             }
             live.ticket = ticket;
         }
+        let previous = live.sheet.take();
         let reviewed = live.review.take();
         let autosave = !live.ticket.matches(&session)
             && live.file.as_ref().is_some_and(local::LocalFile::linked);
@@ -641,6 +650,7 @@ pub async fn edit_game_document(
         drop(jobs);
         drop(retired);
         drop(reviewed);
+        drop(previous);
         (reply, autosave)
     };
     if autosave {

@@ -337,9 +337,10 @@
   }
 
   async function solveSheet(id: string) {
-    if (!ticket || !preset || pending || needsConsent) return;
+    if (!ticket || !preset || pending || needsConsent || !service || !live) return;
     const session = ticket.session;
-    const result = await queryGameDocument(id, session, null, null, preset.input);
+    const result = await queryGameDocument(id, session, service.id, provider || null,
+      JSON.stringify({preset: preset.id}));
     if (job === id && ticket?.session === session && !pending) response = {session, reply: result};
   }
 
@@ -355,10 +356,10 @@
     if (!dirty) refresh();
   }
 
-  function submitRow(edit: RowEdit) {
+  function submitRows(edits: RowEdit[]) {
     if (!service || !live) return;
     if (calculating) stop();
-    write({kind:"apply", capability:service.id, provider:provider || null, input:JSON.stringify(edit)});
+    write({kind:"apply", capability:service.id, provider:provider || null, input:JSON.stringify(edits)});
   }
 
   function write(edit: GameDocumentEdit, origin?: Result, saveAs?: boolean) {
@@ -391,7 +392,7 @@
     if (pending) {
       const row = controls?.takeAutoEdit();
       if (row && live && service) {
-        write({ kind: "apply", capability: service.id, provider: provider || null, input: JSON.stringify(row) },
+        write({ kind: "apply", capability: service.id, provider: provider || null, input: JSON.stringify([row]) },
           undefined, saveAs);
       } else error = "请先确认或放弃当前表单的修改。";
       return;
@@ -617,7 +618,7 @@
                   </div>
                   <p>{preset.description}</p>
                 {/if}
-                <GameSheet bind:this={controls} {sheet} changed={draftChanged} submit={submitRow}
+                <GameSheet bind:this={controls} {sheet} changed={draftChanged} submit={submitRows}
                   disabled={paused || (!!phase && !calculating)} />
               {:else if !phase}
                 <button class="btn" onclick={() => run("running", loadForm)}>重新读取工作表</button>
@@ -672,7 +673,17 @@
                   {/each}
                 </div>
               {/if}
-              <GameReport reply={origin.reply} filename={gameId + "-" + (operation || "solve") + ".json"} />
+              {#if origin.reply.problem}
+                <div role="alert">{origin.reply.problem.message}</div>
+                <div class="offers" role="group" aria-label="查看相关设置">
+                  {#each origin.reply.problem.hints as hint}
+                    <button class="btn" disabled={!!phase || pending || origin.session !== ticket?.session}
+                      onclick={() => controls?.reveal(hint)}>{hint.label}</button>
+                  {/each}
+                </div>
+              {:else}
+                <GameReport reply={origin.reply} filename={gameId + "-" + (operation || "solve") + ".json"} />
+              {/if}
             {/key}
           {:else if ticket && live}
             {#if pending}

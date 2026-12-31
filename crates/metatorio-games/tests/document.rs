@@ -121,19 +121,23 @@ fn worksheet_offers_keep_their_own_provider_across_unrelated_game_changes() {
     }
     impl Editor for Threads {
         type Document = Textile;
-        type Change = RowEdit;
+        type Change = Vec<RowEdit>;
         fn edit(
             _: &Textile,
             text: &mut String,
             _: Selected<'_, Self>,
-            edit: RowEdit,
+            edits: Vec<RowEdit>,
         ) -> Result<(), String> {
-            let RowEdit::Remove { row, .. } = edit else {
-                return Err("remove only".into());
-            };
+            let mut remove = std::collections::HashSet::new();
+            for edit in edits {
+                let RowEdit::Remove { row, .. } = edit else {
+                    return Err("remove only".into());
+                };
+                remove.insert(row);
+            }
             *text = text
                 .split(',')
-                .filter(|id| *id != row)
+                .filter(|id| !remove.contains(*id))
                 .collect::<Vec<_>>()
                 .join(",");
             Ok(())
@@ -174,10 +178,10 @@ fn worksheet_offers_keep_their_own_provider_across_unrelated_game_changes() {
     }
     let games = app.try_finish(Games::assemble).unwrap();
 
-    let remove = RowEdit::Remove {
+    let remove = vec![RowEdit::Remove {
         group: "colours".into(),
         row: "green".into(),
-    };
+    }];
     let mut view = ReportView::default();
     let local = || games.select::<Threads>(Some("local")).unwrap();
     view.propose(local(), "Remove green", &remove);

@@ -1,43 +1,53 @@
-//! A row draft belongs to one published ticket. Preset selection and consent
+//! All pending rows belong to one published ticket. Preset selection and consent
 //! belong to the open project and survive a successful edit or history move.
 use egui::{CollapsingHeader, ComboBox, TextEdit, Ui};
 use metatorio_games::worksheet::{
-    CellInput, RowEdit, SheetField, SheetGroup, SheetRow, SolvePreset, Worksheet,
+    CellInput, RowEdit, SheetField, SheetGroup, SheetHint, SheetRow, SolvePreset, Worksheet,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
+
+// Positions only index this immutable sheet. Commands carry its native
+// group and row IDs. None reserves one insertion per group.
+type Address = (usize, Option<usize>);
 
 #[derive(Default)]
 pub(super) struct Sheet {
-    data: Option<Worksheet>,
-    draft: Option<Draft>,
-    generation: u64,
+    data: Option<Arc<Worksheet>>,
+    edits: Edits,
     preset: String,
     // Installation indices are stable until the document is closed. A new
     // explanation on the same preset requires the user's approval again.
     approvals: Vec<(usize, usize, String, String)>,
 }
 
+#[derive(Default)]
+struct Edits {
+    drafts: BTreeMap<Address, Draft>,
+    locate: Option<Address>,
+    together: bool,
+    generation: u64,
+}
+
 struct Draft {
-    group: usize,
-    row: Option<usize>,
-    values: BTreeMap<String, String>,
+    generation: u64,
+    change: RowEdit,
     filters: BTreeMap<String, String>,
 }
 
 pub(super) enum Action {
     Read,
     Solve,
-    Edit(RowEdit),
+    Edit(Vec<RowEdit>),
 }
 
 impl Sheet {
     pub(super) fn editing(&self) -> bool {
-        self.draft.is_some()
+        !self.edits.drafts.is_empty()
     }
 
     pub(super) fn invalidate(&mut self) {
         self.data = None;
-        self.draft = None;
+        self.edits = Edits::default();
     }
 
     pub(super) fn switch(&mut self) {
@@ -45,7 +55,7 @@ impl Sheet {
         self.preset.clear();
     }
 
-    pub(super) fn load(&mut self, data: Worksheet) {
+    pub(super) fn load(&mut self, data: Arc<Worksheet>) {
         if !data.presets.iter().any(|p| p.id == self.preset) {
             self.preset = data
                 .presets
@@ -79,41 +89,42 @@ impl Sheet {
         if self.needs_consent(source).is_some() {
             return None;
         }
-        Some(self.selected()?.input.clone())
+        Some(serde_json::json!({"preset": self.selected()?.id}).to_string())
+    }
+
+    pub(super) fn follow(&mut self, hint: &SheetHint) {
+        let Some(sheet) = &self.data else { return };
+        let Some((g, group)) = sheet
+            .groups
+            .iter()
+            .enumerate()
+            .find(|(_, g)| g.id == hint.group)
+        else {
+            return;
+        };
+        if let Some(id) = &hint.row {
+            // Existing rows are navigation targets, never implicit edits.
+            self.edits.locate = group
+                .rows
+                .iter()
+                .position(|r| &r.id == id)
+                .map(|r| (g, Some(r)));
+        } else if group.add.is_some() && !self.editing() {
+            let mut draft = edit_row(group, None);
+            if let RowEdit::Set { values, .. } = &mut draft {
+                values.extend(hint.initial.clone());
+            }
+            self.edits.stage((g, None), draft);
+            self.edits.locate = self.edits.together.then_some((g, None));
+        }
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, source: (usize, usize)) -> Option<Action> {
         let Some(sheet) = &self.data else {
             return ui.button("读取工作表").clicked().then_some(Action::Read);
         };
-        if let Some(draft) = &mut self.draft {
-            let group = &sheet.groups[draft.group];
-            let row = draft.row.map(|i| &group.rows[i]);
-            ui.heading(&group.title);
-            if let Some(row) = row
-                && !row.title.is_empty()
-            {
-                ui.label(&row.title);
-            }
-            ui.push_id(("draft", self.generation), |ui| {
-                for field in &group.fields {
-                    ui.push_id(&field.id, |ui| draft.field(ui, sheet, field));
-                }
-            });
-            if ui.button("应用本行").clicked() {
-                return Some(Action::Edit(RowEdit::Set {
-                    group: group.id.clone(),
-                    row: row.map(|r| r.id.clone()),
-                    values: draft.values.clone(),
-                }));
-            }
-            if ui.button("放弃草稿").clicked() {
-                self.draft = None;
-            }
-            return None;
-        }
         let mut action = None;
-        if !sheet.presets.is_empty() {
+        if !self.edits.together && !self.editing() && !sheet.presets.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 for preset in &sheet.presets {
                     if ui
@@ -139,57 +150,166 @@ impl Sheet {
                 action = Some(Action::Solve);
             }
         }
+        self.edits.show(ui, sheet).or(action)
+    }
+}
+
+impl Edits {
+    fn stage(&mut self, key: Address, change: RowEdit) {
+        self.generation += 1;
+        self.drafts.entry(key).or_insert_with(|| Draft {
+            generation: self.generation,
+            change,
+            filters: BTreeMap::new(),
+        });
+    }
+
+    fn show(&mut self, ui: &mut Ui, sheet: &Worksheet) -> Option<Action> {
+        if !self.together
+            && let Some((&(g, r), draft)) = self.drafts.iter_mut().next()
+        {
+            let group = &sheet.groups[g];
+            ui.heading(&group.title);
+            if let Some(row) = r.map(|i| &group.rows[i])
+                && !row.title.is_empty()
+            {
+                ui.label(&row.title);
+            }
+            draft.show(ui, sheet, group);
+            if ui
+                .button(if r.is_some() {
+                    "应用本行"
+                } else {
+                    "确认添加"
+                })
+                .clicked()
+            {
+                return Some(Action::Edit(vec![draft.change.clone()]));
+            }
+            if ui.button("一起修改").clicked() {
+                self.together = true;
+                self.locate = Some((g, r));
+            }
+            if ui.button("放弃草稿").clicked() {
+                self.drafts.clear();
+            }
+            return None;
+        }
+        let mut action = None;
+        let mut apply = false;
+        if self.together {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("一起修改 · {} 行", self.drafts.len()));
+                if self.drafts.is_empty() {
+                    if ui.button("退出一起修改").clicked() {
+                        self.together = false;
+                    }
+                } else {
+                    apply = ui.button("应用全部").clicked();
+                    if ui.button("放弃全部").clicked() {
+                        self.drafts.clear();
+                        self.together = false;
+                    }
+                }
+            });
+            ui.weak("可跨组选择多行。点击“应用全部”后一起生效，可一次撤销。");
+        } else if ui.button("一起修改").clicked() {
+            self.together = true;
+        }
         for (index, group) in sheet.groups.iter().enumerate() {
-            CollapsingHeader::new(&group.title)
+            let locate = self.locate.is_some_and(|(g, _)| g == index);
+            let header = CollapsingHeader::new(&group.title)
                 .id_salt(&group.id)
                 .default_open(group.expanded)
+                .open(locate.then_some(true))
                 .show(ui, |ui| {
                     if !group.description.is_empty() {
                         ui.weak(&group.description);
                     }
-                    for (i, row) in group.rows.iter().enumerate() {
-                        ui.push_id(&row.id, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.button("编辑").clicked() {
-                                    self.draft = Some(Draft::new(index, group, Some((i, row))));
-                                }
-                                if row.removable && ui.button("移除").clicked() {
-                                    action = Some(Action::Edit(RowEdit::Remove {
-                                        group: group.id.clone(),
-                                        row: row.id.clone(),
-                                    }));
-                                }
-                                if !row.title.is_empty() {
-                                    ui.strong(&row.title);
-                                }
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                for field in &group.fields {
-                                    let raw = row.values.get(&field.id).map_or("", String::as_str);
-                                    let text = match &field.input {
-                                        CellInput::Choice { list } => {
-                                            title(sheet, list, raw).to_owned()
-                                        }
-                                        CellInput::Number { unit } if !raw.is_empty() => {
-                                            format!("{raw} {unit}")
-                                        }
-                                        _ => "未填写".into(),
-                                    };
-                                    ui.label(format!("{} {text}", field.title));
-                                }
-                            });
-                        });
-                    }
-                    if let Some(add) = &group.add
-                        && ui.button(add).clicked()
-                    {
-                        self.draft = Some(Draft::new(index, group, None));
+                    let rows = group
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .map(|(i, row)| (Some(i), row.title.as_str()))
+                        .chain(group.add.as_deref().map(|add| (None, add)));
+                    for (i, title) in rows {
+                        let key = (index, i);
+                        let response = ui.push_id(key, |ui| self.row(ui, sheet, key, title));
+                        if let Some(command) = response.inner {
+                            action = Some(command);
+                        }
+                        if self.locate == Some(key) {
+                            response.response.scroll_to_me(Some(egui::Align::Center));
+                        }
                     }
                 });
+            if locate && header.fully_open() {
+                self.locate = None;
+            }
         }
-        if self.draft.is_some() {
-            self.generation += 1;
+        if apply && !self.drafts.is_empty() {
+            // Keep the drafts until the host acknowledges publication.
+            action = Some(Action::Edit(
+                self.drafts.values().map(|d| d.change.clone()).collect(),
+            ));
         }
+        action
+    }
+
+    fn row(&mut self, ui: &mut Ui, sheet: &Worksheet, key: Address, title: &str) -> Option<Action> {
+        let group = &sheet.groups[key.0];
+        let row = key.1.map(|i| &group.rows[i]);
+        if let Some(draft) = self.drafts.get_mut(&key) {
+            let discard = ui
+                .horizontal_wrapped(|ui| {
+                    if !title.is_empty() {
+                        ui.strong(title);
+                    }
+                    ui.button("放弃本行").clicked()
+                })
+                .inner;
+            if let Some(row) = row
+                && matches!(draft.change, RowEdit::Remove { .. })
+            {
+                summary(ui, sheet, group, row);
+            }
+            draft.show(ui, sheet, group);
+            if discard {
+                self.drafts.remove(&key);
+            }
+            return None;
+        }
+        let Some(row) = row else {
+            if ui.button(title).clicked() {
+                self.stage(key, edit_row(group, None));
+            }
+            return None;
+        };
+        let mut action = None;
+        ui.horizontal_wrapped(|ui| {
+            let edit = ui.button("编辑");
+            if self.locate == Some(key) {
+                edit.request_focus();
+            }
+            if edit.clicked() {
+                self.stage(key, edit_row(group, Some(row)));
+            }
+            if row.removable && ui.button("移除").clicked() {
+                let remove = RowEdit::Remove {
+                    group: group.id.clone(),
+                    row: row.id.clone(),
+                };
+                if self.together {
+                    self.stage(key, remove);
+                } else {
+                    action = Some(Action::Edit(vec![remove]));
+                }
+            }
+            if !title.is_empty() {
+                ui.strong(title);
+            }
+        });
+        summary(ui, sheet, group, row);
         action
     }
 }
@@ -204,29 +324,62 @@ fn title<'a>(sheet: &'a Worksheet, list: &str, raw: &'a str) -> &'a str {
         })
 }
 
-impl Draft {
-    fn new(index: usize, group: &SheetGroup, row: Option<(usize, &SheetRow)>) -> Self {
-        let values = group
-            .fields
-            .iter()
-            .map(|field| {
-                let value = match row {
-                    Some((_, row)) => row.values.get(&field.id).cloned().unwrap_or_default(),
-                    None => field.initial.clone(),
-                };
-                (field.id.clone(), value)
-            })
-            .collect();
-        Self {
-            group: index,
-            row: row.map(|(i, _)| i),
-            values,
-            filters: BTreeMap::new(),
+fn summary(ui: &mut Ui, sheet: &Worksheet, group: &SheetGroup, row: &SheetRow) {
+    ui.horizontal_wrapped(|ui| {
+        for field in &group.fields {
+            let raw = row.values.get(&field.id).map_or("", String::as_str);
+            let text = match &field.input {
+                CellInput::Choice { list } => title(sheet, list, raw).to_owned(),
+                CellInput::Number { unit } if !raw.is_empty() => format!("{raw} {unit}"),
+                _ => "未填写".into(),
+            };
+            ui.label(format!("{} {text}", field.title));
         }
+    });
+}
+
+fn edit_row(group: &SheetGroup, row: Option<&SheetRow>) -> RowEdit {
+    let values = group
+        .fields
+        .iter()
+        .map(|field| {
+            let value = match row {
+                Some(row) => row.values.get(&field.id).cloned().unwrap_or_default(),
+                None => field.initial.clone(),
+            };
+            (field.id.clone(), value)
+        })
+        .collect();
+    RowEdit::Set {
+        group: group.id.clone(),
+        row: row.map(|r| r.id.clone()),
+        values,
+    }
+}
+
+impl Draft {
+    fn show(&mut self, ui: &mut Ui, sheet: &Worksheet, group: &SheetGroup) {
+        let RowEdit::Set { values, .. } = &mut self.change else {
+            ui.colored_label(ui.visuals().warn_fg_color, "待移除");
+            return;
+        };
+        ui.push_id(("draft", self.generation), |ui| {
+            for field in &group.fields {
+                let value = values.get_mut(&field.id).unwrap();
+                ui.push_id(&field.id, |ui| {
+                    Self::field(ui, sheet, field, value, &mut self.filters)
+                });
+            }
+        });
     }
 
-    fn field(&mut self, ui: &mut Ui, sheet: &Worksheet, field: &SheetField) {
-        let value = self.values.get_mut(&field.id).unwrap();
+    fn field(
+        ui: &mut Ui,
+        sheet: &Worksheet,
+        field: &SheetField,
+        value: &mut String,
+        filters: &mut BTreeMap<String, String>,
+    ) {
         ui.label(&field.title);
         match &field.input {
             CellInput::Number { unit } => {
@@ -246,7 +399,7 @@ impl Draft {
                     ui.weak("缺少选项列表");
                     return;
                 };
-                let filter = self.filters.entry(field.id.clone()).or_default();
+                let filter = filters.entry(field.id.clone()).or_default();
                 if choices.len() > 20 {
                     ui.add(TextEdit::singleline(filter).hint_text("按名称或编号筛选"));
                 }

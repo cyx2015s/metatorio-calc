@@ -168,6 +168,16 @@ impl Document {
         }
         Ok(self)
     }
+
+    fn solve_report(
+        &self,
+        input: model::Solve,
+    ) -> Result<impl metatorio_games::Response, model::SolveFailure> {
+        Ok(metatorio_games::present(
+            self.evaluate_diagnosed(input)?,
+            |plan| self.view(plan),
+        ))
+    }
 }
 
 impl metatorio_games::Document for Document {
@@ -213,9 +223,7 @@ impl metatorio_games::Document for Document {
     }
 
     fn solve(&self, input: Self::Solve) -> Result<impl metatorio_games::Response, String> {
-        Ok(metatorio_games::present(self.evaluate(input)?, |plan| {
-            self.view(plan)
-        }))
+        self.solve_report(input).map_err(|failure| failure.message)
     }
     fn protect_source(&self) -> bool {
         self.migrated_lines || self.migrated_capacities

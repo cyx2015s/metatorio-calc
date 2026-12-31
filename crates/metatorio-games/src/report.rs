@@ -338,7 +338,10 @@ impl ReportView {
 pub struct GameQuery {
     pub raw: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub worksheet: Option<crate::worksheet::Worksheet>,
+    pub worksheet: Option<std::sync::Arc<crate::worksheet::Worksheet>>,
+    /// A failed interactive solve may point at controls in that worksheet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<crate::worksheet::SheetProblem>,
     pub view: Option<ReportView>,
     /// Interactive alternatives. The actual versions and editor inputs stay
     /// on the host that authorized them, outside the presentation budget.

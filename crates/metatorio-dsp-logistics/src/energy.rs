@@ -6,8 +6,8 @@ use ecs_app::App;
 use metatorio_dsp::{
     catalog::{Exchanger, TICKS_PER_SECOND},
     mechanism::{
-        Capacity, Context, Direction, Mechanism, Port, Process, SettingsEditor, SettingsRow,
-        machines, provider,
+        Capacity, Context, Direction, Material, Mechanism, Port, Process, SettingsEditor,
+        SettingsRow, machines, provider,
     },
 };
 use metatorio_games::{
@@ -26,6 +26,12 @@ pub enum Mode {
 }
 
 impl Mode {
+    fn flow(self, e: &Exchanger) -> (&'static str, i32, i32) {
+        match self {
+            Self::Charge => ("蓄电器充电", e.empty, e.full),
+            Self::Discharge => ("蓄电器放电", e.full, e.empty),
+        }
+    }
     fn key(self) -> &'static str {
         match self {
             Self::Charge => "grid.surplus",
@@ -123,7 +129,22 @@ impl Mechanism for Storage {
     type Settings = Grid;
     type Choice = Exchange;
     fn settings_editor(&self) -> Option<SettingsEditor<Grid>> {
-        Some(SettingsEditor::new(controls, change))
+        Some(
+            SettingsEditor::new(controls, change).suggest_source(|ctx, grid, wanted| {
+                for (_, exchanger) in machines::<Exchanger>(ctx) {
+                    for mode in [Mode::Charge, Mode::Discharge] {
+                        if grid.as_ref().is_some_and(|g| g.mode == mode) {
+                            continue;
+                        }
+                        let (title, _, product) = mode.flow(exchanger);
+                        if wanted == Material::raw(product) {
+                            return Some(format!("查看能量枢纽的{title}设置"));
+                        }
+                    }
+                }
+                None
+            }),
+        )
     }
     fn configure(&self, _: Context<'_>, s: &Grid) -> Result<Vec<Capacity>, String> {
         Ok(vec![Capacity {
@@ -150,10 +171,7 @@ impl Mechanism for Storage {
             .catalog
             .item_component::<Exchanger>(machine)
             .ok_or_else(|| format!("{machine} 不能为物流中的蓄电器充放电"))?;
-        let (title, input, output) = match mode {
-            Mode::Charge => ("蓄电器充电", e.empty, e.full),
-            Mode::Discharge => ("蓄电器放电", e.full, e.empty),
-        };
+        let (title, input, output) = mode.flow(e);
         Ok(Process {
             work_multiplier: 1.,
             title: title.into(),

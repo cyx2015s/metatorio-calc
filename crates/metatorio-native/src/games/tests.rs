@@ -979,14 +979,51 @@ mod installed_game {
                 .iter()
                 .any(|row| row["item"] == 1101 && row["target"] == 3. && row["product"] == 3.)
         );
+        let purchase_hint = |panel: &GamesPanel, item: &str| {
+            let query = &panel.answer.as_ref().unwrap().query;
+            let problem = query.problem.as_ref().unwrap();
+            problem
+                .hints
+                .iter()
+                .find(|h| h.initial.get("item").is_some_and(|id| id == item))
+                .unwrap()
+                .label
+                .clone()
+        };
         click(&mut panel, &ctx, "已有产线 · 0");
-        assert!(panel.error.is_some() && panel.answer.is_none());
+        let iron_hint = purchase_hint(&panel, "1101");
+        assert!(visible(&frame(&mut panel, &ctx, vec![]), &iron_hint).is_some());
         click(&mut panel, &ctx, "自动规划");
+        assert!(visible(&frame(&mut panel, &ctx, vec![]), &iron_hint).is_none());
         assert_eq!(
             answer(&panel)["result"]["balances"],
             starter["result"]["balances"]
         );
+
+        // Follow the actual failed plan's suggestion. A prefilled purchase
+        // is not an order until the player confirms it.
+        click(&mut panel, &ctx, "编辑");
+        replace(&mut panel, &ctx, "3", "5");
+        replace(&mut panel, &ctx, "按名称或编号筛选", "6006");
+        click(&mut panel, &ctx, "铁块");
+        click(&mut panel, &ctx, "宇宙矩阵");
+        click(&mut panel, &ctx, "应用本行");
+        let hint = purchase_hint(&panel, "1208");
+        let session = panel.ticket.as_ref().unwrap().session.clone();
+        click(&mut panel, &ctx, &hint);
+        assert_eq!(panel.ticket.as_ref().unwrap().session, session);
+        click(&mut panel, &ctx, "确认添加");
+        let plan = answer(&panel);
+        let balances = plan["result"]["balances"].as_array().unwrap();
+        assert!(
+            balances
+                .iter()
+                .any(|b| b["item"] == 6006 && b["target"] == 5.)
+        );
+        let photons = balances.iter().find(|b| b["item"] == 1208).unwrap();
+        assert!((photons["purchase"].as_f64().unwrap() - 5.).abs() < 1e-8);
         click(&mut panel, &ctx, "关闭文档");
+        click(&mut panel, &ctx, "放弃修改并关闭");
         open_iron(&mut panel);
         let from_file = answer(&panel);
         let preview = frame(&mut panel, &ctx, vec![]);
@@ -1134,8 +1171,10 @@ mod bundled_plugins {
         assert!(panel.error.is_some() && panel.answer.is_none());
         assert!(panel.ticket.as_ref().unwrap().can_undo);
         assert!(!panel.unsaved());
-        let saved: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.path().join("brass.json")).unwrap()).unwrap();
+        let saved_order = || -> serde_json::Value {
+            serde_json::from_slice(&fs::read(dir.path().join("brass.json")).unwrap()).unwrap()
+        };
+        let saved = saved_order();
         assert_eq!(saved["selected_machine"], "mixer@1");
         assert_eq!(saved["target_per_second"], 200.);
         click(&mut panel, &ctx, "撤销");
@@ -1147,6 +1186,31 @@ mod bundled_plugins {
         click(&mut panel, &ctx, "应用本行");
         let reduced = answer(&panel)["result"]["answer"]["cost"].as_f64().unwrap();
         assert!((reduced - 375.).abs() < 1e-5);
+
+        // Extend a draft into one transaction across two groups. A rejected
+        // copper price must not publish the target or discard either draft.
+        let before = saved_order();
+        let session = panel.ticket.as_ref().unwrap().session.clone();
+        click(&mut panel, &ctx, "编辑");
+        replace(&mut panel, &ctx, "50", "80");
+        click(&mut panel, &ctx, "一起修改");
+        click(&mut panel, &ctx, "编辑");
+        replace(&mut panel, &ctx, "0", "-1");
+        click(&mut panel, &ctx, "应用全部");
+        assert!(panel.error.is_some() && panel.unsaved());
+        assert_eq!(panel.ticket.as_ref().unwrap().session, session);
+        assert_eq!(saved_order(), before);
+        replace(&mut panel, &ctx, "-1", "2");
+        click(&mut panel, &ctx, "应用全部");
+        let cost = answer(&panel)["result"]["answer"]["cost"].as_f64().unwrap();
+        // 40 batches/s, each using one copper and 15 mixer seconds.
+        assert!((cost - 40. * (15. + 2.)).abs() < 1e-5);
+        let changed = saved_order();
+        assert_eq!(changed["target_per_second"], 80.);
+        assert_eq!(changed["supplies"][0]["cost_per_unit"], 2.);
+        click(&mut panel, &ctx, "撤销");
+        assert_eq!(saved_order(), before);
+        assert_eq!(answer(&panel)["result"]["answer"]["cost"], reduced);
 
         click(&mut panel, &ctx, "关闭文档");
         click(&mut panel, &ctx, "打开文档…");

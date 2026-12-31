@@ -355,33 +355,35 @@ fn explicit_grants_propagate_into_equipment_without_researching_prerequisites() 
 
     // The worksheet edits the same order. Excluding the machine recipe
     // from production must not revoke the grant to use its machine.
-    let set = |s: &Session, group: &str, row: Option<&str>, values: Value| {
-        let edit = json!({"kind":"set","group":group,"row":row,"values":values});
-        s.edited("worksheet", None, &edit.to_string())
-            .unwrap()
-            .unwrap()
-    };
-    let mode =
-        |s: &Session, row: &str, mode: &str| set(s, "access", Some(row), json!({"mode":mode}));
-    let listed = mode(&session, "machines", "catalog");
-    assert_eq!(file(&listed)["rules"]["machines"], json!([3, 4]));
-    let blank = mode(&listed, "researched", "list");
+    let edit = |s: &Session, edits: Value| s.edited("worksheet", None, &edits.to_string());
+    let apply = |s: &Session, edits: Value| edit(s, edits).unwrap().unwrap();
+    let blank = apply(
+        &session,
+        json!([
+            {"kind":"set","group":"access","row":"machines","values":{"mode":"catalog"}},
+            {"kind":"set","group":"access","row":"researched","values":{"mode":"list"}}
+        ]),
+    );
+    assert_eq!(file(&blank)["rules"]["machines"], json!([3, 4]));
     assert_eq!(access(&blank), [false; 4]);
     // A discovered technology without a production grant is still progress.
-    let discovered = set(&blank, "researched", None, json!({"technology":"4"}));
-    let part = set(&discovered, "researched", None, json!({"technology":"1"}));
-    let ready = set(&part, "researched", None, json!({"technology":"2"}));
+    let research =
+        |id: &str| json!({"kind":"set","group":"researched","row":null,"values":{"technology":id}});
+    let part = apply(&blank, json!([research("4"), research("1")]));
+    let ready = apply(&part, json!([research("2")]));
     assert_eq!(access(&ready), [true, true, true, false]);
-    let blocked = set(&ready, "exclude", Some("2"), json!({"method":"1"}));
-    let restricted = ready
-        .edited(
-            "worksheet",
-            None,
-            r#"{"kind":"remove","group":"machines","row":"3"}"#,
-        )
-        .unwrap()
-        .unwrap();
-    let restored = mode(&restricted, "machines", "unrestricted");
+    let blocked = apply(
+        &ready,
+        json!([
+            {"kind":"set","group":"exclude","row":"2","values":{"method":"1"}}
+        ]),
+    );
+    let remove = json!({"kind":"remove","group":"machines","row":"3"});
+    let clear =
+        json!({"kind":"set","group":"access","row":"machines","values":{"mode":"unrestricted"}});
+    assert!(edit(&ready, json!([remove, clear])).is_err());
+    let restricted = apply(&ready, json!([remove]));
+    let restored = apply(&restricted, json!([clear]));
     assert_eq!(file(&restored)["rules"]["researched"], json!([4, 1, 2]));
     assert_eq!(file(&blocked)["rules"]["exclude"], json!([1]));
     #[cfg(any(feature = "microlp", feature = "highs"))]

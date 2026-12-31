@@ -37,7 +37,7 @@ pub trait OrderEditor: Send + Sync {
         document: &Document,
         draft: &mut Project,
         parameters: Selected<'_, Parameters>,
-        change: RowEdit,
+        changes: Vec<RowEdit>,
     ) -> Result<(), String>;
 }
 
@@ -51,7 +51,7 @@ impl WorksheetEditor for Orders {
 
 impl Editor for Orders {
     type Document = Document;
-    type Change = RowEdit;
+    type Change = Vec<RowEdit>;
 
     fn supports(_: &Document, selected: Selected<'_, Self>) -> Result<(), String> {
         selected
@@ -63,11 +63,11 @@ impl Editor for Orders {
         document: &Document,
         draft: &mut Project,
         selected: Selected<'_, Self>,
-        change: RowEdit,
+        changes: Vec<RowEdit>,
     ) -> Result<(), String> {
         selected
             .provider
-            .edit(document, draft, selected.required::<Parameters>()?, change)
+            .edit(document, draft, selected.required::<Parameters>()?, changes)
     }
 }
 
@@ -221,60 +221,62 @@ impl OrderEditor for Standard {
         document: &Document,
         draft: &mut Project,
         parameters: Selected<'_, Parameters>,
-        change: RowEdit,
+        changes: Vec<RowEdit>,
     ) -> Result<(), String> {
-        let RowEdit::Set {
-            group,
-            row: Some(row),
-            mut values,
-        } = change
-        else {
-            return Err("订单只允许修改已有行".into());
-        };
         let source = document.project();
-        // Service::worksheet has checked the row, fields and selected options
-        // against this very order. Apply through the native editor and parser.
-        match group.as_str() {
-            "order" => Parameters::edit(document, draft, parameters, values),
-            "stress" => {
-                let network = source
-                    .networks
-                    .iter()
-                    .find(|n| n.id == row)
-                    .ok_or("未知应力网络")?;
-                let value = values.remove("capacity").ok_or("缺少应力上限")?;
-                Parameters::edit(
-                    document,
-                    draft,
-                    parameters,
-                    BTreeMap::from([(network.capacity_field(), value)]),
-                )
-            }
-            "supplies" => {
-                let price = values.remove("price").ok_or("缺少采购单价")?;
-                let index = row.parse::<usize>().map_err(|_| "无效物料行")?;
-                let (item, slot) = materials(source)
-                    .into_iter()
-                    .nth(index)
-                    .ok_or("未知物料行")?;
-                if price.is_empty() {
-                    if let Some(i) = slot {
-                        draft.supplies.remove(i);
-                    }
-                } else {
-                    let cost_per_unit = metatorio_activity_io::parse_number(&price)?;
-                    if let Some(i) = slot {
-                        draft.supplies[i].cost_per_unit = cost_per_unit;
+        let mut fields = BTreeMap::new();
+        let mut remove = Vec::new();
+        let items = std::cell::OnceCell::new();
+        for change in changes {
+            let RowEdit::Set {
+                group,
+                row: Some(row),
+                mut values,
+            } = change
+            else {
+                return Err("订单只允许修改已有行".into());
+            };
+            match group.as_str() {
+                "order" => fields.append(&mut values),
+                "stress" => {
+                    let network = source
+                        .networks
+                        .iter()
+                        .find(|n| n.id == row)
+                        .ok_or("未知应力网络")?;
+                    let value = values.remove("capacity").ok_or("缺少应力上限")?;
+                    fields.insert(network.capacity_field(), value);
+                }
+                "supplies" => {
+                    // All indices address the *original* worksheet. Defer
+                    // removal until we have applied every in-place change.
+                    let index = row.parse::<usize>().map_err(|_| "无效物料行")?;
+                    let &(item, slot) = items
+                        .get_or_init(|| materials(source).into_iter().collect::<Vec<_>>())
+                        .get(index)
+                        .ok_or("未知物料行")?;
+                    let price = values.remove("price").ok_or("缺少采购单价")?;
+                    if price.is_empty() {
+                        remove.extend(slot);
                     } else {
-                        draft.supplies.push(Supply {
-                            item: item.clone(),
-                            cost_per_unit,
-                        });
+                        let cost_per_unit = metatorio_activity_io::parse_number(&price)?;
+                        if let Some(i) = slot {
+                            draft.supplies[i].cost_per_unit = cost_per_unit;
+                        } else {
+                            draft.supplies.push(Supply {
+                                item: item.clone(),
+                                cost_per_unit,
+                            });
+                        }
                     }
                 }
-                Ok(())
+                _ => return Err("订单行或字段与当前工作表不符".into()),
             }
-            _ => Err("订单行或字段与当前工作表不符".into()),
         }
+        remove.sort_unstable();
+        for index in remove.into_iter().rev() {
+            draft.supplies.remove(index);
+        }
+        Parameters::edit(document, draft, parameters, fields)
     }
 }

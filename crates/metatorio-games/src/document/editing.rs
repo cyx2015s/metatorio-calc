@@ -155,30 +155,6 @@ impl Service {
         service
     }
 
-    /// A worksheet uses the same native validation, proposal and undo path
-    /// as an ordinary form. Providers remain selectable by their registered ID.
-    pub fn worksheet<C: crate::worksheet::WorksheetEditor>(
-        label: impl Into<String>,
-        description: impl Into<String>,
-    ) -> Self {
-        let mut service = Self::editor::<C>(label, description);
-        let handler = service.operation.as_mut().expect("registered editor");
-        handler.worksheet = Some(|document, selected| {
-            C::worksheet(
-                document.for_command::<C::Document>(selected)?,
-                selected.typed::<C>(),
-            )
-        });
-        handler.write = Some(Write::Edit(|document, selected, input| {
-            let doc = document.for_command::<C::Document>(selected)?;
-            let edit = arguments(input)?;
-            C::worksheet(doc, selected.typed::<C>())?.check_edit(&edit)?;
-            let edited = doc.propose(|draft| C::edit(doc, draft, selected.typed::<C>(), edit))?;
-            Ok(edited.map(Native::new))
-        }));
-        service
-    }
-
     /// Keep raw evaluation available to ordinary stateless commands.
     pub fn proposal<C: Proposal>(label: impl Into<String>, description: impl Into<String>) -> Self {
         let mut service = Self::command::<C>(label, description);
@@ -211,7 +187,7 @@ pub struct EditRequest {
     pub selection: Option<String>,
     pub capability: String,
     pub provider: Option<String>,
-    /// JSON text for an editor form, a worksheet row edit or a proposal's input_schema.
+    /// JSON text for an editor form, a worksheet edit array or a proposal's input_schema.
     pub input: String,
 }
 
@@ -357,7 +333,18 @@ impl Session {
             });
             return Ok((query, proposed));
         }
-        Ok((self.dispatch(command, input, true)?.into_query()?, None))
+        let query = match self.dispatch(command, input, true) {
+            Ok(reply) => reply.into_query()?,
+            Err(problem) if problem.hints.is_empty() => return Err(problem.message),
+            Err(problem) => GameQuery {
+                raw: serde_json::to_string_pretty(&problem).map_err(|e| e.to_string())?,
+                worksheet: None,
+                view: None,
+                actions: Vec::new(),
+                problem: Some(problem),
+            },
+        };
+        Ok((query, None))
     }
 
     /// Does this installation provide the native writer for this session?

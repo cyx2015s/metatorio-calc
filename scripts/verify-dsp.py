@@ -184,7 +184,7 @@ def check_starter(client, sweep):
     for item in sorted(choices if sweep else sample | {6006, 2105}):
         edit = {"kind": "set", "group": target["id"], "row": record["id"],
                 "values": {"item": str(item), "rate": "3"}}
-        saved = json.loads(client.run(starter, edit, "worksheet", edit=True)["saved"]["document"])
+        saved = json.loads(client.run(starter, [edit], "worksheet", edit=True)["saved"]["document"])
         assert saved["targets"] == goals({item: 3})
         if item not in reachable:
             assert "infeasible" in client.run(saved, options, ok=False), item
@@ -793,7 +793,7 @@ def check_stdio(client, starter, iron):
         [target] = group["rows"]
         edit = {"kind": "set", "group": group["id"], "row": target["id"],
                 "values": {"item": "1104", "rate": "5"}}
-        args["request"]["input"] = text(edit)
+        args["request"]["input"] = text([edit])
         args["run_id"] = "switch"
         reply = rpc("tools/call", {"name": "edit_game_copy", "arguments": args}, 8)["result"]["structuredContent"]
         assert reply["changed"]

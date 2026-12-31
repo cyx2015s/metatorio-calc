@@ -608,15 +608,27 @@ impl Draft {
         self.changed = true;
     }
 
-    /// Preserve the entity (and any attached components) when changing a
-    /// single boundary. Unrelated inputs and decisions stay untouched.
-    pub(crate) fn upsert<T: Clone + PartialEq + Send + Sync + 'static>(
+    fn upsert<T: Clone + PartialEq + Send + Sync + 'static>(
         &mut self,
         matches: impl Fn(&T) -> bool,
         value: Option<T>,
     ) {
+        let old = self
+            .project
+            .world
+            .iter::<T>()
+            .find_map(|(e, v)| matches(v).then_some(e));
+        self.write_row(old, value);
+    }
+
+    /// Updating an existing row preserves its entity and attached components.
+    /// A worksheet batch resolves handles on the original, immutable project.
+    pub(crate) fn write_row<T: Clone + PartialEq + Send + Sync + 'static>(
+        &mut self,
+        old: Option<Entity>,
+        value: Option<T>,
+    ) {
         let world = &mut self.project.world;
-        let old = world.iter::<T>().find_map(|(e, v)| matches(v).then_some(e));
         match (old, value) {
             (Some(e), Some(v)) if world.get::<T>(e) == Some(&v) => return,
             (Some(e), Some(v)) => {
@@ -658,39 +670,17 @@ impl Draft {
         self.changed = true;
     }
 
-    /// Row positions are local to the current worksheet ticket.
     #[cfg(feature = "editors")]
-    fn line_at(&self, index: usize) -> Result<(Entity, &Line), String> {
-        self.project
+    pub(crate) fn set_line_limit(&mut self, entity: Entity, limit: Option<f64>) {
+        let line = self
+            .project
             .world
-            .iter::<Line>()
-            .nth(index)
-            .ok_or_else(|| "指定的产线已不存在".into())
-    }
-
-    #[cfg(feature = "editors")]
-    pub(crate) fn remove_line(&mut self, index: usize) -> Result<(), String> {
-        let (entity, _) = self.line_at(index)?;
-        self.changed |= self.project.world.despawn_ordered::<Line>(entity);
-        Ok(())
-    }
-
-    #[cfg(feature = "editors")]
-    pub(crate) fn set_line_limit(
-        &mut self,
-        index: usize,
-        limit: Option<f64>,
-    ) -> Result<(), String> {
-        let (entity, line) = self.line_at(index)?;
+            .get_mut::<Line>(entity)
+            .expect("configured line");
         if line.max_machines != limit {
-            self.project
-                .world
-                .get_mut::<Line>(entity)
-                .expect("configured line")
-                .max_machines = limit;
+            line.max_machines = limit;
             self.changed = true;
         }
-        Ok(())
     }
 
     /// Carry the planner's evidence across detached actions. The installed

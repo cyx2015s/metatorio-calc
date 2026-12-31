@@ -115,12 +115,7 @@ impl GamesPanel {
     }
 
     fn sheet_solve(&self) -> Option<Command> {
-        Some(Command::Query {
-            capability: None,
-            provider: None,
-            input: self.sheet.solve(self.source().ok()?)?,
-            fields: false,
-        })
+        Some(self.query(self.sheet.solve(self.source().ok()?)?))
     }
 
     fn reset_input(&mut self) {
@@ -334,14 +329,29 @@ impl GamesPanel {
                         } else {
                             "运行结果"
                         });
-                        if !draft
-                            && let Some(edit) =
-                                report::proposals(output, &answer.query, self.answer_generation)
-                            && command.is_none()
-                        {
-                            command = Some(Command::Edit(edit));
+                        if let Some(problem) = &answer.query.problem {
+                            ScrollArea::vertical()
+                                .id_salt(("worksheet-problem", self.answer_generation))
+                                .show(output, |ui| {
+                                    ui.colored_label(ui.visuals().warn_fg_color, &problem.message);
+                                    ui.add_enabled_ui(!draft && command.is_none(), |ui| {
+                                        for hint in &problem.hints {
+                                            if ui.button(&hint.label).clicked() {
+                                                self.sheet.follow(hint);
+                                            }
+                                        }
+                                    });
+                                });
+                        } else {
+                            if !draft
+                                && let Some(edit) =
+                                    report::proposals(output, &answer.query, self.answer_generation)
+                                && command.is_none()
+                            {
+                                command = Some(Command::Edit(edit));
+                            }
+                            report::show(output, answer, received);
                         }
-                        report::show(output, answer, received);
                     } else if self.copy.is_none() {
                         output.weak("这里显示运行结果、可编辑字段或文档副本。");
                     }
@@ -663,8 +673,8 @@ impl GamesPanel {
                             self.message.clear();
                             self.sheet_solve()
                         }
-                        Action::Edit(edit) => Some(self.apply_input(
-                            serde_json::to_string(&edit).expect("text worksheet edit"),
+                        Action::Edit(edits) => Some(self.apply_input(
+                            serde_json::to_string(&edits).expect("text worksheet edits"),
                         )),
                     };
                 }

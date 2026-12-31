@@ -221,7 +221,7 @@ fn a_worksheet_can_enable_all_machines_then_a_patch_can_disable_the_family() {
     };
     // Four parts cost 4 in feed and either four or two machine seconds.
     assert_eq!(cost(&restricted), 8.);
-    let all = r#"{"kind":"set","group":"mechanism:rent","row":"rent","values":{"model":""}}"#;
+    let all = r#"[{"kind":"set","group":"mechanism:rent","row":"rent","values":{"model":""}}]"#;
     let enabled = restricted.edited("worksheet", None, all).unwrap().unwrap();
     assert_eq!(cost(&enabled), 6.);
     let saved = enabled.save().unwrap();

@@ -3,11 +3,15 @@
 //! leaving publication and undo with the host.
 
 use super::{Binding, Capability, Game, Games, Selected, Service, Slots};
+use crate::worksheet::SheetProblem;
 use crate::{GameQuery, ReportView, Response};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::any::{Any, TypeId};
+use std::sync::Arc;
+
+mod worksheet;
 
 mod requirements;
 pub use requirements::{FileContract, FileFeatures};
@@ -204,7 +208,7 @@ pub struct Reply {
     #[serde(skip)]
     view: Option<ReportView>,
     #[serde(skip)]
-    worksheet: Option<crate::worksheet::Worksheet>,
+    worksheet: Option<Arc<crate::worksheet::Worksheet>>,
 }
 
 impl Reply {
@@ -213,6 +217,7 @@ impl Reply {
         Ok(GameQuery {
             raw,
             worksheet: self.worksheet,
+            problem: None,
             view: self.view.map(ReportView::bounded),
             actions: Vec::new(),
         })
@@ -236,6 +241,7 @@ pub struct UnavailableCommand {
 /// diagnostics once, on the same worker that constructs it. Ticket creation
 /// under a host lock must never run a third-party callback.
 struct Native {
+    displayed: worksheet::Displayed,
     data: Box<dyn Any + Send + Sync>,
     protect_source: bool,
     warnings: Vec<String>,
@@ -248,6 +254,7 @@ impl Native {
             warnings: document.warnings(),
             protect_source: document.protect_source(),
             data: Box::new(document),
+            displayed: Default::default(),
             unavailable: Vec::new(),
         }
     }
@@ -364,7 +371,7 @@ pub(super) struct Handler {
     supports: fn(&Native, Binding<'_>) -> Result<(), String>,
     invoke: fn(&Native, Binding<'_>, &str, bool) -> Encoded,
     write: Option<editing::Write>,
-    worksheet: Option<fn(&Native, Binding<'_>) -> Result<crate::worksheet::Worksheet, String>>,
+    worksheet: Option<worksheet::SheetHandler>,
 }
 
 fn schema<T: JsonSchema>() -> Value {
@@ -565,7 +572,9 @@ impl Games {
             self.entries[index].command(r.capability.as_deref(), r.provider.as_deref())?;
         Ok(move |source: Source<'_>| {
             let session = self.load(index, source, r.selection.as_deref().unwrap_or("{}"))?;
-            session.dispatch(command, r.input.as_deref().unwrap_or("{}"), view)
+            session
+                .dispatch(command, r.input.as_deref().unwrap_or("{}"), view)
+                .map_err(|e| e.message)
         })
     }
 
@@ -735,6 +744,7 @@ impl Session {
             input,
             false,
         )
+        .map_err(|e| e.message)
     }
 
     pub fn query(
@@ -747,7 +757,8 @@ impl Session {
             self.games.entries[self.game].command(capability, provider)?,
             input,
             true,
-        )?
+        )
+        .map_err(|e| e.message)?
         .into_query()
     }
 
@@ -756,18 +767,10 @@ impl Session {
         command: Option<Command<'_>>,
         input: &str,
         view: bool,
-    ) -> Result<Reply, String> {
+    ) -> Result<Reply, SheetProblem> {
         let (selected, response) = if let Some(Command { handler, selected }) = command {
-            if let Some(build) = handler.worksheet {
-                arguments::<Empty>(input)?;
-                let controls = build(&self.document, selected)?;
-                if view {
-                    let mut reply = self.reply(Some(selected), (Value::Null, None));
-                    reply.worksheet = Some(controls);
-                    return Ok(reply);
-                }
-                let value = serde_json::to_value(controls).map_err(|e| e.to_string())?;
-                return Ok(self.reply(Some(selected), (value, None)));
+            if let Some(worksheet) = handler.worksheet {
+                return worksheet.run(self, selected, input, view);
             }
             (
                 Some(selected),

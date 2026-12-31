@@ -2438,6 +2438,8 @@ export type GameQuery = GameQuery_Serialize | GameQuery_Deserialize;
 export type GameQuery_Deserialize = {
 	raw: string,
 	worksheet?: Worksheet_Deserialize | null,
+	/**  A failed interactive solve may point at controls in that worksheet. */
+	problem?: SheetProblem_Deserialize | null,
 	view?: ReportView_Deserialize | null,
 	/**
 	 *  Interactive alternatives. The actual versions and editor inputs stay
@@ -2453,6 +2455,8 @@ export type GameQuery_Deserialize = {
 export type GameQuery_Serialize = {
 	raw: string,
 	worksheet?: Worksheet_Serialize,
+	/**  A failed interactive solve may point at controls in that worksheet. */
+	problem?: SheetProblem_Serialize,
 	view: ReportView_Serialize | null,
 	/**
 	 *  Interactive alternatives. The actual versions and editor inputs stay
@@ -5100,6 +5104,46 @@ export type SheetGroup_Serialize = {
 	/**  Label for inserting a record. None for a fixed set of rows. */
 	add: string | null,
 	expanded: boolean,
+};
+
+/**
+ *  An explanation does not grant edit authority. An existing row may only
+ *  be revealed. A suggested insertion always needs explicit confirmation.
+ */
+export type SheetHint = SheetHint_Serialize | SheetHint_Deserialize;
+
+/**
+ *  An explanation does not grant edit authority. An existing row may only
+ *  be revealed. A suggested insertion always needs explicit confirmation.
+ */
+export type SheetHint_Deserialize = {
+	label: string,
+	group: string,
+	row?: string | null,
+	initial: { [key in string]: string },
+};
+
+/**
+ *  An explanation does not grant edit authority. An existing row may only
+ *  be revealed. A suggested insertion always needs explicit confirmation.
+ */
+export type SheetHint_Serialize = {
+	label: string,
+	group: string,
+	row: string | null,
+	initial: { [key in string]: string },
+};
+
+export type SheetProblem = SheetProblem_Serialize | SheetProblem_Deserialize;
+
+export type SheetProblem_Deserialize = {
+	message: string,
+	hints: SheetHint_Deserialize[],
+};
+
+export type SheetProblem_Serialize = {
+	message: string,
+	hints: SheetHint_Serialize[],
 };
 
 export type SheetRow = {

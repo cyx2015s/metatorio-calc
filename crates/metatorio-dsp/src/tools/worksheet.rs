@@ -3,24 +3,34 @@
 use crate::{
     Document, GAME,
     catalog::{Extraction, Item, Miner, Vein},
+    model::{Gap, Solve},
     order::{Coverage, Deposit, Draft, Line, Replay, RuleChange, Site, Supply, Target, Update},
 };
 use ecs_app::App;
 use metatorio_games::{
     Capability, Editor, Provider, Selected, Service,
     worksheet::{
-        RowEdit, SheetChoice, SheetField as Field, SheetGroup, SheetRow, SolvePreset, Worksheet,
-        WorksheetEditor,
+        RowEdit, SheetChoice, SheetField as Field, SheetGroup, SheetHint, SheetProblem, SheetRow,
+        SolvePreset, Worksheet, WorksheetEditor,
     },
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    cell::LazyCell,
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 mod access;
 
 pub struct Planning;
 pub trait Planner: Send + Sync {
     fn sheet(&self, doc: &Document) -> Result<Worksheet, String>;
-    fn edit(&self, doc: &Document, draft: &mut Draft, edit: RowEdit) -> Result<(), String>;
+    fn edit(&self, doc: &Document, draft: &mut Draft, edits: Vec<RowEdit>) -> Result<(), String>;
+
+    /// A replacement worksheet owns its own addresses and interaction model.
+    fn suggest(&self, _: &Document, _: bool, _: &Gap) -> Result<Vec<SheetHint>, String> {
+        Ok(Vec::new())
+    }
 }
 impl Capability for Planning {
     const GAME: &'static str = GAME;
@@ -29,17 +39,37 @@ impl Capability for Planning {
 }
 impl Editor for Planning {
     type Document = Document;
-    type Change = RowEdit;
+    type Change = Vec<RowEdit>;
     fn edit(
         doc: &Document,
         draft: &mut Draft,
         selected: Selected<'_, Self>,
-        change: RowEdit,
+        change: Vec<RowEdit>,
     ) -> Result<(), String> {
         selected.provider.edit(doc, draft, change)
     }
 }
 impl WorksheetEditor for Planning {
+    fn solve<'a>(
+        doc: &'a Document,
+        selected: Selected<'a, Self>,
+        input: Solve,
+    ) -> Result<impl metatorio_games::Response + 'a, SheetProblem> {
+        let automatic = input.automatic;
+        doc.solve_report(input).map_err(|failure| {
+            let mut problem = SheetProblem::from(failure.message);
+            if let Some(gap) = failure.gap {
+                match selected.provider.suggest(doc, automatic, &gap) {
+                    Ok(hints) => problem.hints = hints,
+                    Err(reason) => problem
+                        .message
+                        .push_str(&format!("\n无法定位相关设置。{reason}")),
+                }
+            }
+            problem
+        })
+    }
+
     fn worksheet(doc: &Document, selected: Selected<'_, Self>) -> Result<Worksheet, String> {
         selected.provider.sheet(doc)
     }
@@ -77,7 +107,40 @@ fn opt(n: Option<impl ToString>) -> String {
 }
 
 struct Order;
+const SUPPLIES: &str = "supplies";
+
 impl Planner for Order {
+    fn suggest(
+        &self,
+        doc: &Document,
+        automatic: bool,
+        gap: &Gap,
+    ) -> Result<Vec<SheetHint>, String> {
+        let mut hints = doc.context().settings_hints(automatic, gap)?;
+        // External supply is an uncoated item. Never erase proliferator points
+        // when suggesting a source, or invent a replacement price or limit.
+        if let Gap::Material {
+            material,
+            purchase_limit,
+            ..
+        } = gap
+            && material.points == 0
+        {
+            let item = material.item.to_string();
+            let name = material.label(doc.catalog())?;
+            hints.push(if purchase_limit.is_some() {
+                SheetHint::reveal(format!("查看{name}的外供上限"), SUPPLIES, item)
+            } else {
+                SheetHint::insert(
+                    format!("添加{name}外供…"),
+                    SUPPLIES,
+                    BTreeMap::from([("item".into(), item)]),
+                )
+            });
+        }
+        Ok(hints)
+    }
+
     fn sheet(&self, doc: &Document) -> Result<Worksheet, String> {
         let world = doc.project().world();
         let rules = doc.project().rules();
@@ -158,7 +221,7 @@ impl Planner for Order {
                     ..Default::default()
                 },
                 SheetGroup {
-                    id: "supplies".into(),
+                    id: SUPPLIES.into(),
                     title: "外部供应".into(),
                     description: "仅列出的物品可以外购。上限留空表示不限量，单价为 0 表示免费。"
                         .into(),
@@ -229,116 +292,111 @@ impl Planner for Order {
         Ok(sheet)
     }
 
-    fn edit(&self, doc: &Document, draft: &mut Draft, edit: RowEdit) -> Result<(), String> {
-        // The service has checked the row, all field keys and catalog choices
-        // against this ticket. The project checks the resulting whole order.
-        let (group, id, set) = match &edit {
-            RowEdit::Set { group, row, values } => (group.as_str(), row.as_deref(), Some(values)),
-            RowEdit::Remove { group, row } => (group.as_str(), Some(row.as_str()), None),
-        };
-        let old = || {
-            id.map(|s| s.parse::<i32>().map_err(|_| "记录编号无效"))
-                .transpose()
-        };
-        let members = |ids: &[i32], field: &str| -> Result<Vec<i32>, String> {
-            let mut list = ids.to_vec();
-            let next = set.map(|v| number::<i32>(v, field)).transpose()?;
-            match (old()?, next) {
-                (Some(old), Some(next)) => {
-                    *list
-                        .iter_mut()
-                        .find(|v| **v == old)
-                        .ok_or("清单记录已移除")? = next
+    fn edit(&self, doc: &Document, draft: &mut Draft, edits: Vec<RowEdit>) -> Result<(), String> {
+        // Every address was checked on this ticket. Resolve it in the same
+        // snapshot even when another edit removes a row or reuses its key.
+        let world = doc.project().world();
+        let lines = LazyCell::new(|| world.iter::<Line>().map(|(e, _)| e).collect::<Vec<_>>());
+        let mut new_sites = BTreeSet::new();
+        let mut changes = RuleChange::default();
+        let mut surplus = access::Members::default();
+        let mut excluded = access::Members::default();
+        let mut machines = access::Members::default();
+        let mut researched = access::Members::default();
+
+        for edit in edits {
+            let (group, id, set) = edit.parts();
+            match group {
+                "targets" => {
+                    let old = record_id(id)?.and_then(|item| {
+                        world
+                            .iter::<Target>()
+                            .find_map(|(e, t)| (t.item == item).then_some(e))
+                    });
+                    let next = set
+                        .map(|v| -> Result<_, String> {
+                            Ok(Target {
+                                item: number(v, "item")?,
+                                per_second: number(v, "rate")?,
+                            })
+                        })
+                        .transpose()?;
+                    draft.write_row(old, next);
                 }
-                (Some(old), None) => list.retain(|x| *x != old),
-                (None, Some(next)) => list.push(next),
-                _ => return Err("无效的清单记录".into()),
-            }
-            Ok(list)
-        };
-        let rules = doc.project().rules();
-        match group {
-            "targets" => {
-                let from = old()?;
-                let change = set
-                    .map(|v| -> Result<_, String> {
-                        Ok(Target {
-                            item: number(v, "item")?,
-                            per_second: number(v, "rate")?,
+                SUPPLIES => {
+                    let old = record_id(id)?.and_then(|item| {
+                        world
+                            .iter::<Supply>()
+                            .find_map(|(e, s)| (s.item == item).then_some(e))
+                    });
+                    let next = set
+                        .map(|v| -> Result<_, String> {
+                            Ok(Supply {
+                                item: number(v, "item")?,
+                                cost: number(v, "cost")?,
+                                max_per_second: optional(v, "limit")?,
+                            })
                         })
-                    })
-                    .transpose()?;
-                draft.upsert(|t: &Target| Some(t.item) == from, change);
-            }
-            "supplies" => {
-                let from = old()?;
-                let change = set
-                    .map(|v| -> Result<_, String> {
-                        Ok(Supply {
-                            item: number(v, "item")?,
-                            cost: number(v, "cost")?,
-                            max_per_second: optional(v, "limit")?,
-                        })
-                    })
-                    .transpose()?;
-                draft.upsert(|t: &Supply| Some(t.item) == from, change);
-            }
-            "access" => draft.update_rules(access::change_scope(
-                doc,
-                id.ok_or("请选择清单")?,
-                set.and_then(|v| v.get("mode")).ok_or("请选择限制方式")?,
-            )?),
-            "surplus" => draft.update_rules(RuleChange {
-                allow_surplus: Update::Set(members(&rules.allow_surplus, "item")?),
-                ..Default::default()
-            }),
-            "exclude" => draft.update_rules(RuleChange {
-                exclude: Update::Set(members(&rules.exclude, "method")?),
-                ..Default::default()
-            }),
-            "machines" => draft.update_rules(RuleChange {
-                machines: Update::Set(Some(members(
-                    rules.machines.as_deref().unwrap_or_default(),
-                    "machine",
-                )?)),
-                ..Default::default()
-            }),
-            "researched" => draft.update_rules(RuleChange {
-                researched: Update::Set(Some(members(
-                    rules.researched.as_deref().unwrap_or_default(),
-                    "technology",
-                )?)),
-                ..Default::default()
-            }),
-            "rates" => {
-                let v = set.ok_or("不能移除采集与用电设置")?;
-                draft.update_rules(RuleChange {
-                    mining_speed: Update::Set(number(v, "speed")?),
-                    max_rated_kw: Update::Set(optional(v, "power")?),
-                    cost_per_kw: Update::Set(number(v, "cost")?),
-                    ..Default::default()
-                });
-            }
-            "ores" | "oil" | "ocean" => {
-                let next = set.map(|v| site(doc, group, id, v)).transpose()?;
-                draft.upsert(|s: &Site| Some(s.id.as_str()) == id, next);
-            }
-            "lines" => {
-                let index = id.and_then(|s| s.parse().ok()).ok_or("请指定已有产线")?;
-                match set {
-                    Some(values) => {
-                        draft.set_line_limit(index, optional(values, "max_machines")?)?
+                        .transpose()?;
+                    draft.write_row(old, next);
+                }
+                "access" => access::change_scope(
+                    doc,
+                    &mut changes,
+                    id.ok_or("请选择清单")?,
+                    set.and_then(|v| v.get("mode")).ok_or("请选择限制方式")?,
+                )?,
+                "surplus" => surplus.edit(id, set, "item")?,
+                "exclude" => excluded.edit(id, set, "method")?,
+                "machines" => machines.edit(id, set, "machine")?,
+                "researched" => researched.edit(id, set, "technology")?,
+                "rates" => {
+                    let v = set.ok_or("不能移除采集与用电设置")?;
+                    changes.mining_speed = Update::Set(number(v, "speed")?);
+                    changes.max_rated_kw = Update::Set(optional(v, "power")?);
+                    changes.cost_per_kw = Update::Set(number(v, "cost")?);
+                }
+                "ores" | "oil" | "ocean" => {
+                    let old = id.and_then(|id| {
+                        world
+                            .iter::<Site>()
+                            .find_map(|(e, s)| (s.id == id).then_some(e))
+                    });
+                    let next = set
+                        .map(|v| site(doc, group, id, v, &mut new_sites))
+                        .transpose()?;
+                    draft.write_row(old, next);
+                }
+                "lines" => {
+                    let entity = id
+                        .and_then(|row| row.parse::<usize>().ok())
+                        .and_then(|i| lines.get(i))
+                        .copied()
+                        .ok_or("请指定已有产线")?;
+                    match set {
+                        Some(v) => draft.set_line_limit(entity, optional(v, "max_machines")?),
+                        None => draft.write_row::<Line>(Some(entity), None),
                     }
-                    None => draft.remove_line(index)?,
                 }
+                _ => doc.context().edit_settings(draft, edit)?,
             }
-            _ => return doc.context().edit_settings(draft, edit),
         }
+
+        let rules = doc.project().rules();
+        changes.allow_surplus = surplus.apply(&rules.allow_surplus);
+        changes.exclude = excluded.apply(&rules.exclude);
+        machines.apply_list(rules.machines.as_deref(), &mut changes.machines)?;
+        researched.apply_list(rules.researched.as_deref(), &mut changes.researched)?;
+        draft.update_rules(changes);
         Ok(())
     }
 }
 
 type Values = BTreeMap<String, String>;
+fn record_id(row: Option<&str>) -> Result<Option<i32>, String> {
+    row.map(|id| id.parse().map_err(|_| "记录编号无效".into()))
+        .transpose()
+}
 fn number<T: std::str::FromStr>(values: &Values, key: &str) -> Result<T, String> {
     values
         .get(key)
@@ -462,7 +520,13 @@ fn sites(doc: &Document, sheet: &mut Worksheet) -> Result<(), String> {
     Ok(())
 }
 
-fn site(doc: &Document, group: &str, id: Option<&str>, v: &Values) -> Result<Site, String> {
+fn site(
+    doc: &Document,
+    group: &str,
+    id: Option<&str>,
+    v: &Values,
+    new_sites: &mut BTreeSet<String>,
+) -> Result<Site, String> {
     let (deposit, name) = match group {
         "ores" => {
             let vein = number(v, "vein")?;
@@ -497,11 +561,14 @@ fn site(doc: &Document, group: &str, id: Option<&str>, v: &Values) -> Result<Sit
     let id = id.map(str::to_owned).unwrap_or_else(|| {
         let mut name_id = name.to_owned();
         let mut index = 1;
+        // Even a deleted site's ID may still be referenced by a configured
+        // line. Reserve old names as well as inserts earlier in this edit.
         while doc
             .project()
             .world()
             .iter::<Site>()
             .any(|(_, s)| s.id == name_id)
+            || !new_sites.insert(name_id.clone())
         {
             index += 1;
             name_id = format!("{name} {index}");

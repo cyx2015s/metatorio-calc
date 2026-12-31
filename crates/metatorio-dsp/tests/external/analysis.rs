@@ -146,12 +146,12 @@ fn an_explicit_pilot_cannot_be_silently_filtered_out() {
         // Removing the pilot leaves it available as an optional candidate.
         // The refreshed worksheet must not grant consent to generate it.
         let lines = controls.groups.iter().find(|g| g.id == "lines").unwrap();
-        let remove = json!({"kind":"remove","group":lines.id,"row":lines.rows[0].id});
+        let remove = json!([{"kind":"remove","group":lines.id,"row":lines.rows[0].id}]);
         let exact = reopened
             .edited("worksheet", None, &remove.to_string())
             .unwrap()
             .unwrap();
-        let defaults = sheet(&exact).presets;
+        let defaults = &sheet(&exact).presets;
         assert!(defaults.iter().all(|p| p.consent.is_none()));
         let result = exact.run(None, None, &defaults[0].input).unwrap().result;
         assert_eq!(result["excluded_approximations"][0]["count"], 1);

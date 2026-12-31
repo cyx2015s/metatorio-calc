@@ -187,7 +187,7 @@ async fn host_adopts_a_large_replay_without_resending_or_replanning_it() -> Resu
     {
         use metatorio_games::worksheet::RowEdit;
         let ticket = load(saved.document, saved.selection).await?.unwrap();
-        let rows = async |session: String, group: &str| {
+        let sheet = async |session: String| {
             let query = query_game_document(
                 &host,
                 "read".into(),
@@ -197,18 +197,15 @@ async fn host_adopts_a_large_replay_without_resending_or_replanning_it() -> Resu
                 "{}".into(),
             )
             .await?;
-            Ok::<_, String>(
-                query
-                    .worksheet
-                    .unwrap()
-                    .groups
-                    .into_iter()
-                    .find(|g| g.id == group)
-                    .unwrap()
-                    .rows,
-            )
+            Ok::<_, String>(query.worksheet.unwrap())
         };
-        let change = |session, edit: RowEdit| {
+        fn rows<'a>(
+            sheet: &'a metatorio_games::worksheet::Worksheet,
+            group: &str,
+        ) -> &'a [metatorio_games::worksheet::SheetRow] {
+            &sheet.groups.iter().find(|g| g.id == group).unwrap().rows
+        }
+        let change = |session, edits: Vec<RowEdit>| {
             edit_game_document(
                 &host,
                 "change".into(),
@@ -216,7 +213,7 @@ async fn host_adopts_a_large_replay_without_resending_or_replanning_it() -> Resu
                 GameDocumentEdit::Apply {
                     capability: "worksheet".into(),
                     provider: None,
-                    input: serde_json::to_string(&edit).unwrap(),
+                    input: serde_json::to_string(&edits).unwrap(),
                 },
             )
         };
@@ -225,33 +222,41 @@ async fn host_adopts_a_large_replay_without_resending_or_replanning_it() -> Resu
             Ok::<_, String>(serde_json::from_str::<Value>(&copy.document).unwrap())
         };
 
-        // Restrict the adopted jet, then remove the original one. Idle jets
-        // must keep their ordering, choices and replay through both changes.
-        let configured = rows(ticket.session.clone(), "lines").await?;
+        // Delete the first jet before changing the last, and swap suppliers.
+        // All addresses refer to the original sheet, including the second
+        // supplier whose item is temporarily duplicated in the draft.
+        let original = sheet(ticket.session.clone()).await?;
+        let configured = rows(&original, "lines");
+        let supplies = rows(&original, "supplies");
         assert_eq!(configured.len(), lines.len());
         let adopted = configured.last().unwrap();
         assert_eq!(adopted.values["max_machines"], "2");
-        let capped = change(
-            ticket.session,
-            RowEdit::Set {
-                group: "lines".into(),
-                row: Some(adopted.id.clone()),
-                values: [("max_machines".into(), "1".into())].into(),
-            },
-        )
-        .await?;
-        let first = rows(capped.session.clone(), "lines").await?.remove(0);
+        let swap = |a: usize, b: usize| RowEdit::Set {
+            group: "supplies".into(),
+            row: Some(supplies[a].id.clone()),
+            values: supplies[b].values.clone(),
+        };
         let reduced = change(
-            capped.session,
-            RowEdit::Remove {
-                group: "lines".into(),
-                row: first.id,
-            },
+            ticket.session,
+            vec![
+                RowEdit::Remove {
+                    group: "lines".into(),
+                    row: configured[0].id.clone(),
+                },
+                RowEdit::Set {
+                    group: "lines".into(),
+                    row: Some(adopted.id.clone()),
+                    values: [("max_machines".into(), "1".into())].into(),
+                },
+                swap(0, 1),
+                swap(1, 0),
+            ],
         )
         .await?;
         let mut expected = actual.clone();
         expected["lines"][lines.len() - 1]["max_machines"] = json!(1.);
         expected["lines"].as_array_mut().unwrap().remove(0);
+        expected["supplies"].as_array_mut().unwrap().swap(0, 1);
         let order = read(reduced.session.clone()).await?;
         assert_eq!(order, expected);
         // One part from the reserved device, three bought at five each.
@@ -259,38 +264,40 @@ async fn host_adopts_a_large_replay_without_resending_or_replanning_it() -> Resu
             open(&games(), order)?.run(None, None, "{}")?.result["objective"],
             17.
         );
-        let undo =
-            |session| edit_game_document(&host, "undo".into(), session, GameDocumentEdit::Undo {});
-        let restored = undo(reduced.session).await?;
-        let restored = undo(restored.session).await?;
+        let restored = edit_game_document(
+            &host,
+            "undo".into(),
+            reduced.session,
+            GameDocumentEdit::Undo {},
+        )
+        .await?;
         assert_eq!(read(restored.session.clone()).await?, actual);
 
         // Branch from the restored order. With no feed, all four parts
         // must now be purchased from the surviving supplier.
-        let added = change(
-            restored.session,
-            RowEdit::Set {
-                group: "supplies".into(),
-                row: None,
-                values: [
-                    ("item".into(), "3".into()),
-                    ("cost".into(), "4".into()),
-                    ("limit".into(), String::new()),
-                ]
-                .into(),
-            },
-        )
-        .await?;
-        assert!(!added.can_redo);
-        let feed = rows(added.session.clone(), "supplies").await?.remove(0);
+        let current = sheet(restored.session.clone()).await?;
+        let feed = &rows(&current, "supplies")[0];
         let branch = change(
-            added.session,
-            RowEdit::Remove {
-                group: "supplies".into(),
-                row: feed.id,
-            },
+            restored.session,
+            vec![
+                RowEdit::Set {
+                    group: "supplies".into(),
+                    row: None,
+                    values: [
+                        ("item".into(), "3".into()),
+                        ("cost".into(), "4".into()),
+                        ("limit".into(), String::new()),
+                    ]
+                    .into(),
+                },
+                RowEdit::Remove {
+                    group: "supplies".into(),
+                    row: feed.id.clone(),
+                },
+            ],
         )
         .await?;
+        assert!(!branch.can_redo);
         let order = read(branch.session).await?;
         assert_eq!(order["lines"], actual["lines"]);
         assert_eq!(
