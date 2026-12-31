@@ -426,6 +426,7 @@ fn an_item_field_only_checks_the_launch_role_when_installed() {
             id: MechanicId(13),
             enabled: true,
             mechanic: LocatedMechanic::Cargo(OrbitalCargoMechanic {
+                platform: metatorio_core::Location::space(),
                 transport: metatorio_core::Transport::OrbitalDrop,
                 location: Location::planet("nauvis"),
                 item: "payload".into(),

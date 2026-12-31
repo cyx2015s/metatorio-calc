@@ -385,7 +385,7 @@ fn detached_comparison_keeps_exact_rows_terms_and_orbital_roles() {
     let metatorio_core::LocatedMechanic::Local(row) = &mut u.frame.mechanics[2].mechanic else {
         panic!()
     };
-    row.location = metatorio_core::Location::Space;
+    row.location = metatorio_core::Location::space();
     assert!(!u.current(&rt));
 }
 

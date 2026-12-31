@@ -1,41 +1,59 @@
-//! Exact set of generated routes, shared by physical enumeration and delayed
-//! pricing. Keep the item x quality x planet product implicit until requested.
+//! The candidate network is sparse. There is a row for each physical
+//! connection and two incidence entries for the sites it joins. Parcel
+//! coordinates are indices in the item and quality columns, never an
+//! eagerly populated table of products, stations and qualities.
 use super::{CargoItem, spoil_multiplier};
 use crate::{document::OrbitalTransportCosts, universe::UniverseInputs};
-use metatorio_core::{IdWithQuality, LocatedMechanic, Location, OrbitalCargoMechanic, Transport};
+use metatorio_core::{
+    IdWithQuality, LocatedMechanic, Location, OrbitalCargoMechanic, OrbitalLink, Transport,
+};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
-use metatorio_solver::AIndexMap;
-use std::collections::{HashMap, HashSet};
+use metatorio_solver::{AIndexMap, AIndexSet};
+use std::collections::HashSet;
 
-// Excluded direction/quality pairs are sparse. Membership must not need
-// cloning three strings per reduced-cost probe.
-type ByPlanet = HashMap<Location, HashSet<IdWithQuality>>;
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct LinkId(usize);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Parcel {
+    pub item: usize,
+    pub quality: usize,
+}
 
 pub(crate) struct CargoRoutes {
-    pub(crate) planets: Vec<Location>,
+    links: AIndexMap<OrbitalLink, HashSet<(Transport, Parcel)>>,
+    pub(crate) stops: AIndexMap<Location, Vec<LinkId>>,
     pub(crate) costs: OrbitalTransportCosts,
     pub(crate) items: AIndexMap<String, CargoItem>,
     pub(crate) qualities: AIndexMap<String, f64>,
-    // A negative lift price can reach exports that are otherwise outside
-    // the material closure. When pruning is enabled, price only the routes
-    // retained by that same proof, including Phase I.
+    // A negative lift price can reach exports outside the material closure.
+    // The same proof must hold in Phase I, and independently on each link.
     #[cfg(feature = "highs")]
-    pub(crate) useful_exports:
-        Option<HashMap<Location, metatorio_solver::AIndexSet<IdWithQuality>>>,
-    excluded: HashMap<Transport, ByPlanet>,
+    pub(crate) useful_exports: Option<AIndexMap<LinkId, AIndexSet<Parcel>>>,
 }
 
 impl CargoRoutes {
     pub(crate) fn for_sites(inputs: &UniverseInputs<'_>, sites: &[Location]) -> Self {
         let (store, effective, doc, _) = inputs.parts();
-        let planets = sites
-            .iter()
-            .filter(|p| matches!(p, Location::Planet(_)))
-            .cloned()
-            .collect();
+        let links = match &effective.planning.orbital_links {
+            Some(links) => {
+                let unlocked: AIndexSet<_> = sites.iter().collect();
+                links
+                    .iter()
+                    .filter(|l| unlocked.contains(&l.ground) && unlocked.contains(&l.platform))
+                    .cloned()
+                    .collect()
+            }
+            None => sites
+                .iter()
+                .filter(|p| p.planet_name().is_some() && !p.is_specific())
+                .cloned()
+                .map(OrbitalLink::shared)
+                .collect(),
+        };
         let mut this = Self::new(
             store,
-            planets,
+            links,
             inputs.qualities(),
             effective.settings.orbital_transport_costs.clone(),
             inputs.lifts(),
@@ -46,13 +64,17 @@ impl CargoRoutes {
                     this.remove(cargo);
                 }
             }
-            // Do not introduce an implicit supply on a planet with no
-            // remaining route. A retained local row still supplies its site.
-            if !this.excluded.is_empty() {
-                this.planets = std::mem::take(&mut this.planets)
-                    .into_iter()
-                    .filter(|p| this.at(p).next().is_some())
-                    .collect();
+            // A completely blocked connection introduces no implicit sources.
+            // Rows physically present in the document keep their own sites.
+            if this.links.values().any(|excluded| !excluded.is_empty()) {
+                let mut stops = std::mem::take(&mut this.stops);
+                stops.retain(|_, ids| {
+                    ids.retain(|&id| {
+                        this.links[id.0].is_empty() || this.offers(id).next().is_some()
+                    });
+                    !ids.is_empty()
+                });
+                this.stops = stops;
             }
         }
         this
@@ -60,54 +82,102 @@ impl CargoRoutes {
 
     pub(crate) fn new(
         store: &PrototypeStore,
-        planets: Vec<Location>,
+        links: Vec<OrbitalLink>,
         qualities: &[String],
         costs: OrbitalTransportCosts,
         lifts: &crate::solve::rockets::Lifts,
     ) -> Self {
-        let items = store
-            .group(PrototypeGroup::Item)
-            .map(|r| {
-                (
-                    r.name.clone(),
-                    CargoItem::with_lifts(store, &r.name, Some(lifts)),
-                )
-            })
+        let links: AIndexMap<_, _> = links
+            .into_iter()
+            .map(|link| (link, HashSet::new()))
             .collect();
-        let qualities = qualities
-            .iter()
-            .map(|name| (name.clone(), spoil_multiplier(store, name)))
-            .collect();
-        Self {
-            planets,
-            items,
-            qualities,
+        let mut stops = AIndexMap::<Location, Vec<LinkId>>::default();
+        for (id, link) in links.keys().enumerate() {
+            for site in [&link.ground, &link.platform] {
+                stops.entry(site.clone()).or_default().push(LinkId(id));
+            }
+        }
+        let mut this = Self {
+            links,
+            stops,
             costs,
+            items: Default::default(),
+            qualities: Default::default(),
             #[cfg(feature = "highs")]
             useful_exports: None,
-            excluded: HashMap::new(),
+        };
+        if !this.links.is_empty() {
+            this.items = store
+                .group(PrototypeGroup::Item)
+                .map(|r| {
+                    (
+                        r.name.clone(),
+                        CargoItem::with_lifts(store, &r.name, Some(lifts)),
+                    )
+                })
+                .collect();
+            this.qualities = qualities
+                .iter()
+                .map(|name| (name.clone(), spoil_multiplier(store, name)))
+                .collect();
         }
+        this
     }
 
-    pub(crate) fn at<'a>(
-        &'a self,
-        planet: &'a Location,
-    ) -> impl Iterator<Item = OrbitalCargoMechanic> + 'a {
-        self.items.iter().flat_map(move |(id, data)| {
-            self.qualities.keys().flat_map(move |q| {
-                let item = IdWithQuality::new(id, q);
+    pub fn incident(&self, site: &Location) -> impl Iterator<Item = LinkId> + '_ {
+        self.stops.get(site).into_iter().flatten().copied()
+    }
+
+    pub fn link(&self, id: LinkId) -> OrbitalLink<&Location> {
+        self.links.get_index(id.0).unwrap().0.view()
+    }
+    #[cfg(feature = "highs")]
+    pub fn all_links(&self) -> impl Iterator<Item = LinkId> {
+        (0..self.links.len()).map(LinkId)
+    }
+    pub fn parcel(&self, item: &IdWithQuality) -> Option<Parcel> {
+        Some(Parcel {
+            item: self.items.get_index_of(&item.id)?,
+            quality: self.qualities.get_index_of(&item.quality)?,
+        })
+    }
+    pub fn content(&self, key: Parcel) -> IdWithQuality {
+        IdWithQuality::new(
+            self.items.get_index(key.item).unwrap().0,
+            self.qualities.get_index(key.quality).unwrap().0,
+        )
+    }
+
+    pub fn manifest(&self, link: LinkId, route: Transport, key: Parcel) -> OrbitalCargoMechanic {
+        self.link(link).ship(route, self.content(key))
+    }
+
+    fn offers(&self, id: LinkId) -> impl Iterator<Item = OrbitalCargoMechanic> + '_ {
+        (0..self.items.len()).flat_map(move |item| {
+            (0..self.qualities.len()).flat_map(move |quality| {
+                let k = Parcel { item, quality };
                 [Transport::OrbitalDrop, Transport::RocketExport]
                     .into_iter()
                     .filter_map(move |route| {
-                        self.pending(route, planet, &item, *data)
-                            .then(|| route.at(planet, item.clone()))
+                        self.pending(route, id, k)
+                            .then(|| self.manifest(id, route, k))
                     })
             })
         })
     }
 
+    /// Emit a connection at its ground endpoint only, in declaration order.
+    pub(crate) fn at<'a>(
+        &'a self,
+        ground: &'a Location,
+    ) -> impl Iterator<Item = OrbitalCargoMechanic> + 'a {
+        self.incident(ground)
+            .filter(move |&id| self.link(id).ground == ground)
+            .flat_map(|id| self.offers(id))
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
-        self.planets.is_empty() || self.items.is_empty() || self.qualities.is_empty()
+        self.stops.is_empty() || self.items.is_empty() || self.qualities.is_empty()
     }
 
     /// Full enumeration cannot silently skip a malformed item. Validate each
@@ -121,8 +191,8 @@ impl CargoRoutes {
             return Ok(());
         }
         self.costs.validate()?;
-        for planet in &self.planets {
-            crate::validate::cargo_site(planet).map_err(|e| e.to_string())?;
+        for link in self.links.keys() {
+            link.view().check()?;
         }
         let check = |price: f64| {
             if price.is_finite() && price >= 0. {
@@ -136,19 +206,15 @@ impl CargoRoutes {
                 metatorio_tasks::check_cancelled()?;
             }
             let export = check(data.export_cost(&self.costs));
-            for (quality, mult) in &self.qualities {
+            for (quality, mult) in self.qualities.values().enumerate() {
                 let drop = data.drop_cost(name, *mult, &self.costs).and_then(check);
                 for (route, result) in [
                     (Transport::OrbitalDrop, &drop),
                     (Transport::RocketExport, &export),
                 ] {
                     if let Err(error) = result {
-                        let item = IdWithQuality::new(name, quality);
-                        if self
-                            .planets
-                            .iter()
-                            .any(|p| self.pending(route, p, &item, *data))
-                        {
+                        let k = Parcel { item: i, quality };
+                        if (0..self.links.len()).any(|j| self.pending(route, LinkId(j), k)) {
                             return Err(error.clone());
                         }
                     }
@@ -158,37 +224,27 @@ impl CargoRoutes {
         Ok(())
     }
 
-    pub(crate) fn pending(
-        &self,
-        route: Transport,
-        planet: &Location,
-        item: &IdWithQuality,
-        data: CargoItem,
-    ) -> bool {
+    pub(crate) fn pending(&self, route: Transport, link: LinkId, item: Parcel) -> bool {
         #[cfg(feature = "highs")]
         if matches!(route, Transport::RocketExport)
             && let Some(useful) = &self.useful_exports
-            && !useful.get(planet).is_some_and(|items| items.contains(item))
+            && !useful.get(&link).is_some_and(|items| items.contains(&item))
         {
             return false;
         }
-        data.eligible(route)
-            && !self
-                .excluded
-                .get(&route)
-                .and_then(|by_planet| by_planet.get(planet))
-                .is_some_and(|items| items.contains(item))
+        self.items[item.item].eligible(route) && !self.links[link.0].contains(&(route, item))
     }
 
-    /// An explicitly disabled route, or a column already in the master,
-    /// must never be proposed by a later pricing pass.
-    /// Returns true only for the first exclusion of this route.
     pub(crate) fn remove(&mut self, cargo: &OrbitalCargoMechanic) -> bool {
-        self.excluded
-            .entry(cargo.transport)
-            .or_default()
-            .entry(cargo.location.clone())
-            .or_default()
-            .insert(cargo.item.clone())
+        let Some(key) = self.parcel(&cargo.item) else {
+            return false;
+        };
+        let edge = OrbitalLink {
+            ground: cargo.location.clone(),
+            platform: cargo.platform.clone(),
+        };
+        self.links
+            .get_mut(&edge)
+            .is_some_and(|set| set.insert((cargo.transport, key)))
     }
 }

@@ -3,8 +3,9 @@
 //! declaration for reports and metric queries, never for identity.
 use super::{RuntimeError, check_solve_cancelled};
 use crate::flow::{FlowKey, FlowView};
+use metatorio_core::SiteId;
 use metatorio_core::{AIndexMap, DualVar, FlowId, Location, PrototypeWorld};
-use metatorio_data::store::{PrototypeGroup, PrototypeId, PrototypeStore};
+use metatorio_data::store::PrototypeStore;
 use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution, TargetSpec, Trade};
 use metatorio_solver::{IndexKey, Sparse};
 use std::{
@@ -21,11 +22,11 @@ struct Bound<I, T> {
 #[derive(Debug, Clone)]
 pub(crate) struct Stock {
     port: Arc<Bound<FlowId, DualVar>>,
-    site: Option<Arc<Bound<PrototypeId, Location>>>,
+    site: Option<Arc<Bound<SiteId, Location>>>,
 }
 
 impl Stock {
-    fn id(&self) -> (FlowId, Option<PrototypeId>) {
+    fn id(&self) -> (FlowId, Option<SiteId>) {
         (self.port.id, self.site.as_ref().map(|s| s.id))
     }
     pub(crate) fn expose<K: FlowKey>(&self) -> K {
@@ -56,7 +57,7 @@ impl FlowView for Stock {
 pub(crate) struct StockBook {
     world: PrototypeWorld,
     ports: AIndexMap<DualVar, Arc<Bound<FlowId, DualVar>>>,
-    sites: AIndexMap<Location, Arc<Bound<PrototypeId, Location>>>,
+    sites: AIndexMap<Location, Arc<Bound<SiteId, Location>>>,
 }
 
 impl StockBook {
@@ -91,21 +92,24 @@ impl StockBook {
 
     pub fn stock(&mut self, key: &impl FlowKey) -> Result<Stock, RuntimeError> {
         let port = self.port(key.flow())?.clone();
-        let site = key.location().map(|loc| {
-            if let Some(site) = self.sites.get(loc) {
-                return site.clone();
-            }
-            let id = match loc {
-                Location::Space => self.world.services(),
-                Location::Planet(name) => self.world.subject_id(PrototypeGroup::Planet, name),
-            };
-            let site = Arc::new(Bound {
-                id,
-                source: loc.clone(),
-            });
-            self.sites.insert(loc.clone(), site.clone());
-            site
-        });
+        let site = key
+            .location()
+            .map(|loc| {
+                if let Some(site) = self.sites.get(loc) {
+                    return Ok::<_, RuntimeError>(site.clone());
+                }
+                let id = self
+                    .world
+                    .bind_site(loc)
+                    .map_err(RuntimeError::InvalidValue)?;
+                let site = Arc::new(Bound {
+                    id,
+                    source: loc.clone(),
+                });
+                self.sites.insert(loc.clone(), site.clone());
+                Ok(site)
+            })
+            .transpose()?;
         Ok(Stock { port, site })
     }
 

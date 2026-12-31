@@ -50,7 +50,7 @@ impl<'a> ReadContent<'a> {
             ),
             LocatedMechanic::Cargo(cargo) => (
                 &cargo.location,
-                ReadContent::Cargo(cargo.transport, &cargo.item),
+                ReadContent::Cargo(cargo.transport, &cargo.item, &cargo.platform),
             ),
         }
     }

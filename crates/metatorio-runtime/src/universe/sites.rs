@@ -18,7 +18,7 @@ impl SourceSites {
         locations: impl IntoIterator<Item = &'a Location>,
         metrics: impl IntoIterator<Item = &'m Indicator>,
     ) -> Self {
-        let mut explicit = BTreeSet::from([Location::Space]);
+        let mut explicit = BTreeSet::from([Location::space()]);
         for location in locations {
             // Thousands of rows can refer to the same planet.
             if !explicit.contains(location) {
@@ -41,7 +41,7 @@ impl SourceSites {
         let locations = universe
             .mechanics
             .iter()
-            .map(|e| e.mechanic.location())
+            .flat_map(|e| e.mechanic.sites())
             .chain(&universe.environment.retained)
             .chain(universe.balance_keys().map(|f| &f.location));
         Self::collect(locations, metrics)
@@ -56,10 +56,7 @@ impl SourceSites {
         // Metric-only planets must be real and accessible. The metric
         // cannot grant a previously unavailable energy or resource source.
         for location in self.metrics {
-            if let Location::Planet(name) = &location
-                && store.get(PrototypeGroup::Planet, name).is_some()
-                && accessibility.is_accessible(&Accessible::planet(name.clone()))
-            {
+            if available(store, accessibility, &location) {
                 locations.insert(location);
             }
         }
@@ -82,14 +79,26 @@ pub(super) fn natural_sources(
     locations: BTreeSet<Location>,
 ) -> impl Iterator<Item = LocatedDualVar> {
     locations.into_iter().flat_map(move |location| {
-        let flows = match &location {
-            Location::Planet(name) => {
-                metatorio_core::planet::implicit_source_flows(store, name, None)
-            }
-            Location::Space => metatorio_core::planet::space_source_flows(store),
-        };
+        let flows = location.natural_sources(store);
         flows
             .into_iter()
             .map(move |key| LocatedDualVar::new(location.clone(), key))
     })
+}
+
+pub(super) fn available(
+    store: &PrototypeStore,
+    accessibility: &Accessibility,
+    location: &Location,
+) -> bool {
+    let Some(name) = location.environment().0 else {
+        return true;
+    };
+    let group = if location.is_space() && store.get(PrototypeGroup::Planet, name).is_none() {
+        PrototypeGroup::SpaceLocation
+    } else {
+        PrototypeGroup::Planet
+    };
+    store.get(group, name).is_some()
+        && accessibility.is_accessible(&Accessible::for_prototype(group, name.into()))
 }

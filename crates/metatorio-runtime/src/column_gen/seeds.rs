@@ -37,7 +37,7 @@ fn classifier<'a, I: FlowKey, V: IndexKey>(
     let mut roots: AIndexSet<_> = problem.sources.keys().filter_map(node).collect();
     let mut items = AIndexSet::<&'a str>::default();
     let mut edges = AIndexSet::default();
-    let routes = cargo.filter(|c| !c.planets.is_empty());
+    let routes = cargo.filter(|c| !c.is_empty());
     for (var, spec) in &problem.flows {
         let mut inputs = Vec::new();
         let mut outputs = Vec::new();
@@ -84,13 +84,13 @@ fn classifier<'a, I: FlowKey, V: IndexKey>(
             if !export && !drop {
                 continue;
             }
-            let space = (Some(&Location::Space), (PrototypeGroup::Item, name));
-            let planets = routes
-                .planets
-                .iter()
-                .map(|p| (Some(p), (PrototypeGroup::Item, name)))
-                .collect();
-            transfers.push((space, planets, export, drop));
+            // A shared platform is one hop away only from its neighbours.
+            // Distinct platforms in the same orbit never become one node.
+            for (platform, ids) in routes.stops.iter().filter(|(at, _)| at.is_space()) {
+                let node = |site| (Some(site), (PrototypeGroup::Item, name));
+                let ground = ids.iter().map(|&id| node(routes.link(id).ground)).collect();
+                transfers.push((node(platform), ground, export, drop));
+            }
         }
     }
     let depths = compute_forward_depths(roots, edges, &transfers);
@@ -548,13 +548,13 @@ mod tests {
         // 物品支持跨星 0 跳运送，流体不跨星运输。
         let transfers = vec![
             (
-                (Location::Space, mk_barrel),
+                (Location::space(), mk_barrel),
                 vec![(aquilo.clone(), mk_barrel), (nauvis.clone(), mk_barrel)],
                 true,
                 true,
             ),
             (
-                (Location::Space, mk_steel),
+                (Location::space(), mk_steel),
                 vec![(aquilo.clone(), mk_steel), (nauvis.clone(), mk_steel)],
                 true,
                 true,
@@ -564,7 +564,7 @@ mod tests {
         let depths = compute_forward_depths(roots, raw_edges, &transfers);
         assert_eq!(depths.get(&(aquilo.clone(), mk_fluid)), Some(&0));
         assert_eq!(depths.get(&(aquilo.clone(), mk_barrel)), Some(&1));
-        assert_eq!(depths.get(&(Location::Space, mk_barrel)), Some(&2));
+        assert_eq!(depths.get(&(Location::space(), mk_barrel)), Some(&2));
         assert_eq!(depths.get(&(nauvis.clone(), mk_barrel)), Some(&3));
         assert_eq!(depths.get(&(nauvis.clone(), mk_fluid)), Some(&4));
 

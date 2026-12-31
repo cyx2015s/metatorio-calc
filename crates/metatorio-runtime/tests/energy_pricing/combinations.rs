@@ -42,7 +42,7 @@ fn cost_floor_can_require_a_rare_drop_when_both_suppliers_are_free() {
     // just to run a spoilage activity to meet the spend floor.
     let rare = DualVar::item(metatorio_core::IdWithQuality::new("pack", "rare"));
     let ground = LocatedDualVar::new(Location::planet("nauvis"), rare.clone());
-    let orbit = LocatedDualVar::new(Location::Space, rare);
+    let orbit = LocatedDualVar::new(Location::space(), rare);
     let data = json!({
         "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2,"spoil_ticks_multiplier":2}},
         "planet":{"nauvis":{}},

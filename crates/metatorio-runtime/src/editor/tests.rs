@@ -103,7 +103,9 @@ fn each_reference_reads_the_live_slot_and_constructs_a_typed_edit() {
     for form in forms() {
         let content = match form.kind {
             ActivityKind::Local(kind) => ReadContent::Local(kind.defaults().unwrap()),
-            ActivityKind::Cargo(transport) => ReadContent::Cargo(transport, &item),
+            ActivityKind::Cargo(transport) => {
+                ReadContent::Cargo(transport, &item, metatorio_core::Location::shared_space())
+            }
         };
         let row = ReadRow {
             id: MechanicId(2),

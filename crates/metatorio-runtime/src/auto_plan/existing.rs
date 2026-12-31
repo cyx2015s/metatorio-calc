@@ -133,7 +133,11 @@ pub(crate) enum Bucket<'a> {
         modules: &'a [IdWithQuality],
     },
     Process(Option<&'a Location>, &'a metatorio_core::ProcessKey),
-    Cargo(metatorio_core::Transport, &'a Location, &'a IdWithQuality),
+    Cargo(
+        metatorio_core::Transport,
+        metatorio_core::OrbitalLink<&'a Location>,
+        &'a IdWithQuality,
+    ),
 }
 
 impl Bucket<'_> {
@@ -188,9 +192,14 @@ impl<'a> ReadContent<'a> {
     pub(crate) fn bucket(self, site: Option<&'a Location>) -> Bucket<'a> {
         match self {
             Self::Local(row) => local(row, site),
-            Self::Cargo(direction, item) => {
-                Bucket::Cargo(direction, site.expect("cargo site"), item)
-            }
+            Self::Cargo(direction, item, platform) => Bucket::Cargo(
+                direction,
+                metatorio_core::OrbitalLink {
+                    ground: site.expect("cargo site"),
+                    platform,
+                },
+                item,
+            ),
         }
     }
 }
@@ -227,7 +236,7 @@ fn same_at(
     b: MechanicComponents<'_>,
 ) -> bool {
     if a.accumulator.is_some() && a.accumulator != b.accumulator {
-        let (planet, surface) = crate::universe::environment_for(location);
+        let (planet, surface) = location.environment();
         let mut game = GameState::default();
         crate::solve::apply_environment_to_game_state(ctx.prototype, &mut game, planet, surface);
         a.same_operation(b, &Context::new(ctx.prototype, &game))

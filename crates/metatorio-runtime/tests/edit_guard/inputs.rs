@@ -61,7 +61,7 @@ fn inputs() -> Runtime {
         },
         &mut u.target_expressions,
         flows.map(|flow| LocatedDualVar {
-            location: Location::Space,
+            location: Location::space(),
             flow,
         }),
     );
@@ -175,7 +175,7 @@ fn a_price_or_quantity_follows_its_row_across_a_move_and_rejects_a_changed_resou
     assert_eq!(f.target(1), (None, &DualVar::electricity(), 2.));
     assert_eq!(
         u.external_input(1),
-        (Some(&Location::Space), &DualVar::electricity(), 2.)
+        (Some(&Location::space()), &DualVar::electricity(), 2.)
     );
     let current = r.edit_guard(P).unwrap();
     r.dispatch(factory(ScopeAction::Target(TargetAction::SetFlow {

@@ -36,8 +36,9 @@ impl ReadContent<'_> {
     fn install(self, w: &mut World, entity: Entity) {
         match self {
             ReadContent::Local(fields) => mechanism::write_components(w, entity, fields),
-            ReadContent::Cargo(transport, item) => {
+            ReadContent::Cargo(transport, item, platform) => {
                 w.insert(entity, transport);
+                w.insert(entity, mechanism::CargoPlatform(platform.clone()));
                 w.insert(entity, mechanism::Item::new(item.clone()));
             }
         }
@@ -118,6 +119,9 @@ impl read::ReadScope<'_> {
         }
         let mut trial = self.w.clone();
         let id = trial.spawn();
+        if let Some(location) = location {
+            trial.insert(id, location.clone());
+        }
         content.install(&mut trial, id);
         // Zero is only a diagnostic address. There is no MechanicId or
         // owner link on the trial entity and no key in the returned data.
@@ -284,6 +288,7 @@ impl Edit<'_> {
                     }
                     (ReadContent::Cargo(..), ReadContent::Local(_)) => {
                         w.remove::<Transport>(id);
+                        w.remove::<mechanism::CargoPlatform>(id);
                         w.remove::<mechanism::Item>(id);
                     }
                     _ => {}
@@ -301,10 +306,13 @@ impl Edit<'_> {
         location: Location,
     ) -> Result<bool, RuntimeError> {
         let (owner, index, id) = self.row_owner(key)?;
-        if matches!(location, Location::Space) && self.ecs().get::<Transport>(id).is_some() {
-            return Err(RuntimeError::InvalidValue(
-                "轨道货运的地点必须是星球".into(),
-            ));
+        if let Some(platform) = self.ecs().get::<mechanism::CargoPlatform>(id) {
+            metatorio_core::OrbitalLink {
+                ground: &location,
+                platform: &platform.0,
+            }
+            .check()
+            .map_err(RuntimeError::InvalidValue)?;
         }
         if self
             .ecs()

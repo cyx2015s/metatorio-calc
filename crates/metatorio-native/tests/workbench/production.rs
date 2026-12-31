@@ -651,7 +651,7 @@ fn orbital_cargo_edits_the_planet_endpoint_and_the_graded_item_without_a_local_t
                 UniverseId(2),
                 metatorio_runtime::ScopeAction::SetMechanicLocation {
                     mechanic: M,
-                    location: Location::Planet("vulcanus".into()),
+                    location: Location::planet("vulcanus"),
                 },
             ),
         );
@@ -666,10 +666,10 @@ fn orbital_cargo_edits_the_planet_endpoint_and_the_graded_item_without_a_local_t
             scope.edit(M, MechanicAction::Select(SelectionEdit::Item(next.clone()))),
         );
         let row = rt.state().read_scope(P, scope.target).unwrap().row(0);
-        assert_eq!(row.location, Some(&Location::Planet("vulcanus".into())));
+        assert_eq!(row.location, Some(&Location::planet("vulcanus")));
         assert!(
-            matches!((kind, row.content), ("rocket-export",ReadContent::Cargo(metatorio_core::Transport::RocketExport, item))|
-            ("orbital-drop",ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item)) if item == &next)
+            matches!((kind, row.content), ("rocket-export",ReadContent::Cargo(metatorio_core::Transport::RocketExport, item,_))|
+            ("orbital-drop",ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item,_)) if item == &next)
         );
     }
 }

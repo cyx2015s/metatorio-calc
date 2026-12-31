@@ -69,9 +69,9 @@ fn runtime(recipe: &str, machine: &str, enabled: bool, preserve: bool) -> Runtim
             "targets":[{"id":6,"flow":target,"amount":5}],
             "mechanics":[{"id":F_ROW,"enabled":enabled,"mechanic":row}]}],
         "universes":[{"id":U,"strict_source":true,
-            "external_inputs":[{"id":9,"flow":{"location":Location::Space,"flow":DualVar::electricity()},"penalty":0.0}],
-            "targets":[{"id":7,"flow":{"location":Location::Space,"flow":target},"amount":5}],
-            "mechanics":[{"id":U_ROW,"enabled":enabled,"mechanic":{"type":"local","location":Location::Space,"mechanic":row}}]}]
+            "external_inputs":[{"id":9,"flow":{"location":Location::space(),"flow":DualVar::electricity()},"penalty":0.0}],
+            "targets":[{"id":7,"flow":{"location":Location::space(),"flow":target},"amount":5}],
+            "mechanics":[{"id":U_ROW,"enabled":enabled,"mechanic":{"type":"local","location":Location::space(),"mechanic":row}}]}]
     }]})).unwrap())
     .unwrap();
     rt.install_context("effective".into(), store()).unwrap();
@@ -384,7 +384,7 @@ fn cap(location: Option<Location>) -> Budget {
 fn a_hard_cap_cannot_disappear_or_migrate_to_the_replacement() {
     let mut rt = runtime("advanced", "oil-refinery", true, false);
     let ordinary = vec![cap(None)];
-    let located = vec![cap(Some(Location::Space))];
+    let located = vec![cap(Some(Location::space()))];
     rejected(rt.dispatch(factory(ScopeAction::SetBudgets(
         metatorio_runtime::BudgetEdit {
             budgets: ordinary.clone(),

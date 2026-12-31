@@ -58,7 +58,7 @@ fn inputs(mut budget: Budget, drain: &str, surplus: bool) -> (serde_json::Value,
     let home = Location::planet("nauvis");
     let order = DualVar::item((if surplus { "order" } else { "plate" }).into());
     let site = if surplus {
-        Location::Space
+        Location::space()
     } else {
         home.clone()
     };

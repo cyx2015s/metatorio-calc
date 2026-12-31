@@ -14,7 +14,7 @@ fn runtime(with_zero: bool) -> Runtime {
         let heat = |temperature| {
             let flow = DualVar::heat_at(temperature);
             if located {
-                json!(LocatedDualVar::new(Location::Space, flow))
+                json!(LocatedDualVar::new(Location::space(), flow))
             } else {
                 json!(flow)
             }

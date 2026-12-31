@@ -137,12 +137,14 @@ pub(crate) fn validate_location(
     store: Option<&PrototypeStore>,
     location: &metatorio_core::Location,
 ) -> Result<(), RuntimeError> {
-    if let metatorio_core::Location::Planet(name) = location {
-        if name.is_empty() {
-            return Err(RuntimeError::InvalidValue("星球名称不能为空".into()));
-        }
-        if let Some(store) = store {
+    location.check().map_err(RuntimeError::InvalidValue)?;
+    if let Some(store) = store {
+        if let Some(name) = location.planet_name() {
             require(store, PrototypeGroup::Planet, "星球", name)?;
+        } else if let Some(name) = location.orbit_name()
+            && store.get(PrototypeGroup::Planet, name).is_none()
+        {
+            require(store, PrototypeGroup::SpaceLocation, "轨道", name)?;
         }
     }
     Ok(())
@@ -273,12 +275,13 @@ fn check_indicators<'a>(
 
 pub(crate) fn cargo(
     store: Option<&PrototypeStore>,
-    location: &metatorio_core::Location,
+    link: metatorio_core::OrbitalLink<&metatorio_core::Location>,
     item: &IdWithQuality,
 ) -> Result<(), RuntimeError> {
-    physical_cargo(store, location, item)?;
+    physical_cargo(store, link, item)?;
     if let Some(store) = store {
-        validate_location(Some(store), location)?;
+        validate_location(Some(store), link.ground)?;
+        validate_location(Some(store), link.platform)?;
     }
     Ok(())
 }
@@ -288,10 +291,10 @@ pub(crate) fn cargo(
 /// and quality: default weight is for an *existing* item without a value.
 pub(crate) fn physical_cargo(
     store: Option<&PrototypeStore>,
-    location: &metatorio_core::Location,
+    link: metatorio_core::OrbitalLink<&metatorio_core::Location>,
     item: &IdWithQuality,
 ) -> Result<(), RuntimeError> {
-    cargo_site(location)?;
+    link.check().map_err(RuntimeError::InvalidValue)?;
     cargo_item(item)?;
     if let Some(store) = store {
         require_id(store, PrototypeGroup::Item, "物品", item)?;
@@ -301,7 +304,7 @@ pub(crate) fn physical_cargo(
 
 pub(crate) fn cargo_site(location: &metatorio_core::Location) -> Result<(), RuntimeError> {
     validate_location(None, location)?;
-    if !matches!(location, metatorio_core::Location::Planet(_)) {
+    if location.is_space() {
         return Err(RuntimeError::InvalidValue(
             "轨道货运的地点必须是星球".into(),
         ));
@@ -722,6 +725,18 @@ pub(crate) fn validate_setting(
             }
             // Full replacements must allow incremental repair after a mod
             // switch. Search still requires *all* applicable restrictions.
+            if let Some(Some(links)) = value.get::<fields::OrbitalLinks>() {
+                let existing = previous
+                    .and_then(|v| v.get::<fields::OrbitalLinks>())
+                    .and_then(Option::as_ref);
+                for link in links
+                    .iter()
+                    .filter(|link| existing.is_none_or(|all| !all.contains(link)))
+                {
+                    validate_location(Some(store), &link.ground)?;
+                    validate_location(Some(store), &link.platform)?;
+                }
+            }
             if let Some(filters) = value.get::<fields::ProcessFilters>() {
                 let existing = previous.and_then(|v| v.get::<fields::ProcessFilters>());
                 crate::auto_plan::process_filters::resolve(
@@ -1080,11 +1095,24 @@ fn validate_preset(
     let kind = new.kind;
     let fields = new.fields.as_slice();
     if let Some(role) = kind.required_selection() {
-        let [MechanicAction::Select(selection)] = fields else {
-            return Err(RuntimeError::InvalidOperation(match kind {
-                crate::ActivityKind::Cargo(_) => "轨道货运必须且只能选择一件物品及其品质",
-                _ => "需要选择一项完整的生产方式",
-            }));
+        let selection = match fields {
+            [MechanicAction::Select(selection)] => selection,
+            [
+                MechanicAction::Select(selection),
+                MechanicAction::SetPlatform(_),
+            ]
+            | [
+                MechanicAction::SetPlatform(_),
+                MechanicAction::Select(selection),
+            ] if matches!(kind, crate::ActivityKind::Cargo(_)) => selection,
+            _ => {
+                return Err(RuntimeError::InvalidOperation(match kind {
+                    crate::ActivityKind::Cargo(_) => {
+                        "轨道货运需选择一件物品及其品质，至多指定一个货运平台"
+                    }
+                    _ => "需要选择一项完整的生产方式",
+                }));
+            }
         };
         if selection.role() != role {
             return Err(RuntimeError::InvalidOperation(
@@ -1137,6 +1165,7 @@ pub(crate) fn validate_mechanic(
         Select(SelectionEdit::Accumulator(value)) => {
             require_id(store, PrototypeGroup::Entity, "蓄电器", value)
         }
+        SetPlatform(platform) => validate_location(Some(store), platform),
         SetLaunch(metatorio_core::LaunchChoice::Silo(name)) => launch_silo(store, name).map(drop),
         Inherit(_) | SetTemperature(_) | SetLaunch(_) | SetNeighbours(_) => Ok(()),
     }

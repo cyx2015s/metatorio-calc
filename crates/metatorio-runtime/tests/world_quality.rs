@@ -69,11 +69,12 @@ fn check(state: &RuntimeState, store: &PrototypeStore, expected: [Option<&str>; 
 }
 
 fn located(flow: DualVar) -> LocatedDualVar {
-    LocatedDualVar::new(Location::Space, flow)
+    LocatedDualVar::new(Location::space(), flow)
 }
 
 fn transport(id: u64, export: bool, name: &str) -> UniverseMechanicEntry {
     let cargo = OrbitalCargoMechanic {
+        platform: metatorio_core::Location::space(),
         transport: if export {
             Transport::RocketExport
         } else {
@@ -140,7 +141,7 @@ fn configured_roles_and_inactive_terms_respect_each_quality_limit() {
         id: MechanicId(11),
         enabled: false,
         mechanic: LocatedMechanic::Local(metatorio_core::LocalLocatedMechanic {
-            location: Location::Space,
+            location: Location::space(),
             mechanic: LocalActivity::solar(SolarMechanic {
                 solar_panel: item("panel"),
                 accumulator: item("storage"),
@@ -233,7 +234,7 @@ fn orbital_items_and_locations_are_independent_world_components() {
             location,
         })
     };
-    assert!(state.dispatch(relocate(Location::Space)).is_err());
+    assert!(state.dispatch(relocate(Location::space())).is_err());
     assert!(before.is_current(&state));
     let next = Location::planet("other");
     assert!(state.dispatch(relocate(next.clone())).unwrap().changed);

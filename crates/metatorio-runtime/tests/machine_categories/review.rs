@@ -67,7 +67,7 @@ fn exact_machine_check_is_read_only_and_disabling_is_one_guarded_transaction() {
         for issue in &report.issues {
             assert_eq!(
                 issue.location,
-                (target == Universe(U)).then_some(metatorio_core::Location::Space)
+                (target == Universe(U)).then_some(metatorio_core::Location::space())
             );
         }
         let request = command(target, &[21, 23]);

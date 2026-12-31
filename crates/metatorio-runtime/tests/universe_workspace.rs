@@ -130,7 +130,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         .read_scope(p, scope)
         .unwrap()
         .external_input(0);
-    assert_eq!(location, Some(&metatorio_core::Location::Space));
+    assert_eq!(location, Some(&metatorio_core::Location::space()));
     assert_eq!(flow, &metatorio_core::DualVar::heat());
     dispatch(
         &mut runtime,
@@ -197,6 +197,7 @@ fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery()
             enabled: true,
             mechanic: metatorio_core::LocatedMechanic::Cargo(
                 metatorio_core::OrbitalCargoMechanic {
+                    platform: metatorio_core::Location::space(),
                     transport: metatorio_core::Transport::OrbitalDrop,
                     location: Location::planet("nauvis"),
                     item: IdWithQuality::new("chunk", "normal"),
@@ -210,7 +211,7 @@ fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery()
         status => panic!("{status:?}"),
     };
     assert!((solve_cost(&runtime) - 2.56).abs() < 1e-6);
-    let delivery = LocatedDualVar::new(Location::Space, flow);
+    let delivery = LocatedDualVar::new(Location::space(), flow);
     runtime
         .dispatch(AppMessage::edit(
             P,
@@ -269,8 +270,8 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
     let (first, second) = (entries.row(0), entries.row(1));
     assert_ne!(first.id, second.id);
     let (
-        ReadContent::Cargo(metatorio_core::Transport::RocketExport, a),
-        ReadContent::Cargo(metatorio_core::Transport::RocketExport, b),
+        ReadContent::Cargo(metatorio_core::Transport::RocketExport, a, _),
+        ReadContent::Cargo(metatorio_core::Transport::RocketExport, b, _),
     ) = (first.content, second.content)
     else {
         panic!("both rows must be exports");
@@ -383,6 +384,7 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
                 id: MechanicId(2),
                 enabled: true,
                 mechanic: LocatedMechanic::Cargo(OrbitalCargoMechanic {
+                    platform: metatorio_core::Location::space(),
                     transport: metatorio_core::Transport::RocketExport,
                     location: Location::planet("nauvis"),
                     item,
@@ -392,8 +394,9 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
                 id: MechanicId(3),
                 enabled: true,
                 mechanic: LocatedMechanic::Cargo(OrbitalCargoMechanic {
+                    platform: metatorio_core::Location::space(),
                     transport: metatorio_core::Transport::RocketExport,
-                    location: Location::Space,
+                    location: Location::space(),
                     item: IdWithQuality::new("coal", "normal"),
                 }),
             },
@@ -428,7 +431,7 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
     assert!(
         transfer
             .iter()
-            .any(|f| f.0 == Some(Location::Space) && f.2 == 1.0)
+            .any(|f| f.0 == Some(Location::space()) && f.2 == 1.0)
     );
     assert!(transfer.iter().any(|f| f.2 == -1000.0));
     assert!(preview.mechanics[2].expansion.error.is_some());
@@ -449,7 +452,7 @@ fn universe_solar_preview_matches_the_same_location_expansion() {
         "accumulator":{"storage":{"energy_source":{"type":"electric","buffer_capacity":"5MJ"}}}
     }))
     .unwrap();
-    let mechanics = [Location::planet("home"), Location::Space]
+    let mechanics = [Location::planet("home"), Location::space()]
         .into_iter()
         .enumerate()
         .map(|(i, location)| UniverseMechanicEntry {

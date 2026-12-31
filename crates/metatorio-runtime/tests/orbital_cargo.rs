@@ -13,6 +13,9 @@ use metatorio_runtime::{
     universe::expand_located_mechanic,
 };
 use serde_json::json;
+#[cfg(feature = "highs")]
+#[path = "support/planner.rs"]
+mod planner;
 
 fn ore() -> IdWithQuality {
     IdWithQuality::new("ore", "rare")
@@ -46,7 +49,7 @@ fn opposite_directions_preserve_quality_and_charge_weight_or_stacks() {
     let up = expand_located_mechanic(&store, &game, &shipment(Transport::RocketExport)).unwrap();
     let down = expand_located_mechanic(&store, &game, &shipment(Transport::OrbitalDrop)).unwrap();
     let local = LocatedDualVar::new(Location::planet("a"), DualVar::item(ore()));
-    let space = LocatedDualVar::new(Location::Space, DualVar::item(ore()));
+    let space = LocatedDualVar::new(Location::space(), DualVar::item(ore()));
     assert_eq!(up[0].0[&local], -1.0);
     assert_eq!(up[0].0[&space], 1.0);
     assert_eq!(
@@ -63,7 +66,7 @@ fn opposite_directions_preserve_quality_and_charge_weight_or_stacks() {
             expand_located_mechanic(
                 &store,
                 &game,
-                &LocatedMechanic::Cargo(transport.at(&Location::Space, ore()))
+                &LocatedMechanic::Cargo(transport.at(&Location::space(), ore()))
             )
             .is_err()
         );
@@ -134,7 +137,7 @@ fn legacy_cargo_is_recoverable_but_invalid_references_cannot_supply_a_column() {
             assert_eq!(row.id, MechanicId(7));
             assert!(row.enabled);
             assert_eq!(row.location, Some(&Location::planet(planet)));
-            assert!(matches!(row.content, ReadContent::Cargo(t, selected)
+            assert!(matches!(row.content, ReadContent::Cargo(t, selected,_)
                 if t == direction && selected == &item));
 
             let preview = runtime
@@ -183,7 +186,7 @@ fn bound_shipments_require_one_item_and_a_planet_before_publication() {
                 .with(MechanicAction::Select(SelectionEdit::Machine("ore".into())))
                 .at(planet),
             one.clone().at(None),
-            one.clone().at(Some(Location::Space)),
+            one.clone().at(Some(Location::space())),
             one.at(Some(Location::planet(""))),
         ] {
             let message = AppMessage::edit(ProjectId(1), UniverseId(3), bad);
@@ -227,7 +230,7 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
     let delivered = snapshot.delivery(&result).unwrap();
     let item = |location| LocatedDualVar::new(location, DualVar::item(ore()));
     let source = item(Location::planet("a"));
-    let transit = item(Location::Space);
+    let transit = item(Location::space());
     let destination = item(Location::planet("b"));
     let capacity = LocatedDualVar::new(Location::planet("a"), DualVar::rocket_weight());
     let port = |key| delivered.settlement.get(key).unwrap();
@@ -310,11 +313,11 @@ fn joint_planning_writes_both_directions_with_actual_delivery_cost() {
     let entries = universe(&r);
     assert_eq!(entries.len(), 2);
     assert!(entries.rows().any(
-        |e| matches!(e.content, ReadContent::Cargo(Transport::RocketExport, c)
+        |e| matches!(e.content, ReadContent::Cargo(Transport::RocketExport, c,_)
         if e.location == Some(&Location::planet("a")) && c.quality == "rare")
     ));
     assert!(entries.rows().any(
-        |e| matches!(e.content, ReadContent::Cargo(Transport::OrbitalDrop, c)
+        |e| matches!(e.content, ReadContent::Cargo(Transport::OrbitalDrop, c,_)
         if e.location == Some(&Location::planet("b")) && c.quality == "rare")
     ));
     assert!(r.state().history_status().workspace.undo.is_some());
@@ -384,7 +387,7 @@ fn default_prices_match_50kg_and_50_item_stack_examples() {
     assert_eq!(up[0].1, 50.0 * 262_144.0);
     assert_eq!(down[0].1, 1.28);
     // A catalog without quality prototypes must retain the declared grade.
-    let rare_in_orbit = LocatedDualVar::new(Location::Space, DualVar::item(ore()));
+    let rare_in_orbit = LocatedDualVar::new(Location::space(), DualVar::item(ore()));
     assert_eq!(up[0].0[&rare_in_orbit], 1.);
     assert_eq!(down[0].0[&rare_in_orbit], -1.);
 }
@@ -615,7 +618,7 @@ fn spoil_penalty_reaches_joint_planning_and_written_mechanic_cost() {
     assert!((cost - expected).abs() <= 4.0 * f64::EPSILON * expected);
     let drop = universe(&r)
         .rows()
-        .find(|e| matches!(e.content, ReadContent::Cargo(Transport::OrbitalDrop, _)))
+        .find(|e| matches!(e.content, ReadContent::Cargo(Transport::OrbitalDrop, _, _)))
         .unwrap();
     assert!(
         (mechanics
@@ -627,4 +630,117 @@ fn spoil_penalty_reaches_joint_planning_and_written_mechanic_cost() {
             .abs()
             < 1e-10
     );
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn separate_warehouses_only_connect_through_chosen_station_and_survive_replay() {
+    use metatorio_core::OrbitalLink;
+    use metatorio_runtime::{HistoryAction, ScopeAction, SettingAction};
+    let (p, u) = (ProjectId(1), UniverseId(3));
+    let a = Location::planet("a").named("outpost");
+    let b = Location::planet("a").named("factory");
+    let pier = Location::orbit("a").named("hub");
+    let isolated = Location::orbit("a").named("other");
+    let link = |ground: &Location, platform: &Location| OrbitalLink {
+        ground: ground.clone(),
+        platform: platform.clone(),
+    };
+    let set = |links| AppMessage::Settings {
+        project: p,
+        target: Some(u.into()),
+        action: SettingAction::replace::<fields::OrbitalLinks>(Some(links)),
+    };
+    for mode in [planner::PlanMode::Physical, planner::PlanMode::Optimized] {
+        let mut r = with_universe(|doc| {
+            doc.targets[0].flow.location = b.clone();
+            for price in &mut doc.external_inputs {
+                price.flow.location = a.clone();
+            }
+        });
+        mode.install(&mut r);
+        // No invisible inventory sharing, including through the anonymous network.
+        assert!(matches!(
+            r.solve(p, u).unwrap().status,
+            SolveStatus::NotSolved { .. }
+        ));
+        r.dispatch(set(vec![link(&a, &isolated), link(&b, &pier)]))
+            .unwrap();
+        assert!(matches!(
+            r.auto_plan(p,u),
+            Err(metatorio_runtime::RuntimeError::Diagnostic(report))
+                if report.reason==Some(metatorio_runtime::solve::FailureReason::Infeasible)
+        ));
+        assert!(universe(&r).is_empty());
+        // The unused route stands first. Pruning or excluding at just the
+        // ground endpoint would lose the useful route to a different pier.
+        r.dispatch(set(vec![
+            link(&a, &isolated),
+            link(&b, &pier),
+            link(&a, &pier),
+        ]))
+        .unwrap();
+        let result = r.auto_plan(p, u).unwrap();
+        let SolveStatus::Solved { cost, .. } = result.status else {
+            panic!("{mode:?}: {result:?}")
+        };
+        assert!((cost - 52_428_928.).abs() < 1e-8);
+        let shipment = universe(&r)
+            .rows()
+            .find_map(|m| match m.content {
+                ReadContent::Cargo(Transport::RocketExport, item, station)
+                    if *item == ore() && station == &pier =>
+                {
+                    Some(m.id)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let verify = |r: &Runtime| {
+            let frame = r.universe_snapshot_inputs(p, u).unwrap();
+            let result = frame.solve().unwrap();
+            let delivery = frame.delivery(&result).unwrap();
+            let goods = |at: &Location| LocatedDualVar::new(at.clone(), DualVar::item(ore()));
+            let ledger = &delivery.settlement;
+            assert_eq!(ledger.get(&goods(&a)).unwrap().exchange.purchase, 100.);
+            assert_eq!(ledger.get(&goods(&b)).unwrap().goal, Some(100.));
+            assert_eq!(ledger.get(&goods(&pier)).unwrap().solved, Some(0.));
+            assert_eq!(
+                ledger
+                    .get(&LocatedDualVar::new(a.clone(), DualVar::rocket_weight()))
+                    .unwrap()
+                    .exchange
+                    .purchase,
+                200_000.
+            );
+        };
+        verify(&r);
+        let select = |site| {
+            AppMessage::edit(
+                p,
+                u,
+                ScopeAction::Mechanic {
+                    mechanic: shipment,
+                    action: MechanicAction::SetPlatform(site),
+                },
+            )
+        };
+        assert!(r.dispatch(select(Location::orbit("b"))).is_err());
+        r.dispatch(select(isolated.clone())).unwrap();
+        assert!(matches!(
+            r.solve(p, u).unwrap().status,
+            SolveStatus::NotSolved { .. }
+        ));
+        r.dispatch(AppMessage::History {
+            project: Some(p),
+            action: HistoryAction::Undo,
+        })
+        .unwrap();
+        verify(&r);
+        let file = serde_json::to_vec(&r.document_for_save(p).unwrap()).unwrap();
+        let mut loaded = Runtime::from_document(serde_json::from_slice(&file).unwrap()).unwrap();
+        loaded.install_context("cargo".into(), store()).unwrap();
+        loaded.set_active_context(Some("cargo".into()));
+        verify(&loaded);
+    }
 }

@@ -31,15 +31,16 @@ pub(in crate::editor) fn choose_location(
             let mut planet = None;
             if allow_space
                 && ui
-                    .selectable_label(location == &Location::Space, "太空")
+                    .selectable_label(location == &Location::space(), "太空")
                     .clicked()
             {
-                planet = Some(Location::Space);
+                planet = Some(Location::space());
             }
             for p in store.group(PrototypeGroup::Planet) {
-                let active = matches!(location, Location::Planet(name) if name == &p.name);
+                let active =
+                    location.site().is_none() && location.planet_name() == Some(p.name.as_str());
                 if ui.selectable_label(active, &p.name).clicked() {
-                    planet = Some(Location::Planet(p.name.clone()));
+                    planet = Some(Location::planet(p.name.clone()));
                 }
             }
             planet

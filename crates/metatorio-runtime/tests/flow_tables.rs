@@ -29,7 +29,7 @@ fn located(action: ScopeAction) -> AppMessage {
     AppMessage::edit(P, U, action)
 }
 fn space(flow: DualVar) -> LocatedDualVar {
-    LocatedDualVar::new(Location::Space, flow)
+    LocatedDualVar::new(Location::space(), flow)
 }
 
 const FACTORY: analysis::AnalysisScope = analysis::AnalysisScope::Factory(F);
@@ -264,7 +264,7 @@ fn add_shortcuts_and_located_terms_preserve_created_ids_recompute_and_noop() {
         assert_eq!(s.child_entity(parent, term), Some(entity));
         assert_eq!(
             u.terms(0).next(),
-            Some((Some(&Location::Space), &DualVar::heat(), coefficient))
+            Some((Some(&Location::space()), &DualVar::heat(), coefficient))
         );
     };
     check(&state, 1.);
@@ -341,7 +341,7 @@ fn additions_find_an_existing_quote_but_edits_require_the_addressed_row_in_both_
     assert_eq!(u.external_input_count(), 1);
     assert_eq!(
         u.external_input(0),
-        (Some(&Location::Space), &DualVar::heat(), 0.)
+        (Some(&Location::space()), &DualVar::heat(), 0.)
     );
 }
 

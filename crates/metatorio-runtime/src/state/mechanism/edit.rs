@@ -246,6 +246,19 @@ impl Production<'_> {
             }
             MechanicAction::SetNeighbours(value) => self.set(Neighbours(value)),
             MechanicAction::SetLaunch(choice) => self.set(Launch(choice)),
+            MechanicAction::SetPlatform(platform) => {
+                let ground = self
+                    .world
+                    .get::<metatorio_core::Location>(self.entity)
+                    .ok_or(RuntimeError::InvalidOperation("只有轨道货运可以指定平台"))?;
+                metatorio_core::OrbitalLink {
+                    ground,
+                    platform: &platform,
+                }
+                .check()
+                .map_err(RuntimeError::InvalidValue)?;
+                self.set(CargoPlatform(platform))
+            }
         }
     }
 }

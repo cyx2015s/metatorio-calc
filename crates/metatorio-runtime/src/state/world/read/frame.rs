@@ -27,9 +27,13 @@ impl ReadRow<'_> {
                 location: location.clone(),
                 mechanic: c.to_activity().expect("committed local activity"),
             }),
-            ReadContent::Cargo(transport, item) => {
-                LocatedMechanic::Cargo(transport.at(location, item.clone()))
-            }
+            ReadContent::Cargo(transport, item, platform) => LocatedMechanic::Cargo(
+                metatorio_core::OrbitalLink {
+                    ground: location,
+                    platform,
+                }
+                .ship(transport, item.clone()),
+            ),
         };
         UniverseMechanicEntry {
             id: self.id,
@@ -154,11 +158,13 @@ impl<'a> ReadScope<'a> {
             // A disabled row establishes a site, but has no physical column.
             let enabled = self.w.reader::<Enabled>();
             let location = self.w.reader::<Location>();
+            let platform = self.w.reader::<mechanism::CargoPlatform>();
             for &id in self.rows {
                 if !enabled(id).expect("row state").0 {
                     let loc = location(id).expect("committed location");
-                    if !frame.environment.retained.contains(loc) {
-                        frame.environment.retained.insert(loc.clone());
+                    frame.environment.retained.insert(loc.clone());
+                    if let Some(p) = platform(id) {
+                        frame.environment.retained.insert(p.0.clone());
                     }
                 }
             }

@@ -97,14 +97,15 @@ impl ReadContent<'_> {
     pub fn activity_kind(self) -> ActivityKind {
         match self {
             Self::Local(fields) => fields.kind.into(),
-            Self::Cargo(direction, _) => ActivityKind::Cargo(direction),
+            Self::Cargo(direction, ..) => ActivityKind::Cargo(direction),
         }
     }
 
     pub fn editor_components(self) -> ComponentValues<ActivityKind> {
         match self {
             Self::Local(fields) => fields.values(),
-            Self::Cargo(_, item) => ComponentValues {
+            Self::Cargo(_, item, platform) => ComponentValues {
+                platform: Some(platform.clone()),
                 item: Some(item.clone()),
                 ..ComponentValues::empty(self.activity_kind())
             },
@@ -175,7 +176,7 @@ macro_rules! selector_roles {
                         $( $named => Name(m.$n?, |v| Edit::Select(SelectionEdit::$named(v))), )+
                         Process => return None,
                     },
-                    ReadContent::Cargo(_, item)
+                    ReadContent::Cargo(_, item,_)
                         if self.role == Item => Graded(item, |v| Edit::Select(SelectionEdit::Item(v))),
                     _ => return None,
                 })

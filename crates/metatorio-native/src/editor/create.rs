@@ -65,7 +65,7 @@ impl Panel {
                 s.get(Group::Planet, "nauvis")
                     .or_else(|| s.group(Group::Planet).next())
             });
-            Some(planet.map_or(Location::Space, |p| Location::Planet(p.name.clone())))
+            Some(planet.map_or(Location::space(), |p| Location::planet(p.name.clone())))
         } else {
             None
         };
@@ -314,9 +314,7 @@ fn menu(
             .iter()
             .filter(|f| {
                 f.group == first.group
-                    && (!f.cargo
-                        || location
-                            .is_some_and(|at| !replacing || matches!(at, Location::Planet(_))))
+                    && (!f.cargo || location.is_some_and(|at| !replacing || !at.is_space()))
                     && (store.is_some() || f.required_selection.is_none())
                     && (has_modes || f.required_selection != Some(PrototypeRole::Process))
             })
@@ -329,7 +327,7 @@ fn menu(
         }
         ui.horizontal_wrapped(|ui| {
             for form in group {
-                let allowed = !form.cargo || matches!(location, Some(Location::Planet(_)));
+                let allowed = !form.cargo || location.as_ref().is_some_and(|l| !l.is_space());
                 if ui
                     .add_enabled(allowed, Button::new(form.label))
                     .on_disabled_hover_text("轨道货运需要选择行星地点。")

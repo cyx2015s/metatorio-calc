@@ -135,7 +135,7 @@ pub fn ship(p: &mut ProjectDocument, site: &str, name: &str, amount: f64) {
     let next = 100 + 3 * u.targets.len() as u64;
     u.targets.push(FlowTarget {
         id: TargetId(next),
-        flow: LocatedDualVar::new(Location::Space, item(name)),
+        flow: LocatedDualVar::new(Location::space(), item(name)),
         amount,
     });
     u.external_inputs
@@ -143,6 +143,7 @@ pub fn ship(p: &mut ProjectDocument, site: &str, name: &str, amount: f64) {
     u.mechanics.push(row(
         next + 2,
         LocatedMechanic::Cargo(OrbitalCargoMechanic {
+            platform: metatorio_core::Location::space(),
             transport: metatorio_core::Transport::RocketExport,
             location: Location::planet(site),
             item: name.into(),

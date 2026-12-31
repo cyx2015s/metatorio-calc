@@ -87,11 +87,11 @@ fn summary(row: ReadRow<'_>) -> String {
             }
             text
         }
-        ReadContent::Cargo(direction, item) => {
+        ReadContent::Cargo(direction, item, platform) => {
             let label = metatorio_runtime::editor::form(direction.into())
                 .expect("cargo form")
                 .label;
-            format!("{label} {} [{}]", item.id, item.quality)
+            format!("{label} {} [{}] · {platform}", item.id, item.quality)
         }
     }
 }

@@ -822,22 +822,26 @@ pub(crate) fn plan_universe_selected(
 
     // The same implicit sites are needed for a diagnostic replay even when
     // all pending routes have subsequently been priced and removed.
-    let cargo_sites = !transport_pool.is_empty();
-    let columns = |document: &crate::solve::UniverseFrame, cargo: &CargoRoutes| {
+    let cargo_sites = if transport_pool.is_empty() {
+        Vec::new()
+    } else {
+        transport_pool.stops.keys().cloned().collect()
+    };
+    let columns = |document: &crate::solve::UniverseFrame| {
         crate::universe::build_universe_problem(
             inputs,
             document,
             budgets.iter().map(|b| &b.metric),
             &crate::auto_plan::Enumeration::Physical,
             Some(crate::universe::RestrictedSites {
-                planets: if cargo_sites { &cargo.planets } else { &[] },
+                connections: &cargo_sites,
                 price_emissions: &price_emissions,
             }),
             None,
         )
         .map_err(Failure::from)
     };
-    let (mut seed_problem, routing) = columns(&temp, &transport_pool)?;
+    let (mut seed_problem, routing) = columns(&temp)?;
     if routing.ambiguous() {
         return Ok(None);
     }
@@ -1108,7 +1112,7 @@ pub(crate) fn plan_universe_selected(
         else {
             drop(master);
             temp.mechanics = active_entries;
-            let problem = columns(&temp, &transport_pool)?.0;
+            let problem = columns(&temp)?.0;
             let material = expose_prices(&result.material);
             let mut gaps = failure::Gaps::of(problem, &material)?;
             for site in &loc_pricings {
@@ -1292,6 +1296,7 @@ mod tests {
             ..Default::default()
         };
         let drop = LocatedMechanic::Cargo(OrbitalCargoMechanic {
+            platform: metatorio_core::Location::space(),
             transport: metatorio_core::Transport::OrbitalDrop,
             location: Location::planet("nauvis"),
             item: IdWithQuality::new("iron-chunk", "normal"),

@@ -99,7 +99,7 @@ fn an_idle_draft_is_not_a_source_and_a_load_cannot_change_sites() {
     draft.amount = 0.;
     draft.location = Some(home.clone());
     check(&draft).unwrap();
-    draft.location = Some(Location::Space);
+    draft.location = Some(Location::space());
     assert!(check(&draft).is_err());
     draft.location = Some(home.clone());
     for amount in [-1., 1e-12] {

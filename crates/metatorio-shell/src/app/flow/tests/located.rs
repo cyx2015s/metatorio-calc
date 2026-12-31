@@ -25,7 +25,7 @@ fn located(size: usize) -> Arc<dyn Host> {
             "mechanics":[
                 {"id":10,"enabled":false,"mechanic":{"type":"local","location":Location::planet("panel"),
                  "mechanic":{"type":"solar","solar_panel":IdWithQuality::from("collector"),"accumulator":IdWithQuality::from("cell")}}},
-                {"id":11,"mechanic":{"type":"orbital-drop","location":Location::Space,
+                {"id":11,"mechanic":{"type":"orbital-drop","location":Location::space(),
                  "item":IdWithQuality::from("ore")}}],
             "external_inputs":[{"id":20,"flow":at("price"),"penalty":5}],
             "targets":[{"id":21,"flow":at("goal"),"amount":0}],
@@ -89,7 +89,7 @@ async fn only_referenced_sites_contribute_sources_including_disabled_rows_and_bu
             .iter()
             .any(|v| v.location == Some(Location::planet("other")))
     );
-    assert!(sites.iter().any(|v| v.location == Some(Location::Space)));
+    assert!(sites.iter().any(|v| v.location == Some(Location::space())));
     // A zero direct order is a balance. An expression term gives its
     // planet a source only while its coefficient is nonzero.
     use metatorio_runtime::{TargetExpressionAction, TargetExpressionId, TargetTermId};
@@ -222,7 +222,7 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() 
         "machine":IdWithQuality::from("charger"),"fuel":{"kind":"item","item":IdWithQuality::from("cell")}});
     let draft = json!({"type":"fluid-heat"});
     let here =
-        |mechanic: &Value| json!({"type":"local","location":Location::Space,"mechanic":mechanic});
+        |mechanic: &Value| json!({"type":"local","location":Location::space(),"mechanic":mechanic});
     let input = json!([{
         "id":1,"context_id":"demo","settings":{"all_accessible":true},
         "scopes":[{"factory":{"id":2,"mechanics":[{"id":7,"mechanic":cycle},{"id":8,"mechanic":draft},
@@ -255,7 +255,7 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() 
         assert!(unfinished.expansion.flows.is_none() && unfinished.expansion.error.is_none());
         assert!(request(0, 8).await.is_err());
         let expected_location =
-            matches!(scope, AnalysisScope::Universe(_)).then_some(Location::Space);
+            matches!(scope, AnalysisScope::Universe(_)).then_some(Location::space());
         assert_eq!(
             trace.expansion.flows,
             Some(vec![(

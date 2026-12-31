@@ -4,9 +4,11 @@
 
 mod routes;
 use crate::{document::OrbitalTransportCosts, solve::rockets};
-use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location, Transport};
+use metatorio_core::{Location, Transport};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 pub(crate) use routes::CargoRoutes;
+#[cfg(feature = "highs")]
+pub(crate) use routes::{LinkId, Parcel};
 
 #[derive(Clone, Copy)]
 pub(crate) struct CargoItem {
@@ -73,38 +75,55 @@ impl CargoItem {
         Ok(cost)
     }
 
-    pub fn column(
+    pub fn column<'a>(
         self,
         route: Transport,
-        planet: &Location,
-        item: &IdWithQuality,
+        link: metatorio_core::OrbitalLink<&'a Location>,
+        name: &str,
         quality_multiplier: f64,
         costs: &OrbitalTransportCosts,
-    ) -> Result<(impl Iterator<Item = (LocatedDualVar, f64)>, f64), String> {
-        // A detached shipment or the whole site pool has already passed cargo_site.
-        debug_assert!(matches!(planet, Location::Planet(name) if !name.is_empty()));
-        let (from, to, capacity, cost) = match route {
+    ) -> Result<Shipment<'a>, String> {
+        debug_assert!(link.check().is_ok());
+        let (from, to) = link.endpoints(route);
+        let (lift, cost) = match route {
             Transport::RocketExport => {
                 if !self.weight.is_finite() || self.weight <= 0.0 {
-                    return Err(format!("火箭发运物品 {} 的重量必须大于 0", item.id));
+                    return Err(format!("火箭发运物品 {name} 的重量必须大于 0"));
                 }
-                // The model charges each gram once. The preview always
-                // shows the gross physical debit on the public resource.
-                let port = self.debit.port();
-                (
-                    planet.clone(),
-                    Location::Space,
-                    Some((LocatedDualVar::new(planet.clone(), port), -self.weight)),
-                    self.export_cost(costs),
-                )
+                (Some((self.debit, -self.weight)), self.export_cost(costs))
             }
-            Transport::OrbitalDrop => {
-                let cost = self.drop_cost(&item.id, quality_multiplier, costs)?;
-                (Location::Space, planet.clone(), None, cost)
-            }
+            Transport::OrbitalDrop => (None, self.drop_cost(name, quality_multiplier, costs)?),
         };
-        let input = (LocatedDualVar::new(from, DualVar::item(item.clone())), -1.0);
-        let output = (LocatedDualVar::new(to, DualVar::item(item.clone())), 1.0);
-        Ok((std::iter::once(input).chain(capacity).chain([output]), cost))
+        Ok(Shipment {
+            from,
+            to,
+            lift,
+            cost,
+        })
+    }
+}
+
+/// Keep the two material terms separate until each has its site. The
+/// terminal charge, if any, belongs to the origin. Pricing reads the same
+/// ordered terms without building owned material or location keys.
+pub(crate) struct Shipment<'a> {
+    from: &'a Location,
+    to: &'a Location,
+    lift: Option<(rockets::Debit, f64)>,
+    pub cost: f64,
+}
+
+impl<'a> Shipment<'a> {
+    pub fn terms<K>(
+        &self,
+        mut item: impl FnMut(&'a Location) -> K,
+        lift: impl FnOnce(&'a Location, rockets::Debit) -> K,
+    ) -> impl Iterator<Item = (K, f64)> {
+        std::iter::once((item(self.from), -1.0))
+            .chain(
+                self.lift
+                    .map(|(grade, amount)| (lift(self.from, grade), amount)),
+            )
+            .chain([(item(self.to), 1.0)])
     }
 }

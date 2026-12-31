@@ -154,7 +154,7 @@ fn pages_keep_local_emissions_budget_values_and_activity_costs() {
             let row = p
                 .recipes
                 .iter()
-                .find(|r| r.location != Some(Location::Space))
+                .find(|r| r.location != Some(Location::space()))
                 .unwrap();
             close(row.cost, 2.5); // area + 0.5*(2 ore + 1 gear)
             close(row.reduced_cost.unwrap(), 3.5); // 2.5 + 6 + 1 + 2 - 8
@@ -180,7 +180,7 @@ fn pages_keep_local_emissions_budget_values_and_activity_costs() {
                 let other = p
                     .recipes
                     .iter()
-                    .find(|r| r.location == Some(Location::Space))
+                    .find(|r| r.location == Some(Location::space()))
                     .unwrap();
                 assert_eq!(other.status, RecipeStatus::MissingPrice);
                 assert!(

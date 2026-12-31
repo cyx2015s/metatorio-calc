@@ -38,7 +38,7 @@ fn price(flow: impl Into<metatorio_runtime::analysis::Resource>, penalty: f64) -
 }
 
 fn space(flow: DualVar) -> LocatedDualVar {
-    LocatedDualVar::new(Location::Space, flow)
+    LocatedDualVar::new(Location::space(), flow)
 }
 
 const FACTORY: analysis::AnalysisScope = analysis::AnalysisScope::Factory(F);
@@ -158,7 +158,7 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
     let rows = after.scope(P, UNIVERSE).unwrap();
     assert_eq!(
         rows.external_input(0),
-        (Some(&Location::Space), &DualVar::heat_supply(), 2.)
+        (Some(&Location::space()), &DualVar::heat_supply(), 2.)
     );
     assert_eq!(
         rows.external_input(1),
@@ -300,7 +300,7 @@ fn assert_merged_prices(source: AppDocument) {
                 .any(|m| m.message.contains(name) && m.message.contains("价格 3"))
         );
     }
-    for (scope, id, place) in [(FACTORY, 5, None), (UNIVERSE, 15, Some(Location::Space))] {
+    for (scope, id, place) in [(FACTORY, 5, None), (UNIVERSE, 15, Some(Location::space()))] {
         let rows = r.state().read_scope(P, scope).unwrap();
         assert_eq!(rows.external_input_count(), 1);
         assert_eq!(rows.external_input_id(0), Some(ExternalInputId(id)));
@@ -423,7 +423,7 @@ fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
         assert_eq!(result.revision, 0);
     }
     let check = |state: &RuntimeState, heat| {
-        for ((scope, place), id) in [(FACTORY, None), (UNIVERSE, Some(Location::Space))]
+        for ((scope, place), id) in [(FACTORY, None), (UNIVERSE, Some(Location::space()))]
             .into_iter()
             .zip(repaired)
         {

@@ -147,7 +147,7 @@ fn changing_place_and_replacing_a_disabled_local_keep_the_same_entity() {
     let before = state.read_snapshot();
     let row = before.scope(PROJECT, target).unwrap();
     let e = row.row_entity(0).unwrap();
-    let location = Location::Planet("nauvis".into());
+    let location = Location::planet("nauvis");
     let move_to = universe(ScopeAction::SetMechanicLocation {
         mechanic: ROW,
         location: location.clone(),
@@ -158,7 +158,7 @@ fn changing_place_and_replacing_a_disabled_local_keep_the_same_entity() {
         state.read_scope(PROJECT, target).unwrap().row(0).location,
         Some(&location)
     );
-    assert_eq!(row.row(0).location, Some(&Location::Space));
+    assert_eq!(row.row(0).location, Some(&Location::space()));
     assert!(std::ptr::eq(
         before.world().get::<Enabled>(e).unwrap(),
         state.world().get::<Enabled>(e).unwrap()
@@ -198,7 +198,7 @@ fn changing_place_and_replacing_a_disabled_local_keep_the_same_entity() {
     state.undo().unwrap();
     assert_eq!(
         state.read_scope(PROJECT, target).unwrap().row(0).location,
-        Some(&Location::Space)
+        Some(&Location::space())
     );
     assert_eq!(state.world().get::<Caption>(e), Some(&Caption("orbit")));
 }
@@ -282,7 +282,7 @@ fn creation_publishes_only_the_final_roles_in_one_guarded_step() {
         let mut runtime = Runtime::new();
         runtime.replace_workspace(session()).unwrap();
         let submit = |field| {
-            let location = matches!(scope, AnalysisScope::Universe(_)).then_some(Location::Space);
+            let location = matches!(scope, AnalysisScope::Universe(_)).then_some(Location::space());
             AppMessage::edit(
                 PROJECT,
                 scope,
@@ -412,7 +412,7 @@ fn offline_shipments_preserve_direction_without_acquiring_local_roles() {
     use metatorio_runtime::state::read::ReadContent;
     let mut state = session();
     let scope = AnalysisScope::Universe(UNIVERSE);
-    let planet = Location::Planet("coast".into());
+    let planet = Location::planet("coast");
     let item = IdWithQuality::new("cargo", "rare");
     for direction in [Transport::RocketExport, Transport::OrbitalDrop] {
         let select = |item| MechanicAction::Select(SelectionEdit::Item(item));
@@ -421,7 +421,7 @@ fn offline_shipments_preserve_direction_without_acquiring_local_roles() {
         let add = |row: NewMechanic| AppMessage::edit(PROJECT, scope, row.at(Some(planet.clone())));
         let before = state.checkpoint();
         for bad in [
-            AppMessage::edit(PROJECT, scope, shipment.clone().at(Some(Location::Space))),
+            AppMessage::edit(PROJECT, scope, shipment.clone().at(Some(Location::space()))),
             AppMessage::edit(
                 PROJECT,
                 scope,
@@ -462,7 +462,7 @@ fn offline_shipments_preserve_direction_without_acquiring_local_roles() {
         let inserted = state.checkpoint();
         for bad in [
             move_to(Location::planet("")),
-            move_to(Location::Space),
+            move_to(Location::space()),
             change(IdWithQuality::new("", "rare")),
             change(IdWithQuality::new("cargo", "")),
         ] {
@@ -483,10 +483,10 @@ fn offline_shipments_preserve_direction_without_acquiring_local_roles() {
             assert_eq!(row.location, Some(&planet));
             assert!(row.local().is_none());
             let cargo = match row.content {
-                ReadContent::Cargo(metatorio_core::Transport::RocketExport, cargo) if export => {
+                ReadContent::Cargo(metatorio_core::Transport::RocketExport, cargo, _) if export => {
                     cargo
                 }
-                ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, cargo) if !export => {
+                ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, cargo, _) if !export => {
                     cargo
                 }
                 _ => panic!("direction changed"),
@@ -500,7 +500,7 @@ fn offline_shipments_preserve_direction_without_acquiring_local_roles() {
 fn offline_item_drafts_can_still_select_and_clear_the_same_role_as_cargo() {
     let mut state = session();
     for scope in BOTH {
-        let site = matches!(scope, AnalysisScope::Universe(_)).then_some(Location::Space);
+        let site = matches!(scope, AnalysisScope::Universe(_)).then_some(Location::space());
         let draft = NewMechanic::new(MechanicKind::ItemFuel).at(site);
         let id = state
             .dispatch(AppMessage::edit(PROJECT, scope, draft))
@@ -727,7 +727,7 @@ fn changing_between_cargo_and_local_reseeds_only_owned_columns() {
     assert_eq!(cargo.row_entity(0), Some(entity));
     assert_ne!(cargo.mechanic_version(ROW), at.mechanic_version(ROW));
     assert!(
-        matches!(cargo.row(0).content, ReadContent::Cargo(Transport::OrbitalDrop, item) if *item == payload)
+        matches!(cargo.row(0).content, ReadContent::Cargo(Transport::OrbitalDrop, item,_) if *item == payload)
     );
     assert_eq!(cargo.row(0).location, Some(&location));
     assert!(!cargo.row(0).enabled);

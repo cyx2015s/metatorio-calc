@@ -243,7 +243,7 @@ fn independent_devices_share_only_the_selected_local_contract() {
         }
         rt.dispatch(quote(
             DualVar::resource(permit()),
-            Some(Location::Space),
+            Some(Location::space()),
             0.,
         ))
         .unwrap();

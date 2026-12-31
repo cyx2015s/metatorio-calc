@@ -108,7 +108,7 @@ fn quotes_and_candidate_prices_see_the_replacement_only_at_the_blocked_site() {
             };
             assert_eq!(machines(home), ["line"]);
             if scope == U.into() {
-                assert_eq!(machines(Some(Location::Space)), ["compact"]);
+                assert_eq!(machines(Some(Location::space())), ["compact"]);
             }
             assert_eq!(result.cost, if candidates { 6. } else { 108. });
         }

@@ -190,7 +190,7 @@ impl MechanicPicker {
     ) -> Result<Option<MechanicOptions>, RuntimeError> {
         match content {
             ReadContent::Local(row) => self.options(store, row),
-            ReadContent::Cargo(_, _) => match self {
+            ReadContent::Cargo(..) => match self {
                 Self::Prototype(Role::Item) => Ok(None),
                 _ => Err(RuntimeError::InvalidOperation("运输机制没有此字段")),
             },

@@ -662,6 +662,7 @@ pub enum MechanicAction {
     Module(ModuleAction),
     SetNeighbours(Option<u8>),
     SetLaunch(metatorio_core::LaunchChoice),
+    SetPlatform(Location),
 }
 
 /// 整组替换必须明确给出两列及每座塔的所有字段。存档里的默认值仅适用于迁移，
@@ -942,7 +943,7 @@ mod tests {
             (
                 AnalysisScope::Universe(crate::UniverseId(2)),
                 Resource {
-                    location: Some(Location::Space),
+                    location: Some(Location::space()),
                     flow: DualVar::heat(),
                 },
             ),
@@ -961,7 +962,7 @@ mod tests {
             wrong.location = if wrong.location.is_some() {
                 None
             } else {
-                Some(Location::Space)
+                Some(Location::space())
             };
             assert!(crate::validate::offline(&edit(wrong)).is_err());
         }

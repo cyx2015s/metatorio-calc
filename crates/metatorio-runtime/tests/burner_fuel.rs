@@ -33,7 +33,7 @@ fn fixture(enabled: bool, complete: bool) -> Runtime {
         "recipe":{"id":recipe,"quality":"normal"},"fuel":item("iron-plate")});
     use metatorio_core::{DualVar, Location};
     let mut project = order::project_at(
-        Location::Space,
+        Location::space(),
         "game",
         [([6, 7].map(TargetId), DualVar::item("gear".into()), 1.)],
         [

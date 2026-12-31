@@ -72,8 +72,8 @@ fn assert_rows(state: &RuntimeState, expected: &ReadSnapshot) {
         assert_eq!(local(live), local(saved));
         if scope == UNIVERSE {
             let (
-                ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, a),
-                ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, b),
+                ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, a, _),
+                ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, b, _),
             ) = (live.row(1).content, saved.row(1).content)
             else {
                 panic!("expected an orbital drop")

@@ -5,10 +5,12 @@
 
 use crate::flow::FlowView;
 use crate::solve::rockets::freight_capacity;
-use crate::universe::cargo::CargoRoutes;
+use crate::universe::cargo::{CargoRoutes, LinkId, Parcel};
 use metatorio_core::DualVar;
 use metatorio_core::dual_var::role as port;
-use metatorio_core::{IdWithQuality, LocatedDualVar, Location, OrbitalCargoMechanic, Transport};
+#[cfg(test)]
+use metatorio_core::{IdWithQuality, LocatedDualVar, OrbitalLink};
+use metatorio_core::{Location, OrbitalCargoMechanic, Transport};
 use metatorio_solver::AIndexMap;
 
 /// Preserve master trigger order. Local and transport pricing borrow one
@@ -39,142 +41,156 @@ impl<'a, K: FlowView> Prices<'a, K> {
     pub fn take(&mut self, site: &Location) -> AIndexMap<DualVar, f64> {
         self.sites.remove(site).unwrap_or_default()
     }
-    fn value(&self, k: &LocatedDualVar) -> f64 {
-        self.sites
-            .get(&k.location)
-            .and_then(|prices| prices.get(&k.flow))
-            .copied()
-            .unwrap_or_default()
-    }
+}
+
+/// Nonzero quotes only. The ordinal identifies the trigger in the master
+/// without a second structural comparison of sites, names or grade data.
+#[derive(Default)]
+struct Rates {
+    material: AIndexMap<Parcel, (usize, f64)>,
+    lift: AIndexMap<Option<u64>, (usize, f64)>,
 }
 
 impl CargoRoutes {
-    pub fn can_offer(&self, route: Transport, planet: &Location, item: &IdWithQuality) -> bool {
-        self.planets.contains(planet)
-            && self.qualities.contains_key(&item.quality)
-            && self
-                .items
-                .get(&item.id)
-                .is_some_and(|&data| self.pending(route, planet, item, data))
-    }
-
     pub fn can_drop_item_name(&self, name: &str) -> bool {
         self.items.contains_key(name)
     }
-
     pub fn can_export_item_name(&self, name: &str) -> bool {
         self.items
             .get(name)
             .is_some_and(|item| item.eligible(Transport::RocketExport))
     }
 
-    pub(crate) fn freight_class(&self, item: &IdWithQuality) -> Option<f64> {
-        self.items.get(&item.id)?.debit.class()
+    pub fn freight_class(&self, item: Parcel) -> Option<f64> {
+        self.items[item.item].debit.class()
     }
 
-    /// A pending route can both propagate a feasibility price and disprove
-    /// a missing-direction hint. Keep the signed trigger rules together.
+    /// The feasibility oracle and Phase II visit precisely the incident
+    /// links. A negative capacity price also reaches missing material rows.
     pub(super) fn visit_direction(
         &self,
         trigger: &impl FlowView,
         supplies: bool,
-        mut offer: impl FnMut(&Location, &IdWithQuality, Transport) -> Result<(), String>,
+        mut offer: impl FnMut(LinkId, Parcel, Transport) -> Result<(), String>,
     ) -> Result<(), String> {
-        match (
-            trigger.location().expect("located trigger"),
-            trigger.flow().item_id(),
-        ) {
-            (Location::Space, Some(item)) => {
-                let route = if supplies {
-                    Transport::RocketExport
-                } else {
-                    Transport::OrbitalDrop
-                };
-                for planet in &self.planets {
-                    offer(planet, item, route)?;
+        let site = trigger.location().expect("located trigger");
+        if let Some(material) = trigger.flow().item_id() {
+            if let Some(item) = self.parcel(material) {
+                for lane in self.incident(site) {
+                    let direction = self.link(lane).direction(site, supplies);
+                    if self.pending(direction, lane, item) {
+                        offer(lane, item, direction)?;
+                    }
                 }
             }
-            (planet, Some(item)) if self.planets.contains(planet) => {
-                let route = if supplies {
-                    Transport::OrbitalDrop
-                } else {
-                    Transport::RocketExport
-                };
-                offer(planet, item, route)?;
+            return Ok(());
+        }
+        let class = freight_capacity(trigger.flow());
+        if supplies || (class.is_none() && !trigger.flow().is::<port::RocketWeightCapacity>()) {
+            return Ok(());
+        }
+        for lane in self.incident(site) {
+            if self.link(lane).ground != site {
+                continue;
             }
-            (planet, None) if !supplies => {
-                let class = freight_capacity(trigger.flow());
-                if (class.is_none() && !trigger.flow().is::<port::RocketWeightCapacity>())
-                    || !self.planets.contains(planet)
-                {
-                    return Ok(());
+            let mut consider = |item: Parcel| {
+                if self.pending(Transport::RocketExport, lane, item) {
+                    offer(lane, item, Transport::RocketExport)?;
                 }
-                // Each export debits either the public weight balance
-                // or a single freight class.
-                if let Some(useful) = &self.useful_exports {
-                    if let Some(items) = useful.get(planet) {
-                        for item in items {
-                            crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
-                            if class == self.freight_class(item) {
-                                offer(planet, item, Transport::RocketExport)?;
-                            }
+                Ok::<_, String>(())
+            };
+            if let Some(useful) = &self.useful_exports {
+                if let Some(items) = useful.get(&lane) {
+                    for &item in items {
+                        metatorio_tasks::check_cancelled()?;
+                        if class == self.freight_class(item) {
+                            consider(item)?;
                         }
                     }
-                    return Ok(());
                 }
-                for (name, data) in &self.items {
-                    crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
-                    if class != data.debit.class() {
-                        continue;
-                    }
-                    for quality in self.qualities.keys() {
-                        offer(
-                            planet,
-                            &IdWithQuality::new(name, quality),
-                            Transport::RocketExport,
-                        )?;
-                    }
+                continue;
+            }
+            for (item, data) in self.items.values().enumerate() {
+                metatorio_tasks::check_cancelled()?;
+                if data.debit.class() != class {
+                    continue;
+                }
+                for quality in 0..self.qualities.len() {
+                    consider(Parcel { item, quality })?;
                 }
             }
-            _ => {}
         }
         Ok(())
     }
 
-    /// No mutation until the caller has applied its batch limit.
     pub(super) fn price_candidates<K: FlowView>(
         &self,
         duals: &Prices<'_, K>,
         objective: super::limits::Objective,
     ) -> Result<Vec<(OrbitalCargoMechanic, f64)>, String> {
-        let quote = |trigger: Option<&K>,
-                     planet: &Location,
-                     item: &IdWithQuality,
+        if self.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut rates = AIndexMap::<&Location, Rates>::default();
+        for (n, (key, &price)) in duals.ordered.iter().enumerate() {
+            if price == 0. {
+                continue;
+            }
+            let site = key.location().expect("located master");
+            let flow = key.flow();
+            if let Some(item) = flow.item_id() {
+                if let Some(item) = self.parcel(item) {
+                    rates
+                        .entry(site)
+                        .or_default()
+                        .material
+                        .insert(item, (n, price));
+                }
+            } else {
+                let grade = freight_capacity(flow);
+                if grade.is_some() || flow.is::<port::RocketWeightCapacity>() {
+                    rates
+                        .entry(site)
+                        .or_default()
+                        .lift
+                        .insert(grade.map(f64::to_bits), (n, price));
+                }
+            }
+        }
+        // Only admitted shipments allocate a document item. Missing duals
+        // are exactly zero, including for a material absent at both ends.
+        let quote = |trigger: Option<usize>,
+                     lane: LinkId,
+                     item: Parcel,
                      route: Transport|
          -> Result<Option<f64>, String> {
-            let Some(&data) = self.items.get(&item.id) else {
-                return Ok(None);
-            };
-            let Some(&mult) = self.qualities.get(&item.quality) else {
-                return Ok(None);
-            };
-            if !self.pending(route, planet, item, data) {
-                return Ok(None);
-            }
-            let (terms, cost) = data.column(route, planet, item, mult, &self.costs)?;
-            let weighted = objective.factor * cost;
-            let mut scale = 1.0 + weighted.abs();
+            let (name, &data) = self.items.get_index(item.item).unwrap();
+            let shipment = data.column(
+                route,
+                self.link(lane),
+                name,
+                self.qualities[item.quality],
+                &self.costs,
+            )?;
+            let terms = shipment.terms(
+                |site| rates.get(site).and_then(|r| r.material.get(&item)),
+                |site, grade| {
+                    rates
+                        .get(site)
+                        .and_then(|r| r.lift.get(&grade.class().map(f64::to_bits)))
+                },
+            );
+            let weighted = objective.factor * shipment.cost;
+            let mut scale = 1. + weighted.abs();
             let mut reduced = metatorio_solver::CompensatedSum::default();
             reduced.add(weighted);
             let mut owner = trigger;
-            for (key, coefficient) in terms {
-                let value = duals.value(&key) * coefficient;
-                // Several terms can trigger the same route. Price it only
-                // from the first favorable term, in column order.
-                if value > 0.
-                    && let Some(expected) = owner.take()
-                    && (key.location() != expected.location() || key.flow() != expected.flow())
-                {
+            for (price, coefficient) in terms {
+                let Some(&(index, price)) = price else {
+                    continue;
+                };
+                let value = price * coefficient;
+                if value > 0. && owner.take().is_some_and(|k| k != index) {
                     return Ok(None);
                 }
                 reduced.add(-value);
@@ -184,7 +200,7 @@ impl CargoRoutes {
             if !scale.is_finite() || !rc.is_finite() {
                 return Err("运输检验数溢出".into());
             }
-            Ok(super::improves(rc, objective.direct(cost)).then_some(rc / scale))
+            Ok(super::improves(rc, objective.direct(shipment.cost)).then_some(rc / scale))
         };
         let mut winners = Vec::new();
         if objective.factor < 0.
@@ -192,19 +208,18 @@ impl CargoRoutes {
                 || self.costs.orbital_drop_per_stack > 0.
                 || self.costs.orbital_drop_spoil_penalty > 0.)
         {
-            // A cost floor can give a negative quote even when the item,
-            // both sites and the lift class all have zero price. Stream
-            // pending routes, stopping early only with actual improvements.
-            // Only admitted columns are removed; an empty result therefore
-            // certifies a complete scan, including the last rare quality.
-            for planet in &self.planets {
-                for name in self.items.keys() {
-                    crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
-                    for quality in self.qualities.keys() {
-                        let item = IdWithQuality::new(name, quality);
+            // A cost floor can make an untouched material attractive. Stream
+            // the actual links and remove columns only upon admission.
+            for lane in self.all_links() {
+                for item in 0..self.items.len() {
+                    metatorio_tasks::check_cancelled()?;
+                    for quality in 0..self.qualities.len() {
+                        let k = Parcel { item, quality };
                         for route in [Transport::OrbitalDrop, Transport::RocketExport] {
-                            if let Some(rc) = quote(None, planet, &item, route)? {
-                                winners.push((route.at(planet, item.clone()), rc));
+                            if self.pending(route, lane, k)
+                                && let Some(rc) = quote(None, lane, k, route)?
+                            {
+                                winners.push((self.manifest(lane, route, k), rc));
                                 if winners.len() >= super::MIN_ROUTE_BATCH {
                                     return Ok(winners);
                                 }
@@ -214,14 +229,14 @@ impl CargoRoutes {
                 }
             }
         } else {
-            for (trigger, &pi) in duals.ordered {
-                crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
-                if pi == 0.0 {
+            for (n, (trigger, &pi)) in duals.ordered.iter().enumerate() {
+                metatorio_tasks::check_cancelled()?;
+                if pi == 0. {
                     continue;
                 }
-                self.visit_direction(trigger, pi > 0., |planet, item, route| {
-                    if let Some(rc) = quote(Some(trigger), planet, item, route)? {
-                        winners.push((route.at(planet, item.clone()), rc));
+                self.visit_direction(trigger, pi > 0., |lane, item, route| {
+                    if let Some(rc) = quote(Some(n), lane, item, route)? {
+                        winners.push((self.manifest(lane, route, item), rc));
                     }
                     Ok(())
                 })?;
@@ -249,7 +264,13 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
     let planets = [Location::planet("a"), Location::planet("b")];
     let qualities = ["normal".to_owned(), "rare".to_owned()];
     let lifts = crate::solve::rockets::Lifts::compile(&store, &crate::UniverseFrame::default());
-    let mut pool = CargoRoutes::new(&store, planets.to_vec(), &qualities, costs, &lifts);
+    let mut pool = CargoRoutes::new(
+        &store,
+        planets.iter().cloned().map(OrbitalLink::shared).collect(),
+        &qualities,
+        costs,
+        &lifts,
+    );
     let mut columns = Vec::new();
     for location in &planets {
         for quality in &qualities {
@@ -266,7 +287,7 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
 
     let sample = || DualVar::item(IdWithQuality::new("sample", "normal"));
     let rows = [
-        LocatedDualVar::new(Location::Space, sample()),
+        LocatedDualVar::new(Location::space(), sample()),
         LocatedDualVar::new(planets[0].clone(), sample()),
         LocatedDualVar::new(planets[1].clone(), sample()),
         LocatedDualVar::new(planets[0].clone(), DualVar::rocket_weight()),
@@ -292,7 +313,7 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
     let site = Location::planet("test");
     let mut pool = CargoRoutes::new(
         &store,
-        vec![site.clone()],
+        vec![OrbitalLink::shared(site.clone())],
         &["normal".into(), "rare".into()],
         crate::document::OrbitalTransportCosts {
             rocket_export_per_kg: 1.,
@@ -363,7 +384,10 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
     let lifts = crate::solve::rockets::Lifts::compile(&store, &crate::UniverseFrame::default());
     let mut pool = CargoRoutes::new(
         &store,
-        vec![a.clone(), b.clone()],
+        vec![
+            OrbitalLink::shared(a.clone()),
+            OrbitalLink::shared(b.clone()),
+        ],
         &qualities,
         costs,
         &lifts,
@@ -384,7 +408,7 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
         ] {
             for quality in &qualities {
                 let item = IdWithQuality::new(name, quality);
-                assert_eq!(pool.freight_class(&item), class);
+                assert_eq!(pool.freight_class(pool.parcel(&item).unwrap()), class);
                 for route in [Transport::RocketExport, Transport::OrbitalDrop] {
                     let mechanic = route.at(planet, item.clone());
                     if mechanic == disabled {
@@ -428,7 +452,7 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
         LocatedDualVar::new(b, freight(2500.)),
         LocatedDualVar::new(a.clone(), DualVar::rocket_weight()),
         LocatedDualVar::new(a, DualVar::item(heavy.clone())),
-        LocatedDualVar::new(Location::Space, DualVar::item(heavy)),
+        LocatedDualVar::new(Location::space(), DualVar::item(heavy)),
     ];
     check_sparse_prices(&pool, &columns, &rows);
 }

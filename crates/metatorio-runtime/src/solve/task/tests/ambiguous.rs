@@ -9,7 +9,7 @@ use crate::{
 use metatorio_core::{DualVar, LocatedDualVar, Location};
 
 fn space(flow: DualVar) -> LocatedDualVar {
-    LocatedDualVar::new(Location::Space, flow)
+    LocatedDualVar::new(Location::space(), flow)
 }
 
 fn snapshots() -> (SolveSnapshot, UniverseSnapshot) {

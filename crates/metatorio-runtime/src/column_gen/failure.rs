@@ -179,10 +179,8 @@ impl Gaps<LocatedDualVar> {
             };
             if gaps.contains(key) {
                 routes
-                    .visit_direction(key, price > 0., |planet, item, route| {
-                        if routes.can_offer(route, planet, item) {
-                            gaps.swap_remove(key);
-                        }
+                    .visit_direction(key, price > 0., |_, _, _| {
+                        gaps.swap_remove(key);
                         Ok(())
                     })
                     .map_err(Failure::backend)?;

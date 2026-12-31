@@ -89,12 +89,11 @@ impl UniverseFrame {
         let mut environment = UniverseEnvironment::default();
         if preserve {
             environment.retained.clone_from(&self.environment.retained);
-            for row in &self.mechanics {
-                let loc = row.mechanic.location();
-                if !environment.retained.contains(loc) {
-                    environment.retained.insert(loc.clone());
-                }
-            }
+            environment.retained.extend(
+                self.mechanics
+                    .iter()
+                    .flat_map(|row| row.mechanic.sites().cloned()),
+            );
         }
         Self {
             id: self.id,

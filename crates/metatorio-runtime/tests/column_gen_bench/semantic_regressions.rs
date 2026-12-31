@@ -824,7 +824,7 @@ fn cargo_only_seed_without_local_machines() {
         LocatedDualVar::new(Location::planet("nauvis"), item("normal")),
         1.,
         false,
-        Some((LocatedDualVar::new(Location::Space, item("normal")), 3.)),
+        Some((LocatedDualVar::new(Location::space(), item("normal")), 3.)),
         4.,
     );
 }
@@ -834,7 +834,7 @@ fn signed_space_targets_can_force_a_drop_into_surplus() {
     for expression in [false, true] {
         check_transport(
             true,
-            LocatedDualVar::new(Location::Space, item("normal")),
+            LocatedDualVar::new(Location::space(), item("normal")),
             -1.,
             expression,
             None,

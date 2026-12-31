@@ -32,7 +32,7 @@ pub fn project(
             id: space,
             enabled: true,
             mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                location: Location::Space,
+                location: Location::space(),
                 mechanic: activity,
             }),
         });

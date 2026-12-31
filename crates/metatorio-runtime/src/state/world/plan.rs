@@ -52,9 +52,14 @@ impl<'a> ReadRow<'a> {
                 }
                 crate::validate::proposed_components(store, self.id, row)
             }
-            ReadContent::Cargo(_, item) => {
-                crate::validate::cargo(Some(store), self.location.expect("cargo site"), item)
-            }
+            ReadContent::Cargo(_, item, platform) => crate::validate::cargo(
+                Some(store),
+                metatorio_core::OrbitalLink {
+                    ground: self.location.expect("cargo site"),
+                    platform,
+                },
+                item,
+            ),
         }
     }
 

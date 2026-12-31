@@ -266,7 +266,7 @@ fn snapshot_quality_uses_its_own_rows_and_only_shared_siblings() {
         U,
         ScopeAction::Target(TargetAction::SetFlow {
             target: TargetId(31),
-            resource: LocatedDualVar::new(Location::Space, rare.clone()).into(),
+            resource: LocatedDualVar::new(Location::space(), rare.clone()).into(),
         }),
     );
     let current = |r: &Runtime| r.universe_snapshot_inputs(P, U).unwrap();
@@ -366,7 +366,7 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
             panic!("expected one machine, got {}", selected.len());
         };
         let (site, content) = row.candidate().parts();
-        assert_eq!(site, Some(&Location::Space));
+        assert_eq!(site, Some(&Location::space()));
         &content.local().unwrap().recipe.unwrap().id
     }
 
@@ -438,7 +438,7 @@ fn universe_preview_reuses_only_the_matching_planets_solar_environment() {
         });
         let sites = [
             Location::planet("home"),
-            Location::Space,
+            Location::space(),
             Location::planet("dim"),
             Location::planet("home"),
         ];

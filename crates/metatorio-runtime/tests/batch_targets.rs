@@ -144,11 +144,11 @@ fn factory_and_universe_append_atomically_and_preserve_id_order() {
     let at = |location, flow| LocatedDualVar { location, flow };
     exercise(
         Scope::Universe(U),
-        at(Location::Space, item("normal")),
+        at(Location::space(), item("normal")),
         at(Location::planet("nauvis"), item("rare")),
         &[
             at(Location::planet("unknown"), item("normal")),
-            at(Location::Space, unknown),
+            at(Location::space(), unknown),
         ],
     );
 }

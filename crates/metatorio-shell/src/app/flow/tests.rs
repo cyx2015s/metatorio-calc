@@ -182,9 +182,14 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
             .await
             .is_err()
     );
-    let orbit = process_preview(&host, universe.clone(), key("cycle"), Some(Location::Space))
-        .await
-        .unwrap();
+    let orbit = process_preview(
+        &host,
+        universe.clone(),
+        key("cycle"),
+        Some(Location::space()),
+    )
+    .await
+    .unwrap();
     assert_eq!(orbit.site.surface.as_deref(), Some("space-platform"));
     assert_eq!(orbit.site.heating_watts, 0.);
     let cycle = process_preview(&host, universe, key("cycle"), warm)
@@ -378,7 +383,7 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
                 {"id":11,"enabled":false,"mechanic":valid}
             ]}},
             {"universe":{"id":3,"mechanics":[{"id":12,"enabled":true,
-                "mechanic":{"type":"local","location":Location::Space,"mechanic":stale}}]}}]
+                "mechanic":{"type":"local","location":Location::space(),"mechanic":stale}}]}}]
         }]))
         .unwrap(),
     ))

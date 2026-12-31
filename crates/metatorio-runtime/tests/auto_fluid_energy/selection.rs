@@ -135,7 +135,7 @@ fn stored_modules_outside_the_receiver_do_not_create_a_second_choice() {
                 offers
                     .recipes
                     .iter()
-                    .any(|q| q.location == Some(Location::Space) && q.machine.id == "plant")
+                    .any(|q| q.location == Some(Location::space()) && q.machine.id == "plant")
             );
         }
     }

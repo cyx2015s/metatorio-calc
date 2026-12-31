@@ -22,10 +22,10 @@ fn located(site: Location, flow: DualVar) -> LocatedDualVar {
 }
 
 fn runtime() -> Runtime {
-    let space = located(Location::Space, DualVar::electricity());
+    let space = located(Location::space(), DualVar::electricity());
     let planet = located(Location::planet("nauvis"), DualVar::electricity());
     let ore = located(
-        Location::Space,
+        Location::space(),
         DualVar::item(IdWithQuality::new("ore", "normal")),
     );
     let u = UniverseDocument {
@@ -139,7 +139,7 @@ fn dual_site_targets_bind_by_location_with_a_separate_expression() {
             as fn(&mut crate::UniverseFrame),
         |d| d.external_inputs.swap(0, 1),
         |d| d.targets.swap(0, 1),
-        |d| d.targets[1].flow.location = Location::Space,
+        |d| d.targets[1].flow.location = Location::space(),
         |d| d.strict_source = false,
         |d| d.strict_sink = false,
         |d| d.target_expressions[0].terms[0].coefficient = 0.,
@@ -197,7 +197,7 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
     let [space, planet, ore] = answer.report.boundary.as_slice() else {
         panic!("expected two site-specific orders and one expression port")
     };
-    assert_eq!(space.resource.location, Some(Location::Space));
+    assert_eq!(space.resource.location, Some(Location::space()));
     assert_eq!(space.direct_target, Some(3.));
     assert_eq!(planet.resource.location, Some(Location::planet("nauvis")));
     assert_eq!(planet.direct_target, Some(1.));
@@ -330,7 +330,7 @@ fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
     .unwrap();
     compare(&rt, &rt.solve(P, U).unwrap(), 67.);
     let mut draft = rt.universe_snapshot_inputs(P, U).unwrap();
-    let heat = located(Location::Space, DualVar::heat());
+    let heat = located(Location::space(), DualVar::heat());
     draft.trial().targets.push(LocatedTarget {
         id: TargetId(12),
         flow: heat.clone(),

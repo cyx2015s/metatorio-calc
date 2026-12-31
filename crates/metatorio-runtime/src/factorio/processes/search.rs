@@ -179,6 +179,7 @@ impl<'s> Term<'s> {
                 self.named(labels, kind, &v.id) || self.named(labels, "quality", &v.quality)
             };
             let hit = match field {
+                Edit::SetPlatform(platform) => self.text(&platform.to_string()),
                 Edit::Select(SelectionEdit::Process(key)) => {
                     let mode = modes.by_key(key);
                     if self.point(labels, key, mode) {

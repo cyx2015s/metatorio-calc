@@ -48,7 +48,7 @@ fn check_invalid(row: LocalActivity, field: &str) {
     let history = runtime.state().history_status();
     let local = |mechanic| {
         LocatedMechanic::Local(LocalLocatedMechanic {
-            location: Location::Space,
+            location: Location::space(),
             mechanic,
         })
     };

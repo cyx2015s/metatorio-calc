@@ -24,7 +24,7 @@ fn report() -> AnalysisReport {
         reception: None,
         id: MechanicId(id),
         column: PlanColumn::Local {
-            location: Some(Location::Space),
+            location: Some(Location::space()),
             activity: LocalActivity::solar(SolarMechanic {
                 solar_panel: IdWithQuality::new("solar-panel", quality),
                 ..Default::default()
@@ -46,7 +46,7 @@ fn report() -> AnalysisReport {
                 id: MechanicId(6),
                 amount: 100.,
                 column: PlanColumn::Local {
-                    location: Some(Location::Space),
+                    location: Some(Location::space()),
                     activity: LocalActivity::fluid_fuel(Default::default()),
                 },
             },
@@ -56,6 +56,7 @@ fn report() -> AnalysisReport {
                 id: MechanicId(7),
                 amount: 100.,
                 column: PlanColumn::Cargo(OrbitalCargoMechanic {
+                    platform: metatorio_core::Location::space(),
                     transport: metatorio_core::Transport::RocketExport,
                     location: Location::planet("nauvis"),
                     item: IdWithQuality::new("solar-panel", "rare"),
@@ -63,9 +64,9 @@ fn report() -> AnalysisReport {
             },
         ],
         supplies: vec![
-            site(1.5, "normal", Location::Space),
-            site(2., "normal", Location::Planet("orbit".into())),
-            site(100., "rare", Location::Space),
+            site(1.5, "normal", Location::space()),
+            site(2., "normal", Location::planet("orbit")),
+            site(100., "rare", Location::space()),
         ],
         limits: vec![],
         binding: vec![],
@@ -168,7 +169,7 @@ fn an_unweighted_table_refuses_to_change_the_meaning_of_a_rule() {
     other.terms[0].measure = Measure::NetInput(DualVar::electricity());
     assert!(SupplyBreakdown::from_definition(other).is_err());
     let mut located = rule;
-    located.terms[0].location = Some(Location::Space);
+    located.terms[0].location = Some(Location::space());
     assert!(SupplyBreakdown::from_definition(located).is_err());
 }
 

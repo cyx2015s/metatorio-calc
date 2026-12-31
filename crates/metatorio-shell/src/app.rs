@@ -1852,6 +1852,7 @@ pub(crate) fn catalog_index_from_store(
         PrototypeGroup::Recipe,
         PrototypeGroup::Technology,
         PrototypeGroup::Planet,
+        PrototypeGroup::SpaceLocation,
         PrototypeGroup::Surface,
     ] {
         let kind = group.key();

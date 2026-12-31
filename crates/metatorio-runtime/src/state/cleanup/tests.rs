@@ -29,6 +29,7 @@ fn state() -> RuntimeState {
             id,
             enabled: true,
             mechanic: LocatedMechanic::Cargo(OrbitalCargoMechanic {
+                platform: metatorio_core::Location::space(),
                 transport: metatorio_core::Transport::OrbitalDrop,
                 location: Location::planet("nauvis"),
                 item: "sample".into(),

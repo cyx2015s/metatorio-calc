@@ -36,7 +36,7 @@ fn project(
     supplies: impl IntoIterator<Item = ([ExternalInputId; 2], metatorio_core::DualVar, f64)>,
 ) -> ProjectDocument {
     let mut project = order::project_at(
-        metatorio_core::Location::Space,
+        metatorio_core::Location::space(),
         "game",
         [(
             [6, 7].map(TargetId),

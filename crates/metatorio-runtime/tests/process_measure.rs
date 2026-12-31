@@ -107,7 +107,7 @@ fn fixture(pairs: &[(&str, &str)], budgets: Vec<Budget>, buy_x: bool) -> Runtime
             }
             // The same pair in space must not set the weight on Nauvis.
             metric.terms.push(LinearTerm {
-                location: Some(Location::Space),
+                location: Some(Location::space()),
                 measure: metric.terms[0].measure.clone(),
                 factor: 19.,
             });

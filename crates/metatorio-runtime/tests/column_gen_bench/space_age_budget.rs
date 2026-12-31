@@ -28,7 +28,7 @@ fn fulgora(flow: DualVar) -> LocatedDualVar {
     at(Location::planet("fulgora"), flow)
 }
 fn orbit() -> LocatedDualVar {
-    at(Location::Space, item(PACK))
+    at(Location::space(), item(PACK))
 }
 fn nauvis() -> LocatedDualVar {
     at(Location::planet("nauvis"), item(PACK))
@@ -180,12 +180,12 @@ fn verify(rt: &Runtime, result: &SolveResult, n_caps: usize) -> f64 {
                 assert!(modules.beacons.is_empty());
                 (0, plants, 16.)
             }
-            ReadContent::Cargo(metatorio_core::Transport::RocketExport, item) => {
+            ReadContent::Cargo(metatorio_core::Transport::RocketExport, item, _) => {
                 assert_eq!(used.location, Some(Location::planet("fulgora")));
                 assert_eq!(item, &id(PACK));
                 (1, export, 1.)
             }
-            ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item) => {
+            ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item, _) => {
                 assert_eq!(used.location, Some(Location::planet("nauvis")));
                 assert_eq!(item, &id(PACK));
                 (2, dropped, 1.)

@@ -192,7 +192,7 @@ fn an_active_reverse_route_cannot_steal_a_disabled_delivery_or_its_notes() {
         assert!(rows.row(i).enabled);
         assert_eq!(rows.row(i).location, Some(&planet));
         assert!(matches!(rows.row(i).content,
-            ReadContent::Cargo(Transport::OrbitalDrop, item) if item == &ore));
+            ReadContent::Cargo(Transport::OrbitalDrop, item,_) if item == &ore));
         assert_eq!(
             view.row_annotation::<Destination>(delivery)
                 .unwrap()
@@ -233,7 +233,7 @@ fn an_active_reverse_route_cannot_steal_a_disabled_delivery_or_its_notes() {
 fn a_fresh_plan_snapshot_cannot_insert_a_delivery_to_space() {
     let mut runtime = freight();
     let before = runtime.state().read_snapshot();
-    let delivery = Transport::OrbitalDrop.at(&Location::Space, IdWithQuality::new("ore", "rare"));
+    let delivery = Transport::OrbitalDrop.at(&Location::space(), IdWithQuality::new("ore", "rare"));
     assert!(
         runtime
             .dispatch(add_drop(delivery.location.clone(), delivery.item.clone()))

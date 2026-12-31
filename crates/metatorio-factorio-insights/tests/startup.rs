@@ -135,7 +135,7 @@ fn freight_can_start_with_purchased_lift_or_a_larger_physical_rocket() {
         let universe = rt.universe_snapshot_inputs(P, U).unwrap();
         let result = universe.solve().unwrap();
         let point = universe.delivery(&result).unwrap();
-        let landed = LocatedDualVar::new(Location::Space, item(cargo));
+        let landed = LocatedDualVar::new(Location::space(), item(cargo));
         assert_eq!(point.settlement.get(&landed).unwrap().solved, Some(1.));
         let report = startup::inspect(&point.activities, &point.settlement);
         assert_eq!((report.active, report.blocked), (active, 0), "{cargo}");

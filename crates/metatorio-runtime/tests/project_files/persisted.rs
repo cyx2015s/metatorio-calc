@@ -143,7 +143,7 @@ fn invalid_values_do_not_replace_a_file_or_install_part_of_an_import() {
             }
             13 => {
                 u.budgets[0].metric = Indicator::Supply(Resource {
-                    location: Some(Location::Space),
+                    location: Some(Location::space()),
                     flow: DualVar::private::<()>(2),
                 });
             }
@@ -171,7 +171,7 @@ fn private_balance_rows_cannot_enter_through_offline_supply_budgets() {
         (AnalysisScope::Factory(FactoryId(2)), None),
         (
             AnalysisScope::Universe(UniverseId(3)),
-            Some(Location::Space),
+            Some(Location::space()),
         ),
     ] {
         let edit = BudgetEdit {
@@ -246,7 +246,10 @@ fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
     let mut rt = Runtime::from_document(saved.clone()).unwrap();
     let before = rt.state().read_snapshot();
     for (target, metric) in [
-        (local, quote(Some(Location::Space), DualVar::electricity())),
+        (
+            local,
+            quote(Some(Location::space()), DualVar::electricity()),
+        ),
         (orbital, quote(None, DualVar::electricity())),
         (
             orbital,

@@ -138,7 +138,7 @@ fn installed_choice_creates_a_complete_first_row_in_both_scopes_and_round_trips(
     let (mut rt, scopes) = empty();
     for (scope, location) in scopes
         .into_iter()
-        .zip([None, Some(Location::Planet("vulcanus".into()))])
+        .zip([None, Some(Location::planet("vulcanus"))])
     {
         let rows = |rt: &Runtime| {
             rt.state()
@@ -205,7 +205,7 @@ fn first_selection_is_one_guarded_insert_and_one_history_step() {
         (Scope::new(P, FactoryId(2)), None),
         (
             Scope::new(P, UniverseId(2)),
-            Some(Location::Planet("nauvis".into())),
+            Some(Location::planet("nauvis")),
         ),
     ] {
         let mut rt = press();
@@ -356,17 +356,17 @@ fn equal_scope_ids_do_not_leak_drafts_and_orbital_routes_require_a_planet() {
         assert_insert(
             &f,
             universe,
-            Some(Location::Planet("vulcanus".into())),
+            Some(Location::planet("vulcanus")),
             ActivityKind::Cargo(transport),
             SelectionEdit::Item(IdWithQuality::new("payload", "rare")),
         );
         let id = create(&mut f, &mut rt);
         let row = rt.state().read_scope(P, universe.target).unwrap().row(0);
         assert_eq!(row.id, id);
-        assert_eq!(row.location, Some(&Location::Planet("vulcanus".into())));
+        assert_eq!(row.location, Some(&Location::planet("vulcanus")));
         let item = match (direction, row.content) {
-            ("火箭发运", ReadContent::Cargo(metatorio_core::Transport::RocketExport, item))
-            | ("轨道投送", ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item)) => {
+            ("火箭发运", ReadContent::Cargo(metatorio_core::Transport::RocketExport, item, _))
+            | ("轨道投送", ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item, _)) => {
                 item
             }
             _ => panic!("wrong cargo direction"),
@@ -384,7 +384,7 @@ fn equal_scope_ids_do_not_leak_drafts_and_orbital_routes_require_a_planet() {
     f.click("panel");
     create(&mut f, &mut rt);
     let row = rt.state().read_scope(P, universe.target).unwrap().row(0);
-    assert_eq!(row.location, Some(&Location::Space));
+    assert_eq!(row.location, Some(&Location::space()));
     assert_eq!(row.local().unwrap().kind, MechanicKind::Solar);
     assert_eq!(
         row.local().unwrap().machine,
@@ -411,7 +411,7 @@ fn planetary_replacements_keep_the_row_not_its_configuration_in_both_directions(
     .unwrap();
     let other = rt
         .dispatch(edit(
-            NewMechanic::new(MechanicKind::Solar).at(Some(Location::Space)),
+            NewMechanic::new(MechanicKind::Solar).at(Some(Location::space())),
         ))
         .unwrap()
         .created
@@ -442,9 +442,9 @@ fn planetary_replacements_keep_the_row_not_its_configuration_in_both_directions(
         let row = rows.row(0);
         assert_eq!(row.id, M);
         assert!(!row.enabled);
-        assert_eq!(row.location, Some(&Location::Planet("nauvis".into())));
+        assert_eq!(row.location, Some(&Location::planet("nauvis")));
         assert!(
-            matches!(row.content, ReadContent::Cargo(Transport::RocketExport, item) if item == &cargo)
+            matches!(row.content, ReadContent::Cargo(Transport::RocketExport, item,_) if item == &cargo)
         );
         let ordinary = rt
             .state()
@@ -471,7 +471,7 @@ fn planetary_replacements_keep_the_row_not_its_configuration_in_both_directions(
     let row = rt.state().read_scope(P, scope.target).unwrap().row(0);
     assert_eq!(row.id, M);
     assert!(!row.enabled);
-    assert_eq!(row.location, Some(&Location::Planet("nauvis".into())));
+    assert_eq!(row.location, Some(&Location::planet("nauvis")));
     let local = row.local().unwrap();
     assert_eq!(local.resource.map(String::as_str), Some("petroleum"));
     assert_eq!(local.machine, Some(&IdWithQuality::from("pump")));

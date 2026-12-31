@@ -62,9 +62,9 @@ fn document(row: Value) -> AppDocument {
         "planning":{"preserve_existing_mechanics":true},
         "factories":[{"id":F,"targets":[{"id":6,"flow":target,"amount":1}],
             "mechanics":[{"id":ROW,"enabled":true,"mechanic":row}]}],
-        "universes":[{"id":U,"targets":[{"id":7,"flow":{"location":Location::Space,"flow":target},"amount":1}],
+        "universes":[{"id":U,"targets":[{"id":7,"flow":{"location":Location::space(),"flow":target},"amount":1}],
             "mechanics":[{"id":LOCAL,"enabled":true,"mechanic":{
-                "type":"local","location":Location::Space,"mechanic":row}}]}]
+                "type":"local","location":Location::space(),"mechanic":row}}]}]
     }]})).unwrap()
 }
 
@@ -343,7 +343,8 @@ fn hard_caps_in_old_documents_do_not_become_free_on_other_machines() {
         };
         let mut doc = document(recipe("assemble", "upgraded"));
         doc.projects[0].factories_mut().next().unwrap().budgets = vec![cap(None)];
-        doc.projects[0].universes_mut().next().unwrap().budgets = vec![cap(Some(Location::Space))];
+        doc.projects[0].universes_mut().next().unwrap().budgets =
+            vec![cap(Some(Location::space()))];
         let mut rt = load(rules, doc);
         reject(rt.solve(P, F), key);
         reject(rt.solve(P, U), key);
@@ -364,7 +365,7 @@ fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
     }]))
     .unwrap();
     project.universes_mut().next().unwrap().external_inputs = serde_json::from_value(json!([{
-        "id":11,"flow":{"location":Location::Space,"flow":flow},"penalty":0
+        "id":11,"flow":{"location":Location::space(),"flow":flow},"penalty":0
     }]))
     .unwrap();
     let mut rt = load(reserved(), doc.clone());

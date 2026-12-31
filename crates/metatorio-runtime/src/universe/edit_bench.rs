@@ -71,7 +71,7 @@ fn planned(store: &PrototypeStore) -> AppDocument {
         Location::planet("fulgora"),
         Location::planet("gleba"),
         Location::planet("aquilo"),
-        Location::Space,
+        Location::space(),
     ];
     let mut rt = mount(store, seed("quantum-processor", &sites));
     let plan = rt.auto_plan(P, U).unwrap();

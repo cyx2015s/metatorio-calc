@@ -34,7 +34,7 @@ pub(crate) fn planning_notices<'a>(
             {
                 continue;
             }
-            crate::universe::environment_for(here)
+            here.environment()
         } else if let Some(f) = factory {
             (
                 f.environment.planet.as_deref(),

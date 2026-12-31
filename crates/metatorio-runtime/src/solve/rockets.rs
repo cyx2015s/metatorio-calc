@@ -195,11 +195,7 @@ pub(super) fn lower<K: Key>(
             // explicitly permitted imports are its only backing.
             let assign = emit([(batch.clone(), 1.)].into_iter().collect());
             note(assign, FlowChannel::Shared, FlowChannel::Batch(size));
-            if weight
-                && port
-                    .location()
-                    .is_some_and(|l| matches!(l, metatorio_core::Location::Planet(_)))
-            {
+            if weight && port.location().is_some_and(|l| !l.is_space()) {
                 let load = port.at_site(freight(size));
                 // Every freight coordinate is exact. Summing them cancels
                 // downgrades, so total entry equals total eligible exports.

@@ -25,7 +25,7 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
                                {"id":4,"flow":home(DualVar::item(gear.clone())),"amount":0}],
                     "target_expressions":[{"id":5,"constant":1,"terms":[{
                         "id":6,"coefficient":-1,
-                        "flow":LocatedDualVar::new(Location::Space, DualVar::item(gear.clone()))
+                        "flow":LocatedDualVar::new(Location::space(), DualVar::item(gear.clone()))
                     }]}],
                     "external_inputs":[{"id":7,"flow":power,"penalty":1}]
                 }]
@@ -124,7 +124,7 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
                 assert!(mechanics.iter().any(|m| {
                     let row = rows.row(rows.index(m.mechanic).unwrap());
                     row.location == Some(&Location::planet(destination))
-                        && matches!(row.content, ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item) if item == &gear)
+                        && matches!(row.content, ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item,_) if item == &gear)
                         && (m.amount - 1.).abs() < 1e-9
                 }), "remote_source={remote_source}, price={price:?}, expected={expected}, plan={mechanics:?}");
                 let settled = rt.solve(p, u).unwrap();

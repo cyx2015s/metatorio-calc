@@ -306,9 +306,7 @@ fn make_universe_project(
             IdWithQuality::new("speed-module-3", quality_limit),
         ],
         enumerate_beacons: beacons,
-        preserve_existing_mechanics: false,
-        ignore_surface_conditions: false,
-        process_filters: Vec::new(),
+        ..Default::default()
     };
 
     // 宇宙工厂：行星天然矿藏与太空星块由隐式来源自动提供，这里只给各星球少量电网/外部基准
@@ -320,7 +318,7 @@ fn make_universe_project(
         Location::planet("fulgora"),
         Location::planet("gleba"),
         Location::planet("aquilo"),
-        Location::Space,
+        Location::space(),
     ] {
         external_inputs.push(metatorio_runtime::document::LocatedExternalInput {
             id: ExternalInputId(next_ext),

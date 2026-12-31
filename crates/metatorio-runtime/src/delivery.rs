@@ -106,7 +106,7 @@ impl UniverseSnapshot {
                     // Public grams, not the private LP grade used to match a lift.
                     let (ports, _) = crate::universe::transport_column(
                         &self.store,
-                        &cargo.location,
+                        cargo.link(),
                         cargo.transport,
                         &cargo.item,
                         costs,

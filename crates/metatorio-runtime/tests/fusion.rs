@@ -242,7 +242,7 @@ fn fusion_order(rt: &mut Runtime, project: ProjectId, scope: AnalysisScope) {
             .unwrap()
     };
     let at = |flow| Resource {
-        location: scope.requires_location().then_some(Location::Space),
+        location: scope.requires_location().then_some(Location::space()),
         flow,
     };
     edit(ScopeAction::SetStrictSink { strict: false });
@@ -310,7 +310,7 @@ fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
     );
     let frame = rt.state().read_snapshot();
     let row = frame.scope(p, AnalysisScope::Universe(u)).unwrap().row(0);
-    assert_eq!(row.location, Some(&Location::Space));
+    assert_eq!(row.location, Some(&Location::space()));
     let id = row.id;
     send(
         &mut rt,

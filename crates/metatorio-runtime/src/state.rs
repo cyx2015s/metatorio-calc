@@ -1823,7 +1823,7 @@ mod tests {
                 crate::UniverseId(2),
                 ScopeAction::SetMechanicLocation {
                     mechanic,
-                    location: Location::Space,
+                    location: Location::space(),
                 },
             ),
             edit(crate::ScopeAction::Mechanic {
@@ -2813,7 +2813,7 @@ mod tests {
                 universe,
                 ScopeAction::Target(TargetAction::add(
                     metatorio_core::LocatedDualVar {
-                        location: metatorio_core::Location::Planet("nauvis".to_string()),
+                        location: metatorio_core::Location::planet("nauvis".to_string()),
                         flow: DualVar::item(IdWithQuality::new("iron-plate", "normal")),
                     },
                     10.0,

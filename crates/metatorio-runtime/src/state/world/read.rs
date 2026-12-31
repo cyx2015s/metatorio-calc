@@ -151,8 +151,8 @@ pub struct ReadRow<'a> {
 #[derive(Clone, Copy, PartialEq)]
 pub enum ReadContent<'a> {
     Local(MechanicComponents<'a>),
-    /// The planet is the row's location. Direction and item are distinct components.
-    Cargo(Transport, &'a IdWithQuality),
+    /// The row's location is the ground endpoint. Borrow the direction, item and platform.
+    Cargo(Transport, &'a IdWithQuality, &'a Location),
 }
 
 impl<'a> ReadRow<'a> {
@@ -167,7 +167,7 @@ impl<'a> ReadContent<'a> {
     pub fn local(self) -> Option<MechanicComponents<'a>> {
         match self {
             Self::Local(components) => Some(components),
-            Self::Cargo(_, _) => None,
+            Self::Cargo(..) => None,
         }
     }
 }
@@ -255,12 +255,15 @@ impl<'a> ReadScope<'a> {
 pub(super) fn content_reader<'a>(world: &'a World) -> impl Fn(Entity) -> ReadContent<'a> + 'a {
     let local = mechanism::reader(world);
     let transport = world.reader::<Transport>();
+    let platform = world.reader::<mechanism::CargoPlatform>();
     let item = world.reader::<mechanism::Item>();
     move |entity| match transport(entity) {
         None => ReadContent::Local(local(entity).expect("installed production roles")),
-        Some(&direction) => {
-            ReadContent::Cargo(direction, item(entity).expect("cargo item").value())
-        }
+        Some(&direction) => ReadContent::Cargo(
+            direction,
+            item(entity).expect("cargo item").value(),
+            &platform(entity).expect("cargo platform").0,
+        ),
     }
 }
 

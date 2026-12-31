@@ -735,6 +735,10 @@ pub struct PlanningPreferences {
     pub machine_preferences: Vec<IdWithQuality>,
     /// 仅限制自动生成的工作点。空列表允许所有已安装的来源。
     pub process_filters: Vec<ProcessFilter>,
+    /// 未设置时沿用原来的各星球与公共太空网络。空表禁止自动添加货运。
+    /// 显式连接只定义候选，已有行的物理端点不受规划偏好影响。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orbital_links: Option<Vec<metatorio_core::OrbitalLink>>,
     pub enumerate_modules: Vec<IdWithQuality>,
     pub enumerate_beacons: Vec<AutoBeaconPlan>,
 }
@@ -835,7 +839,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             u.external_inputs[0].flow,
-            LocatedDualVar::new(metatorio_core::Location::Space, DualVar::heat())
+            LocatedDualVar::new(metatorio_core::Location::space(), DualVar::heat())
         );
         assert!(
             serde_json::from_str::<UniverseDocument>(

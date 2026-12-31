@@ -705,7 +705,7 @@ fn only_a_platform_generates_edge_disposal_but_manual_previews_can_be_hypothetic
         }
     }
 
-    for location in [Location::Space, Location::planet("airless")] {
+    for location in [Location::space(), Location::planet("airless")] {
         let item = IdWithQuality::new("gear", "normal");
         use metatorio_runtime::state::read::{ReadContent, ReadRow};
         let device = LocalActivity::tile_dispose(TileDisposeMechanic {

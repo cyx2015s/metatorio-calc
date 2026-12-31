@@ -89,8 +89,7 @@ pub(super) fn candidate_limits(
                             add(Some(p.identity().name.as_str()), None);
                         }
                     }
-                    let (planet, surface) = crate::universe::environment_for(&Location::Space);
-                    add(planet, surface);
+                    add(None, Some(metatorio_core::planet::DEFAULT_PLATFORM));
                 }
             }
             if environments.iter().any(|e| e.site.allows(r)) {

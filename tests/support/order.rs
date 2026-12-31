@@ -105,7 +105,9 @@ pub fn add_local(
                 .settings
                 .planet
                 .as_ref()
-                .map_or(Location::Space, |planet| Location::planet(planet.as_str())),
+                .map_or(Location::space(), |planet| {
+                    Location::planet(planet.as_str())
+                }),
             mechanic,
         }),
     });

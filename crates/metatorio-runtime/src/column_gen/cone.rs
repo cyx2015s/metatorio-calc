@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 
 use metatorio_core::dual_var::role as port;
-use metatorio_core::{Context, DualVar, LocatedDualVar, Location};
+use metatorio_core::{Context, DualVar, LocatedDualVar};
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::BalanceModel;
 use metatorio_solver::{AIndexMap, AIndexSet, IndexKey};
@@ -64,45 +64,41 @@ pub(super) fn prune_universe_backward_cone(
     // discard the same batch weight at the source. This also relieves W.
     // Keep every possible export producing a useful orbital item or
     // consuming a planet target, even if its output has no use.
-    let mut exports = std::collections::HashMap::<_, AIndexSet<_>>::new();
+    let mut exports = AIndexMap::<_, AIndexSet<_>>::default();
     let (rows, mut keep) = prune(problem, supports, |row, target, push| {
         let Some(item) = row.flow.item_id() else {
-            // A transport column can also consume launch capacity.
             return row.flow.is::<port::RocketWeightCapacity>()
                 || crate::solve::rockets::freight_capacity(&row.flow).is_some();
         };
-        let mut capacity = |location: &Location, push: &mut dyn FnMut(LocatedDualVar)| {
-            exports
-                .entry(location.clone())
-                .or_default()
-                .insert(item.clone());
-            push(LocatedDualVar::new(
-                location.clone(),
-                DualVar::rocket_weight(),
-            ));
-            if let Some(class) = transport.freight_class(item) {
-                push(LocatedDualVar::new(
-                    location.clone(),
-                    crate::solve::rockets::freight(class),
-                ));
-            }
+        let Some(key) = transport.parcel(item) else {
+            return true;
         };
-        match &row.location {
-            Location::Planet(_) => {
-                if transport.can_offer(Transport::OrbitalDrop, &row.location, item) {
-                    push(LocatedDualVar::new(Location::Space, row.flow.clone()));
-                }
-                if target && transport.can_offer(Transport::RocketExport, &row.location, item) {
-                    capacity(&row.location, push);
-                }
+        for id in transport.incident(&row.location) {
+            let link = transport.link(id);
+            let incoming = link.direction(&row.location, true);
+            let supplier = transport.pending(incoming, id, key);
+            if supplier {
+                let (from, _) = link.endpoints(incoming);
+                push(LocatedDualVar::new(from.clone(), row.flow.clone()));
             }
-            Location::Space => {
-                for planet in &transport.planets {
-                    if !transport.can_offer(Transport::RocketExport, planet, item) {
-                        continue;
-                    }
-                    push(LocatedDualVar::new(planet.clone(), row.flow.clone()));
-                    capacity(planet, push);
+            // Retain the actual export if its destination is useful, or
+            // it can consume a targeted material at its origin.
+            let uses_export = if incoming == Transport::RocketExport {
+                supplier
+            } else {
+                target && transport.pending(Transport::RocketExport, id, key)
+            };
+            if uses_export {
+                exports.entry(id).or_default().insert(key);
+                push(LocatedDualVar::new(
+                    link.ground.clone(),
+                    DualVar::rocket_weight(),
+                ));
+                if let Some(class) = transport.freight_class(key) {
+                    push(LocatedDualVar::new(
+                        link.ground.clone(),
+                        crate::solve::rockets::freight(class),
+                    ));
                 }
             }
         }

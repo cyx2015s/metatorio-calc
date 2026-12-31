@@ -2822,7 +2822,7 @@ mod tests {
         let (inputs, outputs) = split_mechanic_flow(vec![
             (None, iron.clone(), -2.0),
             (None, gear.clone(), 1.0),
-            (Some(metatorio_core::Location::Space), water.clone(), -0.5),
+            (Some(metatorio_core::Location::space()), water.clone(), -0.5),
         ]);
         assert_eq!(inputs.len(), 2);
         assert_eq!(outputs.len(), 1);
@@ -2830,7 +2830,7 @@ mod tests {
         assert_eq!(inputs[0], (None, iron, 2.0));
         assert_eq!(
             inputs[1],
-            (Some(metatorio_core::Location::Space), water, 0.5)
+            (Some(metatorio_core::Location::space()), water, 0.5)
         );
         assert_eq!(outputs[0], (None, gear, 1.0));
 

@@ -311,7 +311,7 @@ fn located_terms_are_validated_and_used_in_universe_planning() {
     };
     constrained_prices(&report, base, here);
     close(report.cost, price);
-    d.terms[2].location = Some(Location::Space);
+    d.terms[2].location = Some(Location::space());
     assert!(
         s.analyze(
             false,
@@ -389,7 +389,7 @@ fn unknown_fields_versions_and_conflicting_definitions_cannot_change_history() {
             2 => invalid.terms.push(invalid.terms[0].clone()),
             3 => invalid.terms[0].factor = f64::NAN,
             4 => invalid.terms[0].measure = Measure::Recipe(id("nonexistent")),
-            5 => invalid.terms[0].location = Some(Location::Space),
+            5 => invalid.terms[0].location = Some(Location::space()),
             6 => invalid.terms[0].measure = Measure::NetInput(DualVar::default()),
             7 => invalid.terms.clear(),
             _ => invalid.terms[0].factor = 0.,
@@ -612,7 +612,7 @@ fn duplicate_rows(enabled: bool, maximum: f64) -> Runtime {
         let LocatedMechanic::Local(draft) = &mut u.mechanics[1].mechanic else {
             unreachable!()
         };
-        draft.location = Location::Space;
+        draft.location = Location::space();
     }
     let mut limit = definition();
     limit.terms.truncate(1); // 2 * cheap, with gear demand 1/s

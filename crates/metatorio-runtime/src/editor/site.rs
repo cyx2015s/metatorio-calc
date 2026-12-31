@@ -27,7 +27,7 @@ impl ReadScope<'_> {
     ) -> Result<ProcessSite, String> {
         let (planet, surface) = match (self.factory_environment(), location) {
             (Some(at), None) => (at.planet.as_deref(), at.surface.as_deref()),
-            (None, Some(location)) => crate::universe::environment_for(location),
+            (None, Some(location)) => location.environment(),
             (Some(_), Some(_)) => return Err("普通工厂的工作地点由工厂设置决定".into()),
             (None, None) => return Err("请指定宇宙工厂的工作地点".into()),
         };

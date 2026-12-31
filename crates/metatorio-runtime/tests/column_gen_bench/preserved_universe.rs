@@ -17,6 +17,7 @@ fn cargo_catalog() -> serde_json::Value {
 
 fn route(from: &str, to: &str) -> [LocatedMechanic; 2] {
     let cargo = |transport, planet| OrbitalCargoMechanic {
+        platform: metatorio_core::Location::space(),
         transport,
         location: Location::planet(planet),
         item: IdWithQuality::new("ore", "rare"),
@@ -165,7 +166,7 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                             e.enabled
                                 && match (e.content, leg) {
                                     (
-                                        ReadContent::Cargo(direction, actual),
+                                        ReadContent::Cargo(direction, actual, _),
                                         LocatedMechanic::Cargo(expected),
                                     ) => {
                                         direction == expected.transport
@@ -298,6 +299,7 @@ fn delayed_transport_cannot_conceal_invalid_unpriced_routes() {
                                 id,
                                 enabled: false,
                                 mechanic: LocatedMechanic::Cargo(OrbitalCargoMechanic {
+                                    platform: metatorio_core::Location::space(),
                                     transport: metatorio_core::Transport::OrbitalDrop,
                                     location: Location::planet(planet),
                                     item: IdWithQuality::new("broken", quality),

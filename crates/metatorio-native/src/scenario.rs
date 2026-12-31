@@ -52,6 +52,7 @@ pub fn demo() -> AppDocument {
     let origin = Location::planet("nauvis");
     let destination = Location::planet("fulgora");
     let cargo = |transport, location: Location| OrbitalCargoMechanic {
+        platform: metatorio_core::Location::space(),
         transport,
         location,
         item: item("iron-plate"),

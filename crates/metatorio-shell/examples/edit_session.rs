@@ -305,7 +305,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     && !matches!(
                         message,
                         AppMessage::Project {
-                            action: metatorio_runtime::ProjectAction::SetContext { .. },
+                            action: metatorio_runtime::ProjectAction::SetContext { .. }
+                                | metatorio_runtime::ProjectAction::ReorderScope { .. },
                             ..
                         } | AppMessage::Settings { .. }
                             | AppMessage::DisableIncompatible { .. }

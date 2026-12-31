@@ -108,6 +108,7 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
             })
         };
         let cargo = |transport, site: &str, item: &str| OrbitalCargoMechanic {
+            platform: metatorio_core::Location::space(),
             transport,
             location: Location::planet(site),
             item: id(item),
@@ -249,7 +250,7 @@ fn located_side(weight: f64, cap: Option<f64>, needs_ore: bool) -> (PrototypeSto
             .settings
             .orbital_transport_costs
             .item_flow_penalty_per_sec = 2.;
-        (Location::Space, DualVar::item(id("gear")), 0.)
+        (Location::space(), DualVar::item(id("gear")), 0.)
     };
     project.scopes.push(
         UniverseDocument {
@@ -419,7 +420,7 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
         u.strict_sink = true;
         u.budgets = vec![Budget {
             metric: Indicator::Supply(Resource {
-                location: Some(Location::Space),
+                location: Some(Location::space()),
                 flow: DualVar::item(id("gear")),
             }),
             min: Some(1.),
@@ -427,6 +428,7 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
             penalty: None,
         }];
         let drop = LocatedMechanic::Cargo(OrbitalCargoMechanic {
+            platform: metatorio_core::Location::space(),
             transport: metatorio_core::Transport::OrbitalDrop,
             location: home,
             item: id("gear"),

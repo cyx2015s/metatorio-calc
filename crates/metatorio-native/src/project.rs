@@ -251,7 +251,7 @@ impl<'a> RowText<'a> for Row<'a> {
             return true;
         }
         match self.content {
-            Content::Cargo(_, c) => contains(&c.quality),
+            Content::Cargo(_, c, _) => contains(&c.quality),
             Content::Local(m) => {
                 [m.tile, m.resource, m.fluid]
                     .into_iter()

@@ -18,6 +18,11 @@ pub(super) use edit::apply;
 
 pub use metatorio_core::Transport;
 
+/// Other end of an orbital transfer. A row's own Location is its ground
+/// endpoint; changing an item or direction does not redraw the connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CargoPlatform(pub metatorio_core::Location);
+
 /// A template identifies which components to attach when inserting a
 /// local activity or transport. Committed rows are read from the World.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -61,7 +66,9 @@ impl ActivityKind {
         static ITEM: LazyLock<IdWithQuality> = LazyLock::new(IdWithQuality::default);
         Some(match self {
             Self::Local(kind) => ReadContent::Local(kind.defaults()?),
-            Self::Cargo(transport) => ReadContent::Cargo(transport, &ITEM),
+            Self::Cargo(transport) => {
+                ReadContent::Cargo(transport, &ITEM, metatorio_core::Location::shared_space())
+            }
         })
     }
 }
@@ -183,6 +190,7 @@ macro_rules! columns {
         pub(super) fn same_columns(a: &World, b: &World) -> bool {
             a.same_components::<MechanicKind>(b)
                 && a.same_components::<Transport>(b)
+                && a.same_components::<CargoPlatform>(b)
                 $(&& a.same_components::<$column>(b))+
         }
 

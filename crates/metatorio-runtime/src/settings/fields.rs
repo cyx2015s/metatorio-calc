@@ -220,6 +220,23 @@ impl SettingField for MachinePreferences {
     .validate(|list| unique(list.iter()));
 }
 
+pub struct OrbitalLinks;
+impl SettingField for OrbitalLinks {
+    type Value = Option<Vec<metatorio_core::OrbitalLink>>;
+    const DEFINITION: Definition<Self::Value> = Definition::<Self::Value>::builtin(
+        "orbital_links",
+        "自动货运连接",
+        SettingImpact::Planning,
+        |_, p| &p.orbital_links,
+        |_, p| &mut p.orbital_links,
+    )
+    .validate(|v| {
+        v.as_ref().is_none_or(|links| {
+            unique(links.iter()) && links.iter().all(|link| link.view().check().is_ok())
+        })
+    });
+}
+
 pub struct ProcessFilters;
 impl SettingField for ProcessFilters {
     type Value = Vec<document::ProcessFilter>;
@@ -442,6 +459,7 @@ pub const CATALOG: &[Field] = &[
     })).compact("候选机器数量"),
     field::<MachinePreferences>(PLANNING),
     direct::<ProcessFilters>(PLANNING),
+    direct::<OrbitalLinks>(PLANNING),
     field::<EnumerateModules>(PLANNING),
     field::<EnumerateBeacons>(PLANNING),
     direct::<ReactorNeighbours>(ESTIMATES),

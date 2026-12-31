@@ -381,7 +381,7 @@ fn located_resource_prices_and_caps_do_not_leak_across_locations() {
     assert!(
         s.analyze(
             false,
-            &frontier(supply(Some(Location::Space)), vec![]),
+            &frontier(supply(Some(Location::space())), vec![]),
             |_, _| {}
         )
         .is_err()
@@ -486,7 +486,7 @@ fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
             },
         ],
         vec![Budget {
-            metric: supply(Some(Location::Space)),
+            metric: supply(Some(Location::space())),
             ..cap(4.)
         }],
         vec![Budget {
@@ -615,7 +615,7 @@ fn quotes_never_borrow_a_price_from_another_location() {
     let space = q
         .recipes
         .iter()
-        .find(|r| r.recipe.id == "cheap" && r.location == Some(Location::Space))
+        .find(|r| r.recipe.id == "cheap" && r.location == Some(Location::space()))
         .unwrap();
     assert_eq!(space.status, RecipeStatus::MissingPrice);
     assert!(space.reduced_cost.is_none());
@@ -679,7 +679,7 @@ fn indexed_quotes_match_full_column_valuation_and_reject_replaced_inputs() {
         let sites = match scope {
             AnalysisScope::Factory(_) => vec![None],
             AnalysisScope::Universe(_) => {
-                vec![Some(Location::planet("nauvis")), Some(Location::Space)]
+                vec![Some(Location::planet("nauvis")), Some(Location::space())]
             }
         };
         for (filter, n) in [("che", sites.len()), ("absent", 0)] {

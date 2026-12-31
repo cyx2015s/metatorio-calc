@@ -584,8 +584,8 @@ fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
     exercise(FactoryId(2).into(), ore.clone(), DualVar::electricity());
     exercise(
         UniverseId(3).into(),
-        LocatedDualVar::new(Location::Planet("nauvis".into()), ore),
-        LocatedDualVar::new(Location::Space, DualVar::electricity()),
+        LocatedDualVar::new(Location::planet("nauvis"), ore),
+        LocatedDualVar::new(Location::space(), DualVar::electricity()),
     );
 }
 
@@ -667,7 +667,7 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
         ProjectId(1),
         UniverseId(3),
         ScopeAction::Target(TargetAction::add(
-            LocatedDualVar::new(Location::Space, DualVar::heat()),
+            LocatedDualVar::new(Location::space(), DualVar::heat()),
             2.0,
         )),
     ))

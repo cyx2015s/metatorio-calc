@@ -81,7 +81,7 @@ fn setup(
             .dispatch(AppMessage::edit(
                 p,
                 u,
-                ScopeAction::ExternalInput(ExternalInputAction::add(plate(Location::Space), 0.)),
+                ScopeAction::ExternalInput(ExternalInputAction::add(plate(Location::space()), 0.)),
             ))
             .unwrap();
     }
@@ -137,7 +137,7 @@ fn unlock_effect_and_all_accessible_allow_the_planet() {
             .unwrap();
         assert!(universe.rows().any(|row| match row.content {
             ReadContent::Local(_) if local => row.location == Some(&Location::planet("fulgora")),
-            ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, _) => !local,
+            ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, _, _) => !local,
             _ => false,
         }));
     }
@@ -145,7 +145,7 @@ fn unlock_effect_and_all_accessible_allow_the_planet() {
 
 #[test]
 fn starting_planet_and_space_still_enumerate_without_other_planet_unlocks() {
-    for location in [Location::planet("nauvis"), Location::Space] {
+    for location in [Location::planet("nauvis"), Location::space()] {
         let (mut runtime, p, u) = setup(false, false, true, false, location);
         assert!(matches!(
             runtime.auto_plan(p, u).unwrap().status,

@@ -58,7 +58,7 @@ impl<'a> Candidate<'a> {
             }
             Self::Cargo(row) => (
                 Some(&row.location),
-                ReadContent::Cargo(row.transport, &row.item),
+                ReadContent::Cargo(row.transport, &row.item, &row.platform),
             ),
         }
     }

@@ -39,13 +39,6 @@ use crate::solve::{
     SolveResult, SolveStatus, apply_environment_to_game_state, conversion::Origins,
 };
 
-pub(crate) fn environment_for(location: &Location) -> (Option<&str>, Option<&str>) {
-    match location {
-        Location::Planet(name) => (Some(name.as_str()), None),
-        Location::Space => (None, Some(metatorio_core::planet::DEFAULT_PLATFORM)),
-    }
-}
-
 pub(crate) fn locate_flow(location: &Location, flow: Flow) -> SolverFlow<LocatedDualVar> {
     flow.into_iter()
         .map(|(flow, amount)| (LocatedDualVar::new(location.clone(), flow), amount))
@@ -82,7 +75,7 @@ pub fn expand_located_mechanic_with_costs(
         }
         LocatedMechanic::Cargo(cargo) => Some(transport_column(
             store,
-            &cargo.location,
+            cargo.link(),
             cargo.transport,
             &cargo.item,
             costs,
@@ -101,7 +94,7 @@ pub(crate) fn expand_model_cargo(
 ) -> Result<LocatedColumn, String> {
     transport_column(
         store,
-        &cargo.location,
+        cargo.link(),
         cargo.transport,
         &cargo.item,
         costs,
@@ -126,21 +119,26 @@ fn local_column(
 // Costs are validated once per batch, outside the pricing loop.
 pub(crate) fn transport_column(
     store: &PrototypeStore,
-    location: &Location,
+    link: metatorio_core::OrbitalLink<&Location>,
     transport: Transport,
     item: &IdWithQuality,
     costs: &crate::document::OrbitalTransportCosts,
     lifts: Option<&crate::solve::rockets::Lifts>,
 ) -> Result<LocatedColumn, String> {
-    crate::validate::physical_cargo(Some(store), location, item).map_err(|e| e.to_string())?;
-    let (coefficients, cost) = cargo::CargoItem::with_lifts(store, &item.id, lifts).column(
+    crate::validate::physical_cargo(Some(store), link, item).map_err(|e| e.to_string())?;
+    let shipment = cargo::CargoItem::with_lifts(store, &item.id, lifts).column(
         transport,
-        location,
-        item,
+        link,
+        &item.id,
         cargo::spoil_multiplier(store, &item.quality),
         costs,
     )?;
-    Ok((coefficients.collect(), cost))
+    let product = DualVar::item(item.clone());
+    let coefficients = shipment.terms(
+        |loc| LocatedDualVar::new(loc.clone(), product.clone()),
+        |loc, debit| LocatedDualVar::new(loc.clone(), debit.port()),
+    );
+    Ok((coefficients.collect(), shipment.cost))
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -218,7 +216,7 @@ pub(crate) fn visit_universe_columns(
 /// A restricted master can omit fuel allocation only at sites where the
 /// accepted cost and side rows do not observe combustion emissions.
 pub(crate) struct RestrictedSites<'a> {
-    pub planets: &'a [Location],
+    pub connections: &'a [Location],
     pub price_emissions: &'a dyn Fn(&Location) -> bool,
 }
 
@@ -259,7 +257,7 @@ pub(crate) fn build_universe_problem<'a>(
         store,
         accessibility,
         metrics,
-        restricted.as_ref().map_or(&[], |s| s.planets),
+        restricted.as_ref().map_or(&[], |s| s.connections),
     )?;
     let mut problem =
         universe.balances(project.settings.solver, universe.direct_targets(), sources)?;
@@ -299,7 +297,8 @@ pub(crate) fn build_universe_problem<'a>(
     let freight = restricted
         .filter(|_| matches!(inputs.lifts(), crate::solve::rockets::Lifts::Graded(_)))
         .into_iter()
-        .flat_map(|sites| sites.planets.iter())
+        .flat_map(|sites| sites.connections.iter())
+        .filter(|site| !site.is_space())
         .map(|site| LocatedDualVar::new(site.clone(), DualVar::rocket_weight()));
     let routing = crate::solve::routing::with_conversions(
         store,
@@ -496,11 +495,12 @@ pub(crate) mod tests {
             id: UniverseId(3),
             name: "test".into(),
             mechanics: vec![
-                mechanic(Location::Space),
+                mechanic(Location::space()),
                 UniverseMechanicEntry {
                     id: MechanicId(5),
                     enabled: true,
                     mechanic: LocatedMechanic::Cargo(metatorio_core::OrbitalCargoMechanic {
+                        platform: metatorio_core::Location::space(),
                         transport: metatorio_core::Transport::OrbitalDrop,
                         location: Location::planet("nauvis"),
                         item: item("iron-ore"),
@@ -530,7 +530,10 @@ pub(crate) mod tests {
                     },
                     crate::document::LocatedTargetTerm {
                         id: crate::id::TargetTermId(8),
-                        flow: LocatedDualVar::new(Location::Space, DualVar::item(item("iron-ore"))),
+                        flow: LocatedDualVar::new(
+                            Location::space(),
+                            DualVar::item(item("iron-ore")),
+                        ),
                         coefficient: 1.0,
                     },
                 ],
@@ -657,6 +660,7 @@ pub(crate) mod tests {
                     id: MechanicId(4),
                     enabled: true,
                     mechanic: LocatedMechanic::Cargo(metatorio_core::OrbitalCargoMechanic {
+                        platform: metatorio_core::Location::space(),
                         transport: metatorio_core::Transport::RocketExport,
                         location: Location::planet("nauvis"),
                         item: item("iron-ore"),
@@ -666,7 +670,7 @@ pub(crate) mod tests {
             .into(),
             targets: vec![LocatedTarget {
                 id: crate::id::TargetId(5),
-                flow: LocatedDualVar::new(Location::Space, DualVar::item(item("iron-ore"))),
+                flow: LocatedDualVar::new(Location::space(), DualVar::item(item("iron-ore"))),
                 amount: 1.0,
             }],
             target_expressions: Vec::new(),
@@ -689,7 +693,7 @@ pub(crate) mod tests {
         };
         assert!(cost >= 0.0);
         assert!(flows.iter().any(|flow| {
-            flow.resource.location == Some(Location::Space)
+            flow.resource.location == Some(Location::space())
                 && flow.resource.flow == DualVar::item(item("iron-ore"))
                 && flow.amount > 0.9
         }));
@@ -755,6 +759,7 @@ pub(crate) mod tests {
             id: MechanicId(6),
             enabled: true,
             mechanic: LocatedMechanic::Cargo(metatorio_core::OrbitalCargoMechanic {
+                platform: metatorio_core::Location::space(),
                 transport: metatorio_core::Transport::OrbitalDrop,
                 location: Location::planet("nauvis"),
                 item: item("iron-chunk"),

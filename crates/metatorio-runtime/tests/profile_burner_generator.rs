@@ -22,8 +22,8 @@ fn document(factory_row: &serde_json::Value, universe_row: &serde_json::Value) -
         "id":P,"context_id":"force","settings":{"all_accessible":true},
         "factories":[{"id":F,"targets":[{"id":6,"flow":DualVar::electricity(),"amount":1}],
             "mechanics":[{"id":4,"enabled":true,"mechanic":factory_row}]}],
-        "universes":[{"id":U,"targets":[{"id":7,"flow":{"location":Location::Space,"flow":DualVar::electricity()},"amount":1}],
-            "mechanics":[{"id":5,"enabled":true,"mechanic":{"type":"local","location":Location::Space,"mechanic":universe_row}}]}]
+        "universes":[{"id":U,"targets":[{"id":7,"flow":{"location":Location::space(),"flow":DualVar::electricity()},"amount":1}],
+            "mechanics":[{"id":5,"enabled":true,"mechanic":{"type":"local","location":Location::space(),"mechanic":universe_row}}]}]
     }]})).unwrap()
 }
 

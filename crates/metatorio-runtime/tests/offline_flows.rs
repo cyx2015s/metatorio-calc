@@ -22,7 +22,7 @@ fn universe(action: ScopeAction) -> AppMessage {
     AppMessage::edit(P, U, action)
 }
 fn space(flow: DualVar) -> LocatedDualVar {
-    LocatedDualVar::new(Location::Space, flow)
+    LocatedDualVar::new(Location::space(), flow)
 }
 fn game() -> PrototypeStore {
     PrototypeStore::load(&json!({

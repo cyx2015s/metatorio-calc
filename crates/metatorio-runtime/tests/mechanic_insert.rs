@@ -146,7 +146,7 @@ fn inserts_a_configured_row_in_one_publication_and_one_history_step() {
 fn initial_machine_preserves_effective_preference_quality_on_a_blank_row() {
     // The default is first@normal. A local preference selects fast@rare
     // on this owner only. The newly allocated row has no user-held quality.
-    for (owner, location) in [(F, None), (U, Some(Location::Space))] {
+    for (owner, location) in [(F, None), (U, Some(Location::space()))] {
         let mut rt = runtime();
         for action in [
             PlanningAction::RemoveMachinePreference {
@@ -179,7 +179,7 @@ fn initial_machine_preserves_effective_preference_quality_on_a_blank_row() {
 
 #[test]
 fn a_blank_slot_uses_the_installed_quality_chain_even_with_a_stale_preference() {
-    for (target, location) in [(F, None), (U, Some(Location::Space))] {
+    for (target, location) in [(F, None), (U, Some(Location::space()))] {
         let mut rt = runtime();
         // Retain the ID from the project preference, but neither its old
         // grade nor the blank row's placeholder exists in this catalog.
@@ -248,8 +248,8 @@ fn a_blank_slot_uses_the_installed_quality_chain_even_with_a_stale_preference() 
 #[test]
 fn failed_selection_neither_publishes_a_blank_nor_consumes_its_key() {
     for (scope, location, bad) in [
-        (F, None, Some(Location::Space)),
-        (U, Some(Location::Space), None),
+        (F, None, Some(Location::space())),
+        (U, Some(Location::space()), None),
     ] {
         let mut rt = runtime();
         let guard = rt.edit_guard(P).unwrap();
@@ -300,7 +300,7 @@ fn failed_selection_neither_publishes_a_blank_nor_consumes_its_key() {
 #[test]
 fn a_preset_is_atomic_and_explicit_devices_override_preferences_in_either_order() {
     use MechanicAction::*;
-    for (scope, site) in [(F, None), (U, Some(Location::Space))] {
+    for (scope, site) in [(F, None), (U, Some(Location::space()))] {
         let mut rt = runtime();
         let pinned = rt.state().checkpoint();
         let guard = rt.edit_guard(P).unwrap();
@@ -374,7 +374,7 @@ fn a_preset_is_atomic_and_explicit_devices_override_preferences_in_either_order(
 
 #[test]
 fn a_provider_choice_is_required_for_both_insert_and_in_place_replacement() {
-    for (scope, location) in [(F, None), (U, Some(Location::Space))] {
+    for (scope, location) in [(F, None), (U, Some(Location::space()))] {
         let mut rt = runtime();
         let recipe = rt
             .dispatch(create(scope, location.clone(), choose()))
@@ -512,7 +512,7 @@ fn trial_templates_match_the_world_including_inference_and_unbound_choices() {
             assert_eq!(payload.unwrap(), None)
         }
         assert!(
-            rows.template_options(store, Some(&Location::Space), cargo.clone(), item)
+            rows.template_options(store, Some(&Location::space()), cargo.clone(), item)
                 .is_err()
         );
         let bad = template

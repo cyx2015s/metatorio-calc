@@ -117,6 +117,8 @@ macro_rules! define_mechanics {
         pub struct ComponentValues<K> {
             #[serde(rename = "type")]
             pub kind: K,
+            #[serde(skip_serializing_if="Option::is_none")]
+            pub platform:Option<crate::Location>,
             $(
                 #[serde(skip_serializing_if = "Option::is_none")]
                 pub $slot: Option<$ty>,
@@ -132,13 +134,13 @@ macro_rules! define_mechanics {
             }
 
             pub fn empty(kind: K) -> Self {
-                Self { kind, $( $slot: None, )+ }
+                Self { kind,platform:None, $( $slot: None, )+ }
             }
         }
 
         impl MechanicComponents<'_> {
             pub fn values<K: From<MechanicKind>>(self) -> ComponentValues<K> {
-                ComponentValues { kind: self.kind.into(), $( $slot: self.$slot.cloned(), )+ }
+                ComponentValues { kind: self.kind.into(),platform:None, $( $slot: self.$slot.cloned(), )+ }
             }
         }
 

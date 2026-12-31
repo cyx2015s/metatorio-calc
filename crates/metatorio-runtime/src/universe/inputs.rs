@@ -92,6 +92,16 @@ impl<'a> UniverseInputs<'a> {
         measured: MeasuredGrades<'s>,
     ) -> Result<CandidateSites<'s>, crate::RuntimeError> {
         let providers = candidates::selected(self.snapshot)?;
+        if let Some(links) = &self.snapshot.selected.planning.orbital_links {
+            let store = &self.snapshot.store;
+            for link in links {
+                crate::validate::validate_location(Some(store), &link.ground)?;
+                crate::validate::validate_location(Some(store), &link.platform)?;
+                link.view()
+                    .check()
+                    .map_err(crate::RuntimeError::InvalidValue)?;
+            }
+        }
         Ok(CandidateSites {
             providers,
             inputs: self,
@@ -113,7 +123,7 @@ impl<'a> UniverseInputs<'a> {
 }
 
 pub(crate) fn game_at(store: &PrototypeStore, base: &GameState, location: &Location) -> GameState {
-    let (planet, surface) = environment_for(location);
+    let (planet, surface) = location.environment();
     let mut game = base.clone();
     apply_environment_to_game_state(store, &mut game, planet, surface);
     game
@@ -131,13 +141,33 @@ pub(crate) struct CandidateSites<'a> {
 
 impl CandidateSites<'_> {
     pub(crate) fn locations(&self) -> Vec<Location> {
-        let (store, _, _, access) = self.inputs.parts();
-        store
+        let (store, effective, scope, access) = self.inputs.parts();
+        let mut locations: metatorio_solver::AIndexSet<_> = store
             .group(PrototypeGroup::Planet)
             .filter(|record| access.is_accessible(&Accessible::planet(record.name.clone())))
             .map(|record| Location::planet(record.name.clone()))
-            .chain(std::iter::once(Location::Space))
-            .collect()
+            .chain(std::iter::once(Location::space()))
+            .collect();
+        // Explicit instances are not extra copies of every prototype. Only
+        // the sites actually named by this table or its network are visited.
+        let links = effective.planning.orbital_links.iter().flatten();
+        for site in scope
+            .mechanics
+            .iter()
+            .flat_map(|m| m.mechanic.sites())
+            .chain(&scope.environment.retained)
+            .chain(scope.balance_keys().map(|k| &k.location))
+            .chain(self.measured.locations())
+            .chain(links.flat_map(|l| [&l.ground, &l.platform]))
+        {
+            if site.is_specific()
+                && !locations.contains(site)
+                && sites::available(store, access, site)
+            {
+                locations.insert(site.clone());
+            }
+        }
+        locations.into_iter().collect()
     }
 
     pub(crate) fn at(
@@ -145,7 +175,7 @@ impl CandidateSites<'_> {
         location: &Location,
     ) -> (GameState, &EnumerateOptions, candidates::Source<'_>) {
         let (store, project, universe, _) = self.inputs.parts();
-        let (planet, surface) = environment_for(location);
+        let (planet, surface) = location.environment();
         self.options.planet = planet.map(str::to_owned);
         self.options.surface = surface.map(str::to_owned);
         let local = LocalInputs::universe(

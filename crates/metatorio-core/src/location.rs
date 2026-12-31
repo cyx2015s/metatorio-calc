@@ -1,56 +1,175 @@
-//! 宇宙工厂的空间坐标与机制包装。
-//!
-//! 普通工厂只有单一的隐式环境；宇宙工厂同时规划多个地点，
-//! 因此每条流和每个机制都必须显式携带所属位置。
-
+//! Portable placement and transport declarations. Runtime addresses resolve
+//! into sites, separate from the prototype of their physical environment.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, LazyLock};
 
 use crate::dual_var::DualVar;
 use crate::id::IdWithQuality;
 use crate::mechanic::LocalActivity;
 
-/// 物理规划位置。
-///
-/// `Planet(name)` 同时作为行星原型名与地表名（当前游戏数据不支持同星球多地表）；
-/// `Space` 表示轨道/太空平台环境。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(
-    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(tag = "kind", content = "name", rename_all = "kebab-case")]
-pub enum Location {
-    Planet(String),
-    Space,
+mod sites;
+pub use sites::{OrbitOf, Platform, SiteId, SurfaceOf};
+
+/// Portable identity within a table. A station name is local to its
+/// environment. A catalog body is neither an inventory nor a power grid.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct Location(Arc<address::Location>);
+
+// Keep tags and optional field spelling at the wire boundary. Declarations
+// are cheap to pass through detached commands, previews and saved frames.
+mod address {
+    use super::*;
+    #[cfg_attr(feature = "specta", derive(specta::Type))]
+    #[derive(
+        Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+    )]
+    #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+    pub(super) enum Location {
+        Planet {
+            name: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            site: Option<String>,
+        },
+        Space {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            orbit: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            site: Option<String>,
+        },
+    }
+}
+
+#[cfg(feature = "specta")]
+impl specta::Type for Location {
+    fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
+        address::Location::definition(types)
+    }
+}
+
+impl std::fmt::Debug for Location {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
 impl Location {
     pub fn planet(name: impl Into<String>) -> Self {
-        Self::Planet(name.into())
+        Self(Arc::new(address::Location::Planet {
+            name: name.into(),
+            site: None,
+        }))
     }
 
+    /// Historical shared platform pool. Do not substitute it for every
+    /// platform: platforms in different orbits have different resources.
     pub fn space() -> Self {
-        Self::Space
+        Self::shared_space().clone()
+    }
+    pub fn shared_space() -> &'static Self {
+        static SPACE: LazyLock<Location> = LazyLock::new(|| {
+            Location(Arc::new(address::Location::Space {
+                orbit: None,
+                site: None,
+            }))
+        });
+        &SPACE
     }
 
+    pub fn orbit(name: impl Into<String>) -> Self {
+        Self(Arc::new(address::Location::Space {
+            orbit: Some(name.into()),
+            site: None,
+        }))
+    }
+
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        let (address::Location::Planet { site, .. } | address::Location::Space { site, .. }) =
+            Arc::make_mut(&mut self.0);
+        *site = Some(name.into());
+        self
+    }
+
+    pub fn site(&self) -> Option<&str> {
+        let (address::Location::Planet { site, .. } | address::Location::Space { site, .. }) =
+            &*self.0;
+        site.as_deref()
+    }
     pub fn is_space(&self) -> bool {
-        matches!(self, Self::Space)
+        self.planet_name().is_none()
+    }
+    pub fn is_specific(&self) -> bool {
+        self.site().is_some() || self.orbit_name().is_some()
+    }
+    pub fn is_shared_space(&self) -> bool {
+        matches!(
+            &*self.0,
+            address::Location::Space {
+                orbit: None,
+                site: None
+            }
+        )
     }
 
+    /// Ground only. A platform anchored above a planet has its own surface.
     pub fn planet_name(&self) -> Option<&str> {
-        match self {
-            Self::Planet(name) => Some(name),
-            Self::Space => None,
+        if let address::Location::Planet { name, .. } = &*self.0 {
+            Some(name)
+        } else {
+            None
+        }
+    }
+    pub fn orbit_name(&self) -> Option<&str> {
+        if let address::Location::Space { orbit, .. } = &*self.0 {
+            orbit.as_deref()
+        } else {
+            None
+        }
+    }
+    pub fn environment(&self) -> (Option<&str>, Option<&'static str>) {
+        (
+            self.planet_name().or_else(|| self.orbit_name()),
+            self.is_space().then_some(crate::planet::DEFAULT_PLATFORM),
+        )
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        if self.site().is_some_and(|s| s.trim().is_empty()) {
+            return Err("站点名不能为空".into());
+        }
+        if self.environment().0.is_some_and(|s| s.trim().is_empty()) {
+            return Err("星球或轨道名称不能为空".into());
+        }
+        Ok(())
+    }
+
+    pub fn natural_sources(
+        &self,
+        store: &metatorio_data::store::PrototypeStore,
+    ) -> crate::planet::NaturalSources {
+        let (body, surface) = self.environment();
+        if let Some(body) = body {
+            crate::planet::implicit_source_flows(store, body, surface)
+        } else {
+            crate::planet::space_source_flows(store)
         }
     }
 }
 
 impl std::fmt::Display for Location {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Planet(name) => write!(f, "{name}"),
-            Self::Space => f.write_str("space"),
+        match &*self.0 {
+            address::Location::Planet { name, .. } => f.write_str(name)?,
+            address::Location::Space {
+                orbit: Some(body), ..
+            } => write!(f, "{body} (orbit)")?,
+            address::Location::Space { orbit: None, .. } => f.write_str("space")?,
         }
+        if let Some(instance) = self.site() {
+            write!(f, " / {instance}")?;
+        }
+        Ok(())
     }
 }
 
@@ -65,7 +184,7 @@ pub struct LocatedDualVar {
 impl Default for LocatedDualVar {
     fn default() -> Self {
         Self {
-            location: Location::Space,
+            location: Location::space(),
             flow: DualVar::default(),
         }
     }
@@ -88,7 +207,7 @@ pub struct LocalLocatedMechanic {
 impl Default for LocalLocatedMechanic {
     fn default() -> Self {
         Self {
-            location: Location::Space,
+            location: Location::space(),
             mechanic: LocalActivity::recipe(Default::default()),
         }
     }
@@ -103,13 +222,82 @@ pub enum Transport {
     OrbitalDrop,
 }
 
-impl Transport {
-    pub fn at(self, planet: &Location, item: IdWithQuality) -> OrbitalCargoMechanic {
+/// An undirected physical connection. The load or drop determines which
+/// inventory is debited. A platform in a specific orbit cannot receive a
+/// rocket directly from a different planet. Shared pools have no such anchor.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OrbitalLink<S = Location> {
+    pub ground: S,
+    pub platform: S,
+}
+
+impl OrbitalLink {
+    pub fn shared(ground: Location) -> Self {
+        Self {
+            ground,
+            platform: Location::space(),
+        }
+    }
+    pub fn view(&self) -> OrbitalLink<&Location> {
+        OrbitalLink {
+            ground: &self.ground,
+            platform: &self.platform,
+        }
+    }
+}
+impl<'a> OrbitalLink<&'a Location> {
+    pub fn check(self) -> Result<(), String> {
+        self.ground.check()?;
+        self.platform.check()?;
+        let name = self
+            .ground
+            .planet_name()
+            .ok_or("轨道货运的地点必须是星球")?;
+        if !self.platform.is_space() {
+            return Err("货运平台必须位于太空".into());
+        }
+        if let Some(host) = self.platform.orbit_name()
+            && name != host
+        {
+            return Err(format!("星球 {name} 与平台轨道 {host} 不匹配"));
+        }
+        Ok(())
+    }
+    /// On this connection there is one way to supply (or remove)
+    /// material at either endpoint.
+    pub fn direction(self, at: &Location, supply: bool) -> Transport {
+        debug_assert!(at == self.platform || at == self.ground);
+        if (at == self.platform) == supply {
+            Transport::RocketExport
+        } else {
+            Transport::OrbitalDrop
+        }
+    }
+
+    pub fn endpoints(self, transport: Transport) -> (&'a Location, &'a Location) {
+        match transport {
+            Transport::RocketExport => (self.ground, self.platform),
+            Transport::OrbitalDrop => (self.platform, self.ground),
+        }
+    }
+    pub fn ship(self, transport: Transport, item: IdWithQuality) -> OrbitalCargoMechanic {
         OrbitalCargoMechanic {
-            transport: self,
-            location: planet.clone(),
+            transport,
+            location: self.ground.clone(),
+            platform: self.platform.clone(),
             item,
         }
+    }
+}
+impl Transport {
+    pub fn at(self, planet: &Location, item: IdWithQuality) -> OrbitalCargoMechanic {
+        OrbitalLink {
+            ground: planet,
+            platform: Location::shared_space(),
+        }
+        .ship(self, item)
     }
 }
 
@@ -121,8 +309,22 @@ pub struct OrbitalCargoMechanic {
     pub transport: Transport,
     #[serde(default = "Location::space")]
     pub location: Location,
+    #[serde(
+        default = "Location::space",
+        skip_serializing_if = "Location::is_shared_space"
+    )]
+    pub platform: Location,
     #[serde(default)]
     pub item: IdWithQuality,
+}
+
+impl OrbitalCargoMechanic {
+    pub fn link(&self) -> OrbitalLink<&Location> {
+        OrbitalLink {
+            ground: &self.location,
+            platform: &self.platform,
+        }
+    }
 }
 
 /// Only local activities have a machine configuration. The final variant
@@ -154,6 +356,8 @@ impl<'de> Deserialize<'de> for LocatedMechanic {
                 location: Location,
                 #[serde(default, deserialize_with = "present")]
                 mechanic: Option<LocalActivity>,
+                #[serde(default, deserialize_with="present")]
+                platform: Option<Location>,
                 #[serde(default, deserialize_with = "present")]
                 item: Option<IdWithQuality>,
             }
@@ -162,9 +366,16 @@ impl<'de> Deserialize<'de> for LocatedMechanic {
             kind,
             location,
             mechanic,
+            platform,
             item,
         } = Row::deserialize(de)?;
         if kind == "local" {
+            if platform.is_some() {
+                return Err(D::Error::unknown_field(
+                    "platform",
+                    &["location", "mechanic"],
+                ));
+            }
             if item.is_some() {
                 return Err(D::Error::unknown_field("item", &["location", "mechanic"]));
             }
@@ -181,6 +392,7 @@ impl<'de> Deserialize<'de> for LocatedMechanic {
         Ok(Self::Cargo(OrbitalCargoMechanic {
             transport,
             location,
+            platform: platform.unwrap_or_else(Location::space),
             item: item.unwrap_or_default(),
         }))
     }
@@ -193,6 +405,13 @@ impl Default for LocatedMechanic {
 }
 
 impl LocatedMechanic {
+    pub fn sites(&self) -> impl Iterator<Item = &Location> {
+        let platform = match self {
+            Self::Local(_) => None,
+            Self::Cargo(cargo) => Some(&cargo.platform),
+        };
+        std::iter::once(self.location()).chain(platform)
+    }
     pub fn location(&self) -> &Location {
         match self {
             Self::Local(mechanic) => &mechanic.location,
@@ -212,7 +431,7 @@ mod tests {
             serde_json::json!({"kind": "planet", "name": "nauvis"})
         );
         assert_eq!(
-            serde_json::to_value(Location::Space).unwrap(),
+            serde_json::to_value(Location::space()).unwrap(),
             serde_json::json!({"kind": "space"})
         );
     }
@@ -236,7 +455,7 @@ mod tests {
             let draft = serde_json::json!({"type":tag});
             assert_eq!(
                 serde_json::from_value::<LocatedMechanic>(draft).unwrap(),
-                LocatedMechanic::Cargo(transport.at(&Location::Space, IdWithQuality::default()))
+                LocatedMechanic::Cargo(transport.at(&Location::space(), IdWithQuality::default()))
             );
         }
         let local = LocatedMechanic::default();

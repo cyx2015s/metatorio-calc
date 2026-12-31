@@ -82,10 +82,14 @@ impl<'a> ReadScope<'a> {
     pub fn universe_sites(self) -> Option<crate::universe::SourceSites> {
         self.key().universe()?;
         let place = self.w.reader::<Location>();
+        let platform = self.w.reader::<mechanism::CargoPlatform>();
         let locations = self
             .rows
             .iter()
-            .map(|&e| place(e).expect("committed location"))
+            .flat_map(|&e| {
+                std::iter::once(place(e).expect("committed location"))
+                    .chain(platform(e).map(|p| &p.0))
+            })
             .chain(
                 flows::balance_keys(self.w, self.id)
                     .map(|r| r.location.as_ref().expect("located resource")),

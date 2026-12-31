@@ -125,12 +125,20 @@ impl<'a> PreviewRows<'a> {
                         .collect();
                 }
             }
-            ReadContent::Cargo(direction, item) => {
+            ReadContent::Cargo(direction, item, platform) => {
                 let transport = || {
                     let location = row.location.ok_or("运送物品需要行星地点")?;
                     self.costs.validate()?;
                     let (flow, _) = universe::transport_column(
-                        self.store, location, direction, item, self.costs, None,
+                        self.store,
+                        metatorio_core::OrbitalLink {
+                            ground: location,
+                            platform,
+                        },
+                        direction,
+                        item,
+                        self.costs,
+                        None,
                     )?;
                     Ok::<_, String>(
                         flow.into_iter()

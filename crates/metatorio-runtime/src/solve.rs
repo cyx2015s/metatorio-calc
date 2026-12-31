@@ -955,7 +955,7 @@ pub(crate) fn enumerate_universe_rows(
     let (store, effective, universe_doc, accessibility) = inputs.parts();
     let recipes_only = enumeration.recipes_only();
     use crate::document::UniverseMechanicEntry;
-    use metatorio_core::{LocatedMechanic, Location};
+    use metatorio_core::LocatedMechanic;
     crate::validate::frame_profile(
         store,
         universe_doc,
@@ -1006,7 +1006,7 @@ pub(crate) fn enumerate_universe_rows(
             });
         }
         if let Some(routes) = &cargo
-            && let Location::Planet(_) = location
+            && !location.is_space()
         {
             for cargo in routes.at(location) {
                 if next_mechanic % 1024 == 0 {

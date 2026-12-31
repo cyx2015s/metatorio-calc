@@ -69,7 +69,7 @@ fn fixture(rows: usize) -> AppDocument {
             id: LOCAL,
             enabled: true,
             mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                location: Location::Planet("nauvis".into()),
+                location: Location::planet("nauvis"),
                 mechanic: generator.clone(),
             }),
         });
@@ -214,7 +214,7 @@ fn trace() -> Result<Value, RuntimeError> {
             U,
             ScopeAction::SetMechanicLocation {
                 mechanic: LOCAL,
-                location: Location::Planet("vulcanus".into()),
+                location: Location::planet("vulcanus"),
             },
         ),
     );

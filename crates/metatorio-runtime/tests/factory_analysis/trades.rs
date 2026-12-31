@@ -106,7 +106,7 @@ fn purchases_follow_the_optimal_point_on_both_sides_of_an_rhs_edit() {
     let mut rt = empty();
     let f = add_order(&mut rt, ordinary, item);
     let u = add_order(&mut rt, located, |name| {
-        LocatedDualVar::new(Location::Space, item(name))
+        LocatedDualVar::new(Location::space(), item(name))
     });
     for amount in [3., 1., 4.5] {
         if amount != 3. {
@@ -133,7 +133,7 @@ fn purchases_follow_the_optimal_point_on_both_sides_of_an_rhs_edit() {
         // Copper is a real order at zero delivery. Exotic has zero coefficient.
         for (report, site) in [
             (&local.report, None),
-            (&orbit.report, Some(Location::Space)),
+            (&orbit.report, Some(Location::space())),
         ] {
             assert_eq!(report.boundary.len(), 2);
             for (flow, expected) in [(item("ore"), amount), (item("copper"), 0.)] {
@@ -148,7 +148,7 @@ fn purchases_follow_the_optimal_point_on_both_sides_of_an_rhs_edit() {
             }
         }
         check(&local, item("ore"), None, amount, amount);
-        check(&orbit, item("ore"), Some(Location::Space), amount, amount);
+        check(&orbit, item("ore"), Some(Location::space()), amount, amount);
     }
 }
 
@@ -208,7 +208,7 @@ fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
         2.5e6,
     );
     let mut swapped = planet.clone().into_result();
-    swapped.report.transfers[0].location = Some(Location::Space);
+    swapped.report.transfers[0].location = Some(Location::space());
     assert!(settle(&swapped).is_err());
     let mut billed = local.clone().into_result();
     billed.report.supplies[0].cost = 1.;
@@ -228,12 +228,12 @@ fn an_implicit_asteroid_source_needs_no_user_price_row() {
     let mut rt = empty();
     let chunk = item("gear");
     rt.dispatch(located(ScopeAction::Target(TargetAction::add(
-        LocatedDualVar::new(Location::Space, chunk.clone()),
+        LocatedDualVar::new(Location::space(), chunk.clone()),
         2.,
     ))))
     .unwrap();
     let result = rt.solve(PROJECT, UNIVERSE).unwrap();
-    check(&result, chunk, Some(Location::Space), 2., 0.);
+    check(&result, chunk, Some(Location::space()), 2., 0.);
 }
 
 #[test]

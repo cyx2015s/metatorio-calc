@@ -493,9 +493,9 @@ async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loade
     };
     let supplies = &mut frontier.points[0].supplies;
     assert_eq!(supplies.len(), 1);
-    supplies[0].resource.location = Some(Location::Space);
+    supplies[0].resource.location = Some(Location::space());
     let mut planet = supplies[0].clone();
-    planet.resource.location = Some(Location::Planet("orbital".into()));
+    planet.resource.location = Some(Location::planet("orbital"));
     planet.amount = 6.;
     planet.cost = 3.;
     let mut rare = planet.clone();

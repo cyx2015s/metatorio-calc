@@ -254,6 +254,28 @@ impl ProjectDocument {
         self.any_saved_flow(|flow| flow.fuel_categories().is_some())
     }
 
+    fn uses_sites(&self) -> bool {
+        self.planning.orbital_links.is_some()
+            || self
+                .scopes
+                .iter()
+                .any(|s| s.overrides().value::<fields::OrbitalLinks>().is_some())
+            || self.universes().any(|u| {
+                u.mechanics
+                    .iter()
+                    .flat_map(|r| r.mechanic.sites())
+                    .chain(u.targets.iter().map(|r| &r.flow.location))
+                    .chain(u.external_inputs.iter().map(|r| &r.flow.location))
+                    .chain(
+                        u.target_expressions
+                            .iter()
+                            .flat_map(|r| r.terms.iter().map(|t| &t.flow.location)),
+                    )
+                    .chain(u.budgets.iter().flat_map(|b| b.metric.locations()))
+                    .any(metatorio_core::Location::is_specific)
+            })
+    }
+
     fn uses_filters(&self) -> bool {
         !self.planning.process_filters.is_empty()
             || self.scopes.iter().map(StoredScope::overrides).any(|l| {
@@ -335,6 +357,10 @@ fn features(projects: &[ProjectDocument], ordered: bool, origin: FileOrigin) -> 
         .uses(
             "inactive-zero-terms",
             projects.iter().any(ProjectDocument::has_zero_terms),
+        )
+        .uses(
+            "inventory-sites",
+            projects.iter().any(ProjectDocument::uses_sites),
         )
         .uses("launch-selection", launch)
         .uses("process-keys", process)
