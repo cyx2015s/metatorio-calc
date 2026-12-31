@@ -31,9 +31,9 @@ fn state() -> RuntimeState {
             mechanic: PlanColumn::placed(
                 LocalActivity::process(ProcessMechanic {
                     process: metatorio_core::process::orbital_drop(),
-                    machine: None,
                     item: Some("sample".into()),
                     peer: Some(Location::space()),
+                    ..Default::default()
                 }),
                 Some(Location::planet("nauvis")),
             ),

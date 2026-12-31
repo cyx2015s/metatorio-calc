@@ -31,9 +31,9 @@ pub(crate) fn shipment(
     PlanColumn::placed(
         metatorio_core::LocalActivity::process(metatorio_core::ProcessMechanic {
             process,
-            machine: None,
             item: Some(item),
             peer: Some(Location::space()),
+            ..Default::default()
         }),
         Some(planet.clone()),
     )

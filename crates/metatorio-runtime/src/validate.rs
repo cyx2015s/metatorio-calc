@@ -475,6 +475,8 @@ fn bindings(
         let mode = key
             .get(store)
             .map_err(|e| RuntimeError::InvalidValue(format!("机制 {}，{e}", id.0)))?;
+        mode.check_input(row.input)
+            .map_err(|e| RuntimeError::InvalidValue(format!("机制 {}，{e}", id.0)))?;
         if !mode.matches_roles(row.machine, row.item, row.peer) {
             return Err(RuntimeError::InvalidValue(format!(
                 "机制 {} 的设备、物品或对端与生产方式 {key} 不符",
@@ -719,6 +721,16 @@ pub(crate) fn validate_setting(
             }
             // Full replacements must allow incremental repair after a mod
             // switch. Search still requires *all* applicable restrictions.
+        if let Some(edges) = value.get::<fields::Connections>() {
+            let existing: std::collections::HashSet<_> = previous
+                .and_then(|v| v.get::<fields::Connections>())
+                .into_iter()
+                .flatten()
+                .collect();
+            for edge in edges.iter().filter(|edge| !existing.contains(edge)) {
+                edge.validate(store).map_err(RuntimeError::InvalidValue)?;
+            }
+        }
             if let Some(Some(links)) = value.get::<fields::OrbitalLinks>() {
                 let existing = previous
                     .and_then(|v| v.get::<fields::OrbitalLinks>())

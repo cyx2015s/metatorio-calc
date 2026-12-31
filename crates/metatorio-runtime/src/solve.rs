@@ -950,6 +950,7 @@ pub(crate) fn enumerate_universe_rows(
     let mut next_mechanic = 1u64;
     let locations = sites.locations()?;
     let cargo = if recipes_only {
+        sites.prepare_parameters(&locations, std::iter::empty())?;
         None
     } else {
         let routes = sites.routes(&locations)?;
@@ -1436,6 +1437,7 @@ impl ProjectSnapshot {
     pub fn base_game_state(&self) -> GameState {
         let access = self.resolve_accessibility();
         let mut game = production_game(&self.store, &self.selected.settings, access);
+        game.connections = self.accessibility_options.connections.clone();
         crate::auto_plan::launch::preferences(
             &self.store,
             &mut game,
@@ -1753,8 +1755,13 @@ pub(crate) fn with_factory_environment(
 }
 
 impl ResolvedSettings {
-    pub(crate) fn accessibility_options(&self) -> AccessibilityOptions {
-        project_accessibility_options(&self.settings, &self.planning)
+    fn accessibility_options(
+        &self,
+        store: &PrototypeStore,
+    ) -> Result<AccessibilityOptions, RuntimeError> {
+        let mut options = accessibility_options(store, &self.settings)?;
+        options.ignore_surface_conditions = self.planning.ignore_surface_conditions;
+        Ok(options)
     }
 }
 
@@ -1776,20 +1783,13 @@ fn production_game(
     game
 }
 
-pub(crate) fn project_accessibility_options(
+pub fn accessibility_options(
+    store: &PrototypeStore,
     settings: &ProjectSettings,
-    planning: &crate::document::PlanningPreferences,
-) -> AccessibilityOptions {
-    AccessibilityOptions {
-        ignore_surface_conditions: planning.ignore_surface_conditions,
-        ..accessibility_options(settings)
-    }
-}
-
-/// 里程碑/可达性选项（由项目设置派生），供 `project_accessibility` 与
-/// 产能自动推算共用，避免两处构建不一致。
-pub fn accessibility_options(settings: &ProjectSettings) -> AccessibilityOptions {
-    AccessibilityOptions {
+) -> Result<AccessibilityOptions, RuntimeError> {
+    Ok(AccessibilityOptions {
+        connections: metatorio_core::process::Connections::compile(store, &settings.connections)
+            .map_err(RuntimeError::InvalidValue)?,
         forced_accessible: settings
             .milestones
             .iter()
@@ -1804,7 +1804,7 @@ pub fn accessibility_options(settings: &ProjectSettings) -> AccessibilityOptions
             .collect(),
         ignore_surface_conditions: false,
         all_accessible: settings.all_accessible,
-    }
+    })
 }
 
 /// 计算项目的最终配方/采矿产能（自动推算 + 用户覆盖）。

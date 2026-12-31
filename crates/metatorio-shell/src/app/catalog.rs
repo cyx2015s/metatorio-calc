@@ -248,6 +248,7 @@ impl Slot {
             entries: catalog_index_from_store(store, locale),
             locations: metatorio_core::Location::catalog(store).collect(),
             places: processes.places().cloned().collect(),
+            relations: processes.relations().cloned().collect(),
             dimensions: processes.dimensions().cloned().collect(),
         }
     }

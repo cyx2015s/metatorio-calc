@@ -8,6 +8,7 @@ use crate::auto_plan::{
     EnumerateOptions, candidates,
     families::SelectionPool,
     fluids::{LocalInputs, RemoteGrades},
+    parameters::{Instances, Parameters},
 };
 use metatorio_core::{Accessibility, GameState};
 use std::cell::OnceCell;
@@ -27,6 +28,31 @@ impl crate::SolveSnapshot {
     /// Expand exactly the captured rows and effective research used by solve().
     pub fn preview(&self) -> UniversePreview {
         super::preview_selected(&self.universe_inputs())
+    }
+
+    /// Visit the same concrete connection and temperature choices used by
+    /// planning. The callback can stop early without constructing an LP.
+    pub fn visit_process_instances(
+        &self,
+        mut visit: impl FnMut(Option<&Location>, &metatorio_core::LocalActivity) -> bool,
+    ) -> Result<(), crate::RuntimeError> {
+        if !metatorio_core::Processes::active(&self.store).has_parameters() {
+            return Ok(());
+        }
+        let inputs = self.universe_inputs();
+        let mut sites = inputs.sites(MeasuredGrades::saved(&inputs.parts().2.budgets))?;
+        let locations = sites.locations()?;
+        sites.routes(&locations)?;
+        for site in locations {
+            if let Some(rows) = sites.instances.get(&site) {
+                for row in rows {
+                    if !visit(site.as_ref(), row) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -106,6 +132,7 @@ impl<'a> UniverseInputs<'a> {
             options: crate::solve::planning_options(self.snapshot, self.base()),
             selections: SelectionPool::default(),
             remote: RemoteGrades::default(),
+            instances: Instances::default(),
         })
     }
 
@@ -147,6 +174,7 @@ pub(crate) struct CandidateSites<'a> {
     measured: MeasuredGrades<'a>,
     selections: SelectionPool,
     remote: RemoteGrades,
+    instances: Instances,
 }
 
 impl CandidateSites<'_> {
@@ -164,7 +192,39 @@ impl CandidateSites<'_> {
         for term in index.fixed_materials() {
             self.remote.observe_bound(term);
         }
+        self.prepare_parameters(locations, index.fixed_materials())?;
         Ok(index)
+    }
+
+    pub(crate) fn prepare_parameters<'a>(
+        &mut self,
+        locations: &[Option<Location>],
+        fixed: impl Iterator<Item = (&'a Resource, f64)>,
+    ) -> Result<(), crate::RuntimeError> {
+        use crate::RuntimeError::InvalidValue;
+        if !metatorio_core::Processes::active(&self.inputs.snapshot.store).has_parameters() {
+            return Ok(());
+        }
+        let mut parameters = Parameters::new(self.inputs, locations).map_err(InvalidValue)?;
+        for term in fixed {
+            parameters.observe(term);
+        }
+        for site in locations {
+            crate::solve::check_solve_cancelled()?;
+            let location = site.as_ref();
+            self.select_environment(location);
+            parameters
+                .collect(
+                    location,
+                    &self.options,
+                    self.providers.clone(),
+                    self.measured.at(location),
+                    &mut self.remote,
+                )
+                .map_err(InvalidValue)?;
+        }
+        self.instances = parameters.finish(&mut self.remote).map_err(InvalidValue)?;
+        Ok(())
     }
 
     pub(crate) fn locations(&mut self) -> Result<Vec<Option<Location>>, crate::RuntimeError> {
@@ -208,6 +268,13 @@ impl CandidateSites<'_> {
             .chain(scope.balance_keys().filter_map(|k| k.location.as_ref()))
             .chain(self.measured.locations())
             .chain(links.flat_map(|l| [&l.ground, &l.platform]))
+            .chain(
+                self.inputs
+                    .base()
+                    .connections
+                    .iter()
+                    .flat_map(|edge| [&edge.from, &edge.to]),
+            )
             .chain(declared)
         {
             if site.accessible(store, access) {
@@ -228,11 +295,8 @@ impl CandidateSites<'_> {
         Ok(locations.into_iter().collect())
     }
 
-    pub(crate) fn at(
-        &mut self,
-        location: Option<&Location>,
-    ) -> (GameState, &EnumerateOptions, candidates::Source<'_>) {
-        let (store, project, universe, _) = self.inputs.parts();
+    fn select_environment(&mut self, location: Option<&Location>) {
+        let universe = self.inputs.parts().2;
         let (planet, surface) = location.map(Location::environment).unwrap_or_else(|| {
             (
                 universe.environment.planet.as_deref(),
@@ -241,7 +305,15 @@ impl CandidateSites<'_> {
         });
         self.options.planet = planet.map(str::to_owned);
         self.options.surface = surface.map(str::to_owned);
-        let local = LocalInputs::at(
+    }
+
+    pub(crate) fn at(
+        &mut self,
+        location: Option<&Location>,
+    ) -> (GameState, &EnumerateOptions, candidates::Source<'_>) {
+        self.select_environment(location);
+        let (store, project, universe, _) = self.inputs.parts();
+        let mut local = LocalInputs::at(
             store,
             universe,
             location,
@@ -249,6 +321,9 @@ impl CandidateSites<'_> {
         )
         .requesting(self.measured.at(location))
         .with_remote(&self.remote);
+        if let Some(rows) = self.instances.get(&local.placement) {
+            local.instances = rows;
+        }
         (
             self.inputs.environment(location),
             &self.options,

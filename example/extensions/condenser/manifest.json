@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "kind": "factorio-processes",
+  "id": "condenser",
+  "revision": 1,
+  "title": "蒸汽管网与冷凝回收",
+  "description": "沿工程内铺设的单向保温管线送汽，在末站按入口实温回收冷凝水和显热。",
+  "script": "condenser.lua"
+}

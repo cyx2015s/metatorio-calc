@@ -220,6 +220,19 @@ impl SettingField for MachinePreferences {
     .validate(|list| unique(list.iter()));
 }
 
+pub struct Connections;
+impl SettingField for Connections {
+    type Value = Vec<metatorio_core::process::Connection>;
+    const DEFINITION: Definition<Self::Value> = Definition::<Self::Value>::builtin(
+        "connections",
+        "工程连接",
+        SettingImpact::Accessibility,
+        |s, _| &s.connections,
+        |s, _| &mut s.connections,
+    )
+    .validate(|edges| unique(edges.iter()) && edges.iter().all(|edge| edge.check().is_ok()));
+}
+
 pub struct OrbitalLinks;
 impl SettingField for OrbitalLinks {
     type Value = Option<Vec<metatorio_core::OrbitalLink>>;
@@ -435,6 +448,7 @@ pub const CATALOG: &[Field] = &[
         "开启后绕过科技与里程碑限制，并可使用全部品质。已配置的进度会保留。",
     ),
     field::<Milestones>(PROGRESS),
+    direct::<Connections>(PROGRESS),
     field::<InfiniteLevels>(PROGRESS).compact("无限科技"),
     toggle::<IgnoreProductivity>(
         PROGRESS,

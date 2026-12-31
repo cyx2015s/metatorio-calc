@@ -1,6 +1,6 @@
 //! Inventory identity is independent of access to a celestial body. A customs
 //! depot can depend on discovering a planet without acquiring its ore or sun.
-use super::{FrozenProcess, Processes, present};
+use super::{FrozenProcess, Processes, Relation, present};
 use crate::{Location, ResourceId, dimensions::DimensionValue};
 use metatorio_data::store::{PrototypeCatalog, PrototypeGroup, PrototypeId, PrototypeStore};
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,7 @@ pub struct Place {
 pub struct Inventory {
     pub sites: Vec<ResourceId>,
     pub places: Vec<Place>,
+    pub relations: Vec<Relation>,
     pub dimensions: Vec<DimensionValue>,
 }
 
@@ -35,6 +36,7 @@ impl Inventory {
     pub fn extend(&mut self, other: Self) {
         self.sites.extend(other.sites);
         self.places.extend(other.places);
+        self.relations.extend(other.relations);
         self.dimensions.extend(other.dimensions);
     }
 }
@@ -66,6 +68,19 @@ impl Processes {
             }
             *slot = Some(place);
         }
+        for relation in inventory.relations {
+            check()?;
+            if relation.title.trim().is_empty() || relation.title.contains(char::is_control) {
+                return Err(format!("连接类型 {} 缺少有效名称", relation.id));
+            }
+            if let Some(bound) = self.relations.get(&relation.id) {
+                if *bound != relation {
+                    return Err(format!("连接类型 {} 存在相互冲突的定义", relation.id));
+                }
+            } else {
+                self.relations.insert(relation.id.clone(), relation);
+            }
+        }
         for value in inventory.dimensions {
             check()?;
             value.check()?;
@@ -89,6 +104,22 @@ impl Processes {
     pub fn places(&self) -> impl Iterator<Item = &Place> {
         self.sites.values().flatten()
     }
+
+    pub fn relation(&self, id: &ResourceId) -> Option<&Relation> {
+        self.relations.get(id)
+    }
+
+    pub fn relations(&self) -> impl ExactSizeIterator<Item = &Relation> {
+        self.relations.values()
+    }
+}
+
+pub(super) fn check_address(site: &Location) -> Result<(), String> {
+    site.check()?;
+    if site.custom_id().is_some() && site.site().is_some() {
+        return Err(format!("自定义地点 {site} 已有唯一标识，不能再指定站点名"));
+    }
+    Ok(())
 }
 
 /// Resolve the actual catalog entity. A planet name is never an alias for a
@@ -97,10 +128,7 @@ pub(super) fn body(
     catalog: &PrototypeCatalog,
     site: &Location,
 ) -> Result<Option<PrototypeId>, String> {
-    site.check()?;
-    if site.custom_id().is_some() && site.site().is_some() {
-        return Err(format!("自定义地点 {site} 已有唯一标识，不能再指定站点名"));
-    }
+    check_address(site)?;
     if let Some(name) = site.planet_name() {
         return catalog
             .get(PrototypeGroup::Planet, name)

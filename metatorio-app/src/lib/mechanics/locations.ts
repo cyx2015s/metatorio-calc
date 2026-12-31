@@ -1,4 +1,4 @@
-import type { Location, PlanningPreferences, ProductionTable } from "../runtime/types";
+import type { Location, PlanningPreferences, ProductionTable, ProjectSettings } from "../runtime/types";
 import { locationKey, validLocation } from "./located.ts";
 
 export type Destination = "entries" | "inputs";
@@ -71,7 +71,7 @@ export function tableSites(table: ProductionTable | null, production = productio
 }
 
 export function selectableSites(current: Locations, sites: ReturnType<typeof tableSites>,
-    links: PlanningPreferences["orbital_links"] = []) {
+    links: PlanningPreferences["orbital_links"] = [], connections: ProjectSettings["connections"] = []) {
   const options = new Map(current.choices.map(p => [locationKey(p), p]));
   const add = (site?: Location) => {
     if (site?.site && current.choices.some(env => inEnvironment(site, env))) options.set(locationKey(site), site);
@@ -82,6 +82,10 @@ export function selectableSites(current: Locations, sites: ReturnType<typeof tab
   for (const {ground, platform} of links) {
     add(ground);
     add(platform);
+  }
+  for (const {from, to} of connections) {
+    add(from);
+    add(to);
   }
   add(current.entries);
   add(current.inputs);

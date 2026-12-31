@@ -18,7 +18,8 @@
   const links = $derived(draft ? draft.value : saved);
   const connections = $derived(links ?? []);
   // A named platform can serve several planets within the same edit.
-  const candidates = $derived(selectableSites(runtime.locations, runtime.sites, connections));
+  const candidates = $derived(selectableSites(runtime.locations, runtime.sites, connections,
+    runtime.settingsProject?.settings.connections));
   const stale = $derived(draft && draft.version !== runtime.publicationVersion);
   const blocked = $derived(saving || runtime.busy || runtime.autoPlanning);
   const local = $derived(runtime.settingsOwner.target != null);

@@ -650,9 +650,9 @@ fn route_editor_changes_the_actual_host_and_preserves_the_selected_item_grade() 
     for process in [orbital_export(), orbital_drop()] {
         let route = LocalActivity::process(ProcessMechanic {
             process: process.clone(),
-            machine: None,
             peer: Some(Location::space()),
             item: Some(IdWithQuality::new("first-seed", "rare")),
+            ..Default::default()
         });
         let mut rt = configured([(
             scope.target,
@@ -844,9 +844,8 @@ fn scripted_parameters_only_stage_complete_published_modes() {
     let next = "batch-18446744073709551615";
     let first = LocalActivity::process(metatorio_core::ProcessMechanic {
         machine: Some("box".into()),
-        item: None,
-        peer: None,
         process: key("first"),
+        ..Default::default()
     });
     let mut rt = Runtime::from_document(authored([(FactoryId(2), first.into())])).unwrap();
     install_stir(&mut rt, next);

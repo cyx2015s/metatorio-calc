@@ -76,8 +76,7 @@ fn block(doc: &mut AppDocument, grade: &str) {
     let row = LocalActivity::process(ProcessMechanic {
         process: ProcessKey::new("permits", 1, &m).unwrap(),
         machine: Some(m.machine),
-        item: None,
-        peer: None,
+        ..Default::default()
     });
     let p = &mut doc.projects[0];
     let (local, universe) = crate::planner::paired(p);

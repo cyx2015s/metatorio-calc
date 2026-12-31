@@ -1,7 +1,7 @@
 //! Replace the installed route provider. The order has no selected modes,
 //! no launch capacity for sale, and two physically different rocket grades.
-use super::{import, install, script, select_providers};
-use metatorio_games::{Preference, Source};
+use super::{import, install, near, reopen, script, select_providers};
+use metatorio_games::Preference;
 use metatorio_runtime::{
     FactoryId, ProjectId, Runtime, ScopedSolution, SolveStatus,
     factorio::{
@@ -17,10 +17,6 @@ const DATA: &str = include_str!("../../../../example/extensions/parcel/dump.json
 const ORDER: &str = include_str!("../../../../example/extensions/parcel/sample.metatorio");
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-
-fn near(actual: f64, expected: f64) {
-    assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
-}
 
 fn delivered(rt: &Runtime, result: &ScopedSolution, provider: &str) {
     // One 1500 g crate cannot use three cheap 500 g rockets. It needs
@@ -87,17 +83,7 @@ fn replacing_the_route_provider_keeps_lift_grades_prices_and_saved_choices() {
                 );
             }
             delivered(&rt, &result, provider);
-            let file = serde_json::to_string(&rt.document_for_save(P).unwrap()).unwrap();
-            let session = games
-                .open(
-                    "factorio",
-                    Source {
-                        document: &file,
-                        data: Some(DATA.as_bytes()),
-                    },
-                    "{}",
-                )
-                .unwrap();
+            let session = reopen(&games, &rt, P, DATA);
             let reopened = session.read::<Project>().unwrap().runtime();
             delivered(reopened, &reopened.solve(P, F).unwrap(), provider);
         }

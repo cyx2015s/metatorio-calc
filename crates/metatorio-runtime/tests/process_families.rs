@@ -881,8 +881,7 @@ fn recipe_quotes_observe_only_enabled_net_ports_at_the_selected_site() {
         mechanic: LocalActivity::process(metatorio_core::ProcessMechanic {
             process: ProcessKey::new("heat", 1, &"vapor".to_owned()).unwrap(),
             machine: Some("sorter".into()),
-            item: None,
-            peer: None,
+            ..Default::default()
         })
         .into(),
     });

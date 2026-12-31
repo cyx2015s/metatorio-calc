@@ -1396,7 +1396,7 @@ mod bundled_plugins {
             process: orbital_export(),
             item: Some("se-arcosphere".into()),
             peer: Some(Location::space()),
-            machine: None,
+            ..Default::default()
         });
         orbital.mechanics.push(ProductionEntry {
             id: MechanicId(6),

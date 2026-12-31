@@ -1,0 +1,7 @@
+{
+  "quality": {"normal": {"level": 0}},
+  "fluid": {
+    "water": {"default_temperature": 15, "max_temperature": 100, "heat_capacity": "2kJ"},
+    "steam": {"default_temperature": 15, "max_temperature": 500, "heat_capacity": "200J"}
+  }
+}

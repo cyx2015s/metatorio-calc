@@ -161,6 +161,11 @@ impl Edit<'_> {
         // transaction's effective settings. No productivity or research
         // walk is needed to compare the selected devices.
         let mut game = GameState {
+            connections: metatorio_core::process::Connections::compile(
+                store,
+                rows.setting::<crate::settings::fields::Connections>()?,
+            )
+            .map_err(RuntimeError::InvalidValue)?,
             reactor_neighbours: rows
                 .setting::<crate::settings::fields::ReactorNeighbours>()?
                 .clone(),

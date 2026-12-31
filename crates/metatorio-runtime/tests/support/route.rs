@@ -7,9 +7,9 @@ use metatorio_core::{
 pub fn shipment(process: ProcessKey, host: Location, item: IdWithQuality) -> PlanColumn {
     let activity = LocalActivity::process(ProcessMechanic {
         process,
-        machine: None,
         item: Some(item),
         peer: Some(Location::space()),
+        ..Default::default()
     });
     PlanColumn::placed(activity, Some(host))
 }

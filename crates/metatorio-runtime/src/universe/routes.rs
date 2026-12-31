@@ -364,6 +364,7 @@ impl RouteIndex {
                 item: Some(item),
                 peer: Some(b.peer.clone()),
                 machine: self.programs[b.program].machine.clone(),
+                ..Default::default()
             }),
             Some(b.host.clone()),
         )

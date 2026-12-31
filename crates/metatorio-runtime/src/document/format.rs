@@ -282,6 +282,13 @@ impl ProjectDocument {
             })
     }
 
+    fn uses_connections(&self) -> bool {
+        !self.settings.connections.is_empty()
+            || self
+                .factories()
+                .any(|f| f.overrides.value::<fields::Connections>().is_some())
+    }
+
     fn uses_filters(&self) -> bool {
         !self.planning.process_filters.is_empty()
             || self.factories().any(|f| {
@@ -342,7 +349,10 @@ const FUEL_SETS: &str = "fuel-category-sets";
 fn parameters(row: &crate::document::ProductionEntry) -> bool {
     let fields = row.mechanic.components();
     fields.process.is_some()
-        && (fields.machine.is_none() || fields.item.is_some() || fields.peer.is_some())
+        && (fields.machine.is_none()
+            || fields.item.is_some()
+            || fields.peer.is_some()
+            || fields.input.is_some())
 }
 
 fn activities(
@@ -392,6 +402,13 @@ fn features(
         .uses("process-keys", process)
         .uses("parameterized-processes", parameterized)
         .uses(
+            "process-inlet-temperature",
+            activities(projects).any(|r| {
+                let row = r.mechanic.components();
+                row.process.is_some() && row.input.is_some()
+            }),
+        )
+        .uses(
             PROTOTYPE_MILESTONES,
             !origin.legacy_milestones && projects.iter().any(ProjectDocument::prototype_milestones),
         )
@@ -406,6 +423,10 @@ fn features(
         .uses(
             "process-filters",
             projects.iter().any(ProjectDocument::uses_filters),
+        )
+        .uses(
+            "directed-connections",
+            projects.iter().any(ProjectDocument::uses_connections),
         )
         .uses(
             "gross-item-flow",
@@ -471,11 +492,12 @@ impl<'de> Deserialize<'de> for AppDocument {
                     p.has_local_settings()
                         || p.extensions()
                         || p.uses_filters()
+                        || p.uses_connections()
                         || p.uses_mode_limits()
                         || p.uses_resources()
                 }) {
                     return Err(de::Error::custom(
-                        "本地设置 overrides、扩展记录、资源契约、工作点限制或计量需要工程能力声明",
+                        "本地设置 overrides、扩展记录、资源契约、工程连接、工作点限制或计量需要工程能力声明",
                     ));
                 }
                 FileOrigin {

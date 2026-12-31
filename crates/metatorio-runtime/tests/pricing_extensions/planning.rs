@@ -97,7 +97,7 @@ fn an_empty_selection_can_deliver_through_a_retained_drop_at_the_default_site() 
         process: orbital_drop(),
         item: Some("plate".into()),
         peer: Some(Location::space()),
-        machine: None,
+        ..Default::default()
     });
     order::add_local(project, [id; 2], drop, true);
     let source = Resource::new(Location::space(), DualVar::item("plate".into()));

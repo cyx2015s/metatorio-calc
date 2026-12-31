@@ -9,6 +9,7 @@
     type TimeScale,
   } from "$lib/runtime/types";
   import ProjectMilestones from "./ProjectMilestones.svelte";
+  import ProjectConnections from "./ProjectConnections.svelte";
   import HoverIcon from "$lib/ui/HoverIcon.svelte";
   import RichText from "$lib/ui/RichText.svelte";
   import ProjectEstimates from "$lib/ui/ProjectEstimates.svelte";
@@ -126,6 +127,18 @@
     <SettingsScope />
     <InspectionSettings />
   </section>
+  {#if runtime.catalogIndex?.relations?.length || project.settings.connections?.length}
+    <section class="panel">
+      <div class="section-head">
+        <span>{settingLabels.connections}</span>
+        <span class="count">{!local ? "项目默认"
+          : runtime.selectedScope?.overrides?.some(o => o.field === "connections") ? "本地覆盖" : "跟随项目"}</span>
+      </div>
+      {#key runtime.settingsOwner}
+        <ProjectConnections {project} {onNotice} />
+      {/key}
+    </section>
+  {/if}
   <section class="panel">
     <div class="section-head">
       <span>显示与精度</span>

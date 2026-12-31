@@ -1,9 +1,11 @@
 //! Exercise the public host registration, catalog import and saved-key
-//! boundaries, including HiGHS planning for the independent shore example.
+//! boundaries, including HiGHS planning and reopening independent examples.
 //! No game installation or operating-system settings.
 
 #[path = "processes/barge.rs"]
 mod barge;
+#[path = "processes/condenser.rs"]
+mod condenser;
 #[path = "processes/logistics.rs"]
 mod logistics;
 #[path = "processes/routes.rs"]
@@ -14,11 +16,11 @@ mod shore;
 use ecs_app::App;
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_lua::install_processes;
-use metatorio_games::{Games, select_providers};
+use metatorio_games::{Games, Session, Source, select_providers};
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     MechanicAction::Select,
-    ProjectImport, Runtime,
+    ProjectId, ProjectImport, Runtime,
     factorio::{
         self, ProjectLoader,
         processes::{DualVar, IdWithQuality, ResourceId, Temperature},
@@ -75,6 +77,24 @@ fn import(games: &Games, data: &str, project: &str) -> Runtime {
         .import_project_file(ProjectImport::parse(project).unwrap())
         .unwrap();
     runtime
+}
+
+fn reopen(games: &Games, rt: &Runtime, project: ProjectId, data: &str) -> Session {
+    let saved = serde_json::to_string(&rt.document_for_save(project).unwrap()).unwrap();
+    games
+        .open(
+            "factorio",
+            Source {
+                document: &saved,
+                data: Some(data.as_bytes()),
+            },
+            "{}",
+        )
+        .unwrap()
+}
+
+fn near(actual: f64, expected: f64) {
+    assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
 }
 
 fn selection(provider: &str, revision: u32, id: &str) -> metatorio_runtime::MechanicAction {
@@ -475,6 +495,10 @@ fn malformed_or_unsupported_declarations_reject_the_entire_catalog() {
         "bad.required_site=api.null",
         "bad.required_site={kind='planet', name='missing'}",
         "bad.required_site={kind='custom', id=axis, site='extra'}",
+        "bad.connection=api.null",
+        "bad.ports[1]['end']='peer'",
+        "bad.ports[1].track_temperature=true",
+        "bad.ports[1].per_degree_from=api.null",
         "bad.inventory={sites=api.array{axis}}",
         "rows[2]={inventory={sites=api.array{{namespace='test',id='dock',revision=0}}}}",
         "rows[2]={inventory={dimensions=api.array{{axis=axis,member=' '}}}}",

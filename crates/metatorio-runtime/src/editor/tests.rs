@@ -93,9 +93,9 @@ fn each_reference_reads_the_live_slot_and_constructs_a_typed_edit() {
     let item = IdWithQuality::new("cargo", "rare");
     let route = metatorio_core::LocalActivity::process(metatorio_core::ProcessMechanic {
         process: metatorio_core::process::orbital_export(),
-        machine: None,
         item: Some(item.clone()),
         peer: Some(Location::space()),
+        ..Default::default()
     });
     for form in forms() {
         let content = if form.kind == MechanicKind::Process {

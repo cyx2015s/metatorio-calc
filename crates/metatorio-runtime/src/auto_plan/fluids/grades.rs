@@ -69,7 +69,11 @@ fn material(
     if let Some(key) = m.components().process {
         let mode = key.get(ctx.prototype)?;
         mode.check_site(host)?;
-        observe_mode(grades, controls, host, mode);
+        // The table pass observes the actual bound net of parameterized
+        // rows. Its fixed legs alone can have a different sign.
+        if !mode.parameterized() {
+            observe_mode(grades, controls, host, mode);
+        }
     } else {
         ports(ctx, grades, Some(controls), m);
     }
@@ -79,17 +83,15 @@ fn material(
 /// A remote flow can introduce a useful temperature at the receiving
 /// site. Keep only signs and grades, independent of the order of visits.
 #[derive(Default)]
-pub(crate) struct RemoteGrades(HashMap<Location, std::collections::HashSet<(DualVar, bool)>>);
+pub(crate) struct RemoteGrades(
+    HashMap<Option<Location>, std::collections::HashSet<(DualVar, bool)>>,
+);
 
 impl RemoteGrades {
     pub(crate) fn observe_bound(&mut self, (key, amount): (&metatorio_core::Resource, f64)) {
-        if let Some(site) = &key.location
-            && key.dimensions.is_empty()
-            && key.flow.is::<port::Fluid>()
-            && amount != 0.
-        {
+        if key.dimensions.is_empty() && key.flow.is::<port::Fluid>() && amount != 0. {
             self.0
-                .entry(site.clone())
+                .entry(key.location.clone())
                 .or_default()
                 .insert((key.flow.clone(), amount > 0.));
         }
@@ -117,7 +119,10 @@ impl RemoteGrades {
         // exclude its key from discovery.
         for row in source.inputs.retained() {
             if let Some(key) = row.components().process {
-                self.observe(key.get(store)?, here);
+                let mode = key.get(store)?;
+                if !mode.parameterized() {
+                    self.observe(mode, here);
+                }
             }
         }
         let (env, access) = point_environment(
@@ -136,7 +141,7 @@ impl RemoteGrades {
 
 impl LocalInputs<'_> {
     pub(crate) fn with_remote(mut self, remote: &RemoteGrades) -> Self {
-        if let Some(points) = self.placement.as_ref().and_then(|loc| remote.0.get(loc)) {
+        if let Some(points) = remote.0.get(&self.placement) {
             for (key, output) in points {
                 record(
                     &mut self.grades,
@@ -197,17 +202,25 @@ impl LocalInputs<'_> {
                 .grades
                 .get(name)
                 .is_some_and(|points| points.contains(&t))
-                && let Some(f) = fluid_record(ctx, name)
-                && f64::from(t) > f.default_temperature
-                && heat_converter_maximum(f)
-                    .is_some_and(|high| t < high || (t == high && self.measured.contains_key(name)))
+                && (self.process_fluids.contains(name)
+                    || fluid_record(ctx, name).is_some_and(|f| {
+                        f64::from(t) > f.default_temperature
+                            && heat_converter_maximum(f).is_some_and(|high| {
+                                t < high || (t == high && self.measured.contains_key(name))
+                            })
+                    }))
             {
                 missing.push((name.to_owned(), t));
             }
         };
         for product in products {
             if let Product::Fluid(f) = product
-                && let Some(t) = f.temperature
+                && let Some(t) = f.temperature.or_else(|| {
+                    self.process_fluids
+                        .contains(f.name.as_str())
+                        .then(|| fluid_record(ctx, &f.name).map(|fluid| fluid.default_temperature))
+                        .flatten()
+                })
             {
                 consider(&f.name, t);
             }

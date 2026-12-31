@@ -1,7 +1,9 @@
 //! Same commodity at different stations, and at the same station on
 //! independent channels. The Lua producer and Rust consumer share no code.
-use super::{App, DualVar, Games, Path, ResourceId, import, install, install_processes, load};
-use metatorio_games::{Preference, Provider, Source};
+use super::{
+    App, DualVar, Games, Path, ResourceId, import, install, install_processes, load, near, reopen,
+};
+use metatorio_games::{Preference, Provider};
 use metatorio_runtime::factorio::{
     self, Project,
     processes::{
@@ -120,10 +122,6 @@ fn native_consumer_can_select_a_lua_channel_and_return_stock_on_another_axis() {
     assert!(inspect.addressed_ports().contains(&(lane, -6., 0.)));
     assert!(inspect.addressed_ports().contains(&(check_in, -1., 1.)));
     assert_eq!(inspect.items_per_second(), 14.);
-}
-
-fn near(actual: f64, expected: f64) {
-    assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
 }
 
 #[test]
@@ -318,17 +316,7 @@ fn both_planners_deliver_the_order_under_the_two_terminal_limit_and_reopen_it() 
             assert_eq!(rt.state().revision(), accepted);
             check_delivery(&rt, &rt.solve(P, F).unwrap());
         }
-        let document = serde_json::to_string(&rt.document_for_save(P).unwrap()).unwrap();
-        let session = games
-            .open(
-                "factorio",
-                Source {
-                    document: &document,
-                    data: Some(DATA.as_bytes()),
-                },
-                "{}",
-            )
-            .unwrap();
+        let session = reopen(&games, &rt, P, DATA);
         let reopened = session.read::<Project>().unwrap().runtime();
         check_delivery(reopened, &reopened.solve(P, F).unwrap());
     }

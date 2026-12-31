@@ -99,7 +99,11 @@ impl Operation for operands::Process<'_> {
         // The parameter, if any, is applied to the same fixed loads by
         // Bindings after placement. Scalar callers reject it at entry.
         if self.machine != operation.machine()
-            || (operation.route().is_none() && (self.item.is_some() || self.peer.is_some()))
+            || (operation.route().is_none() && self.item.is_some())
+            || (operation.route().is_none()
+                && operation.connection().is_none()
+                && self.peer.is_some())
+            || (operation.inlet().is_some() != self.input.is_some())
         {
             return None;
         }

@@ -54,7 +54,7 @@ pub fn demo() -> AppDocument {
                 process,
                 peer: Some(Location::space()),
                 item: Some(item("iron-plate")),
-                machine: None,
+                ..Default::default()
             }),
             Some(location),
         )

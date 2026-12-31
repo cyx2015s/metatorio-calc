@@ -479,6 +479,7 @@ pub struct CatalogIndex {
     pub entries: Vec<IndexEntry>,
     pub locations: Vec<metatorio_core::Location>,
     pub places: Vec<metatorio_core::process::Place>,
+    pub relations: Vec<metatorio_core::process::Relation>,
     pub dimensions: Vec<metatorio_core::dimensions::DimensionValue>,
 }
 

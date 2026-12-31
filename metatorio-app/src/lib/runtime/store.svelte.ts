@@ -101,7 +101,8 @@ import type {
 
 function projectReadKeys(project: ProjectDocument | null, target: FactoryId | null) {
   const settings = project?.settings;
-  const domain = JSON.stringify([project?.id, target, project?.context_id, settings?.all_accessible, settings?.milestones, settings?.quality_limit, project?.planning?.ignore_surface_conditions ?? false]);
+  const domain = JSON.stringify([project?.id, target, project?.context_id, settings?.all_accessible,
+    settings?.milestones, settings?.quality_limit, settings?.connections ?? [], project?.planning?.ignore_surface_conditions ?? false]);
   return {domain, productivity: JSON.stringify([domain, settings?.mining_productivity, settings?.ignore_productivity, settings?.recipe_productivity, settings?.infinite_levels])};
 }
 
@@ -1627,7 +1628,7 @@ class RuntimeStore {
     return initialLocations(this.catalogIndex?.locations);
   });
   readonly selectableSites = $derived(selectableSites(this.destinations, this.sites,
-    this.selectedProject?.planning?.orbital_links ?? []));
+    this.selectedProject?.planning?.orbital_links ?? [], this.selectedProject?.settings.connections));
   get locations() { return this.destinations; }
   selectLocation(change: LocationChange) {
     this.destinations = chooseLocation(this.destinations, change, this.defaultLocation);

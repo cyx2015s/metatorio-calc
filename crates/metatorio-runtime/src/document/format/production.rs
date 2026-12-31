@@ -139,9 +139,9 @@ impl<'de> Deserialize<'de> for Placed {
         }
         let activity = LocalActivity::process(ProcessMechanic {
             process,
-            machine: None,
             item: Some(item.unwrap_or_default()),
             peer: Some(platform.unwrap_or_else(Location::space)),
+            ..Default::default()
         });
         Ok(Self {
             column: PlanColumn::placed(activity, Some(location)),

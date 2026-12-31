@@ -210,7 +210,12 @@ impl crate::process::FrozenProcess {
     pub fn check_site(&self, actual: Option<&Location>) -> Result<(), String> {
         match self.required_site() {
             Some(site) if Some(site) != actual => Err(format!("该工作点只能安装在 {site}")),
-            None if actual.is_some_and(|s| s.custom_id().is_some()) => {
+            None if self.connection().is_some() && actual.is_none() => {
+                Err("有向连接缺少工作地点".into())
+            }
+            None if self.connection().is_none()
+                && actual.is_some_and(|s| s.custom_id().is_some()) =>
+            {
                 Err("该设备没有声明可在此物流地点运行".into())
             }
             _ => Ok(()),

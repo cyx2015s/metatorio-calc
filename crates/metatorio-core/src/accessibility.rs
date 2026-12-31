@@ -53,6 +53,8 @@ type Program = metatorio_reachability::Program<Entity, AccessFact>;
 /// 用户层可达性选项。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccessibilityOptions {
+    /// Actual edges of this factory. Catalogue graphs are shared across projects.
+    pub connections: crate::process::Connections,
     /// **强制可达**的对象（里程碑 `unlocked = true`）。配方可以显式可见，
     /// 制造和研究仍需配方自身启用、科技解锁或固定配方设备。
     pub forced_accessible: AIndexSet<Accessible>,

@@ -65,12 +65,15 @@ impl FrozenProcess {
     ) -> bool {
         self.machine() == machine
             && self.needs_item() == item.is_some()
-            && self.route().is_some() == peer.is_some()
+            && (self.route().is_some() || self.connection().is_some()) == peer.is_some()
     }
 
     /// Resolve the counterpart for both the staged preview and the edit.
     /// An open orbital route can reuse a named platform from the old row.
     pub fn draft_peer<'a>(&'a self, previous: Option<&'a Location>) -> Option<&'a Location> {
+        if self.connection().is_some() {
+            return previous;
+        }
         let route = self.route()?;
         Some(
             route
@@ -96,7 +99,7 @@ impl FrozenProcess {
     /// A fixed installation or a selected connection must not silently
     /// move with the table's default environment after adopting a plan.
     pub fn can_follow_site(&self) -> bool {
-        self.required_site().is_none() && self.route().is_none()
+        self.required_site().is_none() && self.route().is_none() && self.connection().is_none()
     }
 
     /// Check a saved choice against the installed shape. Item prototypes
@@ -208,6 +211,11 @@ impl FrozenProcess {
         request: &Resource,
         mut visit: impl FnMut(PortBinding<'_>),
     ) {
+        // There is no physically meaningful example grade or peer without
+        // the project's supplies and topology. Scoped queries bind them first.
+        if self.parameterized() {
+            return;
+        }
         let site = request.location.as_ref();
         let mut proposal = PortBinding {
             host: self.required_site(),

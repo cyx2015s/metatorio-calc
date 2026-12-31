@@ -1,5 +1,5 @@
-use super::{DualVar, ResourceId, import, install, select_providers};
-use metatorio_games::{Games, Preference, Source};
+use super::{DualVar, ResourceId, import, install, near, reopen, select_providers};
+use metatorio_games::{Games, Preference};
 use metatorio_runtime::{
     AppMessage, Diagnostic, FactoryId, ProjectId, Runtime, ScopedSolution, SettingAction,
     SettingValue, SolveStatus,
@@ -22,10 +22,6 @@ fn games() -> Games {
     let manifest =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example/extensions/barge/manifest.json");
     select_providers(install(&manifest).unwrap(), "factorio/processes=barge").unwrap()
-}
-
-fn near(actual: f64, expected: f64) {
-    assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
 }
 
 fn cost(result: &ScopedSolution) -> f64 {
@@ -85,17 +81,7 @@ fn two_legs_preserve_the_same_liquid_grade_device_and_contract_after_reopening()
         let mut rt = import(&games, DATA, ORDER);
         let solved = rt.auto_plan(P, F).unwrap();
         check_delivery(&rt, &solved);
-        let saved = serde_json::to_string(&rt.document_for_save(P).unwrap()).unwrap();
-        let session = games
-            .open(
-                "factorio",
-                Source {
-                    document: &saved,
-                    data: Some(DATA.as_bytes()),
-                },
-                "{}",
-            )
-            .unwrap();
+        let session = reopen(&games, &rt, P, DATA);
         let reopened = session.read::<Project>().unwrap().runtime();
         check_delivery(reopened, &reopened.solve(P, F).unwrap());
     }

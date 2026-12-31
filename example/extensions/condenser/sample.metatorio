@@ -1,0 +1,65 @@
+{
+  "schema_version": {
+    "game": "factorio",
+    "requires": ["ordered-scopes", "unified-factories", "inventory-sites", "resource-keys", "directed-connections"]
+  },
+  "projects": [{
+    "id": 1,
+    "name": "蒸汽管网",
+    "settings": {
+      "all_accessible": true,
+      "solver": "highs",
+      "time_scale": "seconds",
+      "connections": [
+        {
+          "relation": {"namespace": "condenser", "revision": 1, "id": "pipe"},
+          "from": {"kind": "custom", "id": {"namespace": "condenser", "revision": 1, "id": "B"}},
+          "to": {"kind": "custom", "id": {"namespace": "condenser", "revision": 1, "id": "C"}}
+        },
+        {
+          "relation": {"namespace": "condenser", "revision": 1, "id": "pipe"},
+          "from": {"kind": "custom", "id": {"namespace": "condenser", "revision": 1, "id": "A"}},
+          "to": {"kind": "custom", "id": {"namespace": "condenser", "revision": 1, "id": "B"}}
+        }
+      ]
+    },
+    "scopes": [{
+      "id": 2,
+      "name": "经中继站回收蒸汽",
+      "strict_source": true,
+      "strict_sink": true,
+      "budgets": [{"metric": "external-cost", "max": 2}],
+      "targets": [{
+        "id": 3,
+        "flow": {
+          "location": {"kind": "custom", "id": {"namespace": "condenser", "revision": 1, "id": "C"}},
+          "flow": {"Fluid": {"name": "water", "temperature": [15, 15]}}
+        },
+        "amount": 1
+      }, {
+        "id": 4,
+        "flow": {
+          "location": {"kind": "custom", "id": {"namespace": "condenser", "revision": 1, "id": "C"}},
+          "flow": {"Resource": {"namespace": "condenser", "revision": 1, "id": "recovered"}}
+        },
+        "amount": 64600
+      }],
+      "external_inputs": [{
+        "id": 5,
+        "flow": {
+          "location": {"kind": "custom", "id": {"namespace": "condenser", "revision": 1, "id": "A"}},
+          "flow": {"Fluid": {"name": "steam", "temperature": [338, 338]}}
+        },
+        "penalty": 2
+      }, {
+        "id": 6,
+        "flow": {
+          "location": {"kind": "custom", "id": {"namespace": "condenser", "revision": 1, "id": "C"}},
+          "flow": {"Fluid": {"name": "steam", "temperature": [500, 500]}},
+          "dimensions": [{"axis": {"namespace": "condenser", "revision": 1, "id": "circuit"}, "member": "reserve"}]
+        },
+        "penalty": 1
+      }]
+    }]
+  }]
+}

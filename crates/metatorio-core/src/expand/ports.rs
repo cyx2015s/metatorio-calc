@@ -16,6 +16,7 @@ pub(super) fn unqualified(fields: MechanicComponents<'_>, ctx: &Context<'_>) -> 
         if !mode.addressed_ports().is_empty()
             || mode.required_site().is_some()
             || mode.route().is_some()
+            || mode.parameterized()
         {
             return None;
         }
@@ -29,6 +30,7 @@ pub(super) fn unqualified(fields: MechanicComponents<'_>, ctx: &Context<'_>) -> 
 struct Bindings<'a> {
     extra: &'a Endpoints,
     parameter: Option<super::items::BoundItem<'a>>,
+    variable: Option<&'a crate::process::FrozenProcess>,
     handled: f64,
 }
 
@@ -42,38 +44,51 @@ impl<'a> Bindings<'a> {
             installation(store, None, site)?;
             return Ok(Self::default());
         };
-        Self::process(
-            key.get(store)?,
-            store,
-            fields.machine,
-            fields.item,
-            fields.peer,
-            site,
-        )
+        Self::process(key.get(store)?, store, fields, site)
     }
 
     fn process(
         mode: &'a crate::process::FrozenProcess,
         store: &'a PrototypeStore,
-        machine: Option<&crate::IdWithQuality>,
-        item: Option<&'a crate::IdWithQuality>,
-        peer: Option<&'a Location>,
+        fields: MechanicComponents<'a>,
         site: Option<&'a Location>,
     ) -> Result<Self, String> {
+        let MechanicComponents {
+            machine,
+            item,
+            peer,
+            ..
+        } = fields;
         mode.check_instance(site, machine, item, peer)?;
+        mode.check_input(fields.input)?;
+        if let Some(id) = mode.connection() {
+            let catalog = crate::Processes::active(store);
+            let relation = catalog
+                .relation(id)
+                .ok_or("当前原型库未安装所需的连接类型")?;
+            let (Some(from), Some(to)) = (site, peer) else {
+                return Err("未指定连接两端".into());
+            };
+            from.access_node(store)?;
+            to.access_node(store)?;
+            if !relation.matches(catalog, from, to) {
+                return Err(format!("{} 不支持从 {from} 到 {to} 的连接", relation.title));
+            }
+        }
         let parameter = mode
             .route()
             .map(|rule| super::items::bind(store, item, peer, site, rule))
             .transpose()?;
         Ok(Self {
             extra: mode.addressed_ports(),
+            variable: mode.parameterized().then_some(mode),
             parameter,
             handled: mode.items_per_second(),
         })
     }
 
     fn plain(&self) -> bool {
-        self.extra.is_empty() && self.parameter.is_none()
+        self.extra.is_empty() && self.parameter.is_none() && self.variable.is_none()
     }
 
     fn physical(
@@ -87,7 +102,24 @@ impl<'a> Bindings<'a> {
         let Some((local, cost)) = expand_row::<PhysicalFlows>(fields, ctx) else {
             return Ok(None);
         };
-        let (ledger, charges) = self.apply(local, site, prices, debit)?;
+        let variable = self.variable;
+        let (mut ledger, charges) = self.apply(local, site, prices, debit)?;
+        if let Some(mode) = variable {
+            // The row remains editable after disconnecting a pipe, but it
+            // cannot execute, be previewed or enter a model until reconnected.
+            if let Some(relation) = mode.connection() {
+                let from = site.expect("validated host");
+                let to = fields.peer.expect("validated peer");
+                if !ctx.game.connections.contains(relation, from, to) {
+                    return Err(format!("{} 缺少从 {from} 到 {to} 的有效连接", mode.title()));
+                }
+            }
+            ledger.working.extend(mode.bound_ports(
+                site,
+                fields.peer,
+                fields.input.copied().flatten(),
+            ));
+        }
         Ok(Some((ledger, cost + charges)))
     }
 
@@ -130,6 +162,9 @@ impl crate::ProcessKey {
         host: Option<&Location>,
     ) -> Result<(&'a crate::process::FrozenProcess, MechanicComponents<'a>), String> {
         let mode = self.get(store)?;
+        if mode.parameterized() {
+            return Err("按工程绑定的工作点不能作为固定负荷展开".into());
+        }
         mode.check_site(host)?;
         let fields = MechanicComponents {
             kind: crate::mechanic::MechanicKind::Process,
@@ -369,6 +404,7 @@ impl crate::process::FrozenProcess {
     pub fn rated_at(&self, site: Option<&Location>) -> Result<AddressedPreview, String> {
         use crate::temp_flow::ActivityFlow;
         self.check_instance(site, self.machine(), None, None)?;
+        self.check_input(None)?;
         Ok(
             AddressedFlows::bind(PhysicalFlows::process(self), self.addressed_ports(), site)
                 .preview(),
@@ -385,7 +421,16 @@ impl crate::process::FrozenProcess {
         peer: Option<&Location>,
     ) -> Result<AddressedPreview, String> {
         use crate::temp_flow::ActivityFlow;
-        let bound = Bindings::process(self, store, self.machine(), item, peer, site)?;
+        if self.parameterized() {
+            return Err("须在当前工程中绑定工作点参数".into());
+        }
+        let fields = MechanicComponents {
+            machine: self.machine(),
+            item,
+            peer,
+            ..Default::default()
+        };
+        let bound = Bindings::process(self, store, fields, site)?;
         let (ledger, _) = bound.apply(
             PhysicalFlows::process(self),
             site,

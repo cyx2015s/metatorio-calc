@@ -113,6 +113,7 @@ async fn add_and_preview_rated(
         machine: row.machine.clone(),
         item: row.item.clone(),
         peer: row.peer.clone(),
+        ..Default::default()
     };
     assert_eq!(focus.process, point(4, 64));
     assert_eq!(focus.machine, Some(IdWithQuality::from(plating::BATH)));

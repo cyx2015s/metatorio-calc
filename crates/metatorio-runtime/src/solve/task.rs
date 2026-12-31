@@ -26,14 +26,14 @@ impl Source {
         target: Option<AnalysisScope>,
         selected: ResolvedSettings,
         solve_generation: Option<u64>,
-    ) -> ProjectSnapshot {
-        let accessibility_options = selected.accessibility_options();
+    ) -> Result<ProjectSnapshot, RuntimeError> {
+        let accessibility_options = selected.accessibility_options(&self.installed.store)?;
         let accessibility = self
             .accessibilities
             .lock()
             .unwrap()
             .find(&self.installed.store, &accessibility_options);
-        ProjectSnapshot(Arc::new(ProjectInputs {
+        Ok(ProjectSnapshot(Arc::new(ProjectInputs {
             games: self.games,
             session: self.version.session,
             target,
@@ -48,7 +48,7 @@ impl Source {
             accessibility_options,
             accessibility: accessibility.map_or_else(OnceLock::new, OnceLock::from),
             selected,
-        }))
+        })))
     }
 }
 
@@ -119,7 +119,7 @@ impl<T> SnapshotTask<T> {
                 .resolved_inputs(self.project, self.target, &self.source.installed.store)?;
         let inputs = self
             .source
-            .assemble(self.project, self.target, selected, self.generation);
+            .assemble(self.project, self.target, selected, self.generation)?;
         let output = (self.build)(&self.view, inputs)?;
         Ok(read(&self.view, output))
     }
@@ -217,7 +217,10 @@ impl<T> std::ops::Deref for ScopeSnapshot<T> {
 }
 
 fn missing_scope(project: ProjectId, target: AnalysisScope) -> RuntimeError {
-    RuntimeError::FactoryNotFound {project,factory:target}
+    RuntimeError::FactoryNotFound {
+        project,
+        factory: target,
+    }
 }
 
 impl Runtime {
@@ -278,11 +281,9 @@ impl Runtime {
         project: ProjectId,
         factory: FactoryId,
     ) -> Result<SnapshotTask<SolveSnapshot>, RuntimeError> {
-        self.capture(
-            project,
-            Some(factory),
-            move |view, inputs| view.factory(inputs, factory),
-        )
+        self.capture(project, Some(factory), move |view, inputs| {
+            view.factory(inputs, factory)
+        })
     }
 
     pub fn analysis_task(
@@ -290,7 +291,7 @@ impl Runtime {
         project: ProjectId,
         target: AnalysisScope,
     ) -> Result<SnapshotTask<AnalysisSnapshot>, RuntimeError> {
-        self.factory_task(project,target)
+        self.factory_task(project, target)
     }
 
     pub fn settings_task(
@@ -320,13 +321,8 @@ impl ReadSnapshot {
         factory: FactoryId,
     ) -> Result<SolveSnapshot, RuntimeError> {
         let scope = self.required_scope(inputs.project, factory.into())?;
-        Ok(ScopeSnapshot::capture(
-            inputs,
-            scope,
-            scope.factory_frame(),
-        ))
+        Ok(ScopeSnapshot::capture(inputs, scope, scope.factory_frame()))
     }
-
 }
 
 #[cfg(test)]

@@ -1,0 +1,298 @@
+//! Bind process parameters on the working table. A point is an opportunity
+//! to use a particular inlet, never a supply column. Only the LP can prove
+//! that all inputs, including those of upstream equipment, are available.
+use super::{
+    candidates::Providers,
+    existing::Exclusions,
+    fluids::{LocalInputs, RemoteGrades},
+    *,
+};
+use crate::universe::UniverseInputs;
+use metatorio_core::{
+    DualVar, Location, Processes, Resource, dimensions::Dimensions, dual_var::role::Fluid,
+    expand::preview_at,
+};
+use metatorio_solver::AIndexSet;
+use std::collections::{HashMap, HashSet};
+
+pub(crate) type Instances = HashMap<Option<Location>, Vec<LocalActivity>>;
+type Stock<'a> = (Option<&'a Location>, &'a Dimensions, &'a str);
+
+#[derive(Clone, Copy)]
+struct Installation<'a> {
+    host: Option<&'a Location>,
+    peer: Option<&'a Location>,
+    point: OperatingPoint<'a>,
+}
+
+/// Index the actual edges once, then subscribe each admitted inlet only
+/// to its own inventory. No temperatures are copied across unrelated sites.
+pub(crate) struct Parameters<'a> {
+    inputs: &'a UniverseInputs<'a>,
+    connected: HashMap<&'a Location, Vec<Installation<'a>>>,
+    blocked: HashMap<Option<&'a Location>, Exclusions<'a>>,
+    inlets: HashMap<Stock<'a>, Vec<Installation<'a>>>,
+    points: AIndexSet<Resource>,
+    rows: Instances,
+}
+
+impl<'a> Parameters<'a> {
+    pub(crate) fn new(
+        inputs: &'a UniverseInputs<'a>,
+        sites: &'a [Option<Location>],
+    ) -> Result<Self, String> {
+        let (store, _, frame, _) = inputs.parts();
+        let modes = Processes::active(store);
+        let active: HashSet<_> = sites.iter().flatten().collect();
+        let mut connected = HashMap::<_, Vec<_>>::new();
+        for edge in inputs.base().connections.iter() {
+            metatorio_tasks::check_cancelled()?;
+            if !active.contains(&edge.from) || !active.contains(&edge.to) {
+                continue;
+            }
+            for row in modes.connected(&edge.relation) {
+                let (key, mode) = modes.at(row).expect("bound connection index");
+                if mode.check_site(Some(&edge.from)).is_ok() {
+                    connected.entry(&edge.from).or_default().push(Installation {
+                        host: Some(&edge.from),
+                        peer: Some(&edge.to),
+                        point: OperatingPoint { key, mode },
+                    });
+                }
+            }
+        }
+        let mut this = Self {
+            inputs,
+            connected,
+            blocked: HashMap::new(),
+            inlets: HashMap::new(),
+            points: Default::default(),
+            rows: Default::default(),
+        };
+        // Includes signed orders and nonzero expression members. An
+        // uncertain interval cannot serve as either of its endpoints.
+        for stock in frame.balance_keys() {
+            this.offer(stock);
+        }
+        Ok(this)
+    }
+
+    fn offer(&mut self, stock: &Resource) {
+        if stock
+            .flow
+            .get::<Fluid>()
+            .is_some_and(|f| f.temperature[0] == f.temperature[1])
+        {
+            self.points.insert(stock.clone());
+        }
+    }
+
+    pub(crate) fn observe(&mut self, (stock, rate): (&Resource, f64)) {
+        if rate > 0. {
+            self.offer(stock);
+        }
+    }
+
+    fn bind(
+        &mut self,
+        installation: Installation<'a>,
+        input: Option<Temperature>,
+        remote: &mut RemoteGrades,
+    ) -> Result<(), String> {
+        let Installation { host, peer, point } = installation;
+        let row = point.mode.instantiate(point.key, peer, input);
+        let ctx = Context::new(self.inputs.parts().0, self.inputs.base());
+        if self
+            .blocked
+            .get(&host)
+            .is_some_and(|excluded| excluded.find(&ctx, &row).is_some())
+        {
+            return Ok(());
+        }
+        // The same binding as delivery, including fixed legs and returns
+        // which can cancel only after placement and temperature selection.
+        let preview = preview_at(row.components(), &ctx, host)?
+            .ok_or_else(|| format!("工作点 {} 无法展开", point.key))?;
+        for (stock, rate) in &preview.net {
+            self.observe((stock, *rate));
+            remote.observe_bound((stock, *rate));
+        }
+        self.rows.entry(host.cloned()).or_default().push(row);
+        Ok(())
+    }
+
+    fn register(
+        &mut self,
+        installation: Installation<'a>,
+        local: &mut LocalInputs<'a>,
+        remote: &mut RemoteGrades,
+    ) -> Result<(), String> {
+        let Some(inlet) = installation.point.mode.inlet() else {
+            return self.bind(installation, None, remote);
+        };
+        let fluid = inlet.flow.get::<Fluid>().expect("bound fluid inlet");
+        if inlet.dimensions.is_empty() {
+            local.process_fluids.insert(&fluid.name);
+        }
+        self.inlets
+            .entry((installation.host, &inlet.dimensions, &fluid.name))
+            .or_default()
+            .push(installation);
+        Ok(())
+    }
+
+    pub(crate) fn collect(
+        &mut self,
+        host: Option<&'a Location>,
+        options: &EnumerateOptions,
+        providers: Providers<'a>,
+        measured: &[&DualVar],
+        remote: &mut RemoteGrades,
+    ) -> Result<(), String> {
+        let (store, project, frame, progress) = self.inputs.parts();
+        let game = self.inputs.environment(host);
+        let ctx = Context::new(store, &game);
+        let mut local = LocalInputs::at(
+            store,
+            frame,
+            host,
+            project.planning.preserve_existing_mechanics,
+        )
+        .requesting(measured)
+        .with_remote(remote);
+        if !local.exclusions.is_empty() {
+            self.blocked.insert(host, local.exclusions.clone());
+        }
+        for row in local.retained() {
+            metatorio_tasks::check_cancelled()?;
+            if let Some(preview) = preview_at(row.components(), &ctx, host)? {
+                for (stock, &rate) in &preview.net {
+                    self.observe((stock, rate));
+                    remote.observe_bound((stock, rate));
+                }
+            }
+        }
+        let (mut environment, access) =
+            point_environment(store, options, Some(progress), providers, &local);
+        let mut machines = HashMap::new();
+        for installation in host
+            .and_then(|s| self.connected.remove(s))
+            .into_iter()
+            .flatten()
+        {
+            metatorio_tasks::check_cancelled()?;
+            let point = installation.point;
+            if access.processes.allows(point.key)
+                && point.enabled(
+                    store,
+                    Some(progress),
+                    &environment.automatic_qualities,
+                    options,
+                    &mut machines,
+                    || &environment.site,
+                )
+            {
+                self.register(installation, &mut local, remote)?;
+            }
+        }
+        visit_host(store, options, &environment, &access, |point| {
+            let mode = point.mode;
+            if mode.inlet().is_some() {
+                return self.register(
+                    Installation {
+                        host,
+                        peer: None,
+                        point,
+                    },
+                    &mut local,
+                    remote,
+                );
+            }
+            if mode.addressed_ports().is_empty() {
+                for (flow, &rate) in mode.net() {
+                    if rate > 0. && flow.is::<Fluid>() {
+                        self.offer(&Resource {
+                            location: host.cloned(),
+                            flow: flow.clone(),
+                            dimensions: Default::default(),
+                        });
+                    }
+                }
+            } else {
+                for (stock, rate) in mode.rated_at(host)?.net {
+                    self.observe((&stock, rate));
+                    remote.observe_bound((&stock, rate));
+                }
+            }
+            Ok(())
+        })?;
+        if !environment.logistics_only() && !local.process_fluids.is_empty() {
+            // Reuse the normal physical witnesses, including boiler limits,
+            // recipe productivity and the site's actual equipment filters.
+            let mut enumeration = Enumeration::for_solve();
+            let mut devices = Vec::new();
+            enumerate_tiles(
+                store,
+                &ctx,
+                options,
+                &mut environment,
+                &access,
+                &mut devices,
+            )?;
+            local.observe_retained(&ctx)?;
+            local.observe_materials(&ctx, &devices)?;
+            enumerate_energy(store, &ctx, options, &environment, &local, &mut devices);
+            let fuels = fluids::FuelSites::collect(store, options, Some(progress), &environment);
+            fuels.bind(
+                &ctx,
+                options,
+                &mut environment,
+                &mut devices,
+                &mut local,
+                &mut enumeration,
+            )?;
+            families::visit_families(
+                store,
+                &ctx,
+                options,
+                &environment,
+                Some(progress),
+                |family| enumeration.probe_grades(&ctx, &family, &mut local),
+            )?;
+            for (name, t) in local.process_grades() {
+                self.offer(&Resource {
+                    location: host.cloned(),
+                    flow: DualVar::fluid(name.to_owned(), t.point()),
+                    dimensions: Default::default(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self, remote: &mut RemoteGrades) -> Result<Instances, String> {
+        // The ordered set is the queue. A cycle without a seed stays dormant;
+        // converging paths and cycles reach the same point only once.
+        let inlets = std::mem::take(&mut self.inlets);
+        let mut cursor = 0;
+        while let Some(point) = self.points.get_index(cursor).cloned() {
+            cursor += 1;
+            metatorio_tasks::check_cancelled()?;
+            let fluid = point.flow.get::<Fluid>().expect("point inlet");
+            let stock = (
+                point.location.as_ref(),
+                &point.dimensions,
+                fluid.name.as_str(),
+            );
+            if let Some(installations) = inlets.get(&stock) {
+                let t = fluid.temperature[0];
+                for installation in installations {
+                    if installation.point.mode.accepts(t) {
+                        self.bind(*installation, Some(t), remote)?;
+                    }
+                }
+            }
+        }
+        Ok(self.rows)
+    }
+}

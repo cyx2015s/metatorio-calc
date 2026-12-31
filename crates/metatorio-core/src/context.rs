@@ -41,6 +41,7 @@ impl Context<'_> {
 /// 与原型数据分离（原型不可变、进程可变）；默认值 = "无加成、仅 normal 品质"。
 #[derive(Debug, Clone, PartialEq)]
 pub struct GameState {
+    pub connections: crate::process::Connections,
     pub reactor_neighbours: std::collections::BTreeMap<String, u8>,
     /// 品质列表（索引 = 品质等级，0 = normal；含解锁上限）。
     pub qualities: Vec<String>,
@@ -77,6 +78,7 @@ pub struct LaunchSite {
 impl Default for GameState {
     fn default() -> Self {
         Self {
+            connections: Default::default(),
             reactor_neighbours: Default::default(),
             qualities: vec!["normal".to_string()],
             max_quality: 0,

@@ -145,7 +145,7 @@ pub fn ship(p: &mut ProjectDocument, site: &str, name: &str, amount: f64) {
                 process: metatorio_core::process::orbital_export(),
                 item: Some(name.into()),
                 peer: Some(Location::space()),
-                machine: None,
+                ..Default::default()
             }),
             Some(Location::planet(site)),
         ),

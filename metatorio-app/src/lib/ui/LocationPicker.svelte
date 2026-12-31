@@ -11,14 +11,15 @@
     | { forNew?: never; partner?:never; project: ProjectId; value?: Location; onChange: (value: Location | undefined, expected: EditGuard) => void }
     | { forNew?: never; partner: Location; project: ProjectId; value: Location; follow?:never; onChange: (value: Location, expected: EditGuard) => void }
     | { forNew?: never; partner: Location; project: ProjectId; value?: Location; follow: true; onChange: (value: Location | undefined, expected: EditGuard) => void };
-  let picker: Picker & { candidates?: Location[]; label?: string; showName?: boolean } = $props();
+  let picker: Picker & { candidates?: Location[]; label?: string; showName?: boolean; explicit?: boolean } = $props();
   const label = $derived(picker.label ?? '地点');
   const value = $derived(picker.forNew ? runtime.locations[picker.forNew] : picker.value);
   const name = (location: Location) => locationLabel(location, (k,n) => runtime.localizedName(k,n));
-  const caption = $derived(value ? name(value) : runtime.defaultLocation ? "跟随默认 · " + name(runtime.defaultLocation) : "跟随默认 · 本地");
+  const caption = $derived(value ? name(value) : picker.explicit ? "选择地点"
+    : runtime.defaultLocation ? "跟随默认 · " + name(runtime.defaultLocation) : "跟随默认 · 本地");
   const accepts = (location: Location) => !picker.partner || cargoPartner(location, picker.partner);
-  const environments = $derived(runtime.locations.choices.filter(p => p.kind !== "custom" && accepts(p)));
   const choices = $derived((picker.candidates ?? runtime.selectableSites).filter(accepts));
+  const environments = $derived(choices.filter(p => p.kind !== "custom" && !p.site));
   let environment = $state.raw<Location>();
   let site = $state('');
 
@@ -65,7 +66,7 @@
     {#if value && !choices.some(p => locationKey(p) === locationKey(value))}
       <p role="status">「{name(value)}」不在当前可选地点中。可选择下方地点替换。</p>
     {/if}
-    {#if !picker.partner || (picker.follow && runtime.defaultLocation && accepts(runtime.defaultLocation))}
+    {#if !picker.explicit && (!picker.partner || (picker.follow && runtime.defaultLocation && accepts(runtime.defaultLocation)))}
       <button class="location-choice" class:selected={!value} aria-pressed={!value}
         onclick={() => { choose(); close(); }}>跟随默认 · {runtime.defaultLocation ? name(runtime.defaultLocation) : "本地"}</button>
     {/if}

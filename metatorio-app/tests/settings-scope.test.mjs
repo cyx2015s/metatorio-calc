@@ -32,6 +32,8 @@ function fixture(overrides) {
       infinite_levels: [{ tech: 'mining-productivity-4', level: 2 }], ignore_productivity: false,
       mining_productivity: 0.4, recipe_productivity: [{ recipe: 'steel-plate', productivity: 0.1 }],
       reactor_neighbours: { 'nuclear-reactor': 2 }, orbital_transport_costs: { ...DEFAULT_ORBITAL_TRANSPORT_COSTS },
+      connections: [{ relation: { namespace: 'test', revision: 1, id: 'line' },
+        from: { kind: 'space', site: 'A' }, to: { kind: 'space', site: 'B' } }],
     },
     planning: {
       preserve_existing_mechanics: false, ignore_surface_conditions: false, alternative_count: 2,
@@ -56,7 +58,7 @@ test('each registered setting overrides only its own field and scope, leaving pe
   const replacements = {
     major_quality: 'uncommon', quality_limit: null, time_scale: 'hours', solver: 'microlp',
     all_accessible: false, milestones: [], infinite_levels: [], ignore_productivity: true,
-    mining_productivity: 0, recipe_productivity: [], reactor_neighbours: {},
+    mining_productivity: 0, recipe_productivity: [], reactor_neighbours: {}, connections: [],
     orbital_transport_costs: { ...DEFAULT_ORBITAL_TRANSPORT_COSTS, item_flow_penalty_per_sec: 2 },
     preserve_existing_mechanics: true, ignore_surface_conditions: true, alternative_count: null,
     machine_preferences: [], process_filters: [], orbital_links: [], enumerate_modules: [], enumerate_beacons: [],

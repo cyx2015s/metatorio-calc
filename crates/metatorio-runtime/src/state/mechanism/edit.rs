@@ -42,12 +42,16 @@ impl Production<'_> {
             .ok_or(RuntimeError::InvalidOperation("选择生产方式需要游戏数据"))?;
         let mode = key.get(store).map_err(RuntimeError::InvalidValue)?;
         let (item, peer) = mode.draft_parameters(old.item, old.peer);
+        let input = mode
+            .inlet()
+            .map(|_| old.input.copied().flatten().filter(|&t| mode.accepts(t)));
         let next = MechanicComponents {
             kind: MechanicKind::Process,
             process: Some(&key),
             machine: mode.machine(),
             item: item.as_ref(),
             peer: peer.as_ref(),
+            input: input.as_ref(),
             ..Default::default()
         };
         if old == next {
@@ -252,7 +256,21 @@ impl Production<'_> {
             }
             MechanicAction::SetNeighbours(value) => self.set(Neighbours(value)),
             MechanicAction::SetLaunch(choice) => self.set(Launch(choice)),
-            MechanicAction::SetPeer(peer) => self.set(Peer(peer)),
+            MechanicAction::SetPeer(peer) => {
+                let fields = self.components();
+                if fields.peer.is_none()
+                    && fields
+                        .process
+                        .zip(self.store)
+                        .and_then(|(k, s)| k.get(s).ok())
+                        .is_some_and(|mode| mode.connection().is_some())
+                {
+                    self.world.insert(self.entity, Peer(peer));
+                    Ok(true)
+                } else {
+                    self.set(Peer(peer))
+                }
+            }
         }
     }
 }

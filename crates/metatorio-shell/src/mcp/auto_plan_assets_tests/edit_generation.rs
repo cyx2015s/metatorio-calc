@@ -11,7 +11,7 @@ fn shipment(process: metatorio_core::ProcessKey, host: Location) -> metatorio_co
         process,
         item: Some("iron-plate".into()),
         peer: Some(Location::space()),
-        machine: None,
+        ..Default::default()
     });
     metatorio_core::PlanColumn::placed(activity, Some(host))
 }

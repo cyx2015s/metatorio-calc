@@ -491,7 +491,7 @@ production_roles! {
     FluidHeat(FluidHeatMechanic as fluid_heat) { fluid: fluid, temperature: input },
     TileDispose(TileDisposeMechanic as tile_dispose) { tile: tile, item: item },
     VirtualScience(VirtualScienceMechanic as virtual_science) { item: item },
-    Process(ProcessMechanic as process) { process: process; machine: machine, item: item, peer: peer },
+    Process(ProcessMechanic as process) { process: process; machine: machine, item: item, peer: peer, input: input },
 }
 
 impl<'a> MechanicComponents<'a> {

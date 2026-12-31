@@ -176,6 +176,18 @@ pub struct ProjectSettings {
     #[serde(default, deserialize_with = "stored_solver")]
     #[cfg_attr(feature = "specta", specta(type = LpSolver))]
     pub solver: LpSolver,
+    /// 已建的有向连接。工厂可以用自己的空列表明确切断项目的连接。
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "stored_connections")]
+    #[cfg_attr(feature = "specta", specta(type = Vec<metatorio_core::process::Connection>))]
+    pub connections: Vec<metatorio_core::process::Connection>,
+}
+
+fn stored_connections<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<metatorio_core::process::Connection>, D::Error> {
+    let edges = Vec::deserialize(d)?;
+    crate::settings::validate_field::<fields::Connections>(&edges).map_err(serde::de::Error::custom)?;
+    Ok(edges)
 }
 
 // Retired backends are a file migration, never aliases in commands or requests.
@@ -206,6 +218,7 @@ impl Default for ProjectSettings {
             quality_limit: None,
             major_quality: default_major_quality(),
             solver: LpSolver::default(),
+            connections: Vec::new(),
         }
     }
 }

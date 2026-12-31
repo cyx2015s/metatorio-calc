@@ -57,9 +57,9 @@ fn report() -> AnalysisReport {
                 column: PlanColumn::placed(
                     LocalActivity::process(metatorio_core::ProcessMechanic {
                         process: metatorio_core::process::orbital_export(),
-                        machine: None,
                         peer: Some(Location::space()),
                         item: Some(IdWithQuality::new("solar-panel", "rare")),
+                        ..Default::default()
                     }),
                     Some(Location::planet("nauvis")),
                 ),

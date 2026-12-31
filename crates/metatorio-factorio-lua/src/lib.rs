@@ -1,6 +1,6 @@
-//! Compile Factorio declarations at catalog publication. A process may
-//! combine a device, fixed ports and an item parameter. Bind the payload
-//! and endpoints from the table, without retaining a Lua interpreter.
+//! Compile Factorio declarations at catalog publication. The table supplies
+//! concrete payloads, endpoints and operating temperatures at binding time.
+//! No Lua interpreter survives publication.
 use ecs_app::App;
 use metatorio_data::{
     FluidComponent, ItemComponent, PrototypeBaseComponent, QualityComponent,
@@ -11,7 +11,7 @@ use metatorio_games::Provider;
 use metatorio_lua::catalog::Compiler;
 use metatorio_runtime::factorio::processes::{
     Declaration, Dimensions, DualVar, Facet, IdWithQuality, Inventory, ItemRoute, Location,
-    Manifest, Process, Resource, ResourceId, Temperature, compiled_provider,
+    Manifest, Process, ProcessPort, Resource, ResourceId, RouteEnd, Temperature, compiled_provider,
     exact_amount as scalar,
 };
 use serde::Deserialize;
@@ -87,7 +87,10 @@ fn lookup(store: &PrototypeCatalog, table: &str, key: &str) -> Result<Value, Str
             .map(|i| json!({"stack_size":i.stack_size})),
         "fluid" => store.get(PrototypeGroup::Fluid, key)
             .and_then(|r| r.component::<FluidComponent>())
-            .map(|f| json!({"default_temperature": f.default_temperature, "max_temperature": f.max_temperature()})),
+            .map(|f| json!({
+                "default_temperature": f.default_temperature, "max_temperature": f.max_temperature(),
+                "heat_capacity": f.heat_capacity().amount
+            })),
         "tile" => store.get(PrototypeGroup::Tile, key)
             .and_then(|r| r.component::<TileComponent>())
             .map(|tile| json!({"fluid":tile.fluid})),
@@ -125,6 +128,7 @@ fn catalog(store: &PrototypeCatalog, key: &str) -> Result<Value, String> {
                 (id, json!({
                     "id": id, "default_temperature": fluid.default_temperature,
                     "max_temperature": fluid.max_temperature(),
+                    "heat_capacity": fluid.heat_capacity().amount,
                     "auto_barrel": fluid.auto_barrel, "hidden": fluid.hidden,
                     "parameter": record.component::<PrototypeBaseComponent>().is_some_and(|p| p.parameter),
                     "temperatures": store.temperatures(id).unwrap_or_default()
@@ -162,6 +166,8 @@ struct Mode {
     base_cost: Option<Number>,
     #[serde(default, deserialize_with = "present")]
     route: Option<ItemRoute>,
+    #[serde(default, deserialize_with = "present")]
+    connection: Option<ResourceId>,
 }
 
 // The game canonicalizes the complete choice, including its JSON types.
@@ -199,6 +205,12 @@ struct Port {
     location: Option<Location>,
     #[serde(default)]
     dimensions: Dimensions,
+    #[serde(default)]
+    end: RouteEnd,
+    #[serde(default)]
+    track_temperature: bool,
+    #[serde(default, deserialize_with = "present")]
+    per_degree_from: Option<Number>,
     rate: Number,
     // Pass all remaining fields to the strict, kind-specific declaration.
     #[serde(flatten)]
@@ -228,7 +240,7 @@ enum PortFlow {
 }
 
 impl Port {
-    fn physical(self) -> Result<(Resource, f64), String> {
+    fn physical(self) -> Result<(ProcessPort, f64), String> {
         let flow = match self.flow {
             PortFlow::Item { name, quality } => DualVar::item(IdWithQuality::new(name, quality)),
             PortFlow::Fluid {
@@ -242,19 +254,27 @@ impl Port {
             PortFlow::Pollution { name } => DualVar::pollution(name),
             PortFlow::Resource { resource } => DualVar::resource(resource),
         };
-        Ok((
-            Resource {
+        let port = ProcessPort {
+            resource: Resource {
                 flow,
                 location: self.location,
                 dimensions: self.dimensions,
             },
-            scalar(self.rate)?,
-        ))
+            end: self.end,
+            track_temperature: self.track_temperature,
+            per_degree_from: self
+                .per_degree_from
+                .map(|n| {
+                    Temperature::new(scalar(n)?).ok_or_else(|| "温差参考点必须为有限值".to_owned())
+                })
+                .transpose()?,
+        };
+        Ok((port, scalar(self.rate)?))
     }
 }
 
 impl Mode {
-    fn declaration(self) -> Result<Declaration<Process<Resource>>, String> {
+    fn declaration(self) -> Result<Declaration<Process<ProcessPort>>, String> {
         if matches!(self.id, Value::Bool(_) | Value::Number(_)) || !valid_choice(&self.id) {
             return Err("生产方式 id 需要非空名称、参数记录或参数数组，不能包含空值".into());
         }
@@ -283,6 +303,7 @@ impl Mode {
                 .map(Port::physical)
                 .collect::<Result<_, _>>()?,
             route: self.route,
+            connection: self.connection,
         };
         Ok(Declaration {
             id: self.id,

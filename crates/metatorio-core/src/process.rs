@@ -28,8 +28,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod parameters;
+use parameters::Parameters;
+pub use parameters::ProcessPort;
 mod binding;
 pub use binding::{PortBinding, parameter_values};
+mod connections;
+pub use connections::{Connection, Connections, Relation};
 mod inventory;
 pub mod offshore;
 pub use inventory::{Inventory, Place};
@@ -249,6 +254,13 @@ pub struct ProcessMechanic {
     pub item: Option<IdWithQuality>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer: Option<Location>,
+    /// Absence of the component differs from an editor draft with no value.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub input: Option<Option<crate::Temperature>>,
 }
 
 /// One operating point, with optional equipment and item transfer.
@@ -272,6 +284,8 @@ pub struct Process<P = DualVar> {
     pub watts: f64,
     pub base_cost: f64,
     pub ports: Vec<(P, f64)>,
+    /// Select one directed edge of this relation in the active factory.
+    pub connection: Option<ResourceId>,
     pub route: Option<ItemRoute>,
 }
 
@@ -285,6 +299,7 @@ impl<P> Default for Process<P> {
             watts: 0.,
             base_cost: 0.,
             ports: Vec::new(),
+            connection: None,
             route: None,
         }
     }
@@ -341,6 +356,7 @@ pub struct FrozenProcess {
     base_cost: f64,
     // Only parameterized points retain a template. No item/grade product.
     route: Option<Box<ItemRoute>>,
+    parameters: Option<Box<Parameters>>,
     net: Arc<Flow>,
     pub(crate) items_per_second: f64,
     // Net coefficients already encode every single-direction port. Store
@@ -361,6 +377,7 @@ impl FrozenProcess {
             machine: None,
             base_cost: 0.,
             route: None,
+            parameters: None,
             net: net.into(),
             items_per_second: 0.,
             returns: Box::new([]),
@@ -422,6 +439,10 @@ impl FrozenProcess {
                     .iter()
                     .filter_map(|(key, ..)| key.location.as_ref()),
             )
+            .chain(
+                self.parameter_ports()
+                    .filter_map(|(p, _)| p.resource.location.as_ref()),
+            )
     }
 
     /// Includes the inventory of a capacity debit, even if neither item
@@ -430,6 +451,10 @@ impl FrozenProcess {
         self.addressed_ports()
             .iter()
             .flat_map(|(r, ..)| r.dimensions.iter())
+            .chain(
+                self.parameter_ports()
+                    .flat_map(|(p, _)| p.resource.dimensions.iter()),
+            )
             .chain(
                 self.route()
                     .into_iter()
@@ -478,6 +503,7 @@ impl FrozenProcess {
                     .filter(|&k| !self.net.contains_key(k)),
             )
             .chain(self.addressed_ports().iter().map(|(key, ..)| &key.flow))
+            .chain(self.parameter_ports().map(|(port, _)| &port.resource.flow))
     }
 
     /// Only items and fluids participate in material dependencies.
@@ -502,7 +528,7 @@ impl FrozenProcess {
     }
 }
 
-impl<P: Into<Resource>> Physical for Process<P> {
+impl<P: Into<ProcessPort>> Physical for Process<P> {
     fn freeze(self, store: &PrototypeCatalog) -> Result<Support, String> {
         if let Some(machine) = &self.machine {
             check_device(store, machine, self.required_tile.as_deref())?;
@@ -518,7 +544,8 @@ impl<P: Into<Resource>> Physical for Process<P> {
         if let Some(route) = &self.route {
             route.check(store)?;
         }
-        let mut point = FrozenProcess::from_ports(store, self.ports, self.watts, self.route)?;
+        let mut point =
+            FrozenProcess::from_ports(store, self.ports, self.watts, self.route, self.connection)?;
         point.machine = self.machine;
         point.terrain = self.required_tile.map(|tile| Terrain {
             tile,
@@ -592,15 +619,22 @@ fn check_device(
 }
 
 impl FrozenProcess {
-    fn from_ports<P: Into<Resource>>(
+    fn from_ports<P: Into<ProcessPort>>(
         store: &PrototypeCatalog,
         ports: Vec<(P, f64)>,
         watts: f64,
         route: Option<ItemRoute>,
+        connection: Option<ResourceId>,
     ) -> Result<Self, String> {
+        let mut parameters = Parameters::new(connection);
         let mut gross = AIndexMap::<Resource, [f64; 2]>::default();
         for (key, rate) in ports {
-            let key = key.into();
+            let port = key.into();
+            if !port.fixed() {
+                parameters.push(store, port, rate)?;
+                continue;
+            }
+            let key = port.resource;
             check_port(store, &key.flow, rate)?;
             if let Some(site) = &key.location {
                 check_site(store, site)?;
@@ -610,6 +644,10 @@ impl FrozenProcess {
                 return Err(format!("重复指定同一方向的端口 {key:?}"));
             }
             *previous = rate;
+        }
+        let parameters = parameters.finish()?;
+        if parameters.is_some() && route.is_some() {
+            return Err("同一工作点不能同时选择物品路线与按工程参数绑定的端口".into());
         }
         let mut net = Flow::default();
         let mut returns = Vec::new();
@@ -631,10 +669,14 @@ impl FrozenProcess {
                 net.insert(key, input + output);
             }
         }
+        if let Some(params) = &parameters {
+            items_per_second += params.items_per_second();
+        }
         if !items_per_second.is_finite() {
             return Err("工作点的物品总周转量溢出".into());
         }
         if route.is_none()
+            && parameters.as_ref().is_none_or(|p| !p.has_ports())
             && net.is_empty()
             && !addressed
                 .iter()
@@ -647,6 +689,7 @@ impl FrozenProcess {
         }
         Ok(Self {
             route: route.map(Box::new),
+            parameters,
             addressed: addressed.into_boxed_slice(),
             items_per_second,
             returns: returns.into_boxed_slice(),
@@ -665,11 +708,14 @@ pub struct Processes {
     anchors: AIndexMap<Location, Vec<usize>>,
     portable: Vec<usize>,
     routes: Vec<usize>,
+    by_relation: AIndexMap<ResourceId, Vec<usize>>,
+    parameters: bool,
     remote_fluids: bool,
     unavailable: AIndexMap<ProcessKey, (String, String)>,
     intakes: AIndexMap<String, AIndexMap<String, Equipment>>,
     resources: metatorio_sparse::AIndexSet<ResourceId>,
     sites: AIndexMap<ResourceId, Option<Place>>,
+    relations: AIndexMap<ResourceId, Relation>,
     dimensions: metatorio_sparse::AIndexSet<DimensionValue>,
 }
 
@@ -716,6 +762,10 @@ pub struct ProcessOption {
     pub machine: Option<IdWithQuality>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<ItemRoute>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<ResourceId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inlet: Option<Resource>,
     pub title: String,
     pub tile: Option<String>,
     /// Technology checked by automatic discovery, independent of the machine.
@@ -755,6 +805,8 @@ impl From<(&ProcessKey, &FrozenProcess)> for ProcessOption {
             process: process.clone(),
             machine: def.machine.clone(),
             route: def.route().cloned(),
+            connection: def.connection().cloned(),
+            inlet: def.inlet().cloned(),
             title: def.title.clone(),
             facets: def.facets().cloned().collect(),
             tile: def.required_tile().map(str::to_owned),
@@ -783,6 +835,7 @@ impl Processes {
         self.modes.is_empty()
             && self.unavailable.is_empty()
             && self.sites.is_empty()
+            && self.relations.is_empty()
             && self.dimensions.is_empty()
     }
 
@@ -893,11 +946,25 @@ impl Processes {
                 && resource.flow.is::<role::Fluid>()
         });
         let row = self.modes.len();
-        let indexed = !self.anchors.is_empty() || !self.routes.is_empty();
-        if !indexed && (mode.route().is_some() || mode.required_site().is_some()) {
+        self.parameters |= mode.parameterized();
+        let indexed =
+            !self.anchors.is_empty() || !self.routes.is_empty() || !self.by_relation.is_empty();
+        if !indexed
+            && (mode.route().is_some()
+                || mode.required_site().is_some()
+                || mode.connection().is_some())
+        {
             self.portable.extend(0..row);
         }
-        if mode.route().is_some() {
+        if let Some(relation) = mode.connection() {
+            if self.relation(relation).is_none() {
+                return Err(format!("生产方式 {key} 使用未声明的有向连接 {relation:?}"));
+            }
+            self.by_relation
+                .entry(relation.clone())
+                .or_default()
+                .push(row);
+        } else if mode.route().is_some() {
             self.routes.push(row);
         } else if let Some(site) = mode.required_site() {
             self.anchors.entry(site.clone()).or_default().push(row);
@@ -940,7 +1007,10 @@ impl Processes {
     /// parameters bind once over the table's link relation via [Self::routes].
     pub fn at_host<'a>(&'a self, site: Option<&Location>) -> impl Iterator<Item = usize> + use<'a> {
         let portable = !site.is_some_and(|s| s.custom_id().is_some());
-        let all = self.anchors.is_empty() && self.routes.is_empty() && portable;
+        let all = self.anchors.is_empty()
+            && self.routes.is_empty()
+            && self.by_relation.is_empty()
+            && portable;
         let mut mobile = portable
             .then_some(&self.portable)
             .into_iter()
@@ -967,6 +1037,19 @@ impl Processes {
         self.remote_fluids
     }
 
+    pub fn has_parameters(&self) -> bool {
+        self.parameters
+    }
+
+    /// Probe the templates of an actual edge. No non-existent pair is enumerated.
+    pub fn connected(&self, relation: &ResourceId) -> impl Iterator<Item = usize> + '_ {
+        self.by_relation
+            .get(relation)
+            .into_iter()
+            .flatten()
+            .copied()
+    }
+
     pub fn choices(store: &PrototypeStore) -> impl Iterator<Item = ProcessMechanic> + '_ {
         Self::active(store).selectable(|_| true)
     }
@@ -979,7 +1062,9 @@ impl Processes {
     ) -> impl Iterator<Item = ProcessMechanic> + 'a {
         self.modes
             .iter()
-            .filter(move |(_, def)| def.route().is_none() && def.grades().all(&allowed))
+            .filter(move |(_, def)| {
+                def.route().is_none() && !def.parameterized() && def.grades().all(&allowed)
+            })
             .map(|(process, def)| ProcessMechanic {
                 process: process.clone(),
                 machine: def.machine.clone(),

@@ -323,6 +323,7 @@ pub(crate) fn prepare_candidates<'a, 's: 'a>(
                 }
                 Ok(())
             })?;
+            fixed.extend_from_slice(inputs.instances);
         }
         return Ok((environment, fixed, inputs, selections));
     }
@@ -368,6 +369,11 @@ pub(crate) fn prepare_candidates<'a, 's: 'a>(
         let disposals =
             enumerate_tiles(store, ctx, options, &mut environment, &access, &mut fixed)?;
         inputs.observe_materials(ctx, &fixed)?;
+        // These instances have already contributed their bound grades at
+        // every endpoint. Keep their full parameter identity in both plans.
+        if !quote {
+            fixed.extend_from_slice(inputs.instances);
+        }
 
         // Controllable boilers and turbines must see every local operating
         // point, including those absent from the vanilla temperature table.
@@ -467,17 +473,28 @@ impl<'a> OperatingPoint<'a> {
         })
     }
     pub(crate) fn materialize(self) -> LocalActivity {
-        LocalActivity::process(metatorio_core::ProcessMechanic {
-            process: self.key.clone(),
-            machine: self.mode.machine().cloned(),
-            ..Default::default()
-        })
+        self.mode.instantiate(self.key, None, None)
     }
 }
 
 /// Finite, scripted device modes. Bind before computing temperature
 /// reachability, including in the recipe-only quoting probe.
 fn visit_processes<'s>(
+    store: &'s PrototypeStore,
+    options: &EnumerateOptions,
+    environment: &SurfaceEnvironment,
+    access: &ProcessAccess<'_>,
+    mut visit: impl FnMut(OperatingPoint<'s>) -> Result<(), String>,
+) -> Result<(), String> {
+    visit_host(store, options, environment, access, |point| {
+        if point.mode.inlet().is_none() {
+            visit(point)?;
+        }
+        Ok(())
+    })
+}
+
+fn visit_host<'s>(
     store: &'s PrototypeStore,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
@@ -494,7 +511,8 @@ fn visit_processes<'s>(
         metatorio_tasks::check_cancelled()?;
         let point = OperatingPoint { key, mode };
         if mode.intake_rate().is_none()
-            && !environment.exclusions.blocks_process(key)
+            // Disabled instances of a template exclude only those values.
+            && (mode.inlet().is_some() || !environment.exclusions.blocks_process(key))
             && point.enabled(
                 store,
                 access.progression,
@@ -1087,6 +1105,7 @@ pub(crate) mod families;
 pub(crate) mod fluids;
 mod for_solve;
 pub(crate) mod launch;
+pub(crate) mod parameters;
 pub(crate) mod process_filters;
 mod quote_index;
 mod solar;
