@@ -3,7 +3,10 @@
 //! its history until explicitly closed, including while another tab opens.
 pub mod files;
 mod local;
-pub use local::{DocumentFile, DocumentSource, persist_game_document};
+pub use local::{
+    DocumentFile, DocumentSource, FileRead, GameDocumentMenu, game_document_menu,
+    persist_game_document,
+};
 use metatorio_games::{Document, Games, ReplacementCheck, SavedDocument, Session, Source};
 use metatorio_tasks::{CancellationToken, Tasks};
 use std::{
@@ -378,8 +381,8 @@ async fn open_selected(
     };
     // No file lock is held across a dialog, catalog installation or plugin.
     let (document, binding) = match document {
-        DocumentSource::File { file } => {
-            let (text, binding) = local::read(state, file, base, &running).await?;
+        DocumentSource::File { file, version } => {
+            let (text, binding) = local::read(state, file, version, base, &running).await?;
             (Some(text), Some(binding))
         }
         DocumentSource::Text(text) => (Some(text), None),

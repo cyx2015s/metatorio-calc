@@ -39,9 +39,16 @@ async fn invoke(
 ) -> Result<Value, String> {
     let run = || arg::<String>(args, "runId");
     let session = || arg::<String>(args, "session");
+    let source = || {
+        arg::<host::DocumentSource<u32>>(args, "document")?
+            .resolve(|_| Err("this test has no document picker".into()))
+    };
     Ok(match command {
         "cancel_analysis" => json!(host.tasks().cancel(&run()?)?),
         "game_capabilities" => json!(host.games()?.descriptors()),
+        "game_document_menu" => {
+            json!(host::game_document_menu(host, run()?, arg(args, "game")?, source()?).await?)
+        }
         "open_game_document" => {
             let path = companion.to_owned();
             json!(
@@ -49,8 +56,7 @@ async fn invoke(
                     host.new_tab(),
                     run()?,
                     arg(args, "game")?,
-                    arg::<host::DocumentSource<u32>>(args, "document")?
-                        .resolve(|_| Err("this test has no document picker".into()))?,
+                    source()?,
                     arg(args, "selection")?,
                     arg(args, "directory")?,
                     move |_| Ok(Some(path)),

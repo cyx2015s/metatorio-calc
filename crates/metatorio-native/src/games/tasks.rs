@@ -1,7 +1,7 @@
 //! One panel owns one isolated host. Only one command is outstanding, so
 //! every change (even a late commit during cancellation) gets its receipt.
 use super::{Arc, Arguments, DocumentHost, GameDocumentTicket, GamesPanel, PathBuf, SavedDocument};
-use metatorio_games::GameQuery;
+use metatorio_games::{GameQuery, SelectionChoice};
 use metatorio_workspace::{self as host, DocumentSource, GameDocumentEdit};
 use tokio::sync::oneshot;
 
@@ -15,11 +15,38 @@ pub enum Prompt {
 pub(super) type Picker = Arc<dyn Fn(Prompt) -> Option<PathBuf> + Send + Sync>;
 const RUN: &str = "native-game-document";
 
+// None asks the reader for the available scopes. Such a read is a separate
+// cancellable task, even if the file contains just one selectable scope.
+pub(super) enum OpenInput {
+    Pick {
+        example: bool,
+        selection: Option<String>,
+    },
+    Selected {
+        document: DocumentSource<PathBuf>,
+        choice: SelectionChoice,
+    },
+}
+
+pub(super) struct Menu {
+    pub document: DocumentSource<PathBuf>,
+    pub choices: Vec<SelectionChoice>,
+    pub selected: Option<usize>,
+}
+
+impl Menu {
+    pub(super) fn choose(mut self, index: usize) -> OpenInput {
+        OpenInput::Selected {
+            document: self.document,
+            choice: self.choices.swap_remove(index),
+        }
+    }
+}
+
 pub(super) enum Command {
     Open {
         game: String,
-        selection: String,
-        example: bool,
+        input: OpenInput,
         directory: bool,
     },
     Query {
@@ -37,7 +64,8 @@ pub(super) enum Command {
 
 pub(super) enum Reply {
     Cancelled,
-    Opened(GameDocumentTicket),
+    Menu(Menu),
+    Opened(GameDocumentTicket, Option<String>),
     Query(GameQuery, Option<Arguments>),
     Edited(GameDocumentTicket),
     Preview(SavedDocument),
@@ -64,18 +92,47 @@ impl Command {
         match self {
             Self::Open {
                 game,
-                selection,
-                example,
+                input,
                 directory,
             } => {
-                let source = if example {
-                    DocumentSource::Starter
-                } else {
-                    let picker = pick.clone();
-                    let Some(file) = blocking(move || Ok(picker(Prompt::Open))).await? else {
-                        return Ok(Reply::Cancelled);
-                    };
-                    DocumentSource::File { file }
+                let (source, selection, label) = match input {
+                    OpenInput::Pick { example, selection } => {
+                        let file = if example {
+                            None
+                        } else {
+                            let picker = pick.clone();
+                            let Some(file) = blocking(move || Ok(picker(Prompt::Open))).await?
+                            else {
+                                return Ok(Reply::Cancelled);
+                            };
+                            Some(file)
+                        };
+                        let source = |version| match &file {
+                            Some(file) => DocumentSource::File {
+                                file: file.clone(),
+                                version,
+                            },
+                            None => DocumentSource::Starter,
+                        };
+                        let Some(selection) = selection else {
+                            let menu = host::game_document_menu(
+                                &host,
+                                id,
+                                game,
+                                source(host::FileRead::Latest),
+                            )
+                            .await?;
+                            return Ok(Reply::Menu(Menu {
+                                document: source(menu.version),
+                                choices: menu.choices,
+                                selected: None,
+                            }));
+                        };
+                        (source(host::FileRead::Latest), selection, None)
+                    }
+                    OpenInput::Selected { document, choice } => {
+                        (document, choice.selection, Some(choice.label))
+                    }
                 };
                 let opened = host::open_local_game_document(
                     host.panel(),
@@ -93,7 +150,7 @@ impl Command {
                     },
                 )
                 .await?;
-                Ok(opened.map_or(Reply::Cancelled, Reply::Opened))
+                Ok(opened.map_or(Reply::Cancelled, |ticket| Reply::Opened(ticket, label)))
             }
             Self::Query {
                 capability,
@@ -235,7 +292,7 @@ impl GamesPanel {
         let stopping = task.stopping;
         self.task = None;
         match result {
-            Ok(Reply::Query(..) | Reply::Preview(_)) if stopping => {
+            Ok(Reply::Menu(_) | Reply::Query(..) | Reply::Preview(_)) if stopping => {
                 self.message = "已取消任务".into()
             }
             Ok(reply) => {

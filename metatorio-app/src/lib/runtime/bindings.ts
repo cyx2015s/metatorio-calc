@@ -12,6 +12,7 @@ export const commands = {
 	 */
 	takeInitialGame: () => __TAURI_INVOKE<InitialGame_Serialize | null>("take_initial_game"),
 	pickGameDocument: () => __TAURI_INVOKE<ChosenDocument | null>("pick_game_document"),
+	gameDocumentMenu: (runId: string, game: string, document: DocumentSource<number>) => __TAURI_INVOKE<GameDocumentMenu>("game_document_menu", { runId, game, document }),
 	openGameDocument: (runId: string, game: string, document: DocumentSource<number>, selection: string, directory: boolean) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("open_game_document", { runId, game, document, selection, directory }),
 	queryGameDocument: (runId: string, session: string, capability: string | null, provider: string | null, input: string) => __TAURI_INVOKE<GameQuery_Serialize>("query_game_document", { runId, session, capability, provider, input }),
 	editGameDocument: (runId: string, session: string, edit: GameDocumentEdit_Deserialize) => __TAURI_INVOKE<GameDocumentTicket_Serialize>("edit_game_document", { runId, session, edit }),
@@ -1310,6 +1311,7 @@ export type DocumentDescriptor_Deserialize = {
 	has_example: boolean,
 	/**  A writer can save a migrated copy even with no editors installed. */
 	writable: boolean,
+	has_selection_menu: boolean,
 	selection_schema: Value,
 	solve_schema: Value,
 };
@@ -1321,6 +1323,7 @@ export type DocumentDescriptor_Serialize = {
 	has_example: boolean,
 	/**  A writer can save a migrated copy even with no editors installed. */
 	writable: boolean,
+	has_selection_menu: boolean,
 	selection_schema: Value,
 	solve_schema: Value,
 };
@@ -1351,7 +1354,7 @@ export type DocumentFile_Serialize = {
  *  Wire adapters substitute their own opaque, host-issued file reference.
  *  Empty text is a real input, distinct from a request for a starter.
  */
-export type DocumentSource<F> = string | { file: F } | null;
+export type DocumentSource<F> = string | { file: F; version: FileRead } | null;
 
 export type DocumentSync = DocumentSync_Serialize | DocumentSync_Deserialize;
 
@@ -2156,6 +2159,13 @@ export type FailureReason = "not-run" | "infeasible" | "unbounded" | "invalid-mo
  */
 "backend";
 
+/**
+ *  A picker can read the current file. Opening a menu choice must read
+ *  exactly the bytes from which the choices were produced. The opaque tag
+ *  stays on the host side of the game reader and is never parsed by UI code.
+ */
+export type FileRead = string | null;
+
 /**  配方原料/产物条目（含概率/产能/品质修饰）。 */
 export type FlowAmount = FlowAmount_Serialize | FlowAmount_Deserialize;
 
@@ -2375,6 +2385,12 @@ export type GameDocumentEdit_Deserialize = { kind: "apply"; capability: string; 
 export type GameDocumentEdit_Serialize = { kind: "apply"; capability: string; provider: string | null; input: string } |
 /**  Choose one of the actions retained for the latest review. */
 { kind: "adopt"; id: string } | { kind: "undo" } | { kind: "redo" };
+
+export type GameDocumentMenu = {
+	choices: SelectionChoice[],
+	/**  Opaque file revision to echo when opening the selected entry. */
+	version: FileRead,
+};
 
 export type GameDocumentTicket = GameDocumentTicket_Serialize | GameDocumentTicket_Deserialize;
 
@@ -4908,6 +4924,15 @@ export type ScopeAction_Serialize = ({ context: FactoryContextAction_Serialize }
 	mechanic: MechanicId,
 	action: MechanicAction_Serialize,
 } }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; target?: never };
+
+/**
+ *  A human label and an opaque argument for this game's reader. In particular,
+ *  JavaScript never has to round-trip a native 64-bit document ID as a number.
+ */
+export type SelectionChoice = {
+	label: string,
+	selection: string,
+};
 
 export type SelectionEdit = SelectionEdit_Serialize | SelectionEdit_Deserialize;
 

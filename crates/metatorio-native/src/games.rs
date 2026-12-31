@@ -12,7 +12,7 @@ mod report;
 mod tasks;
 mod worksheet;
 pub use tasks::Prompt;
-use tasks::{Command, Picker, Reply, Task};
+use tasks::{Command, Menu, OpenInput, Picker, Reply, Task};
 
 #[cfg(test)]
 mod tests;
@@ -24,7 +24,9 @@ pub struct GamesPanel {
     task: Option<Task>,
     games: Vec<GameDescriptor>,
     game: usize,
-    selection: Vec<Arguments>,
+    selection: Vec<Option<Arguments>>,
+    menu: Option<Menu>,
+    scope_label: Option<String>,
     directory: bool,
     ticket: Option<GameDocumentTicket>,
     operation: Option<usize>,
@@ -53,7 +55,10 @@ impl GamesPanel {
         }
         let selection = descriptors
             .iter()
-            .map(|g| Arguments::new(&g.document.as_ref().unwrap().selection_schema))
+            .map(|g| {
+                let doc = g.document.as_ref().unwrap();
+                (!doc.has_selection_menu).then(|| Arguments::new(&doc.selection_schema))
+            })
             .collect();
         Ok(Self {
             host: Arc::new(DocumentHost::new(games)),
@@ -63,6 +68,8 @@ impl GamesPanel {
             games: descriptors,
             game: 0,
             selection,
+            menu: None,
+            scope_label: None,
             directory: false,
             ticket: None,
             operation: None,
@@ -101,28 +108,10 @@ impl GamesPanel {
             .is_some_and(|s| s.write == Some(WriteMode::Worksheet))
     }
 
-    // Resolve exactly the named implementation, or the installed default.
-    // A restriction is local to this document and can change on undo.
     fn source(&self) -> Result<(usize, usize), &str> {
         let service = self.service().expect("selected capability");
-        if let Some(reason) = &service.unavailable {
-            return Err(reason);
-        }
-        let index = self
-            .provider
-            .or_else(|| {
-                let default = service.default_provider.as_ref()?;
-                service.providers.iter().position(|p| &p.id == default)
-            })
-            .ok_or("请先选择一个实现。")?;
-        if let Some(reason) = restriction(
-            self.ticket.as_ref().unwrap(),
-            service,
-            &service.providers[index].id,
-        ) {
-            return Err(reason);
-        }
-        Ok((self.operation.unwrap(), index))
+        let provider = provider_index(self.ticket.as_ref().unwrap(), service, self.provider)?;
+        Ok((self.operation.unwrap(), provider))
     }
 
     fn sheet_solve(&self) -> Option<Command> {
@@ -157,16 +146,26 @@ impl GamesPanel {
     fn receive(&mut self, reply: Reply) -> Option<Command> {
         match reply {
             Reply::Cancelled => self.message = "已取消选择".into(),
-            Reply::Opened(ticket) => {
-                self.ticket = Some(ticket);
+            Reply::Menu(menu) => {
+                if menu.choices.len() == 1 {
+                    return Some(Command::Open {
+                        game: self.games[self.game].id.clone(),
+                        input: menu.choose(0),
+                        directory: self.directory,
+                    });
+                }
+                self.menu = Some(menu);
+            }
+            Reply::Opened(ticket, label) => {
                 self.operation = self.games[self.game].capabilities.iter().position(|s| {
                     s.write == Some(WriteMode::Worksheet)
-                        && s.unavailable.is_none()
-                        && s.default_provider.is_some()
+                        && provider_index(&ticket, s, None).is_ok()
                 });
+                self.ticket = Some(ticket);
+                self.scope_label = label;
                 self.provider = None;
                 self.reset_input();
-                if self.worksheet() && self.source().is_ok() {
+                if self.worksheet() {
                     return Some(self.query("{}".into()));
                 }
             }
@@ -228,6 +227,7 @@ impl GamesPanel {
             }
             Reply::Closed => {
                 self.ticket = None;
+                self.scope_label = None;
                 self.operation = None;
                 self.provider = None;
                 self.sheet = worksheet::Sheet::default();
@@ -387,6 +387,7 @@ impl GamesPanel {
                     }
                 });
             if previous != self.game {
+                self.menu = None;
                 self.directory = false;
                 self.reset_input();
             }
@@ -405,17 +406,50 @@ impl GamesPanel {
                     ui.label(format!("打开时还需选择 {data}。"));
                 }
             }
+            if let Some(menu) = &mut self.menu {
+                if let metatorio_workspace::DocumentSource::File { file, .. } = &menu.document {
+                    ui.label(file.file_name().unwrap_or_default().to_string_lossy());
+                } else {
+                    ui.label("示例文档");
+                }
+                let title = menu.selected.map_or("请选择读取范围", |i| menu.choices[i].label.as_str());
+                ComboBox::from_label("读取范围")
+                    .selected_text(title)
+                    .show_ui(ui, |ui| {
+                        for (i, choice) in menu.choices.iter().enumerate() {
+                            ui.selectable_value(&mut menu.selected, Some(i), &choice.label);
+                        }
+                    });
+                let selected = menu.selected;
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(selected.is_some(), Button::new("继续打开"))
+                        .clicked()
+                        && let Some(index) = selected
+                    {
+                        *command = Some(Command::Open {
+                            game: game.id.clone(),
+                            input: self.menu.take().unwrap().choose(index),
+                            directory: self.directory,
+                        });
+                    }
+                    if ui.button("取消选择").clicked() {
+                        self.menu = None;
+                    }
+                });
+                return;
+            }
             let selection = &mut self.selection[self.game];
-            if selection.show(ui, ("selection", self.game), "读取范围", "还原读取范围") {
+            if let Some(form) = selection
+                && form.show(ui, ("selection", self.game), "读取范围", "还原读取范围")
+            {
                 self.error = None;
                 self.message.clear();
             }
-            let mut open = |example: bool| match selection.text() {
+            let mut open = |example: bool| match selection.as_ref().map(Arguments::text).transpose() {
                 Ok(selection) => {
                     *command = Some(Command::Open {
                         game: game.id.clone(),
-                        selection,
-                        example,
+                        input: OpenInput::Pick { example, selection },
                         directory: self.directory,
                     })
                 }
@@ -442,9 +476,11 @@ impl GamesPanel {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
             ui.label(&self.message);
-            ui.collapsing("读取范围的参数说明", |ui| {
-                schema(ui, &document.selection_schema)
-            });
+            if !document.has_selection_menu {
+                ui.collapsing("读取范围的参数说明", |ui| {
+                    schema(ui, &document.selection_schema)
+                });
+            }
         });
     }
 
@@ -455,6 +491,9 @@ impl GamesPanel {
             let game = &self.games[self.game];
             ui.strong(&game.label);
             ui.label(ticket.file.as_ref().map_or("示例文档", |file| &file.name));
+            if let Some(scope) = &self.scope_label {
+                ui.label(scope);
+            }
             if let Some(data) = &ticket.data_name {
                 ui.label(data);
             }
@@ -694,6 +733,28 @@ impl GamesPanel {
             ui.ctx().copy_text(selection.to_owned());
         }
     }
+}
+
+// The initial worksheet and each later command must use the same
+// per-document restrictions and the same installed default.
+fn provider_index<'a>(
+    ticket: &'a GameDocumentTicket,
+    service: &'a CapabilityDescriptor,
+    provider: Option<usize>,
+) -> Result<usize, &'a str> {
+    if let Some(reason) = &service.unavailable {
+        return Err(reason);
+    }
+    let index = provider
+        .or_else(|| {
+            let default = service.default_provider.as_ref()?;
+            service.providers.iter().position(|p| &p.id == default)
+        })
+        .ok_or("请先选择一个实现。")?;
+    if let Some(reason) = restriction(ticket, service, &service.providers[index].id) {
+        return Err(reason);
+    }
+    Ok(index)
 }
 
 fn restriction<'a>(

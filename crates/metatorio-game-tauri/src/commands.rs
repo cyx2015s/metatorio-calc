@@ -35,6 +35,19 @@ pub async fn pick_game_document(app: tauri::AppHandle) -> Result<Option<ChosenDo
 
 #[tauri::command]
 #[specta::specta]
+pub async fn game_document_menu(
+    app: tauri::AppHandle,
+    documents: Documents<'_>,
+    run_id: String,
+    game: String,
+    document: metatorio_workspace::DocumentSource<u32>,
+) -> Result<metatorio_workspace::GameDocumentMenu, String> {
+    let document = document.resolve(|file| ChosenDocument::resolve(&app, file))?;
+    metatorio_workspace::game_document_menu(&documents, run_id, game, document).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn open_game_document(
     app: tauri::AppHandle,
     documents: Documents<'_>,

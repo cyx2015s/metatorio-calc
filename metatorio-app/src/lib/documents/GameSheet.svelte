@@ -21,6 +21,8 @@
     draft = undefined;
     invalid = "";
   }
+  // Hidden tabs and confirmation dialogs keep the draft, never a queued write.
+  $effect(() => { if (disabled) clearTimeout(timer); });
   onDestroy(() => clearTimeout(timer));
 
   function editing(group: SheetGroup, row: SheetRow | null) {

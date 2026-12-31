@@ -41,7 +41,8 @@ pub mod worksheet;
 pub use document::{
     DataRoot, DirectoryImport, Document, DocumentDescriptor, EditReply, EditRequest, Editable,
     Editor, Empty, FileContract, FileFeatures, GameSelection, Operation, Proposal, ProposedVersion,
-    ReplacementCheck, Reply, Request, SavedDocument, Session, Source, UnavailableCommand, Writable,
+    ReplacementCheck, Reply, Request, SavedDocument, SelectionChoice, Session, Source,
+    UnavailableCommand, Writable,
 };
 pub use preferences::{PROVIDERS, select_providers};
 pub use report::{

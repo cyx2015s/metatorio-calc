@@ -1,11 +1,11 @@
-// One real Rust host owns the Foundry, Lua and Factorio documents throughout
-// this run. Two synthetic forms exercise schema and transport edge cases.
+// The project editor and the document tabs each use their Rust session.
+// Two synthetic forms exercise schema and transport edge cases.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { gameSession } = require('./game-session.cjs');
 const { withBrowser, waitFor } = require('./browser-harness.cjs');
-const { seed } = require('./mechanic-layout.cjs');
+const { editSession } = require('./edit-session.cjs');
 const { mockGameWindow } = require('./game-window.cjs');
 
 const root = path.resolve(__dirname, '../..');
@@ -39,9 +39,9 @@ async function verifyGameTools(browser, url) {
       properties:{unit:{type:'string'}},oneOf:[{required:['ratio']},{required:['offset']}]}},
     capabilities:[{...cap,id:'adjust',label:'校准',write:'editor',default_provider:'scale',
       providers:[...cap.providers,{id:'batch',label:'批量',description:'按编号'}]}]});
-  await seed(page,3);
+  await editSession(page, [{id:1,name:'原项目',factories:[{id:2,name:'起点'}]}]);
   const opened = [], requests = [], released = [], canceled = [], edits = [];
-  let session;
+  let session, menu;
   const synthetic = new Set();
   function formTicket(id, modified = false) {
     synthetic.add(id);
@@ -62,6 +62,7 @@ async function verifyGameTools(browser, url) {
     if (cmd === 'close_game_document') released.push(args.session);
     if (!synthetic.has(args.session)) {
       const result = await invoke(cmd, args);
+      if (cmd === 'game_document_menu') menu = result;
       if (result?.session) session = result.session;
       return result;
     }
@@ -86,7 +87,7 @@ async function verifyGameTools(browser, url) {
   await page.addInitScript(() => {
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
-      if (!['game_capabilities','open_game_document','close_game_document','query_game_document','edit_game_document','save_game_document','cancel_analysis'].includes(cmd)) return invoke(cmd,args);
+      if (!['game_capabilities','game_document_menu','open_game_document','close_game_document','query_game_document','edit_game_document','save_game_document','cancel_analysis'].includes(cmd)) return invoke(cmd,args);
       const result = await window.gameBridge(cmd,args);
       if (cmd === 'query_game_document' && window.holdRead) {
         window.holdRead = false;
@@ -101,6 +102,16 @@ async function verifyGameTools(browser, url) {
   });
   await mockGameWindow(page);
   await page.goto(url, {timeout:60_000});
+  const tabs = page.getByRole('navigation',{name:'已打开的文档'});
+  const initialProject = tabs.getByTitle('原项目',{exact:true});
+  const renamed = tabs.getByTitle('合金车间',{exact:true});
+  await initialProject.waitFor();
+  await page.locator('.project-trigger').click();
+  await page.getByRole('button',{name:'重命名项目…'}).click();
+  const name = page.locator('.mini-modal input');
+  await name.fill('合金车间');
+  await name.press('Enter');
+  await renamed.waitFor();
   await page.locator('.project-trigger').click();
   await page.getByRole('button',{name:'游戏文档…'}).click();
   const dialog = page.getByRole('region', {name:'游戏文档'});
@@ -125,7 +136,18 @@ async function verifyGameTools(browser, url) {
   assert.equal(requests.filter(q => q.capability == null).length,0);
   await button('接受估算并启用实时计算').click();
   assert.ok(Math.abs((await receiptJSON()).result.answer.cost - 625) < 1e-6);
+  // Leave the worksheet before its delayed edit. A decision about the
+  // draft must not race a write while the confirmation is on screen.
+  const rate = dialog.getByRole('textbox',{name:'目标产量',exact:true});
+  await rate.fill('80');
   await operation.selectOption('');
+  await button('继续编辑').waitFor();
+  await page.waitForTimeout(500); // let the numeric debounce expire
+  await button('继续编辑').click();
+  assert.equal(await rate.inputValue(),'80');
+  assert.equal(edits.length,0);
+  await operation.selectOption('');
+  await button('放弃修改').click();
   await button('运行基础求解').click();
   await dialog.getByRole('alert').waitFor();
   await dialog.getByRole('checkbox').check();
@@ -176,7 +198,15 @@ async function verifyGameTools(browser, url) {
   const exit = page.getByRole('dialog',{name:'确认退出'});
   assert.equal(await exit.count(),0);
   assert.equal(await page.evaluate(() => window.gameWindow.closed), false);
+  // The late ticket belongs to the hidden order. The active undo must
+  // still revert the project name, leaving the order's own history intact.
+  const orderTab = tabs.getByTitle('brass-oriented.json',{exact:true});
+  await renamed.click();
   await page.evaluate(() => window.releaseWrite());
+  await orderTab.getByLabel('处理中').waitFor({state:'detached'});
+  await button('撤销').click();
+  await initialProject.waitFor();
+  await orderTab.click();
   await dialog.getByText('已应用修改',{exact:true}).waitFor();
   assert.deepEqual(JSON.parse(edits.at(-1).input),{'orientation/mixer@1':'mirror-east'});
   assert.equal(await rotation.inputValue(),'mirror-east');
@@ -360,9 +390,32 @@ async function verifyGameTools(browser, url) {
   // A legacy ID exceeds the editor's safe range. Use only addresses
   // assigned by the reader and keep the input document intact.
   const source = '{"schema_version":2,"projects":[{"id":1,"factories":[{"id":2,"name":"装配","mechanics":[{"id":9007199254740993,"mechanic":{"type":"generator","temperature":165}}]}],"universes":[{"id":4,"name":"运输","mechanics":[{"id":5,"mechanic":{"type":"rocket-export","location":{"kind":"planet","name":"a"}}}]}]}]}';
-  await file.setInputFiles({name:'review.metatorio',mimeType:'text/plain',buffer:Buffer.from(source)});
-  await dialog.getByText('review.metatorio',{exact:true}).waitFor();
-  await button('选择配套数据并打开…').click();
+  const scope = dialog.getByRole('combobox', {name:'读取范围',exact:true});
+  const companion = button('选择配套数据并打开…');
+  const beforeReview = opened.length;
+  const inspect = async (name, text) => {
+    await file.setInputFiles({name,mimeType:'text/plain',buffer:Buffer.from(text)});
+    await dialog.getByText(name,{exact:true}).waitFor();
+    assert.equal(await scope.count(),0);
+    await button('打开文档').click();
+    await scope.waitFor();
+    assert.ok(await companion.isDisabled());
+    assert.equal(opened.length,beforeReview);
+    const labels = await scope.locator('option:enabled').allTextContents();
+    assert.deepEqual(labels,menu.choices.map(choice => choice.label));
+    return labels;
+  };
+  // A choice belongs only to the input the loader inspected. Replacing
+  // that input must not carry an old selection into the companion picker.
+  await inspect('first.metatorio',source.replace('运输','旧运输'));
+  await scope.selectOption({index:2});
+  assert.ok(await companion.isEnabled());
+  const labels = await inspect('review.metatorio',source);
+  assert.equal(labels.length,2);
+  assert.match(labels[0],/装配/);
+  assert.match(labels[1],/运输/);
+  await scope.selectOption({index:1});
+  await companion.click();
   const upgrade = dialog.getByRole('alert').filter({hasText:'format-upgrade'});
   await upgrade.waitFor();
   await operation.selectOption('review');
@@ -375,6 +428,7 @@ async function verifyGameTools(browser, url) {
   assert.match(original,/^project\/1\/factory\/2\/row\/\d+$/);
   assert.doesNotMatch(original,/900719925474099[23]/);
   assert.equal(opened.at(-1).document,source);
+  assert.equal(opened.at(-1).selection,menu.choices[0].selection);
   const peer = 'project/1/universe/4/row/5';
   assert.match(await related.locator('option').allTextContents().then(v => v.join(' ')),/运输/);
   await row.selectOption(original);

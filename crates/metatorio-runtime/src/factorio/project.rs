@@ -421,12 +421,69 @@ fn solve_view(result: &crate::SolveResult) -> metatorio_games::ReportView {
     view
 }
 
+/// File coordinates, not positions in a runtime after import. Share the
+/// loader's duplicate-field, capabilities and migration checks.
+fn scope_choices(text: &str) -> Result<Vec<(String, Selection)>, String> {
+    let file = ProjectImport::parse(text).map_err(|e| e.to_string())?;
+    if file.is_legacy() {
+        // Pre-document tables acquire their coordinates during migration.
+        return Ok(vec![(
+            "旧版工程".into(),
+            Selection {
+                project: None,
+                scope: None,
+            },
+        )]);
+    }
+    let mut choices = Vec::new();
+    let mut projects = std::collections::HashSet::new();
+    for project in file.into_document().map_err(|e| e.to_string())?.projects {
+        if !projects.insert(project.id) {
+            return Err(format!(
+                "工程中存在重复项目编号 #{}，请先导入工作区修复编号",
+                project.id.0
+            ));
+        }
+        let mut existing = std::collections::HashSet::new();
+        for table in project.scopes {
+            let id = table.id();
+            let (kind, name) = match table {
+                crate::StoredScope::Factory(f) => ("普通工厂", f.name),
+                crate::StoredScope::Universe(u) => ("宇宙工厂", u.name),
+            };
+            if !existing.insert(id) {
+                return Err(format!(
+                    "项目「{}」中{kind}编号 #{} 重复，请先导入工作区修复编号",
+                    project.name,
+                    id.number()
+                ));
+            }
+            let label = format!(
+                "{} #{} · {kind} #{}  {name}",
+                project.name,
+                project.id.0,
+                id.number()
+            );
+            choices.push((
+                label,
+                Selection {
+                    project: Some(project.id),
+                    scope: Some(id),
+                },
+            ));
+        }
+    }
+    Ok(choices)
+}
+
 impl Document for Project {
     const GAME: &'static str = super::ID;
     const DATA: Option<&'static str> = Some("Factorio 原型 dump（含已冻结的 Mod 规则）");
     const REPLACEMENT_CHECK: Option<metatorio_games::ReplacementCheck> =
         Some(super::ProjectLoader::check_replacement);
     type Selection = Selection;
+    const SELECTION_MENU: Option<fn(&str) -> Result<Vec<(String, Self::Selection)>, String>> =
+        Some(scope_choices);
     type Solve = Empty;
 
     fn open(

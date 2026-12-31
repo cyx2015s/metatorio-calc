@@ -241,6 +241,11 @@ pub struct DiskVersion {
 }
 
 impl DiskVersion {
+    /// A round-trip tag for a picker, distinct from the file handle.
+    pub(crate) fn tag(self) -> String {
+        format!("{:x}-{:032x}", self.len, self.hash)
+    }
+
     pub fn of(raw: &[u8]) -> Self {
         Self {
             len: raw.len() as u64,

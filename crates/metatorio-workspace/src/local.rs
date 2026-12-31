@@ -11,6 +11,18 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
+/// A picker can read the current file. Opening a menu choice must read
+/// exactly the bytes from which the choices were produced. The opaque tag
+/// stays on the host side of the game reader and is never parsed by UI code.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(untagged)]
+pub enum FileRead {
+    Pinned(String),
+    #[default]
+    Latest,
+}
+
 /// Wire adapters substitute their own opaque, host-issued file reference.
 /// Empty text is a real input, distinct from a request for a starter.
 #[derive(serde::Deserialize)]
@@ -18,7 +30,7 @@ use std::{
 #[serde(untagged, deny_unknown_fields)]
 pub enum DocumentSource<F> {
     Text(String),
-    File { file: F },
+    File { file: F, version: FileRead },
     Starter,
 }
 impl<F> DocumentSource<F> {
@@ -28,8 +40,9 @@ impl<F> DocumentSource<F> {
     ) -> Result<DocumentSource<T>, String> {
         Ok(match self {
             Self::Text(text) => DocumentSource::Text(text),
-            Self::File { file } => DocumentSource::File {
+            Self::File { file, version } => DocumentSource::File {
                 file: select(file)?,
+                version,
             },
             Self::Starter => DocumentSource::Starter,
         })
@@ -83,9 +96,49 @@ impl LocalFile {
     }
 }
 
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(serde::Serialize, Debug)]
+pub struct GameDocumentMenu {
+    pub choices: Vec<metatorio_games::SelectionChoice>,
+    /// Opaque file revision to echo when opening the selected entry.
+    pub version: FileRead,
+}
+
+/// Preflight does not bind a tab or touch its history. A native path is
+/// reread on open, before companion selection, and must still match.
+pub async fn game_document_menu(
+    state: &DocumentHost,
+    run_id: String,
+    game: String,
+    document: DocumentSource<PathBuf>,
+) -> Result<GameDocumentMenu, String> {
+    let games = state.games()?;
+    let running = state.tasks().begin(&run_id)?;
+    let (text, version) = match document {
+        DocumentSource::File { file, version } => {
+            let panel = state.documents()?.panel.as_ref().map(|p| p.ticket);
+            let (text, binding) = read(state, file, version, panel, &running).await?;
+            (Some(text), FileRead::Pinned(binding.version().tag()))
+        }
+        DocumentSource::Text(text) => (Some(text), FileRead::Latest),
+        DocumentSource::Starter => (None, FileRead::Latest),
+    };
+    running
+        .compute(move || {
+            let text = match text {
+                Some(text) => text,
+                None => games.example(&game, "{}")?,
+            };
+            let choices = games.document_menu(&game, &text)?;
+            Ok::<_, String>(GameDocumentMenu { choices, version })
+        })
+        .await
+}
+
 pub(super) async fn read(
     state: &DocumentHost,
     path: PathBuf,
+    expected: FileRead,
     replace: Option<Publication>,
     run: &Running<'_>,
 ) -> Result<(String, Binding), String> {
@@ -109,7 +162,13 @@ pub(super) async fn read(
         }
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("读取「{}」失败：{e}", path.display()))?;
-        let binding = claim.bind(DiskVersion::of(text.as_bytes()));
+        let version = DiskVersion::of(text.as_bytes());
+        if let FileRead::Pinned(tag) = expected
+            && tag != version.tag()
+        {
+            return Err("选择读取范围后文件已变化，请重新打开并确认范围".into());
+        }
+        let binding = claim.bind(version);
         Ok((text, binding))
     })
     .await

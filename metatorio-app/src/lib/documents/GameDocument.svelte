@@ -3,7 +3,7 @@
   import { Resource } from "@tauri-apps/api/core";
   import { guardWindow } from "./exit.svelte";
   import { documentTabs, type DocumentTab } from "./tabs.svelte";
-  import type { ChosenDocument, DocumentSource, GameDocumentEdit, GameQuery, Value } from "$lib/runtime/game-bindings";
+  import type { ChosenDocument, DocumentSource, GameDocumentEdit, GameQuery, SelectionChoice, Value } from "$lib/runtime/game-bindings";
   import { documents, nativeGames } from "./session.svelte";
   import { downloadFile } from "$lib/ui/download";
   import { decodeExtension } from "$lib/ui/input";
@@ -40,6 +40,8 @@
     (service && !providers.length ? "没有启用的实现" : service && !implementation ? "请指定一个可用的实现" : ""));
   let picker = $state<HTMLInputElement>();
   let selection = $state<GameArguments>();
+  let menu = $state.raw<{ input: DocumentSource<number>; choices: SelectionChoice[] }>();
+  let range = $state.raw<SelectionChoice>();
   let argumentsForm = $state<GameArguments>();
   let chosen = $state.raw<ChosenDocument | null>(untrack(() => initial?.source ?? null));
   let source = $state("");
@@ -50,7 +52,7 @@
   let openedExample = $state(false);
   let ticket = $state.raw<Awaited<ReturnType<typeof openGameDocument>>>(null);
   let job = $state("");
-  let phase = $state<"reading" | "opening" | "running" | "writing" | "saving" | null>(null);
+  let phase = $state<"reading" | "choosing" | "opening" | "running" | "writing" | "saving" | null>(null);
   let editor = $state<GameArguments>();
   let form = $state.raw<Value>();
   let pending = $state(false);
@@ -77,6 +79,7 @@
   const writable = $derived(!!game?.document?.writable);
   const editable = $derived(operations.some(item => item.write && enabled(item).length));
   let saving = $state(false);
+  const paused = $derived(tabs.current !== tab || saving || !!proposal || !!tabs.exit.question || tabs.exit.busy);
   const linked = $derived(!!ticket?.file && !ticket.file.protected);
   const writing = $derived(phase === "writing");
   let error = $state("");
@@ -130,8 +133,23 @@
     pending = false;
   }
 
+  function clearMenu() {
+    menu = undefined;
+    range = undefined;
+  }
+
+  // Hidden tabs stay mounted. A late single choice must not launch a
+  // companion picker for a tab that the user has already left.
+  $effect(() => {
+    if (tabs.current !== tab) untrack(() => {
+      if (phase === "choosing") stop();
+      clearMenu();
+    });
+  });
+
   function release() {
     stop();
+    clearMenu();
     if (ticket) void closeGameDocument(ticket.session).catch(() => {});
     ticket = null;
     approvals = [];
@@ -153,7 +171,7 @@
       get game() { return game?.label ?? gameId; },
       get modified() { return pending || !!ticket?.modified || pasted; },
       get busy() { return !!phase || saving; },
-      get blocked() { return saving || !!proposal; },
+      get blocked() { return paused; },
       get escape() { return writing ? undefined : closeTab; },
       get save() { return ticket && writable && (!phase || calculating) ? () => save(false) : undefined; },
       get saveAs() { return ticket && writable && (!phase || calculating) ? () => save(true) : undefined; },
@@ -180,6 +198,7 @@
   }
 
   function clearInput(clear = true) {
+    clearMenu();
     discard(chosen);
     chosen = null;
     imported = source = "";
@@ -220,7 +239,13 @@
     phase = kind;
     cancelling = false;
     try { await task(id); }
-    catch (e) { if (job === id) error = String(e); }
+    catch (e) {
+      if (job === id) {
+        // The file may have changed since the loader produced its choices.
+        if (kind === "opening") clearMenu();
+        error = String(e);
+      }
+    }
     finally {
       if (job === id) {
         job = "";
@@ -253,21 +278,43 @@
 
   function open(input: DocumentSource<number>) {
     void run("opening", async id => {
-      if (!selection) throw new Error("读取范围尚未就绪");
-      const current = await openGameDocument(id, gameId, input, selection.argumentText(), directory);
-      if (job === id) {
-        ticket = current;
-        if (ticket && input !== null) pasted = false;
-        openedExample = !!current && input === null;
-        if (ticket) {
-          const primary = operations.find(item => item.write === "worksheet" && item.default_provider &&
-            enabled(item).some(p => p.id === item.default_provider));
-          operation = primary?.id ?? "";
-          provider = "";
-          await loadForm(id);
-        }
-      } else if (current) await closeGameDocument(current.session);
+      if (!game?.document?.has_selection_menu) {
+        if (!selection) throw new Error("读取范围尚未就绪");
+        return openSelected(id, input, selection.argumentText());
+      }
+      phase = "choosing";
+      const { choices, version } = await documents.gameDocumentMenu(id, gameId, input);
+      if (job !== id || tabs.current !== tab) return;
+      const prepared = input && typeof input === "object" ? { file: input.file, version } : input;
+      if (choices.length === 1) return openSelected(id, prepared, choices[0].selection);
+      menu = { input: prepared, choices };
     });
+  }
+
+  function openChoice() {
+    if (!menu || !range) return;
+    const { input } = menu;
+    const { selection } = range;
+    void run("opening", id => openSelected(id, input, selection));
+  }
+
+  async function openSelected(id: string, input: DocumentSource<number>, selected: string) {
+    phase = "opening";
+    const current = await openGameDocument(id, gameId, input, selected, directory);
+    if (!current) return;
+    if (job !== id) {
+      await closeGameDocument(current.session);
+      return;
+    }
+    clearMenu();
+    ticket = current;
+    if (input !== null) pasted = false;
+    openedExample = input === null;
+    const primary = operations.find(item => item.write === "worksheet" && item.default_provider &&
+      enabled(item).some(p => p.id === item.default_provider));
+    operation = primary?.id ?? "";
+    provider = "";
+    await loadForm(id);
   }
 
   async function loadForm(id: string) {
@@ -446,16 +493,28 @@
                 <summary>粘贴游戏文档</summary>
               <label>或粘贴游戏文档
                 <textarea disabled={!!phase} rows="8" spellcheck="false" value={source}
-                  oninput={e => { source = e.currentTarget.value; pasted = !!source; clearResult(); }}></textarea>
+                  oninput={e => { source = e.currentTarget.value; pasted = !!source; clearMenu(); clearResult(); }}></textarea>
               </label>
               </details>
             {/if}
           {/if}
-          {#key gameId}
-            <GameArguments bind:this={selection} schema={game.document.selection_schema}
-              label="读取范围" changed={clearResult} disabled={!!phase} hidden={!!ticket} />
-          {/key}
+          {#if menu}
+            <label>读取范围
+              <select bind:value={range} disabled={!!phase}>
+                <option value={undefined} disabled>请选择读取范围…</option>
+                {#each menu.choices as choice}
+                  <option value={choice}>{choice.label}</option>
+                {/each}
+              </select>
+            </label>
+          {:else if !game.document.has_selection_menu}
+            {#key gameId}
+              <GameArguments bind:this={selection} schema={game.document.selection_schema}
+                label="读取范围" changed={clearResult} disabled={!!phase} hidden={!!ticket} />
+            {/key}
+          {/if}
           {#if !ticket}
+            {@const openLabel = directory ? "选择目录并打开…" : game.document.data ? "选择配套数据并打开…" : "打开文档"}
             {#if game.document.data && game.document.data_directory}
               <fieldset disabled={!!phase}>
                 <legend>配套数据 · 仅在本机读取</legend>
@@ -466,16 +525,21 @@
               <p>打开时还需选择{game.document.data}。文件只在本机读取。</p>
             {/if}
             <div class="bar open">
-              {#if starter && game.document.has_example}
-                <button class="btn primary" disabled={!!phase} onclick={() => open(null)}>{directory ? "选择目录并新建规划…" : "新建规划"}</button>
-              {/if}
-              <button class="btn" class:primary={!starter || !!source || !!chosen}
-                disabled={!!phase || (!!starter && !source && !chosen)}
-                onclick={() => open(chosen ? {file: chosen.file} : source)}>
-                {directory ? "选择目录并打开…" : game.document.data ? "选择配套数据并打开…" : "打开文档"}
-              </button>
-              {#if game.document.has_example && !starter}
-                <button class="btn" disabled={!!phase} onclick={() => open(null)}>打开示例</button>
+              {#if menu}
+                <button class="btn primary" disabled={!!phase || !range} onclick={openChoice}>{openLabel}</button>
+                <button class="btn ghost" disabled={!!phase} onclick={clearMenu}>取消选择</button>
+              {:else}
+                {#if starter && game.document.has_example}
+                  <button class="btn primary" disabled={!!phase} onclick={() => open(null)}>{directory ? "选择目录并新建规划…" : "新建规划"}</button>
+                {/if}
+                <button class="btn" class:primary={!starter || !!source || !!chosen}
+                  disabled={!!phase || (!!starter && !source && !chosen)}
+                  onclick={() => open(chosen ? {file: chosen.file, version: null} : source)}>
+                  {game.document.has_selection_menu ? "打开文档" : openLabel}
+                </button>
+                {#if game.document.has_example && !starter}
+                  <button class="btn" disabled={!!phase} onclick={() => open(null)}>打开示例</button>
+                {/if}
               {/if}
             </div>
           {:else}
@@ -553,7 +617,8 @@
                   </div>
                   <p>{preset.description}</p>
                 {/if}
-                <GameSheet bind:this={controls} {sheet} changed={draftChanged} submit={submitRow} disabled={!!phase && !calculating} />
+                <GameSheet bind:this={controls} {sheet} changed={draftChanged} submit={submitRow}
+                  disabled={paused || (!!phase && !calculating)} />
               {:else if !phase}
                 <button class="btn" onclick={() => run("running", loadForm)}>重新读取工作表</button>
               {/if}
@@ -574,7 +639,7 @@
           {/if}
           {#if phase}
             <div class="bar">
-              <span role="status">{phase === "reading" ? "正在读取文件…" : phase === "opening" ? "正在打开文档…" :
+              <span role="status">{phase === "reading" ? "正在读取文件…" : phase === "choosing" ? "正在读取可用范围…" : phase === "opening" ? "正在打开文档…" :
                 phase === "writing" ? "正在应用修改…" : phase === "saving" ? "正在生成文档…" : "正在计算…"}</span>
               <button class="btn" disabled={cancelling} onclick={stop}>{cancelling ? "正在取消…" : "取消任务"}</button>
             </div>

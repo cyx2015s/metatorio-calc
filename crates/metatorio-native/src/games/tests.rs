@@ -70,6 +70,20 @@ fn click(panel: &mut GamesPanel, ctx: &Context, label: &str) {
     frame(panel, ctx, vec![]);
 }
 
+fn choose_scope(panel: &mut GamesPanel, ctx: &Context, name: &str) {
+    click(panel, ctx, "请选择读取范围");
+    let view = frame(panel, ctx, vec![]);
+    let label = view
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text().contains(name) => Some(t.galley.text()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing scope {name}"));
+    click(panel, ctx, label);
+}
+
 fn replace(panel: &mut GamesPanel, ctx: &Context, before: &str, text: &str) {
     click(panel, ctx, before);
     frame(
@@ -134,6 +148,96 @@ impl Writable for Note {
     fn selection(&self) -> u64 {
         self.1
     }
+}
+
+#[test]
+fn document_choices_gate_the_companion_and_bind_the_exact_file_version() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Pages(u64);
+    impl Document for Pages {
+        const GAME: &'static str = "pages";
+        const DATA: Option<&'static str> = Some("index");
+        type Selection = u64;
+        type Solve = Empty;
+        const SELECTION_MENU: Option<fn(&str) -> Result<Vec<(String, Self::Selection)>, String>> =
+            Some(|text| {
+                let mut entries = vec![("刊首".into(), 42)];
+                if text == "two" {
+                    entries.push(("附页".into(), u64::MAX));
+                }
+                Ok(entries)
+            });
+
+        fn open(
+            _: &Games,
+            _: &mut ecs_app::Slots<'_>,
+            source: Source<'_>,
+            selection: u64,
+        ) -> Result<Self, String> {
+            assert_eq!(source.data, Some(&b"index"[..]));
+            Ok(Self(selection))
+        }
+        fn solve(&self, _: Empty) -> Result<impl metatorio_games::Response, String> {
+            Ok(self.0)
+        }
+    }
+
+    let mut app = App::new();
+    app.provide::<Game>(Game::document::<Pages>("期刊", "有目录"));
+    app.provide::<Game>(Game::document::<Note>("笔记", "有静态参数"));
+    let games = app.try_finish(Games::assemble).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let source = local_document(&dir, "刊物.txt", "two");
+    let chosen = source.clone();
+    let index = local_document(&dir, "目录.txt", "index");
+    let requested = Arc::new(AtomicUsize::new(0));
+    let prompts = requested.clone();
+    let rt = runtime();
+    let ctx = Context::default();
+    let mut panel = GamesPanel::new(games, rt.handle().clone(), move |prompt| match prompt {
+        Prompt::Open => Some(chosen.clone()),
+        Prompt::Companion(_) => {
+            prompts.fetch_add(1, Ordering::Relaxed);
+            Some(index.clone())
+        }
+        _ => unreachable!(),
+    })
+    .unwrap();
+    panel.game = panel
+        .games
+        .iter()
+        .position(|g| g.id == Pages::GAME)
+        .unwrap();
+
+    click(&mut panel, &ctx, "打开文档…");
+    click(&mut panel, &ctx, "继续打开");
+    click(&mut panel, &ctx, "取消选择");
+    click(&mut panel, &ctx, "打开文档…");
+    choose_scope(&mut panel, &ctx, "附页");
+    click(&mut panel, &ctx, "期刊");
+    click(&mut panel, &ctx, "笔记 · note");
+    click(&mut panel, &ctx, "笔记");
+    click(&mut panel, &ctx, "期刊 · pages");
+
+    click(&mut panel, &ctx, "打开文档…");
+    choose_scope(&mut panel, &ctx, "附页");
+    fs::write(&source, "one").unwrap();
+    click(&mut panel, &ctx, "继续打开");
+    assert!(panel.error.is_some() && panel.ticket.is_none());
+    assert_eq!(requested.load(Ordering::Relaxed), 0);
+
+    // A single remaining page goes straight to the companion and opens.
+    click(&mut panel, &ctx, "打开文档…");
+    click(&mut panel, &ctx, "运行");
+    assert_eq!(answer(&panel)["result"], 42);
+    click(&mut panel, &ctx, "关闭文档");
+
+    fs::write(&source, "two").unwrap();
+    click(&mut panel, &ctx, "打开文档…");
+    choose_scope(&mut panel, &ctx, "附页");
+    click(&mut panel, &ctx, "继续打开");
+    click(&mut panel, &ctx, "运行");
+    assert_eq!(answer(&panel)["result"], u64::MAX);
 }
 
 #[test]
@@ -734,7 +838,7 @@ fn summary_is_opt_in_and_never_replaces_the_exact_query_receipt() {
 fn review_and_adopt_a_sorter_plan_without_a_project_workspace() {
     let rt = runtime();
     let games = metatorio_bundle::configured_games().unwrap();
-    for scope in [r#"{"factory":2}"#, r#"{"universe":3}"#] {
+    for scope in ["地面车间", "带地点的相同需求"] {
         let ctx = Context::default();
         let dir = tempfile::tempdir().unwrap();
         let source = local_document(
@@ -756,8 +860,9 @@ fn review_and_adopt_a_sorter_plan_without_a_project_workspace() {
         })
         .unwrap();
         panel.game = panel.games.iter().position(|g| g.id == "factorio").unwrap();
-        replace(&mut panel, &ctx, "JSON 值", scope);
         click(&mut panel, &ctx, "打开文档…");
+        choose_scope(&mut panel, &ctx, scope);
+        click(&mut panel, &ctx, "继续打开");
         let service = |id: &str| {
             panel.games[panel.game]
                 .capabilities
@@ -1221,8 +1326,8 @@ mod bundled_plugins {
         let file = dir.path().join("scope.metatorio");
         let dump = dir.path().join("dump.json");
         fs::write(&file,serde_json::json!({
-        "schema_version":2, "projects":[{"id":1, "factories":[{"id":2}],
-            "universes":[{"id":5, "mechanics":[
+        "schema_version":2, "projects":[{"id":1, "factories":[{"id":2,"name":"本地车间"}],
+            "universes":[{"id":5,"name":"轨道专线", "mechanics":[
                 {"id":6, "enabled":false, "mechanic":{"type":"rocket-export","location":{"kind":"planet","name":"nauvis"}}}
             ]}]
         }]
@@ -1242,12 +1347,9 @@ mod bundled_plugins {
         })
         .unwrap();
         panel.game = panel.games.iter().position(|g| g.id == "factorio").unwrap();
-        replace(&mut panel, &ctx, "JSON 值", r#"{"universe":5}"#);
-        assert_eq!(
-            panel.selection[panel.game].text().unwrap(),
-            r#"{"scope":{"universe":5}}"#
-        );
         click(&mut panel, &ctx, "打开文档…");
+        choose_scope(&mut panel, &ctx, "轨道专线");
+        click(&mut panel, &ctx, "继续打开");
         panel.operation = panel.games[panel.game]
             .capabilities
             .iter()

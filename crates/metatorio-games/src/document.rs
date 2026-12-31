@@ -38,6 +38,15 @@ pub struct GameSelection {
     pub selection: Option<String>,
 }
 
+/// A human label and an opaque argument for this game's reader. In particular,
+/// JavaScript never has to round-trip a native 64-bit document ID as a number.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SelectionChoice {
+    pub label: String,
+    pub selection: String,
+}
+
 /// An empty object. In particular, flags unknown to the plugin are errors.
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -63,7 +72,11 @@ pub trait Document: Sized + Send + Sync + 'static {
     /// Protect, for example, a multi-document archive even when a different
     /// game is saving. Ordinary single-document formats need no probe.
     const REPLACEMENT_CHECK: Option<ReplacementCheck> = None;
-    type Selection: DeserializeOwned + JsonSchema;
+    type Selection: DeserializeOwned + Serialize + JsonSchema;
+    /// Offer native selections in document order before requesting companion
+    /// data. A document that only needs static arguments uses selection_schema.
+    /// Implementations see the chosen document, never a path or a host ticket.
+    const SELECTION_MENU: Option<fn(&str) -> Result<Vec<(String, Self::Selection)>, String>> = None;
     type Solve: DeserializeOwned + JsonSchema;
 
     /// Selection may include the IDs of explicitly installed readers. This
@@ -171,6 +184,7 @@ pub struct DocumentDescriptor {
     pub has_example: bool,
     /// A writer can save a migrated copy even with no editors installed.
     pub writable: bool,
+    pub has_selection_menu: bool,
     pub selection_schema: Value,
     pub solve_schema: Value,
 }
@@ -296,11 +310,22 @@ pub(super) struct Reader {
     data: Option<&'static str>,
     directory: Option<DirectoryImport>,
     selection: fn(&Game) -> Value,
+    menu: Option<fn(&str) -> Result<Vec<SelectionChoice>, String>>,
     example: fn(&Games, &str, Option<&'static str>) -> Result<String, String>,
     arguments: fn() -> Value,
     open: fn(&Games, &mut Slots<'_>, Origin<'_>, &str) -> Result<Native, String>,
     solve: fn(&Native, &str, bool) -> Encoded,
     save: Option<editing::Save>,
+}
+
+fn selection_choices<D: Document>(document: &str) -> Result<Vec<SelectionChoice>, String> {
+    D::SELECTION_MENU.expect("registered document menu")(document)?
+        .into_iter()
+        .map(|(label, value)| {
+            let selection = serde_json::to_string(&value).map_err(|e| e.to_string())?;
+            Ok(SelectionChoice { label, selection })
+        })
+        .collect()
 }
 
 impl Reader {
@@ -325,6 +350,7 @@ impl Reader {
                     .any(|s| s.check_enabled().is_ok() && s.active().any(|p| p.offers_example)),
             writable: self.save.is_some(),
             data: self.data.map(str::to_owned),
+            has_selection_menu: self.menu.is_some(),
             selection_schema,
             solve_schema: (self.arguments)(),
         }
@@ -377,6 +403,7 @@ impl Game {
             data: D::DATA,
             directory: D::DIRECTORY,
             selection: D::selection_schema,
+            menu: D::SELECTION_MENU.map(|_| selection_choices::<D> as _),
             example: |games, selection, registered| {
                 D::example(games, arguments(selection)?, registered)
             },
@@ -551,6 +578,24 @@ impl Games {
 
     pub fn open(&self, game: &str, source: Source<'_>, selection: &str) -> Result<Session, String> {
         self.load(self.game_index(game)?, source, selection)
+    }
+
+    /// Resolve only document choices. The reader still validates every
+    /// selection, including arguments received directly from headless callers.
+    pub fn document_menu(
+        &self,
+        game: &str,
+        document: &str,
+    ) -> Result<Vec<SelectionChoice>, String> {
+        let reader = self.entries[self.game_index(game)?].document_reader()?;
+        let menu = reader
+            .menu
+            .ok_or_else(|| format!("游戏 {game} 未提供文档读取选项"))?;
+        let choices = menu(document)?;
+        if choices.is_empty() {
+            return Err("此文档没有可打开的内容".into());
+        }
+        Ok(choices)
     }
 
     /// Resolve a starter against the same installation and native selection

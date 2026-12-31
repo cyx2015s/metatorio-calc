@@ -843,6 +843,7 @@ async fn open_note(
         Note::GAME.into(),
         DocumentSource::File {
             file: path.to_owned(),
+            version: FileRead::Latest,
         },
         "{}".into(),
         |_| Ok(attachment().map(Chosen::File)),

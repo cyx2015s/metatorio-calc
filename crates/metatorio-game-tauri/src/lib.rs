@@ -37,6 +37,7 @@ macro_rules! game_commands {
             game_api::game_capabilities,
             game_api::take_initial_game,
             game_api::pick_game_document,
+            game_api::game_document_menu,
             game_api::open_game_document,
             game_api::query_game_document,
             game_api::edit_game_document,
