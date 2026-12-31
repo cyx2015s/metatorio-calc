@@ -6,7 +6,8 @@ description = "Composable MCP tools for detached native game documents"
 license = "MIT"
 
 [dependencies]
-metatorio-games = { workspace = true, features = ["host"] }
+metatorio-games.workspace = true
+metatorio-workspace.workspace = true
 base64 = "0.22"
 rmcp = { version = "3.2", default-features = false, features = ["server", "macros"] }
 schemars = "1"

@@ -26,7 +26,7 @@ schemars = "1"
 serde_json.workspace = true
 
 [dev-dependencies]
-metatorio-games = { workspace = true, features = ["host"] }
+metatorio-workspace.workspace = true
 tokio = { version = "1", features = ["rt", "macros"] }
 metatorio-json.workspace = true
 metatorio-forms = { workspace = true, features = ["linked"] }

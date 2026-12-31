@@ -65,7 +65,7 @@
 
 ### 后台任务、显示和撤销
 
-一个只处理文本的游戏原本也要引入完整的 Factorio 宿主，才能用原生面板的读写、撤销和取消。现在 [DocumentHost](../crates/metatorio-games/src/host.rs) 持有会话，按需开启 `host` 功能。[任务库](../crates/metatorio-tasks/src/lib.rs)默认只用标准库，后台宿主额外启用带标识的作业管理。工作线程、Lua 和 HiGHS 的中断检查使用同一取消信号。中断只说明这次没有完成。
+一个只处理文本的游戏原本也要引入完整的 Factorio 宿主，才能用原生面板的读写、撤销和取消。现在 [DocumentHost](../crates/metatorio-workspace/src/lib.rs) 持有会话，由交互宿主依赖。[任务库](../crates/metatorio-tasks/src/lib.rs)默认只用标准库，后台宿主额外启用带标识的作业管理。工作线程、Lua 和 HiGHS 的中断检查使用同一取消信号。中断只说明这次没有完成。
 
 在完整宿主中，游戏读写、分析、报价页和前沿预览仍共享任务编号。只有正确的结果类型可以续读保留的页，过期结果和错误类型不能占用另一个操作的身份。领取前沿方案先核对范围和折点，再原子消费刚刚核对的那一份结果。失败的文件选择只保存被取消的令牌，下一次打开不会错误取消后来复用同名任务的工作。释放插件数据时不持有任务锁。
 
@@ -162,7 +162,7 @@ Factorio 推荐 / 网络 / 浏览 / 检查 / 蓝图 ──→ runtime ──→ 
          └──→ shell  ──→ game-mcp、extensions、Factorio 工作区契约
 ```
 
-- [games](../crates/metatorio-games/src/lib.rs) 管原生文档、编辑草稿、选择和能力。`host` 为交互提供可取消的会话，`cli` 提供命令行。独立游戏可以用它们而不引入数学库。可选的 [forms](../crates/metatorio-forms/src/lib.rs) 将数字、枚举和动态校验用于原生草稿、文本重写或不可变采集。Foundry 用同一字段声明产生 JSON Schema 和应用编辑，活动接口仅补上自己的预览结果。通用库不要求文档可转为 JSON。
+- [games](../crates/metatorio-games/src/lib.rs) 管原生文档、编辑草稿、选择和能力。[workspace](../crates/metatorio-workspace) 为交互提供可取消的会话，`cli` 提供命令行。独立游戏可以用它们而不引入数学库。可选的 [forms](../crates/metatorio-forms/src/lib.rs) 将数字、枚举和动态校验用于原生草稿、文本重写或不可变采集。Foundry 用同一字段声明产生 JSON Schema 和应用编辑，活动接口仅补上自己的预览结果。通用库不要求文档可转为 JSON。
 - [game-mcp](../crates/metatorio-game-mcp/src/lib.rs) 提供可独立挂载的 `GameServer` 与供已有服务合并的 `GameTools`。发现、运行、导出副本、编辑和取消共用一组处理函数。[窑炉测试](../crates/metatorio-game-mcp/tests/workshop.rs)使用非 UTF-8 托盘数据、带前导零的原始订单和超过双精度安全范围的整数。首次实现丢了编辑前的迁移警告。现在 `source_warnings` 说明原件，`saved.warnings` 说明副本。传输和监听地址留给宿主。
 - [extensions](../crates/metatorio-extensions/src/lib.rs) 装配带 Factorio 工作区、活动目录和检查器的应用。`Extensions::assemble` 从调用方的 App 冻结各组，`Distribution` 保存宿主选定的装配函数。`with_local_dump` 使用当前实例的原型导入步骤。分离式读取要显式传入 `CatalogPasses`。外部裸读的规则目录缺少溯源列时，要求溯源的宿主拒绝挂载。两个不同安装只有在插件明确验证既有列时才能共享该目录。
 - [bundle](../crates/metatorio-bundle/src/lib.rs) 选择随附游戏、默认算法、检查器和示例。`BUNDLED.install()` 不读环境，产品启动时显式用 `AppState::configured(BUNDLED)`。共享 shell 的普通依赖不包含 bundle，集成测试通过开发依赖验证发行组合。旧的静态默认安装只保留在测试夹具。产品提供的启动示例不会自动出现在外部宿主。

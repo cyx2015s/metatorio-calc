@@ -3,7 +3,8 @@
 //! No transport, application directory or particular game is installed here.
 #![forbid(unsafe_code)]
 
-use metatorio_games::{EditRequest, GameSelection, Games, Source, host::DocumentHost};
+use metatorio_games::{EditRequest, GameSelection, Games, Source};
+use metatorio_workspace::DocumentHost;
 use rmcp::{
     ErrorData as McpError, ServerHandler,
     handler::server::{

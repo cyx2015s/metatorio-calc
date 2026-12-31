@@ -1129,7 +1129,7 @@ mod bundled_plugins {
         assert!(!panel.pending());
         assert!(panel.draft());
         let next = rt
-            .block_on(metatorio_games::host::edit_game_document(
+            .block_on(metatorio_workspace::edit_game_document(
                 &panel.host,
                 "other".into(),
                 ticket.clone(),
@@ -1149,7 +1149,7 @@ mod bundled_plugins {
         click(&mut panel, &ctx, "继续编辑");
         assert_eq!(panel.input.text().unwrap(), r#"{"target":"110"}"#);
         let copy = rt
-            .block_on(metatorio_games::host::save_game_document(
+            .block_on(metatorio_workspace::save_game_document(
                 &panel.host,
                 "check".into(),
                 next.session,

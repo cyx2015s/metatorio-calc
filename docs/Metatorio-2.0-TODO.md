@@ -10,7 +10,7 @@
 
 | 优先级 | 在哪里切入 | 先做的反例与完成条件 |
 | --- | --- | --- |
-| P0　宿主和游戏边界 | [装配](../crates/metatorio-bundle/Cargo.toml)、[工作区](../crates/metatorio-shell/src/app/workspace.rs)、[游戏会话](../crates/metatorio-games/src/host.rs)、[文档页签](../metatorio-app/src/lib/documents/tabs.svelte.ts) | 先画出同一次「打开、编辑、求解、保存」分别经过的两套调用。抽出共用的文档身份、脏状态、任务取消和保存协调。宿主只向游戏请求操作，保留 Factorio 的 World、联合工厂、专用编辑器和原型服务。用上面的双页签例子验收，避免只改 crate 名 |
+| P0　宿主和游戏边界 | [装配](../crates/metatorio-bundle/Cargo.toml)、[工作区](../crates/metatorio-shell/src/app/workspace.rs)、[游戏会话](../crates/metatorio-workspace/src/lib.rs)、[文档页签](../metatorio-app/src/lib/documents/tabs.svelte.ts) | 先画出同一次「打开、编辑、求解、保存」分别经过的两套调用。抽出共用的文档身份、脏状态、任务取消和保存协调。宿主只向游戏请求操作，保留 Factorio 的 World、联合工厂、专用编辑器和原型服务。用上面的双页签例子验收，避免只改 crate 名 |
 | P0　扩展作者能交付的交互 | [工作表](../crates/metatorio-games/src/worksheet.rs)、[原生面板](../crates/metatorio-native/src/games/worksheet.rs)、[Svelte 面板](../metatorio-app/src/lib/documents/GameSheet.svelte) | 让一个独立插件提交一组必须同时修改的设备、功率和覆盖设置。现有单行提交不支持多行联动，两个宿主也各自处理刷新与授权。试验一次原子提交、一次撤销、失败时保留原草稿。验证隐藏页、输入法、空选项、连续输入、已禁用提供者和过期回包。用改动文件数和延迟决定抽哪一层 |
 | P0　从求解缺口到可操作选择 | [DSP 不可行诊断](../crates/metatorio-dsp/src/model/diagnostics.rs)、[机制设置](../crates/metatorio-dsp/src/mechanism/settings.rs) | 先选满电池无来源、光子无来源和供电差 1 kW。已有说明文字，不足以驱动修复。让插件用物料与约束的实际身份定位可调参数，允许跳转或预览修复，仍由用户决定。无法证明缺口时保留原诊断。不要推断免费供给、解析提示字符串或偷偷重置工程 |
 | P1　复用同一次解 | [生产交付](../crates/metatorio-production/src/delivery.rs)、[Factorio 结果](../crates/metatorio-factorio-output/src/lib.rs)、[DSP 输送](../crates/metatorio-dsp-logistics/src/delivery.rs) | 构造同价同产量但不同回流与占位的两组解。分析、运输、网络、启动检查和采纳必须指向用户所看的点。需要重算时明确区分。再决定统一哪部分结果身份，保留有地点的转移和独立游戏原生端口 |

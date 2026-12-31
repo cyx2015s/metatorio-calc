@@ -65,7 +65,8 @@ CHECKS = [
     ("reachability", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | packages("forms games network browser")),
     ("production", "*", LIBRARY | FACTORIO | ADAPTERS | packages("forms games")),
     ("core", "*", LIBRARY | MATH | ADAPTERS | packages("games")),
-    ("games", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | packages("forms")),
+    ("games", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | packages("forms tasks workspace")),
+    ("workspace", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | SCRIPTS | packages("forms"), packages("games tasks")),
     ("activity-io", "*", LIBRARY | FACTORIO | packages("foundry lua")),
     ("lua", "", LIBRARY | FACTORIO | MATH | packages("activity-io foundry")),
     ("lua", "*", LIBRARY | FACTORIO | packages("foundry")),
@@ -233,7 +234,7 @@ def standalone(root):
     import tomllib
 
     members = ["vendor/ecs-app"] + [
-        "crates/metatorio-" + name for name in ("json", "tasks", "forms", "games", "game-mcp")
+        "crates/metatorio-" + name for name in ("json", "tasks", "forms", "games", "workspace", "game-mcp")
     ]
     # Preserve the actual inherited versions and features. Unused path
     # entries stay unresolved. Using one would require an absent directory.
@@ -267,7 +268,7 @@ def standalone(root):
         if added:
             raise ValueError(f"isolated resolution left the workspace lock: {added}")
         subprocess.run(["cargo", "test", *options, "--locked"], cwd=target, check=True)
-    print("Standalone game SDK passed with only six workspace packages")
+    print("Standalone game SDK passed with only seven workspace packages")
 
 
 def installations(root):

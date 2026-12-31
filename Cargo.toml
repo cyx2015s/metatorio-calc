@@ -9,6 +9,7 @@ members = [
     "crates/metatorio-solver",
     "crates/metatorio-production",
     "crates/metatorio-games",
+    "crates/metatorio-workspace",
     "crates/metatorio-game-mcp",
     "crates/metatorio-game-tauri",
     "crates/metatorio-activity-io",
@@ -73,6 +74,7 @@ metatorio-extensions = { path = "crates/metatorio-extensions", default-features 
 metatorio-bundle = { path = "crates/metatorio-bundle", default-features = false }
 metatorio-tasks = { path = "crates/metatorio-tasks" }
 metatorio-games = { path = "crates/metatorio-games" }
+metatorio-workspace = { path = "crates/metatorio-workspace" }
 metatorio-ecs = { path = "vendor/ecs" }
 ecs-app = { path = "vendor/ecs-app" }
 metatorio-json = { path = "crates/metatorio-json" }

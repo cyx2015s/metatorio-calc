@@ -1,0 +1,21 @@
+[package]
+name = "metatorio-workspace"
+version = "0.1.0"
+edition = "2024"
+description = "Document sessions, interactive jobs and file coordination shared by Metatorio editors"
+license = "MIT"
+
+[features]
+specta = ["dep:specta", "metatorio-games/specta"]
+
+[dependencies]
+metatorio-games.workspace = true
+metatorio-tasks = { workspace = true, features = ["host"] }
+serde = { version = "1", features = ["derive"] }
+specta = { workspace = true, optional = true }
+tokio = { version = "1", features = ["rt", "sync"] }
+
+[dev-dependencies]
+ecs-app.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["macros"] }

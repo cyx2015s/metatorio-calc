@@ -60,7 +60,7 @@ pub use workspace::WorkspaceExit;
 pub struct AppState {
     /// Immutable installation, shared with adapters and any live editor.
     /// Opening a detached game never needs the editor's write lock.
-    documents: Arc<metatorio_games::host::DocumentHost>,
+    documents: Arc<metatorio_workspace::DocumentHost>,
     loaders: Option<Result<crate::activities::loaders::Loaders, String>>,
     inspections: Result<Arc<metatorio_runtime::analysis::inspection::Inspectors>, String>,
     compilers: Result<crate::profiles::Compilers, String>,
@@ -166,7 +166,7 @@ impl AppState {
         self.documents.games()
     }
 
-    pub fn documents(&self) -> &Arc<metatorio_games::host::DocumentHost> {
+    pub fn documents(&self) -> &Arc<metatorio_workspace::DocumentHost> {
         &self.documents
     }
 
@@ -313,9 +313,7 @@ impl AppState {
         loaders: Option<Result<crate::activities::loaders::Loaders, String>>,
     ) -> Self {
         Self {
-            documents: Arc::new(metatorio_games::host::DocumentHost::from_installation(
-                games,
-            )),
+            documents: Arc::new(metatorio_workspace::DocumentHost::from_installation(games)),
             loaders,
             inspections: Err(workspace::NOT_MOUNTED.into()),
             compilers: Ok(Default::default()),

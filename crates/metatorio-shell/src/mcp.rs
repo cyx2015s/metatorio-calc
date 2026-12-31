@@ -887,7 +887,7 @@ impl MetatorioMcp {
 }
 
 impl GameTools for MetatorioMcp {
-    fn game_host(&self) -> &metatorio_games::host::DocumentHost {
+    fn game_host(&self) -> &metatorio_workspace::DocumentHost {
         self.host.state().documents()
     }
 }

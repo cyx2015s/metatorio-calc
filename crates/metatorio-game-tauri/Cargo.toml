@@ -6,7 +6,8 @@ description = "Tauri adapter for standalone and embedded Metatorio game document
 license = "MIT"
 
 [dependencies]
-metatorio-games = { workspace = true, features = ["host", "specta"] }
+metatorio-games = { workspace = true, features = ["specta"] }
+metatorio-workspace = { workspace = true, features = ["specta"] }
 serde = { version = "1", features = ["derive"] }
 specta.workspace = true
 tauri = "2"

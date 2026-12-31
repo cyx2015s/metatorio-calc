@@ -2,7 +2,8 @@
 //! The latter supply their existing shared document host, including the
 //! cancellation registry used by their other long-running tasks.
 
-use metatorio_games::{Games, host::DocumentHost};
+use metatorio_games::Games;
+use metatorio_workspace::DocumentHost;
 use std::{path::PathBuf, sync::Arc};
 pub mod commands;
 mod startup;

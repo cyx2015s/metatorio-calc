@@ -1,9 +1,7 @@
 //! Line-oriented document host for browser tests. The test process supplies
 //! a file or directory to the native picker. The page never supplies a path.
-use metatorio_games::{
-    Games,
-    host::{self, DocumentHost},
-};
+use metatorio_games::Games;
+use metatorio_workspace::{self as host, DocumentHost};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{

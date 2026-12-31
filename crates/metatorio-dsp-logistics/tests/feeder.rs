@@ -334,7 +334,7 @@ fn aggregate_input_counts_a_coater_feed_and_the_consumers_coated_feed() {
 
 #[tokio::test]
 async fn undo_redo_and_rejection_keep_provenance_and_the_published_solver_limit() {
-    use metatorio_games::host::{
+    use metatorio_workspace::{
         Companion, DocumentHost, GameDocumentEdit as Edit, edit_game_document, open_game_document,
         query_game_document, save_game_document,
     };

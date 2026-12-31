@@ -1,10 +1,8 @@
 //! Standalone game documents, independent of the project workspace and
 //! activity catalogs. The document host owns the reader, history and edit authority.
 use egui::{Button, ComboBox, ScrollArea, TextEdit, Ui};
-use metatorio_games::{
-    CapabilityDescriptor, GameDescriptor, Games, SavedDocument, WriteMode,
-    host::{DocumentHost, GameDocumentEdit, GameDocumentTicket},
-};
+use metatorio_games::{CapabilityDescriptor, GameDescriptor, Games, SavedDocument, WriteMode};
+use metatorio_workspace::{DocumentHost, GameDocumentEdit, GameDocumentTicket};
 use std::{path::PathBuf, sync::Arc};
 use tokio::runtime::Handle;
 

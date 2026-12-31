@@ -3558,6 +3558,7 @@ dependencies = [
  "metatorio-reachability",
  "metatorio-solver",
  "metatorio-tasks",
+ "metatorio-workspace",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -3588,6 +3589,7 @@ dependencies = [
  "metatorio-json",
  "metatorio-lua",
  "metatorio-solver",
+ "metatorio-workspace",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -3754,6 +3756,7 @@ dependencies = [
  "ecs-app",
  "metatorio-games",
  "metatorio-tasks",
+ "metatorio-workspace",
  "rmcp",
  "schemars 1.2.3",
  "serde",
@@ -3766,6 +3769,7 @@ name = "metatorio-game-tauri"
 version = "0.1.0"
 dependencies = [
  "metatorio-games",
+ "metatorio-workspace",
  "serde",
  "specta",
  "tauri",
@@ -3781,12 +3785,10 @@ dependencies = [
  "clap",
  "ecs-app",
  "metatorio-json",
- "metatorio-tasks",
  "schemars 1.2.3",
  "serde",
  "serde_json",
  "specta",
- "tokio",
 ]
 
 [[package]]
@@ -3799,6 +3801,7 @@ dependencies = [
  "metatorio-game-mcp",
  "metatorio-games",
  "metatorio-shell",
+ "metatorio-workspace",
  "rmcp",
  "serde",
  "serde_json",
@@ -3869,6 +3872,7 @@ dependencies = [
  "metatorio-shell",
  "metatorio-solver",
  "metatorio-tasks",
+ "metatorio-workspace",
  "png 0.18.1",
  "rfd",
  "serde",
@@ -3966,6 +3970,7 @@ dependencies = [
  "metatorio-runtime",
  "metatorio-solver",
  "metatorio-tasks",
+ "metatorio-workspace",
  "minisign-verify 0.2.5",
  "png 0.18.1",
  "reqwest",
@@ -4012,6 +4017,19 @@ dependencies = [
 name = "metatorio-tasks"
 version = "0.1.0"
 dependencies = [
+ "tokio",
+]
+
+[[package]]
+name = "metatorio-workspace"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-games",
+ "metatorio-tasks",
+ "serde",
+ "serde_json",
+ "specta",
  "tokio",
 ]
 

@@ -161,7 +161,7 @@ cargo build --locked -p metatorio-headless --no-default-features --features fact
 1. 游戏实现 `Editable: Writable`。草稿是泛型关联类型 `type Draft<'a>`，可持有借用。`propose` 在私有草稿上执行回调，验证后返回新文档。语义不变时返回 `Ok(None)`。设备朝向变化即使不影响 LP，也应产生新版本。
 2. 表单用 `Service::editor::<C>`。`Editor::schema` 和 `edit` 都接收选定实现。`edit` 接收只读文档、`&mut <Self::Document as Editable>::Draft<'_>` 和 `Self::Change`，自行校验后返回 `Result<(), String>`。例如[班次编辑器](../crates/metatorio-runtime/tests/game_parameters.rs)用 `ScopeDraft::dispatch` 修改选定范围，`read` 读取更新。跨厂写入或任一步失败都阻止整组发布。
 3. 方案用 `Service::proposal::<C>`。`Proposal` 继承 `Operation`，只读路径走 `invoke`。另声明 `const LABEL: &'static str` 并实现 `prepare`，草稿参数与 `edit` 相同。只用选中的实现计算并修改传入草稿，回复描述同一次计算。参见[窑炉补齐托盘](../crates/metatorio-game-mcp/tests/support/kiln.rs)和 [Factorio 规划](../crates/metatorio-runtime/src/factorio/plan.rs)。
-4. 交互界面用 [`DocumentHost`](../crates/metatorio-games/src/host.rs)。`query_game_document` 调用 `Session::preview`，把可采用项放在 `actions`，调用 `edit_game_document` 时传 `GameDocumentEdit::Adopt { id }`。宿主持有待发布的原生版本或编辑器参数。新查询一开始，旧操作立即失效，保存不替换预览。直接提交表单用 `Apply`。成功修改、撤销和重做都会换票据，每份打开的文档最多保留 128 个版本。`save_game_document` 返回完整副本，写盘由宿主处理。
+4. 交互界面用 [`DocumentHost`](../crates/metatorio-workspace/src/lib.rs)。`query_game_document` 调用 `Session::preview`，把可采用项放在 `actions`，调用 `edit_game_document` 时传 `GameDocumentEdit::Adopt { id }`。宿主持有待发布的原生版本或编辑器参数。新查询一开始，旧操作立即失效，保存不替换预览。直接提交表单用 `Apply`。成功修改、撤销和重做都会换票据，每份打开的文档最多保留 128 个版本。`save_game_document` 返回完整副本，写盘由宿主处理。
 
 下面分别是 `Editable` 和 `Proposal` 的方法签名。注意文档与所选实现共用生命周期，草稿借用独立。
 

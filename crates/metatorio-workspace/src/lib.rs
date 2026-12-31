@@ -1,7 +1,7 @@
 //! Independent editable documents and cancellable tasks. A single-document
 //! panel replaces its previous file on success. Each new tab instead owns
 //! its history until explicitly closed, including while another tab opens.
-use crate::{Games, SavedDocument, Session, Source};
+use metatorio_games::{Games, SavedDocument, Session, Source};
 use metatorio_tasks::{CancellationToken, Tasks};
 use std::{
     collections::{HashMap, VecDeque},
@@ -115,7 +115,7 @@ struct Review {
 #[derive(Clone)]
 enum Action {
     Version(Arc<Session>),
-    Editor(Arc<crate::ProposedEdit>),
+    Editor(Arc<metatorio_games::ProposedEdit>),
 }
 
 impl Review {
@@ -123,13 +123,13 @@ impl Review {
     /// never requires the UI to understand or echo the editor protocol.
     fn prepare(
         reply: &mut GameQuery,
-        proposed: Option<crate::ProposedVersion>,
+        proposed: Option<metatorio_games::ProposedVersion>,
     ) -> Result<HashMap<String, Action>, String> {
         let mut actions = HashMap::new();
         if let Some(version) = proposed {
             let id = next_ticket()?;
             actions.insert(id.clone(), Action::Version(Arc::new(version.next)));
-            reply.actions.push(crate::PreparedEdit {
+            reply.actions.push(metatorio_games::PreparedEdit {
                 id,
                 label: version.label.into(),
                 capability: version.capability.into(),
@@ -139,7 +139,7 @@ impl Review {
         if let Some(view) = &mut reply.view {
             for edit in view.edits.drain(..) {
                 let id = next_ticket()?;
-                reply.actions.push(crate::PreparedEdit {
+                reply.actions.push(metatorio_games::PreparedEdit {
                     id: id.clone(),
                     label: edit.label.clone(),
                     capability: edit.capability.clone(),
@@ -206,7 +206,7 @@ pub struct GameDocumentTicket {
     pub session: String,
     pub warnings: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub unavailable: Vec<crate::UnavailableCommand>,
+    pub unavailable: Vec<metatorio_games::UnavailableCommand>,
     pub data_name: Option<String>,
     pub can_undo: bool,
     pub can_redo: bool,
@@ -401,7 +401,7 @@ pub fn close_game_document(state: &DocumentHost, session: &str) -> Result<(), St
     Ok(())
 }
 
-pub use crate::GameQuery;
+use metatorio_games::GameQuery;
 
 /// Return text all the way through WebView. A JS JSON round-trip would
 /// round large identifiers and long numeric tokens in third-party results.

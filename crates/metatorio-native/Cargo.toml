@@ -57,7 +57,8 @@ desktop = ["dep:eframe", "dep:rfd"]
 [dependencies]
 metatorio-bundle = { workspace = true, optional = true }
 metatorio-tasks.workspace = true
-metatorio-games = { workspace = true, features = ["host"] }
+metatorio-games.workspace = true
+metatorio-workspace.workspace = true
 metatorio-foundry = { path = "../metatorio-foundry", optional = true, default-features = false, features = ["microlp"] }
 egui = "0.31.1"
 eframe = { version = "0.31.1", optional = true, default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }

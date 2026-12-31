@@ -1,8 +1,10 @@
 //! Exercise the public host calls with a lightweight third-party reader.
 //! No LP, game data, file system or shared test state.
 use super::*;
-use crate::{Capability, Document, Editor, Empty, Game, Games, Provider, Service, Writable};
 use ecs_app::App;
+use metatorio_games::{
+    Capability, Document, Editor, Empty, Game, Games, Provider, Service, Writable,
+};
 use std::sync::{Mutex, mpsc};
 use tokio::sync::oneshot;
 
@@ -33,7 +35,7 @@ impl Document for Note {
 
     fn open(
         _: &Games,
-        _: &mut crate::Slots<'_>,
+        _: &mut metatorio_games::Slots<'_>,
         source: Source<'_>,
         _: Empty,
     ) -> Result<Self, String> {
@@ -46,12 +48,12 @@ impl Document for Note {
         })
     }
 
-    fn solve(&self, _: Empty) -> Result<impl crate::Response, String> {
+    fn solve(&self, _: Empty) -> Result<impl metatorio_games::Response, String> {
         if let Some(wait) = self.before_reply.lock().unwrap().take() {
             wait();
         }
-        Ok(crate::present(self.text.clone(), |value| {
-            let mut view = crate::ReportView::default();
+        Ok(metatorio_games::present(self.text.clone(), |value| {
+            let mut view = metatorio_games::ReportView::default();
             if value == "choices" || value == "locked" {
                 for (game, provider) in [
                     (Note::GAME, "rename"),
@@ -59,7 +61,7 @@ impl Document for Note {
                     (Note::GAME, "missing"),
                     (Note::GAME, "copy"),
                 ] {
-                    view.edits.push(crate::ProposedEdit {
+                    view.edits.push(metatorio_games::ProposedEdit {
                         game: game.into(),
                         capability: Rename::ID.into(),
                         provider: provider.into(),
@@ -329,7 +331,7 @@ impl Capability for Rename {
     const ID: &'static str = "rename";
     type Provider = ();
 }
-impl crate::Editable for Note {
+impl metatorio_games::Editable for Note {
     type Draft<'a> = String;
     fn propose(
         &self,
@@ -350,7 +352,7 @@ impl Editor for Rename {
     type Document = Note;
     type Change = String;
 
-    fn supports(note: &Note, selected: crate::Selected<'_, Self>) -> Result<(), String> {
+    fn supports(note: &Note, selected: metatorio_games::Selected<'_, Self>) -> Result<(), String> {
         if note.text == "locked" && selected.id() == "rename" {
             return Err("Copy this note before renaming it".into());
         }
@@ -360,7 +362,7 @@ impl Editor for Rename {
     fn edit(
         d: &Note,
         text: &mut String,
-        _: crate::Selected<'_, Self>,
+        _: metatorio_games::Selected<'_, Self>,
         new: String,
     ) -> Result<(), String> {
         let wait = d.before_reply.lock().unwrap().take();
@@ -465,7 +467,7 @@ async fn competing_edits_are_filtered_individually_and_expire_together() {
     let [copy, rename]: [_; 2] = result.actions.try_into().unwrap();
     assert_eq!(copy.provider, "copy");
     assert_eq!(rename.provider, "rename");
-    let apply = |edit: &crate::PreparedEdit| GameDocumentEdit::Adopt {
+    let apply = |edit: &metatorio_games::PreparedEdit| GameDocumentEdit::Adopt {
         id: edit.id.clone(),
     };
     let next = change(&state, &original, apply(&rename)).await.unwrap();
@@ -682,26 +684,26 @@ impl Capability for Repeat {
     type Provider = std::sync::atomic::AtomicUsize;
 }
 
-impl crate::Operation for Repeat {
+impl metatorio_games::Operation for Repeat {
     type Document = Note;
     type Input = usize;
     fn invoke<'a>(
         d: &'a Note,
-        _: crate::Selected<'a, Self>,
+        _: metatorio_games::Selected<'a, Self>,
         n: usize,
-    ) -> Result<impl crate::Response + 'a, String> {
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
         Ok(d.text.len() * n)
     }
 }
 
-impl crate::Proposal for Repeat {
+impl metatorio_games::Proposal for Repeat {
     const LABEL: &'static str = "Use";
     fn prepare<'a>(
         d: &'a Note,
-        text: &mut <Self::Document as crate::Editable>::Draft<'_>,
-        selected: crate::Selected<'a, Self>,
+        text: &mut <Self::Document as metatorio_games::Editable>::Draft<'_>,
+        selected: metatorio_games::Selected<'a, Self>,
         n: usize,
-    ) -> Result<impl crate::Response + 'a, String> {
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
         selected
             .provider
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

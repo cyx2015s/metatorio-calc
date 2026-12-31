@@ -33,9 +33,9 @@ pub async fn open_game_document(
     document: Option<String>,
     selection: String,
     directory: bool,
-) -> Result<Option<metatorio_games::host::GameDocumentTicket>, String> {
+) -> Result<Option<metatorio_workspace::GameDocumentTicket>, String> {
     let id = game.clone();
-    metatorio_games::host::open_local_game_document(
+    metatorio_workspace::open_local_game_document(
         documents.new_tab(),
         run_id,
         game,
@@ -66,9 +66,9 @@ pub async fn edit_game_document(
     documents: Documents<'_>,
     run_id: String,
     session: String,
-    edit: metatorio_games::host::GameDocumentEdit,
-) -> Result<metatorio_games::host::GameDocumentTicket, String> {
-    metatorio_games::host::edit_game_document(&documents, run_id, session, edit).await
+    edit: metatorio_workspace::GameDocumentEdit,
+) -> Result<metatorio_workspace::GameDocumentTicket, String> {
+    metatorio_workspace::edit_game_document(&documents, run_id, session, edit).await
 }
 
 #[tauri::command]
@@ -78,13 +78,13 @@ pub async fn save_game_document(
     run_id: String,
     session: String,
 ) -> Result<metatorio_games::SavedDocument, String> {
-    metatorio_games::host::save_game_document(&documents, run_id, session).await
+    metatorio_workspace::save_game_document(&documents, run_id, session).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn close_game_document(documents: Documents<'_>, session: String) -> Result<(), String> {
-    metatorio_games::host::close_game_document(&documents, &session)
+    metatorio_workspace::close_game_document(&documents, &session)
 }
 
 #[tauri::command]
@@ -96,8 +96,8 @@ pub async fn query_game_document(
     capability: Option<String>,
     provider: Option<String>,
     input: String,
-) -> Result<metatorio_games::host::GameQuery, String> {
-    metatorio_games::host::query_game_document(
+) -> Result<metatorio_games::GameQuery, String> {
+    metatorio_workspace::query_game_document(
         &documents, run_id, session, capability, provider, input,
     )
     .await

@@ -1,7 +1,8 @@
 //! One panel owns one isolated host. Only one command is outstanding, so
 //! every change (even a late commit during cancellation) gets its receipt.
 use super::{Arc, Arguments, DocumentHost, GameDocumentTicket, GamesPanel, PathBuf, SavedDocument};
-use metatorio_games::host::{self, GameDocumentEdit, GameQuery};
+use metatorio_games::GameQuery;
+use metatorio_workspace::{self as host, GameDocumentEdit};
 use tokio::sync::oneshot;
 
 pub enum Prompt {

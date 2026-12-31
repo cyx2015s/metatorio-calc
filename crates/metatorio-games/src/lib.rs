@@ -35,8 +35,6 @@
 #[cfg(feature = "cli")]
 pub mod cli;
 mod document;
-#[cfg(feature = "host")]
-pub mod host;
 mod preferences;
 mod report;
 pub mod worksheet;

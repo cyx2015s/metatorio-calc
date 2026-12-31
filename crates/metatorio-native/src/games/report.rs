@@ -1,7 +1,8 @@
 //! The game selects a short summary. Keep raw receipts opaque
 //! until the user requests a preview or copies the exact original.
 use egui::{ColorImage, Grid, ScrollArea, TextureHandle, Ui};
-use metatorio_games::{GameQuery, ReportIcon, ReportView, host::GameDocumentEdit};
+use metatorio_games::{GameQuery, ReportIcon, ReportView};
+use metatorio_workspace::GameDocumentEdit;
 use std::collections::HashMap;
 
 pub(super) struct Answer {

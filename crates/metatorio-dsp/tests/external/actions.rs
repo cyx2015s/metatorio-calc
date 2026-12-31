@@ -89,7 +89,7 @@ pub(super) fn install(app: &mut App) {
 
 #[tokio::test]
 async fn host_adopts_a_large_replay_without_resending_or_replanning_it() -> Result<(), String> {
-    use metatorio_games::host::{
+    use metatorio_workspace::{
         Companion, DocumentHost, GameDocumentEdit, edit_game_document, open_game_document,
         query_game_document, save_game_document,
     };
