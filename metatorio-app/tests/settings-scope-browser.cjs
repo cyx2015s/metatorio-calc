@@ -107,7 +107,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
         };
       }
       if (cmd !== 'dispatch') return base(cmd, args);
-      const call = JSON.parse(JSON.stringify(args));
+      const call = JSON.parse(JSON.stringify({message:args.message, expected:args.expected}));
       probe.writes.push(call);
       try {
         if (probe.fail) {
@@ -611,7 +611,7 @@ async function checkInspectionSettings(browser, url, errors) {
       if (!['inspection', 'history'].includes(args.message.scope)) throw Error('unexpected plugin command');
       const next = probe.next;
       probe.next = null;
-      probe.writes.push(structuredClone(args));
+      probe.writes.push(structuredClone({message:args.message, expected:args.expected}));
       if (!next) throw Error('unexpected plugin write');
       if (next.hold) await new Promise(resolve => { probe.release = resolve; });
       if (next.reject) throw typeof next.reject === 'string' ? Error(next.reject) : next.reject;

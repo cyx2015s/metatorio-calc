@@ -56,7 +56,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
       if (cmd !== 'dispatch') return base(cmd, args);
       if (args.message.scope === 'history') return base(cmd, args);
       if (args.message.scope !== 'disable-incompatible') throw Error('unexpected review command');
-      probe.writes.push(structuredClone(args));
+      probe.writes.push(structuredClone({message:args.message, expected:args.expected}));
       await pause();
       try {
         const receipt = await base(cmd, args);

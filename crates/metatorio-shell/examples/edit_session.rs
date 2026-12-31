@@ -124,6 +124,7 @@ enum Request {
     Dispatch {
         expected: Option<app::DispatchGuard>,
         message: AppMessage,
+        run_id: Option<String>,
     },
 }
 
@@ -291,7 +292,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 name,
                 provider.as_deref(),
             ))?,
-            Request::Dispatch { expected, message } => {
+            Request::Dispatch {
+                expected,
+                message,
+                run_id,
+            } => {
                 let save = matches!(&message,
                     AppMessage::Application(ApplicationAction::SaveProjectAs { path, .. })
                         if files.contains(path)
@@ -324,7 +329,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     return Err("unsupported browser fixture edit".into());
                 }
-                reply(app::dispatch_desktop(&host, expected, message).await)?;
+                reply(app::dispatch_desktop(&host, expected, message, run_id.as_deref()).await)?;
             }
         }
     }

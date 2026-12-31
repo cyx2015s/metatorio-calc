@@ -40,6 +40,7 @@ use metatorio_runtime::{
     solve::{Runtime, WorkspaceId},
     state::DispatchResult,
 };
+use metatorio_tasks::CancellationToken;
 use metatorio_workspace::DocumentHost;
 use serde::{Deserialize, Serialize};
 
@@ -2310,6 +2311,7 @@ pub(crate) async fn run_dispatch_commands(
     host: &Arc<dyn Host>,
     outcome: &mut DispatchResult,
     expected: Option<&metatorio_runtime::EditGuard>,
+    planning: Option<&CancellationToken>,
 ) -> Result<CommandResults, metatorio_runtime::Diagnostic> {
     if outcome.changed {
         emit(host, "document-changed", outcome.revision);
@@ -2318,7 +2320,7 @@ pub(crate) async fn run_dispatch_commands(
     // must validate its guard again before accessing any project inputs.
     let pending = expected.filter(|_| !outcome.changed);
     let commands = run_commands(&outcome.commands, |command| {
-        execute_guarded_command(host, host.state(), command, pending)
+        execute_guarded_command(host, host.state(), command, pending, planning)
     })
     .await;
     outcome.changed |= commands.changed;
@@ -2465,7 +2467,7 @@ pub(crate) async fn execute_command(
     state: &AppState,
     command: &RuntimeCommand,
 ) -> CommandOutcome {
-    execute_guarded_command(host, state, command, None).await
+    execute_guarded_command(host, state, command, None, None).await
 }
 
 async fn execute_guarded_command(
@@ -2473,13 +2475,14 @@ async fn execute_guarded_command(
     state: &AppState,
     command: &RuntimeCommand,
     expected: Option<&metatorio_runtime::EditGuard>,
+    planning: Option<&CancellationToken>,
 ) -> CommandOutcome {
     match command {
         RuntimeCommand::Recompute { project, target } => {
             production::recompute(host, state, *project, *target, None).await
         }
         RuntimeCommand::AutoPlan { project, target } => {
-            production::plan(host, state, *project, *target, expected).await
+            production::plan(host, state, *project, *target, expected, planning).await
         }
         RuntimeCommand::Cleanup {
             project,
@@ -2945,6 +2948,7 @@ pub async fn dispatch_desktop(
     host: &Arc<dyn Host>,
     expected: Option<DispatchGuard>,
     message: AppMessage,
+    run_id: Option<&str>,
 ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
     if matches!(message, AppMessage::History { .. })
         != matches!(expected, Some(DispatchGuard::History(_)))
@@ -2971,7 +2975,32 @@ pub async fn dispatch_desktop(
             "请从已同步的项目提交编辑或保存操作",
         ));
     }
-    dispatch_guarded(host, expected, message).await
+    // Only a plan has an interruptible preparation phase before its edit.
+    // Never report a regular dispatch as cancelled after it already wrote.
+    let running = if let Some(id) = run_id {
+        if !matches!(
+            message,
+            AppMessage::Edit {
+                action: ScopeAction::Solve(SolveAction::AutoPlan),
+                ..
+            }
+        ) {
+            return Err(metatorio_runtime::Diagnostic::new(
+                "invalid-request",
+                "仅自动规划接受取消任务标识",
+            ));
+        }
+        Some(host.state().tasks().begin(id)?)
+    } else {
+        None
+    };
+    dispatch_guarded(
+        host,
+        expected,
+        message,
+        running.as_ref().map(|job| job.token()),
+    )
+    .await
 }
 
 /// Native editors use a project guard for drafts and dispatch_at for history.
@@ -2980,24 +3009,29 @@ pub async fn dispatch_edit(
     expected: Option<metatorio_runtime::EditGuard>,
     message: AppMessage,
 ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
-    dispatch_guarded(host, expected.map(DispatchGuard::Project), message).await
+    dispatch_guarded(host, expected.map(DispatchGuard::Project), message, None).await
 }
 
 async fn dispatch_guarded(
     host: &Arc<dyn Host>,
     expected: Option<DispatchGuard>,
     message: AppMessage,
+    planning: Option<&CancellationToken>,
 ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
     let Some(expected) = expected else {
         return dispatch(host, message).await;
     };
-    prepare_edit_context(host.state(), &message).await?;
+    // Foreground planning only emits a command here. Its own interruptible
+    // preparation loads the catalog and rechecks the original edit guard.
+    if planning.is_none() {
+        prepare_edit_context(host.state(), &message).await?;
+    }
     let (outcome, edit) = {
         let mut runtime = host.state().runtime.lock()?;
         commit_dispatch(&mut runtime, Some(expected), message)?
     };
     let outcome = outcome.finish(host.state()).await?;
-    finish_dispatch(host, outcome, edit.as_ref()).await
+    finish_dispatch(host, outcome, edit.as_ref(), planning).await
 }
 
 /// Compare a draft's document and game inputs and commit under the same lock.
@@ -3020,20 +3054,21 @@ pub async fn dispatch_at(
         commit_edit(&mut runtime, None, message)?
     };
     let outcome = outcome.finish(host.state()).await?;
-    finish_dispatch(host, outcome, None).await
+    finish_dispatch(host, outcome, None, None).await
 }
 
 async fn finish_dispatch(
     host: &Arc<dyn Host>,
     mut outcome: DispatchResult,
     expected: Option<&metatorio_runtime::EditGuard>,
+    planning: Option<&CancellationToken>,
 ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
     let CommandResults {
         solve,
         errors,
         diagnostics,
         ..
-    } = run_dispatch_commands(host, &mut outcome, expected).await?;
+    } = run_dispatch_commands(host, &mut outcome, expected, planning).await?;
     if errors.is_empty() {
         outcome.notices = diagnostics;
     } else if matches!(
@@ -3309,7 +3344,7 @@ mod tests {
         let add = |name: &str| {
             AppMessage::Application(ApplicationAction::NewProject { name: name.into() })
         };
-        let desktop = |expected, message| dispatch_desktop(&host, expected, message);
+        let desktop = |expected, message| dispatch_desktop(&host, expected, message, None);
         let first = desktop(None, add("A")).await.unwrap();
         let project = first.created.projects[0];
         let guard = host

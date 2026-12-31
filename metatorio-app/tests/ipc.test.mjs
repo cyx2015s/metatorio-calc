@@ -28,12 +28,14 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
   const message = { scope: 'application', action: { 'new-project': { name: 'test' } } };
   // The legacy one-argument JS call omits undefined on Tauri's JSON boundary.
   assert.deepEqual(JSON.parse(JSON.stringify(await client.dispatch(message))), ['dispatch', {message}]);
-  assert.deepEqual(await client.dispatch(message, null), ['dispatch', { message, expected: null }]);
+  assert.deepEqual(await client.dispatch(message, null, null), ['dispatch', { message, expected: null, runId:null }]);
   const expected = { session: 'browser', project: 1, revision: 12, context_generation: 9 };
   const owner = {project:1, target:{factory:2}};
   const prices = [{resource:scopeResource(owner, 'Electricity'), penalty:0}, {resource:scopeResource(owner, flow), penalty:4.5}];
   const edit = scopeMessage(owner, {'external-input':{'set-prices':{prices}}});
-  assert.deepEqual(await client.dispatch(edit, expected), ['dispatch', { message: edit, expected }]);
+  assert.deepEqual(await client.dispatch(edit, expected, null), ['dispatch', { message: edit, expected, runId:null }]);
+  const plan = scopeMessage(owner, {solve:'auto-plan'});
+  assert.deepEqual(await client.dispatch(plan, expected, 'local'), ['dispatch', {message:plan, expected, runId:'local'}]);
   const universe = {...request, scope:{universe: 3}};
   assert.deepEqual(await client.mechanicOptions(universe, 19, {prototype:'machine'}),
     ['mechanic_options', {request: universe, mechanic: 19, field: {prototype:'machine'}}]);

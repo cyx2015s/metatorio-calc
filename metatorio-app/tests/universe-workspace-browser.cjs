@@ -382,7 +382,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      window.__universeSolves++;
       const changed=plan && !u.mechanics.some(e=>e.id===104);
       if(plan) {
-      window.__planArgs=JSON.parse(JSON.stringify(args));
+      window.__planArgs=JSON.parse(JSON.stringify({message:args.message, expected:args.expected}));
       if(changed){u.mechanics.push(local(104,planet('nauvis')),local(105,planet('fulgora')));inputs=++revision;}
      }
      await new Promise(r=>setTimeout(r,40));

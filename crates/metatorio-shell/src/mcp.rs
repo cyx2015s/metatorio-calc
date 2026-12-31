@@ -1462,7 +1462,7 @@ async fn execute_dispatch(
         mut errors,
         mut diagnostics,
         ..
-    } = run_dispatch_commands(&host, &mut outcome, expected.as_ref())
+    } = run_dispatch_commands(&host, &mut outcome, expected.as_ref(), None)
         .await
         .map_err(edit_error)?;
     let mut report = PageReport::default();

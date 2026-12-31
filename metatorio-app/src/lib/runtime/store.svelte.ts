@@ -38,6 +38,7 @@ import type { AnalysisScope, Budget_Deserialize, InspectionControl, SettingKey }
 
 import {
   accessibility,
+  cancelAnalysis,
   catalogIndex,
   dispatch,
   applyFrontier,
@@ -221,7 +222,7 @@ class RuntimeStore {
   private productivityGeneration = 0;
   private accessibilityGeneration = $state(0);
   revision = $state(0);
-  readonly busy = $derived(this.pendingSends > 0);
+  readonly busy = $derived(this.pendingSends > 0 || this.planningProject(this.selectedProjectId));
   openingProjectPath = $state<string | null>(null);
   fileOpenNotice = $state<string | null>(null);
   readonly fileOpenWarnings = new SvelteMap<string, string[]>();
@@ -233,7 +234,7 @@ class RuntimeStore {
   private readonly requests = new SvelteMap<string, {project:ProjectId; notified:boolean}>();
   /** 本地请求从提交跟踪到回执，事件也能显示由 MCP 发起的规划。
    *  普通工厂和宇宙工厂可能同号，后台重算不占用规划按钮。 */
-  private readonly localPlans = new SvelteMap<string, symbol>();
+  private readonly localPlans = new SvelteMap<string, { project: ProjectId; id: string; cancelling: boolean }>();
   private autoPlanProgressByScope = $state<Record<string, AutoPlanProgress>>({});
   private latestAutoPlanRuns = new Map<string, { id: number; finished: boolean }>();
 
@@ -243,6 +244,28 @@ class RuntimeStore {
 
   get autoPlanning(): boolean {
     return this.localPlans.has(this.selectedPlanKey) || this.autoPlanProgress !== null;
+  }
+
+  planningProject(project: ProjectId | null) {
+    for (const plan of this.localPlans.values()) if (plan.project === project) return true;
+    return false;
+  }
+
+  // Only a local request owns a cancellation handle. Progress events also
+  // arrive from MCP and never supply an ID that can stop someone else's job.
+  get localPlan() { return this.localPlans.get(this.selectedPlanKey); }
+
+  async cancelAutoPlan() {
+    const key = this.selectedPlanKey, plan = this.localPlans.get(key);
+    if (!plan || plan.cancelling) return;
+    this.localPlans.set(key, { ...plan, cancelling: true });
+    try {
+      await cancelAnalysis(plan.id);
+    } catch (error) {
+      if (this.localPlans.get(key)?.id !== plan.id) return;
+      this.localPlans.set(key, plan);
+      if (this.selectedPlanKey === key) this.setOperationError(error);
+    }
   }
   lastError = $state<string | null>(null);
   lastDiagnostic = $state<RuntimeDiagnostic | null>(null);
@@ -627,7 +650,7 @@ class RuntimeStore {
       ? {session: this.session, revision: this.publishedRevision}
       : expected ?? (message.scope === "application" || solve === "recompute"
         ? null : this.captureEdit(message.action.project));
-    return this.commitDispatch(() => dispatch(message, guard), solve ? "solve" : "banner");
+    return this.commitDispatch(() => dispatch(message, guard, null), solve ? "solve" : "banner");
   }
 
   async applyFrontier(runId: string, frontierTicket: string, index: number, expected: Budget_Deserialize[]): Promise<DispatchResult> {
@@ -635,9 +658,10 @@ class RuntimeStore {
   }
 
   private async commitDispatch(
-    operation: () => Promise<DispatchResult>, feedback: "banner" | "solve" | "modal",
+    operation: () => Promise<DispatchResult>, feedback: "banner" | "solve" | "modal" | "plan",
   ): Promise<DispatchResult> {
-    this.pendingSends++;
+    // Plans already have a per-project lifetime in localPlans.
+    if (feedback !== "plan") this.pendingSends++;
     this.lastError = null;
     this.lastDiagnostic = null;
     const workspace = this.workspace;
@@ -662,10 +686,10 @@ class RuntimeStore {
       if (workspace !== this.workspace) throw error;
       // recompute / autoPlan 已按工厂展示失败原因，避免切换工厂后全局错误条仍显示上一次求解失败。
       if (feedback === "banner") this.setOperationError(error);
-      if (feedback !== "solve" && diagnosticFrom(error).code === "stale-edit") await this.refresh().catch(() => {});
+      if ((feedback === "banner" || feedback === "modal") && diagnosticFrom(error).code === "stale-edit") await this.refresh().catch(() => {});
       throw error;
     } finally {
-      this.pendingSends--;
+      if (feedback !== "plan") this.pendingSends--;
     }
     return result;
   }
@@ -679,7 +703,7 @@ class RuntimeStore {
   }
 
   private async applyHistory(action: "undo" | "redo", project: ProjectId | null) {
-    if (this.busy || this.historyFor(project)?.[action] == null) return;
+    if (this.pendingSends || this.planningProject(project) || this.historyFor(project)?.[action] == null) return;
     const selected = this.selectedProjectId;
     const cursor = {session: this.session, revision: this.publishedRevision};
     const result = await this.send({scope: "history", action: {project, action}});
@@ -1299,7 +1323,7 @@ class RuntimeStore {
       .filter(p => p.id === draftProject || this.projectUnsaved(p.id))
       .map(p => `项目 · ${p.name} (#${p.id})`) ?? ["尚未读取工程保存状态"];
     return {
-      unsaved, writing: this.busy,
+      unsaved, writing: this.pendingSends > 0 || this.localPlans.size > 0,
       hold: this.document ? async () => {
         try { return await prepareWorkspaceExit(expected, dirty); }
         catch (error) {
@@ -1721,14 +1745,14 @@ class RuntimeStore {
   async autoPlan(owner: ScopeAddress): Promise<void> {
     const target = owner.target, key = scopeKey(owner.project,target);
     if (this.localPlans.has(key)) return;
-    const ticket = Symbol();
-    this.localPlans.set(key,ticket);
+    const id = crypto.randomUUID(), expected = this.captureEdit(owner.project);
+    this.localPlans.set(key, { project: owner.project, id, cancelling: false });
     try {
       await this.requestSolve(owner.project, target, async () => {
-        await this.send(scopeMessage(owner, {solve:"auto-plan"}), this.captureEdit(owner.project));
+        await this.commitDispatch(() => dispatch(scopeMessage(owner, {solve:"auto-plan"}), expected, id), "plan");
       });
     } finally {
-      if (this.localPlans.get(key) === ticket) this.localPlans.delete(key);
+      if (this.localPlans.get(key)?.id === id) this.localPlans.delete(key);
     }
   }
 
@@ -1759,8 +1783,10 @@ class RuntimeStore {
       await this.refresh().catch(() => {});
       const current = this.requests.get(key) === token && version && this.signatures.get(key) === version &&
         game === this.contextGenerations.get(project);
-      if (current && !token.notified && key === this.selectedPlanKey && this.selectedTarget === selection)
-        this.setSolveDiagnostic(key, project, diagnosticFrom(error));
+      const diagnostic = diagnosticFrom(error);
+      if (current && !token.notified && key === this.selectedPlanKey && this.selectedTarget === selection &&
+          diagnostic.code !== "cancelled")
+        this.setSolveDiagnostic(key, project, diagnostic);
       throw error;
     } finally {
       if (this.requests.get(key) === token) this.requests.delete(key);

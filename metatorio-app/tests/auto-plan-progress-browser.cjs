@@ -14,14 +14,27 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
       const invoke = window.__TAURI_INTERNALS__.invoke;
       // This scenario completes a job without changing any production rows.
       window.__layoutEdits.plan = () => false;
+      const other = structuredClone(window.__layoutDocument.projects[0]);
+      other.id = 9;
+      other.name = '补给站';
+      window.__layoutDocument.projects.push(other);
       window.__TAURI_INTERNALS__.transformCallback = callback => {
         const id = rawCallback(callback); callbacks.set(id, callback); return id;
       };
       window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+        if (command === 'pick_project_save_path') {
+          window.__savedAmount = other.scopes[0].targets[0].amount;
+          return null;
+        }
+        if (command === 'cancel_analysis') {
+          window.__cancelled = args.runId;
+          return;
+        }
         if (command === 'dispatch' && args.message?.action?.action?.solve === 'auto-plan') {
           window.__planArgs = JSON.parse(JSON.stringify(args));
           await new Promise((resolve, reject) => {
             window.__completePlan = resolve;
+            window.__stopPlan = () => reject({code:'cancelled', message:'已取消自动规划'});
             window.__failPlan = () => reject({code: 'auto-plan-not-solved', message: '规划失败测试', no_provider: [], no_consumer: [], flows: []});
           });
         }
@@ -35,12 +48,15 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     await page.locator('.mech-card').first().waitFor();
     const status = page.locator('.auto-plan-progress');
     const button = page.getByRole('button', {name: '自动规划', exact: true});
+    const cancel = page.getByRole('button', {name: '取消自动规划', exact: true});
     const emit = payload => page.evaluate(payload => window.__emitPlanProgress(payload), payload);
     const progress = (run_id, extra = {}) => ({session: 'browser', project: 1, target: {factory: 2}, run_id, running: true, stage: 'solving', variables: 1_000_000, constraints: 10_000, ...extra});
 
     await button.click();
     await waitFor(async () => (await status.textContent()).includes('待构建'));
-    assert.deepEqual(await page.evaluate(() => window.__planArgs), {
+    const {runId, ...submitted} = await page.evaluate(() => window.__planArgs);
+    assert.ok(runId);
+    assert.deepEqual(submitted, {
       message: {scope: 'edit', action: {project: 1, target: {factory: 2}, action: {solve: 'auto-plan'}}},
       expected: {session: 'browser', project: 1, revision: 0, context_generation: 0},
     });
@@ -80,6 +96,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     // MCP-originated runs appear without invoking the frontend autoPlan method.
     await emit(progress(13));
     await waitFor(async () => (await status.textContent()).includes('1,000,000'));
+    assert.equal(await cancel.count(), 0, 'background progress does not authorize cancellation');
     await emit(progress(14, {variables: 500}));
     await emit(progress(13, {variables: 1}));
     await waitFor(async () => (await status.textContent()).includes('500 个变量'));
@@ -95,6 +112,30 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     assert.equal(await button.isEnabled(), true);
     await emit(progress(15));
     assert.equal(await status.count(), 0);
+
+    // Both projects use factory 2. A pending plan in the first must not
+    // prevent editing and saving the second, or cancel the wrong request.
+    await button.click();
+    await emit(progress(16));
+    await cancel.waitFor();
+    const latest = await page.evaluate(() => window.__planArgs.runId);
+    assert.notEqual(latest, runId);
+    const tabs = page.getByRole('navigation', {name:'已打开的文档'});
+    const amount = page.locator('.targets-panel').getByLabel('目标数量');
+    await tabs.getByRole('button', {name:/补给站/}).click();
+    assert.equal(await cancel.count(), 0);
+    await amount.fill('120/min');
+    await page.keyboard.press('Control+s');
+    await page.waitForFunction(() => window.__savedAmount === 2);
+    await tabs.getByRole('button', {name:/布局验证/}).click();
+    await cancel.click();
+    assert.equal(await page.evaluate(() => window.__cancelled), latest);
+    await emit(progress(16, {running:false}));
+    await page.evaluate(() => window.__stopPlan());
+    await button.waitFor();
+    assert.equal(await amount.inputValue(), '60');
+    await tabs.getByRole('button', {name:/补给站/}).click();
+    assert.equal(await amount.inputValue(), '120');
     assert.deepEqual(errors, []);
     console.log('PASS: pending dimensions, persistent counts, solver updates, factory scope, MCP runs, stale events, success and failure cleanup');
 }).catch(error => { console.error(error); process.exitCode = 1; });

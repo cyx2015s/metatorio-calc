@@ -407,7 +407,7 @@ pub async fn apply_frontier(
         .map_err(|e| e.to_string())?;
     // Checking the snapshot and committing its transaction share one runtime lock.
     let outcome = with_runtime(state, |runtime| commit(runtime).map_err(|e| e.to_string()))?;
-    finish_dispatch(host, outcome, None)
+    finish_dispatch(host, outcome, None, None)
         .await
         .map_err(|error| error.to_string())
 }

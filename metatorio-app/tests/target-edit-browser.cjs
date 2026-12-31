@@ -74,7 +74,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       }
       // The real wire is JSON. A location read from a reactive document
       // may still be a Svelte proxy at the Tauri invoke boundary.
-      probe.writes.push(JSON.parse(JSON.stringify(args)));
+      probe.writes.push(JSON.parse(JSON.stringify({message:args.message, expected:args.expected})));
       if (probe.delay) {
         probe.delay = false;
         await new Promise(resolve => { probe.release = resolve; });

@@ -78,9 +78,14 @@ async fn add_and_preview_rated(
         target,
         action: preset.at(location.clone()),
     };
-    let result = app::dispatch_desktop(host, Some(app::DispatchGuard::Project(guard)), message)
-        .await
-        .unwrap();
+    let result = app::dispatch_desktop(
+        host,
+        Some(app::DispatchGuard::Project(guard)),
+        message,
+        None,
+    )
+    .await
+    .unwrap();
     assert!(result.changed);
     let (after, document) = frame(host).await?;
     assert_eq!(after.revision, result.revision);

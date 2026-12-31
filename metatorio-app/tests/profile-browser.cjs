@@ -79,7 +79,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5268)}, async (browser, url
         return structuredClone(copy);
       }
       if (cmd === 'dispatch') {
-        state.writes.push(structuredClone(args));
+        state.writes.push(structuredClone({message:args.message, expected:args.expected}));
         const message = args.message;
         if (message.scope === 'project' && message.action.action['set-context']) {
           project.context_id = message.action.action['set-context'].context;

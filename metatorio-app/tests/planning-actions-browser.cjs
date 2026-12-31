@@ -34,7 +34,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5225)}, async (browser, ur
         return {...window.__catalogFrame(), project_paths:[], ...structuredClone(frame)};
       }
       if (command !== 'dispatch') return invoke(command, args);
-      const step = await window.holdPlanningEdit(JSON.stringify(args));
+      const step = await window.holdPlanningEdit(JSON.stringify({message:args.message, expected:args.expected}));
       frame = step.frame;
       window.__layoutDocument.projects = frame.update.document.projects;
       if ('Err' in step.result) throw step.result.Err;

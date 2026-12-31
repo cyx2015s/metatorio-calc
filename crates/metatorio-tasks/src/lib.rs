@@ -19,15 +19,34 @@ thread_local! {
     static CURRENT: RefCell<Option<CancellationToken>> = const { RefCell::new(None) };
 }
 
+#[derive(Default)]
+struct Cancellation {
+    requested: AtomicBool,
+    #[cfg(feature = "host")]
+    wake: tokio::sync::Notify,
+}
+
 #[derive(Clone, Default)]
-pub struct CancellationToken(Arc<AtomicBool>);
+pub struct CancellationToken(Arc<Cancellation>);
 
 impl CancellationToken {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.0.requested.store(true, Ordering::Release);
+        #[cfg(feature = "host")]
+        self.0.wake.notify_waiters();
     }
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.0.requested.load(Ordering::Acquire)
+    }
+
+    /// Wake a queued host operation as well as any cooperative workers.
+    #[cfg(feature = "host")]
+    pub async fn cancelled(&self) {
+        // notify_waiters covers notifications after creation, before first poll.
+        let notified = self.0.wake.notified();
+        if !self.is_cancelled() {
+            notified.await;
+        }
     }
 
     pub fn scope<T>(&self, compute: impl FnOnce() -> T) -> T {

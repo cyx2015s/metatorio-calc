@@ -18,7 +18,7 @@
   import LocationIcon from "$lib/ui/LocationIcon.svelte";
   import Selector, { type OpenSelectorFn, type SelectorRequest } from "$lib/ui/Selector.svelte";
   import SecondaryMenu from "$lib/ui/SecondaryMenu.svelte";
-  import { isUnexplainedInfeasibility } from "$lib/diagnostic";
+  import { diagnosticFrom, isUnexplainedInfeasibility } from "$lib/diagnostic";
   import { createPlanningInputs } from "$lib/planning-inputs.svelte";
   import { isSelectedScope, scopeMessage, type ScopeAddress } from "$lib/runtime/scope";
   import PlanningStart from "$lib/ui/PlanningStart.svelte";
@@ -291,7 +291,15 @@
     if (guiding) setGuide(false);
     pane = "line";
     resetResultsScroll = true;
-    await runtime.autoPlan(inputs.scope).catch(() => {});
+    try {
+      await runtime.autoPlan(inputs.scope);
+    } catch (error) {
+      // Cancellation is a decision to keep the previous plan, not a failed
+      // solve. Only its own tab may acknowledge the host's actual outcome.
+      const diagnostic = diagnosticFrom(error);
+      if (diagnostic.code === "cancelled" && inputs === planningInputs && !tabs.current)
+        showNotice(diagnostic.message);
+    }
   }
 
   // 机制列表：配方合并开关（同配方×机器合并成一张卡，品质变体并列）；
@@ -395,7 +403,7 @@
       return pages.length ? pages.map(({id, name}) => ({
         id, title: name, game: "异星工厂",
         modified: modified(id),
-        busy: id === runtime.selectedProjectId && (runtime.isSolvingCurrent || runtime.busy),
+        busy: runtime.planningProject(id) || (id === runtime.selectedProjectId && (runtime.isSolvingCurrent || runtime.busy)),
         selected: id === runtime.selectedProjectId,
         select: () => { if (id !== runtime.selectedProjectId) void runtime.selectProject(id); },
       })) : [{
@@ -1130,7 +1138,12 @@
 {/snippet}
 
 {#snippet planButton()}
-  {#if factorioEnabled("plan")}
+  {#if runtime.localPlan}
+    <button class="btn" disabled={runtime.localPlan.cancelling || !runtime.autoPlanProgress}
+      title="取消本次自动规划，已写入的方案可以撤销"
+      onclick={() => void runtime.cancelAutoPlan()}
+    >{runtime.localPlan.cancelling ? "正在取消…" : "取消自动规划"}</button>
+  {:else if factorioEnabled("plan")}
   <button
     class="btn"
     class:primary={hasGoals}

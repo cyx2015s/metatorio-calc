@@ -312,8 +312,10 @@ async fn dispatch(
     host: HostState<'_>,
     message: AppMessage,
     expected: Option<metatorio_shell::app::DispatchGuard>,
+    run_id: Option<String>,
 ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
-    metatorio_shell::app::dispatch_desktop(&host_of(&host), expected, message).await
+    metatorio_shell::app::dispatch_desktop(&host_of(&host), expected, message, run_id.as_deref())
+        .await
 }
 
 #[tauri::command]

@@ -9,7 +9,7 @@ license = "MIT"
 host = ["dep:tokio"]
 
 [dependencies]
-tokio = { version = "1", optional = true, features = ["rt"] }
+tokio = { version = "1", optional = true, features = ["rt", "sync"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros", "sync"] }

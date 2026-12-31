@@ -156,6 +156,7 @@ pub(super) async fn plan(
     project: ProjectId,
     target: AnalysisScope,
     expected: Option<&EditGuard>,
+    cancellation: Option<&CancellationToken>,
 ) -> CommandOutcome {
     let mut origin = match SolveOrigin::begin_write(state, project, expected) {
         Ok(origin) => origin,
@@ -168,7 +169,7 @@ pub(super) async fn plan(
         target,
     );
     let observe = progress.observer();
-    let commit: Result<_, Diagnostic> = async {
+    let prepare = async {
         let task = origin
             .edit_task(
                 state,
@@ -178,13 +179,31 @@ pub(super) async fn plan(
                 expected,
             )
             .await?;
-        let plan = state
+        state
             .autoplan_jobs
             .prepare_write((project, target), task, move |snapshot| {
                 snapshot.prepare_auto_plan(observe)
             })
-            .await?;
+            .await
+    };
+    let cancelled = || Diagnostic::new("cancelled", "已取消自动规划，未写入方案");
+    let commit: Result<_, Diagnostic> = async {
+        // Dropping preparation withdraws a queued waiter or signals only its
+        // running worker. SolveJobs keeps the key until that worker exits.
+        let plan = match cancellation {
+            None => prepare.await?,
+            Some(token) => tokio::select! {
+                biased;
+                _ = token.cancelled() => return Err(cancelled()),
+                result = prepare => result?,
+            },
+        };
         let mut runtime = state.runtime.lock()?;
+        // This is the commit decision. From here on, even a late cancellation
+        // must let persistence and verification run for the accepted edit.
+        if cancellation.is_some_and(CancellationToken::is_cancelled) {
+            return Err(cancelled());
+        }
         Ok(plan.publish(&mut runtime)?)
     }
     .await;
@@ -200,6 +219,12 @@ pub(super) async fn plan(
                 committed.report,
             )
         } // Release the frozen input before doing any I/O or solving again.
+        Err(error)
+            if cancellation.is_some_and(CancellationToken::is_cancelled)
+                && error.code == "cancelled" =>
+        {
+            return CommandOutcome::failed(error);
+        }
         Err(error) => {
             solve_error(host, project, target, Some(origin), error.clone());
             return CommandOutcome::failed(error);

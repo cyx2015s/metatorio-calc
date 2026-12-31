@@ -117,7 +117,8 @@ pub(super) fn queued_auto_plan(
         if !active {
             return;
         }
-        let outcome = production::plan(&host, host.state(), project, target, Some(&guard)).await;
+        let outcome =
+            production::plan(&host, host.state(), project, target, Some(&guard), None).await;
         let _ = publish.send(Arc::new(PlanPoll::finished(guard.session, key, outcome)));
     }
 }

@@ -8,6 +8,10 @@ use tokio::sync::oneshot;
 #[cfg(windows)]
 mod interprocess;
 
+#[cfg(feature = "highs")]
+#[path = "../../../../../tests/support/order.rs"]
+mod order;
+
 struct FileHost {
     state: AppState,
     dir: tempfile::TempDir,
@@ -523,6 +527,99 @@ fn project_guard(host: &Arc<dyn Host>, project: ProjectId) -> Option<crate::app:
     Some(crate::app::DispatchGuard::Project(guard))
 }
 
+#[cfg(feature = "highs")]
+#[tokio::test]
+async fn cancelling_a_desktop_plan_leaves_other_saves_and_accepted_edits_alone() {
+    use crate::app::{cancel_analysis, dispatch_desktop};
+    use metatorio_core::DualVar;
+    use metatorio_runtime::{ExternalInputId, ScopeAction, SolveAction, TargetId};
+    use order::{F, P};
+
+    let flow = DualVar::Custom {
+        name: "credit".into(),
+    };
+    let mut project = order::project(
+        "trade",
+        [([TargetId(4), TargetId(6)], flow.clone(), 3.)],
+        [([ExternalInputId(5), ExternalInputId(7)], flow, 2.)],
+    );
+    order::tables(&mut project).0.strict_source = false;
+    let runtime = Runtime::from_document(AppDocument::from_projects(vec![project])).unwrap();
+    let (host, file, other) = fixture_with(AppState::default().with_workspace(runtime).unwrap());
+    let first = file.dir.path().join("order.metatorio");
+    let second = file.dir.path().join("other.metatorio");
+    persist_project(&host, P, save_as(&first)).await.unwrap();
+    let original = fs::read(&first).unwrap();
+    let plan = || AppMessage::edit(P, F, ScopeAction::Solve(SolveAction::AutoPlan));
+
+    // Hold the catalog load. Cancellation must not wait for it, occupy the
+    // file queue, or allow a different command to register as a plan.
+    let gate = file.state.context_loads.lock("trade".into()).await;
+    let mut pending = std::pin::pin!(dispatch_desktop(
+        &host,
+        project_guard(&host, P),
+        plan(),
+        Some("early")
+    ));
+    queue(pending.as_mut()).await;
+    let save = AppMessage::Application(ApplicationAction::SaveProjectAs {
+        project: other,
+        path: second.to_string_lossy().into_owned(),
+    });
+    assert!(
+        dispatch_desktop(
+            &host,
+            project_guard(&host, other),
+            save.clone(),
+            Some("not-a-plan")
+        )
+        .await
+        .is_err()
+    );
+    assert!(!second.exists());
+    dispatch_desktop(&host, project_guard(&host, other), save, None)
+        .await
+        .unwrap();
+    assert_eq!(disk_name(&second), "original");
+    cancel_analysis(&file.state, "early").unwrap();
+    let stopped = tokio::time::timeout(std::time::Duration::from_secs(3), pending)
+        .await
+        .expect("a cancelled waiter still depends on the blocked catalog");
+    assert_eq!(stopped.unwrap_err().code, "cancelled");
+    assert_eq!(fs::read(&first).unwrap(), original);
+    assert!(!dirty(&file.state, P));
+    drop(gate);
+
+    let data = serde_json::json!({"planet":{"nauvis":{}}, "quality":{"normal":{"level":0}}});
+    file.state
+        .runtime
+        .lock()
+        .unwrap()
+        .install_context(
+            "trade".into(),
+            metatorio_data::store::PrototypeStore::load(&data).unwrap(),
+        )
+        .unwrap();
+    // A late cancel after publication cannot roll the order back or stop
+    // its automatic write to disk.
+    let retry = dispatch_desktop(&host, project_guard(&host, P), plan(), Some("retry"));
+    let (done, ()) = tokio::join!(retry, async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), file.changed.notified())
+            .await
+            .unwrap();
+        cancel_analysis(&file.state, "retry").unwrap();
+    });
+    assert!(done.unwrap().changed);
+    let saved = metatorio_runtime::ProjectImport::read(&first)
+        .unwrap()
+        .into_document()
+        .unwrap();
+    let factory = saved.projects[0].factories().next().unwrap();
+    assert!(factory.strict_source);
+    assert_eq!(factory.targets[0].amount, 3.);
+    assert_eq!(disk_name(&second), "original");
+}
+
 #[tokio::test]
 async fn desktop_requires_a_guard_before_an_edit_can_reach_the_world_or_disk() {
     use crate::app::dispatch_desktop;
@@ -573,7 +670,7 @@ async fn desktop_requires_a_guard_before_an_edit_can_reach_the_world_or_disk() {
         AppMessage::edit(project, factory, ScopeAction::Solve(SolveAction::AutoPlan)),
     ];
     for edit in changes {
-        let error = dispatch_desktop(&host, None, edit.clone())
+        let error = dispatch_desktop(&host, None, edit.clone(), None)
             .await
             .unwrap_err();
         assert_eq!(error.code, "stale-edit", "{edit:?}");
@@ -582,19 +679,19 @@ async fn desktop_requires_a_guard_before_an_edit_can_reach_the_world_or_disk() {
     assert!(!path.exists());
     assert!(file.revisions.lock().unwrap().is_empty());
     let stale = project_guard(&host, project);
-    let saved = dispatch_desktop(&host, project_guard(&host, project), rename)
+    let saved = dispatch_desktop(&host, project_guard(&host, project), rename, None)
         .await
         .unwrap();
     assert!(saved.changed);
     assert_eq!(
-        dispatch_desktop(&host, stale, save.clone())
+        dispatch_desktop(&host, stale, save.clone(), None)
             .await
             .unwrap_err()
             .code,
         "stale-edit"
     );
     assert!(!path.exists());
-    dispatch_desktop(&host, project_guard(&host, project), save)
+    dispatch_desktop(&host, project_guard(&host, project), save, None)
         .await
         .unwrap();
     assert_eq!(disk_name(&path), "edited");
@@ -619,6 +716,7 @@ async fn project_file_status_can_change_without_a_document_edit() {
         &host,
         project_guard(&host, p),
         AppMessage::Application(ApplicationAction::SaveProject { project: p }),
+        None,
     )
     .await
     .unwrap_err();
@@ -1521,6 +1619,7 @@ async fn migrated_quotes_are_opened_once_as_a_protected_copy_and_resave_cleanly(
                 project: p,
                 path: source.to_string_lossy().into_owned(),
             }),
+            None,
         )
         .await
         .is_err()
@@ -1654,6 +1753,7 @@ async fn duplicate_expression_alone_protects_the_source_until_save_as() {
         AppMessage::Application(ApplicationAction::OpenProject {
             path: source.to_string_lossy().into_owned(),
         }),
+        None,
     )
     .await
     .unwrap();
