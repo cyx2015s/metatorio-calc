@@ -453,6 +453,8 @@ fn solve_view<M, F>(
 impl Document for Project {
     const GAME: &'static str = super::ID;
     const DATA: Option<&'static str> = Some("Factorio 原型 dump（含已冻结的 Mod 规则）");
+    const REPLACEMENT_CHECK: Option<metatorio_games::ReplacementCheck> =
+        Some(super::ProjectLoader::check_replacement);
     type Selection = Selection;
     type Solve = Empty;
 

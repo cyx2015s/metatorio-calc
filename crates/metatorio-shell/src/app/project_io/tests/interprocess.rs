@@ -1,7 +1,7 @@
 //! Run a separate Windows process after the last content and identity checks.
 //! No sleeps, live project paths or guesses about the serialization duration.
 use super::*;
-use std::process::Command;
+use std::{fs::File, io, process::Command};
 
 const CHILD: &str = "METATORIO_PROJECT_IO_WRITER_TEST";
 static INTERLEAVE: Mutex<Option<(PathBuf, &'static str)>> = Mutex::new(None);

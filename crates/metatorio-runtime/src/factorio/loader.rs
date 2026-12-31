@@ -13,6 +13,58 @@ pub struct ProjectLoader {
 }
 
 impl ProjectLoader {
+    /// A single-document write must not destroy an unopened collection.
+    /// Inspect only the envelope so unknown requirements and old formats
+    /// remain protected even when this build cannot import their contents.
+    pub(super) fn check_replacement(input: &mut dyn std::io::Read) -> std::io::Result<()> {
+        use serde::{Deserialize, de::IgnoredAny};
+        use std::io::{self, BufRead, BufReader};
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Version {
+            Declared(metatorio_games::FileContract),
+            Other(IgnoredAny),
+        }
+
+        #[derive(Deserialize)]
+        struct Envelope {
+            // Field order also covers the positional JSON accepted by serde.
+            #[serde(default)]
+            schema_version: Option<Version>,
+            // IgnoredAny is zero-sized, even for a very large collection.
+            projects: Vec<IgnoredAny>,
+        }
+
+        let mut input = BufReader::new(input);
+        // A short read may split the UTF-8 BOM.
+        if input.fill_buf()?.first() == Some(&0xef) {
+            for byte in b"\xef\xbb\xbf" {
+                if input.fill_buf()?.first() != Some(byte) {
+                    return Ok(());
+                }
+                input.consume(1);
+            }
+        }
+        let envelope = match serde_json::from_reader::<_, Envelope>(input) {
+            Ok(envelope) => envelope,
+            Err(e) if e.is_io() => return Err(e.into()),
+            Err(_) => return Ok(()),
+        };
+        if let Some(Version::Declared(header)) = envelope.schema_version
+            && header.game != super::ID
+            && metatorio_games::validate_id(&header.game).is_ok()
+        {
+            return Ok(());
+        }
+        if envelope.projects.len() > 1 {
+            return Err(io::Error::other(
+                "目标是多项目工程合集，另存单个项目会丢失其他项目。请另选文件。",
+            ));
+        }
+        Ok(())
+    }
+
     /// Capture a prepared workspace. Replaying prepare would reconstruct
     /// private host imports and give catalog passes different identities.
     pub fn installed(runtime: &crate::Runtime) -> Self {
@@ -109,4 +161,25 @@ impl ProjectLoader {
         let store = source.parse_with(|b| self.passes.attach(b))?.store;
         Project::from_import(self, file, id, store, selection)
     }
+}
+
+#[test]
+fn a_partial_read_cannot_authorize_overwriting_a_document() {
+    use std::io::{self, Read};
+    struct Fault;
+    impl Read for Fault {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+    }
+
+    let check = <Project as metatorio_games::Document>::REPLACEMENT_CHECK.unwrap();
+    let mut file = b"\xef"
+        .as_slice()
+        .chain(b"\xbb\xbf{\"projects\":[{},".as_slice())
+        .chain(Fault);
+    assert_eq!(
+        check(&mut file).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
 }

@@ -4,7 +4,7 @@
 pub mod files;
 mod local;
 pub use local::{DocumentFile, DocumentSource, persist_game_document};
-use metatorio_games::{Games, SavedDocument, Session, Source};
+use metatorio_games::{Document, Games, ReplacementCheck, SavedDocument, Session, Source};
 use metatorio_tasks::{CancellationToken, Tasks};
 use std::{
     collections::{HashMap, VecDeque},
@@ -82,25 +82,35 @@ impl DocumentHost {
     /// An installation failure is surfaced on access without disabling
     /// the host's other tools or silently selecting an empty registry.
     pub fn from_installation(games: Result<Games, String>) -> Self {
+        Self::build(games, None)
+    }
+
+    /// An embedded editor can still save when optional game installation
+    /// fails. Keep its native file protection even without a registered reader.
+    pub fn for_editor<D: Document>(games: Result<Games, String>) -> Self {
+        let extra = match &games {
+            Ok(games) if games.contains_document::<D>() => None,
+            _ => D::REPLACEMENT_CHECK,
+        };
+        Self::build(games, extra)
+    }
+
+    fn build(games: Result<Games, String>, extra: Option<ReplacementCheck>) -> Self {
+        let checks = games
+            .iter()
+            .flat_map(Games::replacement_checks)
+            .chain(extra);
         Self {
+            files: files::FileQueue::with_checks(checks.collect()),
             games,
             tasks: Tasks::default(),
             documents: Arc::default(),
-            files: Default::default(),
         }
     }
     /// Editors that share a window share file ownership, regardless of
     /// which game or renderer owns the in-memory document.
     pub fn files(&self) -> &files::FileQueue {
         &self.files
-    }
-
-    pub fn with_replacement_check(
-        mut self,
-        check: fn(&std::fs::File) -> std::io::Result<()>,
-    ) -> Self {
-        self.files = files::FileQueue::with_check(check);
-        self
     }
 
     pub fn games(&self) -> Result<Games, String> {

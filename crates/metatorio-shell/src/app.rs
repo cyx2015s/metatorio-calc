@@ -40,6 +40,7 @@ use metatorio_runtime::{
     solve::{Runtime, WorkspaceId},
     state::DispatchResult,
 };
+use metatorio_workspace::DocumentHost;
 use serde::{Deserialize, Serialize};
 
 // 求解任务调度（长求解移出 `Mutex<Runtime>`）；实现已抽到 `metatorio-shell`。
@@ -60,7 +61,7 @@ pub use workspace::WorkspaceExit;
 pub struct AppState {
     /// Immutable installation, shared with adapters and any live editor.
     /// Opening a detached game never needs the editor's write lock.
-    documents: Arc<metatorio_workspace::DocumentHost>,
+    documents: Arc<DocumentHost>,
     loaders: Option<Result<crate::activities::loaders::Loaders, String>>,
     inspections: Result<Arc<metatorio_runtime::analysis::inspection::Inspectors>, String>,
     compilers: Result<crate::profiles::Compilers, String>,
@@ -164,7 +165,7 @@ impl AppState {
         self.documents.games()
     }
 
-    pub fn documents(&self) -> &Arc<metatorio_workspace::DocumentHost> {
+    pub fn documents(&self) -> &Arc<DocumentHost> {
         &self.documents
     }
 
@@ -182,7 +183,7 @@ impl AppState {
     pub fn from_runtime(runtime: Runtime) -> Result<Self, String> {
         let games = runtime.games().clone();
         let adapters = metatorio_extensions::portable_loaders(&games)?;
-        let mut state = Self::independent(Ok(games), Some(Ok(adapters)));
+        let mut state = Self::for_editor(Ok(games), Ok(adapters));
         state.inspections = Ok(Arc::new(
             metatorio_runtime::analysis::inspection::Inspectors::for_runtime(&runtime),
         ));
@@ -281,14 +282,15 @@ impl AppState {
         loaders: Result<crate::activities::loaders::Loaders, String>,
         inspections: Result<metatorio_runtime::analysis::inspection::Inspectors, String>,
     ) -> Self {
-        let mut state = Self::independent(games, Some(loaders));
         // A broken startup preference must not lock the desktop user out
         // of manual editing. An intentionally omitted game is different.
-        if let Ok(games) = state.games()
-            && !games.contains_document::<metatorio_runtime::factorio::Project>()
+        if games
+            .as_ref()
+            .is_ok_and(|g| !g.contains_document::<metatorio_runtime::factorio::Project>())
         {
-            return state;
+            return Self::independent(games, Some(loaders));
         }
+        let mut state = Self::for_editor(games, loaders);
         if let Ok(group) = &inspections {
             let loader = group.project_loader();
             if state
@@ -310,11 +312,23 @@ impl AppState {
         games: Result<metatorio_games::Games, String>,
         loaders: Option<Result<crate::activities::loaders::Loaders, String>>,
     ) -> Self {
+        Self::from_documents(DocumentHost::from_installation(games), loaders)
+    }
+
+    fn for_editor(
+        games: Result<metatorio_games::Games, String>,
+        loaders: Result<crate::activities::loaders::Loaders, String>,
+    ) -> Self {
+        let documents = DocumentHost::for_editor::<metatorio_runtime::factorio::Project>(games);
+        Self::from_documents(documents, Some(loaders))
+    }
+
+    fn from_documents(
+        documents: DocumentHost,
+        loaders: Option<Result<crate::activities::loaders::Loaders, String>>,
+    ) -> Self {
         Self {
-            documents: Arc::new(
-                metatorio_workspace::DocumentHost::from_installation(games)
-                    .with_replacement_check(project_io::allow_replacement),
-            ),
+            documents: Arc::new(documents),
             loaders,
             inspections: Err(workspace::NOT_MOUNTED.into()),
             compilers: Ok(Default::default()),

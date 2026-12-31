@@ -43,6 +43,12 @@ pub struct GameSelection {
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
 
+/// Check an existing, independently selected Save As destination. The
+/// reader starts at byte zero and grants no path or write access. Allow
+/// unrelated formats, propagate read failures and reject unsafe replacements.
+/// A host may repeat this check before committing a pending write.
+pub type ReplacementCheck = fn(&mut dyn std::io::Read) -> std::io::Result<()>;
+
 /// A native game need not implement a shared recipe, machine or flow model.
 /// Its mandatory operation solves the user's current constraints. The caller
 /// may keep the opened session to reuse the same native data across commands.
@@ -54,6 +60,9 @@ pub trait Document: Sized + Send + Sync + 'static {
     const DIRECTORY: Option<DirectoryImport> = None;
     /// Small, directly openable starter document for clients without a file.
     const EXAMPLE: Option<&'static str> = None;
+    /// Protect, for example, a multi-document archive even when a different
+    /// game is saving. Ordinary single-document formats need no probe.
+    const REPLACEMENT_CHECK: Option<ReplacementCheck> = None;
     type Selection: DeserializeOwned + JsonSchema;
     type Solve: DeserializeOwned + JsonSchema;
 
@@ -283,6 +292,7 @@ enum Origin<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct Reader {
     document: TypeId,
+    replacement_check: Option<ReplacementCheck>,
     data: Option<&'static str>,
     directory: Option<DirectoryImport>,
     selection: fn(&Game) -> Value,
@@ -363,6 +373,7 @@ impl Game {
         game.example = D::EXAMPLE;
         game.reader = Some(Reader {
             document: TypeId::of::<D>(),
+            replacement_check: D::REPLACEMENT_CHECK,
             data: D::DATA,
             directory: D::DIRECTORY,
             selection: D::selection_schema,
@@ -466,6 +477,13 @@ pub struct Request {
 }
 
 impl Games {
+    /// Only readers opting into destination protection inspect content.
+    pub fn replacement_checks(&self) -> impl Iterator<Item = ReplacementCheck> + '_ {
+        self.entries
+            .iter()
+            .filter_map(|game| game.reader?.replacement_check)
+    }
+
     /// An embedded editor may rely on a concrete document contract. An
     /// independent reader using the same wire ID does not satisfy it.
     pub fn contains_document<D: Document>(&self) -> bool {

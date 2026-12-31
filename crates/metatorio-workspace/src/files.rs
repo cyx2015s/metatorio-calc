@@ -5,6 +5,7 @@
 //! A path is owned by a live binding, not by a name in a UI or a game file.
 //! The queue only holds weak reservations. Undoable collections may keep
 //! theirs while a project is hidden. The host never hands a path to a game.
+use metatorio_games::ReplacementCheck;
 use std::{
     fs::{self, File},
     io::{self, Read, Seek},
@@ -21,15 +22,13 @@ mod windows;
 #[doc(hidden)]
 pub static BEFORE_REPLACE: std::sync::OnceLock<fn(&Path)> = std::sync::OnceLock::new();
 
-type ReplacementCheck = fn(&File) -> io::Result<()>;
-
 #[derive(Default)]
 pub struct FileQueue(Arc<Mutex<Directory>>);
 
 impl FileQueue {
-    pub(crate) fn with_check(check: ReplacementCheck) -> Self {
+    pub(crate) fn with_checks(checks: Arc<[ReplacementCheck]>) -> Self {
         Self(Arc::new(Mutex::new(Directory {
-            check: Some(check),
+            checks,
             ..Default::default()
         })))
     }
@@ -46,14 +45,14 @@ impl FileQueue {
 #[derive(Default)]
 pub struct Directory {
     paths: Vec<Weak<Path>>,
-    check: Option<ReplacementCheck>,
+    checks: Arc<[ReplacementCheck]>,
 }
 
 /// Opaque authority to bind the name. An independent open cannot claim
 /// another editor's file, including via a canonical alias.
 pub struct Reservation {
     path: Arc<Path>,
-    check: Option<ReplacementCheck>,
+    checks: Arc<[ReplacementCheck]>,
 }
 
 impl Directory {
@@ -69,7 +68,7 @@ impl Directory {
                 if current.is_some_and(|binding| binding.owns(&owner)) {
                     return Ok(Reservation {
                         path: owner,
-                        check: self.check,
+                        checks: self.checks.clone(),
                     });
                 }
                 return Err(format!(
@@ -82,7 +81,7 @@ impl Directory {
         self.paths.push(Arc::downgrade(&path));
         Ok(Reservation {
             path,
-            check: self.check,
+            checks: self.checks.clone(),
         })
     }
 }
@@ -125,7 +124,7 @@ impl Reservation {
             target: target.into(),
             origin: self.path,
             expected,
-            check: self.check,
+            checks: self.checks,
         })
     }
 }
@@ -134,7 +133,7 @@ pub struct WritePlan {
     target: PathBuf,
     origin: Arc<Path>,
     expected: Destination,
-    check: Option<ReplacementCheck>,
+    checks: Arc<[ReplacementCheck]>,
 }
 
 /// A finished temporary file next to its destination. The stamp describes
@@ -196,7 +195,7 @@ impl WritePlan {
     }
 
     fn existing(&self) -> io::Result<Option<File>> {
-        existing_destination(&self.target, &self.origin, self.expected, self.check)
+        existing_destination(&self.target, &self.origin, self.expected, &self.checks)
     }
 }
 
@@ -305,7 +304,7 @@ fn existing_destination(
     target: &Path,
     origin: &Path,
     expected: Destination,
-    check: Option<ReplacementCheck>,
+    checks: &[ReplacementCheck],
 ) -> io::Result<Option<File>> {
     let conflict =
         || io::Error::other("原文件已被外部修改或替换，未覆盖磁盘内容。请另存到不同文件。");
@@ -332,10 +331,11 @@ fn existing_destination(
     #[cfg(not(windows))]
     let mut file = File::open(target)?;
     // The file format check and digest must describe the same handle.
-    if matches!(expected, Destination::Selected(_))
-        && let Some(check) = check
-    {
-        check(&file)?;
+    if matches!(expected, Destination::Selected(_)) {
+        for check in checks {
+            file.rewind()?;
+            check(&mut file)?;
+        }
     }
     if before.len() != version.len || DiskVersion::read(&mut file)? != version {
         return Err(conflict());

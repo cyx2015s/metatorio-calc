@@ -73,8 +73,12 @@ fn project_paths_must_not_alias_after_replacing_an_invalid_character() {
 }
 
 fn fixture() -> (Arc<dyn Host>, Arc<FileHost>, ProjectId) {
+    fixture_with(AppState::default())
+}
+
+fn fixture_with(state: AppState) -> (Arc<dyn Host>, Arc<FileHost>, ProjectId) {
     let file = Arc::new(FileHost {
-        state: AppState::default(),
+        state,
         dir: tempfile::tempdir().unwrap(),
         errors: Mutex::default(),
         revisions: Mutex::default(),
@@ -792,13 +796,12 @@ async fn save_as_preserves_unbound_collections_and_keeps_the_previous_autosave_p
     // Even an unopened file is protected. A failed Save As cannot redirect
     // the next automatic write or mark the current project clean.
     rename(&file.state, project, "edited");
-    let error = persist_project(&host, project, save_as(&target))
-        .await
-        .unwrap_err();
     assert!(
-        error.contains("合集") && error.contains("collection.json"),
-        "{error}"
+        persist_project(&host, project, save_as(&target))
+            .await
+            .is_err()
     );
+    assert_eq!(fs::read(&target).unwrap(), before);
     assert!(dirty(&file.state, project));
     assert_eq!(disk_name(&bound), "original");
     persist_project(&host, project, SaveTo::Automatic)
@@ -814,10 +817,11 @@ async fn save_as_preserves_unbound_collections_and_keeps_the_previous_autosave_p
     assert_eq!(copy.projects.len(), 2);
     let member = copy.projects[0];
     rename(&file.state, member, "detached");
-    let error = persist_project(&host, member, save_as(&target))
-        .await
-        .unwrap_err();
-    assert!(error.contains("合集"), "{error}");
+    assert!(
+        persist_project(&host, member, save_as(&target))
+            .await
+            .is_err()
+    );
     assert_eq!(project_save_path(&file.state, member), None);
     persist_project(&host, member, SaveTo::Automatic)
         .await
@@ -1178,9 +1182,17 @@ async fn bound_file_tracks_the_opened_bytes_and_can_be_recreated_after_deletion(
 }
 
 #[tokio::test]
-async fn a_single_project_can_be_explicitly_replaced_and_autosaved() {
-    let (host, file, project) = fixture();
+async fn after_plugin_failure_the_editor_still_protects_collections_and_saves_single_projects() {
+    let (host, file, project) = fixture_with(AppState::from_assembly(Err("bad plugin".into())));
     let target = file.dir.path().join("existing.metatorio");
+    let archive = "[2,[{},{}]]";
+    fs::write(&target, archive).unwrap();
+    assert!(
+        persist_project(&host, project, save_as(&target))
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), archive);
     let document = collection_document(&file.state);
     metatorio_runtime::write_document_file(&document, &target).unwrap();
     rename(&file.state, project, "replaced");
@@ -1196,26 +1208,75 @@ async fn a_single_project_can_be_explicitly_replaced_and_autosaved() {
     assert!(!dirty(&file.state, project));
 }
 
-#[test]
-fn collection_guard_handles_bom_positional_and_nested_projects() {
+#[tokio::test]
+async fn save_as_checks_the_installed_formats_even_when_another_game_is_writing() {
+    use metatorio_workspace::{
+        DocumentHost, DocumentSource, open_local_game_document, persist_game_document,
+    };
+    let foundry = ecs_app::App::new()
+        .add(metatorio_foundry::install)
+        .try_finish(metatorio_games::Games::assemble)
+        .unwrap();
+    let both = ecs_app::App::new()
+        .add(metatorio_runtime::factorio::install_game)
+        .try_finish(|slots| foundry.extend(slots))
+        .unwrap();
+    let bom = "\u{feff}{\"projects\":[{},{}]}";
+    let positional = "[2,[{},{}]]";
+    for raw in [bom, positional] {
+        let archive = metatorio_runtime::ProjectImport::parse(raw)
+            .unwrap()
+            .into_document()
+            .unwrap();
+        assert_eq!(archive.projects.len(), 2);
+    }
+    let nested = r#"{"projects":[{"extra":{"projects":[{},{}]}}]}"#;
+    assert!(metatorio_runtime::ProjectImport::parse(nested).is_err());
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("existing.json");
-    for (raw, collection) in [
-        ("\u{feff}{\"projects\":[{},{}]}", true),
-        ("[2,[{},{}]]", true),
-        (r#"{"projects":[{"extra":{"projects":[{},{}]}}]}"#, false),
+    for (host, installed) in [
+        (AppState::games_only(foundry).documents().clone(), false),
+        (Arc::new(DocumentHost::new(both)), true),
     ] {
-        // Scanning a potential destination is independent of permission to
-        // import it. Unknown nested fields are unsafe to strip on import.
-        assert_eq!(
-            metatorio_runtime::ProjectImport::parse(raw).is_ok(),
-            !raw.contains("extra")
-        );
-        std::fs::write(&path, raw).unwrap();
-        assert_eq!(
-            is_collection(&File::open(&path).unwrap()).unwrap(),
-            collection
-        );
+        let order = open_local_game_document(
+            host.panel(),
+            "open".into(),
+            metatorio_foundry::LOADER_ID.into(),
+            DocumentSource::Starter,
+            "{}".into(),
+            false,
+            |_| panic!("self-contained order"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let expected =
+            metatorio_workspace::save_game_document(&host, "copy".into(), order.session.clone())
+                .await
+                .unwrap()
+                .document;
+        let future =
+            r#"{"schema_version":{"game":"factorio","requires":["future"]},"projects":[{},{}]}"#;
+        let other = r#"{"schema_version":{"game":"loom","requires":[]},"projects":[{},{}]}"#;
+        for (index, (raw, protected)) in [
+            (bom, installed),
+            (positional, installed),
+            (future, installed),
+            (other, false),
+            (nested, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.path().join(index.to_string());
+            fs::write(&path, raw).unwrap();
+            let saved =
+                persist_game_document(&host, order.session.clone(), Some(path.clone())).await;
+            assert_eq!(saved.is_err(), protected, "{raw} {saved:?}");
+            assert_eq!(
+                fs::read_to_string(path).unwrap(),
+                if protected { raw } else { &expected }
+            );
+        }
     }
 }
 

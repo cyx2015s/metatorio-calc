@@ -11,8 +11,7 @@ use super::{
 use metatorio_runtime::{AppDocument, DispatchResult, solve::WorkspaceId};
 use metatorio_workspace::files::{Binding as OpenFile, DiskVersion, Staged, canonical_destination};
 use std::{
-    fs::{self, File},
-    io::{self, BufRead, BufReader},
+    fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -549,42 +548,6 @@ fn commit_after_check<V, T>(
         }
         drop(verified);
         with_runtime(state, |_| Ok(()))?;
-    }
-}
-
-/// In the full application *every* Save As must respect project collections.
-pub(super) fn allow_replacement(file: &File) -> io::Result<()> {
-    if is_collection(file)? {
-        return Err(io::Error::other(
-            "目标是多项目工程合集，另存单个项目会丢失其他项目。请另选文件。",
-        ));
-    }
-    Ok(())
-}
-
-/// Count only top-level entries. IgnoredAny is zero-sized, so even an
-/// existing large save needs no second workspace or JSON value tree.
-fn is_collection(file: &File) -> std::io::Result<bool> {
-    use serde::de::IgnoredAny;
-
-    #[derive(serde::Deserialize)]
-    struct Header {
-        // Keep AppDocument's field order for positional JSON accepted by serde.
-        #[serde(default, rename = "schema_version")]
-        _version: IgnoredAny,
-        projects: Vec<IgnoredAny>,
-    }
-
-    let mut input = BufReader::new(file);
-    if input.fill_buf()?.starts_with(b"\xef\xbb\xbf") {
-        input.consume(3);
-    }
-    match serde_json::from_reader::<_, Header>(input) {
-        Ok(header) => Ok(header.projects.len() > 1),
-        // Explicit Save As may replace non-project files. An I/O failure
-        // leaves us unable to establish what the destination contains.
-        Err(e) if e.is_io() => Err(e.into()),
-        Err(_) => Ok(false),
     }
 }
 
