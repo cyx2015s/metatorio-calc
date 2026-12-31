@@ -360,6 +360,10 @@ impl Session {
         Ok((self.dispatch(command, input, true)?.into_query()?, None))
     }
 
+    /// Does this installation provide the native writer for this session?
+    pub fn writable(&self) -> bool {
+        self.games.entries[self.game].writer().is_ok()
+    }
     /// Save through the native writer without pricing, export or solving.
     pub fn save(&self) -> Result<SavedDocument, String> {
         let save = self.games.entries[self.game].writer()?;

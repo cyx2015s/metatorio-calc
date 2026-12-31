@@ -115,6 +115,14 @@ pub trait Document: Sized + Send + Sync + 'static {
     fn warnings(&self) -> Vec<String> {
         Vec::new()
     }
+
+    /// A repaired, migrated or incomplete source cannot be replaced by
+    /// saving this document. Informational solve notices are independent.
+    /// The host captures this once on import and retains the restriction
+    /// across edits and history until a different file is written.
+    fn protect_source(&self) -> bool {
+        false
+    }
 }
 
 /// Opt in to a read-only transport for a typed service. An implementation
@@ -206,6 +214,7 @@ pub struct UnavailableCommand {
 /// under a host lock must never run a third-party callback.
 struct Native {
     data: Box<dyn Any + Send + Sync>,
+    protect_source: bool,
     warnings: Vec<String>,
     unavailable: Vec<UnavailableCommand>,
 }
@@ -214,6 +223,7 @@ impl Native {
     fn new<D: Document>(document: D) -> Self {
         Self {
             warnings: document.warnings(),
+            protect_source: document.protect_source(),
             data: Box::new(document),
             unavailable: Vec::new(),
         }
@@ -634,6 +644,10 @@ impl Session {
     /// reconstructing a second document.
     pub fn read<D: Document>(&self) -> Option<&D> {
         self.document.data.downcast_ref()
+    }
+
+    pub fn protects_source(&self) -> bool {
+        self.document.protect_source
     }
 
     pub fn warnings(&self) -> &[String] {

@@ -193,6 +193,10 @@ impl metatorio_games::Document for Document {
             self.view(plan)
         }))
     }
+    fn protect_source(&self) -> bool {
+        self.migrated_lines
+    }
+
     fn warnings(&self) -> Vec<String> {
         let mut warnings = vec![
             "连续稳态，台数和采集位置允许分数负荷。额定工作功率按各设备实际工作模式计算，不计待机和分拣运输。初装、启停和整机占位需单独检查。".into(),

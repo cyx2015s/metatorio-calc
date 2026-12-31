@@ -2,17 +2,19 @@
 //! panel replaces its previous file on success. Each new tab instead owns
 //! its history until explicitly closed, including while another tab opens.
 pub mod files;
+mod local;
+pub use local::{DocumentFile, DocumentSource, persist_game_document};
 use metatorio_games::{Games, SavedDocument, Session, Source};
 use metatorio_tasks::{CancellationToken, Tasks};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex, MutexGuard, Weak},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 pub struct DocumentHost {
     games: Result<Games, String>,
     tasks: Tasks,
-    documents: Mutex<Documents>,
+    documents: Arc<Mutex<Documents>>,
     files: files::FileQueue,
 }
 
@@ -30,7 +32,7 @@ impl Documents {
         self.panel
             .iter_mut()
             .chain(&mut self.tabs)
-            .find(|game| game.ticket == ticket)
+            .find(|game| game.ticket.matches(ticket))
             .ok_or_else(|| STALE.into())
     }
 
@@ -38,11 +40,14 @@ impl Documents {
         if self
             .panel
             .as_ref()
-            .is_some_and(|game| game.ticket == ticket)
+            .is_some_and(|game| game.ticket.matches(ticket))
         {
             return self.panel.take();
         }
-        let index = self.tabs.iter().position(|game| game.ticket == ticket)?;
+        let index = self
+            .tabs
+            .iter()
+            .position(|game| game.ticket.matches(ticket))?;
         Some(self.tabs.swap_remove(index))
     }
 }
@@ -80,7 +85,7 @@ impl DocumentHost {
         Self {
             games,
             tasks: Tasks::default(),
-            documents: Mutex::default(),
+            documents: Arc::default(),
             files: Default::default(),
         }
     }
@@ -107,25 +112,26 @@ impl DocumentHost {
     }
 
     fn documents(&self) -> Result<MutexGuard<'_, Documents>, String> {
-        self.documents.lock().map_err(|_| "游戏文档锁已损坏".into())
+        local::lock(&self.documents)
     }
 }
 
 /// The last successfully published document. A pending import has a separate
 /// cancellation key and never owns the previous reader or its ticket.
 struct OpenGame {
-    ticket: String,
+    ticket: Publication,
     data_name: Option<String>,
-    versions: VecDeque<Arc<Session>>,
+    versions: VecDeque<Revision>,
     cursor: usize,
-    initial: Weak<Session>,
+    saved: Option<Publication>,
+    file: Option<local::LocalFile>,
     review: Option<Review>,
 }
 
 /// Each panel shows a single interactive result. Reserve its identity at
 /// request time, before any work begins. Reusable task names are not IDs.
 struct Review {
-    id: String,
+    id: Publication,
     actions: HashMap<String, Action>,
 }
 
@@ -144,7 +150,7 @@ impl Review {
     ) -> Result<HashMap<String, Action>, String> {
         let mut actions = HashMap::new();
         if let Some(version) = proposed {
-            let id = next_ticket()?;
+            let id = Publication::issue()?.wire();
             actions.insert(id.clone(), Action::Version(Arc::new(version.next)));
             reply.actions.push(metatorio_games::PreparedEdit {
                 id,
@@ -155,7 +161,7 @@ impl Review {
         }
         if let Some(view) = &mut reply.view {
             for edit in view.edits.drain(..) {
-                let id = next_ticket()?;
+                let id = Publication::issue()?.wire();
                 reply.actions.push(metatorio_games::PreparedEdit {
                     id: id.clone(),
                     label: edit.label.clone(),
@@ -169,8 +175,13 @@ impl Review {
     }
 }
 
-// Count native snapshots, not changes to a solver model. The original
-// reader can be evicted even though we still know it was the opened file.
+// Record which publication created each snapshot. Undo can revisit the
+// saved state but must never restore authority to an old query or writer.
+struct Revision {
+    created: Publication,
+    document: Arc<Session>,
+}
+
 const MAX_VERSIONS: usize = 128;
 
 impl OpenGame {
@@ -181,31 +192,46 @@ impl OpenGame {
             .ok_or_else(|| "预览已失效，请重新运行".to_string())
     }
 
-    fn document(&self) -> &Arc<Session> {
+    fn revision(&self) -> &Revision {
         &self.versions[self.cursor]
+    }
+
+    fn document(&self) -> &Arc<Session> {
+        &self.revision().document
     }
 
     fn receipt(&self) -> GameDocumentTicket {
         GameDocumentTicket {
-            session: self.ticket.clone(),
+            session: self.ticket.wire(),
+            file: self.file.as_ref().map(local::LocalFile::info),
             warnings: self.document().warnings().to_vec(),
             unavailable: self.document().unavailable().to_vec(),
             data_name: self.data_name.clone(),
             can_undo: self.cursor > 0,
             can_redo: self.cursor + 1 < self.versions.len(),
-            modified: self.initial.as_ptr() != Arc::as_ptr(self.document()),
+            modified: Some(self.revision().created) != self.saved,
         }
     }
 }
 
-// Tickets are assigned by the host, independent of a caller's reusable
-// task ID. Encode them as text for JS even above Number.MAX_SAFE_INTEGER.
-fn next_ticket() -> Result<String, String> {
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.try_update(Relaxed, Relaxed, |id| id.checked_add(1))
-        .map(|n| n.to_string())
-        .map_err(|_| "文档会话编号已用尽".into())
+// The opaque string exists only at API boundaries. A run name can be
+// recycled and JS cannot losslessly represent every u64 as a number.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Publication(u64);
+impl Publication {
+    fn issue() -> Result<Self, String> {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.try_update(Relaxed, Relaxed, |id| id.checked_add(1))
+            .map(Self)
+            .map_err(|_| "文档会话编号已用尽".into())
+    }
+    fn wire(self) -> String {
+        self.0.to_string()
+    }
+    fn matches(self, wire: &str) -> bool {
+        matches!(wire.as_bytes().first(), Some(b'1'..=b'9')) && wire.parse() == Ok(self.0)
+    }
 }
 
 const STALE: &str = "游戏文档已关闭或被替换，请重新打开";
@@ -221,25 +247,27 @@ pub struct Companion {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct GameDocumentTicket {
     pub session: String,
+    /// Only host-chosen documents have an original. Paths stay in the host.
+    pub file: Option<DocumentFile>,
     pub warnings: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unavailable: Vec<metatorio_games::UnavailableCommand>,
     pub data_name: Option<String>,
     pub can_undo: bool,
     pub can_redo: bool,
-    /// Relative to the original document. A download does not confirm a save.
+    /// Relative to the last successful write or open. A download does not confirm a save.
     pub modified: bool,
 }
 
 /// A local UI may offer a folder instead of a prebuilt companion. The
 /// application owns the picker. Its path never crosses the IPC boundary.
 /// Both forms run on the same cancellable open task as in-memory documents.
-/// None requests the selected reader's starter. Even an empty file is Some.
+/// Choosing a file, importing a copy and creating a starter are distinct.
 pub async fn open_local_game_document(
     destination: OpenIn<'_>,
     run_id: String,
     game: String,
-    document: Option<String>,
+    document: DocumentSource<std::path::PathBuf>,
     selection: String,
     directory: bool,
     pick: impl FnOnce(&str) -> Result<Option<std::path::PathBuf>, String> + Send + 'static,
@@ -296,7 +324,7 @@ pub async fn open_game_document(
         destination,
         run_id,
         game,
-        Some(document),
+        DocumentSource::Text(document),
         selection,
         move |label| pick(label).map(|file| file.map(Chosen::File)),
     )
@@ -315,7 +343,7 @@ async fn open_selected(
     destination: OpenIn<'_>,
     run_id: String,
     game: String,
-    document: Option<String>,
+    document: DocumentSource<std::path::PathBuf>,
     selection: String,
     pick: impl FnOnce(&str) -> Result<Option<Chosen>, String> + Send + 'static,
 ) -> Result<Option<GameDocumentTicket>, String> {
@@ -334,9 +362,18 @@ async fn open_selected(
         if let Some(previous) = jobs.opening.replace(running.token().clone()) {
             previous.cancel();
         }
-        jobs.panel.as_ref().map(|g| g.ticket.clone())
+        jobs.panel.as_ref().map(|g| g.ticket)
     } else {
         None
+    };
+    // No file lock is held across a dialog, catalog installation or plugin.
+    let (document, binding) = match document {
+        DocumentSource::File { file } => {
+            let (text, binding) = local::read(state, file, base, &running).await?;
+            (Some(text), Some(binding))
+        }
+        DocumentSource::Text(text) => (Some(text), None),
+        DocumentSource::Starter => (None, None),
     };
     let token = running.token().clone();
     let opened = running
@@ -385,11 +422,16 @@ async fn open_selected(
     {
         return Err(STALE.into());
     }
+    let ticket = Publication::issue()?;
     let live = OpenGame {
-        ticket: next_ticket()?,
+        ticket,
         data_name,
-        initial: Arc::downgrade(&session),
-        versions: VecDeque::from([session]),
+        saved: Some(ticket),
+        file: binding.map(|file| local::LocalFile::opened(file, &session)),
+        versions: VecDeque::from([Revision {
+            created: ticket,
+            document: session,
+        }]),
         cursor: 0,
         review: None,
     };
@@ -431,12 +473,12 @@ pub async fn query_game_document(
     input: String,
 ) -> Result<GameQuery, String> {
     let running = state.tasks.begin(&run_id)?;
-    let id = next_ticket()?;
+    let id = Publication::issue()?;
     let (reader, previous) = {
         let mut documents = state.documents()?;
         let live = documents.current(&session)?;
         let previous = live.review.replace(Review {
-            id: id.clone(),
+            id,
             actions: HashMap::new(),
         });
         (live.document().clone(), previous)
@@ -470,7 +512,7 @@ pub async fn save_game_document(
         .begin(&run_id)?
         .compute(move || reader.save())
         .await?;
-    // Even if undo restored the same Arc, this reply would belong to
+    // Even if undo restored the same document, this reply would belong to
     // an expired publication. A save never displaces an interactive result.
     current(state, &session)?;
     Ok(copy)
@@ -538,49 +580,63 @@ pub async fn edit_game_document(
             Change::Edit(result.map(Arc::new))
         }
     };
-    let mut jobs = state.documents()?;
-    if running.token().is_cancelled() {
-        return Err("文档修改已取消".into());
-    }
-    let live = jobs.current(&session)?;
-    // An editor may have run concurrently with a new preview on the same
-    // unchanged document. Check the action again at publication, even on no-op.
-    if let Some(id) = adopted {
-        live.action(&id)?;
-    }
-    let mut retired = VecDeque::new();
-    if !matches!(change, Change::Edit(None)) {
-        let ticket = next_ticket()?;
-        let append = match change {
-            Change::Undo => {
-                live.cursor = live.cursor.checked_sub(1).ok_or("没有可撤销的文档修改")?;
-                None
-            }
-            Change::Redo => {
-                if live.cursor + 1 >= live.versions.len() {
-                    return Err("没有可重做的文档修改".into());
-                }
-                live.cursor += 1;
-                None
-            }
-            Change::Edit(next) => next,
-        };
-        if let Some(document) = append {
-            retired = live.versions.split_off(live.cursor + 1);
-            live.versions.push_back(document);
-            if live.versions.len() > MAX_VERSIONS {
-                retired.push_back(live.versions.pop_front().unwrap());
-            }
-            live.cursor = live.versions.len() - 1;
+    let (reply, autosave) = {
+        let mut jobs = state.documents()?;
+        if running.token().is_cancelled() {
+            return Err("文档修改已取消".into());
         }
-        live.ticket = ticket;
+        let live = jobs.current(&session)?;
+        // An editor may have run concurrently with a new preview on the same
+        // unchanged document. Check the action again at publication, even on no-op.
+        if let Some(id) = adopted {
+            live.action(&id)?;
+        }
+        let mut retired = VecDeque::new();
+        if !matches!(change, Change::Edit(None)) {
+            let ticket = Publication::issue()?;
+            let append = match change {
+                Change::Undo => {
+                    live.cursor = live.cursor.checked_sub(1).ok_or("没有可撤销的文档修改")?;
+                    None
+                }
+                Change::Redo => {
+                    if live.cursor + 1 >= live.versions.len() {
+                        return Err("没有可重做的文档修改".into());
+                    }
+                    live.cursor += 1;
+                    None
+                }
+                Change::Edit(next) => next,
+            };
+            if let Some(document) = append {
+                retired = live.versions.split_off(live.cursor + 1);
+                live.versions.push_back(Revision {
+                    created: ticket,
+                    document,
+                });
+                if live.versions.len() > MAX_VERSIONS {
+                    retired.push_back(live.versions.pop_front().unwrap());
+                }
+                live.cursor = live.versions.len() - 1;
+            }
+            live.ticket = ticket;
+        }
+        let reviewed = live.review.take();
+        let autosave = !live.ticket.matches(&session)
+            && live.file.as_ref().is_some_and(local::LocalFile::linked);
+        let reply = live.receipt();
+        drop(jobs);
+        drop(retired);
+        drop(reviewed);
+        (reply, autosave)
+    };
+    if autosave {
+        // An edit that committed must return its publication even when the
+        // disk write fails. A solver failure likewise cannot undo the edit.
+        persist_game_document(state, reply.session, None).await
+    } else {
+        Ok(reply)
     }
-    let reviewed = live.review.take();
-    let reply = live.receipt();
-    drop(jobs);
-    drop(retired);
-    drop(reviewed);
-    Ok(reply)
 }
 
 #[cfg(test)]

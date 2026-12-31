@@ -49,7 +49,8 @@ async fn invoke(
                     host.new_tab(),
                     run()?,
                     arg(args, "game")?,
-                    arg(args, "document")?,
+                    arg::<host::DocumentSource<u32>>(args, "document")?
+                        .resolve(|_| Err("this test has no document picker".into()))?,
                     arg(args, "selection")?,
                     arg(args, "directory")?,
                     move |_| Ok(Some(path)),

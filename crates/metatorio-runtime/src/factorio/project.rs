@@ -467,6 +467,11 @@ impl Document for Project {
         super::ProjectLoader::assemble(games, imports)?.open(file, raw, selection)
     }
 
+    fn protect_source(&self) -> bool {
+        let state = self.runtime.state();
+        !self.notices().is_empty() || state.project_bindings().len() != 1
+    }
+
     fn warnings(&self) -> Vec<String> {
         let state = self.runtime.state();
         let mut warnings = Vec::new();

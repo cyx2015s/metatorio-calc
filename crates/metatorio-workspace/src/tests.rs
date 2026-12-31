@@ -1,5 +1,5 @@
 //! Exercise the public host calls with a lightweight third-party reader.
-//! No LP, game data, file system or shared test state.
+//! File operations run only in fresh temporary directories.
 use super::*;
 use ecs_app::App;
 use metatorio_games::{
@@ -50,6 +50,9 @@ impl Document for Note {
         })
     }
 
+    fn protect_source(&self) -> bool {
+        self.text == "legacy"
+    }
     fn solve(&self, _: Empty) -> Result<impl metatorio_games::Response, String> {
         if let Some(wait) = self.before_reply.lock().unwrap().take() {
             wait();
@@ -112,7 +115,7 @@ async fn an_unadvertised_directory_cannot_trigger_a_picker_or_use_a_file_instead
         state.panel(),
         "open".into(),
         Note::GAME.into(),
-        Some("note".into()),
+        DocumentSource::Text("note".into()),
         "{}".into(),
         true,
         |_| panic!("the game has no directory reader"),
@@ -166,8 +169,8 @@ async fn an_empty_file_cannot_silently_open_the_starter_in_its_place() {
             |_| Ok(attachment().map(Chosen::File)),
         )
     };
-    let starter = load(None).await.unwrap().unwrap();
-    assert!(load(Some(String::new())).await.is_err());
+    let starter = load(DocumentSource::Starter).await.unwrap().unwrap();
+    assert!(load(DocumentSource::Text(String::new())).await.is_err());
     assert_eq!(read(&state, &starter.session).await.unwrap(), "a new note");
 }
 
@@ -329,6 +332,10 @@ async fn in_flight_reply_expires_only_after_a_successful_replacement() {
 
 impl Writable for Note {
     fn save(&self) -> Result<String, String> {
+        let pause = self.before_reply.lock().unwrap().take();
+        if let Some(wait) = pause {
+            wait();
+        }
         Ok(self.text.clone())
     }
     fn selection(&self) -> Empty {
@@ -824,4 +831,117 @@ async fn only_the_latest_preview_on_a_ticket_can_be_accepted_even_if_an_older_on
         .await
         .unwrap();
     assert_eq!(read(&state, &live.session).await.unwrap(), "AAAA");
+}
+
+async fn open_note(
+    state: &DocumentHost,
+    path: &std::path::Path,
+) -> Result<GameDocumentTicket, String> {
+    open_selected(
+        state.new_tab(),
+        "read-file".into(),
+        Note::GAME.into(),
+        DocumentSource::File {
+            file: path.to_owned(),
+        },
+        "{}".into(),
+        |_| Ok(attachment().map(Chosen::File)),
+    )
+    .await?
+    .ok_or_else(|| "unexpected cancellation".into())
+}
+
+#[tokio::test]
+async fn migrated_notes_keep_their_original_through_edits_then_follow_the_saved_copy() {
+    let host = host();
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original");
+    let copy = dir.path().join("new note");
+    std::fs::write(&original, "legacy").unwrap();
+    let note = open_note(&host, &original).await.unwrap();
+    let changed = change(&host, &note.session, rename("new")).await.unwrap();
+    assert!(changed.modified && changed.file.as_ref().unwrap().protected);
+    assert!(
+        persist_game_document(&host, changed.session.clone(), Some(original.clone()))
+            .await
+            .is_err()
+    );
+    let saved = persist_game_document(&host, changed.session, Some(copy.clone()))
+        .await
+        .unwrap();
+    assert!(!saved.modified);
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "new");
+    let undo = change(&host, &saved.session, GameDocumentEdit::Undo {})
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "legacy");
+    let redo = change(&host, &undo.session, GameDocumentEdit::Redo {})
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(original).unwrap(), "legacy");
+    assert!(!redo.modified);
+    close_game_document(&host, &redo.session).unwrap();
+    let reopened = open_note(&host, &copy).await.unwrap();
+    assert_eq!(read(&host, &reopened.session).await.unwrap(), "new");
+}
+
+#[tokio::test]
+async fn external_change_keeps_the_edit_and_save_as_cannot_steal_a_sibling_file() {
+    let host = host();
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    let c = dir.path().join("c");
+    std::fs::write(&a, "first").unwrap();
+    std::fs::write(&b, "second").unwrap();
+    let one = open_note(&host, &a).await.unwrap();
+    let two = open_note(&host, &b).await.unwrap();
+    std::fs::write(&a, "equal").unwrap(); // same byte length
+    let pending = change(&host, &one.session, rename("my edit"))
+        .await
+        .unwrap();
+    assert!(pending.modified && pending.file.as_ref().unwrap().error.is_some());
+    assert_eq!(read(&host, &pending.session).await.unwrap(), "my edit");
+    assert!(
+        persist_game_document(&host, pending.session.clone(), Some(b.clone()))
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "second");
+    let other = change(&host, &two.session, rename("safe")).await.unwrap();
+    assert!(!other.modified);
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "safe");
+    let saved = persist_game_document(&host, pending.session, Some(c.clone()))
+        .await
+        .unwrap();
+    assert!(!saved.modified && saved.file.unwrap().error.is_none());
+    assert_eq!(std::fs::read_to_string(c).unwrap(), "my edit");
+    assert_eq!(std::fs::read_to_string(a).unwrap(), "equal");
+}
+
+#[tokio::test]
+async fn save_as_must_not_publish_after_an_edit_and_undo_to_the_same_revision() {
+    let host = host();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("copy");
+    let session = open(&host, "same").await.unwrap();
+    let (pause, started, release) = gate();
+    let reader = current(&host, &session).unwrap();
+    *reader.read::<Note>().unwrap().before_reply.lock().unwrap() = Some(pause);
+    let meanwhile = async {
+        started.await.unwrap();
+        let next = change(&host, &session, rename("else")).await.unwrap();
+        let restored = change(&host, &next.session, GameDocumentEdit::Undo {})
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+        restored
+    };
+    let (write, restored) = tokio::join!(
+        persist_game_document(&host, session.clone(), Some(path.clone())),
+        meanwhile
+    );
+    assert!(write.is_err() && !path.exists());
+    assert!(restored.file.is_none() && !restored.modified);
+    assert_eq!(read(&host, &restored.session).await.unwrap(), "same");
 }
