@@ -860,8 +860,8 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
     };
     use metatorio_games::{Games, Provider};
     use metatorio_runtime::{
-        AppMessage, ApplicationAction, FactoryAction, MechanicAction, MechanicKind, NewMechanic,
-        ScopeAction, SelectionEdit, TableAction, TargetAction,
+        AppMessage, ApplicationAction, MechanicAction, MechanicKind, NewMechanic, ScopeAction,
+        SelectionEdit, TargetAction,
         factorio::{self, processes},
     };
 
@@ -919,11 +919,7 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
         .unwrap()
         .created;
     let (project, factory) = (new.projects[0], new.single_factory().unwrap());
-    let add = |action| AppMessage::Factory {
-        project,
-        factory,
-        action,
-    };
+    let add = |action| AppMessage::edit(project, factory, action);
     rt.dispatch(AppMessage::edit(
         project,
         factory,
@@ -946,13 +942,11 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
             .created
             .mechanics[0]
     });
-    rt.dispatch(add(FactoryAction::Table(TableAction::Target(
-        TargetAction::Add {
-            id: None,
-            flow: DualVar::Item("wire".into()),
-            amount: 1.,
-        },
-    ))))
+    rt.dispatch(add(ScopeAction::Target(TargetAction::Add {
+        id: None,
+        resource: DualVar::Item("wire".into()).into(),
+        amount: 1.,
+    })))
     .unwrap();
     let g = graph(&rt.solve_snapshot_inputs(project, factory).unwrap());
     let node = |id| {

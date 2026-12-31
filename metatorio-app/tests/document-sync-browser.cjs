@@ -336,12 +336,11 @@ function installServer({fixture, games}) {
           throw Error('desktop write omitted the original scope guard: ' + JSON.stringify(args));
       }
       const list = action?.['mechanic-list'];
-      const universe = message.scope === 'universe' ? message.action.universe
-        : message.scope === 'edit' ? message.action.target.universe : undefined;
+      const universe = message.scope === 'edit' ? message.action.target.universe : undefined;
       if (games && universe != null) {
         const u = project.universes.find(u => u.id === universe);
-        const move = action.table?.['external-input']?.reorder;
-        const price = action.table?.['external-input']?.['set-penalty'];
+        const move = action['external-input']?.reorder;
+        const price = action['external-input']?.['set-penalty'];
         const cargo = action['add-mechanic'];
         const receipt = {revision, history, changed:false, commands:[], created:{mechanics:[]}};
         const solution = cost => ({session, revision, project:1, universe:u.id,
@@ -1226,8 +1225,10 @@ async function universeEdits(browser, url) {
   const {page, close} = await open(browser, url, 8, null, true);
   const state = await page.evaluate(async () => {
     const {runtime:r} = window.__syncProbe, s = window.__server;
-    const move = input => r.dispatchUniverse(1, 7, {table:{'external-input':{reorder:{input,position:1}}}});
-    const strict = value => r.setStrictSource(value, {project:1, target:{universe:7}});
+    const {scopeMessage} = await import('/src/lib/runtime/scope.ts');
+    const owner = {project:1, target:{universe:7}};
+    const move = input => r.send(scopeMessage(owner, {'external-input':{reorder:{input,position:1}}}));
+    const strict = value => r.setStrictSource(value, owner);
     const result = () => [r.solve?.status.cost, r.isSolvingCurrent];
     // First visit. Reordering distinct sources commits a document revision
     // but neither changes the numerical generation nor requests another LP.

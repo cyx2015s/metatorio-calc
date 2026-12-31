@@ -53,20 +53,16 @@ fn setup() -> (Runtime, ProjectId, FactoryId) {
         &mut runtime,
         project,
         factory,
-        FactoryAction::Context(FactoryContextAction::SetSurface {
+        ScopeAction::Context(FactoryContextAction::SetSurface {
             surface: Some("space-platform".into()),
         }),
     );
     (runtime, project, factory)
 }
 
-fn send(runtime: &mut Runtime, project: ProjectId, factory: FactoryId, action: FactoryAction) {
+fn send(runtime: &mut Runtime, project: ProjectId, factory: FactoryId, action: ScopeAction) {
     runtime
-        .dispatch(AppMessage::Factory {
-            project,
-            factory,
-            action,
-        })
+        .dispatch(AppMessage::edit(project, factory, action))
         .unwrap();
 }
 
@@ -85,10 +81,10 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
         &mut runtime,
         project,
         factory,
-        FactoryAction::Table(TableAction::Target(TargetAction::add(
+        ScopeAction::Target(TargetAction::add(
             DualVar::Item(IdWithQuality::new("plate", "normal")),
             2.0,
-        ))),
+        )),
     );
     let baseline = cost(runtime.auto_plan(project, factory).unwrap());
     assert_eq!(
@@ -99,10 +95,7 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
         &mut runtime,
         project,
         factory,
-        FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::add(
-            flow.clone(),
-            3.0,
-        ))),
+        ScopeAction::ExternalInput(ExternalInputAction::add(flow.clone(), 3.0)),
     );
     assert_eq!(
         cost(runtime.solve_factory(project, factory).unwrap()),
@@ -146,7 +139,7 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
         &mut runtime,
         project,
         factory,
-        FactoryAction::Context(FactoryContextAction::SetSurface { surface: None }),
+        ScopeAction::Context(FactoryContextAction::SetSurface { surface: None }),
     );
     let input = runtime
         .state()
@@ -159,9 +152,7 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
         &mut runtime,
         project,
         factory,
-        FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::Remove {
-            input,
-        })),
+        ScopeAction::ExternalInput(ExternalInputAction::Remove { input }),
     );
     assert!(matches!(
         runtime.solve_factory(project, factory).unwrap().status,
@@ -185,19 +176,19 @@ fn auto_plan_converts_legendary_science_and_writes_back_zero_cost_mechanism() {
         &mut runtime,
         project,
         factory,
-        FactoryAction::Table(TableAction::Target(TargetAction::add(
+        ScopeAction::Target(TargetAction::add(
             DualVar::VirtualScience("red".into()),
             12.0,
-        ))),
+        )),
     );
     send(
         &mut runtime,
         project,
         factory,
-        FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::add(
+        ScopeAction::ExternalInput(ExternalInputAction::add(
             DualVar::Item(IdWithQuality::new("red", "legendary")),
             3.0,
-        ))),
+        )),
     );
     let result = runtime.auto_plan(project, factory).unwrap();
     assert_eq!(cost(result), 6.0);
@@ -211,14 +202,11 @@ fn auto_plan_converts_legendary_science_and_writes_back_zero_cost_mechanism() {
     assert_eq!(science.item.unwrap().quality, "legendary");
     assert_eq!(cost(runtime.solve_factory(project, factory).unwrap()), 6.0);
     for name in ["not-science", "missing"] {
-        let error = runtime.dispatch(AppMessage::Factory {
+        let error = runtime.dispatch(AppMessage::edit(
             project,
             factory,
-            action: FactoryAction::Table(TableAction::Target(TargetAction::add(
-                DualVar::VirtualScience(name.into()),
-                1.0,
-            ))),
-        });
+            ScopeAction::Target(TargetAction::add(DualVar::VirtualScience(name.into()), 1.0)),
+        ));
         assert!(error.is_err());
     }
 }

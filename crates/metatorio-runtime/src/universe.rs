@@ -597,27 +597,21 @@ pub(crate) mod tests {
         {
             let session = metatorio_solver::EditSession::default();
 
-            use crate::{
-                AppMessage, TableAction, TargetAction, TargetExpressionAction, UniverseAction,
-            };
+            use crate::{AppMessage, TargetAction, TargetExpressionAction};
             let mut r = mount(&store, &project, &universe);
             for amount in [1.0, 4.0, 0.25, 1.0] {
                 for action in [
-                    TableAction::Target(TargetAction::SetAmount {
+                    crate::ScopeAction::Target(TargetAction::SetAmount {
                         target: universe.targets[0].id,
                         amount,
                     }),
-                    TableAction::TargetExpression(TargetExpressionAction::SetConstant {
+                    crate::ScopeAction::TargetExpression(TargetExpressionAction::SetConstant {
                         expression: universe.target_expressions[0].id,
                         constant: 2.0 * amount,
                     }),
                 ] {
-                    r.dispatch(AppMessage::Universe {
-                        project: project.id,
-                        universe: universe.id,
-                        action: UniverseAction::Table(action),
-                    })
-                    .unwrap();
+                    r.dispatch(AppMessage::edit(project.id, universe.id, action))
+                        .unwrap();
                 }
                 let snap = r.universe_snapshot_inputs(project.id, universe.id).unwrap();
                 let inputs = snap.universe_inputs();

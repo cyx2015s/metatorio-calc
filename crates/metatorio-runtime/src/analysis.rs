@@ -38,6 +38,13 @@ pub enum AnalysisScope {
     Universe(UniverseId),
 }
 
+impl AnalysisScope {
+    /// A resource in this scope must carry a site on each balance.
+    pub fn requires_location(self) -> bool {
+        matches!(self, Self::Universe(_))
+    }
+}
+
 impl From<FactoryId> for AnalysisScope {
     fn from(id: FactoryId) -> Self {
         Self::Factory(id)

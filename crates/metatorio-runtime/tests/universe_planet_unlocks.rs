@@ -24,7 +24,7 @@ fn setup(
     all_accessible: bool,
     local_production: bool,
     space_input: bool,
-    location: Value,
+    location: Location,
 ) -> (Runtime, ProjectId, UniverseId) {
     let store = PrototypeStore::load(&json!({
         "planet":{"nauvis":{},"fulgora":{}},
@@ -70,30 +70,33 @@ fn setup(
     .created
     .single_universe()
     .unwrap();
-    let flow = json!({"Item":{"id":"plate","quality":"normal"}});
+    use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar};
+    use metatorio_runtime::{ExternalInputAction, ScopeAction, TargetAction};
+    let plate =
+        |site| LocatedDualVar::new(site, DualVar::Item(IdWithQuality::new("plate", "normal")));
     if space_input {
-        send(
-            &mut runtime,
-            json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"table":{"external-input":{"add":{"flow":{"location":{"kind":"space"},"flow":flow},"penalty":0}}}}}}),
-        );
+        runtime
+            .dispatch(AppMessage::edit(
+                p,
+                u,
+                ScopeAction::ExternalInput(ExternalInputAction::add(plate(Location::Space), 0.)),
+            ))
+            .unwrap();
     }
-    send(
-        &mut runtime,
-        json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"table":{"target":{"add":{"flow":{"location":location,"flow":flow},"amount":1}}}}}}),
-    );
+    runtime
+        .dispatch(AppMessage::edit(
+            p,
+            u,
+            ScopeAction::Target(TargetAction::add(plate(location), 1.)),
+        ))
+        .unwrap();
     (runtime, p, u)
 }
 
 #[test]
 fn locked_planet_gets_neither_local_production_nor_orbital_delivery() {
     for local in [false, true] {
-        let (mut runtime, p, u) = setup(
-            false,
-            false,
-            local,
-            true,
-            json!({"kind":"planet","name":"fulgora"}),
-        );
+        let (mut runtime, p, u) = setup(false, false, local, true, Location::planet("fulgora"));
         let error = runtime.auto_plan_universe(p, u).unwrap_err();
         assert!(
             matches!(error,metatorio_runtime::RuntimeError::Diagnostic(ref diagnostic) if diagnostic.code=="auto-plan-not-solved"),
@@ -122,7 +125,7 @@ fn unlock_effect_and_all_accessible_allow_the_planet() {
             all_accessible,
             local,
             !local,
-            json!({"kind":"planet","name":"fulgora"}),
+            Location::planet("fulgora"),
         );
         let result = runtime.auto_plan_universe(p, u).unwrap();
         assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
@@ -140,10 +143,7 @@ fn unlock_effect_and_all_accessible_allow_the_planet() {
 
 #[test]
 fn starting_planet_and_space_still_enumerate_without_other_planet_unlocks() {
-    for location in [
-        json!({"kind":"planet","name":"nauvis"}),
-        json!({"kind":"space"}),
-    ] {
+    for location in [Location::planet("nauvis"), Location::Space] {
         let (mut runtime, p, u) = setup(false, false, true, false, location);
         assert!(matches!(
             runtime.auto_plan_universe(p, u).unwrap().status,

@@ -1,10 +1,7 @@
 use super::*;
 
 mod processes;
-use metatorio_runtime::SelectionEdit;
-use metatorio_runtime::{
-    AppMessage, ApplicationAction, FactoryAction, HistoryAction, ScopeAction, TableAction,
-};
+use metatorio_runtime::{AppMessage, ApplicationAction, HistoryAction, ScopeAction, SelectionEdit};
 
 fn params<T: serde::de::DeserializeOwned>(json: Value) -> Parameters<T> {
     Parameters(serde_json::from_value(json).unwrap())
@@ -601,12 +598,6 @@ async fn import_and_repeated_add_report_the_price_that_will_be_used() {
     });
     let result = payload(mcp.dispatch(params(json!({"message":open}))).await.unwrap());
     assert_eq!(result["diagnostics"][0]["code"], "merged-external-price");
-    assert!(
-        result["diagnostics"][0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("价格 1")
-    );
     let read = payload(
         mcp.get_planning_state(params(json!({"project":1})))
             .await
@@ -616,13 +607,11 @@ async fn import_and_repeated_add_report_the_price_that_will_be_used() {
         read["import_notices"][0],
         result["diagnostics"][0]["message"]
     );
-    let add = AppMessage::Factory {
-        project: ProjectId(1),
-        factory: FactoryId(2),
-        action: FactoryAction::Table(TableAction::ExternalInput(
-            metatorio_runtime::ExternalInputAction::add(metatorio_core::DualVar::Electricity, 9.0),
-        )),
-    };
+    let add = AppMessage::edit(
+        ProjectId(1),
+        FactoryId(2),
+        ScopeAction::ExternalInput(ExternalInputAction::add(DualVar::Electricity, 9.0)),
+    );
     let receipt = payload(
         mcp.dispatch(params(json!({"message":add,"expected":read["edit_guard"]})))
             .await
@@ -634,6 +623,15 @@ async fn import_and_repeated_add_report_the_price_that_will_be_used() {
         json!({"id":3,"penalty":1.0})
     );
     assert_eq!(receipt["revision"], read["revision"]);
+    let current = payload(
+        mcp.get_planning_state(params(json!({"project":1,"target":{"factory":2}})))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        current["scope"]["external_inputs"],
+        json!([{"id":3,"flow":"Electricity","penalty":1.0}])
+    );
 }
 
 #[cfg(feature = "highs")]

@@ -407,72 +407,60 @@ fn scalar_state() -> RuntimeState {
 #[test]
 fn scalar_cells_match_full_publication_for_both_scopes_and_history() {
     let project = ProjectId(1);
-    let here = |action| AppMessage::Factory {
-        project,
-        factory: FactoryId(2),
-        action,
-    };
-    let there = |action| AppMessage::Universe {
-        project,
-        universe: UniverseId(3),
-        action,
-    };
+    let here = |action| AppMessage::edit(project, FactoryId(2), action);
+    let there = |action| AppMessage::edit(project, UniverseId(3), action);
     let target = TargetId(8);
     let input = ExternalInputId(6);
     let expression = TargetExpressionId(12);
     let term = TargetTermId(14);
     let mut s = scalar_state();
     for message in [
-        here(FactoryAction::Table(TableAction::Target(
-            TargetAction::SetAmount {
-                target,
-                amount: 2.5,
-            },
-        ))),
-        there(UniverseAction::Table(TableAction::Target(
-            TargetAction::SetAmount {
-                target,
-                amount: 2.5,
-            },
-        ))),
-        here(FactoryAction::Table(TableAction::ExternalInput(
+        here(ScopeAction::Target(TargetAction::SetAmount {
+            target,
+            amount: 2.5,
+        })),
+        there(ScopeAction::Target(TargetAction::SetAmount {
+            target,
+            amount: 2.5,
+        })),
+        here(ScopeAction::ExternalInput(
             ExternalInputAction::SetPenalty {
                 input,
                 penalty: 0.0,
             },
-        ))),
-        there(UniverseAction::Table(TableAction::ExternalInput(
+        )),
+        there(ScopeAction::ExternalInput(
             ExternalInputAction::SetPenalty {
                 input,
                 penalty: 0.0,
             },
-        ))),
-        here(FactoryAction::Table(TableAction::TargetExpression(
+        )),
+        here(ScopeAction::TargetExpression(
             TargetExpressionAction::SetConstant {
                 expression,
                 constant: 0.0,
             },
-        ))),
-        there(UniverseAction::Table(TableAction::TargetExpression(
+        )),
+        there(ScopeAction::TargetExpression(
             TargetExpressionAction::SetConstant {
                 expression,
                 constant: 0.0,
             },
-        ))),
-        here(FactoryAction::Table(TableAction::TargetExpression(
+        )),
+        here(ScopeAction::TargetExpression(
             TargetExpressionAction::SetTermCoefficient {
                 expression,
                 term,
                 coefficient: -2.0,
             },
-        ))),
-        there(UniverseAction::Table(TableAction::TargetExpression(
+        )),
+        there(ScopeAction::TargetExpression(
             TargetExpressionAction::SetTermCoefficient {
                 expression,
                 term,
                 coefficient: -2.0,
             },
-        ))),
+        )),
     ] {
         let before = s.read_snapshot();
         assert!(s.dispatch(message.clone()).unwrap().changed);
@@ -491,15 +479,15 @@ fn scalar_cells_match_full_publication_for_both_scopes_and_history() {
 
 #[test]
 fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
-    let price = |penalty| AppMessage::Universe {
-        project: ProjectId(1),
-        universe: UniverseId(3),
-        action: UniverseAction::Table(TableAction::ExternalInput(
-            ExternalInputAction::SetPenalty {
+    let price = |penalty| {
+        AppMessage::edit(
+            ProjectId(1),
+            UniverseId(3),
+            ScopeAction::ExternalInput(ExternalInputAction::SetPenalty {
                 input: ExternalInputId(6),
                 penalty,
-            },
-        )),
+            }),
+        )
     };
     let mut r = Runtime::new();
     r.replace_workspace(scalar_state()).unwrap();
@@ -526,25 +514,25 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
     let fresh = r.state().read_snapshot();
     r.dispatch(price(11.0)).unwrap();
     verify(r.state(), &latest, "full"); // dropped branch
-    r.dispatch(AppMessage::Universe {
-        project: ProjectId(1),
-        universe: UniverseId(3),
-        action: UniverseAction::Table(TableAction::Target(TargetAction::SetAmount {
+    r.dispatch(AppMessage::edit(
+        ProjectId(1),
+        UniverseId(3),
+        ScopeAction::Target(TargetAction::SetAmount {
             target: TargetId(8),
             amount: 3.0,
-        })),
-    })
+        }),
+    ))
     .unwrap();
     verify(r.state(), &fresh, "full");
     let fresh = r.state().read_snapshot();
-    r.dispatch(AppMessage::Universe {
-        project: ProjectId(1),
-        universe: UniverseId(3),
-        action: UniverseAction::Table(TableAction::ExternalInput(ExternalInputAction::Reorder {
+    r.dispatch(AppMessage::edit(
+        ProjectId(1),
+        UniverseId(3),
+        ScopeAction::ExternalInput(ExternalInputAction::Reorder {
             input: ExternalInputId(6),
             position: 0,
-        })),
-    })
+        }),
+    ))
     .unwrap();
     verify(r.state(), &fresh, "table");
     let pinned = r.sync_task(Some(fresh.revision()));
@@ -561,9 +549,8 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
 #[test]
 fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
     use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
-    fn exercise<F: Clone>(
+    fn exercise<F: Clone + Into<metatorio_runtime::analysis::Resource>>(
         scope: metatorio_runtime::analysis::AnalysisScope,
-        at: impl Fn(TableAction<F>) -> AppMessage,
         item: F,
         power: F,
     ) {
@@ -575,46 +562,50 @@ fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
         assert_ne!(rows.expression_id(2).unwrap(), TargetExpressionId(12));
         assert_ne!(rows.term_id(1, 2).unwrap(), TargetTermId(14));
         for edit in [
-            TableAction::Target(TargetAction::AddMany {
+            ScopeAction::Target(TargetAction::AddMany {
                 targets: [1.0, 2.0]
                     .map(|amount| NewTarget {
-                        flow: item.clone(),
+                        resource: item.clone().into(),
                         amount,
                     })
                     .into(),
             }),
             // After removal the repaired sibling still has its own key.
-            TableAction::Target(TargetAction::Remove {
+            ScopeAction::Target(TargetAction::Remove {
                 target: TargetId(8),
             }),
-            TableAction::Target(TargetAction::SetFlow {
+            ScopeAction::Target(TargetAction::SetFlow {
                 target: repaired,
-                flow: item.clone(),
+                resource: item.clone().into(),
             }),
-            TableAction::TargetExpression(TargetExpressionAction::SetTermFlow {
+            ScopeAction::TargetExpression(TargetExpressionAction::SetTermFlow {
                 expression: TargetExpressionId(12),
                 term: TargetTermId(14),
-                flow: item.clone(),
+                resource: item.clone().into(),
             }),
-            TableAction::TargetExpression(TargetExpressionAction::RemoveTerm {
+            ScopeAction::TargetExpression(TargetExpressionAction::RemoveTerm {
                 expression: TargetExpressionId(12),
                 term: TargetTermId(14),
             }),
-            TableAction::ExternalInput(ExternalInputAction::SetPrices {
+            ScopeAction::ExternalInput(ExternalInputAction::SetPrices {
                 prices: vec![
                     ExternalPrice {
-                        flow: power,
+                        resource: power.into(),
                         penalty: 0.5,
                     },
                     ExternalPrice {
-                        flow: item,
+                        resource: item.into(),
                         penalty: 2.0,
                     },
                 ],
             }),
         ] {
             let before = s.read_snapshot();
-            assert!(s.dispatch(at(edit)).unwrap().changed);
+            assert!(
+                s.dispatch(AppMessage::edit(ProjectId(1), scope, edit))
+                    .unwrap()
+                    .changed
+            );
             verify(&s, &before, "table");
             let stamps = s.sync_document(Some(before.revision())).solve_generations;
             assert_eq!(stamps.len(), 2);
@@ -631,25 +622,10 @@ fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
             verify(&s, &before, "full"); // obsolete publication of this checkpoint
         }
     }
-    let project = ProjectId(1);
     let ore = DualVar::Item(IdWithQuality::new("ore", "normal"));
-    exercise(
-        FactoryId(2).into(),
-        |action| AppMessage::Factory {
-            project,
-            factory: FactoryId(2),
-            action: FactoryAction::Table(action),
-        },
-        ore.clone(),
-        DualVar::Electricity,
-    );
+    exercise(FactoryId(2).into(), ore.clone(), DualVar::Electricity);
     exercise(
         UniverseId(3).into(),
-        |action| AppMessage::Universe {
-            project,
-            universe: UniverseId(3),
-            action: UniverseAction::Table(action),
-        },
         LocatedDualVar::new(Location::Planet("nauvis".into()), ore),
         LocatedDualVar::new(Location::Space, DualVar::Electricity),
     );
@@ -658,17 +634,13 @@ fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
 #[test]
 fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
     use metatorio_core::{DualVar, LocatedDualVar, Location};
-    let here = |action| AppMessage::Factory {
-        project: ProjectId(1),
-        factory: FactoryId(2),
-        action: FactoryAction::Table(action),
-    };
+    let here = |action| AppMessage::edit(ProjectId(1), FactoryId(2), action);
     let mut s = scalar_state();
     let aba = s.read_snapshot();
     for flow in [DualVar::Heat, DualVar::Electricity] {
-        s.dispatch(here(TableAction::Target(TargetAction::SetFlow {
+        s.dispatch(here(ScopeAction::Target(TargetAction::SetFlow {
             target: TargetId(8),
-            flow,
+            resource: flow.into(),
         })))
         .unwrap();
     }
@@ -700,7 +672,7 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
         TargetAction::add(DualVar::Heat, 2.0),
     ] {
         assert!(
-            s.dispatch(here(TableAction::Target(action)))
+            s.dispatch(here(ScopeAction::Target(action)))
                 .unwrap()
                 .changed
         );
@@ -715,13 +687,13 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
     }
     verify(&s, &end, "table");
     let branch = s.read_snapshot();
-    s.dispatch(here(TableAction::Target(TargetAction::add(
+    s.dispatch(here(ScopeAction::Target(TargetAction::add(
         DualVar::Heat,
         5.0,
     ))))
     .unwrap();
     verify(&s, &end, "full"); // abandoned redo
-    s.dispatch(here(TableAction::ExternalInput(
+    s.dispatch(here(ScopeAction::ExternalInput(
         ExternalInputAction::Remove {
             input: ExternalInputId(5),
         },
@@ -729,18 +701,18 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
     .unwrap();
     verify(&s, &branch, "full"); // same scope, different lists
     let both = s.read_snapshot();
-    s.dispatch(here(TableAction::Target(TargetAction::Remove {
+    s.dispatch(here(ScopeAction::Target(TargetAction::Remove {
         target: TargetId(7),
     })))
     .unwrap();
-    s.dispatch(AppMessage::Universe {
-        project: ProjectId(1),
-        universe: UniverseId(3),
-        action: UniverseAction::Table(TableAction::Target(TargetAction::add(
+    s.dispatch(AppMessage::edit(
+        ProjectId(1),
+        UniverseId(3),
+        ScopeAction::Target(TargetAction::add(
             LocatedDualVar::new(Location::Space, DualVar::Heat),
             2.0,
-        ))),
-    })
+        )),
+    ))
     .unwrap();
     verify(&s, &both, "full"); // same list, different scopes
 }
@@ -767,14 +739,14 @@ fn raising_the_shared_quality_ceiling_cannot_be_reported_as_a_table_only_edit() 
         .unwrap();
     let before = runtime.state().read_snapshot();
     runtime
-        .dispatch(AppMessage::Factory {
-            project: ProjectId(1),
-            factory: FactoryId(2),
-            action: FactoryAction::Table(TableAction::Target(TargetAction::add(
+        .dispatch(AppMessage::edit(
+            ProjectId(1),
+            FactoryId(2),
+            ScopeAction::Target(TargetAction::add(
                 DualVar::Item(IdWithQuality::new("ore", "rare")),
                 1.0,
-            ))),
-        })
+            )),
+        ))
         .unwrap();
     verify(runtime.state(), &before, "full");
     let sync = runtime.sync_document(Some(before.revision()));
@@ -1379,16 +1351,8 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
         target: None,
         action,
     };
-    let here = |action| AppMessage::Factory {
-        project: ProjectId(1),
-        factory: FactoryId(2),
-        action,
-    };
-    let there = |action| AppMessage::Universe {
-        project: ProjectId(1),
-        universe: UniverseId(3),
-        action,
-    };
+    let here = |action| AppMessage::edit(ProjectId(1), FactoryId(2), action);
+    let there = |action| AppMessage::edit(ProjectId(1), UniverseId(3), action);
     let [none, all] = [[false; 3], [true; 3]];
     let local = [true, false, false];
     let remote = [false, true, false];
@@ -1422,35 +1386,31 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
         none,
     );
     edit(
-        there(UniverseAction::Table(TableAction::ExternalInput(
-            ExternalInputAction::Reorder {
-                input: ExternalInputId(5),
-                position: 1,
-            },
-        ))),
+        there(ScopeAction::ExternalInput(ExternalInputAction::Reorder {
+            input: ExternalInputId(5),
+            position: 1,
+        })),
         none,
     );
     edit(
-        there(UniverseAction::Table(TableAction::ExternalInput(
+        there(ScopeAction::ExternalInput(
             ExternalInputAction::SetPenalty {
                 input: ExternalInputId(5),
                 penalty: 8.0,
             },
-        ))),
+        )),
         remote,
     );
     edit(enabled(10, false), local);
     edit(
-        here(FactoryAction::Table(TableAction::Target(
-            TargetAction::SetAmount {
-                target: TargetId(8),
-                amount: 2.0,
-            },
-        ))),
+        here(ScopeAction::Target(TargetAction::SetAmount {
+            target: TargetId(8),
+            amount: 2.0,
+        })),
         local,
     );
     edit(
-        here(FactoryAction::Context(FactoryContextAction::SetPlanet {
+        here(ScopeAction::Context(FactoryContextAction::SetPlanet {
             planet: Some("fulgora".into()),
         })),
         local,

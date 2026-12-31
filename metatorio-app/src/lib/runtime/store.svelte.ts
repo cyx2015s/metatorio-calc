@@ -13,8 +13,7 @@ import { chooseLocation, initialLocations, planetChoices, type LocationChange } 
 import { isCargoKind } from "$lib/mechanics/presentation";
 import { InstalledProcesses, catalogPin } from "./process-index.svelte";
 import { MechanicCommands } from "./mechanic-commands";
-import { scopeMessage, isSelectedScope, type ScopeAddress } from "./scope";
-import { tableMessage } from "./table-message";
+import { scopeMessage, scopeResource, isSelectedScope, type ScopeAddress } from "./scope";
 import { IconCache } from "./icon-cache";
 import { CatalogNameIndex } from "./catalog-names.ts";
 import {
@@ -78,12 +77,10 @@ import type {
   ContextInfo,
   ContextList,
   DispatchResult,
-  FactoryContextAction,
   ProductionTable,
   FactoryId,
   UniverseId,
   UniverseSolveResult,
-  UniverseAction,
   Location,
   HistoryStatus,
   IdWithQuality,
@@ -1469,7 +1466,7 @@ class RuntimeStore {
     const { target, project } = this.settingsOwner;
     if (!target || owner !== this.settingsOwner || project !== expected.project) throw Error("工厂已切换，请重新选择设置。");
     const action = inherit ? { "inherit-settings": { fields } } : { "localize-settings": { fields } };
-    return this.send({ scope: "edit", action: { project, target, action } }, expected);
+    return this.send(scopeMessage({ project, target }, action), expected);
   }
 
   private async sendSetting(action: SettingAction, expected?: EditGuard): Promise<void> {
@@ -1557,15 +1554,6 @@ class RuntimeStore {
     return this.sendSetting({ "remove-infinite-tech-level": { tech } });
   }
 
-  // ── 工厂环境（星球/地表/主品质） ────────────────────────────────
-
-  setFactoryContext(factory: FactoryId, context: FactoryContextAction, expected: EditGuard): Promise<DispatchResult> {
-    return this.send({
-      scope: "factory",
-      action: { project: expected.project, factory, action: { context } },
-    }, expected);
-  }
-
   setStrictSource(strict: boolean, scope: ScopeAddress): Promise<DispatchResult> {
     return this.send(scopeMessage(scope, { "set-strict-source": { strict } }));
   }
@@ -1579,20 +1567,20 @@ class RuntimeStore {
   async addTargetFlow(flow: DualVar, amount: number): Promise<void> {
     const scope = this.requireScope();
     const site = scope.target.universe != null ? this.universeAddLocation : undefined;
-    await this.send(tableMessage(scope, at => ({ target: { add: { flow: at(flow, site), amount } } })));
+    const resource = scopeResource(scope, flow, site);
+    await this.send(scopeMessage(scope, { target: { add: { resource, amount } } }));
   }
 
   async addExternalInputFlow(
     flow: DualVar, penalty: number, scope: ScopeAddress = this.requireScope(),
     expected?: EditGuard, location?: Location,
   ): Promise<DispatchResult> {
-    return this.send(tableMessage(scope, at => ({
-      "external-input": { add: { flow: at(flow, location), penalty } },
-    })), expected);
+    const resource = scopeResource(scope, flow, location);
+    return this.send(scopeMessage(scope, { "external-input": { add: { resource, penalty } } }), expected);
   }
 
   async removeExternalInput(input: ExternalInputId, scope: ScopeAddress = this.requireScope()): Promise<void> {
-    await this.send(tableMessage(scope, { "external-input": { remove: { input } } }), this.captureEdit(scope.project));
+    await this.send(scopeMessage(scope, { "external-input": { remove: { input } } }), this.captureEdit(scope.project));
   }
 
   /** 更改已有外部输入的流（不改变惩罚系数）。 */
@@ -1600,9 +1588,8 @@ class RuntimeStore {
     input: ExternalInputId, flow: DualVar, scope: ScopeAddress = this.requireScope(),
     expected?: EditGuard, location?: Location,
   ): Promise<DispatchResult> {
-    return this.send(tableMessage(scope, at => ({
-      "external-input": { "set-flow": { input, flow: at(flow, location) } },
-    })), expected);
+    const resource = scopeResource(scope, flow, location);
+    return this.send(scopeMessage(scope, { "external-input": { "set-flow": { input, resource } } }), expected);
   }
 
   async reorderExternalInputs(
@@ -1610,10 +1597,10 @@ class RuntimeStore {
   ): Promise<void> {
     await reorderIds(order,
       () => this.productionTable(scope)?.external_inputs ?? [],
-      (input, position) => this.send(tableMessage(scope, {
+      (input, position) => this.send(scopeMessage(scope, {
         "external-input": { reorder: { input, position } },
       }), expected),
-      inputs => this.send(tableMessage(scope, {
+      inputs => this.send(scopeMessage(scope, {
         "external-input": { "set-order": { inputs } },
       }), expected));
   }
@@ -1621,7 +1608,7 @@ class RuntimeStore {
   async setExternalInputPenalty(
     input: ExternalInputId, penalty: number, scope: ScopeAddress = this.requireScope(), expected?: EditGuard,
   ): Promise<DispatchResult> {
-    return this.send(tableMessage(scope, { "external-input": { "set-penalty": { input, penalty } } }), expected);
+    return this.send(scopeMessage(scope, { "external-input": { "set-penalty": { input, penalty } } }), expected);
   }
 
 
@@ -1649,10 +1636,6 @@ class RuntimeStore {
     const defaults = this.document?.projects.find(p => p.id === project);
     return scopeDocument(defaults ?? null, target);
   }
-  dispatchUniverse(project: ProjectId, universe: UniverseId, action: UniverseAction, expected?: EditGuard) {
-    return this.send({scope:'universe', action:{project, universe, action}}, expected);
-  }
-
   /** Scope captured once; subsequent tab changes cannot redirect an edit. */
   mechanicCommands(scope: ScopeAddress = this.requireScope(), expected?: EditGuard): MechanicCommands {
     return new MechanicCommands({

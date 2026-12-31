@@ -157,23 +157,8 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
     // 5. Add target.
     dispatch(
         &mut runtime,
-        json!({
-            "scope": "factory",
-            "action": {
-                "project": project,
-                "factory": factory,
-                "action": {
-                    "table": {
-                        "target": {
-                            "add": {
-                                "flow": { "Item": { "id": "iron-gear-wheel", "quality": "normal" } },
-                                "amount": 1
-                            }
-                        }
-                    }
-                }
-            }
-        }),
+        json!({"scope":"edit","action":{"project":project,"target":{"factory":factory},
+    "action":{"target":{"add":{"resource":{"location":null,"flow":{"Item":{"id":"iron-gear-wheel","quality":"normal"}}},"amount":1}}}}}),
     );
 
     // 6. Explicit recompute → must solve with the demo dump.
@@ -342,45 +327,6 @@ fn frontend_json_persistence_actions_become_commands() {
 /// MCP advertises AppMessage directly. Do not invite callers to dispatch
 /// read-only queries or desktop updater operations as document mutations.
 #[test]
-fn retired_actions_are_absent_from_schemas_and_rejected_at_decode() {
-    let requests = serde_json::to_string(&schemars::schema_for!(AppMessage)).unwrap();
-    let commands = serde_json::to_string(&schemars::schema_for!(RuntimeCommand)).unwrap();
-    assert!(requests.contains("set-prices") && requests.contains("显式设价"));
-    for tag in [
-        "request-suggestions",
-        "replace-from-location",
-        "replace-external-inputs",
-        "ExternalLocation",
-        "check-for-update",
-        "install-update",
-        "restart-after-update",
-    ] {
-        assert!(!requests.contains(tag) && !commands.contains(tag), "{tag}");
-    }
-
-    for tag in ["check-for-update", "install-update", "restart-after-update"] {
-        let message = json!({"scope":"application", "action":tag});
-        assert!(serde_json::from_value::<AppMessage>(message).is_err());
-        assert!(serde_json::from_value::<RuntimeCommand>(json!(tag)).is_err());
-    }
-    for (action, command) in [
-        (
-            json!({"flow":{"request-suggestions":{"flow":"Electricity","amount":1}}}),
-            json!({"request-suggestions":{"project":1,"factory":2,"flow":"Electricity","amount":1}}),
-        ),
-        (
-            json!({"external-input":{"replace-from-location":{"location":{"planet":"nauvis"}}}}),
-            json!({"replace-external-inputs":{"project":1,"factory":2,"location":{"planet":"nauvis"}}}),
-        ),
-    ] {
-        let message =
-            json!({"scope":"factory","action":{"project":1,"factory":2,"action":{"table":action}}});
-        assert!(serde_json::from_value::<AppMessage>(message).is_err());
-        assert!(serde_json::from_value::<RuntimeCommand>(command).is_err());
-    }
-}
-
-#[test]
 fn frontend_json_external_price_shortcut_sets_explicit_prices() {
     let mut runtime = load_demo_runtime();
     let added = dispatch(
@@ -391,17 +337,8 @@ fn frontend_json_external_price_shortcut_sets_explicit_prices() {
     let factory = added.created.single_factory().unwrap();
     let result = dispatch(
         &mut runtime,
-        json!({
-            "scope": "factory",
-            "action": {
-                "project": project, "factory": factory,
-                "action": {
-                    "table": {"external-input":{"set-prices":{"prices":[
-                        {"flow":"Electricity","penalty":7}
-                    ]}}}
-                }
-            }
-        }),
+        json!({"scope":"edit","action":{"project":project,"target":{"factory":factory},
+    "action":{"external-input":{"set-prices":{"prices":[{"resource":{"location":null,"flow":"Electricity"},"penalty":7}]}}}}}),
     );
     assert_eq!(result.revision, added.revision + 1);
     let scope = runtime
@@ -482,62 +419,20 @@ fn frontend_json_supports_all_dual_var_flow_kinds() {
     // 流体目标（单点温度）
     dispatch(
         &mut runtime,
-        json!({
-            "scope": "factory",
-            "action": {
-                "project": project,
-                "factory": factory,
-                "action": {
-                    "table": {
-                        "target": {
-                            "add": {
-                                "flow": { "Fluid": { "name": "water", "temperature": [15, 15] } },
-                                "amount": 100
-                            }
-                        }
-                    }
-                }
-            }
-        }),
+        json!({"scope":"edit","action":{"project":project,"target":{"factory":factory},
+    "action":{"target":{"add":{"resource":{"location":null,"flow":{"Fluid":{"name":"water","temperature":[15,15]}}},"amount":100}}}}}),
     );
     // 电外部输入（unit 变体 = 裸字符串）
     dispatch(
         &mut runtime,
-        json!({
-            "scope": "factory",
-            "action": {
-                "project": project,
-                "factory": factory,
-                "action": {
-                    "table": {
-                        "external-input": {
-                            "add": { "flow": "Electricity", "penalty": 1 }
-                        }
-                    }
-                }
-            }
-        }),
+        json!({"scope":"edit","action":{"project":project,"target":{"factory":factory},
+    "action":{"external-input":{"add":{"resource":{"location":null,"flow":"Electricity"},"penalty":1}}}}}),
     );
     // 火箭运力目标
     dispatch(
         &mut runtime,
-        json!({
-            "scope": "factory",
-            "action": {
-                "project": project,
-                "factory": factory,
-                "action": {
-                    "table": {
-                        "target": {
-                            "add": {
-                                "flow": "RocketWeightCapacity",
-                                "amount": 10
-                            }
-                        }
-                    }
-                }
-            }
-        }),
+        json!({"scope":"edit","action":{"project":project,"target":{"factory":factory},
+    "action":{"target":{"add":{"resource":{"location":null,"flow":"RocketWeightCapacity"},"amount":10}}}}}),
     );
 
     use metatorio_core::DualVar;

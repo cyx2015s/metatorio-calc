@@ -92,26 +92,21 @@ async fn only_referenced_sites_contribute_sources_including_disabled_rows_and_bu
     assert!(sites.iter().any(|v| v.location == Some(Location::Space)));
     // A zero direct order is a balance. An expression term gives its
     // planet a source only while its coefficient is nonzero.
-    use metatorio_runtime::{
-        TargetExpressionId, TargetTermId,
-        message::{TableAction, TargetExpressionAction, UniverseAction},
-    };
+    use metatorio_runtime::{TargetExpressionAction, TargetExpressionId, TargetTermId};
     for coefficient in [1., 0.] {
         let revision = {
             let mut rt = host.state().runtime.lock().unwrap();
-            rt.dispatch(AppMessage::Universe {
-                project: PROJECT,
-                universe: U,
-                action: UniverseAction::Table(TableAction::TargetExpression(
-                    TargetExpressionAction::SetTermCoefficient {
-                        expression: TargetExpressionId(22),
-                        term: TargetTermId(24),
-                        coefficient,
-                    },
-                )),
-            })
-            .unwrap();
-            rt.state().revision()
+            rt.dispatch(AppMessage::edit(
+                PROJECT,
+                U,
+                ScopeAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
+                    expression: TargetExpressionId(22),
+                    term: TargetTermId(24),
+                    coefficient,
+                }),
+            ))
+            .unwrap()
+            .revision
         };
         let sources = natural_sources(&host, at(&host, U, revision))
             .await

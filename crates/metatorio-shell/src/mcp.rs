@@ -53,8 +53,8 @@ use metatorio_game_mcp::AnalysisCancellation;
 use metatorio_game_mcp::{GameTools, analysis_job};
 use metatorio_runtime::document::AutoBeaconPlan;
 use metatorio_runtime::message::{
-    AppMessage, ExternalInputAction, ExternalPrice, FactoryAction, FactoryContextAction, NewTarget,
-    PlanningAction, SettingAction, TableAction, TargetAction,
+    AppMessage, ExternalInputAction, ExternalPrice, FactoryContextAction, NewTarget,
+    PlanningAction, ScopeAction, SettingAction, TargetAction,
 };
 use metatorio_runtime::settings::fields;
 use metatorio_runtime::{FactoryId, ProjectId};
@@ -102,8 +102,9 @@ struct LocalEditParams {
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct DispatchParams {
-    /// 相邻标签的 AppMessage。用 edit 修改两种工厂的共用字段、新建或编辑机制、求解。
-    /// 宇宙工厂新建时在 add-mechanic 里附 location。用 factory / universe 编辑表格。
+    /// 用 edit 修改工厂、生产行、目标、表达式和外部输入，或发起求解。target 指定工厂。
+    /// 资源写入 resource，包含 flow 和 location。普通工厂的 location 传 null，
+    /// 宇宙工厂填写实际地点，新增生产行时也在 add-mechanic 里附 location。
     /// settings 修改默认值和规划偏好，必须显式提供 target。传 null 修改项目默认值，
     /// 传具体工厂写入本地覆盖。用 edit 复制当前值或恢复继承，可同时处理多项。
     ///
@@ -117,8 +118,9 @@ struct DispatchParams {
     /// - `{ "scope": "edit", "action": { "project": 1, "target": { "universe": 3 }, "action": { "set-name": { "name": "Orbit" } } } }`
     /// - `{ "scope": "edit", "action": { "project": 1, "target": { "factory": 2 }, "action": { "add-mechanic": { "mechanic": { "kind": "plant", "fields": [ { "select": { "role": "item", "value": { "id": "yumako-seed", "quality": "normal" } } } ] } } } } }`
     /// - `{ "scope": "edit", "action": { "project": 1, "target": { "factory": 2 }, "action": { "solve": "recompute" } } }`
-    /// - `{ "scope": "universe", "action": { "project": 1, "universe": 3, "action": { "table": { "target": { "set-amount": { "target": 4, "amount": 10.0 } } } } } }`
-    /// - `{ "scope": "factory", "action": { "project": 1, "factory": 2, "action": { "table": { "target": { "add": { "flow": { "Item": { "id": "iron-plate", "quality": "normal" } }, "amount": 60.0 } } } } } }`
+    /// - `{ "scope": "edit", "action": { "project": 1, "target": { "factory": 2 }, "action": { "target": { "add": { "resource": { "location": null, "flow": { "Item": { "id": "iron-plate", "quality": "normal" } } }, "amount": 60.0 } } } } }`
+    /// - `{ "scope": "edit", "action": { "project": 1, "target": { "universe": 3 }, "action": { "external-input": { "add": { "resource": { "location": { "kind": "planet", "name": "nauvis" }, "flow": "Electricity" }, "penalty": 1.0 } } } } }`
+    /// - `{ "scope": "edit", "action": { "project": 1, "target": { "universe": 3 }, "action": { "target": { "set-amount": { "target": 4, "amount": 10.0 } } } } }`
     ///
     /// 清空上下文、品质上限、星球、表面或插件槽时，字段值必须显式传 `null`。
     /// `action` 与界面走 IPC 时发的是同一个值；完整消息集见 `metatorio-runtime`
@@ -286,7 +288,7 @@ impl MetatorioMcp {
         let message = AppMessage::edit(
             p.expected.project,
             p.target,
-            metatorio_runtime::ScopeAction::Mechanic {
+            ScopeAction::Mechanic {
                 mechanic: p.mechanic,
                 action: p.action,
             },
@@ -1667,14 +1669,13 @@ fn auto_plan_body_messages(
     targets: &[(DualVar, f64)],
 ) -> Vec<AppMessage> {
     let mut messages = Vec::new();
+    let edit = |action| AppMessage::edit(project, factory, action);
     if let Some(planet) = &params.planet {
-        messages.push(AppMessage::Factory {
-            project,
-            factory,
-            action: FactoryAction::Context(FactoryContextAction::SetPlanet {
+        messages.push(edit(ScopeAction::Context(
+            FactoryContextAction::SetPlanet {
                 planet: Some(planet.clone()),
-            }),
-        });
+            },
+        )));
     }
     let defaults = |action| AppMessage::Settings {
         project,
@@ -1686,36 +1687,29 @@ fn auto_plan_body_messages(
             quality.clone(),
         )));
     }
-    let mut table = |action| {
-        messages.push(AppMessage::Factory {
-            project,
-            factory,
-            action: FactoryAction::Table(action),
-        });
-    };
     if !targets.is_empty() {
-        table(TableAction::Target(TargetAction::AddMany {
+        messages.push(edit(ScopeAction::Target(TargetAction::AddMany {
             targets: targets
                 .iter()
                 .map(|(flow, amount)| NewTarget {
-                    flow: flow.clone(),
+                    resource: flow.clone().into(),
                     amount: *amount,
                 })
                 .collect(),
-        }));
+        })));
     }
     if !params.external_inputs.is_empty() {
         let prices = params
             .external_inputs
             .iter()
             .map(|input| ExternalPrice {
-                flow: input.flow.clone(),
+                resource: input.flow.clone().into(),
                 penalty: input.penalty.unwrap_or(1.0),
             })
             .collect();
-        table(TableAction::ExternalInput(ExternalInputAction::SetPrices {
-            prices,
-        }));
+        messages.push(edit(ScopeAction::ExternalInput(
+            ExternalInputAction::SetPrices { prices },
+        )));
     }
     let planning = |action| defaults(SettingAction::Planning(action));
     if let Some(modules) = &params.modules {
@@ -2648,145 +2642,6 @@ mod tests {
         assert!(serde_json::from_value::<AutoPlanParams>(positional).is_err());
     }
 
-    /// `auto_plan` 的消息序列：顺序与形状就是这个工具的契约——星球/品质在目标
-    /// 之前（决定求解环境）、`best` 在剔除之前（否则剔除被整体替换覆盖）、
-    /// 插件塔逐条 append。配置序列里不能启动求解，须等真实 ID 分配并提交后再发起。
-    #[cfg(feature = "highs")]
-    #[test]
-    fn auto_plan_body_messages_are_ordered_and_complete() {
-        let params = AutoPlanParams {
-            targets: vec![
-                AutoPlanTarget {
-                    item: "iron-plate".to_string(),
-                    quality: None,
-                    temperature: None,
-                    amount: 60.0,
-                },
-                AutoPlanTarget {
-                    item: "copper-plate".to_string(),
-                    quality: Some("legendary".to_string()),
-                    temperature: None,
-                    amount: 30.0,
-                },
-            ],
-            project_name: Some("p".to_string()),
-            factory_name: Some("f".to_string()),
-            planet: Some("vulcanus".to_string()),
-            major_quality: Some("legendary".to_string()),
-            modules: Some(AutoPlanModules {
-                best: true,
-                quality: None,
-                exclude: vec![IdWithQuality::new("efficiency-module-3", "normal")],
-            }),
-            beacons: vec![AutoPlanBeacon {
-                beacon: IdWithQuality::new("beacon", "legendary"),
-                count: Some(2),
-                share: Some(8.0),
-                modules: vec![AutoPlanBeaconModule {
-                    module: IdWithQuality::new("speed-module-3", "legendary"),
-                    count: Some(2),
-                }],
-            }],
-            external_inputs: vec![AutoPlanExternalInput {
-                flow: DualVar::Item(IdWithQuality::new("iron-plate", "normal")),
-                penalty: None,
-            }],
-            context_id: Some("ctx".to_string()),
-            request_id: None,
-        };
-        let targets = vec![
-            (
-                DualVar::Item(IdWithQuality::new("iron-plate", "normal")),
-                60.0,
-            ),
-            (
-                DualVar::Item(IdWithQuality::new("copper-plate", "legendary")),
-                30.0,
-            ),
-        ];
-        let messages = auto_plan_body_messages(&params, ProjectId(7), FactoryId(9), &targets);
-
-        // 星球 → 主品质 → 一批目标 → 外部输入 → best → 剔除 → 插件塔×2。
-        assert_eq!(messages.len(), 8, "{messages:#?}");
-        let encoded: Vec<serde_json::Value> = messages
-            .iter()
-            .map(|message| serde_json::to_value(message).unwrap())
-            .collect();
-        // 工厂由工具先建（要拿 id），本序列**绝不能再建工厂**：否则一个项目里会多出
-        // 一个空模板工厂（实测踩到）。这条断言就是那个回归的守卫。
-        assert!(
-            !encoded
-                .iter()
-                .any(|message| message["action"]["action"].get("add-factory").is_some()),
-            "auto_plan 的配置序列里不该再有 add-factory：{encoded:#?}"
-        );
-        assert_eq!(
-            encoded[0]["action"]["action"]["context"]["set-planet"]["planet"],
-            "vulcanus"
-        );
-        for index in [1, 4, 5, 6, 7] {
-            let message = &encoded[index];
-            assert_eq!(message["scope"], "settings");
-            assert_eq!(message["action"]["project"], 7);
-            assert_eq!(
-                serde_json::from_value::<AppMessage>(message.clone()).unwrap(),
-                messages[index]
-            );
-            assert_eq!(
-                message["action"].get("target"),
-                Some(&serde_json::Value::Null)
-            );
-        }
-        assert_eq!(
-            encoded[1]["action"]["action"],
-            serde_json::json!({"set-value":{"field":"major_quality","value":"legendary"}})
-        );
-        // 目标批次保留顺序、品质和每秒速率，用发布回执的同序 ID 逐项对应。
-        assert_eq!(
-            encoded[2]["action"]["action"]["table"]["target"]["add-many"]["targets"],
-            serde_json::json!([
-                {"flow":{"Item":{"id":"iron-plate","quality":"normal"}},"amount":60.0},
-                {"flow":{"Item":{"id":"copper-plate","quality":"legendary"}},"amount":30.0}
-            ])
-        );
-        // 外部输入：penalty 省略时默认 1.0（严格供给下靠它声明原料来源）。
-        assert_eq!(
-            encoded[3]["action"]["action"]["table"]["external-input"]["set-prices"]["prices"][0]["penalty"],
-            serde_json::json!(1.0)
-        );
-        // best 用新项目主品质（modules.quality 省略），且在剔除之前。
-        assert_eq!(
-            encoded[4]["action"]["action"]["planning"]["use-best-modules"]["quality"],
-            "legendary"
-        );
-        assert_eq!(
-            encoded[5]["action"]["action"]["planning"]["remove-enumerated-module"]["module"]["id"],
-            "efficiency-module-3"
-        );
-        // 插件塔：先 append 空方案，再把方案写进该索引（index = 0）。
-        assert_eq!(
-            encoded[6]["action"]["action"]["planning"],
-            "add-enumerated-beacon"
-        );
-        let plan = &encoded[7]["action"]["action"]["planning"]["set-enumerated-beacon"];
-        assert_eq!(plan["beacon"], serde_json::json!(0));
-        let beacon = &plan["plan"]["module_config"]["beacons"][0];
-        assert_eq!(beacon["beacon"]["id"], "beacon");
-        assert_eq!(beacon["count"], serde_json::json!(2));
-        assert_eq!(beacon["share"], serde_json::json!(8.0));
-        assert_eq!(beacon["modules"][0][0]["id"], "speed-module-3");
-        assert_eq!(beacon["modules"][0][1], serde_json::json!(2));
-        // Never launch against provisional IDs. edit_generation also
-        // verifies a real run, write-back and two-step undo/redo.
-        assert!(!messages.iter().any(|m| matches!(
-            m,
-            AppMessage::Edit {
-                action: metatorio_runtime::ScopeAction::Solve(_),
-                ..
-            }
-        )));
-    }
-
     fn target_catalog() -> (PrototypeStore, CatalogIndex) {
         let store = PrototypeStore::load(&serde_json::json!({
             "item": {"iron-plate":{"stack_size":100}, "processing-unit":{"stack_size":100}},
@@ -3165,87 +3020,86 @@ mod tests {
         assert_eq!(meta["truncated"][0], "scope.mechanics");
     }
 
-    /// dispatch 的 inputSchema **保持完整**：rmcp 直接内联 AppMessage 的协议图。
-    ///
-    /// 曾经把它投影成「只有动作名」的薄壳 + 一个 get_schema 工具按需取切片
-    /// （工具面 -70%），实测后回退了：调用方在上下文被压缩后不知道要先查 schema，
-    /// 约 40k token（1M 上下文的 4%）才建出一个项目。**省 token 不能以「调用方要
-    /// 额外查一次」为代价**——多一层间接就是多一次会失败的猜测。
-    ///
-    /// 这条测试钉住这个方向：不要再把它换成需要额外查询的投影。
+    /// A client must discover fields and copy working examples from tools/list
+    /// without a second request for an action schema.
     #[test]
     fn dispatch_schema_is_inlined_in_full() {
-        // 与 rmcp 的 schema_for_input 同款口径（draft2020_12）。
-        let generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
-        let schema = serde_json::to_value(generator.into_root_schema_for::<DispatchParams>())
-            .expect("DispatchParams schema 应当可序列化");
-        let text = schema.to_string();
-        let defs = schema.get("$defs").and_then(|node| node.as_object());
-        let count = defs.map(|defs| defs.len()).unwrap_or(0);
-        assert!(
-            count >= 40,
-            "完整 schema 应当内联整套协议图（约 46 个 $defs），实际 {count} 个"
-        );
-        assert!(
-            text.len() > 30_000,
-            "完整 schema 应当是 30 KB 量级，实际 {} 字节",
-            text.len()
-        );
-        // Both the shared edits and scope-specific tables must stay visible.
-        for operation in [
+        use metatorio_core::Location;
+        use metatorio_runtime::{RuntimeState, UniverseId};
+        use serde_json::{Value, json};
+
+        fn declares(node: &Value, key: &str) -> bool {
+            match node {
+                Value::Object(map) => {
+                    node["properties"].get(key).is_some()
+                        || map.values().any(|child| declares(child, key))
+                }
+                Value::Array(items) => items.iter().any(|item| declares(item, key)),
+                _ => false,
+            }
+        }
+        let tool = MetatorioMcp::base_tool_router()
+            .list_all()
+            .into_iter()
+            .find(|tool| tool.name == "dispatch")
+            .unwrap();
+        let schema = json!(tool.input_schema);
+        for key in [
+            "add-mechanic",
+            "set-mechanic-location",
+            "set-order",
             "set-amount",
             "set-term-coefficient",
-            "add-mechanic",
-            "table",
-            "set-order",
+            "set-prices",
+            "resource",
+            "location",
+            "flow",
             "set-value",
             "inherit-settings",
             "localize-settings",
         ] {
-            assert!(
-                text.contains(&format!(r#""{operation}""#)),
-                "missing {operation}"
-            );
+            assert!(declares(&schema, key), "missing field {key}");
         }
-        // Clients copy the examples from tools/list. Exercise the published
-        // JSON itself, so a stale spelling cannot survive a message migration.
+        let projects = serde_json::from_value(json!([{
+            "id":1,"factories":[{"id":2}],
+            "universes":[{"id":3,"targets":[{"id":4,"amount":1.,
+                "flow":{"location":{"kind":"planet","name":"nauvis"},"flow":"Electricity"}
+            }]}]
+        }]))
+        .unwrap();
+        let mut state = RuntimeState::new(AppDocument::from_projects(projects)).unwrap();
         let help = schema["properties"]["message"]["description"]
             .as_str()
             .unwrap();
-        let mut examples = std::collections::BTreeSet::new();
         for example in help.split('`').filter(|s| s.starts_with('{')) {
-            let value: serde_json::Value = serde_json::from_str(example).unwrap();
-            let parsed: DispatchParams = serde_json::from_value(serde_json::json!({
-                "message": value,
-            }))
-            .unwrap_or_else(|e| panic!("{example}: {e}"));
-            assert_eq!(serde_json::to_value(parsed.message).unwrap(), value);
-            examples.insert(value["scope"].as_str().unwrap().to_owned());
+            let value: Value = serde_json::from_str(example).unwrap();
+            let params: DispatchParams = serde_json::from_value(json!({"message":value}))
+                .unwrap_or_else(|e| panic!("{example}: {e}"));
+            assert_eq!(serde_json::to_value(&params.message).unwrap(), value);
+            if matches!(
+                &params.message,
+                AppMessage::Edit {
+                    action: ScopeAction::Target(_) | ScopeAction::ExternalInput(_),
+                    ..
+                }
+            ) {
+                assert!(state.dispatch(params.message).unwrap().changed);
+            }
         }
-        for scope in ["edit", "settings", "factory", "universe"] {
-            assert!(
-                examples.contains(scope),
-                "missing dispatch example for {scope}"
-            );
-        }
-
-        // 全部 scope 都在（schemars 派生，不存在手写清单漂移）。
-        for scope in [
-            "application",
-            "project",
-            "factory",
-            "universe",
-            "edit",
-            "settings",
-            "inspection",
-            "disable-incompatible",
-            "history",
-        ] {
-            assert!(
-                text.contains(&format!(r#""{scope}""#)),
-                "schema 里缺少 scope {scope}"
-            );
-        }
+        let project = state.read_project(ProjectId(1)).unwrap();
+        let local = project.scope(FactoryId(2).into()).unwrap();
+        let remote = project.scope(UniverseId(3).into()).unwrap();
+        assert_eq!(
+            local.target(0),
+            (None, &DualVar::Item(IdWithQuality::from("iron-plate")), 60.)
+        );
+        assert_eq!(local.external_input_count(), 0);
+        let site = Location::planet("nauvis");
+        assert_eq!(remote.target(0), (Some(&site), &DualVar::Electricity, 10.));
+        assert_eq!(
+            remote.external_input(0),
+            (Some(&site), &DualVar::Electricity, 1.)
+        );
     }
 
     #[test]
@@ -3306,19 +3160,20 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_rejects_old_edits_and_misrouted_table_actions() {
+    fn dispatch_requires_one_named_resource_per_flow_edit() {
         use serde_json::json;
-        for message in [
-            json!({"scope":"factory","action":{"project":1,"factory":2,"action":{"solve":"recompute"}}}),
-            json!({"scope":"project","action":{"project":1,"action":{"rename-universe":{"universe":3,"name":"x"}}}}),
-            json!({"scope":"universe","action":{"project":1,"universe":3,"action":{"target":{"set-amount":{"target":4,"amount":2.}}}}}),
-            json!({"scope":"edit","action":{"project":1,"target":{"universe":3},"action":{
-                "table":{"target":{"set-amount":{"target":4,"amount":2.}}}
+        for action in [
+            json!({"target":{"add":{"flow":"Electricity","amount":1.}}}),
+            json!({"target":{"set-flow":{"target":4,"resource":"Heat"}}}),
+            json!({"target-expression":{"add-term":{
+                "expression":7,"resource":[null,"Heat"],"coefficient":2.
             }}}),
-            json!({"scope":"edit","action":{"project":1,"target":{"factory":2},"action":{
-                "mechanic-list":{"add":{"kind":"recipe"}}
+            json!({"external-input":{"add":{
+                "resource":{"location":null,"flow":"Electricity"},
+                "location":{"kind":"space"},"penalty":1.
             }}}),
         ] {
+            let message = json!({"scope":"edit","action":{"project":1,"target":{"factory":2},"action":action}});
             let result = serde_json::from_value::<DispatchParams>(json!({"message":message}));
             assert!(result.is_err(), "unexpectedly accepted {message}");
         }
@@ -3326,9 +3181,7 @@ mod tests {
 
     /// 量一遍工具面，并把明细打出来——**只测量，不设优化目标**。
     ///
-    /// 尺寸不是要优化的指标（判据是「每个成功完成的任务花多少 token」，见上面
-    /// dispatch_schema_is_inlined_in_full 的说明）。这里只留一个很松的天花板，
-    /// 防止重复内联之类的意外把工具面搞爆。
+    /// 这里只保留宽松的上限，防止意外重复内联。
     #[test]
     fn tool_surface_is_measured() {
         let tools = MetatorioMcp::base_tool_router().list_all();

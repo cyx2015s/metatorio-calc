@@ -151,12 +151,12 @@ impl<'a> ReadScope<'a> {
     /// Panics for indices outside `0..self.external_input_count()`.
     pub fn external_input(self, index: usize) -> (Option<&'a Location>, &'a DualVar, f64) {
         let e = order::<ExternalInputId>(self.w, self.id)[index];
-        if let Some(input) = self.w.get::<ExternalInput>(e) {
-            (None, &input.flow, input.penalty)
-        } else {
-            let input = part::<crate::document::LocatedExternalInput>(self.w, e);
-            (Some(&input.flow.location), &input.flow.flow, input.penalty)
-        }
+        let key = part::<crate::flow::Resource>(self.w, e);
+        (
+            key.location.as_ref(),
+            &key.flow,
+            part::<rows::Penalty>(self.w, e).0,
+        )
     }
     pub fn expression_id(self, index: usize) -> Option<TargetExpressionId> {
         Some(*part(
@@ -171,17 +171,15 @@ impl<'a> ReadScope<'a> {
         expression: usize,
     ) -> impl ExactSizeIterator<Item = (Option<&'a Location>, &'a DualVar, f64)> + 'a {
         let parent = order::<TargetExpressionId>(self.w, self.id)[expression];
-        let terms = self.w.reader::<TargetTerm>();
-        let located = self
-            .w
-            .reader::<TargetTerm<metatorio_core::LocatedDualVar>>();
+        let resource = self.w.reader::<crate::flow::Resource>();
+        let amount = self.w.reader::<rows::Coefficient>();
         nodes::<TargetTermId>(self.w, parent).map(move |id| {
-            if let Some(t) = terms(id) {
-                (None, &t.flow, t.coefficient)
-            } else {
-                let t = located(id).expect("committed expression term");
-                (Some(&t.flow.location), &t.flow.flow, t.coefficient)
-            }
+            let key = resource(id).expect("term resource");
+            (
+                key.location.as_ref(),
+                &key.flow,
+                amount(id).expect("term coefficient").0,
+            )
         })
     }
 

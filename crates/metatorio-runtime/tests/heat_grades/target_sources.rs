@@ -1,23 +1,14 @@
 //! Signed target rows are balances, including the ones on heat grades.
 use super::*;
+use metatorio_runtime::ScopeAction;
 use metatorio_runtime::solve::BoundaryRole;
 
-fn local(rt: &mut Runtime, action: FactoryAction) {
-    rt.dispatch(AppMessage::Factory {
-        project: P,
-        factory: F,
-        action,
-    })
-    .unwrap();
+fn local(rt: &mut Runtime, action: ScopeAction) {
+    rt.dispatch(AppMessage::edit(P, F, action)).unwrap();
 }
 
-fn joint(rt: &mut Runtime, action: UniverseAction) {
-    rt.dispatch(AppMessage::Universe {
-        project: P,
-        universe: U,
-        action,
-    })
-    .unwrap();
+fn joint(rt: &mut Runtime, action: ScopeAction) {
+    rt.dispatch(AppMessage::edit(P, U, action)).unwrap();
 }
 
 fn cost(status: SolveStatus) -> f64 {
@@ -43,14 +34,11 @@ fn a_signed_heat_target_needs_no_idle_reactor_or_external_input() {
         for (flow, amount) in [(heat(500.), -MW), (heat(100.), MW)] {
             local(
                 &mut rt,
-                FactoryAction::Table(TableAction::Target(TargetAction::add(flow.clone(), amount))),
+                ScopeAction::Target(TargetAction::add(flow.clone(), amount)),
             );
             joint(
                 &mut rt,
-                UniverseAction::Table(TableAction::Target(TargetAction::add(
-                    LocatedDualVar::new(home(), flow),
-                    amount,
-                ))),
+                ScopeAction::Target(TargetAction::add(LocatedDualVar::new(home(), flow), amount)),
             );
         }
         let f = rt.solve_snapshot_inputs(P, F).unwrap();
@@ -93,10 +81,10 @@ fn a_missing_consumer_grade_is_not_a_supply_and_rhs_edits_reuse_the_same_edges()
         let mut rt = fixture(&[], &[("hot", MW)], &[heat(100.)], false);
         local(
             &mut rt,
-            FactoryAction::Table(TableAction::Target(TargetAction::SetFlow {
+            ScopeAction::Target(TargetAction::SetFlow {
                 target: TargetId(30),
-                flow: heat(100.),
-            })),
+                resource: heat(100.).into(),
+            }),
         );
         rt.dispatch(AppMessage::edit(
             P,
@@ -110,11 +98,11 @@ fn a_missing_consumer_grade_is_not_a_supply_and_rhs_edits_reuse_the_same_edges()
     let add_grade = |rt: &mut Runtime, amount| {
         local(
             rt,
-            FactoryAction::Table(TableAction::Target(TargetAction::Add {
+            ScopeAction::Target(TargetAction::Add {
                 id: Some(TargetId(62)),
-                flow: inlet.clone(),
+                resource: inlet.clone().into(),
                 amount,
-            })),
+            }),
         );
     };
     for strict in [false, true] {
@@ -127,10 +115,10 @@ fn a_missing_consumer_grade_is_not_a_supply_and_rhs_edits_reuse_the_same_edges()
         for (amount, expected) in [(-MW, 0.), (-MW / 2., 0.5), (0., 1.)] {
             local(
                 &mut rt,
-                FactoryAction::Table(TableAction::Target(TargetAction::SetAmount {
+                ScopeAction::Target(TargetAction::SetAmount {
                     target: TargetId(62),
                     amount,
-                })),
+                }),
             );
             let mut cold = prepare(strict);
             add_grade(&mut cold, amount);
@@ -168,31 +156,31 @@ fn direct_and_expression_supply_reach_rated_and_part_load_boilers_in_both_planne
             // provides the same 60 MW as the ordinary factory's H = -60 MW.
             local(
                 &mut rt,
-                FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::Remove {
+                ScopeAction::ExternalInput(ExternalInputAction::Remove {
                     input: ExternalInputId(41),
-                })),
+                }),
             );
             joint(
                 &mut rt,
-                UniverseAction::Table(TableAction::ExternalInput(ExternalInputAction::Remove {
+                ScopeAction::ExternalInput(ExternalInputAction::Remove {
                     input: ExternalInputId(141),
-                })),
+                }),
             );
             local(
                 &mut rt,
-                FactoryAction::Table(TableAction::Target(TargetAction::add(heat(t), -60. * MW))),
+                ScopeAction::Target(TargetAction::add(heat(t), -60. * MW)),
             );
             joint(
                 &mut rt,
-                UniverseAction::Table(TableAction::TargetExpression(TargetExpressionAction::Add {
+                ScopeAction::TargetExpression(TargetExpressionAction::Add {
                     id: None,
                     constant: 120. * MW,
                     terms: vec![ExpressionTerm {
                         id: None,
-                        flow: LocatedDualVar::new(home(), heat(t)),
+                        resource: LocatedDualVar::new(home(), heat(t)).into(),
                         coefficient: -2.,
                     }],
-                })),
+                }),
             );
             // Each unit costs 16 and draws min(560, 60*(T-5000)) MW.
             // Steam demand is 60/0.997 units/s, i.e. exactly 60 MW.

@@ -1,8 +1,8 @@
 //! Edit lifetimes belong to the entities. A reader pinning a frame may
 //! take a compact immutable snapshot of just the versions it can display.
 use super::*;
+use crate::Diagnostic;
 use crate::settings::{SettingField as _, fields};
-use crate::{Diagnostic, UniverseAction};
 
 /// Last publication that changed the numerical inputs of each live scope.
 /// A metadata edit or pure reorder keeps its previous solution. A round trip
@@ -25,10 +25,15 @@ fn expression_row(
 // several rows still require a guard spanning the entire scope.
 fn edit_row(w: &World, scope: Entity, action: &ScopeAction) -> Option<Entity> {
     let id = match action {
-        ScopeAction::Mechanic { mechanic, .. }
+        ScopeAction::Target(edit) => return Some(lookup(w, scope, edit.row()?)?.1),
+        ScopeAction::ExternalInput(edit) => return Some(lookup(w, scope, edit.row()?)?.1),
+        ScopeAction::TargetExpression(edit) => return expression_row(w, scope, edit.row()?),
+        ScopeAction::SetMechanicLocation { mechanic, .. }
+        | ScopeAction::Mechanic { mechanic, .. }
         | ScopeAction::ReplaceMechanic(crate::MechanicReplacement { mechanic, .. }) => *mechanic,
         ScopeAction::MechanicList(action) => action.row()?,
-        ScopeAction::AddMechanic { .. }
+        ScopeAction::Context(_)
+        | ScopeAction::AddMechanic { .. }
         | ScopeAction::SetName { .. }
         | ScopeAction::LocalizeSettings { .. }
         | ScopeAction::InheritSettings { .. }
@@ -39,14 +44,6 @@ fn edit_row(w: &World, scope: Entity, action: &ScopeAction) -> Option<Entity> {
         | ScopeAction::Solve(_) => return None,
     };
     Some(lookup(w, scope, id)?.1)
-}
-
-fn table_row<F>(w: &World, scope: Entity, action: &TableAction<F>) -> Option<Entity> {
-    match action {
-        TableAction::ExternalInput(edit) => Some(lookup(w, scope, edit.row()?)?.1),
-        TableAction::Target(edit) => Some(lookup(w, scope, edit.row()?)?.1),
-        TableAction::TargetExpression(edit) => expression_row(w, scope, edit.row()?),
-    }
 }
 
 fn deps(w: &World, e: Entity) -> Dependencies {
@@ -97,28 +94,6 @@ impl DocumentWorld {
             AppMessage::Edit { target, action, .. } => {
                 let scope = scope_id(w, project, *target)?;
                 (scope, edit_row(w, scope, action))
-            }
-            AppMessage::Factory {
-                factory, action, ..
-            } => {
-                let scope = lookup(w, project, *factory)?.1;
-                let row = match action {
-                    FactoryAction::Table(edit) => table_row(w, scope, edit),
-                    FactoryAction::Context(_) => None,
-                };
-                (scope, row)
-            }
-            AppMessage::Universe {
-                universe, action, ..
-            } => {
-                let scope = lookup(w, project, *universe)?.1;
-                let row = match action {
-                    UniverseAction::Table(edit) => table_row(w, scope, edit),
-                    UniverseAction::SetMechanicLocation { mechanic, .. } => {
-                        lookup(w, scope, *mechanic).map(|(_, row)| row)
-                    }
-                };
-                (scope, row)
             }
             _ => return Some(changed(w, project)),
         };

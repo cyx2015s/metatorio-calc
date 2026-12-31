@@ -149,15 +149,15 @@ impl Edit<'_> {
     pub(in crate::state) fn change_context(
         &mut self,
         p: ProjectId,
-        id: FactoryId,
+        scope: AnalysisScope,
         action: FactoryContextAction,
     ) -> Result<bool, RuntimeError> {
-        let e = self.world.owner(p, Some(AnalysisScope::Factory(id)))?;
+        let e = self.world.owner(p, Some(scope))?;
         let settings = self
             .world
             .w
             .get_mut::<crate::FactoryEnvironment>(e)
-            .expect("factory settings");
+            .ok_or(RuntimeError::InvalidOperation("该工厂没有单一环境"))?;
         let changed = match action {
             FactoryContextAction::SetPlanet { planet } => replace(&mut settings.planet, planet),
             FactoryContextAction::SetSurface { surface } => replace(&mut settings.surface, surface),

@@ -2468,7 +2468,7 @@ mod tests {
     #[cfg(feature = "highs")]
     use crate::message::ExternalInputAction;
     use crate::message::{
-        FactoryAction, MechanicAction, ProjectAction, RuntimeCommand, SolveAction, TargetAction,
+        MechanicAction, ProjectAction, RuntimeCommand, SolveAction, TargetAction,
     };
     use crate::{analysis::AnalysisScope, settings::fields, state::read::ReadScope};
     use metatorio_core::IdWithQuality;
@@ -2505,16 +2505,14 @@ mod tests {
         let mut timings = [Vec::new(), Vec::new(), Vec::new()];
         for i in 0..101 {
             runtime
-                .dispatch(AppMessage::Factory {
+                .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    action: FactoryAction::Table(crate::TableAction::Target(
-                        crate::message::TargetAction::SetAmount {
-                            target,
-                            amount: 1.0 + (i % 11) as f64,
-                        },
-                    )),
-                })
+                    crate::ScopeAction::Target(crate::message::TargetAction::SetAmount {
+                        target,
+                        amount: 1.0 + (i % 11) as f64,
+                    }),
+                ))
                 .unwrap();
             let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
             snapshot.resolve_accessibility();
@@ -3649,14 +3647,14 @@ mod tests {
             ))
             .unwrap();
         runtime
-            .dispatch(AppMessage::Factory {
-                project: project_id,
-                factory: factory_id,
-                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
+            .dispatch(AppMessage::edit(
+                project_id,
+                factory_id,
+                crate::ScopeAction::Target(TargetAction::add(
                     DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
-                ))),
-            })
+                )),
+            ))
             .unwrap();
 
         let result = runtime.solve_factory(project_id, factory_id).unwrap();
@@ -3735,17 +3733,17 @@ mod tests {
             ))
             .unwrap();
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
+                crate::ScopeAction::Target(TargetAction::add(
                     DualVar::Item(metatorio_core::IdWithQuality::new(
                         "iron-gear-wheel",
                         "normal",
                     )),
                     1.0,
-                ))),
-            })
+                )),
+            ))
             .unwrap();
 
         // dispatch(solve:recompute) 产生 RuntimeCommand::Recompute → run_command。
@@ -3829,14 +3827,14 @@ mod tests {
         }
         // 目标需要 iron-plate，而仓库里没有任何 iron-plate 的来源。
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
+                crate::ScopeAction::Target(TargetAction::add(
                     DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
-                ))),
-            })
+                )),
+            ))
             .unwrap();
         assert!(!factory_rows(&runtime, project, factory).strict_source());
 
@@ -3920,24 +3918,22 @@ mod tests {
             DualVar::Electricity,
         ] {
             runtime
-                .dispatch(AppMessage::Factory {
+                .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    action: FactoryAction::Table(crate::TableAction::ExternalInput(
-                        ExternalInputAction::add(flow, 1.0),
-                    )),
-                })
+                    crate::ScopeAction::ExternalInput(ExternalInputAction::add(flow, 1.0)),
+                ))
                 .unwrap();
         }
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
+                crate::ScopeAction::Target(TargetAction::add(
                     DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
-                ))),
-            })
+                )),
+            ))
             .unwrap();
         assert!(
             !factory_rows(&runtime, project, factory).strict_source(),
@@ -3998,24 +3994,22 @@ mod tests {
             DualVar::Electricity,
         ] {
             runtime
-                .dispatch(AppMessage::Factory {
+                .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    action: FactoryAction::Table(crate::TableAction::ExternalInput(
-                        ExternalInputAction::add(flow, 1.0),
-                    )),
-                })
+                    crate::ScopeAction::ExternalInput(ExternalInputAction::add(flow, 1.0)),
+                ))
                 .unwrap();
         }
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
+                crate::ScopeAction::Target(TargetAction::add(
                     DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
-                ))),
-            })
+                )),
+            ))
             .unwrap();
         let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
         let mut updates = Vec::new();
@@ -4107,14 +4101,14 @@ mod tests {
                 .unwrap();
         }
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
+                crate::ScopeAction::Target(TargetAction::add(
                     DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
-                ))),
-            })
+                )),
+            ))
             .unwrap();
 
         // 冷缓存：快照不带可达性，需要现算。
@@ -4132,16 +4126,14 @@ mod tests {
             .target_id(0)
             .unwrap();
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Table(crate::TableAction::Target(
-                    crate::message::TargetAction::SetAmount {
-                        target,
-                        amount: 42.0,
-                    },
-                )),
-            })
+                crate::ScopeAction::Target(crate::message::TargetAction::SetAmount {
+                    target,
+                    amount: 42.0,
+                }),
+            ))
             .unwrap();
         let after = runtime.solve_factory(project, factory).unwrap();
         assert_ne!(after.status, before.status, "改目标量后求解结果应变化");
@@ -4341,14 +4333,14 @@ mod tests {
                 .unwrap();
         }
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
+                crate::ScopeAction::Target(TargetAction::add(
                     DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
-                ))),
-            })
+                )),
+            ))
             .unwrap();
 
         let result = runtime.solve_factory(project, factory).unwrap();

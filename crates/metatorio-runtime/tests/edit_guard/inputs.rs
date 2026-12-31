@@ -3,6 +3,7 @@
 //! makes rapid tabbing across a list unsafe.
 use super::*;
 use metatorio_core::{DualVar, LocatedDualVar, Location};
+use metatorio_runtime::ScopeAction;
 
 fn inputs() -> Runtime {
     let mut doc = document();
@@ -67,12 +68,8 @@ fn inputs() -> Runtime {
     Runtime::from_document(doc).unwrap()
 }
 
-fn universe(action: UniverseAction) -> AppMessage {
-    AppMessage::Universe {
-        project: P,
-        universe: UniverseId(6),
-        action,
-    }
+fn universe(action: ScopeAction) -> AppMessage {
+    AppMessage::edit(P, UniverseId(6), action)
 }
 
 fn edits(n: u64) -> [AppMessage; 6] {
@@ -81,32 +78,34 @@ fn edits(n: u64) -> [AppMessage; 6] {
     let expression = TargetExpressionId(10);
     let term = TargetTermId(n);
     [
-        factory(FactoryAction::Table(TableAction::Target(
-            TargetAction::SetAmount { target, amount: 2. },
-        ))),
-        universe(UniverseAction::Table(TableAction::Target(
-            TargetAction::SetAmount { target, amount: 2. },
-        ))),
-        factory(FactoryAction::Table(TableAction::ExternalInput(
+        factory(ScopeAction::Target(TargetAction::SetAmount {
+            target,
+            amount: 2.,
+        })),
+        universe(ScopeAction::Target(TargetAction::SetAmount {
+            target,
+            amount: 2.,
+        })),
+        factory(ScopeAction::ExternalInput(
             ExternalInputAction::SetPenalty { input, penalty: 2. },
-        ))),
-        universe(UniverseAction::Table(TableAction::ExternalInput(
+        )),
+        universe(ScopeAction::ExternalInput(
             ExternalInputAction::SetPenalty { input, penalty: 2. },
-        ))),
-        factory(FactoryAction::Table(TableAction::TargetExpression(
+        )),
+        factory(ScopeAction::TargetExpression(
             TargetExpressionAction::SetTermCoefficient {
                 expression,
                 term,
                 coefficient: 2.,
             },
-        ))),
-        universe(UniverseAction::Table(TableAction::TargetExpression(
+        )),
+        universe(ScopeAction::TargetExpression(
             TargetExpressionAction::SetTermCoefficient {
                 expression,
                 term,
                 coefficient: 2.,
             },
-        ))),
+        )),
     ]
 }
 
@@ -155,16 +154,14 @@ fn a_price_or_quantity_follows_its_row_across_a_move_and_rejects_a_changed_resou
     let located = r.state().read_scope(P, UNIVERSE).unwrap().entity();
     let first_target = r.state().child_entity(scope, target).unwrap();
     let first_price = r.state().child_entity(located, input).unwrap();
-    r.dispatch(factory(FactoryAction::Table(TableAction::Target(
-        TargetAction::Reorder {
-            target,
-            position: 1,
-        },
-    ))))
+    r.dispatch(factory(ScopeAction::Target(TargetAction::Reorder {
+        target,
+        position: 1,
+    })))
     .unwrap();
-    r.dispatch(universe(UniverseAction::Table(TableAction::ExternalInput(
+    r.dispatch(universe(ScopeAction::ExternalInput(
         ExternalInputAction::Reorder { input, position: 1 },
-    ))))
+    )))
     .unwrap();
     let draft = edits(10);
     r.dispatch_checked(&guard, draft[0].clone()).unwrap();
@@ -181,18 +178,17 @@ fn a_price_or_quantity_follows_its_row_across_a_move_and_rejects_a_changed_resou
         (Some(&Location::Space), &DualVar::Electricity, 2.)
     );
     let current = r.edit_guard(P).unwrap();
-    r.dispatch(factory(FactoryAction::Table(TableAction::Target(
-        TargetAction::SetFlow {
-            target,
-            flow: DualVar::Custom {
-                name: "other".into(),
-            },
-        },
-    ))))
+    r.dispatch(factory(ScopeAction::Target(TargetAction::SetFlow {
+        target,
+        resource: DualVar::Custom {
+            name: "other".into(),
+        }
+        .into(),
+    })))
     .unwrap();
-    r.dispatch(universe(UniverseAction::Table(TableAction::ExternalInput(
+    r.dispatch(universe(ScopeAction::ExternalInput(
         ExternalInputAction::Remove { input },
-    ))))
+    )))
     .unwrap();
     r.undo().unwrap();
     r.undo().unwrap();

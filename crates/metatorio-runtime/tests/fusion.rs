@@ -229,26 +229,40 @@ fn enumeration_uses_overridden_temperatures_and_major_quality() {
     );
 }
 #[cfg(feature = "highs")]
+fn fusion_order(rt: &mut Runtime, project: ProjectId, scope: AnalysisScope) {
+    use metatorio_runtime::{ExternalInputAction, ScopeAction, TargetAction, analysis::Resource};
+    let mut edit = |action| {
+        rt.dispatch(AppMessage::edit(project, scope, action))
+            .unwrap()
+    };
+    let at = |flow| Resource {
+        location: scope.requires_location().then_some(Location::Space),
+        flow,
+    };
+    edit(ScopeAction::SetStrictSink { strict: false });
+    for flow in [
+        DualVar::Item(IdWithQuality::new("cell", "normal")),
+        DualVar::Fluid {
+            name: "cold".into(),
+            temperature: Temperature::from(-150).point(),
+        },
+    ] {
+        edit(ScopeAction::ExternalInput(ExternalInputAction::add(
+            at(flow),
+            1.,
+        )));
+    }
+    edit(ScopeAction::Target(TargetAction::add(
+        at(DualVar::Electricity),
+        50_000_000.,
+    )));
+}
+
+#[cfg(feature = "highs")]
 #[test]
 fn automatic_planning_and_writeback_can_supply_net_fusion_electricity() {
     let (mut rt, p, f) = setup();
-    send(
-        &mut rt,
-        json!({"scope":"edit","action":{"project":p,"target":{"factory":f},"action":{"set-strict-sink":{"strict":false}}}}),
-    );
-    let mut action = |a| {
-        send(
-            &mut rt,
-            json!({"scope":"factory","action":{"project":p,"factory":f,"action":{"table":a}}}),
-        )
-    };
-    for flow in [
-        json!({"Item":{"id":"cell","quality":"normal"}}),
-        json!({"Fluid":{"name":"cold","temperature":[-150,-150]}}),
-    ] {
-        action(json!({"external-input":{"add":{"flow":flow,"penalty":1}}}));
-    }
-    action(json!({"target":{"add":{"flow":"Electricity","amount":50000000.0}}}));
+    fusion_order(&mut rt, p, f.into());
     let solved = rt.auto_plan(p, f).unwrap();
     assert!(
         matches!(solved.status, SolveStatus::Solved { .. }),
@@ -314,27 +328,7 @@ fn universe_auto_plan_uses_fusion_and_inherits_project_estimates() {
         json!({"scope":"project","action":{"project":p,"action":{"add-universe":{"name":"space fusion"}}}}),
     );
     let u = first_universe(&rt, p);
-    send(
-        &mut rt,
-        json!({"scope":"edit","action":{"project":p,"target":{"universe":u},"action":{"set-strict-sink":{"strict":false}}}}),
-    );
-    let mut action = |a| {
-        send(
-            &mut rt,
-            json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"table":a}}}),
-        )
-    };
-    for flow in [
-        json!({"Item":{"id":"cell","quality":"normal"}}),
-        json!({"Fluid":{"name":"cold","temperature":[-150,-150]}}),
-    ] {
-        action(
-            json!({"external-input":{"add":{"flow":{"location":{"kind":"space"},"flow":flow},"penalty":1}}}),
-        );
-    }
-    action(
-        json!({"target":{"add":{"flow":{"location":{"kind":"space"},"flow":"Electricity"},"amount":50000000.0}}}),
-    );
+    fusion_order(&mut rt, p, u.into());
     let solved = rt.auto_plan_universe(p, u).unwrap();
     assert!(
         matches!(

@@ -1,6 +1,7 @@
 //! The visible receipt is part of the computed point. No activity, linked
 //! shipment, or target expression should be necessary to reconstruct it.
 use super::*;
+use metatorio_runtime::ScopeAction;
 use metatorio_runtime::{
     solve::{BoundaryRole, ProductionStatus, SolveDiagnostics},
     universe::UniverseSolveStatus,
@@ -29,34 +30,26 @@ fn empty() -> Runtime {
     rt
 }
 
-fn ordinary(action: TableAction) -> AppMessage {
-    AppMessage::Factory {
-        project: PROJECT,
-        factory: FACTORY,
-        action: FactoryAction::Table(action),
-    }
+fn ordinary(action: ScopeAction) -> AppMessage {
+    AppMessage::edit(PROJECT, FACTORY, action)
 }
 
-fn located(action: TableAction<LocatedDualVar>) -> AppMessage {
-    AppMessage::Universe {
-        project: PROJECT,
-        universe: UNIVERSE,
-        action: UniverseAction::Table(action),
-    }
+fn located(action: ScopeAction) -> AppMessage {
+    AppMessage::edit(PROJECT, UNIVERSE, action)
 }
 
-fn add_order<F>(
+fn add_order<F: Into<metatorio_runtime::analysis::Resource>>(
     rt: &mut Runtime,
-    edit: fn(TableAction<F>) -> AppMessage,
+    edit: fn(ScopeAction) -> AppMessage,
     key: impl Fn(&str) -> F,
 ) -> TargetExpressionId {
     for (k, price) in [(key("ore"), 1.), (key("copper"), 3.)] {
-        rt.dispatch(edit(TableAction::ExternalInput(ExternalInputAction::add(
+        rt.dispatch(edit(ScopeAction::ExternalInput(ExternalInputAction::add(
             k, price,
         ))))
         .unwrap();
     }
-    rt.dispatch(edit(TableAction::TargetExpression(
+    rt.dispatch(edit(ScopeAction::TargetExpression(
         TargetExpressionAction::Add {
             id: None,
             constant: 6.,
@@ -64,7 +57,7 @@ fn add_order<F>(
                 .into_iter()
                 .map(|(flow, coefficient)| ExpressionTerm {
                     id: None,
-                    flow,
+                    resource: flow.into(),
                     coefficient,
                 })
                 .collect(),
@@ -116,14 +109,14 @@ fn purchases_follow_the_optimal_point_on_both_sides_of_an_rhs_edit() {
     });
     for amount in [3., 1., 4.5] {
         if amount != 3. {
-            rt.dispatch(ordinary(TableAction::TargetExpression(
+            rt.dispatch(ordinary(ScopeAction::TargetExpression(
                 TargetExpressionAction::SetConstant {
                     expression: f,
                     constant: 2. * amount,
                 },
             )))
             .unwrap();
-            rt.dispatch(located(TableAction::TargetExpression(
+            rt.dispatch(located(ScopeAction::TargetExpression(
                 TargetExpressionAction::SetConstant {
                     expression: u,
                     constant: 2. * amount,
@@ -176,19 +169,19 @@ fn purchases_follow_the_optimal_point_on_both_sides_of_an_rhs_edit() {
 fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
     let mut rt = empty();
     for msg in [
-        ordinary(TableAction::ExternalInput(ExternalInputAction::add(
+        ordinary(ScopeAction::ExternalInput(ExternalInputAction::add(
             DualVar::Heat,
             0.,
         ))),
-        ordinary(TableAction::Target(TargetAction::add(
+        ordinary(ScopeAction::Target(TargetAction::add(
             DualVar::heat_at(550.),
             2.5e6,
         ))),
-        located(TableAction::ExternalInput(ExternalInputAction::add(
+        located(ScopeAction::ExternalInput(ExternalInputAction::add(
             LocatedDualVar::new(Location::planet("nauvis"), DualVar::Heat),
             0.,
         ))),
-        located(TableAction::Target(TargetAction::add(
+        located(ScopeAction::Target(TargetAction::add(
             LocatedDualVar::new(Location::planet("nauvis"), DualVar::heat_at(550.)),
             2.5e6,
         ))),
@@ -248,7 +241,7 @@ fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
 fn an_implicit_asteroid_source_needs_no_user_price_row() {
     let mut rt = empty();
     let chunk = item("gear");
-    rt.dispatch(located(TableAction::Target(TargetAction::add(
+    rt.dispatch(located(ScopeAction::Target(TargetAction::add(
         LocatedDualVar::new(Location::Space, chunk.clone()),
         2.,
     ))))
@@ -268,8 +261,8 @@ fn an_implicit_asteroid_source_needs_no_user_price_row() {
 fn a_legacy_heat_quote_and_a_current_meter_share_one_purchase() {
     let mut rt = empty();
     for action in [
-        TableAction::ExternalInput(ExternalInputAction::add(DualVar::HeatSupply, 0.)),
-        TableAction::Target(TargetAction::add(DualVar::heat_at(550.), 2.5e6)),
+        ScopeAction::ExternalInput(ExternalInputAction::add(DualVar::HeatSupply, 0.)),
+        ScopeAction::Target(TargetAction::add(DualVar::heat_at(550.), 2.5e6)),
     ] {
         rt.dispatch(ordinary(action)).unwrap();
     }

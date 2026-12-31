@@ -2,6 +2,7 @@
 //! in one batch, subject to the game's own eligibility and persisted limits.
 use super::*;
 use metatorio_core::LocatedMechanic;
+use metatorio_runtime::ScopeAction;
 use metatorio_runtime::column_gen::{
     solve_autoplan_column_gen, solve_universe_autoplan_column_gen,
 };
@@ -161,23 +162,23 @@ fn a_cheaper_delayed_press_is_not_hidden_by_a_successful_seed_replay() {
     // instead of 1. In native units x = old_x / 4, the very same LP requests
     // 3/s at unit machine cost. An empty press is feasible, never optimal.
     let mut rt = fixture(custom(Arc::new(First::default())), false, false);
-    rt.dispatch(AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::Table(TableAction::Target(TargetAction::SetAmount {
+    rt.dispatch(AppMessage::edit(
+        P,
+        F,
+        ScopeAction::Target(TargetAction::SetAmount {
             target: TargetId(4),
             amount: 3.,
-        })),
-    })
+        }),
+    ))
     .unwrap();
-    rt.dispatch(AppMessage::Universe {
-        project: P,
-        universe: U,
-        action: UniverseAction::Table(TableAction::Target(TargetAction::SetAmount {
+    rt.dispatch(AppMessage::edit(
+        P,
+        U,
+        ScopeAction::Target(TargetAction::SetAmount {
             target: TargetId(5),
             amount: 3.,
-        })),
-    })
+        }),
+    ))
     .unwrap();
     PlanMode::Physical.install(&mut rt);
     let objective = |rt: &Runtime| {

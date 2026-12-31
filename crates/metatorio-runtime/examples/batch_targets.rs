@@ -23,16 +23,12 @@ fn stage(
         .new_project_task("game")
         .unwrap()
         .build("bench".into(), "factory".into(), |project, factory| {
-            let edit = |action| AppMessage::Factory {
-                project,
-                factory,
-                action: FactoryAction::Table(TableAction::Target(action)),
-            };
+            let edit = |action| AppMessage::edit(project, factory, ScopeAction::Target(action));
             if batch {
                 let targets = targets
                     .iter()
                     .map(|(flow, amount)| NewTarget {
-                        flow: flow.clone(),
+                        resource: flow.clone().into(),
                         amount: *amount,
                     })
                     .collect();

@@ -53,12 +53,8 @@ fn session() -> RuntimeState {
     state
 }
 
-fn universe(action: UniverseAction) -> AppMessage {
-    AppMessage::Universe {
-        project: PROJECT,
-        universe: UNIVERSE,
-        action,
-    }
+fn universe(action: ScopeAction) -> AppMessage {
+    AppMessage::edit(PROJECT, UNIVERSE, action)
 }
 
 #[test]
@@ -152,7 +148,7 @@ fn changing_place_and_replacing_a_disabled_local_keep_the_same_entity() {
     let row = before.scope(PROJECT, target).unwrap();
     let e = row.row_entity(0).unwrap();
     let location = Location::Planet("nauvis".into());
-    let move_to = universe(UniverseAction::SetMechanicLocation {
+    let move_to = universe(ScopeAction::SetMechanicLocation {
         mechanic: ROW,
         location: location.clone(),
     });
@@ -448,7 +444,7 @@ fn offline_shipments_preserve_direction_without_acquiring_local_roles() {
         }
         let id = state.dispatch(add(shipment)).unwrap().created.mechanics[0];
         let move_to = |location| {
-            universe(UniverseAction::SetMechanicLocation {
+            universe(ScopeAction::SetMechanicLocation {
                 mechanic: id,
                 location,
             })
@@ -714,7 +710,7 @@ fn changing_between_cargo_and_local_reseeds_only_owned_columns() {
     }
     let location = Location::planet("coast");
     runtime
-        .dispatch(universe(UniverseAction::SetMechanicLocation {
+        .dispatch(universe(ScopeAction::SetMechanicLocation {
             mechanic: ROW,
             location: location.clone(),
         }))

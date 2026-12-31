@@ -1,5 +1,6 @@
 //! Cross-check frozen book windows against the eager physical model.
 use super::*;
+use metatorio_runtime::ScopeAction;
 use metatorio_runtime::document::OrbitalTransportCosts;
 
 fn model() -> Runtime {
@@ -47,23 +48,20 @@ fn model() -> Runtime {
         })
         .unwrap();
     }
-    rt.dispatch(AppMessage::Factory {
-        project: PROJECT,
-        factory: FACTORY,
-        action: FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::add(
-            DualVar::Electricity,
-            1e-6,
-        ))),
-    })
+    rt.dispatch(AppMessage::edit(
+        PROJECT,
+        FACTORY,
+        ScopeAction::ExternalInput(ExternalInputAction::add(DualVar::Electricity, 1e-6)),
+    ))
     .unwrap();
-    rt.dispatch(AppMessage::Universe {
-        project: PROJECT,
-        universe: UNIVERSE,
-        action: UniverseAction::Table(TableAction::ExternalInput(ExternalInputAction::add(
+    rt.dispatch(AppMessage::edit(
+        PROJECT,
+        UNIVERSE,
+        ScopeAction::ExternalInput(ExternalInputAction::add(
             LocatedDualVar::new(Location::planet("nauvis"), DualVar::Electricity),
             1e-6,
-        ))),
-    })
+        )),
+    ))
     .unwrap();
     rt
 }
@@ -194,27 +192,22 @@ fn repeated_price_edits_leave_both_quote_sources_pinned() {
     for (scope, edit) in [
         (
             AnalysisScope::Factory(FACTORY),
-            AppMessage::Factory {
-                project: PROJECT,
-                factory: FACTORY,
-                action: FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::add(
-                    DualVar::Electricity,
-                    999.,
-                ))),
-            },
+            AppMessage::edit(
+                PROJECT,
+                FACTORY,
+                ScopeAction::ExternalInput(ExternalInputAction::add(DualVar::Electricity, 999.)),
+            ),
         ),
         (
             AnalysisScope::Universe(UNIVERSE),
-            AppMessage::Universe {
-                project: PROJECT,
-                universe: UNIVERSE,
-                action: UniverseAction::Table(TableAction::ExternalInput(
-                    ExternalInputAction::add(
-                        LocatedDualVar::new(Location::planet("nauvis"), DualVar::Electricity),
-                        999.,
-                    ),
+            AppMessage::edit(
+                PROJECT,
+                UNIVERSE,
+                ScopeAction::ExternalInput(ExternalInputAction::add(
+                    LocatedDualVar::new(Location::planet("nauvis"), DualVar::Electricity),
+                    999.,
                 )),
-            },
+            ),
         ),
     ] {
         let result = rt.dispatch(edit).unwrap();
@@ -246,23 +239,19 @@ fn measure_thermal_quote_windows() {
                     temperature: [(15 + i).into(); 2],
                 };
                 rt.dispatch(match scope {
-                    AnalysisScope::Factory(factory) => AppMessage::Factory {
-                        project: PROJECT,
+                    AnalysisScope::Factory(factory) => AppMessage::edit(
+                        PROJECT,
                         factory,
-                        action: FactoryAction::Table(TableAction::ExternalInput(
-                            ExternalInputAction::add(flow, 1.),
-                        )),
-                    },
-                    AnalysisScope::Universe(universe) => AppMessage::Universe {
-                        project: PROJECT,
+                        ScopeAction::ExternalInput(ExternalInputAction::add(flow, 1.)),
+                    ),
+                    AnalysisScope::Universe(universe) => AppMessage::edit(
+                        PROJECT,
                         universe,
-                        action: UniverseAction::Table(TableAction::ExternalInput(
-                            ExternalInputAction::add(
-                                LocatedDualVar::new(Location::planet("nauvis"), flow),
-                                1.,
-                            ),
+                        ScopeAction::ExternalInput(ExternalInputAction::add(
+                            LocatedDualVar::new(Location::planet("nauvis"), flow),
+                            1.,
                         )),
-                    },
+                    ),
                 })
                 .unwrap();
             }

@@ -19,27 +19,22 @@ fn base() -> AppDocument {
 }
 
 fn ordinary(action: ExternalInputAction) -> AppMessage {
-    AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::Table(TableAction::ExternalInput(action)),
-    }
+    AppMessage::edit(P, F, ScopeAction::ExternalInput(action))
 }
 
-fn located(action: UniverseAction) -> AppMessage {
-    AppMessage::Universe {
-        project: P,
-        universe: U,
-        action,
-    }
+fn located(action: ScopeAction) -> AppMessage {
+    AppMessage::edit(P, U, action)
 }
 
 fn add(flow: DualVar, penalty: f64) -> AppMessage {
     ordinary(ExternalInputAction::add(flow, penalty))
 }
 
-fn price<F>(flow: F, penalty: f64) -> ExternalPrice<F> {
-    ExternalPrice { flow, penalty }
+fn price(flow: impl Into<metatorio_runtime::analysis::Resource>, penalty: f64) -> ExternalPrice {
+    ExternalPrice {
+        resource: flow.into(),
+        penalty,
+    }
 }
 
 fn space(flow: DualVar) -> LocatedDualVar {
@@ -71,9 +66,9 @@ fn duplicate_add_reuses_id_preserves_price_and_does_not_consume_an_id_or_history
         .created
         .external_inputs[0];
     let universe = state
-        .dispatch(located(UniverseAction::Table(TableAction::ExternalInput(
+        .dispatch(located(ScopeAction::ExternalInput(
             ExternalInputAction::add(space(DualVar::HeatSupply), 8.0),
-        ))))
+        )))
         .unwrap()
         .created
         .external_inputs[0];
@@ -84,8 +79,9 @@ fn duplicate_add_reuses_id_preserves_price_and_does_not_consume_an_id_or_history
         (add(DualVar::HeatSupply, 2.0), factory, 7.0),
         (add(DualVar::Heat, 9.0), factory, 7.0),
         (
-            located(UniverseAction::Table(TableAction::ExternalInput(
-                ExternalInputAction::add(space(DualVar::Heat), 99.0),
+            located(ScopeAction::ExternalInput(ExternalInputAction::add(
+                space(DualVar::Heat),
+                99.0,
             ))),
             universe,
             8.0,
@@ -143,7 +139,7 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
     let middle = s.read_snapshot();
     let other = LocatedDualVar::new(Location::planet("nauvis"), DualVar::Heat);
     let receipt = s
-        .dispatch(located(UniverseAction::Table(TableAction::ExternalInput(
+        .dispatch(located(ScopeAction::ExternalInput(
             ExternalInputAction::SetPrices {
                 prices: vec![
                     price(space(DualVar::HeatSupply), 2.0),
@@ -151,7 +147,7 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
                     price(space(DualVar::Heat), 2.0),
                 ],
             },
-        ))))
+        )))
         .unwrap();
     assert!(receipt.commands.contains(&RuntimeCommand::Recompute {
         project: P,
@@ -172,14 +168,12 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
     for collision in [
         ordinary(ExternalInputAction::SetFlow {
             input: electricity,
-            flow: DualVar::HeatSupply,
+            resource: DualVar::HeatSupply.into(),
         }),
-        located(UniverseAction::Table(TableAction::ExternalInput(
-            ExternalInputAction::SetFlow {
-                input: planet,
-                flow: space(DualVar::Heat),
-            },
-        ))),
+        located(ScopeAction::ExternalInput(ExternalInputAction::SetFlow {
+            input: planet,
+            resource: space(DualVar::Heat).into(),
+        })),
     ] {
         let diagnostic = Diagnostic::from(s.dispatch(collision).unwrap_err());
         assert_eq!(diagnostic.code, "duplicate-external-price");
@@ -195,15 +189,13 @@ fn explicit_quotes_are_atomic_and_each_scope_undoes_in_one_step() {
                     price(DualVar::HeatSupply, bad),
                 ],
             }),
-            located(UniverseAction::Table(TableAction::ExternalInput(
-                ExternalInputAction::SetPrices {
-                    prices: vec![
-                        price(space(DualVar::Heat), 3.0),
-                        price(space(DualVar::Electricity), 0.0),
-                        price(space(DualVar::HeatSupply), bad),
-                    ],
-                },
-            ))),
+            located(ScopeAction::ExternalInput(ExternalInputAction::SetPrices {
+                prices: vec![
+                    price(space(DualVar::Heat), 3.0),
+                    price(space(DualVar::Electricity), 0.0),
+                    price(space(DualVar::HeatSupply), bad),
+                ],
+            })),
         ] {
             let diagnostic = Diagnostic::from(s.dispatch(message).unwrap_err());
             // Positions are the only addresses available for uncommitted prices.
@@ -381,14 +373,17 @@ fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
         assert_ne!(id, input);
         id
     });
-    let local = |flow| ordinary(ExternalInputAction::SetFlow { input, flow });
+    let local = |flow: DualVar| {
+        ordinary(ExternalInputAction::SetFlow {
+            input,
+            resource: flow.into(),
+        })
+    };
     let remote = |flow| {
-        located(UniverseAction::Table(TableAction::ExternalInput(
-            ExternalInputAction::SetFlow {
-                input,
-                flow: space(flow),
-            },
-        )))
+        located(ScopeAction::ExternalInput(ExternalInputAction::SetFlow {
+            input,
+            resource: space(flow).into(),
+        }))
     };
     for (msg, id) in [local(DualVar::HeatSupply), remote(DualVar::HeatSupply)]
         .into_iter()
@@ -435,11 +430,9 @@ fn duplicate_input_ids_cannot_bypass_the_price_conflict_check() {
         ordinary(ExternalInputAction::SetPrices {
             prices: vec![price(DualVar::HeatSupply, 7.)],
         }),
-        located(UniverseAction::Table(TableAction::ExternalInput(
-            ExternalInputAction::SetPrices {
-                prices: vec![price(space(DualVar::HeatSupply), 7.)],
-            },
-        ))),
+        located(ScopeAction::ExternalInput(ExternalInputAction::SetPrices {
+            prices: vec![price(space(DualVar::HeatSupply), 7.)],
+        })),
     ] {
         assert!(state.dispatch(msg).unwrap().changed);
     }
@@ -476,9 +469,9 @@ fn price_order(scope: analysis::AnalysisScope, inputs: &[u64]) -> AppMessage {
     let action = json!({"set-order":{"inputs":inputs}});
     match scope {
         FACTORY => ordinary(serde_json::from_value(action).unwrap()),
-        UNIVERSE => located(UniverseAction::Table(TableAction::ExternalInput(
+        UNIVERSE => located(ScopeAction::ExternalInput(
             serde_json::from_value(action).unwrap(),
-        ))),
+        )),
         _ => unreachable!(),
     }
 }
@@ -594,9 +587,9 @@ fn a_free_deposit_can_be_quoted_without_changing_the_requested_quantity() {
     runtime.dispatch(add(mine, 3.)).unwrap();
     assert_eq!(costs(&runtime), (6., 0.));
     runtime
-        .dispatch(located(UniverseAction::Table(TableAction::ExternalInput(
+        .dispatch(located(ScopeAction::ExternalInput(
             ExternalInputAction::add(here, 3.),
-        ))))
+        )))
         .unwrap();
     assert_eq!(costs(&runtime), (6., 6.));
     runtime.undo().unwrap();

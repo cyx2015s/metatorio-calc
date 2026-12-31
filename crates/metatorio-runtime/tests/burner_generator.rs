@@ -162,15 +162,15 @@ fn spent_fuel_requires_a_sink_on_both_sides_of_the_compatibility_link() {
     check_cost(cost, expected);
     // With a real generator still present, an exact 111 MW target cannot
     // coexist with the full 1/s of spent fuel.
-    rt.dispatch(AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::Table(TableAction::Target(TargetAction::Add {
+    rt.dispatch(AppMessage::edit(
+        P,
+        F,
+        ScopeAction::Target(TargetAction::Add {
             id: Some(TargetId(100)),
-            flow: DualVar::Electricity,
+            resource: DualVar::Electricity.into(),
             amount: 111_000_000.,
-        })),
-    })
+        }),
+    ))
     .unwrap();
     assert!(matches!(
         rt.solve_factory(P, F).unwrap().status,

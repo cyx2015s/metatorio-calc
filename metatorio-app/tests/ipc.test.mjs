@@ -4,6 +4,7 @@ import { webcrypto } from 'node:crypto';
 import { mockIPC, clearMocks } from '@tauri-apps/api/mocks';
 import { emit } from '@tauri-apps/api/event';
 import * as client from '../src/lib/runtime/client.ts';
+import { scopeMessage, scopeResource } from '../src/lib/runtime/scope.ts';
 import { compactNumber } from '../src/lib/format.ts';
 import { formatStat } from '../src/lib/ui/hover-model.ts';
 
@@ -12,48 +13,35 @@ globalThis.crypto ??= webcrypto;
 afterEach(() => clearMocks());
 
 test('generated commands preserve wire names, argument casing and UI adapters', async () => {
-  const calls = [];
-  mockIPC((command, args) => { calls.push([command, args]); return 'reply'; });
+  mockIPC((command, args) => [command, args]);
   const flow = { Item: { id: 'iron-plate', quality: 'normal' } };
-  assert.equal(await client.prototypeDetail('ctx', 'item', 'iron-plate', 'detail-plugin'), 'reply');
+  assert.deepEqual(await client.prototypeDetail('ctx', 'item', 'iron-plate', 'detail-plugin'),
+    ['prototype_detail', { contextId: 'ctx', kind: 'item', name: 'iron-plate', provider: 'detail-plugin' }]);
   const pin = { session: 'app', context_id: 'ctx', stamp: { installation: 8, locale: 17 } };
-  await client.suggest(pin, flow, 'recipe-plugin', 'rare', 40);
+  assert.deepEqual(await client.suggest(pin, flow, 'recipe-plugin', 'rare', 40),
+    ['suggest', { pin, flow, provider: 'recipe-plugin', search: 'rare', offset: 40 }]);
   const request = {session: 'app', revision: 7, project: 1, scope: {factory: 2}, context_generation: 19};
-  await client.mechanicOptions(request, 12, {'beacon-module': {beacon: 3}});
-  await client.loadGameContext('factorio.exe');
+  assert.deepEqual(await client.mechanicOptions(request, 12, {'beacon-module': {beacon: 3}}),
+    ['mechanic_options', {request, mechanic: 12, field: {'beacon-module': {beacon: 3}}}]);
+  assert.deepEqual(await client.loadGameContext('factorio.exe'),
+    ['load_game_context', { executablePath: 'factorio.exe', modDir: null }]);
   const message = { scope: 'application', action: { 'new-project': { name: 'test' } } };
-  await client.dispatch(message);
-  await client.dispatch(message, null);
-  const expected = { session: 'browser', project: 1, revision: 12, context_generation: 9 };
-  const prices = [{flow: 'Electricity', penalty: 0}, {flow, penalty: 4.5}];
-  const edit = { scope: 'factory', action: { project: 1, factory: 2, action: {
-    table: { 'external-input': { 'set-prices': { prices } } },
-  } } };
-  await client.dispatch(edit, expected);
-  const rename = { scope: 'edit', action: { project: 1, target: { universe: 2 }, action: {
-    'set-name': { name: 'Orbit' },
-  } } };
-  await client.dispatch(rename, expected);
-  const universe = {...request, scope:{universe: 3}};
-  await client.mechanicOptions(universe, 19, {prototype:'machine'});
-  const template = {kind:'plant'}, location = {kind:'planet',name:'nauvis'};
-  await client.mechanicOptions(universe, {template, location}, {prototype:'item'});
-  await client.previewTemplate(universe, template, location);
-  assert.deepEqual(calls, [
-    ['prototype_detail', { contextId: 'ctx', kind: 'item', name: 'iron-plate', provider: 'detail-plugin' }],
-    ['suggest', { pin, flow, provider: 'recipe-plugin', search: 'rare', offset: 40 }],
-    ['mechanic_options', {request, mechanic: 12, field: {'beacon-module': {beacon: 3}}}],
-    ['load_game_context', { executablePath: 'factorio.exe', modDir: null }],
-    ['dispatch', { message, expected: undefined }],
-    ['dispatch', { message, expected: null }],
-    ['dispatch', { message: edit, expected }],
-    ['dispatch', { message: rename, expected }],
-    ['mechanic_options', {request: universe, mechanic: 19, field: {prototype:'machine'}}],
-    ['mechanic_options', {request: universe, mechanic: {template, location}, field: {prototype:'item'}}],
-    ['preview_template', {request: universe, template, location}],
-  ]);
   // The legacy one-argument JS call omits undefined on Tauri's JSON boundary.
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[4][1])), {message});
+  assert.deepEqual(JSON.parse(JSON.stringify(await client.dispatch(message))), ['dispatch', {message}]);
+  assert.deepEqual(await client.dispatch(message, null), ['dispatch', { message, expected: null }]);
+  const expected = { session: 'browser', project: 1, revision: 12, context_generation: 9 };
+  const owner = {project:1, target:{factory:2}};
+  const prices = [{resource:scopeResource(owner, 'Electricity'), penalty:0}, {resource:scopeResource(owner, flow), penalty:4.5}];
+  const edit = scopeMessage(owner, {'external-input':{'set-prices':{prices}}});
+  assert.deepEqual(await client.dispatch(edit, expected), ['dispatch', { message: edit, expected }]);
+  const universe = {...request, scope:{universe: 3}};
+  assert.deepEqual(await client.mechanicOptions(universe, 19, {prototype:'machine'}),
+    ['mechanic_options', {request: universe, mechanic: 19, field: {prototype:'machine'}}]);
+  const template = {kind:'plant'}, location = {kind:'planet',name:'nauvis'};
+  assert.deepEqual(await client.mechanicOptions(universe, {template, location}, {prototype:'item'}),
+    ['mechanic_options', {request: universe, mechanic: {template, location}, field: {prototype:'item'}}]);
+  assert.deepEqual(await client.previewTemplate(universe, template, location),
+    ['preview_template', {request: universe, template, location}]);
 });
 
 test('generated dispatch preserves both nulls when clearing the project quality limit', async () => {

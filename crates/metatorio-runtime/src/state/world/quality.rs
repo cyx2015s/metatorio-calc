@@ -2,11 +2,10 @@
 //! previous solve. Count names, not ranks. Disabled machines remain
 //! configured. Zero-weight terms impose no minimum quality.
 use super::*;
-use crate::flow::FlowKey;
 use crate::settings::{Setting, SettingField};
 mod levels;
 use levels::{Layer, Scan};
-use metatorio_core::{DualVar, LocatedDualVar, ProcessKey, mechanic::MechanicRefs};
+use metatorio_core::{DualVar, ProcessKey, mechanic::MechanicRefs};
 
 fn row_refs<'a>(w: &'a World) -> impl Fn(Entity) -> MechanicRefs<'a> {
     let local = mechanism::reader(w);
@@ -122,10 +121,10 @@ impl QualityRefs {
     }
 }
 
-fn flow_counts<F: FlowKey>(w: &World, scope: Entity) -> Counts {
+fn flow_counts(w: &World, scope: Entity) -> Counts {
     let mut counts = Counts::default();
-    for flow in flows::balance_keys::<F>(w, scope) {
-        if let Some(name) = consistency::flow_quality(flow.flow()) {
+    for flow in flows::balance_keys(w, scope) {
+        if let Some(name) = consistency::flow_quality(&flow.flow) {
             counts.add(name);
         }
     }
@@ -143,10 +142,7 @@ pub(super) fn rebuild(w: &mut World, scope: Entity, rows_changed: bool, flows_ch
         refs.processes = Arc::new(rows.processes);
     }
     if new || flows_changed {
-        let flows = match scope_key(w, scope) {
-            AnalysisScope::Factory(_) => flow_counts::<DualVar>(w, scope),
-            AnalysisScope::Universe(_) => flow_counts::<LocatedDualVar>(w, scope),
-        };
+        let flows = flow_counts(w, scope);
         stored::<QualityRefs>(w, scope).flows = Arc::new(flows);
     }
 }

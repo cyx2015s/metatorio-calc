@@ -241,12 +241,12 @@ impl<'a> ReadScope<'a> {
     /// Panics for indices outside `0..self.target_count()`.
     pub fn target(self, index: usize) -> (Option<&'a Location>, &'a DualVar, f64) {
         let entity = order::<TargetId>(self.w, self.id)[index];
-        if let Some(t) = self.w.get::<FlowTarget>(entity) {
-            (None, &t.flow, t.amount)
-        } else {
-            let t = part::<crate::LocatedTarget>(self.w, entity);
-            (Some(&t.flow.location), &t.flow.flow, t.amount)
-        }
+        let key = part::<crate::flow::Resource>(self.w, entity);
+        (
+            key.location.as_ref(),
+            &key.flow,
+            part::<rows::Amount>(self.w, entity).0,
+        )
     }
 }
 

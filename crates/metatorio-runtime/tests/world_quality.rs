@@ -227,13 +227,9 @@ fn orbital_items_and_locations_are_independent_world_components() {
         2
     );
 
-    let command = |action| AppMessage::Universe {
-        project: P,
-        universe: U,
-        action,
-    };
+    let command = |action| AppMessage::edit(P, U, action);
     let relocate = |location| {
-        command(UniverseAction::SetMechanicLocation {
+        command(ScopeAction::SetMechanicLocation {
             mechanic: MechanicId(5),
             location,
         })
@@ -314,14 +310,11 @@ fn offline_deltas_preserve_duplicate_references_across_bulk_edits_and_history() 
             },
         )
     };
-    let target = AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::Table(TableAction::Target(TargetAction::add(
-            DualVar::Item(item("rare")),
-            1.,
-        ))),
-    };
+    let target = AppMessage::edit(
+        P,
+        F,
+        ScopeAction::Target(TargetAction::add(DualVar::Item(item("rare")), 1.)),
+    );
     assert_state(&state, true);
     for (action, needed) in [(edit(5), true), (edit(6), false), (target, true)] {
         assert!(state.dispatch(action).unwrap().changed);
@@ -389,19 +382,11 @@ fn scoped_flow_edits_match_the_full_quality_scan_through_history() {
     let store = only("rare");
     let rare = || DualVar::Item(item("rare"));
     let expr = TargetExpressionId(10);
-    let ordinary = |action| AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::Table(TableAction::TargetExpression(action)),
-    };
-    let remote = |action| AppMessage::Universe {
-        project: P,
-        universe: U,
-        action,
-    };
+    let ordinary = |action| AppMessage::edit(P, F, ScopeAction::TargetExpression(action));
+    let remote = |action| AppMessage::edit(P, U, action);
     let term = |n| ExpressionTerm {
         id: Some(TargetTermId(n)),
-        flow: DualVar::Item(IdWithQuality::new(format!("part-{n}"), "rare")),
+        resource: DualVar::Item(IdWithQuality::new(format!("part-{n}"), "rare")).into(),
         coefficient: 0.,
     };
     let steps = [
@@ -433,7 +418,7 @@ fn scoped_flow_edits_match_the_full_quality_scan_through_history() {
             ordinary(TargetExpressionAction::SetTermFlow {
                 expression: expr,
                 term: TargetTermId(11),
-                flow: DualVar::Heat,
+                resource: DualVar::Heat.into(),
             }),
             true,
         ),
@@ -450,37 +435,29 @@ fn scoped_flow_edits_match_the_full_quality_scan_through_history() {
             false,
         ),
         (
-            remote(UniverseAction::Table(TableAction::ExternalInput(
-                ExternalInputAction::SetPrices {
-                    prices: vec![ExternalPrice {
-                        flow: located(rare()),
-                        penalty: 0.,
-                    }],
-                },
-            ))),
+            remote(ScopeAction::ExternalInput(ExternalInputAction::SetPrices {
+                prices: vec![ExternalPrice {
+                    resource: located(rare()).into(),
+                    penalty: 0.,
+                }],
+            })),
             true,
         ),
         (
-            remote(UniverseAction::Table(TableAction::ExternalInput(
-                ExternalInputAction::SetFlow {
-                    input: ExternalInputId(13),
-                    flow: located(DualVar::Heat),
-                },
-            ))),
+            remote(ScopeAction::ExternalInput(ExternalInputAction::SetFlow {
+                input: ExternalInputId(13),
+                resource: located(DualVar::Heat).into(),
+            })),
             false,
         ),
         (
-            remote(UniverseAction::Table(TableAction::Target(
-                TargetAction::add(located(rare()), 0.),
-            ))),
+            remote(ScopeAction::Target(TargetAction::add(located(rare()), 0.))),
             true,
         ),
         (
-            remote(UniverseAction::Table(TableAction::Target(
-                TargetAction::Remove {
-                    target: TargetId(14),
-                },
-            ))),
+            remote(ScopeAction::Target(TargetAction::Remove {
+                target: TargetId(14),
+            })),
             false,
         ),
     ];

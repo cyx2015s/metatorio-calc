@@ -281,16 +281,14 @@ fn sync_and_worker_captures_agree_for_reorders_and_inheritance() {
         assert_eq!(original.current(rt), expected);
         assert_eq!(direct.current(rt), expected);
     };
-    rt.dispatch(AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::Table(crate::TableAction::ExternalInput(
-            ExternalInputAction::Reorder {
-                input: ExternalInputId(12),
-                position: 0,
-            },
-        )),
-    })
+    rt.dispatch(AppMessage::edit(
+        P,
+        F,
+        crate::ScopeAction::ExternalInput(ExternalInputAction::Reorder {
+            input: ExternalInputId(12),
+            position: 0,
+        }),
+    ))
     .unwrap();
     assert_eq!(
         rt.state.read_scope(P, target).unwrap().external_input_id(0),

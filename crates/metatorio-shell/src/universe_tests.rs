@@ -260,7 +260,7 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
 #[tokio::test]
 async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_lock() {
     use metatorio_runtime::{
-        AppMessage, TableAction, TargetAction, TargetId, UniverseAction, analysis::AnalysisScope,
+        AppMessage, ScopeAction, TargetAction, TargetId, analysis::AnalysisScope,
     };
 
     let project = ProjectId(1);
@@ -300,22 +300,17 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
                     .expect("compute must not hold runtime");
                 if count == 0 {
                     runtime
-                        .dispatch(AppMessage::Universe {
+                        .dispatch(AppMessage::edit(
                             project,
-                            universe,
-                            action: UniverseAction::Table(TableAction::Target(
-                                TargetAction::SetAmount {
-                                    target: TargetId(10),
-                                    amount: 2.,
-                                },
-                            )),
-                        })
+                            key.1,
+                            ScopeAction::Target(TargetAction::SetAmount {
+                                target: TargetId(10),
+                                amount: 2.,
+                            }),
+                        ))
                         .unwrap();
                 }
-                let live = runtime
-                    .state()
-                    .read_scope(project, AnalysisScope::Universe(universe))
-                    .unwrap();
+                let live = runtime.state().read_scope(project, key.1).unwrap();
                 assert_eq!(live.target_id(0), Some(TargetId(10)));
                 assert_eq!(live.target(0).2, 2.);
                 drop(runtime);

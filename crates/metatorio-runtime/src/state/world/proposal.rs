@@ -47,15 +47,9 @@ impl RuntimeState {
             && a.same_components::<Links<TargetExpressionId>>(b)
             && a.same_components::<Links<TargetTermId>>(b)
             && a.same_components::<Constant>(b)
-            && match scope {
-                AnalysisScope::Factory(_) => same_flows::<metatorio_core::DualVar>(a, b),
-                AnalysisScope::Universe(_) => same_flows::<metatorio_core::LocatedDualVar>(a, b),
-            })
+            && a.same_components::<crate::flow::Resource>(b)
+            && a.same_components::<rows::Amount>(b)
+            && a.same_components::<rows::Penalty>(b)
+            && a.same_components::<rows::Coefficient>(b))
     }
-}
-
-fn same_flows<F: PartialEq + Send + Sync + 'static>(a: &World, b: &World) -> bool {
-    a.same_components::<ExternalInput<F>>(b)
-        && a.same_components::<FlowTarget<F>>(b)
-        && a.same_components::<TargetTerm<F>>(b)
 }

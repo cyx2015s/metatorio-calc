@@ -184,6 +184,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       await runtime.refresh();
     });
     const inputPanel = page.getByRole('region', {name: '外部输入', exact: true});
+    const inputs = () => page.evaluate(async () => {
+      const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+      return Object.fromEntries(runtime.selectedProject.factories.map(f => [f.id, f.external_inputs]));
+    });
     await inputPanel.locator('.rows .flow-ref').first().locator('.hover-icon').click();
     assert.equal(await modal.locator('.kind-tabs .active').textContent(), '电');
     await page.evaluate(async () => {
@@ -192,9 +196,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     });
     await modal.locator('.kind-tabs').getByRole('button', {name: '热', exact: true}).click();
     await modal.getByRole('button', {name: '确定', exact: true}).click();
-    await waitFor(async () => page.evaluate(() => window.__layoutCalls.some(c => c.command === 'dispatch' && c.args.message.action?.action?.table?.['external-input']?.['set-flow']?.input === 700)));
-    const inputWrite = await page.evaluate(() => window.__layoutCalls.find(c => c.command === 'dispatch' && c.args.message.action?.action?.table?.['external-input']?.['set-flow']?.input === 700).args.message);
-    assert.deepEqual(inputWrite, {scope: 'factory', action: {project: 1, factory: 2, action: {table: {'external-input': {'set-flow': {input: 700, flow: 'Heat'}}}}}});
+    await waitFor(async () => (await inputs())[2][0].flow === 'Heat');
     await inputPanel.getByRole('button', {name: '+ 添加外部输入', exact: true}).click();
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
@@ -202,13 +204,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     });
     await modal.locator('.kind-tabs').getByRole('button', {name: '热', exact: true}).click();
     await modal.getByRole('button', {name: '添加', exact: true}).click();
-    await waitFor(async () => page.evaluate(() => window.__layoutCalls.some(c => c.command === 'dispatch' && c.args.message.action?.action?.table?.['external-input']?.add)));
-    const inputAdd = await page.evaluate(() => window.__layoutCalls.find(c => c.command === 'dispatch' && c.args.message.action?.action?.table?.['external-input']?.add).args.message);
-    assert.deepEqual(inputAdd, {scope: 'factory', action: {project: 1, factory: 99, action: {table: {'external-input': {add: {flow: 'Heat', penalty: 1}}}}}});
-    assert.deepEqual(await page.evaluate(async () => {
-      const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      return runtime.selectedProject.factories.map(f => [f.id, f.external_inputs.map(i => i.flow)]);
-    }), [[2, ['Heat']], [99, ['Electricity', 'Heat']]], 'each picker writes to its original factory');
+    await waitFor(async () => (await inputs())[99].length === 2);
+    const edited = await inputs();
+    assert.deepEqual(edited[2], [{id:700, flow:'Heat', penalty:1}]);
+    assert.deepEqual(edited[99].map(i => [i.flow, i.penalty]), [['Electricity', 1], ['Heat', 1]],
+      'each picker writes to its original factory');
     // Full keyboard loop in Selector: Space in search box does not close modal, ArrowDown + Enter confirms selection.
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');

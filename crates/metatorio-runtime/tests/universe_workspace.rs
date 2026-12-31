@@ -1,4 +1,5 @@
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::ScopeAction;
 use metatorio_runtime::{
     AppDocument, ProjectDocument, ProjectId, UniverseDocument, UniverseId, analysis::AnalysisScope,
     message::AppMessage, solve::Runtime, state::read::ReadContent,
@@ -65,18 +66,18 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
     let send = |runtime: &mut Runtime, action: Value| {
         dispatch(
             runtime,
-            json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"table":action}}}),
+            json!({"scope":"edit","action":{"project":p,"target":scope,"action":action}}),
         )
     };
     for (planet, penalty) in [("nauvis", 2.0), ("fulgora", 5.0)] {
         let flow = json!({"location":{"kind":"planet","name":planet},"flow":"Electricity"});
         send(
             &mut runtime,
-            json!({"external-input":{"add":{"flow":flow,"penalty":penalty}}}),
+            json!({"external-input":{"add":{"resource":flow,"penalty":penalty}}}),
         );
         send(
             &mut runtime,
-            json!({"target":{"add":{"flow":flow,"amount":3.0}}}),
+            json!({"target":{"add":{"resource":flow,"amount":3.0}}}),
         );
     }
     dispatch(
@@ -104,7 +105,14 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
     let original = before.scope(p, scope).unwrap();
     assert_eq!(original.external_input_id(0), Some(id));
     assert_eq!(original.external_input(0).2, 2.0);
-    let invalid=serde_json::from_value(json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"table":{"external-input":{"set-penalty":{"input":id,"penalty":-1}}}}}})).unwrap();
+    let invalid = AppMessage::edit(
+        p,
+        u,
+        ScopeAction::ExternalInput(metatorio_runtime::ExternalInputAction::SetPenalty {
+            input: id,
+            penalty: -1.,
+        }),
+    );
     assert!(runtime.dispatch(invalid).is_err());
     assert!(before.is_current(runtime.state()));
     assert_eq!(
@@ -113,7 +121,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
     );
     send(
         &mut runtime,
-        json!({"external-input":{"set-flow":{"input":id,"flow":{"location":{"kind":"space"},"flow":"Heat"}}}}),
+        json!({"external-input":{"set-flow":{"input":id,"resource":{"location":{"kind":"space"},"flow":"Heat"}}}}),
     );
     let (location, flow, _) = runtime
         .state()
@@ -195,13 +203,13 @@ fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery()
     };
     assert!((solve_cost(&runtime) - 2.56).abs() < 1e-6);
     let delivery = LocatedDualVar::new(Location::Space, flow);
-    dispatch(
-        &mut runtime,
-        json!({"scope":"universe","action":{
-            "project":P,"universe":U,
-            "action":{"table":{"external-input":{"add":{"flow":delivery,"penalty":7.0}}}}
-        }}),
-    );
+    runtime
+        .dispatch(AppMessage::edit(
+            P,
+            U,
+            ScopeAction::ExternalInput(metatorio_runtime::ExternalInputAction::add(delivery, 7.)),
+        ))
+        .unwrap();
     assert!((solve_cost(&runtime) - 16.56).abs() < 1e-6);
     runtime.undo().unwrap();
     assert!((solve_cost(&runtime) - 2.56).abs() < 1e-6);
@@ -286,7 +294,7 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
     let send = |runtime: &mut Runtime, action: Value| {
         dispatch(
             runtime,
-            json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"table":action}}}),
+            json!({"scope":"edit","action":{"project":p,"target":scope,"action":action}}),
         )
     };
     send(
@@ -318,7 +326,7 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
     for name in ["nauvis", "fulgora"] {
         send(
             &mut runtime,
-            json!({"target-expression":{"add-term":{"expression":e,"flow":{"location":{"kind":"planet","name":name},"flow":"Electricity"},"coefficient":1.0}}}),
+            json!({"target-expression":{"add-term":{"expression":e,"resource":{"location":{"kind":"planet","name":name},"flow":"Electricity"},"coefficient":1.0}}}),
         );
     }
     let term = runtime

@@ -29,18 +29,13 @@ fn setup() -> Runtime {
     r
 }
 
-fn exercise<T: Clone>(
-    scope: Scope,
-    edit: impl Fn(TargetAction<T>) -> AppMessage,
-    first: T,
-    rare: T,
-    invalid: &[T],
-) {
+fn exercise<T: Clone + Into<analysis::Resource>>(scope: Scope, first: T, rare: T, invalid: &[T]) {
+    let edit = |action| AppMessage::edit(P, scope, ScopeAction::Target(action));
     let mut r = setup();
     let mut serial = setup();
     let reserved = edit(TargetAction::Add {
         id: Some(TargetId(99)),
-        flow: first.clone(),
+        resource: first.clone().into(),
         amount: 4.,
     });
     for runtime in [&mut r, &mut serial] {
@@ -53,18 +48,21 @@ fn exercise<T: Clone>(
     }
 
     let before = r.state().read_snapshot();
-    let batch = |last, amount| {
+    let batch = |last: T, amount| {
         edit(TargetAction::AddMany {
             targets: vec![
                 NewTarget {
-                    flow: rare.clone(),
+                    resource: rare.clone().into(),
                     amount: 2.,
                 },
                 NewTarget {
-                    flow: first.clone(),
+                    resource: first.clone().into(),
                     amount: 0.,
                 },
-                NewTarget { flow: last, amount },
+                NewTarget {
+                    resource: last.into(),
+                    amount,
+                },
             ],
         })
     };
@@ -139,11 +137,6 @@ fn factory_and_universe_append_atomically_and_preserve_id_order() {
     let unknown = DualVar::Item(IdWithQuality::new("unknown", "normal"));
     exercise(
         Scope::Factory(F),
-        |action| AppMessage::Factory {
-            project: P,
-            factory: F,
-            action: FactoryAction::Table(TableAction::Target(action)),
-        },
         item("normal"),
         item("rare"),
         &[unknown.clone(), item("unknown")],
@@ -151,11 +144,6 @@ fn factory_and_universe_append_atomically_and_preserve_id_order() {
     let at = |location, flow| LocatedDualVar { location, flow };
     exercise(
         Scope::Universe(U),
-        |action| AppMessage::Universe {
-            project: P,
-            universe: U,
-            action: UniverseAction::Table(TableAction::Target(action)),
-        },
         at(Location::Space, item("normal")),
         at(Location::planet("nauvis"), item("rare")),
         &[
@@ -168,23 +156,23 @@ fn factory_and_universe_append_atomically_and_preserve_id_order() {
 #[test]
 fn new_targets_require_named_fields_without_file_defaults_or_id_reservations() {
     let decode = |row: &str| {
-        serde_json::from_str::<TableAction>(&format!(
+        serde_json::from_str::<ScopeAction>(&format!(
             r#"{{"target":{{"add-many":{{"targets":[{row}]}}}}}}"#
         ))
     };
     assert_eq!(
-        decode(r#"{"flow":"Electricity","amount":0}"#).unwrap(),
-        TableAction::Target(TargetAction::AddMany {
+        decode(r#"{"resource":{"location":null,"flow":"Electricity"},"amount":0}"#).unwrap(),
+        ScopeAction::Target(TargetAction::AddMany {
             targets: vec![NewTarget {
-                flow: DualVar::Electricity,
+                resource: DualVar::Electricity.into(),
                 amount: 0.
             }]
         })
     );
     for row in [
-        r#"{"id":42,"flow":"Electricity","amount":1}"#,
-        r#"{"flow":"Electricity","amount":1,"amount":2}"#,
-        r#"{"flow":"Electricity"}"#,
+        r#"{"id":42,"resource":{"location":null,"flow":"Electricity"},"amount":1}"#,
+        r#"{"resource":{"location":null,"flow":"Electricity"},"amount":1,"amount":2}"#,
+        r#"{"resource":{"location":null,"flow":"Electricity"}}"#,
         r#"{"amount":1}"#,
         r#"["Electricity",1]"#,
     ] {

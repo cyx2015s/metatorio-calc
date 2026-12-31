@@ -70,12 +70,8 @@ fn defaults(project: ProjectId, action: SettingAction) -> AppMessage {
     }
 }
 
-fn factory(action: FactoryAction) -> AppMessage {
-    AppMessage::Factory {
-        project: P,
-        factory: FactoryId(2),
-        action,
-    }
+fn factory(action: ScopeAction) -> AppMessage {
+    AppMessage::edit(P, FactoryId(2), action)
 }
 
 fn enabled(id: u64, value: bool) -> AppMessage {

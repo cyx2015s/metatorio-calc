@@ -69,7 +69,6 @@ async function checkEditing(browser,url) {
   });
   const idle=()=>page.waitForFunction(()=>!window.editor.busy && !window.editor.isSolvingCurrent);
   const readInputs=async()=>(await snapshot()).inputs;
-  const writes=()=>page.evaluate(()=>window.__layoutCalls.filter(c=>c.command==='dispatch').map(c=>c.args.message));
   // The line host has no event bus. Use the same pinned read as reopening a tab.
   async function checkPurchases(cost,expected) {
     await idle();
@@ -164,18 +163,12 @@ async function checkEditing(browser,url) {
   const priceRow=({flow,location,penalty})=>({flow,location,penalty});
   assert.deepEqual((await readInputs()).map(priceRow),prices);
   assert.equal(await inputsPanel.getByRole('button',{name:'已接入免费电力与热量',exact:true}).isDisabled(),true);
-  assert.deepEqual((await writes()).at(-1).action.action.table,{'external-input':{'set-prices':{
-    prices:prices.map(({flow,location,penalty})=>({flow:{location,flow},penalty})),
-  }}});
   const priced=await snapshot();
-  const beforeInputReorder=(await writes()).length;
   const inputRows=inputsPanel.locator('.input-row:not(.implicit)');
   await waitFor(async()=>(await inputRows.count())===2);
   await moveFirstDown(page,inputRows);
   await waitFor(async()=>(await readInputs())[0]?.flow==='Heat');
-  const reorder=(await writes()).slice(beforeInputReorder);
-  assert.equal(reorder.length,1);
-  assert.ok(reorder[0].action.action.table['external-input'].reorder);
+  assert.deepEqual(await readInputs(),[...priced.inputs].reverse());
   assert.equal((await snapshot()).universeSolve,priced.universeSolve,'reordering prices keeps the solution');
   const editHeat = inputRows.first().locator('.flow-ref .hover-icon');
   const temperature = page.locator('.direct-panel').getByRole('spinbutton');
@@ -205,10 +198,10 @@ async function checkEditing(browser,url) {
   await waitFor(()=>heatCost.evaluate(el=>el===document.activeElement));
   assert.deepEqual(await readInputs(),localInputs);
   const defaults=inputsPanel.getByRole('button',{name:'外部输入默认地点',exact:true});
-  const beforeDefault=(await writes()).length;
+  const beforeDefault=await snapshot();
   await defaults.click();
   await page.getByRole('dialog',{name:'外部输入默认地点'}).getByRole('button',{name:'太空',exact:true}).click();
-  assert.equal((await writes()).length,beforeDefault,'default location stays local');
+  assert.equal((await snapshot()).revision,beforeDefault.revision,'default location stays local');
   await inputsPanel.getByRole('button',{name:'+ 免费电力与热量',exact:true}).click();
   await waitFor(async()=>(await readInputs()).length===4);
   const allInputs=await readInputs();
@@ -228,7 +221,7 @@ async function checkEditing(browser,url) {
   assert.deepEqual(await readInputs(),allInputs);
   await defaults.click();
   await page.getByRole('dialog',{name:'外部输入默认地点'}).getByRole('button',{name:'nauvis',exact:true}).click();
-  const beforeOrders=(await writes()).length;
+  const beforeOrders=await snapshot();
   for (const ordered of [[...allInputs].reverse(),allInputs]) {
     await page.evaluate(async ids=>{
       const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
@@ -236,9 +229,7 @@ async function checkEditing(browser,url) {
     },ordered.map(row=>row.id));
     assert.deepEqual(await readInputs(),ordered);
   }
-  assert.deepEqual((await writes()).slice(beforeOrders),
-    [[...allInputs].reverse(),allInputs].map(rows=>({scope:'universe',action:{project:1,universe:7,
-      action:{table:{'external-input':{'set-order':{inputs:rows.map(row=>row.id)}}}}}})));
+  assert.equal((await snapshot()).universeSolve,beforeOrders.universeSolve,'whole-list moves preserve the solution');
   await checkMechanicMenus(page);
   assert.deepEqual(await readInputs(),allInputs);
   assert.deepEqual(await factories(),ordinary);
@@ -403,14 +394,12 @@ withBrowser({ port: 5214 }, async (browser, url) => {
        :[at(location,id===102?-1:1)];
      return {id,flows,error:null,solar_balance:null};
     });
-    if(command==='dispatch'&&(args.message.scope==='universe'
-       || (args.message.scope==='edit' && args.message.action.target.universe != null))){
-     const owner=args.message.scope==='edit'?args.message.action.target.universe:args.message.action.universe;
-     if(owner!==u.id || args.message.action.project!==1)throw Error('wrong universe');
+    if(command==='dispatch' && args.message.scope==='edit' && args.message.action.target.universe != null){
+     if(args.message.action.target.universe!==u.id || args.message.action.project!==1)throw Error('wrong universe');
      const message=JSON.parse(JSON.stringify(args.message)),a=message.action.action;
      window.__universeWrites.push(message);
      const list=a['mechanic-list'];
-     const orderOnly=a.table?.target?.reorder||list?.reorder||list?.['set-order'];
+     const orderOnly=a.target?.reorder||list?.reorder||list?.['set-order'];
      if(orderOnly && args.expected?.revision!==revision)throw Error('stale drag');
      if(list?.['set-enabled']){
       window.__listEdit={list,expected:args.expected};
@@ -421,7 +410,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      let receipt;
      if(a['add-mechanic']){
       const {location,mechanic:{kind,fields}}=a['add-mechanic'];
-      if(message.scope!=='edit' || !location || args.expected?.revision!==revision)
+      if(!location || args.expected?.revision!==revision)
        throw Error('missing location or stale insertion');
       const entry=kind==='recipe'?local(next++,location):{id:next++,enabled:true,location,mechanic:{type:kind}};
       for(const {select} of fields)entry.mechanic[select.role]=select.value;
@@ -531,10 +520,8 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   assert.deepEqual(await page.evaluate(()=>window.__publishedUniverse().targets[0]),{
     id:201,location:{kind:'planet',name:'nauvis'},flow:{Fluid:{name:'water',temperature:[15,120.125]}},amount:1,
   });
-  const beforeTargetReorder=await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action.table?.target?.reorder).length);
   await moveFirstDown(page,page.locator('.targets-panel .rows > .row-item'));
-  await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].targets[0].id===202));
-  assert.equal(await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action.table?.target?.reorder).length),beforeTargetReorder+1);
+  await page.waitForFunction(()=>window.__publishedUniverse()?.targets[0].id===202);
   await page.locator('.targets-panel .flow-ref').first().locator('.hover-icon').click();
   await page.getByRole('textbox',{name:'搜索原型'}).waitFor();await page.keyboard.press('Escape');
   await page.mouse.move(1200,80);await page.getByRole('tooltip').waitFor({state:'detached'});

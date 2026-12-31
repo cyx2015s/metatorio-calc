@@ -1,5 +1,5 @@
 import { physicalFlows } from './rates.ts';
-import { isSelectedScope, type ScopeAddress } from '../runtime/scope.ts';
+import { isSelectedScope, scopeMessage, type ScopeAddress } from '../runtime/scope.ts';
 import { mechanicOptions, previewLocalEdit } from '../runtime/client';
 import { selectors, isCargoKind, mechanicKindLabels, placementIssue, type PrototypeField, type Selector } from './editor';
 import type { SelectorRequest } from '../ui/Selector.svelte';
@@ -357,9 +357,8 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
     return physicalFlows(await runtime.loadMechanicPreview(scope, entry), entry.location);
   }
   const setLocation = async (id: MechanicId, location: Location, expected: EditGuard) => {
-    const { universe } = scope.target;
-    if (universe == null) throw Error('只有宇宙工厂的生产行可以单独设置地点');
-    return runtime.dispatchUniverse(scope.project, universe, {'set-mechanic-location': {mechanic: id, location}}, expected);
+    if (scope.target.universe == null) throw Error('只有宇宙工厂的生产行可以单独设置地点');
+    return runtime.send(scopeMessage(scope, {'set-mechanic-location': {mechanic: id, location}}), expected);
   };
   return {commands, pick, create, beginProcess, pickFuel, launchSilos, loadPorts, setLocation, cancelPending};
 }

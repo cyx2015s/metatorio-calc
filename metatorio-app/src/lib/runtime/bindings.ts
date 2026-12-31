@@ -448,17 +448,11 @@ export type AppMessage_Deserialize = { scope: "application"; action: Application
 	project: ProjectId,
 	action: ProjectAction_Deserialize,
 } } |
-/**  在两类工厂上语义一致的操作只带一个有类型的地址。 */
+/**  作用域决定资源和生产行需要哪些坐标。所有编辑共用这一份地址。 */
 { scope: "edit"; action: {
 	project: ProjectId,
 	target: AnalysisScope,
 	action: ScopeAction_Deserialize,
-} } |
-/**  只有普通工厂能接受不带地点的流与本地环境编辑。 */
-{ scope: "factory"; action: {
-	project: ProjectId,
-	factory: FactoryId,
-	action: FactoryAction_Deserialize,
 } } |
 /**  target 必填。null 写项目默认值，指定工厂仅写该工厂的本地值。 */
 { scope: "settings"; action: {
@@ -479,12 +473,6 @@ export type AppMessage_Deserialize = { scope: "application"; action: Application
 	target: AnalysisScope,
 	mechanics: MechanicId[],
 } } |
-/**  宇宙工厂：与普通工厂并列，使用 LocatedMechanic / LocatedDualVar。 */
-{ scope: "universe"; action: {
-	project: ProjectId,
-	universe: UniverseId,
-	action: UniverseAction_Deserialize,
-} } |
 /**
  *  撤销/重做：与普通编辑走同一条 dispatch 管线，GUI 与 MCP 共享同一入口
  *  与同一份历史（见 RuntimeState 的 undo/redo）。
@@ -496,17 +484,11 @@ export type AppMessage_Serialize = { scope: "application"; action: ApplicationAc
 	project: ProjectId,
 	action: ProjectAction_Serialize,
 } } |
-/**  在两类工厂上语义一致的操作只带一个有类型的地址。 */
+/**  作用域决定资源和生产行需要哪些坐标。所有编辑共用这一份地址。 */
 { scope: "edit"; action: {
 	project: ProjectId,
 	target: AnalysisScope,
 	action: ScopeAction_Serialize,
-} } |
-/**  只有普通工厂能接受不带地点的流与本地环境编辑。 */
-{ scope: "factory"; action: {
-	project: ProjectId,
-	factory: FactoryId,
-	action: FactoryAction_Serialize,
 } } |
 /**  target 必填。null 写项目默认值，指定工厂仅写该工厂的本地值。 */
 { scope: "settings"; action: {
@@ -526,12 +508,6 @@ export type AppMessage_Serialize = { scope: "application"; action: ApplicationAc
 	project: ProjectId,
 	target: AnalysisScope,
 	mechanics: MechanicId[],
-} } |
-/**  宇宙工厂：与普通工厂并列，使用 LocatedMechanic / LocatedDualVar。 */
-{ scope: "universe"; action: {
-	project: ProjectId,
-	universe: UniverseId,
-	action: UniverseAction_Serialize,
 } } |
 /**
  *  撤销/重做：与普通编辑走同一条 dispatch 管线，GUI 与 MCP 共享同一入口
@@ -1835,16 +1811,16 @@ export type ExpressionRow_Serialize = {
 	terms: SiteRow_Serialize<TargetTerm_Serialize<DualVar_Serialize>>[],
 };
 
-export type ExpressionTerm<F = DualVar_Serialize | DualVar_Deserialize> = ExpressionTerm_Serialize<F> | ExpressionTerm_Deserialize<F>;
+export type ExpressionTerm = ExpressionTerm_Serialize | ExpressionTerm_Deserialize;
 
-export type ExpressionTerm_Deserialize<F = DualVar_Serialize | DualVar_Deserialize> = {
+export type ExpressionTerm_Deserialize = {
 	id?: TargetTermId,
-	flow: F,
+	resource: Resource_Deserialize,
 	coefficient: number | null,
 };
 
-export type ExpressionTerm_Serialize<F = DualVar_Serialize | DualVar_Deserialize> = {
-	flow: F,
+export type ExpressionTerm_Serialize = {
+	resource: Resource_Serialize,
 	coefficient: number | null,
 };
 
@@ -1854,23 +1830,23 @@ export type ExternalInput<F = DualVar_Serialize | DualVar_Deserialize> = {
 	penalty: number | null,
 };
 
-export type ExternalInputAction<F = DualVar_Serialize | DualVar_Deserialize> = ExternalInputAction_Serialize<F> | ExternalInputAction_Deserialize<F>;
+export type ExternalInputAction = ExternalInputAction_Serialize | ExternalInputAction_Deserialize;
 
-export type ExternalInputAction_Deserialize<F = DualVar_Serialize | DualVar_Deserialize> =
+export type ExternalInputAction_Deserialize =
 /**  显式设价。更新已有行或新增，整组只写一次历史。 */
 ({ "set-prices": {
-	prices: ExternalPrice<F>[],
+	prices: ExternalPrice_Deserialize[],
 } }) & { "set-flow"?: never; "set-order"?: never; "set-penalty"?: never; add?: never; remove?: never; reorder?: never } |
 /**  已有相同资源时保留原价格并返回 existing_external_input。 */
 ({ add: {
 	id?: ExternalInputId,
-	flow: F,
+	resource: Resource_Deserialize,
 	penalty: number | null,
 } }) & { "set-flow"?: never; "set-order"?: never; "set-penalty"?: never; "set-prices"?: never; remove?: never; reorder?: never } | ({ remove: {
 	input: ExternalInputId,
 } }) & { "set-flow"?: never; "set-order"?: never; "set-penalty"?: never; "set-prices"?: never; add?: never; reorder?: never } | ({ "set-flow": {
 	input: ExternalInputId,
-	flow: F,
+	resource: Resource_Deserialize,
 } }) & { "set-order"?: never; "set-penalty"?: never; "set-prices"?: never; add?: never; remove?: never; reorder?: never } | ({ "set-penalty": {
 	input: ExternalInputId,
 	penalty: number | null,
@@ -1883,20 +1859,20 @@ export type ExternalInputAction_Deserialize<F = DualVar_Serialize | DualVar_Dese
 	inputs: ExternalInputId[],
 } }) & { "set-flow"?: never; "set-penalty"?: never; "set-prices"?: never; add?: never; remove?: never; reorder?: never };
 
-export type ExternalInputAction_Serialize<F = DualVar_Serialize | DualVar_Deserialize> =
+export type ExternalInputAction_Serialize =
 /**  显式设价。更新已有行或新增，整组只写一次历史。 */
 ({ "set-prices": {
-	prices: ExternalPrice<F>[],
+	prices: ExternalPrice_Serialize[],
 } }) & { "set-flow"?: never; "set-order"?: never; "set-penalty"?: never; add?: never; remove?: never; reorder?: never } |
 /**  已有相同资源时保留原价格并返回 existing_external_input。 */
 ({ add: {
-	flow: F,
+	resource: Resource_Serialize,
 	penalty: number | null,
 } }) & { "set-flow"?: never; "set-order"?: never; "set-penalty"?: never; "set-prices"?: never; remove?: never; reorder?: never } | ({ remove: {
 	input: ExternalInputId,
 } }) & { "set-flow"?: never; "set-order"?: never; "set-penalty"?: never; "set-prices"?: never; add?: never; reorder?: never } | ({ "set-flow": {
 	input: ExternalInputId,
-	flow: F,
+	resource: Resource_Serialize,
 } }) & { "set-order"?: never; "set-penalty"?: never; "set-prices"?: never; add?: never; remove?: never; reorder?: never } | ({ "set-penalty": {
 	input: ExternalInputId,
 	penalty: number | null,
@@ -1911,8 +1887,15 @@ export type ExternalInputAction_Serialize<F = DualVar_Serialize | DualVar_Deseri
 
 export type ExternalInputId = number;
 
-export type ExternalPrice<F> = {
-	flow: F,
+export type ExternalPrice = ExternalPrice_Serialize | ExternalPrice_Deserialize;
+
+export type ExternalPrice_Deserialize = {
+	resource: Resource_Deserialize,
+	penalty: number | null,
+};
+
+export type ExternalPrice_Serialize = {
+	resource: Resource_Serialize,
 	penalty: number | null,
 };
 
@@ -1927,12 +1910,6 @@ export type Facet = {
 	value: string,
 	text: string,
 };
-
-export type FactoryAction = FactoryAction_Serialize | FactoryAction_Deserialize;
-
-export type FactoryAction_Deserialize = ({ context: FactoryContextAction_Deserialize }) & { table?: never } | ({ table: TableAction_Deserialize<DualVar_Deserialize> }) & { context?: never };
-
-export type FactoryAction_Serialize = ({ context: FactoryContextAction_Serialize }) & { table?: never } | ({ table: TableAction_Serialize<DualVar_Serialize> }) & { context?: never };
 
 export type FactoryClusterAnalysis = FactoryClusterAnalysis_Serialize | FactoryClusterAnalysis_Deserialize;
 
@@ -3296,8 +3273,17 @@ export type NewMechanic_Serialize = {
 };
 
 /**  A fresh target. Explicit ID reservations remain single-row edits. */
-export type NewTarget<F = DualVar_Serialize | DualVar_Deserialize> = {
-	flow: F,
+export type NewTarget = NewTarget_Serialize | NewTarget_Deserialize;
+
+/**  A fresh target. Explicit ID reservations remain single-row edits. */
+export type NewTarget_Deserialize = {
+	resource: Resource_Deserialize,
+	amount: number | null,
+};
+
+/**  A fresh target. Explicit ID reservations remain single-row edits. */
+export type NewTarget_Serialize = {
+	resource: Resource_Serialize,
 	amount: number | null,
 };
 
@@ -4868,58 +4854,64 @@ export type SavedRowAnnotation = {
 	links: (AnnotationRow | null)[],
 };
 
-/**  直接寻址同一作用域内的组件。位置专属的动作由各自入口处理。 */
+/**  直接寻址作用域内的组件。允许的环境与位置由目标作用域确定。 */
 export type ScopeAction = ScopeAction_Serialize | ScopeAction_Deserialize;
 
-/**  直接寻址同一作用域内的组件。位置专属的动作由各自入口处理。 */
-export type ScopeAction_Deserialize =
+/**  直接寻址作用域内的组件。允许的环境与位置由目标作用域确定。 */
+export type ScopeAction_Deserialize = ({ context: FactoryContextAction_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-mechanic-location": {
+	mechanic: MechanicId,
+	location: Location,
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ target: TargetAction_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never } | ({ "target-expression": TargetExpressionAction_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "external-input": ExternalInputAction_Deserialize }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
 /**  一次性复制仍在继承的可见值。已有本地值保持不变。 */
 ({ "localize-settings": {
 	fields: SettingKey[],
-} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } |
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
 /**  放弃本地值（包括显式 null 和空列表），重新跟随项目。 */
 ({ "inherit-settings": {
 	fields: SettingKey[],
-} }) & { "add-mechanic"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-budgets": BudgetEdit_Deserialize }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-name": {
+} }) & { "add-mechanic"?: never; "external-input"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-budgets": BudgetEdit_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-name": {
 	name: string,
-} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-source": {
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-source": {
 	strict: boolean,
-} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-sink": {
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-sink": {
 	strict: boolean,
-} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } |
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
 /**  新建行并在同一事务中应用初始组件。宇宙工厂必须指定地点。 */
 ({ "add-mechanic": {
 	location?: Location | null,
 	mechanic: NewMechanic_Deserialize,
-} }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "mechanic-list": MechanicListAction }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "replace-mechanic": MechanicReplacement_Deserialize }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ mechanic: {
+} }) & { "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "mechanic-list": MechanicListAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "replace-mechanic": MechanicReplacement_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ mechanic: {
 	mechanic: MechanicId,
 	action: MechanicAction_Deserialize,
-} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; solve?: never } | ({ cleanup: CleanupAction }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; mechanic?: never; solve?: never } | ({ solve: SolveAction }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never };
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; target?: never };
 
-/**  直接寻址同一作用域内的组件。位置专属的动作由各自入口处理。 */
-export type ScopeAction_Serialize =
+/**  直接寻址作用域内的组件。允许的环境与位置由目标作用域确定。 */
+export type ScopeAction_Serialize = ({ context: FactoryContextAction_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-mechanic-location": {
+	mechanic: MechanicId,
+	location: Location,
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ target: TargetAction_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never } | ({ "target-expression": TargetExpressionAction_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "external-input": ExternalInputAction_Serialize }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
 /**  一次性复制仍在继承的可见值。已有本地值保持不变。 */
 ({ "localize-settings": {
 	fields: SettingKey[],
-} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } |
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
 /**  放弃本地值（包括显式 null 和空列表），重新跟随项目。 */
 ({ "inherit-settings": {
 	fields: SettingKey[],
-} }) & { "add-mechanic"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-budgets": BudgetEdit_Serialize }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-name": {
+} }) & { "add-mechanic"?: never; "external-input"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-budgets": BudgetEdit_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-name": {
 	name: string,
-} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-source": {
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-source": {
 	strict: boolean,
-} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-sink": {
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-sink": {
 	strict: boolean,
-} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } |
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } |
 /**  新建行并在同一事务中应用初始组件。宇宙工厂必须指定地点。 */
 ({ "add-mechanic": {
 	location?: Location,
 	mechanic: NewMechanic_Serialize,
-} }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "mechanic-list": MechanicListAction }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "replace-mechanic": MechanicReplacement_Serialize }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ mechanic: {
+} }) & { "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "mechanic-list": MechanicListAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "replace-mechanic": MechanicReplacement_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ mechanic: {
 	mechanic: MechanicId,
 	action: MechanicAction_Serialize,
-} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; solve?: never } | ({ cleanup: CleanupAction }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; mechanic?: never; solve?: never } | ({ solve: SolveAction }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never };
+} }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; target?: never };
 
 /**
  *  The result carries its table kind even if both tables use the same ID.
@@ -5430,39 +5422,21 @@ export type SupplyUsage_Serialize = {
 	cost: number | null,
 };
 
-/**
- *  外供、目标和表达式的读写共享同一套动作。F 由入口确定，
- *  普通流与带地点流在解码和类型检查时就已区分。
- */
-export type TableAction<F = DualVar_Serialize | DualVar_Deserialize> = TableAction_Serialize<F> | TableAction_Deserialize<F>;
+export type TargetAction = TargetAction_Serialize | TargetAction_Deserialize;
 
-/**
- *  外供、目标和表达式的读写共享同一套动作。F 由入口确定，
- *  普通流与带地点流在解码和类型检查时就已区分。
- */
-export type TableAction_Deserialize<F = DualVar_Serialize | DualVar_Deserialize> = ({ target: TargetAction_Deserialize<F> }) & { "external-input"?: never; "target-expression"?: never } | ({ "target-expression": TargetExpressionAction_Deserialize<F> }) & { "external-input"?: never; target?: never } | ({ "external-input": ExternalInputAction_Deserialize<F> }) & { "target-expression"?: never; target?: never };
-
-/**
- *  外供、目标和表达式的读写共享同一套动作。F 由入口确定，
- *  普通流与带地点流在解码和类型检查时就已区分。
- */
-export type TableAction_Serialize<F = DualVar_Serialize | DualVar_Deserialize> = ({ target: TargetAction_Serialize<F> }) & { "external-input"?: never; "target-expression"?: never } | ({ "target-expression": TargetExpressionAction_Serialize<F> }) & { "external-input"?: never; target?: never } | ({ "external-input": ExternalInputAction_Serialize<F> }) & { "target-expression"?: never; target?: never };
-
-export type TargetAction<F = DualVar_Serialize | DualVar_Deserialize> = TargetAction_Serialize<F> | TargetAction_Deserialize<F>;
-
-export type TargetAction_Deserialize<F = DualVar_Serialize | DualVar_Deserialize> =
+export type TargetAction_Deserialize =
 /**  按输入顺序追加。相同资源仍各占一行，整批只记一次历史。 */
 ({ "add-many": {
-	targets: NewTarget<F>[],
+	targets: NewTarget_Deserialize[],
 } }) & { "set-amount"?: never; "set-flow"?: never; add?: never; remove?: never; reorder?: never } | ({ add: {
 	id?: TargetId,
-	flow: F,
+	resource: Resource_Deserialize,
 	amount: number | null,
 } }) & { "add-many"?: never; "set-amount"?: never; "set-flow"?: never; remove?: never; reorder?: never } | ({ remove: {
 	target: TargetId,
 } }) & { "add-many"?: never; "set-amount"?: never; "set-flow"?: never; add?: never; reorder?: never } | ({ "set-flow": {
 	target: TargetId,
-	flow: F,
+	resource: Resource_Deserialize,
 } }) & { "add-many"?: never; "set-amount"?: never; add?: never; remove?: never; reorder?: never } | ({ "set-amount": {
 	target: TargetId,
 	amount: number | null,
@@ -5471,18 +5445,18 @@ export type TargetAction_Deserialize<F = DualVar_Serialize | DualVar_Deserialize
 	position: number,
 } }) & { "add-many"?: never; "set-amount"?: never; "set-flow"?: never; add?: never; remove?: never };
 
-export type TargetAction_Serialize<F = DualVar_Serialize | DualVar_Deserialize> =
+export type TargetAction_Serialize =
 /**  按输入顺序追加。相同资源仍各占一行，整批只记一次历史。 */
 ({ "add-many": {
-	targets: NewTarget<F>[],
+	targets: NewTarget_Serialize[],
 } }) & { "set-amount"?: never; "set-flow"?: never; add?: never; remove?: never; reorder?: never } | ({ add: {
-	flow: F,
+	resource: Resource_Serialize,
 	amount: number | null,
 } }) & { "add-many"?: never; "set-amount"?: never; "set-flow"?: never; remove?: never; reorder?: never } | ({ remove: {
 	target: TargetId,
 } }) & { "add-many"?: never; "set-amount"?: never; "set-flow"?: never; add?: never; reorder?: never } | ({ "set-flow": {
 	target: TargetId,
-	flow: F,
+	resource: Resource_Serialize,
 } }) & { "add-many"?: never; "set-amount"?: never; add?: never; remove?: never; reorder?: never } | ({ "set-amount": {
 	target: TargetId,
 	amount: number | null,
@@ -5491,12 +5465,12 @@ export type TargetAction_Serialize<F = DualVar_Serialize | DualVar_Deserialize> 
 	position: number,
 } }) & { "add-many"?: never; "set-amount"?: never; "set-flow"?: never; add?: never; remove?: never };
 
-export type TargetExpressionAction<F = DualVar_Serialize | DualVar_Deserialize> = TargetExpressionAction_Serialize<F> | TargetExpressionAction_Deserialize<F>;
+export type TargetExpressionAction = TargetExpressionAction_Serialize | TargetExpressionAction_Deserialize;
 
-export type TargetExpressionAction_Deserialize<F = DualVar_Serialize | DualVar_Deserialize> = ({ add: {
+export type TargetExpressionAction_Deserialize = ({ add: {
 	id?: TargetExpressionId,
 	constant: number | null,
-	terms: ExpressionTerm_Deserialize<F>[],
+	terms: ExpressionTerm_Deserialize[],
 } }) & { "add-term"?: never; "remove-term"?: never; "reorder-term"?: never; "set-constant"?: never; "set-term-coefficient"?: never; "set-term-flow"?: never; remove?: never; reorder?: never } | ({ remove: {
 	expression: TargetExpressionId,
 } }) & { "add-term"?: never; "remove-term"?: never; "reorder-term"?: never; "set-constant"?: never; "set-term-coefficient"?: never; "set-term-flow"?: never; add?: never; reorder?: never } | ({ "set-constant": {
@@ -5505,7 +5479,7 @@ export type TargetExpressionAction_Deserialize<F = DualVar_Serialize | DualVar_D
 } }) & { "add-term"?: never; "remove-term"?: never; "reorder-term"?: never; "set-term-coefficient"?: never; "set-term-flow"?: never; add?: never; remove?: never; reorder?: never } | ({ "add-term": {
 	expression: TargetExpressionId,
 	id?: TargetTermId,
-	flow: F,
+	resource: Resource_Deserialize,
 	coefficient: number | null,
 } }) & { "remove-term"?: never; "reorder-term"?: never; "set-constant"?: never; "set-term-coefficient"?: never; "set-term-flow"?: never; add?: never; remove?: never; reorder?: never } | ({ "remove-term": {
 	expression: TargetExpressionId,
@@ -5513,7 +5487,7 @@ export type TargetExpressionAction_Deserialize<F = DualVar_Serialize | DualVar_D
 } }) & { "add-term"?: never; "reorder-term"?: never; "set-constant"?: never; "set-term-coefficient"?: never; "set-term-flow"?: never; add?: never; remove?: never; reorder?: never } | ({ "set-term-flow": {
 	expression: TargetExpressionId,
 	term: TargetTermId,
-	flow: F,
+	resource: Resource_Deserialize,
 } }) & { "add-term"?: never; "remove-term"?: never; "reorder-term"?: never; "set-constant"?: never; "set-term-coefficient"?: never; add?: never; remove?: never; reorder?: never } | ({ "set-term-coefficient": {
 	expression: TargetExpressionId,
 	term: TargetTermId,
@@ -5527,9 +5501,9 @@ export type TargetExpressionAction_Deserialize<F = DualVar_Serialize | DualVar_D
 	position: number,
 } }) & { "add-term"?: never; "remove-term"?: never; "set-constant"?: never; "set-term-coefficient"?: never; "set-term-flow"?: never; add?: never; remove?: never; reorder?: never };
 
-export type TargetExpressionAction_Serialize<F = DualVar_Serialize | DualVar_Deserialize> = ({ add: {
+export type TargetExpressionAction_Serialize = ({ add: {
 	constant: number | null,
-	terms: ExpressionTerm_Serialize<F>[],
+	terms: ExpressionTerm_Serialize[],
 } }) & { "add-term"?: never; "remove-term"?: never; "reorder-term"?: never; "set-constant"?: never; "set-term-coefficient"?: never; "set-term-flow"?: never; remove?: never; reorder?: never } | ({ remove: {
 	expression: TargetExpressionId,
 } }) & { "add-term"?: never; "remove-term"?: never; "reorder-term"?: never; "set-constant"?: never; "set-term-coefficient"?: never; "set-term-flow"?: never; add?: never; reorder?: never } | ({ "set-constant": {
@@ -5537,7 +5511,7 @@ export type TargetExpressionAction_Serialize<F = DualVar_Serialize | DualVar_Des
 	constant: number | null,
 } }) & { "add-term"?: never; "remove-term"?: never; "reorder-term"?: never; "set-term-coefficient"?: never; "set-term-flow"?: never; add?: never; remove?: never; reorder?: never } | ({ "add-term": {
 	expression: TargetExpressionId,
-	flow: F,
+	resource: Resource_Serialize,
 	coefficient: number | null,
 } }) & { "remove-term"?: never; "reorder-term"?: never; "set-constant"?: never; "set-term-coefficient"?: never; "set-term-flow"?: never; add?: never; remove?: never; reorder?: never } | ({ "remove-term": {
 	expression: TargetExpressionId,
@@ -5545,7 +5519,7 @@ export type TargetExpressionAction_Serialize<F = DualVar_Serialize | DualVar_Des
 } }) & { "add-term"?: never; "reorder-term"?: never; "set-constant"?: never; "set-term-coefficient"?: never; "set-term-flow"?: never; add?: never; remove?: never; reorder?: never } | ({ "set-term-flow": {
 	expression: TargetExpressionId,
 	term: TargetTermId,
-	flow: F,
+	resource: Resource_Serialize,
 } }) & { "add-term"?: never; "remove-term"?: never; "reorder-term"?: never; "set-constant"?: never; "set-term-coefficient"?: never; add?: never; remove?: never; reorder?: never } | ({ "set-term-coefficient": {
 	expression: TargetExpressionId,
 	term: TargetTermId,
@@ -5686,18 +5660,6 @@ export type UnitExpansion_Serialize = {
 	/**  A saved channel is dormant on this device. Absent on an unrestricted loadout. */
 	reception?: ModuleReception,
 };
-
-export type UniverseAction = UniverseAction_Serialize | UniverseAction_Deserialize;
-
-export type UniverseAction_Deserialize = ({ table: TableAction_Deserialize<LocatedDualVar_Deserialize> }) & { "set-mechanic-location"?: never } | ({ "set-mechanic-location": {
-	mechanic: MechanicId,
-	location: Location,
-} }) & { table?: never };
-
-export type UniverseAction_Serialize = ({ table: TableAction_Serialize<LocatedDualVar_Serialize> }) & { "set-mechanic-location"?: never } | ({ "set-mechanic-location": {
-	mechanic: MechanicId,
-	location: Location,
-} }) & { table?: never };
 
 export type UniverseId = number;
 

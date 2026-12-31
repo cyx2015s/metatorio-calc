@@ -2,10 +2,10 @@
 //! A draft may have been changed directly, without a World revision.
 use super::*;
 use crate::{
-    ExternalInputId, LocatedExternalInput, LocatedTarget, TableAction, TargetAction,
-    TargetExpression, TargetExpressionAction, TargetExpressionId, TargetId, TargetTerm,
-    TargetTermId, UniverseAction, UniverseDocument, UniverseId, UniverseSolveResult,
-    UniverseSolveStatus, analysis::AnalysisScope,
+    ExternalInputId, LocatedExternalInput, LocatedTarget, TargetAction, TargetExpression,
+    TargetExpressionAction, TargetExpressionId, TargetId, TargetTerm, TargetTermId,
+    UniverseDocument, UniverseId, UniverseSolveResult, UniverseSolveStatus,
+    analysis::AnalysisScope,
 };
 use metatorio_core::{LocatedDualVar, Location};
 use serde_json::json;
@@ -74,20 +74,15 @@ fn runtime() -> Runtime {
     rt
 }
 
-fn edit(rt: &mut Runtime, action: TableAction<LocatedDualVar>) {
-    rt.dispatch(AppMessage::Universe {
-        project: P,
-        universe: U,
-        action: UniverseAction::Table(action),
-    })
-    .unwrap();
+fn edit(rt: &mut Runtime, action: crate::ScopeAction) {
+    rt.dispatch(AppMessage::edit(P, U, action)).unwrap();
 }
 
 fn change(rt: &mut Runtime) {
     for (id, amount) in [(3, 4.), (4, 1.), (5, -1.)] {
         edit(
             rt,
-            TableAction::Target(TargetAction::SetAmount {
+            crate::ScopeAction::Target(TargetAction::SetAmount {
                 target: TargetId(id),
                 amount,
             }),
@@ -95,7 +90,7 @@ fn change(rt: &mut Runtime) {
     }
     edit(
         rt,
-        TableAction::TargetExpression(TargetExpressionAction::SetConstant {
+        crate::ScopeAction::TargetExpression(TargetExpressionAction::SetConstant {
             expression: TargetExpressionId(6),
             constant: 4.,
         }),
@@ -158,7 +153,7 @@ fn dual_site_targets_bind_by_location_with_a_separate_expression() {
     }
     edit(
         &mut rt,
-        TableAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
+        crate::ScopeAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
             expression: TargetExpressionId(6),
             term: TargetTermId(7),
             coefficient: 1.,
@@ -231,7 +226,7 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
     assert!(matches!(job(&rt).table, Table::Universe(U, Input::Full(_))));
     edit(
         &mut rt,
-        TableAction::Target(TargetAction::SetAmount {
+        crate::ScopeAction::Target(TargetAction::SetAmount {
             target: TargetId(4),
             amount: 2.,
         }),

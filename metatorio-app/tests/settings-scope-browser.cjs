@@ -552,7 +552,7 @@ async function checkQualityHint(page, button, hint, guard) {
   // Removing the last reference may persist the old implicit limit. The
   // user must be able to lower it explicitly after removing the target.
   await peerEdit(page,
-    { scope: 'universe', action: { project: 41, universe: 9, action: { table: { target: { remove: { target: 101 } } } } } },
+    { scope: 'edit', action: { project: 41, target: { universe: 9 }, action: { target: { remove: { target: 101 } } } } },
     setting({ universe: 9 }, 'quality_limit', 'rare'));
   await visibleReply();
   await release();

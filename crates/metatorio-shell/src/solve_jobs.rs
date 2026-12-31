@@ -350,9 +350,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use metatorio_runtime::message::{
-        AppMessage, ApplicationAction, FactoryAction, ProjectAction, ScopeAction, TableAction,
-    };
+    use metatorio_runtime::message::{AppMessage, ApplicationAction, ProjectAction, ScopeAction};
     use metatorio_runtime::{FactoryId, ProjectId, Runtime, SolveResult, SolveStatus};
 
     /// 造一个带项目/工厂的最小 runtime（内置示例 dump）。
@@ -804,20 +802,17 @@ mod tests {
         let runtime = Arc::new(runtime);
         let jobs = SolveJobs::<usize>::default();
         let calls = Arc::new(AtomicUsize::new(0));
-        let action = move |change| AppMessage::Factory {
-            project,
-            factory,
-            action: FactoryAction::Table(TableAction::ExternalInput(change)),
-        };
+        let action =
+            move |change| AppMessage::edit(project, factory, ScopeAction::ExternalInput(change));
         let price = move |cost| {
             action(Change::SetPrices {
                 prices: vec![
                     ExternalPrice {
-                        flow: DualVar::Electricity,
+                        resource: DualVar::Electricity.into(),
                         penalty: cost,
                     },
                     ExternalPrice {
-                        flow: DualVar::Heat,
+                        resource: DualVar::Heat.into(),
                         penalty: 2.0,
                     },
                 ],

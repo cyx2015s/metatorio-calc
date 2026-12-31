@@ -195,14 +195,14 @@ fn trace() -> Result<Value, RuntimeError> {
     step("universe", temperature(LOCAL, 187));
     step(
         "location",
-        AppMessage::Universe {
-            project: P,
-            universe: U,
-            action: UniverseAction::SetMechanicLocation {
+        AppMessage::edit(
+            P,
+            U,
+            ScopeAction::SetMechanicLocation {
                 mechanic: LOCAL,
                 location: Location::Planet("vulcanus".into()),
             },
-        },
+        ),
     );
     let fields = || vec![fields::AlternativeCount::KEY];
     step(

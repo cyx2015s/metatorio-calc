@@ -10,11 +10,11 @@ use metatorio_core::{
     DualVar, IdWithQuality, LocalActivity, LocatedDualVar, LocatedMechanic, Location,
 };
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::ScopeAction;
 use metatorio_runtime::{
-    AppMessage, FactoryAction, FactoryId, ProjectId, ProjectImport, RecipeProductivity, Runtime,
-    ScopedSolution, SettingAction, SolveStatus, TableAction, TargetAction, TargetId,
-    UniverseAction, UniverseId, UniverseSolveResult, UniverseSolveStatus, analysis::AnalysisScope,
-    settings::fields, solve::UniverseSnapshot,
+    AppMessage, FactoryId, ProjectId, ProjectImport, RecipeProductivity, Runtime, ScopedSolution,
+    SettingAction, SolveStatus, TargetAction, TargetId, UniverseId, UniverseSolveResult,
+    UniverseSolveStatus, analysis::AnalysisScope, settings::fields, solve::UniverseSnapshot,
 };
 use serde_json::json;
 
@@ -255,14 +255,14 @@ fn snapshot_quality_uses_its_own_rows_and_only_shared_siblings() {
             json!({"modules":[IdWithQuality::from("upgrade")]});
     });
     let rare = DualVar::Item(IdWithQuality::new("part", "rare"));
-    let local_target = AppMessage::Universe {
-        project: P,
-        universe: U,
-        action: UniverseAction::Table(TableAction::Target(TargetAction::SetFlow {
+    let local_target = AppMessage::edit(
+        P,
+        U,
+        ScopeAction::Target(TargetAction::SetFlow {
             target: TargetId(31),
-            flow: LocatedDualVar::new(Location::Space, rare.clone()),
-        })),
-    };
+            resource: LocatedDualVar::new(Location::Space, rare.clone()).into(),
+        }),
+    );
     let current = |r: &Runtime| r.universe_snapshot_inputs(P, U).unwrap();
     r.dispatch(local_target.clone()).unwrap();
     let previous = current(&r);
@@ -270,14 +270,14 @@ fn snapshot_quality_uses_its_own_rows_and_only_shared_siblings() {
     // The rare target belongs to the previous frame, not to this one.
     assert_eq!(output(&previous, "rare"), 0.25);
     assert_eq!(output(&current(&r), "rare"), 0.);
-    r.dispatch(AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::Table(TableAction::Target(TargetAction::SetFlow {
+    r.dispatch(AppMessage::edit(
+        P,
+        F,
+        ScopeAction::Target(TargetAction::SetFlow {
             target: TargetId(21),
-            flow: rare,
-        })),
-    })
+            resource: rare.into(),
+        }),
+    ))
     .unwrap();
     assert_eq!(output(&current(&r), "rare"), 0.25);
     local(

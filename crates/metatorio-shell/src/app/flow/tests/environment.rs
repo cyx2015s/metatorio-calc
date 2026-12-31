@@ -165,11 +165,11 @@ async fn late_surface_reads_cannot_cross_an_unpublished_edit_and_undo() {
     {
         let mut runtime = host.state().runtime.lock().unwrap();
         runtime
-            .dispatch(AppMessage::Factory {
-                project: PROJECT,
-                factory: FACTORY,
-                action: metatorio_runtime::FactoryAction::Context(set),
-            })
+            .dispatch(AppMessage::edit(
+                PROJECT,
+                FACTORY,
+                ScopeAction::Context(set),
+            ))
             .unwrap();
     }
     let visiting = request(host.state(), PROJECT, FACTORY);

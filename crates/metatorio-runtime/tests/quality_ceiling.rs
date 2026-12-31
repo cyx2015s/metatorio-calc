@@ -109,16 +109,14 @@ fn changed_ingredient_grade_is_seen_before_planning_and_after_replay() {
             r.state().read_snapshot().export_document(),
             snapshot.export_document()
         );
-        r.dispatch(AppMessage::Factory {
-            project: P,
-            factory: F,
-            action: FactoryAction::Table(TableAction::ExternalInput(
-                ExternalInputAction::SetFlow {
-                    input: ExternalInputId(5),
-                    flow: DualVar::Item(q("ore", "rare")),
-                },
-            )),
-        })
+        r.dispatch(AppMessage::edit(
+            P,
+            F,
+            ScopeAction::ExternalInput(ExternalInputAction::SetFlow {
+                input: ExternalInputId(5),
+                resource: DualVar::Item(q("ore", "rare")).into(),
+            }),
+        ))
         .unwrap();
         let SolveStatus::Solved { cost, .. } = r.auto_plan(P, F).unwrap().status else {
             panic!("rare ore must work")
@@ -197,14 +195,11 @@ fn prepared_project_never_publishes_against_a_replaced_store() {
         r.new_project_task("game")
             .unwrap()
             .build("new".into(), "configured".into(), |p, f| {
-                vec![AppMessage::Factory {
-                    project: p,
-                    factory: f,
-                    action: FactoryAction::Table(TableAction::Target(TargetAction::add(
-                        DualVar::Item(q("part", "rare")),
-                        1.0,
-                    ))),
-                }]
+                vec![AppMessage::edit(
+                    p,
+                    f,
+                    ScopeAction::Target(TargetAction::add(DualVar::Item(q("part", "rare")), 1.0)),
+                )]
             })
             .unwrap()
     };

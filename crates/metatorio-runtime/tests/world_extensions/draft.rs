@@ -3,6 +3,7 @@
 use super::*;
 use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::ScopeAction;
 use metatorio_runtime::{
     settings::{Definition, InspectionRegistry, SettingField, SettingImpact, fields},
     solve::PreparedProject,
@@ -34,11 +35,7 @@ fn draft(rt: &Runtime) -> PreparedProject {
     rt.new_project_task("test")
         .unwrap()
         .build("detached".into(), "staged".into(), |project, factory| {
-            let row = |action| AppMessage::Factory {
-                project,
-                factory,
-                action,
-            };
+            let row = |action| AppMessage::edit(project, factory, action);
             vec![
                 AppMessage::Settings {
                     project,
@@ -50,23 +47,20 @@ fn draft(rt: &Runtime) -> PreparedProject {
                     factory,
                     NewMechanic::new(MechanicKind::Boiler).at(None),
                 ),
-                row(FactoryAction::Table(TableAction::Target(
-                    TargetAction::add(DualVar::Heat, 3.),
+                row(ScopeAction::Target(TargetAction::add(DualVar::Heat, 3.))),
+                row(ScopeAction::ExternalInput(ExternalInputAction::add(
+                    DualVar::Electricity,
+                    2.,
                 ))),
-                row(FactoryAction::Table(TableAction::ExternalInput(
-                    ExternalInputAction::add(DualVar::Electricity, 2.),
-                ))),
-                row(FactoryAction::Table(TableAction::TargetExpression(
-                    TargetExpressionAction::Add {
-                        id: Some(TargetExpressionId(9876)),
-                        constant: 4.,
-                        terms: vec![ExpressionTerm {
-                            id: Some(TargetTermId(9877)),
-                            flow: DualVar::Electricity,
-                            coefficient: 2.,
-                        }],
-                    },
-                ))),
+                row(ScopeAction::TargetExpression(TargetExpressionAction::Add {
+                    id: Some(TargetExpressionId(9876)),
+                    constant: 4.,
+                    terms: vec![ExpressionTerm {
+                        id: Some(TargetTermId(9877)),
+                        resource: DualVar::Electricity.into(),
+                        coefficient: 2.,
+                    }],
+                })),
                 AppMessage::edit(
                     project,
                     factory,

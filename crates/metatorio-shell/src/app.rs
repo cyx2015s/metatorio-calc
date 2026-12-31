@@ -3208,10 +3208,8 @@ fn disk_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use crate::host::testing::{FileHost, NoDisk, memory};
-    #[cfg(feature = "highs")]
-    use metatorio_runtime::message::TableAction;
     use metatorio_runtime::message::{
-        ApplicationAction, FactoryAction, MechanicAction, NewMechanic, ProjectAction, SettingAction,
+        ApplicationAction, MechanicAction, NewMechanic, ProjectAction, SettingAction,
     };
     use metatorio_runtime::settings::fields;
     use metatorio_runtime::{AppDocument, SolveStatus, analysis::AnalysisScope};
@@ -5837,16 +5835,14 @@ mod tests {
                 })
                 .unwrap();
             runtime
-                .dispatch(AppMessage::Factory {
+                .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    action: FactoryAction::Table(TableAction::Target(
-                        metatorio_runtime::TargetAction::add(
-                            DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
-                            1.0,
-                        ),
+                    ScopeAction::Target(metatorio_runtime::TargetAction::add(
+                        DualVar::Item(IdWithQuality::new("iron-gear-wheel", "normal")),
+                        1.0,
                     )),
-                })
+                ))
                 .unwrap();
             (project, factory)
         };

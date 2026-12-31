@@ -5,7 +5,7 @@
 use super::*;
 use crate::{
     AppDocument, AppMessage, ExternalInputId, LocatedExternalInput, LocatedTarget, ProjectSettings,
-    Runtime, TableAction, TargetAction, TargetId, UniverseAction, UniverseMechanicEntry,
+    Runtime, TargetAction, TargetId, UniverseMechanicEntry,
 };
 use metatorio_core::{LocalActivity, LocalLocatedMechanic, RecipeMechanic};
 use metatorio_production::BalanceModel;
@@ -147,14 +147,14 @@ fn timed<T>(body: impl FnOnce() -> T) -> (T, Duration) {
 fn edit(rt: &mut Runtime, amount: f64, target: &LocatedDualVar) -> (f64, Duration) {
     let (result, elapsed) = timed(|| {
         let receipt = rt
-            .dispatch(AppMessage::Universe {
-                project: P,
-                universe: U,
-                action: UniverseAction::Table(TableAction::Target(TargetAction::SetAmount {
+            .dispatch(AppMessage::edit(
+                P,
+                U,
+                crate::ScopeAction::Target(TargetAction::SetAmount {
                     target: TARGET,
                     amount,
-                })),
-            })
+                }),
+            ))
             .unwrap();
         assert!(receipt.changed);
         rt.solve_universe(P, U).unwrap()

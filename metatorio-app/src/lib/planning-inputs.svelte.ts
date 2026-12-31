@@ -1,9 +1,8 @@
 import { createExternalInputShortcuts, displayedCost } from "./external-input-shortcuts";
 import type { FlowSelection } from "./mechanics/flow-selection";
-import type { ScopeAddress } from "./runtime/scope";
-import { tableMessage, type TableEdit } from "./runtime/table-message.ts";
+import { scopeMessage, scopeResource, type ScopeAddress } from "./runtime/scope";
 import { runtime, type EditGuard } from "./runtime/store.svelte";
-import type { DualVar, ExternalInputId, FlowTarget, Location } from "./runtime/types";
+import type { DualVar, ExternalInputId, FlowTarget, Location, ScopeAction } from "./runtime/types";
 
 type FlowPicker = (request: FlowSelection) => void;
 
@@ -20,6 +19,7 @@ export function createPlanningInputs(
     send: (message, expected) => runtime.send(message, expected),
   }, scope);
   const inputLocation = () => universe ? runtime.universeLocations.inputs : undefined;
+  const targetLocation = () => universe ? runtime.universeAddLocation : undefined;
   let addingEnergy = $state(false);
   const pending = new Set<Promise<boolean>>();
 
@@ -33,18 +33,19 @@ export function createPlanningInputs(
 
   // Amounts, flows and expression rows all participate in flush(). A click
   // on Plan can follow a blur before the server has published the new value.
-  function writeTarget(edit: TableEdit, expected = runtime.captureEdit(project)) {
-    const work = runtime.send(tableMessage(scope, edit), expected);
+  function writeTarget(action: ScopeAction, expected = runtime.captureEdit(project)) {
+    const work = runtime.send(scopeMessage(scope, action), expected);
     void save(work);
     return work.catch(() => undefined); // The runtime displays any diagnostic.
   }
 
-  function addTargetFlow(flow: DualVar, location = runtime.universeAddLocation, expected?: EditGuard) {
-    return writeTarget(at => ({ target: { add: { flow: at(flow, location), amount: 1 } } }), expected);
+  function addTargetFlow(flow: DualVar, location = targetLocation(), expected?: EditGuard) {
+    const resource = scopeResource(scope, flow, location);
+    return writeTarget({ target: { add: { resource, amount: 1 } } }, expected);
   }
 
   function addTarget(onAdded: (id: number) => void) {
-    const location = runtime.universeAddLocation;
+    const location = targetLocation();
     const expected = runtime.captureEdit(project);
     selectFlow({
       title: "添加生产目标",
@@ -57,16 +58,17 @@ export function createPlanningInputs(
     });
   }
 
-  function editTarget(target: FlowTarget) {
-    const location = target.location ?? runtime.universeAddLocation;
+  function setTargetFlow(target: FlowTarget["id"], flow: DualVar, expected: EditGuard, location?: Location) {
+    const resource = scopeResource(scope, flow, location);
+    return writeTarget({ target: { "set-flow": { target, resource } } }, expected);
+  }
+
+  function editTarget({id, flow, location}: FlowTarget) {
     const expected = runtime.captureEdit(project);
-    const id = target.id;
     selectFlow({
       title: "更改目标流",
-      initialFlow: target.flow,
-      onSelectFlow: (flow) => {
-        void writeTarget(at => ({ target: { "set-flow": { target: id, flow: at(flow, location) } } }), expected);
-      },
+      initialFlow: flow,
+      onSelectFlow: next => { void setTargetFlow(id, next, expected, location); },
     });
   }
 
@@ -131,7 +133,7 @@ export function createPlanningInputs(
   }
 
   return {
-    scope, writeTarget, addTarget, addTargetFlow, editTarget, setAmount,
+    scope, targetLocation, writeTarget, addTarget, addTargetFlow, editTarget, setTargetFlow, setAmount,
     addInput, addFlow, addFreeEnergy, setCost, setInputPrice, setInputFlow, startInputDrag, removeInput,
     get addingEnergy() { return addingEnergy; },
     get hasFreeEnergy() { return shortcuts.hasFreeEnergy(inputLocation()); },

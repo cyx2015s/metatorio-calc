@@ -1,8 +1,7 @@
 import { isEnergyFlow } from './dual-var.ts';
 import { sourceKey } from './flow-key.ts';
 import { rateFactor, rateUnit } from './target-rate.ts';
-import { tableMessage } from './runtime/table-message.ts';
-import {captureScope, type ScopeAddress} from './runtime/scope.ts';
+import { captureScope, scopeMessage, scopeResource, type ScopeAddress } from './runtime/scope.ts';
 import type { EditGuard } from './runtime/store.svelte';
 import type { AppMessage, DualVar, ExternalInput, ProductionTable, Location, TimeScale } from './runtime/types';
 
@@ -41,11 +40,9 @@ export function createExternalInputShortcuts(host: Host, scope: ScopeAddress) {
   async function setPrices(flows: readonly DualVar[], penalty: number, location?: Location, expected?: EditGuard) {
     const current = host.getFactory(scope);
     if (!current) throw new Error('目标工厂已不存在');
-    if (scope.target.universe != null && !location) throw new Error('宇宙外供需要指定地点');
+    const prices = flows.map(flow => ({ resource: scopeResource(scope, flow, location), penalty }));
     if (flows.every(flow => priced(current.external_inputs, flow, penalty, location))) return;
-    await host.send(tableMessage(scope, at => ({
-      'external-input': { 'set-prices': { prices: flows.map(flow => ({ flow: at(flow, location), penalty })) } },
-    })), expected);
+    await host.send(scopeMessage(scope, { 'external-input': { 'set-prices': { prices } } }), expected);
   }
   return {
     setCost(flow: DualVar, penalty: number, location?: Location, expected?: EditGuard) {

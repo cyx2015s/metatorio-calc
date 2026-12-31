@@ -610,30 +610,30 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
         })
         .unwrap();
     runtime
-        .dispatch(AppMessage::Factory {
+        .dispatch(AppMessage::edit(
             project,
             factory,
-            action: FactoryAction::Table(TableAction::Target(TargetAction::add(
+            ScopeAction::Target(TargetAction::add(
                 metatorio_core::DualVar::Fluid {
                     name: "water".into(),
                     temperature: [15.into(); 2],
                 },
                 1.0,
-            ))),
-        })
+            )),
+        ))
         .unwrap();
     assert!(matches!(
         runtime.auto_plan(project, factory).unwrap().status,
         SolveStatus::Solved { .. }
     ));
     runtime
-        .dispatch(AppMessage::Factory {
+        .dispatch(AppMessage::edit(
             project,
             factory,
-            action: FactoryAction::Context(FactoryContextAction::SetSurface {
+            ScopeAction::Context(FactoryContextAction::SetSurface {
                 surface: Some("space-platform".into()),
             }),
-        })
+        ))
         .unwrap();
     assert!(
         runtime.auto_plan(project, factory).is_err(),

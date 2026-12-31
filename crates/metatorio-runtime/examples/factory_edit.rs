@@ -63,14 +63,14 @@ fn main() {
         let mut speed = [Vec::new(), Vec::new()];
         let mut checksum = 0.;
         for i in 0..=samples {
-            rt.dispatch(AppMessage::Factory {
-                project: P,
-                factory: F,
-                action: FactoryAction::Table(TableAction::Target(TargetAction::SetAmount {
+            rt.dispatch(AppMessage::edit(
+                P,
+                F,
+                ScopeAction::Target(TargetAction::SetAmount {
                     target: T,
                     amount: (2 + i % 9) as f64,
-                })),
-            })
+                }),
+            ))
             .unwrap();
             let mut pair = [None, None];
             for mode in [i % 2, 1 - i % 2] {

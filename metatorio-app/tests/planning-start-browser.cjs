@@ -87,10 +87,10 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       }
       if (command !== 'dispatch') return invoke(command, args);
       const action = args.message.action.action;
-      if (action.table?.['external-input']?.['set-penalty']) {
+      if (action['external-input']?.['set-penalty']) {
         await new Promise(resolve => { window.resumePrice = resolve; });
       }
-      if (window.holdWrite && action.table?.target?.['set-amount']) {
+      if (window.holdWrite && action.target?.['set-amount']) {
         await new Promise(resolve => { window.resumeWrite = resolve; });
       }
       const result = action.solve === 'auto-plan' ? plan(args) : await invoke(command, args);
@@ -110,10 +110,10 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
           to: {Fluid: {name:'steam', temperature:[165,165]}},
           amount: 30, heat: [{FluidHeat:{filter:'steam'}}, 2010000],
         }]}, f.id, result.revision), 20);
-      } else if (action.table?.target?.add) {
+      } else if (action.target?.add) {
         setTimeout(() => solve({status:'not-solved', reason:'infeasible',
           description:'没有可用的配方', no_provider:[], no_consumer:[]}, undefined,
-          args.message.action.factory, result.revision), 10);
+          args.message.action.target.factory, result.revision), 10);
       }
       return result;
     };

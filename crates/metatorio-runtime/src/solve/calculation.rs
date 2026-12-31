@@ -455,8 +455,8 @@ mod located;
 mod tests {
     use super::*;
     use crate::{
-        ExternalInputAction, ExternalInputId, FactoryAction, HistoryAction, TargetAction,
-        TargetExpressionAction, TargetExpressionId, TargetId,
+        ExternalInputAction, ExternalInputId, HistoryAction, TargetAction, TargetExpressionAction,
+        TargetExpressionId, TargetId,
     };
     use serde_json::json;
 
@@ -486,13 +486,8 @@ mod tests {
         rt
     }
 
-    fn edit(rt: &mut Runtime, action: FactoryAction) {
-        rt.dispatch(AppMessage::Factory {
-            project: P,
-            factory: F,
-            action,
-        })
-        .unwrap();
+    fn edit(rt: &mut Runtime, action: crate::ScopeAction) {
+        rt.dispatch(AppMessage::edit(P, F, action)).unwrap();
     }
 
     fn job(rt: &Runtime) -> Calculation {
@@ -542,19 +537,17 @@ mod tests {
         compare(&mut rt, 29.);
         edit(
             &mut rt,
-            FactoryAction::Table(crate::TableAction::Target(TargetAction::SetAmount {
+            crate::ScopeAction::Target(TargetAction::SetAmount {
                 target: TargetId(4),
                 amount: 6.,
-            })),
+            }),
         );
         edit(
             &mut rt,
-            FactoryAction::Table(crate::TableAction::TargetExpression(
-                TargetExpressionAction::SetConstant {
-                    expression: TargetExpressionId(6),
-                    constant: 6.,
-                },
-            )),
+            crate::ScopeAction::TargetExpression(TargetExpressionAction::SetConstant {
+                expression: TargetExpressionId(6),
+                constant: 6.,
+            }),
         );
         let saved = job(&rt);
         let Table::Factory(F, Input::Targets { base, values, .. }) = &saved.table else {
@@ -570,12 +563,10 @@ mod tests {
         compare(&mut rt, 56.);
         edit(
             &mut rt,
-            FactoryAction::Table(crate::TableAction::ExternalInput(
-                ExternalInputAction::SetPenalty {
-                    input: ExternalInputId(9),
-                    penalty: 9.,
-                },
-            )),
+            crate::ScopeAction::ExternalInput(ExternalInputAction::SetPenalty {
+                input: ExternalInputId(9),
+                penalty: 9.,
+            }),
         );
         assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
         compare(&mut rt, 84.);
@@ -583,13 +574,11 @@ mod tests {
             .unwrap();
         edit(
             &mut rt,
-            FactoryAction::Table(crate::TableAction::TargetExpression(
-                TargetExpressionAction::SetTermCoefficient {
-                    expression: TargetExpressionId(6),
-                    term: crate::TargetTermId(7),
-                    coefficient: 1.,
-                },
-            )),
+            crate::ScopeAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
+                expression: TargetExpressionId(6),
+                term: crate::TargetTermId(7),
+                coefficient: 1.,
+            }),
         );
         assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
         compare(&mut rt, 77.);
@@ -646,18 +635,18 @@ mod tests {
         let mut rt = runtime();
         edit(
             &mut rt,
-            FactoryAction::Table(crate::TableAction::Target(TargetAction::SetFlow {
+            crate::ScopeAction::Target(TargetAction::SetFlow {
                 target: TargetId(5),
-                flow: DualVar::Heat,
-            })),
+                resource: DualVar::Heat.into(),
+            }),
         );
         compare(&mut rt, 29.);
         edit(
             &mut rt,
-            FactoryAction::Table(crate::TableAction::Target(TargetAction::SetAmount {
+            crate::ScopeAction::Target(TargetAction::SetAmount {
                 target: TargetId(5),
                 amount: 1.,
-            })),
+            }),
         );
         let Table::Factory(F, Input::Targets { base, values }) = job(&rt).table else {
             panic!("expected the compact numerical path")

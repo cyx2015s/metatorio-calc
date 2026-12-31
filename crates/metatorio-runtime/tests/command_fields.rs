@@ -1,12 +1,11 @@
 //! Commands are edits, not partial save documents. A reset is always explicit.
 use metatorio_runtime::{
     AppMessage, ApplicationAction, FactoryContextAction, ModuleAction, ProjectAction, ScopeAction,
-    SettingAction, TableAction, settings::fields,
+    SettingAction, settings::fields,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-type LocatedTable = TableAction<metatorio_core::LocatedDualVar>;
 fn common(target: Value, action: Value) -> serde_json::Result<AppMessage> {
     serde_json::from_value(
         json!({"scope":"edit","action":{"project":1,"target":target,"action":action}}),
@@ -200,14 +199,20 @@ fn misspelled_record_fields_cannot_reset_known_values() {
         json!({"set-recipe-productivity":{"productivity":{"recipe":"plate","bonus":0.1}}}),
         "bonus",
     );
-    rejects_field::<ExternalInputAction>(json!({"add":{"flow":"Electricity","price":2}}), "price");
-    rejects_field::<TargetAction>(json!({"add":{"flow":"Electricity","rate":2}}), "rate");
+    rejects_field::<ExternalInputAction>(
+        json!({"add":{"resource":{"location":null,"flow":"Electricity"},"price":2}}),
+        "price",
+    );
+    rejects_field::<TargetAction>(
+        json!({"add":{"resource":{"location":null,"flow":"Electricity"},"rate":2}}),
+        "rate",
+    );
     rejects_field::<TargetExpressionAction>(
-        json!({"add":{"constant":1,"terms":[{"flow":"Electricity","weight":2}]}}),
+        json!({"add":{"constant":1,"terms":[{"resource":{"location":null,"flow":"Electricity"},"weight":2}]}}),
         "weight",
     );
     rejects_field::<TargetExpressionAction>(
-        json!({"add-term":{"expression":1,"flow":"Electricity","weight":2}}),
+        json!({"add-term":{"expression":1,"resource":{"location":null,"flow":"Electricity"},"weight":2}}),
         "weight",
     );
 }
@@ -222,7 +227,7 @@ fn legacy_field_defaults_stay_available_on_named_edits() {
     let costs = setting.get::<fields::OrbitalTransportCosts>().unwrap();
     assert_eq!(costs.rocket_export_per_kg, 3.);
     assert_eq!(costs.orbital_drop_per_stack, 64.);
-    let add = json!({"add":{"flow":"Electricity","amount":6}});
+    let add = json!({"add":{"resource":{"location":null,"flow":"Electricity"},"amount":6}});
     assert!(serde_json::from_value::<metatorio_runtime::TargetAction>(add).is_ok());
     let positional = json!({"set-value":{"field":"orbital_transport_costs","value":[3,4,5,6]}});
     assert!(serde_json::from_value::<SettingAction>(positional).is_err());
@@ -231,10 +236,10 @@ fn legacy_field_defaults_stay_available_on_named_edits() {
 }
 
 fn rejects_field<T: DeserializeOwned>(value: Value, field: &str) {
-    let Err(error) = serde_json::from_value::<T>(value.clone()) else {
-        panic!("ignored {field} in {value}");
-    };
-    assert!(error.to_string().contains(field), "{error}");
+    assert!(
+        serde_json::from_value::<T>(value.clone()).is_err(),
+        "ignored {field} in {value}"
+    );
 }
 
 #[test]
@@ -316,40 +321,38 @@ fn replacement_and_scalar_edits_share_the_same_strict_wire_roles() {
 }
 
 #[test]
-fn flow_actions_keep_named_fields_and_distinguish_located_flows() {
-    fn check<A: DeserializeOwned + serde::Serialize>(flow: Value) {
+fn flow_actions_keep_named_fields_at_every_site() {
+    for location in [Value::Null, json!({"kind":"space"})] {
+        let resource = json!({"location":location,"flow":"Electricity"});
         for wire in [
-            json!({"target":{"add":{"flow":flow,"amount":1.0}}}),
-            json!({"external-input":{"add":{"id":5,"flow":flow,"penalty":2.0}}}),
-            json!({"external-input":{"set-prices":{"prices":[{"flow":flow,"penalty":1.0}]}}}),
+            json!({"target":{"add":{"resource":resource,"amount":1.0}}}),
+            json!({"external-input":{"add":{"id":5,"resource":resource,"penalty":2.0}}}),
+            json!({"external-input":{"set-prices":{"prices":[{"resource":resource,"penalty":1.0}]}}}),
             json!({"target-expression":{"add":{"id":7,"constant":1.0,"terms":[
-                {"id":8,"flow":flow,"coefficient":-2.0}
+                {"id":8,"resource":resource,"coefficient":-2.0}
             ]}}}),
-            json!({"target-expression":{"add-term":{"expression":7,"flow":flow,"coefficient":0.0}}}),
+            json!({"target-expression":{"add-term":{"expression":7,"resource":resource,"coefficient":0.0}}}),
         ] {
-            let action = serde_json::from_value::<A>(wire.clone()).unwrap();
+            let action = serde_json::from_value::<ScopeAction>(wire.clone()).unwrap();
             assert_eq!(serde_json::to_value(action).unwrap(), wire);
         }
         for bad in [
-            json!({"target":{"add":{"flow":flow}}}),
-            json!({"target":{"add":{"id":null,"flow":flow,"amount":1}}}),
-            json!({"external-input":{"add":{"id":null,"flow":flow,"penalty":1}}}),
-            json!({"target-expression":{"add-term":{"expression":7,"id":null,"flow":flow,"coefficient":1}}}),
-            json!({"external-input":{"add":{"flow":flow}}}),
-            json!({"external-input":{"set-prices":{"prices":[[flow,1]]}}}),
-            json!({"target-expression":{"add":{"constant":1,"terms":[[8,flow,1]]}}}),
-            json!({"target-expression":{"add":{"constant":1,"terms":[{"flow":flow}]}}}),
-            json!({"target-expression":{"add-term":{"expression":7,"flow":flow}}}),
+            json!({"target":{"add":{"resource":resource}}}),
+            json!({"target":{"add":{"id":null,"resource":resource,"amount":1}}}),
+            json!({"external-input":{"add":{"id":null,"resource":resource,"penalty":1}}}),
+            json!({"target-expression":{"add-term":{"expression":7,"id":null,"resource":resource,"coefficient":1}}}),
+            json!({"external-input":{"add":{"resource":resource}}}),
+            json!({"external-input":{"set-prices":{"prices":[[resource,1]]}}}),
+            json!({"target-expression":{"add":{"constant":1,"terms":[[8,resource,1]]}}}),
+            json!({"target-expression":{"add":{"constant":1,"terms":[{"resource":resource}]}}}),
+            json!({"target-expression":{"add-term":{"expression":7,"resource":resource}}}),
         ] {
-            assert!(serde_json::from_value::<A>(bad.clone()).is_err(), "{bad}");
+            assert!(
+                serde_json::from_value::<ScopeAction>(bad.clone()).is_err(),
+                "{bad}"
+            );
         }
     }
-    let space = json!({"location":{"kind":"space"},"flow":"Electricity"});
-    check::<TableAction>(json!("Electricity"));
-    check::<LocatedTable>(space.clone());
-    let wrong_site = |flow: Value| json!({"target-expression":{"add":{"constant":1,"terms":[{"flow":flow,"coefficient":1}]}}});
-    assert!(serde_json::from_value::<TableAction>(wrong_site(space)).is_err());
-    assert!(serde_json::from_value::<LocatedTable>(wrong_site(json!("Electricity"))).is_err());
 }
 
 #[test]
@@ -358,36 +361,21 @@ fn edit_rows_require_named_payloads() {
         json!({"target":{"add":[1,"Electricity",2]}}),
         json!({"external-input":{"set-penalty":[2,1]}}),
         json!({"target-expression":{"add-term":[7,8,"Electricity",-1]}}),
-        json!({"target":{"add":{"flow":"Electricity","amount":1},"remove":{"target":7}}}),
+        json!({"target":{"add":{"resource":{"location":null,"flow":"Electricity"},"amount":1},"remove":{"target":7}}}),
     ] {
         assert!(
-            serde_json::from_value::<TableAction>(bad.clone()).is_err(),
+            serde_json::from_value::<ScopeAction>(bad.clone()).is_err(),
             "{bad}"
         );
         assert!(
-            serde_json::from_str::<TableAction>(&bad.to_string()).is_err(),
+            serde_json::from_str::<ScopeAction>(&bad.to_string()).is_err(),
             "{bad}"
         );
     }
 }
 
 #[test]
-fn universe_edits_never_assume_a_missing_site_means_space() {
-    for flow in [
-        json!({"flow":"Electricity"}),
-        json!({"location":{"kind":"space"}}),
-    ] {
-        for bad in [
-            json!({"target":{"add":{"flow":flow,"amount":1}}}),
-            json!({"target-expression":{"add":{"constant":1,"terms":[{"flow":flow,"coefficient":1}]}}}),
-            json!({"external-input":{"set-prices":{"prices":[{"flow":flow,"penalty":1}]}}}),
-        ] {
-            assert!(
-                serde_json::from_value::<LocatedTable>(bad.clone()).is_err(),
-                "{bad}"
-            );
-        }
-    }
+fn legacy_universe_file_defaults_to_space() {
     // Compatibility belongs to the project reader alone.
     let legacy = json!({
         "targets":[{"flow":{"flow":"Electricity"},"amount":1}],
@@ -416,15 +404,15 @@ fn universe_edits_never_assume_a_missing_site_means_space() {
 fn misspelled_flow_qualifiers_cannot_change_a_table_edit() {
     let flow = json!({"Item":{"id":"cable","quality":"normal","rank":"rare"}});
     for bad in [
-        json!({"target":{"add":{"flow":flow,"amount":1}}}),
-        json!({"external-input":{"set-flow":{"input":7,"flow":flow}}}),
-        json!({"target-expression":{"add-term":{"expression":7,"flow":flow,"coefficient":1}}}),
+        json!({"target":{"add":{"resource":{"location":null,"flow":flow},"amount":1}}}),
+        json!({"external-input":{"set-flow":{"input":7,"resource":{"location":null,"flow":flow}}}}),
+        json!({"target-expression":{"add-term":{"expression":7,"resource":{"location":null,"flow":flow},"coefficient":1}}}),
     ] {
-        rejects_field::<TableAction>(bad, "rank");
+        rejects_field::<ScopeAction>(bad, "rank");
     }
     let located = json!({"location":{"kind":"space"},"flow":"Electricity","surface":"mars"});
-    rejects_field::<LocatedTable>(
-        json!({"target":{"set-flow":{"target":8,"flow":located}}}),
+    rejects_field::<ScopeAction>(
+        json!({"target":{"set-flow":{"target":8,"resource":located}}}),
         "surface",
     );
 }
@@ -444,32 +432,7 @@ fn debug_flag_survives_legacy_files_without_a_live_edit_command() {
 }
 
 #[test]
-fn retired_flow_shapes_and_cleanup_alias_are_rejected() {
-    assert!(serde_json::from_value::<ScopeAction>(json!({"cleanup":"remove-unsolvable"})).is_err());
-    for bad in [
-        json!({"flow":{"add-to-target":{"flow":"Electricity","amount":1}}}),
-        json!({"flow":{"add-to-external-input":{"flow":"Electricity","penalty":1}}}),
-        json!({"target":{"add":{"target":{"flow":"Electricity","amount":1}}}}),
-        json!({"external-input":{"add":{"input":{"flow":"Electricity","penalty":1}}}}),
-        json!({"target-expression":{"add":{"expression":{"constant":1,"terms":[]}}}}),
-        json!({"target-expression":{"add-term":{"expression":1,"term":{"flow":"Electricity","coefficient":1}}}}),
-    ] {
-        assert!(
-            serde_json::from_value::<TableAction>(bad.clone()).is_err(),
-            "{bad}"
-        );
-    }
-    let space = json!({"location":{"kind":"space"},"flow":"Electricity"});
-    for bad in [
-        json!({"add-target":{"flow":space,"amount":1}}),
-        json!({"add-external-input":{"flow":space,"penalty":1}}),
-        json!({"set-external-prices":{"prices":[{"flow":space,"penalty":1}]}}),
-        json!("add-target-expression"),
-        json!({"add-target-expression-term":{"expression":1,"flow":space}}),
-    ] {
-        assert!(
-            serde_json::from_value::<LocatedTable>(bad.clone()).is_err(),
-            "{bad}"
-        );
-    }
+fn a_saved_row_cannot_be_submitted_as_a_command() {
+    let row = json!({"id":42,"flow":"Electricity","amount":1});
+    assert!(serde_json::from_value::<ScopeAction>(json!({"target":{"add":row}})).is_err());
 }

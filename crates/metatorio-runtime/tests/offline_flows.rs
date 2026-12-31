@@ -15,19 +15,11 @@ fn document() -> serde_json::Value {
     }]})
 }
 
-fn factory(action: TableAction) -> AppMessage {
-    AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::Table(action),
-    }
+fn factory(action: ScopeAction) -> AppMessage {
+    AppMessage::edit(P, F, action)
 }
-fn universe(action: TableAction<LocatedDualVar>) -> AppMessage {
-    AppMessage::Universe {
-        project: P,
-        universe: U,
-        action: UniverseAction::Table(action),
-    }
+fn universe(action: ScopeAction) -> AppMessage {
+    AppMessage::edit(P, U, action)
 }
 fn space(flow: DualVar) -> LocatedDualVar {
     LocatedDualVar::new(Location::Space, flow)
@@ -42,12 +34,12 @@ fn game() -> PrototypeStore {
 
 #[test]
 fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
-    fn check<T: Clone + serde::Serialize>(
+    fn check<T: serde::Serialize + Into<analysis::Resource>>(
         scope: Scope,
         locate: impl Fn(DualVar) -> T,
-        edit: impl Fn(TableAction<T>) -> AppMessage,
     ) {
-        use TableAction::{ExternalInput, Target, TargetExpression};
+        use ScopeAction::{ExternalInput, Target, TargetExpression};
+        let edit = |action| AppMessage::edit(P, scope, action);
         let unknown = locate(DualVar::Unknown);
         let mut doc = document();
         let key = match scope {
@@ -60,29 +52,31 @@ fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
         owner["external_inputs"] = json!([{"id":7,"flow":unknown,"penalty":1}]);
         let mut state = RuntimeState::new(serde_json::from_value(doc).unwrap()).unwrap();
 
-        let target = |flow| {
+        let unknown: analysis::Resource = unknown.into();
+        let target = |resource| {
             Target(TargetAction::SetFlow {
                 target: TargetId(4),
-                flow,
+                resource,
             })
         };
         let expression = TargetExpressionId(5);
-        let term = |flow| {
+        let term = |resource| {
             TargetExpression(TargetExpressionAction::SetTermFlow {
                 expression,
                 term: TargetTermId(6),
-                flow,
+                resource,
             })
         };
-        let input = |flow| {
+        let input = |resource| {
             ExternalInput(ExternalInputAction::SetFlow {
                 input: ExternalInputId(7),
-                flow,
+                resource,
             })
         };
-        let valid = locate(DualVar::Custom {
+        let valid: analysis::Resource = locate(DualVar::Custom {
             name: "mod:uninstalled".into(),
-        });
+        })
+        .into();
         state.dispatch(edit(target(valid.clone()))).unwrap();
         state.undo().unwrap();
         let before = state.read_snapshot();
@@ -99,14 +93,14 @@ fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
                 constant: 1.,
                 terms: vec![ExpressionTerm {
                     id: None,
-                    flow: unknown.clone(),
+                    resource: unknown.clone(),
                     coefficient: 0.,
                 }],
             }),
             TargetExpression(TargetExpressionAction::AddTerm {
                 expression,
                 id: None,
-                flow: unknown.clone(),
+                resource: unknown.clone(),
                 coefficient: 0.,
             }),
             term(unknown.clone()),
@@ -115,11 +109,11 @@ fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
             ExternalInput(ExternalInputAction::SetPrices {
                 prices: vec![
                     ExternalPrice {
-                        flow: valid.clone(),
+                        resource: valid.clone(),
                         penalty: 2.,
                     },
                     ExternalPrice {
-                        flow: unknown,
+                        resource: unknown,
                         penalty: 3.,
                     },
                 ],
@@ -149,19 +143,19 @@ fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
             .unwrap();
         assert_eq!(receipt.created.targets, [TargetId(8)]);
     }
-    check(Scope::Factory(F), |flow| flow, factory);
-    check(Scope::Universe(U), space, universe);
+    check(Scope::Factory(F), |flow| flow);
+    check(Scope::Universe(U), space);
 }
 
-fn goals<T>(first: T, last: T) -> TableAction<T> {
-    TableAction::Target(TargetAction::AddMany {
+fn goals<T: Into<analysis::Resource>>(first: T, last: T) -> ScopeAction {
+    ScopeAction::Target(TargetAction::AddMany {
         targets: vec![
             NewTarget {
-                flow: first,
+                resource: first.into(),
                 amount: -1.,
             },
             NewTarget {
-                flow: last,
+                resource: last.into(),
                 amount: 3.,
             },
         ],
@@ -240,11 +234,11 @@ fn offline_repeated_signed_targets_solve_at_their_actual_grade_after_mount() {
     for message in [
         factory(goals(part.clone(), part.clone())),
         universe(goals(space(part.clone()), space(part.clone()))),
-        factory(TableAction::ExternalInput(ExternalInputAction::add(
+        factory(ScopeAction::ExternalInput(ExternalInputAction::add(
             part.clone(),
             4.,
         ))),
-        universe(TableAction::ExternalInput(ExternalInputAction::add(
+        universe(ScopeAction::ExternalInput(ExternalInputAction::add(
             space(part),
             4.,
         ))),

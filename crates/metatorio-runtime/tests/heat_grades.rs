@@ -377,18 +377,14 @@ fn a_measured_heat_inlet_is_a_load_option_not_a_source() {
 #[test]
 fn a_limited_warm_source_and_a_hot_source_can_split_the_same_exchanger_duty() {
     let mut rt = exchanger(5001.);
-    let message = |action| AppMessage::Factory {
-        project: P,
-        factory: F,
-        action,
-    };
-    rt.dispatch(message(FactoryAction::Table(TableAction::ExternalInput(
+    let message = |action| AppMessage::edit(P, F, action);
+    rt.dispatch(message(ScopeAction::ExternalInput(
         ExternalInputAction::Add {
             id: Some(ExternalInputId(42)),
-            flow: heat(10000.),
+            resource: heat(10000.).into(),
             penalty: 2. / MW,
         },
-    ))))
+    )))
     .unwrap();
     rt.dispatch(AppMessage::edit(
         P,

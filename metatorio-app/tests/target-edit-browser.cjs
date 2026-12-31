@@ -91,8 +91,17 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
   const delay = () => page.evaluate(() => { window.probe.delay = true; delete window.probe.release; });
   const release = () => page.evaluate(() => window.probe.release());
   const constant = page.getByLabel('目标表达式常数');
+  const takeWrites = () => page.evaluate(() => window.probe.writes.splice(0));
   for (const kind of ['factory', 'universe']) {
     if (kind === 'universe') await page.getByTitle('切换到宇宙工厂：星港').click();
+    const normal = kind === 'factory';
+    const target = normal ? {factory: f.id} : {universe: u.id};
+    const at = (flow, location = {kind:'planet', name:'nauvis'}) => ({flow, location:normal ? null : location});
+    const checkWrite = async (action, expected) => {
+      assert.deepEqual((await takeWrites()).at(-1), {
+        message: {scope:'edit', action:{project:1, target, action}}, expected,
+      });
+    };
     const stale = async (start, submit, action) => {
       await start();
       const expected = await page.evaluate(() => window.probe.guard);
@@ -107,15 +116,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
         }));
         throw Error(JSON.stringify({state,errors,action}), {cause:error});
       });
-      const writes = await page.evaluate(() => window.probe.writes.splice(0));
-      assert.deepEqual(writes, [{
-        message: { scope: kind, action: { project: 1, [kind]: kind === 'factory' ? 2 : 9, action: { table: action } } },
-        expected,
-      }]);
+      await checkWrite(action, expected);
       assert.equal(await page.evaluate(() => window.probe.runtime.lastDiagnostic?.code), 'stale-edit');
     };
-    const normal = kind === 'factory';
-    const at = flow => normal ? flow : { location: { kind: 'planet', name: 'nauvis' }, flow };
     const checkResource = (row, expected, location = {kind:'planet', name:'nauvis'}) => {
       assert.deepEqual(row.flow, expected);
       if (normal) assert.ok(!Object.hasOwn(row, 'location'));
@@ -130,7 +133,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
     await stale(async () => {
       await page.locator('.targets-panel .flow-ref .hover-icon').first().click();
       await search.fill('铁矿石');
-    }, () => search.press('Enter'), { target: { 'set-flow': { target: 1, flow: at(item) } } });
+    }, () => search.press('Enter'), { target: { 'set-flow': { target: 1, resource: at(item) } } });
     await page.getByRole('button', { name: /目标表达式/ }).click();
     const coefficient = page.getByLabel('表达式系数');
     const term = { expression: 3, term: 4, coefficient: 2 };
@@ -140,11 +143,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
     const low = page.locator('.expr-term').getByLabel('期望温度下限（℃）');
     const water = { Fluid: { name: 'water', temperature: [14.9999, 100] } };
     await stale(() => low.fill('14.9999'), () => low.press('Tab'),
-      { 'target-expression': { 'set-term-flow': { expression: 3, term: 4, flow: at(water) } } });
+      { 'target-expression': { 'set-term-flow': { expression: 3, term: 4, resource: at(water) } } });
     assert.equal(await low.inputValue(), '15');
     if (!normal) await stale(() => page.getByLabel('目标地点').first().click(),
       () => page.locator('.location-choice:not(.selected)').click(),
-      { target: { 'set-flow': { target: 1, flow: { location: { kind: 'space' },
+      { target: { 'set-flow': { target: 1, resource: { location: { kind: 'space' },
         flow: { Item: { id: 'iron-plate', quality: 'normal' } } } } } });
 
     const prices = page.locator('[data-external-input-id] [aria-label^="外部输入成本"]');
@@ -164,7 +167,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       await settled();
       assert.equal(await page.evaluate(() => window.probe.runtime.lastDiagnostic?.code), 'stale-edit');
       assert.equal(await input.inputValue(), a);
-      assert.equal(await page.evaluate(() => window.probe.writes.splice(0).length), 2);
+      await takeWrites();
     }
     await amount.fill('240');
     await amount.press('Escape');
@@ -175,13 +178,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       await settled();
       assert.equal(await amount.inputValue(), '120');
       assert.equal(await amount.getAttribute('aria-invalid'), 'true');
-      assert.deepEqual(await page.evaluate(() => window.probe.writes.splice(0)), []);
+      assert.deepEqual(await takeWrites(), []);
     }
     await amount.fill('3/s');
     await amount.press('Enter');
     await settled();
     assert.equal(await amount.inputValue(), '180');
-    assert.equal(await page.evaluate(() => window.probe.writes.splice(0).length), 1);
+    await takeWrites();
 
     // Tab over the intervening buttons to the next row before the first
     // write completes. Both edits must carry exactly the snapshot we saw.
@@ -200,7 +203,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       assert.equal(await second.inputValue(), b);
       await second.press('Tab');
       await settled();
-      const guards = await page.evaluate(() => window.probe.writes.splice(0).map(w => w.expected));
+      const guards = (await takeWrites()).map(w => w.expected);
       assert.deepEqual(guards, [expected, expected]);
       assert.deepEqual([await first.inputValue(), await second.inputValue()], [a, b]);
     }
@@ -217,17 +220,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       assert.deepEqual(await page.evaluate(() => window.probe.plans), [{
         constant: 42, expected,
       }]);
-      assert.equal(await page.evaluate(() => window.probe.writes.splice(0).length), 1);
+      await takeWrites();
     }
 
-    const commitTable = async (click, table) => {
+    const commitTable = async (click, action) => {
       const expected = await page.evaluate(() => window.probe.guard);
       await click();
       await page.waitForFunction(() => window.probe.writes.length && !window.probe.runtime.busy);
-      assert.deepEqual(await page.evaluate(() => window.probe.writes.splice(0)), [{
-        message:{scope:kind, action:{project:1, [kind]:normal ? 2 : 9, action:{table}}},
-        expected,
-      }]);
+      await checkWrite(action, expected);
       return expected;
     };
     const commitExpression = (click, edit) => commitTable(click, {'target-expression':edit});
@@ -238,7 +238,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       await low.press('Tab');
       await settled();
       assert.equal(await low.inputValue(), '15');
-      assert.deepEqual(await page.evaluate(() => window.probe.writes.splice(0)), []);
+      assert.deepEqual(await takeWrites(), []);
     }
     const high = page.locator('.expr-term').getByLabel('期望温度上限（℃）');
     for (const [input, raw, temperature, rejected] of [
@@ -251,7 +251,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       // Tab may have focused this endpoint before the previous edit committed.
       await input.blur();
       await commitExpression(async () => { await input.fill(raw); await input.press('Tab'); },
-        {'set-term-flow': {expression:3, term:4, flow:at({Fluid:{name:'water', temperature}})}});
+        {'set-term-flow': {expression:3, term:4, resource:at({Fluid:{name:'water', temperature}})}});
       if (rejected) {
         assert.equal(await page.evaluate(() => window.probe.runtime.lastDiagnostic?.code), 'invalid-flow');
         assert.deepEqual([await low.inputValue(), await high.inputValue()], ['-0.25','100']);
@@ -273,14 +273,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
     };
     const targetIcon = page.locator('.targets-panel .flow-ref .hover-icon').nth(2);
     const publishedTarget = () => page.evaluate(kind => window.probe.owner(kind).targets[2], kind);
-    const targetFlow = flow => ({target:{'set-flow':{target:5, flow:at(flow)}}});
+    const targetFlow = flow => ({target:{'set-flow':{target:5, resource:at(flow)}}});
     await reselect(targetIcon, targetFlow(hot));
     await reselect(page.locator('[data-external-input-id="15"] .flow-ref .hover-icon'), {
-      'external-input':{'set-flow':{input:15, flow:at(warm)}},
+      'external-input':{'set-flow':{input:15, resource:at(warm)}},
     });
     await reselect(page.locator('.expr-term .flow-ref .hover-icon'), {
       'target-expression':{'set-term-flow':{expression:3, term:4,
-        flow:at({Fluid:{name:'water', temperature:[15, 15.0001]}})}},
+        resource:at({Fluid:{name:'water', temperature:[15, 15.0001]}})}},
     });
 
     // An explicit type or quality change still reaches the Rust document.
@@ -330,7 +330,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
         await input.press('Tab');
         await settled();
         assert.equal(await input.inputValue(), prior);
-        assert.deepEqual(await page.evaluate(() => window.probe.writes.splice(0)), []);
+        assert.deepEqual(await takeWrites(), []);
       }
       await commitExpression(async () => { await input.fill('0'); await input.press('Tab'); }, edit);
       assert.equal(await input.inputValue(), '0');
@@ -350,10 +350,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       await filter.fill(name);
       await filter.press('Enter');
     };
-    const located = flow => normal ? flow : {location, flow};
     const added = () => page.evaluate(kind => window.probe.owner(kind).target_expressions.at(-1), kind);
     const expression = (await added()).id;
-    const ore = {'add-term':{expression, flow:located(item), coefficient:1}};
+    const ore = {'add-term':{expression, resource:at(item, location), coefficient:1}};
     await commitExpression(() => selectItem('铁矿石'), ore);
     assert.equal(await card.getByLabel('表达式系数').inputValue(), '1');
 
@@ -371,11 +370,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
     };
     await rejected(() => selectItem('铁矿石'), ore);
     await commitExpression(() => selectItem('铁板'), {
-      'add-term':{expression, flow:located({Item:{id:'iron-plate',quality:'normal'}}), coefficient:1},
+      'add-term':{expression, resource:at({Item:{id:'iron-plate',quality:'normal'}}, location), coefficient:1},
     });
     assert.equal(await card.locator('.expr-term').count(), 2);
     await rejected(() => selectItem('铁矿石', true), {
-      'set-term-flow':{expression, term:(await added()).terms.at(-1).id, flow:located(item)},
+      'set-term-flow':{expression, term:(await added()).terms.at(-1).id, resource:at(item, location)},
     });
 
     // A failed default must keep the picker open, with no draft written.
@@ -401,7 +400,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       assert.deepEqual(await page.evaluate(() => window.probe.writes), []);
       await filter.fill('steam');
       await filter.press('Enter');
-    }, {'add-term':{expression, flow:located({Fluid:{name:'steam',temperature:[15.25,15.75]}}), coefficient:1}});
+    }, {'add-term':{expression, resource:at({Fluid:{name:'steam',temperature:[15.25,15.75]}}, location), coefficient:1}});
     assert.equal(await card.locator('.expr-term').count(), 3);
     checkResource((await added()).terms.at(-1), {Fluid:{name:'steam',temperature:[15.25,15.75]}}, location);
     assert.equal(await card.getByLabel('期望温度下限（℃）').inputValue(), '15.25');

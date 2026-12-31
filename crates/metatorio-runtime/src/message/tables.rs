@@ -1,7 +1,7 @@
 //! Editing must not inherit the defaults of an old project file. New row
 //! IDs are optional reservations. All production values are explicit.
-//! F is DualVar for an ordinary factory and LocatedDualVar for a universe.
-use super::{DualVar, ExternalInputId, ExternalPrice, TargetExpressionId, TargetId, TargetTermId};
+//! Each resource carries its own site, independent of which command edits it.
+use super::{ExternalInputId, ExternalPrice, Resource, TargetExpressionId, TargetId, TargetTermId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -80,20 +80,22 @@ fn records<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub struct NewTarget<F = DualVar> {
-    pub flow: F,
+pub struct NewTarget {
+    #[serde(deserialize_with = "super::named_input")]
+    #[cfg_attr(feature="specta",specta(type = Resource))]
+    pub resource: Resource,
     pub amount: f64,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum TargetAction<F = DualVar> {
+pub enum TargetAction {
     /// 按输入顺序追加。相同资源仍各占一行，整批只记一次历史。
     AddMany {
         #[serde(deserialize_with = "records")]
-        #[cfg_attr(feature = "specta", specta(type = Vec<NewTarget<F>>))]
-        targets: Vec<NewTarget<F>>,
+        #[cfg_attr(feature = "specta", specta(type = Vec<NewTarget>))]
+        targets: Vec<NewTarget>,
     },
     Add {
         #[serde(
@@ -104,7 +106,9 @@ pub enum TargetAction<F = DualVar> {
         #[cfg_attr(feature = "specta", specta(type = TargetId))]
         #[schemars(with = "TargetId")]
         id: Option<TargetId>,
-        flow: F,
+        #[serde(deserialize_with = "super::named_input")]
+        #[cfg_attr(feature="specta",specta(type = Resource))]
+        resource: Resource,
         amount: f64,
     },
     Remove {
@@ -112,7 +116,9 @@ pub enum TargetAction<F = DualVar> {
     },
     SetFlow {
         target: TargetId,
-        flow: F,
+        #[serde(deserialize_with = "super::named_input")]
+        #[cfg_attr(feature="specta",specta(type = Resource))]
+        resource: Resource,
     },
     SetAmount {
         target: TargetId,
@@ -124,11 +130,11 @@ pub enum TargetAction<F = DualVar> {
     },
 }
 
-impl<F> TargetAction<F> {
-    pub fn add(flow: F, amount: f64) -> Self {
+impl TargetAction {
+    pub fn add(resource: impl Into<Resource>, amount: f64) -> Self {
         Self::Add {
             id: None,
-            flow,
+            resource: resource.into(),
             amount,
         }
     }
@@ -146,7 +152,7 @@ impl<F> TargetAction<F> {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub struct ExpressionTerm<F = DualVar> {
+pub struct ExpressionTerm {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -155,14 +161,16 @@ pub struct ExpressionTerm<F = DualVar> {
     #[cfg_attr(feature = "specta", specta(type = TargetTermId))]
     #[schemars(with = "TargetTermId")]
     pub id: Option<TargetTermId>,
-    pub flow: F,
+    #[serde(deserialize_with = "super::named_input")]
+    #[cfg_attr(feature="specta",specta(type = Resource))]
+    pub resource: Resource,
     pub coefficient: f64,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum TargetExpressionAction<F = DualVar> {
+pub enum TargetExpressionAction {
     Add {
         #[serde(
             default,
@@ -174,8 +182,8 @@ pub enum TargetExpressionAction<F = DualVar> {
         id: Option<TargetExpressionId>,
         constant: f64,
         #[serde(deserialize_with = "records")]
-        #[cfg_attr(feature = "specta", specta(type = Vec<ExpressionTerm<F>>))]
-        terms: Vec<ExpressionTerm<F>>,
+        #[cfg_attr(feature = "specta", specta(type = Vec<ExpressionTerm>))]
+        terms: Vec<ExpressionTerm>,
     },
     Remove {
         expression: TargetExpressionId,
@@ -194,7 +202,9 @@ pub enum TargetExpressionAction<F = DualVar> {
         #[cfg_attr(feature = "specta", specta(type = TargetTermId))]
         #[schemars(with = "TargetTermId")]
         id: Option<TargetTermId>,
-        flow: F,
+        #[serde(deserialize_with = "super::named_input")]
+        #[cfg_attr(feature="specta",specta(type = Resource))]
+        resource: Resource,
         coefficient: f64,
     },
     RemoveTerm {
@@ -204,7 +214,9 @@ pub enum TargetExpressionAction<F = DualVar> {
     SetTermFlow {
         expression: TargetExpressionId,
         term: TargetTermId,
-        flow: F,
+        #[serde(deserialize_with = "super::named_input")]
+        #[cfg_attr(feature="specta",specta(type = Resource))]
+        resource: Resource,
     },
     SetTermCoefficient {
         expression: TargetExpressionId,
@@ -222,7 +234,7 @@ pub enum TargetExpressionAction<F = DualVar> {
     },
 }
 
-impl<F> TargetExpressionAction<F> {
+impl TargetExpressionAction {
     pub(crate) fn row(&self) -> Option<(TargetExpressionId, Option<TargetTermId>)> {
         match self {
             Self::SetConstant { expression, .. } => Some((*expression, None)),
@@ -245,12 +257,12 @@ impl<F> TargetExpressionAction<F> {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum ExternalInputAction<F = DualVar> {
+pub enum ExternalInputAction {
     /// 显式设价。更新已有行或新增，整组只写一次历史。
     SetPrices {
         #[serde(deserialize_with = "records")]
-        #[cfg_attr(feature = "specta", specta(type = Vec<ExternalPrice<F>>))]
-        prices: Vec<ExternalPrice<F>>,
+        #[cfg_attr(feature = "specta", specta(type = Vec<ExternalPrice>))]
+        prices: Vec<ExternalPrice>,
     },
     /// 已有相同资源时保留原价格并返回 existing_external_input。
     Add {
@@ -262,7 +274,9 @@ pub enum ExternalInputAction<F = DualVar> {
         #[cfg_attr(feature = "specta", specta(type = ExternalInputId))]
         #[schemars(with = "ExternalInputId")]
         id: Option<ExternalInputId>,
-        flow: F,
+        #[serde(deserialize_with = "super::named_input")]
+        #[cfg_attr(feature="specta",specta(type = Resource))]
+        resource: Resource,
         penalty: f64,
     },
     Remove {
@@ -270,7 +284,9 @@ pub enum ExternalInputAction<F = DualVar> {
     },
     SetFlow {
         input: ExternalInputId,
-        flow: F,
+        #[serde(deserialize_with = "super::named_input")]
+        #[cfg_attr(feature="specta",specta(type = Resource))]
+        resource: Resource,
     },
     SetPenalty {
         input: ExternalInputId,
@@ -286,11 +302,11 @@ pub enum ExternalInputAction<F = DualVar> {
     },
 }
 
-impl<F> ExternalInputAction<F> {
-    pub fn add(flow: F, penalty: f64) -> Self {
+impl ExternalInputAction {
+    pub fn add(resource: impl Into<Resource>, penalty: f64) -> Self {
         Self::Add {
             id: None,
-            flow,
+            resource: resource.into(),
             penalty,
         }
     }

@@ -4,7 +4,7 @@
   import { beginEdit, editGuard, sameEdit } from './edit-guard';
   import { publishedValue, underflowed } from './input';
   let {flow, project, onChange}: {
-    flow: DualVar; project?: number; onChange: (flow: DualVar, expected?: EditGuard) => void | Promise<unknown>
+    flow: DualVar; project: number; onChange: (flow: DualVar, expected: EditGuard) => void | Promise<unknown>
   } = $props();
   const fluid = $derived(typeof flow === 'string' ? undefined : flow.Fluid);
   async function change(input: HTMLInputElement, side: number) {
@@ -17,7 +17,7 @@
       input.setCustomValidity('');
       return;
     }
-    const expected = project == null ? undefined : editGuard(input, project);
+    const expected = editGuard(input, project);
     const range: [number, number] = [...fluid.temperature];
     range[side] = value;
     range.sort((a,b) => a-b);
@@ -26,7 +26,7 @@
     } catch {
       // Runtime displays the conflict. Never leave a rejected range in the form.
     }
-    if (fluid && expected && sameEdit(input, expected, raw)) input.value = String(fluid.temperature[side]);
+    if (fluid && sameEdit(input, expected, raw)) input.value = String(fluid.temperature[side]);
   }
 </script>
 {#if fluid}<span class="temp-range">
@@ -34,7 +34,7 @@
     {#if side}<span>~</span>{/if}
     <input aria-label={label} title="{label} {fluid.temperature[side]}" use:publishedValue={fluid.temperature[side]}
       inputmode="decimal"
-      onfocus={e => { if (project != null) beginEdit(e.currentTarget, project); }}
+      onfocus={e => beginEdit(e.currentTarget, project)}
       onchange={e => void change(e.currentTarget, side)} />
   {/each}
   <span>℃</span>

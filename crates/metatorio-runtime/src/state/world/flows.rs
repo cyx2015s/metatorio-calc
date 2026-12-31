@@ -2,105 +2,88 @@
 //! changes on insert/delete/move. In particular a term is neither its parent
 //! expression nor a reason to invalidate a pending edit of the constant.
 use super::*;
-use crate::{ExternalPrice, flow::FlowKey, supply};
-use rows::Constant;
+use crate::{ExpressionTerm, ExternalPrice, NewTarget, flow::Resource, supply};
+use metatorio_core::DualVar;
+use rows::{Amount, Coefficient, Constant, Penalty};
 use std::collections::HashSet;
 
 type Applied = Result<Outcome, RuntimeError>;
 
-struct Tables<'a, 'tx, S> {
+pub(in crate::state) struct Tables<'a, 'tx> {
     edit: &'a mut Edit<'tx>,
     project: ProjectId,
-    scope: S,
+    scope: AnalysisScope,
     owner: Entity,
 }
 
-impl Edit<'_> {
-    pub(in crate::state) fn edit_table<S: TableId>(
+impl<'tx> Edit<'tx> {
+    pub(in crate::state) fn table(
         &mut self,
         project: ProjectId,
-        scope: S,
-        action: TableAction<S::Flow>,
-    ) -> Applied {
-        let owner = self.world.owner(project, Some(scope.into()))?;
-        Tables {
+        scope: AnalysisScope,
+        section: row::Table,
+    ) -> Result<Tables<'_, 'tx>, RuntimeError> {
+        let owner = self.world.owner(project, Some(scope))?;
+        // Scalar writes refine this to one cell. Derived invalidations may
+        // require a full publication instead.
+        self.row = Some((project, scope, row::Row::Table(section)));
+        Ok(Tables {
             edit: self,
             project,
             scope,
             owner,
-        }
-        .apply(action)
+        })
     }
 }
 
-fn leaves<T: rows::Leaf>(w: &World, parent: Entity) -> impl Iterator<Item = &T> {
-    let read = w.reader::<T>();
-    nodes::<T::Key>(w, parent).map(move |e| read(e).expect("missing flow row"))
-}
-
-pub(super) fn balance_keys<F: FlowKey>(w: &World, scope: Entity) -> impl Iterator<Item = &F> {
-    let term = w.reader::<TargetTerm<F>>();
+/// Zero orders still require a balance. Only zero expression terms are
+/// dormant. Their authored resources stay in the World for later edits.
+pub(super) fn balance_keys(w: &World, scope: Entity) -> impl Iterator<Item = &Resource> {
+    let resource = w.reader::<Resource>();
+    let coefficient = w.reader::<Coefficient>();
     let terms = nodes::<TargetExpressionId>(w, scope)
         .flat_map(move |e| nodes::<TargetTermId>(w, e))
-        .map(move |id| term(id).expect("committed term"));
-    crate::solve::inputs::balance_keys(leaves(w, scope), leaves(w, scope), terms)
+        .filter(move |&e| coefficient(e).expect("term coefficient").0 != 0.);
+    nodes::<ExternalInputId>(w, scope)
+        .chain(nodes::<TargetId>(w, scope))
+        .chain(terms)
+        .map(move |e| resource(e).expect("committed resource"))
 }
 
-impl<S: TableId<Flow = F>, F: FlowKey> Tables<'_, '_, S> {
-    fn apply(mut self, action: TableAction<F>) -> Applied {
-        let (table, outcome) = match action {
-            TableAction::Target(edit) => (row::Table::Targets, self.edit_target(edit)),
-            TableAction::TargetExpression(edit) => {
-                (row::Table::TargetExpressions, self.edit_expression(edit))
-            }
-            TableAction::ExternalInput(edit) => (row::Table::ExternalInputs, self.edit_input(edit)),
-        };
-        // Prefer an exact scalar address when the edit supplied one.
-        self.edit
-            .row
-            .get_or_insert((self.project, self.scope.into(), row::Row::Table(table)));
-        outcome
+fn active(w: &World, id: Entity) -> Option<&DualVar> {
+    if w.get::<Coefficient>(id).is_some_and(|v| v.0 == 0.) {
+        return None;
     }
+    w.get::<Resource>(id).map(|r| &r.flow)
+}
 
-    fn edit_target(&mut self, action: TargetAction<F>) -> Applied {
+impl Tables<'_, '_> {
+    pub(in crate::state) fn edit_target(mut self, action: TargetAction) -> Applied {
         use TargetAction::*;
         match action {
-            Add { id, flow, amount } => self.add_targets(once(FlowTarget {
-                id: id.unwrap_or_default(),
-                flow,
+            Add {
+                id,
+                resource,
                 amount,
-            })),
-            AddMany { targets } => self.add_targets(targets.into_iter().map(|target| FlowTarget {
-                id: TargetId::default(),
-                flow: target.flow,
-                amount: target.amount,
-            })),
-            Remove { target } => self.remove_target(target),
-            SetFlow { target, flow } => self.set_flow(target, flow),
+            } => self.add_targets(once(NewTarget { resource, amount }), id),
+            AddMany { targets } => self.add_targets(targets.into_iter(), None),
+            Remove { target } => self.remove::<TargetId>(self.owner, self.target(target)?),
+            SetFlow { target, resource } => self.change(self.target(target)?.1, resource),
             SetAmount { target, amount } => self.set_amount(target, amount),
-            Reorder { target, position } => self.reorder_target(target, position),
+            Reorder { target, position } => {
+                self.reorder::<TargetId>(self.owner, self.target(target)?.0, position)
+            }
         }
     }
 
-    fn edit_expression(&mut self, action: TargetExpressionAction<F>) -> Applied {
+    pub(in crate::state) fn edit_expression(mut self, action: TargetExpressionAction) -> Applied {
         use TargetExpressionAction::*;
         match action {
             Add {
                 id,
                 constant,
                 terms,
-            } => self.add_expression(TargetExpression {
-                id: id.unwrap_or_default(),
-                constant,
-                terms: terms
-                    .into_iter()
-                    .map(|term| TargetTerm {
-                        id: term.id.unwrap_or_default(),
-                        flow: term.flow,
-                        coefficient: term.coefficient,
-                    })
-                    .collect(),
-            }),
+            } => self.add_expression(id.unwrap_or_default(), constant, terms),
             Remove { expression } => self.remove_expression(expression),
             SetConstant {
                 expression,
@@ -109,26 +92,38 @@ impl<S: TableId<Flow = F>, F: FlowKey> Tables<'_, '_, S> {
             Reorder {
                 expression,
                 position,
-            } => self.reorder_expression(expression, position),
+            } => self.reorder::<TargetExpressionId>(
+                self.owner,
+                self.expression(expression)?.0,
+                position,
+            ),
             AddTerm {
                 expression,
                 id,
-                flow,
+                resource,
                 coefficient,
             } => self.add_term(
                 expression,
-                TargetTerm {
-                    id: id.unwrap_or_default(),
-                    flow,
+                ExpressionTerm {
+                    id,
+                    resource,
                     coefficient,
                 },
             ),
-            RemoveTerm { expression, term } => self.remove_term(expression, term),
+            RemoveTerm { expression, term } => {
+                let parent = self.expression(expression)?.1;
+                self.remove::<TargetTermId>(parent, self.term(parent, term)?)
+            }
             SetTermFlow {
                 expression,
                 term,
-                flow,
-            } => self.set_term_flow(expression, term, flow),
+                resource,
+            } => {
+                let parent = self.expression(expression)?.1;
+                let e = self.term(parent, term)?.1;
+                self.check_term_flow(parent, Some(e), &resource)?;
+                self.change(e, resource)
+            }
             SetTermCoefficient {
                 expression,
                 term,
@@ -138,23 +133,37 @@ impl<S: TableId<Flow = F>, F: FlowKey> Tables<'_, '_, S> {
                 expression,
                 term,
                 position,
-            } => self.reorder_term(expression, term, position),
+            } => {
+                let parent = self.expression(expression)?.1;
+                self.reorder::<TargetTermId>(parent, self.term(parent, term)?.0, position)
+            }
         }
     }
 
-    fn edit_input(&mut self, action: ExternalInputAction<F>) -> Applied {
+    pub(in crate::state) fn edit_input(mut self, action: ExternalInputAction) -> Applied {
         use ExternalInputAction::*;
         match action {
             SetPrices { prices } => self.set_prices(prices),
-            Add { id, flow, penalty } => self.add_input(ExternalInput {
-                id: id.unwrap_or_default(),
-                flow,
+            Add {
+                id,
+                resource,
                 penalty,
-            }),
-            Remove { input } => self.remove_input(input),
-            SetFlow { input, flow } => self.set_input_flow(input, flow),
+            } => self.add_input(id.unwrap_or_default(), resource, penalty),
+            Remove { input } => self.remove::<ExternalInputId>(self.owner, self.input(input)?),
+            SetFlow { input, resource } => {
+                let e = self.input(input)?.1;
+                if let Some((other, price)) = self.existing_price(&resource, Some(e)) {
+                    return Err(supply::duplicate_price(format!(
+                        "该资源已有外供 #{}，价格为 {}。请编辑已有价格或先删除重复行。",
+                        other.0, price
+                    )));
+                }
+                self.change(e, resource)
+            }
             SetPenalty { input, penalty } => self.set_penalty(input, penalty),
-            Reorder { input, position } => self.reorder_input(input, position),
+            Reorder { input, position } => {
+                self.reorder::<ExternalInputId>(self.owner, self.input(input)?.0, position)
+            }
             SetOrder { inputs } => {
                 // A bijection of uniquely addressed inputs changes no prices or row bindings.
                 let changed = reorder_all(
@@ -168,7 +177,7 @@ impl<S: TableId<Flow = F>, F: FlowKey> Tables<'_, '_, S> {
                     return Ok(Outcome::none());
                 }
                 self.edit.touch(self.owner);
-                Ok(Outcome::reorder_if(true, self.project, self.scope.into()))
+                Ok(Outcome::reorder_if(true, self.project, self.scope))
             }
         }
     }
@@ -176,51 +185,44 @@ impl<S: TableId<Flow = F>, F: FlowKey> Tables<'_, '_, S> {
     fn solve(&mut self) -> Outcome {
         invalidation(&mut self.edit.world.w, self.owner).solve = self.edit.rev;
         self.edit.touch(self.owner);
-        Outcome::solve(self.project, self.scope.into())
+        Outcome::solve(self.project, self.scope)
     }
 
     // Changes to effective quality clear both scalar and table hints.
     fn scalar(&mut self, cell: DocumentCell) {
-        self.edit.row = Some((self.project, self.scope.into(), row::Row::Scalar(cell)));
+        self.edit.row = Some((self.project, self.scope, row::Row::Scalar(cell)));
     }
 
-    fn change<T: Clone + Send + Sync + 'static>(
+    fn change<T: PartialEq + Clone + Send + Sync + 'static>(
         &mut self,
         id: Entity,
-        update: impl FnOnce(&mut T) -> bool,
-        flow: fn(&T) -> Option<&F>,
+        value: T,
     ) -> Applied {
-        let old = part::<T>(self.edit.state.world(), id);
-        let mut next = old.clone();
-        if !update(&mut next) {
+        let previous = self.edit.state.world();
+        if part::<T>(previous, id) == &value {
             return Ok(Outcome::none());
         }
         let w = &mut self.edit.world.w;
-        quality::change_flow(
-            w,
-            self.owner,
-            flow(old).map(F::flow),
-            flow(&next).map(F::flow),
-        );
-        w.insert(id, next);
+        w.insert(id, value);
         w.insert(id, Changed(self.edit.rev));
+        let before = active(previous, id);
+        let after = active(w, id);
+        if before.and_then(consistency::flow_quality) != after.and_then(consistency::flow_quality) {
+            // Split the immutable borrow from the mutation of the refcount column.
+            let next = after.cloned();
+            quality::change_flow(w, self.owner, before, next.as_ref());
+        }
         Ok(self.solve())
     }
 
-    fn remove<T: rows::Leaf>(
-        &mut self,
-        parent: Entity,
-        (index, id): (usize, Entity),
-        flow: fn(&T) -> Option<&F>,
-    ) -> Applied {
-        let row = part::<T>(self.edit.state.world(), id);
+    fn remove<K: Key>(&mut self, parent: Entity, (index, id): (usize, Entity)) -> Applied {
         quality::change_flow(
             &mut self.edit.world.w,
             self.owner,
-            flow(row).map(F::flow),
+            active(self.edit.state.world(), id),
             None,
         );
-        self.erase::<T::Key>(parent, index)
+        self.erase::<K>(parent, index)
     }
 
     fn erase<T: Key>(&mut self, parent: Entity, index: usize) -> Applied {
@@ -237,61 +239,58 @@ impl<S: TableId<Flow = F>, F: FlowKey> Tables<'_, '_, S> {
         // Sibling addresses are unique. A move changes neither the row's
         // lifetime nor its value or the sum of a group of direct orders.
         self.edit.touch(self.owner);
-        Ok(Outcome::reorder_if(true, self.project, self.scope.into()))
+        Ok(Outcome::reorder_if(true, self.project, self.scope))
     }
 
     fn target(&self, id: TargetId) -> Result<(usize, Entity), RuntimeError> {
         lookup(self.edit.ecs(), self.owner, id).ok_or(RuntimeError::TargetNotFound(id))
     }
 
-    fn add_targets(&mut self, targets: impl ExactSizeIterator<Item = FlowTarget<F>>) -> Applied {
+    fn add_targets(
+        &mut self,
+        targets: impl ExactSizeIterator<Item = NewTarget>,
+        requested: Option<TargetId>,
+    ) -> Applied {
         if targets.len() == 0 {
             return Ok(Outcome::none());
+        }
+        if let Some(id) = requested
+            && id.0 != 0
+            && lookup(self.edit.ecs(), self.owner, id).is_some()
+        {
+            return Err(RuntimeError::DuplicateId("目标"));
         }
         let old = order::<TargetId>(self.edit.ecs(), self.owner);
         let mut next = Vec::with_capacity(old.len() + targets.len());
         next.extend_from_slice(old);
         let mut outcome = self.solve();
         outcome.created.targets.reserve(targets.len());
-        for mut target in targets {
-            if target.id.0 != 0 && lookup(self.edit.ecs(), self.owner, target.id).is_some() {
-                return Err(RuntimeError::DuplicateId("目标"));
-            }
+        for target in targets {
             validate_finite("目标速率", target.amount)?;
-            if target.id.0 == 0 {
-                target.id = self.edit.allocate_id();
-            } else {
-                // Only the single-row command can request an ID.
-                self.edit.assign_edit_ids(once(&mut target.id.0));
-            }
+            let id = match requested {
+                Some(mut id) if id.0 != 0 => {
+                    self.edit.assign_edit_ids(once(&mut id.0));
+                    id
+                }
+                _ => self.edit.allocate_id(),
+            };
             let w = &mut self.edit.world.w;
-            quality::change_flow(w, self.owner, None, Some(F::flow(&target.flow)));
-            next.push(tree::spawn(w, self.owner, &target, self.edit.rev));
-            outcome.created.target(target.id);
+            quality::change_flow(w, self.owner, None, Some(&target.resource.flow));
+            let row = tree::spawn_key(w, self.owner, id, self.edit.rev);
+            w.insert(row, target.resource);
+            w.insert(row, Amount(target.amount));
+            next.push(row);
+            outcome.created.target(id);
         }
         set_order::<TargetId>(&mut self.edit.world.w, self.owner, next);
         Ok(outcome)
-    }
-
-    fn remove_target(&mut self, target: TargetId) -> Applied {
-        self.remove::<FlowTarget<F>>(self.owner, self.target(target)?, |r| Some(&r.flow))
-    }
-
-    fn set_flow(&mut self, target: TargetId, flow: F) -> Applied {
-        let (_, id) = self.target(target)?;
-        self.change::<FlowTarget<F>>(id, |r| replace(&mut r.flow, flow), |r| Some(&r.flow))
     }
 
     fn set_amount(&mut self, target: TargetId, amount: f64) -> Applied {
         validate_finite("目标速率", amount)?;
         let (index, id) = self.target(target)?;
         self.scalar(DocumentCell::Amount { index, id: target });
-        self.change::<FlowTarget<F>>(id, |r| replace(&mut r.amount, amount), |_| None)
-    }
-
-    fn reorder_target(&mut self, target: TargetId, position: usize) -> Applied {
-        let (index, _) = self.target(target)?;
-        self.reorder::<TargetId>(self.owner, index, position)
+        self.change(id, Amount(amount))
     }
 
     fn expression(&self, id: TargetExpressionId) -> Result<(usize, Entity), RuntimeError> {
@@ -302,47 +301,61 @@ impl<S: TableId<Flow = F>, F: FlowKey> Tables<'_, '_, S> {
         lookup(self.edit.ecs(), parent, id).ok_or(RuntimeError::TargetTermNotFound(id))
     }
 
-    fn add_expression(&mut self, mut expression: TargetExpression<F>) -> Applied {
-        if expression.id.0 != 0 && lookup(self.edit.ecs(), self.owner, expression.id).is_some() {
+    fn add_expression(
+        &mut self,
+        mut id: TargetExpressionId,
+        constant: f64,
+        terms: Vec<ExpressionTerm>,
+    ) -> Applied {
+        if id.0 != 0 && lookup(self.edit.ecs(), self.owner, id).is_some() {
             return Err(RuntimeError::DuplicateId("目标表达式"));
         }
-        validate_finite("目标表达式常数", expression.constant)?;
-        // The LP has a single coefficient per exact flow, including its
-        // location. Do not use the alias rules specific to external prices.
-        let mut flows = HashSet::with_capacity(expression.terms.len());
-        for term in &expression.terms {
+        validate_finite("目标表达式常数", constant)?;
+        let mut resources = HashSet::with_capacity(terms.len());
+        let mut keys = Vec::with_capacity(terms.len());
+        for term in &terms {
             validate_finite("目标项系数", term.coefficient)?;
-            if !flows.insert(&term.flow) {
+            if !resources.insert(&term.resource) {
                 return Err(RuntimeError::DuplicateExpressionFlow);
             }
+            keys.push(term.id.unwrap_or_default());
         }
-        self.edit.assign_edit_ids(
-            once(&mut expression.id.0)
-                .chain(expression.terms.iter_mut().map(|term| &mut term.id.0)),
-        );
+        self.edit
+            .assign_edit_ids(once(&mut id.0).chain(keys.iter_mut().map(|key| &mut key.0)));
         let w = &mut self.edit.world.w;
-        append(w, self.owner, &expression, self.edit.rev, None);
+        let parent = tree::spawn_key(w, self.owner, id, self.edit.rev);
+        w.insert(parent, Constant(constant));
+        link::<TargetExpressionId>(w, self.owner, parent, None);
         let mut outcome = self.solve();
-        outcome.created.expression(expression.id);
-        for term in &expression.terms {
-            quality::change_flow(
-                &mut self.edit.world.w,
-                self.owner,
-                None,
-                term.active_flow().map(F::flow),
-            );
-            outcome.created.term(term.id);
+        outcome.created.expression(id);
+        let mut rows = Vec::with_capacity(terms.len());
+        for (term, key) in terms.into_iter().zip(keys) {
+            rows.push(self.spawn_term(parent, key, term));
+            outcome.created.term(key);
         }
+        set_order::<TargetTermId>(&mut self.edit.world.w, parent, rows);
         Ok(outcome)
+    }
+
+    fn spawn_term(&mut self, parent: Entity, key: TargetTermId, term: ExpressionTerm) -> Entity {
+        let w = &mut self.edit.world.w;
+        if term.coefficient != 0. {
+            quality::change_flow(w, self.owner, None, Some(&term.resource.flow));
+        }
+        let row = tree::spawn_key(w, parent, key, self.edit.rev);
+        w.insert(row, term.resource);
+        w.insert(row, Coefficient(term.coefficient));
+        row
     }
 
     fn remove_expression(&mut self, expression: TargetExpressionId) -> Applied {
         let (index, id) = self.expression(expression)?;
-        for term in leaves::<TargetTerm<F>>(self.edit.state.world(), id) {
+        let before = self.edit.state.world();
+        for term in nodes::<TargetTermId>(before, id) {
             quality::change_flow(
                 &mut self.edit.world.w,
                 self.owner,
-                term.active_flow().map(F::flow),
+                active(before, term),
                 None,
             );
         }
@@ -356,61 +369,39 @@ impl<S: TableId<Flow = F>, F: FlowKey> Tables<'_, '_, S> {
             index,
             id: expression,
         });
-        self.change::<Constant>(id, |r| replace(&mut r.0, constant), |_| None)
-    }
-
-    fn reorder_expression(&mut self, expression: TargetExpressionId, position: usize) -> Applied {
-        let (index, _) = self.expression(expression)?;
-        self.reorder::<TargetExpressionId>(self.owner, index, position)
+        self.change(id, Constant(constant))
     }
 
     fn check_term_flow(
         &self,
         parent: Entity,
         current: Option<Entity>,
-        flow: &F,
+        flow: &Resource,
     ) -> Result<(), RuntimeError> {
         let w = self.edit.ecs();
-        let read = w.reader::<TargetTerm<F>>();
+        let read = w.reader::<Resource>();
         if nodes::<TargetTermId>(w, parent)
-            .any(|id| Some(id) != current && &read(id).expect("missing term").flow == flow)
+            .any(|id| Some(id) != current && read(id).expect("missing term") == flow)
         {
             return Err(RuntimeError::DuplicateExpressionFlow);
         }
         Ok(())
     }
 
-    fn add_term(&mut self, expression: TargetExpressionId, mut term: TargetTerm<F>) -> Applied {
+    fn add_term(&mut self, expression: TargetExpressionId, term: ExpressionTerm) -> Applied {
         let parent = self.expression(expression)?.1;
-        if term.id.0 != 0 && lookup(self.edit.ecs(), parent, term.id).is_some() {
+        let mut id = term.id.unwrap_or_default();
+        if id.0 != 0 && lookup(self.edit.ecs(), parent, id).is_some() {
             return Err(RuntimeError::DuplicateId("目标项"));
         }
         validate_finite("目标项系数", term.coefficient)?;
-        self.check_term_flow(parent, None, &term.flow)?;
-        self.edit.assign_edit_ids(once(&mut term.id.0));
-        let w = &mut self.edit.world.w;
-        quality::change_flow(w, self.owner, None, term.active_flow().map(F::flow));
-        append(w, parent, &term, self.edit.rev, None);
+        self.check_term_flow(parent, None, &term.resource)?;
+        self.edit.assign_edit_ids(once(&mut id.0));
+        let row = self.spawn_term(parent, id, term);
+        link::<TargetTermId>(&mut self.edit.world.w, parent, row, None);
         let mut outcome = self.solve();
-        outcome.created.term(term.id);
+        outcome.created.term(id);
         Ok(outcome)
-    }
-
-    fn remove_term(&mut self, expression: TargetExpressionId, term: TargetTermId) -> Applied {
-        let parent = self.expression(expression)?.1;
-        self.remove::<TargetTerm<F>>(parent, self.term(parent, term)?, TargetTerm::active_flow)
-    }
-
-    fn set_term_flow(
-        &mut self,
-        expression: TargetExpressionId,
-        term: TargetTermId,
-        flow: F,
-    ) -> Applied {
-        let parent = self.expression(expression)?.1;
-        let (_, id) = self.term(parent, term)?;
-        self.check_term_flow(parent, Some(id), &flow)?;
-        self.change::<TargetTerm<F>>(id, |r| replace(&mut r.flow, flow), TargetTerm::active_flow)
     }
 
     fn set_coefficient(
@@ -428,32 +419,39 @@ impl<S: TableId<Flow = F>, F: FlowKey> Tables<'_, '_, S> {
             term_index,
             term,
         });
-        self.change::<TargetTerm<F>>(
-            id,
-            |r| replace(&mut r.coefficient, coefficient),
-            TargetTerm::active_flow,
-        )
+        self.change(id, Coefficient(coefficient))
     }
 
-    fn reorder_term(
-        &mut self,
-        expression: TargetExpressionId,
-        term: TargetTermId,
-        position: usize,
-    ) -> Applied {
-        let parent = self.expression(expression)?.1;
-        let (index, _) = self.term(parent, term)?;
-        self.reorder::<TargetTermId>(parent, index, position)
-    }
-
-    fn inputs(&self) -> impl Iterator<Item = (Entity, &ExternalInput<F>)> {
+    fn inputs(&self) -> impl Iterator<Item = (Entity, &Resource)> {
         let w = self.edit.ecs();
-        let read = w.reader::<ExternalInput<F>>();
+        let resource = w.reader::<Resource>();
         nodes::<ExternalInputId>(w, self.owner)
-            .map(move |id| (id, read(id).expect("missing input")))
+            .map(move |e| (e, resource(e).expect("external resource")))
     }
 
-    fn set_prices(&mut self, prices: Vec<ExternalPrice<F>>) -> Applied {
+    fn existing_price(
+        &self,
+        resource: &Resource,
+        skip: Option<Entity>,
+    ) -> Option<(ExternalInputId, f64)> {
+        let key = resource.supply_key();
+        let (e, _) = self
+            .inputs()
+            .find(|(e, r)| Some(*e) != skip && r.supply_key() == key)?;
+        let w = self.edit.ecs();
+        Some((*part(w, e), part::<Penalty>(w, e).0))
+    }
+
+    fn spawn_input(&mut self, id: ExternalInputId, resource: Resource, penalty: f64) -> Entity {
+        let w = &mut self.edit.world.w;
+        quality::change_flow(w, self.owner, None, Some(&resource.flow));
+        let row = tree::spawn_key(w, self.owner, id, self.edit.rev);
+        w.insert(row, resource);
+        w.insert(row, Penalty(penalty));
+        row
+    }
+
+    fn set_prices(&mut self, prices: Vec<ExternalPrice>) -> Applied {
         if prices.is_empty() {
             return Ok(Outcome::none());
         }
@@ -465,22 +463,17 @@ impl<S: TableId<Flow = F>, F: FlowKey> Tables<'_, '_, S> {
             let price = &prices[index];
             if let Some(id) = entity {
                 let w = &mut self.edit.world.w;
-                if part::<ExternalInput<F>>(w, id).penalty != price.penalty {
-                    w.get_mut::<ExternalInput<F>>(id).unwrap().penalty = price.penalty;
+                if part::<Penalty>(w, id).0 != price.penalty {
+                    w.insert(id, Penalty(price.penalty));
                     w.insert(id, Changed(self.edit.rev));
                     changed = true;
                 }
             } else {
                 let id = self.edit.allocate_id();
-                let row = ExternalInput {
-                    id,
-                    flow: price.flow.clone(),
-                    penalty: price.penalty,
-                };
-                let w = &mut self.edit.world.w;
-                quality::change_flow(w, self.owner, None, Some(F::flow(&row.flow)));
-                next.get_or_insert_with(|| order::<ExternalInputId>(w, self.owner).to_vec())
-                    .push(tree::spawn(w, self.owner, &row, self.edit.rev));
+                next.get_or_insert_with(|| {
+                    order::<ExternalInputId>(self.edit.ecs(), self.owner).to_vec()
+                })
+                .push(self.spawn_input(id, price.resource.clone(), price.penalty));
                 added.push(id);
             }
         }
@@ -494,23 +487,19 @@ impl<S: TableId<Flow = F>, F: FlowKey> Tables<'_, '_, S> {
         Ok(outcome)
     }
 
-    fn add_input(&mut self, mut input: ExternalInput<F>) -> Applied {
-        validate_non_negative("外供单价", input.penalty)?;
-        if let Some(row) = supply::find(
-            leaves::<ExternalInput<F>>(self.edit.ecs(), self.owner),
-            &input.flow,
-        ) {
-            return Ok(Outcome::existing_input(row.id, row.penalty));
+    fn add_input(&mut self, mut id: ExternalInputId, resource: Resource, penalty: f64) -> Applied {
+        validate_non_negative("外供单价", penalty)?;
+        if let Some((key, old)) = self.existing_price(&resource, None) {
+            return Ok(Outcome::existing_input(key, old));
         }
-        if input.id.0 != 0 && lookup(self.edit.ecs(), self.owner, input.id).is_some() {
+        if id.0 != 0 && lookup(self.edit.ecs(), self.owner, id).is_some() {
             return Err(RuntimeError::DuplicateId("外部输入"));
         }
-        self.edit.assign_edit_ids(once(&mut input.id.0));
-        let w = &mut self.edit.world.w;
-        quality::change_flow(w, self.owner, None, Some(F::flow(&input.flow)));
-        append(w, self.owner, &input, self.edit.rev, None);
+        self.edit.assign_edit_ids(once(&mut id.0));
+        let row = self.spawn_input(id, resource, penalty);
+        link::<ExternalInputId>(&mut self.edit.world.w, self.owner, row, None);
         let mut outcome = self.solve();
-        outcome.created.external_input(input.id);
+        outcome.created.external_input(id);
         Ok(outcome)
     }
 
@@ -518,28 +507,10 @@ impl<S: TableId<Flow = F>, F: FlowKey> Tables<'_, '_, S> {
         lookup(self.edit.ecs(), self.owner, input).ok_or(RuntimeError::ExternalInputNotFound(input))
     }
 
-    fn remove_input(&mut self, input: ExternalInputId) -> Applied {
-        self.remove::<ExternalInput<F>>(self.owner, self.input(input)?, |r| Some(&r.flow))
-    }
-
-    fn set_input_flow(&mut self, input: ExternalInputId, flow: F) -> Applied {
-        let (_, id) = self.input(input)?;
-        let others = self
-            .inputs()
-            .filter_map(|(e, row)| (e != id).then_some(row));
-        supply::check_move(others, &flow)?;
-        self.change::<ExternalInput<F>>(id, |r| replace(&mut r.flow, flow), |r| Some(&r.flow))
-    }
-
     fn set_penalty(&mut self, input: ExternalInputId, penalty: f64) -> Applied {
         validate_non_negative("外供单价", penalty)?;
         let (index, id) = self.input(input)?;
         self.scalar(DocumentCell::Penalty { index, id: input });
-        self.change::<ExternalInput<F>>(id, |r| replace(&mut r.penalty, penalty), |_| None)
-    }
-
-    fn reorder_input(&mut self, input: ExternalInputId, position: usize) -> Applied {
-        let (index, _) = self.input(input)?;
-        self.reorder::<ExternalInputId>(self.owner, index, position)
+        self.change(id, Penalty(penalty))
     }
 }

@@ -20,7 +20,7 @@
   import SecondaryMenu from "$lib/ui/SecondaryMenu.svelte";
   import { isUnexplainedInfeasibility } from "$lib/diagnostic";
   import { createPlanningInputs } from "$lib/planning-inputs.svelte";
-  import type { ScopeAddress } from "$lib/runtime/scope";
+  import { scopeMessage, type ScopeAddress } from "$lib/runtime/scope";
   import PlanningStart from "$lib/ui/PlanningStart.svelte";
   import MechanicWorkspace from "$lib/ui/MechanicWorkspace.svelte";
   import FactorySidebar from "$lib/ui/FactorySidebar.svelte";
@@ -202,13 +202,12 @@
   };
 
   function editEnvironment(kind: "planet" | "surface", clear = false) {
-    const { project, selection } = runtime.settingsOwner;
-    const factory = selection?.factory;
-    if (project == null || factory == null) return;
+    const { project, selection: target } = runtime.settingsOwner;
+    if (project == null || target?.factory == null) return;
     const expected = runtime.captureEdit(project);
-    const apply = (name: string | null) => runtime.setFactoryContext(factory, kind === "planet"
-      ? { "set-planet": { planet: name } }
-      : { "set-surface": { surface: name } }, expected).catch(() => {});
+    const apply = (name: string | null) => runtime.send(scopeMessage({ project, target }, {
+      context: kind === "planet" ? { "set-planet": { planet: name } } : { "set-surface": { surface: name } },
+    }), expected).catch(() => {});
     if (clear) return apply(null);
     openSettingsSelector({
       kind, title: kind === "planet" ? "选择星球" : "选择地表",

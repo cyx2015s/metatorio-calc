@@ -1,5 +1,5 @@
-import type { AppMessage_Deserialize } from "./bindings";
-import type { AppMessage, ScopeAction } from "./types";
+import type { AppMessage_Deserialize, Resource_Serialize } from "./bindings";
+import type { AppMessage, DualVar, Location, ScopeAction } from "./types";
 import type { runtime } from "./store.svelte";
 
 // Use the actual edit destination for navigation, asynchronous lookups
@@ -20,4 +20,11 @@ export function isSelectedScope({project, target}: ScopeAddress,
 
 export function scopeMessage({project, target}: ScopeAddress, action: ScopeAction): AppMessage {
   return { scope: "edit", action: { project, target, action } };
+}
+
+/** A missing or extra site cannot be repaired by consulting the currently selected tab. */
+export function scopeResource({target}: ScopeAddress, flow: DualVar, location?: Location): Resource_Serialize {
+  if (target.universe != null && !location) throw Error("宇宙工厂的流需要指定地点");
+  if (target.factory != null && location) throw Error("普通工厂的流不能指定地点");
+  return { flow, location: location ?? null };
 }

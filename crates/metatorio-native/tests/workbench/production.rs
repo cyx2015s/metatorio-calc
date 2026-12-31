@@ -646,14 +646,14 @@ fn orbital_cargo_edits_the_planet_endpoint_and_the_graded_item_without_a_local_t
         apply(
             &mut f,
             &mut rt,
-            AppMessage::Universe {
-                project: P,
-                universe: UniverseId(2),
-                action: UniverseAction::SetMechanicLocation {
+            AppMessage::edit(
+                P,
+                UniverseId(2),
+                metatorio_runtime::ScopeAction::SetMechanicLocation {
                     mechanic: M,
                     location: Location::Planet("vulcanus".into()),
                 },
-            },
+            ),
         );
         let mut f = Frame::new(&rt);
         f.click(select);

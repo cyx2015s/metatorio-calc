@@ -80,14 +80,16 @@ impl<'a> ReadScope<'a> {
     /// establish locations, as for a full solve. Keep budget-only sites
     /// separate until the worker has computed this scope's reachability.
     pub fn universe_sites(self) -> Option<crate::universe::SourceSites> {
-        use metatorio_core::LocatedDualVar;
         self.w.get::<UniverseId>(self.id)?;
         let place = self.w.reader::<Location>();
         let locations = self
             .rows
             .iter()
             .map(|&e| place(e).expect("committed location"))
-            .chain(flows::balance_keys::<LocatedDualVar>(self.w, self.id).map(|f| &f.location));
+            .chain(
+                flows::balance_keys(self.w, self.id)
+                    .map(|r| r.location.as_ref().expect("located resource")),
+            );
         Some(crate::universe::SourceSites::collect(
             locations,
             self.budgets().iter().map(|b| &b.metric),

@@ -342,8 +342,7 @@ mod shifts {
     use super::*;
     use metatorio_games::{Capability, Editable, Editor, Service};
     use metatorio_runtime::{
-        AppMessage, FactoryAction, ProjectId, RuntimeError, ScopeAction, TableAction, TargetAction,
-        UniverseAction, analysis::AnalysisScope,
+        AppMessage, ProjectId, RuntimeError, ScopeAction, TargetAction, analysis::AnalysisScope,
     };
 
     struct Shift;
@@ -385,23 +384,18 @@ mod shifts {
             }
             let target = draft.read().target_id(0).ok_or("no order")?;
             let amount = (rate.provider)(change.batches);
-            let action =
-                match scope {
-                    AnalysisScope::Factory(factory) => AppMessage::Factory {
-                        project,
-                        factory,
-                        action: FactoryAction::Table(TableAction::Target(
-                            TargetAction::SetAmount { target, amount },
-                        )),
-                    },
-                    AnalysisScope::Universe(universe) => AppMessage::Universe {
-                        project,
-                        universe,
-                        action: UniverseAction::Table(TableAction::Target(
-                            TargetAction::SetAmount { target, amount },
-                        )),
-                    },
-                };
+            let action = match scope {
+                AnalysisScope::Factory(factory) => AppMessage::edit(
+                    project,
+                    factory,
+                    ScopeAction::Target(TargetAction::SetAmount { target, amount }),
+                ),
+                AnalysisScope::Universe(universe) => AppMessage::edit(
+                    project,
+                    universe,
+                    ScopeAction::Target(TargetAction::SetAmount { target, amount }),
+                ),
+            };
             draft.dispatch(action).map_err(|e| e.to_string())?;
             Ok(())
         }
@@ -478,13 +472,13 @@ mod shifts {
         let AnalysisScope::Factory(factory) = scope else {
             panic!()
         };
-        let missing = AppMessage::Factory {
+        let missing = AppMessage::edit(
             project,
             factory,
-            action: FactoryAction::Table(TableAction::Target(TargetAction::Remove {
+            ScopeAction::Target(TargetAction::Remove {
                 target: TargetId(404),
-            })),
-        };
+            }),
+        );
         let setting = |target| AppMessage::Settings {
             project,
             target,

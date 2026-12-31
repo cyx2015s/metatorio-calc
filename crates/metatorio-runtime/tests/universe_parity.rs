@@ -1,4 +1,5 @@
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::ScopeAction;
 #[cfg(feature = "highs")]
 use metatorio_runtime::{SettingAction, settings::fields};
 use metatorio_runtime::{
@@ -215,15 +216,27 @@ fn invalid_location_parity() {
         json!({"id":2}),
         json!({"id":3,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":local()}}]}),
     );
-    let a=r.dispatch(serde_json::from_value::<AppMessage>(json!({"scope":"factory","action":{"project":1,"factory":2,"action":{"context":{"set-planet":{"planet":"not-a-planet"}}}}})).unwrap());
-    let b=r.dispatch(serde_json::from_value::<AppMessage>(json!({"scope":"universe","action":{"project":1,"universe":3,"action":{"set-mechanic-location":{"mechanic":20,"location":{"kind":"planet","name":"not-a-planet"}}}}})).unwrap());
-    println!(
-        "VALIDATION ordinary_rejected={} universe_accepted={}",
-        a.is_err(),
-        b.is_ok()
+    use metatorio_runtime::{FactoryContextAction, MechanicId};
+    let project = ProjectId(1);
+    let bad_planet = "not-a-planet";
+    let a = AppMessage::edit(
+        project,
+        FactoryId(2),
+        ScopeAction::Context(FactoryContextAction::SetPlanet {
+            planet: Some(bad_planet.into()),
+        }),
     );
-    assert!(a.is_err());
-    assert!(b.is_err());
+    let b = AppMessage::edit(
+        project,
+        UniverseId(3),
+        ScopeAction::SetMechanicLocation {
+            mechanic: MechanicId(20),
+            location: metatorio_core::Location::planet(bad_planet),
+        },
+    );
+    for message in [a, b] {
+        assert!(r.dispatch(message).is_err());
+    }
 }
 
 #[cfg(feature = "highs")]
@@ -242,11 +255,9 @@ fn rare_transfer_candidate_parity() {
     r.dispatch(AppMessage::edit(
         ProjectId(1),
         UniverseId(3),
-        metatorio_runtime::ScopeAction::MechanicList(
-            metatorio_runtime::MechanicListAction::Remove {
-                mechanic: metatorio_runtime::MechanicId(20),
-            },
-        ),
+        ScopeAction::MechanicList(metatorio_runtime::MechanicListAction::Remove {
+            mechanic: metatorio_runtime::MechanicId(20),
+        }),
     ))
     .unwrap();
     let after = r.auto_plan_universe(ProjectId(1), UniverseId(3));

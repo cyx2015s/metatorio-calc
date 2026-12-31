@@ -89,80 +89,61 @@ fn runtime(case: Case) -> Runtime {
 fn edits(case: Case) -> [AppMessage; 2] {
     let (a, b) = match case {
         Case::TermOrder => (
-            FactoryAction::Table(TableAction::TargetExpression(
-                TargetExpressionAction::ReorderTerm {
-                    expression: TargetExpressionId(5),
-                    term: TargetTermId(7),
-                    position: 0,
-                },
-            )),
-            UniverseAction::Table(TableAction::TargetExpression(
-                TargetExpressionAction::ReorderTerm {
-                    expression: TargetExpressionId(15),
-                    term: TargetTermId(17),
-                    position: 0,
-                },
-            )),
+            ScopeAction::TargetExpression(TargetExpressionAction::ReorderTerm {
+                expression: TargetExpressionId(5),
+                term: TargetTermId(7),
+                position: 0,
+            }),
+            ScopeAction::TargetExpression(TargetExpressionAction::ReorderTerm {
+                expression: TargetExpressionId(15),
+                term: TargetTermId(17),
+                position: 0,
+            }),
         ),
         Case::Coefficient => (
-            FactoryAction::Table(TableAction::TargetExpression(
-                TargetExpressionAction::SetTermCoefficient {
-                    expression: TargetExpressionId(5),
-                    term: TargetTermId(6),
-                    coefficient: 1.,
-                },
-            )),
-            UniverseAction::Table(TableAction::TargetExpression(
-                TargetExpressionAction::SetTermCoefficient {
-                    expression: TargetExpressionId(15),
-                    term: TargetTermId(16),
-                    coefficient: 1.,
-                },
-            )),
+            ScopeAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
+                expression: TargetExpressionId(5),
+                term: TargetTermId(6),
+                coefficient: 1.,
+            }),
+            ScopeAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
+                expression: TargetExpressionId(15),
+                term: TargetTermId(16),
+                coefficient: 1.,
+            }),
         ),
         Case::Amount => (
-            FactoryAction::Table(TableAction::Target(TargetAction::SetAmount {
+            ScopeAction::Target(TargetAction::SetAmount {
                 target: TargetId(7),
                 amount: 4.,
-            })),
-            UniverseAction::Table(TableAction::Target(TargetAction::SetAmount {
+            }),
+            ScopeAction::Target(TargetAction::SetAmount {
                 target: TargetId(17),
                 amount: 4.,
-            })),
+            }),
         ),
         Case::Sum(_) | Case::Tiny => (
-            FactoryAction::Table(TableAction::Target(TargetAction::Reorder {
+            ScopeAction::Target(TargetAction::Reorder {
                 target: TargetId(6),
                 position: 3,
-            })),
-            UniverseAction::Table(TableAction::Target(TargetAction::Reorder {
+            }),
+            ScopeAction::Target(TargetAction::Reorder {
                 target: TargetId(16),
                 position: 3,
-            })),
+            }),
         ),
         Case::Prices => (
-            FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::Reorder {
+            ScopeAction::ExternalInput(ExternalInputAction::Reorder {
                 input: ExternalInputId(5),
                 position: 0,
-            })),
-            UniverseAction::Table(TableAction::ExternalInput(ExternalInputAction::Reorder {
+            }),
+            ScopeAction::ExternalInput(ExternalInputAction::Reorder {
                 input: ExternalInputId(15),
                 position: 0,
-            })),
+            }),
         ),
     };
-    [
-        AppMessage::Factory {
-            project: P,
-            factory: F,
-            action: a,
-        },
-        AppMessage::Universe {
-            project: P,
-            universe: U,
-            action: b,
-        },
-    ]
+    [AppMessage::edit(P, F, a), AppMessage::edit(P, U, b)]
 }
 
 fn generations(r: &Runtime) -> [u64; 2] {
@@ -335,21 +316,21 @@ fn actual_replays_see_the_new_equation_or_demand() {
 fn moving_a_cancellation_cannot_make_an_unsupplied_flow_feasible() {
     use metatorio_runtime::solve::FailureReason;
     let mut r = runtime(Case::Tiny);
-    r.dispatch(AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::Remove {
+    r.dispatch(AppMessage::edit(
+        P,
+        F,
+        ScopeAction::ExternalInput(ExternalInputAction::Remove {
             input: ExternalInputId(4),
-        })),
-    })
+        }),
+    ))
     .unwrap();
-    r.dispatch(AppMessage::Universe {
-        project: P,
-        universe: U,
-        action: UniverseAction::Table(TableAction::ExternalInput(ExternalInputAction::Remove {
+    r.dispatch(AppMessage::edit(
+        P,
+        U,
+        ScopeAction::ExternalInput(ExternalInputAction::Remove {
             input: ExternalInputId(14),
-        })),
-    })
+        }),
+    ))
     .unwrap();
 
     let check = |r: &mut Runtime| {

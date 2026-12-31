@@ -3,6 +3,7 @@
 //! Factorio item, and only the contract, not the device revisions, is shared.
 use super::*;
 use metatorio_factorio_output::SolvedActivity;
+use metatorio_runtime::ScopeAction;
 use metatorio_runtime::analysis::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
 use metatorio_runtime::flow::FlowKey;
 use processes::{Declaration, ResourceId};
@@ -58,22 +59,20 @@ fn equipment() -> (Games, Value) {
 
 fn quote(flow: DualVar, site: Option<Location>, penalty: f64) -> AppMessage {
     if let Some(location) = site {
-        AppMessage::Universe {
-            project: P,
-            universe: U,
-            action: UniverseAction::Table(TableAction::ExternalInput(ExternalInputAction::add(
+        AppMessage::edit(
+            P,
+            U,
+            ScopeAction::ExternalInput(ExternalInputAction::add(
                 LocatedDualVar::new(location, flow),
                 penalty,
-            ))),
-        }
+            )),
+        )
     } else {
-        AppMessage::Factory {
-            project: P,
-            factory: F,
-            action: FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::add(
-                flow, penalty,
-            ))),
-        }
+        AppMessage::edit(
+            P,
+            F,
+            ScopeAction::ExternalInput(ExternalInputAction::add(flow, penalty)),
+        )
     }
 }
 

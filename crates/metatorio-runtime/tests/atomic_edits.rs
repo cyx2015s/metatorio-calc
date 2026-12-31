@@ -228,16 +228,16 @@ fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
     let mut r = runtime();
     let before = r.state().read_snapshot();
     let price = ExternalPrice {
-        flow: DualVar::Item(IdWithQuality::new("gear", "rare")),
+        resource: DualVar::Item(IdWithQuality::new("gear", "rare")).into(),
         penalty: 5.0,
     };
-    let msg = AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::SetPrices {
+    let msg = AppMessage::edit(
+        P,
+        F,
+        ScopeAction::ExternalInput(ExternalInputAction::SetPrices {
             prices: vec![price.clone()],
-        })),
-    };
+        }),
+    );
     let result = r.dispatch(msg).unwrap();
     assert_eq!(result.revision, 1);
     let published = r.state().read_snapshot();
@@ -248,7 +248,7 @@ fn a_supply_edit_that_raises_quality_publishes_both_changes_at_once() {
     );
     assert_eq!(
         factory.external_input(0),
-        (None, &price.flow, price.penalty)
+        (None, &price.resource.flow, price.penalty)
     );
     assert_eq!(
         published

@@ -77,26 +77,25 @@ function installLayoutEdits(host = globalThis) {
     if (list.reorder) return move(rows, list.reorder.mechanic, list.reorder.position);
     if (list['set-order']) return reorder(rows, list['set-order'].mechanics);
   }
-  function editTable(owner, table, created, universe) {
+  function editTable(owner, action, created, universe) {
     const rows = owner.external_inputs;
-    const input = table['external-input'];
-    const target = table.target;
-    // Universe commands carry a located flow. The editor publishes both
-    // fields on the row so changing the site alone is a real edit too.
-    function setFlow(row, value) {
-      if (!universe) return set(row, 'flow', value);
-      if (!value.location || value.flow == null) throw Error('Expected a located flow');
-      const moved = set(row, 'location', value.location);
-      return set(row, 'flow', value.flow) || moved;
+    const input = action['external-input'];
+    const target = action.target;
+    // Writes always pass a resource. Published rows have separate fields
+    // and omit the location entirely for a local factory.
+    function setFlow(row, {flow, location}) {
+      if (flow == null || (universe ? !location : location !== null)) throw Error('Resource does not match its scope');
+      const moved = universe && set(row, 'location', location);
+      return set(row, 'flow', flow) || moved;
     }
-    function insert(key, entry) {
+    function insert(key, {resource, ...entry}) {
       const list = owner[key];
       const id = entry.id ?? Math.max(nextId, ...list.map(row => row.id + 1));
       if (list.some(row => row.id === id)) throw Error('Repeated layout id ' + id);
       nextId = Math.max(nextId, id + 1);
       (created[key] ??= []).push(id);
       const row = {...entry, id};
-      setFlow(row, entry.flow);
+      setFlow(row, resource);
       list.push(row);
       return true;
     }
@@ -109,8 +108,8 @@ function installLayoutEdits(host = globalThis) {
       return set(find(owner.targets, id), 'amount', amount);
     }
     if (target?.['set-flow']) {
-      const {target:id, flow} = target['set-flow'];
-      return setFlow(find(owner.targets, id), flow);
+      const {target:id, resource} = target['set-flow'];
+      return setFlow(find(owner.targets, id), resource);
     }
     // Selector/layout probes need simple inserts. Price identity, conflicts,
     // batch operations and history are exercised by the Rust edit session.
@@ -120,8 +119,8 @@ function installLayoutEdits(host = globalThis) {
       return set(find(rows, id), 'penalty', penalty);
     }
     if (input?.['set-flow']) {
-      const {input:id, flow} = input['set-flow'];
-      return setFlow(find(rows, id), flow);
+      const {input:id, resource} = input['set-flow'];
+      return setFlow(find(rows, id), resource);
     }
     if (input?.remove) {
       rows.splice(rows.indexOf(find(rows, input.remove.input)), 1);
@@ -176,15 +175,13 @@ function installLayoutEdits(host = globalThis) {
         return publish(project, set(row, 'unlocked', unlock.unlocked), all);
       }
     }
-    if ((scope === 'factory' || scope === 'universe') && action.table) {
-      const owner = scope === 'factory' ? find(project.factories, address.factory)
-        : find(project.universes, address.universe);
-      const orderOnly = action.table.target?.reorder || action.table['external-input']?.reorder ||
-        action.table['external-input']?.['set-order'];
-      return publish(project, editTable(owner, action.table, created, scope === 'universe'), orderOnly ? [] : [owner]);
-    }
     if (scope === 'edit') {
       const owner = 'factory' in target ? find(project.factories, target.factory) : find(project.universes, target.universe);
+      const input = action['external-input'];
+      if (input || action.target) {
+        const orderOnly = action.target?.reorder || input?.reorder || input?.['set-order'];
+        return publish(project, editTable(owner, action, created, 'universe' in target), orderOnly ? [] : [owner]);
+      }
       if (action['set-name']) return publish(project, set(owner, 'name', action['set-name'].name));
       if (action['mechanic-list']) {
         const list = action['mechanic-list'];

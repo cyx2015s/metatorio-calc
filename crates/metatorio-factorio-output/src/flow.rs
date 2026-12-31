@@ -6,6 +6,7 @@ use std::borrow::Cow;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Resource {
     pub location: Option<Location>,
     pub flow: DualVar,

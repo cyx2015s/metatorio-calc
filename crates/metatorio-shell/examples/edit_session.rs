@@ -299,16 +299,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if !save
                     && !matches!(
                         message,
-                        AppMessage::Factory { .. }
-                            | AppMessage::Universe { .. }
-                            | AppMessage::Project {
-                                action: metatorio_runtime::ProjectAction::SetContext { .. },
-                                ..
-                            }
-                            | AppMessage::Settings { .. }
+                        AppMessage::Project {
+                            action: metatorio_runtime::ProjectAction::SetContext { .. },
+                            ..
+                        } | AppMessage::Settings { .. }
                             | AppMessage::DisableIncompatible { .. }
                             | AppMessage::Edit {
                                 action: ScopeAction::SetName { .. }
+                                    | ScopeAction::Context(_)
+                                    | ScopeAction::SetMechanicLocation { .. }
+                                    | ScopeAction::Target(_)
+                                    | ScopeAction::TargetExpression(_)
+                                    | ScopeAction::ExternalInput(_)
                                     | ScopeAction::LocalizeSettings { .. }
                                     | ScopeAction::InheritSettings { .. }
                                     | ScopeAction::AddMechanic { .. }

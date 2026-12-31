@@ -2,8 +2,8 @@
 //! owns the addresses, defaults, value checks and edits of those rows.
 use super::{Project, ScopePath, project::path_id};
 use crate::{
-    AppMessage, ExternalInputAction, ExternalInputId, FactoryAction, ScopeAction, TableAction,
-    TargetAction, TargetId, UniverseAction, analysis::AnalysisScope, state::read::ReadScope,
+    AppMessage, ExternalInputAction, ExternalInputId, ScopeAction, TargetAction, TargetId,
+    state::read::ReadScope,
 };
 use ecs_app::App;
 use metatorio_core::{DualVar, Location};
@@ -123,51 +123,24 @@ impl<'a> Parameter<'a> {
         }
     }
 
-    fn table<F>(self, value: f64) -> TableAction<F> {
-        match self {
-            Self::Target(target, ..) => TableAction::Target(TargetAction::SetAmount {
+    fn command(self, document: &Project, value: Value) -> Result<AppMessage, String> {
+        let number = || metatorio_json::parse_number(value.as_str().ok_or("需要数字字符串")?);
+        let strict = || value.as_bool().ok_or("需要布尔值");
+        let action = match self {
+            Self::Target(target, ..) => ScopeAction::Target(TargetAction::SetAmount {
                 target,
-                amount: value,
+                amount: number()?,
             }),
             Self::ExternalInput(input, ..) => {
-                TableAction::ExternalInput(ExternalInputAction::SetPenalty {
+                ScopeAction::ExternalInput(ExternalInputAction::SetPenalty {
                     input,
-                    penalty: value,
+                    penalty: number()?,
                 })
             }
-            _ => unreachable!("only numerical table fields"),
-        }
-    }
-
-    fn command(self, document: &Project, value: Value) -> Result<AppMessage, String> {
-        let project = document.id();
-        let scope = document.scope();
-        match self {
-            Self::StrictSource(_) | Self::StrictSink(_) => {
-                let strict = value.as_bool().ok_or("需要布尔值")?;
-                let action = if matches!(self, Self::StrictSource(_)) {
-                    ScopeAction::SetStrictSource { strict }
-                } else {
-                    ScopeAction::SetStrictSink { strict }
-                };
-                Ok(AppMessage::edit(project, scope, action))
-            }
-            Self::Target(..) | Self::ExternalInput(..) => {
-                let v = metatorio_json::parse_number(value.as_str().ok_or("需要数字字符串")?)?;
-                Ok(match scope {
-                    AnalysisScope::Factory(factory) => AppMessage::Factory {
-                        project,
-                        factory,
-                        action: FactoryAction::Table(self.table(v)),
-                    },
-                    AnalysisScope::Universe(universe) => AppMessage::Universe {
-                        project,
-                        universe,
-                        action: UniverseAction::Table(self.table(v)),
-                    },
-                })
-            }
-        }
+            Self::StrictSource(_) => ScopeAction::SetStrictSource { strict: strict()? },
+            Self::StrictSink(_) => ScopeAction::SetStrictSink { strict: strict()? },
+        };
+        Ok(AppMessage::edit(document.id(), document.scope(), action))
     }
 }
 

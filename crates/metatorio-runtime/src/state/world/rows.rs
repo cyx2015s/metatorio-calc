@@ -1,6 +1,7 @@
 //! The two kinds of factory share the same document operations. Native
 //! Factorio coefficients and candidate expansion stay in metatorio-core.
 use super::*;
+use crate::flow::{FlowKey, Resource};
 mod numerical;
 use crate::solve::{FactoryFrame, ProductionFrame, UniverseFrame};
 mod persisted;
@@ -79,44 +80,71 @@ impl Node for UniverseMechanicEntry {
     }
 }
 
-pub(in crate::state) trait Leaf:
-    Clone + PartialEq + Send + Sync + 'static
-{
-    type Key: Key;
-    fn key(&self) -> Self::Key;
+// The parent supplies the namespace. Every ID occurs only in its key
+// column. Editing a quantity never copies a resource or its strings.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Amount(pub(super) f64);
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Penalty(pub(super) f64);
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Coefficient(pub(super) f64);
+
+fn frozen_flow<F: FlowKey>(w: &World, id: Entity) -> F {
+    let r = part::<Resource>(w, id);
+    F::from_site(r.location.as_ref(), &r.flow).expect("validated resource coordinates")
 }
-impl<T: Leaf> Node for T {
-    type Id = T::Key;
+
+impl<F: FlowKey> Node for ExternalInput<F> {
+    type Id = ExternalInputId;
     fn key(&self) -> Self::Id {
-        Leaf::key(self)
+        self.id
     }
     fn put(&self, w: &mut World, id: Entity, _: Entity, _: u64) {
-        w.insert(id, self.clone());
+        w.insert(id, self.flow.resource());
+        w.insert(id, Penalty(self.penalty));
     }
     fn read(w: &World, id: Entity) -> Self {
-        part::<Self>(w, id).clone()
+        Self {
+            id: *part(w, id),
+            flow: frozen_flow(w, id),
+            penalty: part::<Penalty>(w, id).0,
+        }
     }
 }
-
-impl<F: Clone + PartialEq + Send + Sync + 'static> Leaf for ExternalInput<F> {
-    type Key = ExternalInputId;
-    fn key(&self) -> Self::Key {
+impl<F: FlowKey> Node for FlowTarget<F> {
+    type Id = TargetId;
+    fn key(&self) -> Self::Id {
         self.id
     }
-}
-impl<F: Clone + PartialEq + Send + Sync + 'static> Leaf for FlowTarget<F> {
-    type Key = TargetId;
-    fn key(&self) -> Self::Key {
-        self.id
+    fn put(&self, w: &mut World, id: Entity, _: Entity, _: u64) {
+        w.insert(id, self.flow.resource());
+        w.insert(id, Amount(self.amount));
+    }
+    fn read(w: &World, id: Entity) -> Self {
+        Self {
+            id: *part(w, id),
+            flow: frozen_flow(w, id),
+            amount: part::<Amount>(w, id).0,
+        }
     }
 }
-impl<F: Clone + PartialEq + Send + Sync + 'static> Leaf for TargetTerm<F> {
-    type Key = TargetTermId;
-    fn key(&self) -> Self::Key {
+impl<F: FlowKey> Node for TargetTerm<F> {
+    type Id = TargetTermId;
+    fn key(&self) -> Self::Id {
         self.id
     }
+    fn put(&self, w: &mut World, id: Entity, _: Entity, _: u64) {
+        w.insert(id, self.flow.resource());
+        w.insert(id, Coefficient(self.coefficient));
+    }
+    fn read(w: &World, id: Entity) -> Self {
+        Self {
+            id: *part(w, id),
+            flow: frozen_flow(w, id),
+            coefficient: part::<Coefficient>(w, id).0,
+        }
+    }
 }
-
 #[derive(Clone, PartialEq)]
 pub(super) struct Constant(pub(super) f64);
 
@@ -133,7 +161,7 @@ impl read::ReadScope<'_> {
     }
 }
 
-impl<F: Clone + PartialEq + Send + Sync + 'static> Node for TargetExpression<F> {
+impl<F: FlowKey> Node for TargetExpression<F> {
     type Id = TargetExpressionId;
     fn key(&self) -> Self::Id {
         self.id
@@ -266,11 +294,7 @@ struct Contents<'a, M, F> {
     targets: &'a [FlowTarget<F>],
     target_expressions: &'a [TargetExpression<F>],
 }
-impl<
-    M: Node<Id = MechanicId> + Clone + Send + Sync + 'static,
-    F: metatorio_solver::IndexKey + Send + Sync + 'static,
-> Contents<'_, M, F>
-{
+impl<M: Node<Id = MechanicId> + Clone + Send + Sync + 'static, F: FlowKey> Contents<'_, M, F> {
     fn install(&self, w: &mut World, id: Entity, parent: Entity, rev: u64) {
         w.insert(id, Title(self.name.to_owned()));
         w.insert(
@@ -293,18 +317,12 @@ impl<
 /// subtree. The World has already rebound all entity references and
 /// copied every extension column. Only file IDs and caches remain.
 fn rekey_scope<S: TableId>(w: &mut World, id: Entity, ids: &mut ids::IdSpace, rev: u64) {
-    rekey_table::<TargetId>(w, id, ids, rev, |w, e, key, _| {
-        w.get_mut::<FlowTarget<S::Flow>>(e).unwrap().id = key;
+    rekey_table::<TargetId>(w, id, ids, rev);
+    rekey_children::<TargetExpressionId>(w, id, ids, rev, |w, e, ids| {
+        rekey_table::<TargetTermId>(w, e, ids, rev);
     });
-    rekey_table::<TargetExpressionId>(w, id, ids, rev, |w, e, _, ids| {
-        rekey_table::<TargetTermId>(w, e, ids, rev, |w, t, key, _| {
-            w.get_mut::<TargetTerm<S::Flow>>(t).unwrap().id = key;
-        });
-    });
-    rekey_table::<ExternalInputId>(w, id, ids, rev, |w, e, key, _| {
-        w.get_mut::<ExternalInput<S::Flow>>(e).unwrap().id = key;
-    });
-    rekey_table::<MechanicId>(w, id, ids, rev, |_, _, _, _| {});
+    rekey_table::<ExternalInputId>(w, id, ids, rev);
+    rekey_table::<MechanicId>(w, id, ids, rev);
     w.insert(id, FrozenRows::<S::Entry>::default());
 }
 
@@ -313,14 +331,23 @@ fn rekey_table<K: Key + From<u64>>(
     parent: Entity,
     ids: &mut ids::IdSpace,
     rev: u64,
-    rewrite: impl Fn(&mut World, Entity, K, &mut ids::IdSpace),
+) {
+    rekey_children::<K>(w, parent, ids, rev, |_, _, _| {});
+}
+
+fn rekey_children<K: Key + From<u64>>(
+    w: &mut World,
+    parent: Entity,
+    ids: &mut ids::IdSpace,
+    rev: u64,
+    rewrite: impl Fn(&mut World, Entity, &mut ids::IdSpace),
 ) {
     let rows = order::<K>(w, parent).to_vec();
     for &id in &rows {
         let key: K = ids.allocate();
         w.insert(id, key);
         w.insert(id, Changed(rev));
-        rewrite(w, id, key, ids);
+        rewrite(w, id, ids);
     }
     set_order::<K>(w, parent, rows);
 }
@@ -360,9 +387,7 @@ impl Edit<'_> {
     }
 }
 
-impl<I, S, M: Send + Sync + 'static, F: metatorio_solver::IndexKey + Send + Sync + 'static>
-    ProductionFrame<I, S, M, F>
-{
+impl<I, S, M: Send + Sync + 'static, F: FlowKey> ProductionFrame<I, S, M, F> {
     fn matches(
         &self,
         live: read::ReadScope<'_>,
@@ -379,19 +404,17 @@ impl<I, S, M: Send + Sync + 'static, F: metatorio_solver::IndexKey + Send + Sync
         {
             return false;
         }
-        let target = w.reader::<FlowTarget<F>>();
-        let term = w.reader::<TargetTerm<F>>();
-        let targets = nodes::<TargetId>(w, id).map(|e| target(e).expect("committed target"));
-        targets.eq(&self.targets)
-            && nodes::<TargetExpressionId>(w, id)
-                .zip(&self.target_expressions)
-                .all(|(e, expr)| {
-                    *part::<TargetExpressionId>(w, e) == expr.id
-                        && part::<Constant>(w, e).0 == expr.constant
-                        && nodes::<TargetTermId>(w, e)
-                            .map(|t| term(t).expect("committed term"))
-                            .eq(&expr.terms)
-                })
+        nodes::<TargetId>(w, id).zip(&self.targets).all(|(e, t)| {
+            *part::<TargetId>(w, e) == t.id
+                && part::<Amount>(w, e).0 == t.amount
+                && matches_resource(w, e, &t.flow)
+        }) && nodes::<TargetExpressionId>(w, id)
+            .zip(&self.target_expressions)
+            .all(|(e, expr)| {
+                *part::<TargetExpressionId>(w, e) == expr.id
+                    && part::<Constant>(w, e).0 == expr.constant
+                    && same_terms(w, e, &expr.terms)
+            })
             && self.same_prices(live)
             && (part::<FrozenRows<M>>(w, id).shares(&self.mechanics)
                 || self
@@ -401,23 +424,44 @@ impl<I, S, M: Send + Sync + 'static, F: metatorio_solver::IndexKey + Send + Sync
                     .all(|(m, row)| same_row(m, row)))
     }
 
+    // A cached matrix uses the original column order. A solve receipt may
+    // outlive a display reorder, but each purchase still has to match once.
+    fn ordered_prices_match(&self, live: read::ReadScope<'_>) -> bool {
+        nodes::<ExternalInputId>(live.w, live.id)
+            .zip(&self.external_inputs)
+            .all(|(e, p)| *part::<ExternalInputId>(live.w, e) == p.id && same_price(live.w, e, p))
+    }
+
     fn same_prices(&self, live: read::ReadScope<'_>) -> bool {
-        let price = live.w.reader::<ExternalInput<F>>();
-        let rows = || {
-            nodes::<ExternalInputId>(live.w, live.id).map(|e| price(e).expect("committed price"))
-        };
-        if rows().eq(&self.external_inputs) {
+        if self.ordered_prices_match(live) {
             return true;
         }
-        // Visual order never sets a price. Only sort borrowed rows in
-        // the uncommon case where the two sequences actually differ.
-        let mut current: Vec<_> = rows().collect();
-        let mut saved: Vec<_> = self.external_inputs.iter().collect();
-        current.sort_unstable_by_key(|&p| Leaf::key(p));
-        saved.sort_unstable_by_key(|&p| Leaf::key(p));
-        current == saved
+        let mut seen = vec![false; self.external_inputs.len()];
+        self.external_inputs.iter().all(|p| {
+            lookup(live.w, live.id, p.id).is_some_and(|(i, e)| {
+                !std::mem::replace(&mut seen[i], true) && same_price(live.w, e, p)
+            })
+        })
     }
 }
+
+fn matches_resource(w: &World, e: Entity, key: &impl FlowKey) -> bool {
+    let r = part::<Resource>(w, e);
+    r.location.as_ref() == key.location() && &r.flow == key.flow()
+}
+fn same_price<F: FlowKey>(w: &World, e: Entity, p: &ExternalInput<F>) -> bool {
+    part::<Penalty>(w, e).0 == p.penalty && matches_resource(w, e, &p.flow)
+}
+fn same_terms<F: FlowKey>(w: &World, e: Entity, terms: &[TargetTerm<F>]) -> bool {
+    let children = order::<TargetTermId>(w, e);
+    children.len() == terms.len()
+        && children.iter().zip(terms).all(|(&t, row)| {
+            *part::<TargetTermId>(w, t) == row.id
+                && part::<Coefficient>(w, t).0 == row.coefficient
+                && matches_resource(w, t, &row.flow)
+        })
+}
+
 impl FactoryDocument {
     fn table_data(&self) -> Contents<'_, MechanicEntry, DualVar> {
         Contents {

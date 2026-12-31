@@ -923,6 +923,83 @@ async fn fluid_interval_target_and_explicit_import() {
         "external_inputs":[{"flow":{"Fluid":{"name":"water","temperature":[15,15]}},"penalty":0.1}]})).await;
 }
 
+/// Draft publication rejects attempts to create another factory or launch
+/// a solve against provisional IDs. Check the actual rows behind the receipt.
+#[cfg(feature = "highs")]
+#[tokio::test]
+async fn auto_plan_draft_publishes_ordered_resources_and_project_defaults() {
+    let _permit = GATE.acquire().await.unwrap();
+    let mcp = handler(BASE);
+    let state = mcp.host.state();
+    let task = state
+        .runtime
+        .lock()
+        .unwrap()
+        .new_project_task("asset")
+        .unwrap();
+    let index = catalog_for_store(state, "asset", task.store().clone())
+        .await
+        .unwrap();
+    let iron = DualVar::Item(IdWithQuality::from("iron-plate"));
+    let legendary = |id: &str| IdWithQuality::new(id, "legendary");
+    let copper = DualVar::Item(legendary("copper-plate"));
+    let speed = legendary("speed-module-3");
+    let excluded = legendary("efficiency-module-3");
+    let params: AutoPlanParams = serde_json::from_value(json!({
+        "planet":"vulcanus", "major_quality":"legendary",
+        "targets":[{"item":"iron-plate","amount":60.},
+                   {"item":"copper-plate","quality":"legendary","amount":30.}],
+        "external_inputs":[{"flow":iron}],
+        "modules":{"best":true,"exclude":[excluded]},
+        "beacons":[{"beacon":legendary("beacon"),"count":2,"share":8.,
+                    "modules":[{"module":speed,"count":2}]}]
+    }))
+    .unwrap();
+    let targets = resolve_auto_plan_targets(&index, task.store(), &params.targets).unwrap();
+    let prepared = task
+        .build("p".into(), "f".into(), |p, f| {
+            auto_plan_body_messages(&params, p, f, &targets)
+        })
+        .unwrap();
+    let mut runtime = state.runtime.lock().unwrap();
+    let ids = prepared.publish(&mut runtime).unwrap().created;
+    let project = runtime.state().read_project(ids.projects[0]).unwrap();
+    let factory = project.scope(ids.single_factory().unwrap().into()).unwrap();
+    assert_eq!(project.factories().len(), 1);
+    assert_eq!(
+        factory.factory_environment().unwrap().planet.as_deref(),
+        Some("vulcanus")
+    );
+    assert_eq!(factory.target_count(), 2);
+    assert_eq!(factory.target(0), (None, &iron, 60.));
+    assert_eq!(factory.target(1), (None, &copper, 30.));
+    assert_eq!(
+        ids.targets,
+        [factory.target_id(0).unwrap(), factory.target_id(1).unwrap()]
+    );
+    assert_eq!(factory.external_input_count(), 1);
+    assert_eq!(factory.external_input(0), (None, &iron, 1.));
+    assert_eq!(ids.external_inputs, [factory.external_input_id(0).unwrap()]);
+    assert_eq!(
+        project.setting::<fields::MajorQuality>().unwrap(),
+        "legendary"
+    );
+    let modules = project.setting::<fields::EnumerateModules>().unwrap();
+    assert!(modules.contains(&speed));
+    assert!(!modules.contains(&excluded));
+    let plans = project.setting::<fields::EnumerateBeacons>().unwrap();
+    assert_eq!(plans.len(), 1);
+    assert_eq!(
+        plans[0].module_config.beacons,
+        [BeaconConfig {
+            beacon: legendary("beacon"),
+            count: 2,
+            share: 8.,
+            modules: vec![(speed, 2)],
+        }]
+    );
+}
+
 #[cfg(feature = "highs")]
 #[tokio::test]
 async fn module_exclusion_is_applied_after_best_selection() {
@@ -1169,7 +1246,6 @@ async fn stress_modules_beacons_quality_and_scale() {
 #[tokio::test]
 #[ignore = "Fulgora with legendary modules, a fresh plan and a micro-rate replan"]
 async fn fulgora_legendary_plant_auto_plan_scale_invariance() {
-    use metatorio_runtime::message::{FactoryAction, TableAction, TargetAction};
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
     let ids = start(
@@ -1198,14 +1274,11 @@ async fn fulgora_legendary_plant_auto_plan_scale_invariance() {
     let amount = 1e-6;
     crate::app::dispatch(
         &mcp.host,
-        AppMessage::Factory {
+        AppMessage::edit(
             project,
-            factory,
-            action: FactoryAction::Table(TableAction::Target(TargetAction::SetAmount {
-                target,
-                amount,
-            })),
-        },
+            site,
+            ScopeAction::Target(TargetAction::SetAmount { target, amount }),
+        ),
     )
     .await
     .unwrap();

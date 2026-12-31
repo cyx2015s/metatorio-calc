@@ -10,9 +10,9 @@ use metatorio_core::{
 };
 use metatorio_data::store::PrototypeStore;
 
+use crate::ScopeAction;
 use crate::analysis::AnalysisScope;
 use crate::validate::ModuleSite;
-use crate::{ScopeAction, TableAction};
 
 mod consistency;
 mod transaction;
@@ -54,9 +54,9 @@ use crate::id::{
 };
 use crate::message::{
     AppMessage, ApplicationAction, CleanupAction, CloseDecision, DeleteDecision,
-    ExternalInputAction, FactoryAction, FactoryContextAction, HistoryAction, MechanicAction,
-    MechanicListAction, ModuleAction, PlanningAction, ProjectAction, RuntimeCommand, SolveAction,
-    TargetAction, TargetExpressionAction, TemperatureEdit,
+    ExternalInputAction, FactoryContextAction, HistoryAction, MechanicAction, MechanicListAction,
+    ModuleAction, PlanningAction, ProjectAction, RuntimeCommand, SolveAction, TargetAction,
+    TargetExpressionAction, TemperatureEdit,
 };
 
 /// 只能由已核对输入的规划或分析任务提交，消息协议中没有此类型。
@@ -281,16 +281,6 @@ impl RuntimeState {
                 target,
                 action,
             } => edit.apply_scope(project, target, action, store)?,
-            AppMessage::Factory {
-                project,
-                factory,
-                action,
-            } => edit.apply_factory(project, factory, action)?,
-            AppMessage::Universe {
-                project,
-                universe,
-                action,
-            } => edit.apply_universe(project, universe, action)?,
             AppMessage::History(_) => unreachable!("history handled above"),
         };
 
@@ -701,6 +691,25 @@ impl Edit<'_> {
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         match action {
+            ScopeAction::Target(edit) => self
+                .table(project_id, scope, row::Table::Targets)?
+                .edit_target(edit),
+            ScopeAction::TargetExpression(edit) => self
+                .table(project_id, scope, row::Table::TargetExpressions)?
+                .edit_expression(edit),
+            ScopeAction::ExternalInput(edit) => self
+                .table(project_id, scope, row::Table::ExternalInputs)?
+                .edit_input(edit),
+            ScopeAction::Context(action) => Ok(Outcome::solve_if(
+                self.change_context(project_id, scope, action)?,
+                project_id,
+                scope,
+            )),
+            ScopeAction::SetMechanicLocation { mechanic, location } => Ok(Outcome::solve_if(
+                self.set_location((project_id, scope, mechanic), location)?,
+                project_id,
+                scope,
+            )),
             ScopeAction::LocalizeSettings { fields } => {
                 self.localize(project_id, scope, fields, store)
             }
@@ -773,23 +782,6 @@ impl Edit<'_> {
         }
     }
 
-    fn apply_universe(
-        &mut self,
-        project: ProjectId,
-        universe: crate::UniverseId,
-        action: crate::UniverseAction,
-    ) -> Result<Outcome, RuntimeError> {
-        use crate::UniverseAction::*;
-        let scope = AnalysisScope::Universe(universe);
-        match action {
-            Table(edit) => self.edit_table(project, universe, edit),
-            SetMechanicLocation { mechanic, location } => {
-                let changed = self.set_location((project, scope, mechanic), location)?;
-                Ok(Outcome::solve_if(changed, project, scope))
-            }
-        }
-    }
-
     fn set_budgets(
         &mut self,
         project: ProjectId,
@@ -802,22 +794,6 @@ impl Edit<'_> {
             &edit.budgets,
         )?;
         self.change_constraints(project, scope, |c| replace(&mut c.budgets, edit.budgets))
-    }
-
-    fn apply_factory(
-        &mut self,
-        project_id: ProjectId,
-        factory_id: FactoryId,
-        action: FactoryAction,
-    ) -> Result<Outcome, RuntimeError> {
-        let scope = AnalysisScope::Factory(factory_id);
-        match action {
-            FactoryAction::Table(edit) => self.edit_table(project_id, factory_id, edit),
-            FactoryAction::Context(action) => {
-                let changed = self.change_context(project_id, factory_id, action)?;
-                Ok(Outcome::solve_if(changed, project_id, scope))
-            }
-        }
     }
 
     fn apply_mechanic_list(
@@ -957,8 +933,7 @@ fn message_label(message: &AppMessage) -> &'static str {
             target: AnalysisScope::Universe(_),
             ..
         } => "宇宙工厂操作",
-        AppMessage::Edit { .. } | AppMessage::Factory { .. } => "工厂操作",
-        AppMessage::Universe { .. } => "宇宙工厂操作",
+        AppMessage::Edit { .. } => "工厂操作",
         AppMessage::History(_) => "撤销/重做",
     }
 }
@@ -1463,9 +1438,7 @@ fn validate_positive(name: &str, value: f64) -> Result<(), RuntimeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::{
-        AppMessage, FactoryAction, MechanicAction, MechanicListAction, ProjectAction,
-    };
+    use crate::message::{AppMessage, MechanicAction, MechanicListAction, ProjectAction};
     use crate::settings::fields;
     use crate::{MechanicKind, SelectionEdit};
     use metatorio_core::{DualVar, IdWithQuality};
@@ -1829,7 +1802,6 @@ mod tests {
     }
     #[test]
     fn universe_mechanic_edits_do_not_resolve_ids_from_another_universe() {
-        use crate::message::UniverseAction;
         let document = serde_json::from_value(serde_json::json!({
             "projects": [{"id": 1, "universes": [
                 {"id": 2, "mechanics": [{"id": 3}]},
@@ -1848,14 +1820,14 @@ mod tests {
                     enabled: false,
                 },
             )),
-            AppMessage::Universe {
-                project: ProjectId(1),
-                universe: crate::UniverseId(2),
-                action: UniverseAction::SetMechanicLocation {
+            AppMessage::edit(
+                ProjectId(1),
+                crate::UniverseId(2),
+                ScopeAction::SetMechanicLocation {
                     mechanic,
                     location: Location::Space,
                 },
-            },
+            ),
             edit(crate::ScopeAction::Mechanic {
                 mechanic,
                 action: MechanicAction::Select(SelectionEdit::Item(Default::default())),
@@ -1926,28 +1898,26 @@ mod tests {
         }
         for name in ["iron-plate", "copper-plate"] {
             state
-                .dispatch(AppMessage::Factory {
+                .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
+                    ScopeAction::Target(TargetAction::add(
                         DualVar::Item(IdWithQuality::new(name, "normal")),
                         1.0,
-                    ))),
-                })
+                    )),
+                ))
                 .unwrap();
         }
         for name in ["iron-ore", "copper-ore"] {
             state
-                .dispatch(AppMessage::Factory {
+                .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    action: FactoryAction::Table(crate::TableAction::ExternalInput(
-                        ExternalInputAction::add(
-                            DualVar::Item(IdWithQuality::new(name, "normal")),
-                            1.0,
-                        ),
+                    ScopeAction::ExternalInput(ExternalInputAction::add(
+                        DualVar::Item(IdWithQuality::new(name, "normal")),
+                        1.0,
                     )),
-                })
+                ))
                 .unwrap();
         }
         let rows = factory_rows(&state, project, factory);
@@ -2014,41 +1984,39 @@ mod tests {
         assert_meta_only(outcome, "机制排序");
 
         let outcome = state
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::Reorder {
+                ScopeAction::Target(TargetAction::Reorder {
                     target: targets[1],
                     position: 0,
-                })),
-            })
+                }),
+            ))
             .unwrap();
         assert_meta_only(outcome, "目标排序");
 
         let outcome = state
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Table(crate::TableAction::ExternalInput(
-                    ExternalInputAction::Reorder {
-                        input: inputs[1],
-                        position: 0,
-                    },
-                )),
-            })
+                ScopeAction::ExternalInput(ExternalInputAction::Reorder {
+                    input: inputs[1],
+                    position: 0,
+                }),
+            ))
             .unwrap();
         assert_meta_only(outcome, "外部输入排序");
 
         // 对照：真正影响求解的变更仍然要重解。
         let outcome = state
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::SetAmount {
+                ScopeAction::Target(TargetAction::SetAmount {
                     target: targets[0],
                     amount: 42.0,
-                })),
-            })
+                }),
+            ))
             .unwrap();
         assert!(
             outcome.commands.contains(&RuntimeCommand::Recompute {
@@ -2351,28 +2319,26 @@ mod tests {
         let mechanic = outcome.created.mechanics[0];
 
         let outcome = state
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
+                ScopeAction::Target(TargetAction::add(
                     DualVar::Item(IdWithQuality::new("iron-plate", "normal")),
                     1.0,
-                ))),
-            })
+                )),
+            ))
             .unwrap();
         assert_eq!(outcome.created.targets.len(), 1);
 
         let outcome = state
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Table(crate::TableAction::ExternalInput(
-                    ExternalInputAction::add(
-                        DualVar::Item(IdWithQuality::new("iron-ore", "normal")),
-                        1.0,
-                    ),
+                ScopeAction::ExternalInput(ExternalInputAction::add(
+                    DualVar::Item(IdWithQuality::new("iron-ore", "normal")),
+                    1.0,
                 )),
-            })
+            ))
             .unwrap();
         assert_eq!(outcome.created.external_inputs.len(), 1);
 
@@ -2444,14 +2410,14 @@ mod tests {
     fn offline_target_keeps_its_quality_and_only_requests_real_work() {
         let (mut state, project, factory) = state_with_factory();
         let result = state
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
+                ScopeAction::Target(TargetAction::add(
                     DualVar::Item(IdWithQuality::new("iron-plate", "uncommon")),
                     1.0,
-                ))),
-            })
+                )),
+            ))
             .unwrap();
         assert_eq!(
             factory_rows(&state, project, factory).target(0).1,
@@ -2586,25 +2552,22 @@ mod tests {
     fn target_and_module_actions_use_stable_ids_and_validate_indices() {
         let (mut state, project, factory) = state_with_factory();
         state
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::add(
-                    DualVar::Electricity,
-                    100.0,
-                ))),
-            })
+                ScopeAction::Target(TargetAction::add(DualVar::Electricity, 100.0)),
+            ))
             .unwrap();
         let target = factory_rows(&state, project, factory).target_id(0).unwrap();
         state
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::Table(crate::TableAction::Target(TargetAction::SetAmount {
+                ScopeAction::Target(TargetAction::SetAmount {
                     target,
                     amount: 200.0,
-                })),
-            })
+                }),
+            ))
             .unwrap();
         let edited = factory_rows(&state, project, factory);
         assert_eq!(edited.target_id(0), Some(target));
@@ -2852,19 +2815,17 @@ mod tests {
         let universe = added.created.single_universe().unwrap();
 
         state
-            .dispatch(AppMessage::Universe {
+            .dispatch(AppMessage::edit(
                 project,
                 universe,
-                action: crate::message::UniverseAction::Table(crate::TableAction::Target(
-                    TargetAction::add(
-                        metatorio_core::LocatedDualVar {
-                            location: metatorio_core::Location::Planet("nauvis".to_string()),
-                            flow: DualVar::Item(IdWithQuality::new("iron-plate", "normal")),
-                        },
-                        10.0,
-                    ),
+                ScopeAction::Target(TargetAction::add(
+                    metatorio_core::LocatedDualVar {
+                        location: metatorio_core::Location::Planet("nauvis".to_string()),
+                        flow: DualVar::Item(IdWithQuality::new("iron-plate", "normal")),
+                    },
+                    10.0,
                 )),
-            })
+            ))
             .unwrap();
 
         let undone = state.undo().unwrap();

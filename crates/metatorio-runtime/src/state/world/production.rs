@@ -314,7 +314,12 @@ impl Edit<'_> {
                 "轨道货运的地点必须是星球".into(),
             ));
         }
-        if part::<Location>(self.ecs(), id) == &location {
+        if self
+            .ecs()
+            .get::<Location>(id)
+            .ok_or(RuntimeError::InvalidOperation("该生产行没有独立地点"))?
+            == &location
+        {
             return Ok(false);
         }
         self.world.w.insert(id, location);

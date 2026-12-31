@@ -2,7 +2,7 @@
 //! The numerical job and the planner use independent per-factory queues.
 use super::*;
 use metatorio_runtime::{
-    Runtime, ScopeAction, SettingAction, SolveAction, TableAction, TargetAction, TargetId,
+    Runtime, ScopeAction, SettingAction, SolveAction, TargetAction, TargetId,
     analysis::AnalysisScope,
 };
 use std::sync::Mutex;
@@ -143,20 +143,36 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
     (state, solve)
 }
 
+async fn change_demand(amount: f64, direct: bool) -> (Value, metatorio_runtime::SolveResult) {
+    let target = TargetAction::SetAmount {
+        target: TargetId(3),
+        amount,
+    };
+    let (reply, solve) =
+        run_with_edit(AppMessage::edit(P, F, ScopeAction::Target(target)), direct).await;
+    let gear = DualVar::Item(IdWithQuality::from("iron-gear-wheel"));
+    let SolveStatus::Solved { flows, .. } = &solve.status else {
+        panic!("expected a current solve after changing the target");
+    };
+    assert!(
+        flows
+            .iter()
+            .any(|f| f.flow == gear && (f.amount - amount).abs() < 1e-9)
+    );
+    let order = solve
+        .report
+        .boundary
+        .iter()
+        .find(|port| port.resource.flow == gear)
+        .unwrap();
+    assert_eq!(order.direct_target, Some(amount));
+    assert!((order.amount - amount).abs() < 1e-9);
+    (reply, solve)
+}
+
 #[tokio::test]
 async fn direct_dispatch_keeps_current_solve_and_replays_the_commit() {
-    let (reply, solve) = run_with_edit(
-        AppMessage::Factory {
-            project: P,
-            factory: F,
-            action: FactoryAction::Table(TableAction::Target(TargetAction::SetAmount {
-                target: TargetId(3),
-                amount: 4.0,
-            })),
-        },
-        true,
-    )
-    .await;
+    let (reply, solve) = change_demand(4., true).await;
     assert_eq!(reply["diagnostics"][0]["code"], "stale-plan");
     assert_eq!(reply["solve"]["revision"], solve.revision);
     assert_eq!(
@@ -167,22 +183,7 @@ async fn direct_dispatch_keeps_current_solve_and_replays_the_commit() {
 
 #[tokio::test]
 async fn changed_target_cannot_replace_the_requested_plan() {
-    let (status, solve) = after_write(AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::Table(TableAction::Target(TargetAction::SetAmount {
-            target: TargetId(3),
-            amount: 3.0,
-        })),
-    })
-    .await;
-    let SolveStatus::Solved { flows, .. } = solve.status else {
-        unreachable!()
-    };
-    assert!(flows.iter().any(
-        |f| f.flow == DualVar::Item(IdWithQuality::from("iron-gear-wheel"))
-            && (f.amount - 3.).abs() < 1e-9
-    ));
+    let (status, _) = change_demand(3., false).await;
     assert_stale(&status);
 }
 

@@ -3,6 +3,7 @@
 
 use super::*;
 use metatorio_core::{LocatedDualVar, Location};
+use metatorio_runtime::ScopeAction;
 use metatorio_runtime::document::{LocatedExternalInput, LocatedTarget, UniverseDocument};
 use metatorio_runtime::{UniverseId, UniverseSolveStatus};
 use serde_json::{Value, json};
@@ -668,7 +669,7 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
 
 #[test]
 fn correcting_an_unavailable_quality_restores_the_seven_slot_mix() {
-    use metatorio_runtime::{AppMessage, FactoryAction, TableAction, TargetAction, UniverseAction};
+    use metatorio_runtime::{AppMessage, TargetAction};
 
     column_generation_session(|| {
         let (doc, store) = six_modules(7);
@@ -681,23 +682,23 @@ fn correcting_an_unavailable_quality_restores_the_seven_slot_mix() {
             rt.install_context("bench".into(), store.clone()).unwrap();
             // No module improves quality. Both orders become feasible again
             // when the user undoes the target edits without touching the slots.
-            rt.dispatch(AppMessage::Factory {
+            rt.dispatch(AppMessage::edit(
                 project,
-                factory: factory.id,
-                action: FactoryAction::Table(TableAction::Target(TargetAction::SetFlow {
+                factory.id,
+                ScopeAction::Target(TargetAction::SetFlow {
                     target: factory.targets[0].id,
-                    flow: item("rare"),
-                })),
-            })
+                    resource: item("rare").into(),
+                }),
+            ))
             .unwrap();
-            rt.dispatch(AppMessage::Universe {
+            rt.dispatch(AppMessage::edit(
                 project,
-                universe: universe.id,
-                action: UniverseAction::Table(TableAction::Target(TargetAction::SetFlow {
+                universe.id,
+                ScopeAction::Target(TargetAction::SetFlow {
                     target: universe.targets[0].id,
-                    flow: LocatedDualVar::new(Location::planet("nauvis"), item("rare")),
-                })),
-            })
+                    resource: LocatedDualVar::new(Location::planet("nauvis"), item("rare")).into(),
+                }),
+            ))
             .unwrap();
             assert_infeasible_plan(&mut rt, project, factory.id);
             assert_infeasible_plan(&mut rt, project, universe.id);

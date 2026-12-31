@@ -142,11 +142,11 @@ async fn failed_plan_without_a_commit_can_retry_with_the_same_key() {
         assert_eq!(failure["revision"], runtime.state().revision());
         let input = ExternalInputAction::add(DualVar::Item(IdWithQuality::from("iron-plate")), 1.);
         runtime
-            .dispatch(AppMessage::Factory {
-                project: P,
-                factory: F,
-                action: FactoryAction::Table(TableAction::ExternalInput(input)),
-            })
+            .dispatch(AppMessage::edit(
+                P,
+                FACTORY,
+                ScopeAction::ExternalInput(input),
+            ))
             .unwrap()
             .revision
     };
@@ -220,12 +220,8 @@ async fn background_poll_keeps_its_committed_solution_and_reports_a_save_conflic
 }
 
 fn demand() -> Parameters<DispatchParams> {
-    let add = metatorio_runtime::TargetAction::add(DualVar::Electricity, 1.);
-    let message = AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::Table(TableAction::Target(add)),
-    };
+    let add = TargetAction::add(DualVar::Electricity, 1.);
+    let message = AppMessage::edit(P, FACTORY, ScopeAction::Target(add));
     Parameters(
         serde_json::from_value(json!({"message":message, "request_id":"load-power"})).unwrap(),
     )

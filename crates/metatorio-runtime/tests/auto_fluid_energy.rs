@@ -216,24 +216,24 @@ fn check_both(rt: &mut Runtime, expected: Fuel, cost: f64) {
 }
 
 fn another_source(rt: &mut Runtime, key: DualVar) {
-    rt.dispatch(AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::Add {
+    rt.dispatch(AppMessage::edit(
+        P,
+        F,
+        ScopeAction::ExternalInput(ExternalInputAction::Add {
             id: Some(ExternalInputId(31)),
-            flow: key.clone(),
+            resource: key.clone().into(),
             penalty: 0.,
-        })),
-    })
+        }),
+    ))
     .unwrap();
-    rt.dispatch(AppMessage::Universe {
-        project: P,
-        universe: U,
-        action: UniverseAction::Table(TableAction::ExternalInput(ExternalInputAction::add(
+    rt.dispatch(AppMessage::edit(
+        P,
+        U,
+        ScopeAction::ExternalInput(ExternalInputAction::add(
             LocatedDualVar::new(Location::planet("nauvis"), key),
             0.,
-        ))),
-    })
+        )),
+    ))
     .unwrap();
 }
 

@@ -1,11 +1,10 @@
 //! A full publication, a paged read and a table delta must agree. Bind
-//! resource columns by the table's actual ID type, never by the first row.
+//! one set of resource and value columns, including for an empty page.
 use super::*;
 use crate::{
     editor::{ExpressionRow, ProductionTable, SiteRow},
-    flow::FlowKey,
+    flow::Resource,
 };
-use metatorio_core::LocatedDualVar;
 
 /// Slice the ordered entity IDs *before* decoding components. The editor
 /// and its pages use identical role names, including explicit null values.
@@ -55,55 +54,55 @@ impl<'a> TableRead<'a> {
             .copied()
     }
 
-    fn targets<F: FlowKey>(&self) -> Vec<SiteRow<FlowTarget>> {
-        let read = self.world.reader::<FlowTarget<F>>();
+    fn targets(&self) -> Vec<SiteRow<FlowTarget>> {
+        let w = self.world;
         self.selected::<TargetId>()
-            .map(|id| {
-                let target = read(id).expect("committed target");
+            .map(|e| {
+                let key = part::<Resource>(w, e);
                 SiteRow {
-                    location: target.flow.location().cloned(),
+                    location: key.location.clone(),
                     row: FlowTarget {
-                        id: target.id,
-                        flow: target.flow.flow().clone(),
-                        amount: target.amount,
+                        id: *part(w, e),
+                        flow: key.flow.clone(),
+                        amount: part::<rows::Amount>(w, e).0,
                     },
                 }
             })
             .collect()
     }
 
-    fn inputs<F: FlowKey>(&self) -> Vec<SiteRow<ExternalInput>> {
-        let read = self.world.reader::<ExternalInput<F>>();
+    fn inputs(&self) -> Vec<SiteRow<ExternalInput>> {
+        let w = self.world;
         self.selected::<ExternalInputId>()
-            .map(|id| {
-                let input = read(id).expect("committed price");
+            .map(|e| {
+                let key = part::<Resource>(w, e);
                 SiteRow {
-                    location: input.flow.location().cloned(),
+                    location: key.location.clone(),
                     row: ExternalInput {
-                        id: input.id,
-                        flow: input.flow.flow().clone(),
-                        penalty: input.penalty,
+                        id: *part(w, e),
+                        flow: key.flow.clone(),
+                        penalty: part::<rows::Penalty>(w, e).0,
                     },
                 }
             })
             .collect()
     }
 
-    fn expressions<F: FlowKey>(&self) -> Vec<ExpressionRow> {
-        let read = self.world.reader::<TargetTerm<F>>();
+    fn expressions(&self) -> Vec<ExpressionRow> {
+        let w = self.world;
         self.selected::<TargetExpressionId>()
             .map(|id| ExpressionRow {
-                id: *part(self.world, id),
-                constant: part::<rows::Constant>(self.world, id).0,
-                terms: nodes::<TargetTermId>(self.world, id)
-                    .map(|id| {
-                        let term = read(id).expect("committed term");
+                id: *part(w, id),
+                constant: part::<rows::Constant>(w, id).0,
+                terms: nodes::<TargetTermId>(w, id)
+                    .map(|e| {
+                        let key = part::<Resource>(w, e);
                         SiteRow {
-                            location: term.flow.location().cloned(),
+                            location: key.location.clone(),
                             row: TargetTerm {
-                                id: term.id,
-                                flow: term.flow.flow().clone(),
-                                coefficient: term.coefficient,
+                                id: *part(w, e),
+                                flow: key.flow.clone(),
+                                coefficient: part::<rows::Coefficient>(w, e).0,
                             },
                         }
                     })
@@ -131,19 +130,9 @@ impl<'a> TableRead<'a> {
                 .map(row_reader(w))
                 .map(ReadRow::editor_row)
                 .collect(),
-            targets: self.targets::<I::Flow>(),
-            target_expressions: self.expressions::<I::Flow>(),
-            external_inputs: self.inputs::<I::Flow>(),
-        }
-    }
-
-    fn table<F: FlowKey>(&self, table: row::Table) -> DocumentTable {
-        match table {
-            row::Table::Targets => DocumentTable::Targets(self.targets::<F>()),
-            row::Table::TargetExpressions => {
-                DocumentTable::TargetExpressions(self.expressions::<F>())
-            }
-            row::Table::ExternalInputs => DocumentTable::ExternalInputs(self.inputs::<F>()),
+            targets: self.targets(),
+            target_expressions: self.expressions(),
+            external_inputs: self.inputs(),
         }
     }
 }
@@ -151,9 +140,10 @@ impl<'a> TableRead<'a> {
 impl ReadScope<'_> {
     pub(in crate::state) fn flow_table(self, table: row::Table) -> DocumentTable {
         let view = TableRead::full(self.w, self.id);
-        match scope_key(self.w, self.id) {
-            AnalysisScope::Factory(_) => view.table::<DualVar>(table),
-            AnalysisScope::Universe(_) => view.table::<LocatedDualVar>(table),
+        match table {
+            row::Table::Targets => DocumentTable::Targets(view.targets()),
+            row::Table::TargetExpressions => DocumentTable::TargetExpressions(view.expressions()),
+            row::Table::ExternalInputs => DocumentTable::ExternalInputs(view.inputs()),
         }
     }
 }

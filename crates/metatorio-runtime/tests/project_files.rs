@@ -1,4 +1,5 @@
 //! Boundaries shared by desktop and headless file operations.
+use metatorio_runtime::ScopeAction;
 use metatorio_runtime::{
     AppDocument, ProjectDocument, ProjectId, Runtime, RuntimeState, analysis::AnalysisScope,
     settings::fields, write_document_file,
@@ -676,8 +677,7 @@ fn high_project_ids_remain_distinct_across_close_undo_redo_and_reimport() {
 #[test]
 fn automatic_terms_and_subsequent_edits_share_the_same_safe_id_space() {
     use metatorio_runtime::{
-        AppMessage, FactoryAction, FactoryId, ProjectImport, TargetExpressionAction,
-        TargetExpressionId,
+        AppMessage, FactoryId, ProjectImport, TargetExpressionAction, TargetExpressionId,
     };
     let mut state = RuntimeState::default();
     let input = serde_json::json!({"projects":[{"id":1,"factories":[
@@ -691,17 +691,17 @@ fn automatic_terms_and_subsequent_edits_share_the_same_safe_id_space() {
                 .unwrap(),
         )
         .unwrap();
-    let add_term = |flow| AppMessage::Factory {
-        project: ProjectId(1),
-        factory: FactoryId(2),
-        action: FactoryAction::Table(metatorio_runtime::TableAction::TargetExpression(
-            TargetExpressionAction::AddTerm {
+    let add_term = |flow: metatorio_core::DualVar| {
+        AppMessage::edit(
+            ProjectId(1),
+            FactoryId(2),
+            ScopeAction::TargetExpression(TargetExpressionAction::AddTerm {
                 expression: TargetExpressionId(JS_MAX),
                 id: None,
-                flow,
+                resource: flow.into(),
                 coefficient: 1.0,
-            },
-        )),
+            }),
+        )
     };
     let first_term = |state: &RuntimeState| {
         state
@@ -774,52 +774,47 @@ fn allocations_skip_reserved_ids_even_when_the_cursor_reaches_the_sparse_range()
 #[test]
 fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
     use metatorio_runtime::{
-        AppMessage, ExpressionTerm, ExternalInputAction, ExternalInputId, FactoryAction, FactoryId,
-        RuntimeError, TargetAction, TargetExpressionAction, TargetExpressionId, TargetId,
-        TargetTermId,
+        AppMessage, ExpressionTerm, ExternalInputAction, ExternalInputId, FactoryId, RuntimeError,
+        TargetAction, TargetExpressionAction, TargetExpressionId, TargetId, TargetTermId,
     };
     let mut state = RuntimeState::new(
         serde_json::from_str(r#"{"projects":[{"id":1,"factories":[{"id":2}]}]}"#).unwrap(),
     )
     .unwrap();
-    let edit = |action| AppMessage::Factory {
-        project: ProjectId(1),
-        factory: FactoryId(2),
-        action,
-    };
+    let edit = |action| AppMessage::edit(ProjectId(1), FactoryId(2), action);
     let term = |(i, id)| ExpressionTerm {
         id: Some(TargetTermId(id)),
-        flow: metatorio_core::DualVar::Custom {
+        resource: metatorio_core::DualVar::Custom {
             name: format!("initial-{i}"),
-        },
+        }
+        .into(),
         coefficient: 1.0,
     };
-    let add = edit(FactoryAction::Table(
-        metatorio_runtime::TableAction::TargetExpression(TargetExpressionAction::Add {
-            id: Some(TargetExpressionId(3)),
-            constant: 1.,
-            terms: [0, 4, 4, u64::MAX, JS_MAX]
-                .into_iter()
-                .enumerate()
-                .map(term)
-                .collect(),
-        }),
-    ));
+    let add = edit(ScopeAction::TargetExpression(TargetExpressionAction::Add {
+        id: Some(TargetExpressionId(3)),
+        constant: 1.,
+        terms: [0, 4, 4, u64::MAX, JS_MAX]
+            .into_iter()
+            .enumerate()
+            .map(term)
+            .collect(),
+    }));
     let created = state.dispatch(add).unwrap().created;
     assert_eq!(created.target_expressions, [TargetExpressionId(3)]);
     assert_eq!(created.target_terms[1].0, 4);
     assert_eq!(created.target_terms[4].0, JS_MAX);
     let mut ids = stable_ids(&state);
     let add_term = |id| {
-        edit(FactoryAction::Table(
-            metatorio_runtime::TableAction::TargetExpression(TargetExpressionAction::AddTerm {
+        edit(ScopeAction::TargetExpression(
+            TargetExpressionAction::AddTerm {
                 expression: TargetExpressionId(3),
                 id: Some(TargetTermId(id)),
-                flow: metatorio_core::DualVar::Custom {
+                resource: metatorio_core::DualVar::Custom {
                     name: format!("new-{id}"),
-                },
+                }
+                .into(),
                 coefficient: 1.,
-            }),
+            },
         ))
     };
     assert!(matches!(
@@ -830,13 +825,11 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
         let created = state.dispatch(add_term(id)).unwrap().created;
         assert!(ids.insert(created.target_terms[0].0));
     }
-    let target = edit(FactoryAction::Table(
-        metatorio_runtime::TableAction::Target(TargetAction::Add {
-            id: Some(TargetId(25)),
-            flow: metatorio_core::DualVar::Electricity,
-            amount: 0.0,
-        }),
-    ));
+    let target = edit(ScopeAction::Target(TargetAction::Add {
+        id: Some(TargetId(25)),
+        resource: metatorio_core::DualVar::Electricity.into(),
+        amount: 0.0,
+    }));
     assert_eq!(
         state.dispatch(target.clone()).unwrap().created.targets,
         [TargetId(25)]
@@ -847,13 +840,11 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
         Err(RuntimeError::DuplicateId(_))
     ));
     assert_eq!(state.checkpoint(), before);
-    let input = edit(FactoryAction::Table(
-        metatorio_runtime::TableAction::ExternalInput(ExternalInputAction::Add {
-            id: Some(ExternalInputId(u64::MAX)),
-            flow: metatorio_core::DualVar::Electricity,
-            penalty: 1.0,
-        }),
-    ));
+    let input = edit(ScopeAction::ExternalInput(ExternalInputAction::Add {
+        id: Some(ExternalInputId(u64::MAX)),
+        resource: metatorio_core::DualVar::Electricity.into(),
+        penalty: 1.0,
+    }));
     state.dispatch(input).unwrap();
     let ids = stable_ids(&state);
     assert!(!ids.contains(&state.allocate_id::<u64>()));

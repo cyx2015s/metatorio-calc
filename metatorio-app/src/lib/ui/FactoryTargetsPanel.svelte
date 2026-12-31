@@ -6,8 +6,8 @@
   import { dndzone } from 'svelte-dnd-action';
   import { dragOrigin } from './drag';
   import { runtime, type EditGuard } from '$lib/runtime/store.svelte';
-  import type { TableEdit } from '$lib/runtime/table-message';
-  import type { FlowTarget, TargetExpression, DualVar, Location } from '$lib/runtime/types';
+  import { scopeResource } from '$lib/runtime/scope';
+  import type { FlowTarget, TargetExpression, DualVar, Location, ScopeAction } from '$lib/runtime/types';
   import type { PlanningInputs } from '$lib/planning-inputs.svelte';
   import { beginEdit, continueEdit, editGuard, sameEdit } from './edit-guard';
   import { publishedValue, underflowed } from './input';
@@ -43,36 +43,32 @@
     const destination = {...scope};
     return () => runtime.productionTable(destination);
   }
-  function choose(title: string, current: DualVar | undefined, apply: (flow:DualVar) => void) {
-    selectFlow({title,initialFlow: current,onSelectFlow:apply});
-  }
-  function setTarget(target: FlowTarget, flow: DualVar, expected?: EditGuard, location = target.location) {
-    const place = location ?? runtime.universeAddLocation;
-    return inputs.writeTarget(at => ({target: {'set-flow': {target: target.id, flow: at(flow, place)}}}), expected);
-  }
   function editTerm(expression: number, term: TargetExpression['terms'][number], next?: DualVar,
-      expected = runtime.captureEdit(scope.project), location = term.location ?? runtime.universeAddLocation) {
-    const { writeTarget } = inputs;
+      expected = runtime.captureEdit(scope.project), location = term.location) {
+    const { scope: owner, writeTarget } = inputs;
     const id = term.id;
-    const apply = (flow: DualVar) => writeTarget(at => ({
-      'target-expression': {'set-term-flow': {expression, term: id, flow: at(flow, location)}},
-    }), expected);
+    const apply = (flow: DualVar) => writeTarget({
+      'target-expression': {'set-term-flow': {expression, term: id, resource: scopeResource(owner, flow, location)}},
+    }, expected);
     if (next) return apply(next);
-    choose('更改目标表达式的流', term.flow, apply);
+    selectFlow({title: '更改目标表达式的流', initialFlow: term.flow, onSelectFlow: apply});
   }
   function addTerm(expression: number) {
-    const { writeTarget } = inputs;
-    const expected = runtime.captureEdit(scope.project), location = runtime.universeAddLocation;
-    choose('添加目标表达式项', undefined, flow => writeTarget(at => ({
-      'target-expression': {'add-term': {expression, flow: at(flow, location), coefficient: 1}},
-    }), expected));
+    const { scope: owner, writeTarget } = inputs;
+    const expected = runtime.captureEdit(owner.project), location = inputs.targetLocation();
+    selectFlow({
+      title: '添加目标表达式项',
+      onSelectFlow: flow => writeTarget({
+        'target-expression': {'add-term': {expression, resource: scopeResource(owner, flow, location), coefficient: 1}},
+      }, expected),
+    });
   }
   function addExpression() {
     // The empty row must leave the feasible set unchanged until the user edits it.
     return inputs.writeTarget({'target-expression': {add: {constant: 0, terms: []}}});
   }
 
-  async function setNumber(input: HTMLInputElement, read: () => number | null, build: (value: number) => TableEdit) {
+  async function setNumber(input: HTMLInputElement, read: () => number | null, build: (value: number) => ScopeAction) {
     if (!input.isConnected) return;
     const raw = input.value, value = input.valueAsNumber;
     if (!Number.isFinite(value) || underflowed(input)) {
@@ -92,7 +88,7 @@
   const capture = () => runtime.captureEdit(scope.project);
   const targetDrag = dragOrigin(capture, () => { rows = targets; });
   const expressionDrag = dragOrigin(capture, resetExpressions);
-  function reorder(expected: EditGuard, order: number[], read: () => {id: number}[], move: (id: number, position: number) => TableEdit) {
+  function reorder(expected: EditGuard, order: number[], read: () => {id: number}[], move: (id: number, position: number) => ScopeAction) {
     return reorderIds(order, read, (id, position) =>
       inputs.writeTarget(move(id, position), expected)).catch(() => {});
   }
@@ -117,9 +113,9 @@
       })}>
       {#each rows as target (target.id)}
         <div class="row-item target-row">
-          {#if target.location}<LocationPicker project={scope.project} value={target.location} label="目标地点" onChange={(location, expected)=>setTarget(target,target.flow,expected,location)} />{/if}
+          {#if target.location}<LocationPicker project={scope.project} value={target.location} label="目标地点" onChange={(location, expected)=>inputs.setTargetFlow(target.id,target.flow,expected,location)} />{/if}
           <FlowRef flow={target.flow} title={onSuggest ? "左键更改流 · 右键查看建议" : "左键更改流"} grow showQualifiers={false} showBadge={!(typeof target.flow==='object' && 'Fluid' in target.flow)} size={26} onClick={()=>inputs.editTarget(target)} onContextMenu={onSuggest ? ()=>onSuggest?.(target.flow,target.location) : undefined} />
-          <FlowRangeEditor project={scope.project} flow={target.flow} onChange={(flow, expected)=>setTarget(target,flow,expected)} />
+          <FlowRangeEditor project={scope.project} flow={target.flow} onChange={(flow, expected)=>inputs.setTargetFlow(target.id,flow,expected,target.location)} />
           <span class="target-value">
             <TargetAmount {target} {inputs} />
             <button class="icon-btn danger" aria-label="移除目标" title="移除目标" onclick={()=>inputs.writeTarget({target:{remove:{target:target.id}}})}>×</button>

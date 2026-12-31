@@ -5,7 +5,6 @@ use super::{AppMessage, ComboBox, MechanicAction, PrototypeStore, Row, Scope, Ui
 use metatorio_core::{LaunchChoice, Location};
 use metatorio_data::store::PrototypeGroup;
 use metatorio_runtime::{
-    UniverseAction,
     analysis::AnalysisScope,
     validate::{MechanicOptions, MechanicPicker},
 };
@@ -58,14 +57,14 @@ pub(super) fn show(
     if let (AnalysisScope::Universe(universe), Some(location)) = (scope.target, row.location) {
         let choice = choose_location(ui, store, location, row.local().is_some());
         if let Some(chosen) = choice.filter(|v| v != location) {
-            return Some(AppMessage::Universe {
-                project: scope.project,
+            return Some(AppMessage::edit(
+                scope.project,
                 universe,
-                action: UniverseAction::SetMechanicLocation {
+                metatorio_runtime::ScopeAction::SetMechanicLocation {
                     mechanic: row.id,
                     location: chosen,
                 },
-            });
+            ));
         }
     }
     let initial = row.local()?.launch?;

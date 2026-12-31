@@ -3,75 +3,75 @@
 //! re-created under an old file ID. Neither revision nor IDs prove equality.
 use super::*;
 
-impl<I, S, M: Send + Sync + 'static, F: metatorio_solver::IndexKey + 'static>
-    ProductionFrame<I, S, M, F>
-{
+impl<I, S, M: Send + Sync + 'static, F: FlowKey> ProductionFrame<I, S, M, F> {
     fn live_values(&self, live: read::ReadScope<'_>) -> Option<Vec<f64>> {
         let (w, id) = (live.w, live.id);
         if !w.get::<FrozenRows<M>>(id)?.shares(&self.mechanics) {
             return None;
         }
-        let price = w.reader::<ExternalInput<F>>();
-        let target = w.reader::<FlowTarget<F>>();
-        let term = w.reader::<TargetTerm<F>>();
-        self.values(
-            (live.strict_source(), live.strict_sink()),
-            live.budgets(),
-            nodes::<ExternalInputId>(w, id).map(|e| price(e).expect("committed price")),
-            nodes::<TargetId>(w, id).map(|e| target(e).expect("committed target")),
-            nodes::<TargetExpressionId>(w, id).map(|e| {
-                let terms = nodes::<TargetTermId>(w, e).map(|t| term(t).expect("committed term"));
-                (part::<Constant>(w, e).0, terms)
-            }),
-        )
+        if !self.supports_rhs_only(live.strict_source(), live.strict_sink(), live.budgets())
+            || live.target_count() != self.targets.len()
+            || live.expression_count() != self.target_expressions.len()
+            || live.external_input_count() != self.external_inputs.len()
+            || !self.ordered_prices_match(live)
+        {
+            return None;
+        }
+        let mut values = Vec::with_capacity(self.targets.len() + self.target_expressions.len());
+        for (e, t) in nodes::<TargetId>(w, id).zip(&self.targets) {
+            if !matches_resource(w, e, &t.flow) {
+                return None;
+            }
+            values.push(part::<Amount>(w, e).0);
+        }
+        for (e, expr) in nodes::<TargetExpressionId>(w, id).zip(&self.target_expressions) {
+            if !same_terms(w, e, &expr.terms) {
+                return None;
+            }
+            values.push(part::<Constant>(w, e).0);
+        }
+        Some(values)
+    }
+
+    fn supports_rhs_only(
+        &self,
+        source: bool,
+        sink: bool,
+        budgets: &[crate::analysis::Budget],
+    ) -> bool {
+        self.budgets.is_empty()
+            && budgets.is_empty()
+            && source == self.strict_source
+            && sink == self.strict_sink
     }
 
     fn rhs_for(&self, draft: &Self) -> Option<Vec<f64>> {
         if !self.mechanics.same_storage(&draft.mechanics) {
             return None;
         }
-        self.values(
-            (draft.strict_source, draft.strict_sink),
-            &draft.budgets,
-            draft.external_inputs.iter(),
-            draft.targets.iter(),
-            draft
-                .target_expressions
-                .iter()
-                .map(|e| (e.constant, e.terms.iter())),
-        )
-    }
-
-    fn values<'a, Terms: Iterator<Item = &'a TargetTerm<F>>>(
-        &self,
-        strict: (bool, bool),
-        budgets: &[crate::analysis::Budget],
-        prices: impl ExactSizeIterator<Item = &'a ExternalInput<F>>,
-        targets: impl ExactSizeIterator<Item = &'a FlowTarget<F>>,
-        expressions: impl ExactSizeIterator<Item = (f64, Terms)>,
-    ) -> Option<Vec<f64>> {
-        if !budgets.is_empty()
-            || !self.budgets.is_empty()
-            || (self.strict_source, self.strict_sink) != strict
-            || targets.len() != self.targets.len()
-            || expressions.len() != self.target_expressions.len()
-            || prices.len() != self.external_inputs.len()
-            || !prices.eq(&self.external_inputs)
+        if !self.supports_rhs_only(draft.strict_source, draft.strict_sink, &draft.budgets)
+            || self.targets.len() != draft.targets.len()
+            || self.target_expressions.len() != draft.target_expressions.len()
+            || self.external_inputs != draft.external_inputs
         {
             return None;
         }
-        let mut values = Vec::with_capacity(targets.len() + expressions.len());
-        for (row, original) in targets.zip(&self.targets) {
+        let mut values = Vec::with_capacity(self.targets.len() + self.target_expressions.len());
+        for (row, original) in draft.targets.iter().zip(&self.targets) {
             if row.flow != original.flow {
                 return None;
             }
             values.push(row.amount);
         }
-        for ((constant, terms), original) in expressions.zip(&self.target_expressions) {
-            if !terms.eq(&original.terms) {
+        for (expr, original) in draft
+            .target_expressions
+            .iter()
+            .zip(&self.target_expressions)
+        {
+            if expr.terms != original.terms {
                 return None;
             }
-            values.push(constant);
+            values.push(expr.constant);
         }
         Some(values)
     }
