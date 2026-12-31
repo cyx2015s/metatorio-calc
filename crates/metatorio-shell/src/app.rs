@@ -359,7 +359,7 @@ struct ContextInstance {
     registration: Arc<()>,
     locale: Arc<u64>,
     // Content identity of the installed store, even for older, non-hash aliases.
-    source: Option<(std::sync::Weak<PrototypeStore>, String)>,
+    source: Option<(metatorio_runtime::solve::StoreIdentity, String)>,
 }
 
 /// 导出时启用的一个 mod（名字 + 版本）。

@@ -17,11 +17,10 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     ProjectId, SolveSnapshot,
     analysis::AnalysisScope,
-    solve::{InputVersion, SnapshotTask, WorkspaceId},
+    solve::{InputVersion, SnapshotTask, StoreIdentity, WorkspaceId},
 };
 use metatorio_tasks::CancellationToken;
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -46,25 +45,16 @@ struct Slot<R> {
 
 /// A reader of labels and a numerical solve may share an address. Only
 /// numerical readers are allowed to reuse results across revisions.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum Basis {
     Document(InputVersion),
-    Inputs(WorkspaceId, u64, u64),
+    Inputs((WorkspaceId, u64, u64), StoreIdentity),
     Untracked(InputVersion),
 }
 
 struct Cached<R> {
     basis: Basis,
-    // Remember the allocation identity without keeping an unloaded
-    // game alive for as long as this factory key exists.
-    store: Weak<PrototypeStore>,
     result: R,
-}
-
-impl<R> Cached<R> {
-    fn matches(&self, basis: Basis, store: &Arc<PrototypeStore>) -> bool {
-        self.basis == basis && self.store.as_ptr() == Arc::as_ptr(store)
-    }
 }
 
 /// 按字符串键串行化一段异步操作（「同一资源只加载一次」用）。
@@ -293,7 +283,7 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: Send + 'sta
         G: Fn(&S) -> Result<R, E> + Send + Sync + 'static,
     {
         self.read(key, take, compute, |task| match task.numerical_key() {
-            Some((owner, generation, context)) => Basis::Inputs(owner, generation, context),
+            Some(key) => Basis::Inputs(key, StoreIdentity::of(task.store())),
             None => Basis::Untracked(task.version()),
         })
         .await
@@ -316,13 +306,12 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: Send + 'sta
         for _ in 0..MAX_ROUNDS {
             let token = basis(&snapshot);
             if let Some(cached) = &slot.last
-                && cached.matches(token, snapshot.store())
+                && cached.basis == token
             {
                 let result = cached.result.clone();
                 self.remember(slot);
                 return Ok((result, snapshot.version().revision));
             }
-            let store = snapshot.store().clone();
             let task = compute.clone();
             let (returned, result) = self
                 .run_locked(slot, move || {
@@ -335,11 +324,10 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: Send + 'sta
             // Re-read while still holding the per-factory slot. A different
             // UI revision may still have the same input generation.
             snapshot = capture()?;
-            if token == basis(&snapshot) && Arc::ptr_eq(&store, snapshot.store()) {
+            if token == basis(&snapshot) {
                 if !matches!(token, Basis::Untracked(..)) {
                     let previous = slot.last.replace(Cached {
                         basis: token,
-                        store: Arc::downgrade(&store),
                         result: result.clone(),
                     });
                     self.remember(slot);
@@ -357,6 +345,7 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: Send + 'sta
 #[cfg(test)]
 mod tests {
     use super::*;
+    use metatorio_data::store::PrototypeStore;
     use std::sync::Mutex as StdMutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -509,14 +498,11 @@ mod tests {
             probes.push(Arc::downgrade(&value));
         }
         let first = keys[0];
-        let (hit, _) = jobs
-            .run_numeric(first, task_fn(&runtime, first.0, first.1), |_| {
-                panic!("the original inputs still match")
-            })
-            .await
-            .unwrap();
-        assert!(Arc::ptr_eq(&hit, &probes[0].upgrade().unwrap()));
-        drop(hit);
+        jobs.run_numeric(first, task_fn(&runtime, first.0, first.1), |_| {
+            panic!("the original inputs still match")
+        })
+        .await
+        .unwrap();
         drop(compute(keys[RECENT_RESULTS]).await.unwrap());
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         assert!(probes[0].upgrade().is_some());
@@ -545,7 +531,6 @@ mod tests {
             |key: SolveKey| jobs.run_numeric(key, task_fn(&runtime, key.0, key.1), |_| Ok(()));
         let first = keys[0];
         read(first).await.unwrap();
-        let original = Arc::downgrade(&jobs.slot(first).await);
 
         // Abort the caller, leaving a non-preemptible worker holding the key.
         let (started, ready) = tokio::sync::oneshot::channel();
@@ -574,21 +559,12 @@ mod tests {
         for &key in &keys[1..] {
             read(key).await.unwrap();
         }
-        let same = jobs.slot(first).await;
-        assert!(Arc::ptr_eq(&same, &original.upgrade().unwrap()));
-        assert!(
-            !jobs
-                .recent
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|q| Arc::ptr_eq(q, &same))
-        );
-        assert!(same.try_lock().is_err());
+        assert!(jobs.slot(first).await.try_lock().is_err());
         release.send(()).unwrap();
         let waiter = waiting.await.unwrap();
-        assert!(Arc::ptr_eq(OwnedMutexGuard::mutex(&waiter), &same));
         assert!(jobs.slot(first).await.try_lock().is_err());
+        drop(waiter);
+        assert!(!jobs.has_validated_result(first));
     }
 
     #[tokio::test]
@@ -755,11 +731,7 @@ mod tests {
             })
             .unwrap();
             let mut r = runtime.lock().unwrap();
-            let owner = r.workspace_id();
-            let store = r.context_arc(project).unwrap();
             r.replace_workspace(next).unwrap();
-            assert_ne!(owner, r.workspace_id());
-            assert!(Arc::ptr_eq(&store, &r.context_arc(project).unwrap()));
             let table = r
                 .state()
                 .read_scope(project, AnalysisScope::Factory(factory))

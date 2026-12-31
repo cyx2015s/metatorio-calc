@@ -10,7 +10,7 @@ use metatorio_runtime::{analysis::AnalysisScope, *};
 use metatorio_shell::app::{self, AppState, CatalogLabels};
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::{Arc, OnceLock, Weak},
+    sync::{Arc, OnceLock},
 };
 
 /// Captured while the lock is held, then rendered without a lock. If a
@@ -23,7 +23,7 @@ pub struct View {
     projects: HashMap<ProjectId, ProjectInputs>,
     // One open search at a time. Older workers may only fill their own
     // detached slot, never the replacement catalog's label table.
-    labels: Option<LabelSlot>,
+    labels: Option<Arc<LabelSlot>>,
 }
 
 struct ProjectInputs {
@@ -33,8 +33,8 @@ struct ProjectInputs {
 }
 
 struct LabelSlot {
-    store: Weak<PrototypeStore>,
-    ready: Arc<OnceLock<CatalogLabels>>,
+    catalog: (String, u64),
+    ready: OnceLock<CatalogLabels>,
 }
 
 impl View {
@@ -76,15 +76,13 @@ impl View {
         self.labels = None;
     }
 
-    fn label_slot(&self, store: &Arc<PrototypeStore>) -> Option<&LabelSlot> {
-        self.labels
-            .as_ref()
-            .filter(|s| s.store.ptr_eq(&Arc::downgrade(store)))
+    fn label_slot(&self, owner: &ProjectInputs) -> Option<&LabelSlot> {
+        let catalog = owner.catalog.as_ref()?;
+        self.labels.as_deref().filter(|s| &s.catalog == catalog)
     }
 
     pub(crate) fn labels(&self, project: ProjectId) -> Option<&CatalogLabels> {
-        let store = self.projects.get(&project)?.store.as_ref()?;
-        self.label_slot(store)?.ready.get()
+        self.label_slot(self.projects.get(&project)?)?.ready.get()
     }
 
     /// Capture the installed store, not the active context of a later frame.
@@ -94,22 +92,21 @@ impl View {
         project: ProjectId,
     ) -> Option<impl FnOnce(&AppState) + Send + use<>> {
         let owner = self.projects.get(&project)?;
-        let store = owner.store.as_ref()?;
-        if self.label_slot(store).is_some() {
+        if self.label_slot(owner).is_some() {
             return None;
         }
-        let (id, installation) = owner.catalog.clone()?;
-        let store = store.clone();
-        let ready = Arc::new(OnceLock::new());
-        self.labels = Some(LabelSlot {
-            store: Arc::downgrade(&store),
-            ready: ready.clone(),
+        let store = owner.store.clone()?;
+        let slot = Arc::new(LabelSlot {
+            catalog: owner.catalog.clone()?,
+            ready: OnceLock::new(),
         });
+        self.labels = Some(slot.clone());
         Some(move |state: &AppState| {
-            if let Ok(labels) = app::catalog_labels(state, &id, &store)
-                && labels.stamp.installation == installation
+            let (id, installation) = &slot.catalog;
+            if let Ok(labels) = app::catalog_labels(state, id, &store)
+                && labels.stamp.installation == *installation
             {
-                let _ = ready.set(labels);
+                let _ = slot.ready.set(labels);
             }
         })
     }

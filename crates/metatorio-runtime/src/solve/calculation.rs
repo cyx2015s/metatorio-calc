@@ -26,7 +26,7 @@ type UniverseInput<'a> = Input<'a, UniverseFrame, LocatedDualVar, metatorio_core
 // or history frame. Do not retain a ProjectSnapshot here: it owns the slots.
 #[derive(Debug)]
 pub(super) struct Template<D, F: IndexKey, Site> {
-    store: std::sync::Weak<PrototypeStore>,
+    store: StoreIdentity,
     game: GameState,
     table: D,
     merged: Option<inputs::MergeOrder>,
@@ -53,7 +53,7 @@ impl<D: Clone, F: IndexKey, Site> Input<'_, D, F, Site> {
     ) -> Option<Self> {
         let base = slot.lock().ok()?.clone()?;
         let settings = &inputs.selected.settings;
-        if base.store.as_ptr() != Arc::as_ptr(&inputs.store)
+        if base.store != StoreIdentity::of(&inputs.store)
             || base.solver != settings.solver
             || base.costs != settings.orbital_transport_costs
         {
@@ -98,7 +98,7 @@ impl<D, F: IndexKey, Site> Template<D, F, Site> {
         origins: Origins<Site>,
     ) {
         let next = Arc::new(Self {
-            store: Arc::downgrade(&inputs.store),
+            store: StoreIdentity::of(&inputs.store),
             game,
             table,
             merged,

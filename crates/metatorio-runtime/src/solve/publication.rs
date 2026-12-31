@@ -21,6 +21,23 @@ enum Check {
     },
 }
 
+impl ProjectSnapshot {
+    /// Publishing across unrelated edits requires the same effective installation.
+    /// Activating providers can give multiple catalogs one generation, so include
+    /// the resolved ID. Followers also observe a default switch away and back.
+    pub(super) fn same_installation(&self, runtime: &Runtime) -> bool {
+        self.session == runtime.workspace_id()
+            && runtime
+                .state
+                .project_context(self.project)
+                .ok()
+                .and_then(|binding| runtime.installed(binding).ok())
+                .is_some_and(|(id, _, generation)| {
+                    id == self.resolved_context_id && generation == self.context_generation
+                })
+    }
+}
+
 impl<'a> PlanSource<'a> {
     pub fn inputs(self) -> (&'a ProjectSnapshot, AnalysisScope) {
         match self {
@@ -41,19 +58,10 @@ impl<'a> PlanSource<'a> {
         let Some(live) = state.read_scope(snapshot.project, scope) else {
             return Check::Known(false);
         };
-        let Some((_, installed, generation)) = state
-            .project_context(snapshot.project)
-            .ok()
-            .and_then(|binding| runtime.installed(binding).ok())
-        else {
-            return Check::Known(false);
-        };
         // Byte equality misses an input restored during the solve (ABA).
-        if snapshot.session != runtime.workspace_id()
+        if !snapshot.same_installation(runtime)
             || snapshot.revision > state.revision()
             || live.planning_version() > snapshot.revision
-            || generation != snapshot.context_generation
-            || !Arc::ptr_eq(&installed.store, &snapshot.store)
         {
             return Check::Known(false);
         }

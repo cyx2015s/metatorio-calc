@@ -1,11 +1,11 @@
 //! Access is a function of a prototype store and the complete set of
 //! reachability choices. A project ID alone cannot name this function.
 use super::*;
-use std::{collections::VecDeque, sync::Weak};
+use std::collections::VecDeque;
 
 #[derive(Debug)]
 struct Entry {
-    store: Weak<PrototypeStore>,
+    store: StoreIdentity,
     options: AccessibilityOptions,
     result: Accessibility,
 }
@@ -23,9 +23,9 @@ impl Cache {
         store: &Arc<PrototypeStore>,
         options: &AccessibilityOptions,
     ) -> Option<Accessibility> {
-        let ptr = Arc::as_ptr(store);
+        let store = StoreIdentity::of(store);
         let index = self.0.iter().position(|e| {
-            e.store.as_ptr() == ptr
+            e.store == store
                     && e.options == *options
                     // IndexSet equality ignores order. The selector's array
                     // includes these seeds in document order, even on a hit.
@@ -44,12 +44,12 @@ impl Cache {
         {
             return;
         }
-        self.0.retain(|entry| entry.store.strong_count() > 0);
+        self.0.retain(|entry| entry.store.is_live());
         if self.0.len() == Self::CAPACITY {
             self.0.pop_back();
         }
         self.0.push_front(Entry {
-            store: Arc::downgrade(&snapshot.store),
+            store: StoreIdentity::of(&snapshot.store),
             options: snapshot.accessibility_options.clone(),
             result: value,
         });
@@ -70,14 +70,7 @@ impl Runtime {
         let Some(accessibility) = snapshot.accessibility.get() else {
             return false;
         };
-        if self.workspace_id() != snapshot.session
-            || self.state.revision() != snapshot.revision
-            || self.accessibility_epoch.load(Ordering::SeqCst) != snapshot.accessibility_epoch
-            || self.context_generation(snapshot.project) != Some(snapshot.context_generation)
-            || !self
-                .context_arc(snapshot.project)
-                .is_ok_and(|s| Arc::ptr_eq(&s, &snapshot.store))
-        {
+        if snapshot.version() != self.input_version() {
             return false;
         }
         self.accessibilities

@@ -78,11 +78,7 @@ impl PreparedBestModules {
     pub fn publish(&self, runtime: &mut Runtime) -> Result<DispatchResult, Diagnostic> {
         let captured = &self.inputs;
         let project = captured.project;
-        if runtime.workspace_id() != captured.session
-            || runtime.context_generation(project) != Some(captured.context_generation)
-            || !runtime
-                .context_arc(project)
-                .is_ok_and(|s| Arc::ptr_eq(&s, &captured.store))
+        if !captured.same_installation(runtime)
             || runtime
                 .state
                 .settings_version(project, self.target)

@@ -252,6 +252,30 @@ impl InstalledContext {
     }
 }
 
+/// Non-owning cache key for the store installed by `Runtime::install_context`.
+/// Each install gets its own outer Arc, even for clones of a sealed catalog.
+/// Provider changes and default-context switches have separate generations.
+#[derive(Debug)]
+pub struct StoreIdentity(std::sync::Weak<PrototypeStore>);
+
+impl StoreIdentity {
+    pub fn of(store: &Arc<PrototypeStore>) -> Self {
+        Self(Arc::downgrade(store))
+    }
+
+    fn is_live(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+impl PartialEq for StoreIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+impl Eq for StoreIdentity {}
+
 /// 独立于 GUI 框架的应用运行时。外层宿主可通过互斥锁持有该结构，
 /// 并将其产出的命令与事件转发给前端或 MCP 调用方。
 ///
@@ -580,6 +604,10 @@ impl Runtime {
     /// generation, this does not change when the active context switches.
     pub fn installation_generation(&self, id: &str) -> Option<u64> {
         self.contexts.get(id).map(|installed| installed.generation)
+    }
+
+    pub fn store_identity(&self, id: &str) -> Option<StoreIdentity> {
+        self.contexts.get(id).map(|i| StoreIdentity::of(&i.store))
     }
 
     /// 获取指定上下文 ID 在内存中的原型仓库（若已加载）。

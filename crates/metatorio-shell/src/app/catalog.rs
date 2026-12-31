@@ -3,11 +3,12 @@
 //! old worker publish into the new one.
 use super::*;
 pub mod processes;
-use std::sync::{OnceLock, Weak};
+use metatorio_runtime::solve::StoreIdentity;
+use std::sync::OnceLock;
 
 pub(super) struct Slot {
     id: String,
-    store: Weak<PrototypeStore>,
+    store: StoreIdentity,
     path: Option<PathBuf>,
     instance: Option<Arc<u64>>,
     labels: OnceLock<Labels>,
@@ -56,8 +57,8 @@ impl ContextRegistry {
                 .install_context(id.to_owned(), store)
                 .map_err(|e| e.to_string())?;
             self.instance(id).source = runtime
-                .context_arc_by_id(id)
-                .map(|installed| (Arc::downgrade(&installed), content));
+                .store_identity(id)
+                .map(|installed| (installed, content));
         }
         Ok(())
     }
@@ -66,7 +67,7 @@ impl ContextRegistry {
         self.instances
             .get(id)
             .and_then(|i| i.source.as_ref())
-            .filter(|(installed, _)| installed.ptr_eq(&Arc::downgrade(store)))
+            .filter(|(installed, _)| *installed == StoreIdentity::of(store))
             .map(|(_, content)| content.as_str())
     }
 
@@ -101,11 +102,8 @@ pub(super) fn stamps(
     Ok(stamps)
 }
 
-fn check_store(runtime: &Runtime, id: &str, store: &Arc<PrototypeStore>) -> Result<(), String> {
-    if !runtime
-        .context_arc_by_id(id)
-        .is_some_and(|now| Arc::ptr_eq(&now, store))
-    {
+fn check_store(runtime: &Runtime, id: &str, store: &StoreIdentity) -> Result<(), String> {
+    if runtime.store_identity(id).as_ref() != Some(store) {
         return Err("读取目录期间上下文已被移除或替换".into());
     }
     Ok(())
@@ -119,8 +117,9 @@ impl Slot {
         id: &str,
         store: &Arc<PrototypeStore>,
     ) -> Result<Arc<Self>, String> {
+        let store = StoreIdentity::of(store);
         let (slot, _) = with_runtime(state, |runtime| {
-            check_store(runtime, id, store)?;
+            check_store(runtime, id, &store)?;
             let mut registry = state.contexts.lock().map_err(|_| "contexts 锁损坏")?;
             let path = registry
                 .meta
@@ -128,7 +127,7 @@ impl Slot {
                 .then(|| registry.locale_path(id));
             if let Some(slot) = &registry.catalog
                 && slot.id == id
-                && slot.store.ptr_eq(&Arc::downgrade(store))
+                && slot.store == store
                 && slot.path == path
                 && !slot.labels.get().is_some_and(|labels| labels.retry)
             {
@@ -136,7 +135,7 @@ impl Slot {
             }
             let slot = Arc::new(Self {
                 id: id.to_owned(),
-                store: Arc::downgrade(store),
+                store,
                 instance: path.as_ref().map(|_| registry.instance(id).locale.clone()),
                 path,
                 labels: OnceLock::new(),
@@ -199,11 +198,7 @@ impl Slot {
     // generation. The same context ID may have been reinstalled during IO.
     fn identity(&self, state: &AppState) -> Result<(String, CatalogStamp), String> {
         with_runtime(state, |runtime| {
-            let store = self
-                .store
-                .upgrade()
-                .ok_or("读取目录期间上下文已被移除或替换")?;
-            check_store(runtime, &self.id, &store)?;
+            check_store(runtime, &self.id, &self.store)?;
             self.check(state)?;
             let stamp = CatalogStamp {
                 installation: runtime
