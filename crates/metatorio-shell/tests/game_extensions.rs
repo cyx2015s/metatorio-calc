@@ -14,6 +14,7 @@ use metatorio_shell::{
     app::{self, AppState},
     extensions::{Extensions, select_providers},
 };
+use metatorio_workspace::{close_game_document, open_game_document, query_game_document};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -287,7 +288,7 @@ async fn foundry_only_host_neither_restores_nor_accepts_factorio_edits() {
         "workspace-unavailable"
     );
     assert_eq!(state.games().unwrap().descriptors()[0].id, "foundry");
-    let handle = metatorio_shell::games::host::open_game_document(
+    let handle = open_game_document(
         state.documents().panel(),
         "read".into(),
         "foundry".into(),
@@ -298,7 +299,7 @@ async fn foundry_only_host_neither_restores_nor_accepts_factorio_edits() {
     .await
     .unwrap()
     .unwrap();
-    let reply = metatorio_shell::games::host::query_game_document(
+    let reply = query_game_document(
         state.documents(),
         "solve".into(),
         handle.session.clone(),
@@ -312,7 +313,7 @@ async fn foundry_only_host_neither_restores_nor_accepts_factorio_edits() {
     assert_eq!(reply["game"], "foundry");
     let cost = reply["result"]["answer"]["cost"].as_f64().unwrap();
     assert!((cost - 625.).abs() < 1e-6, "{reply}");
-    metatorio_shell::games::host::close_game_document(state.documents(), &handle.session).unwrap();
+    close_game_document(state.documents(), &handle.session).unwrap();
 }
 
 #[tokio::test]

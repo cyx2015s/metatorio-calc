@@ -1,18 +1,16 @@
 //! A third-party editor can dispatch several valid commands in one proposal.
 //! History belongs to the final native document, not to the intermediate writes.
 use ecs_app::App;
-use metatorio_games::{
-    Capability, Editor, Games, Provider, Selected, Service,
-    host::{
-        Companion, DocumentHost,
-        GameDocumentEdit::{self, Apply, Redo, Undo},
-        edit_game_document, open_game_document, save_game_document,
-    },
-};
+use metatorio_games::{Capability, Editor, Games, Provider, Selected, Service};
 use metatorio_runtime::settings::{SettingField, fields};
 use metatorio_runtime::{
     AppMessage, ScopeAction,
     factorio::{self, Project, ScopeDraft},
+};
+use metatorio_workspace::{
+    Companion, DocumentHost,
+    GameDocumentEdit::{self, Apply, Redo, Undo},
+    edit_game_document, open_game_document, save_game_document,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -159,7 +157,11 @@ async fn check(scope: Value, table: &str) {
         .await
         .unwrap();
     assert!(owned.modified && !owned.can_redo);
-    assert_ne!(saved(&host, &owned.session).await, original);
+    let localized = saved(&host, &owned.session).await;
+    assert_eq!(
+        localized["projects"][0][table][0]["overrides"][0]["field"],
+        json!(key)
+    );
     let inherited_again = edit(&owned.session, Undo {}).await.unwrap();
     assert_eq!(saved(&host, &inherited_again.session).await, original);
 }

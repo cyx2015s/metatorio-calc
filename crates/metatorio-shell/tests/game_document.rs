@@ -1,11 +1,9 @@
 //! A detached native game is loaded once and shares no editor identity.
 //! Test the same commands as the desktop, with a host-supplied file picker.
-use metatorio_shell::{
-    app::{AppState, cancel_analysis},
-    games::host::{
-        Companion, GameDocumentEdit, close_game_document, edit_game_document, open_game_document,
-        query_game_document, save_game_document,
-    },
+use metatorio_shell::app::{AppState, cancel_analysis};
+use metatorio_workspace::{
+    Companion, GameDocumentEdit, close_game_document, edit_game_document, open_game_document,
+    query_game_document, save_game_document,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -77,10 +75,15 @@ async fn reads_reuse_a_frozen_selection_and_obey_provider_and_cancel_guards() {
     .unwrap()
     .unwrap();
     assert_eq!(ticket.data_name.as_deref(), Some("local.dump"));
+    assert!(!ticket.warnings.is_empty());
     let cost = query(&state, &ticket.session, "compute", None, None, "{}")
         .await
         .unwrap();
     assert_eq!(cost["result"]["result"]["status"]["status"], "solved");
+    assert_eq!(
+        cost["result"]["import_notices"][0]["code"],
+        "format-upgrade"
+    );
     assert!((cost["result"]["result"]["status"]["cost"].as_f64().unwrap() - 117.).abs() < 1e-6);
     // Reusing the completed task key is allowed. It conveys no document access.
     assert!(
@@ -283,24 +286,24 @@ fn parameters(input: &str) -> GameDocumentEdit {
 async fn two_native_formats_can_edit_undo_redo_and_reopen_without_a_workspace() {
     let state = AppState::games_only(metatorio_bundle::BUNDLED.install().unwrap().games().clone());
     assert!(!state.has_workspace());
-    for (game, source, selection, change, field, before, after) in [
+    for (game, source, selection, field, before, after, (input, cost_path, cost)) in [
         (
             "foundry",
             FOUNDRY,
             "{}",
-            r#"{"orientation/mixer@1":"mirror-east"}"#,
             "orientation/mixer@1",
             "north",
             "mirror-east",
+            (r#"{"allow_approximate":true}"#, "/result/answer/cost", 625.),
         ),
         (
             "factorio",
             ORDERS,
             r#"{"scope":{"universe":5}}"#,
-            r#"{"project/1/universe/5/target/6/amount":"4"}"#,
             "project/1/universe/5/target/6/amount",
             "2",
             "4",
+            ("{}", "/result/result/status/cost", 131.),
         ),
     ] {
         let load = |document: String, selection: String| {
@@ -331,7 +334,8 @@ async fn two_native_formats_can_edit_undo_redo_and_reopen_without_a_workspace() 
         assert!(!t.modified && !t.can_undo && !t.can_redo);
         assert_eq!(form(t.session.clone()).await, before);
 
-        let next = edit(t.session.clone(), parameters(change)).await.unwrap();
+        let change = || parameters(&json!({ (field): after }).to_string());
+        let next = edit(t.session.clone(), change()).await.unwrap();
         assert!(next.modified && next.can_undo && !next.can_redo);
         assert_eq!(form(next.session.clone()).await, after);
         assert!(
@@ -345,11 +349,7 @@ async fn two_native_formats_can_edit_undo_redo_and_reopen_without_a_workspace() 
         assert!(!undone.modified && !undone.can_undo && undone.can_redo);
         assert_eq!(form(undone.session.clone()).await, before);
         // Stale and failed requests cannot invalidate the redo tail.
-        assert!(
-            edit(next.session.clone(), parameters(change))
-                .await
-                .is_err()
-        );
+        assert!(edit(next.session.clone(), change()).await.is_err());
         assert!(
             edit(
                 undone.session.clone(),
@@ -365,29 +365,15 @@ async fn two_native_formats_can_edit_undo_redo_and_reopen_without_a_workspace() 
         let copy = save_game_document(state.documents(), "save".into(), redone.session)
             .await
             .unwrap();
-        if game == "factorio" {
-            assert_eq!(copy.warnings.len(), 1);
-            assert!(copy.warnings[0].contains("format-upgrade"));
-        } else {
-            assert!(copy.warnings.is_empty());
-        }
+        assert_eq!(copy.warnings, t.warnings);
         let opened = load(copy.document, copy.selection).await.unwrap().unwrap();
         assert!(opened.warnings.is_empty());
         assert!(!opened.modified && !opened.can_undo);
         assert_eq!(form(opened.session.clone()).await, after);
-        if game == "factorio" {
-            let solved = query(&state, &opened.session, "run", None, None, "{}")
-                .await
-                .unwrap();
-            assert!(
-                (solved["result"]["result"]["status"]["cost"]
-                    .as_f64()
-                    .unwrap()
-                    - 131.)
-                    .abs()
-                    < 1e-6
-            );
-        }
+        let solved = query(&state, &opened.session, "run", None, None, input)
+            .await
+            .unwrap();
+        assert!((solved.pointer(cost_path).unwrap().as_f64().unwrap() - cost).abs() < 1e-6);
         close_game_document(state.documents(), &opened.session).unwrap();
     }
 }
@@ -434,12 +420,7 @@ async fn native_import_warns_before_the_first_query_without_any_registered_edito
             )
         };
         let opened = load(file.to_string(), "{}".into()).await.unwrap().unwrap();
-        assert!(
-            opened
-                .warnings
-                .iter()
-                .any(|s| s.contains("merged-external-price"))
-        );
+        assert!(!opened.warnings.is_empty());
         assert!(!opened.modified && !opened.can_undo);
         assert!(
             edit_game_document(
@@ -451,16 +432,29 @@ async fn native_import_warns_before_the_first_query_without_any_registered_edito
             .await
             .is_err()
         );
+        let report = query(&state, &opened.session, "solve", None, None, "{}")
+            .await
+            .unwrap();
+        let notices = report["result"]["import_notices"].as_array().unwrap();
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice["code"] == "merged-external-price")
+        );
         let copy = save_game_document(state.documents(), "save".into(), opened.session)
             .await
             .unwrap();
         assert_eq!(opened.warnings, copy.warnings);
         let reopened = load(copy.document, copy.selection).await.unwrap().unwrap();
         assert!(reopened.warnings.is_empty());
-        assert!(
-            query(&state, &reopened.session, "solve", None, None, "{}")
-                .await
-                .is_ok()
-        );
+        let clean = query(&state, &reopened.session, "solve", None, None, "{}")
+            .await
+            .unwrap();
+        for answer in [report, clean] {
+            let cost = answer["result"]["result"]["status"]["cost"]
+                .as_f64()
+                .unwrap();
+            assert!((cost - 14.).abs() < 1e-6);
+        }
     }
 }
