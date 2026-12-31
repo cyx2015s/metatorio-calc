@@ -26,7 +26,8 @@ pub struct Node<A> {
     /// E.g. a stable activity ID, a source or an order. Never a join on a label.
     pub data: A,
     pub role: Role,
-    /// Solved units subject to rounding if this activity is split.
+    /// Solved units subject to rounding if this activity is split. Zero
+    /// lets a passive activity relay shipments without seeding equipment.
     pub units: f64,
     /// Number of different outputs before dispatching to consumers.
     pub distinct_outputs: usize,

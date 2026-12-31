@@ -202,18 +202,35 @@ fn discover_zone_seeds<A, M>(g: &Graph<A, M>, sccs: &[Vec<usize>]) -> (Vec<usize
     let mut unit: Vec<usize> = (0..g.nodes.len()).collect();
     let mut cyclic = vec![false; g.nodes.len()];
     for scc in sccs.iter().filter(|s| s.len() > 1) {
+        let representative = scc.iter().copied().find(|&u| g.nodes[u].units > 0.);
+        let indivisible = regional_size(g, scc).is_none();
         for &u in scc {
             cyclic[u] = true;
-            if scc.len() < MIN_REGIONAL_CYCLE {
-                unit[u] = scc[0];
+            if indivisible {
+                unit[u] = representative.unwrap_or(scc[0]);
             }
         }
     }
     let mut upstream = vec![Vec::new(); g.nodes.len()];
     let mut pairs = HashSet::new();
     for e in &g.edges {
-        if g.nodes[e.from].role == Role::Activity && pairs.insert((unit[e.from], e.to)) {
-            upstream[e.to].push(e.from);
+        let (from, to) = (unit[e.from], unit[e.to]);
+        if from != to && g.nodes[from].role == Role::Activity && pairs.insert((from, to)) {
+            upstream[to].push(from);
+        }
+    }
+    // Follow purchased inputs through passive steps in source-first
+    // component order. Without any internal producer they remain external.
+    let mut boundary = HashSet::new();
+    for component in sccs.iter().rev() {
+        let u = unit[component[0]];
+        if g.nodes[u].units == 0. && upstream[u].iter().all(|v| boundary.contains(v)) {
+            boundary.extend(component.iter().copied());
+        }
+    }
+    if !boundary.is_empty() {
+        for row in &mut upstream {
+            row.retain(|v| !boundary.contains(v));
         }
     }
     // A purchased order with no internal supplier is not an extra zone.
@@ -223,6 +240,25 @@ fn discover_zone_seeds<A, M>(g: &Graph<A, M>, sccs: &[Vec<usize>]) -> (Vec<usize
         .enumerate()
         .filter_map(|(i, n)| (n.role == Role::Demand && !upstream[i].is_empty()).then_some(i))
         .collect();
+    // A passive last leg has no equipment to anchor a region. Follow
+    // such legs up to the first producers, once across all orders.
+    let mut seeds = Vec::new();
+    let mut seen = HashSet::new();
+    let mut pending = Vec::new();
+    let mut anchor = |id: usize| {
+        pending.push(id);
+        while let Some(u) = pending.pop() {
+            if !seen.insert(u) {
+                continue;
+            }
+            let node = &g.nodes[u];
+            if node.role == Role::Activity && node.units == 0. {
+                pending.extend(upstream[u].iter().rev().copied());
+            } else {
+                seeds.push(u);
+            }
+        }
+    };
     if let &[sink] = sinks.as_slice() {
         // Only peel final assembly if we actually reach an upstream
         // branch. A single serial chain belongs to its own one zone.
@@ -232,28 +268,37 @@ fn discover_zone_seeds<A, M>(g: &Graph<A, M>, sccs: &[Vec<usize>]) -> (Vec<usize
             match upstream[cur].as_slice() {
                 &[one] if !cyclic[one] && peeled.insert(one) => cur = one,
                 branch if branch.len() >= 2 && branch.iter().all(|u| !peeled.contains(u)) => {
-                    return (branch.to_vec(), peeled);
+                    for &u in branch {
+                        anchor(u);
+                    }
+                    boundary.extend(peeled);
+                    return (seeds, boundary);
                 }
                 _ => break,
             }
         }
     }
-    let mut seen = HashSet::new();
-    let seeds = sinks
-        .into_iter()
-        .map(|sink| match upstream[sink].as_slice() {
+    for sink in sinks {
+        anchor(match upstream[sink].as_slice() {
             &[one] => one,
             _ => sink,
-        })
-        .filter(|&u| seen.insert(unit[u]))
-        .collect();
-    (seeds, HashSet::new())
+        });
+    }
+    (seeds, boundary)
 }
 
 // Keep small catalyst loops together. In a larger SCC, use roughly sqrt(n)
 // connected regions, retaining demand seeds and preferentially keeping high-volume
 // exchanges local. Every node in a region anchors upstream attribution to its zone.
 const MIN_REGIONAL_CYCLE: usize = 8;
+
+fn regional_size<A, M>(g: &Graph<A, M>, component: &[usize]) -> Option<usize> {
+    if component.len() < MIN_REGIONAL_CYCLE {
+        return None;
+    }
+    let count = component.iter().filter(|&&u| g.nodes[u].units > 0.).count();
+    (count >= MIN_REGIONAL_CYCLE).then_some(count)
+}
 
 fn refine_cycle_seeds<A, M>(
     g: &Graph<A, M>,
@@ -268,12 +313,15 @@ fn refine_cycle_seeds<A, M>(
     }
     let mut component = vec![None; n];
     let mut large = Vec::new();
-    for scc in sccs.iter().filter(|s| s.len() >= MIN_REGIONAL_CYCLE) {
+    for scc in sccs {
+        let Some(count) = regional_size(g, scc) else {
+            continue;
+        };
         for &u in scc {
             component[u] = Some(large.len());
             peeled_boundary.remove(&u);
         }
-        large.push(scc);
+        large.push((scc, count));
     }
     if large.is_empty() {
         return zones;
@@ -297,15 +345,24 @@ fn refine_cycle_seeds<A, M>(
         u
     }
     let mut parents: Vec<_> = (0..n).collect();
-    let mut size = vec![1; n];
-    for (scc, weights) in large.into_iter().zip(exchanges) {
+    let mut size: Vec<_> = g
+        .nodes
+        .iter()
+        .map(|node| usize::from(node.units > 0.))
+        .collect();
+    for ((scc, count), weights) in large.into_iter().zip(exchanges) {
         let mut edges: Vec<_> = weights.into_iter().collect();
         edges.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        let target = scc.len().isqrt();
+        let target = count.isqrt();
         let mut groups = scc.len();
+        // Join passive steps to a producer before merging equipment groups.
+        let attach = (count < groups).then_some(1);
         // The size cap keeps equal-weight rings balanced. Relax it for stars
         // and hubs where the cap would otherwise leave many singleton zones.
-        for cap in [scc.len().div_ceil(target), usize::MAX] {
+        for cap in attach
+            .into_iter()
+            .chain([count.div_ceil(target), usize::MAX])
+        {
             for &((u, v), _) in &edges {
                 if groups <= target {
                     break;
@@ -330,7 +387,7 @@ fn refine_cycle_seeds<A, M>(
         if component[u].is_some() {
             let r = root(&mut parents, u);
             let zone = *zones[r].get_or_insert_with(|| {
-                seeds.push(u);
+                seeds.push(if g.nodes[u].units > 0. { u } else { r });
                 seeds.len() - 1
             });
             zones[u] = Some(zone);
@@ -367,7 +424,7 @@ fn compute_flow_attribution<A, M>(
         cancelled()?;
         let (&first, rest) = component.split_first().unwrap();
         // Large components were already partitioned and anchored.
-        if component.len() >= MIN_REGIONAL_CYCLE || peeled.contains(&first) {
+        if regional_size(g, component).is_some() || peeled.contains(&first) {
             continue;
         }
         if let Some(zone) = component.iter().find_map(|&u| seed_zones[u]) {
@@ -376,10 +433,12 @@ fn compute_flow_attribution<A, M>(
             }
             continue;
         }
+        // Downstream components have already been assigned. The current
+        // loop and outlets reaching no order contribute no demand.
         let exits = component
             .iter()
             .flat_map(|&u| downstream[u].iter().copied())
-            .filter(|(v, _)| !component.contains(v));
+            .filter(|(v, _)| !shares[*v].is_empty());
         let total: f64 = exits.clone().map(|(_, w)| w).sum();
         let mut row = Attribution::new();
         for (v, weight) in exits {
@@ -429,7 +488,9 @@ impl<'a, A, M: Eq + Hash> PlanScorer<'a, A, M> {
         for (i, e) in g.edges.iter().enumerate() {
             if g.nodes[e.to].role != Role::Activity
                 || peeled.contains(&e.to)
-                || (g.nodes[e.from].role != Role::Activity && cfg.external_supply_is_free)
+                || (g.nodes[e.to].units == 0. && attr[e.to].is_empty())
+                || ((g.nodes[e.from].role != Role::Activity || peeled.contains(&e.from))
+                    && cfg.external_supply_is_free)
             {
                 continue;
             }
@@ -542,8 +603,13 @@ impl<'a, A, M: Eq + Hash> PlanScorer<'a, A, M> {
         ) = (0.0, 0.0, 0.0, 0usize, 0.0);
 
         for u in nodes {
-            let pl = &placements[u];
             let node = &g.nodes[u];
+            // A passive transfer carries attribution and shipment costs,
+            // but distributing its flow does not duplicate any equipment.
+            if node.units == 0. {
+                continue;
+            }
+            let pl = &placements[u];
             match pl {
                 NodePlacement::SplitAcrossZones { zones, .. } if zones.len() > 1 => {
                     split_count += 1;
@@ -555,7 +621,7 @@ impl<'a, A, M: Eq + Hash> PlanScorer<'a, A, M> {
                     };
                     split_setup_cost += extra_copies * cfg.base_split_setup_cost * multi_out_mult;
 
-                    let base_ceil = node.units.ceil().max(1.0);
+                    let base_ceil = node.units.ceil();
                     let split_ceil: f64 = pl
                         .zone_shares(&attr[u])
                         .into_iter()

@@ -158,12 +158,69 @@ fn optional_order_dedicated_rounding_and_site_pooling_are_independent() {
     assert_eq!(serde_json::to_value(input).unwrap(), original);
 }
 
-#[test]
-fn an_unweighted_table_refuses_to_change_the_meaning_of_a_rule() {
-    let rule = LinearIndicator::parse(include_str!(
+fn se_rule() -> LinearIndicator {
+    LinearIndicator::parse(include_str!(
         "../../../example/extensions/se-script-inputs.json"
     ))
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn purchases_pool_sites_but_keep_the_selected_inventory_channels_separate() {
+    use metatorio_core::{
+        ResourceId,
+        dimensions::{DimensionValue, Dimensions},
+    };
+
+    let mut input = report();
+    let AnalysisResult::Frontier(frontier) = &mut input.result else {
+        unreachable!()
+    };
+    let supplies = &mut frontier.points[0].supplies;
+    let lane = |member: &str| {
+        Dimensions::new([DimensionValue {
+            axis: ResourceId::new("station", 1, "lane").unwrap(),
+            member: member.into(),
+        }])
+        .unwrap()
+    };
+    for (member, amount) in [("open", 7.), ("reserved", 20.)] {
+        let mut purchase = supplies[0].clone();
+        purchase.amount = amount;
+        purchase.resource.dimensions = lane(member);
+        supplies.push(purchase);
+    }
+    let mut rule = se_rule();
+    rule.terms.push(LinearTerm {
+        location: None,
+        dimensions: lane("open"),
+        measure: Measure::Supply(supplies[0].resource.flow.clone()),
+        factor: 1.,
+    });
+    let inspector = SupplyBreakdown::from_definition(rule).unwrap();
+    App::new()
+        .add(move |a: &mut App| {
+            a.provide::<dyn Inspector>(Node::<Box<dyn Inspector>>::new(
+                "channels",
+                Box::new(inspector),
+            ));
+        })
+        .try_finish(Inspectors::assemble)
+        .unwrap()
+        .inspect(SCOPE, false, &mut input)
+        .unwrap();
+    let facts = &observations(&input)[0].facts;
+    // 1.5 + 2 in ordinary inventories, 7 in the selected channel.
+    assert_eq!(
+        facts.iter().map(|f| f.value).collect::<Vec<_>>(),
+        [10.5, 3.5, 7.]
+    );
+    assert_ne!(facts[1].label, facts[2].label);
+}
+
+#[test]
+fn an_unweighted_table_refuses_to_change_the_meaning_of_a_rule() {
+    let rule = se_rule();
     let mut weighted = rule.clone();
     weighted.terms[0].factor = 0.5;
     assert!(SupplyBreakdown::from_definition(weighted).is_err());

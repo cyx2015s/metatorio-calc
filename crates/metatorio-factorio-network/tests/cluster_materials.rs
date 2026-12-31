@@ -1127,21 +1127,43 @@ fn parallel_links_share_only_identical_receiving_materials() {
     }
 }
 
-#[test]
-fn two_items_spoiling_in_inventory_are_not_two_installed_machines() {
-    let rt = configured(
+fn spoilage(factory: Value, recipes: &[&str]) -> Runtime {
+    let storage = LocalActivity::spoil(SpoilMechanic { item: "ore".into() });
+    let presses = recipes.iter().map(|&name| {
+        LocalActivity::recipe(RecipeMechanic {
+            recipe: name.into(),
+            machine: "press".into(),
+            ..Default::default()
+        })
+    });
+    configured(
         json!({
             "quality":{"normal":{"level":0}},
             "item":{
                 "ore":{"stack_size":100,"spoil_ticks":120,"spoil_result":"wire"},
-                "wire":{"stack_size":100}
+                "wire":{"stack_size":100}, "coil":{"stack_size":100}
+            },
+            "assembling-machine":{"press":{
+                "crafting_categories":["crafting"],"crafting_speed":1,"energy_source":{"type":"void"}
+            }},
+            "recipe":{
+                "make":recipe(json!([]),json!([{"type":"item","name":"ore","amount":1}])),
+                "wind":recipe(one_wire(),json!([{"type":"item","name":"coil","amount":1}]))
             }
         }),
+        factory,
+        std::iter::once(storage).chain(presses),
+    )
+}
+
+#[test]
+fn two_items_spoiling_in_inventory_are_not_two_installed_machines() {
+    let rt = spoilage(
         json!({
             "external_inputs":[{"id":4,"flow":item("ore"),"penalty":1}],
             "targets":[{"id":5,"amount":1,"flow":wire()}]
         }),
-        [LocalActivity::spoil(SpoilMechanic { item: "ore".into() })],
+        &[],
     );
     let s = snapshot(&rt);
     let g = graph(&s);
@@ -1165,6 +1187,35 @@ fn two_items_spoiling_in_inventory_are_not_two_installed_machines() {
         share: 1.,
     });
     assert!(invented.validate(&solution).is_err());
+}
+
+#[test]
+fn an_order_after_passive_storage_still_accounts_for_the_upstream_press() {
+    // A press produces the stock. Deliver either the aged material itself
+    // or a product made from it on a second press.
+    for (target, recipes) in [
+        (wire(), &["make"][..]),
+        (item("coil"), &["make", "wind"][..]),
+    ] {
+        let rt = spoilage(
+            json!({"targets":[{"id":10,"amount":1,"flow":target}]}),
+            recipes,
+        );
+        let s = snapshot(&rt);
+        for provider in ["attribution", "fafp-ns"] {
+            let (_, report) = Network::analyze(&s, Some(provider)).unwrap();
+            assert!(report.unassigned.is_empty());
+            assert_eq!(report.zones.len(), 1);
+            let members = &report.zones[0].members;
+            assert_eq!(members.len(), recipes.len());
+            assert!(
+                members
+                    .iter()
+                    .all(|m| m.mechanic != MechanicId(3) && m.machines == 1.)
+            );
+            assert_eq!(report.inter_zone_links, 0);
+        }
+    }
 }
 
 #[test]

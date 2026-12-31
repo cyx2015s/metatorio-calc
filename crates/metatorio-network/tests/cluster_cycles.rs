@@ -100,6 +100,45 @@ fn trace_ingredients_keep_both_demand_shares() {
 }
 
 #[test]
+fn two_passive_delivery_steps_cannot_split_their_only_producer_into_empty_zones() {
+    let mut g = ring(3, &[1, 2]);
+    g.edges.drain(..3);
+    for to in 1..3 {
+        g.nodes[to].units = 0.;
+        g.edges.push(FlowEdge {
+            from: 0,
+            to,
+            material: 0usize.into(),
+            rate: 1.,
+            logistics_weight: 1. / 45.,
+        });
+    }
+    for split in [false, true] {
+        let p = fafp_ns_partition(&g, &SplitCostConfig::default(), split).unwrap();
+        assert_eq!(p.zone_seeds, [0]);
+        assert_eq!(p.placements[0], NodePlacement::SingleZone(0));
+        assert_eq!(p.inter_zone_distinct_links, 0);
+        assert_eq!(p.split_node_count, 0);
+    }
+}
+
+#[test]
+fn passive_cycle_members_never_seed_empty_regions() {
+    let mut g = ring(12, &[1]);
+    for u in 0..12 {
+        g.nodes[u].units = 0.;
+    }
+    for installed in [0, 1, 9] {
+        for u in 0..installed {
+            g.nodes[u].units = 1.;
+        }
+        let p = fafp_ns_partition(&g, &SplitCostConfig::default(), false).unwrap();
+        assert_eq!(p.zone_seeds.len(), installed.isqrt());
+        assert!(p.zone_seeds.iter().all(|&u| g.nodes[u].units > 0.));
+    }
+}
+
+#[test]
 fn small_feedback_loop_remains_one_unit() {
     let g = ring(4, &[0, 2]);
     let p = fafp_ns_partition(&g, &SplitCostConfig::default(), true).unwrap();
@@ -181,6 +220,23 @@ fn parallel_suppliers_share_one_interface_until_both_split() {
     assert_eq!(split.split_node_count, 2);
     assert_eq!(split.inter_zone_distinct_links, 0);
     assert_eq!(split.total_cost, 2.0 * cfg.base_split_setup_cost);
+
+    // Deliver both orders through one passive step. Sharing its flow
+    // between the zones must not charge a second equipment setup.
+    g.nodes[1].units = 0.;
+    g.edges.retain(|edge| edge.from != 0);
+    g.edges.push(FlowEdge {
+        from: 0,
+        to: 1,
+        material: 1usize.into(),
+        rate: 2.,
+        logistics_weight: 2.,
+    });
+    let relay = fafp_ns_partition(&g, &cfg, true).unwrap();
+    assert_eq!(relay.inter_zone_distinct_links, 0);
+    assert_eq!(relay.split_node_count, 1);
+    assert_eq!(relay.extra_rounded_units, 0.);
+    assert_eq!(relay.total_cost, cfg.base_split_setup_cost);
 }
 
 #[test]

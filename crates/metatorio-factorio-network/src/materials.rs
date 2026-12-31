@@ -50,7 +50,7 @@ pub fn extract_factory_graph(
         let mode = fields.process.map(|p| p.get(solved.store)).transpose()?;
         // A terrain requirement alone doesn't imply a natural intake.
         let fixed = fields.resource.is_some() || mode.is_some_and(|m| m.intake_rate().is_some());
-        let role = if units == 0. || fixed {
+        let role = if fixed {
             Role::Boundary
         } else {
             Role::Activity
