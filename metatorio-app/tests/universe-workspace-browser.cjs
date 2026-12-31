@@ -741,6 +741,9 @@ async function checkOrbitalLinks(page,link) {
   await open('项目默认');
   const original=await read();
   await button('+ 添加连接').click();
+  // Select the actual origin, independently of catalog sort order.
+  await button('连接地面').click();
+  await page.getByRole('dialog',{name:'连接地面'}).getByRole('button',{name:link.ground.name,exact:true}).click();
   await button('连接平台').click();
   await page.getByRole('dialog',{name:'连接平台'}).getByRole('button',{name:/前哨/}).click();
   assert.deepEqual(await read(),original);

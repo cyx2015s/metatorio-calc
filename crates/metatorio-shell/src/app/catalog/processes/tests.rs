@@ -64,7 +64,10 @@ fn modes(name: &str) -> Vec<Declaration> {
     ]
 }
 
-async fn coast(root: &Path) -> Result<(AppState, CatalogPin, ProcessDirectory), String> {
+async fn coast(
+    root: &Path,
+    docked: bool,
+) -> Result<(AppState, CatalogPin, ProcessDirectory), String> {
     let mut app = ecs_app::App::new().add(metatorio_bundle::bundled_games);
     for (name, revision) in [("coastal", 3), ("survey", 4)] {
         app.provide::<Provider>(compiled_provider(
@@ -75,6 +78,10 @@ async fn coast(root: &Path) -> Result<(AppState, CatalogPin, ProcessDirectory), 
             move |_| {
                 let mut batch = Manifest::from(modes(name));
                 if name == "coastal" {
+                    if docked {
+                        batch.modes[0].process.required_site =
+                            Some(Location::custom(ResourceId::new("coastal", 1, "west")?));
+                    }
                     batch.inventory.places.push(Place {
                         id: ResourceId::new("coastal", 1, "west")?,
                         class: ResourceId::new("site", 1, "landing")?,
@@ -174,7 +181,7 @@ fn ids(page: ProcessPage) -> Vec<String> {
 #[tokio::test]
 async fn pages_intersect_sparse_facets_and_localized_ports() -> Result<(), String> {
     let dir = tempfile::tempdir().unwrap();
-    let (state, pin, menu) = coast(dir.path()).await?;
+    let (state, pin, menu) = coast(dir.path(), false).await?;
     let page = |query| process_page(&state, pin.clone(), query);
     for (search, expected) in [
         ("coastal@3 湖面", vec!["A", "B", "C", "D"]),
@@ -271,7 +278,7 @@ async fn pages_intersect_sparse_facets_and_localized_ports() -> Result<(), Strin
 #[tokio::test]
 async fn suggestions_search_typed_fields_even_with_identical_titles() -> Result<(), String> {
     let dir = tempfile::tempdir().unwrap();
-    let (state, pin, menu) = coast(dir.path()).await?;
+    let (state, pin, menu) = coast(dir.path(), false).await?;
     let [reading]: [_; 1] = menu.resources.try_into().unwrap();
     let survey = suggest_page(
         &state,
@@ -303,9 +310,42 @@ async fn suggestions_search_typed_fields_even_with_identical_titles() -> Result<
             "{query}"
         );
     }
-    // This point has no fixed site. Only the actual suggestion supplies
-    // its host. The class and title do not occur in the opaque ID.
-    let host = Location::custom(ResourceId::new("coastal", 1, "west")?);
+    for (text, ordinal) in [
+        ("卤水 72.25 ℃", Some(0)),
+        ("盐晶 发射井", Some(1)),
+        ("盐晶 72.25", None),
+        ("卤水 发射井", None),
+        ("垫片", None),
+    ] {
+        let page = offers(Some("guide"), text).await?;
+        assert_eq!(page.total, 2);
+        assert_eq!(page.matched, usize::from(ordinal.is_some()), "{text}");
+        assert_eq!(page.entries.first().map(|e| e.ordinal), ordinal, "{text}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn recommendations_only_find_a_landing_permitted_by_the_process() -> Result<(), String> {
+    // A generic lake platform cannot use an arbitrary customs inventory.
+    // The title and class become searchable when the provider installs it there.
+    let flow = DualVar::item("catch".into());
+    let dir = tempfile::tempdir().unwrap();
+    let (state, pin, _) = coast(dir.path(), false).await?;
+    let west = Location::custom(ResourceId::new("coastal", 1, "west")?);
+    let missing = suggest_page(
+        &state,
+        pin,
+        Resource::new(west.clone(), flow.clone()),
+        None,
+        String::new(),
+        0,
+    )
+    .await?;
+    assert!(missing.entries.is_empty());
+    let dir = tempfile::tempdir().unwrap();
+    let (state, pin, _) = coast(dir.path(), true).await?;
+    let host = west;
     for provider in [None, Some("materialized")] {
         let page = suggest_page(
             &state,
@@ -321,18 +361,6 @@ async fn suggestions_search_typed_fields_even_with_identical_titles() -> Result<
         };
         assert_eq!(entry.suggestion.host.as_ref(), Some(&host));
         assert_eq!(entry.suggestion.role, "producer");
-    }
-    for (text, ordinal) in [
-        ("卤水 72.25 ℃", Some(0)),
-        ("盐晶 发射井", Some(1)),
-        ("盐晶 72.25", None),
-        ("卤水 发射井", None),
-        ("垫片", None),
-    ] {
-        let page = offers(Some("guide"), text).await?;
-        assert_eq!(page.total, 2);
-        assert_eq!(page.matched, usize::from(ordinal.is_some()), "{text}");
-        assert_eq!(page.entries.first().map(|e| e.ordinal), ordinal, "{text}");
     }
     Ok(())
 }
