@@ -8,7 +8,7 @@ use crate::{
     DispatchResult, MechanicId,
     analysis::AnalysisSnapshot,
     message::{CleanupAction, RuntimeCommand},
-    universe::{UniverseSolveStatus, solve_universe_inner, solve_universe_probe},
+    universe::{solve_universe_inner, solve_universe_probe},
 };
 use std::collections::{HashMap, HashSet};
 
@@ -120,7 +120,7 @@ impl AnalysisSnapshot {
                     removing.then_some(&mut hints),
                     None,
                 )?;
-                let UniverseSolveStatus::Solved {
+                let SolveStatus::Solved {
                     mechanics, cost, ..
                 } = result.status
                 else {
@@ -142,8 +142,8 @@ impl AnalysisSnapshot {
                         probe.mechanics = doc.mechanics.clone();
                         probe.mechanics.retain(|e| ids.contains(&e.id));
                         match solve_universe_probe(&inputs, probe)?.status {
-                            UniverseSolveStatus::Solved { cost, .. } => Ok(cost),
-                            UniverseSolveStatus::NotSolved { description, .. } => {
+                            SolveStatus::Solved { cost, .. } => Ok(cost),
+                            SolveStatus::NotSolved { description, .. } => {
                                 Err(invalid_cleanup(description))
                             }
                         }

@@ -738,7 +738,7 @@
     const machineLabel = machineDisplay(entry);
     const sol = solutions.get(entry.id);
     const unit = mechanicUnit(entry.mechanic.type);
-    const amountText = solved ? `${compactNumber(entry.enabled ? (sol?.amount ?? 0) : 0)} ${unit}` : '';
+    const amountText = solved ? `${compactNumber(entry.enabled && sol ? sol.amount : 0)} ${unit}` : '';
     return { quality, qualityLabel, machineLabel, amountText, enabled: entry.enabled };
   }
   function contributionInfo(item: NetworkContribution) {

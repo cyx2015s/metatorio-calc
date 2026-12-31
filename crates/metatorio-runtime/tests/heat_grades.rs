@@ -163,7 +163,7 @@ fn build_runtime(store: PrototypeStore, factory: FactoryDocument, remote: bool) 
     rt
 }
 fn solve(rt: &mut Runtime) -> SolveStatus {
-    rt.solve_factory(P, F).unwrap().status
+    rt.solve(P, F).unwrap().into_result().status
 }
 fn close(x: f64, y: f64) {
     assert!((x - y).abs() < 1e-6, "{x} != {y}");
@@ -244,7 +244,7 @@ fn exchanger_matches_engine_at_zero_partial_and_rated_heat() {
     ] {
         let mut rt = exchanger(t);
         let local = rt.auto_plan(P, F);
-        let universe = rt.auto_plan_universe(P, U);
+        let universe = rt.auto_plan(P, U);
         if mw == 0. {
             assert_eq!(
                 Diagnostic::from(local.unwrap_err()).code,
@@ -261,7 +261,7 @@ fn exchanger_matches_engine_at_zero_partial_and_rated_heat() {
         let SolveStatus::Solved { cost, .. } = local.status else {
             panic!("no local plan at {t}: {:?}", local.status)
         };
-        let UniverseSolveStatus::Solved { cost: joint, .. } = universe.status else {
+        let SolveStatus::Solved { cost: joint, .. } = universe.status else {
             panic!("no universe plan at {t}: {:?}", universe.status)
         };
         close(cost, joint);
@@ -332,15 +332,13 @@ fn a_measured_heat_inlet_is_a_load_option_not_a_source() {
         }
         if source < 5000.5 {
             assert!(rt.auto_plan(P, F).is_err());
-            assert!(rt.auto_plan_universe(P, U).is_err());
+            assert!(rt.auto_plan(P, U).is_err());
             continue;
         }
         let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, F).unwrap().status else {
             panic!()
         };
-        let UniverseSolveStatus::Solved { cost: joint, .. } =
-            rt.auto_plan_universe(P, U).unwrap().status
-        else {
+        let SolveStatus::Solved { cost: joint, .. } = rt.auto_plan(P, U).unwrap().status else {
             panic!()
         };
         close(joint, cost);
@@ -352,7 +350,7 @@ fn a_measured_heat_inlet_is_a_load_option_not_a_source() {
             );
             close(prices(&rt, scope).budgets[0].usage.value, 60.);
         }
-        let result = rt.solve_factory(P, F).unwrap();
+        let result = rt.solve(P, F).unwrap().into_result();
         let SolveStatus::Solved {
             cost: replayed,
             mechanics: used,
@@ -444,8 +442,8 @@ fn automatic_plan_replays_the_required_heat_source_despite_cheap_low_grade_impor
     };
     let factory = rt.state().read_scope(P, AnalysisScope::Factory(F)).unwrap();
     assert!(factory.rows().any(hot));
-    let result = rt.auto_plan_universe(P, U).unwrap();
-    assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
+    let result = rt.auto_plan(P, U).unwrap();
+    assert!(matches!(result.status, SolveStatus::Solved { .. }));
     let universe = rt
         .state()
         .read_scope(P, AnalysisScope::Universe(U))
@@ -467,14 +465,8 @@ fn a_reactor_without_a_heat_connection_can_be_repaired_in_both_scopes() {
         &[],
         false,
     );
-    assert!(matches!(
-        rt.solve_factory(P, F),
-        Err(RuntimeError::InvalidValue(_))
-    ));
-    assert!(matches!(
-        rt.solve_universe(P, U),
-        Err(RuntimeError::InvalidValue(_))
-    ));
+    assert!(matches!(rt.solve(P, F), Err(RuntimeError::InvalidValue(_))));
+    assert!(matches!(rt.solve(P, U), Err(RuntimeError::InvalidValue(_))));
     let choose = |scope, id, name: &str| {
         AppMessage::edit(
             P,
@@ -496,8 +488,8 @@ fn a_reactor_without_a_heat_connection_can_be_repaired_in_both_scopes() {
     }
     assert!(matches!(solve(&mut rt), SolveStatus::Solved { .. }));
     assert!(matches!(
-        rt.solve_universe(P, U).unwrap().status,
-        UniverseSolveStatus::Solved { .. }
+        rt.solve(P, U).unwrap().status,
+        SolveStatus::Solved { .. }
     ));
 }
 
@@ -512,8 +504,8 @@ fn heat_cannot_be_upgraded_even_with_a_lower_temperature_path() {
         );
         assert!(matches!(solve(&mut rt), SolveStatus::NotSolved { .. }));
         assert!(matches!(
-            rt.solve_universe(P, U).unwrap().status,
-            UniverseSolveStatus::NotSolved { .. }
+            rt.solve(P, U).unwrap().status,
+            SolveStatus::NotSolved { .. }
         ));
     }
     let mut rated = fixture(&[], &[("hot", 1.)], &[heat(4999.99)], false);
@@ -554,9 +546,7 @@ fn exact_grade_and_downgrades_share_one_conserved_heat_budget() {
                 .amount,
             10.,
         );
-        let UniverseSolveStatus::Solved { cost: joint, .. } =
-            rt.solve_universe(P, U).unwrap().status
-        else {
+        let SolveStatus::Solved { cost: joint, .. } = rt.solve(P, U).unwrap().status else {
             panic!()
         };
         close(joint, cost);
@@ -660,8 +650,8 @@ fn neither_graded_nor_legacy_heat_can_cross_locations() {
         let mut rt = fixture(&reactors, &[("hot", 1.)], &supplies, true);
         assert!(matches!(solve(&mut rt), SolveStatus::Solved { .. }));
         assert!(matches!(
-            rt.solve_universe(P, U).unwrap().status,
-            UniverseSolveStatus::NotSolved { .. }
+            rt.solve(P, U).unwrap().status,
+            SolveStatus::NotSolved { .. }
         ));
     }
 }

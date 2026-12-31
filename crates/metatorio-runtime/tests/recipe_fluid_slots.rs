@@ -74,7 +74,7 @@ fn fixture(machine: &str) -> Runtime {
 fn check_inputs(solved: &ScopedSolution) {
     let (_, scope) = solved.scope_key();
     for flow in [fluid("a"), fluid("b")] {
-        let amount = order::purchased(scope, solved.report(), &flow);
+        let amount = order::purchased(scope, &solved.report, &flow);
         assert!((amount - 3.).abs() < 1e-8, "{flow:?}: {amount}");
     }
 }
@@ -97,9 +97,9 @@ fn both_planners_skip_incomplete_machines_before_ranking() {
             .collect();
         assert_eq!(machines, ["works"]);
         assert!(set.coverage.notices().is_empty());
-        for scope in [F.into(), U.into()] {
-            let planned = rt.auto_plan_scope(P, scope).unwrap();
-            assert_eq!(planned.report().plan.as_ref().unwrap().objective, 3.);
+        for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+            let planned = rt.auto_plan(P, scope).unwrap();
+            assert_eq!(planned.report.plan.as_ref().unwrap().objective, 3.);
             check_inputs(&planned);
         }
     }
@@ -134,7 +134,7 @@ fn imported_rows_and_atomic_edits_use_the_same_slot_check() {
                 )
             };
             assert!(matches!(
-                rt.solve_scope(P, scope),
+                rt.solve(P, scope),
                 Err(RuntimeError::InvalidValue(_))
             ));
             rt.dispatch(select("works")).unwrap();
@@ -144,7 +144,7 @@ fn imported_rows_and_atomic_edits_use_the_same_slot_check() {
                 Err(RuntimeError::InvalidValue(_))
             ));
             assert!(before.is_current(rt.state()));
-            check_inputs(&rt.solve_scope(P, scope).unwrap());
+            check_inputs(&rt.solve(P, scope).unwrap());
         }
     }
 }

@@ -54,7 +54,7 @@ async fn ammonia_quantum_dot_existing_and_auto_plan() {
             let result = if auto {
                 runtime.auto_plan(project_id, factory_id)
             } else {
-                runtime.solve_factory(project_id, factory_id)
+                runtime.solve(project_id, factory_id)
             };
             let record = match result {
                 Ok(result) => {

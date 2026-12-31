@@ -1,13 +1,11 @@
 //! Compare the complete payload and page metadata with the old sequence
 //! (serialize everything, drain the prefix, truncate the suffix).
 use super::*;
-use metatorio_core::{DualVar, LocatedDualVar, Location};
+use metatorio_core::{DualVar, Location};
 use metatorio_runtime::{
-    FactoryId, FlowBalance, LocatedFlow, LocatedMechanicSolution, MechanicId, MechanicSolution,
-    ProjectId, Published, SolveStatus, UniverseId, UniverseSolveStatus,
-    analysis::{BudgetUsage, Resource, SupplyUsage},
-    solve::{BalanceTransfer, FailureReason, ResourceTransfer},
-    solve::{BoundaryFlow, BoundaryRole, SolveDiagnostics},
+    FactoryId, MechanicId, MechanicSolution, ProjectId, ResourceBalance, UniverseId,
+    analysis::{AnalysisScope, BudgetUsage, Resource, SupplyUsage},
+    solve::{BalanceTransfer, BoundaryFlow, BoundaryRole, FailureReason, ResourceTransfer},
 };
 
 fn reference(
@@ -55,22 +53,32 @@ fn flow(i: u64) -> DualVar {
     }
 }
 
-fn located(i: u64) -> LocatedDualVar {
-    LocatedDualVar {
-        location: Location::planet(format!("planet-{i}")),
+const LOCAL: AnalysisScope = AnalysisScope::Factory(FactoryId(2));
+const REMOTE: AnalysisScope = AnalysisScope::Universe(UniverseId(2));
+
+fn site(scope: AnalysisScope, i: u64) -> Option<Location> {
+    scope
+        .requires_location()
+        .then(|| Location::planet(format!("planet-{i}")))
+}
+
+fn resource(scope: AnalysisScope, i: u64) -> Resource {
+    Resource {
+        location: site(scope, i),
         flow: flow(i),
     }
 }
 
-fn factory(n: u64) -> SolveResult {
+fn sample(scope: AnalysisScope, n: u64) -> SolveResult {
     SolveResult {
         revision: 41,
         project: ProjectId(1),
-        factory: FactoryId(2),
+        scope,
         status: SolveStatus::Solved {
             cost: 5.25,
             mechanics: (0..n)
                 .map(|i| MechanicSolution {
+                    location: site(scope, i),
                     channels: vec![],
                     fuel_draws: None,
                     mechanic: MechanicId(i + 1),
@@ -79,8 +87,8 @@ fn factory(n: u64) -> SolveResult {
                 })
                 .collect(),
             flows: (0..n + 2)
-                .map(|i| FlowBalance {
-                    flow: flow(i),
+                .map(|i| ResourceBalance {
+                    resource: resource(scope, i),
                     amount: -1.,
                 })
                 .collect(),
@@ -89,30 +97,21 @@ fn factory(n: u64) -> SolveResult {
             context_generation: Some(7),
             supplies: (0..n + 1)
                 .map(|i| SupplyUsage {
-                    resource: Resource {
-                        location: None,
-                        flow: flow(i),
-                    },
+                    resource: resource(scope, i),
                     amount: 2.,
                     cost: 0.,
                 })
                 .collect(),
             disposals: (0..n)
                 .map(|i| SupplyUsage {
-                    resource: Resource {
-                        location: None,
-                        flow: flow(i),
-                    },
+                    resource: resource(scope, i),
                     amount: 1.,
                     cost: -2.,
                 })
                 .collect(),
             boundary: (0..n + 2)
                 .map(|i| BoundaryFlow {
-                    resource: Resource {
-                        location: None,
-                        flow: flow(100 + i),
-                    },
+                    resource: resource(scope, 100 + i),
                     amount: -(i as f64),
                     role: BoundaryRole::OpenInput,
                     direct_target: None,
@@ -120,7 +119,7 @@ fn factory(n: u64) -> SolveResult {
                 .collect(),
             transfers: (0..n)
                 .map(|i| ResourceTransfer {
-                    location: None,
+                    location: site(scope, i),
                     transfer: BalanceTransfer {
                         from_channel: Default::default(),
                         to_channel: Default::default(),
@@ -159,49 +158,53 @@ fn windows() -> impl Iterator<Item = Page> {
 }
 
 #[test]
-fn factory_recompute_and_poll_preserve_both_namespaces_and_their_order() {
-    let solution = factory(3);
-    let failed = SolveResult {
-        status: SolveStatus::NotSolved {
-            reason: FailureReason::Infeasible,
-            no_provider: (0..5).map(flow).collect(),
-            no_consumer: vec![DualVar::Heat],
-            description: "missing inputs".into(),
-        },
-        ..solution.clone()
-    };
-    let planned = ScopedSolution::Factory(Published::detached(solution.clone()));
-    for request in [&solution, &failed] {
-        for page in windows() {
-            let mut report = PageReport::default();
-            let mut old = PageReport::default();
-            for r in [&mut report, &mut old] {
-                r.record("mechanics", 4, 1);
-            }
-            let mut value = json!({"auto_plan":{"status":"done"}});
-            value["auto_plan"]["result"] =
-                report.scoped_solve(&planned, page, "auto_plan").unwrap();
-            let current = ScopedSolution::Factory(Published::detached(request.clone()));
-            let actual = report.finish_read(value, Some(current), 43, page).unwrap();
+fn recompute_and_poll_preserve_both_namespaces_and_their_order() {
+    for scope in [LOCAL, REMOTE] {
+        let solution = sample(scope, 3);
+        let failed = SolveResult {
+            status: SolveStatus::NotSolved {
+                reason: FailureReason::Infeasible,
+                no_provider: (0..5).map(|i| resource(scope, i)).collect(),
+                no_consumer: if scope.requires_location() {
+                    vec![]
+                } else {
+                    vec![DualVar::Heat.into()]
+                },
+                description: "missing inputs".into(),
+            },
+            ..solution.clone()
+        };
+        for request in [&solution, &failed] {
+            for page in windows() {
+                let mut report = PageReport::default();
+                let mut old = PageReport::default();
+                for r in [&mut report, &mut old] {
+                    r.record("mechanics", 4, 1);
+                }
+                let mut value = json!({"auto_plan":{"status":"done"}});
+                value["auto_plan"]["result"] =
+                    report.solution(&solution, page, "auto_plan").unwrap();
+                let actual = report.finish_read(value, Some(request), 43, page).unwrap();
 
-            let keys = ["mechanics", "flows", "no_provider", "no_consumer"];
-            let plan = reference(
-                &mut old,
-                json!(solution),
-                "/status",
-                "auto_plan",
-                &keys,
-                page,
-            );
-            let solve = reference(&mut old, json!(request), "/status", "solve", &keys, page);
-            assert_eq!(
-                actual,
-                json!({
-                    "auto_plan":{"status":"done","result":plan}, "revision":43,
-                    "solve":solve,"page":old.value(page),
-                }),
-                "{page:?}"
-            );
+                let keys = ["mechanics", "flows", "no_provider", "no_consumer"];
+                let plan = reference(
+                    &mut old,
+                    json!(solution),
+                    "/status",
+                    "auto_plan",
+                    &keys,
+                    page,
+                );
+                let solve = reference(&mut old, json!(request), "/status", "solve", &keys, page);
+                assert_eq!(
+                    actual,
+                    json!({
+                        "auto_plan":{"status":"done","result":plan}, "revision":43,
+                        "solve":solve,"page":old.value(page),
+                    }),
+                    "{scope:?} {page:?}"
+                );
+            }
         }
     }
 }
@@ -220,73 +223,12 @@ fn views_without_a_factory_recomputation_do_not_gain_a_null_solve() {
 }
 
 #[test]
-fn universe_pages_include_location_and_infeasibility_windows() {
-    let solved = UniverseSolveResult {
-        project: ProjectId(8),
-        universe: UniverseId(9),
-        revision: 17,
-        report: factory(1).report,
-        status: UniverseSolveStatus::Solved {
-            cost: 5.25,
-            mechanics: (0..3)
-                .map(|i| LocatedMechanicSolution {
-                    location: Location::Space,
-                    load: MechanicSolution {
-                        channels: vec![],
-                        fuel_draws: None,
-                        mechanic: MechanicId(i + 1),
-                        amount: 2.,
-                        cost: 3.,
-                    },
-                })
-                .collect(),
-            flows: (0..5)
-                .map(|i| LocatedFlow {
-                    flow: located(i),
-                    amount: -1.,
-                })
-                .collect(),
-        },
-    };
-    let failed = UniverseSolveResult {
-        status: UniverseSolveStatus::NotSolved {
-            reason: FailureReason::Infeasible,
-            no_provider: (0..5).map(located).collect(),
-            no_consumer: Vec::new(),
-            description: "missing exports".into(),
-        },
-        ..solved.clone()
-    };
-    for result in [&solved, &failed] {
-        let scoped = ScopedSolution::Universe(Published::detached(result.clone()));
-        for page in windows() {
-            let (mut report, mut old) = (PageReport::default(), PageReport::default());
-            let actual = report.scoped_solve(&scoped, page, "solve").unwrap();
-            let expected = reference(
-                &mut old,
-                json!(result),
-                "/status",
-                "solve",
-                &["mechanics", "flows", "no_provider", "no_consumer"],
-                page,
-            );
-            assert_eq!(
-                (actual, report.value(page)),
-                (expected, old.value(page)),
-                "{page:?}"
-            );
-        }
-    }
-}
-
-#[test]
 fn failed_poll_pages_all_flow_diagnostics() {
     let mut error = Diagnostic::new("failed", "unsolved");
     error.reason = Some(FailureReason::Infeasible);
-    error.no_consumer = (0..3).map(flow).collect();
+    error.no_consumer = (0..3).map(|i| resource(REMOTE, i)).collect();
     error.flows = (0..5).map(flow).collect();
-    error.located_no_provider = (0..4).map(located).collect();
-    error.located_no_consumer = (0..2).map(located).collect();
+    error.no_provider = (0..4).map(|i| resource(REMOTE, i)).collect();
     for page in windows() {
         let (mut report, mut old) = (PageReport::default(), PageReport::default());
         let actual = report.plan_failure(&error, page);
@@ -295,13 +237,7 @@ fn failed_poll_pages_all_flow_diagnostics() {
             json!(error),
             "",
             "auto_plan.diagnostic",
-            &[
-                "no_provider",
-                "no_consumer",
-                "flows",
-                "located_no_provider",
-                "located_no_consumer",
-            ],
+            &["no_provider", "no_consumer", "flows"],
             page,
         );
         assert_eq!(
@@ -319,11 +255,7 @@ fn poll_pages_10k() {
         sync::Arc,
         time::{Duration, Instant},
     };
-    let result = Published::detached(factory(10_000));
-    let solution = Arc::new(ScopedSolution::Factory(result));
-    let ScopedSolution::Factory(baseline) = solution.as_ref() else {
-        unreachable!()
-    };
+    let solution = Arc::new(sample(LOCAL, 10_000));
     let (mut before, mut after) = (Duration::ZERO, Duration::ZERO);
     for offset in [0, 2500, 5000, 7500, 9950, 10_000] {
         let page = Page { offset, limit: 50 };
@@ -331,7 +263,7 @@ fn poll_pages_10k() {
         let now = Instant::now();
         let expected = reference(
             &mut old,
-            json!(baseline),
+            json!(solution.as_ref()),
             "/status",
             "auto_plan",
             &["mechanics", "flows"],
@@ -339,9 +271,7 @@ fn poll_pages_10k() {
         );
         before += now.elapsed();
         let now = Instant::now();
-        let actual = report
-            .scoped_solve(solution.as_ref(), page, "auto_plan")
-            .unwrap();
+        let actual = report.solution(&solution, page, "auto_plan").unwrap();
         after += now.elapsed();
         assert_eq!((actual, report.value(page)), (expected, old.value(page)));
     }

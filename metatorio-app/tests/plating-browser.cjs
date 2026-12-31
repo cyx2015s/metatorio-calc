@@ -50,11 +50,12 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, ur
     return runtime.selectedScope?.mechanics;
   });
   async function checkDelivery(row, amount, location = null) {
-    const {status, report} = await page.evaluate(async () => {
+    const {scope, status, report} = await page.evaluate(async () => {
       const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
       await runtime.recompute();
       return runtime.solve;
     });
+    assert.deepEqual(scope, location ? {universe:3} : {factory:2});
     assert.equal(status.status,'solved');
     const load = status.mechanics.find(m => m.mechanic === row.id);
     assert.equal(load.amount,amount);
@@ -63,8 +64,13 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, ur
     // Rack 0 has the same net flow but would cost only 3 per bath.
     assert.equal(status.cost,amount * 3.125);
     assert.equal(report.supplies.length,2);
+    const blank = {location,flow:item('blank')};
     assert.deepEqual(report.supplies.find(s => s.resource.flow.Item?.id === 'blank'),
-      {resource:{location,flow:item('blank')},amount,cost:amount * 0.5});
+      {resource:blank,amount,cost:amount * 0.5});
+    assert.deepEqual(status.flows.find(s => s.resource.flow.Item?.id === 'blank'),
+      {resource:blank,amount:-amount});
+    assert.deepEqual(status.flows.find(s => s.resource.flow.Item?.id === 'plated'),
+      {resource:{location,flow:item('plated')},amount});
     assert.deepEqual(report.supplies.find(s => s.resource.flow === 'Electricity'),
       {resource:{location,flow:'Electricity'},amount:amount * 1e6,cost:0});
     const charge = page.locator('.solve-panel .transaction').filter({has:page.getByText(`${amount}/s`,{exact:true})});

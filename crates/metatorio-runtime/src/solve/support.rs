@@ -342,7 +342,7 @@ pub(crate) fn universe<'a>(
     witnesses: impl Iterator<Item = &'a LocatedMechanic>,
     expected: Expected,
 ) -> Result<usize, RuntimeError> {
-    use crate::universe::UniverseSolveStatus;
+    use crate::SolveStatus;
     let (_, project, doc, _) = inputs.parts();
     let retained = doc
         .mechanics
@@ -368,12 +368,10 @@ pub(crate) fn universe<'a>(
             );
             let solved = crate::universe::solve_universe_probe(inputs, &probe)?;
             match solved.status {
-                UniverseSolveStatus::Solved { cost, .. } => check_cost(cost, expected.cost),
-                UniverseSolveStatus::NotSolved { description, .. } => {
-                    Err(RuntimeError::InvalidValue(format!(
-                        "宇宙规划的回写配置无法重解：{description}"
-                    )))
-                }
+                SolveStatus::Solved { cost, .. } => check_cost(cost, expected.cost),
+                SolveStatus::NotSolved { description, .. } => Err(RuntimeError::InvalidValue(
+                    format!("宇宙规划的回写配置无法重解：{description}"),
+                )),
             }
         },
     )

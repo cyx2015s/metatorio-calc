@@ -4,7 +4,7 @@ use metatorio_core::{AIndexMap, DualVar};
 use metatorio_factorio_output::{FlowChannel, Port, Settlement, SolvedActivity, flow::FlowKey};
 use metatorio_games::{Capability, Empty, Operation, Provider, ReportView, Selected, Service};
 use metatorio_runtime::{
-    MechanicId, SolveStatus, UniverseSolveStatus,
+    MechanicId, SolveStatus,
     analysis::{AnalysisSnapshot, Resource},
     factorio::{self, Project, labels},
 };
@@ -163,7 +163,7 @@ fn analyze(doc: &Project) -> Result<Report, String> {
         }
         AnalysisSnapshot::Universe(snapshot) => {
             let result = snapshot.solve().map_err(|e| e.to_string())?;
-            if let UniverseSolveStatus::NotSolved { description, .. } = &result.status {
+            if let SolveStatus::NotSolved { description, .. } = &result.status {
                 return Err(description.clone());
             }
             let point = snapshot.delivery(&result)?;

@@ -51,12 +51,12 @@ fn disabled_family_frees_the_one_machine_slot_in_both_solvers() {
         for (blocked, pinned, cost) in [("compact", false, 6.), ("line", true, 12.)] {
             let mut rt = ranked(blocked, pinned, false);
             mode.install(&mut rt);
-            let result = rt.auto_plan(P, F).unwrap();
+            let result = rt.auto_plan(P, F).unwrap().into_result();
             check_method(&result.report.plan.unwrap().method, mode);
             assert!(matches!(result.status, SolveStatus::Solved {cost: c,..} if c == cost));
-            let result = rt.auto_plan_universe(P, U).unwrap();
+            let result = rt.auto_plan(P, U).unwrap().into_result();
             check_method(&result.report.plan.unwrap().method, mode);
-            assert!(matches!(result.status, UniverseSolveStatus::Solved {cost: c,..} if c == cost));
+            assert!(matches!(result.status, SolveStatus::Solved {cost: c,..} if c == cost));
             for scope in [F.into(), U.into()] {
                 let live = rt.state().read_scope(P, scope).unwrap();
                 let original = live.rows().find(|r| r.id == MechanicId(9)).unwrap();
@@ -134,8 +134,8 @@ fn disabled_empty_layout_does_not_admit_an_extra_machine_when_slots_remain() {
         assert_eq!(count, [1, 2]);
         assert!(matches!(rt.auto_plan(P, F).unwrap().status,
             SolveStatus::Solved {cost,..} if cost == 4.));
-        assert!(matches!(rt.auto_plan_universe(P, U).unwrap().status,
-            UniverseSolveStatus::Solved {cost,..} if cost == 4.));
+        assert!(matches!(rt.auto_plan(P, U).unwrap().status,
+            SolveStatus::Solved {cost,..} if cost == 4.));
     }
 }
 
@@ -278,7 +278,7 @@ fn a_bare_exclusion_does_not_materialize_an_unrankable_family() {
     let mut rt = Runtime::from_document(doc).unwrap();
     rt.install_context("press".into(), PrototypeStore::load(&data).unwrap())
         .unwrap();
-    let result = rt.auto_plan(P, F).unwrap();
+    let result = rt.auto_plan(P, F).unwrap().into_result();
     check_method(&result.report.plan.unwrap().method, PlanMode::Optimized);
     assert!(matches!(result.status, SolveStatus::Solved{cost,..} if (cost-12./201.).abs()<1e-10));
     let live = rt.state().read_scope(P, F.into()).unwrap();

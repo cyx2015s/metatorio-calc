@@ -103,20 +103,14 @@ fn scenario(fuel: Option<&str>, cap: bool) -> Runtime {
     install(&d, p)
 }
 
-type Pair = (SolveResult, UniverseSolveResult);
+type Pair = (ScopedSolution, ScopedSolution);
 
 fn fixed(rt: &mut Runtime) -> Pair {
-    (
-        rt.solve_factory(P, F).unwrap(),
-        rt.solve_universe(P, U).unwrap(),
-    )
+    (rt.solve(P, F).unwrap(), rt.solve(P, U).unwrap())
 }
 
 fn plan(rt: &mut Runtime) -> Pair {
-    (
-        rt.auto_plan(P, F).unwrap(),
-        rt.auto_plan_universe(P, U).unwrap(),
-    )
+    (rt.auto_plan(P, F).unwrap(), rt.auto_plan(P, U).unwrap())
 }
 
 fn check(rt: &Runtime, (f, u): &Pair, generator: &str, fuel: Option<&str>, emitted: f64) {
@@ -128,7 +122,7 @@ fn check(rt: &Runtime, (f, u): &Pair, generator: &str, fuel: Option<&str>, emitt
     else {
         panic!("{f:?}")
     };
-    let UniverseSolveStatus::Solved {
+    let SolveStatus::Solved {
         cost: u_cost,
         mechanics: u_mechanics,
         flows: u_flows,
@@ -149,14 +143,14 @@ fn check(rt: &Runtime, (f, u): &Pair, generator: &str, fuel: Option<&str>, emitt
         check_cost(
             flows
                 .iter()
-                .find(|x| x.flow == flow)
+                .find(|x| x.resource.is_balance(&flow))
                 .map_or(0., |x| x.amount),
             expected,
         );
         check_cost(
             u_flows
                 .iter()
-                .find(|x| x.flow.location == here && x.flow.flow == flow)
+                .find(|x| x.resource.location.as_ref() == Some(&here) && x.resource.flow == flow)
                 .map_or(0., |x| x.amount),
             expected,
         );
@@ -179,7 +173,7 @@ fn check(rt: &Runtime, (f, u): &Pair, generator: &str, fuel: Option<&str>, emitt
                 .map(|m| (m.amount, m.fuel_draws.as_deref())),
             AnalysisScope::Universe(_) => u_mechanics
                 .iter()
-                .find(|m| m.mechanic == id && m.location == here)
+                .find(|m| m.mechanic == id && m.location.as_ref() == Some(&here))
                 .map(|m| (m.amount, m.fuel_draws.as_deref())),
         };
         // Read back the actual committed IDs, including any renumbered
@@ -259,10 +253,7 @@ fn the_cap_selects_an_expensive_clean_generator_only_for_the_actual_dirty_item()
         // Nominal emissions would falsely allow the wheel at exactly 0.5/s.
         let winner = if fuel == Some("charged") {
             assert!(matches!(manual.0.status, SolveStatus::NotSolved { .. }));
-            assert!(matches!(
-                manual.1.status,
-                UniverseSolveStatus::NotSolved { .. }
-            ));
+            assert!(matches!(manual.1.status, SolveStatus::NotSolved { .. }));
             "clean"
         } else {
             check(&rt, &manual, "wheel", fuel, 0.5);

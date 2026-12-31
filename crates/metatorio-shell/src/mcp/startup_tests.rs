@@ -1,3 +1,5 @@
+#[path = "../../../../tests/support/purchases.rs"]
+mod purchases;
 use super::*;
 use crate::host::testing::memory;
 use rmcp::{
@@ -186,24 +188,18 @@ fn game_only_host_advertises_only_its_document_tools() {
 #[tokio::test]
 async fn copy_game_document_uses_the_same_writer_as_a_session_without_an_editor() {
     use base64::Engine;
-    use metatorio_games::{Games, Source};
+    use metatorio_games::Games;
     use serde_json::json;
 
     let games = ecs_app::App::new()
         .add(metatorio_runtime::factorio::install_game)
         .try_finish(Games::assemble)
         .unwrap();
-    let document = include_str!("../../../../example/extensions/purchases/sample.metatorio");
-    let data = include_bytes!("../../../../example/extensions/purchases/dump.json");
-    let selection = r#"{"scope":{"universe":5}}"#;
     let session = games
         .open(
             "factorio",
-            Source {
-                document,
-                data: Some(data),
-            },
-            selection,
+            purchases::input(purchases::ORDERS),
+            purchases::ORBIT,
         )
         .unwrap();
     let expected = session.save().unwrap();
@@ -213,8 +209,8 @@ async fn copy_game_document_uses_the_same_writer_as_a_session_without_an_editor(
         Parameters(
             serde_json::from_value(json!({
                 "run_id":"copy-only",
-                "document":document,
-                "request":{"game":"factorio", "selection":selection},
+                "document":purchases::ORDERS,
+                "request":{"game":"factorio", "selection":purchases::ORBIT},
                 "data":{"base64":encoded}
             }))
             .unwrap(),
@@ -222,7 +218,7 @@ async fn copy_game_document_uses_the_same_writer_as_a_session_without_an_editor(
     };
     let invalid = service.copy_game_document(call("!")).await.unwrap_err();
     assert!(invalid.message.contains("Base64"), "{invalid:?}");
-    let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(purchases::DATA);
     let saved = service.copy_game_document(call(&encoded)).await.unwrap();
     assert_eq!(saved.structured_content.unwrap(), json!(expected));
     assert!(!service.host.state().has_workspace());

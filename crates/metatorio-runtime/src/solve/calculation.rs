@@ -3,7 +3,7 @@
 //! the LP. Plan, analysis and cleanup probes never publish a template.
 use super::*;
 use crate::{
-    FlowTarget, TargetExpression, UniverseId, UniverseSolveResult,
+    FlowTarget, TargetExpression, UniverseId,
     analysis::AnalysisScope,
     state::read::ReadScope,
     universe::{self, UniverseInputs},
@@ -199,11 +199,9 @@ impl Calculation {
                     &slots.factory,
                     &slots.prepared,
                 )?;
-                Ok(ScopedSolution::Factory(self.inputs.stamp(result)))
+                Ok(self.inputs.stamp(result))
             }
-            Table::Universe(id, table) => {
-                table.solve(&self.inputs, *id).map(ScopedSolution::Universe)
-            }
+            Table::Universe(id, table) => table.solve(&self.inputs, *id),
         }
     }
 }
@@ -224,14 +222,13 @@ impl FactoryInput<'_> {
             Self::Targets { base, values } => {
                 let rhs = base.rhs(values);
                 if let Some(solution) = base.resolve(&game, &rhs, session)? {
-                    return Ok(factory_result(
+                    return Ok(base.origins.result(
                         solution,
-                        &base.origins,
                         base.table.boundary(rhs.iter().copied()),
-                        inputs.project,
-                        factory,
+                        (inputs.project, factory.into()),
                         base.solver,
                         Default::default(),
+                        |_| None,
                     ));
                 }
                 // The game changed, or we need the full feasibility diagnostics.
@@ -282,10 +279,10 @@ pub(super) fn solve_frame(
 }
 
 impl ProjectSnapshot {
-    pub(super) fn stamp(&self, mut result: SolveResult) -> Published<SolveResult> {
+    pub(super) fn stamp(&self, mut result: SolveResult) -> ScopedSolution {
         result.revision = self.revision;
         result.report.context_generation = Some(self.context_generation);
-        Published::calculated(result, self.version())
+        ScopedSolution::calculated(result, self.version())
     }
 }
 
@@ -304,14 +301,13 @@ fn solve_cold(
     // that could not be enumerated. A failed replay only checks active rows.
     let replay = witnesses.is_none();
     let finish = |solution, costs: &Origins<_>, boundary, receipts| {
-        let mut result = factory_result(
+        let mut result = costs.result(
             solution,
-            costs,
             boundary,
-            snapshot.project,
-            factory_id,
+            (snapshot.project, factory_id.into()),
             project.settings.solver,
             receipts,
+            |_| None,
         );
         if replay && let SolveStatus::NotSolved { description, .. } = &mut result.status {
             crate::auto_plan::fluids::explain_inlets(
@@ -379,7 +375,7 @@ fn solve_cold(
 
 pub(super) fn solve_universe_document(
     snapshot: &UniverseSnapshot,
-) -> Result<Published<UniverseSolveResult>, RuntimeError> {
+) -> Result<ScopedSolution, RuntimeError> {
     check_solve_cancelled()?;
     let draft = snapshot.frame();
     let table = Input::bind(
@@ -397,13 +393,8 @@ impl UniverseInput<'_> {
         &self,
         inputs: &ProjectSnapshot,
         universe: UniverseId,
-    ) -> Result<Published<UniverseSolveResult>, RuntimeError> {
+    ) -> Result<ScopedSolution, RuntimeError> {
         let session = &inputs.edit_sessions.universe;
-        let stamp = |mut result: UniverseSolveResult| {
-            result.revision = inputs.revision;
-            result.report.context_generation = Some(inputs.context_generation);
-            Published::calculated(result, inputs.version())
-        };
         let restored;
         let doc = match self {
             Self::Full(doc) => &**doc,
@@ -411,14 +402,13 @@ impl UniverseInput<'_> {
                 let game = inputs.base_game_state();
                 let rhs = base.rhs(values);
                 if let Some(solution) = base.resolve(&game, &rhs, session)? {
-                    return Ok(stamp(universe::universe_result(
+                    return Ok(inputs.stamp(base.origins.result(
                         solution,
-                        &base.origins,
                         base.table.boundary(rhs.iter().copied()),
-                        inputs.project,
-                        universe,
+                        (inputs.project, universe.into()),
                         base.solver,
                         Default::default(),
+                        |site| Some(site.clone()),
                     )));
                 }
                 // Failed RHS solves need the original rows, including
@@ -444,7 +434,7 @@ impl UniverseInput<'_> {
                 model.origins,
             );
         }
-        Ok(stamp(result))
+        Ok(inputs.stamp(result))
     }
 }
 
@@ -502,7 +492,7 @@ mod tests {
     }
 
     fn compare_cold(rt: &mut Runtime) -> SolveStatus {
-        let updated = rt.solve_factory(P, F).unwrap();
+        let updated = rt.solve(P, F).unwrap().into_result();
         let original = rt.solve_snapshot_inputs(P, F).unwrap();
         let cold = solve_frame(
             &original,
@@ -587,9 +577,7 @@ mod tests {
         compare(&mut rt, 77.);
         rt.install_context("main".into(), catalog()).unwrap();
         assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
-        let ScopedSolution::Factory(pinned) = saved.solve().unwrap() else {
-            panic!("wrong scope")
-        };
+        let pinned = saved.solve().unwrap();
         assert_eq!(pinned.revision, saved.revision);
         let [electricity, ore] = pinned.report.boundary.as_slice() else {
             panic!("three duplicate orders and one expression must yield two ports")
@@ -656,7 +644,7 @@ mod tests {
         };
         assert_eq!(base.rhs(&values).as_ref(), &[3., 1., 4.]);
         assert!(matches!(compare_cold(&mut rt),
-            SolveStatus::NotSolved { no_provider, .. } if no_provider.contains(&DualVar::Heat)));
+            SolveStatus::NotSolved { no_provider, .. } if no_provider.contains(&DualVar::Heat.into())));
         rt.dispatch(AppMessage::History {
             project: None,
             action: HistoryAction::Undo,
@@ -682,7 +670,7 @@ mod tests {
         .unwrap();
         assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
         assert!(matches!(
-            rt.solve_factory(P, F).unwrap().status,
+            rt.solve(P, F).unwrap().status,
             SolveStatus::NotSolved { .. }
         ));
     }

@@ -222,26 +222,26 @@ fn assert_solved(mcp: &MetatorioMcp, ids: &Value, state: &Value) -> f64 {
     let runtime = mcp.host.state().runtime.lock().unwrap();
     let project = ProjectId(ids["project"].as_u64().unwrap());
     let factory = FactoryId(ids["factory"].as_u64().unwrap());
-    assert_eq!((result.project, result.factory), (project, factory));
-    let scope = runtime
-        .state()
-        .read_scope(project, AnalysisScope::Factory(factory))
-        .unwrap();
+    assert_eq!((result.project, result.scope), (project, factory.into()));
+    let scope = runtime.state().read_scope(project, result.scope).unwrap();
     assert!(
         scope.strict_source(),
         "auto_plan must enforce strict supply"
     );
     for mechanic in mechanics {
+        assert!(mechanic.location.is_none());
         assert!(mechanic.amount.is_finite() && mechanic.amount >= -1e-9);
         assert!(scope.index(mechanic.mechanic).is_some());
     }
     for flow in flows {
+        assert!(flow.resource.location.is_none());
         assert!(flow.amount.is_finite());
     }
     let inputs = runtime.factory_task(project, factory).unwrap();
     let rechecked = runtime
-        .solve_factory(project, factory)
-        .expect("solve written document");
+        .solve(project, factory)
+        .expect("solve written document")
+        .into_result();
     drop(runtime);
     // A trade-only target need not have a production row. Settle both
     // answers against the committed orders, including repeated targets,

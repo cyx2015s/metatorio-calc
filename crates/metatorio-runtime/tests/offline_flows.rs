@@ -251,12 +251,10 @@ fn offline_repeated_signed_targets_solve_at_their_actual_grade_after_mount() {
         runtime.effective_quality_limit(P, None).unwrap().as_deref(),
         Some("rare")
     );
-    let SolveStatus::Solved { cost, .. } = runtime.solve_factory(P, F).unwrap().status else {
+    let SolveStatus::Solved { cost, .. } = runtime.solve(P, F).unwrap().status else {
         panic!()
     };
-    let UniverseSolveStatus::Solved { cost: located, .. } =
-        runtime.solve_universe(P, U).unwrap().status
-    else {
+    let SolveStatus::Solved { cost: located, .. } = runtime.solve(P, U).unwrap().status else {
         panic!()
     };
     assert_eq!((cost, located), (8., 8.));

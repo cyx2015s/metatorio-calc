@@ -1,20 +1,13 @@
 //! Consumer-side contract test. Also runs with no detail implementation or LP backend.
 use ecs_app::App;
-use metatorio_games::{Games, Preference, Provider, Session, Source};
+use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::factorio;
 use metatorio_runtime::factorio::browse::{Browser, PrototypeDetail, install_service};
 use std::sync::Arc;
 
-const LOOKUP: &str = r#"{"kind":"item","name":"se-arcosphere"}"#;
-fn open(games: &Games) -> Session {
-    let source = Source {
-        document: include_str!("../../../example/extensions/purchases/sample.metatorio"),
-        data: Some(include_bytes!(
-            "../../../example/extensions/purchases/dump.json"
-        )),
-    };
-    games.open(factorio::ID, source, "{}").unwrap()
-}
+#[path = "../../../tests/support/purchases.rs"]
+mod purchases;
+use purchases::{LOCAL, LOOKUP, ORDERS, input};
 
 #[test]
 fn a_standalone_reader_can_choose_a_provider_without_installing_details() {
@@ -35,6 +28,7 @@ fn a_standalone_reader_can_choose_a_provider_without_installing_details() {
         .preferred(),
     );
     let mut games = app.try_finish(Games::assemble).unwrap();
+    let open = |games: &Games| games.open(factorio::ID, input(ORDERS), LOCAL).unwrap();
     let reader = open(&games);
     let answer = reader.run(Some("browse"), None, LOOKUP).unwrap();
     assert_eq!(answer.provider.as_deref(), Some("names"));

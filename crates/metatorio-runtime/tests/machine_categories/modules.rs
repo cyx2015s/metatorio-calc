@@ -91,12 +91,7 @@ fn switching_machines_retains_the_module_for_repair_and_undo_without_phantom_spe
     assert_eq!(after.machine.unwrap().id, "restricted");
     assert_eq!(after.modules.unwrap().modules, [module()]);
     assert!(!expanded(&rt));
-    assert!(
-        rt.solve_factory(P, F)
-            .unwrap_err()
-            .to_string()
-            .contains("gain")
-    );
+    assert!(rt.solve(P, F).unwrap_err().to_string().contains("gain"));
     rt.undo().unwrap();
     assert_eq!(
         rt.state().read_snapshot().export_document(),
@@ -128,12 +123,7 @@ fn invalid_saved_machine_modules_are_diagnosed_in_both_workspaces_and_preserve_m
         preserve_existing(&mut rt);
         let before = rt.state().checkpoint();
         assert!(rt.auto_plan(P, F).unwrap_err().to_string().contains("gain"));
-        assert!(
-            rt.auto_plan_universe(P, U)
-                .unwrap_err()
-                .to_string()
-                .contains("gain")
-        );
+        assert!(rt.auto_plan(P, U).unwrap_err().to_string().contains("gain"));
         assert_eq!(before, rt.state().checkpoint());
     }
 }
@@ -244,8 +234,8 @@ fn incompatible_preferences_keep_bare_machines_and_valid_alternatives() {
             .iter()
             .any(|s| s.contains("reserved"))
     );
-    let result = rt.auto_plan_universe(P, U).unwrap();
-    assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
+    let result = rt.auto_plan(P, U).unwrap();
+    assert!(matches!(result.status, SolveStatus::Solved { .. }));
     assert!(
         result
             .report
@@ -331,7 +321,7 @@ fn a_known_item_is_not_always_a_module_or_a_known_machine_a_beacon() {
             }),
         ))
         .unwrap();
-        r.solve_universe(P, U).unwrap();
+        r.solve(P, U).unwrap();
     }
     // A missing mod is not evidence of a known type mismatch. Zero
     // quantities and absent towers do not contribute to production.
@@ -372,8 +362,8 @@ fn invalid_legacy_tower_types_are_reported_without_removing_bare_candidates() {
         notices.contains("part") && notices.contains("free"),
         "{notices}"
     );
-    let result = rt.auto_plan_universe(P, U).unwrap();
-    assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
+    let result = rt.auto_plan(P, U).unwrap();
+    assert!(matches!(result.status, SolveStatus::Solved { .. }));
     let notices = result.report.planning_notices.join("\n");
     assert!(
         notices.contains("part") && notices.contains("free"),

@@ -83,7 +83,10 @@ fn check(store: PrototypeStore, recipe: &str, second_module: bool) {
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         runtime.replace_workspace(initial.clone()).unwrap();
         mode.install(&mut runtime);
-        let reply = runtime.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+        let reply = runtime
+            .auto_plan(ProjectId(1), FactoryId(2))
+            .unwrap()
+            .into_result();
         let SolveStatus::Solved {
             cost, mechanics, ..
         } = reply.status
@@ -210,7 +213,10 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
                 .expect("a single full-load farm");
             assert_eq!(used.machine.id, FARMS[0]);
             assert_eq!(used.modules.modules.len(), 15);
-            let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+            let reply = rt
+                .auto_plan(ProjectId(1), FactoryId(2))
+                .unwrap()
+                .into_result();
             let SolveStatus::Solved {
                 cost, mechanics, ..
             } = reply.status
@@ -294,7 +300,7 @@ fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
                 mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone()).unwrap();
                 let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-                let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
+                let located = rt.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
                 let notes = &local.report.planning_notices;
                 assert_eq!(notes, &located.report.planning_notices);
                 assert_eq!(notes.len(), usize::from(count == 1));
@@ -393,7 +399,10 @@ fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
                 .install_context("bench".into(), store.clone())
                 .unwrap();
             let start = Instant::now();
-            let solution = runtime.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+            let solution = runtime
+                .auto_plan(ProjectId(1), FactoryId(2))
+                .unwrap()
+                .into_result();
             eprintln!("kmauts-1 disabled={disabled} elapsed={:?}", start.elapsed());
             let SolveStatus::Solved {
                 cost, mechanics, ..
@@ -548,9 +557,8 @@ fn kmauts_enumerated_budget_and_frontier() {
         frontier(&rt, AnalysisScope::Factory(FactoryId(2)), 100., 200);
         eprintln!("Kmauts frontier: {:?}", now.elapsed());
         let now = Instant::now();
-        let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
-        let metatorio_runtime::universe::UniverseSolveStatus::Solved { cost, .. } = located.status
-        else {
+        let located = rt.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
+        let metatorio_runtime::SolveStatus::Solved { cost, .. } = located.status else {
             panic!()
         };
         assert!((cost - 100.).abs() < 1e-7);

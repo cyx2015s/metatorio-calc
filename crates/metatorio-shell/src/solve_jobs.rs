@@ -665,7 +665,7 @@ mod tests {
         SolveResult {
             revision: 0,
             project,
-            factory,
+            scope: factory.into(),
             report: Default::default(),
             status: SolveStatus::Solved {
                 cost: tag,

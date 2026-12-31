@@ -55,10 +55,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
           update: noteBase != null && args.base === revision - 1
             ? { kind: 'revision-only', base: args.base }
             : { kind: 'full', document: structuredClone(doc) } };
-      if (command === 'solve_scope' && 'universe' in args.target) return {session,scope:'universe',result:{
-        project: args.project, universe: args.target.universe, revision, report: {},
+      if (command === 'solve_scope' && 'universe' in args.target) return {session,scope:args.target,
+        project: args.project, revision, report: {},
         status: { status: 'solved', cost: args.project, mechanics: [], flows: [] },
-      }};
+      };
       if (command !== 'dispatch') return invoke(command, args);
       const { message, expected } = args, created = {};
       if (message.scope === 'history') {
@@ -265,10 +265,10 @@ async function environmentControls(browser, url) {
         probe.solves.push(args.target.universe ?? args.target.factory);
         if (!('universe' in args.target)) return invoke(command, args);
         if (probe.solveFails) throw { code: 'no-solution', message: '旧工厂不可解' };
-        return {session:'browser',scope:"universe",result:{
-          project: 1, universe: args.target.universe, revision: probe.revision, report: { context_generation: probe.game },
+        return {session:'browser',scope:args.target,
+          project: 1, revision: probe.revision, report: { context_generation: probe.game },
           status: {status: 'solved', cost: 0, mechanics: [], flows: [] },
-        }};
+        };
       }
       const action = args?.message?.action?.action;
       if (command !== 'dispatch' || !action || action.solve) return invoke(command, args);
@@ -305,10 +305,10 @@ async function environmentControls(browser, url) {
             ...receipt, target, context_generation:probe.game,
             diagnostic:{code:'no-solution', message:'副本无可行解'},
           });
-          else await window.__publishSolve({scope:kind, result:{
-            ...receipt, ...target, report:{context_generation:probe.game},
+          else await window.__publishSolve({
+            ...receipt, scope:target, report:{context_generation:probe.game},
             status:{status:'solved', cost:42, mechanics:[], flows:[]},
-          }});
+          });
         }
         if (probe.delay) {
           probe.delay = false;

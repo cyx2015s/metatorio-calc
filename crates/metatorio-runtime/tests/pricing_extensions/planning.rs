@@ -74,9 +74,7 @@ fn custom_subset_runs_through_both_commits_and_keeps_its_scope_notice() {
     );
     let result = rt.auto_plan(P, F).unwrap();
     assert!(matches!(result.status,SolveStatus::Solved {cost,..} if cost==6.));
-    assert!(
-        matches!(rt.auto_plan_universe(P,U).unwrap().status,UniverseSolveStatus::Solved{cost,..} if cost==6.)
-    );
+    assert!(matches!(rt.auto_plan(P,U).unwrap().status,SolveStatus::Solved{cost,..} if cost==6.));
 }
 
 struct Indices(Vec<usize>);
@@ -92,7 +90,7 @@ fn invalid_duplicate_and_infeasible_subsets_are_rejected_before_mutation() {
         let mut rt = fixture(planner(Indices(indices)), true, false);
         let revision = rt.state().revision();
         assert!(rt.auto_plan(P, F).is_err());
-        assert!(rt.auto_plan_universe(P, U).is_err());
+        assert!(rt.auto_plan(P, U).is_err());
         assert_eq!(rt.state().revision(), revision);
     }
 }
@@ -123,7 +121,7 @@ fn planning_is_optional_and_cannot_revive_a_prepared_result() {
             .unwrap()
             .is_empty()
     );
-    assert!(rt.solve_factory(P, F).is_ok());
+    assert!(rt.solve(P, F).is_ok());
     rt.install_games(original).unwrap();
     assert!(prepared.publish(&mut rt).is_err());
     assert_eq!(rt.state().revision(), version);
@@ -235,13 +233,9 @@ fn a_cheaper_delayed_press_is_not_hidden_by_a_successful_seed_replay() {
     assert_eq!(site.mechanic, ordinary[0]);
 
     rt.auto_plan(P, F).unwrap();
-    rt.auto_plan_universe(P, U).unwrap();
-    assert!(
-        matches!(rt.solve_factory(P,F).unwrap().status, SolveStatus::Solved {cost,..} if cost == 1.)
-    );
-    assert!(
-        matches!(rt.solve_universe(P,U).unwrap().status, UniverseSolveStatus::Solved {cost,..} if cost == 1.)
-    );
+    rt.auto_plan(P, U).unwrap();
+    assert!(matches!(rt.solve(P,F).unwrap().status, SolveStatus::Solved {cost,..} if cost == 1.));
+    assert!(matches!(rt.solve(P,U).unwrap().status, SolveStatus::Solved {cost,..} if cost == 1.));
 }
 
 #[test]
@@ -384,7 +378,7 @@ fn an_imported_unavailable_backend_cannot_pass_as_a_trivial_solution() {
     let version = rt.state().revision();
     for error in [
         rt.auto_plan(P, F).unwrap_err(),
-        rt.auto_plan_universe(P, U).unwrap_err(),
+        rt.auto_plan(P, U).unwrap_err(),
     ] {
         let RuntimeError::Diagnostic(diagnostic) = error else {
             panic!("{error:?}")

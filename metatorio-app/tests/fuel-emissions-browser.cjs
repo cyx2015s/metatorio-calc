@@ -30,16 +30,16 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5371)}, async (browser, ur
     ipc.invoke = async (command, args = {}) => {
       if (command === 'plugin:event|listen' && args.event === 'solve-result') {
         window.__publish = delta => callbacks.get(args.handler)({payload: {
-          session: 'browser',scope:'factory',result:{project:p.id,...f.id,revision:0,status: {status: 'solved',
-            cost: 18, mechanics: [mix(2, delta)], flows: [{flow: air, amount: 0.4 + delta}],
-          }},
+          session: 'browser',scope:f.id,project:p.id,revision:0,status: {status: 'solved',
+            cost: 18, mechanics: [mix(2, delta)], flows: [{resource: {flow: air, location: null}, amount: 0.4 + delta}],
+          },
         }});
         return 901;
       }
-      if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{
-        project: p.id, universe: f.id.factory, revision: 0, status: {status: 'solved', cost: 9,
-          mechanics: [{...mix(1, 0.5), location}], flows: [{flow: {flow: air, location}, amount: 0.7}]},
-      }};
+      if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:args.target,
+        project: p.id, revision: 0, status: {status: 'solved', cost: 9,
+          mechanics: [{...mix(1, 0.5), location}], flows: [{resource: {flow: air, location}, amount: 0.7}]},
+      };
       if (command === 'mechanic_preview_batch' && 'universe' in args.request.scope) {
         return args.rows.map(([, id]) => ({id, flows: id === 1 ? [[location, air, 0.2]] : []}));
       }

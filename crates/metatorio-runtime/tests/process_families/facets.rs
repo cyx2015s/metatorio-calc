@@ -106,9 +106,10 @@ fn compiled_modes_and_typed_choices_share_identity_physics_and_effective_plans()
     );
     for mode in [PlanMode::Optimized, PlanMode::Physical] {
         mode.install(&mut rt);
-        rt.auto_plan(P, F).unwrap();
-        rt.auto_plan_universe(P, U).unwrap();
-        check_replay(&mut rt);
+        for scope in SCOPES {
+            rt.auto_plan(P, scope).unwrap();
+        }
+        check_replay(&rt);
     }
     let saved = serde_json::to_value(rt.document_for_save(P).unwrap()).unwrap();
     check_saved_modes(&saved);

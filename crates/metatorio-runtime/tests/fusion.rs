@@ -277,7 +277,7 @@ fn automatic_planning_and_writeback_can_supply_net_fusion_electricity() {
     let frame = rt.state().read_snapshot();
     assert_fusion_pair(frame.scope(p, AnalysisScope::Factory(f)).unwrap());
     assert!(matches!(
-        rt.solve_factory(p, f).unwrap().status,
+        rt.solve(p, f).unwrap().status,
         SolveStatus::Solved { .. }
     ));
 }
@@ -335,12 +335,9 @@ fn universe_auto_plan_uses_fusion_and_inherits_project_estimates() {
     );
     let u = first_universe(&rt, p);
     fusion_order(&mut rt, p, u.into());
-    let solved = rt.auto_plan_universe(p, u).unwrap();
+    let solved = rt.auto_plan(p, u).unwrap();
     assert!(
-        matches!(
-            solved.status,
-            metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
-        ),
+        matches!(solved.status, metatorio_runtime::SolveStatus::Solved { .. }),
         "{solved:?}"
     );
     let frame = rt.state().read_snapshot();

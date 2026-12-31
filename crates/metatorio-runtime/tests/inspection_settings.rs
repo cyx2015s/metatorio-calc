@@ -136,7 +136,7 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
     let wire: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(
         wire["schema_version"],
-        json!({"game":"factorio","requires":["extension-records"]})
+        json!({"game":"factorio","requires":["extension-records","ordered-scopes"]})
     );
     assert_eq!(
         wire["projects"][0]["inspection_settings"][KEY],
@@ -221,7 +221,7 @@ fn malformed_or_uninstalled_options_never_partially_publish() {
         );
     }
     let mut raw = serde_json::to_value(later).unwrap();
-    raw["schema_version"]["requires"] = json!([]);
+    raw["schema_version"]["requires"] = json!(["ordered-scopes"]);
     assert!(r.import_document_value(raw).is_err());
     assert_eq!(r.state().checkpoint(), old);
 }
@@ -566,7 +566,7 @@ fn explicit_default_and_negative_zero_survive_inheritance_and_history() {
     let explicit = r.state().read_snapshot().export_document();
     assert_eq!(
         json!(explicit)["schema_version"],
-        json!({"game":"factorio","requires":["extension-records"]})
+        json!({"game":"factorio","requires":["extension-records","ordered-scopes"]})
     );
     assert!(!explicit.projects[0].inspection_settings.is_empty());
     assert!(

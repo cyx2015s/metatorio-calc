@@ -100,8 +100,8 @@ fn a_local_supply_can_also_feed_a_standalone_heat_converter() {
         SolveStatus::Solved { .. }
     ));
     assert!(matches!(
-        rt.auto_plan_universe(P, U).unwrap().status,
-        UniverseSolveStatus::Solved { .. }
+        rt.auto_plan(P, U).unwrap().status,
+        SolveStatus::Solved { .. }
     ));
 }
 
@@ -141,8 +141,7 @@ fn local_recipe_can_supply_both_heat_extraction_and_an_explicit_inlet() {
             panic!()
         };
         close(cost, expected);
-        let UniverseSolveStatus::Solved { cost, .. } = rt.auto_plan_universe(P, U).unwrap().status
-        else {
+        let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, U).unwrap().status else {
             panic!()
         };
         close(cost, expected);
@@ -179,8 +178,7 @@ fn a_productivity_module_can_be_the_only_source_of_a_thermal_grade() {
         panic!()
     };
     close(cost, 2.);
-    let UniverseSolveStatus::Solved { cost, .. } = rt.auto_plan_universe(P, U).unwrap().status
-    else {
+    let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, U).unwrap().status else {
         panic!()
     };
     close(cost, 2.);
@@ -287,8 +285,7 @@ fn a_budget_alone_can_require_an_intermediate_temperature() {
         panic!()
     };
     close(cost, 11.);
-    let UniverseSolveStatus::Solved { cost, .. } = rt.auto_plan_universe(P, U).unwrap().status
-    else {
+    let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, U).unwrap().status else {
         panic!()
     };
     close(cost, 11.);

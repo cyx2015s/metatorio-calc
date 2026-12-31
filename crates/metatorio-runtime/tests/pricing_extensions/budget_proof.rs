@@ -55,10 +55,10 @@ fn a_tight_cost_ceiling_includes_later_soft_limits_and_survives_publication() {
     }
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         mode.install(&mut rt);
-        let factory = rt.auto_plan(P, F).unwrap();
-        let universe = rt.auto_plan_universe(P, U).unwrap();
+        let factory = rt.auto_plan(P, F).unwrap().into_result();
+        let universe = rt.auto_plan(P, U).unwrap().into_result();
         assert!(matches!(factory.status, SolveStatus::Solved { cost, .. } if cost == 6.));
-        assert!(matches!(universe.status, UniverseSolveStatus::Solved { cost, .. } if cost == 6.));
+        assert!(matches!(universe.status, SolveStatus::Solved { cost, .. } if cost == 6.));
         for report in [factory.report, universe.report] {
             let plan = report.plan.as_ref().unwrap();
             assert_eq!(plan.objective, 6.);
@@ -101,7 +101,7 @@ fn infeasible_without_reenumerating(budgets: Vec<Budget>) {
         let attempt = |rt: &mut Runtime| {
             let revision = rt.state().revision();
             let error = if universe {
-                rt.auto_plan_universe(P, U).unwrap_err()
+                rt.auto_plan(P, U).unwrap_err()
             } else {
                 rt.auto_plan(P, F).unwrap_err()
             };
@@ -112,12 +112,7 @@ fn infeasible_without_reenumerating(budgets: Vec<Budget>) {
                 "{failure:?}"
             );
             let plate = DualVar::Item("plate".into());
-            assert!(!failure.no_provider.contains(&plate));
-            assert!(
-                !failure
-                    .located_no_provider
-                    .contains(&LocatedDualVar::new(Location::planet("nauvis"), plate))
-            );
+            assert!(!failure.no_provider.iter().any(|key| key.flow == plate));
             assert_eq!(rt.state().revision(), revision);
             generator.0.swap(0, Ordering::SeqCst)
         };

@@ -1,7 +1,7 @@
 import { flowObjectKey } from './flow-key.ts';
-import type { DualVar, LocatedDualVar, Location, ModuleReception, SolarBalance } from './runtime/types';
+import type { DualVar, Location, ModuleReception, SolarBalance } from './runtime/types';
 import { MECHANIC_FLOW_BATCH_LIMIT as FLOW_PAGE_SIZE, type UnitExpansion_Serialize } from './runtime/bindings.ts';
-import { locationKey } from './mechanics/located.ts';
+import { locationKey, validLocation } from './mechanics/located.ts';
 
 export interface ExpandedFlow { location?: Location; flow: DualVar; amount: number }
 export interface FlowFilter { flow: DualVar; location?: Location; quality?: string; temperature?: [number, number] }
@@ -79,15 +79,6 @@ export interface RowPreview {
 /** A diagnosis for this exact row, distinct from a stale address or unavailable page. */
 export class MechanicExpansionError extends Error {}
 
-function located(flow: LocatedDualVar) {
-  const location = flow?.location;
-  if (flow?.flow == null || !(location?.kind === 'space' ||
-      (location?.kind === 'planet' && typeof location.name === 'string'))) {
-    throw Error('缺少有效的流或地点');
-  }
-  return flow;
-}
-
 /** Collect cache misses from the current microtask by scope and version. */
 export class MechanicFlowPages {
   private collecting = new Map<string, Page>();
@@ -127,8 +118,8 @@ export class MechanicFlowPages {
         if (location !== null || flow == null) throw Error('普通工厂的流或地点无效');
         return { flow, amount };
       }
-      if (!location) throw Error('宇宙工厂缺少地点');
-      return {...located({ location, flow }), amount};
+      if (!validLocation(location) || flow == null) throw Error('宇宙工厂的流或地点无效');
+      return { location, flow, amount };
     });
     const preview: RowPreview = {flows, solar:row.solar_balance ?? null, reception:row.reception};
     if (row.returns?.length) preview.returns = row.returns;

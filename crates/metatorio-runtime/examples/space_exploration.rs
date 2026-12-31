@@ -234,13 +234,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .analyze_run(true, query.clone(), |_, _| {})?
                 .apply(&mut runtime, i)?;
             let selected = runtime.state().read_snapshot().export_document();
-            let solved = runtime.solve_factory(ProjectId(1), six)?;
+            let solved = runtime.solve(ProjectId(1), six)?;
             if let SolveStatus::Solved { flows, cost, .. } = &solved.status {
                 let targets = &selected.projects[0].factories().next().unwrap().targets;
                 for target in targets {
                     let delivered = flows
                         .iter()
-                        .find(|f| f.flow == target.flow)
+                        .find(|f| f.resource.is_balance(&target.flow))
                         .map(|f| f.amount)
                         .unwrap_or_default();
                     assert!(
@@ -251,7 +251,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 let iron = flows
                     .iter()
-                    .find(|f| f.flow == DualVar::Entity(normal("iron-ore")))
+                    .find(|f| f.resource.is_balance(&DualVar::Entity(normal("iron-ore"))))
                     .map(|f| -f.amount)
                     .unwrap_or_default();
                 assert!((iron - p.x).abs() < 1e-5, "replay iron {iron} vs {}", p.x);
@@ -548,7 +548,7 @@ fn verify_script_inputs(
         "{reference} vs {}",
         actual.cost
     );
-    let solved = runtime.solve_factory(ProjectId(1), factory)?;
+    let solved = runtime.solve(ProjectId(1), factory)?;
     let SolveStatus::Solved { cost, .. } = solved.status else {
         return Err("外部指标工厂无法求解".into());
     };
@@ -655,9 +655,8 @@ fn verify_universe(
             .resolve()?
             .analyze_run(true, query.clone(), |_, _| {})?
             .apply(runtime, index)?;
-        let result = runtime.solve_universe(pid, uid)?;
-        let metatorio_runtime::UniverseSolveStatus::Solved { cost, flows, .. } = &result.status
-        else {
+        let result = runtime.solve(pid, uid)?;
+        let metatorio_runtime::SolveStatus::Solved { cost, flows, .. } = &result.status else {
             return Err(format!("宇宙工厂折点 {} 求解失败：{:?}", index + 1, result.status).into());
         };
         assert!((*cost - vertex.cost).abs() <= 1e-6 * vertex.cost.abs().max(1.));
@@ -669,7 +668,7 @@ fn verify_universe(
             let (location, flow, amount) = targets.target(i);
             let actual = flows
                 .iter()
-                .find(|f| Some(&f.flow.location) == location && &f.flow.flow == flow)
+                .find(|f| f.resource.location.as_ref() == location && &f.resource.flow == flow)
                 .map_or(0., |f| f.amount);
             assert!((actual - amount).abs() < 1e-6);
         }
@@ -696,9 +695,8 @@ fn verify_universe(
         assert_eq!(reopened.document_for_save(pid)?, saved);
         let game = saved.projects[0].context_id.clone().ok_or("缺少上下文")?;
         reopened.install_context(game, runtime.context_store(pid)?.clone())?;
-        let restored = reopened.solve_universe(pid, uid)?;
-        let metatorio_runtime::UniverseSolveStatus::Solved { cost: actual, .. } = restored.status
-        else {
+        let restored = reopened.solve(pid, uid)?;
+        let metatorio_runtime::SolveStatus::Solved { cost: actual, .. } = restored.status else {
             return Err(format!("重新打开宇宙工厂折点 {} 后求解失败", index + 1).into());
         };
         assert!((actual - cost).abs() <= 1e-6 * cost.abs().max(1.));

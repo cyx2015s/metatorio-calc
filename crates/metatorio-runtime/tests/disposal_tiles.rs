@@ -153,12 +153,12 @@ fn factory_uses_an_eligible_sibling_after_the_first_tile_is_disabled() {
         for (blocked, eligible) in [("lava", "lava-hot"), ("lava-hot", "lava")] {
             let mut rt = runtime(&[blocked]);
             mode.install(&mut rt);
-            let result = rt.auto_plan(P, F).unwrap();
+            let result = rt.auto_plan(P, F).unwrap().into_result();
             check_method(&result.report.plan.unwrap().method, mode);
             check_disposal(&rt, F.into(), None, false, blocked);
             check_disposal(&rt, F.into(), None, true, eligible);
             assert!(
-                matches!(rt.solve_factory(P,F).unwrap().status, SolveStatus::Solved {cost,..} if (cost-COST).abs()<1e-9)
+                matches!(rt.solve(P,F).unwrap().status, SolveStatus::Solved {cost,..} if (cost-COST).abs()<1e-9)
             );
         }
     }
@@ -169,7 +169,7 @@ fn universe_resolves_the_representative_separately_at_each_site() {
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let mut rt = runtime(&["lava"]);
         mode.install(&mut rt);
-        let result = rt.auto_plan_universe(P, U).unwrap();
+        let result = rt.auto_plan(P, U).unwrap().into_result();
         check_method(&result.report.plan.unwrap().method, mode);
         for (planet, blocked, eligible) in [(HOME, "lava", "lava-hot"), (OTHER, "lava-hot", "lava")]
         {
@@ -177,7 +177,7 @@ fn universe_resolves_the_representative_separately_at_each_site() {
             check_disposal(&rt, U.into(), Some(planet), true, eligible);
         }
         assert!(
-            matches!(rt.solve_universe(P,U).unwrap().status, UniverseSolveStatus::Solved {cost,..} if (cost-2.*COST).abs()<1e-9)
+            matches!(rt.solve(P,U).unwrap().status, SolveStatus::Solved {cost,..} if (cost-2.*COST).abs()<1e-9)
         );
     }
 }
@@ -189,7 +189,7 @@ fn blocked_disposals_cannot_reappear_or_fall_back_to_an_unavailable_tile() {
         mode.install(&mut rt);
         let rev = rt.state().revision();
         assert!(rt.auto_plan(P, F).is_err());
-        assert!(rt.auto_plan_universe(P, U).is_err());
+        assert!(rt.auto_plan(P, U).is_err());
         assert_eq!(rt.state().revision(), rev);
     }
 }
@@ -268,7 +268,7 @@ fn third_party_selection_can_distinguish_equal_sinks() {
     rt.install_games(games).unwrap();
 
     rt.auto_plan(P, F).unwrap();
-    rt.auto_plan_universe(P, U).unwrap();
+    rt.auto_plan(P, U).unwrap();
     check_disposal(&rt, F.into(), None, true, "lava-hot");
     for site in [HOME, OTHER] {
         check_disposal(&rt, U.into(), Some(site), true, "lava-hot");

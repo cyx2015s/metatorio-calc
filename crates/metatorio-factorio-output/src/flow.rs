@@ -22,6 +22,12 @@ fn supply_flow(flow: &DualVar) -> &DualVar {
 }
 
 impl Resource {
+    /// Compare a published balance with the exact native port. In particular,
+    /// heat supply and heat output only share a purchase price, not a row.
+    pub fn is_balance(&self, key: &impl FlowKey) -> bool {
+        self.location.as_ref() == key.location() && &self.flow == key.flow()
+    }
+
     pub fn supply_key(&self) -> (Option<&Location>, &DualVar) {
         (self.location.as_ref(), supply_flow(&self.flow))
     }
@@ -48,7 +54,9 @@ impl From<LocatedDualVar> for Resource {
 /// A Factorio balance identity. Its location and quality remain part of
 /// equality, even when rules for a single physical flow are inspected.
 /// Conversion reachability never makes two prices interchangeable.
-pub trait FlowKey: std::fmt::Debug + Clone + Eq + std::hash::Hash + Send + Sync + 'static {
+pub trait FlowKey:
+    Into<Resource> + std::fmt::Debug + Clone + Eq + std::hash::Hash + Send + Sync + 'static
+{
     /// At the pricing boundary an ungraded heat quote may feed any grade.
     /// Keep that inlet separate from a low-temperature heat output.
     fn purchase_port(&self) -> Cow<'_, Self> {
@@ -81,7 +89,7 @@ pub trait FlowKey: std::fmt::Debug + Clone + Eq + std::hash::Hash + Send + Sync 
             flow: flow.clone(),
         }
     }
-    fn matches(&self, r: &Resource) -> bool {
+    fn matches_supply(&self, r: &Resource) -> bool {
         self.supply_key() == r.supply_key()
     }
 }

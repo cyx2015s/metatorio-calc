@@ -6,6 +6,7 @@ use metatorio_factorio_output::{BalanceTransfer, BoundaryPort, Settlement};
 
 fn row(id: u64) -> MechanicSolution {
     MechanicSolution {
+        location: None,
         mechanic: MechanicId(id),
         amount: 1.,
         cost: 0.,
@@ -46,7 +47,7 @@ fn a_metered_burn_and_a_separate_order_can_share_a_converter_but_not_spend_the_s
     let check = |rows: [&MechanicSolution; 3]| {
         bind(
             &enabled,
-            rows.into_iter().map(|r| (None, r)),
+            rows,
             |_| None,
             |&producer, load| {
                 let port = if producer {
@@ -92,21 +93,24 @@ fn an_idle_draft_is_not_a_source_and_a_load_cannot_change_sites() {
     let mut draft = row(1);
     let home = Location::planet("nauvis");
     let enabled = HashMap::from([(draft.mechanic, &home)]);
-    let check = |r: &MechanicSolution, site: &Location| {
+    let check = |r: &MechanicSolution| {
         bind(
             &enabled,
-            [(Some(site), r)].into_iter(),
+            [r],
             |s| Some(s),
             |_, _| Err::<ActivityPorts<LocatedDualVar>, _>("incomplete draft".to_string()),
         )
         .map(|_| ())
     };
     draft.amount = 0.;
-    check(&draft, &home).unwrap();
-    assert!(check(&draft, &Location::Space).is_err());
+    draft.location = Some(home.clone());
+    check(&draft).unwrap();
+    draft.location = Some(Location::Space);
+    assert!(check(&draft).is_err());
+    draft.location = Some(home.clone());
     for amount in [-1., 1e-12] {
         draft.amount = amount;
-        assert!(check(&draft, &home).is_err());
+        assert!(check(&draft).is_err());
     }
 }
 

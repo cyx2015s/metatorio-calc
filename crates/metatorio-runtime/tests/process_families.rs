@@ -44,6 +44,7 @@ use std::sync::{
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
 const U: UniverseId = UniverseId(3);
+const SCOPES: [AnalysisScope; 2] = [AnalysisScope::Factory(F), AnalysisScope::Universe(U)];
 
 // The Rust provider and the Lua example work against the same customer order.
 const DUMP: &[u8] = include_bytes!("../../../example/extensions/sorter/dump.json");
@@ -183,18 +184,40 @@ fn close(cost: f64, expected: f64) {
     assert!((cost - expected).abs() < 1e-8, "{cost} != {expected}");
 }
 
-fn check_loads(
-    rt: &Runtime,
-    scope: AnalysisScope,
-    loads: impl IntoIterator<Item = (MechanicId, f64, f64)>,
-) {
-    let site = (scope == U.into()).then(|| Location::planet("nauvis"));
+fn plan(rt: &mut Runtime, scope: AnalysisScope) -> solve::PlanSummary {
+    let result = rt.auto_plan(P, scope).unwrap();
+    assert_eq!(result.scope_key(), (P, scope));
+    result.into_result().report.plan.unwrap()
+}
+
+// The press requires an added accelerated column in the optimized search.
+fn check_plans(rt: &mut Runtime, mode: PlanMode, costs: [f64; 2]) {
+    for (scope, expected) in SCOPES.into_iter().zip(costs) {
+        let plan = plan(rt, scope);
+        close(plan.objective, expected);
+        match mode {
+            PlanMode::Physical => assert_eq!(plan.method, PlanMethod::Enumerated),
+            PlanMode::Optimized => assert!(
+                matches!(plan.method, PlanMethod::ColumnGeneration { added_columns, .. } if added_columns > 0),
+                "{:?}",
+                plan.method
+            ),
+        }
+    }
+}
+
+fn check_loads(rt: &Runtime, scope: AnalysisScope, loads: &[MechanicSolution]) {
+    let site = scope
+        .requires_location()
+        .then(|| Location::planet("nauvis"));
     let rows = rt.state().read_scope(P, scope).unwrap();
     let mut expected =
         std::collections::BTreeMap::from([("fast", 1.), ("quiet", 3.), ("gear", 3.)]);
     assert_eq!(rows.len(), expected.len());
-    for (id, amount, cost) in loads {
+    for load in loads {
+        let id = load.mechanic;
         let row = rows.rows().find(|row| row.id == id).unwrap();
+        assert_eq!(load.location, site);
         assert!(row.enabled);
         assert_eq!(row.location, site.as_ref());
         let local = row.local().unwrap();
@@ -215,42 +238,25 @@ fn check_loads(
             }
             _ => panic!("unexpected mechanism {id:?} in {scope:?}"),
         };
-        close(cost, 1.);
-        close(amount, expected.remove(key).unwrap());
+        close(load.cost, 1.);
+        close(load.amount, expected.remove(key).unwrap());
     }
     assert!(expected.is_empty(), "{scope:?} missing loads: {expected:?}");
 }
 
-fn check_replay(rt: &mut Runtime) {
-    let SolveStatus::Solved {
-        cost, mechanics, ..
-    } = rt.solve_factory(P, F).unwrap().status
-    else {
-        panic!()
-    };
-    close(cost, 10.);
-    check_loads(
-        rt,
-        F.into(),
-        mechanics
-            .into_iter()
-            .map(|m| (m.mechanic, m.amount, m.cost)),
-    );
-    let UniverseSolveStatus::Solved {
-        cost, mechanics, ..
-    } = rt.solve_universe(P, U).unwrap().status
-    else {
-        panic!()
-    };
-    close(cost, 10.);
-    check_loads(
-        rt,
-        U.into(),
-        mechanics.into_iter().map(|m| {
-            assert_eq!(m.location, Location::planet("nauvis"));
-            (m.mechanic, m.amount, m.cost)
-        }),
-    );
+fn check_replay(rt: &Runtime) {
+    for scope in SCOPES {
+        let result = rt.solve(P, scope).unwrap();
+        assert_eq!(result.scope_key(), (P, scope));
+        let SolveStatus::Solved {
+            cost, mechanics, ..
+        } = &result.status
+        else {
+            panic!("{result:?}")
+        };
+        close(*cost, 10.);
+        check_loads(rt, scope, mechanics);
+    }
 }
 
 fn check_prices(rt: &Runtime) {
@@ -291,20 +297,25 @@ fn check_prices(rt: &Runtime) {
 }
 
 fn check_saved_modes(file: &Value) {
-    let project = &file["projects"][0];
-    for scope in ["factories", "universes"] {
-        let rows = project[scope][0]["mechanics"].as_array().unwrap();
+    let [factory, universe] = file["projects"][0]["scopes"].as_array().unwrap().as_slice() else {
+        panic!("expected both saved scopes")
+    };
+    for (scope, table) in SCOPES
+        .into_iter()
+        .zip([&factory["factory"], &universe["universe"]])
+    {
+        let rows = table["mechanics"].as_array().unwrap();
         let mut expected = std::collections::BTreeSet::from(["fast", "quiet"]);
         for row in rows {
             let mut machine = &row["mechanic"];
-            if scope == "universes" {
+            if scope.requires_location() {
                 assert_eq!(machine["type"], "local");
                 assert_eq!(machine["location"], json!(Location::planet("nauvis")));
                 machine = &machine["mechanic"];
             }
             if machine["type"] == "process" {
                 let id = machine["process"]["id"].as_str().unwrap();
-                assert!(expected.remove(id), "{scope}: {machine}");
+                assert!(expected.remove(id), "{scope:?}: {machine}");
                 assert_eq!(
                     *machine,
                     json!({
@@ -314,7 +325,7 @@ fn check_saved_modes(file: &Value) {
                 );
             }
         }
-        assert!(expected.is_empty(), "{scope} missing modes: {expected:?}");
+        assert!(expected.is_empty(), "{scope:?} missing modes: {expected:?}");
     }
 }
 
@@ -329,24 +340,12 @@ fn installed_processes_survive_planning_pricing_and_document_round_trip() {
         let games = installed(family, 3);
         let mut rt = setup(document(), games.clone(), raw());
         mode.install(&mut rt);
-        let local = rt.auto_plan(P, F).unwrap();
-        let joint = rt.auto_plan_universe(P, U).unwrap();
-        for plan in [local.report.plan.unwrap(), joint.report.plan.unwrap()] {
-            close(plan.objective, 10.);
-            match mode {
-                PlanMode::Physical => assert_eq!(plan.method, PlanMethod::Enumerated),
-                PlanMode::Optimized => assert!(
-                    matches!(plan.method, PlanMethod::ColumnGeneration{added_columns,..} if added_columns>0),
-                    "{:?}",
-                    plan.method
-                ),
-            }
-        }
-        check_replay(&mut rt);
+        check_plans(&mut rt, mode, [10., 10.]);
+        check_replay(&rt);
         rt.undo().unwrap();
         assert!(rt.state().read_scope(P, U.into()).unwrap().is_empty());
         rt.redo().unwrap();
-        check_replay(&mut rt);
+        check_replay(&rt);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("order.metatorio");
         let saved = rt.document_for_save(P).unwrap();
@@ -359,15 +358,15 @@ fn installed_processes_survive_planning_pricing_and_document_round_trip() {
             2,
             "exactly one physical expansion per key"
         );
-        let mut reloaded = mount(loaded.clone(), games.clone(), raw());
-        check_replay(&mut reloaded);
+        let reloaded = mount(loaded.clone(), games.clone(), raw());
+        check_replay(&reloaded);
         check_prices(&reloaded);
         assert_eq!(calls.load(Ordering::Relaxed), 4);
         for alternative in [factorio::bundled(), installed(Sorter::default(), 4)] {
             let mut broken = mount(loaded.clone(), alternative, raw());
             let before = broken.state().read_snapshot();
             let store = broken.context_store_by_id("book").unwrap();
-            for scope in [F.into(), U.into()] {
+            for scope in SCOPES {
                 let rows = broken.state().read_scope(P, scope).unwrap();
                 let keys: Vec<_> = rows
                     .rows()
@@ -379,10 +378,10 @@ fn installed_processes_survive_planning_pricing_and_document_round_trip() {
                     assert!(key.get(store).is_err(), "{key}");
                 }
             }
-            assert!(broken.solve_factory(P, F).is_err());
-            assert!(broken.solve_universe(P, U).is_err());
-            assert!(broken.auto_plan(P, F).is_err());
-            assert!(broken.auto_plan_universe(P, U).is_err());
+            for scope in SCOPES {
+                assert!(broken.solve(P, scope).is_err());
+                assert!(broken.auto_plan(P, scope).is_err());
+            }
             assert!(before.is_current(broken.state()));
             assert_eq!(broken.document_for_save(P).unwrap(), saved);
         }
@@ -392,8 +391,8 @@ fn installed_processes_survive_planning_pricing_and_document_round_trip() {
 #[test]
 fn candidate_frontier_cannot_replace_enabled_retired_processes() {
     let mut old = setup(document(), installed(Sorter::default(), 3), raw());
-    for scope in [F.into(), U.into()] {
-        old.auto_plan_scope(P, scope).unwrap();
+    for scope in SCOPES {
+        old.auto_plan(P, scope).unwrap();
     }
     let saved = old.document_for_save(P).unwrap();
     let mut rt = mount(saved.clone(), installed(Sorter::default(), 4), raw());
@@ -419,13 +418,13 @@ fn candidate_frontier_cannot_replace_enabled_retired_processes() {
     // The new provider offers the same modes on the same machine. Replacing
     // the whole list must not silently upgrade an enabled authored choice.
     let before = rt.input_version();
-    for scope in [F.into(), U.into()] {
+    for scope in SCOPES {
         assert!(adopt(&mut rt, scope).is_err(), "{scope:?}");
         assert_eq!(rt.input_version(), before);
         assert_eq!(rt.document_for_save(P).unwrap(), saved);
     }
 
-    for scope in [F.into(), U.into()] {
+    for scope in SCOPES {
         let modes = |rt: &Runtime, revision| {
             let rows = rt.state().read_scope(P, scope).unwrap();
             let mut ids = Vec::new();
@@ -454,7 +453,7 @@ fn candidate_frontier_cannot_replace_enabled_retired_processes() {
         assert!(adopt(&mut rt, scope).unwrap().changed);
         modes(&rt, 4);
     }
-    check_replay(&mut rt);
+    check_replay(&rt);
 }
 
 #[test]
@@ -542,8 +541,7 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
     .unwrap();
     let mut changed = updated(&rt);
     for (rt, device) in [(&mut rt, "sorter"), (&mut changed, "sorter-2")] {
-        let plan = rt.auto_plan(P, F).unwrap().report.plan.unwrap();
-        close(plan.objective, 12.); // Six quiet lanes, three presses and ore.
+        close(plan(rt, F.into()).objective, 12.); // Six quiet lanes, three presses and ore.
         let rows = rt.state().read_scope(P, F.into()).unwrap();
         assert!(!rows.row(0).enabled);
         assert_eq!(rows.row(0).local().unwrap().machine.unwrap().id, "sorter");
@@ -611,16 +609,7 @@ fn recalibrated_zero_cannot_duplicate_or_reenable_a_disabled_mode() {
     let saved = serde_json::to_value(rt.document_for_save(P).unwrap()).unwrap();
     let mut restored = reopen(saved, installed(Dial([-0., 1.]), 3), raw());
     for session in [&mut rt, &mut restored] {
-        close(
-            session
-                .auto_plan(P, F)
-                .unwrap()
-                .report
-                .plan
-                .unwrap()
-                .objective,
-            12.,
-        );
+        close(plan(session, F.into()).objective, 12.);
         assert!(
             !session
                 .state()
@@ -707,12 +696,15 @@ fn invalid_or_incomplete_declarations_never_publish_a_partial_catalog() {
 fn standalone_plan_and_committed_rows_publish_the_same_selections() {
     let games = installed(Sorter::default(), 3);
     let mut rt = setup(document(), games.clone(), raw());
-    rt.auto_plan(P, F).unwrap();
-    rt.auto_plan_universe(P, U).unwrap();
-    check_replay(&mut rt);
-    for (selection, scope) in [("{}", F.into()), (r#"{"scope":{"universe":3}}"#, U.into())] {
-        let open = games.open("factorio", SAMPLE, selection).unwrap();
+    for scope in SCOPES {
+        rt.auto_plan(P, scope).unwrap();
+    }
+    check_replay(&rt);
+    for scope in SCOPES {
+        let selection = json!({"scope":scope}).to_string();
+        let open = games.open("factorio", SAMPLE, &selection).unwrap();
         let result = open.run(Some("plan"), None, "{}").unwrap().result;
+        assert_eq!(result["scope"], json!(scope));
         let result = &result["result"];
         close(result["report"]["plan"]["objective"].as_f64().unwrap(), 10.);
         let mut published = result["mechanics"].as_array().unwrap().clone();
@@ -771,7 +763,13 @@ fn preferences_and_receipts_bind_the_actual_provider_set_in_both_hosts() {
         data: Some(DUMP),
     };
     for (games, expected) in [(games, 2), (disabled, 0)] {
-        let open = games.open("factorio", source, "{}").unwrap();
+        let open = games
+            .open(
+                "factorio",
+                source,
+                &json!({"scope": AnalysisScope::Factory(F)}).to_string(),
+            )
+            .unwrap();
         let project = open.read::<factorio::Project>().unwrap();
         assert_eq!(Processes::choices(project.store()).count(), expected);
         let workspace = setup(document(), games, raw());
@@ -971,19 +969,9 @@ fn scripted_temperature_unlocks_a_real_downstream_thermal_inlet() {
         assert!(sees_grade(&rt));
         // Each press needs 150 kW. One unit of steam/s carries exactly
         // (165 - 15) kJ/s. Six screens plus six presses plus ore cost 15.
-        close(
-            rt.auto_plan(P, F).unwrap().report.plan.unwrap().objective,
-            15.,
-        );
-        close(
-            rt.auto_plan_universe(P, U)
-                .unwrap()
-                .report
-                .plan
-                .unwrap()
-                .objective,
-            15.,
-        );
+        for scope in SCOPES {
+            close(plan(&mut rt, scope).objective, 15.);
+        }
     }
 }
 
@@ -1038,7 +1026,7 @@ fn the_catalog_owns_device_physics_and_gate_checks_include_balanced_returns() {
     doc["projects"][0]["factories"][0]["mechanics"] =
         json!([{"id":11,"enabled":true,"mechanic":LocalActivity::process(selected)}]);
     let mut forged = setup(doc, games.clone(), data.clone());
-    assert!(forged.solve_factory(P, F).is_err());
+    assert!(forged.solve(P, F).is_err());
     assert!(forged.auto_plan(P, F).is_err());
     data["planet"]["nauvis"]["surface_properties"]["pressure"] = json!(0);
     let restricted = setup(document(), games, data.clone());
@@ -1099,9 +1087,7 @@ fn bootstrap_requires_a_catalyst_but_only_net_product_unlocks_a_downstream_machi
         {"node":Accessible::Item("fast".into()),"unlocked":true}
     ]);
     let mut rt = setup(doc, games, data);
-    let plan = rt.auto_plan(P, F).unwrap();
-    let report = plan.report.plan.unwrap();
-    close(report.objective, 10.);
+    close(plan(&mut rt, F.into()).objective, 10.);
     assert!(
         rt.state()
             .read_scope(P, F.into())
@@ -1196,33 +1182,17 @@ fn native_and_declared_returns_have_the_same_bootstrap_and_steady_state() {
                     assert!(!graph.is_item_accessible("die"));
                     assert!(!graph.is_accessible(&Accessible::Entity("downstream".into())));
                     // Six machines and six ore at 0.5, also in the located model.
-                    close(
-                        rt.auto_plan(P, F).unwrap().report.plan.unwrap().objective,
-                        expected,
-                    );
-                    close(
-                        rt.auto_plan_universe(P, U)
-                            .unwrap()
-                            .report
-                            .plan
-                            .unwrap()
-                            .objective,
-                        expected,
-                    );
-                    let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status
-                    else {
-                        panic!()
-                    };
-                    close(cost, expected);
-                    let UniverseSolveStatus::Solved { cost, .. } =
-                        rt.solve_universe(P, U).unwrap().status
-                    else {
-                        panic!()
-                    };
-                    close(cost, expected);
+                    for scope in SCOPES {
+                        close(plan(&mut rt, scope).objective, expected);
+                    }
                     let game = GameState::default();
                     let ctx = Context::new(rt.context_store_by_id("book").unwrap(), &game);
-                    for scope in [F.into(), U.into()] {
+                    for scope in SCOPES {
+                        let SolveStatus::Solved { cost, .. } = rt.solve(P, scope).unwrap().status
+                        else {
+                            panic!("expected {scope:?} to solve")
+                        };
+                        close(cost, expected);
                         let rows = rt.state().read_scope(P, scope).unwrap();
                         assert_eq!(rows.len(), 1);
                         let row = rows.rows().next().unwrap().local().unwrap();

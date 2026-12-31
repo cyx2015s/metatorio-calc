@@ -178,7 +178,7 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
         target: factory.into()
     }));
 
-    let solve = runtime.solve_factory(project, factory).unwrap();
+    let solve = runtime.solve(project, factory).unwrap().into_result();
     let SolveStatus::Solved {
         mechanics, flows, ..
     } = solve.status

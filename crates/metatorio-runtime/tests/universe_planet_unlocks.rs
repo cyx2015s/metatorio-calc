@@ -3,13 +3,12 @@
 use metatorio_core::{Accessible, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    ProjectId, UniverseId,
+    ProjectId, SolveStatus, UniverseId,
     analysis::AnalysisScope,
     message::{AppMessage, SettingAction},
     settings::fields,
     solve::Runtime,
     state::read::ReadContent,
-    universe::UniverseSolveStatus,
 };
 use serde_json::{Value, json};
 
@@ -97,7 +96,7 @@ fn setup(
 fn locked_planet_gets_neither_local_production_nor_orbital_delivery() {
     for local in [false, true] {
         let (mut runtime, p, u) = setup(false, false, local, true, Location::planet("fulgora"));
-        let error = runtime.auto_plan_universe(p, u).unwrap_err();
+        let error = runtime.auto_plan(p, u).unwrap_err();
         assert!(
             matches!(error,metatorio_runtime::RuntimeError::Diagnostic(ref diagnostic) if diagnostic.code=="auto-plan-not-solved"),
             "expected missing supply on locked planet, got {error:?}"
@@ -127,8 +126,8 @@ fn unlock_effect_and_all_accessible_allow_the_planet() {
             !local,
             Location::planet("fulgora"),
         );
-        let result = runtime.auto_plan_universe(p, u).unwrap();
-        assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
+        let result = runtime.auto_plan(p, u).unwrap();
+        assert!(matches!(result.status, SolveStatus::Solved { .. }));
         let universe = runtime
             .state()
             .read_scope(p, AnalysisScope::Universe(u))
@@ -146,8 +145,8 @@ fn starting_planet_and_space_still_enumerate_without_other_planet_unlocks() {
     for location in [Location::planet("nauvis"), Location::Space] {
         let (mut runtime, p, u) = setup(false, false, true, false, location);
         assert!(matches!(
-            runtime.auto_plan_universe(p, u).unwrap().status,
-            UniverseSolveStatus::Solved { .. }
+            runtime.auto_plan(p, u).unwrap().status,
+            SolveStatus::Solved { .. }
         ));
     }
 }

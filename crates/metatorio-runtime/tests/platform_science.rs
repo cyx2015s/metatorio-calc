@@ -66,7 +66,7 @@ fn send(runtime: &mut Runtime, project: ProjectId, factory: FactoryId, action: S
         .unwrap();
 }
 
-fn cost(result: SolveResult) -> f64 {
+fn cost(result: ScopedSolution) -> f64 {
     let SolveStatus::Solved { cost, .. } = result.status else {
         panic!("{:?}", result.status)
     };
@@ -87,10 +87,7 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
         )),
     );
     let baseline = cost(runtime.auto_plan(project, factory).unwrap());
-    assert_eq!(
-        cost(runtime.solve_factory(project, factory).unwrap()),
-        baseline
-    );
+    assert_eq!(cost(runtime.solve(project, factory).unwrap()), baseline);
     send(
         &mut runtime,
         project,
@@ -98,7 +95,7 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
         ScopeAction::ExternalInput(ExternalInputAction::add(flow.clone(), 3.0)),
     );
     assert_eq!(
-        cost(runtime.solve_factory(project, factory).unwrap()),
+        cost(runtime.solve(project, factory).unwrap()),
         baseline + 6.0
     );
     let scope = AnalysisScope::Factory(factory);
@@ -132,10 +129,7 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
             .external_input_count(),
         0
     );
-    assert_eq!(
-        cost(runtime.solve_factory(project, factory).unwrap()),
-        baseline
-    );
+    assert_eq!(cost(runtime.solve(project, factory).unwrap()), baseline);
     runtime
         .dispatch(AppMessage::History {
             project: None,
@@ -166,7 +160,7 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
         ScopeAction::ExternalInput(ExternalInputAction::Remove { input }),
     );
     assert!(matches!(
-        runtime.solve_factory(project, factory).unwrap().status,
+        runtime.solve(project, factory).unwrap().status,
         SolveStatus::NotSolved { .. }
     ));
 }
@@ -211,7 +205,7 @@ fn auto_plan_converts_legendary_science_and_writes_back_zero_cost_mechanism() {
     let science = scope.row(0).local().unwrap();
     assert_eq!(science.kind, MechanicKind::VirtualScience);
     assert_eq!(science.item.unwrap().quality, "legendary");
-    assert_eq!(cost(runtime.solve_factory(project, factory).unwrap()), 6.0);
+    assert_eq!(cost(runtime.solve(project, factory).unwrap()), 6.0);
     for name in ["not-science", "missing"] {
         let error = runtime.dispatch(AppMessage::edit(
             project,

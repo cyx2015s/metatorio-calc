@@ -68,8 +68,8 @@ fn check(rt: &mut Runtime, expected: [f64; 2]) {
         .into_iter()
         .zip(expected)
     {
-        let solved = rt.auto_plan_scope(P, scope).unwrap();
-        let [purchase] = solved.report().supplies.as_slice() else {
+        let solved = rt.auto_plan(P, scope).unwrap();
+        let [purchase] = solved.report.supplies.as_slice() else {
             panic!("{solved:?}")
         };
         assert_eq!(purchase.resource.flow, DualVar::Item("stock".into()));

@@ -47,13 +47,13 @@ fn verify(d: &Value, p: &ProjectDocument, row: LocalActivity) {
             );
             let cost = if enabled { 1. } else { 2. };
             expect_cost(
-                rt.auto_plan(P, F).unwrap().status,
-                rt.auto_plan_universe(P, U).unwrap().status,
+                rt.auto_plan(P, F).unwrap().into_result().status,
+                rt.auto_plan(P, U).unwrap().into_result().status,
                 cost,
             );
             expect_cost(
-                rt.solve_factory(P, F).unwrap().status,
-                rt.solve_universe(P, U).unwrap().status,
+                rt.solve(P, F).unwrap().into_result().status,
+                rt.solve(P, U).unwrap().into_result().status,
                 cost,
             );
             for (scope, entity) in [factory_scope(&rt), universe_scope(&rt)]
@@ -208,13 +208,13 @@ fn a_tower_slot_being_edited_cannot_bypass_an_exclusion_or_duplicate_a_quote() {
         }
         // With the tower disabled the one-tile bare machine wins.
         expect_cost(
-            rt.auto_plan(P, F).unwrap().status,
-            rt.auto_plan_universe(P, U).unwrap().status,
+            rt.auto_plan(P, F).unwrap().into_result().status,
+            rt.auto_plan(P, U).unwrap().into_result().status,
             1.,
         );
         expect_cost(
-            rt.solve_factory(P, F).unwrap().status,
-            rt.solve_universe(P, U).unwrap().status,
+            rt.solve(P, F).unwrap().into_result().status,
+            rt.solve(P, U).unwrap().into_result().status,
             1.,
         );
         for scope in [factory_scope(&rt), universe_scope(&rt)] {
@@ -266,8 +266,7 @@ fn a_fixed_neighbour_count_tracks_only_the_current_effective_estimate() {
             panic!()
         };
         close(cost, 1.5);
-        let UniverseSolveStatus::Solved { cost, .. } = rt.auto_plan_universe(P, U).unwrap().status
-        else {
+        let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, U).unwrap().status else {
             panic!()
         };
         close(cost, 2.);
@@ -360,15 +359,15 @@ fn solar_storage_needs_both_ports_before_ranking_or_expanding_a_saved_row() {
             assert!(row.expansion.flows.is_none(), "{blocked}");
         }
         assert!(matches!(
-            rt.solve_factory(P, F).unwrap().status,
+            rt.solve(P, F).unwrap().status,
             SolveStatus::NotSolved {
                 reason: solve::FailureReason::Infeasible,
                 ..
             }
         ));
         assert!(matches!(
-            rt.solve_universe(P, U).unwrap().status,
-            UniverseSolveStatus::NotSolved {
+            rt.solve(P, U).unwrap().status,
+            SolveStatus::NotSolved {
                 reason: solve::FailureReason::Infeasible,
                 ..
             }
@@ -624,13 +623,13 @@ fn disabled_electric_machine_with_an_obsolete_fuel_is_absent_from_quotes_and_bot
             assert!(matches[0].fuel.is_none());
         }
         expect_cost(
-            rt.auto_plan(P, F).unwrap().status,
-            rt.auto_plan_universe(P, U).unwrap().status,
+            rt.auto_plan(P, F).unwrap().into_result().status,
+            rt.auto_plan(P, U).unwrap().into_result().status,
             2.,
         );
         expect_cost(
-            rt.solve_factory(P, F).unwrap().status,
-            rt.solve_universe(P, U).unwrap().status,
+            rt.solve(P, F).unwrap().into_result().status,
+            rt.solve(P, U).unwrap().into_result().status,
             2.,
         );
         for scope in [factory_scope(&rt), universe_scope(&rt)] {
@@ -651,10 +650,7 @@ fn saved_active_fuel_without_an_inlet_is_diagnosed_and_repairable() {
     let (d, mut p, row) = electric();
     retained(&mut p, &row, true);
     let mut rt = install(&d, p);
-    for error in [
-        rt.solve_factory(P, F).unwrap_err(),
-        rt.solve_universe(P, U).unwrap_err(),
-    ] {
+    for error in [rt.solve(P, F).unwrap_err(), rt.solve(P, U).unwrap_err()] {
         assert!(error.to_string().contains("燃料入口"), "{error}");
     }
     for (scope, id) in [
@@ -682,8 +678,8 @@ fn saved_active_fuel_without_an_inlet_is_diagnosed_and_repairable() {
         assert_eq!(rt.state().checkpoint(), before);
     }
     expect_cost(
-        rt.solve_factory(P, F).unwrap().status,
-        rt.solve_universe(P, U).unwrap().status,
+        rt.solve(P, F).unwrap().into_result().status,
+        rt.solve(P, U).unwrap().into_result().status,
         1.,
     );
 }

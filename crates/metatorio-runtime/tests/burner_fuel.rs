@@ -149,8 +149,8 @@ fn offline_burner_drafts_load_but_active_bad_inputs_cannot_solve_for_free() {
     r.dispatch(select(Some(item("iron-plate")), false)).unwrap();
     r.install_context("game".into(), context()).unwrap();
     for (id, result) in [
-        (4, r.solve_factory(P, F).unwrap_err()),
-        (5, r.solve_universe(P, U).unwrap_err()),
+        (4, r.solve(P, F).unwrap_err()),
+        (5, r.solve(P, U).unwrap_err()),
     ] {
         let message = result.to_string();
         assert!(
@@ -164,12 +164,12 @@ fn offline_burner_drafts_load_but_active_bad_inputs_cannot_solve_for_free() {
         r.dispatch(select(Some(item("coal")), located)).unwrap();
     }
     assert!(matches!(
-        r.solve_factory(P, F).unwrap().status,
+        r.solve(P, F).unwrap().status,
         SolveStatus::Solved { .. }
     ));
     assert!(matches!(
-        r.solve_universe(P, U).unwrap().status,
-        UniverseSolveStatus::Solved { .. }
+        r.solve(P, U).unwrap().status,
+        SolveStatus::Solved { .. }
     ));
 }
 
@@ -179,12 +179,12 @@ fn disabled_rows_and_unfinished_cards_do_not_turn_into_global_fuel_errors() {
         let mut r = fixture(enabled, complete);
         r.install_context("game".into(), context()).unwrap();
         assert!(matches!(
-            r.solve_factory(P, F).unwrap().status,
+            r.solve(P, F).unwrap().status,
             SolveStatus::NotSolved { .. }
         ));
         assert!(matches!(
-            r.solve_universe(P, U).unwrap().status,
-            UniverseSolveStatus::NotSolved { .. }
+            r.solve(P, U).unwrap().status,
+            SolveStatus::NotSolved { .. }
         ));
     }
 }
@@ -203,7 +203,7 @@ fn preserving_an_invalid_burner_must_fail_before_writing_any_plan() {
         r.install_context("game".into(), context()).unwrap();
         let before = r.state().checkpoint();
         let error = if located {
-            r.auto_plan_universe(P, U).unwrap_err()
+            r.auto_plan(P, U).unwrap_err()
         } else {
             r.auto_plan(P, F).unwrap_err()
         };
@@ -220,8 +220,8 @@ fn preserving_an_invalid_burner_must_fail_before_writing_any_plan() {
         r.dispatch(preserve(false)).unwrap();
         if located {
             assert!(matches!(
-                r.auto_plan_universe(P, U).unwrap().status,
-                UniverseSolveStatus::Solved { .. }
+                r.auto_plan(P, U).unwrap().status,
+                SolveStatus::Solved { .. }
             ));
         } else {
             assert!(matches!(

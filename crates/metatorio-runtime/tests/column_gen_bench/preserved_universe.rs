@@ -4,7 +4,7 @@
 //! item and quality. An explicitly enabled duplicate still participates.
 use super::*;
 use metatorio_core::{LocatedDualVar, LocatedMechanic, Location, OrbitalCargoMechanic};
-use metatorio_runtime::{MechanicId, UniverseId, UniverseMechanicEntry, UniverseSolveStatus};
+use metatorio_runtime::{MechanicId, SolveStatus, UniverseId, UniverseMechanicEntry};
 use serde_json::json;
 
 fn cargo_catalog() -> serde_json::Value {
@@ -93,10 +93,10 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
                 mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone()).unwrap();
-                let manual = rt.solve_universe(ProjectId(1), UniverseId(2)).unwrap();
+                let manual = rt.solve(ProjectId(1), UniverseId(2)).unwrap();
                 match manual.status {
-                    UniverseSolveStatus::Solved { .. } => assert!(complete),
-                    UniverseSolveStatus::NotSolved { reason, .. } => {
+                    SolveStatus::Solved { .. } => assert!(complete),
+                    SolveStatus::NotSolved { reason, .. } => {
                         assert!(!complete);
                         assert_eq!(reason, FailureReason::Infeasible);
                     }
@@ -124,8 +124,11 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                     }
                 }
                 let before = rt.state().revision();
-                let result = rt.auto_plan_universe(ProjectId(1), initial.id).unwrap();
-                let UniverseSolveStatus::Solved {
+                let result = rt
+                    .auto_plan(ProjectId(1), initial.id)
+                    .unwrap()
+                    .into_result();
+                let SolveStatus::Solved {
                     cost,
                     flows,
                     mechanics,
@@ -138,7 +141,8 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                 assert!(
                     flows
                         .iter()
-                        .any(|f| f.flow == initial.targets[0].flow && (f.amount - 5.).abs() < 1e-8)
+                        .any(|f| f.resource.is_balance(&initial.targets[0].flow)
+                            && (f.amount - 5.).abs() < 1e-8)
                 );
                 let saved = rt
                     .state()
@@ -182,7 +186,7 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                 let after = rt.state().read_snapshot().export_document();
                 let revision = before + u64::from(generated);
                 assert_eq!(rt.state().revision(), revision);
-                rt.auto_plan_universe(ProjectId(1), UniverseId(2)).unwrap();
+                rt.auto_plan(ProjectId(1), UniverseId(2)).unwrap();
                 assert_eq!(rt.state().revision(), revision);
                 assert_eq!(rt.state().read_snapshot().export_document(), after);
                 if generated {
@@ -232,8 +236,11 @@ fn replacement_ignores_drafts_and_other_qualities_are_still_possible() {
                 let mut rt = Runtime::from_document(doc).unwrap();
                 mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone()).unwrap();
-                let plan = rt.auto_plan_universe(ProjectId(1), UniverseId(2)).unwrap();
-                let UniverseSolveStatus::Solved {
+                let plan = rt
+                    .auto_plan(ProjectId(1), UniverseId(2))
+                    .unwrap()
+                    .into_result();
+                let SolveStatus::Solved {
                     cost, mechanics, ..
                 } = plan.status
                 else {
@@ -303,10 +310,10 @@ fn delayed_transport_cannot_conceal_invalid_unpriced_routes() {
                 mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone()).unwrap();
                 let before = rt.state().read_snapshot();
-                let result = rt.auto_plan_universe(ProjectId(1), UniverseId(2));
+                let result = rt.auto_plan(ProjectId(1), UniverseId(2));
                 if blocked {
                     assert!(
-                        matches!(result.unwrap().status,UniverseSolveStatus::Solved{cost,..} if (cost-31.).abs()<1e-8)
+                        matches!(result.unwrap().status,SolveStatus::Solved{cost,..} if (cost-31.).abs()<1e-8)
                     );
                 } else {
                     let message = result.unwrap_err().to_string();

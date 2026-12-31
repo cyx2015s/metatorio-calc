@@ -96,13 +96,9 @@ fn changed_ingredient_grade_is_seen_before_planning_and_after_replay() {
         let snapshot = r.state().read_snapshot();
         let rejected = r.auto_plan(P, F);
         assert!(
-            !matches!(
-                rejected,
-                Ok(SolveResult {
-                    status: SolveStatus::Solved { .. },
-                    ..
-                })
-            ),
+            !rejected
+                .as_ref()
+                .is_ok_and(|answer| matches!(answer.status, SolveStatus::Solved { .. })),
             "{rejected:?}"
         );
         assert_eq!(
@@ -128,7 +124,7 @@ fn changed_ingredient_grade_is_seen_before_planning_and_after_replay() {
             action: SettingAction::replace::<fields::IgnoreProductivity>(true),
         })
         .unwrap();
-        let SolveStatus::Solved { cost: replay, .. } = r.solve_factory(P, F).unwrap().status else {
+        let SolveStatus::Solved { cost: replay, .. } = r.solve(P, F).unwrap().status else {
             panic!("no change to input grades")
         };
         assert!((cost - replay).abs() < 1e-8);
@@ -290,7 +286,7 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
                     .unwrap();
                 assert!(result.changed);
             } else if universe {
-                r.auto_plan_universe(P, UniverseId(44)).unwrap();
+                r.auto_plan(P, UniverseId(44)).unwrap();
             } else {
                 r.auto_plan(P, FactoryId(44)).unwrap();
             }

@@ -19,7 +19,7 @@
   import type { MechanicActions, MechanicPickKind, Replacement } from "$lib/mechanics/actions";
   import { controls, selected } from "$lib/mechanics/editor";
   import type { TemperatureEdit_Serialize as TemperatureEdit } from "$lib/runtime/bindings";
-  import type { DispatchResult, MechanicEntry, EditorFacts } from "$lib/runtime/types";
+  import type { DispatchResult, MechanicEntry, MechanicSolution, EditorFacts } from "$lib/runtime/types";
 
 
 
@@ -31,7 +31,7 @@
     onRevealInNetwork,
   }: {
     entry: MechanicEntry;
-    solution?: { amount: number; cost: number } | null;
+    solution?: Pick<MechanicSolution, "amount" | "cost"> | null;
     actions: MechanicActions;
     onInteractionChange?: (active: boolean) => void;
     onRevealInNetwork?: (mechanicId: number) => void;
@@ -472,13 +472,14 @@
     </div>
     <div class="metadata">
       {#if entry.enabled && solution}
+        {@const total = solution.amount == null || solution.cost == null ? null : solution.amount * solution.cost}
         <span
           class="amount mono"
-          class:trace-amount={solution.amount < 0.01}
-          title={`用量 ${solution.amount} · 单位成本 ${solution.cost} · 总成本 ${solution.amount * solution.cost}`}
+          class:trace-amount={solution.amount != null && solution.amount < 0.01}
+          title={`用量 ${solution.amount ?? "—"} · 单位成本 ${solution.cost ?? "—"} · 总成本 ${total ?? "—"}`}
         >
           <strong>{compactNumber(solution.amount)}</strong> {amountUnit}
-          <span class="cost">总成本 {compactNumber(solution.amount * solution.cost)}</span>
+          <span class="cost">总成本 {compactNumber(total)}</span>
         </span>
       {:else}<span class="unsolved">{entry.enabled ? "未求解" : "已停用"} · 单位流量</span>{/if}
       <div class="actions">

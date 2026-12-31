@@ -130,10 +130,10 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
         let mut rt = load(rules, document(stale.clone()));
         let before_view = rt.state().read_snapshot();
         let before = rt.state().checkpoint();
-        reject(rt.solve_factory(P, F), key);
-        reject(rt.solve_universe(P, U), key);
+        reject(rt.solve(P, F), key);
+        reject(rt.solve(P, U), key);
         reject(rt.auto_plan(P, F), key);
-        reject(rt.auto_plan_universe(P, U), key);
+        reject(rt.auto_plan(P, U), key);
         reject(
             solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()),
             key,
@@ -345,10 +345,10 @@ fn hard_caps_in_old_documents_do_not_become_free_on_other_machines() {
         doc.projects[0].factories_mut().next().unwrap().budgets = vec![cap(None)];
         doc.projects[0].universes_mut().next().unwrap().budgets = vec![cap(Some(Location::Space))];
         let mut rt = load(rules, doc);
-        reject(rt.solve_factory(P, F), key);
-        reject(rt.solve_universe(P, U), key);
+        reject(rt.solve(P, F), key);
+        reject(rt.solve(P, U), key);
         reject(rt.auto_plan(P, F), "test:quota");
-        reject(rt.auto_plan_universe(P, U), "test:quota");
+        reject(rt.auto_plan(P, U), "test:quota");
     }
 }
 
@@ -368,10 +368,10 @@ fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
     }]))
     .unwrap();
     let mut rt = load(reserved(), doc.clone());
-    reject(rt.solve_factory(P, F), "script-module");
-    reject(rt.solve_universe(P, U), "script-module");
+    reject(rt.solve(P, F), "script-module");
+    reject(rt.solve(P, U), "script-module");
     reject(rt.auto_plan(P, F), "script-module");
-    reject(rt.auto_plan_universe(P, U), "script-module");
+    reject(rt.auto_plan(P, U), "script-module");
     // The worker must reject this before publication, even if it would
     // otherwise choose an empty or fully regenerated list.
     let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
@@ -399,7 +399,7 @@ fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
             .unwrap(),
         )
         .unwrap();
-        reject(rt.solve_universe(P, U), "script-module");
-        reject(rt.auto_plan_universe(P, U), "script-module");
+        reject(rt.solve(P, U), "script-module");
+        reject(rt.auto_plan(P, U), "script-module");
     }
 }

@@ -209,9 +209,9 @@ fn only_the_contributed_loaded_grade_unlocks_the_thermal_consumer() {
             matches!(factory.status,SolveStatus::Solved {cost,..} if cost==2.),
             "{factory:?}"
         );
-        let universe = rt.auto_plan_universe(P, U).unwrap();
+        let universe = rt.auto_plan(P, U).unwrap();
         assert!(
-            matches!(universe.status,UniverseSolveStatus::Solved {cost,..} if cost==2.),
+            matches!(universe.status,SolveStatus::Solved {cost,..} if cost==2.),
             "{universe:?}"
         );
         assert_eq!(witness.home_presses.load(Ordering::SeqCst), 3);
@@ -383,9 +383,9 @@ fn locked_primary_grade_leaves_only_the_contributed_press_and_storage() {
             matches!(factory.status, SolveStatus::Solved { cost, .. } if (cost - expected).abs() < 1e-8),
             "{factory:?}"
         );
-        let universe = rt.auto_plan_universe(P, U).unwrap();
+        let universe = rt.auto_plan(P, U).unwrap();
         assert!(
-            matches!(universe.status, UniverseSolveStatus::Solved { cost, .. } if (cost - expected).abs() < 1e-8),
+            matches!(universe.status, SolveStatus::Solved { cost, .. } if (cost - expected).abs() < 1e-8),
             "{universe:?}"
         );
         for scope in [F.into(), U.into()] {
@@ -408,13 +408,13 @@ fn fixed_and_delayed_contributions_reach_both_plans_and_survive_without_the_plug
         let witness = Arc::<Witness>::default();
         let mut rt = runtime(installed(&witness));
         mode.install(&mut rt);
-        let factory = rt.auto_plan(P, F).unwrap();
+        let factory = rt.auto_plan(P, F).unwrap().into_result();
         let SolveStatus::Solved { cost, .. } = factory.status else {
             panic!("{:?}", factory.status)
         };
         close(cost);
-        let universe = rt.auto_plan_universe(P, U).unwrap();
-        let UniverseSolveStatus::Solved { cost, .. } = universe.status else {
+        let universe = rt.auto_plan(P, U).unwrap().into_result();
+        let SolveStatus::Solved { cost, .. } = universe.status else {
             panic!("{:?}", universe.status)
         };
         close(cost);
@@ -443,13 +443,11 @@ fn fixed_and_delayed_contributions_reach_both_plans_and_survive_without_the_plug
         let mut reopened = Runtime::from_document(serde_json::from_slice(&saved).unwrap()).unwrap();
         reopened.install_context("press".into(), catalog()).unwrap();
         check_world(&reopened);
-        let SolveStatus::Solved { cost, .. } = reopened.solve_factory(P, F).unwrap().status else {
+        let SolveStatus::Solved { cost, .. } = reopened.solve(P, F).unwrap().status else {
             panic!()
         };
         close(cost);
-        let UniverseSolveStatus::Solved { cost, .. } =
-            reopened.solve_universe(P, U).unwrap().status
-        else {
+        let SolveStatus::Solved { cost, .. } = reopened.solve(P, U).unwrap().status else {
             panic!()
         };
         close(cost);
@@ -526,7 +524,7 @@ fn invalid_or_failed_contributions_abort_without_fallback_or_partial_publication
             let revision = rt.state().revision();
             for error in [
                 rt.auto_plan(P, F).unwrap_err().to_string(),
-                rt.auto_plan_universe(P, U).unwrap_err().to_string(),
+                rt.auto_plan(P, U).unwrap_err().to_string(),
             ] {
                 for needle in [operation, bad, "fault"] {
                     assert!(error.contains(needle), "{error}");

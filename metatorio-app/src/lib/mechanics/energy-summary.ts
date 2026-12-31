@@ -1,5 +1,5 @@
 import type { ExpandedFlow, RowPreview } from '../mechanic-filter';
-import type { ModuleConfig, SolarBalance } from '../runtime/types';
+import type { ModuleConfig, ResourceBalance, SolarBalance } from '../runtime/types';
 import { installedModules } from './inventory.ts';
 import type { ActiveMechanic } from './bom';
 import { isHeatFlow } from '../dual-var.ts';
@@ -18,10 +18,10 @@ export function signedWatts(value: number) {
 }
 
 /** 只读取求解返回的机制净流。转换已入账，采购和处置在交易明细另列。 */
-export function summarizeEnergy(rows: readonly ExpandedFlow[]) {
+export function summarizeEnergy(rows: readonly ResourceBalance[]) {
   const byPort = new Map<string, ExpandedFlow & {key: string}>();
   let pollution = 0;
-  for (const {location, flow, amount} of rows) {
+  for (const {resource: {location, flow}, amount} of rows) {
     if (!Number.isFinite(amount) || !amount) continue;
     if (flow !== 'Electricity' && !isHeatFlow(flow)) {
       if (typeof flow === 'object' && 'Pollution' in flow) pollution++;
@@ -31,7 +31,7 @@ export function summarizeEnergy(rows: readonly ExpandedFlow[]) {
     const key = balanceKey(flow, location);
     const existing = byPort.get(key);
     if (existing) existing.amount += amount;
-    else byPort.set(key, {key, location, flow, amount});
+    else byPort.set(key, {key, location: location ?? undefined, flow, amount});
   }
   const ports = [...byPort.values()].filter(row => row.amount !== 0);
   let supply = 0, demand = 0;

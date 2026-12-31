@@ -12,9 +12,9 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::ScopeAction;
 use metatorio_runtime::{
-    AppMessage, FactoryId, ProjectId, ProjectImport, RecipeProductivity, Runtime, ScopedSolution,
-    SettingAction, SolveStatus, TargetAction, TargetId, UniverseId, UniverseSolveResult,
-    UniverseSolveStatus, analysis::AnalysisScope, settings::fields, solve::UniverseSnapshot,
+    AppMessage, FactoryId, ProjectId, ProjectImport, RecipeProductivity, Runtime, SettingAction,
+    SolveResult, SolveStatus, TargetAction, TargetId, UniverseId, analysis::AnalysisScope,
+    settings::fields, solve::UniverseSnapshot,
 };
 use serde_json::json;
 
@@ -68,8 +68,8 @@ fn setup_with(edit: impl FnOnce(&mut serde_json::Value, &mut serde_json::Value))
     runtime
 }
 
-fn load(result: &UniverseSolveResult) -> f64 {
-    let UniverseSolveStatus::Solved { mechanics, .. } = &result.status else {
+fn load(result: &SolveResult) -> f64 {
+    let SolveStatus::Solved { mechanics, .. } = &result.status else {
         panic!("unexpected solution {result:?}");
     };
     mechanics[0].amount
@@ -124,15 +124,17 @@ fn solve_and_preview_use_their_own_bonus_even_when_a_scope_id_is_reused() {
         assert_eq!(output(snapshot, "normal"), rate);
         assert_eq!(preview, snapshot.clone().preview());
     };
-    assert_eq!(load(&runtime.solve_universe(P, U).unwrap()), 0.5);
+    assert_eq!(load(&runtime.solve(P, U).unwrap()), 0.5);
     check(&original, 2.);
-    for id in [U, UniverseId(9)] {
+    // Reuse a universe ID across workspaces, then a factory ID within one.
+    for id in [U, UniverseId(F.0)] {
         let mut other = setup_with(|_, raw| raw["projects"][0]["universes"][0]["id"] = json!(id));
         assert!(!original.current(&other));
         boost(&mut other, AnalysisScope::Universe(id));
         let snapshot = other.universe_snapshot_inputs(P, id).unwrap();
         assert_eq!(snapshot.frame().id, id);
-        assert_eq!(load(&other.solve_universe(P, id).unwrap()), 0.25);
+        assert_eq!(load(&other.solve(P, id).unwrap()), 0.25);
+        assert_eq!(load(&other.solve(P, F).unwrap()), 0.5);
         check(&snapshot, 4.);
         check(&original, 2.);
     }
@@ -160,15 +162,8 @@ fn a_scope_owns_its_research_even_for_target_only_jobs_and_late_replay() {
     assert_eq!(factory.revision, universe.revision);
     assert_eq!(factory.accessibility_epoch, universe.accessibility_epoch);
     assert_eq!(factory.context_generation, universe.context_generation);
-    let amount = |result: &metatorio_runtime::SolveResult| {
-        let SolveStatus::Solved { mechanics, .. } = &result.status else {
-            panic!("factory failed")
-        };
-        mechanics[0].amount
-    };
-
     let (solution, game) = factory.solve_with_environment().unwrap();
-    assert_eq!(amount(&solution), 1.);
+    assert_eq!(load(&solution), 1.);
     assert!(!game.recipe_productivity.contains_key("part"));
     assert_eq!(load(&universe.solve().unwrap()), 0.5);
     assert_eq!(output(&universe, "normal"), 2.);
@@ -193,21 +188,31 @@ fn a_scope_owns_its_research_even_for_target_only_jobs_and_late_replay() {
             SettingAction::replace::<fields::AllAccessible>(all),
         );
     }
-    assert_eq!(amount(&rt.solve_factory(P, F).unwrap()), 0.5);
-    assert_eq!(load(&rt.solve_universe(P, U).unwrap()), 1.);
-    let (ScopedSolution::Factory(late_local), ScopedSolution::Universe(late_remote)) =
-        (local_job.solve().unwrap(), remote_job.solve().unwrap())
-    else {
-        panic!("jobs changed scope")
-    };
-    assert_eq!(late_local.revision, factory.revision);
-    assert_eq!(late_remote.revision, universe.revision);
-    assert_eq!(amount(&late_local), 1.);
-    assert_eq!(load(&late_remote), 0.5);
-    assert!(!rt.cache_accessibility_if_current(&local_job));
-    assert!(!rt.cache_accessibility_if_current(&remote_job));
+    for (job, scope, revision, old, current) in [
+        (
+            local_job,
+            AnalysisScope::Factory(F),
+            factory.revision,
+            1.,
+            0.5,
+        ),
+        (
+            remote_job,
+            AnalysisScope::Universe(U),
+            universe.revision,
+            0.5,
+            1.,
+        ),
+    ] {
+        assert_eq!(load(&rt.solve(P, scope).unwrap()), current);
+        let late = job.solve().unwrap();
+        assert_eq!(late.scope_key(), (P, scope));
+        assert_eq!(late.revision, revision);
+        assert_eq!(load(&late), old);
+        assert!(!rt.cache_accessibility_if_current(&job));
+    }
     assert_eq!(
-        amount(&metatorio_runtime::solve_snapshot(&factory).unwrap()),
+        load(&metatorio_runtime::solve_snapshot(&factory).unwrap()),
         1.
     );
     assert_eq!(load(&universe.solve().unwrap()), 0.5);
@@ -373,7 +378,7 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
 
     // The original 1 second cycle produces two units (+100%). An alternate
     // machine at 0.4 seconds per unit beats its cost of 0.5 per unit.
-    assert_eq!(load(&runtime.solve_universe(P, U).unwrap()), 0.5);
+    assert_eq!(load(&runtime.solve(P, U).unwrap()), 0.5);
     let check = |priced: &metatorio_runtime::solve::UniverseSnapshot,
                  physical: &metatorio_runtime::solve::UniverseSnapshot| {
         let priced = priced.plan(|_| {}).unwrap().0;
@@ -411,11 +416,11 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
     assert_eq!(recipe(&planned), "part");
     assert_eq!(cost, 0.25);
     assert_eq!(output(&current, "normal"), 4.);
-    assert_eq!(load(&runtime.solve_universe(P, U).unwrap()), 0.25);
+    assert_eq!(load(&runtime.solve(P, U).unwrap()), 0.25);
 
     runtime.undo().unwrap();
     assert!(!current.current(&runtime));
-    let committed = runtime.auto_plan_universe(P, U).unwrap();
+    let committed = runtime.auto_plan(P, U).unwrap();
     assert!((load(&committed) - 0.4).abs() < 1e-8);
 }
 

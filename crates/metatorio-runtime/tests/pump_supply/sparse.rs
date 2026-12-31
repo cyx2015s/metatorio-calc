@@ -181,8 +181,8 @@ fn a_rare_only_license_works_with_and_without_a_preference_at_both_sites() {
             let mut rt = open(doc, &["rare"], false);
             plan.install(&mut rt);
             check(&rt, &["pump@rare"], true);
-            let f = rt.auto_plan(P, F).unwrap();
-            let u = rt.auto_plan_universe(P, U).unwrap();
+            let f = rt.auto_plan(P, F).unwrap().into_result();
+            let u = rt.auto_plan(P, U).unwrap().into_result();
             for report in [f.report, u.report] {
                 // 1200/1800 machines at 4 tiles + 50 kW * 0.0003 each.
                 assert!((report.plan.unwrap().objective - 19. * 2. / 3.).abs() < 1e-8);
@@ -198,7 +198,7 @@ fn a_rare_only_license_works_with_and_without_a_preference_at_both_sites() {
                 );
                 assert_eq!(fields.machine, Some(&m.machine));
             }
-            let (SolveStatus::Solved { cost: f, .. }, UniverseSolveStatus::Solved { cost: u, .. }) =
+            let (SolveStatus::Solved { cost: f, .. }, SolveStatus::Solved { cost: u, .. }) =
                 fixed(&mut rt)
             else {
                 panic!()

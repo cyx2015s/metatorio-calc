@@ -20,12 +20,11 @@ use metatorio_core::{
     RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{
-    solve::{FailureReason, ProductionStatus, SolveDiagnostics},
-    *,
-};
+use metatorio_runtime::{analysis::AnalysisScope, solve::FailureReason, *};
 use order::{F, P, U};
 use serde_json::{Value, json};
+
+const SCOPES: [AnalysisScope; 2] = [AnalysisScope::Factory(F), AnalysisScope::Universe(U)];
 
 fn catalog() -> PrototypeStore {
     let silo = |speed, weight| {
@@ -91,38 +90,30 @@ fn workshop(planning: Value, manual: Option<&str>) -> Runtime {
 }
 
 fn both(rt: &Runtime, silos: Option<f64>) {
-    fn loads<M: std::fmt::Debug, I: std::fmt::Debug>(
-        status: &ProductionStatus<M, I>,
-        silos: Option<f64>,
-    ) -> &[M] {
-        match (status, silos) {
+    for scope in SCOPES {
+        let result = rt.solve(P, scope).unwrap();
+        assert_eq!(result.scope_key(), (P, scope));
+        let (silos, mechanics) = match (silos, &result.status) {
             (
-                ProductionStatus::Solved {
+                Some(n),
+                SolveStatus::Solved {
                     cost, mechanics, ..
                 },
-                Some(n),
             ) => {
                 // Two plates and one launch cost 18 regardless of builder throughput.
-                assert!((cost - (18. + n)).abs() < 1e-6, "{status:?}");
-                mechanics
+                assert!((cost - (18. + n)).abs() < 1e-6, "{result:?}");
+                (n, mechanics)
             }
             (
-                ProductionStatus::NotSolved {
+                None,
+                SolveStatus::NotSolved {
                     reason: FailureReason::Infeasible,
                     ..
                 },
-                None,
-            ) => &[],
-            _ => panic!("expected {silos:?} heavy silos, got {status:?}"),
-        }
-    }
-    let f = rt.solve_factory(P, F).unwrap();
-    let u = rt.solve_universe(P, U).unwrap();
-    let local = loads(&f.status, silos);
-    let remote = loads(&u.status, silos);
-    let Some(silos) = silos else { return };
-    let builder = |scope, report: &SolveDiagnostics| {
-        let plates = order::purchased(scope, report, &DualVar::Item("plate".into()));
+            ) => continue,
+            _ => panic!("expected {silos:?} heavy silos, got {result:?}"),
+        };
+        let plates = order::purchased(scope, &result.report, &DualVar::Item("plate".into()));
         assert!((plates - 2.).abs() < 1e-6, "{plates}");
         let rows = rt.state().read_scope(P, scope).unwrap();
         let builder = rows
@@ -137,15 +128,14 @@ fn both(rt: &Runtime, silos: Option<f64>) {
                 [IdWithQuality::from("boost")]
             );
         }
-        builder.id
-    };
-    let here = builder(F.into(), &f.report);
-    let there = builder(U.into(), &u.report);
-    let machine = local.iter().find(|m| m.mechanic == here).unwrap();
-    let placed = remote.iter().find(|m| m.mechanic == there).unwrap();
-    assert_eq!(placed.location, Location::planet("nauvis"));
-    for amount in [machine.amount, placed.amount] {
-        assert!((amount - silos).abs() < 1e-6, "{amount}");
+        let machine = mechanics.iter().find(|m| m.mechanic == builder.id).unwrap();
+        assert_eq!(
+            machine.location,
+            scope
+                .requires_location()
+                .then(|| Location::planet("nauvis"))
+        );
+        assert!((machine.amount - silos).abs() < 1e-6, "{machine:?}");
     }
 }
 
@@ -173,10 +163,10 @@ fn unbounded_defaults_find_the_fourth_lift_grade_in_both_searches() {
         ] {
             let mut rt = workshop(planning, None);
             mode.install(&mut rt);
-            let f = rt.auto_plan(P, F).unwrap();
-            let u = rt.auto_plan_universe(P, U).unwrap();
-            for report in [f.report, u.report] {
-                let plan = report.plan.unwrap();
+            for scope in SCOPES {
+                let point = rt.auto_plan(P, scope).unwrap();
+                let report = &point.report;
+                let plan = report.plan.as_ref().unwrap();
                 match mode {
                     PlanMode::Optimized => {
                         assert!(matches!(plan.method, PlanMethod::ColumnGeneration { .. }))
@@ -204,11 +194,8 @@ fn an_explicit_three_machine_limit_keeps_the_diagnostic_and_does_not_publish() {
         let mut rt = workshop(json!({"alternative_count":3}), None);
         mode.install(&mut rt);
         let before = rt.state().revision();
-        for err in [
-            rt.auto_plan(P, F).unwrap_err(),
-            rt.auto_plan_universe(P, U).unwrap_err(),
-        ] {
-            let diagnostic = Diagnostic::from(err);
+        for scope in SCOPES {
+            let diagnostic = Diagnostic::from(rt.auto_plan(P, scope).unwrap_err());
             assert_eq!(
                 diagnostic.reason,
                 Some(FailureReason::Infeasible),
@@ -226,8 +213,9 @@ fn an_explicit_three_machine_limit_keeps_the_diagnostic_and_does_not_publish() {
             action: SettingAction::replace::<settings::fields::AlternativeCount>(Some(4)),
         })
         .unwrap();
-        rt.auto_plan(P, F).unwrap();
-        rt.auto_plan_universe(P, U).unwrap();
+        for scope in SCOPES {
+            rt.auto_plan(P, scope).unwrap();
+        }
         let saved = serde_json::to_vec(&rt.document_for_save(P).unwrap()).unwrap();
         let mut reopened = Runtime::from_document(serde_json::from_slice(&saved).unwrap()).unwrap();
         reopened.install_context("test".into(), catalog()).unwrap();

@@ -3,7 +3,7 @@
 use super::{AppDocument, Arc, Host, ProjectId, TestHost, UniverseId, app, host, scenario};
 use metatorio_runtime::{
     AppMessage, DispatchResult, ExternalInput, FactoryId, FlowTarget, LpSolver, ScopeAction,
-    SolveAction, StoredScope, analysis::AnalysisScope,
+    SolveAction, SolveResult, SolveStatus, StoredScope, analysis::AnalysisScope,
 };
 
 const P: ProjectId = ProjectId(1);
@@ -40,7 +40,6 @@ fn paired() -> AppDocument {
 
 #[tokio::test]
 async fn equal_ids_and_versions_keep_distinct_numeric_slots() {
-    use metatorio_runtime::{ScopedSolution, SolveStatus, UniverseSolveStatus};
     let mut doc = paired();
     let project = &mut doc.projects[0];
     let local = project.factories_mut().next().unwrap();
@@ -66,7 +65,7 @@ async fn equal_ids_and_versions_keep_distinct_numeric_slots() {
         take(F).unwrap().numerical_key(),
         take(U).unwrap().numerical_key()
     );
-    for target in [F, U] {
+    for (target, expected) in [(F, 3.), (U, 5.)] {
         let event = app::solve_offlock(&owner, state, P, target).await.unwrap();
         assert_eq!(
             event.session,
@@ -74,14 +73,9 @@ async fn equal_ids_and_versions_keep_distinct_numeric_slots() {
         );
         let solution = event.result;
         assert_eq!(solution.scope_key(), (P, target));
-        match solution {
-            ScopedSolution::Factory(s) => assert!(
-                matches!(s.status, SolveStatus::Solved { cost, .. } if (cost - 3.).abs() < 1e-9)
-            ),
-            ScopedSolution::Universe(s) => assert!(
-                matches!(s.status, UniverseSolveStatus::Solved { cost, .. } if (cost - 5.).abs() < 1e-9)
-            ),
-        }
+        assert!(
+            matches!(solution.status, SolveStatus::Solved {cost, ..} if (cost - expected).abs() < 1e-9)
+        );
     }
     // Neither an identical numerical key nor an idle cache hit may let a
     // mismatched task pass the scope guard.
@@ -98,7 +92,7 @@ async fn equal_ids_and_versions_keep_distinct_numeric_slots() {
             .await
             .unwrap();
         assert_eq!(cached.scope_key(), key);
-        assert_eq!(cached.revision(), revision);
+        assert_eq!(cached.revision, revision);
     }
 }
 
@@ -183,48 +177,26 @@ async fn assert_conflict_result(target: AnalysisScope) {
         .session;
     assert_eq!(name, "solve-result");
     assert_eq!(result["session"], session);
-    assert_eq!(
-        result["scope"],
-        if target == F { "factory" } else { "universe" }
-    );
-    let typed: metatorio_runtime::ScopedSolution = serde_json::from_value(result.clone()).unwrap();
-    assert_eq!(typed.scope_key(), (P, target));
-    assert_eq!(typed.revision(), receipt.revision);
-    assert_eq!(
-        *result,
-        serde_json::to_value(crate::events::SolutionEvent {
-            session,
-            result: typed
-        })
-        .unwrap()
-    );
-    assert!(
-        serde_json::to_value(&receipt)
-            .unwrap()
-            .get("universe_solve")
-            .is_none()
-    );
-    let result = &result["result"];
-    assert_eq!(result["project"], P.0);
-    assert_eq!(result["revision"], receipt.revision);
-    assert!(
-        result["report"]["plan"]["candidates_used"]
-            .as_u64()
-            .unwrap()
-            > 0
-    );
-    if target == F {
-        assert_eq!(result["factory"], 3);
-    } else {
-        assert_eq!(result["universe"], 3);
-    }
-    let solved = &result["status"];
-    assert_eq!(solved["status"], "solved");
+    let result: SolveResult = serde_json::from_value(result.clone()).unwrap();
+    assert_eq!((result.project, result.scope), (P, target));
+    assert_eq!(result.revision, receipt.revision);
+    assert!(result.report.plan.unwrap().candidates_used > 0);
+    let SolveStatus::Solved {
+        mechanics, flows, ..
+    } = result.status
+    else {
+        panic!("expected a published plan")
+    };
     let runtime = host.state.runtime.lock().unwrap();
     let written = runtime.state().read_scope(P, target).unwrap();
-    let loads = solved["mechanics"].as_array().unwrap();
-    assert!(loads.iter().any(|m| m["amount"].as_f64().unwrap() > 0.0
-        && written.rows().any(|r| r.enabled && m["mechanic"] == r.id.0)));
+    let site = (target == U).then(|| metatorio_core::Location::planet("nauvis"));
+    assert!(mechanics.iter().any(|m| m.amount > 0.
+        && m.location == site
+        && written.rows().any(|r| r.enabled && m.mechanic == r.id)));
+    assert!(flows.iter().any(|b| b.resource.location == site
+        && b.resource.flow
+            == metatorio_core::DualVar::Item(metatorio_core::IdWithQuality::from("plate"))
+        && (b.amount - 1.).abs() < 1e-9));
 }
 
 #[tokio::test]

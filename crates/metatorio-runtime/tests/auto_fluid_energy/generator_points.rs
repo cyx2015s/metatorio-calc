@@ -66,12 +66,11 @@ fn thermal_generators_can_use_a_local_grade_absent_from_the_dump() {
             }),
         });
         let rt = install(&d, manual);
-        let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
+        let SolveStatus::Solved { cost, .. } = rt.solve(P, F).unwrap().status else {
             panic!()
         };
         close(cost, 1.);
-        let UniverseSolveStatus::Solved { cost, .. } = rt.solve_universe(P, U).unwrap().status
-        else {
+        let SolveStatus::Solved { cost, .. } = rt.solve(P, U).unwrap().status else {
             panic!()
         };
         close(cost, 1.);
@@ -83,8 +82,7 @@ fn thermal_generators_can_use_a_local_grade_absent_from_the_dump() {
             panic!()
         };
         close(cost, 1.);
-        let UniverseSolveStatus::Solved { cost, .. } = rt.auto_plan_universe(P, U).unwrap().status
-        else {
+        let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, U).unwrap().status else {
             panic!()
         };
         close(cost, 1.);

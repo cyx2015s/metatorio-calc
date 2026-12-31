@@ -91,7 +91,7 @@ pub(super) fn compare(store: &PrototypeStore, full: f64) {
             .unwrap();
         let mut rt = installed(store, document(2));
         rt.install_games(games.clone()).unwrap();
-        let plan = rt.auto_plan_universe(P, U).unwrap();
+        let plan = rt.auto_plan(P, U).unwrap();
         assert!(
             matches!(
                 plan.report.plan.as_ref().unwrap().method,

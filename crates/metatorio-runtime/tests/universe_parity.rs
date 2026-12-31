@@ -55,8 +55,8 @@ fn expression_conversion_parity() {
     let factory = json!({"id":2,"strict_source":true,"external_inputs":[{"id":8,"flow":narrow,"penalty":0}],"target_expressions":[{"id":9,"constant":1,"terms":[{"id":10,"flow":broad,"coefficient":1}]}]});
     let universe = json!({"id":3,"strict_source":true,"external_inputs":[{"id":18,"flow":{"location":location(),"flow":narrow},"penalty":0}],"target_expressions":[{"id":19,"constant":1,"terms":[{"id":20,"flow":{"location":location(),"flow":broad},"coefficient":1}]}]});
     let mut r = setup(factory, universe);
-    let a = r.solve_factory(ProjectId(1), FactoryId(2)).unwrap();
-    let b = r.solve_universe(ProjectId(1), UniverseId(3)).unwrap();
+    let a = r.solve(ProjectId(1), FactoryId(2)).unwrap();
+    let b = r.solve(ProjectId(1), UniverseId(3)).unwrap();
     println!("EXPRESSION ordinary={:?} universe={:?}", a.status, b.status);
     assert!(matches!(
         a.status,
@@ -64,17 +64,15 @@ fn expression_conversion_parity() {
     ));
     assert!(matches!(
         b.status,
-        metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
+        metatorio_runtime::SolveStatus::Solved { .. }
     ));
     assert!(matches!(
         r.auto_plan(ProjectId(1), FactoryId(2)).unwrap().status,
         metatorio_runtime::SolveStatus::Solved { .. }
     ));
     assert!(matches!(
-        r.auto_plan_universe(ProjectId(1), UniverseId(3))
-            .unwrap()
-            .status,
-        metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
+        r.auto_plan(ProjectId(1), UniverseId(3)).unwrap().status,
+        metatorio_runtime::SolveStatus::Solved { .. }
     ));
 }
 
@@ -88,9 +86,7 @@ fn equivalent_replacement_plan_preserves_original_ids_without_history_noise() {
         false,
     );
     let before = runtime.state().read_snapshot();
-    runtime
-        .auto_plan_universe(ProjectId(1), UniverseId(3))
-        .unwrap();
+    runtime.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
     assert_eq!(
         runtime.state().read_snapshot().export_document(),
         before.export_document()
@@ -158,18 +154,14 @@ fn auto_plan_commit_parity() {
     // qualities remain eligible and the draft keeps its own identity.
     let mut blocked = setup(json!({"id":2}), universe.clone());
     let original = blocked.state().read_snapshot();
-    assert!(
-        blocked
-            .auto_plan_universe(ProjectId(1), UniverseId(3))
-            .is_err()
-    );
+    assert!(blocked.auto_plan(ProjectId(1), UniverseId(3)).is_err());
     assert!(original.is_current(blocked.state()));
     let mut other = universe;
     other["mechanics"][0]["mechanic"]["mechanic"]["machine"]["quality"] = json!("rare");
     let mut r = setup(json!({"id":2}), other);
     let rev = r.state().revision();
     let before = r.state().history_status();
-    let result = r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
+    let result = r.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
     let after = r.state().read_snapshot();
     let u = universe_rows(&r);
     let original_disabled = u.rows().any(|row| row.id.0 == 20 && !row.enabled);
@@ -192,7 +184,7 @@ fn auto_plan_commit_parity() {
     assert!(u.strict_source());
     assert!(original_disabled);
     let rev = r.state().revision();
-    r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
+    r.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
     assert_eq!(r.state().revision(), rev);
     assert!(after.is_current(r.state()));
     assert_eq!(
@@ -250,7 +242,7 @@ fn rare_transfer_candidate_parity() {
     let plate = json!({"Item":{"id":"plate","quality":"rare"}});
     let universe = json!({"id":3,"strict_source":true,"mechanics":[{"id":20,"mechanic":{"type":"rocket-export","location":location(),"item":{"id":"plate","quality":"rare"}}}],"targets":[{"id":30,"flow":{"location":{"kind":"space"},"flow":plate},"amount":1}],"external_inputs":[{"id":31,"flow":{"location":location(),"flow":plate},"penalty":0},{"id":32,"flow":{"location":location(),"flow":"RocketWeightCapacity"},"penalty":0}]});
     let mut r = setup(json!({"id":2}), universe);
-    let before = r.solve_universe(ProjectId(1), UniverseId(3)).unwrap();
+    let before = r.solve(ProjectId(1), UniverseId(3)).unwrap();
     r.dispatch(AppMessage::Settings {
         project: ProjectId(1),
         target: None,
@@ -265,18 +257,18 @@ fn rare_transfer_candidate_parity() {
         }),
     ))
     .unwrap();
-    let after = r.auto_plan_universe(ProjectId(1), UniverseId(3));
+    let after = r.auto_plan(ProjectId(1), UniverseId(3));
     println!(
         "RARE_TRANSFER manual={:?} automatic={:?}",
         before.status, after
     );
     assert!(matches!(
         before.status,
-        metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
+        metatorio_runtime::SolveStatus::Solved { .. }
     ));
     assert!(matches!(
         after.unwrap().status,
-        metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
+        metatorio_runtime::SolveStatus::Solved { .. }
     ));
 }
 
@@ -285,8 +277,8 @@ fn unfinished_card_tolerance_parity() {
     let factory = json!({"id":2,"strict_source":true,"mechanics":[{"id":10,"mechanic":{"type":"recipe"}}],"external_inputs":[{"id":11,"flow":"Electricity","penalty":0}],"targets":[{"id":12,"flow":"Electricity","amount":1}]});
     let universe = json!({"id":3,"strict_source":true,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":{"type":"recipe"}}}],"external_inputs":[{"id":21,"flow":{"location":location(),"flow":"Electricity"},"penalty":0}],"targets":[{"id":22,"flow":{"location":location(),"flow":"Electricity"},"amount":1}]});
     let r = setup(factory, universe);
-    let a = r.solve_factory(ProjectId(1), FactoryId(2)).unwrap();
-    let b = r.solve_universe(ProjectId(1), UniverseId(3));
+    let a = r.solve(ProjectId(1), FactoryId(2)).unwrap();
+    let b = r.solve(ProjectId(1), UniverseId(3));
     println!("UNFINISHED ordinary={:?} universe={:?}", a.status, b);
     assert!(matches!(
         a.status,
@@ -294,7 +286,7 @@ fn unfinished_card_tolerance_parity() {
     ));
     assert!(matches!(
         b.unwrap().status,
-        metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
+        metatorio_runtime::SolveStatus::Solved { .. }
     ));
 }
 
@@ -388,20 +380,14 @@ fn headless_cleanup_executes_the_universe_command() {
             action: metatorio_runtime::message::CleanupAction::RemoveUnused,
         })
         .unwrap();
-    let metatorio_runtime::solve::CommandEffect::Solve(
-        metatorio_runtime::ScopedSolution::Universe(solved),
-    ) = effect
-    else {
+    let metatorio_runtime::solve::CommandEffect::Solve(solved) = effect else {
         panic!("missing universe result after cleanup")
     };
-    assert_eq!(
-        (solved.project, solved.universe),
-        (ProjectId(1), UniverseId(3))
-    );
+    assert_eq!(solved.scope_key(), (ProjectId(1), UniverseId(3).into()));
     assert_eq!(solved.revision, runtime.state().revision());
     assert!(matches!(
         solved.status,
-        metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
+        metatorio_runtime::SolveStatus::Solved { .. }
     ));
     assert_eq!(universe_rows(&runtime).len(), 1);
     runtime
@@ -444,9 +430,7 @@ fn unsupported_backend_is_not_relabelled_as_infeasible() {
     let mut doc = before.export_document();
     doc.projects[0].settings.solver = metatorio_solver::LpSolver::Clarabel;
     let mut runtime = open(doc);
-    let error = runtime
-        .auto_plan_universe(ProjectId(1), UniverseId(3))
-        .unwrap_err();
+    let error = runtime.auto_plan(ProjectId(1), UniverseId(3)).unwrap_err();
     let metatorio_runtime::RuntimeError::Diagnostic(diagnostic) = error else {
         panic!("expected structured diagnostic")
     };

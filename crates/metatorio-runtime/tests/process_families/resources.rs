@@ -85,13 +85,13 @@ fn a_saved_order_can_buy_a_declared_contract_but_cannot_rebind_it_by_name() {
     doc["projects"][0]["factories"][0]["targets"][0]["flow"] = json!(key);
     doc["projects"][0]["universes"][0]["targets"][0]["flow"]["flow"] = json!(key);
     let mut rt = setup(doc, installed(sorter(), 4), raw());
-    for (scope, site) in [
-        (F.into(), None),
-        (U.into(), Some(Location::planet("nauvis"))),
-    ] {
+    for (scope, site) in SCOPES
+        .into_iter()
+        .zip([None, Some(Location::planet("nauvis"))])
+    {
         rt.dispatch(quote(key.clone(), site.clone(), 0.25)).unwrap();
-        let solved = rt.solve_scope(P, scope).unwrap();
-        let [trade] = solved.report().supplies.as_slice() else {
+        let solved = rt.solve(P, scope).unwrap();
+        let [trade] = solved.report.supplies.as_slice() else {
             panic!("{solved:?}")
         };
         assert_eq!(trade.resource.flow, key);
@@ -105,8 +105,8 @@ fn a_saved_order_can_buy_a_declared_contract_but_cannot_rebind_it_by_name() {
         ..Default::default()
     };
     let other = reopen(json!(saved), installed(replacement, 5), raw());
-    for scope in [F.into(), U.into()] {
-        let error = other.solve_scope(P, scope).unwrap_err();
+    for scope in SCOPES {
+        let error = other.solve(P, scope).unwrap_err();
         assert!(matches!(error, RuntimeError::Diagnostic(d) if d.flows.contains(&key)));
     }
     assert_eq!(other.document_for_save(P).unwrap(), saved);
@@ -135,30 +135,29 @@ fn check(rt: &Runtime, solved: &ScopedSolution, bought: f64, expected: f64) {
         close(issued, 6. - bought);
         close(used, 6.);
     }
-    let site = (solved.scope_key().1 == U.into()).then(|| Location::planet("nauvis"));
-    match solved {
-        ScopedSolution::Factory(result) => {
-            let SolveStatus::Solved { cost, .. } = &result.status else {
-                panic!("{result:?}")
-            };
-            close(*cost, expected);
-            let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
-            ports(&snapshot.delivery(result).unwrap().activities, None, bought);
+    let SolveStatus::Solved { cost, .. } = solved.status else {
+        panic!("{solved:?}")
+    };
+    close(cost, expected);
+    let site = solved
+        .scope
+        .requires_location()
+        .then(|| Location::planet("nauvis"));
+    match solved.scope {
+        AnalysisScope::Factory(id) => {
+            let snapshot = rt.solve_snapshot_inputs(P, id).unwrap();
+            ports(&snapshot.delivery(solved).unwrap().activities, None, bought);
         }
-        ScopedSolution::Universe(result) => {
-            let UniverseSolveStatus::Solved { cost, .. } = &result.status else {
-                panic!("{result:?}")
-            };
-            close(*cost, expected);
-            let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
+        AnalysisScope::Universe(id) => {
+            let snapshot = rt.universe_snapshot_inputs(P, id).unwrap();
             ports(
-                &snapshot.delivery(result).unwrap().activities,
+                &snapshot.delivery(solved).unwrap().activities,
                 site.as_ref(),
                 bought,
             );
         }
     }
-    let purchases = &solved.report().supplies;
+    let purchases = &solved.report.supplies;
     close(
         purchases
             .iter()
@@ -245,9 +244,9 @@ fn independent_devices_share_only_the_selected_local_contract() {
             0.,
         ))
         .unwrap();
-        for scope in [F.into(), U.into()] {
-            let plan = rt.auto_plan_scope(P, scope).unwrap();
-            close(plan.report().plan.as_ref().unwrap().objective, 13.);
+        for scope in SCOPES {
+            let plan = rt.auto_plan(P, scope).unwrap();
+            close(plan.report.plan.as_ref().unwrap().objective, 13.);
             check(&rt, &plan, 0., 13.);
         }
         let saved = json!(rt.document_for_save(P).unwrap());
@@ -258,19 +257,19 @@ fn independent_devices_share_only_the_selected_local_contract() {
             .retain(|name| name != "resource-keys");
         assert!(ProjectImport::parse(&incomplete.to_string()).is_err());
         let mut rt = reopen(saved, games.clone(), data.clone());
-        for (scope, site) in [(F.into(), None), (U.into(), here)] {
-            check(&rt, &rt.solve_scope(P, scope).unwrap(), 0., 13.);
+        for (scope, site) in SCOPES.into_iter().zip([None, here]) {
+            check(&rt, &rt.solve(P, scope).unwrap(), 0., 13.);
             rt.dispatch(quote(DualVar::Resource(permit()), site.clone(), 0.25))
                 .unwrap();
-            check(&rt, &rt.solve_scope(P, scope).unwrap(), 6., 11.5);
+            check(&rt, &rt.solve(P, scope).unwrap(), 6., 11.5);
             // A cheap import meets the order but cannot count as local output.
             local_quota(&mut rt, scope, site);
-            let split = rt.solve_scope(P, scope).unwrap();
-            close(split.report().budgets.last().unwrap().value, 4.);
+            let split = rt.solve(P, scope).unwrap();
+            close(split.report.budgets.last().unwrap().value, 4.);
             check(&rt, &split, 2., 12.5);
             rt.undo().unwrap();
             rt.undo().unwrap();
-            check(&rt, &rt.solve_scope(P, scope).unwrap(), 0., 13.);
+            check(&rt, &rt.solve(P, scope).unwrap(), 0., 13.);
         }
     }
 }

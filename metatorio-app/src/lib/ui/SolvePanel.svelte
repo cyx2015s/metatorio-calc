@@ -28,9 +28,9 @@
     FlowTarget,
     Location,
     MechanicEntry,
+    ResourceBalance,
     RuntimeDiagnostic,
     SolveResult,
-    UniverseSolveResult,
   } from "$lib/runtime/types";
   import { budgetText, fmt } from "./analysis/analysis";
   import { richTextPlain } from "$lib/rich-text";
@@ -45,10 +45,9 @@
   import ResourceTransfers from "./ResourceTransfers.svelte";
   import QuickMenu from "./QuickMenu.svelte";
 
-  interface SolveFlowRow {
-    flow: DualVar;
-    location?: Location;
-    amount: number;
+  type SolveFlowRow = ResourceBalance & { amount: number };
+  function visibleBalance(row: ResourceBalance): row is SolveFlowRow {
+    return row.amount != null && Number.isFinite(row.amount) && row.amount !== 0;
   }
 
   let {
@@ -78,7 +77,7 @@
     onAddTarget,
     onDisableStrictSink,
   }: {
-    solve: SolveResult | UniverseSolveResult | null;
+    solve: SolveResult | null;
     error?: string | null;
     planHint?: string | null;
     diagnostic?: RuntimeDiagnostic | null;
@@ -115,17 +114,14 @@
 
   const solution = $derived(solve?.status.status === "solved" ? solve.status : null);
   const failure = $derived(solve?.status.status === "not-solved" ? solve.status : null);
-  const ordinaryFailure = $derived(solve && "factory" in solve && solve.status.status === "not-solved" ? solve.status : null);
-  const locatedFailure = $derived(solve && "universe" in solve && solve.status.status === "not-solved" ? solve.status : null);
-  const clusterScope = $derived(solution && solve && "factory" in solve &&
-    runtime.selectedAddress?.target.factory != null ? runtime.selectedAddress : null);
+  const clusterScope = $derived(solution && runtime.selectedAddress?.target.factory != null ? runtime.selectedAddress : null);
   const budgets = $derived(runtime.selectedScope?.budgets ?? []);
   const budgetUsage = $derived(solve?.report?.budgets ?? []);
   const budgetName = (kind: string, id: string) => richTextPlain(runtime.localizedName(kind, id));
   const planning = $derived(phase === "planning");
   const errorDetail = $derived(error ? diagnostic ??
     (runtime.solveDiagnostic?.message === error ? runtime.solveDiagnostic : diagnosticFrom(error)) : null);
-  const cost = $derived(solution?.cost ?? 0);
+  const cost = $derived(solution?.cost);
   const timeScale = $derived(runtime.selectedProject?.settings.time_scale ?? "seconds");
   // Equal costs and row counts do not identify a solved network.
   const solveKey = $derived.by(() => {
@@ -165,12 +161,9 @@
     const inputs: SolveFlowRow[] = [];
     const outputs: SolveFlowRow[] = [];
     const utilities: SolveFlowRow[] = [];
-    for (const {flow, amount} of solution?.flows ?? []) {
-      if (amount == null || !Number.isFinite(amount) || amount === 0) continue;
-      const row = typeof flow === "object" && "location" in flow
-        ? {flow: flow.flow, location: flow.location, amount}
-        : {flow, amount};
-      if (isUtilityFlow(row.flow)) {
+    for (const row of solution?.flows ?? []) {
+      if (!visibleBalance(row)) continue;
+      if (isUtilityFlow(row.resource.flow)) {
         utilities.push(row);
       } else if (row.amount < 0) {
         inputs.push(row);
@@ -232,24 +225,26 @@
 </script>
 
 {#snippet flowRow(row: SolveFlowRow)}
-  {@const info = presentFlow(row.flow, (kind, name) => runtime.localizedName(kind, name))}
-  {@const rate = (row.amount < 0 ? "−" : "+") + rateMagnitude(row.flow, row.amount, timeScale)}
+  {@const {flow} = row.resource}
+  {@const location = row.resource.location ?? undefined}
+  {@const info = presentFlow(flow, (kind, name) => runtime.localizedName(kind, name))}
+  {@const rate = (row.amount < 0 ? "−" : "+") + rateMagnitude(flow, row.amount, timeScale)}
   <div class="row-item one-line result-row">
-    {#if row.location}<LocationIcon location={row.location} size={20} />{/if}
+    {#if location}<LocationIcon {location} size={20} />{/if}
     <button
       type="button"
       class="result-value"
       disabled={!canSuggest}
       aria-label={(canSuggest ? "查看供需建议 · " : "") + info.description + " " + rate}
       aria-haspopup={canSuggest ? "dialog" : undefined}
-      onclick={() => showSuggestions(row.flow, row.location)}
+      onclick={() => showSuggestions(flow, location)}
       oncontextmenu={(event) => {
         event.preventDefault();
-        showSuggestions(row.flow, row.location);
+        showSuggestions(flow, location);
       }}
     >
       <FlowRef
-        flow={row.flow}
+        {flow}
         grow
         nested
         showQualifiers={false}
@@ -264,7 +259,7 @@
         class:amount-neg={row.amount < 0}
       >{rate}</strong>
     </button>
-    <QuickMenu label={`更多流量操作 · ${info.label}`} actions={() => flowTraceActions(onTraceFlow, row.flow, row.location, canSuggest)} />
+    <QuickMenu label={`更多流量操作 · ${info.label}`} actions={() => flowTraceActions(onTraceFlow, flow, location, canSuggest)} />
   </div>
 {/snippet}
 
@@ -336,8 +331,7 @@
             <DiagnosticView
               diagnostic={{
                 code: "not-solved", message: "也可以从厂外提供这些物品。",
-                no_provider: ordinaryFailure?.no_provider ?? [], no_consumer: [],
-                located_no_provider: locatedFailure?.no_provider ?? [], flows: [],
+                no_provider: failure.no_provider, no_consumer: [], flows: [],
               }}
               onFlowClick={canSuggest ? showSuggestions : undefined}
               {onAddExternalInput}
@@ -388,7 +382,7 @@
         <ResourceTransfers transfers={solve.report.transfers} {timeScale} />
       {/if}
       <div class="cost-note" title="包括机制、外供、处置和软预算费用。负费用表示收益。">
-        总成本 <span class="mono cost-value">{cost !== 0 && Math.abs(cost) < 0.0005 ? fmt(cost) : cost.toFixed(3)}</span>
+        总成本 <span class="mono cost-value">{cost == null ? "—" : cost !== 0 && Math.abs(cost) < 0.0005 ? fmt(cost) : cost.toFixed(3)}</span>
       </div>
     </div>
 
@@ -492,7 +486,7 @@
             </button>
             {#if open}
               <div class="rows compact">
-                {#each group.rows as row (balanceKey(row.flow, row.location))}
+                {#each group.rows as row (balanceKey(row.resource.flow, row.resource.location))}
                   {@render flowRow(row)}
                 {/each}
               </div>
@@ -512,10 +506,8 @@
         diagnostic={{
           code: "not-solved",
           message: failure.description,
-          no_provider: ordinaryFailure?.no_provider ?? [],
-          no_consumer: ordinaryFailure?.no_consumer ?? [],
-          located_no_provider: locatedFailure?.no_provider,
-          located_no_consumer: locatedFailure?.no_consumer,
+          no_provider: failure.no_provider,
+          no_consumer: failure.no_consumer,
           flows: [],
         }}
         onFlowClick={canSuggest ? showSuggestions : undefined}

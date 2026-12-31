@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::Arc};
 
 mod access;
 mod answer;
-pub use answer::{Published, ScopedSolution};
+pub use answer::ScopedSolution;
 mod calculation;
 mod frame;
 pub use frame::{
@@ -110,7 +110,7 @@ pub struct SolveResult {
     #[serde(default)]
     pub revision: u64,
     pub project: ProjectId,
-    pub factory: FactoryId,
+    pub scope: crate::analysis::AnalysisScope,
     pub status: SolveStatus,
     /// 复算解与产生它的规划分别记录，二者可能使用不同规模的模型。
     pub report: SolveDiagnostics,
@@ -177,26 +177,22 @@ impl SolveDiagnostics {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "kebab-case")]
-pub enum ProductionStatus<M, F> {
+pub enum SolveStatus {
     Solved {
         cost: f64,
-        mechanics: Vec<M>,
-        flows: Vec<ResourceBalance<F>>,
+        mechanics: Vec<MechanicSolution>,
+        flows: Vec<ResourceBalance>,
     },
     NotSolved {
         reason: FailureReason,
         description: String,
-        no_provider: Vec<F>,
-        no_consumer: Vec<F>,
+        no_provider: Vec<crate::flow::Resource>,
+        no_consumer: Vec<crate::flow::Resource>,
     },
 }
 
-pub type SolveStatus = ProductionStatus<MechanicSolution, DualVar>;
-
 pub use crate::boundary::{BoundaryFlow, BoundaryRole};
-pub use metatorio_factorio_output::{
-    BalanceTransfer, FlowBalance, FuelDraw, MechanicSolution, ResourceBalance,
-};
+pub use metatorio_factorio_output::{BalanceTransfer, FuelDraw, MechanicSolution, ResourceBalance};
 
 /// 纯运行时命令的执行结果。
 #[derive(Debug, Clone, PartialEq)]
@@ -858,12 +854,12 @@ impl Runtime {
 
     /// Synchronous numeric read. Hosts sharing a runtime lock should capture
     /// [Runtime::calculation] first and resolve it on a worker.
-    pub fn solve_scope(
+    pub fn solve(
         &self,
         project: ProjectId,
-        target: crate::analysis::AnalysisScope,
+        target: impl Into<crate::analysis::AnalysisScope>,
     ) -> Result<ScopedSolution, RuntimeError> {
-        let input = self.calculation(project, target)?.resolve()?;
+        let input = self.calculation(project, target.into())?.resolve()?;
         let solved = input.solve()?;
         self.cache_accessibility_if_current(&input);
         Ok(solved)
@@ -871,56 +867,19 @@ impl Runtime {
 
     /// Publish the plan once, then solve the committed table. Asynchronous
     /// hosts instead capture [Runtime::analysis_task] and check the write.
-    pub fn auto_plan_scope(
+    pub fn auto_plan(
         &mut self,
         project: ProjectId,
-        target: crate::analysis::AnalysisScope,
+        target: impl Into<crate::analysis::AnalysisScope>,
     ) -> Result<ScopedSolution, RuntimeError> {
+        let target = target.into();
         let prepared = self
             .analysis_snapshot(project, target)?
             .prepare_auto_plan(|_| {})?;
         let report = prepared.publish(self)?.report;
-        let mut result = self.solve_scope(project, target)?;
+        let mut result = self.solve(project, target)?;
         result.attach_plan(report);
         Ok(result)
-    }
-
-    /// Consuming shortcuts return the plain DTO. Use `solve_scope` or
-    /// a snapshot when handing the point to a live analysis provider.
-    pub fn solve_factory(
-        &self,
-        project: ProjectId,
-        factory: FactoryId,
-    ) -> Result<SolveResult, RuntimeError> {
-        self.solve_scope(project, factory.into())
-            .map(ScopedSolution::into_factory)
-    }
-
-    pub fn solve_universe(
-        &self,
-        project: ProjectId,
-        universe: crate::UniverseId,
-    ) -> Result<crate::UniverseSolveResult, RuntimeError> {
-        self.solve_scope(project, universe.into())
-            .map(ScopedSolution::into_universe)
-    }
-
-    pub fn auto_plan(
-        &mut self,
-        project: ProjectId,
-        factory: FactoryId,
-    ) -> Result<SolveResult, RuntimeError> {
-        self.auto_plan_scope(project, factory.into())
-            .map(ScopedSolution::into_factory)
-    }
-
-    pub fn auto_plan_universe(
-        &mut self,
-        project: ProjectId,
-        universe: crate::UniverseId,
-    ) -> Result<crate::UniverseSolveResult, RuntimeError> {
-        self.auto_plan_scope(project, universe.into())
-            .map(ScopedSolution::into_universe)
     }
 
     /// 统一执行一个 `RuntimeCommand`，返回结构化产出。
@@ -931,12 +890,12 @@ impl Runtime {
     /// 此处返回 [`CommandEffect::Nothing`]。
     pub fn run_command(&mut self, command: &RuntimeCommand) -> Result<CommandEffect, RuntimeError> {
         match command {
-            RuntimeCommand::Recompute { project, target } => self
-                .solve_scope(*project, *target)
-                .map(CommandEffect::Solve),
-            RuntimeCommand::AutoPlan { project, target } => self
-                .auto_plan_scope(*project, *target)
-                .map(CommandEffect::Solve),
+            RuntimeCommand::Recompute { project, target } => {
+                self.solve(*project, *target).map(CommandEffect::Solve)
+            }
+            RuntimeCommand::AutoPlan { project, target } => {
+                self.auto_plan(*project, *target).map(CommandEffect::Solve)
+            }
             RuntimeCommand::Cleanup {
                 project,
                 target,
@@ -950,7 +909,7 @@ impl Runtime {
                 }) {
                     return Ok(CommandEffect::Nothing);
                 }
-                let mut result = self.solve_scope(*project, *target)?;
+                let mut result = self.solve(*project, *target)?;
                 if let Some(count) = witnesses {
                     result.record_witnesses(count);
                 }
@@ -971,7 +930,7 @@ impl UniverseSnapshot {
     ///     let _ = u.solve_with(f.resolve_accessibility());
     /// }
     /// ```
-    pub fn solve(&self) -> Result<Published<crate::UniverseSolveResult>, RuntimeError> {
+    pub fn solve(&self) -> Result<ScopedSolution, RuntimeError> {
         calculation::solve_universe_document(self)
     }
 }
@@ -1214,8 +1173,8 @@ pub(crate) fn universe_failure(
 ) -> crate::Diagnostic {
     let mut diagnostic =
         crate::Diagnostic::failed_plan(reason, format!("宇宙自动规划未求解：{description}"));
-    diagnostic.located_no_provider = no_provider;
-    diagnostic.located_no_consumer = no_consumer;
+    diagnostic.no_provider = no_provider.into_iter().map(Into::into).collect();
+    diagnostic.no_consumer = no_consumer.into_iter().map(Into::into).collect();
     diagnostic
 }
 
@@ -1506,7 +1465,7 @@ pub(crate) fn check_solve_cancelled() -> Result<(), RuntimeError> {
 ///     let _ = metatorio_runtime::solve_snapshot_with(a, b.resolve_accessibility());
 /// }
 /// ```
-pub fn solve_snapshot(snapshot: &SolveSnapshot) -> Result<Published<SolveResult>, RuntimeError> {
+pub fn solve_snapshot(snapshot: &SolveSnapshot) -> Result<ScopedSolution, RuntimeError> {
     snapshot.prepare_solve()?;
     snapshot.solve_in(std::borrow::Cow::Owned(snapshot.game_state()))
 }
@@ -1557,9 +1516,7 @@ impl SolveSnapshot {
     ///     let _ = a.solve_with_environment(b.resolve_accessibility());
     /// }
     /// ```
-    pub fn solve_with_environment(
-        &self,
-    ) -> Result<(Published<SolveResult>, GameState), RuntimeError> {
+    pub fn solve_with_environment(&self) -> Result<(ScopedSolution, GameState), RuntimeError> {
         self.prepare_solve()?;
         let game = self.game_state();
         let result = self.solve_in(std::borrow::Cow::Borrowed(&game))?;
@@ -1569,7 +1526,7 @@ impl SolveSnapshot {
     fn solve_in(
         &self,
         game: std::borrow::Cow<'_, GameState>,
-    ) -> Result<Published<SolveResult>, RuntimeError> {
+    ) -> Result<ScopedSolution, RuntimeError> {
         let result = solve_frame(
             self,
             self.frame(),
@@ -1840,8 +1797,8 @@ pub(crate) fn factory_failure(
             reason,
             format!("自动规划未求解：{description}{environment_note}"),
         );
-        diagnostic.no_provider = no_provider;
-        diagnostic.no_consumer = no_consumer;
+        diagnostic.no_provider = no_provider.into_iter().map(Into::into).collect();
+        diagnostic.no_consumer = no_consumer.into_iter().map(Into::into).collect();
         diagnostic
     }
 }
@@ -2266,29 +2223,6 @@ pub(crate) fn build_enumerated_factory_problem(
     Ok((problem, routing))
 }
 
-fn factory_result(
-    solution: ProductionSolution<DualVar, ExpandedVarId>,
-    origins: &Origins<()>,
-    boundary: crate::boundary::Boundary<'_, DualVar>,
-    project_id: ProjectId,
-    factory_id: FactoryId,
-    solver: metatorio_solver::LpSolver,
-    receipts: combustion::Receipts,
-) -> SolveResult {
-    let (status, report) = origins.result(solution, boundary, solver, receipts, |_, load| load);
-    SolveResult {
-        revision: 0,
-        project: project_id,
-        factory: factory_id,
-        status,
-        report,
-    }
-}
-
-/// 单台实例成本已移至 core（`metatorio_core::instance_cost`），此处 re-export
-/// 以保持既有调用方（Tauri / auto_plan）的导入路径不变。
-pub use metatorio_core::instance_cost;
-
 fn max_quality_index(order: &[String], all_accessible: bool, limit: Option<&str>) -> usize {
     if all_accessible {
         order.len().saturating_sub(1)
@@ -2668,7 +2602,7 @@ mod tests {
         let result = SolveResult {
             revision: 0,
             project: ProjectId(1),
-            factory: FactoryId(2),
+            scope: FactoryId(2).into(),
             report: SolveDiagnostics::default(),
             status: SolveStatus::NotSolved {
                 reason: FailureReason::NotRun,
@@ -3663,7 +3597,7 @@ mod tests {
             ))
             .unwrap();
 
-        let result = runtime.solve_factory(project_id, factory_id).unwrap();
+        let result = runtime.solve(project_id, factory_id).unwrap().into_result();
         let SolveStatus::Solved {
             flows, mechanics, ..
         } = result.status
@@ -3845,7 +3779,7 @@ mod tests {
         assert!(!factory_rows(&runtime, project, factory).strict_source());
 
         // 非严格重解：可以凭空借入 iron-plate，所以能解。
-        let borrowed = runtime.solve_factory(project, factory).unwrap();
+        let borrowed = runtime.solve(project, factory).unwrap();
         assert!(
             matches!(borrowed.status, SolveStatus::Solved { .. }),
             "非严格重解会借入缺失原料：{:?}",
@@ -3875,7 +3809,7 @@ mod tests {
         assert!(
             diagnostic
                 .no_provider
-                .contains(&DualVar::Item(IdWithQuality::new("iron-plate", "normal")))
+                .contains(&DualVar::Item(IdWithQuality::new("iron-plate", "normal")).into())
         );
         assert!(!diagnostic.message.contains("Item("));
         let value = serde_json::to_value(&diagnostic).unwrap();
@@ -3884,7 +3818,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|flow| flow["Item"]["id"] == "iron-plate")
+                .any(|flow| flow["flow"]["Item"]["id"] == "iron-plate")
         );
         assert!(
             error.to_string().contains("无供给"),
@@ -3962,7 +3896,7 @@ mod tests {
         let effect = runtime
             .run_command(&command)
             .unwrap_or_else(|error| panic!("auto-plan 应成功：{error}"));
-        let CommandEffect::Solve(ScopedSolution::Factory(result)) = effect else {
+        let CommandEffect::Solve(result) = effect else {
             panic!("auto-plan 应产出 Solve 效果")
         };
         assert_eq!(result.report.solver, metatorio_solver::LpSolver::Highs);
@@ -4141,7 +4075,7 @@ mod tests {
                 }),
             ))
             .unwrap();
-        let after = runtime.solve_factory(project, factory).unwrap();
+        let after = runtime.solve(project, factory).unwrap();
         assert_ne!(after.status, before.status, "改目标量后求解结果应变化");
         assert_eq!(
             solve_snapshot(&snapshot).unwrap(),
@@ -4161,7 +4095,7 @@ mod tests {
             snapshot.revision
         );
         assert_eq!(snapshot.revision, runtime.state.revision());
-        assert_eq!(solve_snapshot(&snapshot).unwrap().into_result(), after);
+        assert_eq!(solve_snapshot(&snapshot).unwrap(), after);
 
         let cached = || {
             snapshot
@@ -4179,19 +4113,19 @@ mod tests {
             .targets
             .push(snapshot.frame().targets[0].clone());
         duplicate.trial().targets[0].amount = 0.0;
-        assert_eq!(solve_snapshot(&duplicate).unwrap().into_result(), after);
+        assert_eq!(solve_snapshot(&duplicate).unwrap(), after);
         let merged = cached();
         assert!(!Arc::ptr_eq(&initial, &merged));
         duplicate.trial().targets[0].amount = 2.0;
         duplicate.trial().targets[1].amount -= 2.0;
-        assert_eq!(solve_snapshot(&duplicate).unwrap().into_result(), after);
+        assert_eq!(solve_snapshot(&duplicate).unwrap(), after);
         assert!(Arc::ptr_eq(&merged, &cached()));
         duplicate.trial().mechanics[0].enabled = false;
         assert!(matches!(
             solve_snapshot(&duplicate).unwrap().status,
             SolveStatus::NotSolved { .. }
         ));
-        assert_eq!(solve_snapshot(&snapshot).unwrap().into_result(), after);
+        assert_eq!(solve_snapshot(&snapshot).unwrap(), after);
     }
 
     /// 暂存和放弃保存都应保留旧工程。提交后重新打开只能看到新版本。
@@ -4349,7 +4283,7 @@ mod tests {
             ))
             .unwrap();
 
-        let result = runtime.solve_factory(project, factory).unwrap();
+        let result = runtime.solve(project, factory).unwrap().into_result();
         let SolveStatus::Solved {
             mechanics, flows, ..
         } = &result.status
@@ -4375,7 +4309,7 @@ mod tests {
         assert!((gear.amount - 1.).abs() < 1e-7);
         for (item, expected) in [("iron-gear-wheel", 1.), ("iron-plate", -2.)] {
             let key = DualVar::Item(IdWithQuality::new(item, "normal"));
-            let balance = flows.iter().find(|f| f.flow == key).unwrap();
+            let balance = flows.iter().find(|f| f.resource.flow == key).unwrap();
             assert!((balance.amount - expected).abs() < 1e-7);
             let wire = serde_json::to_value(balance).unwrap();
             assert!(wire.get("rate").is_none() && wire.get("scale").is_none());
@@ -4918,7 +4852,7 @@ mod tests {
         runtime.project_productivity(project).unwrap();
         eprintln!("[py] project_productivity: {:?}", t.elapsed());
         let t = now();
-        runtime.solve_factory(project, factory).unwrap();
+        runtime.solve(project, factory).unwrap();
         eprintln!("[py] solve_factory (empty): {:?}", t.elapsed());
         let store = runtime.context_store(project).unwrap();
         let t = now();
@@ -5000,7 +4934,7 @@ mod tests {
         mut runtime: Runtime,
         project: ProjectId,
         factory: FactoryId,
-    ) -> SolveResult {
+    ) -> ScopedSolution {
         let planned = runtime.auto_plan(project, factory).expect("auto plan");
         assert_eq!(planned.report.solver, metatorio_solver::LpSolver::Highs);
         let SolveStatus::Solved { cost, .. } = planned.status else {
@@ -5014,7 +4948,7 @@ mod tests {
         );
         assert_eq!((p, f), (project, factory));
         assert!(factory_rows(&reopened, p, f).strict_source());
-        let verified = reopened.solve_factory(p, f).expect("solve saved plan");
+        let verified = reopened.solve(p, f).expect("solve saved plan");
         let SolveStatus::Solved { cost: actual, .. } = verified.status else {
             panic!("saved plan failed to solve: {:?}", verified.status);
         };
@@ -5032,16 +4966,16 @@ mod tests {
     #[ignore = "release planning and replay of the legendary biter egg project"]
     fn legendary_biter_egg_document_and_saved_plan_meet_the_target() {
         let (runtime, project, factory) = legendary_biter_egg_runtime();
-        let direct = runtime.solve_factory(project, factory).unwrap();
+        let direct = runtime.solve(project, factory).unwrap();
         let planned = plan_and_reopen(runtime, project, factory);
         let egg = DualVar::Item(IdWithQuality::new("biter-egg", "legendary"));
         for result in [direct, planned] {
-            let SolveStatus::Solved { flows, .. } = result.status else {
+            let SolveStatus::Solved { flows, .. } = &result.status else {
                 panic!("legendary biter eggs must be solvable: {:?}", result.status);
             };
             let supplied = flows
                 .iter()
-                .filter(|row| row.flow == egg)
+                .filter(|row| row.resource.flow == egg)
                 .map(|row| row.amount)
                 .sum::<f64>();
             assert!(

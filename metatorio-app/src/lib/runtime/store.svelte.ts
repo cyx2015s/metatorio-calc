@@ -78,7 +78,6 @@ import type {
   ContextList,
   DispatchResult,
   ProductionTable,
-  UniverseSolveResult,
   Location,
   HistoryStatus,
   IdWithQuality,
@@ -115,11 +114,6 @@ function sameStamp(a?: CatalogStamp, b?: CatalogStamp): boolean {
 }
 
 type Computed = Awaited<ReturnType<typeof solveScope>>;
-function resultKey(value: Computed) {
-  const target = value.scope === "factory"
-    ? {factory: value.result.factory} : {universe: value.result.universe};
-  return scopeKey(value.result.project, target);
-}
 
 // A file binding authorizes an in-place save. Validate the entire list
 // against the same World publication before changing the cursor or paths.
@@ -212,7 +206,7 @@ class RuntimeStore {
   // change does not copy the result out of the cache or retire another tab's job.
   private readonly solveCache = new SvelteMap<string, {
     project: ProjectId;
-    solution?: SolveResult | UniverseSolveResult;
+    solution?: SolveResult;
     diagnostic?: RuntimeDiagnostic;
   }>();
   readonly solve = $derived(this.solveCache.get(this.selectedPlanKey)?.solution ?? null);
@@ -785,9 +779,9 @@ class RuntimeStore {
       (context ?? undefined) === this.contextGenerations.get(project);
   }
 
-  private publishSolve(value: Computed) {
-    const key = resultKey(value), {result} = value;
-    if (value.session !== this.session || !this.liveSolve(key, result.project, result.revision, result.report?.context_generation)) return;
+  private publishSolve(result: Computed) {
+    const key = scopeKey(result.project, result.scope);
+    if (result.session !== this.session || !this.liveSolve(key, result.project, result.revision, result.report?.context_generation)) return;
     const token = this.requests.get(key);
     if (token) token.notified = true;
     this.solveCache.set(key, { project: result.project, solution: result });
@@ -1748,12 +1742,12 @@ class RuntimeStore {
     try {
       const result = await run();
       if (!result || !pending()) return;
-      if (resultKey(result) !== key) throw Error("返回的工厂与求解请求不符");
+      if (scopeKey(result.project, result.scope) !== key) throw Error("返回的工厂与求解请求不符");
       // A newer request or event may already have published. Check before
       // *and* after the sync to avoid invalidating a newer in-flight frame.
       if (this.session !== result.session || this.pendingSends || this.revision > this.publishedRevision ||
-          result.result.revision > this.publishedRevision ||
-          (result.result.report?.context_generation ?? undefined) !== this.contextGenerations.get(project))
+          result.revision > this.publishedRevision ||
+          (result.report?.context_generation ?? undefined) !== this.contextGenerations.get(project))
         await this.refresh();
       else if (this.refreshTask) await this.refreshTask;
       if (pending()) this.publishSolve(result);

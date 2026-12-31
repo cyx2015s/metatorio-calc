@@ -23,8 +23,8 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
         inspection_catalog:[{field:'demo.inspection@1', label:'显示分类', default_json:'true',editor:'toggle'}],
         solve_generations:project.scopes.map(({id}) => [project.id, id, id.factory === 3 ? state.rev : state.generation]),
       };
-      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{project:1, universe:7, revision:state.rev, report:{context_generation:state.game},
-        status:{status:'solved', cost:0, mechanics:[], flows:[]}}};
+      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',project:1, scope:{universe:7}, revision:state.rev, report:{context_generation:state.game},
+        status:{status:'solved', cost:0, mechanics:[], flows:[]}};
       if (cmd === 'cancel_analysis') { state.cancelled.push(args.runId); return; }
       if (cmd === 'analyze_factory') {
         const variables = state.jobs.push(args.runId);

@@ -22,12 +22,9 @@ impl Host for Recorder {
     }
     fn emit(&self, event: &str, payload: Value) {
         if event == "solve-result" {
-            let metatorio_runtime::ScopedSolution::Factory(result) =
-                serde_json::from_value(payload).unwrap()
-            else {
-                panic!("wrong scope")
-            };
-            *self.solved.lock().unwrap() = Some(result.into_result());
+            let result: metatorio_runtime::SolveResult = serde_json::from_value(payload).unwrap();
+            assert_eq!((result.project, result.scope), (P, F.into()));
+            *self.solved.lock().unwrap() = Some(result);
         }
     }
 }
@@ -151,20 +148,22 @@ async fn change_demand(amount: f64, direct: bool) -> (Value, metatorio_runtime::
     };
     let (reply, solve) =
         run_with_edit(AppMessage::edit(P, F, ScopeAction::Target(target)), direct).await;
-    let gear = DualVar::Item(IdWithQuality::from("iron-gear-wheel"));
+    let gear = metatorio_runtime::analysis::Resource::from(DualVar::Item(IdWithQuality::from(
+        "iron-gear-wheel",
+    )));
     let SolveStatus::Solved { flows, .. } = &solve.status else {
         panic!("expected a current solve after changing the target");
     };
     assert!(
         flows
             .iter()
-            .any(|f| f.flow == gear && (f.amount - amount).abs() < 1e-9)
+            .any(|f| f.resource == gear && (f.amount - amount).abs() < 1e-9)
     );
     let order = solve
         .report
         .boundary
         .iter()
-        .find(|port| port.resource.flow == gear)
+        .find(|port| port.resource == gear)
         .unwrap();
     assert_eq!(order.direct_target, Some(amount));
     assert!((order.amount - amount).abs() < 1e-9);

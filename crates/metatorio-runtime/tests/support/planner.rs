@@ -27,18 +27,7 @@ impl PlanMode {
     }
 }
 
-/// These fixtures compare the same order at one site and in a local factory.
-/// Keep both borrows together, even when their numeric IDs coincide.
-#[allow(dead_code)]
-pub fn paired(
-    project: &mut metatorio_runtime::ProjectDocument,
-) -> (
-    &mut metatorio_runtime::FactoryDocument,
-    &mut metatorio_runtime::UniverseDocument,
-) {
-    use metatorio_runtime::StoredScope::{Factory, Universe};
-    match project.scopes.as_mut_slice() {
-        [Factory(f), Universe(u)] | [Universe(u), Factory(f)] => (f, u),
-        _ => panic!("expected a factory and a universe"),
-    }
-}
+#[path = "../../../../tests/support/pair.rs"]
+mod pair;
+#[allow(unused_imports)]
+pub use pair::paired;

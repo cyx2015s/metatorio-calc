@@ -9,16 +9,12 @@ pub struct Diagnostic {
     /// Present only when the operation reached a mathematical model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<crate::solve::FailureReason>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub located_no_provider: Vec<metatorio_core::LocatedDualVar>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub located_no_consumer: Vec<metatorio_core::LocatedDualVar>,
     pub code: String,
     pub message: String,
     #[serde(default)]
-    pub no_provider: Vec<DualVar>,
+    pub no_provider: Vec<crate::flow::Resource>,
     #[serde(default)]
-    pub no_consumer: Vec<DualVar>,
+    pub no_consumer: Vec<crate::flow::Resource>,
     #[serde(default)]
     pub flows: Vec<DualVar>,
 }
@@ -34,8 +30,6 @@ impl Diagnostic {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             reason: None,
-            located_no_provider: Vec::new(),
-            located_no_consumer: Vec::new(),
             code: code.into(),
             message: message.into(),
             no_provider: Vec::new(),

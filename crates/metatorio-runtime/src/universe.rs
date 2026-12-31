@@ -27,30 +27,17 @@ use metatorio_data::store::PrototypeStore;
 
 use metatorio_production::{FlowSpec, ProductionSolution};
 use metatorio_solver::Sparse as SolverFlow;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 #[cfg(test)]
 use crate::document::{ProjectDocument, UniverseDocument};
-use crate::id::{MechanicId, ProjectId, UniverseId};
+use crate::id::MechanicId;
+#[cfg(test)]
+use crate::id::{ProjectId, UniverseId};
 use crate::solve::{ExpandedVarId, PhysicalProblem, UniverseFrame};
-use crate::solve::{SolveDiagnostics, apply_environment_to_game_state, conversion::Origins};
-
-pub use metatorio_factorio_output::LocatedMechanicSolution;
-
-pub type LocatedFlow = crate::solve::ResourceBalance<LocatedDualVar>;
-pub type UniverseSolveStatus =
-    crate::solve::ProductionStatus<LocatedMechanicSolution, LocatedDualVar>;
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct UniverseSolveResult {
-    #[serde(default)]
-    pub revision: u64,
-    pub project: ProjectId,
-    pub universe: UniverseId,
-    pub status: UniverseSolveStatus,
-    pub report: SolveDiagnostics,
-}
+use crate::solve::{
+    SolveResult, SolveStatus, apply_environment_to_game_state, conversion::Origins,
+};
 
 pub(crate) fn environment_for(location: &Location) -> (Option<&str>, Option<&str>) {
     match location {
@@ -329,7 +316,7 @@ pub(crate) fn build_universe_problem<'a>(
 pub(crate) fn solve_universe_probe(
     inputs: &UniverseInputs<'_>,
     universe: &UniverseFrame,
-) -> Result<UniverseSolveResult, crate::RuntimeError> {
+) -> Result<SolveResult, crate::RuntimeError> {
     solve_universe_inner(inputs, universe, None, None, None)
 }
 
@@ -344,7 +331,7 @@ pub(crate) struct PreparedUniverse {
 pub(crate) fn solve_for_calculation(
     inputs: &UniverseInputs<'_>,
     session: &metatorio_solver::EditSession,
-) -> Result<(UniverseSolveResult, Option<PreparedUniverse>), crate::RuntimeError> {
+) -> Result<(SolveResult, Option<PreparedUniverse>), crate::RuntimeError> {
     let mut model = None;
     let universe = inputs.parts().2;
     let result = solve_universe_inner(inputs, universe, Some(session), None, Some(&mut model))?;
@@ -359,7 +346,7 @@ pub(crate) fn solve_universe_inner(
     session: Option<&metatorio_solver::EditSession>,
     witnesses: Option<&mut Vec<MechanicId>>,
     output: Option<&mut Option<PreparedUniverse>>,
-) -> Result<UniverseSolveResult, crate::RuntimeError> {
+) -> Result<SolveResult, crate::RuntimeError> {
     let (store, project, _, _) = inputs.parts();
     crate::solve::check_solve_cancelled()?;
     crate::validate::indicators(store, universe.budgets.iter().map(|b| &b.metric), true)?;
@@ -411,16 +398,15 @@ pub(crate) fn solve_universe_inner(
     {
         witnesses.extend(conversions.active(prim).filter_map(|id| id.mechanic()));
     }
-    let mut result = universe_result(
+    let mut result = origins.result(
         solution,
-        &origins,
         boundary,
-        inputs.snapshot.project,
-        universe.id,
+        (inputs.snapshot.project, universe.id.into()),
         project.settings.solver,
         receipts,
+        |site| Some(site.clone()),
     );
-    if matches!(result.status, UniverseSolveStatus::Solved { .. }) {
+    if matches!(result.status, SolveStatus::Solved { .. }) {
         result.report.budgets = budgets;
     }
     if let (Some(output), Some(lp)) = (output, prepared) {
@@ -431,30 +417,6 @@ pub(crate) fn solve_universe_inner(
         });
     }
     Ok(result)
-}
-
-pub(crate) fn universe_result(
-    solution: ProductionSolution<LocatedDualVar, ExpandedVarId>,
-    origins: &Origins<Location>,
-    boundary: crate::boundary::Boundary<'_, LocatedDualVar>,
-    project: ProjectId,
-    universe: UniverseId,
-    solver: metatorio_solver::LpSolver,
-    receipts: crate::solve::combustion::Receipts,
-) -> UniverseSolveResult {
-    let (status, report) = origins.result(solution, boundary, solver, receipts, |site, load| {
-        LocatedMechanicSolution {
-            location: site.clone(),
-            load,
-        }
-    });
-    UniverseSolveResult {
-        revision: 0,
-        project,
-        universe,
-        status,
-        report,
-    }
 }
 
 #[cfg(test)]
@@ -581,15 +543,16 @@ pub(crate) mod tests {
             budgets: Vec::new(),
         };
         let result = mount(&store, &project, &universe)
-            .solve_universe(project.id, universe.id)
-            .unwrap();
-        let UniverseSolveStatus::Solved { cost, flows, .. } = result.status else {
+            .solve(project.id, universe.id)
+            .unwrap()
+            .into_result();
+        let SolveStatus::Solved { cost, flows, .. } = result.status else {
             panic!("universe should solve: {result:?}");
         };
         assert!(cost >= 0.0);
         assert!(flows.iter().any(|flow| {
-            flow.flow.location == Location::planet("nauvis")
-                && flow.flow.flow == DualVar::Item(item("iron-ore"))
+            flow.resource.location == Some(Location::planet("nauvis"))
+                && flow.resource.flow == DualVar::Item(item("iron-ore"))
                 && flow.amount > 0.9
         }));
 
@@ -618,19 +581,22 @@ pub(crate) mod tests {
                 let warm = solve_universe_inner(&inputs, snap.frame(), Some(&session), None, None)
                     .unwrap();
                 let cold = solve_universe_inner(&inputs, snap.frame(), None, None, None).unwrap();
-                let prepared = r.solve_universe(project.id, universe.id).unwrap();
+                let prepared = r.solve(project.id, universe.id).unwrap();
                 // Compare the full ordered mapping, including the space
                 // producer and the drop amount, site, physical rate and cost.
                 assert_eq!(prepared.status, cold.status);
-                let UniverseSolveStatus::Solved { cost, flows, .. } = warm.status else {
+                let SolveStatus::Solved { cost, flows, .. } = warm.status else {
                     panic!("expected feasible edit");
                 };
-                let UniverseSolveStatus::Solved { cost: expected, .. } = cold.status else {
+                let SolveStatus::Solved { cost: expected, .. } = cold.status else {
                     panic!("expected feasible reference");
                 };
                 assert!((cost - expected).abs() < 1e-8 * expected.abs().max(1.0));
                 for term in &universe.target_expressions[0].terms {
-                    let actual = flows.iter().find(|f| f.flow == term.flow).unwrap();
+                    let actual = flows
+                        .iter()
+                        .find(|f| f.resource.is_balance(&term.flow))
+                        .unwrap();
                     assert!((actual.amount - amount).abs() < 1e-8);
                 }
             }
@@ -712,9 +678,10 @@ pub(crate) mod tests {
             budgets: Vec::new(),
         };
         let result = mount(&store, &project, &universe)
-            .solve_universe(project.id, universe.id)
-            .unwrap();
-        let UniverseSolveStatus::Solved {
+            .solve(project.id, universe.id)
+            .unwrap()
+            .into_result();
+        let SolveStatus::Solved {
             cost,
             flows,
             mechanics,
@@ -724,8 +691,8 @@ pub(crate) mod tests {
         };
         assert!(cost >= 0.0);
         assert!(flows.iter().any(|flow| {
-            flow.flow.location == Location::Space
-                && flow.flow.flow == DualVar::Item(item("iron-ore"))
+            flow.resource.location == Some(Location::Space)
+                && flow.resource.flow == DualVar::Item(item("iron-ore"))
                 && flow.amount > 0.9
         }));
         // 零成本等价最优解下 LP 可能选取过剩运力；运输量不得超过本地实际运力供给。
@@ -738,8 +705,8 @@ pub(crate) mod tests {
         let expected_capacity = 1200.0 * amount(2) - 1000.0 * amount(4);
         assert!(
             flows.iter().any(|flow| {
-                flow.flow.location == Location::planet("nauvis")
-                    && flow.flow.flow == DualVar::RocketWeightCapacity
+                flow.resource.location == Some(Location::planet("nauvis"))
+                    && flow.resource.flow == DualVar::RocketWeightCapacity
                     && flow.amount >= -0.01
                     && (flow.amount - expected_capacity).abs() < 0.01
             }),
@@ -783,12 +750,9 @@ pub(crate) mod tests {
             budgets: Vec::new(),
         };
         let result = mount(&store, &project, &universe)
-            .solve_universe(project.id, universe.id)
+            .solve(project.id, universe.id)
             .unwrap();
-        assert!(matches!(
-            result.status,
-            UniverseSolveStatus::NotSolved { .. }
-        ));
+        assert!(matches!(result.status, SolveStatus::NotSolved { .. }));
         universe.mechanics.push(UniverseMechanicEntry {
             id: MechanicId(6),
             enabled: true,
@@ -799,10 +763,10 @@ pub(crate) mod tests {
             }),
         });
         let result = mount(&store, &project, &universe)
-            .solve_universe(project.id, universe.id)
+            .solve(project.id, universe.id)
             .unwrap();
         assert!(
-            matches!(result.status, UniverseSolveStatus::Solved { .. }),
+            matches!(result.status, SolveStatus::Solved { .. }),
             "{result:?}"
         );
     }
@@ -853,7 +817,8 @@ pub(crate) mod tests {
         runtime.set_active_context(Some("vanilla".to_string()));
         let result = runtime
             .auto_plan(ProjectId(1), FactoryId(2))
-            .expect("factory auto plan");
+            .expect("factory auto plan")
+            .into_result();
         assert_eq!(result.report.solver, metatorio_solver::LpSolver::Highs);
         let crate::SolveStatus::Solved { mechanics, .. } = result.status else {
             panic!("written factory did not solve")
@@ -886,7 +851,7 @@ pub(crate) mod tests {
     }
 
     #[cfg(feature = "highs")]
-    fn plan_vanilla_universe(universe: UniverseDocument) -> UniverseSolveResult {
+    fn plan_vanilla_universe(universe: UniverseDocument) -> SolveResult {
         let project = ProjectDocument {
             id: ProjectId(1),
             settings: ProjectSettings {
@@ -897,8 +862,9 @@ pub(crate) mod tests {
             ..ProjectDocument::default()
         };
         mount(&crate::test_dumps::VANILLA, &project, &universe)
-            .auto_plan_universe(project.id, universe.id)
+            .auto_plan(project.id, universe.id)
             .expect("universe auto plan")
+            .into_result()
     }
 
     #[cfg(feature = "highs")]
@@ -920,11 +886,11 @@ pub(crate) mod tests {
             }],
             ..UniverseDocument::default()
         });
-        let UniverseSolveStatus::Solved { flows, .. } = result.status else {
+        let SolveStatus::Solved { flows, .. } = result.status else {
             panic!("iron plate should be planned: {result:?}");
         };
         assert!(
-            flows.iter().any(|flow| flow.flow == iron
+            flows.iter().any(|flow| flow.resource.is_balance(&iron)
                 && flow.amount.is_finite()
                 && flow.amount >= amount * (1.0 - 1e-7)),
             "{flows:?}"
@@ -965,13 +931,13 @@ pub(crate) mod tests {
             }],
             ..UniverseDocument::default()
         });
-        let UniverseSolveStatus::Solved { flows, .. } = result.status else {
+        let SolveStatus::Solved { flows, .. } = result.status else {
             panic!("quantum processor should be planned: {result:?}");
         };
         assert!(
             flows.iter().any(|flow| {
-                flow.flow.location == Location::planet("aquilo")
-                    && flow.flow.flow == DualVar::Item(quantum.clone())
+                flow.resource.location == Some(Location::planet("aquilo"))
+                    && flow.resource.flow == DualVar::Item(quantum.clone())
                     && flow.amount > 0.9
             }),
             "{flows:?}"

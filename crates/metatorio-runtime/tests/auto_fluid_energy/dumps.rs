@@ -124,7 +124,7 @@ fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
     remote.budgets = vec![budget, supply(Some(Location::planet("nauvis")))];
     let mut rt = install_store(factorio::VANILLA.clone(), p);
     let f = rt.auto_plan(P, F);
-    let u = rt.auto_plan_universe(P, U);
+    let u = rt.auto_plan(P, U);
     assert!(
         f.is_ok() && u.is_ok(),
         "ordinary={:?}, universe={:?}",
@@ -159,7 +159,7 @@ fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
         panic!()
     };
     close(cost, 0.);
-    let UniverseSolveStatus::Solved { cost, .. } = u.unwrap().status else {
+    let SolveStatus::Solved { cost, .. } = u.unwrap().status else {
         panic!()
     };
     close(cost, 0.);

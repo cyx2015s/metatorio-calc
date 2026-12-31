@@ -196,13 +196,13 @@ fn compare(mut rt: Runtime, expected: f64, usage: f64, charge: f64, phase: Optio
     let selected = rt.games().select::<Pricing>(None).unwrap().id().to_owned();
     for universe in [false, true] {
         let (cost, report) = if universe {
-            let r = rt.auto_plan_universe(P, U).unwrap();
-            let UniverseSolveStatus::Solved { cost, .. } = r.status else {
+            let r = rt.auto_plan(P, U).unwrap().into_result();
+            let SolveStatus::Solved { cost, .. } = r.status else {
                 panic!("{r:?}")
             };
             (cost, r.report)
         } else {
-            let r = rt.auto_plan(P, F).unwrap();
+            let r = rt.auto_plan(P, F).unwrap().into_result();
             let SolveStatus::Solved { cost, .. } = r.status else {
                 panic!("{r:?}")
             };
@@ -416,7 +416,7 @@ fn rejected_before_master(rt: &Runtime, expected: &str) {
     ] {
         let diagnostic = metatorio_runtime::Diagnostic::from(error);
         assert!(diagnostic.message.contains(expected), "{diagnostic:?}");
-        assert!(diagnostic.no_provider.is_empty() && diagnostic.located_no_provider.is_empty());
+        assert!(diagnostic.no_provider.is_empty() && diagnostic.no_provider.is_empty());
     }
 }
 
@@ -433,8 +433,8 @@ fn a_mixed_indicator_must_not_silently_drop_a_non_electrical_rate() {
     rejected_before_master(&rt, "自定义预算");
     // Ignoring the item term would wrongly admit the 1 MW bare press.
     for result in [
-        rt.auto_plan(P, F).unwrap().report,
-        rt.auto_plan_universe(P, U).unwrap().report,
+        rt.auto_plan(P, F).unwrap().into_result().report,
+        rt.auto_plan(P, U).unwrap().into_result().report,
     ] {
         near(result.budgets[0].value, 1.5);
         let plan = result.plan.unwrap();
@@ -450,8 +450,8 @@ fn a_generating_press_cannot_receive_a_consumption_only_price() {
     let mut rt = fixture(cap(0., None), "-2MW", false);
     rejected_before_master(&rt, "用电");
     for result in [
-        rt.auto_plan(P, F).unwrap().report,
-        rt.auto_plan_universe(P, U).unwrap().report,
+        rt.auto_plan(P, F).unwrap().into_result().report,
+        rt.auto_plan(P, U).unwrap().into_result().report,
     ] {
         assert_eq!(result.budgets[0].value, 0.);
         let plan = result.plan.unwrap();
@@ -505,7 +505,7 @@ fn no_requirements_cannot_erase_the_factory_or_commit_an_empty_replacement() {
         mode.install(&mut r);
         for error in [
             r.auto_plan(P, F).unwrap_err().to_string(),
-            r.auto_plan_universe(P, U).unwrap_err().to_string(),
+            r.auto_plan(P, U).unwrap_err().to_string(),
         ] {
             assert!(error.contains("预算") && error.contains("目标"), "{error}");
         }

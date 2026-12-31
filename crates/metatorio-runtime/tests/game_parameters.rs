@@ -1,23 +1,21 @@
 //! Exercise the same document, provider selection and JSON transport as
 //! an external host. No desktop, auto-plan, file writer or background jobs.
 use ecs_app::App;
-use metatorio_games::{Games, Preference, Provider, Session, Source};
+use metatorio_games::{Games, Preference, Provider, Session};
 use metatorio_runtime::factorio::{self, Parameter, Parameters, Project};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-const ORDERS: &str = include_str!("../../../example/extensions/purchases/sample.metatorio");
-const DATA: &[u8] = include_bytes!("../../../example/extensions/purchases/dump.json");
+#[path = "../../../tests/support/purchases.rs"]
+mod purchases;
+use purchases::{LOCAL, ORBIT, ORDERS};
 const FACTORY: &str = "project/1/factory/2";
 const UNIVERSE: &str = "project/1/universe/5";
-const ORBIT: &str = r#"{"scope":{"universe":5}}"#;
 
 fn open(games: &Games, document: &str, selection: &str) -> Session {
-    let input = Source {
-        document,
-        data: Some(DATA),
-    };
-    games.open("factorio", input, selection).unwrap()
+    games
+        .open(factorio::ID, purchases::input(document), selection)
+        .unwrap()
 }
 
 fn properties(session: &Session) -> Value {
@@ -33,6 +31,9 @@ fn native(session: &Session) -> &Project {
 
 fn assert_cost(session: &Session, expected: f64) {
     let solved = session.run(None, None, "{}").unwrap().result;
+    let project = native(session);
+    assert_eq!(solved["scope"], json!(project.scope()));
+    assert_eq!(solved["context_id"], project.context_id());
     let cost = solved["result"]["status"]["cost"].as_f64().unwrap();
     assert!((cost - expected).abs() < 1e-6, "{solved}");
 }
@@ -40,23 +41,19 @@ fn assert_cost(session: &Session, expected: f64) {
 #[test]
 fn both_scopes_share_one_atomic_form_and_keep_the_original_catalog() {
     let games = factorio::bundled();
-    let mut legacy: Value = serde_json::from_str(ORDERS).unwrap();
-    legacy["schema_version"] = json!(2);
-    let legacy = legacy.to_string();
-    for (selection, prefix, target, input, expected) in [
-        ("{}", FACTORY, 3, 4, 20.0_f64),
-        (ORBIT, UNIVERSE, 6, 9, 123.0_f64),
+    for (selection, prefix, target, input, initial_cost, expected) in [
+        (LOCAL, FACTORY, 3, 4, 14., 20.),
+        (ORBIT, UNIVERSE, 6, 9, 117., 123.),
     ] {
-        let source = open(&games, &legacy, selection);
+        let source = open(&games, ORDERS, selection);
         let original = source.save().unwrap();
         assert_eq!(native(&source).notices().len(), 1);
         assert_eq!(native(&source).notices()[0].code, "format-upgrade");
         assert_eq!(original.warnings, source.warnings());
         assert_eq!(original.warnings.len(), 1);
-        assert!(original.warnings[0].contains("[format-upgrade]"));
         assert_eq!(
             serde_json::from_str::<Value>(&original.document).unwrap()["schema_version"],
-            json!({"game":"factorio","requires":[]})
+            json!({"game":"factorio","requires":["ordered-scopes"]})
         );
         let old = native(&source).runtime().state().read_snapshot();
         let amount = format!("{prefix}/target/{target}/amount");
@@ -91,7 +88,9 @@ fn both_scopes_share_one_atomic_form_and_keep_the_original_catalog() {
             .edited("parameters", None, &change.to_string())
             .unwrap()
             .unwrap();
-        assert!(std::ptr::eq(native(&source).store(), native(&next).store()));
+        assert_eq!(native(&source).context_id(), native(&next).context_id());
+        assert_cost(&source, initial_cost);
+        assert_cost(&next, expected);
         let state = native(&next).runtime().state();
         assert!(!old.is_current(state));
         assert!(state.history_status().workspace.undo.is_none());
@@ -120,7 +119,7 @@ fn redistributing_a_target_keeps_the_same_lp_but_changes_the_document() {
     extra["id"] = json!(20);
     extra["amount"] = json!(3);
     targets.push(extra);
-    let before = open(&games, &file.to_string(), "{}");
+    let before = open(&games, &file.to_string(), LOCAL);
     let swap = r#"{
         "project/1/factory/2/target/3/amount":"3",
         "project/1/factory/2/target/20/amount":"2"
@@ -150,9 +149,13 @@ fn field_identity_and_numeric_syntax_are_checked_even_without_a_form_read() {
     peer["id"] = json!(2);
     peer["targets"][0]["id"] = json!(3);
     let input = file.to_string();
-    let source = open(&games, &input, "{}");
+    let source = open(&games, &input, LOCAL);
     let peer = open(&games, &input, r#"{"scope":{"universe":2}}"#);
-    let repaired = peer.save().unwrap().selection;
+    let peer_selection = peer.save().unwrap().selection;
+    assert_eq!(
+        native(&peer).scope().universe(),
+        Some(metatorio_runtime::UniverseId(2))
+    );
     let original = source.save().unwrap().document;
     let key = "project/1/factory/2/target/3/amount";
     let strict = "project/1/factory/2/strict-sink";
@@ -188,26 +191,14 @@ fn field_identity_and_numeric_syntax_are_checked_even_without_a_form_read() {
     assert_eq!(properties(&after)[strict]["default"], toggle);
     assert_eq!(properties(&after)[key]["default"], "-2");
     let saved = after.save().unwrap();
-    let peer = open(&games, &saved.document, &repaired);
+    let peer = open(&games, &saved.document, &peer_selection);
     assert_cost(&peer, 2. * 7. + 6. * 0.5 + 100.);
 }
 
 #[test]
 fn the_writer_keeps_offline_projects_and_surfaces_their_price_repairs() {
     let games = factorio::bundled();
-    let mut file: Value = serde_json::from_str(ORDERS).unwrap();
-    file["schema_version"] = json!({"game":"factorio","requires":["extension-records"]});
-    file["projects"][0]["id"] = json!(u64::MAX);
-    file["projects"][0]["factories"][0]["id"] = json!(u64::MAX - 1);
-    let duplicate = json!({"id":54, "flow":"Electricity", "penalty":17});
-    file["projects"].as_array_mut().unwrap().push(json!({
-        "id":50, "name":"另一组原型", "context_id":"offline",
-        "inspection_settings":{"example.float@1":"9007199254740993"},
-        "factories":[{"id":51, "name":"离线工厂", "external_inputs":[
-            {"id":53,"flow":"Electricity","penalty":9}, duplicate
-        ]}]
-    }));
-    let pick = json!({"project":u64::MAX, "scope":{"factory":u64::MAX-1}});
+    let (file, pick) = purchases::with_offline_project();
     let source = open(&games, &file.to_string(), &pick.to_string());
     let saved = source.save().unwrap();
     assert_eq!(source.warnings(), saved.warnings);
@@ -238,17 +229,20 @@ fn the_writer_keeps_offline_projects_and_surfaces_their_price_repairs() {
     let exported: Value = serde_json::from_str(&copy.document).unwrap();
     assert_eq!(
         exported["schema_version"],
-        json!({"game":"factorio","requires":["extension-records"]})
+        json!({"game":"factorio","requires":["extension-records","ordered-scopes"]})
     );
     let projects = exported["projects"].as_array().unwrap();
     assert_eq!(projects.len(), 2);
-    assert_eq!(projects[0]["universes"][0]["targets"][0]["amount"], 2.);
+    assert_eq!(
+        projects[0]["scopes"][1]["universe"]["targets"][0]["amount"],
+        2.
+    );
     assert_eq!(projects[1]["context_id"], "offline");
     assert_eq!(
         projects[1]["inspection_settings"]["example.float@1"],
         "9007199254740993"
     );
-    let inputs = projects[1]["factories"][0]["external_inputs"]
+    let inputs = projects[1]["scopes"][0]["factory"]["external_inputs"]
         .as_array()
         .unwrap();
     assert_eq!(inputs.len(), 1);
@@ -256,6 +250,7 @@ fn the_writer_keeps_offline_projects_and_surfaces_their_price_repairs() {
     assert_eq!(inputs[0]["penalty"], 17.);
     let reopened = open(&games, &copy.document, &copy.selection);
     assert_eq!(properties(&reopened)[key]["default"], "3");
+    assert_cost(&reopened, 21.);
     assert!(reopened.save().unwrap().warnings.is_empty());
 }
 
@@ -266,7 +261,7 @@ fn a_host_can_replace_disable_or_omit_the_editor_without_losing_the_writer() {
         .add(factorio::install_game)
         .try_finish(Games::assemble)
         .unwrap();
-    let plain = open(&games, ORDERS, "{}");
+    let plain = open(&games, ORDERS, LOCAL);
     assert!(plain.save().is_ok());
     assert!(plain.edited("parameters", None, "{}").is_err());
     let mut app = App::new().add(factorio::install);
@@ -289,7 +284,7 @@ fn a_host_can_replace_disable_or_omit_the_editor_without_losing_the_writer() {
             Preference::Provider("quotes".into()),
         )
         .unwrap();
-    let quotes = open(&games, ORDERS, "{}");
+    let quotes = open(&games, ORDERS, LOCAL);
     let fields = properties(&quotes);
     assert_eq!(
         fields["project/1/factory/2/external-input/4/penalty"]["default"],
@@ -320,7 +315,7 @@ fn a_host_can_replace_disable_or_omit_the_editor_without_losing_the_writer() {
     games
         .set_preference("factorio", "parameters", Preference::Disabled)
         .unwrap();
-    let blocked = open(&games, ORDERS, "{}");
+    let blocked = open(&games, ORDERS, LOCAL);
     assert!(blocked.save().is_ok());
     assert!(blocked.run(Some("parameters"), None, "{}").is_err());
     assert!(
@@ -384,18 +379,11 @@ mod shifts {
             }
             let target = draft.read().target_id(0).ok_or("no order")?;
             let amount = (rate.provider)(change.batches);
-            let action = match scope {
-                AnalysisScope::Factory(factory) => AppMessage::edit(
-                    project,
-                    factory,
-                    ScopeAction::Target(TargetAction::SetAmount { target, amount }),
-                ),
-                AnalysisScope::Universe(universe) => AppMessage::edit(
-                    project,
-                    universe,
-                    ScopeAction::Target(TargetAction::SetAmount { target, amount }),
-                ),
-            };
+            let action = AppMessage::edit(
+                project,
+                scope,
+                ScopeAction::Target(TargetAction::SetAmount { target, amount }),
+            );
             draft.dispatch(action).map_err(|e| e.to_string())?;
             Ok(())
         }
@@ -422,30 +410,44 @@ mod shifts {
     #[test]
     fn an_external_editor_keeps_the_catalog_and_uses_the_selected_world() {
         let games = installation();
-        for (selection, table, peer) in [
-            ("{}", "factories", "universes"),
-            (ORBIT, "universes", "factories"),
-        ] {
+        for (selection, peer, expected, peer_cost) in
+            [(LOCAL, ORBIT, 28., 117.), (ORBIT, LOCAL, 131., 14.)]
+        {
             let source = open(&games, ORDERS, selection);
             let before = source.save().unwrap().document;
             let state = native(&source).runtime().state().checkpoint();
             let edit = r#"{"name":"shift A","batches":14400}"#;
             let next = source.edited("shift", None, edit).unwrap().unwrap();
             assert_eq!(native(&source).runtime().state().checkpoint(), state);
-            assert!(std::ptr::eq(native(&source).store(), native(&next).store()));
+            assert_eq!(native(&source).context_id(), native(&next).context_id());
+            assert_cost(&next, expected);
             assert_eq!(source.save().unwrap().document, before);
             assert!(next.edited("shift", None, edit).unwrap().is_none());
             let saved = next.save().unwrap();
             let reopened = open(&games, &saved.document, &saved.selection);
-            let file: Value = serde_json::from_str(&reopened.save().unwrap().document).unwrap();
-            let p = &file["projects"][0];
-            assert_eq!(p[table][0]["name"], "shift A");
-            assert_eq!(p[table][0]["targets"][0]["amount"], 4.);
-            let original: Value = serde_json::from_str(&before).unwrap();
-            assert_eq!(p[peer], original["projects"][0][peer]);
-            let expected = if peer == "universes" { 28. } else { 131. };
-            let answer = reopened.run(None, None, "{}").unwrap().result;
-            assert_eq!(answer["result"]["status"]["cost"].as_f64(), Some(expected));
+            let project = native(&reopened);
+            let selected = project
+                .runtime()
+                .state()
+                .read_scope(project.id(), project.scope())
+                .unwrap();
+            assert_eq!(selected.name(), "shift A");
+            assert_eq!(selected.target(0).2, 4.);
+            assert_cost(&reopened, expected);
+
+            let other = open(&games, &saved.document, peer);
+            let preserved = |p: &Project| {
+                p.runtime()
+                    .state()
+                    .export_project(p.id())
+                    .unwrap()
+                    .scopes
+                    .into_iter()
+                    .find(|s| s.id() == native(&other).scope())
+                    .unwrap()
+            };
+            assert_eq!(preserved(project), preserved(native(&source)));
+            assert_cost(&other, peer_cost);
         }
     }
 
@@ -456,7 +458,7 @@ mod shifts {
             SolveAction, TargetId, TimeScale, UniverseId, settings::fields,
         };
         let games = installation();
-        let source = open(&games, ORDERS, "{}");
+        let source = open(&games, ORDERS, LOCAL);
         let doc = native(&source);
         let (project, scope) = (doc.id(), doc.scope());
         let before = doc.runtime().state().checkpoint();
@@ -549,21 +551,12 @@ fn notes_belong_to_the_current_draft_and_scope_even_when_file_ids_are_equal() {
         .add(factorio::install_game)
         .try_finish(Games::assemble)
         .unwrap();
-    let document = open(&game, &text, "{}");
+    let document = open(&game, &text, LOCAL);
     let doc = native(&document);
-    // IDs above are file identities. Import may remap them when they collide.
     let p = doc.id();
     let f = doc.scope();
-    let u = AnalysisScope::Universe(
-        doc.runtime()
-            .state()
-            .read_project(p)
-            .unwrap()
-            .universes()
-            .next()
-            .unwrap()
-            .0,
-    );
+    assert_eq!(f, AnalysisScope::Factory(metatorio_runtime::FactoryId(2)));
+    let u = AnalysisScope::Universe(metatorio_runtime::UniverseId(2));
     let entity = |s: &ReadSnapshot, scope| s.scope(p, scope).unwrap().row_entity(0).unwrap();
     let source = doc.runtime().state().read_snapshot();
     let rename = || {

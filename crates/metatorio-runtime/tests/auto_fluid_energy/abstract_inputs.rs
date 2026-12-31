@@ -13,7 +13,7 @@ fn abstract_supply_cannot_bypass_a_flow_cap_and_the_mismatch_is_explained() {
     let revision = rt.state().revision();
     for error in [
         rt.auto_plan(P, F).unwrap_err(),
-        rt.auto_plan_universe(P, U).unwrap_err(),
+        rt.auto_plan(P, U).unwrap_err(),
     ] {
         let message = error.to_string();
         assert!(
@@ -24,8 +24,8 @@ fn abstract_supply_cannot_bypass_a_flow_cap_and_the_mismatch_is_explained() {
     assert_eq!(before, rt.state().read_snapshot().export_document());
     assert_eq!(revision, rt.state().revision());
     another_source(&mut rt, fluid("oil", 15));
-    let f = rt.auto_plan(P, F).unwrap();
-    let u = rt.auto_plan_universe(P, U).unwrap();
+    let f = rt.auto_plan(P, F).unwrap().into_result();
+    let u = rt.auto_plan(P, U).unwrap().into_result();
     for report in [f.report, u.report] {
         assert_eq!(report.planning_notices.len(), 1);
         assert!(report.planning_notices[0].contains("plant"));
@@ -34,7 +34,7 @@ fn abstract_supply_cannot_bypass_a_flow_cap_and_the_mismatch_is_explained() {
         panic!()
     };
     close(cost, 10.);
-    let UniverseSolveStatus::Solved { cost, .. } = u.status else {
+    let SolveStatus::Solved { cost, .. } = u.status else {
         panic!()
     };
     close(cost, 10.);
@@ -65,8 +65,18 @@ fn scoped_candidate_notices_match_planning_without_blaming_the_current_solution(
     universe.overrides = local(2);
     let mut rt = install(&data(), project);
     another_source(&mut rt, fluid("oil", 15));
-    let f = rt.auto_plan(P, F).unwrap().report.planning_notices;
-    let u = rt.auto_plan_universe(P, U).unwrap().report.planning_notices;
+    let f = rt
+        .auto_plan(P, F)
+        .unwrap()
+        .into_result()
+        .report
+        .planning_notices;
+    let u = rt
+        .auto_plan(P, U)
+        .unwrap()
+        .into_result()
+        .report
+        .planning_notices;
     let frontier = AnalysisQuery::Frontier {
         x: Indicator::Machines,
         y: Indicator::Cost,
@@ -113,7 +123,7 @@ fn only_restrictive_input_bounds_invalidate_an_abstract_source() {
         });
         let mut rt = make_runtime(&d, abstract_oil(), &[(product(), 1.)]);
         assert_eq!(rt.auto_plan(P, F).is_ok(), upper == 100);
-        assert_eq!(rt.auto_plan_universe(P, U).is_ok(), upper == 100);
+        assert_eq!(rt.auto_plan(P, U).is_ok(), upper == 100);
     }
 }
 
@@ -125,7 +135,7 @@ fn exchangeable_external_energy_and_manual_legacy_mechanics_stay_available() {
     });
     let mut rt = make_runtime(&d, abstract_oil(), &[(product(), 1.)]);
     let f = rt.auto_plan(P, F).unwrap();
-    let u = rt.auto_plan_universe(P, U).unwrap();
+    let u = rt.auto_plan(P, U).unwrap();
     assert!(f.report.planning_notices.is_empty());
     assert!(u.report.planning_notices.is_empty());
     let factory = factory_scope(&rt);
@@ -141,18 +151,17 @@ fn exchangeable_external_energy_and_manual_legacy_mechanics_stay_available() {
         .map(|i| universe.universe_entry(i).unwrap())
         .collect();
     let mut manual = install(&data(), q);
-    let SolveStatus::Solved { cost, .. } = manual.solve_factory(P, F).unwrap().status else {
+    let SolveStatus::Solved { cost, .. } = manual.solve(P, F).unwrap().status else {
         panic!()
     };
     close(cost, 1.);
-    let UniverseSolveStatus::Solved { cost, .. } = manual.solve_universe(P, U).unwrap().status
-    else {
+    let SolveStatus::Solved { cost, .. } = manual.solve(P, U).unwrap().status else {
         panic!()
     };
     close(cost, 1.);
     preserve_existing(&mut manual);
-    let f = manual.auto_plan(P, F).unwrap();
-    let u = manual.auto_plan_universe(P, U).unwrap();
+    let f = manual.auto_plan(P, F).unwrap().into_result();
+    let u = manual.auto_plan(P, U).unwrap().into_result();
     for report in [f.report, u.report] {
         assert!(
             report
@@ -183,8 +192,8 @@ fn a_rating_temperature_is_not_an_input_limit_and_a_missing_rate_is_reported() {
         points,
         [120, 165, 250].map(metatorio_core::Temperature::from)
     );
-    let f = rt.auto_plan(P, F).unwrap();
-    let u = rt.auto_plan_universe(P, U).unwrap();
+    let f = rt.auto_plan(P, F).unwrap().into_result();
+    let u = rt.auto_plan(P, U).unwrap().into_result();
     for report in [f.report, u.report] {
         assert!(
             report
@@ -206,12 +215,12 @@ fn signed_abstract_balances_are_available_only_to_exchangeable_inlets() {
         let mut rt = install(&free, project.clone());
         mode.install(&mut rt);
         expect_unit_cost(
-            rt.auto_plan(P, F).unwrap().status,
-            rt.auto_plan_universe(P, U).unwrap().status,
+            rt.auto_plan(P, F).unwrap().into_result().status,
+            rt.auto_plan(P, U).unwrap().into_result().status,
         );
         expect_unit_cost(
-            rt.solve_factory(P, F).unwrap().status,
-            rt.solve_universe(P, U).unwrap().status,
+            rt.solve(P, F).unwrap().into_result().status,
+            rt.solve(P, U).unwrap().into_result().status,
         );
         for scope in [factory_scope(&rt), universe_scope(&rt)] {
             assert_eq!(scope.len(), 1);
@@ -221,7 +230,7 @@ fn signed_abstract_balances_are_available_only_to_exchangeable_inlets() {
         mode.install(&mut restricted);
         for e in [
             restricted.auto_plan(P, F).unwrap_err(),
-            restricted.auto_plan_universe(P, U).unwrap_err(),
+            restricted.auto_plan(P, U).unwrap_err(),
         ] {
             let msg = e.to_string();
             assert!(msg.contains("plant") && msg.contains("目标"), "{msg}");

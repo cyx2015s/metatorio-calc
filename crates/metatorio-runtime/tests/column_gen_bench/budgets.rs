@@ -100,7 +100,10 @@ fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
                     let mut rt = Runtime::from_document(doc.clone()).unwrap();
                     mode.install(&mut rt);
                     rt.install_context("bench".into(), store.clone()).unwrap();
-                    let solution = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+                    let solution = rt
+                        .auto_plan(ProjectId(1), FactoryId(2))
+                        .unwrap()
+                        .into_result();
                     let SolveStatus::Solved { cost, .. } = solution.status else {
                         panic!()
                     };
@@ -228,13 +231,10 @@ fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
             ),
             mode == PlanMode::Optimized
         );
-        for checked in [
-            result,
-            rt.solve_factory(ProjectId(1), FactoryId(2)).unwrap(),
-        ] {
+        for checked in [result, rt.solve(ProjectId(1), FactoryId(2)).unwrap()] {
             assert!((checked.report.budgets[1].charge - 1.).abs() < 1e-8);
             assert!(
-                matches!(checked.status, SolveStatus::Solved { cost, mechanics, .. }
+                matches!(checked.into_result().status, SolveStatus::Solved { cost, mechanics, .. }
                     if (cost - 4.).abs() < 1e-8 && mechanics.len() == 2)
             );
         }
@@ -268,7 +268,7 @@ fn two_sided_soft_requirement_prices_delayed_work_in_physical_units() {
                         mode == PlanMode::Optimized,
                         "{stats:?}"
                     );
-                    for result in [plan, rt.solve_factory(ProjectId(1), FactoryId(2)).unwrap()] {
+                    for result in [plan, rt.solve(ProjectId(1), FactoryId(2)).unwrap()] {
                         let usage = &result.report.budgets[0];
                         assert!((usage.value / weight - amount).abs() < 1e-8);
                         assert!((usage.excess / weight.abs() - (1. - amount)).abs() < 1e-8);
@@ -571,7 +571,8 @@ fn an_epic_circuit_keeps_its_unit_cost_across_disparate_bounds() {
             rt.install_context("bench".into(), store.clone()).unwrap();
             let reply = rt
                 .auto_plan(ProjectId(1), FactoryId(2))
-                .unwrap_or_else(|e| panic!("amount={amount} shared={shared}: {e:?}"));
+                .unwrap_or_else(|e| panic!("amount={amount} shared={shared}: {e:?}"))
+                .into_result();
             let SolveStatus::Solved {
                 cost,
                 mechanics,
@@ -583,11 +584,18 @@ fn an_epic_circuit_keeps_its_unit_cost_across_disparate_bounds() {
                     reply.status
                 );
             };
-            let delivered = flows.iter().find(|f| f.flow == product).unwrap().amount;
+            let delivered = flows
+                .iter()
+                .find(|f| f.resource.is_balance(&product))
+                .unwrap()
+                .amount;
             assert!((delivered / amount - 1.).abs() < 1e-8);
             assert!(mechanics.iter().all(|m| m.amount >= 0.));
             for f in flows {
-                if !matches!(f.flow, DualVar::Entity(_) | DualVar::Pollution { .. }) {
+                if !matches!(
+                    f.resource.flow,
+                    DualVar::Entity(_) | DualVar::Pollution { .. }
+                ) {
                     assert!(f.amount >= -1e-7 * amount, "{amount} {f:?}");
                 }
             }
@@ -608,7 +616,7 @@ fn an_epic_circuit_keeps_its_unit_cost_across_disparate_bounds() {
 #[test]
 fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget() {
     use metatorio_core::{LocatedDualVar, Location};
-    use metatorio_runtime::{UniverseId, UniverseSolveStatus};
+    use metatorio_runtime::{SolveStatus, UniverseId};
     column_generation_session(|| {
         let (store, _) = side_project(1., None);
         let key = DualVar::Custom {
@@ -659,13 +667,13 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
                     continue;
                 }
                 let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-                let located = rt.auto_plan_universe(ProjectId(1), UniverseId(5)).unwrap();
+                let located = rt.auto_plan(ProjectId(1), UniverseId(5)).unwrap();
                 let expected = penalty.unwrap_or(0.);
                 assert!(
                     matches!(local.status,SolveStatus::Solved{cost,ref mechanics,..} if cost==expected && mechanics.is_empty())
                 );
                 assert!(
-                    matches!(located.status,UniverseSolveStatus::Solved{cost,ref mechanics,..} if cost==expected && mechanics.is_empty())
+                    matches!(located.status,SolveStatus::Solved{cost,ref mechanics,..} if cost==expected && mechanics.is_empty())
                 );
                 for (report, location) in [
                     (&local.report, None),

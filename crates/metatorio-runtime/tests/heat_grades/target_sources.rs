@@ -18,8 +18,8 @@ fn cost(status: SolveStatus) -> f64 {
     cost
 }
 
-fn joint_cost(status: UniverseSolveStatus) -> f64 {
-    let UniverseSolveStatus::Solved { cost, .. } = status else {
+fn joint_cost(status: SolveStatus) -> f64 {
+    let SolveStatus::Solved { cost, .. } = status else {
         panic!("{status:?}")
     };
     cost
@@ -123,7 +123,7 @@ fn a_missing_consumer_grade_is_not_a_supply_and_rhs_edits_reuse_the_same_edges()
             let mut cold = prepare(strict);
             add_grade(&mut cold, amount);
             for table in [&rt, &cold] {
-                let point = table.solve_factory(P, F).unwrap();
+                let point = table.solve(P, F).unwrap().into_result();
                 close(cost(point.status), expected);
                 let ports = &point.report.boundary;
                 for (grade, rate) in [(inlet.clone(), amount), (heat(100.), MW)] {
@@ -185,14 +185,17 @@ fn direct_and_expression_supply_reach_rated_and_part_load_boilers_in_both_planne
             // Each unit costs 16 and draws min(560, 60*(T-5000)) MW.
             // Steam demand is 60/0.997 units/s, i.e. exactly 60 MW.
             let expected = 16. * 60. / duty;
-            close(cost(rt.auto_plan(P, F).unwrap().status), expected);
             close(
-                joint_cost(rt.auto_plan_universe(P, U).unwrap().status),
+                cost(rt.auto_plan(P, F).unwrap().into_result().status),
+                expected,
+            );
+            close(
+                joint_cost(rt.auto_plan(P, U).unwrap().into_result().status),
                 expected,
             );
             close(cost(solve(&mut rt)), expected);
             close(
-                joint_cost(rt.solve_universe(P, U).unwrap().status),
+                joint_cost(rt.solve(P, U).unwrap().into_result().status),
                 expected,
             );
             for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {

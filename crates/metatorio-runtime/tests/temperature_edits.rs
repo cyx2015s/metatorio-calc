@@ -515,10 +515,14 @@ fn direct_thermal_fuel_requires_just_the_declared_fluid() {
             rt.dispatch(message(3, MechanicAction::SetFuel(None)))
                 .unwrap();
         }
-        let result = rt.solve_factory(P, F).unwrap();
+        let result = rt.solve(P, F).unwrap();
         match &result.status {
             SolveStatus::Solved { flows, .. } if feasible => {
-                let rate = flows.iter().find(|f| f.flow == input).unwrap().amount;
+                let rate = flows
+                    .iter()
+                    .find(|f| f.resource.is_balance(&input))
+                    .unwrap()
+                    .amount;
                 assert!((rate + 10.).abs() < 1e-8, "unexpected steam flow {rate}");
             }
             SolveStatus::NotSolved { .. } if !feasible => {}

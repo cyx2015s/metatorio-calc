@@ -144,7 +144,7 @@ fn inside_heaters_can_serve_an_interval_at_its_economical_endpoint() {
     // endpoint. Even an otherwise available 115→200 step cannot spend it.
     let mut rt = make_runtime(&d, interval(15, 115), &[(fluid("water", 200), 1.)]);
     assert!(rt.auto_plan(P, F).is_err());
-    assert!(rt.auto_plan_universe(P, U).is_err());
+    assert!(rt.auto_plan(P, U).is_err());
 }
 
 #[test]

@@ -60,18 +60,7 @@ fn one_catalog_two_milestone_scopes_and_no_script_calls_during_repricing() {
         mode.install(&mut rt);
         // F inherits the ban. Six quiet sorters + three presses + ore = 12.
         // U can use one fast and three quiet sorters within the 4.5 MW cap.
-        let local = rt.auto_plan(P, F).unwrap().report.plan.unwrap();
-        let joint = rt.auto_plan_universe(P, U).unwrap().report.plan.unwrap();
-        close(local.objective, 12.);
-        close(joint.objective, 10.);
-        for plan in [local, joint] {
-            match mode {
-                PlanMode::Physical => assert_eq!(plan.method, PlanMethod::Enumerated),
-                PlanMode::Optimized => assert!(
-                    matches!(plan.method, PlanMethod::ColumnGeneration { added_columns, .. } if added_columns > 0)
-                ),
-            }
-        }
+        check_plans(&mut rt, mode, [12., 10.]);
         let setting = |action| AppMessage::Settings {
             project: P,
             target: None,
@@ -79,23 +68,17 @@ fn one_catalog_two_milestone_scopes_and_no_script_calls_during_repricing() {
         };
         let bypass = |on| setting(SettingAction::replace::<AllAccessible>(on));
         rt.dispatch(bypass(true)).unwrap();
-        close(
-            rt.auto_plan(P, F).unwrap().report.plan.unwrap().objective,
-            10.,
-        );
+        close(plan(&mut rt, F.into()).objective, 10.);
         rt.dispatch(bypass(false)).unwrap();
         // A saved working point still has its physics. As with a native
         // recipe, only an explicit preserve policy may bring it back.
-        check_replay(&mut rt);
+        check_replay(&rt);
         for (preserve, expected) in [(true, 10.), (false, 12.)] {
             rt.dispatch(setting(
                 SettingAction::replace::<PreserveExistingMechanics>(preserve),
             ))
             .unwrap();
-            close(
-                rt.auto_plan(P, F).unwrap().report.plan.unwrap().objective,
-                expected,
-            );
+            close(plan(&mut rt, F.into()).objective, expected);
         }
         assert_eq!(calls.load(Ordering::Relaxed), 2);
     }

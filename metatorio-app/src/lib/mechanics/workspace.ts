@@ -1,5 +1,4 @@
-import type { DualVar, Location, MechanicEntry } from '../runtime/types';
-import type { MechanicLoad } from './rates';
+import type { DualVar, Location, MechanicEntry, MechanicSolution } from '../runtime/types';
 import type { MechanicActions } from './actions';
 import type { MechanicWorkspaceState } from './workspace.svelte';
 import type { MechanicScrollState } from './view-scroll';
@@ -7,7 +6,7 @@ import type { MechanicScrollState } from './view-scroll';
 /** View preferences are frontend state, separate from factory data and undo history. */
 export type MechanicViewMode = 'list' | 'network';
 export const DEFAULT_MECHANIC_VIEW: MechanicViewMode = 'list';
-export type MechanicSolutionMap = ReadonlyMap<number, MechanicLoad>;
+export type MechanicSolutionMap = ReadonlyMap<number, MechanicSolution>;
 export type FlowTraceMode = 'producers' | 'consumers' | 'network' | 'suggest';
 export type FlowTraceHandler = (flow: DualVar, mode: FlowTraceMode, location?: Location, mechanicId?: number) => void;
 

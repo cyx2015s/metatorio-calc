@@ -146,7 +146,7 @@ fn cap(metric: Indicator, max: f64) -> Budget {
 fn computes_a_single_optimum_without_changing_the_original_factory() {
     let rt = open(factory());
     assert!(matches!(
-        rt.solve_factory(P, F).unwrap().status,
+        rt.solve(P, F).unwrap().status,
         SolveStatus::NotSolved { .. }
     ));
     let before = rt.state().checkpoint();
@@ -185,7 +185,7 @@ fn computes_a_single_optimum_without_changing_the_original_factory() {
     close(report.max_violation, 0.);
     assert_eq!(before, rt.state().checkpoint());
     assert!(matches!(
-        rt.solve_factory(P, F).unwrap().status,
+        rt.solve(P, F).unwrap().status,
         SolveStatus::NotSolved { .. }
     ));
 }

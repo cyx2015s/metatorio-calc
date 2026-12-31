@@ -314,11 +314,11 @@ fn assert_merged_prices(source: AppDocument) {
     }
     let clean = RuntimeState::new(r.state().read_snapshot().export_document()).unwrap();
     assert!(clean.import_notices(P).is_empty());
-    let SolveStatus::Solved { cost, .. } = r.solve_factory(P, F).unwrap().status else {
+    let SolveStatus::Solved { cost, .. } = r.solve(P, F).unwrap().status else {
         panic!()
     };
     assert_eq!(cost, 18.0);
-    let UniverseSolveStatus::Solved { cost, .. } = r.solve_universe(P, U).unwrap().status else {
+    let SolveStatus::Solved { cost, .. } = r.solve(P, U).unwrap().status else {
         panic!()
     };
     assert_eq!(cost, 18.0);
@@ -601,12 +601,10 @@ fn a_free_deposit_can_be_quoted_without_changing_the_requested_quantity() {
     })).unwrap()).unwrap();
 
     let costs = |rt: &Runtime| {
-        let SolveStatus::Solved { cost: local, .. } = rt.solve_factory(P, F).unwrap().status else {
+        let SolveStatus::Solved { cost: local, .. } = rt.solve(P, F).unwrap().status else {
             panic!("missing ground source")
         };
-        let UniverseSolveStatus::Solved { cost: joint, .. } =
-            rt.solve_universe(P, U).unwrap().status
-        else {
+        let SolveStatus::Solved { cost: joint, .. } = rt.solve(P, U).unwrap().status else {
             panic!("missing located source")
         };
         (local, joint)

@@ -170,17 +170,7 @@ function installServer({fixture, games}) {
     stats, rows, edit, replay, delay, transports, notify: () => changed({payload:revision}),
     controls: fixture?.inspection_catalog,
     install: generation => versions = generation == null ? [] : [[project.id, generation]],
-    emit(event, message) {
-      let payload = message;
-      if (event === 'solve-result') {
-        const {session, ...result} = message;
-        payload = {session, scope:'universe' in result ? 'universe' : 'factory', result};
-      } else if (event === 'solve-error') {
-        const {session, revision, project, factory, universe, context_generation, ...diagnostic} = message;
-        payload = {session, revision, project, target:factory == null ? {universe} : {factory}, context_generation, diagnostic};
-      }
-      return listeners.get(event)({payload});
-    },
+    emit: (event, payload) => listeners.get(event)({payload}),
     rejectNextSolve: () => rejectSolve = true,
     addTarget(base, flow) {
       factory.targets.push({id:1000 + revision, flow, amount:1});
@@ -260,7 +250,7 @@ function installServer({fixture, games}) {
       if (args.event === 'solve-result') {
         if (fixture?.earlyResult) {
           // A valid result can arrive before the first document publication.
-          await window.__server.emit(args.event, {session, revision, project:1, factory:2,
+          await window.__server.emit(args.event, {session, revision, project:1, scope:{factory:2},
             report:{context_generation:1}, status:{status:'solved', cost:11, mechanics:[], flows:[]}});
         }
         return args.handler;
@@ -320,10 +310,10 @@ function installServer({fixture, games}) {
         await reply(command, null);
         throw Error('late failure for obsolete numerical inputs');
       }
-      return reply(command, {session, scope:local ? 'factory' : 'universe', result:{
-        revision, project:args.project, ...args.target,
+      return reply(command, {session, scope:args.target,
+        revision, project:args.project,
         report:{context_generation:versions[0]?.[1]},
-        status:{status:'solved', cost:local ? 12 : 37, mechanics:[], flows:[]}}});
+        status:{status:'solved', cost:local ? 12 : 37, mechanics:[], flows:[]}});
     }
     if (command === 'dispatch') {
       const { message } = args;
@@ -345,7 +335,7 @@ function installServer({fixture, games}) {
         const price = action['external-input']?.['set-penalty'];
         const cargo = action['add-mechanic'];
         const receipt = {revision, history, changed:false, commands:[], created:{mechanics:[]}};
-        const solution = cost => ({session, revision, project:1, universe,
+        const solution = cost => ({session, revision, project:1, scope:u.id,
           report:{context_generation:versions[0]?.[1]},
           status:{status:'solved', cost, mechanics:[], flows:[]}});
         if (action.solve === 'auto-plan') {
@@ -356,8 +346,7 @@ function installServer({fixture, games}) {
             rejectSolve = false;
             await reply(command, null);
             const {location, flow} = u.external_inputs[0];
-            throw {code:'auto-plan-not-solved', message:'找不到跨星球供给', no_provider:[], no_consumer:[], flows:[],
-              located_no_provider:[{location, flow}]};
+            throw {code:'auto-plan-not-solved', message:'找不到跨星球供给', no_provider:[{location, flow}], no_consumer:[], flows:[]};
           }
           const result = solution(91);
           if (hold?.beforeEffects) await reply(command, null);
@@ -721,8 +710,8 @@ async function factoryRaces(browser, url) {
       await s.emit(event, {session:s.session, revision:s.revision, project:1, ...fields});
       await r.refresh();
     };
-    const fail = factory => publish('solve-error', {factory, context_generation:1, code:'solver',
-      message:'求解中止', no_provider:[], no_consumer:[], flows:[]});
+    const fail = factory => publish('solve-error', {target:{factory}, context_generation:1,
+      diagnostic:{code:'solver', message:'求解中止', no_provider:[], no_consumer:[], flows:[]}});
     const start = async () => {
       const gate = s.delay('solve_scope');
       const sent = r.recompute().then(() => true, () => false);
@@ -731,7 +720,7 @@ async function factoryRaces(browser, url) {
     };
     // Another operation publishes a stamped failure ahead of the delayed read.
     // The selected B already has a result and won't start another request.
-    await publish('solve-result', {factory:7, report:{context_generation:1},
+    await publish('solve-result', {scope:{factory:7}, report:{context_generation:1},
       status:{status:'solved', cost:13, mechanics:[], flows:[]}});
     const finishA = await start();
     await r.selectScope({project:1,target:{factory:7}});
@@ -873,10 +862,10 @@ async function gameRaces(browser, url) {
       await r.refresh();
     };
     const factory = (gen, cost) => publish('solve-result', {
-      factory:2, report:{context_generation:gen}, status:{status: 'solved', cost, mechanics:[], flows:[]},
+      scope:{factory:2}, report:{context_generation:gen}, status:{status: 'solved', cost, mechanics:[], flows:[]},
     });
     const universe = (gen, cost) => publish('solve-result', {
-      universe:7, report:{context_generation:gen}, status:{status:'solved', cost, mechanics:[], flows:[]},
+      scope:{universe:7}, report:{context_generation:gen}, status:{status:'solved', cost, mechanics:[], flows:[]},
     });
     await factory(1, 11);
     await universe(1, 21);
@@ -898,9 +887,10 @@ async function gameRaces(browser, url) {
     await rejected.started;
     await factory(3, 13);
     await factory(1, 91);
-    const failure = {factory:2, code:'solver', no_provider:[], no_consumer:[], flows:[]};
-    await publish('solve-error', {...failure, context_generation:1, message:'stale'});
-    await publish('solve-error', {...failure, message:'old unavailable game'});
+    const failure = (target, message, context_generation) => publish('solve-error', {target, context_generation,
+      diagnostic:{code:'solver', message, no_provider:[], no_consumer:[], flows:[]}});
+    await failure({factory:2}, 'stale', 1);
+    await failure({factory:2}, 'old unavailable game');
     rejected.release();
     const failed = await recompute;
     const fresh = [r.solve?.status.cost, r.solveError, failed];
@@ -910,8 +900,8 @@ async function gameRaces(browser, url) {
     await new Promise(resolve => setTimeout(resolve, 0));
     const automatic = r.solve?.status.cost;
     await universe(3, 23);
-    await publish('solve-error', {universe:7, context_generation:1, message:'stale'});
-    await publish('solve-error', {universe:7, message:'old unavailable game'});
+    await failure({universe:7}, 'stale', 1);
+    await failure({universe:7}, 'old unavailable game');
     const latest = [r.solve?.status.cost, r.solveError];
     const held = s.delay('solve_scope');
     const pending = r.recompute();
@@ -942,7 +932,7 @@ async function gameRaces(browser, url) {
     const previous = r.accessibility;
     const version = r.analysisVersion({project:1, target:{universe:7}});
     const slow = s.delay('sync_document');
-    const result = s.emit('solve-result', {session:s.session, revision:s.revision, project:1, universe:7,
+    const result = s.emit('solve-result', {session:s.session, revision:s.revision, project:1, scope:{universe:7},
       report:{context_generation:4}, status:{status:'solved', cost:999, mechanics:[], flows:[]}});
     await slow.started;
     // Keep every visible input and ID equal. The only change is the world.
@@ -1019,11 +1009,11 @@ async function workspaceEvents(browser, url) {
       target:{factory:2}, run_id, running, stage:'solving', variables:10, constraints:2,
     });
     const report = {context_generation:1};
-    const result = cost => ({cost, mechanics:[], flows:[]});
-    const factory = (session, cost) => event('solve-result', session, {factory:2, report, status:{status: 'solved', ...result(cost)}});
-    const universe = (session, cost, revision = s.revision) => event('solve-result', session, {
-      universe:7, revision, report, status:{status:'solved', ...result(cost)},
+    const result = (session, scope, cost, revision = s.revision) => event('solve-result', session, {
+      scope, revision, report, status:{status:'solved', cost, mechanics:[], flows:[]},
     });
+    const factory = (session, cost) => result(session, {factory:2}, cost);
+    const universe = (session, cost, revision) => result(session, {universe:7}, cost, revision);
     s.restart(false, false);
     await r.refresh();
     const current = s.session;
@@ -1032,8 +1022,8 @@ async function workspaceEvents(browser, url) {
     await progress(current, 1, true);
     // The old results arrive *after* the replacement and its first fresh solve.
     await factory(previous, 92);
-    await event('solve-error', previous, {factory:2, ...report, code:'solver', message:'old failure',
-      no_provider:[], no_consumer:[], flows:[]});
+    const diagnostic = {code:'solver', message:'old failure', no_provider:[], no_consumer:[], flows:[]};
+    await event('solve-error', previous, {target:{factory:2}, ...report, diagnostic});
     await progress(previous, 41, false);
     const live = [r.solve?.status.cost, r.solveError, r.autoPlanProgress?.run_id];
     await progress(current, 1, false);
@@ -1045,7 +1035,7 @@ async function workspaceEvents(browser, url) {
     await r.selectScope({project:1,target:{universe:7}});
     const cached = r.solve?.status.cost;
     await universe(previous, 94, s.revision + 500);
-    await event('solve-error', previous, {universe:7, ...report, message:'old failure'});
+    await event('solve-error', previous, {target:{universe:7}, ...report, diagnostic});
     const active = [r.solve?.status.cost, r.solveError, r.revision === s.revision];
 
     // New-session events can precede the document notification. A progress
@@ -1168,7 +1158,7 @@ async function universePlanning(browser, url) {
     await r.recompute();
     const failure = await start(true);
     await failure();
-    const cause = [r.solveError, r.solveDiagnostic?.located_no_provider,
+    const cause = [r.solveError, r.solveDiagnostic?.no_provider,
       r.lastError, r.autoPlanning];
 
     const save = await start(false);

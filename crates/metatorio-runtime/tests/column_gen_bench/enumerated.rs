@@ -175,9 +175,8 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
         rt.install_context("bench".into(), store).unwrap();
         frontier(&rt, AnalysisScope::Factory(FactoryId(2)), 1., S);
         frontier(&rt, AnalysisScope::Universe(UniverseId(3)), 1., S);
-        let result = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
-        let metatorio_runtime::universe::UniverseSolveStatus::Solved { cost, .. } = result.status
-        else {
+        let result = rt.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
+        let metatorio_runtime::SolveStatus::Solved { cost, .. } = result.status else {
             panic!()
         };
         assert!((cost - 1.).abs() < 1e-8);
@@ -456,9 +455,9 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
                 panic!("expected price index overflow")
             };
             assert!(error.to_string().contains("可编号范围"), "{error}");
-            let result = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
+            let result = rt.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
             assert!(
-                matches!(result.status,metatorio_runtime::universe::UniverseSolveStatus::Solved{cost,..}
+                matches!(result.status,metatorio_runtime::SolveStatus::Solved{cost,..}
             if (cost-1.).abs()<1e-8)
             );
         }

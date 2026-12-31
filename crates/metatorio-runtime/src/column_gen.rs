@@ -574,7 +574,7 @@ fn verify_universe_support(
     alternatives: impl Iterator<Item = MechanicId>,
     accept_cost: impl Fn(f64) -> bool,
 ) -> Result<Vec<metatorio_core::LocatedMechanic>, crate::RuntimeError> {
-    use crate::universe::UniverseSolveStatus;
+    use crate::SolveStatus;
     let mut probe = inputs.plan_frame(Default::default());
     let mut solve_subset = |ids: &HashSet<MechanicId>| {
         probe.mechanics = active
@@ -584,15 +584,13 @@ fn verify_universe_support(
             .collect();
         let result = crate::universe::solve_universe_probe(inputs, &probe)?;
         match result.status {
-            UniverseSolveStatus::Solved {
+            SolveStatus::Solved {
                 cost, mechanics, ..
             } if cost.is_finite() && accept_cost(cost) => Ok(mechanics),
             // A gap in a replay subset is not a gap in the full catalogue.
-            UniverseSolveStatus::NotSolved { description, .. } => {
-                Err(crate::RuntimeError::InvalidValue(format!(
-                    "宇宙自动规划回写验证失败：{description}"
-                )))
-            }
+            SolveStatus::NotSolved { description, .. } => Err(crate::RuntimeError::InvalidValue(
+                format!("宇宙自动规划回写验证失败：{description}"),
+            )),
             _ => Err(crate::RuntimeError::InvalidValue(
                 "宇宙自动规划回写成本偏离主问题".to_owned(),
             )),

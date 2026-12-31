@@ -1,7 +1,7 @@
 //! A community editor needs only the Factorio reader and the game SDK.
 use ecs_app::App;
 use metatorio_factorio_insights::review::{self, IncludeDisabled, Review, ReviewNote, Status};
-use metatorio_games::{Editable, Games, Preference, Provider, Session, Source, Writable};
+use metatorio_games::{Editable, Games, Preference, Provider, Session, Writable};
 use metatorio_runtime::{
     AppMessage, MechanicId, MechanicListAction, ScopeAction,
     factorio::{self, Project},
@@ -10,7 +10,8 @@ use metatorio_runtime::{
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-const DATA: &[u8] = include_bytes!("../../../example/extensions/purchases/dump.json");
+#[path = "../../../tests/support/purchases.rs"]
+mod purchases;
 const LOCAL: &str = r#"{"project":1,"scope":{"factory":2}}"#;
 const ORBIT: &str = r#"{"project":1,"scope":{"universe":5}}"#;
 const F: &str = "project/1/factory/2/row/3";
@@ -42,14 +43,7 @@ fn games() -> Games {
 
 fn open(games: &Games, document: &str, selection: &str) -> Session {
     games
-        .open(
-            "factorio",
-            Source {
-                document,
-                data: Some(DATA),
-            },
-            selection,
-        )
+        .open(factorio::ID, purchases::input(document), selection)
         .unwrap()
 }
 
@@ -114,10 +108,8 @@ fn a_note_and_one_link_survive_an_unaware_writer_in_both_directions() {
                 .is_none()
         );
         assert!(checked.edited("review", None, "{}").unwrap().is_none());
-        assert!(std::ptr::eq(
-            native(&source).store(),
-            native(&checked).store()
-        ));
+        assert_eq!(native(&checked).context_id(), native(&source).context_id());
+        assert!(first(&source).is_none());
         let local = edit(&checked, json!({"include-disabled":"include"}));
         let saved = local.save().unwrap();
         let absent = open(&plain, &saved.document, &saved.selection);
@@ -130,7 +122,7 @@ fn a_note_and_one_link_survive_an_unaware_writer_in_both_directions() {
         );
         assert_eq!(
             file["schema_version"],
-            json!({"game":"factorio","requires":["extension-records"]})
+            json!({"game":"factorio","requires":["extension-records","ordered-scopes"]})
         );
         assert_eq!(
             file["projects"][0]["row_annotations"][0]["key"],

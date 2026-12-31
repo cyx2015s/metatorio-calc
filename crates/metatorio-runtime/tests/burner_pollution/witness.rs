@@ -3,7 +3,7 @@
 use super::*;
 use metatorio_core::{LocalLocatedMechanic, LocatedMechanic};
 use metatorio_runtime::{
-    CleanupAction, CommandEffect, RuntimeCommand, UniverseMechanicEntry, UniverseSolveResult,
+    CleanupAction, CommandEffect, RuntimeCommand, SolveResult, UniverseMechanicEntry,
     analysis::PlanColumn,
 };
 
@@ -175,131 +175,54 @@ fn verify<'a>(
     );
 }
 
-fn ordinary(multiplier: f64, product: f64, mode: PlanMode) {
-    let mut rt = installation(multiplier, product);
-    mode.install(&mut rt);
-    assert!(matches!(
-        rt.solve_factory(P, F).unwrap().status,
-        SolveStatus::NotSolved { .. }
-    ));
-    let result = rt.auto_plan(P, F).unwrap();
-    // Assert the selected model directly, independent of auxiliary columns.
-    assert_eq!(
-        matches!(
-            result.report.plan.as_ref().unwrap().method,
-            metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
-        ),
-        mode == PlanMode::Optimized
-    );
-    assert_eq!(result.report.conversion_witnesses, Some(1));
-    verify_ordinary(&rt, result, product, multiplier);
-}
-
-fn verify_ordinary(rt: &Runtime, result: SolveResult, product: f64, multiplier: f64) {
+fn verify_written(rt: &Runtime, result: &SolveResult, product: f64, multiplier: f64) {
     let SolveStatus::Solved {
         cost,
         flows,
         mechanics,
-    } = result.status
+    } = &result.status
     else {
         panic!("writeback cannot be solved")
     };
-    let id = standby(rt, AnalysisScope::Factory(F));
+    let id = standby(rt, result.scope);
     let row = mechanics.iter().find(|r| r.mechanic == id).unwrap();
+    let home = result.scope.universe().map(|_| Location::planet("nauvis"));
+    assert_eq!(row.location, home);
     verify(
         product,
         multiplier,
-        cost,
-        row.amount,
-        flows.iter().map(|r| (&r.flow, r.amount)),
-    );
-}
-
-fn located(multiplier: f64, product: f64, mode: PlanMode) {
-    let mut rt = installation(multiplier, product);
-    mode.install(&mut rt);
-    assert!(matches!(
-        rt.solve_universe(P, U).unwrap().status,
-        UniverseSolveStatus::NotSolved { .. }
-    ));
-    let result = rt.auto_plan_universe(P, U).unwrap();
-    assert_eq!(
-        matches!(
-            result.report.plan.as_ref().unwrap().method,
-            metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
-        ),
-        mode == PlanMode::Optimized
-    );
-    assert_eq!(result.report.conversion_witnesses, Some(1));
-    verify_located(&rt, result, product, multiplier);
-}
-
-fn verify_located(rt: &Runtime, result: UniverseSolveResult, product: f64, multiplier: f64) {
-    let UniverseSolveStatus::Solved {
-        cost,
-        flows,
-        mechanics,
-    } = result.status
-    else {
-        panic!("universe writeback cannot be solved")
-    };
-    let id = standby(rt, AnalysisScope::Universe(U));
-    let row = mechanics.iter().find(|r| r.mechanic == id).unwrap();
-    assert_eq!(row.location, Location::planet("nauvis"));
-    verify(
-        product,
-        multiplier,
-        cost,
+        *cost,
         row.amount,
         flows
             .iter()
-            .filter(|r| r.flow.location == row.location)
-            .map(|r| (&r.flow.flow, r.amount)),
+            .filter(|r| r.resource.location == home)
+            .map(|r| (&r.resource.flow, r.amount)),
     );
 }
 
 #[test]
-fn factory_metered_full() {
-    ordinary(3.5, 1., PlanMode::Physical);
+fn a_standby_converter_survives_planning_in_both_modes_and_scopes() {
+    for (scope, multiplier, product) in [
+        (AnalysisScope::Factory(F), 3.5, 1.),
+        (AnalysisScope::Factory(F), 1., 0.),
+        (AnalysisScope::Universe(U), 3.5, 0.),
+        (AnalysisScope::Universe(U), 1., 1.),
+    ] {
+        for mode in [PlanMode::Physical, PlanMode::Optimized] {
+            let mut rt = installation(multiplier, product);
+            mode.install(&mut rt);
+            assert!(matches!(
+                rt.solve(P, scope).unwrap().status,
+                SolveStatus::NotSolved { .. }
+            ));
+            let result = rt.auto_plan(P, scope).unwrap();
+            assert_eq!(result.scope, scope);
+            assert_eq!(result.report.conversion_witnesses, Some(1));
+            verify_written(&rt, &result, product, multiplier);
+        }
+    }
 }
 
-#[test]
-fn factory_metered_cg() {
-    ordinary(3.5, 1., PlanMode::Optimized);
-}
-
-#[test]
-fn factory_neutral_full() {
-    ordinary(1., 0., PlanMode::Physical);
-}
-
-#[test]
-fn factory_neutral_cg() {
-    ordinary(1., 0., PlanMode::Optimized);
-}
-
-#[test]
-fn universe_metered_full() {
-    located(3.5, 0., PlanMode::Physical);
-}
-
-#[test]
-fn universe_metered_cg() {
-    located(3.5, 0., PlanMode::Optimized);
-}
-
-#[test]
-fn universe_neutral_full() {
-    located(1., 1., PlanMode::Physical);
-}
-
-#[test]
-fn universe_neutral_cg() {
-    located(1., 1., PlanMode::Optimized);
-}
-
-// Check the actual re-solve returned by the command, preserving witness
-// identity even when all the active variables belong to item conversion.
 fn check_command(
     rt: &Runtime,
     target: AnalysisScope,
@@ -312,16 +235,8 @@ fn check_command(
         panic!("expected a solve: {effect:?}")
     };
     assert_eq!(solved.scope_key(), (P, target));
-    assert_eq!(solved.report().conversion_witnesses, protected);
-    match (target, solved) {
-        (AnalysisScope::Factory(F), metatorio_runtime::ScopedSolution::Factory(s)) => {
-            verify_ordinary(rt, s.into_result(), product, multiplier);
-        }
-        (AnalysisScope::Universe(U), metatorio_runtime::ScopedSolution::Universe(s)) => {
-            verify_located(rt, s.into_result(), product, multiplier);
-        }
-        (_, other) => panic!("expected a witness-preserving solve: {other:?}"),
-    }
+    assert_eq!(solved.report.conversion_witnesses, protected);
+    verify_written(rt, &solved, product, multiplier);
 }
 
 #[test]

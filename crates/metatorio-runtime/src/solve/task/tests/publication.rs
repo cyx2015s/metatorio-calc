@@ -487,8 +487,8 @@ fn synchronous_planning_reads_settings_for_planning_and_replay_only() {
         let revision = rt.state.revision();
         reset_probes();
         let report = match target {
-            AnalysisScope::Factory(id) => rt.auto_plan(P, id).unwrap().report,
-            AnalysisScope::Universe(id) => rt.auto_plan_universe(P, id).unwrap().report,
+            AnalysisScope::Factory(id) => rt.auto_plan(P, id).unwrap().into_result().report,
+            AnalysisScope::Universe(id) => rt.auto_plan(P, id).unwrap().into_result().report,
         };
         assert_eq!(InspectionRegistry::take_reads(), 2, "{target:?}");
         assert_eq!(COPIES.get(), 0, "{target:?}");

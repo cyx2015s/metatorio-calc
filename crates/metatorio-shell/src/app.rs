@@ -2236,7 +2236,7 @@ pub(crate) async fn solve_tracked(
             },
         )
         .await?;
-    let read = SolveOrigin::validated(*origin, revision, solution.report().context_generation)?;
+    let read = SolveOrigin::validated(*origin, revision, solution.report.context_generation)?;
     Ok((solution.at_revision(revision), read))
 }
 
@@ -3817,13 +3817,10 @@ mod tests {
         assert!(runtime.context_generation(project).is_none());
         *state.runtime.lock().unwrap() = runtime;
         let host = crate::host::testing::in_dir(state, dir.path());
-        let (ScopedSolution::Factory(result), read) =
-            solve_tracked(&host, host.state(), project, factory.into(), &mut None)
-                .await
-                .unwrap()
-        else {
-            panic!("wrong scope")
-        };
+        let (result, read) = solve_tracked(&host, host.state(), project, factory.into(), &mut None)
+            .await
+            .unwrap();
+        assert_eq!(result.scope_key(), (project, factory.into()));
         assert!(
             matches!(result.status, SolveStatus::Solved {cost, ..} if (cost - 6.).abs() < 1e-9)
         );
@@ -3888,7 +3885,7 @@ mod tests {
             AnalysisScope::Factory(factory),
             AnalysisScope::Universe(universe),
         ] {
-            let mut solution = runtime.solve_scope(project, scope).unwrap();
+            let mut solution = runtime.solve(project, scope).unwrap();
             let newer_edit = SolveOrigin {
                 revision: fresh.revision + 1,
                 ..fresh
@@ -3899,7 +3896,7 @@ mod tests {
                         .attach((project, scope), fresh, &mut solution)
                         .is_none()
                 );
-                assert_eq!(solution.report().conversion_witnesses, None);
+                assert_eq!(solution.report.conversion_witnesses, None);
             }
             let sibling = match scope {
                 AnalysisScope::Factory(_) => AnalysisScope::Factory(FactoryId(4)),
@@ -3910,13 +3907,13 @@ mod tests {
                     .attach((project, sibling), fresh, &mut solution)
                     .is_none()
             );
-            assert_eq!(solution.report().conversion_witnesses, None);
+            assert_eq!(solution.report.conversion_witnesses, None);
             assert!(
                 production::Publication::Cleanup(fresh, 1)
                     .attach((project, scope), fresh, &mut solution)
                     .is_none()
             );
-            assert_eq!(solution.report().conversion_witnesses, Some(1));
+            assert_eq!(solution.report.conversion_witnesses, Some(1));
         }
     }
 
@@ -5611,7 +5608,7 @@ mod tests {
     /// 这是「求解失败必须让 agent 看见」的实现基础。
     #[tokio::test]
     async fn run_commands_collects_errors_and_solve() {
-        use metatorio_runtime::{Published, SolveResult, message::RuntimeCommand};
+        use metatorio_runtime::{SolveResult, message::RuntimeCommand};
         let commands = vec![
             RuntimeCommand::SaveProject {
                 project: ProjectId(1),
@@ -5635,10 +5632,10 @@ mod tests {
                     CommandOutcome::failed(diagnostic)
                 } else {
                     CommandOutcome::done(
-                        ScopedSolution::Factory(Published::detached(SolveResult {
+                        ScopedSolution::detached(SolveResult {
                             revision: 0,
                             project: ProjectId(1),
-                            factory: FactoryId(2),
+                            scope: FactoryId(2).into(),
                             report: Default::default(),
                             status: SolveStatus::NotSolved {
                                 reason: metatorio_runtime::solve::FailureReason::NotRun,
@@ -5646,7 +5643,7 @@ mod tests {
                                 no_consumer: Vec::new(),
                                 description: "test".to_string(),
                             },
-                        })),
+                        }),
                         SolveOrigin::capture(&Runtime::new(), ProjectId(1)),
                     )
                 }
@@ -5920,7 +5917,7 @@ mod tests {
         assert!(
             diagnostic
                 .no_provider
-                .contains(&DualVar::Item(IdWithQuality::new("iron-plate", "normal")))
+                .contains(&DualVar::Item(IdWithQuality::new("iron-plate", "normal")).into())
         );
         let events = concrete.events.lock().unwrap();
         let (_, payload) = events

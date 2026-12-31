@@ -5,10 +5,7 @@
 mod tests;
 
 use super::{McpError, Page, PageReport};
-use metatorio_runtime::{
-    Diagnostic, ScopedSolution, SolveResult, UniverseSolveResult,
-    solve::{ProductionStatus, SolveDiagnostics},
-};
+use metatorio_runtime::{Diagnostic, SolveResult, SolveStatus, solve::SolveDiagnostics};
 use serde_json::{Value, json};
 
 impl PageReport {
@@ -17,12 +14,12 @@ impl PageReport {
     pub(in crate::mcp) fn finish_read(
         mut self,
         mut value: Value,
-        solve: Option<ScopedSolution>,
+        solve: Option<&SolveResult>,
         revision: u64,
         page: Page,
     ) -> Result<Value, McpError> {
         if let Some(solve) = solve {
-            value["solve"] = self.scoped_solve(&solve, page, "solve").map_err(|error| {
+            value["solve"] = self.solution(solve, page, "solve").map_err(|error| {
                 McpError::internal_error(format!("solve 序列化失败: {error}"), None)
             })?;
         }
@@ -31,48 +28,15 @@ impl PageReport {
         Ok(value)
     }
 
-    pub(in crate::mcp) fn scoped_solve(
+    pub(in crate::mcp) fn solution(
         &mut self,
-        scoped: &ScopedSolution,
+        result: &SolveResult,
         page: Page,
         path: &str,
     ) -> serde_json::Result<Value> {
-        match scoped {
-            ScopedSolution::Factory(r) => {
-                self.solution(&r.status, &r.report, page, path, |status, report| {
-                    SolveResult {
-                        revision: r.revision,
-                        project: r.project,
-                        factory: r.factory,
-                        status,
-                        report,
-                    }
-                })
-            }
-            ScopedSolution::Universe(r) => {
-                self.solution(&r.status, &r.report, page, path, |status, report| {
-                    UniverseSolveResult {
-                        revision: r.revision,
-                        project: r.project,
-                        universe: r.universe,
-                        status,
-                        report,
-                    }
-                })
-            }
-        }
-    }
-
-    fn solution<M: Clone, F: Clone, R: serde::Serialize>(
-        &mut self,
-        status: &ProductionStatus<M, F>,
-        report: &SolveDiagnostics,
-        page: Page,
-        path: &str,
-        build: impl FnOnce(ProductionStatus<M, F>, SolveDiagnostics) -> R,
-    ) -> serde_json::Result<Value> {
-        let (status, totals) = match status {
-            ProductionStatus::Solved {
+        let report = &result.report;
+        let (status, totals) = match &result.status {
+            SolveStatus::Solved {
                 cost,
                 mechanics,
                 flows,
@@ -80,7 +44,7 @@ impl PageReport {
                 let (mechanics, rows) = page.slice(mechanics);
                 let (flows, balances) = page.slice(flows);
                 (
-                    ProductionStatus::Solved {
+                    SolveStatus::Solved {
                         cost: *cost,
                         mechanics,
                         flows,
@@ -88,7 +52,7 @@ impl PageReport {
                     [("mechanics", rows), ("flows", balances)],
                 )
             }
-            ProductionStatus::NotSolved {
+            SolveStatus::NotSolved {
                 reason,
                 description,
                 no_provider,
@@ -97,7 +61,7 @@ impl PageReport {
                 let (no_provider, sources) = page.slice(no_provider);
                 let (no_consumer, sinks) = page.slice(no_consumer);
                 (
-                    ProductionStatus::NotSolved {
+                    SolveStatus::NotSolved {
                         reason: *reason,
                         description: description.clone(),
                         no_provider,
@@ -126,7 +90,13 @@ impl PageReport {
             boundary,
             budgets,
         };
-        let mut value = serde_json::to_value(build(status, report))?;
+        let mut value = serde_json::to_value(SolveResult {
+            revision: result.revision,
+            project: result.project,
+            scope: result.scope,
+            status,
+            report,
+        })?;
         self.solution_totals(&mut value["status"], path, &totals);
         self.solution_totals(
             &mut value["report"],
@@ -146,8 +116,6 @@ impl PageReport {
         let (no_provider, providers) = page.slice(&error.no_provider);
         let (no_consumer, consumers) = page.slice(&error.no_consumer);
         let (flows, flow_count) = page.slice(&error.flows);
-        let (located_no_provider, located_sources) = page.slice(&error.located_no_provider);
-        let (located_no_consumer, located_sinks) = page.slice(&error.located_no_consumer);
         let mut value = json!(Diagnostic {
             reason: error.reason,
             code: error.code.clone(),
@@ -155,8 +123,6 @@ impl PageReport {
             no_provider,
             no_consumer,
             flows,
-            located_no_provider,
-            located_no_consumer,
         });
         self.solution_totals(
             &mut value,
@@ -165,8 +131,6 @@ impl PageReport {
                 ("no_provider", providers),
                 ("no_consumer", consumers),
                 ("flows", flow_count),
-                ("located_no_provider", located_sources),
-                ("located_no_consumer", located_sinks),
             ],
         );
         value

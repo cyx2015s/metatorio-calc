@@ -158,10 +158,10 @@ fn enabled_conflicts_fail_before_planning_and_are_repairable_in_sync() {
         let mut rt = runtime(recipe, machine, true, true);
         let before_view = rt.state().read_snapshot();
         let before = rt.state().checkpoint();
-        rejected(rt.solve_factory(P, F));
-        rejected(rt.solve_universe(P, U));
+        rejected(rt.solve(P, F));
+        rejected(rt.solve(P, U));
         rejected(rt.auto_plan(P, F));
-        rejected(rt.auto_plan_universe(P, U));
+        rejected(rt.auto_plan(P, U));
         rejected(solve::factory_candidates(
             &rt.solve_snapshot_inputs(P, F).unwrap(),
         ));
@@ -404,15 +404,12 @@ fn a_hard_cap_cannot_disappear_or_migrate_to_the_replacement() {
     let saved = serde_json::to_vec(&doc).unwrap();
     rt.replace_workspace(RuntimeState::new(serde_json::from_slice(&saved).unwrap()).unwrap())
         .unwrap();
-    for err in [
-        rt.solve_factory(P, F).unwrap_err(),
-        rt.solve_universe(P, U).unwrap_err(),
-    ] {
+    for err in [rt.solve(P, F).unwrap_err(), rt.solve(P, U).unwrap_err()] {
         explanation(&err.to_string());
         assert!(err.to_string().contains("demo:basic"));
     }
     rejected(rt.auto_plan(P, F));
-    rejected(rt.auto_plan_universe(P, U));
+    rejected(rt.auto_plan(P, U));
     for scope in [Factory(F), Universe(U)] {
         let snapshot = rt.analysis_snapshot(P, scope).unwrap();
         rejected(snapshot.analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {}));
@@ -439,8 +436,8 @@ fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_rout
         SolveStatus::Solved { .. }
     ));
     assert!(matches!(
-        rt.auto_plan_universe(P, U).unwrap().status,
-        UniverseSolveStatus::Solved { .. }
+        rt.auto_plan(P, U).unwrap().status,
+        SolveStatus::Solved { .. }
     ));
     let ordinary = rt.state().read_scope(P, Factory(F)).unwrap();
     let located = rt.state().read_scope(P, Universe(U)).unwrap();
@@ -484,14 +481,15 @@ fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
     // 2 products every 2 s at +25% speed. The old machine had +10%.
     assert_eq!(flow[&DualVar::Item("resin".into())], 1.25);
     assert!((flow[&DualVar::Electricity] + 130_000.).abs() < 1e-8);
-    let SolveStatus::Solved { mechanics, .. } = rt.auto_plan(P, F).unwrap().status else {
+    let SolveStatus::Solved { mechanics, .. } = rt.auto_plan(P, F).unwrap().into_result().status
+    else {
         panic!("factory")
     };
     assert_eq!(mechanics.len(), 1);
     assert!((mechanics[0].amount - 4.).abs() < 1e-6);
     let ordinary = rt.state().read_scope(P, Factory(F)).unwrap();
     assert!(valid(ordinary.row(0).local().unwrap()));
-    let UniverseSolveStatus::Solved { mechanics, .. } = rt.auto_plan_universe(P, U).unwrap().status
+    let SolveStatus::Solved { mechanics, .. } = rt.auto_plan(P, U).unwrap().into_result().status
     else {
         panic!("universe")
     };

@@ -746,13 +746,7 @@ fn finish(session: &mut Session, ctx: &Context) {
 
 // Installing a host's inspector registry can create a new document
 // lifetime. Pin both calculations *after* Session::new, before rendering.
-fn captured_solutions(
-    session: &Session,
-) -> (
-    InputVersion,
-    Published<SolveResult>,
-    Published<UniverseSolveResult>,
-) {
+fn captured_solutions(session: &Session) -> (InputVersion, ScopedSolution, ScopedSolution) {
     let (version, local, remote) = session
         .host()
         .state()
@@ -765,13 +759,10 @@ fn captured_solutions(
         })
         .unwrap()
         .unwrap();
-    let local = local.resolve().unwrap();
-    let remote = remote.resolve().unwrap();
-    use metatorio_runtime::ScopedSolution::{Factory, Universe};
-    let (Factory(local), Universe(remote)) = (local.solve().unwrap(), remote.solve().unwrap())
-    else {
-        panic!("jobs changed scope")
-    };
+    let local = local.resolve().unwrap().solve().unwrap();
+    let remote = remote.resolve().unwrap().solve().unwrap();
+    assert_eq!(local.scope_key(), (ProjectId(1), FactoryId(2).into()));
+    assert_eq!(remote.scope_key(), (ProjectId(1), UniverseId(21).into()));
     (version, local, remote)
 }
 
@@ -783,12 +774,12 @@ fn native_and_headless_match_real_factory_and_delivery_and_late_publications_are
     let r = loaded();
     let ordinary = Scope::new(ProjectId(1), FactoryId(2));
     let delivery = Scope::new(ProjectId(1), UniverseId(21));
-    let solved = r.solve_factory(ProjectId(1), FactoryId(2)).unwrap();
+    let solved = r.solve(ordinary.project, ordinary.target).unwrap();
     let SolveStatus::Solved { cost, .. } = solved.status else {
         panic!("{:?}", solved.status)
     };
-    let located = r.solve_universe(ProjectId(1), UniverseId(21)).unwrap();
-    let UniverseSolveStatus::Solved {
+    let located = r.solve(delivery.project, delivery.target).unwrap();
+    let SolveStatus::Solved {
         cost: remote,
         ref mechanics,
         ..
@@ -823,7 +814,6 @@ fn native_and_headless_match_real_factory_and_delivery_and_late_publications_are
     finish(&mut session, &ctx);
     assert_eq!(session.editor.cost(), Some(remote));
     let host = session.host();
-    let late = ScopedSolution::Factory(late);
     let publish_late = |session: &mut Session, label: &str, expected: f64| {
         host.publish_solution(version.workspace_id(), &late);
         // A busy frame can defer both events. A marker on the same queue
@@ -910,17 +900,8 @@ fn mounted_workspaces_do_not_share_readings_even_with_the_same_ids_and_versions(
     let universe = Scope::new(project, UniverseId(21));
     let installation = runtime.games().clone();
     let old = View::capture(&runtime);
-    let old_local = metatorio_runtime::solve::solve_snapshot(
-        &runtime
-            .solve_snapshot_inputs(project, FactoryId(2))
-            .unwrap(),
-    )
-    .unwrap();
-    let old_remote = runtime
-        .universe_snapshot_inputs(project, UniverseId(21))
-        .unwrap()
-        .solve()
-        .unwrap();
+    let old_local = runtime.solve(project, factory.target).unwrap();
+    let old_remote = runtime.solve(project, universe.target).unwrap();
 
     let mut next = scenario::demo();
     next.projects[0].factories_mut().next().unwrap().targets[0].amount *= 2.;
@@ -947,17 +928,15 @@ fn mounted_workspaces_do_not_share_readings_even_with_the_same_ids_and_versions(
         old_remote.report.context_generation,
         remote.report.context_generation
     );
-    let (SolveStatus::Solved { cost: a, .. }, UniverseSolveStatus::Solved { cost: b, .. }) =
+    let (SolveStatus::Solved { cost: a, .. }, SolveStatus::Solved { cost: b, .. }) =
         (&local.status, &remote.status)
     else {
         panic!("expected the replacement to solve")
     };
     assert!(matches!(old_local.status, SolveStatus::Solved { cost, .. } if cost != *a));
-    assert!(matches!(old_remote.status, UniverseSolveStatus::Solved { cost, .. } if cost != *b));
+    assert!(matches!(old_remote.status, SolveStatus::Solved { cost, .. } if cost != *b));
 
     let (a, b) = (*a, *b);
-    let old_local = ScopedSolution::Factory(old_local);
-    let old_remote = ScopedSolution::Universe(old_remote);
     let host = session.host();
     let publish_old = || {
         host.publish_solution(old.version.workspace_id(), &old_local);
@@ -982,8 +961,8 @@ fn mounted_workspaces_do_not_share_readings_even_with_the_same_ids_and_versions(
     run_worker(&workers);
     tick(&mut session, &ctx);
     assert_eq!(session.revision(), current.revision + 1);
-    host.publish_solution(current.workspace_id(), &ScopedSolution::Factory(local));
-    host.publish_solution(current.workspace_id(), &ScopedSolution::Universe(remote));
+    host.publish_solution(current.workspace_id(), &local);
+    host.publish_solution(current.workspace_id(), &remote);
     publish_old();
     tick(&mut session, &ctx);
     assert_eq!(costs(&mut session.editor), [Some(a), Some(b)]);
@@ -1010,8 +989,6 @@ fn context_changes_reject_late_solutions_and_drafts_at_the_same_revision() {
     let mut session = Session::new(runtime, &ctx, workers.handle().clone()).unwrap();
     let host = session.host();
     let (original, result, located) = captured_solutions(&session);
-    let result = ScopedSolution::Factory(result);
-    let located = ScopedSolution::Universe(located);
     let factory = Scope::new(ProjectId(1), FactoryId(2));
     let universe = Scope::new(ProjectId(1), UniverseId(21));
     session.editor.select(factory);

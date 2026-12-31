@@ -57,6 +57,9 @@ pub struct FuelDraw {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MechanicSolution {
+    /// Present exactly when the row carries its own physical site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
     /// Only non-shared physical ports, in this solution's coordinate system.
     /// The exposed flow keeps its public unit. A channel qualifies that
     /// same rate, never adds a second source or consumption.
@@ -74,27 +77,10 @@ pub struct MechanicSolution {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LocatedMechanicSolution {
-    pub location: Location,
-    #[serde(flatten)]
-    pub load: MechanicSolution,
-}
-
-impl std::ops::Deref for LocatedMechanicSolution {
-    type Target = MechanicSolution;
-    fn deref(&self) -> &Self::Target {
-        &self.load
-    }
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ResourceBalance<F> {
-    pub flow: F,
+pub struct ResourceBalance {
+    pub resource: crate::flow::Resource,
     pub amount: f64,
 }
-
-pub type FlowBalance = ResourceBalance<DualVar>;
 
 /// A nonzero transfer at one site. A movement between channels of the
 /// same resource does not change its total.

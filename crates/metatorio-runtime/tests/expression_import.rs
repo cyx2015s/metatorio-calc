@@ -122,11 +122,11 @@ fn both_tables_replay_old_cost_with_a_single_effective_coefficient() {
     let mut rt = Runtime::from_document(old(3)).unwrap();
     rt.install_context("main".into(), PrototypeStore::load(&json!({})).unwrap())
         .unwrap();
-    let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
+    let SolveStatus::Solved { cost, .. } = rt.solve(P, F).unwrap().status else {
         panic!()
     };
     assert_eq!(cost, 4.);
-    let UniverseSolveStatus::Solved { cost, .. } = rt.solve_universe(P, U).unwrap().status else {
+    let SolveStatus::Solved { cost, .. } = rt.solve(P, U).unwrap().status else {
         panic!()
     };
     assert_eq!(cost, 4.);

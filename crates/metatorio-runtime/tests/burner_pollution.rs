@@ -171,8 +171,8 @@ fn carbon_only(store: PrototypeStore) {
         ],
     );
     // One craft/s. 75kW / 2.5MJ = 0.03/s, 12/min * 3.5 = 0.7/s.
-    let cost = check(&rt.solve_factory(P, FactoryId(2)).unwrap(), &[0.7, 0.03]);
-    let fixed = rt.solve_factory(P, FactoryId(3)).unwrap();
+    let cost = check(&rt.solve(P, FactoryId(2)).unwrap(), &[0.7, 0.03]);
+    let fixed = rt.solve(P, FactoryId(3)).unwrap();
     assert!(
         matches!(fixed.status, SolveStatus::NotSolved { .. }),
         "{fixed:?}"
@@ -202,15 +202,12 @@ fn a_hard_cap_can_require_two_distinct_assignments_on_identical_machines() {
         vec![line(2, 0.3, true, true), line(3, 0.3, true, false)],
     );
     let expected = [0.3, 0.006, 0.030]; // pollution/s, carbon/s, wood/s
-    let cost = check(&rt.solve_factory(P, FactoryId(2)).unwrap(), &expected);
+    let cost = check(&rt.solve(P, FactoryId(2)).unwrap(), &expected);
     near(
         check(&rt.auto_plan(P, FactoryId(3)).unwrap(), &expected),
         cost,
     );
-    near(
-        check(&rt.solve_factory(P, FactoryId(3)).unwrap(), &expected),
-        cost,
-    );
+    near(check(&rt.solve(P, FactoryId(3)).unwrap(), &expected), cost);
 }
 
 #[test]
@@ -233,7 +230,7 @@ fn direct_pollution_target_prices_the_fuel_in_both_planners() {
         });
     }
     let mut rt = runtime(fixture(), lines);
-    let reference = check(&rt.solve_factory(P, FactoryId(2)).unwrap(), &[]);
+    let reference = check(&rt.solve(P, FactoryId(2)).unwrap(), &[]);
     PlanMode::Physical.install(&mut rt);
     let full = rt.auto_plan(P, FactoryId(3)).unwrap();
     PlanMode::Optimized.install(&mut rt);
@@ -264,7 +261,7 @@ fn py_vonix_dermal_uses_actual_biomass_emissions_on_nauvis() {
 
 use metatorio_core::{ItemFuelMechanic, LocatedDualVar, Location};
 use metatorio_runtime::{
-    LocatedExternalInput, LocatedTarget, UniverseDocument, UniverseId, UniverseSolveStatus,
+    LocatedExternalInput, LocatedTarget, UniverseDocument, UniverseId,
     analysis::{
         AnalysisQuery, AnalysisResult, AnalysisScope, LinearIndicator, LinearTerm, Measure,
     },
@@ -409,7 +406,7 @@ fn signed_caps_count_gross_demand_only_on_the_equipment_and_keep_a_real_receipt(
     bad.budgets
         .push(cap(linear(Measure::NetInput(demand()), 1.), 0.0749));
     let rt = runtime(PrototypeStore::load(&data).unwrap(), vec![f, bad]);
-    let result = rt.solve_factory(P, FactoryId(2)).unwrap();
+    let result = rt.solve(P, FactoryId(2)).unwrap();
     near(check(&result, &[-0.3, 0.006, 0.03, 0.075, 0., 0.06]), 10.8);
     let SolveStatus::Solved {
         mechanics, flows, ..
@@ -428,10 +425,14 @@ fn signed_caps_count_gross_demand_only_on_the_equipment_and_keep_a_real_receipt(
     assert_eq!(draws[0].emission_delta[0].0, "pollution");
     near(draws[0].emission_delta[0].1, 0.1);
     near(
-        flows.iter().find(|row| row.flow == air()).unwrap().amount,
+        flows
+            .iter()
+            .find(|row| row.resource.flow == air())
+            .unwrap()
+            .amount,
         0.3,
     );
-    assert!(flows.iter().all(|row| !row.flow.internal()));
+    assert!(flows.iter().all(|row| !row.resource.flow.internal()));
     assert_eq!(
         serde_json::from_value::<SolveResult>(json!(result))
             .unwrap()
@@ -439,7 +440,7 @@ fn signed_caps_count_gross_demand_only_on_the_equipment_and_keep_a_real_receipt(
         result.status
     );
     assert!(matches!(
-        rt.solve_factory(P, FactoryId(3)).unwrap().status,
+        rt.solve(P, FactoryId(3)).unwrap().status,
         SolveStatus::NotSolved { .. }
     ));
 }
@@ -455,10 +456,7 @@ fn multipliers_below_one_reduce_output_without_creating_a_pollution_input() {
         .push(cap(linear(Measure::NetOutput(air()), 1.), 0.1));
     let mut rt = runtime(PrototypeStore::load(&data).unwrap(), vec![f]);
     near(
-        check(
-            &rt.solve_factory(P, FactoryId(2)).unwrap(),
-            &[0.1, 0.03, 0., 0.1],
-        ),
+        check(&rt.solve(P, FactoryId(2)).unwrap(), &[0.1, 0.03, 0., 0.1]),
         12.,
     );
     near(
@@ -525,8 +523,8 @@ fn planetary_burns_and_supply_caps_do_not_borrow_a_multiplier_across_sites() {
     rt = Runtime::from_document(doc).unwrap();
     rt.install_context("py".into(), PrototypeStore::load(&data).unwrap())
         .unwrap();
-    let result = rt.auto_plan_universe(P, id).unwrap();
-    let UniverseSolveStatus::Solved {
+    let result = rt.auto_plan(P, id).unwrap();
+    let SolveStatus::Solved {
         cost,
         mechanics,
         flows,
@@ -538,7 +536,7 @@ fn planetary_burns_and_supply_caps_do_not_borrow_a_multiplier_across_sites() {
     near(result.report.budgets[0].value, 0.7);
     near(result.report.budgets[1].value, 0.2);
     let row = mechanics.iter().find(|m| m.fuel_draws.is_some()).unwrap();
-    assert_eq!(row.location, Location::planet("nauvis"));
+    assert_eq!(row.location, Some(Location::planet("nauvis")));
     let draw = &row.fuel_draws.as_ref().unwrap()[0];
     near(draw.watts, 75000.);
     assert!(
@@ -546,7 +544,7 @@ fn planetary_burns_and_supply_caps_do_not_borrow_a_multiplier_across_sites() {
             .iter()
             .any(|m| m.mechanic == draw.source && m.location == row.location)
     );
-    assert!(flows.iter().all(|v| !v.flow.flow.internal()));
+    assert!(flows.iter().all(|v| !v.resource.flow.internal()));
     serde_json::to_value(&result).unwrap();
 }
 
@@ -572,7 +570,7 @@ fn positive_and_negative_category_targets_cannot_turn_high_emissions_into_neutra
     }
     let rt = runtime(fixture(), docs);
     for id in 2..6 {
-        let result = rt.solve_factory(P, FactoryId(id)).unwrap();
+        let result = rt.solve(P, FactoryId(id)).unwrap();
         if id < 4 {
             near(check(&result, &[0.7, 0.06]), 15.);
         } else {
@@ -678,14 +676,14 @@ fn free_non_spent_surplus_can_cross_a_zero_target_without_losing_its_meter() {
     near(
         flows
             .iter()
-            .find(|f| matches!(f.flow, DualVar::ItemFuel { .. }))
+            .find(|f| matches!(f.resource.flow, DualVar::ItemFuel { .. }))
             .unwrap()
             .amount,
         75000.,
     );
     for id in [3, 4] {
         assert!(matches!(
-            rt.solve_factory(P, FactoryId(id)).unwrap().status,
+            rt.solve(P, FactoryId(id)).unwrap().status,
             SolveStatus::NotSolved { .. }
         ));
     }
@@ -749,7 +747,7 @@ fn signed_exports_choose_the_cheapest_physical_direction_and_zero_has_no_port() 
         ] {
             for sign in [-1., 1.] {
                 let mut rt = runtime(fixture(), vec![mixed(key.clone(), weight, sign, price)]);
-                let result = rt.solve_factory(P, FactoryId(2)).unwrap();
+                let result = rt.solve(P, FactoryId(2)).unwrap();
                 let usage = [0.3, carbon, wood, y];
                 near(check(&result, &usage), cost);
                 let read = rt
@@ -778,10 +776,7 @@ fn signed_exports_choose_the_cheapest_physical_direction_and_zero_has_no_port() 
                 PlanMode::Physical.install(&mut rt);
                 let plan = rt.auto_plan(P, FactoryId(2)).unwrap();
                 near(check(&plan, &usage), cost);
-                near(
-                    check(&rt.solve_factory(P, FactoryId(2)).unwrap(), &usage),
-                    cost,
-                );
+                near(check(&rt.solve(P, FactoryId(2)).unwrap(), &usage), cost);
             }
         }
     }
@@ -811,7 +806,7 @@ fn only_an_explicit_export_can_absorb_the_forced_carbon_surplus() {
         // Input is 75 kW, but the 0.3/s cap permits only 15 kW of carbon.
         // Neither absence nor a zero weight grants the missing 60 kW outlet.
         for id in [2, 3] {
-            let result = rt.solve_factory(P, FactoryId(id)).unwrap();
+            let result = rt.solve(P, FactoryId(id)).unwrap();
             assert!(
                 matches!(
                     result.status,
@@ -823,7 +818,7 @@ fn only_an_explicit_export_can_absorb_the_forced_carbon_surplus() {
                 "{result:?}"
             );
         }
-        let result = rt.solve_factory(P, FactoryId(4)).unwrap();
+        let result = rt.solve(P, FactoryId(4)).unwrap();
         // No carbon purchase, 60 kW of wood and Y = 0.5.
         near(check(&result, &[0.3, 0., 0.03, 0.5]), 15.8);
     }

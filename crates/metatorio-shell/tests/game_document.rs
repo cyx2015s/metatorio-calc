@@ -8,8 +8,9 @@ use metatorio_workspace::{
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-const ORDERS: &str = include_str!("../../../example/extensions/purchases/sample.metatorio");
-const DATA: &[u8] = include_bytes!("../../../example/extensions/purchases/dump.json");
+#[path = "../../../tests/support/purchases.rs"]
+mod purchases;
+use purchases::{DATA, LOCAL, ORBIT, ORDERS};
 const FOUNDRY: &str = include_str!("../../metatorio-foundry/fixtures/brass-oriented.json");
 
 fn host() -> AppState {
@@ -68,7 +69,7 @@ async fn reads_reuse_a_frozen_selection_and_obey_provider_and_cancel_guards() {
         "orders".into(),
         "factorio".into(),
         ORDERS.into(),
-        r#"{"scope":{"universe":5}}"#.into(),
+        ORBIT.into(),
         data,
     )
     .await
@@ -109,7 +110,7 @@ async fn reads_reuse_a_frozen_selection_and_obey_provider_and_cancel_guards() {
         "browse",
         Some("browse"),
         None,
-        r#"{"kind":"item","name":"se-arcosphere"}"#,
+        purchases::LOOKUP,
     )
     .await
     .unwrap();
@@ -131,7 +132,7 @@ async fn canceled_or_failed_loads_never_reserve_their_key_or_publish_a_partial_d
             "same".into(),
             "factorio".into(),
             ORDERS.into(),
-            "{}".into(),
+            LOCAL.into(),
             |_| Ok(None),
         )
     };
@@ -203,7 +204,7 @@ async fn delayed_picker_cannot_overwrite_a_newer_native_session() {
             "slow".into(),
             "factorio".into(),
             ORDERS.into(),
-            "{}".into(),
+            LOCAL.into(),
             move |label| {
                 announce.send(()).unwrap();
                 wait.recv_timeout(std::time::Duration::from_secs(20))
@@ -299,7 +300,7 @@ async fn two_native_formats_can_edit_undo_redo_and_reopen_without_a_workspace() 
         (
             "factorio",
             ORDERS,
-            r#"{"scope":{"universe":5}}"#,
+            ORBIT,
             "project/1/universe/5/target/6/amount",
             "2",
             "4",
@@ -419,7 +420,7 @@ async fn native_import_warns_before_the_first_query_without_any_registered_edito
                 data,
             )
         };
-        let opened = load(file.to_string(), "{}".into()).await.unwrap().unwrap();
+        let opened = load(file.to_string(), LOCAL.into()).await.unwrap().unwrap();
         assert!(!opened.warnings.is_empty());
         assert!(!opened.modified && !opened.can_undo);
         assert!(

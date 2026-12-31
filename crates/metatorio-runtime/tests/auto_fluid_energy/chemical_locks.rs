@@ -135,8 +135,8 @@ fn manual(d: &Value, mut p: ProjectDocument, generator: bool) -> Runtime {
 }
 
 fn replay(rt: &Runtime, supply: Option<f64>) {
-    let f = rt.solve_factory(P, F).unwrap();
-    let u = rt.solve_universe(P, U).unwrap();
+    let f = rt.solve(P, F).unwrap().into_result();
+    let u = rt.solve(P, U).unwrap().into_result();
     expect_cost(f.status, u.status, if supply.is_some() { 3. } else { 1. });
     for (report, site) in [
         (&f.report, None),
@@ -170,11 +170,11 @@ fn plan(d: &Value, p: ProjectDocument, mode: PlanMode, supply: Option<f64>) {
     let mut rt = install(d, p);
     mode.install(&mut rt);
     let f = rt.auto_plan(P, F);
-    let u = rt.auto_plan_universe(P, U);
+    let u = rt.auto_plan(P, U);
     assert!(f.is_ok() && u.is_ok(), "{mode:?} {f:?} {u:?}");
     let (f, u) = (f.unwrap(), u.unwrap());
-    let costs = [f.report, u.report].map(|r| {
-        let plan = r.plan.unwrap();
+    let costs = [&f.report, &u.report].map(|r| {
+        let plan = r.plan.as_ref().unwrap();
         match mode {
             PlanMode::Physical => assert_eq!(plan.method, PlanMethod::Enumerated),
             PlanMode::Optimized => assert!(
@@ -189,7 +189,7 @@ fn plan(d: &Value, p: ProjectDocument, mode: PlanMode, supply: Option<f64>) {
         costs.into_iter().all(|v| (v - cost).abs() < 1e-7),
         "{mode:?}: {costs:?}"
     );
-    expect_cost(f.status, u.status, cost);
+    expect_cost(f.into_result().status, u.into_result().status, cost);
     replay(&rt, supply);
 }
 
@@ -199,7 +199,7 @@ fn infeasible(d: &Value, p: ProjectDocument) {
         mode.install(&mut rt);
         for error in [
             rt.auto_plan(P, F).unwrap_err(),
-            rt.auto_plan_universe(P, U).unwrap_err(),
+            rt.auto_plan(P, U).unwrap_err(),
         ] {
             let d = Diagnostic::from(error);
             assert_eq!(d.reason, Some(solve::FailureReason::Infeasible), "{d:?}");
@@ -214,8 +214,8 @@ fn manual_locks_are_physical_witnesses_at_both_sites() {
         let rt = manual(&d, project(generator, 100.), generator);
         replay(&rt, Some(100.));
         for report in [
-            rt.solve_factory(P, F).unwrap().report,
-            rt.solve_universe(P, U).unwrap().report,
+            rt.solve(P, F).unwrap().into_result().report,
+            rt.solve(P, U).unwrap().into_result().report,
         ] {
             let release = report
                 .transfers
@@ -228,8 +228,8 @@ fn manual_locks_are_physical_witnesses_at_both_sites() {
         let rt = manual(&d, metered(generator), generator);
         replay(&rt, Some(LOCK));
         for report in [
-            rt.solve_factory(P, F).unwrap().report,
-            rt.solve_universe(P, U).unwrap().report,
+            rt.solve(P, F).unwrap().into_result().report,
+            rt.solve(P, U).unwrap().into_result().report,
         ] {
             close(report.budgets[0].value, 1.);
         }

@@ -206,7 +206,7 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
         .inspect()
         .unwrap();
     assert_eq!(review.issues.len(), 1);
-    let error = rt.solve_factory(P, F).unwrap_err().to_string();
+    let error = rt.solve(P, F).unwrap_err().to_string();
     assert!(
         error.contains("rare") && error.contains("new-generator"),
         "{error}"
@@ -226,13 +226,13 @@ fn another_entity_is_rejected_in_saved_and_replacement_generators() {
         assert!(review.issues[0].diagnostic.message.contains("assembler"));
     }
     assert!(
-        rt.solve_factory(P, F)
+        rt.solve(P, F)
             .unwrap_err()
             .to_string()
             .contains("assembler")
     );
     assert!(
-        rt.solve_universe(P, U)
+        rt.solve(P, U)
             .unwrap_err()
             .to_string()
             .contains("assembler")
@@ -281,10 +281,7 @@ fn review_and_solve_reject_old_names_and_any_fluid_fields_on_the_new_burner() {
                 "{msg}"
             );
         }
-        for error in [
-            rt.solve_factory(P, F).unwrap_err(),
-            rt.solve_universe(P, U).unwrap_err(),
-        ] {
+        for error in [rt.solve(P, F).unwrap_err(), rt.solve(P, U).unwrap_err()] {
             let msg = error.to_string();
             assert!(
                 msg.contains(expected) && msg.contains("new-generator"),
@@ -316,7 +313,7 @@ fn unusable_burner_power_is_reported_even_if_the_generator_would_be_idle() {
     assert_eq!(review.issues.len(), 1);
     assert!(review.issues[0].diagnostic.message.contains("zero-output"));
     assert!(
-        rt.solve_factory(P, F)
+        rt.solve(P, F)
             .unwrap_err()
             .to_string()
             .contains("zero-output")

@@ -110,11 +110,11 @@
       if (!entry.enabled) continue;
       enabledCount += 1;
       const sol = solutions.get(entry.id);
-      if (sol && Number.isFinite(sol.amount)) {
+      if (sol?.amount != null && Number.isFinite(sol.amount)) {
         hasSolution = true;
         const amt = Math.max(0, sol.amount);
         totalAmount += amt;
-        if (Number.isFinite(sol.cost)) totalCost += amt * sol.cost;
+        if (sol.cost != null && Number.isFinite(sol.cost)) totalCost += amt * sol.cost;
       }
     }
     return { hasSolution, totalAmount, totalCost, enabledCount };

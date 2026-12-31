@@ -4,8 +4,9 @@ use crate::project::Scope;
 use metatorio_core::{DualVar, IdWithQuality};
 pub(crate) use metatorio_runtime::factorio::labels::{flow as label, unit};
 use metatorio_runtime::{
-    MechanicId, ScopedSolution,
-    solve::{ProductionStatus, SolveDiagnostics, WorkspaceId},
+    MechanicId, ScopedSolution, SolveStatus,
+    factorio::labels::resource,
+    solve::{SolveDiagnostics, WorkspaceId},
 };
 use std::collections::HashMap;
 
@@ -32,14 +33,9 @@ fn transactions(report: &SolveDiagnostics) -> Vec<Transaction> {
         ("实际处置", &report.disposals),
     ] {
         for item in items {
-            let flow = &item.resource.flow;
-            let name = label(flow);
-            let unit = unit(flow);
+            let unit = unit(&item.resource.flow);
             rows.push(Transaction {
-                caption: match &item.resource.location {
-                    Some(place) => format!("{kind} · {place} · {name}"),
-                    None => format!("{kind} · {name}"),
-                },
+                caption: format!("{kind} · {}", resource(&item.resource)),
                 amount: format!("{} {unit}", number(item.amount)),
                 charge: format!("费用 {}", number(item.cost)),
                 detail: format!(
@@ -107,51 +103,30 @@ pub(crate) struct ResultView {
     pub notices: Vec<String>,
 }
 
-fn readings<M, F>(
-    status: &ProductionStatus<M, F>,
-    report: &SolveDiagnostics,
-    load: impl Fn(&M) -> (MechanicId, f64),
-    caption: impl Fn(&F) -> String,
-) -> Result<Readings, String> {
-    match status {
-        ProductionStatus::Solved {
-            cost,
-            mechanics,
-            flows,
-        } => Ok(Readings {
-            cost: *cost,
-            transactions: transactions(report),
-            loads: mechanics.iter().map(load).collect(),
-            flows: flows.iter().map(|b| (caption(&b.flow), b.amount)).collect(),
-        }),
-        ProductionStatus::NotSolved { description, .. } => Err(description.clone()),
-    }
-}
-
 impl ResultView {
     pub fn new(workspace: WorkspaceId, solution: &ScopedSolution) -> Self {
         let (project, target) = solution.scope_key();
-        let report = solution.report();
-        let readings = match solution {
-            ScopedSolution::Factory(r) => readings(
-                &r.status,
-                report,
-                |m| (m.mechanic, m.amount),
-                |flow| format!("{}  {}", label(flow), unit(flow)),
-            ),
-            ScopedSolution::Universe(r) => readings(
-                &r.status,
-                report,
-                |m| (m.mechanic, m.amount),
-                |flow| {
-                    format!(
-                        "{} · {}  {}",
-                        flow.location,
-                        label(&flow.flow),
-                        unit(&flow.flow)
-                    )
-                },
-            ),
+        let report = &solution.report;
+        let readings = match &solution.status {
+            SolveStatus::Solved {
+                cost,
+                mechanics,
+                flows,
+            } => Ok(Readings {
+                cost: *cost,
+                transactions: transactions(report),
+                loads: mechanics.iter().map(|m| (m.mechanic, m.amount)).collect(),
+                flows: flows
+                    .iter()
+                    .map(|b| {
+                        (
+                            format!("{}  {}", resource(&b.resource), unit(&b.resource.flow)),
+                            b.amount,
+                        )
+                    })
+                    .collect(),
+            }),
+            SolveStatus::NotSolved { description, .. } => Err(description.clone()),
         };
         let mut notices = report.planning_notices.clone();
         if let Some(count) = report.conversion_witnesses {
@@ -161,7 +136,7 @@ impl ResultView {
         }
         Self {
             workspace,
-            revision: solution.revision(),
+            revision: solution.revision,
             context_generation: report.context_generation,
             scope: Scope::new(project, target),
             readings,
@@ -175,14 +150,13 @@ mod tests {
     use super::*;
     use metatorio_core::Location;
     use metatorio_runtime::{
-        FactoryId, ProjectId, Published, Runtime, SolveResult, SolveStatus, UniverseId,
-        UniverseSolveResult, UniverseSolveStatus,
+        FactoryId, ProjectId, Runtime, SolveResult, UniverseId,
         analysis::{Resource, SupplyUsage},
     };
 
-    fn render(result: ScopedSolution) -> Vec<String> {
+    fn render(result: SolveResult) -> Vec<String> {
         let version = Runtime::new().input_version();
-        let readings = ResultView::new(version.workspace_id(), &result)
+        let readings = ResultView::new(version.workspace_id(), &ScopedSolution::detached(result))
             .readings
             .unwrap();
         assert!(
@@ -214,7 +188,7 @@ mod tests {
     fn purchases_without_mechanisms_are_visible() {
         let result = SolveResult {
             project: ProjectId(1),
-            factory: FactoryId(2),
+            scope: FactoryId(2).into(),
             revision: 1,
             status: SolveStatus::Solved {
                 cost: 3.,
@@ -233,7 +207,7 @@ mod tests {
                 ..Default::default()
             },
         };
-        let text = render(ScopedSolution::Factory(Published::detached(result)));
+        let text = render(result);
         for expected in ["实际外供 · A", "3 /s", "费用 3", "无机制净流量"] {
             assert!(text.iter().any(|s| s == expected), "{text:?}");
         }
@@ -242,11 +216,11 @@ mod tests {
 
     #[test]
     fn located_transactions_preserve_free_supply_and_tiny_sales() {
-        let result = UniverseSolveResult {
+        let result = SolveResult {
             project: ProjectId(1),
-            universe: UniverseId(2),
+            scope: UniverseId(2).into(),
             revision: 1,
-            status: UniverseSolveStatus::Solved {
+            status: SolveStatus::Solved {
                 cost: -2.,
                 mechanics: vec![],
                 flows: vec![],
@@ -271,7 +245,7 @@ mod tests {
                 ..Default::default()
             },
         };
-        let text = render(ScopedSolution::Universe(Published::detached(result)));
+        let text = render(result);
         for expected in [
             "fulgora",
             "实际处置",

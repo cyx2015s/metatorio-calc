@@ -100,16 +100,16 @@ fn buying_two_batches_cannot_substitute_for_a_missing_slot() {
         let mut rt = order::install_store(catalog.clone(), job.clone());
         mode.install(&mut rt);
         rt.auto_plan(P, F).unwrap();
-        rt.auto_plan_universe(P, U).unwrap();
-        let f = rt.solve_factory(P, F).unwrap();
-        let u = rt.solve_universe(P, U).unwrap();
+        rt.auto_plan(P, U).unwrap();
+        let f = rt.solve(P, F).unwrap().into_result();
+        let u = rt.solve(P, U).unwrap().into_result();
         let SolveStatus::Solved {
             mechanics: local, ..
         } = f.status
         else {
             panic!("{f:?}")
         };
-        let UniverseSolveStatus::Solved {
+        let SolveStatus::Solved {
             mechanics: located, ..
         } = u.status
         else {
@@ -121,10 +121,13 @@ fn buying_two_batches_cannot_substitute_for_a_missing_slot() {
         let [located] = located.as_slice() else {
             panic!("{located:?}")
         };
-        assert_eq!(located.location, metatorio_core::Location::planet("nauvis"));
+        assert_eq!(
+            located.location,
+            Some(metatorio_core::Location::planet("nauvis"))
+        );
         for (target, report, load) in [
             (Factory(F), f.report, local),
-            (Universe(U), u.report, &located.load),
+            (Universe(U), u.report, located),
         ] {
             let view = rt.state().read_scope(P, target).unwrap();
             let mut active = view.rows().filter(|r| r.enabled);

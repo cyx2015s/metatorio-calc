@@ -483,15 +483,16 @@ impl MetatorioMcp {
             PlanningRead::query(host.state(), project, target, mechanic, page).await?;
         let revision = read.view.revision();
         let guard = &read.guard;
-        let solve = solve
-            .map(|solved| {
-                verify_solve_read(
-                    guard.as_ref().expect("project guard"),
-                    read.workspace,
-                    solved,
-                )
-            })
-            .transpose()?;
+        let solve = if let Some((result, origin)) = solve {
+            verify_solve_read(
+                guard.as_ref().expect("project guard"),
+                read.workspace,
+                origin,
+            )?;
+            Some(result)
+        } else {
+            None
+        };
         let mut report = PageReport::default();
 
         if let Some(row) = row {
@@ -501,7 +502,7 @@ impl MetatorioMcp {
             let value = serde_json::Value::Object(
                 mechanic_level_value(&host, p, t, scope, row, page, &mut report).await?,
             );
-            let mut value = report.finish_read(value, solve, revision, page)?;
+            let mut value = report.finish_read(value, solve.as_deref(), revision, page)?;
             let guard = guard.as_ref().expect("project guard");
             verify_expansion_read(&host, guard)?;
             value["edit_guard"] = serde_json::json!(guard);
@@ -546,11 +547,11 @@ impl MetatorioMcp {
                         value
                     }
                     AutoPlanState::Done(result) => {
-                        let revision = result.revision();
+                        let revision = result.revision;
                         let current = guard.as_ref().is_some_and(|g| {
                             status.session == g.session
                                 && revision <= g.revision
-                                && result.report().context_generation == Some(g.context_generation)
+                                && result.report.context_generation == Some(g.context_generation)
                                 && planning_generation.is_some_and(|last| last <= revision)
                         });
                         let mut value = serde_json::json!({
@@ -560,7 +561,7 @@ impl MetatorioMcp {
                         });
                         value["result"] =
                             report
-                                .scoped_solve(result, page, "auto_plan")
+                                .solution(result, page, "auto_plan")
                                 .map_err(|error| {
                                     McpError::internal_error(
                                         format!("自动规划结果序列化失败 {error}"),
@@ -581,9 +582,12 @@ impl MetatorioMcp {
                 }
             }
         }
-        Ok(CallToolResult::structured(
-            report.finish_read(value, solve, revision, page)?,
-        ))
+        Ok(CallToolResult::structured(report.finish_read(
+            value,
+            solve.as_deref(),
+            revision,
+            page,
+        )?))
     }
 
     /// 一站式入口：建项目/工厂 + 配好目标/星球/品质/插件/插件塔/外部输入，然后
@@ -1463,7 +1467,7 @@ async fn execute_dispatch(
         .map_err(edit_error)?;
     let mut report = PageReport::default();
     // Losing a response after commit must not make a keyed edit retryable.
-    let solve = solve.and_then(|result| match report.scoped_solve(&result, page, "solve") {
+    let solve = solve.and_then(|result| match report.solution(&result, page, "solve") {
         Ok(value) => Some(value),
         Err(error) => {
             let message = format!("求解结果序列化失败 {error}");
@@ -1490,16 +1494,16 @@ async fn execute_dispatch(
 }
 
 // Do not publish a read guard for a mixture of two different snapshots.
-fn verify_solve_read<T>(
+fn verify_solve_read(
     guard: &metatorio_runtime::EditGuard,
     workspace: metatorio_runtime::solve::WorkspaceId,
-    (result, origin): (T, crate::app::SolveOrigin),
-) -> Result<T, McpError> {
+    origin: crate::app::SolveOrigin,
+) -> Result<(), McpError> {
     if origin.workspace == workspace
         && origin.revision == guard.revision
         && origin.context_generation == Some(guard.context_generation)
     {
-        return Ok(result);
+        return Ok(());
     }
     Err(stale_read())
 }

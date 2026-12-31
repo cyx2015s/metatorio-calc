@@ -2,6 +2,8 @@
 //! modes. Exercise the real binary, including local policy and file handling.
 #[path = "support/offline.rs"]
 mod offline;
+#[path = "../../../tests/support/purchases.rs"]
+mod purchases;
 
 use serde_json::Value;
 
@@ -173,28 +175,10 @@ fn game_copy_is_available_without_an_editor_or_permission_to_solve() {
 #[test]
 fn game_copy_returns_import_warnings_and_the_selection_for_the_saved_file() {
     use serde_json::json;
-    const PURCHASES: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../example/extensions/purchases"
-    );
-    let mut source: Value = serde_json::from_str(include_str!(
-        "../../../example/extensions/purchases/sample.metatorio"
-    ))
-    .unwrap();
-    source["schema_version"] = json!({"game":"factorio","requires":["extension-records"]});
-    source["projects"][0]["id"] = json!(u64::MAX);
-    source["projects"][0]["factories"][0]["id"] = json!(u64::MAX - 1);
-    // A migration in a different project must survive export and be disclosed.
-    source["projects"].as_array_mut().unwrap().push(json!({
-        "id":50, "name":"spare", "context_id":"offline",
-        "factories":[{"id":51, "name":"spare", "external_inputs":[
-            {"id":53, "flow":"Electricity", "penalty":9},
-            {"id":54, "flow":"Electricity", "penalty":17}
-        ]}]
-    }));
+    let (source, old) = purchases::with_offline_project();
     let copy = |text: &str, selection: &str| {
         offline::run(
-            PURCHASES,
+            purchases::DIR,
             &[
                 "game-copy",
                 "factorio",
@@ -209,7 +193,6 @@ fn game_copy_returns_import_warnings_and_the_selection_for_the_saved_file() {
         )
         .unwrap()
     };
-    let old = json!({"project": u64::MAX, "scope":{"factory":u64::MAX-1}});
     let first = copy(&source.to_string(), &old.to_string());
     let warnings: Vec<String> = serde_json::from_value(first["warnings"].clone()).unwrap();
     assert!(warnings.iter().any(|w| w.contains("remapped-scope")));
@@ -227,8 +210,15 @@ fn game_copy_returns_import_warnings_and_the_selection_for_the_saved_file() {
     assert_ne!(new["project"], old["project"]);
     assert_ne!(new["scope"], old["scope"]);
     assert_eq!(new["project"], projects[0]["id"]);
-    assert_eq!(new["scope"]["factory"], projects[0]["factories"][0]["id"]);
-    let inputs = projects[1]["factories"][0]["external_inputs"]
+    assert_eq!(
+        new["scope"]["factory"],
+        projects[0]["scopes"][0]["factory"]["id"]
+    );
+    assert_eq!(
+        projects[1]["inspection_settings"]["example.float@1"],
+        "9007199254740993"
+    );
+    let inputs = projects[1]["scopes"][0]["factory"]["external_inputs"]
         .as_array()
         .unwrap();
     assert_eq!(inputs.len(), 1);
@@ -435,13 +425,9 @@ fn a_basic_solve_accepts_a_file_or_stdin_even_with_export_disabled() {
 ))]
 mod factorio {
     use super::*;
-    const PURCHASES: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../example/extensions/purchases"
-    );
     fn solve(selection: &str, source: Option<&str>) -> Result<Value, Value> {
         offline::run(
-            PURCHASES,
+            purchases::DIR,
             &[
                 "game",
                 "factorio",
@@ -462,10 +448,7 @@ mod factorio {
 
     #[test]
     fn selection_and_data_are_forwarded_without_normalizing_duplicate_keys() {
-        for (selection, expected) in [
-            (r#"{"project":1,"scope":{"factory":2}}"#, 14.),
-            (r#"{"scope":{"universe":5}}"#, 117.),
-        ] {
+        for (selection, expected) in [(purchases::LOCAL, 14.), (purchases::ORBIT, 117.)] {
             let reply = solve(selection, None).unwrap();
             let status = &reply["result"]["result"]["status"];
             assert_eq!(status["status"], "solved", "{reply}");
@@ -473,6 +456,7 @@ mod factorio {
             assert!((cost - expected).abs() < 1e-6, "{reply}");
         }
         for bad in [
+            "{}",
             r#"{"scope":{"factory":2},"scope":{"universe":5}}"#,
             r#"[1,{"factory":2}]"#,
         ] {
@@ -482,18 +466,13 @@ mod factorio {
 
     #[test]
     fn adjacent_file_ids_above_i64_are_resolved_before_import_remaps_them() {
-        let mut file: Value = serde_json::from_str(include_str!(
-            "../../../example/extensions/purchases/sample.metatorio"
-        ))
-        .unwrap();
+        let mut file: Value = serde_json::from_str(purchases::ORDERS).unwrap();
         let project = &mut file["projects"][0];
         project["id"] = u64::MAX.into();
         let factories = project["factories"].as_array_mut().unwrap();
         factories[0]["id"] = (u64::MAX - 1).into();
         let mut other = factories[0].clone();
         other["id"] = (u64::MAX - 2).into();
-        other["targets"][0]["id"] = 12.into();
-        other["external_inputs"][0]["id"] = 13.into();
         other["external_inputs"][0]["penalty"] = 9.into();
         factories.push(other);
         let source = file.to_string();
@@ -501,7 +480,8 @@ mod factorio {
             let choice = serde_json::json!({"project": u64::MAX,"scope":{"factory":factory}});
             let reply = solve(&choice.to_string(), Some(&source)).unwrap();
             let game = &reply["result"];
-            assert_eq!(game["scope"]["factory"], game["result"]["factory"]);
+            assert_eq!(game["scope"], game["result"]["scope"]);
+            assert_eq!(game["project"], game["result"]["project"]);
             assert!(game["scope"]["factory"].as_u64().unwrap() < 1 << 53);
             assert!(
                 game["import_notices"]

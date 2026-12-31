@@ -16,10 +16,10 @@ cargo run --locked -p metatorio-headless --no-default-features --features factor
 
 清单缺失、解析失败或提供者重名会使整组生产方式不可用。`games` 仍能列出其它游戏和 `processes.unavailable` 中的原因。此时 Factorio 拒绝载入或复用目录，不会只用部分候选求解。修复清单后重启。若明确要移除所有生产方式，可使用下文的 `factorio/processes=-`，已保存的设备仍需匹配提供者。手工编写含 `type: "process"` 设备的工程时，须在 `schema_version.requires` 中加入 `process-keys`。随附空白样例没有这种设备，规划或编辑后正常保存会自动声明。
 
-下面两条命令使用同一份[示例工程](sample.metatorio)和[合成原型](dump.json)，分别自动规划普通工厂和宇宙工厂。无需安装游戏。
+下面两条命令使用同一份[示例工程](sample.metatorio)和[合成原型](dump.json)，无需安装游戏。工程包含普通工厂和宇宙工厂，运行时用 `--selection` 指定要规划的工厂。只有一张表时可以省略这一参数。
 
 ```powershell
-cargo run --locked -p metatorio-headless --no-default-features --features factorio-lua,highs -- game factorio "$sample\sample.metatorio" --data "$sample\dump.json" --capability plan
+cargo run --locked -p metatorio-headless --no-default-features --features factorio-lua,highs -- game factorio "$sample\sample.metatorio" --data "$sample\dump.json" --capability plan --selection '{"scope":{"factory":2}}'
 cargo run --locked -p metatorio-headless --no-default-features --features factorio-lua,highs -- game factorio "$sample\sample.metatorio" --data "$sample\dump.json" --capability plan --selection '{"scope":{"universe":3}}'
 ```
 

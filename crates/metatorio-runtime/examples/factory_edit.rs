@@ -79,7 +79,7 @@ fn main() {
                     let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
                     solve_snapshot(&snapshot).unwrap().into_result()
                 } else {
-                    rt.solve_factory(P, F).unwrap()
+                    rt.solve(P, F).unwrap().into_result()
                 };
                 let elapsed = start.elapsed().as_nanos();
                 if i > 0 {

@@ -125,9 +125,9 @@ fn choices(rt: &Runtime) -> Vec<LocalActivity> {
 
 fn optimum(rt: &mut Runtime, method: PlanMode, expected: f64) {
     method.install(rt);
-    let report = rt.auto_plan(P, F).unwrap();
+    let report = rt.auto_plan(P, F).unwrap().into_result();
     assert!((report.report.plan.unwrap().objective - expected).abs() < 1e-7);
-    let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
+    let SolveStatus::Solved { cost, .. } = rt.solve(P, F).unwrap().status else {
         panic!("unreplayable")
     };
     assert!((cost - expected).abs() < 1e-7, "{cost} vs {expected}");

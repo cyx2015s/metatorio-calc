@@ -84,13 +84,13 @@ fn near(actual: f64, expected: f64) {
 }
 
 fn replay(rt: &Runtime, expected: f64) {
-    let f = rt.solve_factory(P, F).unwrap();
-    let u = rt.solve_universe(P, U).unwrap();
+    let f = rt.solve(P, F).unwrap();
+    let u = rt.solve(P, U).unwrap();
     let SolveStatus::Solved { cost, .. } = f.status else {
         panic!("{f:?}")
     };
     near(cost, expected);
-    let UniverseSolveStatus::Solved { cost, .. } = u.status else {
+    let SolveStatus::Solved { cost, .. } = u.status else {
         panic!("{u:?}")
     };
     near(cost, expected);
@@ -111,13 +111,13 @@ fn check(store: &PrototypeStore, project: &ProjectDocument, site: &str, capacity
     let expected = 6. + times * (16. + price * capacity);
     for mode in MODES {
         let mut rt = installed(store, project.clone(), mode);
-        let f = rt.auto_plan(P, F).unwrap();
-        let u = rt.auto_plan_universe(P, U).unwrap();
+        let f = rt.auto_plan(P, F).unwrap().into_result();
+        let u = rt.auto_plan(P, U).unwrap().into_result();
         let SolveStatus::Solved { cost, .. } = f.status else {
             panic!("{f:?}")
         };
         near(cost, expected);
-        let UniverseSolveStatus::Solved { cost, .. } = u.status else {
+        let SolveStatus::Solved { cost, .. } = u.status else {
             panic!("{u:?}")
         };
         near(cost, expected);
@@ -203,7 +203,7 @@ fn a_different_mode_cannot_unlock_a_foreign_silo() {
         let mut rt = installed(&catalog, project(DualVar::RocketSlotCapacity, 1.), mode);
         let before = rt.state().revision();
         assert!(rt.auto_plan(P, F).is_err());
-        assert!(rt.auto_plan_universe(P, U).is_err());
+        assert!(rt.auto_plan(P, U).is_err());
         assert_eq!(rt.state().revision(), before);
     }
 }
@@ -258,7 +258,7 @@ fn exclusions_precede_alias_selection_and_legacy_rows_block_the_whole_mode() {
     for mode in MODES {
         let mut rt = installed(&catalog, legacy.clone(), mode);
         assert!(rt.auto_plan(P, F).is_err());
-        assert!(rt.auto_plan_universe(P, U).is_err());
+        assert!(rt.auto_plan(P, U).is_err());
     }
     let mut other_mode = project(DualVar::RocketWeightCapacity, 0.);
     row(&mut other_mode, false, None, false);
@@ -326,7 +326,7 @@ fn a_rocket_cannot_lift_half_an_item_or_rebind_an_incompatible_pin() {
                 .any(|m| m.components().launch.and_then(LaunchChoice::silo) == Some("too-small"))
         );
         assert!(rt.auto_plan(P, F).is_err());
-        assert!(rt.auto_plan_universe(P, U).is_err());
+        assert!(rt.auto_plan(P, U).is_err());
     }
     // Test the physical boundary independently: the slot silo must not
     // rescue a missing or undersized, explicitly named silo.
@@ -365,7 +365,7 @@ fn each_planet_has_its_own_batch_and_legacy_exclusion() {
     }
     for mode in MODES {
         let mut rt = installed(&catalog, p.clone(), mode);
-        let solved = rt.auto_plan_universe(P, U).unwrap();
+        let solved = rt.auto_plan(P, U).unwrap().into_result();
         assert!(
             !solved
                 .report
@@ -373,7 +373,7 @@ fn each_planet_has_its_own_batch_and_legacy_exclusion() {
                 .iter()
                 .any(|s| s.contains("发射井"))
         );
-        let UniverseSolveStatus::Solved {
+        let SolveStatus::Solved {
             cost, mechanics, ..
         } = solved.status
         else {
@@ -386,7 +386,10 @@ fn each_planet_has_its_own_batch_and_legacy_exclusion() {
             (Location::planet("nauvis"), "west", 1.),
             (distant.clone(), "east", 0.5),
         ] {
-            let m = mechanics.iter().find(|m| m.location == site).unwrap();
+            let m = mechanics
+                .iter()
+                .find(|m| m.location.as_ref() == Some(&site))
+                .unwrap();
             near(m.amount, count);
             let row = rows.rows().find(|r| r.id == m.mechanic).unwrap();
             assert_eq!(
@@ -398,8 +401,8 @@ fn each_planet_has_its_own_batch_and_legacy_exclusion() {
         local.universes_mut().next().unwrap().targets.remove(0);
         row(&mut local, false, None, false);
         let mut rt = installed(&catalog, local, mode);
-        let solved = rt.auto_plan_universe(P, U).unwrap();
-        let UniverseSolveStatus::Solved {
+        let solved = rt.auto_plan(P, U).unwrap().into_result();
+        let SolveStatus::Solved {
             cost, mechanics, ..
         } = solved.status
         else {
@@ -407,7 +410,7 @@ fn each_planet_has_its_own_batch_and_legacy_exclusion() {
         };
         near(cost, 16.);
         assert_eq!(mechanics.len(), 1);
-        assert_eq!(mechanics[0].location, distant);
+        assert_eq!(mechanics[0].location.as_ref(), Some(&distant));
     }
 }
 

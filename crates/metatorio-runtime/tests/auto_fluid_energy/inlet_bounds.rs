@@ -33,13 +33,7 @@ fn source(kind: &str, lower: f64, upper: f64) -> (Value, DualVar, f64) {
     }
 }
 
-fn check_oil(
-    kind: &str,
-    temperature: f64,
-    inlet: [f64; 2],
-    f: SolveResult,
-    u: UniverseSolveResult,
-) {
+fn check_oil(kind: &str, temperature: f64, inlet: [f64; 2], f: ScopedSolution, u: ScopedSolution) {
     // Oil provides 100 J/unit. Making one product/s needs 600 W, and
     // either generator delivers the requested 60 W at unit efficiency.
     let (amount, cost) = if kind == "plant" {
@@ -47,6 +41,7 @@ fn check_oil(
     } else {
         (0.6, 1.)
     };
+    let (f, u) = (f.into_result(), u.into_result());
     expect_cost(f.status, u.status, cost);
     let source = fluid("oil", temperature);
     let destination = DualVar::Fluid {
@@ -77,7 +72,7 @@ fn expect_infeasible(rt: &mut Runtime) {
     let before = rt.state().read_snapshot();
     for error in [
         rt.auto_plan(P, F).unwrap_err(),
-        rt.auto_plan_universe(P, U).unwrap_err(),
+        rt.auto_plan(P, U).unwrap_err(),
     ] {
         let diagnostic = Diagnostic::from(error);
         assert_eq!(
@@ -111,7 +106,7 @@ fn fractional_limits_must_not_admit_a_colder_supply() {
             16.,
             [15.5, 16.9],
             rt.auto_plan(P, F).unwrap(),
-            rt.auto_plan_universe(P, U).unwrap(),
+            rt.auto_plan(P, U).unwrap(),
         );
     }
 }
@@ -128,7 +123,7 @@ fn burning_inlets_can_be_negative_or_zero() {
                 expected,
                 [lo, hi],
                 rt.auto_plan(P, F).unwrap(),
-                rt.auto_plan_universe(P, U).unwrap(),
+                rt.auto_plan(P, U).unwrap(),
             );
         }
     }
@@ -140,7 +135,7 @@ fn replay_must_respect_narrow_inlets_after_changing_the_catalog() {
         let (d, key, demand) = source(kind, 15.5, 16.9);
         let mut rt = make_runtime(&d, fluid("oil", 16), &[(key, demand)]);
         rt.auto_plan(P, F).unwrap();
-        rt.auto_plan_universe(P, U).unwrap();
+        rt.auto_plan(P, U).unwrap();
         let before = rt.state().read_snapshot().export_document();
         // Loading revised prototype data must not change the user's mechanisms.
         // The revised inlet no longer accepts 16 °C directly. A
@@ -152,16 +147,16 @@ fn replay_must_respect_narrow_inlets_after_changing_the_catalog() {
             kind,
             16.,
             [15.5, 15.9],
-            rt.solve_factory(P, F).unwrap(),
-            rt.solve_universe(P, U).unwrap(),
+            rt.solve(P, F).unwrap(),
+            rt.solve(P, U).unwrap(),
         );
         assert_eq!(rt.state().read_snapshot().export_document(), before);
         for (lo, hi) in [(15.9, 15.5), (17., 18.)] {
             let (d, _, _) = source(kind, lo, hi);
             rt.install_context("energy".into(), PrototypeStore::load(&d).unwrap())
                 .unwrap();
-            let f = rt.solve_factory(P, F).unwrap().status;
-            let u = rt.solve_universe(P, U).unwrap().status;
+            let f = rt.solve(P, F).unwrap().into_result().status;
+            let u = rt.solve(P, U).unwrap().into_result().status;
             assert!(
                 matches!(
                     f,
@@ -175,7 +170,7 @@ fn replay_must_respect_narrow_inlets_after_changing_the_catalog() {
             assert!(
                 matches!(
                     u,
-                    UniverseSolveStatus::NotSolved {
+                    SolveStatus::NotSolved {
                         reason: solve::FailureReason::Infeasible,
                         ..
                     }
@@ -209,7 +204,7 @@ fn manual_anonymous_energy_does_not_remove_a_narrow_inlet_from_physical_planning
             }),
         });
     let mut rt = install(&d, p);
-    let manual = rt.solve_factory(P, F).unwrap();
+    let manual = rt.solve(P, F).unwrap();
     let SolveStatus::Solved { cost, .. } = manual.status else {
         panic!()
     };
@@ -227,14 +222,14 @@ fn manual_anonymous_energy_does_not_remove_a_narrow_inlet_from_physical_planning
         15.75,
         [15.5, 15.9],
         rt.auto_plan(P, F).unwrap(),
-        rt.auto_plan_universe(P, U).unwrap(),
+        rt.auto_plan(P, U).unwrap(),
     );
     check_oil(
         "plant",
         15.75,
         [15.5, 15.9],
-        rt.solve_factory(P, F).unwrap(),
-        rt.solve_universe(P, U).unwrap(),
+        rt.solve(P, F).unwrap(),
+        rt.solve(P, U).unwrap(),
     );
 }
 
@@ -252,14 +247,14 @@ fn narrow_inlets_include_both_endpoints_and_exclude_a_colder_source() {
                     temp,
                     [15.5, 15.9],
                     rt.auto_plan(P, F).unwrap(),
-                    rt.auto_plan_universe(P, U).unwrap(),
+                    rt.auto_plan(P, U).unwrap(),
                 );
                 check_oil(
                     kind,
                     temp,
                     [15.5, 15.9],
-                    rt.solve_factory(P, F).unwrap(),
-                    rt.solve_universe(P, U).unwrap(),
+                    rt.solve(P, F).unwrap(),
+                    rt.solve(P, U).unwrap(),
                 );
             }
         }

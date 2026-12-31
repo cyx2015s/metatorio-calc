@@ -1,6 +1,7 @@
 import type { AnalysisScope, DocumentSync_Serialize as DocumentSync } from './bindings';
 import type { AppDocument, DualVar, Location, ProductionTable } from './types';
 import { sameScope, validScope } from './scope.ts';
+import { validLocation } from '../mechanics/located.ts';
 
 // Only these lists have a World identity. An ID belongs to one parent and
 // one table. Plugin data, budget definitions and settings remain plain JSON.
@@ -135,9 +136,7 @@ function uniqueIds<T extends Sibling>(rows: readonly T[], valid?: (row: T) => bo
 
 function validSite(entry: {location?: Location}, located: boolean) {
   if (!entry || typeof entry !== 'object') return false;
-  const at = entry.location;
-  if (!located) return !('location' in entry);
-  return !!at && (at.kind === 'space' || (at.kind === 'planet' && typeof at.name === 'string'));
+  return located ? validLocation(entry.location) : !('location' in entry);
 }
 
 // Full frames and single-list replies have the same flat coordinates.

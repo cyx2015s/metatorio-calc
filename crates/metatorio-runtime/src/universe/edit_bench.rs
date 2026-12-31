@@ -74,8 +74,8 @@ fn planned(store: &PrototypeStore) -> AppDocument {
         Location::Space,
     ];
     let mut rt = mount(store, seed("quantum-processor", &sites));
-    let plan = rt.auto_plan_universe(P, U).unwrap();
-    assert!(matches!(plan.status, UniverseSolveStatus::Solved { .. }));
+    let plan = rt.auto_plan(P, U).unwrap();
+    assert!(matches!(plan.status, SolveStatus::Solved { .. }));
     let doc = rt.state().read_snapshot().export_document();
     let rows = &doc.projects[0].universes().next().unwrap().mechanics;
     assert!(rows.iter().any(|r| r.enabled
@@ -157,17 +157,20 @@ fn edit(rt: &mut Runtime, amount: f64, target: &LocatedDualVar) -> (f64, Duratio
             ))
             .unwrap();
         assert!(receipt.changed);
-        rt.solve_universe(P, U).unwrap()
+        rt.solve(P, U).unwrap()
     });
     assert_eq!(result.revision, rt.state().revision());
     assert_eq!(result.report.solver, LpSolver::Highs);
-    let UniverseSolveStatus::Solved { cost, flows, .. } = result.status else {
+    let SolveStatus::Solved {
+        cost, ref flows, ..
+    } = result.status
+    else {
         panic!("runtime failed at {amount}: {:?}", result.status)
     };
     assert!(
         flows
             .iter()
-            .any(|f| &f.flow == target && f.amount + 1e-7 >= amount)
+            .any(|f| f.resource.is_balance(target) && f.amount + 1e-7 >= amount)
     );
     (cost, elapsed)
 }

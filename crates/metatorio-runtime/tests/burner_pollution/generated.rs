@@ -80,8 +80,8 @@ fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
         result.report.plan.as_ref().unwrap().model.columns.total,
         single.final_cols
     );
-    let result = rt.auto_plan_universe(P, u.id).unwrap();
-    let UniverseSolveStatus::Solved { cost, .. } = result.status else {
+    let result = rt.auto_plan(P, u.id).unwrap();
+    let SolveStatus::Solved { cost, .. } = result.status else {
         panic!()
     };
     near(cost, located_cost);
@@ -172,7 +172,7 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
                 diagnostic.reason,
                 Some(metatorio_runtime::solve::FailureReason::UnsupportedModel)
             );
-            assert!(diagnostic.no_provider.is_empty() && diagnostic.located_no_provider.is_empty());
+            assert!(diagnostic.no_provider.is_empty() && diagnostic.no_provider.is_empty());
         }
     } else {
         near(ordinary.unwrap().1, expected);
@@ -216,15 +216,15 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
     }
 
     PlanMode::Physical.install(&mut rt);
-    let full = rt.auto_plan_universe(P, u.id).unwrap();
+    let full = rt.auto_plan(P, u.id).unwrap();
     PlanMode::Optimized.install(&mut rt);
-    let planned = rt.auto_plan_universe(P, u.id).unwrap();
+    let planned = rt.auto_plan(P, u.id).unwrap();
     check_notices(
         &full.report.planning_notices,
         &planned.report.planning_notices,
     );
     for result in [&full, &planned] {
-        let UniverseSolveStatus::Solved { cost, .. } = &result.status else {
+        let SolveStatus::Solved { cost, .. } = &result.status else {
             panic!()
         };
         near(*cost, expected);

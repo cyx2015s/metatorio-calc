@@ -3,8 +3,7 @@
 //! signed physical units per second, independent of internal LP scaling.
 
 use crate::{
-    FactoryFrame, MechanicEntry, SolveResult, SolveStatus, UniverseFrame, UniverseSolveResult,
-    UniverseSolveStatus,
+    FactoryFrame, MechanicEntry, SolveResult, SolveStatus, UniverseFrame,
     flow::{FlowKey, Resource},
     solve::{
         ProductionFrame, ResourceBalance, SolveDiagnostics, conversion, factory_source_prices,
@@ -175,7 +174,7 @@ impl FactoryFrame {
         result: &SolveResult,
         store: &PrototypeStore,
     ) -> Result<Settlement, String> {
-        if self.id != result.factory {
+        if result.scope != self.id.into() {
             return Err("求解结果来自另一座工厂。".into());
         }
         let SolveStatus::Solved { flows, .. } = &result.status else {
@@ -189,14 +188,14 @@ impl FactoryFrame {
 impl UniverseFrame {
     pub fn settlement(
         &self,
-        result: &UniverseSolveResult,
+        result: &SolveResult,
         store: &PrototypeStore,
         accessibility: &Accessibility,
     ) -> Result<Settlement<LocatedDualVar>, String> {
-        if self.id != result.universe {
+        if result.scope != self.id.into() {
             return Err("求解结果来自另一座宇宙工厂。".into());
         }
-        let UniverseSolveStatus::Solved { flows, .. } = &result.status else {
+        let SolveStatus::Solved { flows, .. } = &result.status else {
             return Err("宇宙工厂未求解成功。".into());
         };
         let prices = self
@@ -214,7 +213,7 @@ impl UniverseFrame {
 impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
     fn settle_flows(
         &self,
-        flows: &[ResourceBalance<F>],
+        flows: &[ResourceBalance],
         report: &SolveDiagnostics,
         store: &PrototypeStore,
         prices: &metatorio_solver::Sparse<F>,
@@ -239,13 +238,13 @@ impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
         for b in flows {
             if !b.amount.is_finite()
                 || ports
-                    .entry(b.flow.clone())
+                    .entry(port_key(&b.resource)?)
                     .or_default()
                     .solved
                     .replace(b.amount)
                     .is_some()
             {
-                return Err(format!("求解流量重复或无效 {:?}", b.flow));
+                return Err(format!("求解流量重复或无效 {:?}", b.resource));
             }
         }
         for (rows, purchase) in [(&report.supplies, true), (&report.disposals, false)] {
@@ -428,7 +427,7 @@ fn loose_inputs_keep_the_actual_model_boundary_after_serialization() {
         .unwrap();
     let (point, _) = snapshot.solve_with_environment().unwrap();
     assert!(snapshot.delivery(&point).is_ok());
-    let point: crate::Published<SolveResult> =
+    let point: crate::ScopedSolution =
         serde_json::from_value(serde_json::to_value(point).unwrap()).unwrap();
     assert!(snapshot.delivery(&point).is_err());
     let mut point = point.into_result();
@@ -482,7 +481,7 @@ fn loose_inputs_keep_the_actual_model_boundary_after_serialization() {
     };
     flows
         .iter_mut()
-        .find(|f| f.flow == item("plate"))
+        .find(|f| f.resource.flow == item("plate"))
         .unwrap()
         .amount = -1.;
     assert!(settle(&point).is_err());

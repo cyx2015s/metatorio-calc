@@ -72,10 +72,10 @@ fn check_axes_and_caps_before_any_enumeration_or_commit() {
             .analyze(false, &frontier(Indicator::Machines, vec![]), |_, _| {})
             .unwrap();
     }
-    rejected(rt.solve_factory(PROJECT, FACTORY), name);
-    rejected(rt.solve_universe(PROJECT, UNIVERSE), name);
+    rejected(rt.solve(PROJECT, FACTORY), name);
+    rejected(rt.solve(PROJECT, UNIVERSE), name);
     rejected(rt.auto_plan(PROJECT, FACTORY), name);
-    rejected(rt.auto_plan_universe(PROJECT, UNIVERSE), name);
+    rejected(rt.auto_plan(PROJECT, UNIVERSE), name);
     assert_untouched(&rt, &before);
 }
 
@@ -176,7 +176,7 @@ fn a_known_unused_quality_is_zero_but_a_typo_never_is() {
         close(f.points[0].cost, 70.);
         save(&mut rt, vec![Budget { metric, ..cap(9.) }]);
         assert!(!matches!(
-            rt.solve_factory(PROJECT, FACTORY).unwrap().status,
+            rt.solve(PROJECT, FACTORY).unwrap().status,
             SolveStatus::Solved { .. }
         ));
     }

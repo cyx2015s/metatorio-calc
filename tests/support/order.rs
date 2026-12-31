@@ -1,4 +1,8 @@
 //! The same order and purchases in a factory and at one site in a universe.
+#[path = "pair.rs"]
+mod pair;
+pub use pair::paired as tables;
+
 use metatorio_core::{
     DualVar, LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
 };
@@ -87,13 +91,7 @@ pub fn add_local(
     mechanic: LocalActivity,
     enabled: bool,
 ) {
-    let [
-        metatorio_runtime::StoredScope::Factory(f),
-        metatorio_runtime::StoredScope::Universe(u),
-    ] = project.scopes.as_mut_slice()
-    else {
-        panic!("expected a paired order")
-    };
+    let (f, u) = tables(project);
     f.mechanics.push(MechanicEntry {
         id: local,
         enabled,

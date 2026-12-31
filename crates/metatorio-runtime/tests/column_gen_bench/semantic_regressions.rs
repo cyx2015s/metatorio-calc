@@ -5,7 +5,7 @@ use super::*;
 use metatorio_core::{LocatedDualVar, Location};
 use metatorio_runtime::ScopeAction;
 use metatorio_runtime::document::{LocatedExternalInput, LocatedTarget, UniverseDocument};
-use metatorio_runtime::{UniverseId, UniverseSolveStatus};
+use metatorio_runtime::{SolveStatus, UniverseId};
 use serde_json::{Value, json};
 
 fn item(quality: &str) -> DualVar {
@@ -107,16 +107,16 @@ fn check_writeback(doc: AppDocument, store: PrototypeStore, expected: f64) {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
             mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone()).unwrap();
-            let local = rt
-                .auto_plan(ProjectId(1), FactoryId(2))
-                .map(|s| match s.status {
-                    SolveStatus::Solved { cost, .. } => cost,
-                    other => panic!("factory writeback: {other:?}"),
-                });
+            let local =
+                rt.auto_plan(ProjectId(1), FactoryId(2))
+                    .map(|s| match s.into_result().status {
+                        SolveStatus::Solved { cost, .. } => cost,
+                        other => panic!("factory writeback: {other:?}"),
+                    });
             let located =
-                rt.auto_plan_universe(ProjectId(1), UniverseId(3))
-                    .map(|s| match s.status {
-                        UniverseSolveStatus::Solved { cost, .. } => cost,
+                rt.auto_plan(ProjectId(1), UniverseId(3))
+                    .map(|s| match s.into_result().status {
+                        SolveStatus::Solved { cost, .. } => cost,
                         other => panic!("universe writeback: {other:?}"),
                     });
             [local, located]
@@ -562,11 +562,17 @@ fn millions_of_loadouts_use_the_best_mixed_machine_in_both_scopes() {
         let (doc, store) = six_modules(30);
         let mut rt = Runtime::from_document(doc).unwrap();
         rt.install_context("bench".into(), store).unwrap();
-        let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-        let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
+        let local = rt
+            .auto_plan(ProjectId(1), FactoryId(2))
+            .unwrap()
+            .into_result();
+        let located = rt
+            .auto_plan(ProjectId(1), UniverseId(3))
+            .unwrap()
+            .into_result();
         assert!(matches!(local.status, SolveStatus::Solved {cost,..} if (cost-1./60.).abs()<1e-8));
         assert!(
-            matches!(located.status, UniverseSolveStatus::Solved {cost,..} if (cost-1./60.).abs()<1e-8)
+            matches!(located.status, SolveStatus::Solved {cost,..} if (cost-1./60.).abs()<1e-8)
         );
         for report in [local.report, located.report] {
             assert_eq!(report.plan.as_ref().unwrap().candidates_used, 1);
@@ -606,12 +612,12 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
             mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone()).unwrap();
             let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-            let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
+            let located = rt.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
             assert!(
                 matches!(local.status, SolveStatus::Solved {cost,..} if (cost-1./14.).abs()<1e-8)
             );
             assert!(
-                matches!(located.status, UniverseSolveStatus::Solved {cost,..} if (cost-1./14.).abs()<1e-8)
+                matches!(located.status, SolveStatus::Solved {cost,..} if (cost-1./14.).abs()<1e-8)
             );
             assert!(local.report.planning_notices.is_empty());
             assert!(located.report.planning_notices.is_empty());
@@ -713,17 +719,17 @@ fn correcting_an_unavailable_quality_restores_the_seven_slot_mix() {
             assert_eq!(rt.state().read_snapshot().export_document(), doc);
 
             // Six speed modules and one productivity module give 14 items/s.
-            let local = rt.auto_plan(project, factory.id).unwrap();
-            let located = rt.auto_plan_universe(project, universe.id).unwrap();
+            let local = rt.auto_plan(project, factory.id).unwrap().into_result();
+            let located = rt.auto_plan(project, universe.id).unwrap().into_result();
             assert!(
                 matches!(local.status, SolveStatus::Solved { cost, flows, .. }
                 if (cost - 1. / 14.).abs() < 1e-8 && flows.iter().any(|f|
-                    f.flow == factory.targets[0].flow && (f.amount - 1.).abs() < 1e-8))
+                    f.resource.is_balance(&factory.targets[0].flow) && (f.amount - 1.).abs() < 1e-8))
             );
             assert!(
-                matches!(located.status, UniverseSolveStatus::Solved { cost, flows, .. }
+                matches!(located.status, SolveStatus::Solved { cost, flows, .. }
                 if (cost - 1. / 14.).abs() < 1e-8 && flows.iter().any(|f|
-                    f.flow == universe.targets[0].flow && (f.amount - 1.).abs() < 1e-8))
+                    f.resource.is_balance(&universe.targets[0].flow) && (f.amount - 1.).abs() < 1e-8))
             );
         }
     });
@@ -799,9 +805,9 @@ fn check_transport(
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
             mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone()).unwrap();
-            rt.auto_plan_universe(ProjectId(1), UniverseId(3))
-                .map(|s| match s.status {
-                    UniverseSolveStatus::Solved { cost, .. } => cost,
+            rt.auto_plan(ProjectId(1), UniverseId(3))
+                .map(|s| match s.into_result().status {
+                    SolveStatus::Solved { cost, .. } => cost,
                     other => panic!("universe writeback: {other:?}"),
                 })
         };
@@ -921,7 +927,7 @@ fn preserving_disabled_mechanic_excludes_it_from_pricing() {
                         .all(|e| !e.enabled || e.local() != Some(config)),
                     "disabled configuration was regenerated"
                 );
-                result.map(|s| match s.status {
+                result.map(|s| match s.into_result().status {
                     SolveStatus::Solved { cost, .. } => cost,
                     other => panic!("factory writeback: {other:?}"),
                 })

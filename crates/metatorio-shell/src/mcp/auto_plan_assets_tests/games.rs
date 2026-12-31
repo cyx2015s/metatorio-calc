@@ -1,8 +1,11 @@
+#[path = "../../../../../tests/support/purchases.rs"]
+mod purchases;
 use super::*;
 use crate::extensions::select_providers;
 use ecs_app::App;
 use metatorio_games::{Games, Provider};
 use metatorio_runtime::suggestion::Recommendations;
+use purchases::{DUMP, LOCAL, ORDERS};
 
 fn configured(selection: &str) -> MetatorioMcp {
     let mut app = App::new().add(metatorio_bundle::bundled_games);
@@ -211,26 +214,32 @@ fn native_call<T: serde::de::DeserializeOwned>(
 async fn detached_game_commands_cannot_write_or_consult_the_active_workspace() {
     let mcp = configured("factorio/recommend=quiet");
     let before = mcp.host.state().runtime.lock().unwrap().state().revision();
-    let project = include_str!("../../../../../example/extensions/purchases/sample.metatorio");
-    let dump = include_str!("../../../../../example/extensions/purchases/dump.json");
     let basic = payload(
-        mcp.evaluate_game(native_call(project, Some(dump), json!({"game":"factorio"})))
-            .await
-            .unwrap(),
+        mcp.evaluate_game(native_call(
+            ORDERS,
+            Some(DUMP),
+            json!({"game":"factorio","selection":LOCAL}),
+        ))
+        .await
+        .unwrap(),
     );
     assert_eq!(basic["result"]["result"]["status"]["cost"], 14.0);
     assert_ne!(basic["result"]["context_id"], "workshop");
     let wrong = mcp
-        .evaluate_game(native_call(project, None, json!({"game":"factorio"})))
+        .evaluate_game(native_call(
+            ORDERS,
+            None,
+            json!({"game":"factorio","selection":LOCAL}),
+        ))
         .await
         .unwrap_err();
     assert!(wrong.message.contains("dump"));
     let built_in = payload(
         mcp.evaluate_game(native_call(
-            project,
-            Some(dump),
+            ORDERS,
+            Some(DUMP),
             json!({
-                "game":"factorio",
+                "game":"factorio", "selection":LOCAL,
                 "capability":"recommend",
                 "input":json!({"flow":DualVar::Item(IdWithQuality::from("plate"))}).to_string(),
             }),
@@ -262,7 +271,7 @@ async fn detached_game_commands_cannot_write_or_consult_the_active_workspace() {
     );
     assert!(
         serde_json::from_value::<crate::app::GameRun>(json!({
-            "run_id":"x","document":project,"path":"unused","request":{"game":"factorio"}
+            "run_id":"x","document":ORDERS,"path":"unused","request":{"game":"factorio","selection":LOCAL}
         }))
         .is_err()
     );
@@ -306,11 +315,9 @@ async fn check_native_cancellation(mounted: bool) {
     let mcp = MetatorioMcp::for_tests(Arc::new(TestHost { state }));
     let make = || {
         native_call(
-            include_str!("../../../../../example/extensions/purchases/sample.metatorio"),
-            Some(include_str!(
-                "../../../../../example/extensions/purchases/dump.json"
-            )),
-            json!({"game":"factorio", "capability":"recommend","provider":"slow",
+            ORDERS,
+            Some(DUMP),
+            json!({"game":"factorio","selection":LOCAL,"capability":"recommend","provider":"slow",
             "input":json!({"flow":DualVar::Item(IdWithQuality::from("plate"))}).to_string()}),
         )
     };
@@ -346,15 +353,13 @@ async fn native_copy_preserves_exact_input_and_keeps_the_desktop_out_of_band() {
             .checkpoint()
     };
     let before = mark();
-    let project = include_str!("../../../../../example/extensions/purchases/sample.metatorio");
-    let dump = include_str!("../../../../../example/extensions/purchases/dump.json");
     let price = "project/1/factory/2/external-input/4/penalty";
     let change = |input: &str| {
         native_call(
-            project,
-            Some(dump),
+            ORDERS,
+            Some(DUMP),
             json!({
-                "game":"factorio","capability":"parameters","input":input
+                "game":"factorio","selection":LOCAL,"capability":"parameters","input":input
             }),
         )
     };
@@ -387,7 +392,7 @@ async fn native_copy_preserves_exact_input_and_keeps_the_desktop_out_of_band() {
     let copy = payload(
         mcp.copy_game_document(native_call(
             saved["document"].as_str().unwrap(),
-            Some(dump),
+            Some(DUMP),
             json!({"game":"factorio","selection":saved["selection"]}),
         ))
         .await
@@ -399,7 +404,7 @@ async fn native_copy_preserves_exact_input_and_keeps_the_desktop_out_of_band() {
     let solved = payload(
         mcp.evaluate_game(native_call(
             saved["document"].as_str().unwrap(),
-            Some(dump),
+            Some(DUMP),
             json!({
                 "game":"factorio","selection":saved["selection"]
             }),

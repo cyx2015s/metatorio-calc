@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { DualVar, Location, RuntimeDiagnostic } from "$lib/runtime/types";
+  import type { DualVar, Location, Resource, RuntimeDiagnostic } from "$lib/runtime/types";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { presentFlow } from "$lib/dual-var";
   import { normalizeSearch } from "$lib/rich-text";
@@ -25,29 +25,23 @@
     {
       kind: "no_provider" as const,
       label: "无供给",
-      flows: [
-        ...diagnostic.no_provider.map((flow) => ({ flow, location: undefined as Location | undefined })),
-        ...(diagnostic.located_no_provider ?? []),
-      ],
+      flows: diagnostic.no_provider,
     },
     {
       kind: "no_consumer" as const,
       label: "无消耗",
-      flows: [
-        ...diagnostic.no_consumer.map((flow) => ({ flow, location: undefined as Location | undefined })),
-        ...(diagnostic.located_no_consumer ?? []),
-      ],
+      flows: diagnostic.no_consumer,
     },
     {
       kind: "flows" as const,
       label: "关联对象",
-      flows: diagnostic.flows.map((flow) => ({ flow, location: undefined as Location | undefined })),
+      flows: diagnostic.flows.map((flow) => ({ flow, location: null })),
     },
   ]);
   let total = $derived(sections.reduce((sum, section) => sum + section.flows.length, 0));
   let needle = $derived(normalizeSearch(query));
 
-  function matches(row: { flow: DualVar; location?: Location }) {
+  function matches(row: Resource) {
     const flow = row.flow;
     return (
       !needle ||
@@ -81,13 +75,15 @@
             {/if}
           </div>
           <div class="diagnostic-flows">
-            {#each visibleFlows as flow, i (i)}
+            {#each visibleFlows as row, i (i)}
+              {@const {flow} = row}
+              {@const location = row.location ?? undefined}
               <div class="located-row">
-                {#if flow.location}<LocationIcon location={flow.location} size={22} />{/if}
+                {#if location}<LocationIcon {location} size={22} />{/if}
                 <FlowRef
-                  flow={flow.flow}
+                  {flow}
                   grow
-                  onClick={onFlowClick ? () => onFlowClick?.(flow.flow, flow.location) : undefined}
+                  onClick={onFlowClick ? () => onFlowClick?.(flow, location) : undefined}
                   title={onFlowClick ? "查看供给与消耗建议" : undefined}
                 />
                 {#if (section.kind === "no_provider" && (onAddExternalInput || onFlowClick)) || (section.kind === "no_consumer" && (onAddTarget || onFlowClick))}
@@ -97,7 +93,7 @@
                         type="button"
                         class="diag-btn"
                         title="添加到外部输入"
-                        onclick={() => onAddExternalInput(flow.flow, flow.location)}
+                        onclick={() => onAddExternalInput(flow, location)}
                       >+ 输入</button>
                     {/if}
                     {#if section.kind === "no_consumer" && onAddTarget}
@@ -105,7 +101,7 @@
                         type="button"
                         class="diag-btn"
                         title="添加到生产目标"
-                        onclick={() => onAddTarget(flow.flow, flow.location)}
+                        onclick={() => onAddTarget(flow, location)}
                       >+ 目标</button>
                     {/if}
                     {#if onFlowClick}
@@ -113,7 +109,7 @@
                         type="button"
                         class="diag-btn"
                         title="查看供给与消耗建议"
-                        onclick={() => onFlowClick(flow.flow, flow.location)}
+                        onclick={() => onFlowClick(flow, location)}
                       >建议</button>
                     {/if}
                   </span>

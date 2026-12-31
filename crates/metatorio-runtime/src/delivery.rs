@@ -1,10 +1,9 @@
 //! Bind a complete solve to its own World before sharing it with providers.
 //! Settlement can also be checked offline. Binding live entities cannot.
 use crate::{
-    MechanicId, ProjectId, Published, SolveResult, SolveSnapshot, SolveStatus, UniverseSolveResult,
-    UniverseSolveStatus,
+    MechanicId, ScopedSolution, SolveSnapshot, SolveStatus,
     flow::FlowKey,
-    solve::{ScopeSnapshot, SolveDiagnostics, UniverseSnapshot},
+    solve::{ScopeSnapshot, UniverseSnapshot},
 };
 use metatorio_core::{
     Context, DualVar, GameState, LocalActivity, LocatedDualVar, LocatedMechanic, Location,
@@ -22,14 +21,9 @@ mod tests;
 impl<T> ScopeSnapshot<T> {
     // A calculation has already resolved the profile, activity bindings
     // and budgets. Only recheck identity, then replay the measured ports.
-    fn check_delivery<R>(
-        &self,
-        result: &Published<R>,
-        project: ProjectId,
-        report: &SolveDiagnostics,
-    ) -> Result<(), String> {
-        if project != self.project
-            || report.context_generation != Some(self.context_generation)
+    fn check_delivery(&self, result: &ScopedSolution) -> Result<(), String> {
+        if result.project != self.project
+            || result.report.context_generation != Some(self.context_generation)
             || !result.belongs_to(self.version())
         {
             return Err("求解结果与工厂快照的工作区、项目、版本或数据目录不符。".into());
@@ -40,10 +34,7 @@ impl<T> ScopeSnapshot<T> {
 
 impl SolveSnapshot {
     /// Read a cached result with the production rules captured by this snapshot.
-    pub fn delivery<'a>(
-        &'a self,
-        result: &'a Published<SolveResult>,
-    ) -> Result<Solution<'a>, String> {
+    pub fn delivery<'a>(&'a self, result: &'a ScopedSolution) -> Result<Solution<'a>, String> {
         self.bind_solution(result, self.game_state())
     }
 
@@ -51,10 +42,10 @@ impl SolveSnapshot {
     /// the handoff. Callers outside the runtime cannot substitute another.
     pub(crate) fn bind_solution<'a>(
         &'a self,
-        result: &'a Published<SolveResult>,
+        result: &'a ScopedSolution,
         game: GameState,
     ) -> Result<Solution<'a>, String> {
-        self.check_delivery(result, result.project, &result.report)?;
+        self.check_delivery(result)?;
         let SolveStatus::Solved { mechanics, .. } = &result.status else {
             return Err("工厂未求解成功。".into());
         };
@@ -64,7 +55,7 @@ impl SolveSnapshot {
         let ctx = Context::new(&self.store, &game);
         let activities = bind(
             &enabled,
-            mechanics.iter().map(|row| (None, row)),
+            mechanics,
             |_| None,
             |local, rate| local_ports(local, &ctx, rate, std::convert::identity),
         )?;
@@ -85,10 +76,10 @@ impl SolveSnapshot {
 impl UniverseSnapshot {
     pub fn delivery<'a>(
         &'a self,
-        result: &'a Published<UniverseSolveResult>,
+        result: &'a ScopedSolution,
     ) -> Result<UniverseSolution<'a>, String> {
-        self.check_delivery(result, result.project, &result.report)?;
-        let UniverseSolveStatus::Solved { mechanics, .. } = &result.status else {
+        self.check_delivery(result)?;
+        let SolveStatus::Solved { mechanics, .. } = &result.status else {
             return Err("宇宙工厂未求解成功。".into());
         };
         let frame = self.frame();
@@ -99,7 +90,7 @@ impl UniverseSnapshot {
         let costs = &self.selected.settings.orbital_transport_costs;
         let activities = bind(
             &enabled,
-            mechanics.iter().map(|row| (Some(&row.location), &row.load)),
+            mechanics,
             |m| Some(m.location()),
             |m, rate| match m {
                 LocatedMechanic::Local(local) => {
@@ -157,18 +148,19 @@ fn local_ports<K>(
 /// incomplete configuration drafts. Any positive load must be reproducible.
 fn bind<'a, D, K: FlowKey>(
     enabled: &HashMap<MechanicId, &'a D>,
-    rows: impl ExactSizeIterator<Item = (Option<&'a Location>, &'a MechanicSolution)>,
+    rows: impl IntoIterator<Item = &'a MechanicSolution, IntoIter: ExactSizeIterator>,
     location: impl Fn(&D) -> Option<&Location>,
     mut expand: impl FnMut(&'a D, f64) -> Result<ActivityPorts<K>, String>,
 ) -> Result<Vec<SolvedActivity<'a, D, K>>, String> {
+    let rows = rows.into_iter();
     let mut seen = HashSet::with_capacity(rows.len());
     let mut activities = Vec::with_capacity(rows.len());
-    for (site, row) in rows {
+    for row in rows {
         let id = row.mechanic;
         let Some(&definition) = enabled.get(&id) else {
             return Err(format!("已求解的机制 #{} 不存在或未启用。", id.0));
         };
-        if location(definition) != site {
+        if location(definition) != row.location.as_ref() {
             return Err(format!("机制 #{} 的求解位置与配置不符。", id.0));
         }
         if !seen.insert(id) {

@@ -41,7 +41,7 @@ fn runtime(with_zero: bool) -> Runtime {
 #[test]
 fn a_zero_weight_heat_grade_cannot_supply_the_factory() {
     for with_zero in [false, true] {
-        let result = runtime(with_zero).solve_factory(P, F).unwrap();
+        let result = runtime(with_zero).solve(P, F).unwrap();
         assert!(
             matches!(
                 result.status,
@@ -59,11 +59,11 @@ fn a_zero_weight_heat_grade_cannot_supply_the_factory() {
 #[test]
 fn a_zero_weight_heat_grade_cannot_supply_a_universe_location() {
     for with_zero in [false, true] {
-        let result = runtime(with_zero).solve_universe(P, U).unwrap();
+        let result = runtime(with_zero).solve(P, U).unwrap();
         assert!(
             matches!(
                 result.status,
-                UniverseSolveStatus::NotSolved {
+                SolveStatus::NotSolved {
                     reason: FailureReason::Infeasible,
                     ..
                 }

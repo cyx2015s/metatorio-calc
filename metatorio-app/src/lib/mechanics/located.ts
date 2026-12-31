@@ -1,5 +1,9 @@
 import type { Location, MechanicEntry } from '../runtime/types';
 
+export function validLocation(site?: Location | null): site is Location {
+  return site?.kind === 'space' || (site?.kind === 'planet' && typeof site.name === 'string');
+}
+
 export const locationKey = (location?: Location) => location ? location.kind === 'space' ? 'space' : `planet:${location.name}` : '';
 export const locationLabel = (location: Location, localize: (kind: string, name: string) => string) => location.kind === 'space' ? '太空' : localize('planet', location.name);
 

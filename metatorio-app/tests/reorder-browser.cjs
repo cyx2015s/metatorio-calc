@@ -119,7 +119,7 @@ async function checkDropRaces(browser, url) {
         snapshot.solve_generations = window.__scopeVersions(snapshot.update.document, snapshot.revision);
         return snapshot;
       }
-      if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{revision:0, project: 1, universe: 9, status: {status: 'solved', cost: 0, mechanics: [], flows: []}}};
+      if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:{universe:9},revision:0, project: 1, status: {status: 'solved', cost: 0, mechanics: [], flows: []}};
       if (command === 'dispatch') return new Promise((_, reject) => window.__drops.pending.push(reject));
       return invoke(command, args);
     };

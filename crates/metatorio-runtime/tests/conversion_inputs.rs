@@ -10,7 +10,7 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     AppMessage, FactoryId, MechanicAction, MechanicId, MechanicKind, ProjectId, Runtime,
-    ScopeAction, SolveStatus, UniverseId, UniverseSolveStatus,
+    ScopeAction, SolveStatus, UniverseId,
     analysis::AnalysisScope::{Factory, Universe},
     column_gen::{solve_autoplan_column_gen, solve_universe_autoplan_column_gen},
     solve::factory_candidates,
@@ -260,18 +260,8 @@ fn a_catalog_change_reports_only_active_conflicts_and_allows_repair() {
     .unwrap();
     rt.install_context("game".into(), store.clone()).unwrap();
     let before = rt.state().read_snapshot();
-    assert!(
-        rt.solve_factory(P, F)
-            .unwrap_err()
-            .to_string()
-            .contains("part")
-    );
-    assert!(
-        rt.solve_universe(P, U)
-            .unwrap_err()
-            .to_string()
-            .contains("part")
-    );
+    assert!(rt.solve(P, F).unwrap_err().to_string().contains("part"));
+    assert!(rt.solve(P, U).unwrap_err().to_string().contains("part"));
     let f = rt.solve_snapshot_inputs(P, F).unwrap();
     let u = rt.universe_snapshot_inputs(P, U).unwrap();
     let view = u.preview();
@@ -322,8 +312,8 @@ fn a_catalog_change_reports_only_active_conflicts_and_allows_repair() {
         rt.redo().unwrap();
         assert!(issues(&rt).is_empty());
     }
-    assert!(rt.solve_factory(P, F).is_ok());
-    assert!(rt.solve_universe(P, U).is_ok());
+    assert!(rt.solve(P, F).is_ok());
+    assert!(rt.solve(P, U).is_ok());
 }
 
 #[test]
@@ -341,13 +331,13 @@ fn both_column_masters_use_natural_expiry_and_the_saved_rows_replay() {
     assert!(located.contains(&local(spoil("fade"))));
     assert!((cost - expected).abs() < 1e-7, "{cost}");
     f.publish(&mut rt, rows).unwrap();
-    let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
+    let SolveStatus::Solved { cost, .. } = rt.solve(P, F).unwrap().status else {
         panic!("ordinary plan did not replay")
     };
     assert!((cost - expected).abs() < 1e-7, "{cost}");
     let u = rt.universe_snapshot_inputs(P, U).unwrap();
     u.publish(&mut rt, located).unwrap();
-    let UniverseSolveStatus::Solved { cost, .. } = rt.solve_universe(P, U).unwrap().status else {
+    let SolveStatus::Solved { cost, .. } = rt.solve(P, U).unwrap().status else {
         panic!("located plan did not replay")
     };
     assert!((cost - expected).abs() < 1e-7, "{cost}");

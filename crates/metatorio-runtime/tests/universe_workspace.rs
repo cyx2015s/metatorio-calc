@@ -84,9 +84,8 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         &mut runtime,
         json!({"scope":"edit","action":{"project":p,"target":scope,"action":{"set-strict-source":{"strict":true}}}}),
     );
-    let result = runtime.solve_universe(p, u).unwrap();
-    let metatorio_runtime::universe::UniverseSolveStatus::Solved { cost, .. } = result.status
-    else {
+    let result = runtime.solve(p, u).unwrap();
+    let metatorio_runtime::SolveStatus::Solved { cost, .. } = result.status else {
         panic!("{result:?}")
     };
     assert!((cost - 21.0).abs() < 1e-6, "{cost}");
@@ -177,7 +176,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
 #[test]
 fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery() {
     use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
-    use metatorio_runtime::{LocatedTarget, TargetId, UniverseSolveStatus};
+    use metatorio_runtime::{LocatedTarget, SolveStatus, TargetId};
     let store=PrototypeStore::load(&json!({"item":{"chunk":{"stack_size":50}},"asteroid-chunk":{"direct":{"minable":{"mining_time":1,"result":"chunk"}}}})).unwrap();
     let flow = DualVar::Item(IdWithQuality {
         id: "chunk".into(),
@@ -206,8 +205,8 @@ fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery()
         });
     assert!(universe.external_inputs.is_empty());
     let mut runtime = installed(store, universe);
-    let solve_cost = |rt: &Runtime| match rt.solve_universe(P, U).unwrap().status {
-        UniverseSolveStatus::Solved { cost, .. } => cost,
+    let solve_cost = |rt: &Runtime| match rt.solve(P, U).unwrap().into_result().status {
+        SolveStatus::Solved { cost, .. } => cost,
         status => panic!("{status:?}"),
     };
     assert!((solve_cost(&runtime) - 2.56).abs() < 1e-6);

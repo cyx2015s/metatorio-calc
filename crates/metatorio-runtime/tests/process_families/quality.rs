@@ -61,16 +61,12 @@ fn ceilings(rt: &Runtime, shared: &str, local: &str) {
     }
 }
 
-fn replay(rt: &mut Runtime, key: &ProcessKey) {
-    let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
-        panic!()
-    };
-    close(cost, 12.);
-    let UniverseSolveStatus::Solved { cost, .. } = rt.solve_universe(P, U).unwrap().status else {
-        panic!()
-    };
-    close(cost, 12.);
-    for scope in [F.into(), U.into()] {
+fn replay(rt: &Runtime, key: &ProcessKey) {
+    for scope in SCOPES {
+        let SolveStatus::Solved { cost, .. } = rt.solve(P, scope).unwrap().status else {
+            panic!("expected {scope:?} to solve")
+        };
+        close(cost, 12.);
         let rows = rt.state().read_scope(P, scope).unwrap();
         assert!(
             rows.rows()
@@ -86,7 +82,7 @@ fn returned_die_raises_only_its_quality_owner_and_survives_replanning() {
         mode.install(&mut rt);
         // Six gear/s need three double-speed presses, six sorters and
         // six purchased ore at 0.5 each. The die has zero steady demand.
-        for scope in [F.into(), U.into()] {
+        for scope in SCOPES {
             let press = NewMechanic::new(MechanicKind::Recipe)
                 .with(MechanicAction::Select(SelectionEdit::Recipe("gear".into())))
                 .with(MechanicAction::Select(SelectionEdit::Machine(
@@ -105,22 +101,12 @@ fn returned_die_raises_only_its_quality_owner_and_survives_replanning() {
         add(&mut rt, F.into(), sorter(&key));
         ceilings(&rt, "rare", "rare");
         assert!(candidate(&rt, &key));
-        replay(&mut rt, &key);
+        replay(&rt, &key);
 
         // preserve_existing_mechanics=false: both planners must rediscover
         // the unique source of plates even when no authored row is retained.
-        let local = rt.auto_plan(P, F).unwrap();
-        let joint = rt.auto_plan_universe(P, U).unwrap();
-        for plan in [local.report.plan.unwrap(), joint.report.plan.unwrap()] {
-            close(plan.objective, 12.);
-            match mode {
-                PlanMode::Physical => assert_eq!(plan.method, PlanMethod::Enumerated),
-                PlanMode::Optimized => assert!(
-                    matches!(plan.method, PlanMethod::ColumnGeneration { added_columns, .. } if added_columns > 0)
-                ),
-            }
-        }
-        replay(&mut rt, &key);
+        check_plans(&mut rt, mode, [12., 12.]);
+        replay(&rt, &key);
     }
 }
 

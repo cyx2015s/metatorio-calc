@@ -47,8 +47,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
           implicit_quality:s.level ? [[1,u.id,s.level]] : [],
           solve_generations:window.__scopeVersions(sync.update.document,s.revision)};
       }
-      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:s.session,scope:'universe',result:{project:p.id,...u.id,revision:s.revision,
-        status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{context_generation:s.game}}};
+      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:s.session,scope:u.id,project:p.id,revision:s.revision,
+        status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{context_generation:s.game}};
       if (cmd === 'natural_sources' && 'factory' in args.request.scope) {
         return [{location:null, flow:{Entity:item('ground')}}];
       }

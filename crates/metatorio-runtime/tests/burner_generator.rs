@@ -72,8 +72,8 @@ fn both_scopes_dispatch_by_prototype_and_pay_for_the_fuel() {
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = runtime(&d, watts);
             mode.install(&mut rt);
-            let f = rt.auto_plan(P, F).unwrap();
-            let u = rt.auto_plan_universe(P, U).unwrap();
+            let f = rt.auto_plan(P, F).unwrap().into_result();
+            let u = rt.auto_plan(P, U).unwrap();
             assert!(f.report.planning_notices.is_empty());
             assert!(u.report.planning_notices.is_empty());
             let SolveStatus::Solved {
@@ -105,7 +105,7 @@ fn both_scopes_dispatch_by_prototype_and_pay_for_the_fuel() {
                     other => panic!("{other:?}"),
                 }
             }
-            let UniverseSolveStatus::Solved { cost, .. } = u.status else {
+            let SolveStatus::Solved { cost, .. } = u.status else {
                 panic!("{u:?}")
             };
             check_cost(cost, expected_cost);
@@ -119,12 +119,11 @@ fn both_scopes_dispatch_by_prototype_and_pay_for_the_fuel() {
                     m.location == Some(&Location::planet("nauvis")) && m.local() == row.local()
                 }));
             }
-            let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
+            let SolveStatus::Solved { cost, .. } = rt.solve(P, F).unwrap().status else {
                 panic!()
             };
             check_cost(cost, expected_cost);
-            let UniverseSolveStatus::Solved { cost, .. } = rt.solve_universe(P, U).unwrap().status
-            else {
+            let SolveStatus::Solved { cost, .. } = rt.solve(P, U).unwrap().status else {
                 panic!()
             };
             check_cost(cost, expected_cost);
@@ -147,16 +146,16 @@ fn spent_fuel_requires_a_sink_on_both_sides_of_the_compatibility_link() {
         panic!("{f:?}")
     };
     check_cost(cost, expected);
-    let u = rt.auto_plan_universe(P, U).unwrap();
-    let UniverseSolveStatus::Solved { cost, .. } = u.status else {
+    let u = rt.auto_plan(P, U).unwrap();
+    let SolveStatus::Solved { cost, .. } = u.status else {
         panic!("{u:?}")
     };
     check_cost(cost, expected);
-    let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
+    let SolveStatus::Solved { cost, .. } = rt.solve(P, F).unwrap().status else {
         panic!()
     };
     check_cost(cost, expected);
-    let UniverseSolveStatus::Solved { cost, .. } = rt.solve_universe(P, U).unwrap().status else {
+    let SolveStatus::Solved { cost, .. } = rt.solve(P, U).unwrap().status else {
         panic!()
     };
     check_cost(cost, expected);
@@ -173,7 +172,7 @@ fn spent_fuel_requires_a_sink_on_both_sides_of_the_compatibility_link() {
     ))
     .unwrap();
     assert!(matches!(
-        rt.solve_factory(P, F).unwrap().status,
+        rt.solve(P, F).unwrap().status,
         SolveStatus::NotSolved { .. }
     ));
     assert!(rt.auto_plan(P, F).is_err());
@@ -185,7 +184,7 @@ fn conversion_alone_cannot_produce_spent_fuel() {
     d.as_object_mut().unwrap().remove("burner-generator");
     let mut rt = spent_target(&d);
     assert!(rt.auto_plan(P, F).is_err());
-    assert!(rt.auto_plan_universe(P, U).is_err());
+    assert!(rt.auto_plan(P, U).is_err());
 }
 
 #[test]
@@ -198,7 +197,7 @@ fn fuel_category_and_spent_slot_are_both_required() {
         d["burner-generator"]["wheel"]["burner"][key] = value;
         let mut rt = runtime(&d, 111_000_000.);
         assert!(rt.auto_plan(P, F).is_err());
-        assert!(rt.auto_plan_universe(P, U).is_err());
+        assert!(rt.auto_plan(P, U).is_err());
     }
 }
 
@@ -209,7 +208,7 @@ fn invalid_generator_is_explained_even_if_an_alternative_succeeds() {
     let mut rt = runtime(&d, 111_000_000.);
     for error in [
         rt.auto_plan(P, F).unwrap_err(),
-        rt.auto_plan_universe(P, U).unwrap_err(),
+        rt.auto_plan(P, U).unwrap_err(),
     ] {
         let message = error.to_string();
         assert!(
@@ -220,8 +219,8 @@ fn invalid_generator_is_explained_even_if_an_alternative_succeeds() {
     d["burner-generator"]["clean"] = data()["burner-generator"]["wheel"].clone();
     let mut rt = runtime(&d, 111_000_000.);
     for report in [
-        rt.auto_plan(P, F).unwrap().report,
-        rt.auto_plan_universe(P, U).unwrap().report,
+        rt.auto_plan(P, F).unwrap().into_result().report,
+        rt.auto_plan(P, U).unwrap().into_result().report,
     ] {
         assert!(
             report

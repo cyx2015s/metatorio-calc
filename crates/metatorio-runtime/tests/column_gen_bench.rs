@@ -59,8 +59,7 @@ fn bench_factory(rt: &Runtime) -> ReadScope<'_> {
 fn assert_infeasible_plan(rt: &mut Runtime, project: ProjectId, target: impl Into<AnalysisScope>) {
     let before = rt.state().checkpoint();
     let target = target.into();
-    let error =
-        metatorio_runtime::Diagnostic::from(rt.auto_plan_scope(project, target).unwrap_err());
+    let error = metatorio_runtime::Diagnostic::from(rt.auto_plan(project, target).unwrap_err());
     assert_eq!(
         error.reason,
         Some(metatorio_runtime::solve::FailureReason::Infeasible),
@@ -380,19 +379,18 @@ fn measure_universe(
         .unwrap();
     let start = Instant::now();
     let result = rt
-        .auto_plan_universe(project.id, universe.id)
-        .unwrap_or_else(|e| panic!("[{label}] planning failed: {e:?}"));
+        .auto_plan(project.id, universe.id)
+        .unwrap_or_else(|e| panic!("[{label}] planning failed: {e:?}"))
+        .into_result();
     let ms = start.elapsed().as_secs_f64() * 1000.0;
-    let metatorio_runtime::universe::UniverseSolveStatus::Solved { cost, flows, .. } =
-        result.status
-    else {
+    let metatorio_runtime::SolveStatus::Solved { cost, flows, .. } = result.status else {
         panic!("[{label}] writeback failed: {:?}", result.status);
     };
     assert!(cost.is_finite(), "[{label}] invalid cost: {cost}");
     for target in &universe.targets {
         let actual = flows
             .iter()
-            .find(|f| f.flow == target.flow)
+            .find(|f| f.resource.is_balance(&target.flow))
             .map_or(0.0, |f| f.amount);
         assert!(
             actual.is_finite() && actual + 1e-7 >= target.amount,
@@ -563,12 +561,10 @@ fn stress_universe_file() {
             .unwrap();
         }
         let start = Instant::now();
-        let result = rt.auto_plan_universe(id, uid).unwrap();
+        let result = rt.auto_plan(id, uid).unwrap().into_result();
         assert_eq!(result.report.solver, LpSolver::Highs);
         let elapsed = start.elapsed();
-        let metatorio_runtime::universe::UniverseSolveStatus::Solved { cost, flows, .. } =
-            result.status
-        else {
+        let metatorio_runtime::SolveStatus::Solved { cost, flows, .. } = result.status else {
             panic!("writeback failed: {:?}", result.status)
         };
         assert!(cost.is_finite());
@@ -580,7 +576,7 @@ fn stress_universe_file() {
         for (target, amount) in expected {
             let actual = flows
                 .iter()
-                .find(|f| f.flow == target)
+                .find(|f| f.resource.is_balance(&target))
                 .map_or(0.0, |f| f.amount);
             eprintln!("{target:?} expected={amount} actual={actual}");
             assert!((actual - amount).abs() <= 1e-7 * amount.abs().max(1.0));

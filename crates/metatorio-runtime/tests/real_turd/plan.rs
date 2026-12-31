@@ -155,7 +155,10 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
     let mut run = |mode: PlanMode| {
         runtime.replace_workspace(initial.clone()).unwrap();
         mode.install(&mut runtime);
-        let reply = runtime.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+        let reply = runtime
+            .auto_plan(ProjectId(1), FactoryId(2))
+            .unwrap()
+            .into_result();
         // Identify the pricing path directly. A master may have no external sources.
         assert_eq!(
             matches!(

@@ -66,8 +66,8 @@ fn cost_floor_can_require_a_rare_drop_when_both_suppliers_are_free() {
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let mut rt = install(data.clone(), doc.clone());
         mode.install(&mut rt);
-        let solution = rt.auto_plan_universe(P, U).unwrap();
-        let UniverseSolveStatus::Solved {
+        let solution = rt.auto_plan(P, U).unwrap().into_result();
+        let SolveStatus::Solved {
             cost, mechanics, ..
         } = &solution.status
         else {
@@ -170,8 +170,8 @@ fn site_local_positive_parts_do_not_cancel_when_global_emissions_vanish() {
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = install(data.clone(), doc.clone());
             mode.install(&mut rt);
-            let r = rt.auto_plan_universe(P, U).unwrap();
-            let UniverseSolveStatus::Solved {
+            let r = rt.auto_plan(P, U).unwrap().into_result();
+            let SolveStatus::Solved {
                 cost, mechanics, ..
             } = &r.status
             else {
@@ -229,8 +229,8 @@ fn opposite_directions_at_one_site_can_share_only_a_signed_price() {
                 rejected_before_master(&rt, "分向计量");
             }
             for report in [
-                rt.auto_plan(P, F).unwrap().report,
-                rt.auto_plan_universe(P, U).unwrap().report,
+                rt.auto_plan(P, F).unwrap().into_result().report,
+                rt.auto_plan(P, U).unwrap().into_result().report,
             ] {
                 let plan = report.plan.unwrap();
                 near(plan.objective, if signed { 1. } else { 1.25 });

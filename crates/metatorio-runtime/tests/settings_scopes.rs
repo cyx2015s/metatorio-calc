@@ -651,7 +651,7 @@ fn different_levels_in_one_project_are_visible_in_productivity_and_both_lps() {
         assert!((recipe.value - bonus).abs() < 1e-10);
         let actual = match scope {
             Scope::Factory(id) => {
-                let result = r.solve_factory(P, id).unwrap();
+                let result = r.solve(P, id).unwrap().into_result();
                 let SolveStatus::Solved { mechanics, .. } = result.status else {
                     panic!("{result:?}")
                 };
@@ -662,8 +662,8 @@ fn different_levels_in_one_project_are_visible_in_productivity_and_both_lps() {
                     .amount
             }
             Scope::Universe(id) => {
-                let result = r.solve_universe(P, id).unwrap();
-                let UniverseSolveStatus::Solved { mechanics, .. } = result.status else {
+                let result = r.solve(P, id).unwrap().into_result();
+                let SolveStatus::Solved { mechanics, .. } = result.status else {
                     panic!("{result:?}")
                 };
                 mechanics

@@ -5,11 +5,10 @@ use metatorio_core::{IdWithQuality, LocatedMechanic, Location, Transport};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppMessage, MechanicAction, MechanicId, MechanicListAction, NewMechanic, ProjectId, Runtime,
-    ScopeAction, SelectionEdit, UniverseId,
+    ScopeAction, SelectionEdit, SolveStatus, UniverseId,
     analysis::AnalysisScope,
     document::AppDocument,
     state::{DisplayAnnotation, RowAnnotation, SessionComponent, read::ReadContent},
-    universe::UniverseSolveStatus,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -81,8 +80,8 @@ fn exact_cargo_replacement_keeps_order_ids_and_both_kinds_of_metadata() {
         })
         .unwrap();
     let before = runtime.state().read_snapshot();
-    let result = runtime.auto_plan_universe(P, U).unwrap();
-    let UniverseSolveStatus::Solved {
+    let result = runtime.auto_plan(P, U).unwrap().into_result();
+    let SolveStatus::Solved {
         cost, mechanics, ..
     } = result.status
     else {
@@ -116,7 +115,7 @@ fn exact_cargo_replacement_keeps_order_ids_and_both_kinds_of_metadata() {
         .mechanics[0]
         .enabled = true;
     assert_eq!(after.document_for_save(P).unwrap(), expected);
-    runtime.auto_plan_universe(P, U).unwrap();
+    runtime.auto_plan(P, U).unwrap();
     assert!(after.is_current(runtime.state()));
     runtime.undo().unwrap();
     check(&runtime, false);
@@ -173,8 +172,8 @@ fn an_active_reverse_route_cannot_steal_a_disabled_delivery_or_its_notes() {
         )
         .unwrap();
     let before = runtime.state().read_snapshot();
-    let result = runtime.auto_plan_universe(P, U).unwrap();
-    let UniverseSolveStatus::Solved { mechanics, .. } = result.status else {
+    let result = runtime.auto_plan(P, U).unwrap().into_result();
+    let SolveStatus::Solved { mechanics, .. } = result.status else {
         panic!("a -> space -> b must deliver rare ore")
     };
     assert!(
@@ -287,8 +286,8 @@ fn dropping_an_unrelated_route_keeps_the_selected_destination_and_expires_its_ed
             }),
         )
     };
-    let result = runtime.auto_plan_universe(P, U).unwrap();
-    let UniverseSolveStatus::Solved { cost, .. } = result.status else {
+    let result = runtime.auto_plan(P, U).unwrap();
+    let SolveStatus::Solved { cost, .. } = result.status else {
         panic!()
     };
     assert!((cost - 52_428_928.0).abs() < 1e-7);

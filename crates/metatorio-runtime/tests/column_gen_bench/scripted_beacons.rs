@@ -187,7 +187,7 @@ fn stored_plans(plans: Vec<AutoBeaconPlan>) -> Runtime {
 
 #[test]
 fn script_only_module_inside_a_buildable_tower_cannot_poison_the_full_model() {
-    use metatorio_runtime::{UniverseId, UniverseSolveStatus};
+    use metatorio_runtime::{SolveStatus, UniverseId};
     column_generation_session(|| {
         for valid_alternative in [false, true] {
             let mut plans = vec![tower_plan("bonus")];
@@ -197,12 +197,18 @@ fn script_only_module_inside_a_buildable_tower_cannot_poison_the_full_model() {
             for mode in [PlanMode::Physical, PlanMode::Optimized] {
                 let mut rt = stored_plans(plans.clone());
                 mode.install(&mut rt);
-                let factory = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-                let universe = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
+                let factory = rt
+                    .auto_plan(ProjectId(1), FactoryId(2))
+                    .unwrap()
+                    .into_result();
+                let universe = rt
+                    .auto_plan(ProjectId(1), UniverseId(3))
+                    .unwrap()
+                    .into_result();
                 let SolveStatus::Solved { cost, .. } = factory.status else {
                     panic!()
                 };
-                let UniverseSolveStatus::Solved { cost: joint, .. } = universe.status else {
+                let SolveStatus::Solved { cost: joint, .. } = universe.status else {
                     panic!()
                 };
                 // Bare press: 1. A valid shared tower doubles the rate and
@@ -249,7 +255,7 @@ fn incomplete_tower_presets_never_turn_into_partial_or_downgraded_candidates() {
             mode.install(&mut rt);
             let p = ProjectId(1);
             let f = FactoryId(2);
-            let planned = rt.auto_plan(p, f).unwrap();
+            let planned = rt.auto_plan(p, f).unwrap().into_result();
             let SolveStatus::Solved { cost, .. } = planned.status else {
                 panic!()
             };
@@ -290,7 +296,7 @@ fn incomplete_tower_presets_never_turn_into_partial_or_downgraded_candidates() {
 #[test]
 fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
     use metatorio_core::Accessible;
-    use metatorio_runtime::{Milestone, UniverseId, UniverseSolveStatus, analysis::AnalysisResult};
+    use metatorio_runtime::{Milestone, SolveStatus, UniverseId, analysis::AnalysisResult};
 
     column_generation_session(|| {
         let (p, f, u) = (ProjectId(1), FactoryId(2), UniverseId(3));
@@ -347,12 +353,12 @@ fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
                     .filter(|m| m.kind() == MechanicKind::Recipe)
                     .count();
                 assert_eq!(recipes, count, "lock={lock}, bypass={bypass}");
-                let reply = rt.auto_plan(p, f).unwrap();
-                let joint = rt.auto_plan_universe(p, u).unwrap();
+                let reply = rt.auto_plan(p, f).unwrap().into_result();
+                let joint = rt.auto_plan(p, u).unwrap();
                 let SolveStatus::Solved { cost, .. } = reply.status else {
                     panic!()
                 };
-                let UniverseSolveStatus::Solved { cost: total, .. } = joint.status else {
+                let SolveStatus::Solved { cost: total, .. } = joint.status else {
                     panic!()
                 };
                 assert!((cost - expected).abs() < 1e-9, "{cost}");

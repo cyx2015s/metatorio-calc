@@ -3,8 +3,8 @@
 use super::*;
 use metatorio_runtime::ScopeAction;
 use metatorio_runtime::{
-    solve::{BoundaryRole, ProductionStatus, SolveDiagnostics},
-    universe::UniverseSolveStatus,
+    SolveStatus,
+    solve::{BoundaryRole, SolveDiagnostics},
 };
 
 fn empty() -> Runtime {
@@ -68,15 +68,16 @@ fn add_order<F: Into<metatorio_runtime::analysis::Resource>>(
     .target_expressions[0]
 }
 
-fn check<M: std::fmt::Debug, F: std::fmt::Debug>(
-    status: ProductionStatus<M, F>,
-    report: SolveDiagnostics,
+fn check(
+    result: &metatorio_runtime::SolveResult,
     flow: DualVar,
     location: Option<Location>,
     amount: f64,
     cost: f64,
 ) {
-    let ProductionStatus::Solved {
+    let report = &result.report;
+    let status = &result.status;
+    let SolveStatus::Solved {
         mechanics,
         cost: actual,
         ..
@@ -85,7 +86,7 @@ fn check<M: std::fmt::Debug, F: std::fmt::Debug>(
         panic!("{status:?}")
     };
     assert!(mechanics.is_empty());
-    close(actual, cost);
+    close(*actual, cost);
     assert!(report.disposals.is_empty());
     let [receipt] = report.supplies.as_slice() else {
         panic!("{report:?}")
@@ -124,11 +125,11 @@ fn purchases_follow_the_optimal_point_on_both_sides_of_an_rhs_edit() {
             )))
             .unwrap();
         }
-        let local = rt.solve_factory(PROJECT, FACTORY).unwrap();
-        let orbit = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
+        let local = rt.solve(PROJECT, FACTORY).unwrap();
+        let orbit = rt.solve(PROJECT, UNIVERSE).unwrap();
         // The physical net of an empty factory is still zero.
         assert!(matches!(&local.status,SolveStatus::Solved{flows,..} if flows.is_empty()));
-        assert!(matches!(&orbit.status,UniverseSolveStatus::Solved{flows,..} if flows.is_empty()));
+        assert!(matches!(&orbit.status,SolveStatus::Solved{flows,..} if flows.is_empty()));
         // Copper is a real order at zero delivery. Exotic has zero coefficient.
         for (report, site) in [
             (&local.report, None),
@@ -146,22 +147,8 @@ fn purchases_follow_the_optimal_point_on_both_sides_of_an_rhs_edit() {
                 close(order.amount, expected);
             }
         }
-        check(
-            local.status,
-            local.report,
-            item("ore"),
-            None,
-            amount,
-            amount,
-        );
-        check(
-            orbit.status,
-            orbit.report,
-            item("ore"),
-            Some(Location::Space),
-            amount,
-            amount,
-        );
+        check(&local, item("ore"), None, amount, amount);
+        check(&orbit, item("ore"), Some(Location::Space), amount, amount);
     }
 }
 
@@ -188,8 +175,8 @@ fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
     ] {
         rt.dispatch(msg).unwrap();
     }
-    let local = rt.solve_factory(PROJECT, FACTORY).unwrap();
-    let planet = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
+    let local = rt.solve(PROJECT, FACTORY).unwrap();
+    let planet = rt.solve(PROJECT, UNIVERSE).unwrap();
     for r in [&local.report, &planet.report] {
         let [edge] = r.transfers.as_slice() else {
             panic!("{r:?}")
@@ -220,16 +207,15 @@ fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
             .unwrap(),
         2.5e6,
     );
-    let mut swapped = planet.clone();
+    let mut swapped = planet.clone().into_result();
     swapped.report.transfers[0].location = Some(Location::Space);
     assert!(settle(&swapped).is_err());
-    let mut billed = local.clone();
+    let mut billed = local.clone().into_result();
     billed.report.supplies[0].cost = 1.;
     assert!(f.frame().settlement(&billed, &f.store).is_err());
-    check(local.status, local.report, DualVar::Heat, None, 2.5e6, 0.);
+    check(&local, DualVar::Heat, None, 2.5e6, 0.);
     check(
-        planet.status,
-        planet.report,
+        &planet,
         DualVar::Heat,
         Some(Location::planet("nauvis")),
         2.5e6,
@@ -246,15 +232,8 @@ fn an_implicit_asteroid_source_needs_no_user_price_row() {
         2.,
     ))))
     .unwrap();
-    let result = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
-    check(
-        result.status,
-        result.report,
-        chunk,
-        Some(Location::Space),
-        2.,
-        0.,
-    );
+    let result = rt.solve(PROJECT, UNIVERSE).unwrap();
+    check(&result, chunk, Some(Location::Space), 2., 0.);
 }
 
 #[test]

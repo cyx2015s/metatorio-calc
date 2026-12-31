@@ -331,11 +331,10 @@ fn changed_inputs_invalidate_only_the_affected_scope_even_after_an_unseen_undo()
 #[cfg(feature = "highs")]
 fn actual_replays_see_the_new_equation_or_demand() {
     fn costs(r: &mut Runtime) -> [f64; 2] {
-        let SolveStatus::Solved { cost: f, .. } = r.solve_factory(P, F).unwrap().status else {
+        let SolveStatus::Solved { cost: f, .. } = r.solve(P, F).unwrap().status else {
             panic!("factory should solve")
         };
-        let UniverseSolveStatus::Solved { cost: u, .. } = r.solve_universe(P, U).unwrap().status
-        else {
+        let SolveStatus::Solved { cost: u, .. } = r.solve(P, U).unwrap().status else {
             panic!("universe should solve")
         };
         [f, u]
@@ -380,11 +379,11 @@ fn moving_a_cancellation_cannot_make_an_unsupplied_flow_feasible() {
     .unwrap();
 
     let check = |r: &mut Runtime| {
-        assert!(matches!(r.solve_factory(P, F).unwrap().status,
+        assert!(matches!(r.solve(P, F).unwrap().into_result().status,
             SolveStatus::NotSolved { reason: FailureReason::Infeasible, no_provider, .. }
                 if no_provider.len() == 1));
-        assert!(matches!(r.solve_universe(P, U).unwrap().status,
-            UniverseSolveStatus::NotSolved { reason: FailureReason::Infeasible, no_provider, .. }
+        assert!(matches!(r.solve(P, U).unwrap().into_result().status,
+            SolveStatus::NotSolved { reason: FailureReason::Infeasible, no_provider, .. }
                 if no_provider.len() == 1));
     };
     check(&mut r);

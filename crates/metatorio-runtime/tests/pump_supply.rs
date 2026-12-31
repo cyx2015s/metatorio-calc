@@ -76,18 +76,18 @@ fn scenario(d: &Value, grid: bool, cap: Option<f64>) -> Runtime {
     order::install(d, pump_order(grid, cap))
 }
 
-fn fixed(rt: &mut Runtime) -> (SolveStatus, UniverseSolveStatus) {
+fn fixed(rt: &mut Runtime) -> (SolveStatus, SolveStatus) {
     (
-        rt.solve_factory(P, F).unwrap().status,
-        rt.solve_universe(P, U).unwrap().status,
+        rt.solve(P, F).unwrap().into_result().status,
+        rt.solve(P, U).unwrap().into_result().status,
     )
 }
 
-fn paid((f, u): (SolveStatus, UniverseSolveStatus)) {
+fn paid((f, u): (SolveStatus, SolveStatus)) {
     let SolveStatus::Solved { cost, flows, .. } = f else {
         panic!("{f:?}")
     };
-    let UniverseSolveStatus::Solved {
+    let SolveStatus::Solved {
         cost: other,
         flows: remote,
         ..
@@ -103,12 +103,15 @@ fn paid((f, u): (SolveStatus, UniverseSolveStatus)) {
     for load in [
         flows
             .iter()
-            .find(|f| f.flow == DualVar::Electricity)
+            .find(|f| f.resource.is_balance(&DualVar::Electricity))
             .unwrap()
             .amount,
         remote
             .iter()
-            .find(|f| f.flow.location == here && f.flow.flow == DualVar::Electricity)
+            .find(|f| {
+                f.resource.location.as_ref() == Some(&here)
+                    && f.resource.flow == DualVar::Electricity
+            })
             .unwrap()
             .amount,
     ] {
@@ -123,15 +126,15 @@ fn the_grid_is_required_and_charged_after_writeback_in_both_scopes() {
         mode.install(&mut disconnected);
         let (f, u) = fixed(&mut disconnected);
         assert!(matches!(f, SolveStatus::NotSolved { .. }), "{f:?}");
-        assert!(matches!(u, UniverseSolveStatus::NotSolved { .. }), "{u:?}");
+        assert!(matches!(u, SolveStatus::NotSolved { .. }), "{u:?}");
         assert!(disconnected.auto_plan(P, F).is_err());
-        assert!(disconnected.auto_plan_universe(P, U).is_err());
+        assert!(disconnected.auto_plan(P, U).is_err());
 
         let mut rt = scenario(&data(), true, None);
         mode.install(&mut rt);
         paid(fixed(&mut rt));
-        let f = rt.auto_plan(P, F).unwrap();
-        let u = rt.auto_plan_universe(P, U).unwrap();
+        let f = rt.auto_plan(P, F).unwrap().into_result();
+        let u = rt.auto_plan(P, U).unwrap().into_result();
         paid((f.status, u.status));
         paid(fixed(&mut rt));
     }
@@ -144,12 +147,12 @@ fn pump_pollution_is_a_real_limit() {
     let mut rt = scenario(&d, true, Some(0.49));
     let (f, u) = fixed(&mut rt);
     assert!(matches!(f, SolveStatus::NotSolved { .. }), "{f:?}");
-    assert!(matches!(u, UniverseSolveStatus::NotSolved { .. }), "{u:?}");
+    assert!(matches!(u, SolveStatus::NotSolved { .. }), "{u:?}");
     assert!(rt.auto_plan(P, F).is_err());
-    assert!(rt.auto_plan_universe(P, U).is_err());
+    assert!(rt.auto_plan(P, U).is_err());
     let mut rt = scenario(&d, true, Some(0.5));
     let f = rt.auto_plan(P, F).unwrap();
-    let u = rt.auto_plan_universe(P, U).unwrap();
+    let u = rt.auto_plan(P, U).unwrap();
     for value in [f.report.budgets[0].value, u.report.budgets[0].value] {
         assert!((value - 0.5).abs() < 1e-8, "{value}");
     }
@@ -165,8 +168,8 @@ fn unsupported_energy_is_explained_and_cannot_take_the_only_machine_slot() {
         let mut rt = scenario(&d, true, None);
         mode.install(&mut rt);
         for report in [
-            rt.auto_plan(P, F).unwrap().report,
-            rt.auto_plan_universe(P, U).unwrap().report,
+            rt.auto_plan(P, F).unwrap().into_result().report,
+            rt.auto_plan(P, U).unwrap().into_result().report,
         ] {
             assert!(
                 report
@@ -196,10 +199,10 @@ fn unsupported_energy_is_explained_and_cannot_take_the_only_machine_slot() {
     d["offshore-pump"] = json!({"pump":d["offshore-pump"]["invalid"]});
     let mut rt = scenario(&d, true, None);
     for err in [
-        rt.solve_factory(P, F).unwrap_err(),
-        rt.solve_universe(P, U).unwrap_err(),
+        rt.solve(P, F).unwrap_err(),
+        rt.solve(P, U).unwrap_err(),
         rt.auto_plan(P, F).unwrap_err(),
-        rt.auto_plan_universe(P, U).unwrap_err(),
+        rt.auto_plan(P, U).unwrap_err(),
     ] {
         let msg = err.to_string();
         assert!(msg.contains("pump") && msg.contains("海上泵"), "{msg}");
@@ -218,8 +221,8 @@ fn a_power_limited_pump_competes_at_its_attainable_throughput() {
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let mut rt = scenario(&d, true, None);
         mode.install(&mut rt);
-        let f = rt.auto_plan(P, F).unwrap();
-        let u = rt.auto_plan_universe(P, U).unwrap();
+        let f = rt.auto_plan(P, F).unwrap().into_result();
+        let u = rt.auto_plan(P, U).unwrap().into_result();
         paid((f.status, u.status));
         paid(fixed(&mut rt));
     }
@@ -291,8 +294,8 @@ fn a_replacement_intake_keeps_its_own_key_through_edits_and_both_planners() {
     assert_eq!(permit.site, "deepwater");
     assert_eq!(permit.grant, 9_007_199_254_740_993);
     // Existing stock selections must not silently change providers.
-    assert!(rt.solve_factory(P, F).is_err());
-    assert!(rt.auto_plan_universe(P, U).is_err());
+    assert!(rt.solve(P, F).is_err());
+    assert!(rt.auto_plan(P, U).is_err());
     let assert_choices = |rt: &Runtime| {
         for scope in [F.into(), U.into()] {
             let rows = rt.state().read_scope(P, scope).unwrap();
@@ -316,14 +319,14 @@ fn a_replacement_intake_keeps_its_own_key_through_edits_and_both_planners() {
     }
     paid(fixed(&mut rt));
     rt.undo().unwrap();
-    assert!(rt.solve_universe(P, U).is_err());
+    assert!(rt.solve(P, U).is_err());
     rt.redo().unwrap();
     assert_choices(&rt);
     for plan in [PlanMode::Optimized, PlanMode::Physical] {
         plan.install(&mut rt);
         paid((
-            rt.auto_plan(P, F).unwrap().status,
-            rt.auto_plan_universe(P, U).unwrap().status,
+            rt.auto_plan(P, F).unwrap().into_result().status,
+            rt.auto_plan(P, U).unwrap().into_result().status,
         ));
         assert_choices(&rt);
         let saved = serde_json::to_vec(&rt.document_for_save(P).unwrap()).unwrap();

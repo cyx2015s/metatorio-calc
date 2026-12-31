@@ -386,14 +386,13 @@ withBrowser({ port: 5214 }, async (browser, url) => {
       if(changed){u.mechanics.push(local(104,planet('nauvis')),local(105,planet('fulgora')));inputs=++revision;}
      }
      await new Promise(r=>setTimeout(r,40));
-     const result={project:1,universe:7,revision,status:{status:'solved',cost:12.345,
-      mechanics:u.mechanics.map(e=>({mechanic:e.id,location:e.location,amount:0.5,cost:4,rate:0.5})),
-      flows:u.targets.map(({location,flow,amount})=>({flow:{location,flow},amount,rate:amount}))}};
-     if (revision === 0) result.report = {
+     const solution={session:'browser',project:1,scope:u.id,revision,status:{status:'solved',cost:12.345,
+      mechanics:u.mechanics.map(e=>({mechanic:e.id,location:e.location,amount:0.5,cost:4})),
+      flows:u.targets.map(({location,flow,amount})=>({resource:{location,flow},amount}))}};
+     if (revision === 0) solution.report = {
        supplies: [{resource:{location:planet('fulgora'),flow:'Electricity'},amount:2e6,cost:0}],
        disposals: [{resource:{location:planet('nauvis'),flow},amount:1e-20,cost:-2}],
      };
-     const solution={session:'browser',scope:'universe',result};
      if(!plan) return solution;
      await window.__publishSolve(solution);
      return {revision,changed,created:{},commands:[],history:window.__layoutEdits.history};

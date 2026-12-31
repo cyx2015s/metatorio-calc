@@ -5,7 +5,7 @@ import { summarizeEnergy, summarizePreviews, signedWatts } from '../src/lib/mech
 const planet = name => ({kind:'planet',name});
 const a = planet('a'), b = planet('b'), space = {kind:'space'};
 const heat = temperature => ({HeatAt:{temperature}});
-const net = (location, flow, amount) => ({location, flow, amount});
+const net = (location, flow, amount) => ({resource:{location:location ?? null, flow}, amount});
 
 test('electricity nets only within the same location and keeps both directions', () => {
   const {ports,supply,demand,summary} = summarizeEnergy([
@@ -39,13 +39,14 @@ test('graded heat, ungraded heat and the purchase inlet never substitute for one
 
 test('row estimates retain fractional amounts, report incomplete coverage and never supply missing LP totals', () => {
   const solar = {recommended_accumulators:0.5};
+  const port = (location, flow, amount) => ({location, flow, amount});
   const estimate = summarizePreviews([
     {id:1,amount:0.5},{id:2,amount:0.25},{id:3,amount:9},{id:4,amount:1e-20},
   ].map(row => ({...row,mechanic:{}})),[
-    {flows:[net(a,'Electricity',2e6)],solar},
-    {flows:[net(a,'Electricity',-3e6),net(b,heat(400),9e6)]},
+    {flows:[port(a,'Electricity',2e6)],solar},
+    {flows:[port(a,'Electricity',-3e6),port(b,heat(400),9e6)]},
     null,
-    {flows:[net(a,'Electricity',NaN)]},
+    {flows:[port(a,'Electricity',NaN)]},
   ]);
   assert.deepEqual(estimate.solar[1],solar);
   assert.deepEqual([estimate.generated,estimate.consumed,estimate.missing],[1e6,0.75e6,2]);

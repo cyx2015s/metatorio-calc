@@ -5,8 +5,8 @@ use std::time::Instant;
 use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    AppDocument, LpSolver, ProjectId, Runtime, UniverseId, UniverseSolveResult,
-    UniverseSolveStatus, analysis::AnalysisScope, state::read::ReadContent,
+    AppDocument, LpSolver, ProjectId, Runtime, SolveResult, SolveStatus, UniverseId,
+    analysis::AnalysisScope, state::read::ReadContent,
 };
 use serde_json::json;
 
@@ -110,14 +110,14 @@ fn near(actual: f64, expected: f64) {
 // modules. 0.7 crafts/s x 1.5 innate productivity = 1.05 packs/s. Each
 // plant occupies 4x4. Each 1 kg pack costs 1 to export, 1 to drop (200/stack).
 // The three options cost (16 + 0.7) / 1.05 + 2, 30 + 1, and 100 per pack.
-fn verify(rt: &Runtime, result: &UniverseSolveResult, n_caps: usize) -> f64 {
+fn verify(rt: &Runtime, result: &SolveResult, n_caps: usize) -> f64 {
     let (plants, export, dropped, from_space, local_buy, optimum) = match n_caps {
         0 => (2.5 / 1.05, 2.5, 2.5, 0., 0., 940. / 21.),
         1 => (2., 2.1, 2.5, 0.4, 0., 50.),
         2 | 3 => (2., 2.1, 2.35, 0.25, 0.15, 60.35),
         _ => unreachable!(),
     };
-    let UniverseSolveStatus::Solved {
+    let SolveStatus::Solved {
         cost,
         flows,
         mechanics,
@@ -149,11 +149,11 @@ fn verify(rt: &Runtime, result: &UniverseSolveResult, n_caps: usize) -> f64 {
     }
 
     // Recover the purchases independently of the objective and budget rows.
-    // LocatedFlow is net production by physical activities, excluding purchases.
+    // ResourceBalance is net production by physical activities, excluding purchases.
     let net = |key: LocatedDualVar| {
         flows
             .iter()
-            .filter(|v| v.flow == key)
+            .filter(|v| v.resource.is_balance(&key))
             .map(|v| v.amount)
             .sum::<f64>()
     };
@@ -174,10 +174,10 @@ fn verify(rt: &Runtime, result: &UniverseSolveResult, n_caps: usize) -> f64 {
     for row in rows.rows() {
         assert!(row.enabled);
         let used = mechanics.iter().find(|m| m.mechanic == row.id).unwrap();
-        assert_eq!(Some(&used.location), row.location);
+        assert_eq!(used.location.as_ref(), row.location);
         let (slot, amount, unit_cost) = match row.content {
             ReadContent::Local(r) => {
-                assert_eq!(used.location, Location::planet("fulgora"));
+                assert_eq!(used.location, Some(Location::planet("fulgora")));
                 assert_eq!(r.machine, Some(&id("electromagnetic-plant")));
                 assert_eq!(r.recipe, Some(&id(PACK)));
                 let modules = r.modules.unwrap();
@@ -186,12 +186,12 @@ fn verify(rt: &Runtime, result: &UniverseSolveResult, n_caps: usize) -> f64 {
                 (0, plants, 16.)
             }
             ReadContent::Cargo(metatorio_core::Transport::RocketExport, item) => {
-                assert_eq!(used.location, Location::planet("fulgora"));
+                assert_eq!(used.location, Some(Location::planet("fulgora")));
                 assert_eq!(item, &id(PACK));
                 (1, export, 1.)
             }
             ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item) => {
-                assert_eq!(used.location, Location::planet("nauvis"));
+                assert_eq!(used.location, Some(Location::planet("nauvis")));
                 assert_eq!(item, &id(PACK));
                 (2, dropped, 1.)
             }
@@ -251,7 +251,7 @@ fn timed(store: &PrototypeStore, mode: PlanMode) -> (f64, usize) {
         assert_eq!(columns - first_cols, added_columns);
     }
     assert!(snapshot.publish(&mut rt, rows).unwrap().changed);
-    let result = rt.solve_universe(P, U).unwrap();
+    let result = rt.solve(P, U).unwrap();
     let elapsed = start.elapsed();
     let cost = verify(&rt, &result, 2);
     assert_eq!(rt.state().revision(), 1);
@@ -272,10 +272,7 @@ fn timed(store: &PrototypeStore, mode: PlanMode) -> (f64, usize) {
     // Discard live caches. Check the exact emitted rows and caps in a fresh session.
     let file = serde_json::to_vec(&rt.state().read_snapshot().export_document()).unwrap();
     let fresh = installed(store, serde_json::from_slice(&file).unwrap());
-    near(
-        verify(&fresh, &fresh.solve_universe(P, U).unwrap(), 2),
-        cost,
-    );
+    near(verify(&fresh, &fresh.solve(P, U).unwrap(), 2), cost);
     (cost, columns)
 }
 
@@ -293,7 +290,7 @@ fn compare_plans() {
     for n_caps in 0..=2 {
         let mut rt = installed(&store, document(n_caps));
         let t = Instant::now();
-        let plan = rt.auto_plan_universe(P, U).unwrap();
+        let plan = rt.auto_plan(P, U).unwrap();
         let elapsed = t.elapsed();
         assert!(
             plan.report.planning_notices.is_empty(),
@@ -324,7 +321,7 @@ fn compare_plans() {
     // the two trade legs, the machine load and external purchases are
     // different classes of delayed or seed columns. Test both sides.
     let mut tight = installed(&store, document(3));
-    let plan = tight.auto_plan_universe(P, U).unwrap();
+    let plan = tight.auto_plan(P, U).unwrap();
     near(verify(&tight, &plan, 3), previous);
     assert!(
         matches!(
@@ -338,7 +335,7 @@ fn compare_plans() {
     low.projects[0].universes_mut().next().unwrap().budgets[2].max = Some(60.34);
     let mut rt = installed(&store, low);
     let rev = rt.state().revision();
-    let error = metatorio_runtime::Diagnostic::from(rt.auto_plan_universe(P, U).unwrap_err());
+    let error = metatorio_runtime::Diagnostic::from(rt.auto_plan(P, U).unwrap_err());
     assert_eq!(
         error.reason,
         Some(metatorio_runtime::solve::FailureReason::Infeasible),
@@ -354,7 +351,7 @@ fn compare_plans() {
     spend.min = Some(67.25);
     spend.max = None;
     let mut rt = installed(&store, floor);
-    let plan = rt.auto_plan_universe(P, U).unwrap();
+    let plan = rt.auto_plan(P, U).unwrap();
     let record = plan.report.plan.as_ref().unwrap();
     assert!(
         matches!(
@@ -365,8 +362,8 @@ fn compare_plans() {
         plan.report.planning_notices
     );
     near(record.objective, 67.25);
-    for result in [plan, rt.solve_universe(P, U).unwrap()] {
-        let UniverseSolveStatus::Solved { cost, .. } = &result.status else {
+    for result in [plan, rt.solve(P, U).unwrap()] {
+        let SolveStatus::Solved { cost, .. } = &result.status else {
             panic!("{result:?}");
         };
         near(*cost, 67.25);
@@ -377,7 +374,7 @@ fn compare_plans() {
     let mut preserve = document(0);
     preserve.projects[0].planning.preserve_existing_mechanics = true;
     let mut rt = installed(&store, preserve);
-    let plan = rt.auto_plan_universe(P, U).unwrap();
+    let plan = rt.auto_plan(P, U).unwrap();
     verify(&rt, &plan, 0);
     assert_eq!(plan.report.plan.as_ref().unwrap().candidates_used, 3);
     let (full, full_cols) = timed(&store, PlanMode::Physical);

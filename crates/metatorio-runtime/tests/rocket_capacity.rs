@@ -22,7 +22,7 @@ use metatorio_core::DualVar;
 use metatorio_factorio_output::FlowChannel;
 use metatorio_runtime::{
     flow::Resource,
-    solve::{BoundaryRole, FailureReason, ProductionStatus},
+    solve::{BoundaryRole, FailureReason},
     *,
 };
 use rocket::*;
@@ -38,14 +38,11 @@ fn near(actual: f64, expected: f64) {
 }
 
 // Infeasibility must come from the model, not a missing solver or invalid input.
-fn check<M: std::fmt::Debug, I: std::fmt::Debug>(
-    status: &ProductionStatus<M, I>,
-    expected: Option<f64>,
-) {
+fn check(status: &SolveStatus, expected: Option<f64>) {
     match (status, expected) {
-        (ProductionStatus::Solved { cost, .. }, Some(value)) => near(*cost, value),
+        (SolveStatus::Solved { cost, .. }, Some(value)) => near(*cost, value),
         (
-            ProductionStatus::NotSolved {
+            SolveStatus::NotSolved {
                 reason: FailureReason::Infeasible,
                 ..
             },
@@ -55,16 +52,16 @@ fn check<M: std::fmt::Debug, I: std::fmt::Debug>(
     }
 }
 
-fn delivered(rt: &Runtime) -> Published<UniverseSolveResult> {
+fn delivered(rt: &Runtime) -> ScopedSolution {
     let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
     let result = snapshot.solve().unwrap();
-    if matches!(result.status, ProductionStatus::Solved { .. }) {
+    if matches!(result.status, SolveStatus::Solved { .. }) {
         snapshot.delivery(&result).unwrap();
     }
     result
 }
 
-fn weight_boundary(result: &UniverseSolveResult, role: BoundaryRole, amount: f64) {
+fn weight_boundary(result: &SolveResult, role: BoundaryRole, amount: f64) {
     let mut ports = result
         .report
         .boundary
@@ -293,20 +290,21 @@ fn delayed_silo_loadouts_and_freight_agree_with_full_physics_and_replay() {
             // the fully accelerated one. At its own lift price both sockets
             // must be filled: eight plates, four machines and one launch.
             let expected = 8. + 4. + 16.;
-            let f = rt.auto_plan(P, F).unwrap();
-            let u = rt.auto_plan_universe(P, U).unwrap();
-            for report in [&f.report, &u.report] {
-                plan(report, expected);
+            for scope in [
+                analysis::AnalysisScope::Factory(F),
+                analysis::AnalysisScope::Universe(U),
+            ] {
+                let solution = rt.auto_plan(P, scope).unwrap();
+                plan(&solution.report, expected);
+                check(&solution.status, Some(expected));
             }
-            check(&f.status, Some(expected));
-            check(&u.status, Some(expected));
             both(&rt, Some(expected));
         }
         let mut p = heavy();
         p.universes_mut().next().unwrap().mechanics.clear();
         let mut rt = runtime(&catalog(true), p);
         mode.install(&mut rt);
-        let u = rt.auto_plan_universe(P, U).unwrap();
+        let u = rt.auto_plan(P, U).unwrap();
         plan(&u.report, 15.);
         check(&u.status, Some(15.));
         check(&delivered(&rt).status, Some(15.));
@@ -409,7 +407,7 @@ fn a_single_grade_matches_the_routed_model_including_disabled_oversize_and_quote
             for mode in [PlanMode::Optimized, PlanMode::Physical] {
                 let mut rt = runtime(data, doc.clone());
                 mode.install(&mut rt);
-                let plan = rt.auto_plan_universe(P, U).unwrap();
+                let plan = rt.auto_plan(P, U).unwrap();
                 check(&plan.status, expected);
                 check(&delivered(&rt).status, expected);
                 let mut bad = heavy();
@@ -420,7 +418,7 @@ fn a_single_grade_matches_the_routed_model_including_disabled_oversize_and_quote
                 check(&failure.status, None);
                 serde_json::to_string(&failure.status).unwrap();
                 assert!(
-                    matches!(rt.auto_plan_universe(P,U),Err(RuntimeError::Diagnostic(d)) if d.reason == Some(FailureReason::Infeasible))
+                    matches!(rt.auto_plan(P,U),Err(RuntimeError::Diagnostic(d)) if d.reason == Some(FailureReason::Infeasible))
                 );
                 assert_eq!(rt.state().revision(), 0);
             }

@@ -426,7 +426,7 @@ fn strict_sink_disposes_the_coproduct_at_its_own_quality_in_both_scopes() {
     // One legendary ore, a normal 1x1 press and two legendary slag per second.
     let expected = 2. + 1. + 2. / 16.;
     rt.auto_plan(p, f).unwrap();
-    rt.auto_plan_universe(p, u).unwrap();
+    rt.auto_plan(p, u).unwrap();
     let slag = IdWithQuality::new("slag", "legendary");
     for (scope, location) in [
         (AnalysisScope::Factory(f), None),
@@ -442,11 +442,11 @@ fn strict_sink_disposes_the_coproduct_at_its_own_quality_in_both_scopes() {
                 })
         }));
     }
-    let SolveStatus::Solved { cost, .. } = rt.solve_factory(p, f).unwrap().status else {
+    let SolveStatus::Solved { cost, .. } = rt.solve(p, f).unwrap().status else {
         panic!("factory cannot replay its disposal");
     };
     assert!((cost - expected).abs() < 1e-7, "{cost}");
-    let UniverseSolveStatus::Solved { cost, .. } = rt.solve_universe(p, u).unwrap().status else {
+    let SolveStatus::Solved { cost, .. } = rt.solve(p, u).unwrap().status else {
         panic!("universe cannot replay its disposal");
     };
     assert!((cost - expected).abs() < 1e-7, "{cost}");
@@ -520,10 +520,10 @@ fn locking_the_seed_recipe_still_allows_imports_but_locking_the_plant_stops_grow
         mode.install(&mut rt);
         let check = |rt: &mut Runtime, rows: usize, expected: &[(&DualVar, f64)]| {
             for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
-                let solved = rt.auto_plan_scope(P, scope).unwrap();
+                let solved = rt.auto_plan(P, scope).unwrap();
                 assert_eq!(rt.state().read_scope(P, scope).unwrap().len(), rows);
                 let supplies: Vec<_> = solved
-                    .report()
+                    .report
                     .supplies
                     .iter()
                     .map(|s| (&s.resource.flow, s.amount))
@@ -1440,7 +1440,7 @@ fn explicitly_selected_second_grade_is_available_to_a_hard_machine_budget() {
     };
     check(&runtime, "normal");
     assert!(matches!(
-        runtime.solve_factory(project, factory).unwrap().status,
+        runtime.solve(project, factory).unwrap().status,
         SolveStatus::NotSolved { .. }
     ));
     let solved = runtime.auto_plan(project, factory).unwrap();

@@ -2,10 +2,9 @@
 //! A draft may have been changed directly, without a World revision.
 use super::*;
 use crate::{
-    ExternalInputId, LocatedExternalInput, LocatedTarget, TargetAction, TargetExpression,
-    TargetExpressionAction, TargetExpressionId, TargetId, TargetTerm, TargetTermId,
-    UniverseDocument, UniverseId, UniverseSolveResult, UniverseSolveStatus,
-    analysis::AnalysisScope,
+    ExternalInputId, LocatedExternalInput, LocatedTarget, SolveResult, SolveStatus, TargetAction,
+    TargetExpression, TargetExpressionAction, TargetExpressionId, TargetId, TargetTerm,
+    TargetTermId, UniverseDocument, UniverseId, analysis::AnalysisScope,
 };
 use metatorio_core::{LocatedDualVar, Location};
 use serde_json::json;
@@ -97,13 +96,13 @@ fn change(rt: &mut Runtime) {
     );
 }
 
-fn cold(s: &UniverseSnapshot) -> UniverseSolveStatus {
+fn cold(s: &UniverseSnapshot) -> SolveStatus {
     crate::universe::solve_universe_probe(&s.universe_inputs(), s.frame())
         .unwrap()
         .status
 }
 
-fn compare(rt: &Runtime, result: &UniverseSolveResult, expected: f64) {
+fn compare(rt: &Runtime, result: &SolveResult, expected: f64) {
     let current = rt.universe_snapshot_inputs(P, U).unwrap();
     assert_eq!(result.revision, current.revision);
     assert_eq!(
@@ -111,9 +110,9 @@ fn compare(rt: &Runtime, result: &UniverseSolveResult, expected: f64) {
         Some(current.context_generation)
     );
     assert_eq!(result.project, P);
-    assert_eq!(result.universe, U);
+    assert_eq!(result.scope, U.into());
     assert_eq!(result.status, cold(&current));
-    let UniverseSolveStatus::Solved { cost, .. } = &result.status else {
+    let SolveStatus::Solved { cost, .. } = &result.status else {
         panic!("unexpected result {:?}", result.status)
     };
     assert!((cost - expected).abs() < 1e-8, "{cost} vs {expected}");
@@ -124,7 +123,7 @@ fn dual_site_targets_bind_by_location_with_a_separate_expression() {
     let mut rt = runtime();
     let first = rt.universe_snapshot_inputs(P, U).unwrap();
     let base = first.frame();
-    compare(&rt, &rt.solve_universe(P, U).unwrap(), 67.);
+    compare(&rt, &rt.solve(P, U).unwrap(), 67.);
     change(&mut rt);
     let live = rt
         .state()
@@ -134,7 +133,7 @@ fn dual_site_targets_bind_by_location_with_a_separate_expression() {
     let amounts = vec![4., 1., -1., 4.];
     assert_eq!(base.world_values(live), Some(amounts.clone()));
     assert_eq!(base.draft_values(&current), Some(amounts));
-    compare(&rt, &rt.solve_universe(P, U).unwrap(), 44.);
+    compare(&rt, &rt.solve(P, U).unwrap(), 44.);
     for mutate in [
         (|d: &mut crate::UniverseFrame| d.external_inputs[0].penalty += 1.)
             as fn(&mut crate::UniverseFrame),
@@ -164,7 +163,7 @@ fn dual_site_targets_bind_by_location_with_a_separate_expression() {
         .read_scope(P, AnalysisScope::Universe(U))
         .unwrap();
     assert_eq!(base.world_values(live), None);
-    compare(&rt, &rt.solve_universe(P, U).unwrap(), 66.);
+    compare(&rt, &rt.solve(P, U).unwrap(), 66.);
 }
 
 fn job(rt: &Runtime) -> Calculation {
@@ -183,7 +182,7 @@ fn slot(rt: &Runtime) -> Arc<UniverseTemplate> {
 fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
     let mut rt = runtime();
     assert!(matches!(job(&rt).table, Table::Universe(U, Input::Full(_))));
-    compare(&rt, &rt.solve_universe(P, U).unwrap(), 67.);
+    compare(&rt, &rt.solve(P, U).unwrap(), 67.);
     let original = slot(&rt);
     change(&mut rt);
     let saved = job(&rt);
@@ -193,9 +192,7 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
     assert!(Arc::ptr_eq(&original, base));
     assert_eq!(values, &[4., 1., -1., 4.]);
     assert_eq!(&*base.rhs(values), &[3., 1., 4.]);
-    let ScopedSolution::Universe(answer) = saved.solve().unwrap() else {
-        panic!("wrong scope")
-    };
+    let answer = saved.solve().unwrap();
     compare(&rt, &answer, 44.);
     let [space, planet, ore] = answer.report.boundary.as_slice() else {
         panic!("expected two site-specific orders and one expression port")
@@ -231,12 +228,10 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
             amount: 2.,
         }),
     );
-    compare(&rt, &rt.solve_universe(P, U).unwrap(), 51.);
+    compare(&rt, &rt.solve(P, U).unwrap(), 51.);
     let next = slot(&rt);
     assert!(!Arc::ptr_eq(base, &next));
-    let ScopedSolution::Universe(held) = saved.solve().unwrap() else {
-        panic!("wrong scope")
-    };
+    let held = saved.solve().unwrap();
     assert_eq!(held.status, answer.status);
     assert!(
         rt.universe_snapshot_inputs(P, U)
@@ -263,7 +258,7 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
 #[test]
 fn same_revision_drafts_cannot_borrow_a_changed_constraint_or_environment() {
     let rt = runtime();
-    compare(&rt, &rt.solve_universe(P, U).unwrap(), 67.);
+    compare(&rt, &rt.solve(P, U).unwrap(), 67.);
     let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
     let check = |draft: &UniverseSnapshot| {
         assert_eq!(draft.revision, snapshot.revision);
@@ -275,18 +270,14 @@ fn same_revision_drafts_cannot_borrow_a_changed_constraint_or_environment() {
     let mut rhs = snapshot.clone();
     rhs.trial().targets[0].amount = 8.;
     rhs.trial().target_expressions[0].constant = 8.;
-    assert!(
-        matches!(check(&rhs).status,UniverseSolveStatus::Solved{cost,..} if (cost-113.).abs()<1e-8)
-    );
+    assert!(matches!(check(&rhs).status,SolveStatus::Solved{cost,..} if (cost-113.).abs()<1e-8));
     assert!(Arc::ptr_eq(&slot(&rt), &first));
     // A price or a transport cost may leave the same physical matrix but
     // changes the objective. Production settings are checked after access.
     let mut price = rt.universe_snapshot_inputs(P, U).unwrap();
     *price.trial() = rhs.frame().clone();
     price.trial().external_inputs[1].penalty = 1.;
-    assert!(
-        matches!(check(&price).status,UniverseSolveStatus::Solved{cost,..} if (cost-101.).abs()<1e-8)
-    );
+    assert!(matches!(check(&price).status,SolveStatus::Solved{cost,..} if (cost-101.).abs()<1e-8));
     let second = slot(&rt);
     assert!(!Arc::ptr_eq(&second, &first));
     price
@@ -308,14 +299,14 @@ fn same_revision_drafts_cannot_borrow_a_changed_constraint_or_environment() {
     price.trial().target_expressions[0].terms[0].flow = flow;
     assert!(matches!(
         check(&price).status,
-        UniverseSolveStatus::NotSolved { .. }
+        SolveStatus::NotSolved { .. }
     ));
 }
 
 #[test]
 fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
     let mut rt = runtime();
-    compare(&rt, &rt.solve_universe(P, U).unwrap(), 67.);
+    compare(&rt, &rt.solve(P, U).unwrap(), 67.);
     let first = slot(&rt);
     rt.dispatch(AppMessage::edit(
         P,
@@ -328,8 +319,8 @@ fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
     .unwrap();
     assert!(matches!(job(&rt).table, Table::Universe(U, Input::Full(_))));
     assert!(matches!(
-        rt.solve_universe(P, U).unwrap().status,
-        UniverseSolveStatus::NotSolved { .. }
+        rt.solve(P, U).unwrap().status,
+        SolveStatus::NotSolved { .. }
     ));
     assert!(Arc::ptr_eq(&first, &slot(&rt)));
     rt.dispatch(AppMessage::History {
@@ -337,7 +328,7 @@ fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
         action: crate::HistoryAction::Undo,
     })
     .unwrap();
-    compare(&rt, &rt.solve_universe(P, U).unwrap(), 67.);
+    compare(&rt, &rt.solve(P, U).unwrap(), 67.);
     let mut draft = rt.universe_snapshot_inputs(P, U).unwrap();
     let heat = located(Location::Space, DualVar::Heat);
     draft.trial().targets.push(LocatedTarget {
@@ -347,7 +338,7 @@ fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
     });
     assert!(matches!(
         draft.solve().unwrap().status,
-        UniverseSolveStatus::Solved { .. }
+        SolveStatus::Solved { .. }
     ));
     let cached = slot(&rt);
     draft.trial().targets[3].amount = 2.;
@@ -355,7 +346,7 @@ fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
     let missing = draft.solve().unwrap();
     assert_eq!(missing.status, cold(&draft));
     assert!(
-        matches!(&missing.status,UniverseSolveStatus::NotSolved{no_provider,..} if no_provider.contains(&heat))
+        matches!(&missing.status,SolveStatus::NotSolved{no_provider,..} if no_provider.contains(&heat.into()))
     );
     assert!(Arc::ptr_eq(&cached, &slot(&rt)));
 }

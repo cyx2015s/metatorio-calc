@@ -49,8 +49,9 @@ fn inherited_restrictions_change_both_searches_but_never_the_manual_matrix() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mut rt = setup(document(), batch(calls.clone(), "sparse"), raw());
         mode.install(&mut rt);
-        rt.auto_plan(P, F).unwrap();
-        rt.auto_plan_universe(P, U).unwrap();
+        for scope in SCOPES {
+            rt.auto_plan(P, scope).unwrap();
+        }
         rt.dispatch(edit(Some(U.into()), vec![])).unwrap();
         let f = rt.solve_snapshot_inputs(P, F).unwrap();
         let u = rt.universe_snapshot_inputs(P, U).unwrap();
@@ -66,7 +67,7 @@ fn inherited_restrictions_change_both_searches_but_never_the_manual_matrix() {
             rt.factory_task(P, F).unwrap().numerical_key(),
             Some(numeric)
         );
-        check_replay(&mut rt);
+        check_replay(&rt);
 
         rt.dispatch(AppMessage::Settings {
             project: P,
@@ -74,11 +75,8 @@ fn inherited_restrictions_change_both_searches_but_never_the_manual_matrix() {
             action: SettingAction::replace::<PreserveExistingMechanics>(true),
         })
         .unwrap();
-        close(
-            rt.auto_plan(P, F).unwrap().report.plan.unwrap().objective,
-            10.,
-        );
-        check_replay(&mut rt);
+        close(plan(&mut rt, F.into()).objective, 10.);
+        check_replay(&rt);
         rt.dispatch(AppMessage::edit(
             P,
             F,
@@ -88,18 +86,7 @@ fn inherited_restrictions_change_both_searches_but_never_the_manual_matrix() {
         ))
         .unwrap();
         // Six quiet sorters + three speed-module presses + six ore at 0.5.
-        let local = rt.auto_plan(P, F).unwrap().report.plan.unwrap();
-        let joint = rt.auto_plan_universe(P, U).unwrap().report.plan.unwrap();
-        close(local.objective, 12.);
-        close(joint.objective, 10.);
-        for plan in [local, joint] {
-            match mode {
-                PlanMode::Physical => assert_eq!(plan.method, PlanMethod::Enumerated),
-                PlanMode::Optimized => assert!(
-                    matches!(plan.method, PlanMethod::ColumnGeneration { added_columns, .. } if added_columns > 0)
-                ),
-            }
-        }
+        check_plans(&mut rt, mode, [12., 10.]);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
 
         let saved = serde_json::to_value(rt.document_for_save(P).unwrap()).unwrap();
@@ -126,15 +113,7 @@ fn inherited_restrictions_change_both_searches_but_never_the_manual_matrix() {
         );
         rt.redo().unwrap();
         mode.install(&mut rt);
-        close(
-            rt.auto_plan_universe(P, U)
-                .unwrap()
-                .report
-                .plan
-                .unwrap()
-                .objective,
-            12.,
-        );
+        close(plan(&mut rt, U.into()).objective, 12.);
         assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 }
@@ -184,8 +163,9 @@ fn match_a_real_tuple_by_provider_revision_and_keys_never_display_strings() {
     assert_eq!(modes(&rt), [("sorter".into(), "fast".into())]);
     // Two fast sorters would need 6 MW. Neither search can silently
     // substitute the quiet mode to satisfy the 4.5 MW limit.
-    assert!(rt.auto_plan(P, F).is_err());
-    assert!(rt.auto_plan_universe(P, U).is_err());
+    for scope in SCOPES {
+        assert!(rt.auto_plan(P, scope).is_err());
+    }
 }
 
 #[test]
@@ -214,7 +194,7 @@ fn a_rule_applies_to_its_author_only_and_is_checked_again_on_catalog_changes() {
         let before = rt.state().read_snapshot();
         for error in [
             rt.auto_plan(P, F).err().unwrap(),
-            rt.auto_plan_universe(P, U).err().unwrap(),
+            rt.auto_plan(P, U).err().unwrap(),
         ] {
             assert!(error.to_string().contains("sorter@3"), "{error}");
         }
@@ -254,7 +234,7 @@ fn edits_can_repair_a_filter_at_a_time_but_planning_never_ignores_the_rest() {
     rt.dispatch(edit(local, vec![quiet])).unwrap();
     assert_eq!(modes(&rt), [("sorter".into(), "quiet".into())]);
     // Repair of a local copy must not clear the other scope's restrictions.
-    assert!(rt.auto_plan_universe(P, U).is_err());
+    assert!(rt.auto_plan(P, U).is_err());
     rt.undo().unwrap();
     assert!(rt.auto_plan(P, F).is_err());
 }

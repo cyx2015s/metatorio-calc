@@ -4,7 +4,8 @@ use crate::{
     solve_jobs::SolveJobs,
 };
 use metatorio_runtime::{
-    ProjectId, Runtime, ScopedSolution, UniverseId, document::AppDocument, solve::Calculation,
+    ProjectId, Runtime, SolveResult, SolveStatus, UniverseId, document::AppDocument,
+    solve::Calculation,
 };
 use serde_json::{Value, json};
 use std::{
@@ -21,21 +22,18 @@ struct TestHost {
     events: Mutex<Vec<(String, Value, bool)>>,
 }
 impl TestHost {
-    fn located_result(&self, revision: u64) -> metatorio_runtime::UniverseSolveResult {
+    fn located_result(&self, revision: u64) -> SolveResult {
         let events = self.events.lock().unwrap();
         let mut published = events.iter().filter(|(name, _, _)| name == "solve-result");
         let (_, payload, unlocked) = published.next().expect("missing published solution");
         assert!(*unlocked && published.next().is_none());
-        let ScopedSolution::Universe(result) = serde_json::from_value(payload.clone()).unwrap()
-        else {
-            panic!("wrong scope")
-        };
+        let result: SolveResult = serde_json::from_value(payload.clone()).unwrap();
         assert_eq!(result.revision, revision);
         assert_eq!(
-            (result.project, result.universe),
-            (ProjectId(1), UniverseId(3))
+            (result.project, result.scope),
+            (ProjectId(1), UniverseId(3).into())
         );
-        result.into_result()
+        result
     }
 }
 impl Host for TestHost {
@@ -154,10 +152,10 @@ async fn cleanup_publishes_one_complete_result_and_does_not_annotate_the_cache()
             let (_, payload, unlocked) = solves.next().expect("missing solve after cleanup");
             assert!(*unlocked && solves.next().is_none(), "{events:?}");
             assert_eq!(payload["session"], session);
-            let result: ScopedSolution = serde_json::from_value(payload.clone()).unwrap();
-            assert_eq!(result.scope_key(), (ProjectId(1), scope));
-            assert_eq!(result.revision(), revision);
-            assert_eq!(result.report().conversion_witnesses, expected);
+            let result: SolveResult = serde_json::from_value(payload.clone()).unwrap();
+            assert_eq!((result.project, result.scope), (ProjectId(1), scope));
+            assert_eq!(result.revision, revision);
+            assert_eq!(result.report.conversion_witnesses, expected);
         }
     }
 }
@@ -182,10 +180,7 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
     .await
     .unwrap();
     let result = concrete.located_result(receipt.revision);
-    assert!(matches!(
-        result.status,
-        metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
-    ));
+    assert!(matches!(result.status, SolveStatus::Solved { .. }));
     assert_eq!(result.report.solver, metatorio_solver::LpSolver::Highs);
     assert!(result.report.plan.as_ref().unwrap().candidates > 0);
     let disk: AppDocument = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -256,7 +251,7 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
         let response = app::dispatch(&app, message).await.unwrap();
         assert!(matches!(
             concrete.located_result(response.revision).status,
-            metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
+            SolveStatus::Solved { .. }
         ));
         let runtime = concrete.state.runtime.lock().unwrap();
         let factory = runtime
@@ -335,14 +330,9 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
                 assert_eq!(live.target_id(0), Some(TargetId(10)));
                 assert_eq!(live.target(0).2, 2.);
                 drop(runtime);
-                let ScopedSolution::Universe(result) =
-                    snapshot.solve().map_err(|e| e.to_string())?
-                else {
-                    panic!("wrong scope")
-                };
-                let metatorio_runtime::UniverseSolveStatus::Solved { cost: amount, .. } =
-                    result.status
-                else {
+                let result = snapshot.solve().map_err(|e| e.to_string())?;
+                assert_eq!(result.scope_key(), key);
+                let SolveStatus::Solved { cost: amount, .. } = result.status else {
                     panic!("expected a priced unit of ore")
                 };
                 assert_eq!(amount, if count == 0 { 1. } else { 2. });

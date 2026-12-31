@@ -58,11 +58,11 @@ withBrowser({ port: 5223 }, async (browser, url) => {
   await waitFor(async()=>(await page.locator('[data-mechanic-id="1"] .enabled').getAttribute('aria-checked'))==='false');
 
   // Results belong to their payload factory, even when the user switched elsewhere.
-  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__updateEmit('solve-result',{session:'browser',scope:'factory',result:{revision:1,project:1,factory:2,status:{status: 'solved', cost:12,mechanics:[],flows:[]},report:{conversion_witnesses:2,planning_notices:['热源流量需在游戏内验证']}}});});
+  await run(()=>window.__updateEmit('solve-result',{session:'browser',scope:{factory:2},revision:1,project:1,status:{status: 'solved', cost:12,mechanics:[],flows:[]},report:{conversion_witnesses:2,planning_notices:['热源流量需在游戏内验证']}}));
   await waitFor(async()=>await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.solve?.status?.cost===12}));
   assert.match(await page.locator('.conversion-notice').innerText(), /2 条零负荷配置.*温度转换.*燃料分配/);
   assert.equal(await page.locator('.planning-notice').innerText(), '热源流量需在游戏内验证');
-  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__updateEmit('solve-result',{session:'browser',scope:'factory',result:{revision:0,project:1,factory:9,status:{status: 'solved', cost:99,mechanics:[],flows:[]}}});});
+  await run(()=>window.__updateEmit('solve-result',{session:'browser',scope:{factory:9},revision:0,project:1,status:{status: 'solved', cost:99,mechanics:[],flows:[]},report:{}}));
   await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.refresh();});
   assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.solve.status.cost}),12);
   await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.selectScope({project:1,target:{factory:9}});});
@@ -111,10 +111,10 @@ withBrowser({ port: 5223 }, async (browser, url) => {
     return [r.captureEdit(1).revision,r.analysisVersion({project:1,target:{factory:2}}).since,
       r.analysisVersion({project:1,target:{factory:9}}).since,r.solve];
   }),[3,3,0,null],'only the edited factory invalidates its previous solution');
-  await run(()=>window.__updateEmit('solve-result',{session:'browser',scope:'factory',result:{revision:1,project:1,factory:2,status:{status: 'solved', cost:888,mechanics:[],flows:[]}}}));
+  await run(()=>window.__updateEmit('solve-result',{session:'browser',scope:{factory:2},revision:1,project:1,status:{status: 'solved', cost:888,mechanics:[],flows:[]},report:{}}));
   assert.notEqual(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.solve?.status?.cost}),888);
   // A newer edit in factory 2 must not invalidate a still-current result of 9.
-  await run(()=>window.__updateEmit('solve-result',{session:'browser',scope:'factory',result:{revision:0,project:1,factory:9,status:{status: 'solved', cost:77,mechanics:[],flows:[]}}}));
+  await run(()=>window.__updateEmit('solve-result',{session:'browser',scope:{factory:9},revision:0,project:1,status:{status: 'solved', cost:77,mechanics:[],flows:[]},report:{}}));
   await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.refresh();});
   await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.selectScope({project:1,target:{factory:9}});});
   assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.solve.status.cost}),77);

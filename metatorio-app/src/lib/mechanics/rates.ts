@@ -1,4 +1,4 @@
-import type { LocatedMechanicSolution, MechanicEntry, MechanicSolution } from '../runtime/types';
+import type { MechanicEntry, MechanicSolution } from '../runtime/types';
 import { exactFlowKey } from '../flow-key.ts';
 import type { ExpandedFlow, RowPreview } from '../mechanic-filter';
 import { locationKey } from './located.ts';
@@ -26,18 +26,9 @@ export function physicalFlows({flows, returns}: RowPreview, location?: MechanicE
   return result;
 }
 
-export type MechanicLoad = {
-  amount: number;
-  cost: number;
-  fuel_draws?: MechanicSolution['fuel_draws'];
-  channels?: MechanicSolution['channels'];
-};
-
-export function mechanicLoads(rows: readonly (MechanicSolution | LocatedMechanicSolution)[]) {
-  const loads = new Map<number, MechanicLoad>();
-  for (const { mechanic, amount, cost, fuel_draws, channels } of rows) {
-    loads.set(mechanic, { amount: amount ?? NaN, cost: cost ?? NaN, fuel_draws, channels });
-  }
+export function mechanicLoads(rows: readonly MechanicSolution[]) {
+  const loads = new Map<number, MechanicSolution>();
+  for (const row of rows) loads.set(row.mechanic, row);
   return loads;
 }
 
@@ -51,8 +42,8 @@ function combine(a: number, b: number) {
 /** Unit preview plus the effect of this particular solution's fuel mix.
  * The receipt already includes the load. Apply it once to the total, then
  * return unit rates for the existing card, filter and graph renderers. */
-export function displayRates(preview: ExpandedFlow[], entry: MechanicEntry, load?: MechanicLoad | null) {
-  if (!entry.enabled || !load?.fuel_draws?.length || !(load.amount > 0)) return preview;
+export function displayRates(preview: ExpandedFlow[], entry: MechanicEntry, load?: MechanicSolution | null) {
+  if (!entry.enabled || !load?.fuel_draws?.length || load.amount == null || !(load.amount > 0)) return preview;
   const changes = new Map<string, number>();
   for (const draw of load.fuel_draws) {
     for (const [name, delta] of draw.emission_delta ?? []) {
@@ -88,7 +79,7 @@ export function displayRates(preview: ExpandedFlow[], entry: MechanicEntry, load
 export function displayIndex(
   previews: ReadonlyMap<number, ExpandedFlow[]>,
   entries: readonly MechanicEntry[],
-  loads?: ReadonlyMap<number, MechanicLoad>,
+  loads?: ReadonlyMap<number, MechanicSolution>,
 ) {
   if (!loads?.size) return previews;
   let changed: Map<number, ExpandedFlow[]> | undefined;

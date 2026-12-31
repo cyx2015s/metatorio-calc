@@ -168,8 +168,7 @@ fn verify(rt: &mut Runtime, machine: &str, expected: f64) {
         (cost - expected).abs() < 1e-8,
         "factory {cost} expected {expected}"
     );
-    let UniverseSolveStatus::Solved { cost, .. } = rt.auto_plan_universe(P, U).unwrap().status
-    else {
+    let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, U).unwrap().status else {
         panic!()
     };
     assert!(
@@ -225,13 +224,13 @@ fn check_single_column_pages(universe: bool, cap: bool) {
 
     PlanMode::Optimized.install(&mut rt);
     let (replayed, report) = if universe {
-        let result = rt.auto_plan_universe(P, U).unwrap();
-        let UniverseSolveStatus::Solved { cost, .. } = result.status else {
+        let result = rt.auto_plan(P, U).unwrap().into_result();
+        let SolveStatus::Solved { cost, .. } = result.status else {
             panic!("universe replay failed")
         };
         (cost, result.report)
     } else {
-        let result = rt.auto_plan(P, F).unwrap();
+        let result = rt.auto_plan(P, F).unwrap().into_result();
         let SolveStatus::Solved { cost, .. } = result.status else {
             panic!("factory replay failed")
         };
@@ -304,7 +303,7 @@ fn cancelling_single_column_pages_cannot_publish_or_trigger_a_budget_fallback() 
         let version = rt.state().revision();
         let error = pricer.token.scope(|| {
             if universe {
-                rt.auto_plan_universe(P, U).unwrap_err()
+                rt.auto_plan(P, U).unwrap_err()
             } else {
                 rt.auto_plan(P, F).unwrap_err()
             }
@@ -368,15 +367,15 @@ fn candidate_service_is_optional_and_captured_per_snapshot() {
     rt.install_games(games).unwrap();
     let version = rt.state().revision();
     assert!(rt.auto_plan(P, F).is_err());
-    assert!(rt.auto_plan_universe(P, U).is_err());
+    assert!(rt.auto_plan(P, U).is_err());
     assert_eq!(rt.state().revision(), version);
     assert!(matches!(
-        rt.solve_factory(P, F).unwrap().status,
+        rt.solve(P, F).unwrap().status,
         SolveStatus::Solved { .. }
     ));
     assert!(matches!(
-        rt.solve_universe(P, U).unwrap().status,
-        UniverseSolveStatus::Solved { .. }
+        rt.solve(P, U).unwrap().status,
+        SolveStatus::Solved { .. }
     ));
     for target in [F.into(), U.into()] {
         let snap = rt.analysis_snapshot(P, target).unwrap();
@@ -410,11 +409,14 @@ fn purchasing_an_entire_order_needs_no_equipment_pricing_in_either_scope() {
     rt.install_games(custom(Arc::new(First::default())))
         .unwrap();
     let one = rt.auto_plan(P, F);
-    let many = rt.auto_plan_universe(P, U);
+    let many = rt.auto_plan(P, U);
     assert!(one.is_ok() && many.is_ok(), "{one:?} {many:?}");
     for (receipt, site) in [
-        (one.unwrap().report, None),
-        (many.unwrap().report, Some(Location::planet("nauvis"))),
+        (one.unwrap().into_result().report, None),
+        (
+            many.unwrap().into_result().report,
+            Some(Location::planet("nauvis")),
+        ),
     ] {
         let plan = receipt.plan.unwrap();
         assert!(
@@ -446,7 +448,7 @@ fn absence_allows_complete_planning_but_invalid_pricer_output_is_never_success()
     let version = rt.state().revision();
     for reason in [
         rt.auto_plan(P, F).unwrap_err(),
-        rt.auto_plan_universe(P, U).unwrap_err(),
+        rt.auto_plan(P, U).unwrap_err(),
     ] {
         assert!(reason.to_string().contains("定价未完成"), "{reason:?}");
     }
@@ -456,8 +458,8 @@ fn absence_allows_complete_planning_but_invalid_pricer_output_is_never_success()
         .unwrap();
     rt.install_games(games).unwrap();
     for report in [
-        rt.auto_plan(P, F).unwrap().report,
-        rt.auto_plan_universe(P, U).unwrap().report,
+        rt.auto_plan(P, F).unwrap().into_result().report,
+        rt.auto_plan(P, U).unwrap().into_result().report,
     ] {
         assert!(
             report
@@ -500,7 +502,7 @@ fn incomplete_scans_do_not_certify_optimality_or_infeasibility() {
             let revision = rt.state().revision();
             for reason in [
                 rt.auto_plan(P, F).unwrap_err(),
-                rt.auto_plan_universe(P, U).unwrap_err(),
+                rt.auto_plan(P, U).unwrap_err(),
             ] {
                 assert!(reason.to_string().contains("定价未完成"), "{reason:?}");
             }

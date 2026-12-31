@@ -14,8 +14,8 @@ mod planner;
 use metatorio_core::{AIndexMap, DualVar, LocatedDualVar};
 use metatorio_data::dump::Source;
 use metatorio_runtime::{
-    LpSolver, ProjectId, ProjectImport, Runtime, UniverseDocument, UniverseId, UniverseSolveResult,
-    UniverseSolveStatus, analysis::AnalysisScope,
+    LpSolver, ProjectId, ProjectImport, Runtime, SolveResult, SolveStatus, UniverseDocument,
+    UniverseId, analysis::AnalysisScope,
 };
 use meter::measure;
 use planner::PlanMode;
@@ -47,8 +47,8 @@ fn selection(rt: &Runtime, context: &str) -> (ProjectId, UniverseId) {
 // actual positive boundary trades. Target equations replace material rows.
 // Keep the summands so the driver and offline readers can recompute each
 // residual, including direct orders split across several document rows.
-fn ledger(rt: &Runtime, result: &UniverseSolveResult, doc: &UniverseDocument) -> Value {
-    let UniverseSolveStatus::Solved {
+fn ledger(rt: &Runtime, result: &SolveResult, doc: &UniverseDocument) -> Value {
+    let SolveStatus::Solved {
         cost,
         mechanics,
         flows,
@@ -74,7 +74,10 @@ fn ledger(rt: &Runtime, result: &UniverseSolveResult, doc: &UniverseDocument) ->
     for flow in flows {
         assert!(
             rows.insert(
-                flow.flow.clone(),
+                LocatedDualVar::new(
+                    flow.resource.location.clone().unwrap(),
+                    flow.resource.flow.clone()
+                ),
                 Row {
                     physical: flow.amount,
                     ..Default::default()
@@ -119,16 +122,10 @@ fn ledger(rt: &Runtime, result: &UniverseSolveResult, doc: &UniverseDocument) ->
     // many GW. The published net alone gives no measure of this volume.
     // Re-expand after all timings, from the actual World of each answer.
     let input = rt
-        .universe_snapshot_inputs(result.project, result.universe)
+        .universe_snapshot_inputs(result.project, result.scope.universe().unwrap())
         .unwrap();
     let game = input.base_game_state();
-    let scope = rt
-        .state()
-        .read_scope(
-            result.project,
-            metatorio_runtime::analysis::AnalysisScope::Universe(result.universe),
-        )
-        .unwrap();
+    let scope = rt.state().read_scope(result.project, result.scope).unwrap();
     let mut previews = metatorio_runtime::editor::PreviewRows::new(
         &input.store,
         &game,
@@ -269,10 +266,10 @@ fn plan_cost() {
     });
     assert_eq!(report.plan.model.solver, LpSolver::Highs);
     let cold = measure(&mut stages, "replay", || {
-        rt.solve_universe(project, universe).unwrap()
+        rt.solve(project, universe).unwrap()
     });
     let warm = measure(&mut stages, "repeat", || {
-        rt.solve_universe(project, universe).unwrap()
+        rt.solve(project, universe).unwrap()
     });
 
     let (saved, encoded) = measure(&mut stages, "save", || {
@@ -293,9 +290,7 @@ fn plan_cost() {
         let (p, u) = selection(&fresh, &context);
         (fresh, p, u)
     });
-    let reloaded = measure(&mut stages, "fresh_replay", || {
-        fresh.solve_universe(p, u).unwrap()
-    });
+    let reloaded = measure(&mut stages, "fresh_replay", || fresh.solve(p, u).unwrap());
 
     // Keep serialization, cross-checks and diagnostic allocations outside
     // the measured runs. Drop the first answer separately to isolate the

@@ -53,9 +53,9 @@ pub use message::*;
 pub use metatorio_solver::LpSolver;
 pub use settings::{LocalSettings, ResolvedSettings, SettingKey, SettingValue};
 pub use solve::{
-    CommandEffect, EditGuard, ExpandedVarId, FactoryEnvironment, FactoryFrame, FlowBalance,
-    InputVersion, MechanicSolution, ProductivityView, ProjectImport, ProjectSnapshot, Published,
-    RecipeProductivityView, Runtime, ScopedSolution, SolveResult, SolveSnapshot, SolveStatus,
+    CommandEffect, EditGuard, ExpandedVarId, FactoryEnvironment, FactoryFrame, InputVersion,
+    MechanicSolution, ProductivityView, ProjectImport, ProjectSnapshot, RecipeProductivityView,
+    ResourceBalance, Runtime, ScopedSolution, SolveResult, SolveSnapshot, SolveStatus,
     UniverseFrame, ordered_milestones, parse_document_file, productivity_view, solve_snapshot,
     stage_document_file, write_document_file,
 };
@@ -65,6 +65,3 @@ pub use state::{
     RuntimeError, RuntimeState,
 };
 pub use state::{MachineIssue, MachineReview, MachineReviewSnapshot};
-pub use universe::{
-    LocatedFlow, LocatedMechanicSolution, UniverseSolveResult, UniverseSolveStatus,
-};

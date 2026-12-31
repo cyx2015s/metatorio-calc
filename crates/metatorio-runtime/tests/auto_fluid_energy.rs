@@ -104,16 +104,16 @@ fn signed_project(key: DualVar, rate: f64, demand: (DualVar, f64)) -> ProjectDoc
     p
 }
 
-fn expect_unit_cost(f: SolveStatus, u: UniverseSolveStatus) {
+fn expect_unit_cost(f: SolveStatus, u: SolveStatus) {
     expect_cost(f, u, 1.);
 }
 
-fn expect_cost(f: SolveStatus, u: UniverseSolveStatus, expected: f64) {
+fn expect_cost(f: SolveStatus, u: SolveStatus, expected: f64) {
     let SolveStatus::Solved { cost, .. } = f else {
         panic!("{f:?}")
     };
     close(cost, expected);
-    let UniverseSolveStatus::Solved { cost, .. } = u else {
+    let SolveStatus::Solved { cost, .. } = u else {
         panic!("{u:?}")
     };
     close(cost, expected);
@@ -140,8 +140,8 @@ fn check_column(dump: &Value, project: ProjectDocument, expected: LocalActivity,
     });
     let rt = install(dump, manual);
     expect_cost(
-        rt.solve_factory(P, F).unwrap().status,
-        rt.solve_universe(P, U).unwrap().status,
+        rt.solve(P, F).unwrap().into_result().status,
+        rt.solve(P, U).unwrap().into_result().status,
         cost,
     );
     for mode in [PlanMode::Optimized, PlanMode::Physical] {
@@ -154,13 +154,13 @@ fn check_column(dump: &Value, project: ProjectDocument, expected: LocalActivity,
             "{expected:?}"
         );
         expect_cost(
-            rt.auto_plan(P, F).unwrap().status,
-            rt.auto_plan_universe(P, U).unwrap().status,
+            rt.auto_plan(P, F).unwrap().into_result().status,
+            rt.auto_plan(P, U).unwrap().into_result().status,
             cost,
         );
         expect_cost(
-            rt.solve_factory(P, F).unwrap().status,
-            rt.solve_universe(P, U).unwrap().status,
+            rt.solve(P, F).unwrap().into_result().status,
+            rt.solve(P, U).unwrap().into_result().status,
             cost,
         );
         for scope in [factory_scope(&rt), universe_scope(&rt)] {
@@ -192,8 +192,8 @@ fn check_both(rt: &mut Runtime, expected: Fuel, cost: f64) {
         panic!("{f:?}")
     };
     close(actual, cost);
-    let u = rt.auto_plan_universe(P, U).unwrap();
-    let UniverseSolveStatus::Solved { cost: actual, .. } = u.status else {
+    let u = rt.auto_plan(P, U).unwrap();
+    let SolveStatus::Solved { cost: actual, .. } = u.status else {
         panic!("{u:?}")
     };
     close(actual, cost);
@@ -206,12 +206,11 @@ fn check_both(rt: &mut Runtime, expected: Fuel, cost: f64) {
     let located = universe.row(0);
     assert_eq!(located.location, Some(&Location::planet("nauvis")));
     assert_eq!(located.local(), Some(machine));
-    let SolveStatus::Solved { cost: actual, .. } = rt.solve_factory(P, F).unwrap().status else {
+    let SolveStatus::Solved { cost: actual, .. } = rt.solve(P, F).unwrap().status else {
         panic!("factory replay failed")
     };
     close(actual, cost);
-    let UniverseSolveStatus::Solved { cost: actual, .. } = rt.solve_universe(P, U).unwrap().status
-    else {
+    let SolveStatus::Solved { cost: actual, .. } = rt.solve(P, U).unwrap().status else {
         panic!("universe replay failed")
     };
     close(actual, cost);

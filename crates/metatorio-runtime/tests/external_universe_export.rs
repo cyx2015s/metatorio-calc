@@ -87,21 +87,15 @@ fn prepare(override_for_soplex: bool) {
                     .collect::<Vec<_>>()
                     .join("; ")
             );
-            let solved = runtime.solve_universe(project.id(), id).unwrap();
+            let solved = runtime.solve(project.id(), id).unwrap();
             if !override_for_soplex {
                 assert!(
-                    matches!(
-                        solved.status,
-                        metatorio_runtime::UniverseSolveStatus::Solved { .. }
-                    ),
+                    matches!(solved.status, metatorio_runtime::SolveStatus::Solved { .. }),
                     "saved production network failed to solve: {:?}",
                     solved.status
                 );
             }
-            let status = if matches!(
-                solved.status,
-                metatorio_runtime::UniverseSolveStatus::Solved { .. }
-            ) {
+            let status = if matches!(solved.status, metatorio_runtime::SolveStatus::Solved { .. }) {
                 "solved"
             } else {
                 "not-solved"

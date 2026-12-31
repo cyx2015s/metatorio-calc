@@ -28,7 +28,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
         window.__sourceRequests.push(request);
         return structuredClone(sources);
       }
-      if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{revision:0, project: 1, universe: 9, status: {status: 'solved', cost: 0, mechanics: [], flows: []}}};
+      if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:{universe:9},revision:0, project: 1, status: {status: 'solved', cost: 0, mechanics: [], flows: []}};
       return invoke(command, args);
     };
   });

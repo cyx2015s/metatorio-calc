@@ -6,11 +6,11 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::settings::fields;
 use metatorio_runtime::{
     AppMessage, MechanicAction, MechanicId, NewMechanic, ProjectId, Runtime, SelectionEdit,
-    UniverseId,
+    SolveStatus, UniverseId,
     analysis::AnalysisScope,
     document::AppDocument,
     state::read::{ReadContent, ReadScope},
-    universe::{UniverseSolveStatus, expand_located_mechanic},
+    universe::expand_located_mechanic,
 };
 use serde_json::json;
 
@@ -150,7 +150,7 @@ fn legacy_cargo_is_recoverable_but_invalid_references_cannot_supply_a_column() {
                 "{saved}: {entry:?}"
             );
             assert!(
-                runtime.solve_universe(ProjectId(1), UniverseId(3)).is_err(),
+                runtime.solve(ProjectId(1), UniverseId(3)).is_err(),
                 "{saved}"
             );
             let exported = runtime.state().read_snapshot().export_document();
@@ -204,10 +204,8 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
             });
     });
     assert!(matches!(
-        r.solve_universe(ProjectId(1), UniverseId(3))
-            .unwrap()
-            .status,
-        UniverseSolveStatus::NotSolved { .. }
+        r.solve(ProjectId(1), UniverseId(3)).unwrap().status,
+        SolveStatus::NotSolved { .. }
     ));
     let drop = NewMechanic::new(Transport::OrbitalDrop)
         .with(MechanicAction::Select(SelectionEdit::Item(ore())));
@@ -255,7 +253,7 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
     assert_eq!(rate(*drop_id, &transit), -100.);
     assert_eq!(rate(*drop_id, &destination), 100.);
     let result = result.into_result();
-    let UniverseSolveStatus::Solved {
+    let SolveStatus::Solved {
         cost, mechanics, ..
     } = result.status
     else {
@@ -296,18 +294,16 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
     ))
     .unwrap();
     assert!(matches!(
-        r.solve_universe(ProjectId(1), UniverseId(3))
-            .unwrap()
-            .status,
-        UniverseSolveStatus::NotSolved { .. }
+        r.solve(ProjectId(1), UniverseId(3)).unwrap().status,
+        SolveStatus::NotSolved { .. }
     ));
 }
 #[cfg(feature = "highs")]
 #[test]
 fn joint_planning_writes_both_directions_with_actual_delivery_cost() {
     let mut r = runtime();
-    let result = r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
-    let UniverseSolveStatus::Solved { cost, .. } = result.status else {
+    let result = r.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
+    let SolveStatus::Solved { cost, .. } = result.status else {
         panic!("{result:?}")
     };
     assert!((cost - 52_428_928.0).abs() < 1e-8);
@@ -443,8 +439,8 @@ fn project_price_overrides_roundtrip_and_reach_joint_planning() {
     let document: AppDocument =
         serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
     assert_eq!(document, saved);
-    let result = r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
-    let UniverseSolveStatus::Solved { cost, .. } = result.status else {
+    let result = r.auto_plan(ProjectId(1), UniverseId(3)).unwrap();
+    let SolveStatus::Solved { cost, .. } = result.status else {
         panic!("{result:?}")
     };
     assert!((cost - 800.0).abs() < 1e-8);
@@ -517,8 +513,8 @@ fn positive_export_price_avoids_surplus_without_strict_space_balance() {
                 mechanic: shipment(Transport::RocketExport),
             });
     });
-    let result = r.solve_universe(ProjectId(1), UniverseId(3)).unwrap();
-    let UniverseSolveStatus::Solved {
+    let result = r.solve(ProjectId(1), UniverseId(3)).unwrap().into_result();
+    let SolveStatus::Solved {
         cost, mechanics, ..
     } = result.status
     else {
@@ -604,8 +600,11 @@ fn spoil_penalty_reaches_joint_planning_and_written_mechanic_cost() {
         "planet":{"a":{},"b":{}},
         "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2,"spoil_ticks_multiplier":2}}
     })).unwrap()).unwrap();
-    let result = r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
-    let UniverseSolveStatus::Solved {
+    let result = r
+        .auto_plan(ProjectId(1), UniverseId(3))
+        .unwrap()
+        .into_result();
+    let SolveStatus::Solved {
         cost, mechanics, ..
     } = result.status
     else {

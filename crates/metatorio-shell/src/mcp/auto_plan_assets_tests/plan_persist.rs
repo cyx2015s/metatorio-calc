@@ -68,10 +68,7 @@ fn failed(result: CallToolResult) -> Value {
 
 fn assert_line(reply: &Value, target: AnalysisScope) {
     let solve = &reply["solve"];
-    match target {
-        AnalysisScope::Factory(f) => assert_eq!(solve["factory"], f.0),
-        AnalysisScope::Universe(u) => assert_eq!(solve["universe"], u.0),
-    }
+    assert_eq!(solve["scope"], json!(target));
     assert_eq!(solve["status"]["status"], "solved");
     let cost = &solve["status"]["cost"];
     assert_eq!(solve["project"], P.0);

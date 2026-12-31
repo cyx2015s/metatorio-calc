@@ -54,7 +54,7 @@ test('units follow flow semantics rather than icon or object category',()=>{
   for (const flow of [item,{VirtualScience:'science'},{Fluid:{name:'steam',temperature:[15,15]}},'RocketWeightCapacity']) assert.ok(!isEnergyFlow(flow));
 });
 test('structured errors preserve objects and copy text remains searchable',()=>{
-  const diagnostic=diagnosticFrom({code:'invalid-flow',message:'无法处理该流',flows:[item],no_consumer:[{Fluid:{name:'steam',temperature:[165,500]}}]});
+  const diagnostic=diagnosticFrom({code:'invalid-flow',message:'无法处理该流',flows:[item],no_consumer:[{location:null,flow:{Fluid:{name:'steam',temperature:[165,500]}}}]});
   assert.deepEqual(diagnostic.flows,[item]);
   const text=diagnosticText(diagnostic,localize);
   assert.match(text,/铁板.*稀有/); assert.match(text,/蒸汽.*165～500℃/);

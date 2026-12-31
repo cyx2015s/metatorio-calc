@@ -7,9 +7,7 @@ use metatorio_core::{
     LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
     OrbitalCargoMechanic, RecipeMechanic,
 };
-use metatorio_runtime::{
-    UniverseId, column_gen::solve_universe_autoplan_column_gen, universe::UniverseSolveStatus,
-};
+use metatorio_runtime::{SolveStatus, UniverseId, column_gen::solve_universe_autoplan_column_gen};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
@@ -143,7 +141,7 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
         let run = |mode: PlanMode| {
             let mut rt = runtime();
             mode.install(&mut rt);
-            let plan = rt.auto_plan_universe(P, U).unwrap();
+            let plan = rt.auto_plan(P, U).unwrap();
             assert_eq!(rt.state().revision(), 1);
             let rows = rt
                 .state()
@@ -163,7 +161,7 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
                 plan.report.plan.as_ref().unwrap().candidates_used,
                 expected.len()
             );
-            let UniverseSolveStatus::Solved {
+            let SolveStatus::Solved {
                 cost, mechanics, ..
             } = &plan.status
             else {
@@ -183,7 +181,7 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
                     .find(|e| e.enabled && e.mechanic == *kind)
                     .unwrap_or_else(|| panic!("missing {kind:?}"));
                 let solved = mechanics.iter().find(|m| m.mechanic == row.id).unwrap();
-                assert_eq!(&solved.location, kind.location());
+                assert_eq!(solved.location.as_ref(), Some(kind.location()));
                 near(solved.amount, *amount);
                 near(solved.cost, *unit_cost);
             }
@@ -289,9 +287,9 @@ fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool, price: Option<f64>
     let run = |mode: PlanMode| {
         let mut rt = installed(&store, &doc);
         mode.install(&mut rt);
-        let plan = rt.auto_plan_universe(P, U).unwrap();
+        let plan = rt.auto_plan(P, U).unwrap();
         assert!(
-            matches!(&plan.status, UniverseSolveStatus::Solved{cost,..} if (*cost-expected).abs()<1e-7),
+            matches!(&plan.status, SolveStatus::Solved{cost,..} if (*cost-expected).abs()<1e-7),
             "{plan:?}"
         );
         near(plan.report.budgets[0].value / weight, 1.);
@@ -373,7 +371,7 @@ fn a_soft_import_cap_changes_the_route_without_relaxing_press_capacity() {
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = installed(&store, &doc);
             mode.install(&mut rt);
-            let plan = rt.auto_plan_universe(P, U).unwrap();
+            let plan = rt.auto_plan(P, U).unwrap();
             let stats = plan.report.plan.as_ref().unwrap();
             assert_eq!(
                 matches!(
@@ -384,11 +382,11 @@ fn a_soft_import_cap_changes_the_route_without_relaxing_press_capacity() {
                 "{stats:?}"
             );
             assert_eq!(stats.candidates_used, 4);
-            for result in [plan, rt.solve_universe(P, U).unwrap()] {
+            for result in [plan, rt.solve(P, U).unwrap()] {
                 near(result.report.budgets[0].value, 5.);
                 near(result.report.budgets[1].value, 2.);
                 near(result.report.budgets[1].charge, 0.5);
-                let UniverseSolveStatus::Solved { cost, .. } = result.status else {
+                let SolveStatus::Solved { cost, .. } = result.status else {
                     panic!("{result:?}")
                 };
                 near(cost, 29.5);
@@ -444,12 +442,9 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
         let run = |mode: PlanMode| {
             let mut rt = installed(&store, &doc);
             mode.install(&mut rt);
-            let plan = rt.auto_plan_universe(P, U).unwrap();
+            let plan = rt.auto_plan(P, U).unwrap();
             near(plan.report.budgets[0].value, 1.);
-            assert!(matches!(
-                plan.status,
-                UniverseSolveStatus::Solved { cost: 0., .. }
-            ));
+            assert!(matches!(plan.status, SolveStatus::Solved { cost: 0., .. }));
             let rows = rt
                 .state()
                 .read_scope(P, AnalysisScope::Universe(U))
@@ -505,8 +500,8 @@ fn a_soft_cap_keeps_pricing_but_tiny_deferred_prices_require_the_full_objective(
             let run = |mode: PlanMode| {
                 let mut rt = installed(&store, &doc);
                 mode.install(&mut rt);
-                let plan = rt.auto_plan_universe(P, U).unwrap();
-                let UniverseSolveStatus::Solved { cost, .. } = plan.status else {
+                let plan = rt.auto_plan(P, U).unwrap();
+                let SolveStatus::Solved { cost, .. } = plan.status else {
                     panic!("{plan:?}")
                 };
                 near(cost, if soft { 4. } else { 3. });

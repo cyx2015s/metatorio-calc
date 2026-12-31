@@ -216,9 +216,10 @@ fn the_pair_breaks_equal_marginals_for_manual_physical_and_delayed_columns() {
                         let result = if mode.is_some() {
                             rt.auto_plan(PROJECT, f)
                         } else {
-                            rt.solve_factory(PROJECT, f)
+                            rt.solve(PROJECT, f)
                         }
-                        .unwrap();
+                        .unwrap()
+                        .into_result();
                         assert!(
                             matches!(result.status, SolveStatus::Solved { .. }),
                             "{result:?}"
@@ -227,13 +228,14 @@ fn the_pair_breaks_equal_marginals_for_manual_physical_and_delayed_columns() {
                     }
                     AnalysisScope::Universe(u) => {
                         let result = if mode.is_some() {
-                            rt.auto_plan_universe(PROJECT, u)
+                            rt.auto_plan(PROJECT, u)
                         } else {
-                            rt.solve_universe(PROJECT, u)
+                            rt.solve(PROJECT, u)
                         }
-                        .unwrap();
+                        .unwrap()
+                        .into_result();
                         assert!(
-                            matches!(result.status, UniverseSolveStatus::Solved { .. }),
+                            matches!(result.status, SolveStatus::Solved { .. }),
                             "{result:?}"
                         );
                         result.report

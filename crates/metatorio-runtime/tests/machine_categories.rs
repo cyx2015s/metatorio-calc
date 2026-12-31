@@ -114,8 +114,8 @@ fn expanded(rt: &Runtime) -> bool {
 }
 
 fn check_error(rt: &mut Runtime, problem: &str) {
-    let factory = rt.solve_factory(P, F).unwrap_err().to_string();
-    let universe = rt.solve_universe(P, U).unwrap_err().to_string();
+    let factory = rt.solve(P, F).unwrap_err().to_string();
+    let universe = rt.solve(P, U).unwrap_err().to_string();
     assert!(
         factory.contains(problem) && factory.contains("机制 4"),
         "{factory}"
@@ -160,7 +160,7 @@ fn no_phantom_output_and_no_preserved_plan_commit_for_invalid_active_rows() {
                 .contains(problem)
         );
         assert!(
-            rt.auto_plan_universe(P, U)
+            rt.auto_plan(P, U)
                 .unwrap_err()
                 .to_string()
                 .contains(problem)
@@ -274,18 +274,13 @@ fn editor_preserves_the_unmatched_row_and_replaces_only_with_a_compatible_machin
     };
     rt.dispatch(set("alien")).unwrap();
     assert!(has(&rt, "assembler", "alien"));
-    assert!(
-        rt.solve_factory(P, F)
-            .unwrap_err()
-            .to_string()
-            .contains("alien")
-    );
+    assert!(rt.solve(P, F).unwrap_err().to_string().contains("alien"));
     rt.undo().unwrap();
     assert!(has(&rt, "assembler", "plain"));
     rt.dispatch(set("mixed")).unwrap();
     assert!(has(&rt, "oven", "mixed"));
     assert!(matches!(
-        rt.solve_factory(P, F).unwrap().status,
+        rt.solve(P, F).unwrap().status,
         SolveStatus::Solved { .. }
     ));
     rt.dispatch(set("plain")).unwrap();
@@ -305,8 +300,8 @@ fn fixed_recipe_and_partial_legacy_prototypes_do_not_turn_into_blanket_exclusion
         json!({"type":"mining","machine":IdWithQuality::from("drill"),"resource":"ore"}),
     ] {
         let rt = runtime(row, true);
-        rt.solve_factory(P, F).unwrap();
-        rt.solve_universe(P, U).unwrap();
+        rt.solve(P, F).unwrap();
+        rt.solve(P, U).unwrap();
         assert!(expanded(&rt));
     }
     for rt in [
@@ -314,12 +309,12 @@ fn fixed_recipe_and_partial_legacy_prototypes_do_not_turn_into_blanket_exclusion
         runtime(recipe("preset", ""), true),
     ] {
         assert!(matches!(
-            rt.solve_factory(P, F).unwrap().status,
+            rt.solve(P, F).unwrap().status,
             SolveStatus::NotSolved { .. }
         ));
         assert!(matches!(
-            rt.solve_universe(P, U).unwrap().status,
-            UniverseSolveStatus::NotSolved { .. }
+            rt.solve(P, U).unwrap().status,
+            SolveStatus::NotSolved { .. }
         ));
     }
     let mut rt = runtime(recipe("assembler", "alien"), true);

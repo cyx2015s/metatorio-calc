@@ -174,7 +174,7 @@ impl Indicator {
         let kind = self;
         use Indicator::*;
         if let Supply(r) = kind
-            && !available.keys().any(|i| i.matches(r))
+            && !available.keys().any(|i| i.matches_supply(r))
         {
             return Err(RuntimeError::InvalidValue(
                 "所选流没有外部供给列，请检查地点和外部输入".into(),
@@ -493,7 +493,7 @@ impl<'a> Evaluator<'a> {
     pub(crate) fn supply<K: Key>(&self, k: &K, cost: f64) -> f64 {
         match self.kind {
             Indicator::ExternalCost => cost,
-            Indicator::Supply(r) if k.matches(r) => {
+            Indicator::Supply(r) if k.matches_supply(r) => {
                 if k.flow().is_energy() {
                     1e-6
                 } else {

@@ -42,8 +42,8 @@ fn a_preferred_drill_without_the_required_port_cannot_crowd_out_a_working_one() 
             .map(|row| row.machine.unwrap().id.as_str())
             .collect();
         assert_eq!(drills, ["working"]);
-        let f = rt.auto_plan(P, F).unwrap();
-        let u = rt.auto_plan_universe(P, U).unwrap();
+        let f = rt.auto_plan(P, F).unwrap().into_result();
+        let u = rt.auto_plan(P, U).unwrap().into_result();
         for report in [f.report, u.report] {
             let method = report.plan.unwrap().method;
             match mode {
@@ -62,8 +62,8 @@ fn a_preferred_drill_without_the_required_port_cannot_crowd_out_a_working_one() 
             assert_eq!(scope.row(0).local().unwrap().machine.unwrap().id, "working");
         }
         expect_cost(
-            reopened.solve_factory(P, F).unwrap().status,
-            reopened.solve_universe(P, U).unwrap().status,
+            reopened.solve(P, F).unwrap().into_result().status,
+            reopened.solve(P, U).unwrap().into_result().status,
             4.,
         );
     }
@@ -189,8 +189,8 @@ fn mines_boilers_and_reactors_pay_for_the_same_physical_fuel() {
         &mut rt,
         DualVar::Entity(IdWithQuality::new("patch", "normal")),
     );
-    let f = rt.auto_plan(P, F).unwrap();
-    let u = rt.auto_plan_universe(P, U).unwrap();
+    let f = rt.auto_plan(P, F).unwrap().into_result();
+    let u = rt.auto_plan(P, U).unwrap().into_result();
     let SolveStatus::Solved {
         cost,
         flows,
@@ -211,9 +211,9 @@ fn mines_boilers_and_reactors_pay_for_the_same_physical_fuel() {
                     .amount,
             )
         }),
-        flows.into_iter().map(|b| (b.flow, b.amount)),
+        flows.into_iter().map(|b| (b.resource.flow, b.amount)),
     );
-    let UniverseSolveStatus::Solved {
+    let SolveStatus::Solved {
         cost,
         flows,
         mechanics,
@@ -234,7 +234,7 @@ fn mines_boilers_and_reactors_pay_for_the_same_physical_fuel() {
                     .amount,
             )
         }),
-        flows.into_iter().map(|b| (b.flow.flow, b.amount)),
+        flows.into_iter().map(|b| (b.resource.flow, b.amount)),
     );
 
     // A strict sink cannot discard heat either. Spent fluid needs an outlet.
@@ -251,7 +251,7 @@ fn mines_boilers_and_reactors_pay_for_the_same_physical_fuel() {
     ))
     .unwrap();
     assert!(rt.auto_plan(P, F).is_err());
-    assert!(rt.auto_plan_universe(P, U).is_err());
+    assert!(rt.auto_plan(P, U).is_err());
 
     // Explicit material targets eliminate the zero-cost tie in every case.
     let mut rt = make_runtime(

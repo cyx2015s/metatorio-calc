@@ -389,24 +389,13 @@ impl Writable for Project {
     }
 }
 
-// Game answers already carry the full AnalysisScope. Serialize only the
-// native payload here, without another scope/result envelope.
-#[derive(Serialize)]
-#[serde(untagged)]
-enum Solved {
-    Factory(crate::SolveResult),
-    Universe(crate::universe::UniverseSolveResult),
-}
-
-fn solve_view<M, F>(
-    status: &crate::solve::ProductionStatus<M, F>,
-    report: &crate::solve::SolveDiagnostics,
-) -> metatorio_games::ReportView {
-    use crate::solve::ProductionStatus;
+fn solve_view(result: &crate::SolveResult) -> metatorio_games::ReportView {
+    use crate::SolveStatus;
+    let report = &result.report;
     let mut view = metatorio_games::ReportView::default();
     view.fact("求解器", report.solver.label());
-    match status {
-        ProductionStatus::Solved {
+    match &result.status {
+        SolveStatus::Solved {
             cost,
             mechanics,
             flows,
@@ -417,7 +406,7 @@ fn solve_view<M, F>(
             view.fact("外购种类", report.supplies.len());
             view.fact("处置种类", report.disposals.len());
         }
-        ProductionStatus::NotSolved {
+        SolveStatus::NotSolved {
             description,
             no_provider,
             no_consumer,
@@ -479,18 +468,10 @@ impl Document for Project {
     fn solve(&self, _: Empty) -> Result<impl metatorio_games::Response, String> {
         let solved = self
             .runtime
-            .solve_scope(self.id, self.scope)
+            .solve(self.id, self.scope)
             .map_err(|e| e.to_string())?;
-        let result = match solved {
-            crate::ScopedSolution::Factory(r) => Solved::Factory(r.into_result()),
-            crate::ScopedSolution::Universe(r) => Solved::Universe(r.into_result()),
-        };
-        Ok(metatorio_games::present(
-            self.answer(result),
-            |answer| match &answer.result {
-                Solved::Factory(r) => solve_view(&r.status, &r.report),
-                Solved::Universe(r) => solve_view(&r.status, &r.report),
-            },
-        ))
+        Ok(metatorio_games::present(self.answer(solved), |answer| {
+            solve_view(&answer.result)
+        }))
     }
 }

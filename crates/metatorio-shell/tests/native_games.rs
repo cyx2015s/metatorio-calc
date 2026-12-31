@@ -12,20 +12,15 @@ use metatorio_runtime::factorio;
 use metatorio_shell::extensions::select_providers;
 use serde_json::{Value, json};
 
-const ORDERS: &str = include_str!("../../../example/extensions/purchases/sample.metatorio");
-const DATA: &[u8] = include_bytes!("../../../example/extensions/purchases/dump.json");
+#[path = "../../../tests/support/purchases.rs"]
+mod purchases;
+use purchases::{DATA, LOCAL, ORBIT, ORDERS, input};
 
 fn bundled() -> Games {
     App::new()
         .add(bundled_games)
         .try_finish(Games::assemble)
         .unwrap()
-}
-fn input(document: &str) -> Source<'_> {
-    Source {
-        document,
-        data: Some(DATA),
-    }
 }
 
 #[test]
@@ -45,7 +40,7 @@ fn a_mixed_extension_bundle_cannot_mount_an_unrelated_project_loader() {
     state
         .games()
         .unwrap()
-        .open("factorio", input(ORDERS), "{}")
+        .open("factorio", input(ORDERS), LOCAL)
         .unwrap();
     let error = state.with_workspace(Runtime::new()).err().unwrap();
     assert!(error.contains("不同安装"), "{error}");
@@ -57,24 +52,24 @@ fn plain_lp_is_a_game_operation_without_optional_services() {
         .add(factorio::install_game)
         .try_finish(Games::assemble)
         .unwrap();
-    for (selection, expected, pointer) in [
-        (
-            r#"{"project":1,"scope":{"factory":2}}"#,
-            14.,
-            "/result/status/cost",
-        ),
-        (r#"{"scope":{"universe":5}}"#, 117., "/result/status/cost"),
-    ] {
-        let doc = games.open("factorio", input(ORDERS), selection).unwrap();
-        let answer = doc.run(None, None, "{}").unwrap();
-        let cost = answer
-            .result
-            .pointer(pointer)
-            .and_then(Value::as_f64)
-            .unwrap();
-        assert!((cost - expected).abs() < 1e-6, "{:?}", answer);
-        assert!(answer.provider.is_none());
-        assert!(doc.run(Some("plan"), None, "{}").is_err());
+    assert!(games.open("factorio", input(ORDERS), "{}").is_err());
+    for (selection, omit, expected) in [(LOCAL, "universes", 14.), (ORBIT, "factories", 117.)] {
+        let pick: Value = serde_json::from_str(selection).unwrap();
+        let mut single: Value = serde_json::from_str(ORDERS).unwrap();
+        single["projects"][0].as_object_mut().unwrap().remove(omit);
+        let single = single.to_string();
+        for (document, choice) in [(ORDERS, selection), (single.as_str(), "{}")] {
+            let doc = games.open("factorio", input(document), choice).unwrap();
+            let answer = doc.run(None, None, "{}").unwrap();
+            let game = &answer.result;
+            assert_eq!(game["scope"], pick["scope"]);
+            assert_eq!(game["result"]["scope"], pick["scope"]);
+            assert_eq!(game["result"]["project"], game["project"]);
+            let cost = game["result"]["status"]["cost"].as_f64().unwrap();
+            assert!((cost - expected).abs() < 1e-6, "{answer:?}");
+            assert!(answer.provider.is_none());
+            assert!(doc.run(Some("plan"), None, "{}").is_err());
+        }
     }
 }
 
@@ -94,13 +89,15 @@ fn source_and_selection_are_checked_before_using_a_session() {
     let doc = games.open("factorio", input(&raw), query).unwrap();
     let answer = doc.run(None, None, "{}").unwrap().result;
     assert!((answer["result"]["status"]["cost"].as_f64().unwrap() - 182.).abs() < 1e-6);
-    assert_ne!(answer["scope"]["factory"], 3);
+    // Number 3 is already a target, and both tables contain the same row
+    // numbers. Neither reuse makes the requested factory ambiguous.
+    assert_eq!(answer["scope"], json!({"factory":3}));
     assert!(
-        answer["import_notices"]
-            .as_array()
+        !doc.read::<factorio::Project>()
             .unwrap()
+            .notices()
             .iter()
-            .any(|n| n["code"] == "remapped-scope")
+            .any(|n| n.code == "remapped-scope" || n.code == "remapped-duplicate-id")
     );
     for bad in [
         "{}",
@@ -119,7 +116,7 @@ fn source_and_selection_are_checked_before_using_a_session() {
         document: ORDERS,
         data: None,
     };
-    assert!(games.open("factorio", missing, query).is_err());
+    assert!(games.open("factorio", missing, LOCAL).is_err());
     assert!(games.open("foundry", input(ORDERS), "{}").is_err());
 }
 
@@ -133,16 +130,10 @@ fn exposed_commands_and_internal_capabilities_are_distinct() {
     let service = |id: &str| factorio.capabilities.iter().find(|s| s.id == id).unwrap();
     assert!(service("recommend").input_schema.is_some());
     assert!(service("candidates").input_schema.is_none());
-    let doc = games.open("factorio", input(ORDERS), "{}").unwrap();
+    let doc = games.open("factorio", input(ORDERS), LOCAL).unwrap();
     let view = doc.read::<factorio::Project>().unwrap();
     let rev = view.runtime().state().revision();
-    let detail = doc
-        .run(
-            Some("browse"),
-            None,
-            r#"{"kind":"item","name":"se-arcosphere"}"#,
-        )
-        .unwrap();
+    let detail = doc.run(Some("browse"), None, purchases::LOOKUP).unwrap();
     assert_eq!(detail.result["result"]["stack_size"], 100.0);
     let flow = json!({"flow":DualVar::Item("se-arcosphere".into())}).to_string();
     let recommended = doc.run(Some("recommend"), Some("catalog"), &flow).unwrap();
@@ -169,7 +160,7 @@ fn exposed_commands_and_internal_capabilities_are_distinct() {
 fn one_native_session_compares_optimized_and_physical_planning_without_publishing() {
     let mut games = bundled();
     let source = input(ORDERS);
-    for (selection, expected) in [("{}", 14.), (r#"{"scope":{"universe":5}}"#, 117.)] {
+    for (selection, expected, purchases) in [(LOCAL, 14., 1), (ORBIT, 117., 3)] {
         let doc = games.open("factorio", source, selection).unwrap();
         let before = doc.run(None, None, "{}").unwrap().result;
         for provider in ["physical", "optimize"] {
@@ -185,10 +176,9 @@ fn one_native_session_compares_optimized_and_physical_planning_without_publishin
                 "enumerated"
             };
             assert_eq!(plan["method"]["kind"], method);
-            let purchases = if selection == "{}" { 1 } else { 3 };
             assert_eq!(plan["model"]["columns"]["nonzero"], purchases);
             assert_eq!(plan["candidates_used"], 0);
-            if selection == "{}" {
+            if purchases == 1 {
                 assert_eq!(plan["candidates"], 0);
                 assert_eq!(plan["model"]["columns"]["total"], 1);
             }
@@ -196,7 +186,7 @@ fn one_native_session_compares_optimized_and_physical_planning_without_publishin
         }
         assert_eq!(doc.run(None, None, "{}").unwrap().result, before);
     }
-    let doc = games.open("factorio", source, "{}").unwrap();
+    let doc = games.open("factorio", source, LOCAL).unwrap();
     games = select_providers(games, "factorio/plan=-").unwrap();
     let request = Request {
         game: "factorio".into(),
@@ -247,8 +237,7 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
         let plugins = metatorio_bundle::BUNDLED
             .with_games(games.clone(), std::iter::empty::<&Path>())
             .unwrap();
-        let dump = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../example/extensions/purchases/dump.json");
+        let dump = Path::new(purchases::DIR).join("dump.json");
         let host = AppState::with_extensions(plugins)
             .with_local_dump(&dump, None, None)
             .unwrap();
@@ -270,7 +259,7 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
     );
     let games = app.try_finish(Games::assemble).unwrap();
     let absent = |games: &Games| {
-        let doc = games.open("factorio", input(ORDERS), "{}").unwrap();
+        let doc = games.open("factorio", input(ORDERS), LOCAL).unwrap();
         assert!(
             doc.read::<factorio::Project>()
                 .unwrap()
@@ -299,7 +288,7 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
     let doc = detached
         .games()
         .unwrap()
-        .open("factorio", input(ORDERS), "{}")
+        .open("factorio", input(ORDERS), LOCAL)
         .unwrap();
     let receipt = doc
         .read::<factorio::Project>()
@@ -469,7 +458,7 @@ fn absent_candidates_do_not_waive_the_demand_or_forbid_zero_demand() {
             }
         }
         let raw = source.to_string();
-        for selection in ["{}", r#"{"scope":{"universe":5}}"#] {
+        for selection in [LOCAL, ORBIT] {
             let doc = games.open("factorio", input(&raw), selection).unwrap();
             for provider in ["physical", "optimize"] {
                 let result = doc.run(Some("plan"), Some(provider), "{}");
@@ -525,7 +514,10 @@ fn a_native_import_cannot_accidentally_register_a_workspace_tool() {
         app
     };
     let games = app().try_finish(Games::assemble).unwrap();
-    let error = games.open(factorio::ID, input(ORDERS), "{}").err().unwrap();
+    let error = games
+        .open(factorio::ID, input(ORDERS), LOCAL)
+        .err()
+        .unwrap();
     assert!(error.contains("Inspector"), "{error}");
     for assembly in [
         metatorio_bundle::BUNDLED.with_games(games, std::iter::empty::<&Path>()),
@@ -586,7 +578,7 @@ fn native_embedded_and_offline_projects_share_service_fields_without_an_inspecto
             .setting::<Batch>()
             .unwrap()
     };
-    let doc = games.open(factorio::ID, input(ORDERS), "{}").unwrap();
+    let doc = games.open(factorio::ID, input(ORDERS), LOCAL).unwrap();
     let original = doc.read::<factorio::Project>().unwrap();
     assert_eq!(batch(original), 42);
     let id = 9_007_199_254_740_993_u64;
@@ -612,7 +604,7 @@ fn native_embedded_and_offline_projects_share_service_fields_without_an_inspecto
     games
         .set_preference(factorio::ID, Batch::ID, Preference::Disabled)
         .unwrap();
-    let opaque = games.open(factorio::ID, input(&saved), "{}").unwrap();
+    let opaque = games.open(factorio::ID, input(&saved), LOCAL).unwrap();
     let offline = opaque.read::<factorio::Project>().unwrap();
     assert!(
         offline
@@ -630,7 +622,7 @@ fn native_embedded_and_offline_projects_share_service_fields_without_an_inspecto
         .open(
             ProjectImport::parse(&resaved).unwrap(),
             DATA,
-            serde_json::from_str("{}").unwrap(),
+            serde_json::from_str(LOCAL).unwrap(),
         )
         .unwrap();
     assert_eq!(batch(&project), id);
@@ -650,7 +642,7 @@ fn native_embedded_and_offline_projects_share_service_fields_without_an_inspecto
             .prepare(InspectionRegistry::declare::<Batch>),
     );
     let duplicate = repeat.try_finish(Games::assemble).unwrap();
-    assert!(duplicate.open(factorio::ID, input(ORDERS), "{}").is_err());
+    assert!(duplicate.open(factorio::ID, input(ORDERS), LOCAL).is_err());
     assert!(
         metatorio_bundle::BUNDLED
             .with_games(duplicate, std::iter::empty::<&Path>())

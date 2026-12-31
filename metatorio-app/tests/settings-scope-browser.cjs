@@ -100,11 +100,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
       }
       if (cmd === 'solve_scope' && 'universe' in args.target) {
         const guard = probe.runtime.captureEdit(args.project);
-        return {session:guard.session,scope:'universe',result:{
-          project:args.project, universe:args.target.universe, revision:guard.revision,
+        return {session:guard.session,scope:args.target,
+          project:args.project, revision:guard.revision,
           report: {context_generation:guard.context_generation},
           status: {status:'solved', cost:0, mechanics:[], flows:[]},
-        }};
+        };
       }
       if (cmd !== 'dispatch') return base(cmd, args);
       const call = JSON.parse(JSON.stringify(args));
@@ -603,10 +603,10 @@ async function checkInspectionSettings(browser, url, errors) {
         ...await base(cmd, args), revision: probe.revision, history,
         inspection_catalog: probe.controls, context_generations: [[1, 1]],
       };
-      if (cmd === 'solve_scope' && 'universe' in args.target) return { session:'inspections', scope:'universe', result:{
-        project: 1, universe: 9, revision: probe.revision, report: { context_generation: 1 },
+      if (cmd === 'solve_scope' && 'universe' in args.target) return { session:'inspections', scope:{universe:9},
+        project: 1, revision: probe.revision, report: { context_generation: 1 },
         status: { status:'solved', cost:0, mechanics:[], flows:[] },
-      }};
+      };
       if (cmd !== 'dispatch') return base(cmd, args);
       if (!['inspection', 'history'].includes(args.message.scope)) throw Error('unexpected plugin command');
       const next = probe.next;

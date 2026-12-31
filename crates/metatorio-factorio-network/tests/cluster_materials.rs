@@ -4,7 +4,7 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_network::{FactoryGraph, extract_factory_graph, partition};
 use metatorio_network::{FlowEdge, Graph, Node, Role, SplitCostConfig, fafp_ns_partition};
 use metatorio_runtime::{
-    FactoryId, MechanicId, ProjectId, Published, Runtime, SolveResult, SolveSnapshot, SolveStatus,
+    FactoryId, MechanicId, ProjectId, Runtime, ScopedSolution, SolveSnapshot, SolveStatus,
     factorio::network::{FactoryClusterAnchor, FactoryClusterMember, Network},
 };
 use serde_json::{Value, json};
@@ -71,10 +71,7 @@ fn snapshot(rt: &Runtime) -> SolveSnapshot {
         .unwrap()
 }
 
-fn solved_graph(
-    snapshot: &SolveSnapshot,
-    result: &Published<SolveResult>,
-) -> Result<FactoryGraph, String> {
+fn solved_graph(snapshot: &SolveSnapshot, result: &ScopedSolution) -> Result<FactoryGraph, String> {
     extract_factory_graph(&snapshot.delivery(result)?, 45.)
 }
 
@@ -475,12 +472,12 @@ fn equal_local_revisions_do_not_authorize_a_foreign_solution() {
     assert!(solved_graph(&a, &answer).is_ok());
     assert!(solved_graph(&b, &answer).is_err());
     assert!(!graph(&b).nodes.is_empty());
-    let wire: Published<SolveResult> =
+    let wire: ScopedSolution =
         serde_json::from_value(serde_json::to_value(&answer).unwrap()).unwrap();
     assert!(a.frame().settlement(&wire, &a.store).is_ok());
     assert!(a.delivery(&wire).is_err());
     assert!(
-        a.delivery(&Published::detached(answer.into_result()))
+        a.delivery(&ScopedSolution::detached(answer.into_result()))
             .is_err()
     );
 }

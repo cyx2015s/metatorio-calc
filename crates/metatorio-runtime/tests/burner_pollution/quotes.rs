@@ -124,7 +124,7 @@ fn additional_burner_prices_actual_suppliers_even_before_the_first_sensitive_loa
         *proposal.mechanic.components_mut().machine.unwrap() = MACHINE.into();
         f.mechanics.push(proposal);
         let rt = run(f);
-        let result = rt.solve_factory(P, FACTORY).unwrap();
+        let result = rt.solve(P, FACTORY).unwrap();
         let SolveStatus::Solved { cost, .. } = result.status else {
             panic!("{:?}", result.status)
         };

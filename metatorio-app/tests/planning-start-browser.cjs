@@ -50,7 +50,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       window.priceAtPlan = f.external_inputs.find(i => i.flow === 'Electricity')?.penalty;
       if (window.plans.length === 1) {
         throw {code: 'auto-plan-not-solved', message: '测试缺少供给',
-          no_provider: [f.targets[0].flow], no_consumer: [], flows: []};
+          no_provider: [{flow:f.targets[0].flow, location:null}], no_consumer: [], flows: []};
       }
       planned = true;
       return {changed:false, revision:frame.revision, history:frame.history, created:{}, commands:[]};
@@ -71,10 +71,10 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
         return frame;
       }
       if (command === 'plugin:event|listen' && args.event === 'solve-result') {
-        solve = (status, report, factory = 2, revision = frame.revision) =>
-          callbacks.get(args.handler)({payload: {session: frame.session, scope:'factory', result:{
-            revision, project:1, factory, status, report:{...report, context_generation:new Map(frame.context_generations).get(1)},
-          }}});
+        solve = (status, report, scope = f.id, revision = frame.revision) =>
+          callbacks.get(args.handler)({payload: {session: frame.session, scope,
+            revision, project:1, status, report:{...report, context_generation:new Map(frame.context_generations).get(1)},
+          }});
         window.publishSolve = solve;
         return 900;
       }
@@ -97,11 +97,12 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       if (action.solve === 'auto-plan') {
         setTimeout(() => solve({status: 'solved',
           cost: 100, mechanics: [
-            {mechanic: 1, amount: 1.2, cost: 4, rate: 1.2, scale: 1},
-            {mechanic: 2, amount: 0.3, cost: 4, rate: 0.3, scale: 1},
+            {mechanic: 1, amount: 1.2, cost: 4},
+            {mechanic: 2, amount: 0.3, cost: 4},
           ],
-          flows: [{flow: f.targets[0].flow, amount: 3}, {flow: f.targets[1].flow, amount: 1},
-            {flow: 'Electricity', amount: -1200000}],
+          flows: [{resource:{flow:f.targets[0].flow, location:null}, amount:3},
+            {resource:{flow:f.targets[1].flow, location:null}, amount:1},
+            {resource:{flow:'Electricity', location:null}, amount:-1200000}],
         }, {boundary:[
           {role:'order', resource:{flow:f.targets[0].flow, location:null}, direct_target:3, amount:3},
           {role:'order', resource:{flow:f.targets[1].flow, location:null}, direct_target:1, amount:1},
@@ -109,11 +110,11 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
           from: {Fluid: {name:'steam', temperature:[500,500]}},
           to: {Fluid: {name:'steam', temperature:[165,165]}},
           amount: 30, heat: [{FluidHeat:{filter:'steam'}}, 2010000],
-        }]}, f.id.factory, result.revision), 20);
+        }]}, f.id, result.revision), 20);
       } else if (action.target?.add) {
         setTimeout(() => solve({status:'not-solved', reason:'infeasible',
           description:'没有可用的配方', no_provider:[], no_consumer:[]}, undefined,
-          args.message.action.target.factory, result.revision), 10);
+          args.message.action.target, result.revision), 10);
       }
       return result;
     };
@@ -177,7 +178,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   await results.getByRole('button', {name: '自动规划'}).waitFor();
   await page.evaluate(() => window.publishSolve({status: 'not-solved', reason: 'infeasible',
     description: 'No feasible assignment', no_provider: [],
-    no_consumer: [{Entity: {id: 'iron-ore', quality: 'normal'}}, 'Electricity', 'Heat'],
+    no_consumer: [{Entity: {id: 'iron-ore', quality: 'normal'}}, 'Electricity', 'Heat'].map(flow => ({flow, location:null})),
   }));
   await results.getByText('待规划', {exact: true}).waitFor();
   assert.equal(await results.locator('.err-box').count(), 0);
@@ -190,7 +191,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   // 仅缺初始供给可以先引导规划，严格消耗等真实诊断不能被起步提示覆盖。
   await page.evaluate(() => {
     const flow = window.__layoutDocument.projects[0].scopes[0].targets[0].flow;
-    window.publishSolve({status: 'not-solved', reason: 'infeasible', description: '供需冲突', no_provider: [flow], no_consumer: ['Heat']});
+    window.publishSolve({status: 'not-solved', reason: 'infeasible', description: '供需冲突',
+      no_provider: [{flow, location:null}], no_consumer: [{flow:'Heat', location:null}]});
   });
   await results.getByText('求解失败', {exact: true}).waitFor();
   await nav.getByText('需检查').waitFor();
@@ -339,7 +341,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   assert.ok(await row.locator('.result-value').evaluate(el => document.activeElement === el));
 
   await page.evaluate(() => window.publishSolve({status: 'not-solved', reason: 'infeasible',
-    description: '复算缺少输入', no_provider: ['Electricity'], no_consumer: [],
+    description: '复算缺少输入', no_provider: [{flow:'Electricity',location:null}], no_consumer: [],
   }, {plan: {candidates_used: 2}}));
   await results.getByText(/已写入 2 条机制/).waitFor();
   await results.getByText('复算缺少输入').waitFor();

@@ -61,7 +61,7 @@ export const commands = {
 	analyzeFactory: (runId: string, request: AnalysisRequest_Deserialize) => __TAURI_INVOKE<AnalysisPublication_Serialize>("analyze_factory", { runId, request }),
 	recipeQuoteWindow: (runId: string, offset: number, limit: number | null, recipe: string | null) => __TAURI_INVOKE<AnalysisReport_Serialize>("recipe_quote_window", { runId, offset, limit, recipe }),
 	applyFrontier: (runId: string, frontierTicket: string, index: number, expected: Budget_Deserialize[] | null) => __TAURI_INVOKE<DispatchResult_Serialize>("apply_frontier", { runId, frontierTicket, index, expected }),
-	solveScope: (project: ProjectId, target: AnalysisScope) => __TAURI_INVOKE<SolutionEvent<ScopedSolution_Serialize>>("solve_scope", { project, target }),
+	solveScope: (project: ProjectId, target: AnalysisScope) => __TAURI_INVOKE<SolutionEvent<SolveResult_Serialize>>("solve_scope", { project, target }),
 	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId, provider: string | null, expected: EditGuard | null) => __TAURI_INVOKE<FactoryClusterAnalysis_Serialize>("analyze_factory_clusters", { project, factory, provider, expected }),
 	syncDocument: (base: number | null) => __TAURI_INVOKE<WorkspaceSync_Serialize>("sync_document", { base }),
 	accessibility: (project: ProjectId, target: AnalysisScope | null) => __TAURI_INVOKE<Accessible[]>("accessibility", { project, target }),
@@ -1223,24 +1223,20 @@ export type Diagnostic = Diagnostic_Serialize | Diagnostic_Deserialize;
 export type Diagnostic_Deserialize = {
 	/**  Present only when the operation reached a mathematical model. */
 	reason?: FailureReason | null,
-	located_no_provider?: LocatedDualVar_Deserialize[],
-	located_no_consumer?: LocatedDualVar_Deserialize[],
 	code: string,
 	message: string,
-	no_provider?: DualVar_Deserialize[],
-	no_consumer?: DualVar_Deserialize[],
+	no_provider?: Resource_Deserialize[],
+	no_consumer?: Resource_Deserialize[],
 	flows?: DualVar_Deserialize[],
 };
 
 export type Diagnostic_Serialize = {
 	/**  Present only when the operation reached a mathematical model. */
 	reason?: FailureReason,
-	located_no_provider?: LocatedDualVar_Serialize[],
-	located_no_consumer?: LocatedDualVar_Serialize[],
 	code: string,
 	message: string,
-	no_provider: DualVar_Serialize[],
-	no_consumer: DualVar_Serialize[],
+	no_provider: Resource_Serialize[],
+	no_consumer: Resource_Serialize[],
 	flows: DualVar_Serialize[],
 };
 
@@ -2841,31 +2837,6 @@ export type LocalSettings_Deserialize = SettingValue_Deserialize[];
 
 export type LocalSettings_Serialize = SettingValue_Serialize[];
 
-/**  附带空间位置的流坐标。 */
-export type LocatedDualVar = LocatedDualVar_Serialize | LocatedDualVar_Deserialize;
-
-/**  附带空间位置的流坐标。 */
-export type LocatedDualVar_Deserialize = {
-	location: Location,
-	flow: DualVar_Deserialize,
-};
-
-/**  附带空间位置的流坐标。 */
-export type LocatedDualVar_Serialize = {
-	location: Location,
-	flow: DualVar_Serialize,
-};
-
-export type LocatedMechanicSolution = LocatedMechanicSolution_Serialize | LocatedMechanicSolution_Deserialize;
-
-export type LocatedMechanicSolution_Deserialize = {
-	location: Location,
-} & MechanicSolution_Deserialize;
-
-export type LocatedMechanicSolution_Serialize = {
-	location: Location,
-} & MechanicSolution_Serialize;
-
 /**
  *  物理规划位置。
  *
@@ -3084,6 +3055,8 @@ export type MechanicReplacement_Serialize = {
 export type MechanicSolution = MechanicSolution_Serialize | MechanicSolution_Deserialize;
 
 export type MechanicSolution_Deserialize = {
+	/**  Present exactly when the row carries its own physical site. */
+	location?: Location | null,
 	/**
 	 *  Only non-shared physical ports, in this solution's coordinate system.
 	 *  The exposed flow keeps its public unit. A channel qualifies that
@@ -3102,6 +3075,8 @@ export type MechanicSolution_Deserialize = {
 };
 
 export type MechanicSolution_Serialize = {
+	/**  Present exactly when the row carries its own physical site. */
+	location?: Location,
 	/**
 	 *  Only non-shared physical ports, in this solution's coordinate system.
 	 *  The exposed flow keeps its public unit. A channel qualifies that
@@ -3991,8 +3966,6 @@ export type ProductionRow_Serialize = {
 	mechanic: ComponentValues_Serialize<ActivityKind>,
 };
 
-export type ProductionStatus<M, F> = { status: "solved"; cost: number | null; mechanics: M[]; flows: ResourceBalance<F>[] } | { status: "not-solved"; reason: FailureReason; description: string; no_provider: F[]; no_consumer: F[] };
-
 /**
  *  Committed editor data. Both kinds of table use exactly the same
  *  selectors and prices. Only a local factory owns an ambient site.
@@ -4682,8 +4655,15 @@ export type ResearchIngredient_Serialize = {
 
 export type Resource = Resource_Serialize | Resource_Deserialize;
 
-export type ResourceBalance<F> = {
-	flow: F,
+export type ResourceBalance = ResourceBalance_Serialize | ResourceBalance_Deserialize;
+
+export type ResourceBalance_Deserialize = {
+	resource: Resource_Deserialize,
+	amount: number | null,
+};
+
+export type ResourceBalance_Serialize = {
+	resource: Resource_Serialize,
 	amount: number | null,
 };
 
@@ -4928,24 +4908,6 @@ export type ScopeAction_Serialize = ({ context: FactoryContextAction_Serialize }
 	mechanic: MechanicId,
 	action: MechanicAction_Serialize,
 } }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; target?: never };
-
-/**
- *  The result carries its table kind even if both tables use the same ID.
- *  Preserve each model's native flow keys and row details.
- */
-export type ScopedSolution = ScopedSolution_Serialize | ScopedSolution_Deserialize;
-
-/**
- *  The result carries its table kind even if both tables use the same ID.
- *  Preserve each model's native flow keys and row details.
- */
-export type ScopedSolution_Deserialize = { scope: "factory"; result: SolveResult_Deserialize } | { scope: "universe"; result: UniverseSolveResult_Deserialize };
-
-/**
- *  The result carries its table kind even if both tables use the same ID.
- *  Preserve each model's native flow keys and row details.
- */
-export type ScopedSolution_Serialize = { scope: "factory"; result: SolveResult_Serialize } | { scope: "universe"; result: UniverseSolveResult_Serialize };
 
 export type SelectionEdit = SelectionEdit_Serialize | SelectionEdit_Deserialize;
 
@@ -5325,16 +5287,16 @@ export type SolveResult = SolveResult_Serialize | SolveResult_Deserialize;
 
 export type SolveResultEvent = SolveResultEvent_Serialize | SolveResultEvent_Deserialize;
 
-export type SolveResultEvent_Deserialize = SolutionEvent<ScopedSolution_Deserialize>;
+export type SolveResultEvent_Deserialize = SolutionEvent<SolveResult_Deserialize>;
 
-export type SolveResultEvent_Serialize = SolutionEvent<ScopedSolution_Serialize>;
+export type SolveResultEvent_Serialize = SolutionEvent<SolveResult_Serialize>;
 
 export type SolveResult_Deserialize = {
 	/**  用于检验过期前端事件的文档版本。 */
 	revision?: number,
 	project: ProjectId,
-	factory: FactoryId,
-	status: ProductionStatus<MechanicSolution_Deserialize, DualVar_Deserialize>,
+	scope: AnalysisScope,
+	status: SolveStatus_Deserialize,
 	/**  复算解与产生它的规划分别记录，二者可能使用不同规模的模型。 */
 	report: SolveDiagnostics_Deserialize,
 };
@@ -5343,11 +5305,17 @@ export type SolveResult_Serialize = {
 	/**  用于检验过期前端事件的文档版本。 */
 	revision: number,
 	project: ProjectId,
-	factory: FactoryId,
-	status: ProductionStatus<MechanicSolution_Serialize, DualVar_Serialize>,
+	scope: AnalysisScope,
+	status: SolveStatus_Serialize,
 	/**  复算解与产生它的规划分别记录，二者可能使用不同规模的模型。 */
 	report: SolveDiagnostics_Serialize,
 };
+
+export type SolveStatus = SolveStatus_Serialize | SolveStatus_Deserialize;
+
+export type SolveStatus_Deserialize = { status: "solved"; cost: number | null; mechanics: MechanicSolution_Deserialize[]; flows: ResourceBalance_Deserialize[] } | { status: "not-solved"; reason: FailureReason; description: string; no_provider: Resource_Deserialize[]; no_consumer: Resource_Deserialize[] };
+
+export type SolveStatus_Serialize = { status: "solved"; cost: number | null; mechanics: MechanicSolution_Serialize[]; flows: ResourceBalance_Serialize[] } | { status: "not-solved"; reason: FailureReason; description: string; no_provider: Resource_Serialize[]; no_consumer: Resource_Serialize[] };
 
 export type StatUnit = "number" | "seconds" | "watts" | "joules" | "joules-per-degree" | "percent" | "multiplier" | "per-second" | "grams";
 
@@ -5678,24 +5646,6 @@ export type UnitExpansion_Serialize = {
 };
 
 export type UniverseId = number;
-
-export type UniverseSolveResult = UniverseSolveResult_Serialize | UniverseSolveResult_Deserialize;
-
-export type UniverseSolveResult_Deserialize = {
-	revision?: number,
-	project: ProjectId,
-	universe: UniverseId,
-	status: ProductionStatus<LocatedMechanicSolution_Deserialize, LocatedDualVar_Deserialize>,
-	report: SolveDiagnostics_Deserialize,
-};
-
-export type UniverseSolveResult_Serialize = {
-	revision: number,
-	project: ProjectId,
-	universe: UniverseId,
-	status: ProductionStatus<LocatedMechanicSolution_Serialize, LocatedDualVar_Serialize>,
-	report: SolveDiagnostics_Serialize,
-};
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 

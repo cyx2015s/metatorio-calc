@@ -4,7 +4,7 @@
 use super::*;
 #[cfg(feature = "highs")]
 use metatorio_core::Accessible;
-use metatorio_runtime::universe::UniverseSolveStatus;
+use metatorio_runtime::SolveStatus;
 use metatorio_solver::LpSolver;
 
 fn setup(
@@ -161,7 +161,7 @@ fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
                 action: CleanupAction::RemoveUnused,
             })
             .unwrap();
-        let solve::CommandEffect::Solve(solve::ScopedSolution::Factory(solved)) = outcome else {
+        let solve::CommandEffect::Solve(solved) = outcome else {
             panic!("{outcome:?}")
         };
         assert_eq!(solved.report.conversion_witnesses, Some(1));
@@ -235,7 +235,7 @@ fn cleanup_removes_all_idle_grade_rows_while_replaying_the_interval_order() {
         action,
     };
     let before = rt.state().read_snapshot();
-    let CommandEffect::Solve(ScopedSolution::Factory(result)) = rt.run_command(&f).unwrap() else {
+    let CommandEffect::Solve(result) = rt.run_command(&f).unwrap() else {
         panic!("missing factory result after cleanup")
     };
     assert_eq!(result.report.conversion_witnesses, None);
@@ -249,7 +249,7 @@ fn cleanup_removes_all_idle_grade_rows_while_replaying_the_interval_order() {
     check_history(&mut rt, before);
     close(cost(&mut rt), 1.);
     let before = rt.state().read_snapshot();
-    let CommandEffect::Solve(ScopedSolution::Universe(result)) = rt.run_command(&u).unwrap() else {
+    let CommandEffect::Solve(result) = rt.run_command(&u).unwrap() else {
         panic!("missing universe result after cleanup")
     };
     assert_eq!(result.report.conversion_witnesses, None);
@@ -259,7 +259,7 @@ fn cleanup_removes_all_idle_grade_rows_while_replaying_the_interval_order() {
         .map(|i| table.row_id(i).unwrap().0)
         .collect();
     assert_eq!(ids, [61]);
-    assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
+    assert!(matches!(result.status, SolveStatus::Solved { .. }));
     check_history(&mut rt, before);
     let revision = rt.state().revision();
     assert_eq!(rt.run_command(&f).unwrap(), CommandEffect::Nothing);
@@ -321,8 +321,8 @@ fn unused_remote_cards_can_be_removed_without_invalidating_natural_supply_budget
                 doc.budgets = vec![budget(resource_metric(linear))];
             });
             let before = rt.state().read_snapshot();
-            let result = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
-            assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
+            let result = rt.auto_plan(PROJECT, UNIVERSE).unwrap();
+            assert!(matches!(result.status, SolveStatus::Solved { .. }));
             close(result.report.budgets[0].value, 0.);
             assert_eq!(located_rows(&rt.state().read_snapshot()).len(), 1);
             check_history(&mut rt, before);
@@ -333,8 +333,8 @@ fn unused_remote_cards_can_be_removed_without_invalidating_natural_supply_budget
                 DualVar::Entity(id("patch"))
             )));
             assert!(matches!(
-                rt.solve_universe(PROJECT, UNIVERSE).unwrap().status,
-                UniverseSolveStatus::Solved { .. }
+                rt.solve(PROJECT, UNIVERSE).unwrap().status,
+                SolveStatus::Solved { .. }
             ));
         }
     }
@@ -393,8 +393,8 @@ fn automatic_plans_do_not_install_idle_rows_to_reach_a_fluid_range() {
                 check_history(&mut rt, before);
                 close(cost(&mut rt), 1.);
                 let before = rt.state().read_snapshot();
-                let u = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
-                let UniverseSolveStatus::Solved {
+                let u = rt.auto_plan(PROJECT, UNIVERSE).unwrap();
+                let SolveStatus::Solved {
                     cost: objective, ..
                 } = u.status
                 else {
@@ -415,8 +415,8 @@ fn automatic_plans_do_not_install_idle_rows_to_reach_a_fluid_range() {
                 );
                 check_history(&mut rt, before);
                 assert!(matches!(
-                    rt.solve_universe(PROJECT, UNIVERSE).unwrap().status,
-                    UniverseSolveStatus::Solved { .. }
+                    rt.solve(PROJECT, UNIVERSE).unwrap().status,
+                    SolveStatus::Solved { .. }
                 ));
             }
         }
@@ -451,7 +451,7 @@ fn disabled_candidate_is_not_resurrected_to_supply_a_temperature_in_either_scope
             });
             mode.install(&mut rt);
             let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
-            let u = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
+            let u = rt.auto_plan(PROJECT, UNIVERSE).unwrap();
             assert_eq!(f.report.conversion_witnesses, None);
             assert_eq!(u.report.conversion_witnesses, None);
             let snapshot = rt.state().read_snapshot();
@@ -467,8 +467,8 @@ fn disabled_candidate_is_not_resurrected_to_supply_a_temperature_in_either_scope
                 );
             }
             close(cost(&mut rt), 1.);
-            let UniverseSolveStatus::Solved { cost: value, .. } =
-                rt.solve_universe(PROJECT, UNIVERSE).unwrap().status
+            let SolveStatus::Solved { cost: value, .. } =
+                rt.solve(PROJECT, UNIVERSE).unwrap().status
             else {
                 panic!()
             };
@@ -520,8 +520,8 @@ fn applying_a_candidate_vertex_replays_its_interval_without_idle_producers() {
         match scope {
             AnalysisScope::Factory(_) => close(cost(&mut rt), 1.),
             AnalysisScope::Universe(_) => {
-                let u = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
-                assert!(matches!(u.status, UniverseSolveStatus::Solved { .. }));
+                let u = rt.solve(PROJECT, UNIVERSE).unwrap();
+                assert!(matches!(u.status, SolveStatus::Solved { .. }));
                 close(u.report.budgets[0].value, 1.);
             }
         }
@@ -553,7 +553,7 @@ fn an_axis_can_measure_a_real_remote_source_before_any_budget_has_been_saved() {
         .unwrap();
     check_history(&mut rt, before);
     close(
-        rt.solve_universe(PROJECT, UNIVERSE).unwrap().report.budgets[0].value,
+        rt.solve(PROJECT, UNIVERSE).unwrap().report.budgets[0].value,
         0.,
     );
 }
@@ -590,7 +590,7 @@ fn measuring_a_supply_never_unlocks_a_planet_or_creates_a_nonexistent_source() {
         });
         let before = rt.state().read_snapshot();
         let revision = rt.state().revision();
-        let e = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap_err();
+        let e = rt.auto_plan(PROJECT, UNIVERSE).unwrap_err();
         assert!(e.to_string().contains("外部供给列"), "{e}");
         assert_untouched(&rt, &before);
         assert_eq!(rt.state().revision(), revision);
@@ -625,13 +625,13 @@ fn check_locked_site_plan(mode: PlanMode) {
             let mut rt = locked_site(preserve, linear);
             mode.install(&mut rt);
             let before = rt.state().read_snapshot();
-            let manual = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
-            let UniverseSolveStatus::Solved { cost, .. } = manual.status else {
+            let manual = rt.solve(PROJECT, UNIVERSE).unwrap();
+            let SolveStatus::Solved { cost, .. } = manual.status else {
                 panic!("{manual:?}")
             };
             close(cost, 1.);
             close(manual.report.budgets[0].value, 0.);
-            let planned = rt.auto_plan_universe(PROJECT, UNIVERSE);
+            let planned = rt.auto_plan(PROJECT, UNIVERSE);
             if !preserve {
                 let error = planned.unwrap_err();
                 assert!(error.to_string().contains("外部供给列"), "{error}");
@@ -639,7 +639,7 @@ fn check_locked_site_plan(mode: PlanMode) {
                 continue;
             }
             let result = planned.unwrap();
-            let UniverseSolveStatus::Solved { cost: actual, .. } = result.status else {
+            let SolveStatus::Solved { cost: actual, .. } = result.status else {
                 panic!("{result:?}")
             };
             close(actual, cost);
@@ -700,10 +700,10 @@ fn only_the_source_at_the_receiving_site_can_cool_to_its_order() {
                 mode.install(&mut rt);
                 let before = rt.state().read_snapshot();
                 let revision = rt.state().revision();
-                let result = rt.auto_plan_universe(PROJECT, UNIVERSE);
+                let result = rt.auto_plan(PROJECT, UNIVERSE);
                 if local {
                     let result = result.unwrap();
-                    let UniverseSolveStatus::Solved { cost, .. } = result.status else {
+                    let SolveStatus::Solved { cost, .. } = result.status else {
                         panic!()
                     };
                     close(cost, 1.);
@@ -750,25 +750,25 @@ fn strict_sink_cooling_delivers_the_exact_enthalpy_without_an_intermediate_devic
             });
         });
         mode.install(&mut rt);
-        let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
+        let f = rt.auto_plan(PROJECT, FACTORY).unwrap().into_result();
         let SolveStatus::Solved { cost, flows, .. } = f.status else {
             panic!("{f:?}")
         };
         close(cost, 1.);
         let heat = flows
             .iter()
-            .find(|f| matches!(f.flow, DualVar::FluidHeat { .. }))
+            .find(|f| matches!(f.resource.flow, DualVar::FluidHeat { .. }))
             .unwrap();
         close(heat.amount, 67000.);
         assert_eq!(f.report.conversion_witnesses, None);
-        let u = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
-        let UniverseSolveStatus::Solved { cost, flows, .. } = u.status else {
+        let u = rt.auto_plan(PROJECT, UNIVERSE).unwrap().into_result();
+        let SolveStatus::Solved { cost, flows, .. } = u.status else {
             panic!("{u:?}")
         };
         close(cost, 1.);
         let heat = flows
             .iter()
-            .find(|f| matches!(f.flow.flow, DualVar::FluidHeat { .. }))
+            .find(|f| matches!(f.resource.flow, DualVar::FluidHeat { .. }))
             .unwrap();
         close(heat.amount, 67000.);
         assert_eq!(u.report.conversion_witnesses, None);
@@ -823,10 +823,10 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
                 + f.report.conversion_witnesses.unwrap_or_default()
         );
         close(cost(&mut rt), 1. + missing);
-        let u = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
+        let u = rt.auto_plan(PROJECT, UNIVERSE).unwrap();
         assert_eq!(u.report.solver, LpSolver::Highs);
         assert_eq!(u.report.conversion_witnesses, None);
-        let UniverseSolveStatus::Solved {
+        let SolveStatus::Solved {
             cost: objective, ..
         } = u.status
         else {
@@ -856,8 +856,8 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
             close(cost(&mut rt), 1. + missing);
         }
         assert!(matches!(
-            rt.solve_universe(PROJECT, UNIVERSE).unwrap().status,
-            UniverseSolveStatus::Solved { .. }
+            rt.solve(PROJECT, UNIVERSE).unwrap().status,
+            SolveStatus::Solved { .. }
         ));
     }
 }

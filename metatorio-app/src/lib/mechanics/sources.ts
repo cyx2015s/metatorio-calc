@@ -1,7 +1,8 @@
-import type { AnalysisScope, Resource_Serialize } from '../runtime/bindings';
-import type { ExternalInput, ProjectDocument } from '../runtime/types';
+import type { AnalysisScope } from '../runtime/bindings';
+import type { ExternalInput, ProjectDocument, Resource } from '../runtime/types';
 import { scopeDocument } from '../runtime/project-settings.ts';
 import { sourceKey } from '../flow-key.ts';
+import { validLocation } from './located.ts';
 
 export type Source = Pick<ExternalInput, 'flow' | 'location'>;
 
@@ -13,13 +14,11 @@ export function inventoryKey(project: ProjectDocument, target: AnalysisScope, ve
     target.universe == null ? [site?.planet, site?.surface] : version]);
 }
 
-export function sourceRows(values: Resource_Serialize[], target: AnalysisScope): Source[] {
+export function sourceRows(values: Resource[], target: AnalysisScope): Source[] {
   if (!Array.isArray(values)) throw Error('环境来源响应格式错误');
   return values.map(value => {
     const site = value?.location;
-    if (value?.flow == null || (target.universe == null
-        ? site !== null
-        : !(site?.kind === 'space' || (site?.kind === 'planet' && typeof site.name === 'string')))) {
+    if (value?.flow == null || (target.universe == null ? site !== null : !validLocation(site))) {
       throw Error('环境来源与工厂地点不匹配');
     }
     return site ? {flow:value.flow, location:site} : {flow:value.flow};

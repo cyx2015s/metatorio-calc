@@ -200,7 +200,7 @@ fn save(runtime: &mut Runtime, budgets: Vec<Budget>) {
         .unwrap();
 }
 fn cost(runtime: &mut Runtime) -> f64 {
-    let solved = runtime.solve_factory(PROJECT, FACTORY).unwrap();
+    let solved = runtime.solve(PROJECT, FACTORY).unwrap();
     let SolveStatus::Solved { cost, .. } = solved.status else {
         panic!("{solved:?}")
     };
@@ -246,7 +246,7 @@ fn reduced_cost_uses_the_current_budget_and_includes_soft_penalties() {
     let soft = prices(&rt);
     close(soft.cost, p.cost + 0.5);
     close(cost(&mut rt), soft.cost);
-    let diagnostics = rt.solve_factory(PROJECT, FACTORY).unwrap().report;
+    let diagnostics = rt.solve(PROJECT, FACTORY).unwrap().into_result().report;
     close(diagnostics.budgets[1].value, 2.);
     close(diagnostics.budgets[1].charge, 0.5);
     close(soft.budgets[0].max_price.unwrap(), 0.);

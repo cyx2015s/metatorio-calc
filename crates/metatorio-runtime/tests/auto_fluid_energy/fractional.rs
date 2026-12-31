@@ -41,7 +41,7 @@ fn a_cooler_return_cannot_pay_for_the_next_hot_inlet() {
         let before = rt.state().read_snapshot();
         for error in [
             rt.auto_plan(P, F).unwrap_err(),
-            rt.auto_plan_universe(P, U).unwrap_err(),
+            rt.auto_plan(P, U).unwrap_err(),
         ] {
             let diagnostic = Diagnostic::from(error);
             assert_eq!(
@@ -99,7 +99,7 @@ fn below_default_is_diagnosed_even_on_imported_and_signed_ports() {
         let before = rt.state().read_snapshot();
         for err in [
             rt.auto_plan(P, F).unwrap_err(),
-            rt.auto_plan_universe(P, U).unwrap_err(),
+            rt.auto_plan(P, U).unwrap_err(),
         ] {
             let issue = Diagnostic::from(err);
             assert_eq!(issue.code, "invalid-flow", "{issue:?}");
@@ -141,7 +141,7 @@ fn explicit_burn_grade_and_automatic_interval_have_distinct_feasible_supplies() 
         });
     let mut rt = install(&d, p);
     assert!(matches!(
-        rt.solve_factory(P, F).unwrap().status,
+        rt.solve(P, F).unwrap().status,
         SolveStatus::NotSolved { .. }
     ));
     let edit = |t| {
@@ -158,7 +158,7 @@ fn explicit_burn_grade_and_automatic_interval_have_distinct_feasible_supplies() 
     assert!(rt.dispatch(edit(35.901)).is_err());
     assert!(original.is_current(rt.state()));
     rt.dispatch(edit(34.875)).unwrap();
-    let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
+    let SolveStatus::Solved { cost, .. } = rt.solve(P, F).unwrap().status else {
         panic!()
     };
     close(cost, 10.);
@@ -168,7 +168,7 @@ fn explicit_burn_grade_and_automatic_interval_have_distinct_feasible_supplies() 
     })
     .unwrap();
     assert!(matches!(
-        rt.solve_factory(P, F).unwrap().status,
+        rt.solve(P, F).unwrap().status,
         SolveStatus::NotSolved { .. }
     ));
 }

@@ -18,6 +18,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT||5202) }, async (browser, ur
     return result;
    };
    window.__emitReferenceTest=(event,payload)=>listeners.get(event)?.({payload});
+   const local = flow => ({flow,location:null});
    window.__referenceDiagnostic={code:'auto-plan-not-solved',message:'自动规划缺少供给',no_provider:[
     {Item:{id:'iron-plate',quality:'rare'}},
     {Fluid:{name:'steam',temperature:[165,500]}},
@@ -25,7 +26,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT||5202) }, async (browser, ur
     {VirtualScience:'iron-plate'},
     {ItemFuel:{category:['chemical'],has_burnt_result:false}},
     {ItemFuelSupply:{category:['chemical'],has_burnt_result:true}},
-   ],no_consumer:['Electricity','Heat',{FluidHeat:{filter:'steam'}},{FluidFuel:{filter:''}}],flows:[
+   ].map(local),no_consumer:['Electricity','Heat',{FluidHeat:{filter:'steam'}},{FluidFuel:{filter:''}}].map(local),flows:[
     'RocketSlotCapacity','RocketWeightCapacity',{Pollution:{name:'pollution'}},
     {Custom:{name:'<b>literal-custom</b>[color=red]'}},'Unknown',
    ]};
@@ -61,9 +62,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT||5202) }, async (browser, ur
   assert.equal(await custom.textContent(),'<b>literal-custom</b>[color=red]');
   assert.equal(await custom.locator('b').count(),0);
   await page.mouse.move(1200,80);await entity.locator('.hover-icon').blur();
-  await page.evaluate(()=>window.__emitReferenceTest('solve-result',{session:'browser',scope:'factory',result:{revision:0,project:1,factory:2,status:{status: 'not-solved', reason: 'infeasible',
+  await page.evaluate(()=>window.__emitReferenceTest('solve-result',{session:'browser',scope:{factory:2},revision:0,project:1,report:{},status:{status: 'not-solved', reason: 'infeasible',
    description:'普通重算失败',no_provider:window.__referenceDiagnostic.no_provider.slice(0,2),no_consumer:[],
-  }}}));
+  }}));
   assert.equal(await page.locator('.solve-panel [data-diagnostic-code="not-solved"] .flow-ref').count(),2);
   await page.evaluate(async()=>{
    const {runtime}=await import('/src/lib/runtime/store.svelte.ts');

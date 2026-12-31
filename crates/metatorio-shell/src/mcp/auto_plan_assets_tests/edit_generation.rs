@@ -513,7 +513,10 @@ async fn recompute_cannot_lend_a_guard_from_a_replacement_world() {
         }
         fn emit(&self, _: &str, _: Value) {}
     }
-    for target in ["factory", "universe"] {
+    for target in [
+        AnalysisScope::Factory(FactoryId(2)),
+        AnalysisScope::Universe(metatorio_runtime::UniverseId(2)),
+    ] {
         let mut r = metatorio_runtime::Runtime::from_document(AppDocument::from_projects(
             serde_json::from_value(json!([{
                 "id":1,"context_id":"game","scopes":[{"factory":{"id":2}},{"universe":{"id":2}}]
@@ -528,16 +531,16 @@ async fn recompute_cannot_lend_a_guard_from_a_replacement_world() {
             replaced: AtomicBool::new(false),
         });
         let mcp = MetatorioMcp::for_tests(host.clone());
-        let request = json!({"project":1, "target":{(target):2}, "recompute":true});
+        let request = json!({"project":1, "target":target, "recompute":true});
         let answer = mcp.get_planning_state(params(request.clone())).await;
         assert!(host.replaced.load(Ordering::SeqCst));
         assert_eq!(
             answer.unwrap_err().data.unwrap()["code"],
             "stale-read",
-            "{target}"
+            "{target:?}"
         );
         let fresh = payload(mcp.get_planning_state(params(request)).await.unwrap());
-        assert!(fresh["solve"].is_object());
+        assert_eq!(fresh["solve"]["scope"], json!(target));
         assert_eq!(fresh["edit_guard"]["revision"], fresh["solve"]["revision"]);
     }
 }
@@ -582,12 +585,12 @@ fn mixed_expansion_or_result_does_not_grant_a_new_edit_guard() {
     let mut origin = crate::app::SolveOrigin::capture(&runtime, guard.project);
     origin.revision = 8;
     origin.context_generation = Some(12);
-    verify_solve_read(&guard, workspace, ((), origin)).unwrap();
+    verify_solve_read(&guard, workspace, origin).unwrap();
     for (revision, game) in [(7, Some(12)), (8, None), (8, Some(11))] {
         origin.revision = revision;
         origin.context_generation = game;
         assert_eq!(
-            verify_solve_read(&guard, workspace, ((), origin))
+            verify_solve_read(&guard, workspace, origin)
                 .unwrap_err()
                 .data
                 .unwrap()["code"],
@@ -695,7 +698,7 @@ async fn price_conflict_precedes_all_writes_and_equal_quotes_coalesce() {
         .runtime
         .lock()
         .unwrap()
-        .solve_factory(project, factory)
+        .solve(project, factory)
         .unwrap();
     assert!(matches!(replay.status, SolveStatus::Solved { cost, .. } if (cost-0.1).abs()<1e-9));
     assert_eq!(

@@ -138,10 +138,10 @@ async function checkColdInstall(browser, url) {
         const project = projects.find(p => p.id === args.project);
         const generation = game.installed[project.context_id];
         if (generation == null) throw Error('目录不可用');
-        return {session:'browser', scope:'factory', result:{
-          project:project.id, ...args.target, revision:window.__layoutEdits.revision,
+        return {session:'browser', scope:args.target,
+          project:project.id, revision:window.__layoutEdits.revision,
           report:{context_generation:generation}, status:{status:'solved', cost:0, mechanics:[], flows:[]},
-        }};
+        };
       }
       if (cmd === 'dispatch') game.guards.push(args.expected);
       return invoke(cmd,args);

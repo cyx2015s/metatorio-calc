@@ -104,10 +104,10 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
       if (cmd === 'dispatch') state.dispatches.push(structuredClone(a));
       if (cmd === 'solve_scope') {
         state.solves.push(structuredClone(a));
-        return {session:'exchange-ui',scope:'factory',result:{
-          project:a.project, factory:a.target.factory, revision:state.revision,
+        return {session:'exchange-ui',scope:a.target,
+          project:a.project, revision:state.revision,
           report:{context_generation:state.game}, status:{status:'solved',cost:0,mechanics:[],flows:[]},
-        }};
+        };
       }
       if (cmd === 'evaluate_activity_catalog' || cmd === 'configure_activity') return window.activityBridge(a);
       if (cmd === 'parse_exchange_ports') {

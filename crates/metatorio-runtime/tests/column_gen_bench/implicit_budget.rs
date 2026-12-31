@@ -3,7 +3,7 @@
 use super::*;
 use metatorio_core::{LocatedDualVar, Location};
 use metatorio_runtime::{
-    UniverseId, UniverseSolveStatus,
+    SolveStatus, UniverseId,
     analysis::{Budget, Indicator},
     state::read::ReadContent,
 };
@@ -109,8 +109,8 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
                 mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone()).unwrap();
                 let (p, u) = (ProjectId(1), UniverseId(2));
-                let plan = rt.auto_plan_universe(p, u).unwrap();
-                let UniverseSolveStatus::Solved {
+                let plan = rt.auto_plan(p, u).unwrap().into_result();
+                let SolveStatus::Solved {
                     cost, mechanics, ..
                 } = plan.status
                 else {
@@ -127,8 +127,8 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
                         && matches!(row.content, ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item) if item == &gear)
                         && (m.amount - 1.).abs() < 1e-9
                 }), "remote_source={remote_source}, price={price:?}, expected={expected}, plan={mechanics:?}");
-                let settled = rt.solve_universe(p, u).unwrap();
-                let UniverseSolveStatus::Solved { cost: replay, .. } = settled.status else {
+                let settled = rt.solve(p, u).unwrap();
+                let SolveStatus::Solved { cost: replay, .. } = settled.status else {
                     panic!("committed plan could not be solved");
                 };
                 assert!((replay - cost).abs() < 1e-9);

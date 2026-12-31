@@ -173,24 +173,15 @@ fn same_tile_and_device_can_have_two_indispensable_working_points() {
                 enabled
             );
             if !enabled {
-                assert!(rt.auto_plan(P, F).is_err());
-                assert!(rt.auto_plan_universe(P, U).is_err());
+                for scope in SCOPES {
+                    assert!(rt.auto_plan(P, scope).is_err());
+                }
                 continue;
             }
-            close(
-                rt.auto_plan(P, F).unwrap().report.plan.unwrap().objective,
-                10.,
-            );
-            close(
-                rt.auto_plan_universe(P, U)
-                    .unwrap()
-                    .report
-                    .plan
-                    .unwrap()
-                    .objective,
-                10.,
-            );
-            check_replay(&mut rt);
+            for scope in SCOPES {
+                close(plan(&mut rt, scope).objective, 10.);
+            }
+            check_replay(&rt);
         }
     }
 }
@@ -225,20 +216,8 @@ fn disabling_fast_at_the_lake_does_not_remove_the_quiet_mode() {
             ))
             .unwrap();
         }
-        close(
-            rt.auto_plan(P, F).unwrap().report.plan.unwrap().objective,
-            12.,
-        );
-        close(
-            rt.auto_plan_universe(P, U)
-                .unwrap()
-                .report
-                .plan
-                .unwrap()
-                .objective,
-            12.,
-        );
-        for scope in [F.into(), U.into()] {
+        for scope in SCOPES {
+            close(plan(&mut rt, scope).objective, 12.);
             let s = rt.state().read_scope(P, scope).unwrap();
             assert_eq!(
                 s.rows()

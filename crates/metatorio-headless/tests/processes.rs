@@ -103,9 +103,9 @@ fn project(copy: &Value) -> Value {
 
 #[test]
 fn lua_equipment_is_installed_before_pricing_and_can_be_switched_off() {
-    for (scope, orders) in [
-        (json!({"factory":2}), "factories"),
-        (json!({"universe":3}), "universes"),
+    for (scope, orders, index, kind) in [
+        (json!({"factory":2}), "factories", 0, "factory"),
+        (json!({"universe":3}), "universes", 1, "universe"),
     ] {
         let selection = json!({"scope":scope}).to_string();
         for (provider, method) in [
@@ -185,7 +185,10 @@ fn lua_equipment_is_installed_before_pricing_and_can_be_switched_off() {
                 .unwrap();
             assert!((cost - 10.).abs() < 1e-8);
             let doc = project(&applied);
-            assert_eq!(doc["projects"][0][orders][0]["strict_source"], true);
+            assert_eq!(
+                doc["projects"][0]["scopes"][index][kind]["strict_source"],
+                true
+            );
             let repeated = propose(&doc, &scope, provider);
             assert_eq!(repeated["changed"], false);
             assert_eq!(project(&repeated), doc);
@@ -223,11 +226,19 @@ fn a_complete_choice_replays_without_script_fields_or_invented_combinations() {
         "process":{"id":"quiet-fine","provider":"sorter","revision":3}});
     assert_eq!(rows[0]["mechanic"], expected);
     assert!((result["report"]["plan"]["objective"].as_f64().unwrap() - 11.).abs() < 1e-8);
-    let args = ["game", "factorio", "-", "--data", "dump.json"];
+    let args = [
+        "game",
+        "factorio",
+        "-",
+        "--data",
+        "dump.json",
+        "--selection",
+        plan["saved"]["selection"].as_str().unwrap(),
+    ];
     let mut file = project(&plan);
     let raw = file.to_string();
     let mut undeclared = file.clone();
-    undeclared["schema_version"]["requires"] = json!([]);
+    undeclared["schema_version"]["requires"] = json!(["ordered-scopes"]);
     let undeclared = undeclared.to_string();
     let missing_header = run(&args, Some(&undeclared)).unwrap_err();
     assert!(
@@ -249,7 +260,7 @@ fn a_complete_choice_replays_without_script_fields_or_invented_combinations() {
             .contains("sorter/quiet-fine@3")
     );
     expected["process"]["id"] = json!("fast-fine");
-    file["projects"][0]["factories"][0]["mechanics"][0]["mechanic"] = expected;
+    file["projects"][0]["scopes"][0]["factory"]["mechanics"][0]["mechanic"] = expected;
     let unknown = run(&args, Some(&file.to_string())).unwrap_err();
     assert!(
         unknown["message"]

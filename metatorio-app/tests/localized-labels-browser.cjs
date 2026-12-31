@@ -62,14 +62,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5199) }, async (browser, 
     });
     assert.deepEqual(labels, {old: '稀有', updated: '刷新后的稀有', location: '星系边缘', wrongCategory: 'iron-plate', icon: '电力'});
     await waitFor(async () => (await page.locator('#quality-limit option[value="rare"]').textContent()) === '刷新后的稀有');
-    await page.evaluate(async () => {
-      const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      runtime.solve = {project: 1, factory: 2, status: {status: 'not-solved', reason: 'infeasible',
+    await page.evaluate(() => window.__publishSolve({
+      revision: 0, project: 1, scope: {factory: 2}, report: {}, status: {status: 'not-solved', reason: 'infeasible',
         description: '测试无解',
-        no_provider: [{Item: {id: 'iron-plate', quality: 'rare'}}],
-        no_consumer: [{Fluid: {name: 'steam', temperature: [165, 500]}}],
-      }};
-    });
+        no_provider: [{location:null, flow:{Item: {id: 'iron-plate', quality: 'rare'}}}],
+        no_consumer: [{location:null, flow:{Fluid: {name: 'steam', temperature: [165, 500]}}}],
+      },
+    }));
     await page.locator('.err-box').filter({hasText: '测试无解'}).waitFor();
     const failure = await page.locator('.err-box').filter({hasText: '测试无解'}).textContent();
     assert.ok(failure.includes('铁板') && failure.includes('刷新后的稀有'));

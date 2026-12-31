@@ -8,7 +8,7 @@ use metatorio_core::{
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    analysis::{Budget, Indicator},
+    analysis::{AnalysisScope, Budget, Indicator, Resource},
     solve::FailureReason,
     *,
 };
@@ -21,6 +21,10 @@ use planner::PlanMode;
 const PROJECT: ProjectId = ProjectId(1);
 const FACTORY: FactoryId = FactoryId(2);
 const UNIVERSE: UniverseId = UniverseId(3);
+const SCOPES: [AnalysisScope; 2] = [
+    AnalysisScope::Factory(FACTORY),
+    AnalysisScope::Universe(UNIVERSE),
+];
 
 fn item(name: &str) -> DualVar {
     DualVar::Item(IdWithQuality::new(name, "normal"))
@@ -147,57 +151,48 @@ fn runtime(supply: bool, keep_waste: bool, cap: Option<f64>, cargo: bool) -> Run
     rt
 }
 
-fn solve(supply: bool, keep_waste: bool, cap: Option<f64>) -> (SolveStatus, UniverseSolveStatus) {
+fn solve(supply: bool, keep_waste: bool, cap: Option<f64>) -> [ScopedSolution; 2] {
     let rt = runtime(supply, keep_waste, cap, false);
-    (
-        rt.solve_factory(PROJECT, FACTORY).unwrap().status,
-        rt.solve_universe(PROJECT, UNIVERSE).unwrap().status,
-    )
+    SCOPES.map(|scope| rt.solve(PROJECT, scope).unwrap())
 }
 
-fn missing(
-    (factory, universe): (SolveStatus, UniverseSolveStatus),
-    providers: Vec<DualVar>,
-    consumers: Vec<DualVar>,
-) {
-    let SolveStatus::NotSolved {
-        reason: FailureReason::Infeasible,
-        no_provider,
-        no_consumer,
-        description,
-    } = factory
-    else {
-        panic!("{factory:?}")
-    };
-    assert!(description.contains("无可行解"), "{description}");
-    assert_eq!(no_provider, providers);
-    assert_eq!(no_consumer, consumers);
-    let UniverseSolveStatus::NotSolved {
-        reason: FailureReason::Infeasible,
-        no_provider,
-        no_consumer,
-        description,
-    } = universe
-    else {
-        panic!("{universe:?}")
-    };
-    assert!(description.contains("无可行解"), "{description}");
-    assert_eq!(
-        no_provider,
-        providers.into_iter().map(at).collect::<Vec<_>>()
-    );
-    assert_eq!(
-        no_consumer,
-        consumers.into_iter().map(at).collect::<Vec<_>>()
-    );
+fn expected(scope: AnalysisScope, flow: DualVar) -> Resource {
+    match scope {
+        AnalysisScope::Factory(_) => flow.into(),
+        AnalysisScope::Universe(_) => at(flow).into(),
+    }
+}
+
+fn missing(results: [ScopedSolution; 2], providers: &[DualVar], consumers: &[DualVar]) {
+    for (scope, result) in SCOPES.into_iter().zip(results) {
+        assert_eq!(result.scope_key(), (PROJECT, scope));
+        let SolveStatus::NotSolved {
+            reason: FailureReason::Infeasible,
+            no_provider,
+            no_consumer,
+            description,
+        } = &result.status
+        else {
+            panic!("{result:?}")
+        };
+        assert!(description.contains("无可行解"), "{description}");
+        for (actual, wanted) in [(no_provider, providers), (no_consumer, consumers)] {
+            let wanted: Vec<_> = wanted
+                .iter()
+                .cloned()
+                .map(|flow| expected(scope, flow))
+                .collect();
+            assert_eq!(actual, &wanted, "{scope:?}");
+        }
+    }
 }
 
 #[test]
 fn a_nonbinding_budget_preserves_both_directions_and_their_sites() {
     for cap in [None, Some(3.)] {
-        missing(solve(false, true, cap), vec![item("ore")], vec![effluent()]);
-        missing(solve(false, false, cap), vec![item("ore")], vec![]);
-        missing(solve(true, true, cap), vec![], vec![effluent()]);
+        missing(solve(false, true, cap), &[item("ore")], &[effluent()]);
+        missing(solve(false, false, cap), &[item("ore")], &[]);
+        missing(solve(true, true, cap), &[], &[effluent()]);
     }
 }
 
@@ -210,26 +205,21 @@ fn phase_one_prices_are_not_evidence_of_absent_providers() {
         let mut rt = runtime(true, true, None, true);
         mode.install(&mut rt);
         let revision = rt.state().revision();
-        let factory = Diagnostic::from(rt.auto_plan(PROJECT, FACTORY).unwrap_err());
-        let universe = Diagnostic::from(rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap_err());
-        assert_eq!(rt.state().revision(), revision);
-        for diagnostic in [&factory, &universe] {
+        for scope in SCOPES {
+            let diagnostic = Diagnostic::from(rt.auto_plan(PROJECT, scope).unwrap_err());
             assert_eq!(
                 diagnostic.reason,
                 Some(FailureReason::Infeasible),
                 "{mode:?} {diagnostic:?}"
             );
-            assert!(
-                diagnostic.no_provider.is_empty() && diagnostic.located_no_provider.is_empty(),
+            assert!(diagnostic.no_provider.is_empty(), "{mode:?} {diagnostic:?}");
+            assert_eq!(
+                diagnostic.no_consumer,
+                [expected(scope, effluent())],
                 "{mode:?} {diagnostic:?}"
             );
         }
-        assert_eq!(factory.no_consumer, [effluent()], "{mode:?} {factory:?}");
-        assert_eq!(
-            universe.located_no_consumer,
-            [at(effluent())],
-            "{mode:?} {universe:?}"
-        );
+        assert_eq!(rt.state().revision(), revision);
     }
 }
 
@@ -237,34 +227,29 @@ fn phase_one_prices_are_not_evidence_of_absent_providers() {
 fn violating_the_purchase_cap_alone_does_not_invent_a_missing_provider() {
     // One unit of ore must be bought at price 2. Both scopes can buy
     // the material, but a purchase-cost cap of 1 forbids that transaction.
-    missing(solve(true, false, Some(1.)), vec![], vec![]);
+    missing(solve(true, false, Some(1.)), &[], &[]);
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let mut rt = runtime(true, false, Some(1.), true);
         mode.install(&mut rt);
         let revision = rt.state().revision();
-        for diagnostic in [
-            Diagnostic::from(rt.auto_plan(PROJECT, FACTORY).unwrap_err()),
-            Diagnostic::from(rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap_err()),
-        ] {
+        for scope in SCOPES {
+            let diagnostic = Diagnostic::from(rt.auto_plan(PROJECT, scope).unwrap_err());
             assert_eq!(
                 diagnostic.reason,
                 Some(FailureReason::Infeasible),
                 "{mode:?} {diagnostic:?}"
             );
             assert!(
-                diagnostic.no_provider.is_empty()
-                    && diagnostic.no_consumer.is_empty()
-                    && diagnostic.located_no_provider.is_empty()
-                    && diagnostic.located_no_consumer.is_empty(),
+                diagnostic.no_provider.is_empty() && diagnostic.no_consumer.is_empty(),
                 "{mode:?} {diagnostic:?}"
             );
         }
         assert_eq!(rt.state().revision(), revision);
     }
-    let (factory, universe) = solve(true, false, Some(2.));
-    assert!(matches!(factory, SolveStatus::Solved { .. }), "{factory:?}");
-    assert!(
-        matches!(universe, UniverseSolveStatus::Solved { .. }),
-        "{universe:?}"
-    );
+    for result in solve(true, false, Some(2.)) {
+        assert!(
+            matches!(result.status, SolveStatus::Solved { .. }),
+            "{result:?}"
+        );
+    }
 }

@@ -13,10 +13,9 @@ use metatorio_core::{
 use metatorio_factorio_insights::startup;
 use metatorio_factorio_output::{FlowChannel, ResourceTransfer, Settlement, SolvedActivity};
 use metatorio_runtime::{
-    ExternalInputId, FlowTarget, MechanicId, ProjectDocument, Runtime, TargetId,
+    ExternalInputId, FlowTarget, MechanicId, ProjectDocument, Runtime, SolveStatus, TargetId,
     analysis::{Budget, Indicator},
     flow::FlowKey,
-    solve::ProductionStatus,
     solve_snapshot,
 };
 use rocket::*;
@@ -48,8 +47,7 @@ fn two_launches(tokens: u32) -> Runtime {
         }),
         launch("large"),
     ]);
-    let f = &mut project.factories[0];
-    let u = &mut project.universes[0];
+    let (f, u) = paired::tables(&mut project);
     f.targets.push(FlowTarget {
         id: TargetId(18),
         flow: item("heavy"),
@@ -68,13 +66,13 @@ fn two_launches(tokens: u32) -> Runtime {
     runtime(&data, project)
 }
 
-fn waits<D, K: FlowKey, M>(
+fn waits<D, K: FlowKey>(
     rows: &[SolvedActivity<'_, D, K>],
     point: &Settlement<K>,
-    status: &ProductionStatus<M, K>,
+    status: &SolveStatus,
     purchased: f64,
 ) -> usize {
-    let ProductionStatus::Solved { cost, .. } = status else {
+    let SolveStatus::Solved { cost, .. } = status else {
         unreachable!()
     };
     // Two silos, two launches, one plate and only the net token deficit.
@@ -121,7 +119,10 @@ fn purchase(report: &startup::Report, flow: &DualVar) -> f64 {
 fn freight_can_start_with_purchased_lift_or_a_larger_physical_rocket() {
     let weight = DualVar::RocketWeightCapacity;
     let mut purchased = heavy();
-    purchased.universes[0]
+    purchased
+        .universes_mut()
+        .next()
+        .unwrap()
         .external_inputs
         .push(supply(21, at(HOME, weight.clone()), 0.01));
     let mut physical = local([parts("large"), launch("large")]);
@@ -173,8 +174,7 @@ fn two_burners(named: bool, second: (DualVar, f64), cap: f64) -> (Value, Project
             ([ExternalInputId(10), ExternalInputId(11)], item(CARBON), 1.),
         ],
     );
-    let f = &mut p.factories[0];
-    let u = &mut p.universes[0];
+    let (f, u) = paired::tables(&mut p);
     f.budgets.push(Budget {
         metric: Indicator::Pollution("pollution".into()),
         min: None,
@@ -276,8 +276,9 @@ fn check_startup(
     (active, blocked): (usize, usize),
 ) -> [Vec<ResourceTransfer>; 2] {
     use burner::*;
-    p.factories[0].strict_sink = true;
-    p.universes[0].strict_sink = true;
+    let (f, u) = paired::tables(&mut p);
+    f.strict_sink = true;
+    u.strict_sink = true;
     let rt = paired::install(data, p);
     let factory = rt.solve_snapshot_inputs(paired::P, paired::F).unwrap();
     let universe = rt.universe_snapshot_inputs(paired::P, paired::U).unwrap();
@@ -316,8 +317,9 @@ fn check_startup(
 // pair. The individual bookkeeping split must not dictate first use.
 fn check_both_orders(data: Value, mut p: ProjectDocument, first: usize) {
     check_startup(&data, p.clone(), 1., (4, 0));
-    p.factories[0].mechanics.swap(first, first + 2);
-    p.universes[0].mechanics.swap(first, first + 2);
+    let (f, u) = paired::tables(&mut p);
+    f.mechanics.swap(first, first + 2);
+    u.mechanics.swap(first, first + 2);
     check_startup(&data, p, 1., (4, 0));
 }
 

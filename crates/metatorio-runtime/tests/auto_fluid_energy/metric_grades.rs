@@ -101,8 +101,8 @@ fn a_saved_intermediate_output_minimum_survives_planning_and_replay() {
     }
     let rt = install(&d, manual);
     expect_unit_cost(
-        rt.solve_factory(P, F).unwrap().status,
-        rt.solve_universe(P, U).unwrap().status,
+        rt.solve(P, F).unwrap().into_result().status,
+        rt.solve(P, U).unwrap().into_result().status,
     );
     let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
     assert!(
@@ -116,12 +116,12 @@ fn a_saved_intermediate_output_minimum_survives_planning_and_replay() {
         let mut rt = install(&d, p.clone());
         mode.install(&mut rt);
         expect_unit_cost(
-            rt.auto_plan(P, F).unwrap().status,
-            rt.auto_plan_universe(P, U).unwrap().status,
+            rt.auto_plan(P, F).unwrap().into_result().status,
+            rt.auto_plan(P, U).unwrap().into_result().status,
         );
         expect_unit_cost(
-            rt.solve_factory(P, F).unwrap().status,
-            rt.solve_universe(P, U).unwrap().status,
+            rt.solve(P, F).unwrap().into_result().status,
+            rt.solve(P, U).unwrap().into_result().status,
         );
         for s in [factory_scope(&rt), universe_scope(&rt)] {
             for stage in &expected {
@@ -139,8 +139,8 @@ fn both_price_books_use_only_the_measured_sites_local_outlets() {
         assert_eq!(cs.iter().filter(|m| **m == stage).count(), 1);
     }
     expect_unit_cost(
-        rt.auto_plan(P, F).unwrap().status,
-        rt.auto_plan_universe(P, U).unwrap().status,
+        rt.auto_plan(P, F).unwrap().into_result().status,
+        rt.auto_plan(P, U).unwrap().into_result().status,
     );
     for (scope, site) in [
         (AnalysisScope::Factory(F), None),
@@ -235,7 +235,7 @@ fn a_measurement_is_not_a_water_supply() {
     universe.external_inputs.clear();
     let mut rt = install(&fixture(), p);
     assert!(rt.auto_plan(P, F).is_err());
-    assert!(rt.auto_plan_universe(P, U).is_err());
+    assert!(rt.auto_plan(P, U).is_err());
 }
 
 fn measured_inlet(source: i32) -> (Value, ProjectDocument) {
@@ -304,7 +304,7 @@ fn a_metered_inlet_cannot_upgrade_a_colder_supply() {
     let (d, mut p) = measured_inlet(95);
     let mut rt = install(&d, p.clone());
     assert!(rt.auto_plan(P, F).is_err());
-    assert!(rt.auto_plan_universe(P, U).is_err());
+    assert!(rt.auto_plan(P, U).is_err());
 
     // This water can power the same plant directly at 600 / (95 - 15)
     // = 7.5 units/s. Only the required 115°C inlet makes the plan infeasible.
@@ -313,8 +313,8 @@ fn a_metered_inlet_cannot_upgrade_a_colder_supply() {
     universe.budgets.clear();
     let mut unrestricted = install(&d, p);
     expect_cost(
-        unrestricted.auto_plan(P, F).unwrap().status,
-        unrestricted.auto_plan_universe(P, U).unwrap().status,
+        unrestricted.auto_plan(P, F).unwrap().into_result().status,
+        unrestricted.auto_plan(P, U).unwrap().into_result().status,
         8.5,
     );
 }

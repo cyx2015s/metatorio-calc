@@ -112,10 +112,10 @@ impl Publication {
             Self::Cleanup(origin, count) => {
                 if origin.workspace == read.workspace
                     && origin.revision == read.revision
-                    && origin.revision == solution.revision()
+                    && origin.revision == solution.revision
                     && origin.context_generation.is_some()
                     && origin.context_generation == read.context_generation
-                    && origin.context_generation == solution.report().context_generation
+                    && origin.context_generation == solution.report.context_generation
                     && solution.scope_key() == key
                 {
                     solution.record_witnesses(count);

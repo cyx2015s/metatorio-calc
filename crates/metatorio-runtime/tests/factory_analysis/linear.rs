@@ -82,7 +82,7 @@ fn same_definition_drives_solve_prices_and_auto_plan() {
     save(&mut rt, vec![hard.clone()]);
     let p = prices(&rt);
     constrained_prices(&p, base, None);
-    let manual = rt.solve_factory(PROJECT, FACTORY).unwrap();
+    let manual = rt.solve(PROJECT, FACTORY).unwrap();
     let SolveStatus::Solved { cost: initial, .. } = manual.status else {
         panic!("{manual:?}")
     };
@@ -207,7 +207,7 @@ fn frontier_apply_reload_undo_redo_and_store_replacement() {
     rt.install_context("ctx".into(), PrototypeStore::load(&json!({})).unwrap())
         .unwrap();
     assert!(!old.current(&rt));
-    assert!(rt.solve_factory(PROJECT, FACTORY).is_err());
+    assert!(rt.solve(PROJECT, FACTORY).is_err());
     assert!(
         snapshot(&rt)
             .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
@@ -295,14 +295,14 @@ fn located_terms_are_validated_and_used_in_universe_planning() {
     rt.dispatch(set(d.clone())).unwrap();
     let base = cost(&mut rt);
     let here = Some(Location::planet("nauvis"));
-    let manual = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
-    let UniverseSolveStatus::Solved { cost: initial, .. } = manual.status else {
+    let manual = rt.solve(PROJECT, UNIVERSE).unwrap();
+    let SolveStatus::Solved { cost: initial, .. } = manual.status else {
         panic!("{manual:?}")
     };
     close(initial, base + 4.5);
     constrained_purchases(&manual.report, here.clone());
-    let planned = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
-    let UniverseSolveStatus::Solved { cost: price, .. } = planned.status else {
+    let planned = rt.auto_plan(PROJECT, UNIVERSE).unwrap();
+    let SolveStatus::Solved { cost: price, .. } = planned.status else {
         panic!("{planned:?}")
     };
     close(price, base + 4.5);
@@ -650,20 +650,17 @@ fn duplicate_rows(enabled: bool, maximum: f64) -> Runtime {
 fn a_disabled_alias_cannot_make_an_active_recipe_escape_a_hard_budget() {
     let rt = duplicate_rows(false, 0.);
     assert!(matches!(
-        rt.solve_factory(PROJECT, FACTORY).unwrap().status,
+        rt.solve(PROJECT, FACTORY).unwrap().status,
         SolveStatus::NotSolved { .. }
     ));
-    let u = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
-    assert!(
-        matches!(u.status, UniverseSolveStatus::NotSolved { .. }),
-        "{u:?}"
-    );
+    let u = rt.solve(PROJECT, UNIVERSE).unwrap();
+    assert!(matches!(u.status, SolveStatus::NotSolved { .. }), "{u:?}");
 }
 
 #[test]
 fn a_disabled_alias_cannot_relabel_the_planet_or_recipe_in_a_solution() {
     let rt = duplicate_rows(false, 2.);
-    let f = rt.solve_factory(PROJECT, FACTORY).unwrap();
+    let f = rt.solve(PROJECT, FACTORY).unwrap();
     close(f.report.budgets[0].value, 2.);
     let snapshot = rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();
     let rows = snapshot.frame().enabled_by_id().unwrap();
@@ -672,12 +669,12 @@ fn a_disabled_alias_cannot_relabel_the_planet_or_recipe_in_a_solution() {
             .and_then(|m| m.components().recipe)
             .is_some_and(|r| r.id == "cheap")
     );
-    let u = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
-    let UniverseSolveStatus::Solved { mechanics, .. } = &u.status else {
+    let u = rt.solve(PROJECT, UNIVERSE).unwrap();
+    let SolveStatus::Solved { mechanics, .. } = &u.status else {
         panic!("{u:?}")
     };
     assert_eq!(mechanics.len(), 1);
-    assert_eq!(mechanics[0].location, Location::planet("nauvis"));
+    assert_eq!(mechanics[0].location, Some(Location::planet("nauvis")));
     close(u.report.budgets[0].value, 2.);
     for target in [
         AnalysisScope::Factory(FACTORY),
@@ -704,15 +701,15 @@ fn repaired_aliases_have_the_same_solver_and_price_owners_on_both_entry_paths() 
             rt.state().import_notices(PROJECT)[0].code,
             "remapped-duplicate-id"
         );
-        let f = rt.solve_factory(PROJECT, FACTORY).unwrap();
-        let u = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
+        let f = rt.solve(PROJECT, FACTORY).unwrap();
+        let u = rt.solve(PROJECT, UNIVERSE).unwrap();
         let SolveStatus::Solved {
             mechanics: local, ..
         } = &f.status
         else {
             panic!("{f:?}")
         };
-        let UniverseSolveStatus::Solved {
+        let SolveStatus::Solved {
             mechanics: remote, ..
         } = &u.status
         else {
@@ -722,7 +719,7 @@ fn repaired_aliases_have_the_same_solver_and_price_owners_on_both_entry_paths() 
         let remote = remote.iter().find(|m| m.amount > 0.5).unwrap();
         close(f.report.budgets[0].value, 2.);
         close(u.report.budgets[0].value, 2.);
-        assert_eq!(remote.location, Location::planet("nauvis"));
+        assert_eq!(remote.location, Some(Location::planet("nauvis")));
         for (target, used) in [
             (AnalysisScope::Factory(FACTORY), local.mechanic),
             (AnalysisScope::Universe(UNIVERSE), remote.mechanic),
@@ -764,8 +761,8 @@ fn repaired_aliases_have_the_same_solver_and_price_owners_on_both_entry_paths() 
         }),
     ))
     .unwrap();
-    let enabled = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
-    let UniverseSolveStatus::Solved { mechanics, .. } = enabled.status else {
+    let enabled = rt.solve(PROJECT, UNIVERSE).unwrap().into_result();
+    let SolveStatus::Solved { mechanics, .. } = enabled.status else {
         panic!()
     };
     let lean = mechanics.iter().find(|m| m.amount > 0.5).unwrap();

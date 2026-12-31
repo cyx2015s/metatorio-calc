@@ -2,8 +2,8 @@
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { untrack } from 'svelte';
   import { isCargoKind, mechanicKindLabels as kindLabel, mechanicPrimary } from "$lib/mechanics/presentation";
-  import type { MechanicEntry } from "$lib/runtime/types";
-  import { displayRates, type MechanicLoad } from "$lib/mechanics/rates";
+  import type { MechanicEntry, MechanicSolution } from "$lib/runtime/types";
+  import { displayRates } from "$lib/mechanics/rates";
   import { MechanicExpansionError, type ExpandedFlow } from "$lib/mechanic-filter";
   import { balanceKey } from "$lib/flow-key";
   import { diagnosticFrom } from "$lib/diagnostic";
@@ -15,7 +15,7 @@
   import MechanicEditor from "./MechanicEditor.svelte";
 
   let {entry, solution = null, actions, onInteractionChange, onTraceFlow, onRevealInNetwork}: {
-    entry: MechanicEntry; solution?: MechanicLoad | null;
+    entry: MechanicEntry; solution?: MechanicSolution | null;
     actions: MechanicActions;
     onInteractionChange?: (active: boolean) => void;
     onTraceFlow?: FlowTraceHandler;
@@ -69,7 +69,7 @@
     preview === null ? "当前配置没有展开出生产列" :
     !preview.length ? "单位负荷下的净流量为零" : null);
   const lanes = $derived(failure || emptyPreview ? [] : [{ label: "输入", items: inputs }, { label: "输出", items: outputs }]);
-  const scale = $derived(solution ? Math.max(0, solution.amount) : 1);
+  const scale = $derived(solution ? Math.max(0, solution.amount ?? NaN) : 1);
 </script>
 
 <article data-mechanic-id={entry.id} class="mech-card" class:off={!entry.enabled} aria-label={`${kindLabel[kind]}：${primaryLabel}`}>

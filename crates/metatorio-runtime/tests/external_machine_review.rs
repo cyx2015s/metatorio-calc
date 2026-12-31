@@ -38,7 +38,7 @@ fn disable_only_the_known_fixed_recipe_conflicts() {
             .unwrap();
         assert!(
             runtime
-                .solve_factory(p, f)
+                .solve(p, f)
                 .unwrap_err()
                 .to_string()
                 .contains("固定使用配方")
@@ -105,7 +105,7 @@ fn disable_only_the_known_fixed_recipe_conflicts() {
             cost,
             mechanics,
             flows,
-        } = runtime.solve_factory(p, f).unwrap().status
+        } = runtime.solve(p, f).unwrap().into_result().status
         else {
             panic!("{name} infeasible")
         };

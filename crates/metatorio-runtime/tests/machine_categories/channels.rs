@@ -110,8 +110,8 @@ fn saved_empty_towers_stop_production_preview_review_and_writeback() {
         assert!(entry.expansion.flows.is_none());
         assert!(entry.expansion.error.as_deref().unwrap().contains("AM1"));
         for err in [
-            rt.solve_factory(P, F).unwrap_err(),
-            rt.solve_universe(P, U).unwrap_err(),
+            rt.solve(P, F).unwrap_err(),
+            rt.solve(P, U).unwrap_err(),
             f.publish(&mut rt, vec![f.frame().mechanics[0].mechanic.clone()])
                 .unwrap_err(),
             u.publish(&mut rt, vec![u.frame().mechanics[0].mechanic.clone()])
@@ -192,7 +192,7 @@ fn physical_counts_ignore_shares_zero_rows_and_non_receivers() {
         let rt = fixture(machine, vec![two.clone(), tower("B", 1)]);
         assert!(expanded(&rt));
         assert!(matches!(
-            rt.solve_factory(P, F).unwrap().status,
+            rt.solve(P, F).unwrap().status,
             SolveStatus::Solved { .. }
         ));
     }
@@ -417,8 +417,7 @@ fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
         panic!()
     };
     assert!((cost - 11.).abs() < 1e-9, "{cost}");
-    let UniverseSolveStatus::Solved { cost, .. } = rt.auto_plan_universe(P, U).unwrap().status
-    else {
+    let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, U).unwrap().status else {
         panic!()
     };
     assert!((cost - 11.).abs() < 1e-9, "{cost}");

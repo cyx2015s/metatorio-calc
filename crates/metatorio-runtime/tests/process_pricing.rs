@@ -22,8 +22,8 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::{
     AppDocument, AppMessage, BudgetEdit, Diagnostic, ExternalInputId, LpSolver, MechanicId,
-    MechanicListAction, Runtime, RuntimeError, ScopeAction, ScopedSolution, SolveStatus, TargetId,
-    UniverseSolveStatus,
+    MechanicListAction, MechanicSolution, Runtime, RuntimeError, ScopeAction, ScopedSolution,
+    SolveStatus, TargetId,
     analysis::{AnalysisScope, Budget, Indicator},
     column_gen::{Algorithm, Decision, Expanded, Pricing, Round, Scan},
     factorio,
@@ -154,18 +154,14 @@ fn check_delivery<const N: usize>(
     let mut selected = [None; N];
     // At the intersection of two hard bounds a neighboring current can
     // survive publication with roundoff-sized activity. Check every load.
-    let mut check = |id,
-                     fields: MechanicComponents<'_>,
-                     location: Option<&Location>,
-                     amount,
-                     unit_cost,
-                     hanger: [f64; 2]| {
+    let mut check = |m: &MechanicSolution, fields: MechanicComponents<'_>, hanger: [f64; 2]| {
+        let amount = m.amount;
         let Some(i) = choices.iter().position(|key| fields.process == Some(key)) else {
             close(amount, 0.);
             return;
         };
-        assert!(selected[i].replace(id).is_none());
-        assert_eq!(location, site.as_ref());
+        assert!(selected[i].replace(m.mechanic).is_none());
+        assert_eq!(m.location, site);
         assert_eq!(fields.machine, Some(&IdWithQuality::from(plating::BATH)));
         let (rack, load) = loads[i];
         close(amount, load);
@@ -176,7 +172,7 @@ fn check_delivery<const N: usize>(
             512 => (4., 3.5),
             _ => panic!("unexpected rack {rack}"),
         };
-        close(unit_cost, price);
+        close(m.cost, price);
         close(hanger[0], -hangers * load);
         close(hanger[1], hangers * load);
     };
@@ -192,15 +188,16 @@ fn check_delivery<const N: usize>(
         }
         totals
     }
-    match solved {
-        ScopedSolution::Factory(s) => {
-            let SolveStatus::Solved { cost, .. } = &s.status else {
-                panic!("{s:?}")
-            };
-            close(*cost, expected);
-            let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
-            let delivery = snapshot.delivery(s).unwrap();
-            assert_eq!(s.report.budgets.len(), snapshot.frame().budgets.len());
+    let SolveStatus::Solved { cost, .. } = solved.status else {
+        panic!("{solved:?}")
+    };
+    close(cost, expected);
+    let report = &solved.report;
+    match scope {
+        AnalysisScope::Factory(id) => {
+            let snapshot = rt.solve_snapshot_inputs(P, id).unwrap();
+            let delivery = snapshot.delivery(solved).unwrap();
+            assert_eq!(report.budgets.len(), snapshot.frame().budgets.len());
             let plated = delivery
                 .settlement
                 .get(&DualVar::Item("plated".into()))
@@ -212,35 +209,24 @@ fn check_delivery<const N: usize>(
                 .get(&DualVar::Item("blank".into()))
                 .unwrap();
             close(blank.exchange.purchase, 1.);
-            for activity in delivery.activities.iter() {
-                let m = activity.row;
+            for activity in &delivery.activities {
                 check(
-                    m.mechanic,
+                    activity.row,
                     activity.definition.components(),
-                    None,
-                    m.amount,
-                    m.cost,
                     hangers(&activity.ports, None),
                 );
             }
         }
-        ScopedSolution::Universe(s) => {
-            let UniverseSolveStatus::Solved { cost, .. } = &s.status else {
-                panic!("{s:?}")
-            };
-            close(*cost, expected);
-            let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
-            let delivery = snapshot.delivery(s).unwrap();
-            assert_eq!(s.report.budgets.len(), snapshot.frame().budgets.len());
+        AnalysisScope::Universe(id) => {
+            let snapshot = rt.universe_snapshot_inputs(P, id).unwrap();
+            let delivery = snapshot.delivery(solved).unwrap();
+            assert_eq!(report.budgets.len(), snapshot.frame().budgets.len());
             for activity in &delivery.activities {
                 let m = activity.row;
                 if let LocatedMechanic::Local(local) = activity.definition {
                     check(
-                        m.mechanic,
+                        m,
                         local.mechanic.components(),
-                        Some(&local.location),
-                        m.amount,
-                        m.cost,
                         hangers(&activity.ports, Some(&local.location)),
                     );
                 } else {
@@ -248,8 +234,7 @@ fn check_delivery<const N: usize>(
                 }
             }
         }
-    };
-    let report = solved.report();
+    }
     let [baths, megawatts, ..] = report.budgets.as_slice() else {
         panic!("{report:?}")
     };
@@ -279,8 +264,8 @@ fn plan_and_replay(
     rack: u16,
     cost: f64,
 ) -> MechanicId {
-    let planned = rt.auto_plan_scope(P, scope).unwrap();
-    let plan = planned.report().plan.as_ref().unwrap();
+    let planned = rt.auto_plan(P, scope).unwrap();
+    let plan = planned.report.plan.as_ref().unwrap();
     close(plan.objective, cost);
     match mode {
         PlanMode::Physical => assert_eq!(plan.method, PlanMethod::Enumerated),
@@ -291,7 +276,7 @@ fn plan_and_replay(
     }
     let loads = [(rack, 1.)];
     let [id] = check_delivery(rt, scope, &planned, loads, cost);
-    let replay = rt.solve_scope(P, scope).unwrap();
+    let replay = rt.solve(P, scope).unwrap();
     assert_eq!(check_delivery(rt, scope, &replay, loads, cost), [id]);
     id
 }
@@ -333,17 +318,13 @@ fn no_mix_of_off_rated_currents_can_meet_both_limits() {
             let only_feasible = plan_and_replay(&mut rt, scope, mode, 0, 3.);
             disable(&mut rt, scope, only_feasible);
             let before = rt.state().revision();
-            let error = Diagnostic::from(rt.auto_plan_scope(P, scope).unwrap_err());
+            let error = Diagnostic::from(rt.auto_plan(P, scope).unwrap_err());
             assert_eq!(error.reason, Some(FailureReason::Infeasible), "{error:?}");
             // The complete universe can list unused launch capacities as
             // structural gaps. None of the bath's actual inputs are missing.
-            for key in error
-                .no_provider
-                .iter()
-                .chain(error.located_no_provider.iter().map(|k| &k.flow))
-            {
+            for key in &error.no_provider {
                 assert!(
-                    !matches!(key, DualVar::Electricity | DualVar::Item(_)),
+                    !matches!(key.flow, DualVar::Electricity | DualVar::Item(_)),
                     "{error:?}"
                 );
             }
@@ -352,11 +333,11 @@ fn no_mix_of_off_rated_currents_can_meet_both_limits() {
             // dial 4. Half a bath of each supplies the same order and cost.
             rt.dispatch(limits(&rt, scope, |rows| rows[1].max = Some(17. / 16.)))
                 .unwrap();
-            let recovered = rt.auto_plan_scope(P, scope).unwrap();
-            close(recovered.report().plan.as_ref().unwrap().objective, 3.);
-            let replay = rt.solve_scope(P, scope).unwrap();
-            close(replay.report().budgets[0].value, 1.);
-            close(replay.report().budgets[1].value, 17. / 16.);
+            let recovered = rt.auto_plan(P, scope).unwrap();
+            close(recovered.report.plan.as_ref().unwrap().objective, 3.);
+            let replay = rt.solve(P, scope).unwrap();
+            close(replay.report.budgets[0].value, 1.);
+            close(replay.report.budgets[1].value, 17. / 16.);
         }
     }
 }
@@ -384,49 +365,59 @@ fn equal_net_ports_still_charge_the_actual_hanger_returns() {
     }
 }
 
+fn reject_delivery(rt: &Runtime, point: &ScopedSolution) {
+    let rejected = match point.scope {
+        AnalysisScope::Factory(id) => rt
+            .solve_snapshot_inputs(P, id)
+            .unwrap()
+            .delivery(point)
+            .is_err(),
+        AnalysisScope::Universe(id) => rt
+            .universe_snapshot_inputs(P, id)
+            .unwrap()
+            .delivery(point)
+            .is_err(),
+    };
+    assert!(
+        rejected,
+        "unbound or obsolete solution accepted for {:?}",
+        point.scope
+    );
+}
+
 // A plausible edit to the DTO, not a failed mass balance. At 1/s the two
 // modes draw the same power and blanks, but a 50/50 mix uses 3 hangers/s
 // instead of 3.5 and violates the 0.25 allowance for the first rack.
 fn check_edited_mix(rt: &Runtime, replay: &ScopedSolution, ids: [MechanicId; 2]) {
-    use metatorio_runtime::{MechanicSolution, Published};
-    let shift = |m: &mut MechanicSolution| {
+    let mut edited = replay.clone().into_result();
+    let SolveStatus::Solved { mechanics, .. } = &mut edited.status else {
+        panic!("expected the rated mix")
+    };
+    for m in mechanics {
         if ids.contains(&m.mechanic) {
             m.amount = 0.5;
         }
-    };
-    let v = replay.revision();
-    let redisplayed = replay.clone().at_revision(v + 1).at_revision(v);
-    match (replay, redisplayed) {
-        (ScopedSolution::Factory(point), ScopedSolution::Factory(cache)) => {
-            let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
-            let mut edited = point.clone().into_result();
-            let SolveStatus::Solved { mechanics, .. } = &mut edited.status else {
-                unreachable!()
-            };
-            mechanics.iter_mut().for_each(shift);
+    }
+    // The forged mix still balances the order, in either coordinate system.
+    match replay.scope {
+        AnalysisScope::Factory(id) => {
+            let snapshot = rt.solve_snapshot_inputs(P, id).unwrap();
             snapshot
                 .frame()
                 .settlement(&edited, &snapshot.store)
                 .unwrap();
-            assert!(snapshot.delivery(&Published::detached(edited)).is_err());
-            assert!(snapshot.delivery(&cache).is_err());
         }
-        (ScopedSolution::Universe(point), ScopedSolution::Universe(cache)) => {
-            let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
-            let mut edited = point.clone().into_result();
-            let UniverseSolveStatus::Solved { mechanics, .. } = &mut edited.status else {
-                unreachable!()
-            };
-            mechanics.iter_mut().for_each(|m| shift(&mut m.load));
+        AnalysisScope::Universe(id) => {
+            let snapshot = rt.universe_snapshot_inputs(P, id).unwrap();
             snapshot
                 .frame()
                 .settlement(&edited, &snapshot.store, snapshot.resolve_accessibility())
                 .unwrap();
-            assert!(snapshot.delivery(&Published::detached(edited)).is_err());
-            assert!(snapshot.delivery(&cache).is_err());
         }
-        _ => unreachable!(),
     }
+    reject_delivery(rt, &ScopedSolution::detached(edited));
+    let v = replay.revision;
+    reject_delivery(rt, &replay.clone().at_revision(v + 1).at_revision(v));
 }
 
 #[test]
@@ -478,12 +469,12 @@ fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode()
         let before = unavailable.state().read_snapshot();
         let loads = [(0, 0.25), (512, 0.75)];
         let saved = SCOPES.map(|scope| {
-            assert!(unavailable.auto_plan_scope(P, scope).is_err());
+            assert!(unavailable.auto_plan(P, scope).is_err());
             assert!(before.is_current(unavailable.state()));
-            let solution = rt.auto_plan_scope(P, scope).unwrap();
-            let plan = solution.report().plan.as_ref().unwrap();
+            let solution = rt.auto_plan(P, scope).unwrap();
+            let plan = solution.report.plan.as_ref().unwrap();
             close(plan.objective, 3.75);
-            close(solution.report().budgets[2].value, 0.25);
+            close(solution.report.budgets[2].value, 0.25);
             check_delivery(&rt, scope, &solution, loads, 3.75)
         });
         let mut restored = mount(
@@ -492,7 +483,7 @@ fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode()
             mode,
         );
         for (scope, ids) in SCOPES.into_iter().zip(saved) {
-            let replay = restored.solve_scope(P, scope).unwrap();
+            let replay = restored.solve(P, scope).unwrap();
             assert_eq!(check_delivery(&restored, scope, &replay, loads, 3.75), ids);
             check_edited_mix(&restored, &replay, ids);
             let prices = restored
@@ -509,25 +500,10 @@ fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode()
             close(prices.budgets[2].max_price.unwrap(), -1.);
             let more = limits(&restored, scope, |b| b[2].max = Some(0.5));
             restored.dispatch(more).unwrap();
-            match &replay {
-                ScopedSolution::Factory(old) => assert!(
-                    restored
-                        .solve_snapshot_inputs(P, F)
-                        .unwrap()
-                        .delivery(old)
-                        .is_err()
-                ),
-                ScopedSolution::Universe(old) => assert!(
-                    restored
-                        .universe_snapshot_inputs(P, U)
-                        .unwrap()
-                        .delivery(old)
-                        .is_err()
-                ),
-            }
-            let new = restored.auto_plan_scope(P, scope).unwrap();
-            close(new.report().plan.as_ref().unwrap().objective, 3.5);
-            close(new.report().budgets[2].value, 0.5);
+            reject_delivery(&restored, &replay);
+            let new = restored.auto_plan(P, scope).unwrap();
+            close(new.report.plan.as_ref().unwrap().objective, 3.5);
+            close(new.report.budgets[2].value, 0.5);
             check_delivery(&restored, scope, &new, [(0, 0.5), (512, 0.5)], 3.5);
         }
     }
@@ -567,8 +543,8 @@ fn the_small_nonzero_demand_above_a_device_allowance_survives_late_admission() {
                 })
             }))
             .unwrap();
-            let solved = rt.auto_plan_scope(P, scope).unwrap();
-            let plan = solved.report().plan.as_ref().unwrap();
+            let solved = rt.auto_plan(P, scope).unwrap();
+            let plan = solved.report.plan.as_ref().unwrap();
             if mode == PlanMode::Optimized {
                 assert!(
                     matches!(plan.method, PlanMethod::ColumnGeneration { .. }),
@@ -576,9 +552,9 @@ fn the_small_nonzero_demand_above_a_device_allowance_survives_late_admission() {
                 );
             }
             close(plan.objective, 3.);
-            assert_eq!(solved.report().budgets[2].value, excess);
-            let replay = rt.solve_scope(P, scope).unwrap();
-            assert_eq!(replay.report().budgets[2].value, excess);
+            assert_eq!(solved.report.budgets[2].value, excess);
+            let replay = rt.solve(P, scope).unwrap();
+            assert_eq!(replay.report.budgets[2].value, excess);
         }
     }
 }
@@ -607,8 +583,8 @@ fn a_mod_can_prioritize_one_typed_setting_without_owning_the_prices() {
             Some((id, policy)),
         );
         for scope in SCOPES {
-            let solved = rt.auto_plan_scope(P, scope).unwrap();
-            let summary = solved.report().plan.as_ref().unwrap();
+            let solved = rt.auto_plan(P, scope).unwrap();
+            let summary = solved.report.plan.as_ref().unwrap();
             let PlanMethod::ColumnGeneration {
                 pricing,
                 added_columns,
@@ -674,7 +650,7 @@ fn omitting_the_only_feasible_setting_or_reusing_an_offer_cannot_modify_the_orde
         );
         let before = rt.state().read_snapshot();
         for scope in SCOPES {
-            let result = rt.auto_plan_scope(P, scope);
+            let result = rt.auto_plan(P, scope);
             assert!(
                 matches!(result, Err(RuntimeError::InvalidValue(_))),
                 "{result:?}"
@@ -717,8 +693,8 @@ fn plating_scale() {
         json!(memory)
     );
     for scope in SCOPES {
-        let (plan, elapsed, memory) = heap::measure(|| rt.auto_plan_scope(P, scope).unwrap());
-        let summary = plan.report().plan.as_ref().unwrap();
+        let (plan, elapsed, memory) = heap::measure(|| rt.auto_plan(P, scope).unwrap());
+        let summary = plan.report.plan.as_ref().unwrap();
         eprintln!(
             "{scope:?} plan {elapsed:?} {} {}",
             json!(memory),
@@ -726,7 +702,7 @@ fn plating_scale() {
         );
         close(summary.objective, 3.);
         let selected = check_delivery(&rt, scope, &plan, [(0, 1.)], 3.);
-        let (replay, elapsed, memory) = heap::measure(|| rt.solve_scope(P, scope).unwrap());
+        let (replay, elapsed, memory) = heap::measure(|| rt.solve(P, scope).unwrap());
         eprintln!("{scope:?} replay {elapsed:?} {}", json!(memory));
         assert_eq!(check_delivery(&rt, scope, &replay, [(0, 1.)], 3.), selected);
     }

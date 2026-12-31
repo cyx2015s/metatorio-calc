@@ -2,8 +2,8 @@
 //! existence of a heat producer. It does not depend on the number of
 //! columns mentioning a port. Compute the same closure for both scopes.
 use super::{
-    ExpandedVarId, MechanicId, MechanicSolution, ProductionStatus, ResourceBalance,
-    SolveDiagnostics,
+    ExpandedVarId, MechanicId, MechanicSolution, ResourceBalance, SolveDiagnostics, SolveResult,
+    SolveStatus,
 };
 use crate::flow::FlowKey as Key;
 use metatorio_core::{DualVar, Flow, Location, Temperature};
@@ -23,7 +23,7 @@ use metatorio_factorio_output::{BalanceTransfer, FlowChannel};
 /// adjacency without enumerating the quadratic graph of interval pairs.
 pub(crate) fn bind_transfers<K: Key>(
     prototype: &PrototypeStore,
-    flows: &[super::ResourceBalance<K>],
+    flows: &[ResourceBalance],
     transfers: &[ResourceTransfer],
     observed: impl Fn(&K) -> bool,
 ) -> Result<Vec<BalanceTransfer<K>>, String> {
@@ -38,9 +38,10 @@ pub(crate) fn bind_transfers<K: Key>(
             if let DualVar::Fluid {
                 name,
                 temperature: [a, b],
-            } = row.flow.flow()
+            } = &row.resource.flow
                 && a == b
-                && let Some(points) = grades.get_mut(&(row.flow.location(), name.as_str()))
+                && let Some(points) =
+                    grades.get_mut(&(row.resource.location.as_ref(), name.as_str()))
             {
                 points.push(*a);
             }
@@ -187,17 +188,18 @@ impl<Site> Default for Origins<Site> {
 }
 
 impl<Site> Origins<Site> {
-    /// Convert the signed physical solution in column order. Only the row
-    /// wrapper needs to know whether this table carries an explicit site.
-    pub fn result<K: Key, M>(
+    /// Publish the signed physical solution once. Keep compact native keys
+    /// through optimisation, consuming them here without cloning the catalog.
+    pub fn result<K: Key>(
         &self,
         solution: ProductionSolution<K, ExpandedVarId>,
         boundary: crate::boundary::Boundary<'_, K>,
+        address: (crate::ProjectId, crate::analysis::AnalysisScope),
         solver: metatorio_solver::LpSolver,
         mut receipts: super::combustion::Receipts,
-        wrap: impl Fn(&Site, MechanicSolution) -> M,
-    ) -> (ProductionStatus<M, K>, SolveDiagnostics) {
-        match solution {
+        location: impl Fn(&Site) -> Option<Location>,
+    ) -> SolveResult {
+        let (status, report) = match solution {
             ProductionSolution::Solved {
                 prim,
                 sum,
@@ -214,29 +216,30 @@ impl<Site> Origins<Site> {
                     .filter_map(|(id, amount)| {
                         let mechanic = id.mechanic()?;
                         let (site, cost) = &self.machines[&mechanic];
-                        Some(wrap(
-                            site,
-                            MechanicSolution {
-                                mechanic,
-                                amount,
-                                cost: *cost,
-                                channels: self
-                                    .connections
-                                    .channels
-                                    .get(&mechanic)
-                                    .cloned()
-                                    .unwrap_or_default(),
-                                fuel_draws: receipts.remove(&mechanic),
-                            },
-                        ))
+                        Some(MechanicSolution {
+                            location: location(site),
+                            mechanic,
+                            amount,
+                            cost: *cost,
+                            channels: self
+                                .connections
+                                .channels
+                                .get(&mechanic)
+                                .cloned()
+                                .unwrap_or_default(),
+                            fuel_draws: receipts.remove(&mechanic),
+                        })
                     })
                     .collect();
                 let flows = sum
                     .into_iter()
-                    .map(|(flow, amount)| ResourceBalance { flow, amount })
+                    .map(|(flow, amount)| ResourceBalance {
+                        resource: flow.into(),
+                        amount,
+                    })
                     .collect();
                 (
-                    ProductionStatus::Solved {
+                    SolveStatus::Solved {
                         cost,
                         mechanics,
                         flows,
@@ -250,17 +253,24 @@ impl<Site> Origins<Site> {
                 no_provider,
                 no_consumer,
             } => (
-                ProductionStatus::NotSolved {
+                SolveStatus::NotSolved {
                     reason,
                     description,
-                    no_provider,
-                    no_consumer,
+                    no_provider: no_provider.into_iter().map(Into::into).collect(),
+                    no_consumer: no_consumer.into_iter().map(Into::into).collect(),
                 },
                 SolveDiagnostics {
                     solver,
                     ..Default::default()
                 },
             ),
+        };
+        SolveResult {
+            revision: 0,
+            project: address.0,
+            scope: address.1,
+            status,
+            report,
         }
     }
 

@@ -1,18 +1,11 @@
 //! The bundled provider is a normal consumer of the open game API.
 use ecs_app::App;
-use metatorio_games::{Games, Session, Source};
+use metatorio_games::{Games, Source};
 use metatorio_runtime::factorio;
 
-const LOOKUP: &str = r#"{"kind":"item","name":"se-arcosphere"}"#;
-fn open(games: &Games) -> Session {
-    let source = Source {
-        document: include_str!("../../../example/extensions/purchases/sample.metatorio"),
-        data: Some(include_bytes!(
-            "../../../example/extensions/purchases/dump.json"
-        )),
-    };
-    games.open(factorio::ID, source, "{}").unwrap()
-}
+#[path = "../../../tests/support/purchases.rs"]
+mod purchases;
+use purchases::{DUMP, LOCAL, LOOKUP, ORDERS, input};
 
 #[test]
 fn the_optional_provider_uses_the_same_session_contract() {
@@ -21,7 +14,8 @@ fn the_optional_provider_uses_the_same_session_contract() {
         .add(metatorio_factorio_browser::install)
         .try_finish(Games::assemble)
         .unwrap();
-    let answer = open(&games).run(Some("browse"), None, LOOKUP).unwrap();
+    let session = games.open(factorio::ID, input(ORDERS), LOCAL).unwrap();
+    let answer = session.run(Some("browse"), None, LOOKUP).unwrap();
     assert_eq!(answer.provider.as_deref(), Some("details"));
     assert_eq!(answer.result["result"]["stack_size"], 100.0);
 }
@@ -44,10 +38,7 @@ fn a_material_is_not_its_namesake_and_related_factories_do_not_become_new_roots(
     let kinds = schema["properties"]["kind"]["oneOf"].as_array().unwrap();
     assert!(kinds.iter().any(|k| k["const"] == "fluid"));
     assert!(kinds.iter().any(|k| k["const"] == ""));
-    let mut data: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../example/extensions/purchases/dump.json"
-    ))
-    .unwrap();
+    let mut data: serde_json::Value = serde_json::from_str(DUMP).unwrap();
     // A delimiter-bearing name is opaque. Material, recipe and machine
     // namespaces coexist. The same tech grants a completely unrelated row.
     let same = "A:B/@5";
@@ -67,10 +58,10 @@ fn a_material_is_not_its_namesake_and_related_factories_do_not_become_new_roots(
         .open(
             "factorio",
             Source {
-                document: include_str!("../../../example/extensions/purchases/sample.metatorio"),
+                document: ORDERS,
                 data: Some(&serde_json::to_vec(&data).unwrap()),
             },
-            "{}",
+            LOCAL,
         )
         .unwrap();
     let read = |kind: &str, direct_only: bool| {
