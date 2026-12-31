@@ -262,7 +262,10 @@ fn unlock_is_independent_of_substitution_and_placement_survives_reopen() {
 
 #[test]
 fn validate_before_publish_and_again_on_load() {
-    let raw = serde_json::to_vec(&base()).unwrap();
+    let mut data = base();
+    // A lab may be exempt from channel policies but has no modeled loadout.
+    data["lab"]["research"] = json!({"inputs":[],"allowed_effects":["speed"]});
+    let raw = serde_json::to_vec(&data).unwrap();
     let doc = rules(&raw);
     for (path, bad) in [
         ("/version", json!(1)),
@@ -280,6 +283,10 @@ fn validate_before_publish_and_again_on_load() {
             json!(3.59),
         ),
         ("/selections/1/scripted_beacons/0/machine", json!("maker")),
+        (
+            "/selections/1/scripted_beacons/0/machine",
+            json!("research"),
+        ),
         ("/selections/1/reserved_modules", json!([])),
         ("/selections/1/reserved_beacons", json!(["tower", "tower"])),
     ] {

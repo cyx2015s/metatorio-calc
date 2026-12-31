@@ -38,6 +38,37 @@ impl<'a> Operation<'a> {
             Self::Mining(drill) => ModuleHost::Drill(drill),
         }
     }
+
+    /// Rank the bare machine per tile, before player loadouts and research.
+    /// An empty loadout still receives its private tower and receiver limits.
+    fn score(self, ctx: &Context, record: PrototypeRecord<'_>, quality: &str) -> f64 {
+        use metatorio_core::expand::{equipment_area_cost, mining_effects, recipe_effects};
+        let Some(entity) = record.component::<EntityComponent>() else {
+            return 0.;
+        };
+        let host = self.host();
+        let slots = host.slots(ctx.prototype, quality);
+        let raw = ModuleConfig::default().combined_effect(ctx, &record.name, host);
+        let (speed, energy, base) = match self {
+            Self::Recipe { recipe, machine } => (
+                machine.crafting_speed,
+                &machine.energy_source,
+                recipe_effects(machine, recipe, 0., raw),
+            ),
+            Self::Mining(drill) => (
+                drill.mining_speed,
+                &drill.energy_source,
+                mining_effects(drill, 0., raw),
+            ),
+        };
+        let mut score = speed / equipment_area_cost(Some(entity));
+        score *= 1. + base.speed;
+        score *= 1. + base.productivity * 2.;
+        if matches!(energy, EnergySource::Electric(_)) {
+            score *= 8.;
+        }
+        score * (1. + slots as f64)
+    }
 }
 
 #[derive(Clone)]
@@ -306,25 +337,8 @@ pub(crate) fn visit_families<'a>(
             environment,
             crafters.iter().copied(),
             |r| {
-                let m = r.candidate_for_recipe(&record.name, recipe)?;
-                Some(
-                    r.component::<EntityComponent>()
-                        .map(|e| {
-                            let slots = crate::prototype::effective_module_slots(
-                                store,
-                                &r.name,
-                                &major_quality,
-                            );
-                            crafter_score(
-                                m,
-                                Some(e),
-                                slots,
-                                recipe,
-                                store.scripted_beacon_module(&r.name),
-                            )
-                        })
-                        .unwrap_or(0.),
-                )
+                let machine = r.candidate_for_recipe(&record.name, recipe)?;
+                Some(Operation::Recipe { recipe, machine }.score(ctx, r, &major_quality))
             },
             |id, grade| environment.exclusions.affects(record, id, grade),
             |id| craft(id).is_some_and(|f| f.available(ctx, &environment.exclusions)),
@@ -374,18 +388,7 @@ pub(crate) fn visit_families<'a>(
                 {
                     return None;
                 }
-                Some(
-                    r.component::<EntityComponent>()
-                        .map(|e| {
-                            let slots = crate::prototype::effective_module_slots(
-                                store,
-                                &r.name,
-                                &major_quality,
-                            );
-                            miner_score(m, Some(e), slots)
-                        })
-                        .unwrap_or(0.),
-                )
+                Some(Operation::Mining(m).score(ctx, r, &major_quality))
             },
             |id, grade| environment.exclusions.affects(record, id, grade),
             |id| drill(id).is_some_and(|f| f.available(ctx, &environment.exclusions)),

@@ -4,16 +4,12 @@
 mod materials;
 
 use super::*;
-use crate::PROTOTYPES;
-use crate::store::PrototypeGroup;
-use crate::{BeaconComponent, ModuleComponent, types::Effect};
-
-const MACHINES: &[&str] = &[
-    "assembling-machine",
-    "furnace",
-    "rocket-silo",
-    "burner-generator",
-];
+use crate::store::{Column, PrototypeGroup};
+use crate::{
+    AgriculturalTowerComponent, BeaconComponent, BurnerGeneratorComponent,
+    CraftingMachineComponent, LabComponent, MiningDrillComponent, ModuleComponent, PROTOTYPES,
+    types::Effect,
+};
 
 impl Selection {
     pub(super) fn extended(&self) -> bool {
@@ -221,13 +217,13 @@ impl<'a> Index<'a> {
                 continue;
             }
             let entries = entries.as_object().ok_or("无效的脚本原型归档")?;
+            let equipment = classes(replaceable).any(|class| class == kind);
             for (name, proto) in entries {
                 count += 1;
                 let owned = match kind.as_str() {
                     "module" => limits.reserved_modules.contains(name) && proto["hidden"] == true,
                     "beacon" => limits.reserved_beacons.contains(name) && proto["hidden"] == true,
-                    k if MACHINES.contains(&k) => limits.machine_replacements.contains_key(name),
-                    _ => false,
+                    _ => equipment && limits.machine_replacements.contains_key(name),
                 };
                 if !owned
                     || !proto.is_object()
@@ -305,7 +301,7 @@ impl<'a> Index<'a> {
         self.beacons
             .values()
             .map(|source| {
-                let kind = machine_type(dump, &source.machine)?;
+                let kind = entity_type(dump, &source.machine, "脚本塔接收设备", scripted_receiver)?;
                 source.check_coverage(archive, &dump[kind][&source.machine])?;
                 let module = source.resolve(archive)?;
                 Ok((source.machine.clone(), module))
@@ -314,38 +310,58 @@ impl<'a> Index<'a> {
     }
 }
 
-pub(super) fn receiver_type(dump: &Value, name: &str) -> Result<&'static str, String> {
-    let mut matches = [
-        "assembling-machine",
-        "furnace",
-        "rocket-silo",
-        "mining-drill",
-        "lab",
-        "agricultural-tower",
-    ]
-    .into_iter()
-    .filter(|kind| dump[*kind][name].is_object());
-    let kind = matches
-        .next()
-        .ok_or_else(|| format!("未知的插件塔接收设备 {name}"))?;
-    if matches.next().is_some() {
-        return Err(format!("插件塔接收设备 {name} 存在同名冲突"));
+// Projection precedes catalog loading. Use the same inherited components
+// the loader will attach, without decoding a second copy of each machine.
+fn classes(supports: fn(&Column) -> bool) -> impl Iterator<Item = &'static str> {
+    PROTOTYPES
+        .iter()
+        .filter(move |s| s.group == PrototypeGroup::Entity && s.columns.iter().any(supports))
+        .map(|s| s.name)
+}
+
+fn entity_type(
+    dump: &Value,
+    name: &str,
+    role: &str,
+    supports: fn(&Column) -> bool,
+) -> Result<&'static str, String> {
+    let mut found = classes(supports).filter(|&kind| dump[kind][name].is_object());
+    let kind = found.next().ok_or_else(|| format!("找不到{role} {name}"))?;
+    if found.next().is_some() {
+        return Err(format!("{role} {name} 存在同名冲突"));
     }
     Ok(kind)
 }
 
+fn replaceable(column: &Column) -> bool {
+    column.is::<CraftingMachineComponent>() || column.is::<BurnerGeneratorComponent>()
+}
+
 fn machine(dump: &Value, name: &str) -> Result<&'static str, String> {
-    let mut found = MACHINES
-        .iter()
-        .copied()
-        .filter(|&kind| dump[kind][name].is_object());
-    let kind = found
-        .next()
-        .ok_or_else(|| format!("找不到支持替换的设备 {name}"))?;
-    if found.next().is_some() {
-        return Err(format!("设备 {name} 存在同名冲突"));
-    }
-    Ok(kind)
+    entity_type(dump, name, "支持替换的设备", replaceable)
+}
+
+pub(super) fn crafting_type(dump: &Value, name: &str) -> Result<&'static str, String> {
+    entity_type(
+        dump,
+        name,
+        "制造设备",
+        Column::is::<CraftingMachineComponent>,
+    )
+}
+
+// Only these operations expand a machine loadout. A global reception
+// restriction can also target labs and farms without modeling their rates.
+fn scripted_receiver(column: &Column) -> bool {
+    column.is::<CraftingMachineComponent>() || column.is::<MiningDrillComponent>()
+}
+
+pub(super) fn receiver_type(dump: &Value, name: &str) -> Result<&'static str, String> {
+    entity_type(dump, name, "插件塔接收设备", |column| {
+        scripted_receiver(column)
+            || column.is::<LabComponent>()
+            || column.is::<AgriculturalTowerComponent>()
+    })
 }
 
 impl ScriptedBeacon {

@@ -383,19 +383,6 @@ impl Profile {
     }
 }
 
-fn machine_type(dump: &Value, name: &str) -> Result<&'static str, String> {
-    let mut found = ["assembling-machine", "furnace", "rocket-silo"]
-        .into_iter()
-        .filter(|kind| dump[*kind][name].is_object());
-    let kind = found
-        .next()
-        .ok_or_else(|| format!("找不到制造设备 {name}"))?;
-    if found.next().is_some() {
-        return Err(format!("设备 {name} 对应多个制造原型"));
-    }
-    Ok(kind)
-}
-
 fn object<'a>(parent: &'a mut Value, name: &str) -> Result<&'a mut Value, String> {
     let entry = parent
         .as_object_mut()
@@ -476,7 +463,7 @@ pub(crate) fn checked_projection(
         BTreeMap::new()
     };
     for ((name, field), expected) in index.effects {
-        let kind = machine_type(dump, name)?;
+        let kind = projection::crafting_type(dump, name)?;
         if dump[kind][name]["effect_receiver"]["base_effect"][field].as_f64() != Some(expected) {
             return Err(format!("设备 {name} 的基础效果 {field} 与规则记录不一致"));
         }
@@ -561,7 +548,7 @@ pub fn prepare_with(
         None
     };
     for ((name, field), value) in index.effects {
-        let kind = machine_type(&dump, name)?;
+        let kind = projection::crafting_type(&dump, name)?;
         let receiver = object(&mut dump[kind][name], "effect_receiver")?;
         let base = object(receiver, "base_effect")?;
         base[field] = value.into();

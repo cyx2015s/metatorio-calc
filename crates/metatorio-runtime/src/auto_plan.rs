@@ -982,59 +982,6 @@ fn select_machines<'a>(
     Ok((out, omitted))
 }
 
-/// 机型短名单按速度 / 设备占地格数打分，再计及效果、能源与插件槽。
-pub(crate) fn crafter_score(
-    machine: &CraftingMachineComponent,
-    entity: Option<&EntityComponent>,
-    slots: usize,
-    recipe: &RecipeComponent,
-    scripted: Option<&ModuleComponent>,
-) -> f64 {
-    let area = metatorio_core::expand::equipment_area_cost(entity);
-    let mut score = machine.crafting_speed / area;
-    // Apply receiver limits even without a script tower. A raw speed of -1
-    // otherwise gives all Py moss farms a zero score before the shortlist.
-    let host = metatorio_core::modules::ModuleHost::Crafting(machine, Some(recipe));
-    let scripted = scripted
-        .filter(|m| host.reception().beacons && host.accepts(m))
-        .map(|m| m.effect);
-    if machine.effect_receiver.is_some() || scripted.is_some() {
-        let base = metatorio_core::expand::recipe_effects(
-            machine,
-            recipe,
-            0.,
-            scripted.unwrap_or_default().into(),
-        );
-        score *= 1.0 + base.speed;
-        score *= 1.0 + (base.productivity * 2.0);
-    }
-    if matches!(machine.energy_source, EnergySource::Electric(_)) {
-        score *= 8.0;
-    }
-    score *= 1.0 + slots as f64;
-    score
-}
-
-/// 采矿机沿用制造机的占地口径，并应用自身采矿效果。
-pub(crate) fn miner_score(
-    miner: &MiningDrillComponent,
-    entity: Option<&EntityComponent>,
-    slots: usize,
-) -> f64 {
-    let area = metatorio_core::expand::equipment_area_cost(entity);
-    let mut score = miner.mining_speed / area;
-    if miner.effect_receiver.is_some() {
-        let base = metatorio_core::expand::mining_effects(miner, 0., Default::default());
-        score *= 1.0 + base.speed;
-        score *= 1.0 + (base.productivity * 2.0);
-    }
-    if matches!(miner.energy_source, EnergySource::Electric(_)) {
-        score *= 8.0;
-    }
-    score *= 1.0 + slots as f64;
-    score
-}
-
 /// Resolve geometry once per machine/recipe, before expanding quality and module combinations.
 pub(crate) fn beacon_variants(
     store: &PrototypeStore,
