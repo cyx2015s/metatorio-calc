@@ -35,7 +35,7 @@ pub use accessibility::{
     compute_accessibility, milestone_order,
 };
 pub use context::{Context, GameState};
-pub use dual_var::DualVar;
+pub use dual_var::{DualVar, ResourceId, ResourceName, ResourceNamespace};
 pub use expand::{SolarBalance, instance_cost, solar_balance};
 pub use id::{IdWithQuality, NORMAL_QUALITY};
 pub use location::{

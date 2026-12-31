@@ -90,6 +90,7 @@ impl<'s> Term<'s> {
                 }
                 DualVar::Fluid { name, .. } => self.reference(labels, "fluid", name),
                 DualVar::Pollution { name } => self.reference(labels, "airborne-pollutant", name),
+                DualVar::Resource(id) => self.text(id.namespace()) || self.text(id.id()),
                 _ => false,
             })
     }

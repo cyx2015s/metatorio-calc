@@ -9,7 +9,7 @@ use metatorio_data::{
 use metatorio_games::Provider;
 use metatorio_lua::catalog::Compiler;
 use metatorio_runtime::factorio::processes::{
-    Declaration, DualVar, Facet, IdWithQuality, Process, Temperature, WithTechnology,
+    Declaration, DualVar, Facet, IdWithQuality, Process, ResourceId, Temperature, WithTechnology,
     compiled_provider,
 };
 use serde::Deserialize;
@@ -135,6 +135,10 @@ enum Port {
         name: String,
         rate: Number,
     },
+    Resource {
+        resource: ResourceId,
+        rate: Number,
+    },
 }
 
 // The Lua bridge preserves integers. Reject an inexact transition to
@@ -170,6 +174,7 @@ impl Port {
                 (DualVar::Fluid { name, temperature }, scalar(rate)?)
             }
             Self::Pollution { name, rate } => (DualVar::Pollution { name }, scalar(rate)?),
+            Self::Resource { resource, rate } => (DualVar::Resource(resource), scalar(rate)?),
         })
     }
 }

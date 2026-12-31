@@ -14,7 +14,7 @@ use metatorio_runtime::{
     MechanicAction::Select,
     factorio::{
         self, ProjectLoader,
-        processes::{DualVar, IdWithQuality, Temperature},
+        processes::{DualVar, IdWithQuality, ResourceId, Temperature},
     },
 };
 use serde_json::{Value, json};
@@ -72,6 +72,37 @@ fn script(dir: &Path, source: &str) -> PathBuf {
     .unwrap();
     fs::write(dir.join("main.lua"), source).unwrap();
     path
+}
+
+#[test]
+fn lua_ports_keep_the_same_resource_contract_as_native_consumers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = script(
+        dir.path(),
+        r#"
+        local api = ...
+        local permit = {namespace="甲/乙", id="验收@1", revision=2}
+        local token = {namespace="甲", id="乙/验收@1", revision=2}
+        return api.array{{
+            id="control", title="Inspection", machine="sorter", watts=0,
+            ports=api.array{
+                {kind="resource", resource=permit, rate=2},
+                {kind="resource", resource=token, rate=-1},
+                {kind="resource", resource=token, rate=1}
+            }
+        }}
+    "#,
+    );
+    let store = load(&install(&path).unwrap(), &fixture()).unwrap();
+    let Select(SelectionEdit::Process(key)) = selection("trial", 7, "control") else {
+        unreachable!()
+    };
+    let mode = key.get(&store).unwrap();
+    let permit = DualVar::Resource(ResourceId::new("甲/乙", 2, "验收@1").unwrap());
+    let token = DualVar::Resource(ResourceId::new("甲", 2, "乙/验收@1").unwrap());
+    assert_eq!(mode.net()[&permit], 2.);
+    assert_eq!(mode.returns(), &[(token, -1., 1.)]);
+    assert_eq!(mode.items_per_second(), 0.);
 }
 
 #[test]
@@ -332,6 +363,9 @@ fn malformed_or_unsupported_declarations_reject_the_entire_catalog() {
         "bad.watts=nil",
         "bad.ports[1].rate=0",
         "bad.ports[1].kind='electricity'",
+        "bad.ports[1]={kind='resource',resource={namespace='a',id='air',revision=0},rate=1}",
+        "bad.ports[1]={kind='resource',resource={namespace='a',id='',revision=1},rate=1}",
+        "bad.ports[1]={kind='resource',resource='a/air@1',rate=1}",
         "bad.ports[1].amount=1",
         "bad.ports[1].quality='absent'",
         "bad.ports[2]=bad.ports[1]",

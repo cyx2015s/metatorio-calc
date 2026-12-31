@@ -181,6 +181,7 @@ fn check_flows<'a>(
     for flow in flows {
         let issue = match flow {
             DualVar::Fluid { name, temperature } => super::fluid_issue(store, name, *temperature),
+            DualVar::Resource(id) => super::resource_issue(store, id),
             _ if !restricted => None,
             DualVar::Entity(id) => retired(store, PrototypeGroup::Entity, &id.id),
             DualVar::Item(id) => retired(store, PrototypeGroup::Item, &id.id),

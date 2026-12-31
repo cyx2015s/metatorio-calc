@@ -11,6 +11,8 @@ mod planner;
 mod quality;
 #[path = "process_families/research.rs"]
 mod research;
+#[path = "process_families/resources.rs"]
+mod resources;
 #[path = "process_families/terrain.rs"]
 mod terrain;
 
@@ -63,6 +65,7 @@ struct Sorter {
     calls: Arc<AtomicUsize>,
     fault: &'static str,
     tile: Option<&'static str>,
+    permit: Option<processes::ResourceId>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Clone, Copy)]
@@ -112,12 +115,22 @@ impl Mechanism for Sorter {
                 (item("die"), 2. * q),
             ],
         };
+        if let Some(id) = &self.permit {
+            p.ports.push((DualVar::Resource(id.clone()), -q));
+        }
         match self.fault {
             "free" => p.machine = "press".into(),
             "grade" => p.machine.quality = "missing".into(),
             "cost" => p.watts = -1.,
             "hidden" => p.ports.push((DualVar::Electricity, 1.)),
             "private" => p.ports.push((DualVar::HeatSupply, 1.)),
+            "internal" => p.ports.push((DualVar::private::<Sorter>(1), 1.)),
+            "custom" => p.ports.push((
+                DualVar::Custom {
+                    name: "permit".into(),
+                },
+                1.,
+            )),
             "unknown" => p.ports.push((item("missing"), 1.)),
             "twice" => p.ports.push((item("die"), 1.)),
             "nan" => p.ports[0].1 = f64::NAN,
@@ -673,6 +686,8 @@ fn invalid_or_incomplete_declarations_never_publish_a_partial_catalog() {
         "cost",
         "hidden",
         "private",
+        "internal",
+        "custom",
         "unknown",
         "twice",
         "nan",

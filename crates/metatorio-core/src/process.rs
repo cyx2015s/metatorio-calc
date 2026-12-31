@@ -10,7 +10,9 @@
 //! resume an uninstalled producer, or borrow a same-named mode from a
 //! different family. Each catalog is validated before its World is shared.
 
-use crate::{AIndexMap, Accessibility, Accessible, DualVar, Flow, IdWithQuality, NORMAL_QUALITY};
+use crate::{
+    AIndexMap, Accessibility, Accessible, DualVar, Flow, IdWithQuality, NORMAL_QUALITY, ResourceId,
+};
 use metatorio_data::{
     ContainerComponent, EntityComponent, FluidComponent, SimpleEntityWithForceComponent,
     SimpleEntityWithOwnerComponent, StorageTankComponent, TechnologyComponent, TileComponent,
@@ -235,13 +237,14 @@ pub struct Process {
     pub ports: Vec<(DualVar, f64)>,
 }
 
-/// Only public material, temperature and emission keys can be declared.
+/// A checked resource contract is a declaration, not a prototype reference.
 /// An outlet has exactly one temperature. An inlet may allow an interval.
 fn check_port(store: &PrototypeCatalog, key: &DualVar, rate: f64) -> Result<(), String> {
     if !rate.is_finite() || rate == 0. {
         return Err(format!("端口 {key:?} 的速率必须有限且非零"));
     }
     match key {
+        DualVar::Resource(_) => Ok(()),
         DualVar::Item(item) if store.item(&item.id).is_some() && quality(store, &item.quality) => {
             Ok(())
         }
@@ -452,7 +455,7 @@ impl Physical for Process {
             return Err("工作点的物品总周转量溢出".into());
         }
         if net.is_empty() {
-            return Err("生产方式没有物料或排放净变化".into());
+            return Err("生产方式没有物料、资源或排放净变化".into());
         }
         if watts > 0. {
             net.insert(DualVar::Electricity, -watts);
@@ -480,6 +483,7 @@ pub struct Processes {
     modes: AIndexMap<ProcessKey, FrozenProcess>,
     unavailable: AIndexMap<ProcessKey, (String, String)>,
     intakes: AIndexMap<String, AIndexMap<String, Equipment>>,
+    resources: metatorio_sparse::AIndexSet<ResourceId>,
 }
 
 /// Compact offsets into this catalog's modes. No names or rates are ever
@@ -595,6 +599,16 @@ impl Processes {
             .map(|(name, reason)| (name.as_str(), reason.as_str()))
     }
 
+    /// Both a producer and an independently installed consumer can declare
+    /// the contract. A consumer alone can still use an explicit purchase.
+    pub fn resources(&self) -> impl ExactSizeIterator<Item = &ResourceId> {
+        self.resources.iter()
+    }
+
+    pub fn knows_resource(&self, id: &ResourceId) -> bool {
+        self.resources.contains(id)
+    }
+
     pub fn options(store: &PrototypeStore) -> impl ExactSizeIterator<Item = ProcessOption> + '_ {
         Self::modes(store).map(ProcessOption::from)
     }
@@ -664,6 +678,11 @@ impl Processes {
                 ));
             }
             positions.insert(mode.machine.quality.clone(), self.modes.len());
+        }
+        for port in mode.port_keys() {
+            if let DualVar::Resource(id) = port {
+                self.resources.insert(id.clone());
+            }
         }
         self.modes.insert(key, mode);
         Ok(())

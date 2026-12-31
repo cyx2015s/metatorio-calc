@@ -20,7 +20,9 @@ use ecs_app::{App, Slot};
 pub use metatorio_core::process::{
     Declaration, Facet, Mechanism, Physical, Process, WithTechnology,
 };
-pub use metatorio_core::{DualVar, IdWithQuality, Temperature};
+pub use metatorio_core::{
+    DualVar, IdWithQuality, ResourceId, ResourceName, ResourceNamespace, Temperature,
+};
 use metatorio_core::{
     Processes,
     process::{Family, standard},

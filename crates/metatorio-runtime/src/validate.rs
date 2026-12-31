@@ -12,7 +12,9 @@
 //! 未命中时再查目录，已知键允许重复删除，拼错名称或品质则报错。
 
 use crate::SelectionEdit;
-use metatorio_core::{BeaconConfig, DualVar, Fuel, IdWithQuality, LocalActivity};
+use metatorio_core::{
+    BeaconConfig, DualVar, Fuel, IdWithQuality, LocalActivity, Processes, ResourceId,
+};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 
 use crate::document::AutoBeaconPlan;
@@ -926,6 +928,11 @@ fn fluid_issue(
     ))
 }
 
+fn resource_issue(store: &PrototypeStore, id: &ResourceId) -> Option<String> {
+    (!Processes::active(store).knows_resource(id))
+        .then(|| format!("当前生产方式未声明资源 {id}，请核对已启用的扩展和资源契约版本"))
+}
+
 fn check_flow(store: Option<&PrototypeStore>, flow: &DualVar) -> Result<(), RuntimeError> {
     // This private key must never end up in a serializable diagnostic.
     if flow.internal() {
@@ -966,6 +973,10 @@ fn check_flow(store: Option<&PrototypeStore>, flow: &DualVar) -> Result<(), Runt
             _,
         ) if name.is_empty() => Err(RuntimeError::InvalidValue("流名称不能为空".into())),
         (DualVar::VirtualScience(name), Some(store)) => require_science_pack(store, name),
+        (DualVar::Resource(id), Some(store)) => match resource_issue(store, id) {
+            Some(reason) => Err(RuntimeError::InvalidValue(reason)),
+            None => Ok(()),
+        },
         (DualVar::Item(item), Some(store)) => require_id(store, PrototypeGroup::Item, "物品", item),
         (DualVar::Entity(entity), Some(store)) => {
             require_id(store, PrototypeGroup::Entity, "实体", entity)

@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::Temperature;
 use crate::id::IdWithQuality;
 
+mod resource;
+pub use resource::{ResourceId, ResourceName, ResourceNamespace};
+
 /// An exact heat network grade in °C. The prototype API uses doubles. Rounding
 /// a producer up, even by a fraction of a degree, can create an invalid edge.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -107,6 +110,9 @@ pub enum DualVar {
     Custom {
         name: String,
     },
+    /// An installed process port, in contract units per second. No implied
+    /// inventory, transport, temperature conversion or power scaling.
+    Resource(ResourceId),
     /// 按科研包原型名区分的科研价值，不带品质。
     VirtualScience(String),
     /// 热网的温级（°C）。产出取热缓冲器上限，消耗取维持当前负荷所需的温度。

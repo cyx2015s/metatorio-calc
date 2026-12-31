@@ -40,6 +40,7 @@ pub fn flow(flow: &DualVar) -> String {
         DualVar::RocketWeightCapacity => "火箭载重".into(),
         DualVar::VirtualScience(name) => format!("科研 · {name}"),
         DualVar::Custom { name } => format!("自定义 · {name}"),
+        DualVar::Resource(id) => id.to_string(),
         DualVar::FluidHeat { filter } => format!("流体热量 · {}", filtered(filter)),
         DualVar::FluidFuel { filter } => format!("流体燃料 · {}", filtered(filter)),
         DualVar::ItemFuel {

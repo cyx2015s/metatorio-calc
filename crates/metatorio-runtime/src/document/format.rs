@@ -1,7 +1,14 @@
 //! File-only identity. A released reader expects an integer at
 //! `schema_version`. Writing the contract at the same key makes that reader
 //! reject a new document even if it ignores all other unknown fields.
-use super::{AppDocument, LocatedMechanic, ProjectDocument, fields};
+use super::{
+    AppDocument, DualVar, ExternalInput, FlowTarget, LocatedMechanic, ProjectDocument,
+    TargetExpression, fields,
+};
+use crate::{
+    analysis::{Budget, Indicator, Measure},
+    flow::FlowKey,
+};
 use metatorio_games::{FileContract, FileFeatures};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
@@ -100,10 +107,58 @@ impl ProjectDocument {
     }
 
     fn uses_mode_limits(&self) -> bool {
-        use crate::analysis::{Indicator, Measure};
         self.factories.iter().flat_map(|f| &f.budgets)
             .chain(self.universes.iter().flat_map(|u| &u.budgets))
             .any(|b|matches!(&b.metric,Indicator::Linear(d) if d.terms.iter().any(|t|matches!(t.measure, Measure::Mode(_)))))
+    }
+
+    // Include *saved* terms, even if a zero coefficient keeps them out
+    // of the current LP. A device alone persists only its ProcessKey.
+    fn uses_resources(&self) -> bool {
+        fn table<F: FlowKey>(
+            targets: &[FlowTarget<F>],
+            inputs: &[ExternalInput<F>],
+            expressions: &[TargetExpression<F>],
+            budgets: &[Budget],
+        ) -> bool {
+            targets
+                .iter()
+                .map(|row| &row.flow)
+                .chain(inputs.iter().map(|row| &row.flow))
+                .chain(
+                    expressions
+                        .iter()
+                        .flat_map(|row| row.terms.iter().map(|term| &term.flow)),
+                )
+                .any(|key| matches!(key.flow(), DualVar::Resource(_)))
+                || budgets.iter().any(|budget| match &budget.metric {
+                    Indicator::Supply(r) => matches!(r.flow, DualVar::Resource(_)),
+                    Indicator::Linear(d) => d.terms.iter().any(|t| {
+                        matches!(
+                            &t.measure,
+                            Measure::Supply(DualVar::Resource(_))
+                                | Measure::NetInput(DualVar::Resource(_))
+                                | Measure::NetOutput(DualVar::Resource(_))
+                        )
+                    }),
+                    _ => false,
+                })
+        }
+        self.factories.iter().any(|f| {
+            table(
+                &f.targets,
+                &f.external_inputs,
+                &f.target_expressions,
+                &f.budgets,
+            )
+        }) || self.universes.iter().any(|u| {
+            table(
+                &u.targets,
+                &u.external_inputs,
+                &u.target_expressions,
+                &u.budgets,
+            )
+        })
     }
 
     fn uses_filters(&self) -> bool {
@@ -160,6 +215,10 @@ fn features(projects: &[ProjectDocument]) -> FileFeatures {
         .uses("launch-selection", launch)
         .uses("process-keys", process)
         .uses(
+            "resource-keys",
+            projects.iter().any(ProjectDocument::uses_resources),
+        )
+        .uses(
             "process-measures",
             projects.iter().any(ProjectDocument::uses_mode_limits),
         )
@@ -192,9 +251,10 @@ impl<'de> Deserialize<'de> for AppDocument {
                         || p.extensions()
                         || p.uses_filters()
                         || p.uses_mode_limits()
+                        || p.uses_resources()
                 }) {
                     return Err(de::Error::custom(
-                        "本地设置 overrides、扩展记录、工作点限制或计量需要工程能力声明",
+                        "本地设置 overrides、扩展记录、资源契约、工作点限制或计量需要工程能力声明",
                     ));
                 }
                 FileOrigin { released: Some(n) }
