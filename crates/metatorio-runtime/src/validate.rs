@@ -736,6 +736,14 @@ pub(crate) fn validate_setting(
                         .filter(|f| existing.is_none_or(|prior| !prior.contains(f))),
                 )?;
             }
+            if let Some(milestones) = value.get::<fields::Milestones>() {
+                let existing = previous.and_then(|v| v.get::<fields::Milestones>());
+                for m in milestones {
+                    if !existing.is_some_and(|prior| prior.contains(m)) {
+                        profile::check_milestone(store, &m.node)?;
+                    }
+                }
+            }
             if let Some(estimates) = value.get::<fields::ReactorNeighbours>() {
                 let existing = previous.and_then(|v| v.get::<fields::ReactorNeighbours>());
                 for (name, amount) in estimates {

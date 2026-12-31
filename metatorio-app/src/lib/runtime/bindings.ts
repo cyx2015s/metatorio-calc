@@ -120,12 +120,17 @@ export const SETTINGS_CATALOG = [{"field":"major_quality","group":"品质与求�
  *  serde 采用外部标签（默认）：`{"Tech":"automation-science-pack"}`、
  *  单元变体 `"Electricity"`。runtime 文档持久化与前端消息共用此格式。
  */
-export type Accessible = ({ Tech: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Space?: never } | ({ Recipe: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Space?: never; Tech?: never } | ({ Quality: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Recipe?: never; Space?: never; Tech?: never } | ({ Space: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Tech?: never } | ({ Item: string }) & { Entity?: never; Fluid?: never; Planet?: never; Quality?: never; Recipe?: never; Space?: never; Tech?: never } | ({ Fluid: string }) & { Entity?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Space?: never; Tech?: never } | ({ Entity: string }) & { Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Space?: never; Tech?: never } |
+export type Accessible = ({ Tech: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Resource?: never; Space?: never } | ({ Recipe: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Resource?: never; Space?: never; Tech?: never } | ({ Quality: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Recipe?: never; Resource?: never; Space?: never; Tech?: never } | ({ Space: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Resource?: never; Tech?: never } | ({ Item: string }) & { Entity?: never; Fluid?: never; Planet?: never; Quality?: never; Recipe?: never; Resource?: never; Space?: never; Tech?: never } | ({ Fluid: string }) & { Entity?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Resource?: never; Space?: never; Tech?: never } | ({ Entity: string }) & { Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Resource?: never; Space?: never; Tech?: never } |
 /**
  *  星球：由 unlock-space-location 效果解锁，不推测科技名称。
  *  未声明解锁效果的 Nauvis 作为默认起点；其他起点可通过里程碑覆盖。
  */
-({ Planet: string }) & { Entity?: never; Fluid?: never; Item?: never; Quality?: never; Recipe?: never; Space?: never; Tech?: never } | "Electricity" | "Heat";
+({ Planet: string }) & { Entity?: never; Fluid?: never; Item?: never; Quality?: never; Recipe?: never; Resource?: never; Space?: never; Tech?: never } |
+/**
+ *  A registered contract retains its namespace and revision. Keep the
+ *  uncommon, larger key out of ordinary prototype nodes.
+ */
+({ Resource: ResourceId }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Space?: never; Tech?: never } | "Electricity" | "Heat";
 
 export type ActivityBalance = ActivityBalance_Serialize | ActivityBalance_Deserialize;
 

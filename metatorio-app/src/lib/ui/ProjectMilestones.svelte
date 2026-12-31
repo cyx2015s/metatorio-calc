@@ -1,7 +1,8 @@
 <script lang="ts">
   import { runtime } from "$lib/runtime/store.svelte";
-  import { accessibleKind, accessibleName, type Accessible, type CatalogKind, type ProjectDocument } from "$lib/runtime/types";
+  import { milestonePrototype, prototypeMilestone, type CatalogKind, type ProjectDocument } from "$lib/runtime/types";
   import { flowName } from "$lib/display-labels";
+  import Icon from "./Icon.svelte";
   import HoverIcon from "./HoverIcon.svelte";
   import RichText from "./RichText.svelte";
   import SettingsScope from "./SettingsScope.svelte";
@@ -32,26 +33,6 @@
     { kind: "quality", label: "品质" },
     { kind: "planet", label: "星球" },
   ];
-
-  function makeAccessible(kind: CatalogKind, name: string): Accessible {
-    switch (kind) {
-      case "technology":
-        return { Tech: name };
-      case "recipe":
-        return { Recipe: name };
-      case "quality":
-        return { Quality: name };
-      case "fluid":
-        return { Fluid: name };
-      case "planet":
-        return { Planet: name };
-      case "entity":
-        return { Entity: name };
-      default:
-        return { Item: name };
-    }
-  }
-
 </script>
 
 {#snippet editor()}
@@ -71,25 +52,24 @@
       <span class="field-label">取消勾选后，依赖该节点的内容也会锁定。</span>
       <div class="milestones">
         {#each milestones as milestone, i (i)}
+          {@const node = milestone.node}
+          {@const prototype = milestonePrototype(node)}
+          {@const plain = typeof node === "string"
+            ? flowName(node, runtime.localizedName)
+            : node.Resource ? flowName({ Resource: node.Resource }, runtime.localizedName) : ""}
           <div class="milestone">
-            <HoverIcon
-              projectDefaults={runtime.settingsOwner.target == null}
-              type={accessibleKind(milestone.node)}
-              name={accessibleName(milestone.node)}
-              size={22}
-              detailKind={accessibleKind(milestone.node)}
-            />
-            <span class="name">
-              <RichText
-                text={typeof milestone.node === "string"
-                  ? flowName(milestone.node, (kind, name) => runtime.richName(kind, name))
-                  : runtime.richName(accessibleKind(milestone.node), accessibleName(milestone.node))}
-              />
-            </span>
+            {#if prototype}
+              <HoverIcon projectDefaults={runtime.settingsOwner.target == null}
+                type={prototype.kind} name={prototype.name} size={22} detailKind={prototype.kind} />
+              <span class="name"><RichText text={runtime.richName(prototype.kind, prototype.name)} /></span>
+            {:else}
+              <Icon type="flow" name={typeof node === "string" ? node : "Resource"} size={22} suppressTitle />
+              <span class="name">{plain}</span>
+            {/if}
             <label class="check" title={milestone.unlocked ? "点击锁定该里程碑及其依赖" : "点击解锁该里程碑"}>
               <input
                 type="checkbox"
-                aria-label={runtime.localizedName(accessibleKind(milestone.node), accessibleName(milestone.node))}
+                aria-label={prototype ? runtime.localizedName(prototype.kind, prototype.name) : plain}
                 checked={milestone.unlocked}
                 onchange={e => commitToggle(e.currentTarget, () => milestone.unlocked,
                   unlocked => runtime.setMilestoneUnlocked(milestone.node, unlocked))}
@@ -110,15 +90,15 @@
     <div class="button-row two">
       <button
         class="btn"
-        title="选择一个物品、科技或配方作为里程碑"
+        title="选择原型或扩展资源作为里程碑"
         onclick={() => {
           const expected = runtime.captureEdit(project.id);
           onOpenSelector({
             kind: "item",
             title: "选择里程碑",
             kinds: markKinds,
-            onSelect: () => {},
-            onPickKind: (kind, name) => void runtime.addMilestone(makeAccessible(kind, name), true, expected).catch(() => {}),
+            onSelect: (name, _, kind) => void runtime.addMilestone(prototypeMilestone(kind, name), true, expected).catch(() => {}),
+            onSelectResource: key => void runtime.addMilestone({ Resource: key }, true, expected).catch(() => {}),
             respectAccessibility: false,
           });
         }}

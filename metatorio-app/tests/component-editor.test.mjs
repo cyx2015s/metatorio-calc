@@ -4,7 +4,7 @@ import { PRODUCTION_FORMS } from '../src/lib/runtime/bindings.ts';
 import { controls, selected, machineKind, mechanicUnit, mechKindGroups, isCargoKind } from '../src/lib/mechanics/editor.ts';
 import { mechanicPrimary } from '../src/lib/mechanics/presentation.ts';
 import { acceptsQuality, catalogLabels, deviceCatalogs, prototypeGroup } from '../src/lib/catalog.ts';
-import { accessibleKindFor } from '../src/lib/runtime/types.ts';
+import { milestonePrototype, prototypeMilestone } from '../src/lib/runtime/types.ts';
 import { productionGroup } from '../src/lib/mechanics/located.ts';
 import { indexProcesses } from '../src/lib/mechanics/processes.ts';
 import { menuChoices, processFields } from '../src/lib/mechanics/process-picker.ts';
@@ -123,7 +123,8 @@ test('device selectors share their prototype namespace, accessibility, quality a
       if (role !== 'machine') continue;
       assert(deviceCatalogs.has(catalog));
       assert.equal(prototypeGroup(catalog), 'entity');
-      assert.equal(accessibleKindFor(catalog), 'entity');
+      const marker = prototypeMilestone(catalog, 'mineral/1');
+      assert.deepEqual(milestonePrototype(marker), {kind: 'entity', name: 'mineral/1'});
       assert.equal(catalogLabels[catalog], label);
     }
   }

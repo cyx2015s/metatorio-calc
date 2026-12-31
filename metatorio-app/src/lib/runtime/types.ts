@@ -101,41 +101,32 @@ export function flowQuality(flow: DualVar): string | null {
   return null;
 }
 
+export type ResourceId = Wire.ResourceId;
 
-/** 可达性对象的目录 kind（与选择器 kind 对齐：technology/recipe/…）。 */
-export function accessibleKind(node: Accessible): string {
-  switch (node) {
-    case "Electricity":
-      return "electricity";
-    case "Heat":
-      return "heat";
-  }
-  if ("Tech" in node) return "technology";
-  if ("Space" in node) return "space-location";
-  return Object.keys(node)[0].toLowerCase();
-}
+// 只映射真实原型。扩展资源保留完整契约，电和热没有原型名称。
+const tags = {
+  item: "Item", fluid: "Fluid", recipe: "Recipe", technology: "Tech", planet: "Planet",
+  quality: "Quality", "space-location": "Space", entity: "Entity",
+} as const satisfies Record<string, Exclude<keyof Exclude<Accessible, string>, "Resource">>;
 
-/** 可达性对象的名称（电/热无名称，返回 ""）。 */
-export function accessibleName(node: Accessible): string {
-  if (typeof node === "string") return "";
-  return Object.values(node)[0];
-}
-
-/** 目录 kind（item/recipe/machine/resource/…）→ 可达性 kind；
- *  机器/资源等按实体判断；surface 等无对应的返回 null（不做可达性过滤）。 */
-export function accessibleKindFor(kind: string): string | null {
+export function accessibleTagFor(kind: string) {
   const group = prototypeGroup(kind);
-  switch (group) {
-    case "item":
-    case "fluid":
-    case "recipe":
-    case "technology":
-    case "planet":
-    case "quality":
-    case "space-location":
-    case "entity":
-      return group;
-    default:
-      return null;
+  return Object.hasOwn(tags, group) ? tags[group as keyof typeof tags] : null;
+}
+
+export function prototypeMilestone(kind: string, name: string): Accessible {
+  const tag = accessibleTagFor(kind);
+  if (!tag) throw new Error(`目录 ${kind} 没有对应的里程碑`);
+  const node: Partial<Record<typeof tag, string>> = { [tag]: name };
+  return node as Accessible;
+}
+
+export function milestonePrototype(node: Accessible) {
+  if (typeof node !== "string") {
+    for (const [kind, tag] of Object.entries(tags)) {
+      const name = node[tag];
+      if (name != null) return { kind, name };
+    }
   }
+  return null;
 }

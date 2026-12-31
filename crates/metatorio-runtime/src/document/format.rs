@@ -237,7 +237,16 @@ impl ProjectDocument {
     }
 
     fn uses_resources(&self) -> bool {
-        self.any_saved_flow(|flow| matches!(flow, DualVar::Resource(_)))
+        let contracts = |list: &[super::Milestone]| {
+            list.iter()
+                .any(|m| matches!(m.node, metatorio_core::Accessible::Resource(_)))
+        };
+        contracts(&self.settings.milestones)
+            || self.scopes.iter().map(StoredScope::overrides).any(|l| {
+                l.value::<fields::Milestones>()
+                    .is_some_and(|v| contracts(v))
+            })
+            || self.any_saved_flow(|flow| matches!(flow, DualVar::Resource(_)))
     }
 
     pub(crate) fn uses_fuel_ports(&self) -> bool {

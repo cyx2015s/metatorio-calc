@@ -335,7 +335,10 @@ impl FrozenProcess {
     }
 
     pub fn required_technology(&self) -> Option<&str> {
-        self.research_node().map(|node| node.category_name().1)
+        match self.research_node()? {
+            Accessible::Tech(name) => Some(name),
+            _ => unreachable!("a process declares only technology requirements"),
+        }
     }
 
     pub fn research_met(&self, access: &Accessibility) -> bool {

@@ -380,6 +380,25 @@ impl Form {
         }
         ui.label("勾选可强制解锁。取消勾选会锁定该节点，并阻断依赖它的路径。");
         self.add(ui, fields::Milestones::KEY, store, "添加里程碑");
+        if let Some(store) = store {
+            let resources = metatorio_core::Processes::active(store).resources();
+            if resources.len() > 0 {
+                ui.menu_button("添加扩展资源", |ui| {
+                    for key in resources {
+                        let node = metatorio_core::Accessible::Resource(Box::new(key.clone()));
+                        if !s.milestones.iter().any(|m| m.node == node)
+                            && ui.button(key.to_string()).clicked()
+                        {
+                            result = Some(Edit::AddMilestone {
+                                node,
+                                unlocked: true,
+                            });
+                            ui.close_menu();
+                        }
+                    }
+                });
+            }
+        }
         if ui
             .add_enabled(store.is_some(), Button::new("用默认科技瓶替换列表"))
             .clicked()
@@ -388,7 +407,6 @@ impl Form {
         }
         ui.separator();
         for m in &s.milestones {
-            let (kind, name) = m.node.category_name();
             ui.horizontal(|ui| {
                 let mut unlocked = m.unlocked;
                 if ui.checkbox(&mut unlocked, "解锁").changed() {
@@ -397,7 +415,7 @@ impl Form {
                         unlocked,
                     });
                 }
-                title(ui, format!("{kind}  ·  {name}"), 60.);
+                title(ui, m.node.to_string(), 60.);
                 if ui.button("移除").clicked() {
                     result = Some(Edit::RemoveMilestone {
                         node: m.node.clone(),

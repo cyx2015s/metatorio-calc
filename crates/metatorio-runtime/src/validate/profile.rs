@@ -40,6 +40,7 @@ pub(super) fn check_milestone(
     node: &Accessible,
 ) -> Result<(), RuntimeError> {
     let issue = match node {
+        Accessible::Resource(id) => super::resource_issue(store, id),
         Accessible::Recipe(name) => retired(store, PrototypeGroup::Recipe, name),
         Accessible::Entity(name) => retired(store, PrototypeGroup::Entity, name),
         Accessible::Item(name) => retired(store, PrototypeGroup::Item, name),

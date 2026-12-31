@@ -26,7 +26,7 @@ fn sorter() -> Sorter {
     }
 }
 
-fn equipment() -> (Games, Value) {
+fn equipment(required: Option<&'static str>) -> (Games, Value) {
     let mut data = raw();
     data["container"]["cabinet"] = data["container"]["sorter"].clone();
     let mut app = App::new().add(factorio::install);
@@ -36,7 +36,7 @@ fn equipment() -> (Games, Value) {
         7,
         "控制",
         "控制柜",
-        |_| {
+        move |_| {
             Ok(["current", "other", "old"]
                 .into_iter()
                 .zip([permit()].into_iter().chain(alternatives()))
@@ -44,11 +44,16 @@ fn equipment() -> (Games, Value) {
                     id: id.into(),
                     title: "验收".into(),
                     facets: vec![],
-                    process: Process {
-                        machine: "cabinet".into(),
-                        required_tile: None,
-                        watts: 0.,
-                        ports: vec![(DualVar::Resource(key), 2.)],
+                    process: processes::WithTechnology {
+                        required_technology: required
+                            .filter(|_| id == "current")
+                            .map(str::to_owned),
+                        physical: Process {
+                            machine: "cabinet".into(),
+                            required_tile: None,
+                            watts: 0.,
+                            ports: vec![(DualVar::Resource(key), 2.)],
+                        },
                     },
                 })
                 .collect())
@@ -211,7 +216,7 @@ fn local_quota(rt: &mut Runtime, scope: AnalysisScope, location: Option<Location
 
 #[test]
 fn independent_devices_share_only_the_selected_local_contract() {
-    let (games, data) = equipment();
+    let (games, data) = equipment(None);
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let mut rt = setup(document(), games.clone(), data.clone());
         mode.install(&mut rt);
@@ -271,5 +276,58 @@ fn independent_devices_share_only_the_selected_local_contract() {
             rt.undo().unwrap();
             check(&rt, &rt.solve(P, scope).unwrap(), 0., 13.);
         }
+    }
+}
+
+#[test]
+fn inspection_needs_its_first_permit_before_it_can_unlock_the_issuer() {
+    use metatorio_core::Accessible;
+    let (games, mut data) = equipment(Some("inspect"));
+    data["technology"] =
+        json!({"inspect":{"research_trigger":{"type":"craft-item","item":"plate"}}});
+    let mut doc = document();
+    let settings = &mut doc["projects"][0]["settings"];
+    settings["all_accessible"] = json!(false);
+    settings["milestones"] = json!([
+        {"node":{"Entity":"cabinet"},"unlocked":true},
+        {"node":{"Entity":"sorter"},"unlocked":true},
+        {"node":{"Entity":"press"},"unlocked":true},
+        {"node":{"Item":"ore"},"unlocked":true},
+        {"node":{"Item":"die"},"unlocked":true},
+        {"node":{"Item":"fast"},"unlocked":true}
+    ]);
+    let mut rt = setup(doc, games.clone(), data.clone());
+    // Neither a namesake nor a previous revision breaks the research cycle.
+    let before = rt.project_accessibility(P).unwrap();
+    assert!(
+        alternatives()
+            .into_iter()
+            .all(|id| before.is_flow_accessible(&DualVar::Resource(id)))
+    );
+    let tech = Accessible::Tech("inspect".into());
+    assert!(!before.is_accessible(&tech));
+    assert!(!before.is_item_accessible("plate"));
+
+    let node = Accessible::Resource(Box::new(permit()));
+    rt.dispatch(AppMessage::Settings {
+        project: P,
+        target: None,
+        action: SettingAction::AddMilestone {
+            node,
+            unlocked: true,
+        },
+    })
+    .unwrap();
+    let mut current = reopen(json!(rt.document_for_save(P).unwrap()), games, data);
+    assert!(
+        current
+            .project_accessibility(P)
+            .unwrap()
+            .is_accessible(&tech)
+    );
+    // The milestone unlocks a route, it does not supply steady-state permits.
+    for scope in SCOPES {
+        let plan = current.auto_plan(P, scope).unwrap();
+        check(&current, &plan, 0., 13.);
     }
 }

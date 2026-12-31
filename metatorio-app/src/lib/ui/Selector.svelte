@@ -1,5 +1,5 @@
 <script module lang="ts">
-  import type { CatalogKind, IdWithQuality } from "$lib/runtime/types";
+  import type { CatalogKind, IdWithQuality, ResourceId } from "$lib/runtime/types";
 
   export type SelectorRequest = {
     kind: CatalogKind;
@@ -11,8 +11,8 @@
     allowedChoices?: IdWithQuality[];
     initialName?: string;
     initialQuality?: string;
-    onSelect: (name: string, quality: string) => void;
-    onPickKind?: (kind: CatalogKind, name: string, quality: string) => void;
+    onSelect: (name: string, quality: string, kind: CatalogKind) => void;
+    onSelectResource?: (key: ResourceId) => void;
     respectAccessibility?: boolean;
     projectDefaults?: boolean;
     multiLevelTechOnly?: boolean;
@@ -54,11 +54,7 @@
   import { exactFlowKey } from "$lib/flow-key";
   import { flowPreset, flowTabs, matchesResource, type FlowTab } from "$lib/mechanics/flow-selection";
   import type { DualVar, IndexEntry } from "$lib/runtime/types";
-  import {
-    accessibleKind,
-    accessibleKindFor as catalogAccessibleKindFor,
-    accessibleName,
-  } from "$lib/runtime/types";
+  import { accessibleTagFor, type Accessible } from "$lib/runtime/types";
 
   let {
     kind,
@@ -76,7 +72,7 @@
     initialQuality: catalogQuality,
     onSelect,
     onSelectFlow,
-    onPickKind,
+    onSelectResource,
     onClose,
   }: {
     kind: CatalogKind;
@@ -94,12 +90,9 @@
     /** 仅显示"可多次研究"的科技（无限科技选择器用）：max_level 为
      *  null（无限）或 >= 2；普通/单次研究科技隐藏。 */
     multiLevelTechOnly?: boolean;
-    onSelect?: (name: string, quality: string) => void;
+    onSelect?: SelectorRequest["onSelect"];
     onSelectFlow?: (flow: DualVar) => void;
-    /** 目录模式（含多分类页签）选中时回调，额外返回当前分类 kind——
-     *  用于"选择里程碑/标记可达"这类需要按原型类型构造对象的场景；
-     *  存在时优先于 onSelect。 */
-    onPickKind?: (kind: CatalogKind, name: string, quality: string) => void;
+    onSelectResource?: SelectorRequest["onSelectResource"];
     onClose: () => void;
     initialFlow?: DualVar;
     initialName?: string;
@@ -114,7 +107,7 @@
   };
 
   // 每次挂载的选择器对应一次独立编辑会话：props 仅初始化一次本地草稿，切换编辑对象需通过 {#key} 重建。
-  let activeKind = $state<CatalogKind>(untrack(() => kind));
+  let activeKind = $state<CatalogKind | null>(untrack(() => kind));
   const preset = untrack(() => flowPreset(initialFlow));
   const initialName = $derived(preset?.name ?? catalogName);
   const initialQuality = $derived(preset?.quality ?? catalogQuality);
@@ -177,7 +170,7 @@
   let searching = $derived(query.trim().length > 0);
   const resources = $derived(runtime.catalogIndex?.process_menu?.resources ?? []);
   const tabs = $derived(flowTabs.filter(tab => tab.id !== "resource" || resources.length > 0 || preset?.tab === "resource"));
-  const resourceMode = $derived(flowMode && flowTab === "resource");
+  const resourceMode = $derived(flowMode ? flowTab === "resource" : activeKind === null);
   const selectedResource = $derived.by(() => {
     if (!resourceMode || preset?.tab !== "resource" || !initialFlow) return;
     const key = exactFlowKey(initialFlow);
@@ -197,28 +190,27 @@
   let searchNeedle = $derived(normalizeSearch(query));
 
   // ── 可达性过滤 ──────────────────────────────────────────────────
-  // 选中项目"无视可达性"时不拉取也不过滤；否则惰性拉取可达性快照
-  // （`kind/name` 集合）。未就绪（null）时不过滤，避免误隐藏。
-  let accessibleKeys = $state<Set<string> | null>(null);
+  let nodes = $state.raw<Accessible[] | null>(null);
   $effect(() => {
     const allAccessible = projectDefaults ? runtime.projectDefaults?.settings.all_accessible : runtime.allAccessible;
-    accessibleKeys = null;
+    nodes = null;
     if (respectAccessibility && !allAccessible) {
       let active = true;
-      runtime.ensureAccessibility(projectDefaults ? null : runtime.selectedTarget).then((nodes) => {
-        if (!active) return;
-        accessibleKeys =
-          nodes == null
-            ? null
-            : new Set(
-                nodes.map((node) => `${accessibleKind(node)}/${accessibleName(node)}`),
-              );
+      runtime.ensureAccessibility(projectDefaults ? null : runtime.selectedTarget).then(result => {
+        if (active) nodes = result;
       });
       return () => { active = false; };
     }
   });
-  /** 目录 kind → 可达性 kind（见 types.accessibleKindFor；无对应则不过滤）。 */
-  const accessibleKindFor = catalogAccessibleKindFor;
+  const accessibleNames = $derived.by(() => {
+    const tag = catalogKind && accessibleTagFor(catalogKind);
+    if (!tag || !nodes) return null;
+    const names = new Set<string>();
+    for (const node of nodes) {
+      if (typeof node !== "string" && node[tag] != null) names.add(node[tag]);
+    }
+    return names;
+  });
 
   let allowedNameSet = $derived(allowedNames != null ? new Set(allowedNames) : null);
 
@@ -239,10 +231,7 @@
         const base = entry.technology_base_level;
         if (max != null && max <= base) return false;
       }
-      if (respectAccessibility && accessibleKeys != null) {
-        const mapped = accessibleKindFor(entry.kind);
-        if (mapped != null && !accessibleKeys.has(`${mapped}/${entry.name}`)) return false;
-      }
+      if (respectAccessibility && accessibleNames && !accessibleNames.has(entry.name)) return false;
       return true;
     }),
   );
@@ -424,11 +413,8 @@
       commitFlow(result.flow);
       return;
     }
-    if (onPickKind) {
-      onPickKind(activeKind, selected, quality);
-    } else {
-      onSelect?.(selected, quality);
-    }
+    if (activeKind == null) return;
+    onSelect?.(selected, quality, activeKind);
     onClose();
   }
 
@@ -468,11 +454,17 @@
     onClose();
   }
 
+  function commitResource(key: ResourceId) {
+    if (flowMode) return commitFlow({ Resource: key });
+    onSelectResource?.(key);
+    onClose();
+  }
+
   function confirmResource() {
     // A local name can match several namespaces or versions.
     if (highlightedIndex < 0 && searching && visibleResources.length !== 1) return;
     const resource = visibleResources[highlightedIndex] ?? (searching ? visibleResources[0] : selectedResource);
-    if (resource) commitFlow({ Resource: resource });
+    if (resource) commitResource(resource);
   }
 
   const hoverToken = Symbol("selector-hover");
@@ -750,6 +742,10 @@
             }}
           >{option.label}</button>
         {/each}
+        {#if onSelectResource && resources.length}
+          <button class="tab" class:active={resourceMode}
+            onclick={() => { activeKind = null; resetView(); }}>扩展资源</button>
+        {/if}
       </div>
     {/if}
 
@@ -845,7 +841,7 @@
               class:kbd-active={i === highlightedIndex}
               data-kbd-active={i === highlightedIndex ? "true" : undefined}
               title={`标识 ${resource.id} · 命名空间 ${resource.namespace} · 契约版本 ${resource.revision}`}
-              onclick={() => commitFlow({ Resource: resource })}
+              onclick={() => commitResource(resource)}
             >
               <Icon type="flow" name="Resource" size={28} suppressTitle />
               <span class="row-name">{resource.id}</span>

@@ -4,7 +4,7 @@
   import { iconTypeForKind } from "./icon-types";
   import { compactNumber } from "$lib/format";
   import { detailStats, formatStat, statLabels } from "./hover-model";
-  import { accessibleKind, accessibleKindFor, accessibleName, type DualVar, type FlowAmount, type PrototypeDetail } from "$lib/runtime/types";
+  import { accessibleTagFor, type DualVar, type FlowAmount, type PrototypeDetail } from "$lib/runtime/types";
   import { flowName } from "$lib/display-labels";
   import { isEnergyFlow, presentFlow, type FlowMatch } from "$lib/dual-var";
   import Icon from "./Icon.svelte";
@@ -44,11 +44,11 @@
     const current = detail;
     if (!current) return;
     if (settings?.all_accessible) { accessibleState = "accessible"; return; }
-    const mapped = accessibleKindFor(current.kind);
+    const mapped = accessibleTagFor(current.kind);
     if (!mapped) return;
     let alive = true;
     runtime.ensureAccessibility(projectDefaults ? null : runtime.selectedTarget).then((nodes) => {
-      if (alive && nodes) accessibleState = nodes.some((node) => `${accessibleKind(node)}/${accessibleName(node)}` === `${mapped}/${current.name}`) ? "accessible" : "inaccessible";
+      if (alive && nodes) accessibleState = nodes.some((node) => typeof node !== "string" && node[mapped] === current.name) ? "accessible" : "inaccessible";
     });
     return () => { alive = false; };
   });

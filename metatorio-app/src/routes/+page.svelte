@@ -194,9 +194,9 @@
       kinds: [],
       ...request,
       projectDefaults: request.projectDefaults ?? (owner.target == null),
-      onSelect: (name, quality) => { if (current()) request.onSelect(name, quality); },
-      onPickKind: request.onPickKind && ((kind, name, quality) => {
-        if (current()) request.onPickKind?.(kind, name, quality);
+      onSelect: (...args) => { if (current()) request.onSelect(...args); },
+      onSelectResource: request.onSelectResource && (key => {
+        if (current()) request.onSelectResource?.(key);
       }),
     };
   };
@@ -1646,7 +1646,7 @@
       initialName={selector.initialName}
       initialQuality={selector.initialQuality}
       onSelect={selector.onSelect}
-      onPickKind={selector.onPickKind}
+      onSelectResource={selector.onSelectResource}
       respectAccessibility={selector.respectAccessibility}
       projectDefaults={selector.projectDefaults}
       multiLevelTechOnly={selector.multiLevelTechOnly}

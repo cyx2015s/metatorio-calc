@@ -56,6 +56,9 @@ pub enum Accessible {
     /// 星球：由 unlock-space-location 效果解锁，不推测科技名称。
     /// 未声明解锁效果的 Nauvis 作为默认起点；其他起点可通过里程碑覆盖。
     Planet(String),
+    /// A registered contract retains its namespace and revision. Keep the
+    /// uncommon, larger key out of ordinary prototype nodes.
+    Resource(Box<crate::ResourceId>),
     Electricity,
     Heat,
 }
@@ -80,15 +83,17 @@ impl Accessible {
             DualVar::Item(id) => Some(Accessible::Item(id.id.clone())),
             DualVar::Fluid { name, .. } => Some(Accessible::Fluid(name.clone())),
             DualVar::Entity(id) => Some(Accessible::Entity(id.id.clone())),
+            DualVar::Resource(key) => Some(Accessible::Resource(Box::new(key.clone()))),
             DualVar::Electricity => Some(Accessible::Electricity),
             DualVar::Heat | DualVar::HeatAt { .. } | DualVar::HeatSupply => Some(Accessible::Heat),
             _ => None,
         }
     }
+}
 
-    /// 选择器分类与名称（与 `accessible_prototypes` 的 category → name 结构一致）。
-    pub fn category_name(&self) -> (&'static str, &str) {
-        match self {
+impl std::fmt::Display for Accessible {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (kind, name) = match self {
             Accessible::Tech(name) => ("technology", name),
             Accessible::Recipe(name) => ("recipe", name),
             Accessible::Quality(name) => ("quality", name),
@@ -97,9 +102,11 @@ impl Accessible {
             Accessible::Fluid(name) => ("fluid", name),
             Accessible::Entity(name) => ("entity", name),
             Accessible::Planet(name) => ("planet", name),
-            Accessible::Electricity => ("electricity", ""),
-            Accessible::Heat => ("heat", ""),
-        }
+            Accessible::Resource(key) => return write!(f, "资源 · {key}"),
+            Accessible::Electricity => return f.write_str("electricity"),
+            Accessible::Heat => return f.write_str("heat"),
+        };
+        write!(f, "{kind} · {name}")
     }
 }
 
@@ -1241,6 +1248,9 @@ fn requirements(store: &PrototypeStore, graph: &Sources<'_>, node: &Accessible) 
                 Requirement::Any(Vec::new())
             }
         }
+        // A purchasing option is a price, not a starting stock. Only a
+        // reachable issuer or an explicit milestone grants a contract.
+        Accessible::Resource(_) => Requirement::Any(graph.devices.routes(node)),
         Accessible::Electricity | Accessible::Heat => Requirement::All(Vec::new()),
     }
 }
@@ -1328,6 +1338,11 @@ fn collect_nodes(store: &PrototypeStore) -> Vec<Accessible> {
     }
     out.extend(items.into_iter().map(Accessible::Item));
     out.extend(fluids.into_iter().map(Accessible::Fluid));
+    out.extend(
+        crate::Processes::active(store)
+            .resources()
+            .map(|id| Accessible::Resource(Box::new(id.clone()))),
+    );
     out
 }
 
