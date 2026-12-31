@@ -32,9 +32,21 @@ fn modes(name: &str) -> Vec<Declaration> {
     };
     let item = |name: &str| DualVar::Item(name.into());
     if name == "survey" {
+        // This reading shares its local ID with a stock item and a pollutant.
+        let reading = DualVar::Resource(ResourceId::new("海岸/测量", 2, "mist").unwrap());
         return vec![
-            point("E", None, Some("fine"), vec![(item("ore"), 1.)]),
-            point("F", Some("null"), None, vec![(item("ore"), 1.)]),
+            point(
+                "E",
+                None,
+                Some("fine"),
+                vec![(item("ore"), 1.), (reading.clone(), 1.)],
+            ),
+            point(
+                "F",
+                Some("null"),
+                None,
+                vec![(item("ore"), 1.), (reading, -1.)],
+            ),
         ];
     }
     // A shares the brine tile with B and C. It handles only fish and a returned bait.
@@ -221,7 +233,25 @@ async fn pages_intersect_sparse_facets_and_localized_ports() -> Result<(), Strin
 #[tokio::test]
 async fn suggestions_search_typed_fields_even_with_identical_titles() -> Result<(), String> {
     let dir = tempfile::tempdir().unwrap();
-    let (state, pin, _) = coast(dir.path()).await?;
+    let (state, pin, menu) = coast(dir.path()).await?;
+    let [reading]: [_; 1] = menu.resources.try_into().unwrap();
+    let survey = suggest_page(
+        &state,
+        pin.clone(),
+        DualVar::Resource(reading),
+        None,
+        "测量".into(),
+        0,
+    )
+    .await?;
+    assert_eq!(
+        survey
+            .entries
+            .iter()
+            .map(|e| e.suggestion.role.as_str())
+            .collect::<Vec<_>>(),
+        ["producer", "consumer"]
+    );
     let flow = DualVar::Item("catch".into());
     let offers = |provider, text: &str| {
         suggest_page(&state, pin.clone(), flow.clone(), provider, text.into(), 0)

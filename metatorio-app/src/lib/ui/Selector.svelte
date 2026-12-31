@@ -51,7 +51,8 @@
   import RichText from "./RichText.svelte";
   import FlowRef from "./FlowRef.svelte";
   import { normalizeSearch, richTextPlain } from "$lib/rich-text";
-  import { flowPreset, flowTabs, type FlowTab } from "$lib/mechanics/flow-selection";
+  import { exactFlowKey } from "$lib/flow-key";
+  import { flowPreset, flowTabs, matchesResource, type FlowTab } from "$lib/mechanics/flow-selection";
   import type { DualVar, IndexEntry } from "$lib/runtime/types";
   import {
     accessibleKind,
@@ -174,6 +175,18 @@
   );
   let groups = $derived([...new Set(entries.map((entry) => entry.group))]);
   let searching = $derived(query.trim().length > 0);
+  const resources = $derived(runtime.catalogIndex?.process_menu?.resources ?? []);
+  const tabs = $derived(flowTabs.filter(tab => tab.id !== "resource" || resources.length > 0 || preset?.tab === "resource"));
+  const resourceMode = $derived(flowMode && flowTab === "resource");
+  const selectedResource = $derived.by(() => {
+    if (!resourceMode || preset?.tab !== "resource" || !initialFlow) return;
+    const key = exactFlowKey(initialFlow);
+    return resources.find(resource => exactFlowKey({ Resource: resource }) === key);
+  });
+  const visibleResources = $derived.by(() => {
+    const needle = query.trim().toLowerCase();
+    return needle ? resources.filter(row => matchesResource(row, needle)) : resources;
+  });
   // 仅在目录或筛选上下文变化时重建索引，避免每次按键重复遍历。
   let searchIndex = $derived(entries.map((entry) => ({ entry, keys: [
     normalizeSearch(entry.name),
@@ -244,6 +257,7 @@
       ? flatVisible[highlightedIndex]
       : null,
   );
+  const choiceCount = $derived(resourceMode ? visibleResources.length : flatVisible.length);
   let isDirect = $derived(flowMode && flowTab in directFlows);
   let heatGrade = $state<number | undefined>(preset?.heat);
   let invalidGrade = $derived(flowTab === "heat" && heatGrade != null &&
@@ -306,7 +320,7 @@
   });
 
   $effect(() => {
-    const len = flatVisible.length;
+    const len = choiceCount;
     if (untrack(() => highlightedIndex) >= len) {
       highlightedIndex = len > 0 ? len - 1 : -1;
     }
@@ -407,8 +421,7 @@
         const previous = recentFlows.get(recentKey) ?? [];
         recentFlows.set(recentKey, [name, ...previous.filter((item) => item !== name)].slice(0, 5));
       }
-      onSelectFlow(result.flow);
-      onClose();
+      commitFlow(result.flow);
       return;
     }
     if (onPickKind) {
@@ -449,10 +462,17 @@
     }
   }
 
-  function commitDirect() {
+  function commitFlow(flow: DualVar) {
     if (!onSelectFlow || invalidGrade) return;
-    onSelectFlow(directFlow);
+    onSelectFlow(flow);
     onClose();
+  }
+
+  function confirmResource() {
+    // A local name can match several namespaces or versions.
+    if (highlightedIndex < 0 && searching && visibleResources.length !== 1) return;
+    const resource = visibleResources[highlightedIndex] ?? (searching ? visibleResources[0] : selectedResource);
+    if (resource) commitFlow({ Resource: resource });
   }
 
   const hoverToken = Symbol("selector-hover");
@@ -599,22 +619,28 @@
     if (event.isComposing) return;
     if (handleQualityShortcut(event)) return;
     if (event.key === "ArrowDown") {
-      if (flatVisible.length === 0) return;
+      if (choiceCount === 0) return;
       event.preventDefault();
       highlightedIndex =
-        highlightedIndex < 0 ? 0 : (highlightedIndex + 1) % flatVisible.length;
+        highlightedIndex < 0 ? 0 : (highlightedIndex + 1) % choiceCount;
       scrollHighlightedIntoView();
       return;
     }
     if (event.key === "ArrowUp") {
-      if (flatVisible.length === 0) return;
+      if (choiceCount === 0) return;
       event.preventDefault();
       highlightedIndex =
-        highlightedIndex <= 0 ? flatVisible.length - 1 : highlightedIndex - 1;
+        highlightedIndex <= 0 ? choiceCount - 1 : highlightedIndex - 1;
       scrollHighlightedIntoView();
       return;
     }
     if (event.key === "Enter") {
+      if (resourceMode) {
+        event.preventDefault();
+        event.stopPropagation();
+        confirmResource();
+        return;
+      }
       // Never replace an invalid saved pair with an unrelated first result.
       const fallback = initialFlow != null || (namesByQuality && presetMode) ? null : flatVisible[0];
       const target = highlightedEntry ?? (searching ? flatVisible[0] : selectedEntry ?? fallback);
@@ -647,7 +673,9 @@
       if (typing) return;
       event.stopPropagation();
       if (isDirect) {
-        commitDirect();
+        commitFlow(directFlow);
+      } else if (resourceMode) {
+        confirmResource();
       } else if (selected) {
         confirm();
       } else if ((quickAdd || !hasQuality) && visible.length > 0) {
@@ -697,7 +725,7 @@
 
     {#if flowMode}
       <div class="kind-tabs">
-        {#each flowTabs as option (option.id)}
+        {#each tabs as option (option.id)}
           <button
             class:active={flowTab === option.id}
             class="tab"
@@ -730,9 +758,9 @@
         bind:this={searchBox}
         bind:value={query}
         class="search"
-        placeholder="搜索名称或内部 ID，按 Enter 选择…"
-        title="按内部 id 或中文名搜索原型"
-        aria-label="搜索原型"
+        placeholder={resourceMode ? "搜索资源标识、命名空间或版本…" : "搜索名称或内部 ID，按 Enter 选择…"}
+        title={resourceMode ? "用上下键选中资源，按 Enter 确认" : "按内部 id 或中文名搜索原型"}
+        aria-label={resourceMode ? "搜索扩展资源" : "搜索原型"}
         spellcheck="false"
         oninput={() => {
           highlightedIndex = -1;
@@ -802,7 +830,31 @@
               <small>{initialFlow != null ? "确认所选的流" : "点击添加该流"}</small>
             {/if}
           </div>
-          <button class="btn primary" disabled={invalidGrade} onclick={commitDirect}>{initialFlow != null ? "确定" : "添加"}</button>
+          <button class="btn primary" disabled={invalidGrade} onclick={() => commitFlow(directFlow)}>{initialFlow != null ? "确定" : "添加"}</button>
+        </div>
+      {:else if resourceMode}
+        {#if !loading && preset?.tab === "resource" && initialFlow && !selectedResource}
+          <div class="selection-error">当前工艺未声明 <FlowRef flow={initialFlow} />，请重新选择。</div>
+        {/if}
+        <div class="search-list">
+          {#each visibleResources as resource, i (resource)}
+            <button
+              class="row"
+              class:active={selectedResource === resource}
+              aria-pressed={selectedResource === resource}
+              class:kbd-active={i === highlightedIndex}
+              data-kbd-active={i === highlightedIndex ? "true" : undefined}
+              title={`标识 ${resource.id} · 命名空间 ${resource.namespace} · 契约版本 ${resource.revision}`}
+              onclick={() => commitFlow({ Resource: resource })}
+            >
+              <Icon type="flow" name="Resource" size={28} suppressTitle />
+              <span class="row-name">{resource.id}</span>
+              <span class="row-sub">{resource.namespace}</span>
+              <span>v{resource.revision}</span>
+            </button>
+          {:else}
+            <div class="empty">{loading ? "加载中…" : "没有匹配的扩展资源"}</div>
+          {/each}
         </div>
       {:else if visible.length === 0}
         <div class="empty">

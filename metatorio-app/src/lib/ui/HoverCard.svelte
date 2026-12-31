@@ -17,6 +17,7 @@
     projectDefaults?: boolean;
   } = $props();
   const flowHelp: Record<string,string> = {
+    Resource:"扩展工艺声明的资源。仅同一地点、命名空间、标识和契约版本的端口可以配平。",
     Electricity:"电力按功率（W = J/s）结算，不随项目时间刻度改变。", Heat:"热量按热功率（W = J/s）配平。",
     HeatAt:"热源按最高温度供热，设备按最低工作温度用热。高温热量可以供给同温或低温设备，功率只计算一次。",
     HeatSupply:"未指定温度的外供热可供应本地所有温度的设备，统一计入外供预算。",
@@ -25,13 +26,11 @@
     RocketSlotCapacity:"堆叠槽位运力，按物品堆叠数量消耗；与重量运力分别配平。", RocketWeightCapacity:"重量运力以克（g）结算，使用原型指定或由配方推导的重量；与堆叠槽位运力分别配平。",
     VirtualScience:"科研单位由科技瓶品质和科研容量换算，不包含实验室速度、品质或产能。", Pollution:"污染流按项目时间刻度显示；排放与可用的消耗途径参与配平。",
   };
-  let flowKey = $derived(typeof flow === "string" ? flow : flow ? Object.keys(flow)[0] : "");
   let flowInfo = $derived(flow ? presentFlow(flow, (kind, name) => runtime.localizedName(kind, name), match) : null);
-  let inner = $derived(flow && typeof flow === "object" ? (flow as Record<string, unknown>)[flowKey] as Record<string, unknown> | string : undefined);
-  let virtualScience = $derived(flowKey === "VirtualScience");
+  let flowKey = $derived(flowInfo?.kind ?? "");
   let heading = $derived(flow ? flowName(flow, (kind, name) => runtime.richName(kind, name)) : detail?.localized_name || detail?.name || "未指定");
-  let iconName = $derived(detail?.name || (virtualScience ? String(inner) : flowKey === "ItemFuelSupply" ? "ItemFuel" : flowKey));
-  let iconType = $derived(detail ? iconTypeForKind(detail.kind) : virtualScience ? "item" : "flow");
+  let iconName = $derived(detail?.name || flowInfo?.name);
+  let iconType = $derived(detail ? iconTypeForKind(detail.kind) : flowInfo?.type);
   let stats = $derived(detailStats(detail, quality));
   const propertyLabels: Record<string,string> = { gravity:"重力",pressure:"气压","magnetic-field":"磁场","solar-power":"太阳能系数","day-night-cycle":"昼夜周期","robot-energy-usage":"机器人能耗系数" };
   let research = $derived(detail?.calculation?.research);
@@ -147,7 +146,7 @@
   <div use:portal bind:this={card} class="hover-card" role="tooltip" style:left={`${left}px`} style:top={`${top}px`} style:max-height={`${maxHeight}px`} onmouseenter={onEnter} onmouseleave={onLeave}>
     <header>
       <Icon type={iconType} name={iconName} size={30} suppressTitle />
-      <div class="heading"><strong>{#if flowKey === "Custom"}{heading}{:else}<RichText text={heading} />{/if}</strong><code>{flowInfo?.identifier || detail?.name || flowKey}</code></div>
+      <div class="heading"><strong>{#if flowInfo?.literal}{flowInfo.label}{:else}<RichText text={heading} />{/if}</strong><code>{flowInfo?.identifier || detail?.name || flowKey}</code></div>
       <div class="badges"><span>{flowInfo?.kindLabel || labels[kind] || "计算流"}</span>
         {#if match}<span>筛选条件</span>{/if}
         {#if quality !== "normal"}<span><RichText text={runtime.richName("quality",quality)} /></span>{/if}

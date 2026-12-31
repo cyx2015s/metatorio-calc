@@ -5,6 +5,7 @@ export interface FlowMatch { quality?: string; temperature?: [number, number] }
 export interface FlowPresentation {
   type: string; name: string; detailKind?: string; quality?: string;
   kind: string; kindLabel: string; label: string; identifier: string;
+  literal?: boolean;
   badge?: string; wildcard: boolean; qualifiers: string[];
   facts: {label: string; value: string}[]; description: string;
 }
@@ -46,8 +47,13 @@ export function presentFlow(flow: DualVar, localize: Localize, match?: FlowMatch
   } else if (kind === 'VirtualScience') {
     info.type = 'item'; info.name = String(value); info.detailKind = 'item'; info.identifier = String(value);
     info.kindLabel = '虚拟科研'; info.badge = '科研'; fact('计量', '科研价值，不带品质');
+  } else if (typeof flow === 'object' && flow.Resource) {
+    const { namespace, id, revision } = flow.Resource;
+    info.identifier = id; info.kindLabel = '扩展资源'; info.literal = true;
+    info.facts.push({label: '命名空间', value: namespace}, {label: '契约版本', value: String(revision)});
   } else if (kind === 'Pollution' || kind === 'Custom') {
     info.identifier = (value as {name: string}).name;
+    if (kind === 'Custom') info.literal = true;
     info.kindLabel = kind === 'Pollution' ? '污染流' : '自定义流';
     fact('流名称', kind === 'Pollution' ? localize('airborne-pollutant', info.identifier) : info.identifier);
   } else if (kind === 'ItemFuel' || kind === 'ItemFuelSupply') {

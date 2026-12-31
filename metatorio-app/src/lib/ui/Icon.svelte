@@ -5,7 +5,7 @@
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { richTextPlain } from "$lib/rich-text";
 
-  import { syntheticIconUrls } from "./icon-types";
+  import { syntheticIcon } from "./icon-types";
 
   let {
     type = "item",
@@ -39,10 +39,11 @@
   let displayLabel = $derived(runtime.localizedName(type, label));
   let tip = $derived(richTextPlain(title || displayLabel) || undefined);
   let currentKey = $derived(`${runtime.effectiveContextId}/${type}/${name}`);
+  const syntheticUrl = $derived(syntheticIcon(type, name));
   let syncUrl = $derived.by(() => {
     const rev = runtime.iconRevision;
     if (failedKey === `${currentKey}/${rev}`) return null;
-    return syntheticIconUrls[name] ?? (type && name ? runtime.peekIcon(type, name) : null);
+    return syntheticUrl ?? (type && name ? runtime.peekIcon(type, name) : null);
   });
   let url = $derived(
     syncUrl ?? (asyncState?.key === currentKey ? asyncState.url : null),
@@ -55,7 +56,6 @@
     // 若只是缓存失效/上下文重载触发重跑，保留当前图标直到新图标到位，
     // 避免"每次操作都闪一下首字母占位"。
     const key = `${ctxId}/${type}/${name}`;
-    const syntheticUrl = syntheticIconUrls[name];
     if (syntheticUrl) {
       lastKey = key;
       asyncState = { key, url: syntheticUrl };

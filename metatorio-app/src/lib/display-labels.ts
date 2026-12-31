@@ -4,7 +4,7 @@ import type { DualVar, IdWithQuality, Mechanic } from "./runtime/types";
 export type Localize = (kind: string, name: string) => string;
 
 const flowLabels: Record<string, string> = {
-  Unknown: "未指定", Electricity: "电力", Heat: "热量",
+  Unknown: "未指定", Electricity: "电力", Heat: "热量", Resource: "扩展资源",
   HeatAt: "热量", HeatSupply: "外供热量（不限温度）",
   RocketSlotCapacity: "火箭运力（槽位）", RocketWeightCapacity: "火箭运力（重量）",
   ItemFuel: "物品燃料", ItemFuelSupply: "物品燃料供给", FluidFuel: "流体燃料", FluidHeat: "流体热量",
@@ -27,6 +27,10 @@ export function heatTemperatureLabel(value: number | null): string {
 
 export function flowName(flow: DualVar, localize: Localize): string {
   if (typeof flow === "string") return flowLabels[flow] || flow;
+  if (flow.Resource) {
+    const { namespace, id, revision } = flow.Resource;
+    return `${namespace} · ${id} · v${revision}`;
+  }
   if (flow.HeatAt) return `热量（${heatTemperatureLabel(flow.HeatAt.temperature)} ℃）`;
   const key=Object.keys(flow)[0], value=Object.values(flow)[0];
   if (key === "VirtualScience") return `虚拟科研（${localize("item",String(value))}）`;

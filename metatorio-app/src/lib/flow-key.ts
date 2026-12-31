@@ -4,6 +4,10 @@ import { locationKey } from './mechanics/located.ts';
 /** 稳定的流对象身份键；品质与温度作为可选细化条件。 */
 export function flowObjectKey(flow: DualVar): string {
   if (typeof flow === 'string') return flow;
+  if (flow.Resource) {
+    const { namespace, id, revision } = flow.Resource;
+    return JSON.stringify(['Resource', namespace, id, revision]);
+  }
   const [kind, value] = Object.entries(flow)[0];
   if (kind === 'Item' || kind === 'Entity') return JSON.stringify([kind, (value as {id: string}).id]);
   if (kind === 'Fluid' || kind === 'Pollution' || kind === 'Custom') return JSON.stringify([kind, (value as {name: string}).name]);

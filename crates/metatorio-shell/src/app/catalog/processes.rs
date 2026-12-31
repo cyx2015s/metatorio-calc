@@ -2,7 +2,7 @@
 //! send row membership arrays or construct a ProcessOption for a skipped row.
 use super::*;
 use metatorio_core::{
-    IdWithQuality, ProcessKey, ProcessMechanic, Processes, process::ProcessOption,
+    IdWithQuality, ProcessKey, ProcessMechanic, Processes, ResourceId, process::ProcessOption,
 };
 use metatorio_runtime::ProcessFilter;
 use metatorio_runtime::factorio::processes::{CatalogValue, ProcessCatalog, ProcessSearch};
@@ -62,6 +62,9 @@ pub(crate) async fn read_catalog<R: Send + 'static>(
 pub struct ProcessDirectory {
     pub count: usize,
     pub machines: Vec<IdWithQuality>,
+    /// Declared ports shared by all pages, including circulating resources with zero net flow.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<ResourceId>,
     pub sources: Vec<ProcessSource>,
     pub axes: Vec<ProcessAxis>,
 }
@@ -119,6 +122,7 @@ impl ProcessDirectory {
         Self {
             count: Processes::modes(store).len(),
             machines: machines.into_keys().cloned().collect(),
+            resources: Processes::active(store).resources().cloned().collect(),
             sources: menu
                 .sources
                 .iter()

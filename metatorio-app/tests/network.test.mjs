@@ -29,13 +29,18 @@ test('icon quality follows the depicted prototype and preserves mixed groups', (
   }
 });
 
-test('exact flow nodes preserve quality, temperature, entity and virtual science identities', () => {
+test('exact flow nodes preserve grade, temperature, prototype kind and resource contract', () => {
+  const target = {Resource: {namespace: '海岸/测量', revision: 2, id: 'iron'}};
   const flows = [item('iron'), item('iron', 'rare'), fluid('water', 15, 15), fluid('water', 15, 100),
     {Entity: {id: 'iron', quality: 'normal'}}, {VirtualScience: 'iron'},
+    {Resource: {id: 'iron', namespace: '海岸/测量', revision: 2}},
+    {Resource: {...target.Resource, revision: 1}}, {Resource: {...target.Resource, namespace: '内陆/测量'}},
     {ItemFuel: {category: ['chemical'], has_burnt_result: false}},
     {ItemFuelSupply: {category: ['chemical'], has_burnt_result: false}}];
-  const graph = buildNetwork(base({entries: [entry(1)], index: new Map([[1, flows.map(flow => ({flow, amount: 1}))]])}));
+  const graph = buildNetwork(base({entries: [entry(1)], targets: [{flow: target}],
+    index: new Map([[1, flows.map(flow => ({flow, amount: 1}))]])}));
   assert.equal(graph.nodes.filter(n => n.kind === 'flow').length, flows.length);
+  assert.deepEqual(graph.nodes.filter(n => n.target).map(n => n.flow), [target]);
   assert.equal(new Set(flows.map(exactFlowKey)).size, flows.length);
   assert.notEqual(exactFlowKey({ItemFuel: {category: ['a', 'b']}}), exactFlowKey({ItemFuel: {category: ['b', 'a']}}));
   assert.equal(exactFlowKey({ItemFuel: {category: ['a', 'b']}}),

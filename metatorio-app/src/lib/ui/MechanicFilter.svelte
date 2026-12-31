@@ -4,6 +4,7 @@
   import { presentFlow } from "$lib/dual-var";
   import { normalizeSearch } from "$lib/rich-text";
   import { flowObjectKey } from "$lib/flow-key";
+  import { matchesResource } from "$lib/mechanics/flow-selection";
   import type { FlowFilter } from "$lib/mechanic-filter";
   import { locationLabel } from "$lib/mechanics/located";
   import type { DualVar, MechanicEntry } from "$lib/runtime/types";
@@ -73,7 +74,10 @@
       if (!objects.has(key)) objects.set(key, entry.flow);
     }
     const needle = normalizeSearch(query);
-    return [...objects.values()].filter(flow => !needle || normalizeSearch(`${filterLabel({flow})} ${flowObjectKey(flow)}`).includes(needle));
+    const literal = query.trim().toLowerCase();
+    return [...objects.values()].filter(flow => typeof flow === "object" && flow.Resource
+      ? matchesResource(flow.Resource, literal)
+      : !needle || normalizeSearch(`${filterLabel({flow})} ${flowObjectKey(flow)}`).includes(needle));
   });
 
   function setFilter(side: Side, filter: FlowFilter | null) {

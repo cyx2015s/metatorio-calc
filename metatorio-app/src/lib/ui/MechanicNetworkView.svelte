@@ -19,7 +19,7 @@
   import { presentFlow, isEnergyFlow } from '$lib/dual-var';
   import { compactNumber } from '$lib/format';
   import { normalizeSearch } from '$lib/rich-text';
-  import { iconTypeForKind, syntheticIconUrls } from './icon-types';
+  import { iconTypeForKind, syntheticIcon } from './icon-types';
   import FlowRef from './FlowRef.svelte';
   import Icon from './Icon.svelte';
   import LocationIcon from './LocationIcon.svelte';
@@ -645,7 +645,7 @@
         const ref = node.entries[0] ? mechanicPrototype(node.entries[0].mechanic) : undefined;
         const name = info?.name ?? ref?.name, type = info?.type ?? (ref ? iconTypeForKind(ref.kind) : undefined);
         if (!name || !type) return null;
-        const url = syntheticIconUrls[name] ?? await runtime.getIcon(type, name);
+        const url = syntheticIcon(type, name) ?? await runtime.getIcon(type, name);
         if (!url || !mounted || revision !== generation) return null;
         const qualities = networkIconQualities(node);
         const badges = qualities.length > 1 ? qualities : qualities.filter(quality => quality !== 'normal');
