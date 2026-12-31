@@ -180,11 +180,7 @@ pub(super) fn remove_row(w: &mut World, scope: Entity, id: Entity) {
 pub(super) fn change_row(previous: &World, w: &mut World, scope: Entity, id: Entity) {
     let mut old = row_refs(previous)(id);
     let mut new = row_refs(w)(id);
-    if old
-        .modules
-        .zip(new.modules)
-        .is_some_and(|(a, b)| std::ptr::eq(a, b))
-    {
+    if old.modules.is_some() && mechanism::InstalledModules::shared_between(previous, w, id) {
         old.modules = None;
         new.modules = None;
     }

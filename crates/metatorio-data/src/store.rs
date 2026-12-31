@@ -333,6 +333,13 @@ impl CatalogBuilder<'_> {
 }
 
 impl PrototypeStore {
+    /// Non-owning identity for indexes derived from this sealed catalog.
+    /// Cloned stores share offsets. Rebuilding from identical input does not
+    /// make an earlier projection's offsets valid in the new catalog.
+    pub fn snapshot_id(&self) -> metatorio_ecs::SnapshotId {
+        self.world.snapshot_id()
+    }
+
     pub fn load(dump: &Value) -> Result<Self, LoadError> {
         Self::load_with(dump, |_| Ok(()))
     }

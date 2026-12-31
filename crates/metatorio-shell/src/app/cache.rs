@@ -121,7 +121,7 @@ impl Registration {
     }
 
     fn check(&self, r: &ContextRegistry) -> Result<(), String> {
-        if r.dir != self.root || !r.current(&self.id, &self.instance) {
+        if r.dir != self.root || r.current(&self.id, &self.instance).is_none() {
             return Err("上下文已在导入期间被移除或替换".into());
         }
         Ok(())
@@ -243,7 +243,7 @@ impl Registration {
             let locale = dir.join("locale.json");
             if source.is_file() && !locale.exists() {
                 fs::rename(&source, &locale).map_err(|e| e.to_string())?;
-                *Arc::make_mut(&mut r.instance(&self.id).locale) += 1;
+                r.instance(&self.id).locale += 1;
                 _retired = r.discard_catalog(&self.id);
             }
             let icons = dir.join("icons");

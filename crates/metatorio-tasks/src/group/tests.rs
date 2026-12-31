@@ -26,22 +26,20 @@ fn retained_keys_are_typed_and_consuming_a_validated_result_is_atomic() {
     assert!(pool.resume::<usize>("a").is_err());
     assert!(pool.get::<usize>("a").unwrap().is_none());
     let (next, value) = pool.resume::<u32>("a").unwrap();
-    assert!(Arc::ptr_eq(&value.unwrap(), &a));
+    assert_eq!(value.as_deref(), Some(&2));
     pool.begin("b").unwrap().retain(Arc::new(true), 1).unwrap();
     assert!(next.check().is_ok());
     pool.begin("c").unwrap().retain(Arc::new(1u32), 1).unwrap();
     assert!(next.check().is_err());
     assert!(pool.get::<u32>("a").unwrap().is_none());
     assert!(pool.begin("a").is_err());
-    drop(next);
-    let replacement = Arc::new(2u32);
-    pool.begin("a")
-        .unwrap()
-        .retain(replacement.clone(), 1)
-        .unwrap();
-    assert!(!pool.consume("a", &a).unwrap());
-    assert!(pool.consume("a", &replacement).unwrap());
-    assert!(!pool.consume("a", &replacement).unwrap());
+    assert!(next.consume().is_err());
+    // Even the very same payload may be published by another operation.
+    pool.begin("a").unwrap().retain(a, 1).unwrap();
+    let (owner, value) = pool.resume::<u32>("a").unwrap();
+    assert_eq!(value.as_deref(), Some(&2));
+    owner.consume().unwrap();
+    assert!(pool.get::<u32>("a").unwrap().is_none());
     assert_eq!(pool.get::<bool>("b").unwrap().as_deref(), Some(&true));
 }
 

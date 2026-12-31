@@ -539,7 +539,7 @@ impl MetatorioMcp {
                     || matches!(status.state, AutoPlanState::Done(_)))
             {
                 let mut auto_plan = match &status.state {
-                    AutoPlanState::Running(_) => serde_json::json!({ "status": "running" }),
+                    AutoPlanState::Running => serde_json::json!({ "status": "running" }),
                     AutoPlanState::Failed(error) => {
                         let mut value =
                             serde_json::json!({ "status": "failed", "error": error.message });
@@ -571,7 +571,7 @@ impl MetatorioMcp {
                         value
                     }
                 };
-                if !matches!(status.state, AutoPlanState::Running(_)) {
+                if !matches!(status.state, AutoPlanState::Running) {
                     auto_plan["changed"] = serde_json::json!(status.changed);
                     if !status.diagnostics.is_empty() {
                         auto_plan["diagnostics"] = serde_json::json!(status.diagnostics);

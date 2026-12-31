@@ -87,7 +87,7 @@ pub struct AppState {
     pub(crate) dispatch_cache: DispatchCache,
     /// 异步自动规划的状态（MCP 的 `auto_plan` 工具用）：按 (project, factory)
     /// 记录「运行中 / 完成（含求解结果）/ 失败」，供 agent 稍后查询。
-    auto_plans: Mutex<HashMap<solve_jobs::SolveKey, Arc<background::PlanPoll>>>,
+    auto_plans: Mutex<HashMap<solve_jobs::SolveKey, background::PlanSlot>>,
 }
 
 mod background;
@@ -371,7 +371,7 @@ pub(crate) struct ContextRegistry {
 #[derive(Default)]
 struct ContextInstance {
     registration: Arc<()>,
-    locale: Arc<u64>,
+    locale: u64,
     // Content identity of the installed store, even for older, non-hash aliases.
     source: Option<(metatorio_runtime::solve::StoreIdentity, String)>,
 }
@@ -532,10 +532,10 @@ impl ContextRegistry {
         self.instances.entry(id.to_owned()).or_default()
     }
 
-    fn current(&self, id: &str, token: &Arc<()>) -> bool {
+    fn current(&self, id: &str, token: &Arc<()>) -> Option<&ContextInstance> {
         self.instances
             .get(id)
-            .is_some_and(|now| Arc::ptr_eq(&now.registration, token))
+            .filter(|now| Arc::ptr_eq(&now.registration, token))
     }
 
     fn store_dir(&self, id: &str) -> PathBuf {
@@ -5834,7 +5834,7 @@ mod tests {
         );
         assert!(matches!(
             &host.state.auto_plan_status(p, f.into()).unwrap().state,
-            AutoPlanState::Running(_)
+            AutoPlanState::Running
         ));
         drop(current);
         assert!(
@@ -5842,7 +5842,7 @@ mod tests {
         );
         assert!(matches!(
             &host.state.auto_plan_status(p, universe).unwrap().state,
-            AutoPlanState::Running(_)
+            AutoPlanState::Running
         ));
         drop(other);
         assert!(

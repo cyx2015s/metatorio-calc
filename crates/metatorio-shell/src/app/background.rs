@@ -4,11 +4,16 @@
 use super::{AnalysisScope, AppState, CommandOutcome, Host, ProjectId, STALE_PLAN, production};
 use crate::solve_jobs::SolveKey;
 use metatorio_runtime::{Diagnostic, EditGuard, ScopedSolution};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
+use tokio::sync::watch;
+
+/// Only the worker for this attempt can publish into this slot. Replacing
+/// the receiver disconnects the old worker, even for a reused scope key.
+pub(super) type PlanSlot = watch::Receiver<Arc<PlanPoll>>;
 
 #[derive(Debug)]
 pub(crate) enum AutoPlanState {
-    Running(Weak<()>),
+    Running,
     Done(Box<ScopedSolution>),
     Failed(Diagnostic),
 }
@@ -63,12 +68,12 @@ impl AppState {
         target: AnalysisScope,
     ) -> Option<Arc<PlanPoll>> {
         let plans = self.auto_plans.lock().ok()?;
-        let poll = plans.get(&(project, target))?;
-        // Never clone the potentially large numerical output under the mutex.
-        // Completion replaces the slot before releasing the live ticket.
-        if let AutoPlanState::Running(ticket) = &poll.state
-            && ticket.strong_count() == 0
-        {
+        let slot = plans.get(&(project, target))?;
+        // After sender closure the last published value is final. Inspect
+        // closure first so a concurrent completion cannot look cancelled.
+        let closed = slot.has_changed().is_err();
+        let poll = Arc::clone(&slot.borrow());
+        if closed && matches!(poll.state, AutoPlanState::Running) {
             return Some(Arc::new(PlanPoll {
                 session: poll.session.clone(),
                 state: AutoPlanState::Failed(Diagnostic::new("cancelled", "自动规划任务已中止")),
@@ -76,7 +81,7 @@ impl AppState {
                 diagnostics: vec![],
             }));
         }
-        Some(Arc::clone(poll))
+        Some(poll)
     }
 }
 
@@ -93,25 +98,18 @@ pub(super) fn queued_auto_plan(
 ) -> impl Future<Output = ()> + Send + 'static {
     let project = guard.project;
     let key = (project, target);
-    let ticket = Arc::new(());
-    let slot = Arc::new(PlanPoll {
+    let (publish, slot) = watch::channel(Arc::new(PlanPoll {
         session: guard.session.clone(),
-        state: AutoPlanState::Running(Arc::downgrade(&ticket)),
+        state: AutoPlanState::Running,
         changed: false,
         diagnostics: vec![],
-    });
+    }));
     let reserved = (|| {
         let r = host.state().runtime.lock().ok()?;
         if r.workspace_id().wire_session() != guard.session {
             return None;
         }
-        Some(
-            host.state()
-                .auto_plans
-                .lock()
-                .ok()?
-                .insert(key, slot.clone()),
-        )
+        Some(host.state().auto_plans.lock().ok()?.insert(key, slot))
     })();
     let active = reserved.is_some();
     drop(reserved); // release any retired result after unlocking
@@ -120,13 +118,6 @@ pub(super) fn queued_auto_plan(
             return;
         }
         let outcome = production::plan(&host, host.state(), project, target, Some(&guard)).await;
-        let next = Arc::new(PlanPoll::finished(guard.session, key, outcome));
-        if let Ok(mut plans) = host.state().auto_plans.lock()
-            && let Some(current) = plans.get_mut(&key)
-            && Arc::ptr_eq(current, &slot)
-        {
-            *current = next;
-        }
-        drop(ticket);
+        let _ = publish.send(Arc::new(PlanPoll::finished(guard.session, key, outcome)));
     }
 }

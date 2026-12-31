@@ -6,11 +6,18 @@ pub mod processes;
 use metatorio_runtime::solve::StoreIdentity;
 use std::sync::OnceLock;
 
+// A translation can arrive without changing the registration. Conversely,
+// a re-created directory can start again at the same locale revision.
+struct LocaleSource {
+    path: PathBuf,
+    registration: Arc<()>,
+    revision: u64,
+}
+
 pub(super) struct Slot {
     id: String,
     store: StoreIdentity,
-    path: Option<PathBuf>,
-    instance: Option<Arc<u64>>,
+    source: Option<LocaleSource>,
     labels: OnceLock<Labels>,
     // The desktop keeps its own index. Only MCP populates this cell.
     index: OnceLock<Arc<CatalogIndex>>,
@@ -88,7 +95,7 @@ pub(super) fn stamps(
             let locale = registry
                 .meta
                 .contains_key(id)
-                .then(|| registry.instances.get(id).map_or(0, |i| *i.locale));
+                .then(|| registry.instances.get(id).map_or(0, |i| i.locale));
             Some((
                 id.to_owned(),
                 CatalogStamp {
@@ -121,23 +128,27 @@ impl Slot {
         let (slot, _) = with_runtime(state, |runtime| {
             check_store(runtime, id, &store)?;
             let mut registry = state.contexts.lock().map_err(|_| "contexts 锁损坏")?;
-            let path = registry
-                .meta
-                .contains_key(id)
-                .then(|| registry.locale_path(id));
             if let Some(slot) = &registry.catalog
                 && slot.id == id
                 && slot.store == store
-                && slot.path == path
+                && slot.current(&registry)
                 && !slot.labels.get().is_some_and(|labels| labels.retry)
             {
                 return Ok((slot.clone(), None));
             }
+            let source = registry.meta.contains_key(id).then(|| {
+                let path = registry.locale_path(id);
+                let instance = registry.instance(id);
+                LocaleSource {
+                    path,
+                    registration: instance.registration.clone(),
+                    revision: instance.locale,
+                }
+            });
             let slot = Arc::new(Self {
                 id: id.to_owned(),
                 store,
-                instance: path.as_ref().map(|_| registry.instance(id).locale.clone()),
-                path,
+                source,
                 labels: OnceLock::new(),
                 index: OnceLock::new(),
             });
@@ -149,10 +160,10 @@ impl Slot {
 
     fn labels(&self) -> &Arc<HashMap<String, String>> {
         let labels = self.labels.get_or_init(|| {
-            let Some(path) = &self.path else {
+            let Some(source) = &self.source else {
                 return Labels::default();
             };
-            let names = match std::fs::read(path) {
+            let names = match std::fs::read(&source.path) {
                 Ok(raw) => parse_flat_locale_map(&raw),
                 // A later import supplying locale.json explicitly invalidates the slot.
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Labels::default(),
@@ -168,22 +179,22 @@ impl Slot {
 
     // A directory may be deleted and re-created with a different language during IO.
     // Switching to a different active catalog alone does not invalidate this snapshot.
-    fn check(&self, state: &AppState) -> Result<(), String> {
-        if let Some(instance) = &self.instance {
-            let r = state.contexts.lock().map_err(|_| "contexts 锁损坏")?;
-            if !r
-                .instances
-                .get(&self.id)
-                .is_some_and(|now| Arc::ptr_eq(&now.locale, instance))
-                || self
-                    .path
-                    .as_deref()
-                    .and_then(Path::parent)
-                    .and_then(Path::parent)
-                    != Some(r.dir.as_path())
-            {
-                return Err("读取目录期间上下文已被移除或替换".into());
+    fn current(&self, registry: &ContextRegistry) -> bool {
+        match &self.source {
+            Some(source) => {
+                registry
+                    .current(&self.id, &source.registration)
+                    .is_some_and(|now| now.locale == source.revision)
+                    && source.path == registry.locale_path(&self.id)
             }
+            None => !registry.meta.contains_key(&self.id),
+        }
+    }
+
+    fn check(&self, state: &AppState) -> Result<(), String> {
+        let registry = state.contexts.lock().map_err(|_| "contexts 锁损坏")?;
+        if !self.current(&registry) {
+            return Err("读取目录期间上下文已被移除或替换".into());
         }
         Ok(())
     }
@@ -204,7 +215,7 @@ impl Slot {
                 installation: runtime
                     .installation_generation(&self.id)
                     .ok_or("上下文已移除")?,
-                locale: self.instance.as_deref().copied(),
+                locale: self.source.as_ref().map(|source| source.revision),
             };
             Ok((runtime.workspace_id().wire_session(), stamp))
         })

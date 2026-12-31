@@ -355,10 +355,8 @@ pub fn cancel_analysis(state: &AppState, run_id: &str) -> Result<(), String> {
     state.tasks().cancel(run_id)
 }
 
-fn frontier_preview(state: &AppState, run_id: &str, ticket: &str) -> Result<Arc<Preview>, String> {
-    state
-        .tasks()
-        .get::<Preview>(run_id)?
+fn frontier_preview(preview: Option<Arc<Preview>>, ticket: &str) -> Result<Arc<Preview>, String> {
+    preview
         .filter(|preview| preview.ticket == ticket)
         .ok_or_else(|| "预览已过期，请重新计算".into())
 }
@@ -371,7 +369,7 @@ pub(crate) fn inspect_frontier(
     ticket: &str,
     index: usize,
 ) -> Result<metatorio_runtime::analysis::PlanPoint, String> {
-    let preview = frontier_preview(state, run_id, ticket)?;
+    let preview = frontier_preview(state.tasks().get(run_id)?, ticket)?;
     let current = with_runtime(state, |r| Ok(preview.run.report_check(r)))?;
     if !current() {
         return Err("工厂、项目或游戏数据已变化，请重新计算".into());
@@ -394,16 +392,15 @@ pub async fn apply_frontier(
     expected: Option<Vec<Budget>>,
 ) -> Result<DispatchResult, String> {
     let state = host.state();
-    let preview = frontier_preview(state, run_id, ticket)?;
+    let (reservation, saved) = state.tasks().resume(run_id)?;
+    let preview = frontier_preview(saved, ticket)?;
     let AnalysisResult::Frontier(frontier) = &preview.run.report().result else {
         return Err("只有前沿方案可以应用".into());
     };
     if index >= frontier.points.len() {
         return Err("没有这个前沿折点".into());
     }
-    if !state.tasks().consume(run_id, &preview)? {
-        return Err("预览已过期，请重新计算".into());
-    }
+    reservation.consume()?;
     let commit = preview
         .run
         .prepare_point(index, expected)

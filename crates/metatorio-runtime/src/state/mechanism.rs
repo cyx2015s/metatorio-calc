@@ -99,6 +99,15 @@ impl InstalledModules {
         &self.0
     }
 
+    /// A write to a neighbouring row can detach the page while this
+    /// machine still owns the same complete module and beacon loadout.
+    pub(super) fn shared_between(before: &World, after: &World, row: Entity) -> bool {
+        before
+            .get::<Self>(row)
+            .zip(after.get::<Self>(row))
+            .is_some_and(|(a, b)| Arc::ptr_eq(&a.0, &b.0))
+    }
+
     fn new(value: ModuleConfig) -> Self {
         static EMPTY: LazyLock<Arc<ModuleConfig>> = LazyLock::new(Default::default);
         if value.modules.is_empty() && value.beacons.is_empty() {

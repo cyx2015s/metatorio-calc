@@ -85,7 +85,7 @@ pub struct SolveJobs<R, E = String, S = SolveSnapshot> {
     // A queued request and a running worker both own their queue. Losing
     // a place in the result cache must never split a live key in two.
     slots: Mutex<HashMap<SolveKey, Weak<Queue<R>>>>,
-    recent: std::sync::Mutex<VecDeque<Arc<Queue<R>>>>,
+    recent: std::sync::Mutex<VecDeque<(SolveKey, Arc<Queue<R>>)>>,
     /// 单次求解及键锁等待的上限：超时请求协作取消，旧任务退出前同键
     /// 重试不得开始。普通重算默认 120s，异步 auto_plan 默认
     /// 1800s；`METATORIO_SOLVE_TIMEOUT_MS` 可调。
@@ -157,17 +157,20 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: Send + 'sta
 
     // Only validated reads retain a queue after the final waiter leaves.
     // No await or acquisition of another key lock under the recency lock.
-    fn remember(&self, slot: OwnedMutexGuard<Slot<R>>) {
+    fn remember(&self, key: SolveKey, slot: OwnedMutexGuard<Slot<R>>) {
         let queue = OwnedMutexGuard::mutex(&slot);
         let evicted = {
             let mut recent = self.recent.lock().unwrap();
-            recent.retain(|old| !Arc::ptr_eq(old, queue));
-            let retired = if recent.len() == RECENT_RESULTS {
+            // The queue is per address. Its cached result still has to pass
+            // the input/version check on every read, including cache hits.
+            let retired = if let Some(i) = recent.iter().position(|(old, _)| *old == key) {
+                recent.remove(i)
+            } else if recent.len() == RECENT_RESULTS {
                 recent.pop_front()
             } else {
                 None
             };
-            recent.push_back(queue.clone());
+            recent.push_back((key, queue.clone()));
             retired
         };
         drop(slot);
@@ -309,7 +312,7 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: Send + 'sta
                 && cached.basis == token
             {
                 let result = cached.result.clone();
-                self.remember(slot);
+                self.remember(key, slot);
                 return Ok((result, snapshot.version().revision));
             }
             let task = compute.clone();
@@ -330,7 +333,7 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: Send + 'sta
                         basis: token,
                         result: result.clone(),
                     });
-                    self.remember(slot);
+                    self.remember(key, slot);
                     drop(previous);
                 }
                 return Ok((result, snapshot.version().revision));

@@ -116,27 +116,6 @@ impl Tasks {
             .and_then(|(_, value)| value.clone().downcast().ok()))
     }
 
-    /// Consume only the exact allocation the caller has checked. Reusing
-    /// an ID in between a validation and a commit must not lose a new item.
-    pub fn consume<T: Any + Send + Sync>(
-        &self,
-        id: &str,
-        expected: &Arc<T>,
-    ) -> Result<bool, String> {
-        let mut state = self.lock()?;
-        let Some(i) = state.retained.iter().position(|(key, v)| {
-            key == id
-                && v.downcast_ref::<T>()
-                    .is_some_and(|t| std::ptr::eq(t, expected.as_ref()))
-        }) else {
-            return Ok(false);
-        };
-        let retired = state.release(i);
-        drop(state);
-        drop(retired);
-        Ok(true)
-    }
-
     /// Cancel an active job and release any pages with this ID. The ID
     /// stays reserved until the guard drops, even if the plugin ignores
     /// its cancellation token.
@@ -167,6 +146,23 @@ impl Running<'_> {
         } else {
             Ok(())
         }
+    }
+
+    /// Claim the result reserved by [Tasks::resume] after validating its
+    /// contents. Dropping the guard without consuming permits another read.
+    /// Cancellation or eviction invalidates the guard before ID reuse.
+    pub fn consume(self) -> Result<(), String> {
+        let mut state = self.tasks.lock()?;
+        self.check()?;
+        let i = state
+            .retained
+            .iter()
+            .position(|(id, _)| id == self.id)
+            .ok_or("任务没有保留结果")?;
+        let retired = state.release(i);
+        drop(state);
+        drop(retired);
+        Ok(())
     }
 
     /// Results of different types have independent FIFO limits. Callers

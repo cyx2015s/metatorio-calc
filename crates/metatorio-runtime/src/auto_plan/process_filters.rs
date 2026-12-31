@@ -42,7 +42,13 @@ pub(crate) fn resolve<'s, 'f>(
 /// No index or mask in the unrestricted case. Otherwise all sites and
 /// thermal passes borrow one bit per installed point in original order.
 #[derive(Clone, Default)]
-pub(crate) struct Selection<'a>(Option<(&'a Processes, Arc<BitSet>)>);
+pub(crate) struct Selection<'a>(Option<Arc<Mask<'a>>>);
+
+struct Mask<'a> {
+    catalog: metatorio_ecs::SnapshotId,
+    modes: &'a Processes,
+    keep: BitSet,
+}
 
 impl<'a> Selection<'a> {
     pub(crate) fn checked(
@@ -71,33 +77,29 @@ impl<'a> Selection<'a> {
                 source.rows.iter().copied().try_for_each(&mut include)?;
             }
         }
-        Ok(Self(Some((Processes::active(store), Arc::new(keep)))))
+        Ok(Self(Some(Arc::new(Mask {
+            catalog: store.snapshot_id(),
+            modes: Processes::active(store),
+            keep,
+        }))))
     }
 
     /// Deferred pricing borrows modes for the life of the store, beyond the
     /// temporary selection. Offsets can only be rebound to their exact index.
-    fn bind_mask<'s>(
-        &self,
-        store: &'s PrototypeStore,
-    ) -> Result<Option<(&'s Processes, &BitSet)>, String> {
-        let Some((installation, mask)) = &self.0 else {
-            return Ok(None);
-        };
-        let modes = Processes::active(store);
-        if !std::ptr::eq(*installation, modes) {
-            return Err("工作点限制与当前原型目录不匹配".into());
-        }
-        Ok(Some((modes, mask)))
-    }
-
     pub(super) fn modes<'b, 's: 'b>(
         &'b self,
         store: &'s PrototypeStore,
     ) -> Result<impl Iterator<Item = (&'s ProcessKey, &'s FrozenProcess)> + 'b, String> {
-        let bound = self.bind_mask(store)?;
-        let all = bound.is_none().then(|| Processes::modes(store));
-        let selected = bound.into_iter().flat_map(|(modes, mask)| {
-            mask.iter()
+        if let Some(mask) = &self.0
+            && mask.catalog != store.snapshot_id()
+        {
+            return Err("工作点限制与当前原型目录不匹配".into());
+        }
+        let all = self.0.is_none().then(|| Processes::modes(store));
+        let selected = self.0.iter().flat_map(move |mask| {
+            let modes = Processes::active(store);
+            mask.keep
+                .iter()
                 .map(move |i| modes.at(i).expect("bound process index"))
         });
         Ok(all.into_iter().flatten().chain(selected))
@@ -105,8 +107,10 @@ impl<'a> Selection<'a> {
 
     /// A ranked intake family can probe individual devices in any order.
     pub(super) fn allows(&self, key: &ProcessKey) -> bool {
-        self.0
-            .as_ref()
-            .is_none_or(|(modes, set)| modes.position(key).is_some_and(|i| set.contains(i)))
+        self.0.as_ref().is_none_or(|mask| {
+            mask.modes
+                .position(key)
+                .is_some_and(|i| mask.keep.contains(i))
+        })
     }
 }
