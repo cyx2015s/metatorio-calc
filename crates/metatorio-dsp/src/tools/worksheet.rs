@@ -204,7 +204,7 @@ impl Planner for Order {
             ],
         };
         sites(doc, &mut sheet)?;
-        doc.families.append_settings(doc.context(), &mut sheet)?;
+        doc.context().append_settings(&mut sheet)?;
         Ok(sheet)
     }
 
@@ -277,7 +277,7 @@ impl Planner for Order {
                 let next = set.map(|v| site(doc, group, id, v)).transpose()?;
                 draft.upsert(|s: &Site| Some(s.id.as_str()) == id, next);
             }
-            _ => return doc.families.edit_settings(doc.context(), draft, edit),
+            _ => return doc.context().edit_settings(draft, edit),
         }
         Ok(())
     }

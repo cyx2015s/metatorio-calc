@@ -28,7 +28,7 @@ pub struct Context<'a> {
     pub project: &'a Project,
     grants: &'a Grants,
     families: &'a Families,
-    chain: &'a [&'a str],
+    caller: Option<&'a BoundFamily<'a>>,
     batches: Option<&'a Batches>,
 }
 
@@ -268,6 +268,37 @@ trait Methods: Send + Sync + settings::Controls {
         settings: Option<&Value>,
     ) -> Result<Vec<(Value, Process)>, String>;
 }
+
+/// Slots are local to a single immutable registry. A resolved family always
+/// carries the context that supplied it, including its generation batches.
+struct BoundFamily<'a> {
+    ctx: Context<'a>,
+    slot: usize,
+    kind: &'a str,
+    methods: &'a dyn Methods,
+}
+
+impl<'a> Context<'a> {
+    fn family(self, kind: &str) -> Result<BoundFamily<'a>, String> {
+        let slot = self
+            .families
+            .0
+            .get_index_of(kind)
+            .ok_or_else(|| format!("未安装或未启用生产机制 {kind}"))?;
+        Ok(self.family_at(slot))
+    }
+
+    fn family_at(self, slot: usize) -> BoundFamily<'a> {
+        let (kind, family) = self.families.0.get_index(slot).expect("registered family");
+        BoundFamily {
+            ctx: self,
+            slot,
+            kind,
+            methods: family.0.as_ref(),
+        }
+    }
+}
+
 fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
     metatorio_json::from_record(value.clone())
 }
@@ -437,7 +468,7 @@ impl Families {
             grants,
             project,
             families: self,
-            chain: &[],
+            caller: None,
             batches: None,
         }
     }
@@ -451,12 +482,6 @@ impl Families {
                 .collect(),
         ))
     }
-    fn resolve(&self, kind: &str) -> Result<(usize, &dyn Methods), String> {
-        self.0
-            .get_full(kind)
-            .map(|(index, _, p)| (index, p.0.as_ref()))
-            .ok_or_else(|| format!("未安装或未启用生产机制 {kind}"))
-    }
     pub fn describe(&self) -> Vec<FamilyInfo> {
         self.0
             .iter()
@@ -467,21 +492,24 @@ impl Families {
             })
             .collect()
     }
-    pub fn collect(&self, ctx: Context<'_>, automatic: bool) -> Result<Choices, String> {
-        let settings = &ctx.project.rules().parameters;
+}
+
+impl Context<'_> {
+    pub(crate) fn collect(self, automatic: bool) -> Result<Choices, String> {
+        let settings = &self.project.rules().parameters;
         let mut capacities = BTreeMap::new();
         // Reject unknown settings, then configure in the declared order
         // regardless of how the parameter object was serialized.
         for kind in settings.keys() {
-            self.resolve(kind)?;
+            self.family(kind)?;
         }
-        for (kind, family) in &self.0 {
+        for (kind, family) in &self.families.0 {
             let Some(value) = settings.get(kind) else {
                 continue;
             };
             for supply in family
                 .0
-                .configure(ctx, value)
+                .configure(self, value)
                 .map_err(|e| format!("{kind} 参数无效，{e}"))?
             {
                 supply.declare(&mut capacities, kind)?;
@@ -490,45 +518,52 @@ impl Families {
         let mut result: Vec<Candidate> = Vec::new();
         // Use the same value equality as Basis and replay. Equal choices
         // such as -0.0 and 0.0 can have different JSON spellings.
-        let mut seen = HashMap::new();
-        for (_, line) in ctx.project.world().iter::<Line>() {
-            let kind = line.kind.as_str();
-            let (_, family) = self.resolve(kind)?;
-            let (choice, process) = ctx
-                .visit(kind, |ctx| family.expand_line(ctx, &line.choice))
+        let mut seen = vec![HashMap::new(); self.families.0.len()];
+        for (_, line) in self.project.world().iter::<Line>() {
+            let family = self.family(&line.kind)?;
+            let kind = family.kind;
+            let (choice, process) = family
+                .expand_line(&line.choice)
                 .map_err(|e| format!("{kind} 产线无效，{e}"))?;
-            if seen.insert((kind, choice.clone()), result.len()).is_some() {
+            if seen[family.slot]
+                .insert(choice.clone(), result.len())
+                .is_some()
+            {
                 return Err(format!("重复产线 {kind} {choice}"));
             }
             let line = Line {
+                kind: kind.to_owned(),
                 choice,
-                ..line.clone()
+                max_machines: line.max_machines,
             };
-            result.push(Candidate::checked(ctx, line, process, true)?);
+            result.push(Candidate::checked(self, line, process, true)?);
         }
         if automatic {
-            for (kind, candidates) in Batches::generate(ctx)? {
+            for (family, candidates) in Batches::generate(self)? {
+                let kind = family.kind;
+                // Each batch is consumed once. Release its index before
+                // admitting the next family's choices.
+                let mut seen = std::mem::take(&mut seen[family.slot]);
                 for (choice, process) in candidates {
                     // A generated copy may not bypass a user's installed limit.
-                    let key = (kind, choice.clone());
-                    if let Some(&index) = seen.get(&key) {
+                    if let Some(&index) = seen.get(&choice) {
                         if result[index].process != process {
                             return Err(format!("{kind} 对同一选择 {choice} 给出不同物理过程"));
                         }
                         continue;
                     }
-                    if !ctx.permits_machine(process.machine)
-                        || process.method.is_some_and(|id| !ctx.permits_process(id))
+                    if !self.permits_machine(process.machine)
+                        || process.method.is_some_and(|id| !self.permits_process(id))
                     {
                         continue;
                     }
-                    seen.insert(key, result.len());
+                    seen.insert(choice.clone(), result.len());
                     let line = Line {
                         kind: kind.to_owned(),
                         choice,
                         max_machines: None,
                     };
-                    result.push(Candidate::checked(ctx, line, process, false)?);
+                    result.push(Candidate::checked(self, line, process, false)?);
                 }
             }
         }

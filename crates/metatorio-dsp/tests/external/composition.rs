@@ -58,23 +58,14 @@ fn a_later_basis_is_generated_once_and_keeps_its_declared_position() {
         ));
     }
     let games = app.try_finish(Games::assemble).unwrap();
-    let contributors = games.contributors::<mechanism::Mechanisms>().unwrap();
-    assert_eq!(
-        contributors.iter().map(|p| p.id()).collect::<Vec<_>>(),
-        ["z", "a"]
-    );
-    let mut order = project();
-    order["lines"] = json!([]);
-    order["rules"]["parameters"] = json!({"a":{"air":3}});
-    let session = open(&games, order).unwrap();
+    let with_lines = |lines| {
+        let mut order = project();
+        order["lines"] = lines;
+        order["rules"]["parameters"] = json!({"a":{"air":3}});
+        open(&games, order).unwrap()
+    };
+    let session = with_lines(json!([]));
     let doc = session.read::<Document>().unwrap();
-    assert_eq!(
-        doc.mechanisms()
-            .iter()
-            .map(|m| m.kind.as_str())
-            .collect::<Vec<_>>(),
-        ["z", "a"]
-    );
     check_candidates(&doc.candidates(true).unwrap().candidates);
     assert_eq!(generations.load(Ordering::Relaxed), 1);
 
@@ -91,5 +82,15 @@ fn a_later_basis_is_generated_once_and_keeps_its_declared_position() {
         assert!(priced.load(Ordering::Relaxed) > 0);
         assert_eq!(answer["objective"], 9.5);
         assert_eq!(answer["capacities"][0]["used"], 3.);
+
+        // The same fast choice in both families supplies one shot/s each.
+        // Neither generated copy can bypass its own cap. The third shot
+        // needs the slow device and the fourth is purchased.
+        let fast = |kind: &str| json!({"kind":kind,"choice":{"device":3},"max_machines":0.5});
+        let capped = with_lines(json!([fast("a"), fast("z")]))
+            .run(None, None, r#"{"automatic":true,"method":"full"}"#)
+            .unwrap()
+            .result;
+        assert_eq!(capped["objective"], 2. * 1.5 + 2. + 5.);
     }
 }

@@ -106,7 +106,7 @@ impl Document {
     }
     pub fn candidates(&self, automatic: bool) -> Result<Choices, String> {
         let ctx = self.context();
-        let mut choices = self.families.collect(ctx, automatic)?;
+        let mut choices = ctx.collect(automatic)?;
         constraint::apply(&self.games, ctx, &mut choices)?;
         Ok(choices)
     }

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 #[cfg(feature = "editors")]
 use {
-    super::{Families, decode, encode},
+    super::{decode, encode},
     crate::order::Draft,
     metatorio_games::worksheet::{CellInput, RowEdit, SheetGroup, SheetRow, Worksheet},
     serde_json::Value,
@@ -83,14 +83,10 @@ impl<M: Mechanism> Controls for M {
 }
 
 #[cfg(feature = "editors")]
-impl Families {
-    pub(crate) fn append_settings(
-        &self,
-        ctx: Context<'_>,
-        sheet: &mut Worksheet,
-    ) -> Result<(), String> {
-        for (kind, family) in &self.0 {
-            let Some(mut row) = family.0.row(ctx, kind)? else {
+impl Context<'_> {
+    pub(crate) fn append_settings(self, sheet: &mut Worksheet) -> Result<(), String> {
+        for (kind, family) in &self.families.0 {
+            let Some(mut row) = family.0.row(self, kind)? else {
                 continue;
             };
             // A stock group may be absent from this catalog but still have
@@ -137,12 +133,7 @@ impl Families {
         Ok(())
     }
 
-    pub(crate) fn edit_settings(
-        &self,
-        ctx: Context<'_>,
-        draft: &mut Draft,
-        edit: RowEdit,
-    ) -> Result<(), String> {
+    pub(crate) fn edit_settings(self, draft: &mut Draft, edit: RowEdit) -> Result<(), String> {
         // The SDK already matched this fixed row to its own group. Its ID
         // is the registration key, so no display or group string is parsed.
         let RowEdit::Set {
@@ -153,8 +144,8 @@ impl Families {
         else {
             return Err("不能删除机制参数行".into());
         };
-        let (_, family) = self.resolve(&kind)?;
-        draft.update_parameter(kind, family.change(ctx, values)?);
+        let family = self.family(&kind)?;
+        draft.update_parameter(kind, family.methods.change(self, values)?);
         Ok(())
     }
 }
