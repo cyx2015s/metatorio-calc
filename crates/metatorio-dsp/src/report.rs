@@ -257,7 +257,7 @@ impl Answer {
                     number(row.used),
                     number(row.capacity.maximum),
                     row.capacity.unit.clone(),
-                    row.capacity.key.clone(),
+                    row.owner.caption(&row.capacity.key),
                 ]
             },
         );

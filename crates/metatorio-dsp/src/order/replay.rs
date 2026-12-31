@@ -4,12 +4,12 @@
 use super::{Line, Project};
 use crate::{
     Document,
-    mechanism::{Candidate, Capacity, Choices, Direction},
+    mechanism::{Candidate, CapacityKey, CapacityOwner, Choices, Direction, Limits},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 /// Only selected results, persisted lines and detached plan actions carry
 /// this record. Handwritten lines and pricing candidates stay lightweight.
@@ -63,6 +63,28 @@ struct RecordedPort(
     #[serde(default, skip_serializing_if = "Option::is_none")] Option<u8>,
 );
 
+/// The four-element array was written before local capacity names were
+/// scoped. It is compared only on file import, never on plan adoption.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(untagged, deny_unknown_fields)]
+enum RecordedDraw {
+    Scoped {
+        capacity: CapacityKey,
+        amount: f64,
+        maximum: f64,
+    },
+    Legacy(String, String, f64, f64),
+}
+
+impl RecordedDraw {
+    fn sort_key(&self) -> (Option<&CapacityOwner>, &str) {
+        match self {
+            Self::Scoped { capacity, .. } => (Some(&capacity.owner), &capacity.key),
+            Self::Legacy(key, ..) => (None, key),
+        }
+    }
+}
+
 /// Exact, inspectable expansion of one unit of work. Deliberately exclude
 /// presentation strings, generation settings and unrelated providers.
 /// Gross port order matters for delivery. Independent draws are keyed.
@@ -78,12 +100,23 @@ pub struct Replay {
     site: Option<String>,
     /// Direction, item, proliferation points, gross quantity, optional direct stack.
     ports: Vec<RecordedPort>,
-    /// Key, unit, consumption per native activity, available capacity.
-    draws: Vec<(String, String, f64, f64)>,
+    draws: Vec<RecordedDraw>,
     approximate: bool,
 }
 
 impl Replay {
+    pub(super) fn scoped_draws(&self) -> bool {
+        self.draws
+            .iter()
+            .any(|d| matches!(d, RecordedDraw::Scoped { .. }))
+    }
+
+    pub(super) fn legacy_draws(&self) -> bool {
+        self.draws
+            .iter()
+            .any(|d| matches!(d, RecordedDraw::Legacy(..)))
+    }
+
     /// Describe even an idle line from its checked ports. The native choice
     /// belongs to its provider and need not have any particular JSON shape.
     #[cfg(feature = "editors")]
@@ -131,27 +164,24 @@ impl Replay {
         } else if self.ports != actual.ports {
             "物料端口、返还量、增产点数或直出堆数已变化".into()
         } else if self.draws != actual.draws {
-            "共享容量的种类、单位、用量或上限已变化".into()
+            "共享容量的归属、种类、单位、用量或上限已变化".into()
         } else {
             "产线的估算条件已变化".into()
         }
     }
 
-    fn capture(row: &Candidate, capacities: &BTreeMap<String, Capacity>) -> Self {
+    fn capture(row: &Candidate, capacities: &Limits) -> Self {
         let p = &row.process;
         let mut draws: Vec<_> = p
             .draws
             .iter()
-            .map(|d| {
-                (
-                    d.key.clone(),
-                    d.unit.clone(),
-                    d.amount,
-                    capacities[&d.key].maximum,
-                )
+            .map(|d| RecordedDraw::Scoped {
+                capacity: d.capacity().clone(),
+                amount: d.amount,
+                maximum: capacities[&d.key].maximum,
             })
             .collect();
-        draws.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        draws.sort_unstable_by(|a, b| a.sort_key().cmp(&b.sort_key()));
         Self {
             method: p.method,
             machine: p.machine,
@@ -177,13 +207,35 @@ impl Replay {
             approximate: p.approximation.is_some(),
         }
     }
+
+    /// Reproduce the old writer, including its ordering. Never split an
+    /// old key to infer an owner or reinterpret an author's local name.
+    fn as_legacy(&self) -> Self {
+        let mut replay = self.clone();
+        for draw in &mut replay.draws {
+            if let RecordedDraw::Scoped {
+                capacity,
+                amount,
+                maximum,
+            } = draw
+            {
+                *draw = RecordedDraw::Legacy(
+                    capacity.owner.legacy_name(&capacity.key),
+                    std::mem::take(&mut capacity.unit),
+                    *amount,
+                    *maximum,
+                );
+            }
+        }
+        replay
+            .draws
+            .sort_unstable_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+        replay
+    }
 }
 
 impl Candidate {
-    pub(crate) fn recorded(
-        self,
-        capacities: &BTreeMap<String, Capacity>,
-    ) -> Candidate<RecordedLine> {
+    pub(crate) fn recorded(self, capacities: &Limits) -> Candidate<RecordedLine> {
         let replay = Replay::capture(&self, capacities);
         Candidate {
             configured: self.configured,
@@ -256,7 +308,18 @@ impl Project {
         &mut self,
         choices: &Choices,
         previous: Option<&Self>,
+        import_legacy_draws: bool,
     ) -> Result<(), String> {
+        if import_legacy_draws {
+            let mut seen = BTreeSet::new();
+            for k in choices.capacities.keys() {
+                if !seen.insert(k.owner.legacy_name(&k.key)) {
+                    return Err(format!(
+                        "旧工程中的容量 {k} 有多个可能的来源，请重新确认产线"
+                    ));
+                }
+            }
+        }
         let mut changes = Vec::new();
         let mut candidates = choices.candidates.iter();
         for (entity, line) in self.world.iter::<Line>() {
@@ -273,7 +336,7 @@ impl Project {
                     p.world.get::<Line>(entity) == Some(line)
                         && p.world.get::<Replay>(entity) == Some(expected)
                 });
-                if !local {
+                if !local && !(import_legacy_draws && *expected == actual.as_legacy()) {
                     return Err(format!(
                         "{} 产线 {} 的物理展开与原方案不兼容，{}，请核对机制后重新规划",
                         line.kind,

@@ -186,7 +186,7 @@ fn preview(doc: &Document, registry: &Compilers, req: Request) -> Result<(Previe
     }
     saved.extend(values);
     let (fields, definition) = compile(doc, registry, item, saved)?;
-    let key = definition.key(&id);
+    let owner = definition.owner();
     let change = || Change {
         constraints: BTreeMap::from([(id.clone(), Some(definition.clone()))]),
         ..Default::default()
@@ -202,7 +202,8 @@ fn preview(doc: &Document, registry: &Compilers, req: Request) -> Result<(Previe
         .unwrap_or(doc)
         .candidates(false)?
         .capacities
-        .remove(&key)
+        .into_iter()
+        .find_map(|(key, capacity)| (key.owner == owner && key.key == id).then_some(capacity))
         .ok_or("工程未生成指定额度")?;
     Ok((
         Preview {

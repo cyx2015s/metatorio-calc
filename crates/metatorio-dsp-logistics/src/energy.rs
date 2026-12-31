@@ -6,7 +6,7 @@ use ecs_app::App;
 use metatorio_dsp::{
     catalog::{Exchanger, TICKS_PER_SECOND},
     mechanism::{
-        Capacity, Context, Direction, Draw, Mechanism, Port, Process, SettingsEditor, SettingsRow,
+        Capacity, Context, Direction, Mechanism, Port, Process, SettingsEditor, SettingsRow,
         machines, provider,
     },
 };
@@ -166,11 +166,7 @@ impl Mechanism for Storage {
                 Port::plain(input, Direction::Feed, 1.),
                 Port::plain(output, Direction::Product, 1.),
             ],
-            draws: vec![Draw {
-                key: mode.key().into(),
-                unit: "kW".into(),
-                amount: e.joules as f64 / 1000.,
-            }],
+            draws: vec![ctx.draw(mode.key(), "kW", e.joules as f64 / 1000.)?],
             approximation: None,
         })
     }

@@ -65,6 +65,21 @@ fn legacy_lines_are_bound_once_and_new_files_require_replay() {
     assert!(error.contains("jet") && error.contains("不兼容"), "{error}");
 }
 
+#[test]
+fn only_old_files_can_rebind_an_ownerless_draw_with_identical_physics() {
+    let g = games();
+    let current = open(&g, project()).unwrap().save().unwrap().document;
+    let mut legacy: Value = serde_json::from_str(&current).unwrap();
+    legacy["lines"][0]["replay"]["draws"] = json!([["compressed", "L/s", 1., 3.]]);
+    assert!(open(&g, legacy.clone()).is_err());
+    legacy["schema_version"]["requires"] = json!(["line-replay"]);
+    let migrated = open(&g, legacy.clone()).unwrap().save().unwrap();
+    assert!(migrated.warnings.iter().any(|s| s.contains("容量归属")));
+    assert_eq!(migrated.document, current);
+    legacy["lines"][0]["replay"]["draws"][0][3] = json!(3.5);
+    assert!(open(&g, legacy).is_err());
+}
+
 #[cfg(feature = "editors")]
 #[test]
 fn local_quota_changes_rebind_only_the_edited_snapshot() {
@@ -83,7 +98,7 @@ fn local_quota_changes_rebind_only_the_edited_snapshot() {
         .unwrap()
         .unwrap();
     let order: Value = serde_json::from_str(&changed.save().unwrap().document).unwrap();
-    assert_eq!(order["lines"][0]["replay"]["draws"][0][3], 4.);
+    assert_eq!(order["lines"][0]["replay"]["draws"][0]["maximum"], 4.);
     assert!(open(&g, order).is_ok());
     assert_eq!(initial.save().unwrap().document, saved);
     let mut stale: Value = serde_json::from_str(&saved).unwrap();

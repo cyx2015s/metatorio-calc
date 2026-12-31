@@ -207,6 +207,13 @@ pub struct Technology {
     pub unlocks: Vec<i32>,
 }
 
+impl Technology {
+    /// Hidden discoveries can be part of a real progress snapshot.
+    pub(crate) fn can_record(&self) -> bool {
+        self.published && !self.obsolete
+    }
+}
+
 /// Inverse indices belong to the method and equipment entities. Two
 /// methods with the same product may have entirely different requirements.
 #[derive(Clone, Debug)]

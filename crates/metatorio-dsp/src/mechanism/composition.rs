@@ -1,6 +1,6 @@
 //! Composition during projection, before the LP exists. An extension
 //! depends on a selected choice contract, never on a fallback implementation.
-use super::{BoundFamily, Context, Process, decode, encode};
+use super::{BoundFamily, Context, Draw, Process, decode, encode};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{any::TypeId, collections::HashMap, marker::PhantomData, sync::OnceLock};
@@ -11,6 +11,13 @@ use std::{any::TypeId, collections::HashMap, marker::PhantomData, sync::OnceLock
 pub struct Basis<'a, C> {
     family: BoundFamily<'a>,
     _choice: PhantomData<C>,
+}
+
+impl<C> Basis<'_, C> {
+    /// Share a declared limit without having to copy a whole process.
+    pub fn draw(&self, key: &str, unit: &str, amount: f64) -> Result<Draw, String> {
+        self.family.draw(key, unit, amount)
+    }
 }
 
 impl<'a> Context<'a> {

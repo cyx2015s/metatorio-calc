@@ -63,6 +63,7 @@ struct Jet {
     generations: Arc<AtomicUsize>,
     lossy: bool,
     wrong_unit: bool,
+    air_from: Option<&'static str>,
     byproduct_points: Option<u8>,
 }
 impl Mechanism for Jet {
@@ -88,7 +89,18 @@ impl Mechanism for Jet {
             })
             .into())
     }
-    fn expand(&self, _: Context<'_>, m: &Machine) -> Result<Process, String> {
+    fn expand(&self, ctx: Context<'_>, m: &Machine) -> Result<Process, String> {
+        let unit = if self.wrong_unit { "L/min" } else { "L/s" };
+        let air = match self.air_from {
+            Some(owner) => ctx.basis::<Machine>(owner)?.draw("compressed", unit, 1.)?,
+            None => ctx.draw("compressed", unit, 1.)?,
+        };
+        Ok(self.shot(m, vec![air]))
+    }
+}
+
+impl Jet {
+    fn shot(&self, m: &Machine, draws: Vec<Draw>) -> Process {
         let (feed, product) = if m.inverted { (2, 1) } else { (1, 2) };
         // Three parts pass through and two return. Only one is consumed.
         let mut ports = vec![
@@ -101,7 +113,7 @@ impl Mechanism for Jet {
             byproduct.material.points = points;
             ports.push(byproduct);
         }
-        Ok(Process {
+        Process {
             work_multiplier: 1.,
             machine: m.device,
             title: "Jet".into(),
@@ -110,13 +122,9 @@ impl Mechanism for Jet {
             site: None,
             machine_seconds: (if m.device == 3 { 0.5 } else { 1. }) + m.setup_seconds,
             ports,
-            draws: vec![Draw {
-                key: "compressed".into(),
-                unit: if self.wrong_unit { "L/min" } else { "L/s" }.into(),
-                amount: 1.,
-            }],
+            draws,
             approximation: None,
-        })
+        }
     }
 }
 
@@ -185,10 +193,8 @@ fn a_worksheet_can_enable_all_machines_then_a_patch_can_disable_the_family() {
             Ok(machines)
         }
 
-        fn expand(&self, ctx: Context<'_>, m: &Machine) -> Result<Process, String> {
-            let mut work = self.0.expand(ctx, m)?;
-            work.draws.clear(); // The rental includes its air.
-            Ok(work)
+        fn expand(&self, _: Context<'_>, m: &Machine) -> Result<Process, String> {
+            Ok(self.0.shot(m, vec![])) // The rental includes its air.
         }
     }
 
@@ -403,7 +409,7 @@ fn rejected_edits_and_noops_leave_the_original_world_unchanged() {
 }
 
 #[test]
-fn a_matching_signature_cannot_erase_an_input_or_duplicate_a_limit() {
+fn a_matching_signature_cannot_erase_an_input_or_substitute_a_unit() {
     let g = games();
     for wrong in [json!([3, false]), json!({"device":3,"ignored":1})] {
         let mut p = project();
@@ -423,20 +429,74 @@ fn a_matching_signature_cannot_erase_an_input_or_duplicate_a_limit() {
     .try_finish(Games::assemble)
     .unwrap();
     assert!(open(&bad, project()).err().unwrap().contains("单位"));
-    let mut both = application(Jet::default());
-    both.provide::<Provider>(mechanism::provider(
-        "other",
-        "Other",
-        "Conflicting resource owner",
-        Jet::default(),
-    ));
-    let mut d = project();
-    d["rules"]["parameters"]["other"] = json!({"air":3});
+}
+
+#[test]
+fn independent_jets_cannot_appropriate_one_anothers_compressed_air() {
+    let install = |air_from| {
+        let mut app = application(Jet {
+            air_from,
+            ..Default::default()
+        });
+        app.provide::<Provider>(mechanism::provider(
+            "other",
+            "Other",
+            "Independent supply",
+            Jet::default(),
+        ));
+        app.try_finish(Games::assemble).unwrap()
+    };
+    let games = install(None);
+    let shared = install(Some("other"));
+    let mut order = project();
+    order["rules"]["parameters"] = json!({"other":{"air":3}});
     assert!(
-        open(&both.try_finish(Games::assemble).unwrap(), d)
+        open(&games, order.clone())
             .err()
             .unwrap()
-            .contains("重复声明")
+            .contains("compressed")
+    );
+    // An explicit basis may lend capacity. Saving that agreement protects
+    // against rebinding to equal numbers from another owner.
+    order["rules"]["parameters"]["jet"] = json!({"air":3});
+    let bound = open(&shared, order.clone())
+        .unwrap()
+        .save()
+        .unwrap()
+        .document;
+    let mut bound: Value = serde_json::from_str(&bound).unwrap();
+    assert!(open(&games, bound.clone()).err().unwrap().contains("容量"));
+    bound["schema_version"]["requires"] = json!(["line-replay"]);
+    bound["lines"][0]["replay"]["draws"] = json!([["compressed", "L/s", 1., 3.]]);
+    assert!(open(&games, bound).is_err()); // The old proof has two possible owners.
+
+    order["rules"]["parameters"]["jet"] = json!({"air":1});
+    order["lines"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"other","choice":{"device":3}}));
+    let session = open(&games, order).unwrap();
+    let saved = serde_json::from_str(&session.save().unwrap().document).unwrap();
+    let reopened = open(&games, saved).unwrap();
+    #[cfg(any(feature = "microlp", feature = "highs"))]
+    {
+        let result = reopened
+            .run(None, None, r#"{"method":"full"}"#)
+            .unwrap()
+            .result;
+        assert_eq!(result["objective"], 6.);
+        for (kind, used) in [("jet", 1.), ("other", 3.)] {
+            let loads = result["capacities"].as_array().unwrap();
+            let limit = loads
+                .iter()
+                .find(|l| l["owner"]["mechanism"] == kind)
+                .unwrap();
+            assert_eq!(limit["used"], used);
+        }
+    }
+    assert_eq!(
+        reopened.save().unwrap().document,
+        session.save().unwrap().document
     );
 }
 
@@ -602,7 +662,9 @@ fn shared_air_is_priced_in_its_declared_unit() {
             .find(|c| c["key"] == key)
             .unwrap()
     };
-    let air = constraint(json!({"capacity":"compressed"}));
+    let air = constraint(
+        json!({"capacity":{"owner":{"mechanism":"jet"},"key":"compressed","unit":"L/s"}}),
+    );
     assert_eq!(air["unit"], "L/s");
     assert_eq!(air["net"], 3.);
     assert_eq!(air["price"], -3.);

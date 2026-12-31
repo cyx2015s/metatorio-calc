@@ -277,13 +277,27 @@ fn no_compiler_is_needed_to_use_the_frozen_interpreter_in_manual_orders() {
     let s = edited(&start());
     let fixed = patch(&s, &json!({"lines":lines()})).unwrap().unwrap();
     let host = app().try_finish(Games::assemble).unwrap();
-    let loaded = read(&host, &catalog(), &fixed.save().unwrap().document).unwrap();
+    let saved = fixed.save().unwrap().document;
+    let loaded = read(&host, &catalog(), &saved).unwrap();
+    // Earlier writers used a single generated key. The frozen interpreter
+    // still proves both different gross feeds before rebinding the file.
+    let mut old: Value = serde_json::from_str(&saved).unwrap();
+    old["schema_version"]["requires"] = json!(["line-replay", "frozen-constraints"]);
+    for (i, feed) in [2., 4.].into_iter().enumerate() {
+        old["lines"][i]["replay"]["draws"] = json!([["constraint/in/feed/v1", "件/s", feed, 9.]]);
+    }
+    let upgraded = read(&host, &catalog(), &old.to_string()).unwrap();
+    assert_eq!(upgraded.save().unwrap().document, saved);
     assert!(preview(&loaded, "lua", json!({})).is_err());
     let answer = manual(&loaded).unwrap();
     // x loops, y ordinary batches. x + y = 3, 4x + 2y <= 9,
     // minimize 11x + 23y. Net consumption would miss this cut entirely.
     assert!((answer["objective"].as_f64().unwrap() - 51.).abs() < 1e-8);
-    assert_eq!(answer["capacities"][0]["key"], "constraint/in/feed/v1");
+    assert_eq!(answer["capacities"][0]["key"], "in");
+    assert_eq!(
+        answer["capacities"][0]["owner"],
+        json!({"constraint":{"provider":"feed","version":1}})
+    );
     assert!((answer["capacities"][0]["used"].as_f64().unwrap() - 9.).abs() < 1e-8);
     assert!(
         manual(&proposed(

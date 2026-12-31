@@ -721,6 +721,7 @@ def check_exchange(client):
             close(balance(plan, 2206)["purchase"], Fraction(1, 10))
             grid, = plan["capacities"]
             assert grid["key"] == "grid.surplus"
+            assert grid["owner"] == {"mechanism": "exchange"} and grid["unit"] == "kW"
             close(grid["used"], 54000)
             assert plan["rated_kw"] < 200
             small = {"parameters": {"exchange": {"mode": "charge", "available_kw": 53999}}}

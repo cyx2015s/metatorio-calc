@@ -86,10 +86,11 @@ fn a_backend_free_inspection_keeps_unordered_work_and_gross_returns() {
         assert_eq!(rate(Resource::Material(Material::raw(1))), Some(-1.));
         assert_eq!(rate(Resource::LineLimit(i)), c.configured.then_some(0.5));
         let dry = c.line.kind == "dry";
-        assert_eq!(
-            rate(Resource::Capacity("compressed".into())),
-            (!dry).then_some(1.)
-        );
+        let air = column.terms().find_map(|(key, rate)| match key {
+            Resource::Capacity(id) if id.key == "compressed" => Some(rate),
+            _ => None,
+        });
+        assert_eq!(air, (!dry).then_some(1.));
         let product = if dry { 4 } else { 2 };
         assert_eq!(rate(Resource::Material(Material::raw(product))), Some(1.));
         lines.push((c.line.kind.as_str(), c.process.machine, c.configured));
@@ -103,7 +104,10 @@ fn a_backend_free_inspection_keeps_unordered_work_and_gross_returns() {
 
 #[test]
 fn an_explicit_pilot_cannot_be_silently_filtered_out() {
-    let games = shop().try_finish(Games::assemble).unwrap();
+    let app = shop();
+    #[cfg(feature = "editors")]
+    let app = app.add(metatorio_dsp::tools::worksheet::install);
+    let games = app.try_finish(Games::assemble).unwrap();
     let mut order = project();
     order["lines"][0] = json!({"kind":"dry","choice":{"device":3}});
     let session = open(&games, order).unwrap();
@@ -119,6 +123,39 @@ fn an_explicit_pilot_cannot_be_silently_filtered_out() {
             .iter()
             .any(|c| c.configured && c.process.approximation.is_some())
     );
+
+    #[cfg(all(feature = "editors", any(feature = "highs", feature = "microlp")))]
+    {
+        let sheet = |s: &Session| {
+            s.query(Some("worksheet"), None, "{}")
+                .unwrap()
+                .worksheet
+                .unwrap()
+        };
+        let saved = session.save().unwrap();
+        let reopened = open(&games, serde_json::from_str(&saved.document).unwrap()).unwrap();
+        let controls = sheet(&reopened);
+        assert_eq!(controls.presets.len(), 2);
+        for (preset, automatic) in controls.presets.iter().zip([true, false]) {
+            assert!(preset.consent.as_ref().is_some_and(|s| !s.is_empty()));
+            let result = reopened.run(None, None, &preset.input).unwrap().result;
+            assert_eq!(result["automatic"], automatic);
+            assert_eq!(result["objective"], 6.);
+        }
+
+        // Removing the pilot leaves it available as an optional candidate.
+        // The refreshed worksheet must not grant consent to generate it.
+        let lines = controls.groups.iter().find(|g| g.id == "lines").unwrap();
+        let remove = json!({"kind":"remove","group":lines.id,"row":lines.rows[0].id});
+        let exact = reopened
+            .edited("worksheet", None, &remove.to_string())
+            .unwrap()
+            .unwrap();
+        let defaults = sheet(&exact).presets;
+        assert!(defaults.iter().all(|p| p.consent.is_none()));
+        let result = exact.run(None, None, &defaults[0].input).unwrap().result;
+        assert_eq!(result["excluded_approximations"][0]["count"], 1);
+    }
 }
 
 #[cfg(feature = "highs")]

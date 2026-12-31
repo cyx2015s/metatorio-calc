@@ -259,7 +259,7 @@ impl Matches<'_> {
             ["编号", "名称", "解锁工艺", "工程进度"],
             &self.technologies,
             |t| {
-                let status = if t.obsolete || !t.published {
+                let status = if !t.can_record() {
                     "不可用"
                 } else if let Some(ids) = &doc.project().rules().researched {
                     if ids.contains(&t.id) {

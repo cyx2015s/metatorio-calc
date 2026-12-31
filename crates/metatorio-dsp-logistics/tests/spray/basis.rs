@@ -2,7 +2,7 @@
 use super::*;
 use metatorio_dsp::{
     Document,
-    mechanism::{Capacity, Context, Direction, Draw, Mechanism, Port, Process, provider},
+    mechanism::{Capacity, Context, Direction, Mechanism, Port, Process, provider},
     vanilla::{Make, Manufacture},
 };
 use metatorio_dsp_logistics::{
@@ -67,11 +67,7 @@ impl Mechanism for Workshop {
         // fixture for every batch, including sprayed work.
         process.machine_seconds = 2.;
         process.work_multiplier = 1.5;
-        process.draws.push(Draw {
-            key: "fixture".into(),
-            unit: "批/s".into(),
-            amount: 1.,
-        });
+        process.draws.push(ctx.draw("fixture", "批/s", 1.)?);
         Ok(process)
     }
 }

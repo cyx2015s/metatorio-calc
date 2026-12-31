@@ -15,6 +15,8 @@ use metatorio_games::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
+mod access;
+
 pub struct Planning;
 pub trait Planner: Send + Sync {
     fn sheet(&self, doc: &Document) -> Result<Worksheet, String>;
@@ -51,7 +53,7 @@ pub fn install(app: &mut App) {
         Provider::new::<Planning>(
             "order",
             "生产订单",
-            "目标、外供、联产和采集条件",
+            "目标、外供、联产、采集条件、机型与科技限制",
             Arc::new(Order),
         )
         .preferred(),
@@ -79,20 +81,12 @@ impl Planner for Order {
     fn sheet(&self, doc: &Document) -> Result<Worksheet, String> {
         let world = doc.project().world();
         let rules = doc.project().rules();
-        let mut items: Vec<_> = doc
-            .catalog()
-            .world()
-            .iter::<Item>()
-            .map(|(_, i)| i)
-            .collect();
-        items.sort_unstable_by_key(|it| it.id);
-        let item_choices = items
-            .into_iter()
-            .map(|it| SheetChoice {
-                value: it.id.to_string(),
-                title: it.name.clone(),
-            })
-            .collect();
+        let item_choices = access::choices(
+            doc.catalog()
+                .world()
+                .iter::<Item>()
+                .map(|(_, i)| (i.id, i.name.as_str())),
+        );
         let item = || Field::choice("item", "物品", "items", "");
         let multiple = world.iter::<Target>().nth(1).is_some();
         let mut lines = Vec::new();
@@ -104,6 +98,18 @@ impl Planner for Order {
             entry.title = format!("#{} · {}", index + 1, replay.description(doc.catalog())?);
             lines.push(entry);
         }
+        // A configured estimate requires consent even when its limit is zero.
+        // Optional candidates alone must never opt the order into estimates.
+        let (automatic, configured, consent) = match &doc.configured_estimates {
+            None => (r#"{"automatic":true}"#, "{}", None),
+            Some(reasons) => (
+                r#"{"automatic":true,"allow_approximate":true}"#,
+                r#"{"allow_approximate":true}"#,
+                Some(format!(
+                    "已有产线包含估算，须确认以下假设，即使产线已暂停。\n{reasons}"
+                )),
+            ),
+        };
         let mut sheet = Worksheet {
             presets: vec![
                 SolvePreset {
@@ -115,15 +121,17 @@ impl Planner for Order {
                     } else {
                         "按工程的科技和机型限制规划，保留已有产线上限，不计设备建造用料。".into()
                     },
-                    input: r#"{"automatic":true}"#.into(),
-                    consent: None,
+                    input: automatic.into(),
+                    consent: consent.as_ref().map(|notice| {
+                        format!("自动规划还可选用其他估算工艺。只核算现有配置时，请切换到「已有产线」。\n{notice}")
+                    }),
                 },
                 SolvePreset {
                     id: "configured".into(),
                     title: format!("已有产线 · {}", lines.len()),
                     description: "仅核算工程中已配置的产线与外供。".into(),
-                    input: "{}".into(),
-                    consent: None,
+                    input: configured.into(),
+                    consent,
                 },
             ],
             lists: BTreeMap::from([("items".into(), item_choices)]),
@@ -177,17 +185,10 @@ impl Planner for Order {
                     ..Default::default()
                 },
                 SheetGroup {
-                    id: "surplus".into(),
                     title: "允许余量".into(),
                     description: "其余物品要求精确平衡。多出的联产物需要在游戏中持续消纳。".into(),
-                    fields: vec![item()],
-                    rows: rules
-                        .allow_surplus
-                        .iter()
-                        .map(|id| row(id, [("item", id.to_string())], true))
-                        .collect(),
                     add: Some("允许其他物品有余量".into()),
-                    ..Default::default()
+                    ..access::members("surplus", item(), &rules.allow_surplus)
                 },
                 SheetGroup {
                     id: "rates".into(),
@@ -212,6 +213,7 @@ impl Planner for Order {
                 },
             ],
         };
+        access::append(doc, &mut sheet);
         sites(doc, &mut sheet)?;
         if !lines.is_empty() {
             sheet.groups.push(SheetGroup {
@@ -235,9 +237,26 @@ impl Planner for Order {
             RowEdit::Remove { group, row } => (group.as_str(), Some(row.as_str()), None),
         };
         let old = || {
-            id.map(|s| s.parse::<i32>().map_err(|_| "物品标识无效"))
+            id.map(|s| s.parse::<i32>().map_err(|_| "记录编号无效"))
                 .transpose()
         };
+        let members = |ids: &[i32], field: &str| -> Result<Vec<i32>, String> {
+            let mut list = ids.to_vec();
+            let next = set.map(|v| number::<i32>(v, field)).transpose()?;
+            match (old()?, next) {
+                (Some(old), Some(next)) => {
+                    *list
+                        .iter_mut()
+                        .find(|v| **v == old)
+                        .ok_or("清单记录已移除")? = next
+                }
+                (Some(old), None) => list.retain(|x| *x != old),
+                (None, Some(next)) => list.push(next),
+                _ => return Err("无效的清单记录".into()),
+            }
+            Ok(list)
+        };
+        let rules = doc.project().rules();
         match group {
             "targets" => {
                 let from = old()?;
@@ -264,25 +283,33 @@ impl Planner for Order {
                     .transpose()?;
                 draft.upsert(|t: &Supply| Some(t.item) == from, change);
             }
-            "surplus" => {
-                let mut list = doc.project().rules().allow_surplus.clone();
-                let to = set.map(|v| number::<i32>(v, "item")).transpose()?;
-                match (old()?, to) {
-                    (Some(old), Some(next)) => {
-                        *list
-                            .iter_mut()
-                            .find(|v| **v == old)
-                            .ok_or("余量设置已移除")? = next
-                    }
-                    (Some(old), None) => list.retain(|x| *x != old),
-                    (None, Some(next)) => list.push(next),
-                    _ => return Err("无效的余量设置".into()),
-                }
-                draft.update_rules(RuleChange {
-                    allow_surplus: Update::Set(list),
-                    ..Default::default()
-                });
-            }
+            "access" => draft.update_rules(access::change_scope(
+                doc,
+                id.ok_or("请选择清单")?,
+                set.and_then(|v| v.get("mode")).ok_or("请选择限制方式")?,
+            )?),
+            "surplus" => draft.update_rules(RuleChange {
+                allow_surplus: Update::Set(members(&rules.allow_surplus, "item")?),
+                ..Default::default()
+            }),
+            "exclude" => draft.update_rules(RuleChange {
+                exclude: Update::Set(members(&rules.exclude, "method")?),
+                ..Default::default()
+            }),
+            "machines" => draft.update_rules(RuleChange {
+                machines: Update::Set(Some(members(
+                    rules.machines.as_deref().unwrap_or_default(),
+                    "machine",
+                )?)),
+                ..Default::default()
+            }),
+            "researched" => draft.update_rules(RuleChange {
+                researched: Update::Set(Some(members(
+                    rules.researched.as_deref().unwrap_or_default(),
+                    "technology",
+                )?)),
+                ..Default::default()
+            }),
             "rates" => {
                 let v = set.ok_or("不能移除采集与用电设置")?;
                 draft.update_rules(RuleChange {

@@ -300,16 +300,17 @@ fn explicit_grants_propagate_into_equipment_without_researching_prerequisites() 
             "department":"smelt","ticks":60,"non_productive":false,
             "inputs":[{"item":1,"units":1}],"outputs":[{"item":item,"units":1}]})
     });
-    let technologies = [1, 2, 3].map(|id| {
+    let technologies = [1, 2, 3, 4].map(|id| {
         json!({"id":id,"name":format!("Tech {id}"),"published":true,
-            "hidden":false,"obsolete":false,"level":1,"max_level":1,
+            "hidden":id==4,"obsolete":false,"level":1,"max_level":1,
             "prerequisites":if id==2 {vec![1]}else{vec![]},"implicit":[],"discovery_items":[],
-            "unlocks":[if id==1 {1}else{2}]})
+            "unlocks":match id {1=>vec![1], 4=>vec![], _=>vec![2]}})
     });
     let data = serde_json::to_vec(&json!({
         "format":metatorio_dsp::catalog::FORMAT,
         "items": (1..=4).map(|id|json!({"id":id,"name":format!("P{id}"),"stack":1,"fluid":false,"productive":false})).collect::<Vec<_>>(),
-        "equipment":[{"item":3,"power":{"work_j_per_tick":1000,"idle_j_per_tick":0}},
+        "equipment":[{"item":3,"assembler":{"department":"smelt","speed":1},
+                      "power":{"work_j_per_tick":1000,"idle_j_per_tick":0}},
                      {"item":4,"power":{"work_j_per_tick":1000,"idle_j_per_tick":0}}],
         "fractionation":[],"veins":[],
         "recipes":recipes,"technologies":technologies
@@ -322,7 +323,8 @@ fn explicit_grants_propagate_into_equipment_without_researching_prerequisites() 
         .open(
             "dsp",
             Source {
-                document: r#"{"targets":[{"item":2,"per_second":1}],"rules":{"exclude":[2]}}"#,
+                document: r#"{"targets":[{"item":2,"per_second":1}],"rules":{"exclude":[2]},
+                              "supplies":[{"item":1,"cost":1},{"item":2,"cost":5}]}"#,
                 data: Some(&data),
             },
             "{}",
@@ -350,4 +352,47 @@ fn explicit_grants_propagate_into_equipment_without_researching_prerequisites() 
         );
     }
     assert_eq!(access(&session), [true; 4]);
+
+    // The worksheet edits the same order. Excluding the machine recipe
+    // from production must not revoke the grant to use its machine.
+    let set = |s: &Session, group: &str, row: Option<&str>, values: Value| {
+        let edit = json!({"kind":"set","group":group,"row":row,"values":values});
+        s.edited("worksheet", None, &edit.to_string())
+            .unwrap()
+            .unwrap()
+    };
+    let mode =
+        |s: &Session, row: &str, mode: &str| set(s, "access", Some(row), json!({"mode":mode}));
+    let listed = mode(&session, "machines", "catalog");
+    assert_eq!(file(&listed)["rules"]["machines"], json!([3, 4]));
+    let blank = mode(&listed, "researched", "list");
+    assert_eq!(access(&blank), [false; 4]);
+    // A discovered technology without a production grant is still progress.
+    let discovered = set(&blank, "researched", None, json!({"technology":"4"}));
+    let part = set(&discovered, "researched", None, json!({"technology":"1"}));
+    let ready = set(&part, "researched", None, json!({"technology":"2"}));
+    assert_eq!(access(&ready), [true, true, true, false]);
+    let blocked = set(&ready, "exclude", Some("2"), json!({"method":"1"}));
+    let restricted = ready
+        .edited(
+            "worksheet",
+            None,
+            r#"{"kind":"remove","group":"machines","row":"3"}"#,
+        )
+        .unwrap()
+        .unwrap();
+    let restored = mode(&restricted, "machines", "unrestricted");
+    assert_eq!(file(&restored)["rules"]["researched"], json!([4, 1, 2]));
+    assert_eq!(file(&blocked)["rules"]["exclude"], json!([1]));
+    #[cfg(any(feature = "microlp", feature = "highs"))]
+    for (order, expected) in [
+        (&part, 5.),
+        (&ready, 2.),
+        (&blocked, 5.),
+        (&restricted, 5.),
+        (&restored, 2.),
+    ] {
+        let solution = order.run(None, None, r#"{"automatic":true}"#).unwrap();
+        assert_eq!(solution.result["objective"], expected);
+    }
 }

@@ -19,6 +19,9 @@ use std::{
 mod composition;
 pub use composition::Basis;
 use composition::Batches;
+mod capacity;
+pub(crate) use capacity::Limits;
+pub use capacity::{Capacity, CapacityKey, CapacityOwner, Draw};
 mod settings;
 pub use settings::{SettingsEditor, SettingsRow};
 
@@ -30,6 +33,7 @@ pub struct Context<'a> {
     families: &'a Families,
     caller: Option<&'a BoundFamily<'a>>,
     batches: Option<&'a Batches>,
+    limits: Option<&'a [BTreeMap<String, Arc<CapacityKey>>]>,
 }
 
 impl Context<'_> {
@@ -126,50 +130,11 @@ impl Port {
     }
 }
 
-/// One aggregate throughput limit supplied by an installed mechanism.
-/// A single declaration can be shared by several families. Stable keys
-/// and explicit units prevent accidental double allocation or unit mixing.
-#[derive(Debug, Serialize)]
-pub struct Capacity {
-    pub key: String,
-    pub label: String,
-    pub unit: String,
-    pub maximum: f64,
-}
-
-impl Capacity {
-    pub(crate) fn declare(
-        self,
-        capacities: &mut BTreeMap<String, Self>,
-        owner: &str,
-    ) -> Result<(), String> {
-        if self.key.trim().is_empty()
-            || self.unit.trim().is_empty()
-            || self.label.trim().is_empty()
-            || !crate::order::nonnegative(self.maximum)
-        {
-            return Err(format!("{owner} 声明了无效的可用量"));
-        }
-        let key = self.key.clone();
-        if capacities.insert(key.clone(), self).is_some() {
-            return Err(format!("多个来源重复声明容量 {key}"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, Serialize, PartialEq)]
-pub struct Draw {
-    pub key: String,
-    pub unit: String,
-    /// Contribution at one native unit per second.
-    pub amount: f64,
-}
-
 #[derive(Debug, Serialize)]
 pub struct Choices {
     pub candidates: Vec<Candidate>,
-    pub capacities: BTreeMap<String, Capacity>,
+    #[serde(serialize_with = "capacity::serialize_limits")]
+    pub capacities: Limits,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -470,6 +435,7 @@ impl Families {
             families: self,
             caller: None,
             batches: None,
+            limits: None,
         }
     }
 
@@ -503,7 +469,8 @@ impl Context<'_> {
         for kind in settings.keys() {
             self.family(kind)?;
         }
-        for (kind, family) in &self.families.0 {
+        let mut limits = vec![BTreeMap::new(); self.families.0.len()];
+        for (slot, (kind, family)) in self.families.0.iter().enumerate() {
             let Some(value) = settings.get(kind) else {
                 continue;
             };
@@ -512,15 +479,23 @@ impl Context<'_> {
                 .configure(self, value)
                 .map_err(|e| format!("{kind} 参数无效，{e}"))?
             {
-                supply.declare(&mut capacities, kind)?;
+                let key =
+                    supply.declare(&mut capacities, CapacityOwner::Mechanism(kind.clone()))?;
+                if limits[slot].insert(key.key.clone(), key).is_some() {
+                    return Err(format!("{kind} 重复声明容量"));
+                }
             }
         }
+        let active = Context {
+            limits: Some(&limits),
+            ..self
+        };
         let mut result: Vec<Candidate> = Vec::new();
         // Use the same value equality as Basis and replay. Equal choices
         // such as -0.0 and 0.0 can have different JSON spellings.
         let mut seen = vec![HashMap::new(); self.families.0.len()];
         for (_, line) in self.project.world().iter::<Line>() {
-            let family = self.family(&line.kind)?;
+            let family = active.family(&line.kind)?;
             let kind = family.kind;
             let (choice, process) = family
                 .expand_line(&line.choice)
@@ -539,7 +514,7 @@ impl Context<'_> {
             result.push(Candidate::checked(self, line, process, true)?);
         }
         if automatic {
-            for (family, candidates) in Batches::generate(self)? {
+            for (family, candidates) in Batches::generate(active)? {
                 let kind = family.kind;
                 // Each batch is consumed once. Release its index before
                 // admitting the next family's choices.
@@ -570,10 +545,10 @@ impl Context<'_> {
         for c in &result {
             let mut keys = std::collections::BTreeSet::new();
             for draw in &c.process.draws {
-                let limit = capacities
-                    .get(&draw.key)
-                    .ok_or_else(|| format!("{} 需要先声明容量 {}", c.line.kind, draw.key))?;
-                if draw.unit != limit.unit || !positive(draw.amount) || !keys.insert(&draw.key) {
+                if !capacities.contains_key(&draw.key)
+                    || !positive(draw.amount)
+                    || !keys.insert(&draw.key)
+                {
                     return Err(format!(
                         "{} 对容量 {} 的用量、单位无效或重复",
                         c.line.kind, draw.key

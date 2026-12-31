@@ -5,7 +5,7 @@
 
 use crate::{
     GAME,
-    mechanism::{Capacity, Choices, Context, Draw, Process},
+    mechanism::{Capacity, CapacityOwner, Choices, Context, Draw, Process},
     order::nonnegative,
 };
 use metatorio_games::{Capability, Games, Provider};
@@ -27,8 +27,11 @@ pub struct Definition {
 }
 
 impl Definition {
-    pub fn key(&self, id: &str) -> String {
-        format!("constraint/{id}/{}/v{}", self.provider, self.version)
+    pub fn owner(&self) -> CapacityOwner {
+        CapacityOwner::Constraint {
+            provider: self.provider.clone(),
+            version: self.version,
+        }
     }
 }
 
@@ -93,7 +96,8 @@ pub(crate) fn apply(games: &Games, ctx: Context<'_>, choices: &mut Choices) -> R
         {
             return Err(format!("约束编号无效 {id:?}"));
         }
-        let key = d.key(id);
+        let owner = d.owner();
+        let key = owner.caption(id);
         let implementation = games
             .select::<Constraints>(Some(&d.provider))
             .map_err(|e| format!("{key} 需要启用对应约束，{e}"))?
@@ -106,14 +110,14 @@ pub(crate) fn apply(games: &Games, ctx: Context<'_>, choices: &mut Choices) -> R
         }
         let q = (implementation.prepare)(ctx, d.data.clone())
             .map_err(|e| format!("{key} 参数无效，{e}"))?;
-        let capacity = Capacity {
-            key: key.clone(),
+        let key = Capacity {
+            key: id.clone(),
             label: q.label,
-            unit: q.unit.clone(),
+            unit: q.unit,
             maximum: q.maximum,
-        };
-        capacity.declare(&mut choices.capacities, &key)?;
-        limits.push((key, q.unit, q.measure));
+        }
+        .declare(&mut choices.capacities, owner)?;
+        limits.push((key, q.measure));
     }
     if limits.is_empty() {
         return Ok(());
@@ -125,7 +129,7 @@ pub(crate) fn apply(games: &Games, ctx: Context<'_>, choices: &mut Choices) -> R
         metatorio_tasks::check_cancelled()?;
         // Every rule sees the same immutable physical proposal. A declaration
         // cannot read another constraint's provisional draws in insertion order.
-        for (key, unit, measure) in &limits {
+        for (key, measure) in &limits {
             let amount = measure(&c.process).map_err(|e| format!("{key} 用量无效，{e}"))?;
             if !nonnegative(amount) {
                 return Err(format!("{key} 用量无效"));
@@ -133,7 +137,6 @@ pub(crate) fn apply(games: &Games, ctx: Context<'_>, choices: &mut Choices) -> R
             if amount != 0. {
                 pending.push(Draw {
                     key: key.clone(),
-                    unit: unit.clone(),
                     amount,
                 });
             }

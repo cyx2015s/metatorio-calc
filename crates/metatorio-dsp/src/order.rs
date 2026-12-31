@@ -238,9 +238,35 @@ fn contract<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Order {
+    const SCOPED_CAPACITIES: &'static str = "scoped-capacities";
+
+    fn uses_scoped_capacities(&self) -> bool {
+        self.lines
+            .iter()
+            .any(|line| line.replay.as_ref().is_some_and(Replay::scoped_draws))
+    }
+
+    pub(crate) fn legacy_capacities(&self) -> Result<bool, String> {
+        let legacy = self
+            .lines
+            .iter()
+            .any(|line| line.replay.as_ref().is_some_and(Replay::legacy_draws));
+        if legacy
+            && (self.uses_scoped_capacities()
+                || self
+                    .schema_version
+                    .as_ref()
+                    .is_some_and(|v| v.requires.iter().any(|r| r == Self::SCOPED_CAPACITIES)))
+        {
+            return Err("产线回放缺少已声明的容量归属".into());
+        }
+        Ok(legacy)
+    }
+
     fn features(&self) -> metatorio_games::FileFeatures {
         metatorio_games::FileFeatures::new(crate::GAME)
             .uses("line-replay", !self.lines.is_empty())
+            .uses(Self::SCOPED_CAPACITIES, self.uses_scoped_capacities())
             .uses("frozen-constraints", !self.constraints.is_empty())
             .uses(
                 "unbounded-site-positions",
@@ -525,7 +551,7 @@ impl Project {
             let mut seen = BTreeSet::new();
             for &id in ids {
                 let t = c.technology(id)?;
-                if !t.published || t.obsolete || !seen.insert(id) {
+                if !t.can_record() || !seen.insert(id) {
                     return Err(format!("科技 {id} 重复或不可用"));
                 }
             }

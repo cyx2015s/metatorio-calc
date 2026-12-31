@@ -4,7 +4,9 @@
 use crate::{
     Document,
     catalog::Catalog,
-    mechanism::{Candidate, Capacity, Choices, Direction, Material, Port},
+    mechanism::{
+        Candidate, Capacity, CapacityKey, CapacityOwner, Choices, Direction, Material, Port,
+    },
     order::{Project, RecordedLine, Site, Supply, Target},
 };
 use metatorio_production::Delivery;
@@ -15,6 +17,7 @@ use metatorio_solver::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 mod diagnostics;
 
@@ -26,7 +29,7 @@ pub enum Resource {
     RatedPower,
     PurchaseLimit(i32),
     LineLimit(usize),
-    Capacity(String),
+    Capacity(#[serde(serialize_with = "CapacityKey::serialize")] Arc<CapacityKey>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -339,6 +342,7 @@ fn site_loads(project: &Project, lines: &[Running]) -> Result<Vec<SiteLoad>, Str
 
 #[derive(Debug, Serialize)]
 pub struct CapacityLoad {
+    pub owner: CapacityOwner,
     #[serde(flatten)]
     pub capacity: Capacity,
     pub used: f64,
@@ -485,8 +489,13 @@ fn summarize(
     let capacities = capacities
         .into_iter()
         .map(|(key, capacity)| {
+            let owner = key.owner.clone();
             let used = plan.totals[&Resource::Capacity(key)];
-            CapacityLoad { capacity, used }
+            CapacityLoad {
+                owner,
+                capacity,
+                used,
+            }
         })
         .collect();
     let mut balances = Vec::new();

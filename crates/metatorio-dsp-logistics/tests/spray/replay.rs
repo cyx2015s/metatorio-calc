@@ -97,6 +97,17 @@ fn detached_adoption_requires_evidence_and_only_expands_selected_work() {
     let (origin, calls) = workshop(true, 4.);
     let input = proposal(&origin);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
+    let mut stale = input.clone();
+    let coated = stale["lines"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|line| line["choice"]["operation"] == "manufacture")
+        .unwrap();
+    // The same local key, unit and loads would be insufficient evidence
+    // if an older, detached proposal lost the underlying workshop.
+    coated["replay"]["draws"] = json!([["fixture", "批/s", 1., 4.]]);
+    assert!(apply(&origin, &stale).is_err());
     let (independent, reads) = workshop(false, 4.);
     // Generation may be disabled; configured work still has the same physics.
     let accepted = apply(&independent, &input).unwrap();
@@ -132,7 +143,8 @@ fn a_copied_raw_result_cannot_silently_lose_a_fixture_draw() {
     assert_eq!(line["kind"], Make::KIND);
     assert_eq!(
         line["replay"]["draws"][0],
-        json!(["fixture", "批/s", 1., 5.])
+        json!({"capacity":{"owner":{"mechanism":"make"},"key":"fixture","unit":"批/s"},
+            "amount":1.,"maximum":5.})
     );
     let original = json!({"targets":[{"item":2,"per_second":5}],"lines":[line]});
     let without_draw = Alternative(|ctx, c| {

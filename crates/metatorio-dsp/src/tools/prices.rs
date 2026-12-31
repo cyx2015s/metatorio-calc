@@ -100,7 +100,7 @@ impl ModelBindings<'_> {
                     .capacities
                     .get(id)
                     .ok_or_else(|| format!("未知容量 {id}"))?;
-                (cap.label.clone(), cap.unit.as_str())
+                (format!("{} · {id}", cap.label), cap.unit.as_str())
             }
         };
         Ok(Named::new(resource, title, unit))

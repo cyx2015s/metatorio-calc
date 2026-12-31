@@ -90,7 +90,10 @@ pub struct Document {
     images: report::Images,
     project: Arc<Project>,
     grants: catalog::Grants,
+    #[cfg(feature = "editors")]
+    configured_estimates: Option<Arc<str>>,
     migrated_lines: bool,
+    migrated_capacities: bool,
 }
 
 impl Document {
@@ -122,6 +125,7 @@ impl Document {
     ) -> Result<Self, String> {
         let file: order::Order = metatorio_json::parse_record(document)
             .map_err(|e| format!("戴森球计划工程无效，{e}"))?;
+        let migrated_capacities = file.legacy_capacities()?;
         let (catalog, images) = read()?;
         Self {
             games: games.clone(),
@@ -131,17 +135,37 @@ impl Document {
             catalog: Arc::new(catalog),
             images,
             migrated_lines: file.lines.iter().any(|line| line.replay.is_none()),
+            migrated_capacities,
             project: Arc::new(Project::new(file)?),
+            #[cfg(feature = "editors")]
+            configured_estimates: None,
         }
-        .checked(None)
+        .checked(None, migrated_capacities)
     }
 
-    fn checked(mut self, previous: Option<&Project>) -> Result<Self, String> {
+    fn checked(
+        mut self,
+        previous: Option<&Project>,
+        import_legacy_draws: bool,
+    ) -> Result<Self, String> {
         // Rebuild the derived set for this exact catalog and working
         // snapshot before any family can inspect the proposal.
         self.grants = self.project.check(&self.catalog)?;
         let configured = self.candidates(false)?;
-        Arc::make_mut(&mut self.project).bind(&configured, previous)?;
+        Arc::make_mut(&mut self.project).bind(&configured, previous, import_legacy_draws)?;
+        #[cfg(feature = "editors")]
+        {
+            // The replay records physical compatibility, not the provider's
+            // explanation. Keep the current reasons without expanding again.
+            let mut reasons: Vec<_> = configured
+                .candidates
+                .iter()
+                .filter_map(|c| c.process.approximation.as_deref())
+                .collect();
+            reasons.sort_unstable();
+            reasons.dedup();
+            self.configured_estimates = (!reasons.is_empty()).then(|| reasons.join("\n").into());
+        }
         Ok(self)
     }
 }
@@ -194,7 +218,7 @@ impl metatorio_games::Document for Document {
         }))
     }
     fn protect_source(&self) -> bool {
-        self.migrated_lines
+        self.migrated_lines || self.migrated_capacities
     }
 
     fn warnings(&self) -> Vec<String> {
@@ -211,6 +235,9 @@ impl metatorio_games::Document for Document {
             warnings.push(
                 "旧工程中的产线缺少物理回放数据，已按当前安装的机制首次展开。请核对后另存。".into(),
             );
+        }
+        if self.migrated_capacities {
+            warnings.push("旧工程没有记录容量归属，已核对原用量、单位和上限并按当前唯一来源补齐。请核对后另存。".into());
         }
         #[cfg(feature = "installation")]
         if let report::Images::Unavailable(reason) = &self.images {
@@ -248,9 +275,12 @@ impl Editable for Document {
             images: self.images.clone(),
             grants: None,
             project: Arc::new(project),
+            #[cfg(feature = "editors")]
+            configured_estimates: None,
             migrated_lines: self.migrated_lines,
+            migrated_capacities: self.migrated_capacities,
         }
-        .checked((!adopting).then_some(self.project()))
+        .checked((!adopting).then_some(self.project()), false)
         .map(Some)
     }
 }
