@@ -3,7 +3,7 @@
 use crate::{
     Document, GAME,
     catalog::{Extraction, Item, Miner, Vein},
-    order::{Coverage, Deposit, Draft, Line, RuleChange, Site, Supply, Target, Update},
+    order::{Coverage, Deposit, Draft, Line, Replay, RuleChange, Site, Supply, Target, Update},
 };
 use ecs_app::App;
 use metatorio_games::{
@@ -95,6 +95,15 @@ impl Planner for Order {
             .collect();
         let item = || Field::choice("item", "物品", "items", "");
         let multiple = world.iter::<Target>().nth(1).is_some();
+        let mut lines = Vec::new();
+        for (index, (entity, line)) in world.iter::<Line>().enumerate() {
+            let replay = world
+                .get::<Replay>(entity)
+                .expect("published line was checked");
+            let mut entry = row(index, [("max_machines", opt(line.max_machines))], true);
+            entry.title = format!("#{} · {}", index + 1, replay.description(doc.catalog())?);
+            lines.push(entry);
+        }
         let mut sheet = Worksheet {
             presets: vec![
                 SolvePreset {
@@ -111,7 +120,7 @@ impl Planner for Order {
                 },
                 SolvePreset {
                     id: "configured".into(),
-                    title: format!("已有产线 · {}", world.iter::<Line>().count()),
+                    title: format!("已有产线 · {}", lines.len()),
                     description: "仅核算工程中已配置的产线与外供。".into(),
                     input: "{}".into(),
                     consent: None,
@@ -204,6 +213,16 @@ impl Planner for Order {
             ],
         };
         sites(doc, &mut sheet)?;
+        if !lines.is_empty() {
+            sheet.groups.push(SheetGroup {
+                id: "lines".into(),
+                title: "已配置产线".into(),
+                description: "包含手动配置和已采纳的产线。设备上限留空表示不限，填 0 暂停这条产线。移除配置后，自动规划仍可重新选用。".into(),
+                fields: vec![Field::number("max_machines", "设备上限", "台", "", true)],
+                rows: lines,
+                ..Default::default()
+            });
+        }
         doc.context().append_settings(&mut sheet)?;
         Ok(sheet)
     }
@@ -276,6 +295,15 @@ impl Planner for Order {
             "ores" | "oil" | "ocean" => {
                 let next = set.map(|v| site(doc, group, id, v)).transpose()?;
                 draft.upsert(|s: &Site| Some(s.id.as_str()) == id, next);
+            }
+            "lines" => {
+                let index = id.and_then(|s| s.parse().ok()).ok_or("请指定已有产线")?;
+                match set {
+                    Some(values) => {
+                        draft.set_line_limit(index, optional(values, "max_machines")?)?
+                    }
+                    None => draft.remove_line(index)?,
+                }
             }
             _ => return doc.context().edit_settings(draft, edit),
         }

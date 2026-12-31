@@ -384,38 +384,49 @@ fn sibling_births_are_disjoint_even_with_the_same_free_stack() {
 
 #[cfg(panic = "unwind")]
 #[test]
-fn panicking_tail_clone_keeps_every_column_live() {
+fn panicking_clone_during_removal_keeps_every_column_live() {
     struct Body(usize);
     impl Clone for Body {
         fn clone(&self) -> Self {
-            assert_ne!(self.0, 513, "tail copy");
+            assert_ne!(self.0, 513, "copy failed");
             Self(self.0)
         }
     }
-    let mut root = World::default();
-    let ids: Vec<_> = (0..514)
-        .map(|i| {
-            let id = root.spawn();
-            root.insert(id, Position(i as i64));
-            root.insert(id, Body(i));
-            root.insert(id, Frozen);
-            id
-        })
-        .collect();
-    let mut branch = root.clone();
-    let first = ids[0];
-    assert!(catch_unwind(AssertUnwindSafe(|| branch.despawn(first))).is_err());
-    for w in [&root, &branch] {
-        assert!(w.contains(first) && w.get::<Frozen>(first).is_some());
-        assert_eq!(w.get::<Position>(first), Some(&Position(0)));
-        assert_eq!(w.get::<Body>(first).unwrap().0, 0);
-        assert_eq!(w.get::<Body>(ids[513]).unwrap().0, 513);
-        assert_eq!(w.iter::<Body>().count(), ids.len());
+    fn check(count: usize, remove: fn(&mut World, Entity) -> bool) {
+        let mut root = World::default();
+        let ids: Vec<_> = (0..count)
+            .map(|i| {
+                let id = root.spawn();
+                root.insert(id, Position(i as i64));
+                root.insert(id, Body(i));
+                root.insert(id, Frozen);
+                id
+            })
+            .collect();
+        let mut branch = root.clone();
+        let first = ids[0];
+        assert!(catch_unwind(AssertUnwindSafe(|| remove(&mut branch, first))).is_err());
+        for w in [&root, &branch] {
+            assert!(w.contains(first) && w.get::<Frozen>(first).is_some());
+            assert!(w.iter::<Position>().map(|(e, _)| e).eq(ids.iter().copied()));
+            assert!(
+                w.iter::<Body>()
+                    .map(|(e, v)| (e, v.0))
+                    .eq(ids.iter().copied().zip(0..))
+            );
+            for (i, &e) in ids.iter().enumerate() {
+                assert_eq!(w.get::<Position>(e), Some(&Position(i as i64)));
+                assert_eq!(w.get::<Body>(e).unwrap().0, i);
+            }
+        }
+        drop(root);
+        assert!(remove(&mut branch, first));
+        assert!(branch.get::<Body>(first).is_none());
+        assert_eq!(branch.get::<Body>(ids[513]).unwrap().0, 513);
     }
-    drop(root);
-    assert!(branch.despawn(first));
-    assert!(branch.get::<Body>(first).is_none());
-    assert_eq!(branch.get::<Body>(ids[513]).unwrap().0, 513);
+    check(514, World::despawn);
+    check(514, World::despawn_ordered::<Position>); // another column's last row
+    check(769, World::despawn_ordered::<Body>); // interior of the shifted suffix
 }
 
 #[test]
@@ -655,10 +666,22 @@ fn restore_avoids_aba_and_remaps_only_live_links_from_this_snapshot() {
         let mut mid = start.clone();
         mid.insert(key, Position(123));
         let mut end = mid.clone();
-        assert!(end.despawn(key));
+        assert!(end.despawn_ordered::<Position>(key));
+        assert!(!end.despawn_ordered::<Position>(key));
         let other = end.spawn();
         end.insert(other, Position(777));
         end.insert_linked(parent, Link(other));
+        let survivors = mid.iter::<Position>().filter(|(e, _)| *e != key);
+        assert!(
+            end.iter::<Position>()
+                .eq(survivors.chain([(other, &Position(777))]))
+        );
+        for (&e, n) in children.iter().zip(0..) {
+            if e != key {
+                assert_eq!(end.get::<Position>(e), Some(&Position(n)));
+                assert_eq!(end.get::<Link>(e), Some(&Link(parent)));
+            }
+        }
         let (back, undo) = mid.restored_after(&end);
         let revived = undo.get(key).unwrap();
         assert_ne!(revived, key);

@@ -84,6 +84,34 @@ pub struct Replay {
 }
 
 impl Replay {
+    /// Describe even an idle line from its checked ports. The native choice
+    /// belongs to its provider and need not have any particular JSON shape.
+    #[cfg(feature = "editors")]
+    pub(crate) fn description(&self, catalog: &crate::catalog::Catalog) -> Result<String, String> {
+        use crate::mechanism::Material;
+
+        let mut parts = vec![catalog.item(self.machine)?.name.clone()];
+        parts.extend(self.site.iter().cloned());
+        let mut feeds = Vec::new();
+        let mut outputs = Vec::new();
+        for &RecordedPort(direction, item, points, ..) in &self.ports {
+            let name = Material { item, points }.label(catalog)?;
+            match direction {
+                Direction::Feed => feeds.push(name),
+                Direction::Product => outputs.push(name),
+                Direction::Return => outputs.push(format!("返还{name}")),
+            }
+        }
+        if feeds.is_empty() {
+            parts.extend(outputs);
+        } else if outputs.is_empty() {
+            parts.push(format!("消耗 {}", feeds.join("、")));
+        } else {
+            parts.push(format!("{} → {}", feeds.join("、"), outputs.join("、")));
+        }
+        Ok(parts.join(" · "))
+    }
+
     fn difference(&self, actual: &Self) -> String {
         if self.machine != actual.machine
             || self.method != actual.method

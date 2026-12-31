@@ -114,6 +114,24 @@ impl<T: Clone, const N: usize> Pages<T, N> {
         }
     }
 
+    pub fn move_to_back(&mut self, i: usize) {
+        let pages = &mut Arc::make_mut(&mut self.pages)[i / N..];
+        // Finish all user clones before making the first gap. Every push
+        // below fills an existing gap, so no page grows or changes length.
+        for page in pages.iter_mut() {
+            Arc::make_mut(page);
+        }
+        let (first, rest) = pages.split_first_mut().unwrap();
+        let mut previous = Arc::get_mut(first).unwrap();
+        let moved = previous.remove(i % N);
+        for page in rest {
+            let next = Arc::get_mut(page).unwrap();
+            previous.push(next.remove(0));
+            previous = next;
+        }
+        previous.push(moved);
+    }
+
     pub fn swap_remove(&mut self, i: usize) -> T {
         self.prepare_remove(i);
         let value = self.pop().unwrap();

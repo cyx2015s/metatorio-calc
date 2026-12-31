@@ -70,6 +70,12 @@ impl<T: Clone> Dense<T> {
             Self::Paged(v) => v.swap_remove(i),
         }
     }
+    fn move_to_back(&mut self, i: usize) {
+        match self {
+            Self::Packed(v) => v[i..].rotate_left(1),
+            Self::Paged(v) => v.move_to_back(i),
+        }
+    }
 }
 
 pub(crate) type Remap<T> = fn(&T, &EntityMap) -> Option<T>;
@@ -202,6 +208,19 @@ impl<T: Clone> SparseSet<T> {
         let dense = self.dense_index(entity).expect("component membership");
         if let Dense::Paged(values) = &mut self.components {
             values.prepare_remove(dense);
+        }
+    }
+
+    pub fn move_to_back(&mut self, dense: usize) {
+        if dense + 1 == self.len() {
+            return;
+        }
+        // Detach every affected value page before changing keys or offsets.
+        self.components.move_to_back(dense);
+        self.entities.move_to_back(dense);
+        for index in dense..self.len() {
+            let entity = *self.entities.get(index).unwrap();
+            *self.slot(entity) = NonZeroU32::new(index as u32 + 1);
         }
     }
 

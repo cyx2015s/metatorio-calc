@@ -597,7 +597,7 @@ impl Draft {
                 world.insert(e, v);
             }
             (Some(e), None) => {
-                world.despawn(e);
+                world.despawn_ordered::<T>(e);
             }
             (None, Some(v)) => {
                 let e = world.spawn();
@@ -630,6 +630,41 @@ impl Draft {
         let e = self.project.world.spawn();
         self.project.world.insert(e, line);
         self.changed = true;
+    }
+
+    /// Row positions are local to the current worksheet ticket.
+    #[cfg(feature = "editors")]
+    fn line_at(&self, index: usize) -> Result<(Entity, &Line), String> {
+        self.project
+            .world
+            .iter::<Line>()
+            .nth(index)
+            .ok_or_else(|| "指定的产线已不存在".into())
+    }
+
+    #[cfg(feature = "editors")]
+    pub(crate) fn remove_line(&mut self, index: usize) -> Result<(), String> {
+        let (entity, _) = self.line_at(index)?;
+        self.changed |= self.project.world.despawn_ordered::<Line>(entity);
+        Ok(())
+    }
+
+    #[cfg(feature = "editors")]
+    pub(crate) fn set_line_limit(
+        &mut self,
+        index: usize,
+        limit: Option<f64>,
+    ) -> Result<(), String> {
+        let (entity, line) = self.line_at(index)?;
+        if line.max_machines != limit {
+            self.project
+                .world
+                .get_mut::<Line>(entity)
+                .expect("configured line")
+                .max_machines = limit;
+            self.changed = true;
+        }
+        Ok(())
     }
 
     /// Carry the planner's evidence across detached actions. The installed

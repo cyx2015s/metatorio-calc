@@ -458,6 +458,29 @@ impl World {
     /// Remove an entity and all its components. Returns false for foreign or
     /// stale handles. On unwind, finish cleanup and resume the first panic.
     pub fn despawn(&mut self, entity: Entity) -> bool {
+        self.despawn_with(entity, |_| {})
+    }
+
+    /// Like [Self::despawn], but keep the relative iteration order of the
+    /// surviving `T` rows. Returns false if the entity has no `T` component.
+    /// Only this column shifts its suffix. Other columns use swap removal.
+    pub fn despawn_ordered<T: Clone + Send + Sync + 'static>(&mut self, entity: Entity) -> bool {
+        let Some(dense) = self.column::<T>().and_then(|set| set.dense_index(entity)) else {
+            return false;
+        };
+        let id = self.indices[&TypeId::of::<T>()];
+        self.despawn_with(entity, |columns| {
+            writable(&mut columns[id])
+                .set_mut::<T>()
+                .move_to_back(dense);
+        })
+    }
+
+    fn despawn_with(
+        &mut self,
+        entity: Entity,
+        prepare: impl FnOnce(&mut [Arc<dyn Column>]),
+    ) -> bool {
         if !self.contains(entity) {
             return false;
         }
@@ -467,6 +490,7 @@ impl World {
         for id in self.members.columns(entity) {
             writable(&mut columns[id]).prepare_remove(entity);
         }
+        prepare(columns);
         self.ids.despawn(entity);
         let mut ids = self.members.drain(entity);
         let mut first = None;
@@ -656,8 +680,8 @@ impl World {
             .flat_map(move |set| set.changed_pages(prior))
     }
 
-    /// Iterate the dense column. Removal may move its last row to fill a hole.
-    /// Keep application order separately when serializing or displaying rows.
+    /// Iterate the dense column. Ordinary removal may move its last row to
+    /// fill a hole. Use [Self::despawn_ordered] to preserve a column's order.
     pub fn iter<T: Send + Sync + 'static>(&self) -> impl Iterator<Item = (Entity, &T)> {
         self.column::<T>().into_iter().flat_map(SparseSet::iter)
     }

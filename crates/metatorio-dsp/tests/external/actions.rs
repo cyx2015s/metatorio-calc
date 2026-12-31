@@ -98,7 +98,9 @@ async fn host_adopts_a_large_replay_without_resending_or_replanning_it() -> Resu
     let generations = jet.generations.clone();
     let app = application(jet).add(install);
     #[cfg(feature = "editors")]
-    let app = app.add(metatorio_dsp::tools::adopt::install);
+    let app = app
+        .add(metatorio_dsp::tools::adopt::install)
+        .add(metatorio_dsp::tools::worksheet::install);
     let registry = app.try_finish(Games::assemble).unwrap();
 
     // Idle configurations must survive adoption, including their physical
@@ -118,21 +120,22 @@ async fn host_adopts_a_large_replay_without_resending_or_replanning_it() -> Resu
     let replay = saved_order(&apply_offer(&source, reserve));
 
     let host = DocumentHost::new(registry);
-    let ticket = open_game_document(
-        host.panel(),
-        "open".into(),
-        GAME.into(),
-        order.to_string(),
-        "{}".into(),
-        |_| {
-            Ok(Some(Companion {
-                name: "jet.json".into(),
-                bytes: catalog(),
-            }))
-        },
-    )
-    .await?
-    .unwrap();
+    let load = |document, selection| {
+        open_game_document(
+            host.panel(),
+            "open".into(),
+            GAME.into(),
+            document,
+            selection,
+            |_| {
+                Ok(Some(Companion {
+                    name: "jet.json".into(),
+                    bytes: catalog(),
+                }))
+            },
+        )
+    };
+    let ticket = load(order.to_string(), "{}".into()).await?.unwrap();
     let query = query_game_document(
         &host,
         "solve".into(),
@@ -179,6 +182,126 @@ async fn host_adopts_a_large_replay_without_resending_or_replanning_it() -> Resu
     assert_eq!(added["choice"]["device"], 4);
     assert_eq!(added["max_machines"], 2.);
     assert_eq!(reopened.run(None, None, "{}")?.result["objective"], 10.5);
+
+    #[cfg(feature = "editors")]
+    {
+        use metatorio_games::worksheet::RowEdit;
+        let ticket = load(saved.document, saved.selection).await?.unwrap();
+        let rows = async |session: String, group: &str| {
+            let query = query_game_document(
+                &host,
+                "read".into(),
+                session,
+                Some("worksheet".into()),
+                None,
+                "{}".into(),
+            )
+            .await?;
+            Ok::<_, String>(
+                query
+                    .worksheet
+                    .unwrap()
+                    .groups
+                    .into_iter()
+                    .find(|g| g.id == group)
+                    .unwrap()
+                    .rows,
+            )
+        };
+        let change = |session, edit: RowEdit| {
+            edit_game_document(
+                &host,
+                "change".into(),
+                session,
+                GameDocumentEdit::Apply {
+                    capability: "worksheet".into(),
+                    provider: None,
+                    input: serde_json::to_string(&edit).unwrap(),
+                },
+            )
+        };
+        let read = async |session: String| {
+            let copy = save_game_document(&host, "copy".into(), session).await?;
+            Ok::<_, String>(serde_json::from_str::<Value>(&copy.document).unwrap())
+        };
+
+        // Restrict the adopted jet, then remove the original one. Idle jets
+        // must keep their ordering, choices and replay through both changes.
+        let configured = rows(ticket.session.clone(), "lines").await?;
+        assert_eq!(configured.len(), lines.len());
+        let adopted = configured.last().unwrap();
+        assert_eq!(adopted.values["max_machines"], "2");
+        let capped = change(
+            ticket.session,
+            RowEdit::Set {
+                group: "lines".into(),
+                row: Some(adopted.id.clone()),
+                values: [("max_machines".into(), "1".into())].into(),
+            },
+        )
+        .await?;
+        let first = rows(capped.session.clone(), "lines").await?.remove(0);
+        let reduced = change(
+            capped.session,
+            RowEdit::Remove {
+                group: "lines".into(),
+                row: first.id,
+            },
+        )
+        .await?;
+        let mut expected = actual.clone();
+        expected["lines"][lines.len() - 1]["max_machines"] = json!(1.);
+        expected["lines"].as_array_mut().unwrap().remove(0);
+        let order = read(reduced.session.clone()).await?;
+        assert_eq!(order, expected);
+        // One part from the reserved device, three bought at five each.
+        assert_eq!(
+            open(&games(), order)?.run(None, None, "{}")?.result["objective"],
+            17.
+        );
+        let undo =
+            |session| edit_game_document(&host, "undo".into(), session, GameDocumentEdit::Undo {});
+        let restored = undo(reduced.session).await?;
+        let restored = undo(restored.session).await?;
+        assert_eq!(read(restored.session.clone()).await?, actual);
+
+        // Branch from the restored order. With no feed, all four parts
+        // must now be purchased from the surviving supplier.
+        let added = change(
+            restored.session,
+            RowEdit::Set {
+                group: "supplies".into(),
+                row: None,
+                values: [
+                    ("item".into(), "3".into()),
+                    ("cost".into(), "4".into()),
+                    ("limit".into(), String::new()),
+                ]
+                .into(),
+            },
+        )
+        .await?;
+        assert!(!added.can_redo);
+        let feed = rows(added.session.clone(), "supplies").await?.remove(0);
+        let branch = change(
+            added.session,
+            RowEdit::Remove {
+                group: "supplies".into(),
+                row: feed.id,
+            },
+        )
+        .await?;
+        let order = read(branch.session).await?;
+        assert_eq!(order["lines"], actual["lines"]);
+        assert_eq!(
+            order["supplies"],
+            json!([{"item":2,"cost":5.},{"item":3,"cost":4.}])
+        );
+        assert_eq!(
+            open(&games(), order)?.run(None, None, "{}")?.result["objective"],
+            20.
+        );
+    }
     assert_eq!(generations.load(Relaxed), 2, "one per automatic solve");
     Ok(())
 }
