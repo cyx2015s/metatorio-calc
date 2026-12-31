@@ -12,6 +12,7 @@ import type { EditGuard, runtime as Runtime } from '../runtime/store.svelte';
 import type { NewMechanic_Deserialize as NewMechanic } from "../runtime/bindings";
 import { processLabel, type ProcessOption } from "./processes";
 import { routeLabel, type Endpoints } from "./item-route";
+import { locationKey, locationLabel } from "./located";
 
 export type Replacement = { entry: MechanicEntry; expected: EditGuard; title: string };
 type ReferenceField = Exclude<Selector, {role: "process"}>;
@@ -127,8 +128,9 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
 
     // A preset binds every field and its destination before opening a picker.
     // Replacement keeps the original row guard even across unrelated edits.
-    async function place(template: NewMechanic, selectionText?: string, endpoints?: Endpoints) {
-      if (!replacing && !endpoints) {
+  async function place(template: NewMechanic, selectionText?: string, {location: site, peer}: Partial<Endpoints> = {location}) {
+    const moved = locationKey(site) !== locationKey(location);
+    if (!replacing && !peer && !moved) {
         await commands.addMechanic(template, location);
         return;
       }
@@ -136,18 +138,18 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
       await Promise.resolve();
       const current = () => session === selection && target === runtime.selectedAddress && isCurrent() && sameProject() && destination();
       if (!current()) return showNotice("工厂或游戏数据已更换，请重新选择");
-      const site = endpoints ? endpoints.location : location;
+    const relocation = moved && site ? "安装地点将改为 " + locationLabel(site, (k, n) => runtime.localizedName(k, n)) + "。" : "";
       const name = mechanicKindLabels[template.kind];
       const summary = selectionText ? `${name}「${selectionText}」` : `${name}的空白草稿`;
       ui.confirm({
-        title: replacing ? "确认替换机制" : "确认运输配置", confirmLabel: replacing ? "确认替换" : "添加机制", expected,
+      title: replacing ? "确认替换机制" : peer ? "确认运输配置" : "确认安装地点", confirmLabel: replacing ? "确认替换" : "添加机制", expected,
         trial: template.fields?.length && runtime.catalogIndex ? {scope, template, location: site} : undefined,
         message: replacing ? "将「" + replacing.title + "」替换为" + summary + "。"
-          + (replacing.entry.mechanic.peer && !endpoints ? "将移除运输物品和对端。" : "")
-          + "原机制的设备、插件、燃料等配置将重置，保留排序、启用状态和行号。" : summary,
+        + relocation + (replacing.entry.mechanic.peer && !peer ? "将移除运输物品和对端。" : "")
+        + "原机制的设备、插件、燃料等配置将重置，保留排序、启用状态和行号。" : summary + "。" + relocation,
         action: () => {
           if (!current()) return showNotice("工厂或游戏数据已更换，操作已取消。");
-          const edit = replacing ? commands.replaceMechanic(replacing.entry.id, template, endpoints?.location)
+        const edit = replacing ? commands.replaceMechanic(replacing.entry.id, template, moved ? site : undefined)
             : commands.addMechanic(template, site);
           void edit.catch(error => showNotice(diagnosticFrom(error).message));
         },
@@ -200,19 +202,25 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
     }
   }
 
-  function beginProcess(kind: Mechanic["type"], replacing?: Replacement) {
-    const { location, place, openSelector } = beginSelection(replacing?.entry.id, replacing);
+  function beginProcess(kind: Mechanic["type"], replacing?: Replacement, editing?: MechanicId) {
+    const { commands, location, place, openSelector } = beginSelection(replacing?.entry.id, replacing);
     const name = (kind: string, id: string) => runtime.localizedName(kind, id) || id;
-    function choose(option: ProcessOption, ends?: Endpoints) {
+    function choose(option: ProcessOption, placement: Partial<Endpoints>) {
       const process = {select: { role: "process" as const, value: option.process }};
       const text = option.caption + " · " + processLabel(option.process);
-      if (!option.route) return place({kind, fields: [process]}, text)
-        .catch(error => showNotice(diagnosticFrom(error).message));
-      if (!ends) return;
-      const path = routeLabel(option.route, ends.location ?? runtime.defaultLocation, ends.peer, name);
+      if (!option.route) {
+        // Moving the host or dropping a peer needs the whole guarded edit.
+        if (editing != null && !replacing?.entry.mechanic.peer && locationKey(location) === locationKey(placement.location))
+          return commands.setProcess(editing, option.process).catch(() => {});
+        return place({kind, fields: [process]}, text, placement)
+          .catch(error => showNotice(diagnosticFrom(error).message));
+      }
+      const { peer } = placement;
+      if (!peer) return;
+      const path = routeLabel(option.route, placement.location ?? runtime.defaultLocation, peer, name);
       openSelector("item", "选择" + option.caption + "物品", (id, quality) => place({
-        kind, fields: [process, { select: {role: "item", value: {id, quality}} }, {"set-peer": ends.peer}],
-      }, [text, path, name("item", id), name("quality", quality)].join(" · "), ends), {
+        kind, fields: [process, { select: {role: "item", value: {id, quality}} }, {"set-peer": peer}],
+      }, [text, path, name("item", id), name("quality", quality)].join(" · "), placement), {
         ...preset(replacing?.entry.mechanic.item), kinds: [{kind: "item", label: "物品"}],
       });
     }

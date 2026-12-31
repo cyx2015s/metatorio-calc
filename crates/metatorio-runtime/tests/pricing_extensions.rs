@@ -497,7 +497,7 @@ fn third_party_can_propose_only_the_full_speed_load_from_an_independent_formula(
                 round.probe(
                     family,
                     |proposal| {
-                        assert_eq!(proposal.machine().id, "compact");
+                        assert_eq!(proposal.machine().map(|m| m.id.as_str()), Some("compact"));
                         let Some(adjustment) = proposal.effect else {
                             return false;
                         };

@@ -19,14 +19,14 @@ fn fixture(supply_plate: bool) -> MetatorioMcp {
     let nauvis = |flow: &Value| json!({"location":{"kind":"planet","name":"nauvis"},"flow":flow});
     let mut doc = AppDocument::from_projects(serde_json::from_value(json!([{
         "id":P, "context_id":"game", "settings":{"all_accessible":true,"solver":LpSolver::Highs},
-        "scopes":[{"factory":{"id":F, "settings":{"planet":"nauvis"},
-            "targets":[{"id":3,"flow":gear,"amount":1}],
-            "external_inputs":[{"id":4,"flow":"Electricity","penalty":0},
-                               {"id":5,"flow":plate,"penalty":1}]}},
-        {"universe":{"id":9,
+        "scopes":[{"id":F, "settings":{"planet":"nauvis"},
+            "targets":[{"id":3,"flow":{"flow":gear},"amount":1}],
+            "external_inputs":[{"id":4,"flow":{"flow":"Electricity"},"penalty":0},
+                               {"id":5,"flow":{"flow":plate},"penalty":1}]},
+        {"discover_sites":true,"id":9,
             "targets":[{"id":6,"flow":nauvis(&gear),"amount":1}],
             "external_inputs":[{"id":7,"flow":nauvis(&json!("Electricity")),"penalty":0},
-                               {"id":8,"flow":nauvis(&plate),"penalty":1}]}}]
+                               {"id":8,"flow":nauvis(&plate),"penalty":1}]}]
     }])).unwrap());
     if !supply_plate {
         doc.projects[0]

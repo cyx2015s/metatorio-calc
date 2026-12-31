@@ -6,7 +6,7 @@ use metatorio_runtime::factorio::{
     self, Project,
     processes::{
         Declaration, DimensionValue, Dimensions, Location, Process, ProcessSearch, Processes,
-        Resource, WithSite, compiled_provider,
+        Resource, compiled_provider,
     },
 };
 use metatorio_runtime::{
@@ -78,13 +78,11 @@ fn native_consumer_can_select_a_lua_channel_and_return_stock_on_another_axis() {
                 id: "inspect".into(),
                 title: "检验".into(),
                 facets: vec![],
-                process: WithSite {
+                process: Process {
                     required_site: Some(Location::custom(contract("depot"))),
-                    physical: Process {
-                        machine: Some("se-terminal".into()),
-                        ports: ports.clone(),
-                        ..Default::default()
-                    },
+                    machine: Some("se-terminal".into()),
+                    ports: ports.clone(),
+                    ..Default::default()
                 },
             }])
         },
@@ -105,7 +103,7 @@ fn native_consumer_can_select_a_lua_channel_and_return_stock_on_another_axis() {
     );
     assert_eq!(launch.net()[&cargo], -10.);
     assert!(launch.addressed_ports().contains(&(orbit.clone(), 0., 10.)));
-    let mut search = ProcessSearch::words(None, "orbit south 全速");
+    let mut search = ProcessSearch::words(catalog, None, "orbit south 全速");
     let (_, dispatch) = Processes::modes(&store)
         .find(|&(key, mode)| search.matches(key, Some(mode)))
         .unwrap();

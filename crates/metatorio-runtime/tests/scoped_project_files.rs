@@ -71,7 +71,14 @@ fn individual_saves_and_collections_always_write_the_current_format() {
         assert!(!saved.origin.is_legacy());
         write_document_file(&saved, &file).unwrap();
         let written = read_json(&file);
-        assert_requires(&written, if id == 41 { &[] } else { &["scoped-settings"] });
+        assert_requires(
+            &written,
+            match id {
+                41 => &[],
+                51 => &["scoped-settings", "prototype-milestones"],
+                _ => &["scoped-settings"],
+            },
+        );
         assert_eq!(
             ProjectImport::read(&file).unwrap().into_document().unwrap(),
             saved
@@ -80,12 +87,15 @@ fn individual_saves_and_collections_always_write_the_current_format() {
     // Removing the last override removes the requirement. No migration
     // mutates the file DTO or the workspace history to manage these bits.
     write_document_file(&document, &file).unwrap();
-    assert_requires(&read_json(&file), &["scoped-settings"]);
-    assert_eq!(parse(&read_json(&file)), parse(&mixed()));
+    assert_requires(
+        &read_json(&file),
+        &["scoped-settings", "prototype-milestones"],
+    );
+    assert_eq!(parse(&read_json(&file)), current(parse(&mixed())));
     document.projects.truncate(1);
     write_document_file(&document, &file).unwrap();
     assert_requires(&read_json(&file), &[]);
-    assert_eq!(parse(&read_json(&file)), document);
+    assert_eq!(parse(&read_json(&file)), current(document.clone()));
     let bytes = fs::read(&file).unwrap();
     document.projects[0]
         .factories_mut()
@@ -207,13 +217,14 @@ fn every_setting_round_trips_in_an_unordered_sparse_layer() {
         {"field":"ignore_surface_conditions","value":false},
         {"field":"machine_preferences","value":[{"id":"furnace","quality":"normal"}]},
         {"field":"process_filters","value":[{"provider":"sorter","revision":3,"facets":{"drive":"quiet"}}]},
+        {"field":"orbital_links","value":[]},
         {"field":"enumerate_modules","value":[]},
         {"field":"enumerate_beacons","value":[{"strategy":"custom","module_config":{
             "modules":[{"id":"speed","quality":"normal"}],"beacons":[]
         }}]}
     ]);
     let doc = parse(
-        &json!({"schema_version":{"game":"factorio","requires":["scoped-settings","process-filters"]},"projects":[{"id":10,
+        &json!({"schema_version":{"game":"factorio","requires":["scoped-settings","process-filters","inventory-sites"]},"projects":[{"id":10,
             "factories":[{"id":11,"overrides":overrides}],
             "universes":[{"id":12,"overrides":overrides}]
         }]}),
@@ -606,7 +617,7 @@ fn launch_choice_migrates_in_the_file_reader_and_survives_world_export() {
             "id":2,"mechanics":[{"id":11,"enabled":false,"mechanic":row}]
         }]}]});
         let legacy_path = format!("/projects/0/{collection}/0/mechanics/0/mechanic{suffix}");
-        let current_path = format!("/projects/0/scopes/0/{kind}/mechanics/0/mechanic{suffix}");
+        let current_path = "/projects/0/scopes/0/mechanics/0/mechanic/activity";
         let rt = Runtime::from_document(parse(&old)).unwrap();
         let saved = rt.document_for_save(ProjectId(1)).unwrap();
         let mut by_value = Runtime::new();
@@ -615,7 +626,7 @@ fn launch_choice_migrates_in_the_file_reader_and_survives_world_export() {
         let mut current = json!(saved);
         assert!(!saved.origin.is_legacy());
         assert_requires(&current, &["launch-selection"]);
-        let launch = current.pointer(&current_path).unwrap();
+        let launch = current.pointer(current_path).unwrap();
         assert_eq!(launch["launch"], choice);
         assert!(launch.get("weight_mode").is_none());
         assert_eq!(parse(&current), saved);
@@ -630,7 +641,7 @@ fn launch_choice_migrates_in_the_file_reader_and_survives_world_export() {
             json!({"silo":"small","extra":true}),
         ] {
             let mut bad = current.clone();
-            bad.pointer_mut(&current_path).unwrap()["launch"] = val;
+            bad.pointer_mut(current_path).unwrap()["launch"] = val;
             reject_both(&bad.to_string());
         }
         let mut bad = old.clone();
@@ -645,10 +656,10 @@ fn launch_choice_migrates_in_the_file_reader_and_survives_world_export() {
         old.pointer_mut(&legacy_path).unwrap()["launch"] = json!(choice);
         reject_both(&old.to_string());
         for selection in [json!(choice), json!({"silo":"small"})] {
-            current.pointer_mut(&current_path).unwrap()["launch"] = selection;
+            current.pointer_mut(current_path).unwrap()["launch"] = selection;
             assert_eq!(json!(parse(&current)), current);
             *old.pointer_mut(&legacy_path).unwrap() =
-                current.pointer(&current_path).unwrap().clone();
+                current.pointer(current_path).unwrap().clone();
             reject_both(&old.to_string());
         }
     }

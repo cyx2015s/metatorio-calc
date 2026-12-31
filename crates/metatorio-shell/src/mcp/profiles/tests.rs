@@ -38,9 +38,9 @@ fn document_with_pinned_game(id: &str) -> metatorio_runtime::RuntimeState {
     let doc = metatorio_runtime::AppDocument::from_projects(
         serde_json::from_value(json!([{
             "id":1,"context_id":id,"settings":{"quality_limit":"normal","all_accessible":false},
-            "scopes":[{"factory":{"id":2,"targets":[{"id":4,"amount":1,"flow":item}]}},
-            {"universe":{"id":3,"targets":[{"id":5,"amount":2,
-                "flow":{"location":{"kind":"space"},"flow":item}}]}}]
+            "scopes":[{"id":2,"targets":[{"id":4,"amount":1,"flow":{"flow":item}}]},
+            {"discover_sites":true,"id":3,"targets":[{"id":5,"amount":2,
+                "flow":{"location":{"kind":"space"},"flow":item}}]}]
         }]))
         .unwrap(),
     );

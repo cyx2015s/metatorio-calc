@@ -1,6 +1,20 @@
 use super::*;
 
 mod processes;
+use metatorio_core::{
+    Location,
+    process::{orbital_drop, orbital_export},
+};
+
+fn shipment(process: metatorio_core::ProcessKey, host: Location) -> metatorio_core::PlanColumn {
+    let activity = metatorio_core::LocalActivity::process(metatorio_core::ProcessMechanic {
+        process,
+        item: Some("iron-plate".into()),
+        peer: Some(Location::space()),
+        machine: None,
+    });
+    metatorio_core::PlanColumn::placed(activity, Some(host))
+}
 use metatorio_runtime::{
     AppDocument, AppMessage, ApplicationAction, HistoryAction, ScopeAction, SelectionEdit,
 };
@@ -33,9 +47,9 @@ async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
         // Mechanic IDs can be shared by separate tables.
         let doc=AppDocument::from_projects(serde_json::from_value(json!([{
             "id":project,"context_id":"asset",
-            "scopes":[{"factory":{"id":2,"mechanics":[{"id":id,"enabled":true,"mechanic":row("speed-module-3",4)}]}},
-            {"universe":{"id":9,"mechanics":[{"id":id,"enabled":true,"mechanic":{
-            "type":"local","location":{"kind":"planet","name":"nauvis"},"mechanic":row("productivity-module",1)}}]}}]
+            "scopes":[{"id":2,"mechanics":[{"id":id,"enabled":true,"mechanic":{"activity":row("speed-module-3",4)}}]},
+            {"discover_sites":true,"id":9,"mechanics":[{"id":id,"enabled":true,"mechanic":{
+            "location":{"kind":"planet","name":"nauvis"},"activity":row("productivity-module",1)}}]}]
         }])).unwrap());
         rt.replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
             .unwrap();
@@ -220,13 +234,13 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
     let mcp = handler(BASE);
     let host = &mcp.host;
     host.state().runtime.lock().unwrap().import_document_value(json!({
-        "schema_version":{"game":"factorio","requires":["ordered-scopes"]},
+        "schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories"]},
         "projects":[{"id":1,"context_id":"asset",
-            "scopes":[{"factory":{"id":2,"mechanics":[
-                {"id":3, "enabled":true,"mechanic":{"type":"solar","solar_panel":{"id":"solar-panel","quality":"normal"},
-                    "accumulator":{"id":"accumulator","quality":"normal"}}}
-            ]}},
-            {"universe":{"id":4}}]}]
+            "scopes":[{"id":2,"mechanics":[
+                {"id":3, "enabled":true,"mechanic":{"activity":{"type":"solar","solar_panel":{"id":"solar-panel","quality":"normal"},
+                    "accumulator":{"id":"accumulator","quality":"normal"}}}}
+            ]},
+            {"discover_sites":true,"id":4}]}]
     })).unwrap();
     let read = |request| mcp.get_planning_state(params(request));
     let project = payload(read(json!({"project":1})).await.unwrap());
@@ -297,22 +311,22 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
     let universe = FactoryId(4);
     let target = universe;
     let planet = json!({"kind":"planet","name":"nauvis"});
-    let item = IdWithQuality::from("iron-plate");
-    let local = json!({"type":"local","location":planet,"mechanic":{"type":"solar",
+    let host = Location::planet("nauvis");
+    let local = json!({"location":planet,"activity":{"type":"solar",
         "solar_panel":IdWithQuality::from("solar-panel"),
         "accumulator":IdWithQuality::from("accumulator")}});
     let rows = json!([
         {"id":5, "enabled":false, "mechanic":local},
-        {"id":6, "mechanic":{"type":"rocket-export","location":planet,"item":item}},
-        {"id":7, "mechanic":{"type":"orbital-drop","location":planet,"item":item}},
-        {"id":8, "mechanic":{"type":"orbital-drop","location":{"kind":"space"},"item":item}},
-        {"id":9, "mechanic":{"type":"local","location":planet,"mechanic":{"type":"recipe",
+        {"id":6, "mechanic":shipment(orbital_export(), host.clone())},
+        {"id":7, "mechanic":shipment(orbital_drop(), host)},
+        {"id":8, "mechanic":shipment(orbital_drop(), Location::space())},
+        {"id":9, "mechanic":{"location":planet,"activity":{"type":"recipe",
             "machine":IdWithQuality::from("centrifuge"),
             "recipe":IdWithQuality::from("kovarex-enrichment-process")}}}
     ]);
     let projects = serde_json::from_value(json!([{
         "id":1, "context_id":"asset",
-        "scopes":[{"universe":{"id":4,"overrides":[{"field":"all_accessible","value":true}],"mechanics":rows}}]
+        "scopes":[{"discover_sites":true,"id":4,"overrides":[{"field":"all_accessible","value":true}],"mechanics":rows}]
     }])).unwrap();
     let replacement = RuntimeState::new(AppDocument::from_projects(projects)).unwrap();
     state
@@ -392,8 +406,15 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
     assert_eq!(rows[0]["location"], planet);
     assert_eq!(rows[0]["mechanic"]["type"], "solar");
     assert_eq!(rows[0]["mechanic"]["machine"]["id"], "solar-panel");
-    assert_eq!(rows[1]["mechanic"]["type"], "rocket-export");
-    assert_eq!(rows[2]["mechanic"]["type"], "orbital-drop");
+    for (index, key) in [(1, orbital_export()), (2, orbital_drop())] {
+        let entry = &rows[index];
+        let fields = &entry["mechanic"];
+        assert_eq!(entry["location"], planet);
+        assert_eq!(fields["process"], json!(key));
+        assert_eq!(fields["peer"], json!(Location::space()));
+        assert_eq!(fields["item"]["id"], "iron-plate");
+        assert!(fields["machine"].is_null());
+    }
     let request = |id| params(json!({"project":1,"target":4,"mechanic":id}));
     for (index, expected) in full.mechanics.iter().enumerate() {
         let response = payload(
@@ -508,7 +529,7 @@ async fn recompute_cannot_lend_a_guard_from_a_replacement_world() {
     for target in [FactoryId(2), metatorio_runtime::FactoryId(9)] {
         let mut r = metatorio_runtime::Runtime::from_document(AppDocument::from_projects(
             serde_json::from_value(json!([{
-                "id":1,"context_id":"game","scopes":[{"factory":{"id":2}},{"universe":{"id":9}}]
+                "id":1,"context_id":"game","scopes":[{"id":2},{"discover_sites":true,"id":9}]
             }]))
             .unwrap(),
         ))
@@ -786,9 +807,9 @@ async fn per_factory_settings_and_effective_reads_share_the_same_document_and_gu
         .lock()
         .unwrap()
         .import_document_value(json!({
-            "schema_version":{"game":"factorio","requires":["ordered-scopes"]},
+            "schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories"]},
             "projects":[{"id":1,"context_id":"asset","scopes":[
-                {"factory":{"id":2}}, {"factory":{"id":3}}, {"universe":{"id":4}}
+                {"id":2}, {"id":3}, {"discover_sites":true,"id":4}
             ]}]
         }))
         .unwrap();
@@ -845,18 +866,24 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
     let bad = json!({"type":"recipe",
         "machine":{"id":"stone-furnace","quality":"normal"},
         "recipe":{"id":"iron-gear-wheel","quality":"normal"}});
-    mcp.host.state().runtime.lock().unwrap().import_document_value(json!({
-        "schema_version":{"game":"factorio","requires":["ordered-scopes"]},
-        "projects":[{"id":1,"context_id":"asset",
-            "scopes":[{"factory":{"id":2,"mechanics":[
-                {"id":3,"enabled":true,"mechanic":bad},
-                {"id":4,"enabled":true,"mechanic":bad},
-                {"id":5,"enabled":false,"mechanic":bad}
-            ]}},
-            {"universe":{"id":6,"mechanics":[
-                {"id":7,"enabled":true,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":bad}}
-            ]}}]}]
-    })).unwrap();
+    mcp.host
+        .state()
+        .runtime
+        .lock()
+        .unwrap()
+        .import_document_value(json!({
+            "schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories"]},
+            "projects":[{"id":1,"context_id":"asset",
+                "scopes":[{"id":2,"mechanics":[
+                    {"id":3,"enabled":true,"mechanic":{"activity":bad}},
+                    {"id":4,"enabled":true,"mechanic":{"activity":bad}},
+                    {"id":5,"enabled":false,"mechanic":{"activity":bad}}
+                ]},
+                {"discover_sites":true,"id":6,"mechanics":[
+                    {"id":7,"enabled":true,"mechanic":{"location":{"kind":"space"},"activity":bad}}
+                ]}]}]
+        }))
+        .unwrap();
     let read = |request| mcp.get_planning_state(params(request));
     for invalid in [
         json!({"project":1,"target":{"factory":2,"universe":6},"check_machines":true}),
@@ -947,17 +974,20 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
     // Reuse row numbers in two factories. Selection must include their owner.
-    let doc = AppDocument::from_projects(serde_json::from_value(json!([{
-        "id":1,"context_id":"asset",
-        "scopes":[{"factory":{"id":2,"mechanics":[
-            {"id":7,"enabled":false,"mechanic":{"type":"plant"}},
-            {"id":8,"mechanic":{"type":"spoil"}}
-        ]}},
-        {"universe":{"id":9,"mechanics":[
-            {"id":7,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}},
-            {"id":8,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":{"type":"fluid-fuel"}}}
-        ]}}]
-    }])).unwrap());
+    let doc = AppDocument::from_projects(
+        serde_json::from_value(json!([{
+            "id":1,"context_id":"asset",
+            "scopes":[{"id":2,"mechanics":[
+                {"id":7,"enabled":false,"mechanic":{"activity":{"type":"plant"}}},
+                {"id":8,"mechanic":{"activity":{"type":"spoil"}}}
+            ]},
+            {"discover_sites":true,"id":9,"mechanics":[
+                {"id":7,"mechanic":shipment(orbital_drop(), Location::planet("nauvis"))},
+                {"id":8,"mechanic":{"location":{"kind":"space"},"activity":{"type":"fluid-fuel"}}}
+            ]}]
+        }]))
+        .unwrap(),
+    );
     mcp.host
         .state()
         .runtime
@@ -992,7 +1022,9 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
     assert_eq!(plants["edit_guard"], cargo["edit_guard"]);
     let first_item = |scope: u64, location: Value| {
         read(json!({"project":1,"target":scope,
-        "mechanic":{"template":{"kind":"orbital-drop"},"location":location},"picker":{"prototype":"item"}}))
+        "mechanic":{"template":{"kind":"process","fields":[
+                {"select":{"role":"process","value":orbital_drop()}}
+            ]},"location":location},"picker":{"prototype":"item"}}))
     };
     assert!(first_item(2, Value::Null).await.is_err());
     assert!(first_item(9, Value::Null).await.is_err());
@@ -1037,13 +1069,13 @@ async fn field_choices_share_the_world_even_before_expansion_and_page_before_del
     let mcp = handler(BASE);
     let row = json!({"type":"recipe","recipe":{"id":"iron-gear-wheel","quality":"normal"}});
     mcp.host.state().runtime.lock().unwrap().import_document_value(json!({
-        "schema_version":{"game":"factorio","requires":["ordered-scopes"]},
+        "schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories","process-keys","parameterized-processes"]},
         "projects":[{"id":1,"context_id":"asset",
-        "scopes":[{"factory":{"id":2,"mechanics":[{"id":3,"enabled":true,"mechanic":row}]}},
-        {"universe":{"id":6,"mechanics":[
-           {"id":7,"enabled":false,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":row}},
-           {"id":8,"enabled":false,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}}
-        ]}}]
+        "scopes":[{"id":2,"mechanics":[{"id":3,"enabled":true,"mechanic":{"activity":row}}]},
+        {"discover_sites":true,"id":6,"mechanics":[
+           {"id":7,"enabled":false,"mechanic":{"location":{"kind":"space"},"activity":row}},
+           {"id":8,"enabled":false,"mechanic":shipment(orbital_drop(), Location::planet("nauvis"))}
+        ]}]
     }]})).unwrap();
     let read = |request| mcp.get_planning_state(params(request));
     for invalid in [

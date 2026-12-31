@@ -38,10 +38,10 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
     let mcp = MetatorioMcp::for_tests(host.clone());
     let doc = metatorio_runtime::AppDocument::from_projects(serde_json::from_value(json!([{
         "id":1,"context_id":"game",
-        "settings":{"all_accessible":true},"scopes":[{"factory":{"id":2,"strict_source":false,
-            "targets":[{"id":3,"flow":{"Item":IdWithQuality::from("iron-gear-wheel")},"amount":1}],
-            "external_inputs":[{"id":4,"flow":{"Item":IdWithQuality::from("iron-plate")},"penalty":1},
-                {"id":5,"flow":"Electricity","penalty":0}]}}]}])).unwrap());
+        "settings":{"all_accessible":true},"scopes":[{"id":2,"strict_source":false,
+            "targets":[{"id":3,"flow":{"flow":{"Item":IdWithQuality::from("iron-gear-wheel")}},"amount":1}],
+            "external_inputs":[{"id":4,"flow":{"flow":{"Item":IdWithQuality::from("iron-plate")}},"penalty":1},
+                {"id":5,"flow":{"flow":"Electricity"},"penalty":0}]}]}])).unwrap());
     let mut runtime = Runtime::from_document(doc).unwrap();
     let store = PrototypeStore::load(&serde_json::from_str(DEMO_DUMP).unwrap()).unwrap();
     runtime.install_context("game".into(), store).unwrap();

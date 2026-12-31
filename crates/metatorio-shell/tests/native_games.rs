@@ -85,13 +85,13 @@ fn source_and_selection_are_checked_before_using_a_session() {
         .unwrap()
         .push(copied);
     let raw = source.to_string();
-    let query = r#"{"scope":{"factory":3}}"#;
+    let query = r#"{"scope":3}"#;
     let doc = games.open("factorio", input(&raw), query).unwrap();
     let answer = doc.run(None, None, "{}").unwrap().result;
     assert!((answer["result"]["status"]["cost"].as_f64().unwrap() - 182.).abs() < 1e-6);
     // Number 3 is already a target, and both tables contain the same row
     // numbers. Neither reuse makes the requested factory ambiguous.
-    assert_eq!(answer["scope"], json!({"factory":3}));
+    assert_eq!(answer["scope"], 3);
     assert!(
         !doc.read::<factorio::Project>()
             .unwrap()
@@ -101,7 +101,8 @@ fn source_and_selection_are_checked_before_using_a_session() {
     );
     for bad in [
         "{}",
-        r#"{"scope":{"factory":3},"scope":{"factory":2}}"#,
+        r#"{"scope":3,"scope":2}"#,
+        r#"{"scope":{"factory":3}}"#,
         r#"{"project":1,"factory":3}"#,
     ] {
         assert!(games.open("factorio", input(&raw), bad).is_err());
@@ -135,7 +136,7 @@ fn exposed_commands_and_internal_capabilities_are_distinct() {
     let rev = view.runtime().state().revision();
     let detail = doc.run(Some("browse"), None, purchases::LOOKUP).unwrap();
     assert_eq!(detail.result["result"]["stack_size"], 100.0);
-    let flow = json!({"flow":DualVar::item("se-arcosphere".into())}).to_string();
+    let flow = json!({"resource":{"flow":DualVar::item("se-arcosphere".into())}}).to_string();
     let recommended = doc.run(Some("recommend"), Some("catalog"), &flow).unwrap();
     assert_eq!(recommended.provider.as_deref(), Some("catalog"));
     assert!(recommended.result["result"]["entries"].is_array());
@@ -392,7 +393,7 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
         };
         games.open("factorio", source, "{}").unwrap()
     };
-    let flow = json!({"flow":DualVar::item("iron-plate".into())}).to_string();
+    let flow = json!({"resource":{"flow":DualVar::item("iron-plate".into())}}).to_string();
     let note = |doc: &Session, provider: Option<&str>| {
         let reply = doc.run(Some("recommend"), provider, &flow).unwrap();
         let first = &reply.result["result"]["entries"][0]["suggestion"];

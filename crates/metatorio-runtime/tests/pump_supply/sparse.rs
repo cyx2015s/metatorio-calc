@@ -14,20 +14,30 @@ use metatorio_runtime::{
     solve::factory_candidates,
 };
 
+struct LicensedPump(offshore::Choice);
+impl processes::Physical for LicensedPump {
+    fn freeze(self, store: &PrototypeCatalog) -> Result<processes::Support, String> {
+        let restricted = self.0.machine.quality == "rare";
+        let point = self.0.freeze(store)?;
+        if restricted {
+            point.require_technology(store, "deep-drilling".into())
+        } else {
+            Ok(point)
+        }
+    }
+}
+
 struct Permits(Vec<offshore::Choice>);
 impl processes::Mechanism for Permits {
     type Choice = offshore::Choice;
-    type Output = processes::WithTechnology<offshore::Choice>;
+    type Output = LicensedPump;
 
     fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<Self::Choice>, String> {
         Ok(self.0.clone())
     }
 
     fn expand(&self, _: &PrototypeCatalog, c: &Self::Choice) -> Result<Self::Output, String> {
-        Ok(processes::WithTechnology {
-            required_technology: (c.machine.quality == "rare").then(|| "deep-drilling".into()),
-            physical: c.clone(),
-        })
+        Ok(LicensedPump(c.clone()))
     }
 }
 

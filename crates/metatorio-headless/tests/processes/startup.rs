@@ -47,14 +47,19 @@ fn a_returned_die_needs_an_actual_supply_and_a_working_route() {
 
     // Move only the extra order. The purchase stays in orbit, but now the
     // already enabled drop actually carries a die to the sorter.
+    doc["schema_version"]["requires"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("parameterized-processes"));
     let u = table(&mut doc, 3);
     let located_id = u["mechanics"][0]["id"].clone();
     assert_eq!(u["mechanics"][0]["mechanic"]["location"], site);
-    u["mechanics"].as_array_mut().unwrap().push(
-        json!({"id":14,"enabled":true,"mechanic":{"type":"cargo","shipment":{
-            "type":"orbital-drop","location":site,"item":die
-        }}}),
-    );
+    u["mechanics"].as_array_mut().unwrap().push(json!({
+        "id":14, "mechanic":{"location":site, "activity":{
+            "type":"process", "process":{"provider":"orbital","revision":1,"id":"orbital-drop"},
+            "peer":{"kind":"space"}, "item":die
+        }}
+    }));
     u["external_inputs"]
         .as_array_mut()
         .unwrap()

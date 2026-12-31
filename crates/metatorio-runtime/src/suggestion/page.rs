@@ -31,8 +31,7 @@ impl RecommendationQuery {
     ) -> Result<SuggestionPage, String> {
         let mut rows = Collector {
             page: SuggestionPage::default(),
-            search: ProcessSearch::words(labels, &self.search),
-            modes: Processes::active(store),
+            search: ProcessSearch::words(Processes::active(store), labels, &self.search),
             seen: std::collections::HashSet::new(),
             offset: self.offset,
             limit,
@@ -69,7 +68,6 @@ impl SuggestionPage {
 struct Collector<'l, 's> {
     page: SuggestionPage,
     search: ProcessSearch<'l, 's>,
-    modes: &'s Processes,
     seen: std::collections::HashSet<usize>,
     offset: usize,
     limit: usize,
@@ -90,9 +88,9 @@ impl Collector<'_, '_> {
         let suggestion = build();
         for edit in &suggestion.preset.fields {
             if let Edit::Select(SelectionEdit::Process(key)) = edit
-                && let Some(i) = self.modes.position(key)
+                && let Some(i) = self.search.modes.position(key)
                 && self.seen.insert(i)
-                && let Some(pair) = self.modes.at(i)
+                && let Some(pair) = self.search.modes.at(i)
             {
                 page.processes.push(pair.into());
             }
@@ -106,12 +104,18 @@ impl Collector<'_, '_> {
 
 impl Suggestions for Collector<'_, '_> {
     fn push(&mut self, row: Suggestion) {
-        let hit = self.search.matches_preset(self.modes, &row);
+        let hit = self.search.matches_preset(&row);
         self.visit(hit, || row);
     }
 
-    fn process(&mut self, key: &ProcessKey, role: &str, note: &dyn Fn() -> Option<String>) {
-        let hit = self.search.is_empty() || self.search.matches(key, self.modes.by_key(key));
-        self.visit(hit, || Suggestion::process(key, role, note()));
+    fn process(
+        &mut self,
+        key: &ProcessKey,
+        host: Option<&metatorio_core::Location>,
+        role: &str,
+        note: &dyn Fn() -> Option<String>,
+    ) {
+        let hit = self.search.is_empty() || self.search.matches_at(Some(key), host, None);
+        self.visit(hit, || Suggestion::process(key, host, role, note()));
     }
 }

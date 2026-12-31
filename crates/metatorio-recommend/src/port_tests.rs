@@ -555,11 +555,19 @@ fn selecting_a_transfer_preserves_the_exact_inventory_and_item_quality() {
         flow: DualVar::item("plate".into()),
         ..outgoing.clone()
     };
+    let stamp = Resource {
+        flow: DualVar::item("stamp".into()),
+        ..incoming.clone()
+    };
     let mut app = ecs_app::App::new().add(factorio::install).add(install);
     let host = site.clone();
     let input = incoming.dimensions.clone();
     let output = outgoing.dimensions.clone();
     let fee = ordinary.clone();
+    let byproduct = Resource {
+        location: None,
+        ..stamp.clone()
+    };
     app.provide::<Provider>(compiled_provider(
         "freight",
         1,
@@ -571,7 +579,7 @@ fn selecting_a_transfer_preserves_the_exact_inventory_and_item_quality() {
                 title: "换道".into(),
                 facets: vec![],
                 process: Process {
-                    ports: vec![(fee.clone(), -1.)],
+                    ports: vec![(fee.clone(), -1.), (byproduct.clone(), 1.)],
                     route: Some(ItemRoute {
                         rate: 1.,
                         fixed: Some(FixedPair {
@@ -594,10 +602,10 @@ fn selecting_a_transfer_preserves_the_exact_inventory_and_item_quality() {
             }])
         },
     ));
-    let mut runtime = Runtime::with_games(app.try_finish(Games::assemble).unwrap()).unwrap();
+    let runtime = Runtime::with_games(app.try_finish(Games::assemble).unwrap()).unwrap();
     let store = PrototypeStore::load_with(
         &json!({
-            "planet":{"nauvis":{}}, "item":{"plate":{"stack_size":10}},
+            "planet":{"nauvis":{}}, "item":{"plate":{"stack_size":10},"stamp":{"stack_size":10}},
             "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}}
         }),
         |b| runtime.catalog_passes().attach(b),
@@ -619,12 +627,55 @@ fn selecting_a_transfer_preserves_the_exact_inventory_and_item_quality() {
     assert!(pick(&recycle, "freight/move@1", "producer").is_none());
     let turnover = pick(&recycle, "freight/move@1", "return").unwrap();
 
+    // A stamp is made at the input every time the dock transfers anything.
+    // Sending that very stamp returns it, sending a plate leaves it for sale.
+    let local = suggest_for_flow(&store, stamp.clone());
+    let send_stamp = pick(&local, "freight/move@1", "return").unwrap();
+    let make_stamp = pick(&local, "freight/move@1", "producer").unwrap();
+    assert_eq!(send_stamp.matched_end, Some(RouteEnd::Peer));
+    assert_eq!(make_stamp.matched_end, Some(RouteEnd::Host));
+    assert_eq!(make_stamp.host.as_ref(), Some(&site));
+
     let peer = Location::orbit("nauvis").named("north");
     let cargo = Resource::new(peer, outgoing.flow.clone());
     let routes = suggest_for_flow(&store, cargo.clone());
     let export = pick(&routes, &orbital_export().to_string(), "producer").unwrap();
+    assert_eq!(export.matched_end, Some(RouteEnd::Peer));
+    assert!(export.host.is_none());
     assert!(pick(&routes, &orbital_drop().to_string(), "consumer").is_some());
 
+    let page = replay_at(
+        runtime,
+        store,
+        &site,
+        &[transfer, export, turnover, send_stamp, make_stamp],
+    );
+    let rates = |i: usize| page.mechanics[i].expansion.flows.as_ref().unwrap();
+    assert!(rates(0).contains(&(incoming, -1.)));
+    assert!(rates(0).contains(&(outgoing, 1.)));
+    assert!(rates(1).contains(&(cargo, 1.)));
+    assert!(!rates(2).iter().any(|(r, _)| r == &ordinary));
+    assert_eq!(page.mechanics[2].expansion.returns, [(ordinary, -1., 1.)]);
+    assert_eq!(
+        page.mechanics[3].expansion.returns,
+        [(stamp.clone(), -1., 1.)]
+    );
+    assert!(rates(4).contains(&(stamp, 1.)));
+    assert!(rates(4).contains(&(
+        Resource {
+            flow: DualVar::item("plate".into()),
+            ..stock("in")
+        },
+        -1.
+    )));
+}
+
+fn replay_at(
+    mut runtime: metatorio_runtime::Runtime,
+    store: PrototypeStore,
+    fallback: &Location,
+    offers: &[&Suggestion],
+) -> metatorio_runtime::universe::UniversePreview {
     runtime
         .import_document_value(json!({
             "schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories"]},
@@ -633,22 +684,99 @@ fn selecting_a_transfer_preserves_the_exact_inventory_and_item_quality() {
         .unwrap();
     runtime.install_context("catalog".into(), store).unwrap();
     let (p, f) = (ProjectId(1), FactoryId(2));
-    for offer in [transfer, export, turnover] {
+    for offer in offers {
+        let host = offer.host.as_ref().unwrap_or(fallback);
         runtime
             .dispatch(AppMessage::edit(
                 p,
                 f,
-                offer.preset.clone().at(Some(site.clone())),
+                offer.preset.clone().at(Some(host.clone())),
             ))
             .unwrap();
     }
-    let page = runtime.solve_snapshot_inputs(p, f).unwrap().preview();
-    let rates = |i: usize| page.mechanics[i].expansion.flows.as_ref().unwrap();
-    assert!(rates(0).contains(&(incoming, -1.)));
-    assert!(rates(0).contains(&(outgoing, 1.)));
-    assert!(rates(1).contains(&(cargo, 1.)));
-    assert!(!rates(2).iter().any(|(r, _)| r == &ordinary));
-    assert_eq!(page.mechanics[2].expansion.returns, [(ordinary, -1., 1.)]);
+    runtime.solve_snapshot_inputs(p, f).unwrap().preview()
+}
+
+#[test]
+fn overlapping_ports_can_return_or_supply_by_changing_site_or_grade() {
+    use metatorio_runtime::{
+        Runtime,
+        factorio::{self, processes::*},
+    };
+    let home = Location::planet("nauvis");
+    let away = Location::planet("vulcanus");
+    let stamp = DualVar::item("stamp".into());
+    let wanted = Resource::new(home.clone(), stamp.clone());
+    let source = Resource::from(stamp.clone());
+    let sink = wanted.clone();
+    let pair = FixedPair {
+        host: home.clone(),
+        peer: away.clone(),
+    };
+    let mut app = ecs_app::App::new().add(factorio::install).add(install);
+    app.provide::<Provider>(compiled_provider("press", 1, "Press", "Stamp", move |_| {
+        Ok(vec![
+            Declaration {
+                id: "collect".into(),
+                title: "收集".into(),
+                facets: vec![],
+                process: Process {
+                    ports: vec![(source.clone(), -1.), (sink.clone(), 1.)],
+                    ..Default::default()
+                },
+            },
+            Declaration {
+                id: "issue".into(),
+                title: "签发".into(),
+                facets: vec![],
+                process: Process {
+                    ports: vec![(source.clone(), 1.)],
+                    route: Some(ItemRoute {
+                        rate: 1.,
+                        fixed: Some(pair.clone()),
+                        input: RouteEnd::Host.into(),
+                        output: RouteEnd::Peer.into(),
+                        lift: None,
+                        charges: Default::default(),
+                    }),
+                    ..Default::default()
+                },
+            },
+        ])
+    }));
+    let runtime = Runtime::with_games(app.try_finish(Games::assemble).unwrap()).unwrap();
+    let store = PrototypeStore::load_with(
+        &json!({
+            "planet":{"nauvis":{},"vulcanus":{}}, "item":{"stamp":{"stack_size":10}},
+            "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}}
+        }),
+        |b| runtime.catalog_passes().attach(b),
+    )
+    .unwrap();
+    let offers = suggest_for_flow(&store, wanted.clone());
+    let mut rows = Vec::new();
+    for name in ["press/collect@1", "press/issue@1"] {
+        rows.push(pick(&offers, name, "return").unwrap());
+        rows.push(pick(&offers, name, "producer").unwrap());
+        assert!(pick(&offers, name, "consumer").is_none());
+    }
+    let page = replay_at(runtime, store, &home, &rows);
+    for pair in page.mechanics.chunks_exact(2) {
+        assert_eq!(pair[0].expansion.returns, [(wanted.clone(), -1., 1.)]);
+        assert!(
+            pair[1]
+                .expansion
+                .flows
+                .as_ref()
+                .unwrap()
+                .contains(&(wanted.clone(), 1.))
+        );
+    }
+    let flows = |i: usize| page.mechanics[i].expansion.flows.as_ref().unwrap();
+    assert!(flows(1).contains(&(Resource::new(away.clone(), stamp), -1.)));
+    let rare = DualVar::item(IdWithQuality::new("stamp", "rare"));
+    assert!(flows(3).contains(&(Resource::new(home, rare.clone()), -1.)));
+    assert!(flows(3).contains(&(Resource::new(away, rare), 1.)));
 }
 
 #[test]

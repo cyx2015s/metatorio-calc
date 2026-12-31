@@ -303,7 +303,12 @@ fn delayed_silo_loadouts_and_freight_agree_with_full_physics_and_replay() {
         }
         let mut p = heavy();
         p.factories_mut().last().unwrap().mechanics.clear();
-        let mut rt = runtime(&catalog(true), p);
+        // A cursor-only tool is a real prototype in Space Age. It has no
+        // physical parcel and must not invalidate an unrelated shipment.
+        let mut data = catalog(true);
+        data["capsule"] =
+            json!({"remote":{"flags":["only-in-cursor","spawnable"], "stack_size":1}});
+        let mut rt = runtime(&data, p);
         mode.install(&mut rt);
         let u = rt.auto_plan(P, U).unwrap();
         plan(&u.report, 15.);

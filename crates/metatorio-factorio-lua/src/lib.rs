@@ -3,15 +3,16 @@
 //! and endpoints from the table, without retaining a Lua interpreter.
 use ecs_app::App;
 use metatorio_data::{
-    FluidComponent, ItemComponent, QualityComponent, TechnologyComponent, TileComponent,
+    FluidComponent, ItemComponent, PrototypeBaseComponent, QualityComponent,
+    SpaceConnectionComponent, TechnologyComponent, TileComponent,
     store::{PrototypeCatalog, PrototypeGroup},
 };
 use metatorio_games::Provider;
 use metatorio_lua::catalog::Compiler;
 use metatorio_runtime::factorio::processes::{
     Declaration, Dimensions, DualVar, Facet, IdWithQuality, Inventory, ItemRoute, Location,
-    Manifest, Process, Resource, ResourceId, Temperature, WithSite, WithTechnology,
-    compiled_provider, exact_amount as scalar,
+    Manifest, Process, Resource, ResourceId, Temperature, compiled_provider,
+    exact_amount as scalar,
 };
 use serde::Deserialize;
 use serde_json::{Number, Value, json};
@@ -55,8 +56,7 @@ fn load(path: &Path) -> Result<Provider, String> {
                 if row.get("inventory").is_some() {
                     let record = metatorio_json::from_record::<Stock>(row)
                         .map_err(|e| format!("第 {} 项库存声明无效，{e}", i + 1))?;
-                    inventory.sites.extend(record.inventory.sites);
-                    inventory.dimensions.extend(record.inventory.dimensions);
+                    inventory.extend(record.inventory);
                 } else {
                     modes.push(
                         metatorio_json::from_record::<Mode>(row)
@@ -80,6 +80,7 @@ struct Stock {
 // raw dumps, application settings nor other providers' data are exposed.
 fn lookup(store: &PrototypeCatalog, table: &str, key: &str) -> Result<Value, String> {
     let result = match table {
+        "catalog" => return catalog(store, key),
         "entity" => store.entity(key).map(|r| json!({"type":r.type_})),
         "item" => store.item(key)
             .and_then(|r| r.component::<ItemComponent>())
@@ -105,10 +106,41 @@ fn lookup(store: &PrototypeCatalog, table: &str, key: &str) -> Result<Value, Str
     Ok(result.unwrap_or(Value::Null))
 }
 
+// ECS iteration order is not an author's choice order. Only publish the
+// named physical records, never unresolved fluid references from a recipe.
+fn catalog(store: &PrototypeCatalog, key: &str) -> Result<Value, String> {
+    let mut rows: Vec<_> = match key {
+        "space-connections" => store
+            .query::<SpaceConnectionComponent>()
+            .map(|(record, link)| {
+                let id = record.identity().name.as_str();
+                // SpaceConnectionPrototype.length defaults to 600 km.
+                (id, json!({"id":id,"from":link.from,"to":link.to,"length":link.length.unwrap_or(600)}))
+            })
+            .collect(),
+        "fluids" => store
+            .query::<FluidComponent>()
+            .map(|(record, fluid)| {
+                let id = record.identity().name.as_str();
+                (id, json!({
+                    "id": id, "default_temperature": fluid.default_temperature,
+                    "max_temperature": fluid.max_temperature(),
+                    "auto_barrel": fluid.auto_barrel, "hidden": fluid.hidden,
+                    "parameter": record.component::<PrototypeBaseComponent>().is_some_and(|p| p.parameter),
+                    "temperatures": store.temperatures(id).unwrap_or_default()
+                }))
+            })
+            .collect(),
+        _ => return Err(format!("生产方式不支持目录视图 {key:?}")),
+    };
+    rows.sort_unstable_by_key(|(id, _)| *id);
+    Ok(Value::Array(rows.into_iter().map(|(_, row)| row).collect()))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Mode {
-    id: String,
+    id: Value,
     title: String,
     #[serde(default)]
     facets: Vec<Facet>,
@@ -130,6 +162,23 @@ struct Mode {
     base_cost: Option<Number>,
     #[serde(default, deserialize_with = "present")]
     route: Option<ItemRoute>,
+}
+
+// The game canonicalizes the complete choice, including its JSON types.
+// A missing lookup result must not become part of a replayable key.
+fn valid_choice(value: &Value) -> bool {
+    fn name(s: &str) -> bool {
+        !s.is_empty() && s.trim() == s && !s.contains(char::is_control)
+    }
+    match value {
+        Value::String(id) => name(id),
+        Value::Array(values) => !values.is_empty() && values.iter().all(valid_choice),
+        Value::Object(fields) => {
+            !fields.is_empty() && fields.iter().all(|(k, v)| name(k) && valid_choice(v))
+        }
+        Value::Null => false,
+        Value::Number(_) | Value::Bool(_) => true,
+    }
 }
 
 fn normal() -> String {
@@ -205,7 +254,10 @@ impl Port {
 }
 
 impl Mode {
-    fn declaration(self) -> Result<Declaration<WithTechnology<WithSite>>, String> {
+    fn declaration(self) -> Result<Declaration<Process<Resource>>, String> {
+        if matches!(self.id, Value::Bool(_) | Value::Number(_)) || !valid_choice(&self.id) {
+            return Err("生产方式 id 需要非空名称、参数记录或参数数组，不能包含空值".into());
+        }
         let machine = match self.machine {
             Some(_) if self.watts.is_none() => return Err("设备须声明工作功率 watts".into()),
             Some(name) => Some(IdWithQuality::new(
@@ -220,6 +272,8 @@ impl Mode {
         };
         let physical = Process {
             machine,
+            required_technology: self.required_technology,
+            required_site: self.required_site,
             required_tile: self.required_tile,
             watts: self.watts.map(scalar).transpose()?.unwrap_or(0.),
             base_cost: self.base_cost.map(scalar).transpose()?.unwrap_or(0.),
@@ -234,13 +288,7 @@ impl Mode {
             id: self.id,
             title: self.title,
             facets: self.facets,
-            process: WithTechnology {
-                required_technology: self.required_technology,
-                physical: WithSite {
-                    required_site: self.required_site,
-                    physical,
-                },
-            },
+            process: physical,
         })
     }
 }

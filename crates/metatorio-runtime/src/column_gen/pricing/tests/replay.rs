@@ -36,7 +36,7 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
     let mut scalar = false;
     let mut expanded = false;
     for group in &mut set.groups {
-        let (inputs, outputs) = pricing_group_io(group, &ctx);
+        let (inputs, outputs) = pricing_group_io(group, &ctx, None);
         let mut physical = Vec::new();
         group.visit_choices(
             None,
@@ -51,7 +51,7 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
                 physical.push((idx, mech));
             },
         );
-        if group.machine().id == "grid" {
+        if group.machine().is_some_and(|m| m.id == "grid") {
             assert_eq!(group.loadouts().unwrap().slots.capacity, 4);
             assert_eq!(physical.len(), 70); // C(4+4,4)
         }
@@ -68,7 +68,10 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
         for var in expand(physical.iter().map(|(idx, m)| (*idx, m)), &ctx).variables {
             for (key, rate) in var.flow {
                 let deps = if rate < 0. { &inputs } else { &outputs };
-                assert!(rate == 0. || deps.contains(&key), "{key:?}");
+                assert!(
+                    rate == 0. || deps.contains(&Resource::from(key.clone())),
+                    "{key:?}"
+                );
                 if key.is::<port::Heat>() || key.is::<port::HeatAt>() || key.is::<port::Fluid>() {
                     assert!(thermal_keys.contains(&key), "{key:?}");
                 }
@@ -223,7 +226,7 @@ fn million_loadouts_price_the_last_mixed_fill_and_cancel_promptly() {
     let mut group = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default())
         .groups
         .into_iter()
-        .find(|g| g.machine().id == "grid")
+        .find(|g| g.machine().is_some_and(|m| m.id == "grid"))
         .unwrap();
     assert_eq!(group.added.len(), 1);
     assert!(group.replays());
@@ -340,7 +343,7 @@ fn rounded_prefix_aliases_cannot_erase_an_upgrade_after_cancellation() {
         .unwrap()
         .groups
         .into_iter()
-        .find(|g| g.machine().id == "grid")
+        .find(|g| g.machine().is_some_and(|m| m.id == "grid"))
         .unwrap();
         assert!(g.scalable_recipe().is_some());
         assert_eq!(g.loadouts().unwrap().slots.count(), n);
@@ -434,7 +437,7 @@ fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
             .unwrap()
             .groups
             .into_iter()
-            .find(|g| g.machine().id == "grid")
+            .find(|g| g.machine().is_some_and(|m| m.id == "grid"))
             .unwrap()
         };
         // A budget just under the physical count activates prefix sharing.

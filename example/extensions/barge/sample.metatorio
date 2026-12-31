@@ -1,0 +1,41 @@
+{
+  "schema_version": {
+    "game": "factorio",
+    "requires": ["ordered-scopes", "unified-factories", "inventory-sites", "resource-keys"]
+  },
+  "projects": [{
+    "id": 1,
+    "name": "液货驳运",
+    "settings": {"all_accessible": true, "solver": "highs", "time_scale": "seconds"},
+    "scopes": [{
+      "id": 2,
+      "name": "从 Nauvis 码头向 Aquilo 码头供水",
+      "discover_sites": true,
+      "strict_source": true,
+      "strict_sink": true,
+      "targets": [{
+        "id": 3,
+        "flow": {
+          "location": {"kind": "custom", "id": {"namespace": "barge.wharf", "revision": 1, "id": "aquilo"}},
+          "flow": {"Fluid": {"name": "water", "temperature": [15, 15]}}
+        },
+        "amount": 12
+      }],
+      "external_inputs": [{
+        "id": 4,
+        "flow": {
+          "location": {"kind": "custom", "id": {"namespace": "barge.wharf", "revision": 1, "id": "nauvis"}},
+          "flow": {"Fluid": {"name": "water", "temperature": [15, 15]}}
+        },
+        "penalty": 2
+      }, {
+        "id": 5,
+        "flow": {
+          "location": {"kind": "custom", "id": {"namespace": "barge.wharf", "revision": 1, "id": "nauvis"}},
+          "flow": {"Resource": {"namespace": "barge", "revision": 1, "id": "pressurant"}}
+        },
+        "penalty": 1
+      }]
+    }]
+  }]
+}

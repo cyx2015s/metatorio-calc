@@ -2,7 +2,7 @@ import type { IdWithQuality, Location, Mechanic, MechanicEntry, Suggestion } fro
 import { locationKey, locationLabel } from "./located.ts";
 import { processCaption, processKey, type ProcessIndex } from "./processes.ts";
 
-import { endpoints, missingHost, routeLabel, type Endpoints, type linkedStation } from "./item-route.ts";
+import { endpoints, installationSite, missingHost, routeLabel, type Endpoints, type linkedStation } from "./item-route.ts";
 import { selectors, selected } from "./editor.ts";
 export { machineKind, mechanicKindLabels, mechanicUnit } from "./editor.ts";
 
@@ -104,7 +104,7 @@ function describeModules(op: ModuleEdit, graded: (kind: string, value: IdWithQua
 /** Keep display and comparison on the same typed fields. A suggestion is
  * an ordered edit sequence, not a bag of defaults. Never replay a partial
  * configuration in the UI or claim a match for such a sequence. */
-export function suggestionView({preset: original, role}: Suggestion, processes: ProcessIndex | undefined, localize: Localize,
+export function suggestionView({preset: original, host, matched_end}: Suggestion, processes: ProcessIndex | undefined, localize: Localize,
   {requested, ambient, edited, linked}: {
     requested?: Location; ambient?: Location; edited?: Endpoints; linked?: ReturnType<typeof linkedStation>;
   } = {}) {
@@ -113,13 +113,15 @@ export function suggestionView({preset: original, role}: Suggestion, processes: 
   const mode = choice?.role === "process" ? processes?.lookup(choice.value) : undefined;
   const route = mode?.route;
   const peer = original.fields.find(f => f["set-peer"])?.["set-peer"];
-  const end = role === "producer" ? route?.output.end : role === "consumer" ? route?.input.end : undefined;
-  const locked = (requested ?? ambient) ? end : undefined;
+  // Static ports can outweigh or cancel the moving payload. The sign of
+  // the net offer does not identify the endpoint the user asked about.
+  const locked = matched_end ?? undefined;
+  const assigned = host ? installationSite(host, requested, ambient) : undefined;
   const other = !route || route.fixed || edited ? undefined
-    : locked === "peer" ? "host" : locked === "host" && !peer ? "peer" : undefined;
+    : locked === "peer" && !host ? "host" : locked === "host" && !peer ? "peer" : undefined;
   const pending = linked === "choose" ? other : undefined;
   const station = linked === "choose" ? undefined : linked;
-  const ends = route ? edited ?? endpoints(route, requested, ambient, peer ?? (other === "peer" ? station : undefined)) : undefined;
+  const ends = route ? edited ?? endpoints(route, assigned, ambient, peer ?? (other === "peer" ? station : undefined)) : undefined;
   if (ends && other === "host" && station && locationKey(station) !== locationKey(ambient)) ends.location = station;
   const issue = pending === "peer" ? "请先选择对端平台"
     : pending || (route && ends && missingHost(route, ends, ambient)) ? "请先选择地面站点" : undefined;
@@ -146,7 +148,7 @@ export function suggestionView({preset: original, role}: Suggestion, processes: 
   const grade = (value: number | null) => value === null ? "自动" : value + " ℃";
   let selected: {value?: string | IdWithQuality; mode?: string} | undefined;
   let unavailable = false;
-  let location = ends ? ends.location : requested;
+  const location = ends ? ends.location : mode ? assigned : requested;
   for (const field of fields) {
     const choice = field.select;
     if (choice) {
@@ -160,11 +162,6 @@ export function suggestionView({preset: original, role}: Suggestion, processes: 
       if (choice.role === "process") {
         if (!mode) unavailable = true;
         else {
-          // A remote output may be sold at a different site from the producing machine.
-          // Keep an inherited address when it already resolves to the required site.
-          if (!route && mode.required_site) {
-            if (locationKey(requested ?? ambient) !== locationKey(mode.required_site)) location = mode.required_site;
-          } else if (!route && requested?.kind === "custom") location = undefined;
           if (mode.machine) {
             remember("machine", mode.machine);
             if (route) details.push("设备 " + graded("entity", mode.machine));

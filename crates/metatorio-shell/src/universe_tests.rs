@@ -55,14 +55,14 @@ fn scenario() -> AppDocument {
     let local = |flow: Value| json!({"location":{"kind":"planet","name":"nauvis"},"flow":flow});
     AppDocument::from_projects(serde_json::from_value(json!([{
         "id":1,"settings":{"all_accessible":true},
-        "scopes":[{"factory":{"id":2}}, {"universe":{
+        "scopes":[{"id":2}, {"discover_sites":true,
             "id":3,
             "targets":[{"id":10,"flow":local(json!({"Item":{"id":"plate","quality":"normal"}})),"amount":1}],
             "external_inputs":[
                 {"id":11,"flow":local(json!({"Item":{"id":"ore","quality":"normal"}})),"penalty":0},
                 {"id":12,"flow":local(json!("Electricity")),"penalty":0}
             ]
-        }}]
+        }]
     }])).unwrap())
 }
 fn host(doc: AppDocument) -> Arc<TestHost> {
@@ -79,7 +79,7 @@ fn host(doc: AppDocument) -> Arc<TestHost> {
     host
 }
 fn add_configured(doc: &mut AppDocument) {
-    let table:metatorio_runtime::FactoryDocument=serde_json::from_value(json!({"mechanics":[{"id":20,"enabled":true,"mechanic":{"type":"local","location":{"kind":"planet","name":"nauvis"},"activity":{"type":"recipe","recipe":{"id":"smelt","quality":"normal"},"machine":{"id":"big","quality":"normal"},"module_config":{"modules":[{"id":"speed","quality":"normal"},{"id":"speed","quality":"normal"}]}}}}]})).unwrap();
+    let table:metatorio_runtime::FactoryDocument=serde_json::from_value(json!({"mechanics":[{"id":20,"enabled":true,"mechanic":{"location":{"kind":"planet","name":"nauvis"},"activity":{"type":"recipe","recipe":{"id":"smelt","quality":"normal"},"machine":{"id":"big","quality":"normal"},"module_config":{"modules":[{"id":"speed","quality":"normal"},{"id":"speed","quality":"normal"}]}}}}]})).unwrap();
     doc.projects[0]
         .factories_mut()
         .nth(1)
@@ -104,12 +104,12 @@ async fn cleanup_publishes_one_complete_result_and_does_not_annotate_the_cache()
     let doc = AppDocument::from_projects(
         serde_json::from_value(json!([{
             "id":1,"context_id":"test","settings":{"all_accessible":true},
-            "scopes":[{"factory":{"id":2,"strict_source":false,"settings":{"planet":"nauvis"},
-                "mechanics":[{"id":3,"mechanic":row}],
-                "targets":[{"id":4,"flow":steam,"amount":1}]}},
-            {"universe":{"id":9,"strict_source":false,
-                "mechanics":[{"id":5,"mechanic":{"type":"local","location":site,"mechanic":row}}],
-                "targets":[{"id":6,"flow":{"location":site,"flow":steam},"amount":1}]}}]
+            "scopes":[{"id":2,"strict_source":false,"settings":{"planet":"nauvis"},
+                "mechanics":[{"id":3,"mechanic":{"activity":row}}],
+                "targets":[{"id":4,"flow":{"flow":steam},"amount":1}]},
+            {"discover_sites":true,"id":9,"strict_source":false,
+                "mechanics":[{"id":5,"mechanic":{"location":site,"activity":row}}],
+                "targets":[{"id":6,"flow":{"location":site,"flow":steam},"amount":1}]}]
         }]))
         .unwrap(),
     );

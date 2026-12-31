@@ -70,15 +70,19 @@ impl RouteIndex {
         allows: impl Fn(&ProcessKey) -> bool,
     ) -> Result<Self, String> {
         let (store, effective, doc, access) = inputs.parts();
-        let hosts: AIndexSet<_> = sites.iter().flatten().collect();
+        let mut hosts: AIndexMap<_, _> = sites
+            .iter()
+            .flatten()
+            .map(|host| (host, (std::collections::HashMap::new(), None)))
+            .collect();
         let links = match &effective.planning.orbital_links {
             Some(links) => links
                 .iter()
-                .filter(|l| hosts.contains(&l.ground) && hosts.contains(&l.platform))
+                .filter(|l| hosts.contains_key(&l.ground) && hosts.contains_key(&l.platform))
                 .cloned()
                 .collect(),
-            None if hosts.contains(&Location::space()) => hosts
-                .iter()
+            None if hosts.contains_key(&Location::space()) => hosts
+                .keys()
                 .filter(|l| l.planet_name().is_some() && !l.is_specific())
                 .map(|l| OrbitalLink::shared((*l).clone()))
                 .collect(),
@@ -92,28 +96,30 @@ impl RouteIndex {
             effective.settings.orbital_transport_costs.clone(),
             inputs.lifts(),
             |key, mode, host| {
-                if !allows(key)
-                    || !hosts.contains(host)
-                    || !(crate::auto_plan::OperatingPoint { key, mode }).enabled(
-                        store,
-                        Some(access),
-                        &qualities,
-                    )
-                {
+                let Some((machines, build_site)) = hosts.get_mut(host) else {
+                    return false;
+                };
+                if !allows(key) {
                     return false;
                 }
-                let (planet, surface) = host.environment();
-                let site = metatorio_core::planet::BuildSite::new(
+                crate::auto_plan::OperatingPoint { key, mode }.enabled(
                     store,
-                    planet,
-                    surface,
-                    options.ignore_surface_conditions,
-                );
-                mode.machine().is_none_or(|device| {
-                    store.entity(&device.id).is_some_and(|r| {
-                        crate::auto_plan::can_install(r, mode.required_tile(), options, &site)
-                    })
-                })
+                    Some(access),
+                    &qualities,
+                    options,
+                    machines,
+                    || {
+                        build_site.get_or_insert_with(|| {
+                            let (planet, surface) = host.environment();
+                            metatorio_core::planet::BuildSite::new(
+                                store,
+                                planet,
+                                surface,
+                                options.ignore_surface_conditions,
+                            )
+                        })
+                    },
+                )
             },
         )?;
         if effective.planning.preserve_existing_mechanics {
@@ -161,7 +167,7 @@ impl RouteIndex {
                         v.insert(Arc::new(metatorio_core::expand::fixed_terms_at(
                             &program.key,
                             &ctx,
-                            host,
+                            Some(host),
                         )?))
                     }
                 };
@@ -198,13 +204,17 @@ impl RouteIndex {
         Self::compile(store, links, qualities, costs, lifts, |_, _, _| true).unwrap()
     }
 
-    fn compile(
-        store: &PrototypeStore,
+    fn compile<'s>(
+        store: &'s PrototypeStore,
         links: Vec<OrbitalLink>,
         qualities: &[String],
         costs: OrbitalTransportCosts,
         lifts: &Lifts,
-        allows: impl Fn(&ProcessKey, &metatorio_core::process::FrozenProcess, &Location) -> bool,
+        mut allows: impl FnMut(
+            &'s ProcessKey,
+            &'s metatorio_core::process::FrozenProcess,
+            &Location,
+        ) -> bool,
     ) -> Result<Self, String> {
         let mut this = Self {
             programs: vec![],
@@ -264,8 +274,7 @@ impl RouteIndex {
             });
         }
         if !this.links.is_empty() {
-            this.items = store
-                .group(PrototypeGroup::Item)
+            this.items = metatorio_core::process::parameter_values(store, PrototypeGroup::Item)
                 .map(|r| {
                     let properties = ItemProperties::lookup(store, &r.name)
                         .ok_or_else(|| format!("物品 {} 缺少物性记录", r.name))?;

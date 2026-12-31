@@ -380,8 +380,8 @@ impl Draft {
         if let Some(picker) = &mut self.picker {
             let (store, rows, row) = source?;
             return picker
-                .show(ui, store, rows, row, labels)
-                .map(|edit| self.scope.edit(self.id, edit));
+                .show(ui, store, rows, row, &mut self.sites, labels)
+                .map(|edit| AppMessage::edit(self.scope.project, self.scope.target, edit));
         }
         if let Some((store, rows, row)) = source {
             if let Some(message) = ui

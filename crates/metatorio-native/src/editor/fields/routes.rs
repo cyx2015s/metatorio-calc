@@ -1,8 +1,8 @@
 //! Host placement and an optional peer are edited on the same activity.
 //! Selecting a site changes only this row, never the site's other users.
 use super::{AppMessage, ComboBox, MechanicAction, PrototypeStore, Row, Rows, Scope, Ui, WARN};
+use crate::project::site_name;
 use metatorio_core::{LaunchChoice, Location, OrbitalLink, Processes};
-use metatorio_data::store::PrototypeGroup;
 use metatorio_runtime::validate::{MechanicOptions, MechanicPicker};
 
 fn launch_title(choice: &LaunchChoice) -> &str {
@@ -30,11 +30,12 @@ impl Sites {
         rows: Rows<'_>,
         location: Option<&Location>,
         partner: Option<&Location>,
+        allow_inherit: bool,
     ) -> Option<Option<Location>> {
         let platform = partner.is_some_and(|other| !other.is_space());
         let label = if platform { "货运平台" } else { "地点" };
         let caption = match location {
-            Some(site) => format!("{label} · {site}"),
+            Some(site) => format!("{label} · {}", site_name(store, site)),
             None => format!("{label} · 跟随工厂"),
         };
         let id = ui.make_persistent_id(label);
@@ -44,7 +45,8 @@ impl Sites {
             .selected_text(&caption)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
-                if partner.is_none()
+                if allow_inherit
+                    && partner.is_none()
                     && ui
                         .selectable_label(location.is_none(), "跟随工厂")
                         .clicked()
@@ -79,27 +81,18 @@ impl Sites {
                     .as_ref()
                     .is_none_or(|(v, _)| *v != rows.solve_version())
                 {
-                    let mut choices = std::collections::BTreeSet::from([Location::space()]);
-                    for p in store.group(PrototypeGroup::Planet) {
-                        choices.insert(Location::planet(&p.name));
-                        choices.insert(Location::orbit(&p.name));
-                    }
-                    for p in store.group(PrototypeGroup::SpaceLocation) {
-                        choices.insert(Location::orbit(&p.name));
-                    }
-                    choices.extend(
-                        Processes::active(store)
-                            .sites()
-                            .cloned()
-                            .map(Location::custom),
-                    );
+                    let mut choices: Vec<_> = Location::catalog(store).collect();
                     choices.extend(
                         rows.source_sites(store)
                             .mentioned()
-                            .filter(|at| at.site().is_some())
-                            .cloned(),
+                            .filter(|at| {
+                                at.site().is_some()
+                                    && metatorio_core::process::check_site(store, at).is_ok()
+                            })
+                            .cloned()
+                            .collect::<std::collections::BTreeSet<_>>(),
                     );
-                    self.choices = Some((rows.solve_version(), choices.into_iter().collect()));
+                    self.choices = Some((rows.solve_version(), choices));
                 }
                 let (_, choices) = self.choices.as_ref()?;
                 for at in choices {
@@ -109,12 +102,21 @@ impl Sites {
                             continue;
                         }
                     }
-                    let text = if at.is_shared_space() {
-                        "太空".to_owned()
-                    } else {
-                        at.to_string()
-                    };
-                    if ui.selectable_label(Some(at) == location, text).clicked() {
+                    let mut text = site_name(store, at);
+                    if let Some(place) = at
+                        .custom_id()
+                        .and_then(|id| Processes::active(store).place(id))
+                    {
+                        text.push_str(&format!(" · {}", place.class));
+                        if let Some(body) = &place.requires {
+                            text.push_str(&format!(" · 需解锁 {body}"));
+                        }
+                    }
+                    if ui
+                        .selectable_label(Some(at) == location, text)
+                        .on_hover_text(at.to_string())
+                        .clicked()
+                    {
                         return Some(Some(at.clone()));
                     }
                 }
@@ -153,11 +155,15 @@ pub(super) fn show(
         .and_then(|mode| mode.route())
         .and_then(|r| r.fixed.as_ref());
     if let Some(pair) = fixed {
-        ui.label(format!("固定地点 · {}  对端 · {}", pair.host, pair.peer));
+        ui.label(format!(
+            "固定地点 · {}  对端 · {}",
+            site_name(store, &pair.host),
+            site_name(store, &pair.peer)
+        ));
         return None;
     }
     let platform = row.content.peer;
-    if let Some(chosen) = sites.choose(ui, store, rows, row.location, platform) {
+    if let Some(chosen) = sites.choose(ui, store, rows, row.location, platform, true) {
         return Some(AppMessage::edit(
             scope.project,
             scope.target,
@@ -176,6 +182,7 @@ pub(super) fn show(
                 Some(platform),
                 row.location
                     .or(rows.factory_environment().default_location().as_ref()),
+                false,
             )
             .flatten()
     {

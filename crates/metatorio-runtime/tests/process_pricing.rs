@@ -2,6 +2,8 @@
 #![cfg(feature = "highs")]
 
 use metatorio_runtime::FactoryId;
+#[path = "process_pricing/allocation.rs"]
+mod allocation;
 #[path = "../../../tests/support/heap.rs"]
 mod heap;
 #[allow(dead_code)] // This host installs a custom process catalog.

@@ -469,9 +469,7 @@ async function checkProcessEdits(browser, url) {
   assert.equal((await writes()).length,1);
   await page.evaluate(async () => {
     window.__testProcesses = game.modes;
-    game.runtime.catalogIndex = {...game.catalog, entries: [...game.catalog.entries,
-      ...['nauvis', 'fulgora'].map(name => ({kind:'planet', name, localized_name:name, categories:[]}))
-    ]};
+    game.runtime.catalogIndex = window.__testPlanetCatalog(game.catalog);
     await game.runtime.selectScope({project:1,target:7});
     game.runtime.selectLocation({entries:{kind:'planet',name:'fulgora'}});
   });

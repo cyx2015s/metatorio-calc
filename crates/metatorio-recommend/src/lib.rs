@@ -78,6 +78,8 @@ pub fn visit_for_flow(
 fn native(store: &PrototypeStore, flow: &DualVar, out: &mut dyn Suggestions) {
     let emit = &mut |row| out.push(row);
     let item = |kind, name: &str| Suggestion {
+        host: None,
+        matched_end: None,
         preset: NewMechanic::new(kind).with(Field::Select(SelectionEdit::Item(name.into()))),
         name: name.to_string(),
         role: "producer".into(),
@@ -170,6 +172,8 @@ fn item_suggestions(
                 .any(|p| matches!(p, Product::Item(i) if i.name == target) && p.has_output());
         if yields_item {
             emit(Suggestion {
+                host: None,
+                matched_end: None,
                 preset: NewMechanic::new(Kind::Mining)
                     .with(Field::Select(SelectionEdit::Resource(record.name.clone()))),
                 name: record.name.clone(),
@@ -197,6 +201,8 @@ fn item_recipe<T>(
             .find(|&base| ports.clone().any(|port| matches(port, base, level)))
     });
     Some(Suggestion {
+        host: None,
+        matched_end: None,
         preset: NewMechanic::new(Kind::Recipe).with(Field::Select(SelectionEdit::Recipe(
             IdWithQuality::new(name, &qualities[selected.unwrap_or(0)]),
         ))),

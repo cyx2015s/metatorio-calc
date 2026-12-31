@@ -923,7 +923,8 @@ export type CatalogIndex_Deserialize = {
 	 */
 	names: { [key in string]: string },
 	entries: IndexEntry_Deserialize[],
-	logistics_sites: ResourceId[],
+	locations: Location_Deserialize[],
+	places: Place_Deserialize[],
 	dimensions: DimensionValue[],
 };
 
@@ -937,7 +938,8 @@ export type CatalogIndex_Serialize = {
 	 */
 	names: { [key in string]: string },
 	entries: IndexEntry_Serialize[],
-	logistics_sites: ResourceId[],
+	locations: Location_Serialize[],
+	places: Place_Serialize[],
 	dimensions: DimensionValue[],
 };
 
@@ -3369,6 +3371,22 @@ export type PickerTarget_Deserialize = MechanicId | { template: NewMechanic_Dese
  */
 export type PickerTarget_Serialize = MechanicId | { template: NewMechanic_Serialize; location?: Location_Serialize };
 
+export type Place = Place_Serialize | Place_Deserialize;
+
+export type Place_Deserialize = {
+	id: ResourceId,
+	class: ResourceId,
+	title: string,
+	requires?: Location_Deserialize,
+};
+
+export type Place_Serialize = {
+	id: ResourceId,
+	class: ResourceId,
+	title: string,
+	requires?: Location_Serialize,
+};
+
 export type PlanInspection = {
 	id: string,
 	title: string,
@@ -5489,6 +5507,16 @@ export type Suggestion_Deserialize = {
 	 *  may differ from the queried inventory (e.g. remote production).
 	 */
 	preset: NewMechanic_Deserialize,
+	/**
+	 *  An installation selected by the binding, which can differ from
+	 *  the requested inventory. Omitted if inherited or still to be chosen.
+	 */
+	host?: Location_Deserialize | null,
+	/**
+	 *  The endpoint tied to the inventory in the query, independent of
+	 *  the final net direction after adding any fixed inputs and outputs.
+	 */
+	matched_end?: RouteEnd | null,
 	name: string,
 	/**  目录中 producer 产出该流，consumer 消耗该流，return 仅表示内部回流。 */
 	role: string,
@@ -5502,6 +5530,16 @@ export type Suggestion_Serialize = {
 	 *  may differ from the queried inventory (e.g. remote production).
 	 */
 	preset: NewMechanic_Serialize,
+	/**
+	 *  An installation selected by the binding, which can differ from
+	 *  the requested inventory. Omitted if inherited or still to be chosen.
+	 */
+	host?: Location_Serialize,
+	/**
+	 *  The endpoint tied to the inventory in the query, independent of
+	 *  the final net direction after adding any fixed inputs and outputs.
+	 */
+	matched_end?: RouteEnd,
 	name: string,
 	/**  目录中 producer 产出该流，consumer 消耗该流，return 仅表示内部回流。 */
 	role: string,

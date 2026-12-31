@@ -10,11 +10,11 @@
   import { processPage } from "$lib/runtime/client";
   import ProcessAxis from "./ProcessAxis.svelte";
   import CatalogPages, { type Position } from "./CatalogPages.svelte";
-  import { endpoints, missingHost, type Endpoints } from "$lib/mechanics/item-route";
+  import { endpoints, installationSite, missingHost, type Endpoints } from "$lib/mechanics/item-route";
   import RouteEndpoints from "./RouteEndpoints.svelte";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import type { MechanicActions, Replacement } from "$lib/mechanics/actions";
-  import type { MechanicEntry } from "$lib/runtime/types";
+  import type { Location, MechanicEntry } from "$lib/runtime/types";
   import HoverIcon from "./HoverIcon.svelte";
   import ProcessPreview from "./ProcessPreview.svelte";
 
@@ -27,7 +27,7 @@
     const scope = actions.commands.scope;
     const expected = replacing?.expected ?? runtime.captureEdit(scope.project);
     const source = editing ? {entry: editing, expected, title: editing.mechanic.process ? processLabel(editing.mechanic.process) : "生产方式"} : replacing;
-    const intent = actions.beginProcess(kind, source);
+    const intent = actions.beginProcess(kind, source, editing?.id);
     const saved = editing?.mechanic;
     const focus = saved?.process ? {
       process: saved.process,
@@ -36,7 +36,6 @@
       ...(saved.peer && {peer: saved.peer}),
     } : null;
     return {
-      commands: runtime.mechanicCommands(scope, expected),
       request: runtime.previewRequest(scope), catalog: runtime.catalogIndex, pin: runtime.catalogPin, generation: runtime.prototypeKey,
       owner: runtime.settingsOwner, location: intent.location, choose: intent.choose,
       ambient: runtime.defaultLocation, source, initial, id: editing?.id, focus,
@@ -54,8 +53,7 @@
   const matches = $derived(current && matchesProcess(current, session.focus?.machine));
   const menu = session.catalog?.process_menu;
   const previewId = $props.id();
-  let inspected = $state<string>();
-  let ends = $state.raw<Endpoints>();
+  let inspected = $state.raw<{key: string} & Partial<Endpoints>>();
   let last = $state<number>();
   let search = $state("");
   let position = $state.raw<Position>({ offset: 0 });
@@ -121,24 +119,26 @@
     refresh({ source, picks: filters.picks.filter(([i]) => i === keep) });
   }
 
-  function inspect(option: ProcessOption) {
+  function inspect(option: ProcessOption, location?: Location) {
     const key = processKey(option.process);
-    inspected = inspected === key ? undefined : key;
-    if (!option.route) return;
+    if (inspected?.key === key) {
+      inspected = undefined;
+      return;
+    }
+    if (!option.route) {
+      inspected = {key, location};
+      return;
+    }
     const source = session.source?.entry;
-    const pair = endpoints(option.route, session.location, session.ambient, source?.mechanic.peer);
+    const pair = endpoints(option.route, location, session.ambient, source?.mechanic.peer);
     // Replacement with no location keeps the original address.
-    if (source?.location && !pair.location && session.ambient?.kind === "planet") pair.location = session.ambient;
-    ends = pair;
+    if (source?.location && !pair.location) pair.location = session.ambient;
+    inspected = {key, ...pair};
   }
 
-  function choose(option: ProcessOption) {
+  function choose(option: ProcessOption, placement: Partial<Endpoints>) {
     if (!active || !page) return;
-    if (option.route && (!ends || missingHost(option.route, ends, session.ambient))) return;
-    // Leaving a route discards the selected item and its other endpoint.
-    if (session.id != null && !session.focus?.peer && !option.route) {
-      void session.commands.setProcess(session.id, option.process).catch(() => {});
-    } else void session.choose(option, option.route ? ends : undefined);
+    void session.choose(option, placement);
     close();
   }
 </script>
@@ -189,36 +189,53 @@
         {#each rows as option, i (processKey(option.process))}
           {@const key = processKey(option.process)}
           {@const selected = session.focus && key === processKey(session.focus.process) && matchesProcess(option, session.focus?.machine)}
-          {@const expanded = active && inspected === key}
-          {@const misplaced = !option.route && option.required_site && locationKey(option.required_site) !== locationKey(session.location ?? session.ambient)}
+          {@const expanded = active && inspected?.key === key ? inspected : undefined}
+          {@const site = expanded ? expanded.location : installationSite(option.required_site, session.location, session.ambient)}
+          {@const moves = locationKey(site) !== locationKey(session.location)}
           {@const label = previewId + "-choice-" + i}
           <div class="mode">
-            <button type="button" class="choice" disabled={(selected && !option.route) || !!misplaced} title={processLabel(option.process)}
-              aria-expanded={option.route ? expanded : undefined} onclick={() => option.route ? inspect(option) : choose(option)}>
+            <button type="button" class="choice" disabled={selected && !option.route && !moves} title={processLabel(option.process)}
+              aria-expanded={option.route ? !!expanded : undefined} onclick={() => option.route ? inspect(option, site) : choose(option, {location: site})}>
               {#if option.machine}<HoverIcon type="entity" name={option.machine.id} size={24} quality={option.machine.quality} />{/if}
               <span id={label}>
-                <strong>{option.caption}</strong>{selected ? "（当前）" : ""}
+                <strong>{option.caption}</strong>{selected && !moves ? "（当前）" : ""}
                 <small>{#if option.machine}{runtime.localizedName("entity", option.machine.id)} · {runtime.localizedName("quality", option.machine.quality)} · {/if}{#if option.route}物品运输 · {/if}{option.process.provider} @{option.process.revision}</small>
-                {#if option.required_site && !option.route}
-                  <small>{misplaced ? "请先将地点设为" : "指定地点"} {locationLabel(option.required_site, (k,n) => runtime.localizedName(k,n))}</small>
+                {#if !option.route && (option.required_site || moves)}
+                  <small>{moves ? "同时改到" : "指定地点"} {locationLabel(site ?? session.ambient, (k,n) => runtime.localizedName(k,n))}</small>
                 {/if}
                 {#if option.required_technology}
                   <small>自动发现需要科技 {runtime.localizedName("technology", option.required_technology)}</small>
                 {/if}
               </span>
             </button>
-            <button type="button" class="btn ghost" aria-expanded={expanded} aria-describedby={label}
+            <button type="button" class="btn ghost" aria-expanded={!!expanded} aria-describedby={label}
               aria-controls={expanded ? previewId : undefined}
-              onclick={() => inspect(option)}>{expanded ? "收起" : option.route ? "配置" : "查看"}</button>
+              onclick={() => inspect(option, site)}>{expanded ? "收起" : option.route ? "配置" : "查看"}</button>
           </div>
-          {#if expanded && option.route && ends}
+          {#if expanded?.peer && option.route}
+            {@const ends = {location: site, peer: expanded.peer}}
             <div class="configure" id={previewId}>
-              <RouteEndpoints route={option.route} {ends} installed={!!option.machine} inherit={!session.source?.entry.location} change={pair => ends = pair} />
+              <RouteEndpoints route={option.route} {ends} installed={!!option.machine} inherit={!session.source?.entry.location} change={pair => inspected = {key, ...pair}} />
               <button type="button" class="btn" disabled={missingHost(option.route, ends, session.ambient)}
-                onclick={() => choose(option)}>选择物品并试配</button>
+                onclick={() => choose(option, ends)}>选择物品并试配</button>
             </div>
           {:else if expanded}
-            <ProcessPreview id={previewId} request={session.request} option={option} location={session.location ?? null} />
+            {#if !option.required_site}
+              <label>安装地点
+                <select value={locationKey(site)} onchange={e => {
+                  const location = runtime.selectableSites.find(p => locationKey(p) === e.currentTarget.value);
+                  if (location || !session.source?.entry.location) inspected = {key, location};
+                }}>
+                  {#if !session.source?.entry.location}<option value="">跟随默认</option>{/if}
+                  {#each runtime.selectableSites as p (locationKey(p))}
+                    <option value={locationKey(p)}>{locationLabel(p, (k,n) => runtime.localizedName(k,n))}</option>
+                  {/each}
+                </select>
+              </label>
+            {/if}
+            {#key locationKey(site)}
+              <ProcessPreview id={previewId} request={session.request} option={option} location={site ?? null} />
+            {/key}
           {/if}
         {:else}
           <small>没有符合条件的组合，请调整筛选或查看全部组合。</small>

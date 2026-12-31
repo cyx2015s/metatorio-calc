@@ -1,0 +1,17 @@
+{
+  "quality": {"normal": {"level": 0}},
+  "planet": {"nauvis": {}, "gleba": {}, "aquilo": {}},
+  "space-location": {"solar-system-edge": {}},
+  "space-connection": {
+    "nauvis-gleba": {"from": "nauvis", "to": "gleba", "length": 15000},
+    "gleba-aquilo": {"from": "gleba", "to": "aquilo", "length": 30000},
+    "aquilo-solar-system-edge": {"from": "aquilo", "to": "solar-system-edge", "length": 100000}
+  },
+  "fluid": {
+    "water": {"default_temperature": 15, "max_temperature": 100, "heat_capacity": "2kJ", "auto_barrel": true},
+    "steam": {"default_temperature": 15, "max_temperature": 500, "heat_capacity": "200J", "auto_barrel": false}
+  },
+  "storage-tank": {
+    "storage-tank": {"collision_box": [[-1.3, -1.3], [1.3, 1.3]], "fluid_box": {"volume": 25000}}
+  }
+}

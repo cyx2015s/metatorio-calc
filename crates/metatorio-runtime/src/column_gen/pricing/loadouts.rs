@@ -132,7 +132,7 @@ impl PricingGroup<'_> {
                     .component::<RecipeComponent>()?,
                 machine: ctx
                     .prototype
-                    .entity(&self.machine().id)?
+                    .entity(&self.machine()?.id)?
                     .component::<CraftingMachineComponent>()?,
             })
         });

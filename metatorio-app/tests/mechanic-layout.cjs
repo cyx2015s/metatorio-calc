@@ -63,6 +63,15 @@ async function seed(page, count, withHeat = false, routes = []) {
   const mechanics=Array.from({length:count},(_,i)=>({id:i+1,enabled:true,mechanic:structuredClone(variants[i%variants.length])}));
   const project={id:1,name:'布局验证',context_id:'test',settings:{time_scale:'minutes',milestones:[],recipe_productivity:[],infinite_levels:[],ignore_productivity:false,mining_productivity:0,all_accessible:true,quality_limit:'legendary'},planning:{preserve_existing_mechanics:false,alternative_count:1,machine_preferences:[],enumerate_modules:[],enumerate_beacons:[]},scopes:[{id:2,discover_sites:false,name:'65 机制 · 混合品质',settings:{planet:null,surface:null},targets:[{id:1,flow:{Item:q('iron-plate')},amount:1}],external_inputs:[],target_expressions:[],mechanics,strict_source:true,strict_sink:true}]};
   const doc={projects:[project]};
+  // Shared desktop reply for timing tests that offer two destinations.
+  window.__testPlanetCatalog = catalog => {
+    const planets = [{kind:'planet',name:'nauvis'}, {kind:'planet',name:'fulgora'}];
+    return {...catalog,
+      locations:[...planets, {kind:'space'}, {kind:'space',orbit:'nauvis'}, {kind:'space',orbit:'fulgora'}],
+      entries:[...catalog.entries,...planets.map(p => ({...p,localized_name:p.name,categories:[],
+        group:'environment',subgroup:'planet',order:p.name}))],
+    };
+  };
   const ctx={id:'test',name:'vanilla-2.1',created_at:0,game_version:'2.1.22',mods:[],loaded:true,groups:[],icon_root:null,active:true};
   let callbacks=new Map(),callbackId=1; const calls=[]; window.__layoutCalls=calls; window.__layoutDocument=doc;
   const axis=window.__testProcessAxis=(source,key,label,catalog,values)=>({
@@ -188,7 +197,7 @@ async function seed(page, count, withHeat = false, routes = []) {
      const {session,catalog_stamps}=window.__catalogFrame();
      const stamp=new Map(catalog_stamps).get(args.contextId);
      if(!stamp) throw Error('未载入目录 '+args.contextId);
-     return {logistics_sites:[],dimensions:[],...index,session,stamp,context_id:args.contextId};
+     return {locations:[{kind:'space'}],places:[],dimensions:[],...index,session,stamp,context_id:args.contextId};
     }
     if(command==='process_lookup') return args.keys.map(window.__testProcess).filter(Boolean);
     if(command==='process_page') {

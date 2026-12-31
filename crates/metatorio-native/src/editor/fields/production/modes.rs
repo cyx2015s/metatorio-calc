@@ -1,7 +1,7 @@
 //! Filter the installed manifest, never the Cartesian product of its fields.
 //! A filter is a query. Only a click on a result can stage a guarded edit.
 use super::{Edit, PrototypeStore, Row, Rows, Trial, Ui, WARN};
-use crate::{editor::catalog::show_results, project::matches_process};
+use crate::{editor::catalog::show_results, project::site_name};
 use metatorio_core::{
     Location, ProcessKey, Processes, expand::AddressedPreview, process::FrozenProcess,
 };
@@ -32,22 +32,21 @@ struct Inspection {
 
 #[derive(Clone, Copy)]
 pub(in crate::editor) enum ModeTarget<'a> {
-    Edit(Row<'a>),
+    Edit(Row<'a>, Option<&'a Location>),
     New {
         location: Option<&'a Location>,
         confirm: &'static str,
-        replacing: bool,
     },
 }
 
-fn caption(mode: &FrozenProcess) -> String {
+fn caption(store: &PrototypeStore, mode: &FrozenProcess) -> String {
     let mut text = mode.caption();
     if let Some(tile) = mode.required_tile() {
         text.push_str(" · ");
         text.push_str(tile);
     }
     if let Some(at) = mode.required_site() {
-        text.push_str(&format!(" · 限定地点 {at}"));
+        text.push_str(&format!(" · 限定地点 {}", site_name(store, at)));
     }
     if let Some(machine) = mode.machine() {
         text.push_str(&format!(" · {} · {}", machine.id, machine.quality));
@@ -67,8 +66,12 @@ fn details(ui: &mut Ui, key: &ProcessKey, mode: &FrozenProcess) {
     }
 }
 
-fn operating_point(ui: &mut Ui, site: &Result<(ProcessSite, AddressedPreview), String>) {
-    use crate::solution::{resource, unit};
+fn operating_point(
+    ui: &mut Ui,
+    store: &PrototypeStore,
+    site: &Result<(ProcessSite, AddressedPreview), String>,
+) {
+    use crate::{project::resource_name, solution::unit};
 
     let (site, rated) = match site {
         Ok(pair) => pair,
@@ -96,13 +99,17 @@ fn operating_point(ui: &mut Ui, site: &Result<(ProcessSite, AddressedPreview), S
     ui.collapsing("候选工艺 · 每台流量", |ui| {
         ui.weak("额定净流量");
         for (port, rate) in &rated.net {
-            ui.label(format!("{}  {rate:+} {}", resource(port), unit(&port.flow)));
+            ui.label(format!(
+                "{}  {rate:+} {}",
+                resource_name(Some(store), port),
+                unit(&port.flow)
+            ));
         }
         for (port, input, output) in &rated.returns {
             let unit = unit(&port.flow);
             ui.label(format!(
                 "{}  输入 {} {unit} · 返还 {output} {unit}",
-                resource(port),
+                resource_name(Some(store), port),
                 -input
             ));
         }
@@ -134,28 +141,28 @@ impl Modes {
         if !changed && !relabel && self.matches.is_some() {
             return false;
         }
-        let query = self.search.trim().to_lowercase();
+        let modes = Processes::active(store);
+        let mut search = metatorio_runtime::factorio::processes::ProcessSearch::words(
+            modes,
+            labels.map(|l| l.names.as_ref()),
+            &self.search,
+        );
         // A late language table may add hits. Preserve an explicit choice
         // if it still matches; never silently select a new result.
         if changed
             || self
                 .staged
                 .as_ref()
-                .is_some_and(|key| !matches_process(key, key.get(store).ok(), labels, &query))
+                .is_some_and(|key| !search.matches(key, modes.by_key(key)))
         {
             self.staged = None;
         }
         let rows = self.matches.get_or_insert_with(Vec::new);
         rows.clear();
         let candidates = self.filters.matching(store.projection::<ProcessCatalog>());
-        if query.is_empty() {
+        if search.is_empty() {
             rows.extend(candidates);
         } else {
-            let modes = Processes::active(store);
-            let mut search = metatorio_runtime::factorio::processes::ProcessSearch::words(
-                labels.map(|l| l.names.as_ref()),
-                &query,
-            );
             rows.extend(candidates.filter(|&i| {
                 modes
                     .at(i)
@@ -174,9 +181,9 @@ impl Modes {
         rows: Rows<'_>,
         target: ModeTarget<'_>,
         labels: Option<&CatalogLabels>,
-    ) -> Option<Edit> {
-        let (location, current) = match target {
-            ModeTarget::Edit(row) => {
+    ) -> Option<(Edit, Option<Location>)> {
+        let (location, original, current) = match target {
+            ModeTarget::Edit(row, location) => {
                 let m = row.content;
                 let key = m.process?;
                 let home = rows.factory_environment().default_location();
@@ -185,9 +192,9 @@ impl Modes {
                 }) {
                     ui.colored_label(WARN, error);
                 }
-                (row.location, Some(key))
+                (location, row.location, Some(key))
             }
-            ModeTarget::New { location, .. } => (location, None),
+            ModeTarget::New { location, .. } => (location, location, None),
         };
 
         let mut changed = self
@@ -213,35 +220,38 @@ impl Modes {
 
         if let Some(key) = &self.staged {
             let mode = key.get(store).ok()?;
-            ui.strong(caption(mode));
+            ui.strong(caption(store, mode));
             details(ui, key, mode);
-            let valid = if let Some(route) = mode.route() {
-                let home = rows.factory_environment().default_location();
-                let host = location.or(home.as_ref());
-                if let Some(pair) = &route.fixed {
-                    ui.label(format!("固定地点 · {}  对端 · {}", pair.host, pair.peer));
+            // The stored address stays relative if the current default
+            // already satisfies the declaration. Otherwise move atomically.
+            let home = rows.factory_environment().default_location();
+            let location = mode
+                .required_site()
+                .filter(|at| Some(*at) != location.or(home.as_ref()))
+                .or(location);
+            let moved = location.filter(|at| Some(*at) != original);
+            let host = location.or(home.as_ref());
+            if let Some(at) = moved {
+                ui.colored_label(WARN, format!("安装地点将改为 {}。", site_name(store, at)));
+            }
+            let previous = match target {
+                ModeTarget::Edit(row, _) => row.content.peer,
+                ModeTarget::New { .. } => None,
+            };
+            let valid = if let (Some(route), Some(peer)) = (mode.route(), mode.draft_peer(previous))
+            {
+                if route.fixed.is_some() {
+                    ui.label(format!("对端 · {}", site_name(store, peer)));
                 }
-                if let ModeTarget::Edit(row) = target
+                if let ModeTarget::Edit(row, _) = target
                     && row.content.item.is_none()
                 {
                     ui.weak("请通过更换整行同时选择物品。");
                     false
-                } else if matches!(
-                    target,
-                    ModeTarget::New {
-                        replacing: false,
-                        ..
-                    }
-                ) && route.fixed.is_some()
+                } else if let Err(error) = mode
+                    .check_site(host)
+                    .and_then(|_| route.check_pair(host.ok_or("请先选择安装地点")?, peer))
                 {
-                    true
-                } else if let Err(error) = mode.check_site(host).and_then(|_| {
-                    if route.fixed.is_some() {
-                        return Ok(());
-                    }
-                    // A named platform can be chosen after staging.
-                    route.check_pair(host.ok_or("请先选择安装地点")?, Location::shared_space())
-                }) {
                     ui.colored_label(WARN, error);
                     false
                 } else {
@@ -260,33 +270,37 @@ impl Modes {
                     location: location.cloned(),
                     revision,
                     site: rows.process_site(store, mode, location).and_then(|site| {
-                        let home = rows.factory_environment().default_location();
-                        let rated = mode.rated_at(location.or(home.as_ref()))?;
+                        let rated = mode.rated_at(host)?;
                         Ok((site, rated))
                     }),
                 });
-                operating_point(ui, &current_site.site);
+                operating_point(ui, store, &current_site.site);
                 current_site.site.is_ok()
             };
             let select = || Edit::Select(SelectionEdit::Process(key.clone()));
             match target {
-                ModeTarget::Edit(row) => {
+                ModeTarget::Edit(row, _) if moved.is_none() => {
                     let changed = current != Some(key) || mode.machine() != row.content.machine;
                     if let Some(edit) =
                         self.trial
                             .apply(ui, store, rows, row, valid && changed, select)
                     {
-                        return Some(edit);
+                        return Some((edit, None));
                     }
                 }
-                ModeTarget::New { confirm, .. } => {
-                    let confirm = if mode.route().is_some() {
-                        "选择运送物品"
-                    } else {
-                        confirm
+                _ => {
+                    let confirm = match target {
+                        ModeTarget::Edit(row, _) => {
+                            if row.content.peer.is_some() && mode.route().is_none() {
+                                ui.colored_label(WARN, "将清空运输物品和对端。");
+                            }
+                            "确认更换并移动"
+                        }
+                        ModeTarget::New { .. } if mode.route().is_some() => "选择运送物品",
+                        ModeTarget::New { confirm, .. } => confirm,
                     };
                     if ui.add_enabled(valid, egui::Button::new(confirm)).clicked() {
-                        return Some(select());
+                        return Some((select(), moved.cloned()));
                     }
                 }
             }
@@ -305,7 +319,7 @@ impl Modes {
                     return;
                 };
                 cursor = i + 1;
-                let label = caption(mode);
+                let label = caption(store, mode);
                 let button = egui::Button::new(&label)
                     .selected(self.staged.as_ref().or(current) == Some(key))
                     .truncate();

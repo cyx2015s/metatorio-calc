@@ -4,10 +4,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock};
 
-use crate::dual_var::DualVar;
-use crate::id::IdWithQuality;
-use crate::mechanic::LocalActivity;
-
 mod sites;
 pub use sites::{OrbitOf, Platform, SiteId, SurfaceOf};
 
@@ -60,6 +56,37 @@ impl std::fmt::Debug for Location {
 }
 
 impl Location {
+    /// Base addresses selectable in this catalog. Named stations belong
+    /// to an individual document. Access requirements do not create a
+    /// second inventory or grant a custom site its own orbit.
+    pub fn catalog(
+        store: &metatorio_data::store::PrototypeStore,
+    ) -> impl Iterator<Item = Self> + '_ {
+        use metatorio_data::store::PrototypeGroup;
+
+        // Preserve catalog order within each group. A body can be present
+        // in both namespaces but has just one orbit.
+        let planets = move || {
+            store
+                .group(PrototypeGroup::Planet)
+                .map(|p| p.identity().name.as_str())
+        };
+        let other_bodies = store
+            .group(PrototypeGroup::SpaceLocation)
+            .map(|p| p.identity().name.as_str())
+            .filter(move |name| store.get(PrototypeGroup::Planet, name).is_none());
+        planets()
+            .map(Self::planet)
+            .chain(std::iter::once_with(Self::space))
+            .chain(planets().chain(other_bodies).map(Self::orbit))
+            .chain(
+                crate::Processes::active(store)
+                    .sites()
+                    .cloned()
+                    .map(Self::custom),
+            )
+    }
+
     pub fn custom(id: crate::ResourceId) -> Self {
         Self(Arc::new(address::Location::Custom { id, site: None }))
     }
@@ -115,20 +142,13 @@ impl Location {
     pub fn is_space(&self) -> bool {
         matches!(*self.0, address::Location::Space { .. })
     }
+    pub fn is_shared_space(&self) -> bool {
+        self == Self::shared_space()
+    }
+
     pub fn is_specific(&self) -> bool {
         self.site().is_some() || self.orbit_name().is_some() || self.custom_id().is_some()
     }
-    pub fn is_shared_space(&self) -> bool {
-        matches!(
-            &*self.0,
-            address::Location::Space {
-                orbit: None,
-                site: None
-            }
-        )
-    }
-
-    /// Ground only. A platform anchored above a planet has its own surface.
     pub fn planet_name(&self) -> Option<&str> {
         if let address::Location::Planet { name, .. } = &*self.0 {
             Some(name)
@@ -193,55 +213,6 @@ impl std::fmt::Display for Location {
     }
 }
 
-/// 附带空间位置的流坐标。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-pub struct LocatedDualVar {
-    pub location: Location,
-    pub flow: DualVar,
-}
-
-impl Default for LocatedDualVar {
-    fn default() -> Self {
-        Self {
-            location: Location::space(),
-            flow: DualVar::default(),
-        }
-    }
-}
-
-impl LocatedDualVar {
-    pub fn new(location: Location, flow: DualVar) -> Self {
-        Self { location, flow }
-    }
-}
-
-/// 放置于某一宇宙位置的普通机制。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct LocalLocatedMechanic {
-    pub location: Location,
-    pub mechanic: LocalActivity,
-}
-
-impl Default for LocalLocatedMechanic {
-    fn default() -> Self {
-        Self {
-            location: Location::space(),
-            mechanic: LocalActivity::recipe(Default::default()),
-        }
-    }
-}
-
-/// Direction is shared by the document component, pricing and the public wire tag.
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum Transport {
-    RocketExport,
-    OrbitalDrop,
-}
-
 /// An undirected physical connection. The load or drop determines which
 /// inventory is debited. A platform in a specific orbit cannot receive a
 /// rocket directly from a different planet. Shared pools have no such anchor.
@@ -267,7 +238,7 @@ impl OrbitalLink {
         }
     }
 }
-impl<'a> OrbitalLink<&'a Location> {
+impl OrbitalLink<&Location> {
     pub fn check(self) -> Result<(), String> {
         self.ground.check()?;
         self.platform.check()?;
@@ -285,160 +256,6 @@ impl<'a> OrbitalLink<&'a Location> {
         }
         Ok(())
     }
-    /// On this connection there is one way to supply (or remove)
-    /// material at either endpoint.
-    pub fn direction(self, at: &Location, supply: bool) -> Transport {
-        debug_assert!(at == self.platform || at == self.ground);
-        if (at == self.platform) == supply {
-            Transport::RocketExport
-        } else {
-            Transport::OrbitalDrop
-        }
-    }
-
-    pub fn endpoints(self, transport: Transport) -> (&'a Location, &'a Location) {
-        match transport {
-            Transport::RocketExport => (self.ground, self.platform),
-            Transport::OrbitalDrop => (self.platform, self.ground),
-        }
-    }
-    pub fn ship(self, transport: Transport, item: IdWithQuality) -> OrbitalCargoMechanic {
-        OrbitalCargoMechanic {
-            transport,
-            location: self.ground.clone(),
-            platform: self.platform.clone(),
-            item,
-        }
-    }
-}
-impl Transport {
-    pub fn at(self, planet: &Location, item: IdWithQuality) -> OrbitalCargoMechanic {
-        OrbitalLink {
-            ground: planet,
-            platform: Location::shared_space(),
-        }
-        .ship(self, item)
-    }
-}
-
-/// The planet is the origin for an export and the destination for a drop.
-/// Pricing needs only this payload, including the full item quality.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OrbitalCargoMechanic {
-    #[serde(rename = "type")]
-    pub transport: Transport,
-    #[serde(default = "Location::space")]
-    pub location: Location,
-    #[serde(
-        default = "Location::space",
-        skip_serializing_if = "Location::is_shared_space"
-    )]
-    pub platform: Location,
-    #[serde(default)]
-    pub item: IdWithQuality,
-}
-
-impl OrbitalCargoMechanic {
-    pub fn link(&self) -> OrbitalLink<&Location> {
-        OrbitalLink {
-            ground: &self.location,
-            platform: &self.platform,
-        }
-    }
-}
-
-/// Only local activities have a machine configuration. The final variant
-/// takes its existing file tag directly from the transport component.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "kebab-case")]
-pub enum LocatedMechanic {
-    Local(LocalLocatedMechanic),
-    #[serde(untagged)]
-    Cargo(OrbitalCargoMechanic),
-}
-
-// Only the tag has two possible vocabularies. Retrying the entire row
-// as an untagged enum buffers all fields and erases errors inside the local
-// template (including the name of a constraint we cannot preserve).
-impl<'de> Deserialize<'de> for LocatedMechanic {
-    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        use serde::de::Error;
-        fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
-            de: D,
-        ) -> Result<Option<T>, D::Error> {
-            T::deserialize(de).map(Some)
-        }
-        metatorio_json::json_record! {
-            struct Row {
-                #[serde(rename = "type")]
-                kind: String,
-                #[serde(default = "Location::space")]
-                location: Location,
-                #[serde(default, deserialize_with = "present")]
-                mechanic: Option<LocalActivity>,
-                #[serde(default, deserialize_with="present")]
-                platform: Option<Location>,
-                #[serde(default, deserialize_with = "present")]
-                item: Option<IdWithQuality>,
-            }
-        }
-        let Row {
-            kind,
-            location,
-            mechanic,
-            platform,
-            item,
-        } = Row::deserialize(de)?;
-        if kind == "local" {
-            if platform.is_some() {
-                return Err(D::Error::unknown_field(
-                    "platform",
-                    &["location", "mechanic"],
-                ));
-            }
-            if item.is_some() {
-                return Err(D::Error::unknown_field("item", &["location", "mechanic"]));
-            }
-            return Ok(Self::Local(LocalLocatedMechanic {
-                location,
-                mechanic: mechanic.unwrap_or_else(|| LocalActivity::recipe(Default::default())),
-            }));
-        }
-        let transport =
-            Transport::deserialize(serde::de::value::StringDeserializer::<D::Error>::new(kind))?;
-        if mechanic.is_some() {
-            return Err(D::Error::unknown_field("mechanic", &["location", "item"]));
-        }
-        Ok(Self::Cargo(OrbitalCargoMechanic {
-            transport,
-            location,
-            platform: platform.unwrap_or_else(Location::space),
-            item: item.unwrap_or_default(),
-        }))
-    }
-}
-
-impl Default for LocatedMechanic {
-    fn default() -> Self {
-        Self::Local(LocalLocatedMechanic::default())
-    }
-}
-
-impl LocatedMechanic {
-    pub fn sites(&self) -> impl Iterator<Item = &Location> {
-        let platform = match self {
-            Self::Local(_) => None,
-            Self::Cargo(cargo) => Some(&cargo.platform),
-        };
-        std::iter::once(self.location()).chain(platform)
-    }
-    pub fn location(&self) -> &Location {
-        match self {
-            Self::Local(mechanic) => &mechanic.location,
-            Self::Cargo(mechanic) => &mechanic.location,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -455,43 +272,5 @@ mod tests {
             serde_json::to_value(Location::space()).unwrap(),
             serde_json::json!({"kind": "space"})
         );
-    }
-
-    #[test]
-    fn a_location_has_one_tag_and_a_cargo_always_has_a_direction() {
-        for (tag, transport) in [
-            ("rocket-export", Transport::RocketExport),
-            ("orbital-drop", Transport::OrbitalDrop),
-        ] {
-            let job = transport.at(&Location::planet("a"), IdWithQuality::new("rock", "rare"));
-            let row = LocatedMechanic::Cargo(job.clone());
-            let wire = serde_json::json!({
-                "type":tag, "location":{"kind":"planet","name":"a"}, "item":{"id":"rock","quality":"rare"}
-            });
-            assert_eq!(serde_json::to_value(&row).unwrap(), wire);
-            assert_eq!(
-                serde_json::from_value::<LocatedMechanic>(wire).unwrap(),
-                row
-            );
-            let draft = serde_json::json!({"type":tag});
-            assert_eq!(
-                serde_json::from_value::<LocatedMechanic>(draft).unwrap(),
-                LocatedMechanic::Cargo(transport.at(&Location::space(), IdWithQuality::default()))
-            );
-        }
-        let local = LocatedMechanic::default();
-        let wire = serde_json::to_value(&local).unwrap();
-        assert_eq!(wire["type"], "local");
-        assert_eq!(
-            serde_json::from_value::<LocatedMechanic>(wire).unwrap(),
-            local
-        );
-        for bad in [
-            serde_json::json!({}),
-            serde_json::json!({"type":"cargo"}),
-            serde_json::json!({"type":"rocket"}),
-        ] {
-            assert!(serde_json::from_value::<LocatedMechanic>(bad).is_err());
-        }
     }
 }

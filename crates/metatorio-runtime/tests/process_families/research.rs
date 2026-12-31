@@ -3,22 +3,21 @@
 use super::*;
 use metatorio_core::Accessible;
 use metatorio_runtime::settings::fields::{AllAccessible, PreserveExistingMechanics};
-use processes::WithTechnology;
 
 struct Drives(Sorter);
 
 impl Mechanism for Drives {
     type Choice = Drive;
-    type Output = WithTechnology;
+    type Output = Process;
 
     fn generate(&self, catalog: &PrototypeCatalog) -> Result<Vec<Drive>, String> {
         self.0.generate(catalog)
     }
 
     fn expand(&self, catalog: &PrototypeCatalog, drive: &Drive) -> Result<Self::Output, String> {
-        Ok(WithTechnology {
+        Ok(Process {
             required_technology: (*drive == Drive::Fast).then(|| "precision".into()),
-            physical: self.0.expand(catalog, drive)?,
+            ..self.0.expand(catalog, drive)?
         })
     }
 }

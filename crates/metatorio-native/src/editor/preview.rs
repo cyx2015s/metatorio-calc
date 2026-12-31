@@ -1,8 +1,8 @@
 //! Properties of one configuration, not the net balance of the whole plant.
 use super::{ACCENT, WARN, number};
 use crate::{
-    project::Scope,
-    solution::{resource, unit},
+    project::{Scope, resource_name},
+    solution::unit,
 };
 use egui::{Align, Layout, Ui};
 use metatorio_core::dual_var::role as port;
@@ -39,7 +39,7 @@ impl Request {
 }
 
 impl Preview {
-    pub fn show(&self, ui: &mut Ui) {
+    pub fn show(&self, ui: &mut Ui, store: Option<&metatorio_data::store::PrototypeStore>) {
         let preview = match &self.result {
             Ok(value) => value,
             Err(reason) => {
@@ -65,7 +65,7 @@ impl Preview {
             ui.weak("物品燃料按基础排放率预览。求解后的流量平衡包含实际燃料倍率。");
         }
         for (key, amount) in column {
-            let name = resource(key);
+            let name = resource_name(store, key);
             let flow = &key.flow;
             let color = if *amount > 0. {
                 ACCENT
@@ -88,7 +88,7 @@ impl Preview {
         for (key, input, output) in &preview.expansion.returns {
             ui.label(format!(
                 "{}  输入 {} · 返还 {} {}",
-                resource(key),
+                resource_name(store, key),
                 number(-input),
                 number(*output),
                 unit(&key.flow)

@@ -18,9 +18,7 @@ use crate::quality::calc_quality_distribution;
 use crate::temp_flow::{ActivityFlow, Balance, FlowSink};
 pub use crate::temp_flow::{PhysicalFlows, PreviewFlows};
 mod items;
-pub use items::{
-    HandlingPrices, ItemProperties, Movement, Terminal, quality_multiplier, validate_instance,
-};
+pub use items::{HandlingPrices, ItemProperties, Movement, Terminal, quality_multiplier};
 mod ports;
 use crate::{NORMAL_QUALITY, Temperature};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore, SciencePack};
@@ -33,7 +31,7 @@ use metatorio_data::{
 };
 pub use ports::{
     AddressedFlows, AddressedPreview, expand_at, fixed_terms_at, installation, physical_at, post,
-    preview_at, priced_at,
+    preview_at, priced_at, validate_instance,
 };
 
 /// Batch expansion of frozen rows. No serialization or World lookup.

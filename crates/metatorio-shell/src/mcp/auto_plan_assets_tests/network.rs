@@ -53,24 +53,24 @@ fn setup() -> MetatorioMcp {
                   "cable":recipe("cable",plate)}
     });
     let row = |id: u64, recipe: &str| {
-        json!({"id":id,"enabled":true,"mechanic":{
+        json!({"id":id,"enabled":true,"mechanic":{"activity":{
             "type":"recipe","recipe":IdWithQuality::from(recipe),"machine":IdWithQuality::from("mill")
-        }})
+        }}})
     };
     let doc = metatorio_runtime::AppDocument::from_projects(serde_json::from_value(json!([{
-        "id":1,"context_id":"test","scopes":[{"factory":{"id":2,"strict_source":true,
+        "id":1,"context_id":"test","scopes":[{"id":2,"strict_source":true,
             "overrides":[{"field":"recipe_productivity","value":[{"recipe":"plate","productivity":1.0}]}],
             "mechanics":[row(3,"plate"),row(4,"gear"),row(5,"cable")],
-            "targets":[{"id":6,"amount":90.0,"flow":{"Item":IdWithQuality::from("gear")}},
-                       {"id":7,"amount":90.0,"flow":{"Item":IdWithQuality::from("cable")}}]
-        }},
-        {"factory":{"id":8,"mechanics":[row(9,"plate")]}}]
+            "targets":[{"id":6,"amount":90.0,"flow":{"flow":{"Item":IdWithQuality::from("gear")}}},
+                       {"id":7,"amount":90.0,"flow":{"flow":{"Item":IdWithQuality::from("cable")}}}]
+        },
+        {"id":8,"mechanics":[row(9,"plate")]}]
     }])).unwrap());
     {
         let mut runtime = state.runtime.lock().unwrap();
-        runtime
-            .install_context("test".into(), PrototypeStore::load(&dump).unwrap())
-            .unwrap();
+        let store =
+            PrototypeStore::load_with(&dump, |b| runtime.catalog_passes().attach(b)).unwrap();
+        runtime.install_context("test".into(), store).unwrap();
         runtime
             .replace_workspace(RuntimeState::new(doc).unwrap())
             .unwrap();
@@ -188,7 +188,7 @@ fn install(
     f: impl Fn(&Solution<'_>) -> Result<FactoryClusterReport, String> + Send + Sync + 'static,
 ) {
     let mut app = App::new()
-        .add(metatorio_runtime::factorio::install_game)
+        .add(metatorio_runtime::factorio::install)
         .add(metatorio_runtime::factorio::network::install_service);
     app.provide::<Provider>(
         Provider::new::<Network>("mill", "By machine", "One shared mill", Arc::new(f)).preferred(),

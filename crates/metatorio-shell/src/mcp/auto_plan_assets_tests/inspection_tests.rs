@@ -5,13 +5,14 @@ use metatorio_runtime::analysis::inspection::{Findings, Inspector, PointViewV1};
 use metatorio_runtime::{AppDocument, RuntimeState, analysis::AnalysisRequest};
 use std::sync::{Mutex, mpsc};
 
-fn prototype() -> PrototypeStore {
-    PrototypeStore::load(&json!({
+fn install_asset(runtime: &mut metatorio_runtime::Runtime) {
+    let data = json!({
         "item": {"se-arcosphere": {"stack_size":100}},
         "quality": {"normal":{"level":0}},
         "planet": {"nauvis":{}}
-    }))
-    .unwrap()
+    });
+    let store = PrototypeStore::load_with(&data, |b| runtime.catalog_passes().attach(b)).unwrap();
+    runtime.install_context("asset".into(), store).unwrap();
 }
 
 fn fixture(state: AppState) -> (MetatorioMcp, AnalysisRequest, AppDocument) {
@@ -19,16 +20,16 @@ fn fixture(state: AppState) -> (MetatorioMcp, AnalysisRequest, AppDocument) {
     let doc = AppDocument::from_projects(
         serde_json::from_value(json!([{
             "id":1,"context_id":"asset","settings":{"all_accessible":true},
-            "scopes":[{"factory":{"id":2,"settings":{"planet":"nauvis"},"strict_source":true,
-                "targets":[{"id":3,"flow":item,"amount":2.}],
-                "external_inputs":[{"id":4,"flow":item,"penalty":7.}]
-            }}]
+            "scopes":[{"id":2,"settings":{"planet":"nauvis"},"strict_source":true,
+                "targets":[{"id":3,"flow":{"flow":item},"amount":2.}],
+                "external_inputs":[{"id":4,"flow":{"flow":item},"penalty":7.}]
+            }]
         }]))
         .unwrap(),
     );
     {
         let mut r = state.runtime.lock().unwrap();
-        r.install_context("asset".into(), prototype()).unwrap();
+        install_asset(&mut r);
         r.set_active_context(Some("asset".into()));
         r.replace_workspace(RuntimeState::new(doc.clone()).unwrap())
             .unwrap();
@@ -270,12 +271,7 @@ async fn a_slow_inspector_holds_no_host_lock_and_cannot_publish_stale_or_cancell
             app::cancel_analysis(state, "slow").unwrap();
         } else {
             // Neither the document revision nor the cache key changes.
-            state
-                .runtime
-                .try_lock()
-                .unwrap()
-                .install_context("asset".into(), prototype())
-                .unwrap();
+            install_asset(&mut state.runtime.try_lock().unwrap());
         }
         resume.send(()).unwrap();
         let error = job.await.unwrap().unwrap_err();

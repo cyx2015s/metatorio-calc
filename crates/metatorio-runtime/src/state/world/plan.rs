@@ -212,9 +212,7 @@ impl Edit<'_> {
                 && row.content.process.is_none_or(|key| {
                     metatorio_core::Processes::active(store)
                         .by_key(key)
-                        .is_some_and(|mode| {
-                            mode.required_site().is_none() && mode.route().is_none()
-                        })
+                        .is_some_and(|mode| mode.can_follow_site())
                 })
             {
                 row.location = None;

@@ -1,6 +1,6 @@
 use super::super::Modes;
 use super::*;
-use crate::project::{Row, RowText};
+use crate::project::{Row, RowText, row_filter};
 use metatorio_core::{
     DualVar, Process, Processes,
     mechanic::MechanicComponents,
@@ -29,7 +29,7 @@ fn the_same_parameter_name_can_describe_different_sources_and_revisions() {
             let family = Family::compiled(provider, revision, "script", "mixer", move |_| {
                 Ok(["alpha", "beta", "absent"]
                     .map(|value| Declaration {
-                        id: format!("job-{value}"),
+                        id: format!("job-{value}").into(),
                         title: "batch".into(),
                         facets: if value == "absent" {
                             vec![]
@@ -123,8 +123,8 @@ fn the_same_parameter_name_can_describe_different_sources_and_revisions() {
             },
         };
         assert!(scope_row.detail(Some(&store)).contains(&mode.caption()));
-        assert!(scope_row.matches(Some(&store), None, &picker.search.to_lowercase()));
-        assert!(!scope_row.matches(Some(&store), None, "alpha"));
+        assert!(row_filter(Some(&store), None, &picker.search)(scope_row));
+        assert!(!row_filter(Some(&store), None, "alpha")(scope_row));
         checked += 1;
     }
     assert_eq!(checked, 3);
@@ -148,7 +148,7 @@ fn single_source_creation_exposes_only_real_tuples_and_keeps_aliases() {
                 .into_iter()
                 .enumerate()
                 .map(|(i, (drive, screen))| Declaration {
-                    id: format!("work-{i}"),
+                    id: format!("work-{i}").into(),
                     title: "batch".into(),
                     facets: [("drive", drive), ("screen", screen), ("protocol", "fixed")]
                         .map(|(k, v)| Facet {
@@ -323,7 +323,7 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
     picker.search = "seed SHORE brine PLATE rare mist".into();
     assert!(picker.refresh(&store, true, None));
     assert_eq!(picker.matches.as_deref(), Some([0].as_slice()));
-    assert!(row.matches(Some(&store), None, &picker.search.to_lowercase()));
+    assert!(row_filter(Some(&store), None, &picker.search)(row));
     picker.staged = Some(key.clone());
     assert!(picker.refresh(&store, false, Some(&labels)));
     assert_eq!(picker.staged.as_ref(), Some(key));
@@ -332,7 +332,7 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
         picker.search = term.into();
         assert!(picker.refresh(&store, true, Some(&labels)));
         assert!(picker.matches.as_ref().unwrap().is_empty());
-        assert!(!row.matches(Some(&store), Some(&labels), term));
+        assert!(!row_filter(Some(&store), Some(&labels), term)(row));
     }
 
     picker.search = "岸滩 洗选机 催化剂 浓盐水 plate 稀有 酸雾".into();
@@ -340,7 +340,7 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
     assert!(picker.matches.as_ref().unwrap().is_empty());
     assert!(picker.refresh(&store, false, Some(&labels)));
     assert_eq!(picker.matches.as_deref(), Some([0].as_slice()));
-    assert!(row.matches(Some(&store), Some(&labels), &picker.search));
+    assert!(row_filter(Some(&store), Some(&labels), &picker.search)(row));
     assert!(!picker.refresh(&store, false, Some(&labels)));
     picker.staged = Some(key.clone());
     let next = CatalogLabels {

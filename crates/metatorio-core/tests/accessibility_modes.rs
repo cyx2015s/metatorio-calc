@@ -2,7 +2,7 @@
 //! charges. Only the startup rules may be shared between its operating points.
 use metatorio_core::{
     AccessibilityOptions, Accessible, DualVar, Process, ProcessKey, Processes, build_graph,
-    process::{Declaration, Family, WithTechnology},
+    process::{Declaration, Family},
 };
 use metatorio_data::store::PrototypeStore;
 use serde_json::{Value, json};
@@ -38,27 +38,25 @@ fn sorter(speeds: u32, extra_tools: usize) -> PrototypeStore {
                 id: id.into(),
                 title: "Sorting".into(),
                 facets: vec![],
-                process: WithTechnology {
+                process: Process {
                     required_technology: None,
-                    physical: Process {
-                        machine: Some("sorter".into()),
-                        required_tile: None,
-                        watts: rate * 500_000.,
-                        ports: vec![
-                            item("ore", -rate),
-                            item("plate", rate),
-                            item(tool, -2. * rate),
-                            item(tool, returned * rate),
-                        ],
-                        ..Default::default()
-                    },
+                    machine: Some("sorter".into()),
+                    required_tile: None,
+                    watts: rate * 500_000.,
+                    ports: vec![
+                        item("ore", -rate),
+                        item("plate", rate),
+                        item(tool, -2. * rate),
+                        item(tool, returned * rate),
+                    ],
+                    ..Default::default()
                 },
             }
         };
         let mut modes = Vec::new();
         for speed in 1..=speeds {
             let mut mode = cycle(&format!("drive-{speed}"), speed, "die", 2.);
-            let ports = &mut mode.process.physical.ports;
+            let ports = &mut mode.process.ports;
             if speed == speeds {
                 ports.push(item("scrap", 1.));
             }
@@ -75,13 +73,13 @@ fn sorter(speeds: u32, extra_tools: usize) -> PrototypeStore {
             modes.push(mode);
         }
         let mut fine = cycle("fine", 1, "stencil", 3.);
-        fine.process.physical.ports.push(item("fine-plate", 1.));
+        fine.process.ports.push(item("fine-plate", 1.));
         let mut wet = cycle("wet", 1, "die", 2.);
-        wet.process.physical.required_tile = Some("lake".into());
-        wet.process.physical.ports.push(item("washed", 1.));
+        wet.process.required_tile = Some("lake".into());
+        wet.process.ports.push(item("washed", 1.));
         let mut polish = cycle("polish", 1, "die", 2.);
         polish.process.required_technology = Some("polishing".into());
-        polish.process.physical.ports.push(item("polished", 1.));
+        polish.process.ports.push(item("polished", 1.));
         modes.extend([fine, wet, polish]);
         Ok(modes)
     });

@@ -1,4 +1,5 @@
 //! Borrow the production rows directly. Equipment and peer addresses are independent.
+use metatorio_core::{Location, Processes};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::factorio::labels;
 use metatorio_runtime::state::read::ReadSnapshot;
@@ -207,12 +208,6 @@ impl Scope {
 pub(crate) trait RowText<'a> {
     fn title(self) -> &'a str;
     fn detail(self, store: Option<&PrototypeStore>) -> String;
-    fn matches(
-        self,
-        store: Option<&PrototypeStore>,
-        labels: Option<&CatalogLabels>,
-        needle: &str,
-    ) -> bool;
 }
 
 impl<'a> RowText<'a> for Row<'a> {
@@ -226,52 +221,86 @@ impl<'a> RowText<'a> for Row<'a> {
             parts.insert(0, labels::activity(self.content).to_owned());
         }
         if let Some(location) = self.location {
-            parts.insert(0, location.to_string());
+            parts.insert(
+                0,
+                store.map_or_else(|| location.to_string(), |s| site_name(s, location)),
+            );
         }
         parts.join("  ·  ")
     }
+}
 
-    fn matches(
-        self,
-        store: Option<&PrototypeStore>,
-        labels: Option<&CatalogLabels>,
-        needle: &str,
-    ) -> bool {
-        let contains = |s: &str| s.contains(needle) || s.to_lowercase().contains(needle);
-        if contains(self.title())
-            || contains(labels::activity(self.content))
-            || self.location.is_some_and(|loc| contains(&loc.to_string()))
-        {
-            return true;
-        }
-        let m = self.content;
-        m.peer.is_some_and(|p| contains(&p.to_string()))
+/// A single scan borrows the same installation and prototype label cache
+/// as the picker. Detached rows still have their own keys and addresses.
+pub(crate) fn row_filter<'a>(
+    store: Option<&'a PrototypeStore>,
+    labels: Option<&'a CatalogLabels>,
+    text: &str,
+) -> impl FnMut(Row<'_>) -> bool + 'a {
+    let needle = text.trim().to_lowercase();
+    let mut search = store.map(|store| {
+        metatorio_runtime::factorio::processes::ProcessSearch::words(
+            Processes::active(store),
+            labels.map(|l| l.names.as_ref()),
+            &needle,
+        )
+    });
+    move |row| {
+        let contains = |s: &str| s.contains(&needle) || s.to_lowercase().contains(&needle);
+        let m = row.content;
+        if contains(row.title())
+            || contains(labels::activity(m))
             || [m.tile, m.resource, m.fluid]
                 .into_iter()
                 .flatten()
-                .any(|s| contains(s))
-            || m.process.is_some_and(|key| {
-                matches_process(key, store.and_then(|s| key.get(s).ok()), labels, needle)
-            })
+                .any(|name| contains(name))
             || m.references()
                 .quality_ids()
                 .any(|key| contains(&key.id) || contains(&key.quality))
+        {
+            return true;
+        }
+        match &mut search {
+            Some(search) => search.matches_at(m.process, row.location, m.peer),
+            None => {
+                m.process.is_some_and(|key| contains(&key.to_string()))
+                    || row
+                        .location
+                        .into_iter()
+                        .chain(m.peer)
+                        .any(|at| contains(&at.to_string()))
+            }
+        }
     }
 }
 
-/// Both the factory and the open picker search the author's display
-/// vocabulary and stable identifiers. A missing mode still has its key.
-pub(crate) fn matches_process(
-    key: &metatorio_core::ProcessKey,
-    mode: Option<&metatorio_core::process::FrozenProcess>,
-    labels: Option<&CatalogLabels>,
-    query: &str,
-) -> bool {
-    metatorio_runtime::factorio::processes::ProcessSearch::words(
-        labels.map(|l| l.names.as_ref()),
-        query,
-    )
-    .matches(key, mode)
+pub(crate) fn site_name(store: &PrototypeStore, at: &Location) -> String {
+    if let Some(place) = at
+        .custom_id()
+        .and_then(|id| Processes::active(store).place(id))
+    {
+        place.title.clone()
+    } else if at.is_shared_space() {
+        "太空".to_owned()
+    } else {
+        at.to_string()
+    }
+}
+
+/// Keep the exact address and dimensions alongside any author-supplied title.
+pub(crate) fn resource_name(
+    store: Option<&PrototypeStore>,
+    key: &metatorio_core::Resource,
+) -> String {
+    let label = labels::resource(key);
+    if let Some(store) = store
+        && let Some(id) = key.location.as_ref().and_then(Location::custom_id)
+        && let Some(place) = Processes::active(store).place(id)
+    {
+        format!("{} · {label}", place.title)
+    } else {
+        label
+    }
 }
 
 #[test]
@@ -299,7 +328,7 @@ fn process_row_keeps_opaque_key_searchable_without_an_installed_catalog() {
     assert_eq!(row.title(), "device");
     assert!(row.detail(None).contains(&key));
     for needle in ["device", "rare", "external", "18446744073709551615"] {
-        assert!(row.matches(None, None, needle));
+        assert!(row_filter(None, None, needle)(row));
     }
 }
 

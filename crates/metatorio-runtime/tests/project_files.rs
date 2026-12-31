@@ -336,8 +336,14 @@ fn unknown_constraints_are_rejected_before_import_from_either_source() {
             rt.import_document_value(value),
         ] {
             let error = result.unwrap_err().to_string();
+            // Strict readers report the offending field separately from its
+            // parent. The archive scanner reports a dotted path in one piece.
+            let path = error
+                .replace('[', ".")
+                .replace(']', "")
+                .replace(": unknown field `", ".");
             assert!(
-                error.contains("projects.1.") && error.contains(field),
+                path.contains("projects.1.") && path.contains(field),
                 "{error}"
             );
         }

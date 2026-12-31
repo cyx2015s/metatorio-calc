@@ -162,7 +162,14 @@ impl<'b> GroupRows<'b> {
         let mut coefficients = vec![0.; width.checked_mul(families).ok_or("预算矩阵过大")?];
         let sites: metatorio_solver::AIndexSet<_> = groups
             .clone()
-            .map(|(site, _)| (site, Dimensions::empty()))
+            .flat_map(|(site, group)| {
+                std::iter::once((site, Dimensions::empty())).chain(
+                    group
+                        .channels()
+                        .iter()
+                        .map(|(key, _)| (key.location.as_ref(), &key.dimensions)),
+                )
+            })
             .chain(
                 routes
                     .fixed_materials()
@@ -383,11 +390,10 @@ impl Quote<'_> {
         }
     }
 
-    /// A factory is one site without a location tag. Universes pass one
-    /// disjoint group range per site, with the same dual and objective.
     pub fn price_site<K: Key>(
         &self,
-        prices: super::pricing::Bids,
+        markets: &super::pricing::Markets<'_>,
+        site: Option<&Location>,
         first: usize,
         groups: &[PricingGroup],
         ctx: &Context,
@@ -402,25 +408,11 @@ impl Quote<'_> {
                 .get(first..first + groups.len())
                 .ok_or_else(|| Failure::invalid("预算价格与候选组不匹配"))?
         };
-        // With nonnegative costs there is no improving local column at
-        // zero prices. A load tariff, a machine minimum or a negative
-        // effective cost factor can each invalidate that certificate.
-        if self.objective.factor >= 0.
-            && prices.values().all(|v| *v == super::PortPrice::default())
-            && offsets.iter().all(|v| *v == 0.)
-        {
+        let prices = super::pricing::Prices::at(ctx, self.costs, site, markets, self.objective);
+        if prices.idle(groups, offsets) {
             return Ok(Vec::new());
         }
-        price_using(
-            self.algorithm,
-            groups,
-            ctx,
-            self.costs,
-            &prices,
-            self.objective,
-            offsets,
-        )
-        .map_err(Failure::pricing)
+        price_using(self.algorithm, groups, prices, offsets).map_err(Failure::pricing)
     }
 
     /// Form one sparse bid per address and direction before *any* kernel
@@ -428,7 +420,7 @@ impl Quote<'_> {
     /// on a previously unseen inventory row.
     pub fn fold_rates<'b>(
         &'b self,
-        prices: &mut super::transport::Prices<'b>,
+        prices: &mut super::pricing::Markets<'b>,
     ) -> Result<(), String> {
         for ((site, dimensions), rates) in &self.rows.rates {
             let market = prices.at(site.as_ref(), dimensions);

@@ -1,6 +1,6 @@
 //! One resource identity for World tables, budget selectors and expanded LPs.
 use crate::{
-    DualVar, LocatedDualVar, Location,
+    DualVar, Location,
     dimensions::Dimensions,
     dual_var::{HEAT, role as port},
 };
@@ -97,16 +97,6 @@ impl From<DualVar> for Resource {
     }
 }
 
-impl From<LocatedDualVar> for Resource {
-    fn from(value: LocatedDualVar) -> Self {
-        Self {
-            location: Some(value.location),
-            dimensions: Default::default(),
-            flow: value.flow,
-        }
-    }
-}
-
 /// Site and physical role needed by measurements. A bound balance keeps
 /// this view of the declared resource but compares only resolved entities.
 pub trait FlowView {
@@ -183,23 +173,6 @@ impl FlowView for DualVar {
         None
     }
 }
-impl FlowKey for LocatedDualVar {
-    fn from_site(location: Option<&Location>, flow: &DualVar) -> Option<Self> {
-        Some(Self::new(location?.clone(), flow.clone()))
-    }
-    fn at_site(&self, flow: DualVar) -> Self {
-        LocatedDualVar::new(self.location.clone(), flow)
-    }
-}
-impl FlowView for LocatedDualVar {
-    fn flow(&self) -> &DualVar {
-        &self.flow
-    }
-    fn location(&self) -> Option<&Location> {
-        Some(&self.location)
-    }
-}
-
 impl FlowView for Resource {
     fn location(&self) -> Option<&Location> {
         self.location.as_ref()

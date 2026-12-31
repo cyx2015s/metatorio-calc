@@ -5,6 +5,7 @@ use super::{
     Balance, Context, ExpandedVariable, MechanicComponents, PhysicalFlows, PreviewFlows, expand_row,
 };
 use crate::{DualVar, Location, Resource};
+use metatorio_data::store::PrototypeStore;
 use metatorio_sparse::{AIndexMap, CompensatedSum, Sparse};
 
 type Endpoints = [(Resource, f64, f64)];
@@ -34,16 +35,35 @@ struct Bindings<'a> {
 impl<'a> Bindings<'a> {
     fn resolve(
         fields: MechanicComponents<'a>,
-        ctx: &Context<'a>,
+        store: &'a PrototypeStore,
         site: Option<&'a Location>,
     ) -> Result<Self, String> {
-        let Some(mode) = installation(ctx.prototype, fields.process, site)? else {
+        let Some(key) = fields.process else {
+            installation(store, None, site)?;
             return Ok(Self::default());
         };
-        mode.check_instance(site, fields.machine, fields.item, fields.peer)?;
+        Self::process(
+            key.get(store)?,
+            store,
+            fields.machine,
+            fields.item,
+            fields.peer,
+            site,
+        )
+    }
+
+    fn process(
+        mode: &'a crate::process::FrozenProcess,
+        store: &'a PrototypeStore,
+        machine: Option<&crate::IdWithQuality>,
+        item: Option<&'a crate::IdWithQuality>,
+        peer: Option<&'a Location>,
+        site: Option<&'a Location>,
+    ) -> Result<Self, String> {
+        mode.check_instance(site, machine, item, peer)?;
         let parameter = mode
             .route()
-            .map(|rule| super::items::bind(ctx.prototype, fields, site, rule))
+            .map(|rule| super::items::bind(store, item, peer, site, rule))
             .transpose()?;
         Ok(Self {
             extra: mode.addressed_ports(),
@@ -64,15 +84,78 @@ impl<'a> Bindings<'a> {
         prices: super::HandlingPrices,
         debit: impl FnOnce(f64) -> DualVar,
     ) -> Result<Option<(AddressedFlows, f64)>, String> {
-        let Some((local, mut cost)) = expand_row::<PhysicalFlows>(fields, ctx) else {
+        let Some((local, cost)) = expand_row::<PhysicalFlows>(fields, ctx) else {
             return Ok(None);
         };
+        let (ledger, charges) = self.apply(local, site, prices, debit)?;
+        Ok(Some((ledger, cost + charges)))
+    }
+
+    fn apply(
+        self,
+        local: PhysicalFlows,
+        site: Option<&Location>,
+        prices: super::HandlingPrices,
+        debit: impl FnOnce(f64) -> DualVar,
+    ) -> Result<(AddressedFlows, f64), String> {
         let mut ledger = AddressedFlows::bind(local, self.extra, site);
-        if let Some(item) = self.parameter {
-            cost += item.cost(prices)?;
+        let charges = if let Some(item) = self.parameter {
+            let charges = item.cost(prices)?;
             ledger.working.extend(item.ports(debit));
+            charges
+        } else {
+            0.
+        };
+        Ok((ledger, charges))
+    }
+}
+
+/// Validate the same concrete arguments as expansion without evaluating a
+/// machine or building a flow vector. The unit prices belong to the table.
+pub fn validate_instance(
+    store: &PrototypeStore,
+    fields: MechanicComponents<'_>,
+    site: Option<&Location>,
+) -> Result<(), String> {
+    if let Some(parameter) = Bindings::resolve(fields, store, site)?.parameter {
+        parameter.cost(Default::default())?;
+    }
+    Ok(())
+}
+
+impl crate::ProcessKey {
+    fn fixed_fields<'a>(
+        &'a self,
+        store: &'a PrototypeStore,
+        host: Option<&Location>,
+    ) -> Result<(&'a crate::process::FrozenProcess, MechanicComponents<'a>), String> {
+        let mode = self.get(store)?;
+        mode.check_site(host)?;
+        let fields = MechanicComponents {
+            kind: crate::mechanic::MechanicKind::Process,
+            process: Some(self),
+            machine: mode.machine(),
+            ..Default::default()
+        };
+        Ok((mode, fields))
+    }
+
+    /// Borrow the installed fixed balance when placement only supplies a
+    /// common address. The frozen flow already includes rated electricity.
+    /// An extra heating load or any other address requires `fixed_terms_at`.
+    pub fn borrowed_fixed_terms_at<'a>(
+        &'a self,
+        ctx: &Context<'a>,
+        host: Option<&Location>,
+    ) -> Result<Option<(&'a crate::Flow, f64)>, String> {
+        let (mode, fields) = self.fixed_fields(ctx.prototype, host)?;
+        if !mode.addressed_ports().is_empty() || super::heating_load(ctx, &fields, 0.) > 0. {
+            return Ok(None);
         }
-        Ok(Some((ledger, cost)))
+        Ok(Some((
+            mode.net(),
+            super::unit_cost(ctx.prototype, &fields, 0.),
+        )))
     }
 }
 
@@ -82,21 +165,14 @@ impl<'a> Bindings<'a> {
 pub fn fixed_terms_at(
     key: &crate::ProcessKey,
     ctx: &Context<'_>,
-    host: &Location,
+    host: Option<&Location>,
 ) -> Result<ExpandedVariable<(), Resource>, String> {
-    let mode = key.get(ctx.prototype)?;
-    mode.check_site(Some(host))?;
-    let fields = MechanicComponents {
-        kind: crate::mechanic::MechanicKind::Process,
-        process: Some(key),
-        machine: mode.machine(),
-        ..Default::default()
-    };
+    let (mode, fields) = key.fixed_fields(ctx.prototype, host)?;
     let (local, cost) = expand_row::<PhysicalFlows>(fields, ctx)
         .ok_or_else(|| format!("{key} 无法展开固定负荷"))?;
     Ok(ExpandedVariable {
         config: (),
-        flow: AddressedFlows::bind(local, mode.addressed_ports(), Some(host)).net(),
+        flow: AddressedFlows::bind(local, mode.addressed_ports(), host).net(),
         cost,
         items_per_second: mode.items_per_second(),
     })
@@ -191,7 +267,7 @@ pub fn physical_at(
     ctx: &Context<'_>,
     site: Option<&Location>,
 ) -> Result<Option<AddressedFlows>, String> {
-    Ok(Bindings::resolve(fields, ctx, site)?
+    Ok(Bindings::resolve(fields, ctx.prototype, site)?
         .physical(fields, ctx, site, Default::default(), |_| {
             DualVar::rocket_weight()
         })?
@@ -222,7 +298,7 @@ pub fn priced_at<C>(
     prices: super::HandlingPrices,
     debit: impl FnOnce(f64) -> DualVar,
 ) -> Result<Option<ExpandedVariable<C, Resource>>, String> {
-    let bindings = Bindings::resolve(fields, ctx, site)?;
+    let bindings = Bindings::resolve(fields, ctx.prototype, site)?;
     let (flow, items_per_second, cost) = if bindings.plain() {
         let Some((local, cost)) = expand_row::<Balance>(fields, ctx) else {
             return Ok(None);
@@ -261,7 +337,7 @@ pub fn preview_at(
     ctx: &Context<'_>,
     site: Option<&Location>,
 ) -> Result<Option<AddressedPreview>, String> {
-    let bindings = Bindings::resolve(fields, ctx, site)?;
+    let bindings = Bindings::resolve(fields, ctx.prototype, site)?;
     if bindings.plain() {
         let Some((local, _)) = expand_row::<PreviewFlows>(fields, ctx) else {
             return Ok(None);
@@ -297,6 +373,26 @@ impl crate::process::FrozenProcess {
             AddressedFlows::bind(PhysicalFlows::process(self), self.addressed_ports(), site)
                 .preview(),
         )
+    }
+
+    /// Evaluate a fully specified parameter choice at nominal duty, using
+    /// the same substitutions and gross ledger as a priced row.
+    pub fn rated_with(
+        &self,
+        store: &PrototypeStore,
+        site: Option<&Location>,
+        item: Option<&crate::IdWithQuality>,
+        peer: Option<&Location>,
+    ) -> Result<AddressedPreview, String> {
+        use crate::temp_flow::ActivityFlow;
+        let bound = Bindings::process(self, store, self.machine(), item, peer, site)?;
+        let (ledger, _) = bound.apply(
+            PhysicalFlows::process(self),
+            site,
+            Default::default(),
+            |_| DualVar::rocket_weight(),
+        )?;
+        Ok(ledger.preview())
     }
 }
 

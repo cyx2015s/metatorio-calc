@@ -41,18 +41,7 @@ impl Production<'_> {
             .store
             .ok_or(RuntimeError::InvalidOperation("选择生产方式需要游戏数据"))?;
         let mode = key.get(store).map_err(RuntimeError::InvalidValue)?;
-        let route = mode.route();
-        // Install the slots before applying the rest of a multi-field edit.
-        // A missing item is only a temporary draft and cannot be committed.
-        let item = route.map(|_| old.item.cloned().unwrap_or_default());
-        let peer = route.map(|spec| {
-            spec.fixed
-                .as_ref()
-                .map(|pair| &pair.peer)
-                .or_else(|| old.peer.filter(|site| site.is_space()))
-                .cloned()
-                .unwrap_or_else(Location::space)
-        });
+        let (item, peer) = mode.draft_parameters(old.item, old.peer);
         let next = MechanicComponents {
             kind: MechanicKind::Process,
             process: Some(&key),

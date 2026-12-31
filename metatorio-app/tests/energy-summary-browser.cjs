@@ -52,11 +52,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
           flows:[[{location:u.mechanics[index].location,flow:'Electricity'},id===101 ? 8e6 : -6e6]]}));
       }
       const result = await original(cmd,args);
-      if (cmd === 'catalog_index') for (const name of ['nauvis','fulgora']) {
-        result.entries.push({kind:'planet',name,localized_name:name,categories:[],
-          group:'environment',subgroup:'planet',order:name});
-      }
-      return result;
+      return cmd === 'catalog_index' ? window.__testPlanetCatalog(result) : result;
     };
   });
   await page.goto(url);

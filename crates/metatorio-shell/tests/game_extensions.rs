@@ -24,15 +24,19 @@ use std::{
 fn local(extensions: Extensions) -> Arc<dyn Host> {
     let mut runtime = Runtime::from_document(metatorio_runtime::AppDocument::from_projects(
         serde_json::from_value(json!([{
-            "context_id":"press","id":1,"scopes":[{"factory":{"id":2,"strict_source":true,
-                "mechanics":[{"id":3,"enabled":true,"mechanic":{
+            "context_id":"press","id":1,"scopes":[{"id":2,"strict_source":true,
+                "mechanics":[{"id":3,"enabled":true,"mechanic":{"activity":{
                     "type":"recipe","recipe":{"id":"stamp","quality":"normal"},
                     "machine":{"id":"mill","quality":"normal"}
-                }}],"targets":[{"id":4,"amount":6,"flow":DualVar::item("plate".into())}]}}]}]))
+                }}}],"targets":[{"id":4,"amount":6,"flow":{"flow":DualVar::item("plate".into())}}]}]}]))
         .unwrap(),
     ))
     .unwrap();
-    let store = PrototypeStore::load(&json!({
+    // A host without process providers must also freeze an empty family set.
+    runtime
+        .install_loader(extensions.inspections.project_loader())
+        .unwrap();
+    let dump = json!({
         "quality":{"normal":{"level":0}},
         "assembling-machine":{"mill":{"crafting_categories":["press"],"crafting_speed":2,
             "module_slots":3,"allowed_effects":["speed"],"energy_source":{"type":"void"},
@@ -40,11 +44,10 @@ fn local(extensions: Extensions) -> Arc<dyn Host> {
         "item":{"plate":{"stack_size":100}},
         "recipe":{"stamp":{"category":"press","enabled":true,"energy_required":1,"ingredients":[],
             "results":[{"type":"item","name":"plate","amount":1}]}}
-    }))
-    .unwrap();
+    });
+    let store = PrototypeStore::load_with(&dump, |b| runtime.catalog_passes().attach(b)).unwrap();
     runtime.install_context("press".into(), store).unwrap();
     runtime.set_active_context(Some("press".into()));
-    // Mounting a workspace must replace its previous defaults, too.
     support::memory(
         AppState::with_extensions(extensions)
             .with_workspace(runtime)

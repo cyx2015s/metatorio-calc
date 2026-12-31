@@ -2,6 +2,8 @@
 //! boundaries, including HiGHS planning for the independent shore example.
 //! No game installation or operating-system settings.
 
+#[path = "processes/barge.rs"]
+mod barge;
 #[path = "processes/logistics.rs"]
 mod logistics;
 #[path = "processes/routes.rs"]
@@ -434,6 +436,15 @@ fn malformed_or_unsupported_declarations_reject_the_entire_catalog() {
     }
     for change in [
         "bad.id='ok'",
+        "bad.id=api.null",
+        "bad.id='  '",
+        "bad.id=api.array{}",
+        "bad.id={}",
+        "bad.id={route=api.array{'north',api.null}}",
+        "bad.id={route=api.array{}}",
+        "bad.id={['']='north'}",
+        "bad.id={fluid='water',temp=15}; rows[1].id={temp=15,fluid='water'}",
+        "api.lookup('catalog','project')",
         "bad.cost=0",
         "bad.machine='press'",
         "bad.base_cost=-1",

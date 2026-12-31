@@ -9,23 +9,23 @@ use metatorio_runtime::{
 fn example(n: usize) -> RuntimeState {
     let projects = serde_json::from_value(json!([{
         "id":1, "name":"planner",
-        "scopes":[{"factory":{
+        "scopes":[{
             "id":2, "name":"local", "strict_sink":true,
-            "mechanics":[{"id":10,"mechanic":{"type":"solar"}}],
-            "targets":[{"id":4,"flow":"Electricity","amount":1.0}],
-            "external_inputs":[{"id":5,"flow":"Heat","penalty":10.0}],
+            "mechanics":[{"id":10,"mechanic":{"activity":{"type":"solar"}}}],
+            "targets":[{"id":4,"flow":{"flow":"Electricity"},"amount":1.0}],
+            "external_inputs":[{"id":5,"flow":{"flow":"Heat"},"penalty":10.0}],
             "target_expressions":[{"id":6,"constant":3,"terms":[
-                {"id":7,"flow":"Electricity","coefficient":2.0},
-                {"id":8,"flow":"Heat","coefficient":3.0}
+                {"id":7,"flow":{"flow":"Electricity"},"coefficient":2.0},
+                {"id":8,"flow":{"flow":"Heat"},"coefficient":3.0}
             ]}],
             "overrides":[{"field":"ignore_productivity","value":false}]
-        }}, {"universe":{
+        }, {"discover_sites":true,
             "id":3, "mechanics":[
-                {"id":10,"enabled":false,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":{"type":"boiler"}}},
-                {"id":11,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}}
+                {"id":10,"enabled":false,"mechanic":{"location":{"kind":"space"},"activity":{"type":"boiler"}}},
+                {"id":11,"mechanic":{"location":metatorio_core::Location::planet("nauvis"),"activity":{"type":"process","process":metatorio_core::process::orbital_drop(),"peer":metatorio_core::Location::space(),"item":{"id":"iron-plate","quality":"normal"}}}}
             ],
             "targets":[{"id":12,"flow":{"location":{"kind":"space"},"flow":"Electricity"},"amount":2.0}]
-        }}]
+        }]
     }])).unwrap();
     let mut doc = AppDocument::from_projects(projects);
     let project = &mut doc.projects[0];
@@ -68,16 +68,13 @@ fn indexes_count_both_tables_and_leave_target_rows_to_the_selected_scope() {
     .unwrap();
     let only_universe = ProjectDocument {
         id: ProjectId(9),
-        scopes: vec![universe.clone().into()],
+        scopes: vec![universe.clone()],
         ..Default::default()
     };
-    project.scopes.push(
-        FactoryDocument {
-            id: FactoryId(4),
-            ..Default::default()
-        }
-        .into(),
-    );
+    project.scopes.push(FactoryDocument {
+        id: FactoryId(4),
+        ..Default::default()
+    });
     doc.projects.push(only_universe);
     let view = RuntimeState::new(doc).unwrap().read_snapshot();
     let first = Page {

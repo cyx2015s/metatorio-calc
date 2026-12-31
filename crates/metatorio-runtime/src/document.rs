@@ -643,6 +643,26 @@ mod tests {
             "schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories","inventory-sites"]},
             "projects":[{"id":1,"scopes":[{"id":2,"mechanics":[{"id":3,"mechanic":{"type":"cargo","shipment":shipment}}]}]}]
         });
+        // A wrapper cannot supply missing direction or disguise an authored
+        // activity as a historical shipment to bypass the capability check.
+        for old in [
+            json!({}),
+            json!({"type":"cargo"}),
+            json!({"type":"local","item":item}),
+            json!({"type":"orbital-drop","platform":null}),
+            json!({"type":"rocket-export","mechanic":{}}),
+        ] {
+            let mut malformed = split.clone();
+            malformed["projects"][0]["universes"][0]["mechanics"][0]["mechanic"] = old.clone();
+            assert!(serde_json::from_value::<AppDocument>(malformed).is_err());
+            let mut malformed = wrapped.clone();
+            malformed["projects"][0]["scopes"][0]["mechanics"][0]["mechanic"]["shipment"] = old;
+            assert!(serde_json::from_value::<AppDocument>(malformed).is_err());
+        }
+        let mut malformed = wrapped.clone();
+        malformed["projects"][0]["scopes"][0]["mechanics"][0]["mechanic"]["shipment"] =
+            json!({"type":"local"});
+        assert!(serde_json::from_value::<AppDocument>(malformed).is_err());
         for source in [split, wrapped] {
             let doc: AppDocument = serde_json::from_value(source).unwrap();
             let saved = serde_json::to_value(&doc).unwrap();

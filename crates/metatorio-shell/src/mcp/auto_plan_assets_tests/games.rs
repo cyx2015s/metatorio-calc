@@ -27,13 +27,13 @@ fn with_games(games: Games) -> MetatorioMcp {
     );
     {
         let mut rt = state.runtime.lock().unwrap();
-        let store = PrototypeStore::load(&json!({
+        let dump = json!({
             "quality":{"normal":{"level":0}},
             "item":{"plate":{"stack_size":80}},
             "recipe":{"a":{"enabled":true,"results":[{"type":"item","name":"plate","amount":1}]},
                       "b":{"enabled":true,"results":[{"type":"item","name":"plate","amount":2}]}}
-        }))
-        .unwrap();
+        });
+        let store = PrototypeStore::load_with(&dump, |b| rt.catalog_passes().attach(b)).unwrap();
         rt.install_context("workshop".into(), store).unwrap();
         rt.set_active_context(Some("workshop".into()));
     }

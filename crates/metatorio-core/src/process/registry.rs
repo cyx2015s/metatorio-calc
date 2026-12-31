@@ -12,7 +12,7 @@ use std::sync::{Arc, LazyLock};
 /// A batch compiler (e.g. Lua) supplies every physical mode in one call.
 /// Author data and the interpreter do not become part of a saved key.
 pub struct Declaration<P = Process> {
-    pub id: String,
+    pub id: serde_json::Value,
     pub title: String,
     pub facets: Vec<Facet>,
     pub process: P,
@@ -86,16 +86,8 @@ struct Import<'a> {
 
 impl Import<'_> {
     fn inventory(&mut self, inventory: Inventory) -> Result<(), String> {
-        for site in inventory.sites {
-            (self.check)()?;
-            self.output.sites.insert(site);
-        }
-        for value in inventory.dimensions {
-            (self.check)()?;
-            value.check()?;
-            self.output.dimensions.insert(value);
-        }
-        Ok(())
+        self.output
+            .install_places(self.catalog, inventory, self.check)
     }
 
     /// The validation table owns the first spelling of each (key, value).

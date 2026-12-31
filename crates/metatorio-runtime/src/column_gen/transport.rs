@@ -5,69 +5,23 @@
 
 use crate::flow::FlowView;
 use crate::solve::rockets::freight_capacity;
-use crate::solve::stocks::Lookup;
 use crate::universe::routes::{LinkId, Parcel, RouteIndex};
 #[cfg(test)]
 use crate::universe::shipment;
 #[cfg(test)]
 use metatorio_core::DualVar;
+#[cfg(test)]
+use metatorio_core::Location;
 use metatorio_core::dual_var::role as port;
+use metatorio_core::expand::Terminal;
 #[cfg(test)]
 use metatorio_core::{
     IdWithQuality, OrbitalLink, PlanColumn, Resource,
     process::{orbital_drop, orbital_export},
 };
-use metatorio_core::{Location, dimensions::Dimensions, expand::Terminal};
 use metatorio_solver::AIndexMap;
 
-use super::pricing::{Bids, PortPrice};
-
-/// The sparse price surface is shared by all local and orbital families.
-/// Extension axes are independently priced against full Stock keys. They
-/// cannot be used as bids on otherwise identical unqualified resources.
-#[derive(Default)]
-pub(super) struct Prices<'a> {
-    sites: AIndexMap<(Option<&'a Location>, &'a Dimensions), Bids>,
-}
-
-impl<'a> Prices<'a> {
-    pub fn new<K>(book: &'a impl Lookup<K>, ordered: &'a AIndexMap<K, f64>) -> Self {
-        let mut all = Self::default();
-        for (k, &p) in ordered {
-            if p == 0. {
-                continue;
-            }
-            let port = book.read(k);
-            all.at(port.location, port.dimensions)
-                .insert(port.flow.clone(), PortPrice::balance(p));
-        }
-        all
-    }
-    pub fn at(&mut self, site: Option<&'a Location>, dimensions: &'a Dimensions) -> &mut Bids {
-        self.sites.entry((site, dimensions)).or_default()
-    }
-    pub fn take(&mut self, site: Option<&'a Location>) -> Bids {
-        self.sites
-            .swap_remove(&(site, Dimensions::empty()))
-            .unwrap_or_default()
-    }
-    fn ports(&self) -> impl Iterator<Item = (crate::solve::stocks::Port<'_>, PortPrice)> {
-        self.sites
-            .iter()
-            .flat_map(|(&(location, dimensions), prices)| {
-                prices.iter().map(move |(flow, &price)| {
-                    (
-                        crate::solve::stocks::Port {
-                            location,
-                            flow,
-                            dimensions,
-                        },
-                        price,
-                    )
-                })
-            })
-    }
-}
+use super::pricing::{Markets, PortPrice};
 
 /// Nonzero quotes only. The ordinal identifies the trigger in the master
 /// without a second structural comparison of sites, names or grade data.
@@ -148,7 +102,7 @@ impl RouteIndex {
 
     pub(super) fn price_candidates(
         &self,
-        duals: &Prices<'_>,
+        duals: &Markets<'_>,
         objective: super::limits::Objective,
         offsets: &[f64],
     ) -> Result<Vec<((LinkId, Parcel), f64)>, String> {
@@ -204,13 +158,7 @@ impl RouteIndex {
             let mut bias = metatorio_solver::CompensatedSum::default();
             bias.add(offsets.get(id.0).copied().unwrap_or_default());
             for (key, &amount) in &base.flow {
-                if let Some(price) = duals
-                    .sites
-                    .get(&(key.location.as_ref(), &key.dimensions))
-                    .and_then(|r| r.get(&key.flow))
-                {
-                    bias.add(-price.at(amount) * amount);
-                }
+                bias.add(-duals.price(key).at(amount) * amount);
             }
             if !bias.value().is_finite() {
                 return Err("工作点固定端口检验数溢出".into());
@@ -413,7 +361,7 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
     while seen < 4 * count - 1 {
         let batch = pool
             .price_candidates(
-                &Prices::new(&(), &AIndexMap::<Resource, f64>::default()),
+                &Markets::new(&(), &AIndexMap::<Resource, f64>::default()),
                 objective,
                 &[],
             )
@@ -430,7 +378,7 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
     assert!(pool.at(&site).next().is_none());
     assert!(
         pool.price_candidates(
-            &Prices::new(&(), &AIndexMap::<Resource, f64>::default()),
+            &Markets::new(&(), &AIndexMap::<Resource, f64>::default()),
             objective,
             &[]
         )
@@ -522,7 +470,7 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
     for phase_one in [true, false] {
         let winners = pool
             .price_candidates(
-                &Prices::new(&(), &prices),
+                &Markets::new(&(), &prices),
                 super::limits::Objective::uncapped(phase_one),
                 &[],
             )
@@ -578,7 +526,7 @@ fn check_sparse_prices(
             let mut objective = super::limits::Objective::uncapped(phase_one);
             objective.factor += shadow;
             let mut quotes = pool
-                .price_candidates(&Prices::new(&(), &duals), objective, &[])
+                .price_candidates(&Markets::new(&(), &duals), objective, &[])
                 .unwrap()
                 .into_iter()
                 .map(|((id, k), v)| (pool.manifest(id, k), v))

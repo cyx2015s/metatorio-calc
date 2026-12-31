@@ -2,7 +2,7 @@ import {routes} from './route-fixture.cjs';
 import { unpricedSources } from '../src/lib/mechanics/sources.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {cargoPartner, chooseLocation, environments, initialLocations, selectableSites, tableSites} from '../src/lib/mechanics/locations.ts';
+import {cargoPartner, chooseLocation, initialLocations, selectableSites, tableSites} from '../src/lib/mechanics/locations.ts';
 import {mergeDocument} from '../src/lib/runtime/snapshot.ts';
 import {buildNetwork} from '../src/lib/mechanics/network.ts';
 import {mechanicPrimary,mechanicUnit} from '../src/lib/mechanics/presentation.ts';
@@ -11,7 +11,7 @@ const planet=name=>({kind:'planet',name}), space={kind:'space'};
 
 test('input location overrides cannot redirect a filtered target, activity or cargo', () => {
   const fulgora = planet('fulgora'), nauvis = planet('nauvis');
-  const defaults = initialLocations(environments({entries: [fulgora, nauvis]}));
+  const defaults = initialLocations([fulgora, nauvis, space]);
   assert.equal(defaults.entries, undefined);
   const filtered = chooseLocation(defaults, {filter: planet('fulgora')});
   const split = chooseLocation(filtered, {inputs: space});
@@ -33,17 +33,18 @@ test('input location overrides cannot redirect a filtered target, activity or ca
   assert.equal(defaults.filter, undefined);
 });
 
-test('only catalog planets can be landed on, both planets and space locations can be orbited', () => {
-  const catalog = {entries: [planet('fulgora'), {kind:'recipe', name:'nauvis'}, planet('fulgora'), {kind:'space-location',name:'edge'}]};
-  const choice = initialLocations(environments(catalog));
-  assert.deepEqual(choice.choices, [planet('fulgora'), space, {...space,orbit:'fulgora'}, {...space,orbit:'edge'}]);
+test('an offered orbit does not make its planet or an unrelated site selectable', () => {
+  const depot = {kind:'custom',id:{namespace:'test',id:'nauvis',revision:1}};
+  const choice = initialLocations([planet('fulgora'), space, {...space,orbit:'edge'}, depot]);
   assert.equal(choice.entries, undefined);
   assert.equal(chooseLocation(choice, {filter: planet('nauvis')}), choice);
   assert.equal(chooseLocation(choice, {entries: planet('nauvis')}), choice);
   assert.equal(chooseLocation(choice, {inputs: planet('nauvis')}), choice);
   assert.equal(chooseLocation(choice, {inputs: planet('edge')}), choice);
   assert.equal(chooseLocation(choice, {inputs: {...space,orbit:'nauvis'}}), choice);
-  assert.equal(initialLocations(environments(null)).entries, undefined);
+  assert.deepEqual(chooseLocation(choice,{inputs:depot}).inputs,depot);
+  assert.equal(chooseLocation(choice,{inputs:{...depot,id:{...depot.id,revision:2}}}),choice);
+  assert.equal(initialLocations().entries, undefined);
 });
 
 const item={Item:{id:'iron',quality:'normal'}};
@@ -120,7 +121,7 @@ test('named sites and cargo-only platforms survive a fresh selection, partitioni
     {id:4,enabled:true,location:near,mechanic:{type:'process',process:routes[0].process,item:item.Item,peer:platform}},
   ],external_inputs:[{id:7,location:near,flow:item,penalty:2}],targets:[],target_expressions:[]})
     .projects[0].scopes[0];
-  const defaults=initialLocations(environments({entries:[planet('a:b'),planet('a')]}));
+  const defaults=initialLocations([planet('a:b'),planet('a'),space,{...space,orbit:'a:b'}]);
   const choices=selectableSites(defaults,tableSites(structuredClone(table)));
   assert.deepEqual(choices.filter(p=>p.site),[near,far,other,platform]);
   assert.deepEqual(choices.filter(p=>cargoPartner(p,platform)),[planet('a:b'),near,far]);

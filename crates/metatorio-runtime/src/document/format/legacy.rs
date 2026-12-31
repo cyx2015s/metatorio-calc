@@ -5,8 +5,9 @@ use super::super::{
     AnnotationRow, ExternalInput, FactoryDocument, FactorySettings, FlowTarget, MechanicEntry,
     RowAnnotationKind, SavedRowAnnotation, TargetExpression, TargetTerm,
 };
+use super::production::Placed;
 use crate::{ExternalInputId, FactoryId, MechanicId, analysis::Budget, flow::Resource};
-use metatorio_core::{DualVar, LocatedMechanic, Location};
+use metatorio_core::{DualVar, Location};
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{self, MapAccess},
@@ -14,6 +15,43 @@ use serde::{
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(super) type ArchivedIds = BTreeMap<usize, FactoryId>;
+
+// The strict settings reader compares each stored value with the re-encoded
+// one. Translate only the old node address in the two retired scope formats.
+// Every surrounding field still goes through the lossless settings check.
+fn overrides<'de, D: Deserializer<'de>>(d: D) -> Result<crate::LocalSettings, D::Error> {
+    // Decode within the sequence so a failed migration names the original row.
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Entry(#[serde(deserialize_with = "read")] crate::SettingValue);
+    fn read<'de, D: Deserializer<'de>>(d: D) -> Result<crate::SettingValue, D::Error> {
+        use crate::settings::SettingField;
+        use serde_json::Value;
+        let mut entry = metatorio_json::unique_value(d)?;
+        if entry.get("field").and_then(Value::as_str) == Some(super::fields::Milestones::KEY.name())
+        {
+            for node in entry
+                .get_mut("value")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.get_mut("node"))
+            {
+                if node
+                    .as_object()
+                    .is_some_and(|m| m.len() == 1 && m.values().all(Value::is_string))
+                {
+                    let key = super::milestone_address(&*node).map_err(de::Error::custom)?;
+                    *node = serde_json::to_value(key).map_err(de::Error::custom)?;
+                }
+            }
+        }
+        crate::SettingValue::deserialize(entry).map_err(de::Error::custom)
+    }
+    let entries = Vec::<Entry>::deserialize(d)?;
+    crate::LocalSettings::checked(entries.into_iter().map(|e| e.0).collect())
+        .map_err(de::Error::custom)
+}
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -29,6 +67,7 @@ pub(super) struct Factory {
     strict_source: bool,
     strict_sink: bool,
     budgets: Vec<Budget>,
+    #[serde(deserialize_with = "overrides")]
     overrides: crate::LocalSettings,
     inspection_settings: crate::settings::InspectionSettings,
 }
@@ -75,12 +114,18 @@ impl From<Coordinate> for Resource {
     }
 }
 
-impl Default for MechanicEntry<LocatedMechanic> {
+impl Default for MechanicEntry<Placed> {
     fn default() -> Self {
         Self {
             id: MechanicId::default(),
             enabled: true,
-            mechanic: LocatedMechanic::default(),
+            mechanic: Placed {
+                column: metatorio_core::PlanColumn::placed(
+                    MechanicEntry::<metatorio_core::LocalActivity>::default().mechanic,
+                    Some(Location::space()),
+                ),
+                shipment: false,
+            },
         }
     }
 }
@@ -91,13 +136,14 @@ pub(super) struct Universe {
     id: FactoryId,
     #[serde(default = "universe_name")]
     name: String,
-    mechanics: Vec<MechanicEntry<LocatedMechanic>>,
+    mechanics: Vec<MechanicEntry<Placed>>,
     targets: Vec<FlowTarget<Coordinate>>,
     target_expressions: Vec<TargetExpression<Coordinate>>,
     external_inputs: Vec<ExternalInput<Coordinate>>,
     strict_source: bool,
     strict_sink: bool,
     budgets: Vec<Budget>,
+    #[serde(deserialize_with = "overrides")]
     overrides: crate::LocalSettings,
     inspection_settings: crate::settings::InspectionSettings,
 }
@@ -190,11 +236,7 @@ impl From<Universe> for Table {
     fn from(u: Universe) -> Self {
         Self {
             original: Some(Address::Universe(u.id)),
-            shipments: u
-                .mechanics
-                .iter()
-                .filter(|r| matches!(r.mechanic, LocatedMechanic::Cargo(_)))
-                .count(),
+            shipments: u.mechanics.iter().filter(|r| r.mechanic.shipment).count(),
             table: FactoryDocument {
                 id: u.id,
                 name: u.name,

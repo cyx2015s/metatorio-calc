@@ -33,12 +33,17 @@ export function linkedStation(site?: Location | null, links?: PlanningPreference
   return match;
 }
 
-/** A relative host stays relative when the default already names that site.
- * A peer never selects an unrelated planet. In that case ask for a host. */
+/** Stay relative if the default already satisfies the installation.
+ * An explicit address stays explicit, including when changing hosts. */
+export function installationSite(required: Location | null | undefined, location?: Location, ambient?: Location) {
+  return required && locationKey(location ?? ambient) !== locationKey(required) ? required : location;
+}
+
+/** A peer never selects an unrelated planet. In that case ask for a host. */
 export function endpoints(route: ItemRoute, location?: Location, ambient?: Location, savedPeer?: Location): Endpoints {
   if (route.fixed) {
     const { host, peer } = route.fixed;
-    return { location: locationKey(location ?? ambient) === locationKey(host) ? location : host, peer };
+    return { location: installationSite(host, location, ambient), peer };
   }
   const site = location ?? ambient;
   const peer = savedPeer?.kind === "space" ? savedPeer : site?.kind === "space" ? site : {kind:"space" as const};

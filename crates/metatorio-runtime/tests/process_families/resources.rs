@@ -42,17 +42,15 @@ fn equipment(required: Option<&'static str>) -> (Games, Value) {
                     id: id.into(),
                     title: "验收".into(),
                     facets: vec![],
-                    process: processes::WithTechnology {
+                    process: Process {
                         required_technology: required
                             .filter(|_| id == "current")
                             .map(str::to_owned),
-                        physical: Process {
-                            machine: Some("cabinet".into()),
-                            required_tile: None,
-                            watts: 0.,
-                            ports: vec![(DualVar::resource(key), 2.)],
-                            ..Default::default()
-                        },
+                        machine: Some("cabinet".into()),
+                        required_tile: None,
+                        watts: 0.,
+                        ports: vec![(DualVar::resource(key), 2.)],
+                        ..Default::default()
                     },
                 })
                 .collect::<Vec<_>>())

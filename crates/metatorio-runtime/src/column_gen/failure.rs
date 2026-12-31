@@ -1,6 +1,6 @@
 use super::{PricingGroup, RouteIndex, pricing::pricing_group_io};
 use crate::flow::FlowKey as Key;
-use metatorio_core::{Context, DualVar, Resource};
+use metatorio_core::{Context, Resource};
 use metatorio_production::{BalanceModel, FailureReason};
 use metatorio_solver::{AIndexSet, Error, IndexKey, Sparse};
 
@@ -125,30 +125,6 @@ impl<I: Key> Gaps<I> {
         })
     }
 
-    pub(super) fn exclude_groups(
-        &mut self,
-        ctx: &Context<'_>,
-        groups: &[PricingGroup],
-        locate: impl Fn(DualVar) -> I,
-    ) -> Result<(), Failure<I>> {
-        for (i, group) in groups.iter().enumerate() {
-            if self.providers.is_empty() && self.consumers.is_empty() {
-                break;
-            }
-            if i.is_multiple_of(256) {
-                crate::solve::check_solve_cancelled()?;
-            }
-            let (inputs, outputs) = pricing_group_io(group, ctx);
-            for key in inputs {
-                self.consumers.swap_remove(&locate(key));
-            }
-            for key in outputs {
-                self.providers.swap_remove(&locate(key));
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn infeasible(self, notices: &[String]) -> Failure<I> {
         let mut message = String::from("当前候选范围内无可行解");
         for (label, keys) in [("无供给", &self.providers), ("无消耗", &self.consumers)] {
@@ -166,6 +142,30 @@ impl<I: Key> Gaps<I> {
 }
 
 impl Gaps<Resource> {
+    pub(super) fn exclude_groups(
+        &mut self,
+        ctx: &Context<'_>,
+        groups: &[PricingGroup],
+        site: Option<&metatorio_core::Location>,
+    ) -> Result<(), Failure<Resource>> {
+        for (i, group) in groups.iter().enumerate() {
+            if self.providers.is_empty() && self.consumers.is_empty() {
+                break;
+            }
+            if i.is_multiple_of(256) {
+                crate::solve::check_solve_cancelled()?;
+            }
+            let (inputs, outputs) = pricing_group_io(group, ctx, site);
+            for key in inputs {
+                self.consumers.swap_remove(&key);
+            }
+            for key in outputs {
+                self.providers.swap_remove(&key);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn exclude_routes(
         &mut self,
         routes: &RouteIndex,

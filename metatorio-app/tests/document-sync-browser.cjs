@@ -1284,9 +1284,8 @@ async function universeEdits(browser, url) {
   // A picker stays attached to its opening universe. A background edit of
   // another factory advances the document, but cannot renew that edit guard.
   await page.evaluate(() => {
-    const {runtime} = window.__syncProbe, catalog = runtime.catalogIndex;
-    runtime.catalogIndex = {...catalog, entries: [...catalog.entries,
-      {kind:'planet', name:'fulgora', localized_name:'fulgora', categories:[]}]};
+    const {runtime} = window.__syncProbe;
+    runtime.catalogIndex = window.__testPlanetCatalog(runtime.catalogIndex);
   });
   for (const {title,process} of routes) {
     await page.evaluate(() => window.__syncProbe.runtime.selectScope({project:1,target:7}));

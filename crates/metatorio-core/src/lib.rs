@@ -2,7 +2,7 @@
 //!
 //! 本 crate 是整个系统的纯领域层（Domain Core），完全与 GUI 框架、外壳和具体求解器解耦：
 //! - **领域模型**：定义了生产单元 [`LocalActivity`]（配方、采矿、反应堆、聚变、变质等）、流标识 [`DualVar`]、
-//!   品质体系 [`IdWithQuality`]、跨星球空间坐标 [`Location`] 与 [`LocatedDualVar`]；
+//!   品质体系 [`IdWithQuality`]、跨星球空间坐标 [`Location`] 与 [`Resource`]；
 //! - **机制代数展开**：通过 [`expand`](crate::expand::expand) 将具体游戏机制转化为数学规划所需的
 //!   原始变量（[`ExpandedVariable`]）与物质/能量代数流平衡向量（[`Flow`]）；
 //! - **科技与可达性推导**：基于科技树图谱推导物品、配方、星球的先决条件与里程碑顺序（[`Accessibility`]）；
@@ -44,10 +44,7 @@ pub use context::{Context, GameState};
 pub use dual_var::{DualVar, FlowId, FuelCategories, ResourceId, ResourceName, ResourceNamespace};
 pub use expand::{SolarBalance, instance_cost, solar_balance};
 pub use id::{IdWithQuality, NORMAL_QUALITY};
-pub use location::{
-    LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location, OrbitalCargoMechanic,
-    OrbitalLink, SiteId, Transport,
-};
+pub use location::{Location, OrbitalLink, SiteId};
 pub use mechanic::{
     BeaconConfig, BoilerMechanic, FluidFuelMechanic, FluidHeatMechanic, Fuel,
     FusionGeneratorMechanic, FusionReactorMechanic, GeneratorMechanic, ItemFuelMechanic,

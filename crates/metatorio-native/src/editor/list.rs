@@ -1,7 +1,7 @@
 use super::{ACCENT, fields::routes::Sites, number};
 use crate::{
-    project::{Row, RowText, Rows},
-    solution::{resource, unit},
+    project::{Row, RowText, Rows, resource_name},
+    solution::unit,
 };
 use egui::{Color32, FontId, Response, Sense, Ui, Vec2, pos2, text::LayoutJob};
 use metatorio_core::{Processes, Resource, dimensions::Dimensions};
@@ -53,7 +53,7 @@ fn coordinates(
             });
         }
     }
-    let location = sites.choose(ui, store, rows, key.location.as_ref(), None)?;
+    let location = sites.choose(ui, store, rows, key.location.as_ref(), None, true)?;
     Some(Resource {
         location,
         ..key.clone()
@@ -71,7 +71,12 @@ pub(super) fn summary(
     let external = rows.external_input_count();
     let budgets = rows.budgets().len();
     let target = |(key, amount): (&Resource, f64)| {
-        format!("{}  {} {}", resource(key), number(amount), unit(&key.flow))
+        format!(
+            "{}  {} {}",
+            resource_name(store, key),
+            number(amount),
+            unit(&key.flow)
+        )
     };
     let title = match count {
         0 => "无单项流量目标".to_owned(),
@@ -120,7 +125,11 @@ pub(super) fn summary(
                     let (key, price) = rows.external_input(i - count);
                     (
                         key,
-                        format!("外供 · {}  单价 {}", resource(key), number(price)),
+                        format!(
+                            "外供 · {}  单价 {}",
+                            resource_name(store, key),
+                            number(price)
+                        ),
                     )
                 };
                 ui.push_id(

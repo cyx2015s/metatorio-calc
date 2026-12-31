@@ -1,28 +1,11 @@
-import type { CatalogIndex, Location, PlanningPreferences, ProductionTable } from "../runtime/types";
+import type { Location, PlanningPreferences, ProductionTable } from "../runtime/types";
 import { locationKey, validLocation } from "./located.ts";
 
 export type Destination = "entries" | "inputs";
 // undefined clears a filter. null selects stock local to a table without a mapped default.
 export type LocationChange = { filter: Location | null | undefined } | { entries: Location | undefined } | { inputs: Location | undefined };
 
-// A space-location may be orbited without being landable. Only consult
-// actual prototypes, never the auxiliary translation dictionary.
-export function environments(catalog: CatalogIndex | null): Location[] {
-  const planets = new Set<string>(), orbits = new Set<string>();
-  for (const entry of catalog?.entries ?? []) {
-    if (!entry.name) continue;
-    if (entry.kind === "planet") planets.add(entry.name);
-    if (entry.kind === "planet" || entry.kind === "space-location") orbits.add(entry.name);
-  }
-  return [
-    ...Array.from(planets, name => ({ kind: "planet" as const, name })),
-    { kind: "space" },
-    ...Array.from(orbits, orbit => ({ kind: "space" as const, orbit })),
-    ...(catalog?.logistics_sites ?? []).map(id => ({kind:"custom" as const, id})),
-  ];
-}
-
-export function initialLocations(choices: readonly Location[]) {
+export function initialLocations(choices: readonly Location[] = []) {
   return { choices, entries: undefined as Location | undefined, inputs: undefined as Location | undefined,
     filter: undefined as Location | null | undefined };
 }

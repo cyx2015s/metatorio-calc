@@ -28,23 +28,17 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod binding;
+pub use binding::{PortBinding, parameter_values};
+mod inventory;
 pub mod offshore;
+pub use inventory::{Inventory, Place};
 mod registry;
 mod route;
 pub use registry::{Declaration, Family, Manifest, standard};
 pub use route::{
     FixedPair, ItemRoute, RouteCharges, RouteEnd, RoutePort, orbital_drop, orbital_export,
 };
-
-/// Additional inventory coordinates, independent of the installed devices.
-/// Declaring a warehouse grants no stock, production, power or technology.
-/// Several allowed members of the same axis can be declared here.
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Inventory {
-    pub sites: Vec<ResourceId>,
-    pub dimensions: Vec<DimensionValue>,
-}
 
 /// Produce a complete finite manifest. Each choice is the author's own type.
 /// Its versioned key is sufficient to replay it on the same installation.
@@ -103,20 +97,14 @@ pub trait Physical {
     fn freeze(self, catalog: &PrototypeCatalog) -> Result<Support, String>;
 }
 
-/// A technology unlocks one operating point, independently of its device.
-/// Both ordinary and ranked modes can opt in. The catalog checks the name
-/// once. Reachability and automatic discovery check the current scope, so
-/// an existing manual selection stays replayable after a milestone change.
-pub struct WithTechnology<P = Process> {
-    pub required_technology: Option<String>,
-    pub physical: P,
-}
-
-impl<P: Physical> Physical for WithTechnology<P> {
-    fn freeze(self, catalog: &PrototypeCatalog) -> Result<Support, String> {
-        let Some(name) = self.required_technology else {
-            return self.physical.freeze(catalog);
-        };
+impl Support {
+    /// Additional discovery condition for a provider that delegates the physical
+    /// calculation (for example to the native offshore pump).
+    pub fn require_technology(
+        mut self,
+        catalog: &PrototypeCatalog,
+        name: String,
+    ) -> Result<Self, String> {
         if name.trim().is_empty()
             || catalog
                 .get(PrototypeGroup::Technology, &name)
@@ -125,70 +113,29 @@ impl<P: Physical> Physical for WithTechnology<P> {
         {
             return Err(format!("工作点要求的科技 {name:?} 不存在"));
         }
-        let mut support = self.physical.freeze(catalog)?;
-        if let Support::Ready(mode) = &mut support {
+        if let Self::Ready(mode) = &mut self {
             if mode.research.is_some() {
                 return Err("工作点重复声明科技要求".into());
             }
             mode.research = Some(Accessible::technology(name));
         }
-        Ok(support)
+        Ok(self)
     }
 }
 
-/// Check a physical address while compiling a provider. Custom addresses
-/// are declared by the provider itself. Consumers of an installed catalog
-/// additionally check membership with [`Processes::knows_site`].
+// An explicit null must never erase a placement or lift requirement.
+// The wire fields are optional but non-null. Qualify the omission predicate:
+// specta-serde 0.0.13 special-cases the short spelling by taking a nullable
+// type from the field. For a non-null override it drops the field entirely.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+/// Family imports can refer to coordinates declared by another provider.
 pub fn check_site(catalog: &PrototypeCatalog, site: &Location) -> Result<(), String> {
-    site.check()?;
-    if site.custom_id().is_some() && site.site().is_some() {
-        return Err(format!("自定义地点 {site} 已有唯一标识，不能再指定站点名"));
-    }
-    if let Some(name) = site.planet_name()
-        && catalog.get(PrototypeGroup::Planet, name).is_none()
-    {
-        return Err(format!("找不到星球 {name:?}"));
-    }
-    if let Some(name) = site.orbit_name()
-        && catalog.get(PrototypeGroup::Planet, name).is_none()
-        && catalog.get(PrototypeGroup::SpaceLocation, name).is_none()
-    {
-        return Err(format!("找不到轨道 {name:?}"));
-    }
-    Ok(())
-}
-
-/// A fixed installation point for the device, including its power draw and
-/// every port without an explicit location. Independent of terrain and tech.
-pub struct WithSite<P = Process<Resource>> {
-    pub required_site: Option<Location>,
-    pub physical: P,
-}
-
-impl<P: Physical> Physical for WithSite<P> {
-    fn freeze(self, catalog: &PrototypeCatalog) -> Result<Support, String> {
-        let Some(site) = self.required_site else {
-            return self.physical.freeze(catalog);
-        };
-        check_site(catalog, &site)?;
-        let mut support = self.physical.freeze(catalog)?;
-        if let Support::Ready(mode) = &mut support {
-            if let Some(route) = mode.route() {
-                let pair = route
-                    .fixed
-                    .as_ref()
-                    .ok_or("开放轨道路线不能指定固定安装地点")?;
-                if pair.host != site {
-                    return Err("工作点安装地点与路线起点设备位置不符".into());
-                }
-            } else if mode.required_site.is_some() {
-                return Err("工作点重复声明安装地点".into());
-            } else {
-                mode.required_site = Some(site);
-            }
-        }
-        Ok(support)
-    }
+    inventory::body(catalog, site).map(|_| ())
 }
 
 /// A site may be required without offering a ranked extraction alternative.
@@ -314,6 +261,10 @@ pub struct ProcessMechanic {
 #[derive(Debug)]
 pub struct Process<P = DualVar> {
     pub machine: Option<IdWithQuality>,
+    /// Installation point for power, equipment and all relative ports.
+    pub required_site: Option<Location>,
+    /// Unlocks discovery. An existing manual selection remains replayable.
+    pub required_technology: Option<String>,
     /// A terrain prerequisite for discovery and automatic planning. Like
     /// other surface conditions it can be relaxed by the planner. A tile
     /// does not imply a particular fluid, product or ranking policy.
@@ -328,6 +279,8 @@ impl<P> Default for Process<P> {
     fn default() -> Self {
         Self {
             machine: None,
+            required_site: None,
+            required_technology: None,
             required_tile: None,
             watts: 0.,
             base_cost: 0.,
@@ -442,31 +395,6 @@ impl FrozenProcess {
         self.base_cost
     }
 
-    /// Check a saved choice against the installed shape. Item prototypes
-    /// and their qualities are checked with the table's own catalog.
-    pub fn check_instance(
-        &self,
-        host: Option<&Location>,
-        machine: Option<&IdWithQuality>,
-        item: Option<&IdWithQuality>,
-        peer: Option<&Location>,
-    ) -> Result<(), String> {
-        self.check_site(host)?;
-        if machine != self.machine() {
-            return Err(format!(
-                "生产方式要求的设备 {:?} 与所选设备 {machine:?} 不符",
-                self.machine()
-            ));
-        }
-        match (self.route(), item, peer) {
-            (Some(route), Some(_), Some(peer)) => {
-                route.check_pair(host.ok_or("物品路线缺少地点")?, peer)
-            }
-            (Some(_), ..) => Err("物品路线需要物品和对端地点".into()),
-            (None, None, None) => Ok(()),
-            (None, ..) => Err("固定工作点不接受物品或对端参数".into()),
-        }
-    }
     /// Only relative ports without dimensions, including the device load.
     pub fn net(&self) -> &Flow {
         &self.net
@@ -597,7 +525,25 @@ impl<P: Into<Resource>> Physical for Process<P> {
             intake_rate: None,
         });
         point.base_cost = self.base_cost;
-        Ok(Support::Ready(point))
+        if let Some(site) = self.required_site {
+            check_site(store, &site)?;
+            if let Some(route) = point.route() {
+                let pair = route
+                    .fixed
+                    .as_ref()
+                    .ok_or("开放轨道路线不能指定固定安装地点")?;
+                if pair.host != site {
+                    return Err("工作点安装地点与路线起点设备位置不符".into());
+                }
+            } else {
+                point.required_site = Some(site);
+            }
+        }
+        let support = Support::Ready(point);
+        match self.required_technology {
+            Some(name) => support.require_technology(store, name),
+            None => Ok(support),
+        }
     }
 }
 
@@ -723,7 +669,7 @@ pub struct Processes {
     unavailable: AIndexMap<ProcessKey, (String, String)>,
     intakes: AIndexMap<String, AIndexMap<String, Equipment>>,
     resources: metatorio_sparse::AIndexSet<ResourceId>,
-    sites: metatorio_sparse::AIndexSet<ResourceId>,
+    sites: AIndexMap<ResourceId, Option<Place>>,
     dimensions: metatorio_sparse::AIndexSet<DimensionValue>,
 }
 
@@ -856,16 +802,6 @@ impl Processes {
         self.resources.contains(id)
     }
 
-    /// Custom sites declared independently or by installed devices and ports.
-    pub fn sites(&self) -> impl ExactSizeIterator<Item = &ResourceId> {
-        self.sites.iter()
-    }
-
-    pub fn knows_site(&self, id: &ResourceId) -> bool {
-        self.sites.contains(id)
-    }
-
-    /// Only declared axis/member pairs exist in this installation.
     pub fn dimensions(&self) -> impl ExactSizeIterator<Item = &DimensionValue> {
         self.dimensions.iter()
     }
@@ -947,11 +883,9 @@ impl Processes {
         }
         self.resources
             .extend(mode.port_keys().filter_map(DualVar::resource_id).cloned());
-        self.sites.extend(
-            mode.declared_sites()
-                .filter_map(Location::custom_id)
-                .cloned(),
-        );
+        for id in mode.declared_sites().filter_map(Location::custom_id) {
+            self.sites.entry(id.clone()).or_default();
+        }
         self.dimensions.extend(mode.declared_dimensions().cloned());
         self.remote_fluids |= mode.addressed_ports().iter().any(|(resource, ..)| {
             resource.location.is_some()

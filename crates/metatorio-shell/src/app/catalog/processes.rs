@@ -252,7 +252,7 @@ pub async fn process_page(
         let order = focus
             .into_iter()
             .chain(rows.filter(move |i| Some(*i) != focus));
-        let mut search = ProcessSearch::words(Some(labels), &query.search);
+        let mut search = ProcessSearch::words(modes, Some(labels), &query.search);
         let mut result = window(modes, order, &mut search, query.offset, PAGE);
         result.selection = selection;
         Ok(result)
@@ -286,7 +286,7 @@ pub async fn process_values(
     read_catalog(state, &pin.context_id, Some(&pin), move |store, labels| {
         let menu = store.projection::<ProcessCatalog>();
         let axis = menu.axes.get(axis).ok_or("工作点维度已变化")?;
-        let mut filter = ProcessSearch::words(Some(labels), &search);
+        let mut filter = ProcessSearch::words(Processes::active(store), Some(labels), &search);
         let mut entries = Vec::new();
         let mut matched = 0;
         for c in axis.choices.iter().filter(|c| filter.choice(axis, c)) {
@@ -374,9 +374,10 @@ pub(crate) fn list_processes(
     offset: usize,
     limit: usize,
 ) -> ProcessPage {
-    let mut search = ProcessSearch::new(labels, name);
+    let modes = Processes::active(store);
+    let mut search = ProcessSearch::new(modes, labels, name);
     window(
-        Processes::active(store),
+        modes,
         0..Processes::modes(store).len(),
         &mut search,
         offset,

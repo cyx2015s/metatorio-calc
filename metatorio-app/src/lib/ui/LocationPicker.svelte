@@ -2,6 +2,7 @@
   import { runtime, type EditGuard } from '$lib/runtime/store.svelte';
   import type { Location, ProjectId } from '$lib/runtime/types';
   import { locationKey, locationLabel } from '$lib/mechanics/located';
+  import { idLabel } from '$lib/resource-id';
   import { cargoPartner, inEnvironment, type Destination } from '$lib/mechanics/locations';
   import LocationIcon from './LocationIcon.svelte';
   import SecondaryMenu from './SecondaryMenu.svelte';
@@ -71,9 +72,16 @@
     <div class="location-grid">
       {#each choices as location (locationKey(location))}
         {@const selected = locationKey(location) === locationKey(value)}
-        <button type="button" class="location-choice" class:selected aria-label={name(location)} aria-pressed={selected}
-          title={name(location)} onclick={()=>{choose(location);close();}}>
-          <LocationIcon {location} size={24} caption={false} /><span>{name(location)}</span>
+        {@const place = runtime.place(location)}
+        {@const text = name(location)}
+        <button type="button" class="location-choice" class:selected aria-label={text} aria-pressed={selected}
+          title={place ? idLabel(place.id) : text} onclick={()=>{choose(location);close();}}>
+          <LocationIcon {location} size={24} caption={false} />
+          <span>{text}
+            {#if place}
+              <small>{idLabel(place.class)}{#if place.requires} · 需解锁 {name(place.requires)}{/if}</small>
+            {/if}
+          </span>
         </button>
       {/each}
     </div>
@@ -140,6 +148,7 @@
     font-size: 12px;
   }
   .location-choice span { overflow-wrap: anywhere; white-space: pre-wrap; }
+  .location-choice small { display: block; color: var(--muted); }
   .name { font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; text-align: left; }
   form {
     display: flex;

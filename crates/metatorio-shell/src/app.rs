@@ -477,7 +477,8 @@ pub struct CatalogIndex {
     /// 包含分组、燃料/插件/配方/资源类别、表面属性等辅助原型，严格保留所属命名空间。
     pub names: std::collections::BTreeMap<String, String>,
     pub entries: Vec<IndexEntry>,
-    pub logistics_sites: Vec<metatorio_core::ResourceId>,
+    pub locations: Vec<metatorio_core::Location>,
+    pub places: Vec<metatorio_core::process::Place>,
     pub dimensions: Vec<metatorio_core::dimensions::DimensionValue>,
 }
 
@@ -3464,7 +3465,7 @@ mod tests {
         let scope = Some(FactoryId(2));
         let doc = || {
             AppDocument::from_projects(serde_json::from_value(serde_json::json!([{
-                "id":1,"context_id":"game","settings":{"all_accessible":true},"scopes":[{"factory":{"id":2}}]
+                "id":1,"context_id":"game","settings":{"all_accessible":true},"scopes":[{"id":2}]
             }])).unwrap())
         };
         let state = AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap());
@@ -4110,15 +4111,15 @@ mod tests {
         let universe = FactoryId(2);
         let host = memory(AppState::default());
         let projects = serde_json::from_value(json!([{
-            "id":1,"context_id":"demo","scopes":[{"universe":{"id":2,
+            "id":1,"context_id":"demo","scopes":[{"discover_sites":true,"id":2,
                 "overrides":[{"field":"all_accessible","value":true}],
                 "mechanics":[{"id":3,"enabled":false,"mechanic":{
-                    "type":"local","location":{"kind":"planet","name":"home"},
-                    "mechanic":{"type":"recipe",
+                    "location":{"kind":"planet","name":"home"},
+                    "activity":{"type":"recipe",
                         "recipe":IdWithQuality::from("iron-gear-wheel"),
                         "machine":IdWithQuality::from("assembling-machine-1")}
                 }}]
-            }}]
+            }]
         }]))
         .unwrap();
         let mut runtime = Runtime::from_document(AppDocument::from_projects(projects)).unwrap();
@@ -5748,10 +5749,10 @@ mod tests {
             let runtime = Runtime::from_document(AppDocument::from_projects(
                 serde_json::from_value(serde_json::json!([{
                     "id":1,"context_id":"late",
-                    "scopes":[{"factory":{"id":2,"mechanics":[
-                        {"id":7,"enabled":false,"mechanic":{"type":"recipe"}}
-                    ]}},
-                    {"universe":{"id":3}}]
+                    "scopes":[{"id":2,"mechanics":[
+                        {"id":7,"enabled":false,"mechanic":{"activity":{"type":"recipe"}}}
+                    ]},
+                    {"discover_sites":true,"id":3}]
                 }]))
                 .unwrap(),
             ))
@@ -5817,7 +5818,7 @@ mod tests {
     async fn a_delayed_failure_or_cancel_cannot_end_a_replacement_poll() {
         let mut runtime = Runtime::from_document(AppDocument::from_projects(
             serde_json::from_value(serde_json::json!([{
-                "id":1, "context_id":"game", "scopes":[{"factory":{"id":2}},{"universe":{"id":3}}]
+                "id":1, "context_id":"game", "scopes":[{"id":2},{"discover_sites":true,"id":3}]
             }]))
             .unwrap(),
         ))

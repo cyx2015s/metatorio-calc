@@ -1,6 +1,6 @@
 //! Serde buffers internally tagged enums before choosing a variant. The
-//! outer `serde_ignored` visitor cannot see discarded fields inside LocalActivity,
-//! LocatedMechanic or Fuel. Compare input keys to the *selected* variant's
+//! outer `serde_ignored` visitor cannot see discarded fields inside LocalActivity
+//! or Fuel. Compare input keys to the *selected* variant's
 //! serialized keys. The file scanner and callers with a decoded Value follow
 //! the same path, keeping only a single mechanism's projection at a time.
 use super::{AppDocument, RuntimeError, Value, unknown};
@@ -216,17 +216,15 @@ impl Node<'_> {
                 Ok(serde_json::json!({"type":null,"location":m.location,"activity":m.activity}))
             }
             Self::Mechanic(m, Layout::Relative) => serde_json::to_value(&m.activity),
+            // The typed archive reader checks the tag and field combinations.
+            // Project all accepted keys for the nested unknown-field scan. A
+            // current local activity can itself carry item and peer components.
             Self::Mechanic(m, Layout::Placed) => {
                 let fields = m.components();
-                if let (Some(item), Some(platform)) = (fields.item, fields.peer) {
-                    Ok(
-                        serde_json::json!({"type":null,"location":m.location,"item":item,"platform":platform}),
-                    )
-                } else {
-                    Ok(
-                        serde_json::json!({"type":"local","location":m.location,"mechanic":m.activity}),
-                    )
-                }
+                Ok(serde_json::json!({
+                    "type":null, "location":m.location, "mechanic":m.activity,
+                    "item":fields.item, "platform":fields.peer,
+                }))
             }
             _ => return Ok(None),
         };

@@ -61,7 +61,7 @@ async fn saved(host: &DocumentHost, ticket: &str) -> Value {
     serde_json::from_str(&saved.document).unwrap()
 }
 
-async fn check(position: usize, table: &str, id: u64) {
+async fn check(position: usize, id: u64) {
     let mut app = App::new();
     factorio::install_game(&mut app);
     app.provide::<Service>(Service::editor::<Batch>(
@@ -76,12 +76,12 @@ async fn check(position: usize, table: &str, id: u64) {
         host.panel(),
         "open".into(),
         factorio::ID.into(),
-        json!({"schema_version":{"game":"factorio","requires":["ordered-scopes"]}, "projects":[{"id":1, "name":"Test",
-            "scopes":[{"factory":{"id":2,"name":"A","strict_source":false}},
-                      {"universe":{"id":5,"name":"A","strict_source":false}}]
+        json!({"schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories"]}, "projects":[{"id":1, "name":"Test",
+            "scopes":[{"id":2,"name":"A"},
+                      {"id":5,"name":"A","discover_sites":true}]
         }]})
         .to_string(),
-        json!({"scope":{(table):id}}).to_string(),
+        json!({"scope":id}).to_string(),
         |_| {
             Ok(Some(Companion {
                 name: "dump.json".into(),
@@ -99,7 +99,7 @@ async fn check(position: usize, table: &str, id: u64) {
     assert!(c.modified && c.can_undo && !c.can_redo);
     assert_ne!(c.session, a.session);
     let mut renamed = original.clone();
-    renamed["projects"][0]["scopes"][position][table]["name"] = json!("C");
+    renamed["projects"][0]["scopes"][position]["name"] = json!("C");
     assert_eq!(saved(&host, &c.session).await, renamed);
 
     let restored = edit(&c.session, Undo {}).await.unwrap();
@@ -148,7 +148,7 @@ async fn check(position: usize, table: &str, id: u64) {
     assert!(changed.modified && changed.can_undo && !changed.can_redo);
     assert!(edit(&changed.session, Redo {}).await.is_err());
     let mut expected = original.clone();
-    expected["projects"][0]["scopes"][position][table]["strict_source"] = json!(true);
+    expected["projects"][0]["scopes"][position]["strict_source"] = json!(true);
     assert_eq!(saved(&host, &changed.session).await, expected);
     let undo = edit(&changed.session, Undo {}).await.unwrap();
     assert!(!undo.modified && !undo.can_undo && undo.can_redo);
@@ -159,7 +159,7 @@ async fn check(position: usize, table: &str, id: u64) {
     assert!(owned.modified && !owned.can_redo);
     let localized = saved(&host, &owned.session).await;
     assert_eq!(
-        localized["projects"][0]["scopes"][position][table]["overrides"][0]["field"],
+        localized["projects"][0]["scopes"][position]["overrides"][0]["field"],
         json!(key)
     );
     let inherited_again = edit(&owned.session, Undo {}).await.unwrap();
@@ -168,10 +168,10 @@ async fn check(position: usize, table: &str, id: u64) {
 
 #[tokio::test]
 async fn factory_net_noop_keeps_the_publication_and_redo() {
-    check(0, "factory", 2).await;
+    check(0, 2).await;
 }
 
 #[tokio::test]
-async fn universe_net_noop_keeps_the_publication_and_redo() {
-    check(1, "universe", 5).await;
+async fn second_factory_net_noop_keeps_the_publication_and_redo() {
+    check(1, 5).await;
 }

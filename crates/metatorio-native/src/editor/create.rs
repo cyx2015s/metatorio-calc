@@ -7,14 +7,15 @@ use super::{
         routes::Sites,
     },
 };
-use crate::project::{RowText, Rows};
+use crate::project::{RowText, Rows, site_name};
 use egui::{Button, Context, Label, ScrollArea, Ui};
 use metatorio_core::{
     IdWithQuality, Location, ProcessKey, Processes, mechanic::MechanicComponents,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    AppMessage, EditGuard, MechanicAction, MechanicId, NewMechanic,
+    AppMessage, EditGuard, MechanicAction, MechanicId, MechanicReplacement, NewMechanic,
+    ScopeAction,
     editor::{Form, PrototypeRole, form, forms},
 };
 
@@ -151,12 +152,19 @@ impl Panel {
                         WARN,
                         "替换会重置整行生产配置，包括设备、燃料、插件和插件塔。",
                     );
-                    ui.weak("保留行号、顺序、启用状态、地点和附加组件。");
+                    ui.weak("保留行号、顺序、启用状态和附加组件。");
+                }
+                let original = self
+                    .replacing
+                    .and_then(|id| rows.row(rows.index(id)?).location);
+                if let (Some(store), Some(pair)) = (store, pair) {
+                    ui.label(format!("固定地点 · {}", site_name(store, &pair.host)));
+                } else if replacing && !self.browsing_processes() {
                     if let Some(at) = &self.location {
-                        ui.strong(format!("固定地点 · {at}"));
+                        let name =
+                            store.map_or_else(|| at.to_string(), |store| site_name(store, at));
+                        ui.strong(format!("地点 · {name}"));
                     }
-                } else if let Some(pair) = pair {
-                    ui.label(format!("固定地点 · {}", pair.host));
                 } else if let Some(store) = store
                     && let Some(chosen) = self.sites.choose(
                         ui,
@@ -164,6 +172,7 @@ impl Panel {
                         rows,
                         self.location.as_ref(),
                         self.peer.as_ref(),
+                        original.is_none(),
                     )
                 {
                     self.location = chosen;
@@ -177,10 +186,10 @@ impl Panel {
                     (store, self.location.as_ref().or(home.as_ref()), &self.peer)
                 {
                     if self.review.is_some() || pair.is_some() {
-                        ui.strong(format!("对端 · {peer}"));
+                        ui.strong(format!("对端 · {}", site_name(store, peer)));
                     } else if let Some(chosen) = self
                         .sites
-                        .choose(ui, store, rows, Some(peer), Some(at))
+                        .choose(ui, store, rows, Some(peer), Some(at), false)
                         .flatten()
                     {
                         self.peer = Some(chosen);
@@ -193,7 +202,7 @@ impl Panel {
                 if self.selected.is_some() {
                     ui.set_min_height(ui.min_rect().height() + height);
                 }
-                action = ScrollArea::vertical()
+                let chosen = ScrollArea::vertical()
                     .id_salt((
                         "new-production",
                         self.selected.is_some(),
@@ -202,18 +211,23 @@ impl Panel {
                     .max_height(height)
                     .show(ui, |ui| self.choose(ui, rows, store, labels))
                     .inner;
+                action = chosen.map(|new| match self.replacing {
+                    Some(mechanic) => ScopeAction::ReplaceMechanic(MechanicReplacement {
+                        mechanic,
+                        with: new,
+                        location: self
+                            .location
+                            .as_ref()
+                            .filter(|at| Some(*at) != original)
+                            .cloned(),
+                    }),
+                    None => new.at(self.location.clone()),
+                });
             });
         let close = !submitting && action.is_none() && (close || modal.should_close());
         (
-            action.map(|mechanic| Intent::Adjust {
-                message: AppMessage::edit(
-                    self.scope.project,
-                    self.scope.target,
-                    match self.replacing {
-                        Some(id) => mechanic.replace(id),
-                        None => mechanic.at(self.location.clone()),
-                    },
-                ),
+            action.map(|action| Intent::Adjust {
+                message: AppMessage::edit(self.scope.project, self.scope.target, action),
                 base: self.base.clone(),
             }),
             close,
@@ -252,6 +266,9 @@ impl Panel {
             })
             .inner
         {
+            if let Some(id) = self.replacing {
+                self.location = rows.row(rows.index(id)?).location.cloned();
+            }
             self.selected = None;
             self.peer = None;
             self.selected_key = None;
@@ -294,7 +311,6 @@ impl Panel {
                     // The mode picker already stages a complete key and
                     // shows the physical preview before its submit button.
                     let target = ModeTarget::New {
-                        replacing,
                         location: self.location.as_ref(),
                         confirm: if replacing {
                             "确认替换"
@@ -303,31 +319,25 @@ impl Panel {
                         },
                     };
                     let store = store?;
-                    let selection = modes.show(ui, store, rows, target, labels)?;
+                    let (selection, moved) = modes.show(ui, store, rows, target, labels)?;
+                    if moved.is_some() {
+                        self.location = moved;
+                    }
                     let MechanicAction::Select(metatorio_runtime::SelectionEdit::Process(key)) =
                         &selection
                     else {
                         return None;
                     };
-                    let Some(route) = key.get(store).ok()?.route() else {
+                    let mode = key.get(store).ok()?;
+                    let home = rows.factory_environment().default_location();
+                    let previous = self.replacing.and_then(|id| {
+                        let peer = rows.row(rows.index(id)?).content.peer?;
+                        let host = self.location.as_ref().or(home.as_ref())?;
+                        mode.route()?.check_pair(host, peer).ok()?;
+                        Some(peer)
+                    });
+                    let Some(peer) = mode.draft_peer(previous) else {
                         return Some(new.with(selection));
-                    };
-                    let peer = if let Some(pair) = &route.fixed {
-                        if !replacing {
-                            self.location = Some(pair.host.clone());
-                        }
-                        pair.peer.clone()
-                    } else {
-                        self.replacing
-                            .and_then(|id| rows.row(rows.index(id)?).content.peer)
-                            .filter(|peer| {
-                                self.location
-                                    .as_ref()
-                                    .or(rows.factory_environment().default_location().as_ref())
-                                    .is_some_and(|at| route.check_pair(at, peer).is_ok())
-                            })
-                            .cloned()
-                            .unwrap_or_else(Location::space)
                     };
                     let field = form
                         .selectors
@@ -340,12 +350,12 @@ impl Panel {
                             kind: form.kind,
                             process: Some(key),
                             item: Some(&IdWithQuality::default()),
-                            peer: Some(&peer),
+                            peer: Some(peer),
                             ..Default::default()
                         },
                     )?);
                     self.selected_key = Some(key.clone());
-                    self.peer = Some(peer);
+                    self.peer = Some(peer.clone());
                     return None;
                 }
                 Choices::Names(names) => {

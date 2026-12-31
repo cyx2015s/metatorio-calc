@@ -1,10 +1,10 @@
 use super::*;
-use metatorio_core::{LaunchChoice, Temperature};
+use metatorio_core::{LaunchChoice, Location, Resource, Temperature};
 use metatorio_games::{Games, Provider};
 use metatorio_runtime::{
     MechanicAction as Edit, MechanicKind as Kind, NewMechanic, SelectionEdit as Select,
     TemperatureEdit,
-    factorio::processes::{Declaration, Facet, Process, compiled_provider},
+    factorio::processes::{Declaration, Facet, Manifest, Place, Process, compiled_provider},
     suggestion::Recommendations,
 };
 use serde_json::json;
@@ -72,7 +72,18 @@ async fn coast(root: &Path) -> Result<(AppState, CatalogPin, ProcessDirectory), 
             revision,
             name,
             "Shoreline",
-            move |_| Ok(modes(name)),
+            move |_| {
+                let mut batch = Manifest::from(modes(name));
+                if name == "coastal" {
+                    batch.inventory.places.push(Place {
+                        id: ResourceId::new("coastal", 1, "west")?,
+                        class: ResourceId::new("site", 1, "landing")?,
+                        title: "西港".into(),
+                        requires: None,
+                    });
+                }
+                Ok(batch)
+            },
         ));
     }
     app.provide::<Provider>(Provider::new::<Recommendations>(
@@ -91,6 +102,8 @@ async fn coast(root: &Path) -> Result<(AppState, CatalogPin, ProcessDirectory), 
                     .with(Edit::SetLaunch(LaunchChoice::Silo("pad".into()))),
             ] {
                 emit.push(Suggestion {
+                    host: None,
+                    matched_end: None,
                     preset,
                     name: "Guide".into(),
                     role: "consumer".into(),
@@ -289,6 +302,25 @@ async fn suggestions_search_typed_fields_even_with_identical_titles() -> Result<
             json!(offers(Some("materialized"), query).await?),
             "{query}"
         );
+    }
+    // This point has no fixed site. Only the actual suggestion supplies
+    // its host. The class and title do not occur in the opaque ID.
+    let host = Location::custom(ResourceId::new("coastal", 1, "west")?);
+    for provider in [None, Some("materialized")] {
+        let page = suggest_page(
+            &state,
+            pin.clone(),
+            Resource::new(host.clone(), flow.clone()),
+            provider,
+            "鲜鱼 西港 landing".into(),
+            0,
+        )
+        .await?;
+        let [entry] = page.entries.as_slice() else {
+            panic!("{page:?}")
+        };
+        assert_eq!(entry.suggestion.host.as_ref(), Some(&host));
+        assert_eq!(entry.suggestion.role, "producer");
     }
     for (text, ordinal) in [
         ("卤水 72.25 ℃", Some(0)),

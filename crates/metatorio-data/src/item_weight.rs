@@ -240,9 +240,7 @@ pub(crate) fn calculate(store: &PrototypeCatalog) -> AIndexMap<String, ItemWeigh
                         fallback: None,
                     },
                 );
-            } else if item.flags.iter().any(|f| f == "only-in-cursor")
-                && item.flags.iter().any(|f| f == "spawnable")
-            {
+            } else if item.cursor_only() && item.flags.iter().any(|f| f == "spawnable") {
                 values.insert(
                     name,
                     ItemWeight {

@@ -41,7 +41,12 @@ fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
     };
     let priced = make(&doc, true);
     assert!(priced.unavailable.is_none());
-    assert!(priced.groups.iter().any(|g| g.machine().id == "grid"));
+    assert!(
+        priced
+            .groups
+            .iter()
+            .any(|g| g.machine().is_some_and(|m| m.id == "grid"))
+    );
     assert!(!priced.groups.iter().any(|g| relevant(&g.materialize(0))));
     assert!(
         priced
@@ -77,7 +82,11 @@ fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
         && !m.components().modules.unwrap().modules.is_empty()));
 
     // No pollution target, or no admissible converter: ordinary delayed pricing.
-    let delayed = |set: SeedSet| set.groups.iter().any(|g| g.machine().id == "burner");
+    let delayed = |set: SeedSet| {
+        set.groups
+            .iter()
+            .any(|g| g.machine().is_some_and(|m| m.id == "burner"))
+    };
     assert!(delayed(make(&doc, false)));
     for (i, m) in full
         .iter()

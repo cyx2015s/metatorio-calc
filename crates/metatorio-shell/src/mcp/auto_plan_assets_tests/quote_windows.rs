@@ -45,10 +45,10 @@ fn fixture_with(kinds: usize, slots: usize) -> (MetatorioMcp, AnalysisRequest) {
     let mut doc = AppDocument::from_projects(
         serde_json::from_value(json!([{
             "id":1,"context_id":"quoted","settings":{"all_accessible":true},
-            "scopes":[{"factory":{"id":2,"settings":{"planet":"nauvis"},"strict_source":true,
-                "targets":[{"id":3,"flow":item,"amount":2.}],
-                "external_inputs":[{"id":4,"flow":item,"penalty":7.}]
-            }}]
+            "scopes":[{"id":2,"settings":{"planet":"nauvis"},"strict_source":true,
+                "targets":[{"id":3,"flow":{"flow":item},"amount":2.}],
+                "external_inputs":[{"id":4,"flow":{"flow":item},"penalty":7.}]
+            }]
         }]))
         .unwrap(),
     );

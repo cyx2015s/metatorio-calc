@@ -728,6 +728,11 @@ impl Spoilage {
 }
 
 impl ItemComponent {
+    /// Cursor tools exist as prototypes but cannot occupy an inventory slot.
+    pub fn cursor_only(&self) -> bool {
+        self.flags.iter().any(|flag| flag == "only-in-cursor")
+    }
+
     pub fn spoilage(&self) -> Option<Spoilage> {
         Some(Spoilage {
             base_ticks: std::num::NonZeroU32::new(self.spoil_ticks?)?,

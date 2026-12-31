@@ -93,7 +93,7 @@ fn ranged_catalyst_gross_ports_net_column_and_pricing_match_hand_calculation() {
             .groups
             .iter()
             .find(|g| {
-                g.machine().id == "plant"
+                g.machine().is_some_and(|m| m.id == "plant")
                     && g.recipe()
                         .is_some_and(|r| r.id == id && r.quality == "normal")
             })
@@ -191,7 +191,7 @@ fn cancellations_must_not_hide_the_only_improving_column() {
         .groups
         .into_iter()
         .find(|g| {
-            g.machine().id == "grid"
+            g.machine().is_some_and(|m| m.id == "grid")
                 && g.recipe()
                     .is_some_and(|r| r.id == "grid" && r.quality == "normal")
         })
@@ -466,10 +466,10 @@ fn a_downgraded_output_can_be_the_only_priced_provider() {
         upgrades |= flow.get(&upper).is_some_and(|&r| r > 0.);
     }
     assert!(downgrades && upgrades, "fixture needs both directions");
-    let (_, outputs) = pricing_group_io(&group, &ctx);
-    assert!(outputs.contains(&upper));
+    let (_, outputs) = pricing_group_io(&group, &ctx, None);
+    assert!(outputs.contains(&Resource::from(upper.clone())));
     assert!(
-        outputs.contains(&target),
+        outputs.contains(&Resource::from(target.clone())),
         "the cone would remove a valid provider"
     );
 }
@@ -483,7 +483,7 @@ fn fuels_share_module_templates_but_never_column_identity_or_prices() {
         .groups
         .into_iter()
         .filter(|group| {
-            group.machine().id == "liquid"
+            group.machine().is_some_and(|m| m.id == "liquid")
                 && group
                     .template
                     .references()
@@ -520,9 +520,12 @@ fn fuels_share_module_templates_but_never_column_identity_or_prices() {
             _ => panic!("unexpected fuel {fluid}"),
         };
         let fuel = DualVar::fluid(fluid.clone(), [15.into(); 2]);
-        let (inputs, outputs) = pricing_group_io(group, &ctx);
-        assert!(inputs.contains(&fuel));
-        assert!(outputs.contains(&spent) && outputs.contains(&mist));
+        let (inputs, outputs) = pricing_group_io(group, &ctx, None);
+        assert!(inputs.contains(&Resource::from(fuel.clone())));
+        assert!(
+            outputs.contains(&Resource::from(spent.clone()))
+                && outputs.contains(&Resource::from(mist.clone()))
+        );
         let duals = [(spent.clone(), 13.), (mist.clone(), 4.), (fuel, -1.)]
             .into_iter()
             .collect();
@@ -568,15 +571,15 @@ fn all_columns_and_signed_dependencies_cover_full_expansion() {
     let mut delayed = seeds;
     let mut covered = HashSet::new();
     for group in &groups {
-        let (inputs, outputs) = pricing_group_io(group, &ctx);
-        covered.insert(group.machine().id.as_str());
+        let (inputs, outputs) = pricing_group_io(group, &ctx, None);
+        covered.extend(group.machine().map(|m| m.id.as_str()));
         for (idx, &added) in group.added.iter().enumerate() {
             let mech = group.materialize(idx);
             for var in expand([(0, &mech)], &ctx).variables {
                 for (key, rate) in var.flow {
                     let deps = if rate < 0.0 { &inputs } else { &outputs };
                     assert!(
-                        rate == 0.0 || deps.contains(&key),
+                        rate == 0.0 || deps.contains(&Resource::from(key.clone())),
                         "missing {rate} {key:?} in {mech:?}"
                     );
                     if key.is::<port::Heat>() || key.is::<port::HeatAt>() || key.is::<port::Fluid>()
@@ -645,7 +648,7 @@ fn worker_observes_cancellation_and_no_partial_scan_is_accepted() {
     });
     let group = groups
         .iter_mut()
-        .find(|g| g.machine().id == "grid")
+        .find(|g| g.machine().is_some_and(|m| m.id == "grid"))
         .unwrap();
     let data = group.loadouts_mut().unwrap();
     data.combos = vec![data.combos[0].clone(); 4096].into();

@@ -2,7 +2,7 @@
 //! selected prototype catalog and a flow, never an editable workspace.
 
 use crate::{MechanicAction, MechanicKind, NewMechanic, SelectionEdit};
-use metatorio_core::{ProcessKey, Resource};
+use metatorio_core::{Location, ProcessKey, Resource, process::RouteEnd};
 use metatorio_data::store::PrototypeStore;
 use serde::Serialize;
 
@@ -72,6 +72,14 @@ pub struct Suggestion {
     /// The activity can be inserted into any matching table. Its host
     /// may differ from the queried inventory (e.g. remote production).
     pub preset: NewMechanic,
+    /// An installation selected by the binding, which can differ from
+    /// the requested inventory. Omitted if inherited or still to be chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<Location>,
+    /// The endpoint tied to the inventory in the query, independent of
+    /// the final net direction after adding any fixed inputs and outputs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_end: Option<RouteEnd>,
     pub name: String,
     /// 目录中 producer 产出该流，consumer 消耗该流，return 仅表示内部回流。
     pub role: String,
@@ -85,8 +93,14 @@ pub struct Suggestion {
 pub trait Suggestions {
     fn push(&mut self, row: Suggestion);
 
-    fn process(&mut self, key: &ProcessKey, role: &str, note: &dyn Fn() -> Option<String>) {
-        self.push(Suggestion::process(key, role, note()));
+    fn process(
+        &mut self,
+        key: &ProcessKey,
+        host: Option<&Location>,
+        role: &str,
+        note: &dyn Fn() -> Option<String>,
+    ) {
+        self.push(Suggestion::process(key, host, role, note()));
     }
 }
 
@@ -97,10 +111,17 @@ impl<F: FnMut(Suggestion)> Suggestions for F {
 }
 
 impl Suggestion {
-    pub fn process(key: &ProcessKey, role: &str, note: Option<String>) -> Self {
+    pub fn process(
+        key: &ProcessKey,
+        host: Option<&Location>,
+        role: &str,
+        note: Option<String>,
+    ) -> Self {
         let choose = MechanicAction::Select(SelectionEdit::Process(key.clone()));
         Self {
             preset: NewMechanic::new(MechanicKind::Process).with(choose),
+            host: host.cloned(),
+            matched_end: None,
             name: key.to_string(),
             role: role.to_owned(),
             note,

@@ -52,14 +52,10 @@ pub(super) fn prune_universe_backward_cone(
     }
     let supports = locations.iter().flat_map(|local| {
         let ctx = lifts.context(store, &local.game);
-        local.groups.iter().map(move |group| {
-            let locate = move |v| Resource::from(v).at_default(local.location.as_ref());
-            let (inputs, outputs) = pricing_group_io(group, &ctx);
-            (
-                inputs.into_iter().map(locate).collect(),
-                outputs.into_iter().map(locate),
-            )
-        })
+        local
+            .groups
+            .iter()
+            .map(move |group| pricing_group_io(group, &ctx, local.location.as_ref()))
     });
     // With free surplus and no capacity target, an export outside this
     // closure can be deleted: remove its draw from the freight chain and

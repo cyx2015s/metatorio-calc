@@ -1,7 +1,7 @@
 //! Immediate-mode document view. The editor only keeps selection, drafts
 //! and a presentation of the last solve. It cannot write to the runtime.
 use crate::{
-    project::{RowText, Scope, View},
+    project::{Scope, View, row_filter},
     solution::{ResultView, number},
 };
 use egui::{Align, Button, Color32, Context, Key, Layout, RichText, ScrollArea, TextEdit};
@@ -622,7 +622,7 @@ impl Editor {
                                 ui.weak("按已提交的配置计算。");
                             }
                             if let Some(values) = self.preview.as_ref().filter(|p| p.key == key) {
-                                values.show(ui);
+                                values.show(ui, store);
                             } else {
                                 ui.weak("正在展开…");
                             }
@@ -680,10 +680,8 @@ impl Editor {
             });
             let filtered = !self.search.trim().is_empty();
             if filtered && self.matched_revision != Some(revision) {
-                let needle = self.search.trim().to_lowercase();
-                self.matches = (0..rows.len())
-                    .filter(|&i| rows.row(i).matches(store, labels, &needle))
-                    .collect();
+                let mut matches = row_filter(store, labels, &self.search);
+                self.matches = (0..rows.len()).filter(|&i| matches(rows.row(i))).collect();
                 self.matched_revision = Some(revision);
             }
             let count = if filtered {

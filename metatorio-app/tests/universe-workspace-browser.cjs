@@ -6,20 +6,6 @@ const {editSession,peerEdit}=require('./edit-session.cjs');
 const assert=require('node:assert/strict');
 const {isDeepStrictEqual}=require('node:util');
 
-// The graph timing fixture uses a small catalog of selectable sites.
-async function addPlanetLabels(page,planets) {
-  await page.addInitScript(names=>{
-    const api=window.__TAURI_INTERNALS__,invoke=api.invoke;
-    api.invoke=async(command,args)=>{
-      const result=await invoke(command,args);
-      if(command==='catalog_index') for(const name of names) {
-        result.entries.push({kind:'planet',name,localized_name:name,categories:[],group:'environment',subgroup:'planet',order:name});
-      }
-      return result;
-    };
-  },planets);
-}
-
 async function moveFirstDown(page,rows) {
   await rows.first().focus();
   for(const key of ['Space','ArrowDown','Space']) await page.keyboard.press(key);
@@ -43,6 +29,28 @@ async function openExample(browser,url,name,prepare,provider) {
     return page.evaluate(async () => { await window.editor.recompute(); return window.editor.solve; });
   };
   return {page,factory,idle,solve};
+}
+
+async function chooseTargetSite(page, name, detail) {
+  await page.getByRole('button',{name:'目标地点',exact:true}).click();
+  const option = page.getByRole('dialog',{name:'目标地点',exact:true}).getByRole('button',{name,exact:true});
+  if (detail) await option.getByText(detail).waitFor();
+  await option.click();
+}
+
+async function checkWharf(browser, url) {
+  const {page,factory,solve} = await openExample(browser,url,'barge');
+  const supply = factory.external_inputs[0].flow;
+  const body = {kind:'planet',name:'nauvis'};
+  await chooseTargetSite(page,body.name);
+  // The wharf requires discovery of the planet but its water cannot supply the surface.
+  const unmet = [{...supply,location:body}];
+  assert.deepEqual((await solve()).status.no_provider, unmet);
+  await chooseTargetSite(page,'nauvis 码头',/wharf.*需解锁 nauvis/);
+  assert.deepEqual((await solve()).report.supplies,[{resource:supply,amount:12,cost:24}]);
+  await page.evaluate(() => window.editor.undo());
+  assert.deepEqual((await solve()).status.no_provider, unmet);
+  await page.close();
 }
 
 // The same item at a different depot or on a different channel cannot pay an order.
@@ -102,6 +110,28 @@ async function checkLogistics(browser, url) {
   const delivered = await solve();
   assert.deepEqual(delivered.report.supplies, [{resource:factory.external_inputs[0].flow,amount:10,cost:20}]);
   assert.deepEqual(delivered.status.mechanics.map(row => [row.location.id.id,row.amount]).sort(), [['ground',1],['orbit',1]]);
+
+  // Neither installed process can move on its own. Change both the work
+  // and its host in a single confirmation, without allocating another row.
+  const rows = () => page.evaluate(() => window.editor.selectedScope.mechanics);
+  const saved = await rows();
+  const launch = saved.find(row => row.location.id.id === 'ground');
+  const dispatch = saved.find(row => row.location.id.id === 'orbit');
+  const card = page.locator('[data-mechanic-id="'+launch.id+'"]');
+  await card.getByRole('button',{name:'更换生产方式'}).click();
+  const picker = page.getByRole('dialog',{name:'选择生产方式'});
+  await picker.getByRole('button',{name:'全部组合'}).click();
+  await picker.locator('.choice').filter({hasText:full}).click();
+  const confirm = page.getByRole('dialog',{name:'确认替换机制'});
+  await confirm.getByRole('region',{name:'试配结果'}).locator('div').filter({hasText:'orbit'}).getByText('-10/s',{exact:true}).waitFor();
+  assert.deepEqual(await rows(), saved);
+  await confirm.getByRole('button',{name:'确认替换'}).click();
+  await waitFor(async () => (await rows()).every(row => row.location.id.id === 'orbit'));
+  assert.deepEqual(await rows(), saved.map(row => row.id === launch.id ? {...row,location:dispatch.location,mechanic:dispatch.mechanic} : row));
+  assert.notEqual((await solve()).status.status, 'solved');
+  await page.evaluate(() => window.editor.undo());
+  assert.deepEqual(await rows(), saved);
+  assert.deepEqual((await solve()).report.supplies, delivered.report.supplies);
   await page.close();
 }
 
@@ -305,8 +335,7 @@ async function checkEditing(browser,url) {
   await checkPurchases(0,[{resource:nauvis,amount:2,cost:0}]);
   // A single explicit exception changes the actual supply, not the table default.
   const chooseSite = async name => {
-    await page.getByRole('button',{name:'目标地点',exact:true}).click();
-    await page.getByRole('dialog',{name:'目标地点',exact:true}).getByRole('button',{name}).click();
+    await chooseTargetSite(page,name);
     await idle();
   };
   await chooseSite(/^vulcanus$/);
@@ -734,6 +763,7 @@ async function checkOrbitalLinks(page,link) {
 }
 
 withBrowser({ port: Number(process.env.UI_TEST_PORT || 5214) }, async (browser, url) => {
+  await checkWharf(browser,url);
   await checkLogistics(browser,url);
   await checkParcel(browser,url);
   await checkLoader(browser,url);
@@ -742,7 +772,6 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5214) }, async (browser, 
   const page=await browser.newPage({viewport:{width:1600,height:1000}});page.setDefaultTimeout(15000);
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));
   await seed(page, 5, false, routes);
-  await addPlanetLabels(page,['nauvis','fulgora']);
   await page.addInitScript(()=>{
    const doc=window.__layoutDocument,p=doc.projects[0],planet=name=>({kind:'planet',name}),q=id=>({id,quality:'normal'}),flow={Item:q('iron-plate')};
    const local=(id,location)=>({id,enabled:true,location,mechanic:structuredClone(p.scopes[0].mechanics[0].mechanic)});
@@ -774,6 +803,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5214) }, async (browser, 
    };
    window.__universeWrites=[];window.__universeSolves=0;window.__locationIcons=[];window.__pngExports=[];
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
+    if(command==='catalog_index') return window.__testPlanetCatalog(await raw(command,args));
     if(command==='sync_document') {
      const snapshot=await raw(command,args);
      window.__universeRevision=()=>revision;
@@ -1202,7 +1232,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5214) }, async (browser, 
   await page.evaluate(async()=>{
     const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
     const catalog=runtime.catalogIndex;
-    runtime.catalogIndex={...catalog,entries:catalog.entries.filter(e=>e.kind!=='planet'||e.name!=='nauvis')};
+    runtime.catalogIndex={...catalog,locations:catalog.locations.filter(p=>p.name!=='nauvis'&&p.orbit!=='nauvis')};
   });
   assert.match(await site.getAttribute('title'),/跟随默认/);
   assert.match(await defaults.getAttribute('title'),/跟随默认/);

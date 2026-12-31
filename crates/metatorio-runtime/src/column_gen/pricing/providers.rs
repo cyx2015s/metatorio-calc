@@ -49,7 +49,8 @@ impl Proposal<'_> {
             .resource
             .map(String::as_str)
     }
-    pub fn machine(&self) -> &IdWithQuality {
+    /// Some activities do not occupy any equipment.
+    pub fn machine(&self) -> Option<&IdWithQuality> {
         self.family.machine()
     }
     /// Full, unparsed identity of a provider-defined mode, if applicable.
@@ -144,6 +145,16 @@ impl Round<'_> {
     pub fn price(&self, key: &DualVar) -> super::PortPrice {
         self.prices.duals.get(key).copied().unwrap_or_default()
     }
+    /// Default installation of this group. An addressed port can settle elsewhere.
+    pub fn location(&self) -> Option<&metatorio_core::Location> {
+        self.prices.site
+    }
+
+    /// A fully bound row, including any independent settlement dimensions.
+    pub fn price_at(&self, key: &metatorio_core::Resource) -> super::PortPrice {
+        self.prices.price_at(key)
+    }
+
     pub fn costs(&self) -> &OrbitalTransportCosts {
         self.prices.costs
     }
@@ -310,10 +321,7 @@ impl Algorithm for Expanded {
 pub(in crate::column_gen) fn price_using(
     algorithm: &dyn Algorithm,
     groups: &[PricingGroup],
-    ctx: &Context,
-    costs: &OrbitalTransportCosts,
-    duals: &super::Bids,
-    objective: super::Objective,
+    prices: Prices<'_>,
     adjustments: &[f64],
 ) -> Result<Vec<(usize, usize, f64)>, String> {
     if !adjustments.is_empty() && adjustments.len() != groups.len() {
@@ -321,7 +329,7 @@ pub(in crate::column_gen) fn price_using(
     }
     let round = Round {
         groups,
-        prices: Prices::new(ctx, costs, duals, objective),
+        prices,
         adjustments,
         coverage: (0..groups.len()).map(|_| AtomicU8::new(0)).collect(),
     };

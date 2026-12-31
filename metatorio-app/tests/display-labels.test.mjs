@@ -223,7 +223,7 @@ test('a route recommendation keeps the selected product, station and quality tog
   const process = routes[0].process, item = {id:'iron-plate', quality:'rare'};
   const host = {kind:'planet',name:'nauvis'}, peer = {kind:'space',orbit:'nauvis',site:'a/b'};
   const preset = {kind:'process',fields:[{select:{role:'process',value:process}},{select:{role:'item',value:item}}]};
-  const incoming = {role:'producer', preset:{...preset,fields:[...preset.fields,{'set-peer':peer}]}};
+  const incoming = {role:'producer', matched_end:'peer', preset:{...preset,fields:[...preset.fields,{'set-peer':peer}]}};
   const home = {kind:'planet',name:'fulgora'};
   const missing = suggestionView(incoming, catalog, localize, {requested:peer,ambient:home});
   assert.ok(missing.issue);
@@ -240,9 +240,12 @@ test('a route recommendation keeps the selected product, station and quality tog
   assert.ok(!match({mechanic:{...mechanic,peer:{...peer,site:'b'}}}));
   assert.ok(!match({mechanic,location:{...host,site:'a/b'}}));
   links.push({ground:host,platform:{...peer,site:'b'}});
-  const request = {role:'consumer',preset};
+  // A fixed output can more than offset the shipment at its input.
+  // Lock the requested ground, even when its net balance is positive.
+  const request = {role:'producer',matched_end:'host',host,preset};
   const where = {requested:host,linked:linkedStation(host,links)};
   const ambiguous = suggestionView(request,catalog,localize,where);
+  assert.equal(ambiguous.locked,'host');
   assert.ok(ambiguous.issue);
   const outgoing = suggestionView(request,catalog,localize,{...where,edited:{location:host,peer}});
   assert.deepEqual(outgoing.preset,chosen.preset);

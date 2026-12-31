@@ -27,6 +27,77 @@ fn gear(index: &CatalogIndex) -> &str {
 }
 
 #[tokio::test]
+async fn a_wharf_requires_its_planet_but_does_not_inherit_its_ore_or_atmosphere() {
+    use metatorio_core::{Location, planet::surface_properties_of};
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example/extensions/barge");
+    let games = metatorio_bundle::with_processes(
+        metatorio_runtime::factorio::bundled(),
+        [dir.join("manifest.json")],
+    )
+    .unwrap();
+    let mut runtime = Runtime::with_games(games).unwrap();
+    let mut dump: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("dump.json")).unwrap()).unwrap();
+    dump["planet"]["nauvis"] = json!({
+        "surface_properties":{"pressure":1000},
+        "map_gen_settings":{"autoplace_controls":{"iron-ore":{}}}
+    });
+    dump["surface-property"] = json!({"pressure":{"default_value":0}});
+    dump["resource"] = json!({"iron-ore":{
+        "autoplace":{"control":"iron-ore"},
+        "minable":{"result":"iron-ore","mining_time":1}
+    }});
+    dump["item"] = json!({"iron-ore":{"stack_size":100}});
+    let store = PrototypeStore::load_with(&dump, |b| runtime.catalog_passes().attach(b)).unwrap();
+    runtime.install_context("barge".into(), store).unwrap();
+    let state = AppState::from_runtime(runtime).unwrap();
+    let store = context_store_arc(&state, "barge").await.unwrap();
+    let index = desktop(&state, "barge").await.unwrap().index;
+    let planet = Location::planet("nauvis");
+    let place = index
+        .places
+        .iter()
+        .find(|place| place.title == "nauvis 码头")
+        .unwrap();
+    assert_eq!(place.requires.as_ref(), Some(&planet));
+    let dock = Location::custom(place.id.clone());
+    for at in [&planet, &dock, &Location::orbit("solar-system-edge")] {
+        assert!(index.locations.contains(at));
+    }
+    assert!(
+        !index
+            .locations
+            .contains(&Location::planet("solar-system-edge"))
+    );
+    let anchor = planet.access_node(&store).unwrap().unwrap();
+    assert_eq!(dock.access_node(&store).unwrap(), Some(anchor));
+    let properties = |at: &Location| {
+        let (planet, surface) = at.environment();
+        surface_properties_of(&store, planet, surface)
+    };
+    assert!(
+        planet
+            .natural_sources(&store)
+            .contains(&DualVar::entity(IdWithQuality::new("iron-ore", "normal")))
+    );
+    assert_eq!(properties(&planet).unwrap()["pressure"], 1000.);
+    assert!(dock.natural_sources(&store).is_empty());
+    assert!(properties(&dock).is_none());
+
+    // The same wharf is an absolute delivery port on one leg and the
+    // installation site on the next. Both services should be discoverable.
+    let gleba = processes::list_processes(&store, &HashMap::new(), Some("gleba 码头"), 0, 40);
+    let hosts = gleba
+        .entries
+        .iter()
+        .filter_map(|entry| entry.required_site.as_ref()?.custom_id())
+        .map(|id| id.id())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(hosts, std::collections::BTreeSet::from(["nauvis", "gleba"]));
+}
+
+#[tokio::test]
 async fn details_and_mcp_pages_share_reads_and_agree_with_the_desktop() {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::default();

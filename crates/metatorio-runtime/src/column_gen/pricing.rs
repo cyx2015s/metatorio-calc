@@ -9,13 +9,17 @@ mod providers;
 pub(super) use providers::price_using;
 pub use providers::{Algorithm, Decision, Expanded, Fast, Offer, Pricing, Proposal, Round, Scan};
 
+use crate::solve::stocks::Lookup;
 use metatorio_core::dual_var::{ELECTRICITY, HEAT, role as port};
 use metatorio_core::expand::{
     RecipeProduct, RecipeTerms, mining_effects, quality_count, quality_limit, recipe_effects,
 };
 use metatorio_core::mechanic::module_effect;
 use metatorio_core::quality::calc_quality_distribution;
-use metatorio_core::{Accessibility, Context, DualVar, IdWithQuality, LocalActivity, ModuleConfig};
+use metatorio_core::{
+    Accessibility, Context, DualVar, IdWithQuality, LocalActivity, Location, ModuleConfig,
+    Resource, dimensions::Dimensions,
+};
 use metatorio_data::store::PrototypeStore;
 use metatorio_data::types::{Effect, EnergySource};
 use metatorio_solver::{AIndexMap, AIndexSet};
@@ -87,7 +91,7 @@ impl Support {
 enum PricingKernel<'s> {
     Scalable(ScalableRecipe, Loadouts),
     Expanded(Box<Support>, Loadouts),
-    Frozen(Box<Support>, modes::Modes<'s>),
+    Frozen(Box<modes::Modes<'s>>),
 }
 
 #[derive(Debug, Clone)]
@@ -113,11 +117,8 @@ struct Loadouts {
 
 impl PricingGroup<'_> {
     #[inline]
-    pub(super) fn machine(&self) -> &IdWithQuality {
-        self.template
-            .references()
-            .machine
-            .expect("family equipment")
+    fn machine(&self) -> Option<&IdWithQuality> {
+        self.template.references().machine
     }
 
     #[inline]
@@ -149,7 +150,7 @@ impl PricingGroup<'_> {
 
     fn process(&self, idx: usize) -> Option<&metatorio_core::ProcessKey> {
         match &self.kernel {
-            PricingKernel::Frozen(_, modes) => Some(modes.points[idx].key),
+            PricingKernel::Frozen(modes) => Some(modes.points[idx].key),
             _ => None,
         }
     }
@@ -160,7 +161,7 @@ impl PricingGroup<'_> {
 
     fn materialize_choice(&self, idx: usize, load: Option<Load<'_>>) -> LocalActivity {
         let data = match &self.kernel {
-            PricingKernel::Frozen(_, modes) => return modes.points[idx].materialize(),
+            PricingKernel::Frozen(modes) => return modes.points[idx].materialize(),
             PricingKernel::Scalable(_, data) | PricingKernel::Expanded(_, data) => data,
         };
         let modules = match load {
@@ -189,22 +190,12 @@ impl PricingGroup<'_> {
         }
     }
 
-    /// A successful admission consumes a distinct selection and yields one
-    /// real column. An invalid offer must not disappear from later scans.
-    pub(super) fn admit(
-        &mut self,
-        idx: usize,
-        ctx: &Context,
-        costs: &crate::document::OrbitalTransportCosts,
-    ) -> Result<(LocalActivity, metatorio_core::Flow, f64), String> {
+    pub(super) fn select(&mut self, idx: usize) -> Result<LocalActivity, String> {
         control::check_cancelled()?;
         if !self.mark_added(idx) {
             return Err("定价未完成：重复提交已进入主问题的配置".into());
         }
-        let mechanic = self.materialize(idx);
-        let (flow, cost) =
-            physical_column(&mechanic, ctx, costs).ok_or("定价未完成：改善配置未能展开为生产列")?;
-        Ok((mechanic, flow, cost))
+        Ok(self.materialize(idx))
     }
 
     pub(super) fn defer_seed(&mut self) {
@@ -397,10 +388,10 @@ pub(super) fn enumerate_cached<'s>(
         Some(accessibility),
         &mut probe,
         source,
-        |point| pending.defer(point),
+        |point| pending.defer(point, ctx, site.location),
     )?;
     let mut groups = Vec::new();
-    let delayed = pending.finish(ctx, &mut groups);
+    let delayed = pending.finish(&mut groups);
     let mut recipe_seed_links = Vec::new();
     let mut conversion_keys = HashSet::new();
     let mut raw_full_candidates = environment.fixed_aliases.saturating_add(delayed);
@@ -690,7 +681,66 @@ fn unmetered(duals: &AIndexMap<DualVar, f64>) -> Bids {
         .collect()
 }
 
-struct Prices<'a> {
+/// The sparse price surface is shared by all local and orbital families.
+/// Extension axes are independently priced against full Stock keys. They
+/// cannot be used as bids on otherwise identical unqualified resources.
+#[derive(Default)]
+pub(super) struct Markets<'a> {
+    sites: AIndexMap<(Option<&'a Location>, &'a Dimensions), Bids>,
+}
+
+impl<'a> Markets<'a> {
+    pub fn new<K>(book: &'a impl Lookup<K>, ordered: &'a AIndexMap<K, f64>) -> Self {
+        let mut all = Self::default();
+        for (k, &p) in ordered {
+            if p == 0. {
+                continue;
+            }
+            let port = book.read(k);
+            all.at(port.location, port.dimensions)
+                .insert(port.flow.clone(), PortPrice::balance(p));
+        }
+        all
+    }
+    pub fn at(&mut self, site: Option<&'a Location>, dimensions: &'a Dimensions) -> &mut Bids {
+        self.sites.entry((site, dimensions)).or_default()
+    }
+    fn host(&self, site: Option<&'a Location>) -> &Bids {
+        static NONE: std::sync::LazyLock<Bids> = std::sync::LazyLock::new(Bids::default);
+        self.sites
+            .get(&(site, Dimensions::empty()))
+            .unwrap_or(&NONE)
+    }
+    pub(super) fn price(&self, key: &Resource) -> PortPrice {
+        self.sites
+            .get(&(key.location.as_ref(), &key.dimensions))
+            .and_then(|map| map.get(&key.flow))
+            .copied()
+            .unwrap_or_default()
+    }
+    pub(super) fn ports(
+        &self,
+    ) -> impl Iterator<Item = (crate::solve::stocks::Port<'_>, PortPrice)> {
+        self.sites
+            .iter()
+            .flat_map(|(&(location, dimensions), prices)| {
+                prices.iter().map(move |(flow, &price)| {
+                    (
+                        crate::solve::stocks::Port {
+                            location,
+                            flow,
+                            dimensions,
+                        },
+                        price,
+                    )
+                })
+            })
+    }
+}
+
+pub(super) struct Prices<'a> {
+    site: Option<&'a Location>,
+    markets: &'a Markets<'a>,
     ctx: &'a Context<'a>,
     costs: &'a crate::document::OrbitalTransportCosts,
     duals: &'a Bids,
@@ -699,19 +749,58 @@ struct Prices<'a> {
 }
 
 impl<'a> Prices<'a> {
+    pub(super) fn at(
+        ctx: &'a Context<'a>,
+        costs: &'a crate::document::OrbitalTransportCosts,
+        site: Option<&'a Location>,
+        markets: &'a Markets<'a>,
+        objective: Objective,
+    ) -> Self {
+        Self {
+            site,
+            markets,
+            ctx,
+            costs,
+            duals: markets.host(site),
+            objective,
+            cancellation: control::current_token(),
+        }
+    }
+
+    #[cfg(test)]
     fn new(
         ctx: &'a Context<'a>,
         costs: &'a crate::document::OrbitalTransportCosts,
         duals: &'a Bids,
         objective: Objective,
     ) -> Self {
+        static EMPTY: std::sync::LazyLock<Markets<'static>> =
+            std::sync::LazyLock::new(Markets::default);
         Self {
-            ctx,
-            costs,
             duals,
-            objective,
-            cancellation: control::current_token(),
+            ..Self::at(ctx, costs, None, &EMPTY, objective)
         }
+    }
+
+    fn price_at(&self, key: &Resource) -> PortPrice {
+        if key.location.as_ref() == self.site && key.dimensions.is_empty() {
+            self.duals.get(&key.flow).copied().unwrap_or_default()
+        } else {
+            self.markets.price(key)
+        }
+    }
+
+    // Non-negative direct prices and no nonzero bid on any supported
+    // channel certify that a group cannot improve. A zero host price alone
+    // says nothing about an activity with a remote endpoint.
+    pub(super) fn idle(&self, groups: &[PricingGroup], offsets: &[f64]) -> bool {
+        self.objective.factor >= 0.
+            && offsets.iter().all(|p| *p == 0.)
+            && self.duals.values().all(|p| *p == PortPrice::default())
+            && groups
+                .iter()
+                .flat_map(PricingGroup::channels)
+                .all(|(key, _)| self.price_at(key) == PortPrice::default())
     }
 
     fn cancelled(&self) -> bool {
@@ -981,6 +1070,25 @@ fn price_expanded(
     consider: &mut impl FnMut(usize, f64, f64, f64),
 ) {
     let (ctx, costs) = (prices.ctx, prices.costs);
+    if matches!(group.kernel, PricingKernel::Frozen(_)) {
+        let choice = group.materialize(idx);
+        // A probe replays the physical declaration independently from the
+        // packed numeric block, including installation, returns and charges.
+        let Ok(Some((flow, cost))) =
+            crate::universe::column(ctx, prices.site, choice.components(), costs, None)
+        else {
+            consider(idx, f64::NAN, 1., 0.);
+            return;
+        };
+        return price_net(
+            idx,
+            prices,
+            adjustment,
+            cost,
+            flow.iter().map(|(k, &v)| (prices.price_at(k), v)),
+            consider,
+        );
+    }
     let expand = || {
         let mech = group.materialize_choice(idx, load);
         physical_column(&mech, ctx, costs)
@@ -1002,7 +1110,8 @@ fn price_expanded(
         prices,
         adjustment,
         *full_cost,
-        flow.iter().map(|(k, &v)| (k, v)),
+        flow.iter()
+            .filter_map(|(k, &v)| prices.duals.get(k).map(|&p| (p, v))),
         consider,
     );
 }
@@ -1010,12 +1119,12 @@ fn price_expanded(
 /// Both exact expansion and a borrowed, frozen column must accumulate
 /// the same reduced cost, in the same order, using the same scale.
 #[inline]
-fn price_net<'a>(
+fn price_net(
     idx: usize,
     prices: &Prices,
     adjustment: f64,
     full_cost: f64,
-    flow: impl Iterator<Item = (&'a DualVar, f64)>,
+    flow: impl Iterator<Item = (PortPrice, f64)>,
     consider: &mut impl FnMut(usize, f64, f64, f64),
 ) {
     let base_cost = prices.objective.direct(full_cost);
@@ -1025,12 +1134,10 @@ fn price_net<'a>(
     reduced.add(weighted);
     reduced.add(adjustment);
     let mut abs_dot = 0.0;
-    for (k, v) in flow {
-        if let Some(&pi) = prices.duals.get(k) {
-            let term = pi.at(v) * v;
-            reduced.add(-term);
-            abs_dot += term.abs();
-        }
+    for (pi, v) in flow {
+        let term = pi.at(v) * v;
+        reduced.add(-term);
+        abs_dot += term.abs();
     }
     let rc = reduced.value();
     let local_scale = 1.0 + cost.abs() + abs_dot;
@@ -1042,12 +1149,26 @@ fn price_net<'a>(
 pub(super) fn pricing_group_io(
     group: &PricingGroup,
     ctx: &Context,
-) -> (Vec<DualVar>, Vec<DualVar>) {
+    host: Option<&Location>,
+) -> (Vec<Resource>, Vec<Resource>) {
+    let place = |v| Resource::from(v).at_default(host);
     let (fast, data) = match &group.kernel {
-        PricingKernel::Expanded(support, _) | PricingKernel::Frozen(support, _) => {
+        PricingKernel::Frozen(modes) => {
+            let mut input = Vec::new();
+            let mut output = Vec::new();
+            for (row, positive) in &modes.ports {
+                if *positive {
+                    output.push(row.clone());
+                } else {
+                    input.push(row.clone());
+                }
+            }
+            return (input, output);
+        }
+        PricingKernel::Expanded(support, _) => {
             return (
-                support.inputs.iter().cloned().collect(),
-                support.outputs.iter().cloned().collect(),
+                support.inputs.iter().cloned().map(place).collect(),
+                support.outputs.iter().cloned().map(place).collect(),
             );
         }
         PricingKernel::Scalable(fast, data) => (fast, data),
@@ -1107,7 +1228,10 @@ pub(super) fn pricing_group_io(
             outputs.push(var.clone());
         }
     }
-    (inputs, outputs)
+    (
+        inputs.into_iter().map(place).collect(),
+        outputs.into_iter().map(place).collect(),
+    )
 }
 
 fn scan_prices(
@@ -1119,7 +1243,7 @@ fn scan_prices(
     if prices.cancelled() {
         return;
     }
-    if let PricingKernel::Frozen(_, modes) = &group.kernel {
+    if let PricingKernel::Frozen(modes) = &group.kernel {
         return modes.scan(&group.added, prices, adjustment, consider);
     }
     // Charge both directions, including qualities with zero dual. Returned
@@ -1143,10 +1267,12 @@ pub(super) fn price_all_groups(
     price_using(
         &Fast,
         groups,
-        ctx,
-        costs,
-        &unmetered(duals),
-        Objective::uncapped(phase1_zero_cost),
+        Prices::new(
+            ctx,
+            costs,
+            &unmetered(duals),
+            Objective::uncapped(phase1_zero_cost),
+        ),
         adjustments,
     )
 }

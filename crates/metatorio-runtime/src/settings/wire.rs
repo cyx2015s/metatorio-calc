@@ -82,7 +82,7 @@ impl<'de> Deserialize<'de> for LocalSettings {
     }
 }
 impl LocalSettings {
-    fn checked(mut entries: Vec<SettingValue>) -> Result<Self, RuntimeError> {
+    pub(crate) fn checked(mut entries: Vec<SettingValue>) -> Result<Self, RuntimeError> {
         entries.sort_by_key(SettingValue::key);
         if entries.windows(2).any(|w| w[0].key() == w[1].key()) {
             return Err(RuntimeError::InvalidOperation(

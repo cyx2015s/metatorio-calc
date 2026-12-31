@@ -8,8 +8,8 @@ import {scopeKey, solveVersions, type ScopeVersions} from './solve-versions';
 import { mergeDocument } from './snapshot';
 import { mechanicFlowSettings } from './flow-settings';
 import { effectiveProject, scopeDocument, type DirectSetting } from './project-settings';
-import { locationKey } from "$lib/mechanics/located";
-import { chooseLocation, environments, initialLocations, productionSites, selectableSites, tableSites, type LocationChange } from "$lib/mechanics/locations";
+import { locationKey, placeKey } from "$lib/mechanics/located";
+import { chooseLocation, initialLocations, productionSites, selectableSites, tableSites, type LocationChange } from "$lib/mechanics/locations";
 import { InstalledProcesses, catalogPin } from "./process-index.svelte";
 import { MechanicCommands } from "./mechanic-commands";
 import { scopeMessage, isSelectedScope, type ScopeAddress } from "./scope";
@@ -1279,6 +1279,7 @@ class RuntimeStore {
 
   /** Plain visible label, safe for titles, aria labels and ordinary controls. */
   localizedName(kind: string, name: string): string {
+    if (kind === "place") return this.places.get(name)?.title ?? name;
     return this.catalogNames.localizedName(kind, name, this.catalogIndex);
   }
 
@@ -1610,7 +1611,10 @@ class RuntimeStore {
   }
 
 
-  private environments = $derived(environments(this.catalogIndex));
+  private places = $derived(new Map(this.catalogIndex?.places?.map(place => [placeKey(place.id), place] as const)));
+  place(location: Location) {
+    return location.kind === "custom" ? this.places.get(placeKey(location.id)) : undefined;
+  }
   private productionRows = $derived(this.selectedScope?.mechanics);
   private productionSites = $derived(productionSites(this.productionRows ?? [], this.defaultLocation));
   readonly sites = $derived(tableSites(this.selectedScope, this.productionSites));
@@ -1620,7 +1624,7 @@ class RuntimeStore {
     void this.workspace;
     void this.selectedAddress;
     void this.detailGeneration;
-    return initialLocations(this.environments);
+    return initialLocations(this.catalogIndex?.locations);
   });
   readonly selectableSites = $derived(selectableSites(this.destinations, this.sites,
     this.selectedProject?.planning?.orbital_links ?? []));

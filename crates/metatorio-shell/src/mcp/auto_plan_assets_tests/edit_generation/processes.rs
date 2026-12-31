@@ -17,7 +17,10 @@ fn install_shop(rt: &mut metatorio_runtime::Runtime) {
 }
 
 fn workshop() -> MetatorioMcp {
-    let mut app = ecs_app::App::new().add(factorio::install);
+    // Exercise exactly the two registered choices, independent of bundled families.
+    let mut app = ecs_app::App::new()
+        .add(factorio::install_game)
+        .add(processes::install_service);
     app.provide::<Provider>(processes::compiled_provider(
         "bench",
         3,
@@ -28,7 +31,7 @@ fn workshop() -> MetatorioMcp {
                 .into_iter()
                 .enumerate()
                 .map(|(i, mode)| Declaration {
-                    id: (9_007_199_254_740_992_u64 + i as u64).to_string(),
+                    id: (9_007_199_254_740_992_u64 + i as u64).to_string().into(),
                     title: "Sort".into(),
                     facets: vec![Facet {
                         key: "drive".into(),
@@ -77,9 +80,9 @@ fn workshop() -> MetatorioMcp {
             "process":metatorio_core::ProcessKey::default()});
         let doc = metatorio_runtime::AppDocument::from_projects(
             serde_json::from_value(json!([{"id":1,"context_id":"shop",
-                "scopes":[{"factory":{"id":2,"mechanics":[{"id":3,"enabled":false,"mechanic":draft}]}},
-                {"universe":{"id":6,"mechanics":[{"id":7,"enabled":false,
-                    "mechanic":{"type":"local","location":{"kind":"space"},"mechanic":draft}}]}}]
+                "scopes":[{"id":2,"mechanics":[{"id":3,"enabled":false,"mechanic":{"activity":draft}}]},
+                {"discover_sites":true,"id":6,"mechanics":[{"id":7,"enabled":false,
+                    "mechanic":{"location":{"kind":"space"},"activity":draft}}]}]
             }]))
             .unwrap(),
         );
@@ -94,11 +97,15 @@ async fn template_discovery_is_paged_static_and_exclusive() {
     let mcp = workshop();
     let schema = json!(mcp.get_tool("get_planning_state").unwrap().input_schema);
     assert!(schema["properties"]["forms"].is_object());
-    for spelling in [r#""template""#, r#""plant""#, r#""orbital-drop""#] {
-        assert!(schema.to_string().contains(spelling), "{spelling}");
+    for kind in ["plant", "process"] {
+        serde_json::from_value::<PlanningStateParams>(
+            json!({"mechanic":{"template":{"kind":kind}}}),
+        )
+        .unwrap();
     }
     for invalid in [
         json!({"form":true}),
+        json!({"mechanic":{"template":{"kind":"orbital-drop"}}}),
         json!({"mechanic":{"template":{"kind":"plant"},"id":3}}),
         json!({"mechanic":{"template":{"kind":"plant"}},"piker":{"prototype":"item"}}),
     ] {
@@ -151,21 +158,14 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
         process["selectors"][0]["picker"],
         json!({"prototype":"process"})
     );
-    assert!(
-        process["components"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("machine"))
-    );
     let template = json!({"template":{"kind":process["kind"],"fields":[]}});
     let role = &process["selectors"][0]["role"];
     assert_eq!(role, "process");
-    for (kind, scope) in [("factory", 2), ("universe", 6)] {
+    for (scope, old, location) in [(2, 3, None), (6, 7, Some(Location::space()))] {
         let view = state.runtime.lock().unwrap().state().read_snapshot();
         // A missing provider/key is an error on the original row. It
         // cannot prevent the client from learning which choice to repair
         // or from obtaining a guard against the published generation.
-        let old = if kind == "factory" { 3 } else { 7 };
         let missing = payload(
             read(json!({"project":1,"target":scope,"mechanic":old}))
                 .await
@@ -178,8 +178,8 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
         );
         assert!(missing["expansion"]["error"].is_string());
         let mut template = template.clone();
-        if kind == "universe" {
-            template["location"] = json!({"kind":"space"});
+        if let Some(site) = &location {
+            template["location"] = json!(site);
         }
         let choices = || {
             read(json!({"project":1,"target":scope,"mechanic":template,
@@ -201,22 +201,20 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
         );
         assert_eq!(proposed["level"], "template");
         assert_eq!(proposed["configuration"]["process"], *key);
+        assert_eq!(proposed["configuration"]["machine"]["id"], "box");
         assert!(proposed["configuration"].get("id").is_none());
         assert_eq!(proposed["edit_guard"], page["edit_guard"]);
         assert_eq!(proposed["expansion"]["outputs"][0]["amount"], 2.);
         assert!(proposed["returns"].as_array().unwrap().is_empty());
         assert!(proposed["site"]["machine_allowed"].is_boolean());
-        if kind == "universe" {
+        if location.is_some() {
             assert_eq!(proposed["site"]["surface"], "space-platform");
             assert_eq!(
                 proposed["expansion"]["inputs"][0]["location"],
                 trial["location"]
             );
         }
-        let mut add = json!({"mechanic":trial["template"]});
-        if kind == "universe" {
-            add["location"] = json!({"kind":"space"});
-        }
+        let add = json!({"mechanic":trial["template"],"location":location});
         let commit = |expected: &Value| {
             mcp.dispatch(params(json!({
                 "expected":expected,"message":{"scope":"edit","action":{"project":1,
@@ -245,18 +243,14 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
         assert_eq!(&row["mechanic"]["id"], id);
         let fields = &row["mechanic"]["mechanic"];
         assert_eq!(&fields["process"], key);
+        assert_eq!(fields["machine"], proposed["configuration"]["machine"]);
         assert_eq!(row["expansion"], proposed["expansion"]);
         assert_eq!(row["site"], proposed["site"]);
         assert_eq!(*fields, proposed["configuration"]);
         assert_eq!(fields["machine"]["id"], "box");
         assert_eq!(row["expansion"]["inputs"][0]["amount"], 1.);
         assert_eq!(row["expansion"]["outputs"][0]["amount"], 2.);
-        let location = row["expansion"]["outputs"][0].get("location");
-        if kind == "factory" {
-            assert!(location.is_none());
-        } else {
-            assert_eq!(location, Some(&json!({"kind":"space"})));
-        }
+        assert_eq!(row["expansion"]["outputs"][0]["location"], json!(location));
         let tail = payload(
             read(json!({"project":1,"target":scope,"mechanic":id,"offset":1,"limit":1}))
                 .await
@@ -285,14 +279,9 @@ fn pollutant_search_uses_the_auxiliary_locale_without_crossing_namespaces() {
     let search = |text| crate::app::list_processes(store, &labels, Some(text), 0, 10);
     let results = search("酸雾");
     assert_eq!(results.matched, 1);
-    assert_eq!(
-        results.entries[0].process,
-        metatorio_core::Processes::modes(store)
-            .next()
-            .unwrap()
-            .0
-            .clone()
-    );
+    let found = &results.entries[0].process;
+    assert_eq!(found.provider, "bench");
+    assert_eq!(found.id, r#""9007199254740992""#);
     assert_eq!(search("错误别名").matched, 0);
 }
 
@@ -339,7 +328,7 @@ async fn discover_and_select_whole_operating_points_without_recommendations() {
     assert!(key["id"].as_str().unwrap().contains("9007199254740993"));
     assert_eq!(key["provider"], "bench");
     assert_eq!(key["revision"], 3);
-    for (kind, scope, mechanic) in [("factory", 2, 3), ("universe", 6, 7)] {
+    for (scope, mechanic) in [(2, 3), (6, 7)] {
         let query = |role: &str| {
             mcp.get_planning_state(params(json!({
             "project":1,"target":scope,"mechanic":mechanic,"picker":{"prototype":role},
@@ -351,7 +340,7 @@ async fn discover_and_select_whole_operating_points_without_recommendations() {
         assert_eq!(choices["page"]["totals"]["options.choices"], 2);
         let set = |id: &str| {
             mcp.dispatch(params(json!({
-                "expected":choices["edit_guard"],"request_id":format!("{kind}-{id}"),
+                "expected":choices["edit_guard"],"request_id":format!("{scope}-{id}"),
                 "message":{"scope":"edit","action":{"project":1,"target":scope,
                     "action":{"mechanic":{"mechanic":mechanic,"action":{"select":{
                         "role":"process","value":key}}}}}}

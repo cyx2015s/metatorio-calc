@@ -172,24 +172,11 @@ pub(crate) fn validate_location(
     store: Option<&PrototypeStore>,
     location: &metatorio_core::Location,
 ) -> Result<(), RuntimeError> {
-    location.check().map_err(RuntimeError::InvalidValue)?;
-    if let Some(store) = store {
-        if let Some(id) = location.custom_id() {
-            if !metatorio_core::Processes::active(store).knows_site(id) || location.site().is_some()
-            {
-                return Err(RuntimeError::InvalidValue(format!(
-                    "目录未声明物流地点 {location}"
-                )));
-            }
-        } else if let Some(name) = location.planet_name() {
-            require(store, PrototypeGroup::Planet, "星球", name)?;
-        } else if let Some(name) = location.orbit_name()
-            && store.get(PrototypeGroup::Planet, name).is_none()
-        {
-            require(store, PrototypeGroup::SpaceLocation, "轨道", name)?;
-        }
+    match store {
+        Some(store) => location.access_node(store).map(|_| ()),
+        None => location.check(),
     }
-    Ok(())
+    .map_err(RuntimeError::InvalidValue)
 }
 
 pub(crate) fn validate_budgets(
@@ -488,10 +475,7 @@ fn bindings(
         let mode = key
             .get(store)
             .map_err(|e| RuntimeError::InvalidValue(format!("机制 {}，{e}", id.0)))?;
-        if mode.machine() != row.machine
-            || mode.route().is_some() != row.item.is_some()
-            || mode.route().is_some() != row.peer.is_some()
-        {
+        if !mode.matches_roles(row.machine, row.item, row.peer) {
             return Err(RuntimeError::InvalidValue(format!(
                 "机制 {} 的设备、物品或对端与生产方式 {key} 不符",
                 id.0

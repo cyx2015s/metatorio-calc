@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "kind": "factorio-processes",
+  "id": "barge",
+  "revision": 1,
+  "title": "液货驳运",
+  "description": "沿当前数据中的空间连接开设单向液货班次。短程常温液货可用储液罐和加压气提速。",
+  "script": "barge.lua"
+}

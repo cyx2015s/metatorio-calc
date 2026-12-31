@@ -9,7 +9,7 @@ use crate::auto_plan::{
     families::SelectionPool,
     fluids::{LocalInputs, RemoteGrades},
 };
-use metatorio_core::{Accessibility, Accessible, GameState};
+use metatorio_core::{Accessibility, GameState};
 use std::cell::OnceCell;
 
 pub(crate) struct UniverseInputs<'a> {
@@ -187,7 +187,7 @@ impl CandidateSites<'_> {
             locations.extend(
                 store
                     .group(PrototypeGroup::Planet)
-                    .filter(|record| access.is_accessible(&Accessible::planet(record.name.clone())))
+                    .filter(|record| access.contains_entity(record.id()))
                     .map(|record| Some(Location::planet(record.name.clone()))),
             );
             locations.insert(Some(Location::space()));
@@ -198,7 +198,7 @@ impl CandidateSites<'_> {
             .then(|| metatorio_core::Processes::modes(store))
             .into_iter()
             .flatten()
-            .filter(|(_, mode)| mode.research_met(access))
+            .filter(|(_, mode)| mode.discovered(store, access))
             .flat_map(|(_, mode)| mode.declared_sites());
         for site in scope
             .mechanics
@@ -210,7 +210,7 @@ impl CandidateSites<'_> {
             .chain(links.flat_map(|l| [&l.ground, &l.platform]))
             .chain(declared)
         {
-            if sites::available(store, access, site) {
+            if site.accessible(store, access) {
                 locations.insert(Some(site.clone()));
             }
         }

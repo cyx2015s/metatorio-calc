@@ -23,8 +23,10 @@ fn with_factory(mcp: MetatorioMcp) -> MetatorioMcp {
     let dir =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../example/extensions/line-exchange");
     {
-        let (id, store) = app::load_context_dump(&dir.join("dump.json"), None).unwrap();
         let mut runtime = mcp.host.state().runtime.lock().unwrap();
+        let (id, store) =
+            app::load_context_dump_with(&dir.join("dump.json"), None, runtime.catalog_passes())
+                .unwrap();
         runtime.install_context(id.clone(), store).unwrap();
         runtime.set_active_context(Some(id));
         runtime

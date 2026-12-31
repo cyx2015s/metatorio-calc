@@ -2,11 +2,9 @@
 //! (including one-way conversion edges) and report any extra conditions.
 use super::*;
 use metatorio_core::{
-    BoilerMechanic, FusionGeneratorMechanic, GeneratorMechanic, Location, ProcessKey,
-    ReactorMechanic, Temperature,
-    expand::{Movement, Terminal, expand_one, preview_at, recipe_fluid_outlet},
+    BoilerMechanic, FusionGeneratorMechanic, GeneratorMechanic, ReactorMechanic, Temperature,
+    expand::{expand_one, recipe_fluid_outlet},
     mechanic::MechanicComponents,
-    process::{FrozenProcess, ItemRoute},
 };
 use metatorio_data::{
     BoilerComponent, BurnerGeneratorComponent, FluidComponent, FusionGeneratorComponent,
@@ -189,6 +187,8 @@ impl<'a> Ports<'a> {
             let (preset, mut note) = build(point);
             note.push_str(path.note());
             emit(Suggestion {
+                host: None,
+                matched_end: None,
                 preset,
                 name: name.to_string(),
                 role: role.into(),
@@ -198,176 +198,86 @@ impl<'a> Ports<'a> {
     }
 }
 
-// Only the requested item is a candidate payload. A request about a
-// coolant or a lift gives no basis for choosing arbitrary cargo.
-fn item_route(
-    ctx: &Context<'_>,
-    request: &Resource,
-    key: &ProcessKey,
-    mode: &FrozenProcess,
-    route: &ItemRoute,
-) -> Option<Suggestion> {
-    let item = request.flow.item_id()?;
-    let site = request.location.as_ref()?;
-    let ground;
-    let (host, peer) = if let Some(pair) = &route.fixed {
-        (&pair.host, &pair.peer)
-    } else if site.is_space() {
-        // A witness for the open end is used for validation only. The
-        // editor chooses the actual ground; preserve the exact platform.
-        ground = match site.orbit_name() {
-            Some(body) => Location::planet(body),
-            None => Location::planet(
-                ctx.prototype
-                    .group(PrototypeGroup::Planet)
-                    .next()?
-                    .name
-                    .clone(),
-            ),
-        };
-        (&ground, site)
-    } else {
-        (site, Location::shared_space())
-    };
-    let movement = Movement::new(route, host, peer);
-    let terminal = Terminal {
-        location: site,
-        dimensions: &request.dimensions,
-    };
-    if terminal != movement.input && terminal != movement.output {
-        return None;
-    }
-    let fields = MechanicComponents {
-        kind: Kind::Process,
-        process: Some(key),
-        item: Some(item),
-        machine: mode.machine(),
-        peer: Some(peer),
-        ..Default::default()
-    };
-    // A fixed port may consume the delivered item, leaving only a
-    // turnover or even reversing the expected direction of the offer.
-    let physical = preview_at(fields, ctx, Some(host)).ok()??;
-    let (role, hint) = match physical.net.get(request) {
-        Some(&value) if value > 0. => ("producer", ""),
-        Some(&value) if value < 0. => ("consumer", ""),
-        _ if physical.returns.iter().any(|(r, ..)| r == request) => {
-            ("return", "仅内部回流，不能提供净供给或消耗。")
-        }
-        _ => return None,
-    };
-    let mut note = if route.fixed.is_some() {
-        format!("地点 {host}，对端 {peer}。")
-    } else if site.is_space() {
-        "请选择该平台可连接的地面地点。".into()
-    } else {
-        "请选择对应的太空平台。".into()
-    };
-    note.push_str(hint);
-    let mut row = Suggestion::process(key, role, Some(process_note(mode, note)));
-    row.preset
-        .fields
-        .push(Field::Select(SelectionEdit::Item(item.clone())));
-    if route.fixed.is_some() || site.is_space() {
-        row.preset.fields.push(Field::SetPeer(peer.clone()));
-    }
-    Some(row)
-}
-
-fn process_note(mode: &FrozenProcess, mut note: String) -> String {
-    if let Some(tech) = mode.required_technology() {
-        write!(note, "自动发现需要科技 {tech}。").unwrap();
-    }
-    note
-}
-
-pub(super) fn processes(
-    store: &PrototypeStore,
-    resource: &metatorio_core::Resource,
-    emit: &mut dyn Suggestions,
-) {
-    let wanted = &resource.flow;
-    let fluid = wanted.is::<port::Fluid>();
-    let game = std::cell::OnceCell::new();
-    let logistics = resource
-        .location
-        .as_ref()
-        .is_some_and(|p| p.custom_id().is_some());
+pub(super) fn processes(store: &PrototypeStore, resource: &Resource, emit: &mut dyn Suggestions) {
     for (key, mode) in metatorio_core::Processes::modes(store) {
-        if let Some(route) = mode.route() {
-            let ctx = Context::new(store, game.get_or_init(|| catalog_game(store)));
-            if let Some(row) = item_route(&ctx, resource, key, mode, route) {
-                emit.push(row);
-            }
-            continue;
-        }
-        // A balanced catalyst is neither a source nor a disposal route.
-        let mut ports = Ports::default();
-        let returning = if mode.addressed_ports().is_empty() {
-            if !resource.dimensions.is_empty()
-                || mode.check_site(resource.location.as_ref()).is_err()
-            {
-                continue;
-            }
-            if fluid {
-                for (flow, &rate) in mode.net() {
-                    ports.flow(flow, rate, wanted, Point::default());
-                }
-            } else if let Some(&rate) = mode.net().get(wanted) {
-                ports.flow(wanted, rate, wanted, Point::default());
-            }
-            mode.returns()
-                .iter()
-                .find(|(flow, ..)| flow == wanted)
-                .map(|(_, i, o)| (*i, *o))
-        } else {
-            // A remote delivery can be discoverable at its endpoint even
-            // when its machine is installed at a different station.
-            let at = mode
-                .required_site()
-                .or(resource.location.as_ref().filter(|_| !logistics));
-            let Ok(rated) = mode.rated_at(at) else {
-                continue;
-            };
-            for (port, rate) in rated.net {
-                if port.location == resource.location && port.dimensions == resource.dimensions {
-                    ports.flow(&port.flow, rate, wanted, Point::default());
-                }
-            }
-            rated
-                .returns
-                .into_iter()
-                .find(|(p, ..)| p == resource)
-                .map(|(_, i, o)| (i, o))
-        };
-        if ports.producer.is_none() && ports.consumer.is_none() && returning.is_none() {
-            continue;
-        }
-        let note = |reason: &str| {
-            let mut note = match mode.machine() {
-                Some(machine) => format!("每台 {}（{}）。", machine.id, machine.quality),
-                None => format!("无设备工艺，基础费用 {}。", mode.base_cost()),
-            };
-            if let Some(site) = mode.required_site() {
-                write!(note, "地点 {site}。").unwrap();
-            }
-            if let Some((input, output)) = returning {
-                write!(note, "每秒输入 {}、返还 {}。", -input, output).unwrap();
-            }
-            note.push_str(reason);
-            Some(process_note(mode, note))
-        };
-        if ports.producer.is_none() && ports.consumer.is_none() {
-            emit.process(key, "return", &|| {
-                note("仅内部回流，不能提供净供给或消耗。")
+        // Distinct bindings matter when the requested inventory changes
+        // role. Keep the first concrete witness for each role.
+        let (mut produced, mut consumed, mut returned) = (false, false, false);
+        mode.visit_bindings(store, resource, |binding| {
+            let mut ports = Ports::default();
+            let returning = binding.visit_rates(|flow, amount| {
+                ports.flow(flow, amount, &resource.flow, Point::default())
             });
-        } else {
-            for (role, found) in [("producer", ports.producer), ("consumer", ports.consumer)] {
-                if let Some((path, _)) = found {
-                    emit.process(key, role, &|| note(path.note()));
+            let mut offer = |role: &str, reason: &str| {
+                let note = || {
+                    let mut note = match mode.machine() {
+                        Some(machine) => format!("每台 {}（{}）。", machine.id, machine.quality),
+                        None => format!("无设备工艺，基础费用 {}。", mode.base_cost()),
+                    };
+                    if let Some(site) = mode.required_site() {
+                        write!(note, "地点 {site}。").unwrap();
+                    } else if binding.example
+                        && binding.item.is_none()
+                        && let Some(host) = binding.host
+                    {
+                        write!(note, "以 {host} 为例。更换地点后请重新核对净流量。").unwrap();
+                    }
+                    if let Some(item) = binding.item
+                        && binding.example
+                    {
+                        write!(
+                            note,
+                            "以 {}（{}）为例。更换物品后请重新核对净流量。",
+                            item.id, item.quality
+                        )
+                        .unwrap();
+                    }
+                    if let Some((input, output)) = returning {
+                        write!(note, "每秒输入 {}、返还 {}。", -input, output).unwrap();
+                    }
+                    note.push_str(reason);
+                    if let Some(tech) = mode.required_technology() {
+                        write!(note, "自动发现需要科技 {tech}。").unwrap();
+                    }
+                    Some(note)
+                };
+                if binding.item.is_none() && binding.peer.is_none() && binding.matched_end.is_none()
+                {
+                    emit.process(key, binding.host, role, &note);
+                    return;
+                }
+                let mut row = Suggestion::process(key, binding.host, role, note());
+                row.matched_end = binding.matched_end;
+                if let Some(item) = binding.item {
+                    row.preset
+                        .fields
+                        .push(Field::Select(SelectionEdit::Item(item.clone())));
+                }
+                if let Some(peer) = binding.peer {
+                    row.preset.fields.push(Field::SetPeer(peer.clone()));
+                }
+                emit.push(row);
+            };
+            if ports.producer.is_none()
+                && ports.consumer.is_none()
+                && returning.is_some()
+                && !returned
+            {
+                offer("return", "仅内部回流，不能提供净供给或消耗。");
+                returned = true;
+            }
+            for (role, found, seen) in [
+                ("producer", ports.producer, &mut produced),
+                ("consumer", ports.consumer, &mut consumed),
+            ] {
+                if let Some((path, _)) = found
+                    && !*seen
+                {
+                    offer(role, path.note());
+                    *seen = true;
                 }
             }
-        }
+        });
     }
 }
 

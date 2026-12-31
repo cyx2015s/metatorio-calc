@@ -1,7 +1,7 @@
 //! One template moves a single, unchanged item and quality. The active
 //! table supplies the endpoint pairs, item catalog, grades and price weights.
 //! Neither route discovery nor repricing calls back into the provider.
-use super::{Process, ProcessKey, check_site, exact_amount};
+use super::{Process, ProcessKey, check_site, exact_amount, present};
 use crate::{Location, OrbitalLink, dimensions::Dimensions};
 use metatorio_data::store::PrototypeCatalog;
 use serde::{Deserialize, Serialize};
@@ -75,16 +75,6 @@ fn amount<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
 
 fn one() -> f64 {
     1.
-}
-
-// An explicit null must never erase a placement or lift requirement.
-// The wire fields are optional but non-null. Qualify the omission predicate:
-// specta-serde 0.0.13 special-cases the short spelling by taking a nullable
-// type from the field. For a non-null override it drops the field entirely.
-fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
-    d: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(d).map(Some)
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]

@@ -618,7 +618,7 @@ mod tests {
         registry.register::<Probe>().unwrap();
         let doc = metatorio_runtime::AppDocument::from_projects(
             serde_json::from_value(serde_json::json!([{
-                "id":1,"context_id":"demo","scopes":[{"factory":{"id":2}}]
+                "id":1,"context_id":"demo","scopes":[{"id":2}]
             }]))
             .unwrap(),
         );

@@ -128,7 +128,8 @@ impl RemoteGrades {
             &source.inputs,
         );
         visit_processes(store, options, &env, &access, |point| {
-            self.observe(point.mode, here)
+            self.observe(point.mode, here);
+            Ok(())
         })
     }
 }

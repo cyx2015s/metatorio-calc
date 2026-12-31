@@ -301,7 +301,7 @@ async fn two_native_formats_can_edit_undo_redo_and_reopen_without_a_workspace() 
             "factorio",
             ORDERS,
             ORBIT,
-            "project/1/universe/5/target/6/amount",
+            "project/1/factory/5/target/6/amount",
             "2",
             "4",
             ("{}", "/result/result/status/cost", 131.),

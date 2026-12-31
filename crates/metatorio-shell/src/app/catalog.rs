@@ -240,19 +240,15 @@ impl Slot {
 
     fn build(&self, store: &PrototypeStore) -> CatalogIndex {
         let locale = self.labels();
+        let processes = metatorio_core::Processes::active(store);
         CatalogIndex {
             context_id: self.id.clone(),
             qualities: store.quality_order().to_vec(),
             names: auxiliary_names(locale),
             entries: catalog_index_from_store(store, locale),
-            logistics_sites: metatorio_core::Processes::active(store)
-                .sites()
-                .cloned()
-                .collect(),
-            dimensions: metatorio_core::Processes::active(store)
-                .dimensions()
-                .cloned()
-                .collect(),
+            locations: metatorio_core::Location::catalog(store).collect(),
+            places: processes.places().cloned().collect(),
+            dimensions: processes.dimensions().cloned().collect(),
         }
     }
 }

@@ -1,4 +1,4 @@
-import type { Location, MechanicEntry } from '../runtime/types';
+import type { Location, MechanicEntry, ResourceId } from '../runtime/types';
 import { idLabel, idParts, validResourceId } from '../resource-id.ts';
 
 function nonempty(value: unknown) {
@@ -7,7 +7,7 @@ function nonempty(value: unknown) {
 
 export function validLocation(location?: Location | null): location is Location {
   if (!location || (location.site != null && !nonempty(location.site))) return false;
-  if (location.kind === 'custom') return validResourceId(location.id);
+  if (location.kind === 'custom') return location.site == null && validResourceId(location.id);
   return location.kind === 'space' ? location.orbit == null || nonempty(location.orbit)
     : location.kind === 'planet' && nonempty(location.name);
 }
@@ -20,10 +20,16 @@ export function locationKey(location?: Location | null): string {
   return JSON.stringify([location.kind, location.kind === 'planet' ? location.name : location.orbit, location.site]);
 }
 
+export const placeKey = (id: ResourceId) => JSON.stringify(idParts(id));
+
 export function locationLabel(location: Location | undefined | null, localize: (kind: string, name: string) => string) {
   if (!location) return '本地';
-  const environment = location.kind === 'custom' ? idLabel(location.id)
-    : location.kind === 'planet' ? localize('planet', location.name)
+  if (location.kind === 'custom') {
+    const key = placeKey(location.id);
+    const title = localize('place', key);
+    return title === key ? idLabel(location.id) : title;
+  }
+  const environment = location.kind === 'planet' ? localize('planet', location.name)
     : location.orbit ? `${localize('space-location', location.orbit)}轨道` : '太空';
   return location.site ? `${environment} · ${location.site}` : environment;
 }

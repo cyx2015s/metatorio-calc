@@ -1382,13 +1382,28 @@ mod bundled_plugins {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("scope.metatorio");
         let dump = dir.path().join("dump.json");
-        fs::write(&file,serde_json::json!({
-        "schema_version":2, "projects":[{"id":1, "factories":[{"id":2,"name":"本地车间"}],
-            "universes":[{"id":5,"name":"轨道专线", "mechanics":[
-                {"id":6, "enabled":false, "mechanic":{"type":"rocket-export","location":{"kind":"planet","name":"nauvis"}}}
-            ]}]
-        }]
-    }).to_string()).unwrap();
+        use metatorio_core::{
+            LocalActivity, Location, PlanColumn, ProcessMechanic, process::orbital_export,
+        };
+        use metatorio_runtime::{AppDocument, MechanicId, ProductionEntry};
+        let mut document: AppDocument = serde_json::from_str(include_str!(
+            "../../../../example/extensions/purchases/sample.metatorio"
+        ))
+        .unwrap();
+        let orbital = &mut document.projects[0].scopes[1];
+        let scope_name = orbital.name.clone();
+        let export = LocalActivity::process(ProcessMechanic {
+            process: orbital_export(),
+            item: Some("se-arcosphere".into()),
+            peer: Some(Location::space()),
+            machine: None,
+        });
+        orbital.mechanics.push(ProductionEntry {
+            id: MechanicId(6),
+            enabled: false,
+            mechanic: PlanColumn::placed(export, Some(Location::planet("nauvis"))),
+        });
+        fs::write(&file, serde_json::to_vec(&document).unwrap()).unwrap();
         fs::write(
             &dump,
             include_bytes!("../../../../example/extensions/purchases/dump.json"),
@@ -1405,7 +1420,7 @@ mod bundled_plugins {
         .unwrap();
         panel.game = panel.games.iter().position(|g| g.id == "factorio").unwrap();
         click(&mut panel, &ctx, "打开文档…");
-        choose_scope(&mut panel, &ctx, "轨道专线");
+        choose_scope(&mut panel, &ctx, &scope_name);
         click(&mut panel, &ctx, "继续打开");
         panel.operation = panel.games[panel.game]
             .capabilities

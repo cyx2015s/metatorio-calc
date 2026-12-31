@@ -277,19 +277,20 @@ test('a process selection is one keyed edit, with no separately supplied device 
   }
 });
 
-test('replacement keeps the existing location unless the caller specifies a cargo destination', async () => {
+test('a replacement keeps the row address unless the new process moves its host', async () => {
   const {commands, scope, host, messages} = fixture();
-  const universe = new MechanicCommands(host, {project: scope.project, target: 30});
+  const other = new MechanicCommands(host, {project: scope.project, target: 30});
   const cargo = {kind:'process',fields:[{select:{role:'process',value:routes[1].process}},
     {select:{role:'item',value:{id:'gear',quality:'rare'}}},{'set-peer':{kind:'space'}}]};
   const process = {kind:'process',fields:[{select:{role:'process',value:{provider:'third',revision:3,id:'left'}}}]};
   await commands.replaceMechanic(1,process);
   const location = {kind:'planet',name:'nauvis'};
-  await universe.replaceMechanic(2,cargo,location);
-  await universe.replaceMechanic(2,process);
+  const depot = {kind:'custom',id:{namespace:'third',revision:3,id:'depot'}};
+  await other.replaceMechanic(2,cargo,location);
+  await other.replaceMechanic(2,process,depot);
   assert.deepEqual(messages.map(m=>m.action),[
     {project:10, target:20, action:{'replace-mechanic':{mechanic:1,with:process}}},
     {project:10, target:30, action:{'replace-mechanic':{mechanic:2,with:cargo,location}}},
-    {project:10, target:30, action:{'replace-mechanic':{mechanic:2,with:process}}},
+    {project:10, target:30, action:{'replace-mechanic':{mechanic:2,with:process,location:depot}}},
   ]);
 });

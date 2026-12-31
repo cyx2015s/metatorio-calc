@@ -6,6 +6,7 @@ use super::{
 use crate::editor::catalog::Search;
 use metatorio_data::store::PrototypeRecord;
 use metatorio_runtime::{
+    MechanicReplacement, NewMechanic, ScopeAction,
     editor::{PrototypeRole as Role, Reference, Selector, form},
     state::read::LocalEditPreview,
 };
@@ -227,7 +228,7 @@ fn accepts(selector: &Selector, allowed: Option<&[String]>, record: PrototypeRec
 
 enum Choices {
     Names(Names, Trial),
-    Modes(Modes),
+    Modes(Modes, Option<metatorio_core::Location>),
 }
 
 pub(super) struct Picker {
@@ -236,7 +237,7 @@ pub(super) struct Picker {
 
 impl Picker {
     pub(super) fn browsing_processes(&self) -> bool {
-        matches!(self.choices, Choices::Modes(_))
+        matches!(self.choices, Choices::Modes(..))
     }
 
     pub(super) fn open(ui: &mut Ui, store: &PrototypeStore, row: Row<'_>) -> Option<Self> {
@@ -252,7 +253,10 @@ impl Picker {
             })
             .inner?;
         let choices = if field.role == Role::Process {
-            Choices::Modes(Modes::new(store, Some(row.content.process?)))
+            Choices::Modes(
+                Modes::new(store, Some(row.content.process?)),
+                row.location.cloned(),
+            )
         } else {
             Choices::Names(Names::new(store, field, row.content)?, Trial::default())
         };
@@ -265,13 +269,37 @@ impl Picker {
         store: &PrototypeStore,
         rows: Rows<'_>,
         row: Row<'_>,
+        sites: &mut super::routes::Sites,
         labels: Option<&metatorio_shell::app::CatalogLabels>,
-    ) -> Option<Edit> {
+    ) -> Option<ScopeAction> {
         ui.separator();
-        match &mut self.choices {
-            Choices::Names(names, trial) => names.show(ui, store, rows, row, trial),
-            Choices::Modes(modes) => modes.show(ui, store, rows, ModeTarget::Edit(row), labels),
-        }
+        let (action, location) = match &mut self.choices {
+            Choices::Names(names, trial) => (names.show(ui, store, rows, row, trial)?, None),
+            Choices::Modes(modes, host) => {
+                if let Some(at) =
+                    sites.choose(ui, store, rows, host.as_ref(), None, row.location.is_none())
+                {
+                    *host = at;
+                }
+                modes.show(
+                    ui,
+                    store,
+                    rows,
+                    ModeTarget::Edit(row, host.as_ref()),
+                    labels,
+                )?
+            }
+        };
+        let mechanic = row.id;
+        Some(if location.is_some() {
+            ScopeAction::ReplaceMechanic(MechanicReplacement {
+                mechanic,
+                with: NewMechanic::new(row.content.kind).with(action),
+                location,
+            })
+        } else {
+            ScopeAction::Mechanic { mechanic, action }
+        })
     }
 }
 

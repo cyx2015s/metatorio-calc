@@ -41,7 +41,6 @@ mod pricing;
 pub use pricing::{
     Algorithm, Decision, Expanded, Fast, Offer, PortPrice, Pricing, Proposal, Round, Scan,
 };
-mod alternatives;
 mod seeds;
 mod transport;
 use crate::universe::routes::RouteIndex;
@@ -662,8 +661,8 @@ pub(crate) fn plan_universe_selected(
                 .collect::<Result<_, _>>()
         })
         .transpose()?;
-    let mut seed_problem = stocks.freeze(seed_problem)?;
-    let (mut side_rows, group_rows) = limits::GroupRows::compile(
+    let seed_problem = stocks.freeze(seed_problem)?;
+    let (side_rows, group_rows) = limits::GroupRows::compile(
         &stocks,
         budgets,
         &transport_pool,
@@ -682,13 +681,6 @@ pub(crate) fn plan_universe_selected(
             .flat_map(|site| site.groups.iter().map(move |g| (site.location.as_ref(), g))),
     )
     .map_err(Failure::unsupported)?;
-    let mut alternatives = alternatives::Alternatives::extract(
-        store,
-        &active_entries,
-        &mut seed_problem,
-        &mut side_rows,
-    )?;
-    let seed_candidates = seed_candidates.saturating_sub(alternatives.len());
     let mut master = if side_rows.is_empty() {
         HighsColumnGenMaster::from_seed_with_useful_rows(&seed_problem, useful_rows)
     } else {
@@ -717,6 +709,7 @@ pub(crate) fn plan_universe_selected(
     const SMALL_FEASIBILITY_BATCHES: usize = 32;
     const SMALL_COST_BATCHES: usize = 48;
 
+    let mut environments = std::collections::HashMap::new();
     let mut prev_cost: Option<f64> = None;
     let mut stagnant_rounds: usize = 0;
     loop {
@@ -736,8 +729,7 @@ pub(crate) fn plan_universe_selected(
             let t_price = Instant::now();
             let quote =
                 group_rows.quote(round, pricing, &effective.settings.orbital_transport_costs)?;
-            let admitted = alternatives.admit(master, &quote)?;
-            let mut by_loc = transport::Prices::new(&stocks, &round.material);
+            let mut by_loc = pricing::Markets::new(&stocks, &round.material);
             quote
                 .fold_rates(&mut by_loc)
                 .map_err(Failure::unsupported)?;
@@ -747,7 +739,8 @@ pub(crate) fn plan_universe_selected(
             let mut local_w = Vec::new();
             for (index, site) in loc_pricings.iter().enumerate() {
                 let offers = quote.price_site(
-                    by_loc.take(site.location.as_ref()),
+                    &by_loc,
+                    site.location.as_ref(),
                     site.first_group,
                     &site.groups,
                     &lifts.context(store, &site.game),
@@ -781,74 +774,66 @@ pub(crate) fn plan_universe_selected(
                 _ => {}
             }
             stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.;
-            if !admitted && local_w.is_empty() && routes.is_empty() {
+            if local_w.is_empty() && routes.is_empty() {
                 return Ok(Coverage::NoImprovement);
             }
             let (a1, a2) = (local_w.len(), routes.len());
-            for (loc_idx, g_idx, c_idx, _rc) in local_w {
-                let lp = &mut loc_pricings[loc_idx];
-                let group = &mut lp.groups[g_idx];
-                let ctx = lifts.context(store, &lp.game);
-                let (mech, flow, cost) = group
-                    .admit(c_idx, &ctx, &effective.settings.orbital_transport_costs)
-                    .map_err(Failure::pricing)?;
-                let mech_id = MechanicId(next_mechanic);
-                next_mechanic += 1;
-                let mechanic = PlanColumn::placed(mech, lp.location.clone());
-                let var_id = ExpandedVarId::Mechanic(mech_id);
-                let spec = FlowSpec::variable(stocks.local(lp.location.as_ref(), flow)?, cost);
-                quote.append(
-                    &stocks,
-                    master,
-                    var_id,
-                    quote.fixed(lp.first_group + g_idx),
-                    mechanic.candidate(),
-                    spec,
-                )?;
-                active_entries.push(ProductionEntry {
-                    id: mech_id,
-                    enabled: true,
-                    mechanic,
-                });
-            }
-            let mut environments = std::collections::HashMap::new();
-            for ((lane, key), _) in routes {
-                let cargo = transport_pool.manifest(lane, key);
+            // The search may use a closed form, an ordinal or a sparse
+            // incidence index. Only the actual, fully bound activity enters
+            // the master. Use the very same physical expansion as for a file.
+            let mut admit = |mechanic: PlanColumn,
+                             game: &metatorio_core::GameState,
+                             fixed: &[f64]|
+             -> Result<(), Failure<Resource>> {
                 crate::solve::check_solve_cancelled()?;
-                let game = environments
-                    .entry(cargo.location.clone())
-                    .or_insert_with(|| inputs.environment(cargo.location()));
                 let (flow, cost) = crate::universe::column(
                     &lifts.context(store, game),
-                    cargo.location(),
-                    cargo.components(),
+                    mechanic.location(),
+                    mechanic.components(),
                     &effective.settings.orbital_transport_costs,
                     Some(lifts),
                 )
                 .map_err(Failure::invalid)?
-                .ok_or_else(|| Failure::invalid("无法展开已定价的工作点"))?;
-                if !transport_pool.admit(lane, key) {
-                    return Err(Failure::pricing(
-                        "定价未完成：重复提交已进入主问题的航线".into(),
-                    ));
-                }
-                let mech_id = MechanicId(next_mechanic);
-                next_mechanic += 1;
-                let mechanic = cargo;
+                .ok_or_else(|| Failure::pricing("定价未完成：改善配置未能展开为生产列".into()))?;
+                let id = MechanicId(active_entries.len() as u64 + 1);
                 let spec = FlowSpec::variable(stocks.terms(flow)?, cost);
                 quote.append(
                     &stocks,
                     master,
-                    ExpandedVarId::Mechanic(mech_id),
-                    quote.route_fixed(lane),
+                    ExpandedVarId::Mechanic(id),
+                    fixed,
                     mechanic.candidate(),
                     spec,
                 )?;
                 active_entries.push(ProductionEntry {
-                    id: mech_id,
+                    id,
                     enabled: true,
                     mechanic,
                 });
+                Ok(())
+            };
+            for (loc, group, choice, _) in local_w {
+                let site = &mut loc_pricings[loc];
+                let activity = site.groups[group]
+                    .select(choice)
+                    .map_err(Failure::pricing)?;
+                admit(
+                    PlanColumn::placed(activity, site.location.clone()),
+                    &site.game,
+                    quote.fixed(site.first_group + group),
+                )?;
+            }
+            for ((lane, key), _) in routes {
+                let cargo = transport_pool.manifest(lane, key);
+                if !transport_pool.admit(lane, key) {
+                    return Err(Failure::pricing(
+                        "定价未完成：重复提交已进入主问题的活动".into(),
+                    ));
+                }
+                let game = environments
+                    .entry(cargo.location.clone())
+                    .or_insert_with(|| inputs.environment(cargo.location()));
+                admit(cargo, game, quote.route_fixed(lane))?;
             }
             if std::env::var_os("METATORIO_CG_TRACE").is_some() {
                 match &round.state {
@@ -889,9 +874,7 @@ pub(crate) fn plan_universe_selected(
             let mut gaps = failure::Gaps::of(problem, &material)?;
             for site in &loc_pricings {
                 let ctx = lifts.context(store, &site.game);
-                gaps.exclude_groups(&ctx, &site.groups, |v| {
-                    Resource::from(v).at_default(site.location.as_ref())
-                })?;
+                gaps.exclude_groups(&ctx, &site.groups, site.location.as_ref())?;
             }
             gaps.exclude_routes(&transport_pool, &material)?;
             return Err(gaps.infeasible(&stats.planning_notices));
@@ -1044,6 +1027,7 @@ mod tests {
         use crate::document::{FactoryDocument, FlowTarget, ProductionEntry, ProjectDocument};
 
         let store = PrototypeStore::load(&serde_json::json!({
+            "planet":{"nauvis":{}},
             "item":{"iron-chunk":{"type":"item","name":"iron-chunk","stack_size":50}},
             "asteroid-chunk":{"direct":{"minable":{"mining_time":1,"result":"iron-chunk"}}}
         }))

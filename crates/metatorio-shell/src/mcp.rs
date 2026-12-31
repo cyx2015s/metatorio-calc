@@ -2932,23 +2932,23 @@ mod tests {
     #[test]
     fn planning_state_is_level_by_level_and_paged() {
         let document: AppDocument = serde_json::from_value(serde_json::json!({
-            "schema_version": {"game":"factorio","requires":["ordered-scopes"]},
+            "schema_version": {"game":"factorio","requires":["ordered-scopes","unified-factories"]},
             "projects": [{
                 "id": 1,
                 "name": "p",
-                "scopes": [{"factory": {
+                "scopes": [{
                     "id": 2,
                     "name": "f",
                     "targets": [
-                        { "id": 3, "flow": { "Item": { "id": "iron-plate", "quality": "normal" } }, "amount": 1.0 },
-                        { "id": 4, "flow": { "Item": { "id": "copper-plate", "quality": "normal" } }, "amount": 2.0 },
+                        { "id": 3, "flow": {"flow":{ "Item": { "id": "iron-plate", "quality": "normal" } }}, "amount": 1.0 },
+                        { "id": 4, "flow": {"flow":{ "Item": { "id": "copper-plate", "quality": "normal" } }}, "amount": 2.0 },
                     ],
                     "mechanics": [
-                        { "id": 5, "mechanic": { "type": "recipe" } },
-                        { "id": 6, "mechanic": { "type": "recipe" } },
-                        { "id": 7, "mechanic": { "type": "mining" } },
+                        { "id": 5, "mechanic": {"activity":{ "type": "recipe" }} },
+                        { "id": 6, "mechanic": {"activity":{ "type": "recipe" }} },
+                        { "id": 7, "mechanic": {"activity":{ "type": "mining" }} },
                     ]
-                }}]
+                }]
             }]
         }))
         .unwrap();
@@ -3062,10 +3062,10 @@ mod tests {
             assert!(declares(&schema, key), "missing field {key}");
         }
         let projects = serde_json::from_value(json!([{
-            "id":1, "scopes":[{"factory":{"id":2}},
-            {"universe":{"id":3,"targets":[{"id":4,"amount":1.,
+            "id":1, "scopes":[{"id":2},
+            {"discover_sites":true,"id":3,"targets":[{"id":4,"amount":1.,
                 "flow":{"location":{"kind":"planet","name":"nauvis"},"flow":"Electricity"}
-            }]}}]
+            }]}]
         }]))
         .unwrap();
         let mut state = RuntimeState::new(AppDocument::from_projects(projects)).unwrap();
@@ -3229,7 +3229,7 @@ mod tests {
     fn universe_workspaces_are_discoverable_and_have_a_distinct_query_scope() {
         let document = AppDocument::from_projects(vec![
             serde_json::from_value(
-                serde_json::json!({"id":1,"scopes":[{"universe":{"id":3,"name":"宇宙"}}]}),
+                serde_json::json!({"id":1,"scopes":[{"discover_sites":true,"id":3,"name":"宇宙"}]}),
             )
             .unwrap(),
         ]);

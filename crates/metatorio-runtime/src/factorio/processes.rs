@@ -18,8 +18,8 @@ pub use search::ProcessSearch;
 
 use ecs_app::{App, Slot};
 pub use metatorio_core::process::{
-    Declaration, Facet, FixedPair, Inventory, ItemRoute, Manifest, Mechanism, Physical, Process,
-    RouteCharges, RouteEnd, RoutePort, Support, WithSite, WithTechnology, exact_amount,
+    Declaration, Facet, FixedPair, Inventory, ItemRoute, Manifest, Mechanism, Physical, Place,
+    Process, RouteCharges, RouteEnd, RoutePort, Support, exact_amount,
 };
 use metatorio_core::process::{Family, standard};
 pub use metatorio_core::{

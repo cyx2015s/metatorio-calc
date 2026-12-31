@@ -2,7 +2,6 @@
 //! determines the ambient physics of a device, while each port may point
 //! at a distinct inventory, including one addressed by another provider.
 use crate::analysis::PlanColumn;
-pub(crate) use sites::available;
 #[cfg(all(test, feature = "highs"))]
 mod edit_bench;
 mod inputs;

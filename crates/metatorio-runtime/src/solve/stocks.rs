@@ -116,24 +116,6 @@ impl StockBook {
             .map_err(RuntimeError::InvalidValue)
     }
 
-    #[cfg(feature = "highs")]
-    pub fn local(
-        &mut self,
-        location: Option<&Location>,
-        row: Sparse<DualVar>,
-    ) -> Result<Sparse<Stock>, RuntimeError> {
-        let domain = self.site(location)?;
-        let mut out = Sparse::with_capacity_and_hasher(row.len(), Default::default());
-        for (flow, amount) in row {
-            let id = self
-                .bindings
-                .stock(&flow, domain)
-                .map_err(RuntimeError::InvalidValue)?;
-            out.insert(id, amount);
-        }
-        Ok(out)
-    }
-
     pub fn terms<K: FlowKey>(&mut self, row: Sparse<K>) -> Result<Sparse<Stock>, RuntimeError> {
         let mut out = Sparse::with_capacity_and_hasher(row.len(), Default::default());
         for (port, value) in row {

@@ -3,9 +3,7 @@
 use super::*;
 use metatorio_core::Accessible;
 use metatorio_runtime::analysis::{Budget, Indicator};
-use processes::{
-    Declaration, DimensionValue, Dimensions, Inventory, Manifest, ResourceId, WithSite,
-};
+use processes::{Declaration, DimensionValue, Dimensions, Inventory, Manifest, ResourceId};
 
 const RELEASED: f64 = (500. - 165.) * 200.;
 
@@ -45,18 +43,16 @@ fn valve() -> Games {
                     id: "pass".into(),
                     title: "Feed to load".into(),
                     facets: vec![],
-                    process: WithSite {
+                    process: Process {
                         required_site: Some(Location::planet("nauvis")),
-                        physical: Process {
-                            machine: Some("sorter".into()),
-                            required_tile: None,
-                            watts: 0.,
-                            ports: vec![
-                                (port("feed", steam(165)), -1.),
-                                (port("load", steam(165)), 1.),
-                            ],
-                            ..Default::default()
-                        },
+                        machine: Some("sorter".into()),
+                        required_tile: None,
+                        watts: 0.,
+                        ports: vec![
+                            (port("feed", steam(165)), -1.),
+                            (port("load", steam(165)), 1.),
+                        ],
+                        ..Default::default()
                     },
                 }],
             })
@@ -282,15 +278,13 @@ fn a_late_remote_delivery_can_run_a_local_turbine_at_its_exact_grade() {
                 id: "steam".into(),
                 title: "Steam".into(),
                 facets: vec![],
-                process: WithSite {
+                process: Process {
                     required_site: Some(remote.clone()),
-                    physical: Process {
-                        machine: Some("sorter".into()),
-                        required_tile: None,
-                        watts: 0.,
-                        ports: vec![(inlet.clone(), -1.), (outlet.clone(), 1.)],
-                        ..Default::default()
-                    },
+                    machine: Some("sorter".into()),
+                    required_tile: None,
+                    watts: 0.,
+                    ports: vec![(inlet.clone(), -1.), (outlet.clone(), 1.)],
+                    ..Default::default()
                 },
             }])
         },

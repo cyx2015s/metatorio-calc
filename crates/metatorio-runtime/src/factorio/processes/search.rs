@@ -56,18 +56,25 @@ impl<'s> Term<'s> {
         self.text(id.namespace()) || self.text(id.id())
     }
 
-    fn site(&mut self, labels: &HashMap<String, String>, site: &'s Location) -> bool {
-        site.custom_id().is_some_and(|id| self.contract(id))
-            || site.site().is_some_and(|name| self.text(name))
-            || site
-                .environment()
-                .0
-                .is_some_and(|name| self.reference(labels, "space-location", name))
+    fn place(&self, modes: &Processes, site: &Location) -> bool {
+        site.custom_id().is_some_and(|id| {
+            self.contract(id)
+                || modes
+                    .place(id)
+                    .is_some_and(|place| self.text(&place.title) || self.contract(&place.class))
+        })
+    }
+
+    // A bound suggestion can have a shorter lifetime than the catalog.
+    // Never keep a borrowed name from it in the scan's prototype cache.
+    fn placement(&self, modes: &Processes, site: &Location) -> bool {
+        self.place(modes, site) || self.text(&site.to_string())
     }
 
     fn point(
         &mut self,
         labels: &HashMap<String, String>,
+        modes: &Processes,
         key: &ProcessKey,
         mode: Option<&'s FrozenProcess>,
     ) -> bool {
@@ -96,7 +103,14 @@ impl<'s> Term<'s> {
             || mode
                 .required_technology()
                 .is_some_and(|v| self.reference(labels, "technology", v))
-            || mode.declared_sites().any(|site| self.site(labels, site))
+            || mode.declared_sites().any(|site| {
+                self.place(modes, site)
+                    || site.site().is_some_and(|name| self.text(name))
+                    || site
+                        .environment()
+                        .0
+                        .is_some_and(|name| self.reference(labels, "space-location", name))
+            })
             || mode
                 .declared_dimensions()
                 .any(|v| self.contract(&v.axis) || self.text(&v.member))
@@ -122,16 +136,19 @@ impl<'s> Term<'s> {
 /// Text lookup shared by the native picker, desktop pages and MCP.
 /// The cache borrows both this installation's labels and candidate IDs.
 pub struct ProcessSearch<'l, 's> {
+    pub(crate) modes: &'s Processes,
     labels: &'l HashMap<String, String>,
     terms: Vec<Term<'s>>,
 }
 
 impl<'l, 's> ProcessSearch<'l, 's> {
     pub fn new<'t>(
+        modes: &'s Processes,
         labels: &'l HashMap<String, String>,
         terms: impl IntoIterator<Item = &'t str>,
     ) -> Self {
         Self {
+            modes,
             labels,
             terms: terms
                 .into_iter()
@@ -144,10 +161,14 @@ impl<'l, 's> ProcessSearch<'l, 's> {
         }
     }
 
-    pub fn words(labels: Option<&'l HashMap<String, String>>, text: &str) -> Self {
+    pub fn words(
+        modes: &'s Processes,
+        labels: Option<&'l HashMap<String, String>>,
+        text: &str,
+    ) -> Self {
         static EMPTY: std::sync::LazyLock<HashMap<String, String>> =
             std::sync::LazyLock::new(HashMap::new);
-        let mut search = Self::new(labels.unwrap_or(&EMPTY), text.split_whitespace());
+        let mut search = Self::new(modes, labels.unwrap_or(&EMPTY), text.split_whitespace());
         search.terms.retain(|term| !term.needle.is_empty());
         search
     }
@@ -156,16 +177,33 @@ impl<'l, 's> ProcessSearch<'l, 's> {
         self.terms.is_empty()
     }
 
-    pub(crate) fn matches_preset(&mut self, modes: &'s Processes, row: &Suggestion) -> bool {
+    pub(crate) fn matches_preset(&mut self, row: &Suggestion) -> bool {
         self.terms
             .iter_mut()
-            .all(|term| term.preset(self.labels, modes, row))
+            .all(|term| term.preset(self.labels, self.modes, row))
     }
 
     pub fn matches(&mut self, key: &ProcessKey, mode: Option<&'s FrozenProcess>) -> bool {
         self.terms
             .iter_mut()
-            .all(|term| term.point(self.labels, key, mode))
+            .all(|term| term.point(self.labels, self.modes, key, mode))
+    }
+
+    /// Include the actual endpoints of an installed row or offered choice.
+    pub fn matches_at(
+        &mut self,
+        key: Option<&ProcessKey>,
+        host: Option<&Location>,
+        peer: Option<&Location>,
+    ) -> bool {
+        let mode = key.and_then(|key| self.modes.by_key(key));
+        self.terms.iter_mut().all(|term| {
+            key.is_some_and(|key| term.point(self.labels, self.modes, key, mode))
+                || host
+                    .into_iter()
+                    .chain(peer)
+                    .any(|site| term.placement(self.modes, site))
+        })
     }
 
     pub fn choice(&mut self, axis: &CatalogAxis, choice: &'s CatalogValue) -> bool {
@@ -186,7 +224,12 @@ impl<'s> Term<'s> {
         modes: &'s Processes,
         row: &Suggestion,
     ) -> bool {
-        if self.text(&row.name) {
+        if self.text(&row.name)
+            || row
+                .host
+                .as_ref()
+                .is_some_and(|site| self.placement(modes, site))
+        {
             return true;
         }
         let layout = form(row.preset.kind);
@@ -197,10 +240,10 @@ impl<'s> Term<'s> {
                 self.named(labels, kind, &v.id) || self.named(labels, "quality", &v.quality)
             };
             let hit = match field {
-                Edit::SetPeer(peer) => self.text(&peer.to_string()),
+                Edit::SetPeer(peer) => self.placement(modes, peer),
                 Edit::Select(SelectionEdit::Process(key)) => {
                     let mode = modes.by_key(key);
-                    if self.point(labels, key, mode) {
+                    if self.point(labels, modes, key, mode) {
                         return true;
                     }
                     continue;

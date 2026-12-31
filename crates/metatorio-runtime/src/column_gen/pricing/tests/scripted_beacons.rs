@@ -108,7 +108,11 @@ fn check_scripted_beacon(restrict: Option<&str>) {
             .is_some_and(|r| r.id == "grid" && r.quality == "normal")
     }) {
         assert!(group.scalable_recipe().is_some());
-        assert!(pricing_group_io(&group, &ctx).1.contains(&product));
+        assert!(
+            pricing_group_io(&group, &ctx, None)
+                .1
+                .contains(&Resource::from(product.clone()))
+        );
         let towers = group.template.references().modules.unwrap().beacons.len();
         visited[towers] = true;
         // Both towers count even if the scripted module was rejected.
@@ -221,7 +225,7 @@ fn private_tower_changes_the_drill_shortlist_and_the_price_of_the_remaining_load
         let group = set
             .groups
             .iter()
-            .find(|g| g.machine().id == winner)
+            .find(|g| g.machine().is_some_and(|m| m.id == winner))
             .unwrap();
         let costs = OrbitalTransportCosts {
             item_flow_penalty_per_sec: 0.,

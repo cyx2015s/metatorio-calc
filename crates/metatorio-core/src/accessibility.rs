@@ -251,8 +251,7 @@ impl Index {
         let rules = Program::compile(declared, &extra, |&id| {
             if let Some((&group, _)) = gates.iter().find(|&(_, &gate)| gate == id) {
                 return Requirement::Any(
-                    store
-                        .group(group)
+                    crate::process::parameter_values(store, group)
                         .map(|r| Requirement::Node(r.id()))
                         .collect(),
                 );
@@ -587,8 +586,8 @@ impl DeviceOutputs {
         let mut products = Vec::new();
         let mut totals = AIndexMap::<&DualVar, CompensatedSum>::default();
         for (_, mode) in crate::Processes::modes(store) {
-            // The payload leaves and arrives unchanged. Only independently
-            // declared static ports can introduce a new prototype.
+            // A parameter selecting an existing inventory cannot be its
+            // own first source. Only an actual net gain introduces stock.
             if mode.net().is_empty() && mode.addressed_ports().is_empty() {
                 continue;
             }
@@ -597,12 +596,9 @@ impl DeviceOutputs {
             let mut needs = Vec::new();
             needs.extend(mode.research_node().map(|key| bind(world, key)));
             // Relaxing terrain cannot grant access to a named planet or orbit.
-            // Custom inventories and shared space have no celestial unlock.
             let addressed = mode.addressed_ports();
             for site in mode.declared_sites() {
-                if let Some(body) = site.environment().0 {
-                    needs.push(space_node(world, body));
-                }
+                needs.extend(site.access_node(store).expect("validated process location"));
             }
             if !store.quality_order().is_empty() {
                 needs.extend(
@@ -610,34 +606,22 @@ impl DeviceOutputs {
                         .map(|q| world.subject_id(PrototypeGroup::Quality, q)),
                 );
             }
-            // A shipment to another site or channel is not a crafting
-            // opportunity. Compare total production of each exact flow
-            // (including quality), retaining every input as a startup need.
-            // Ordinary single-site modes already have these totals.
-            for (flow, &rate) in mode.net() {
-                if !addressed.is_empty() {
-                    totals.entry(flow).or_default().add(rate);
-                }
-                if rate < 0. {
+            // Retain every input needed to start. Only net creation
+            // across all addressed inventories can unlock a prototype.
+            for (port, input, output) in mode.fixed_ports() {
+                let flow = port.flow();
+                if input < 0. {
                     needs.extend(flow_subject(world, flow));
-                } else if addressed.is_empty() {
-                    products.extend(flow_subject(world, flow));
                 }
-            }
-            for (flow, input, output) in mode.returns() {
-                needs.extend(flow_subject(world, flow));
-                if !addressed.is_empty() {
-                    // Replace the rounded local difference with both legs.
-                    totals.insert(flow, [*input, *output].into_iter().sum());
+                if addressed.is_empty() {
+                    if input + output > 0. {
+                        products.extend(flow_subject(world, flow));
+                    }
+                } else {
+                    let sum = totals.entry(flow).or_default();
+                    sum.add(input);
+                    sum.add(output);
                 }
-            }
-            for (key, input, output) in addressed {
-                if *input < 0. {
-                    needs.extend(flow_subject(world, &key.flow));
-                }
-                let sum = totals.entry(&key.flow).or_default();
-                sum.add(*input);
-                sum.add(*output);
             }
             for (flow, total) in totals.drain(..) {
                 if total.value() > 0. {
@@ -647,21 +631,13 @@ impl DeviceOutputs {
             if products.is_empty() {
                 continue;
             }
-            if let Some(rule) = mode.route() {
-                // The graph tests potential. A feasible parcel, its weight
-                // and the chosen link are checked by the planning model.
-                let mut needs_any = |group| {
-                    needs.push(
-                        *devices
-                            .gates
-                            .entry(group)
-                            .or_insert_with(|| world.world_mut().spawn()),
-                    );
-                };
-                needs_any(PrototypeGroup::Item);
-                if rule.fixed.is_none() {
-                    needs_any(PrototypeGroup::Planet);
-                }
+            for group in mode.parameter_requirements() {
+                needs.push(
+                    *devices
+                        .gates
+                        .entry(group)
+                        .or_insert_with(|| world.world_mut().spawn()),
+                );
             }
             needs.sort_unstable();
             needs.dedup();

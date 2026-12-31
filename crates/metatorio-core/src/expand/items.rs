@@ -4,7 +4,6 @@
 use crate::{
     DualVar, IdWithQuality, Location, Resource,
     dimensions::Dimensions,
-    mechanic::MechanicComponents,
     process::{ItemRoute, RoutePort},
 };
 use metatorio_data::{
@@ -40,7 +39,9 @@ pub fn quality_multiplier(store: &PrototypeStore, quality: &str) -> f64 {
 impl ItemProperties {
     pub fn lookup(store: &PrototypeStore, name: &str) -> Option<Self> {
         let record = store.get(PrototypeGroup::Item, name)?;
-        let item = record.component::<ItemComponent>()?;
+        let item = record
+            .component::<ItemComponent>()
+            .filter(|item| !item.cursor_only())?;
         Some(Self {
             weight: store
                 .item_weight(name)
@@ -190,27 +191,21 @@ impl BoundItem<'_> {
 
 pub(super) fn bind<'a>(
     store: &'a PrototypeStore,
-    fields: MechanicComponents<'a>,
+    item: Option<&'a IdWithQuality>,
+    peer: Option<&'a Location>,
     site: Option<&'a Location>,
     route: &'a ItemRoute,
 ) -> Result<BoundItem<'a>, String> {
     let host = site.ok_or("该工作点需要明确的安装地点")?;
-    let peer = fields.peer.ok_or("该工作点需要对端地点")?;
-    let item = fields.item.ok_or("该工作点需要具体物品")?;
-    for s in [host, peer] {
-        if let Some(id) = s.custom_id() {
-            if !crate::Processes::active(store).knows_site(id) {
-                return Err(format!("未知物流地点 {s}"));
-            }
-        } else {
-            crate::process::check_site(store, s)?;
-        }
-    }
+    let peer = peer.ok_or("该工作点需要对端地点")?;
+    let item = item.ok_or("该工作点需要具体物品")?;
+    host.access_node(store)?;
+    peer.access_node(store)?;
     if !crate::process::quality(store, &item.quality) {
         return Err(format!("找不到物品品质 {}", item.quality));
     }
-    let product =
-        ItemProperties::lookup(store, &item.id).ok_or_else(|| format!("找不到物品 {}", item.id))?;
+    let product = ItemProperties::lookup(store, &item.id)
+        .ok_or_else(|| format!("物品 {} 不能作为库存货物", item.id))?;
     product.check(route, &item.id)?;
     let quality = quality_multiplier(store, &item.quality);
     let movement = Movement::new(route, host, peer);
@@ -221,20 +216,4 @@ pub(super) fn bind<'a>(
         product,
         quality,
     })
-}
-
-pub fn validate_instance(
-    store: &PrototypeStore,
-    fields: MechanicComponents<'_>,
-    site: Option<&Location>,
-) -> Result<(), String> {
-    let Some(key) = fields.process else {
-        return super::installation(store, None, site).map(|_| ());
-    };
-    let mode = key.get(store)?;
-    mode.check_instance(site, fields.machine, fields.item, fields.peer)?;
-    if let Some(route) = mode.route() {
-        bind(store, fields, site, route)?.cost(HandlingPrices::default())?;
-    }
-    Ok(())
 }

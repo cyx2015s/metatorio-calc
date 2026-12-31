@@ -1,7 +1,9 @@
 //! Keep track of legacy shipments only while checking the input contract.
 //! They gain a ProcessKey during migration, but the old writer never used one.
 use crate::document::{MechanicRows, ProductionEntry};
-use metatorio_core::PlanColumn;
+use metatorio_core::{
+    IdWithQuality, LocalActivity, Location, PlanColumn, ProcessMechanic, process,
+};
 use serde::{Deserialize, Deserializer, de};
 
 #[derive(Deserialize)]
@@ -9,7 +11,7 @@ use serde::{Deserialize, Deserializer, de};
 struct Entry {
     id: crate::MechanicId,
     enabled: bool,
-    #[serde(deserialize_with = "PlanColumn::read_archived")]
+    #[serde(deserialize_with = "read_column")]
     mechanic: (PlanColumn, bool),
 }
 
@@ -57,5 +59,129 @@ impl<'de> Deserialize<'de> for Rows {
             }
         }
         d.deserialize_seq(Read)
+    }
+}
+
+// Decode each placement once. Retrying an untagged row would hide errors
+// inside the selected activity and buffer every module configuration.
+pub(super) struct Placed {
+    pub(super) column: PlanColumn,
+    pub(super) shipment: bool,
+}
+
+impl From<Placed> for PlanColumn {
+    fn from(old: Placed) -> Self {
+        old.column
+    }
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+impl<'de> Deserialize<'de> for Placed {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use de::Error;
+        #[derive(serde::Serialize, Deserialize)]
+        #[serde(rename_all = "kebab-case")]
+        enum Kind {
+            Local,
+            RocketExport,
+            OrbitalDrop,
+        }
+        metatorio_json::json_record! {
+            struct Record {
+                #[serde(rename = "type")]
+                kind: Kind,
+                #[serde(default = "Location::space")]
+                location: Location,
+                #[serde(default, deserialize_with = "present")]
+                mechanic: Option<LocalActivity>,
+                #[serde(default, deserialize_with = "present")]
+                platform: Option<Location>,
+                #[serde(default, deserialize_with = "present")]
+                item: Option<IdWithQuality>,
+            }
+        }
+        let Record {
+            kind,
+            location,
+            mechanic,
+            platform,
+            item,
+        } = Record::deserialize(d)?;
+        let process = match kind {
+            Kind::Local => {
+                if platform.is_some() {
+                    return Err(D::Error::unknown_field(
+                        "platform",
+                        &["location", "mechanic"],
+                    ));
+                }
+                if item.is_some() {
+                    return Err(D::Error::unknown_field("item", &["location", "mechanic"]));
+                }
+                let activity =
+                    mechanic.unwrap_or_else(|| LocalActivity::recipe(Default::default()));
+                return Ok(Self {
+                    column: PlanColumn::placed(activity, Some(location)),
+                    shipment: false,
+                });
+            }
+            Kind::RocketExport => process::orbital_export(),
+            Kind::OrbitalDrop => process::orbital_drop(),
+        };
+        if mechanic.is_some() {
+            return Err(D::Error::unknown_field(
+                "mechanic",
+                &["location", "platform", "item"],
+            ));
+        }
+        let activity = LocalActivity::process(ProcessMechanic {
+            process,
+            machine: None,
+            item: Some(item.unwrap_or_default()),
+            peer: Some(platform.unwrap_or_else(Location::space)),
+        });
+        Ok(Self {
+            column: PlanColumn::placed(activity, Some(location)),
+            shipment: true,
+        })
+    }
+}
+
+fn read_column<'de, D: Deserializer<'de>>(d: D) -> Result<(PlanColumn, bool), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    enum Wrapper {
+        Local,
+        Cargo,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Row {
+        #[serde(rename = "type", default, deserialize_with = "present")]
+        old: Option<Wrapper>,
+        location: Option<Location>,
+        #[serde(default, deserialize_with = "present")]
+        activity: Option<LocalActivity>,
+        #[serde(default, deserialize_with = "present")]
+        shipment: Option<Placed>,
+    }
+    let row = Row::deserialize(d)?;
+    match (row.old, row.activity, row.shipment) {
+        (None | Some(Wrapper::Local), Some(activity), None) => {
+            Ok((PlanColumn::placed(activity, row.location), false))
+        }
+        (
+            Some(Wrapper::Cargo),
+            None,
+            Some(Placed {
+                column,
+                shipment: true,
+            }),
+        ) if row.location.is_none() => Ok((column, true)),
+        _ => Err(de::Error::custom("生产行缺少活动或混用了不兼容的旧字段")),
     }
 }

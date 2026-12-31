@@ -66,8 +66,6 @@ fn payload(result: CallToolResult) -> Value {
 #[test]
 fn desktop_and_mcp_keep_the_exact_fluid_interval() {
     let index = CatalogIndex {
-        logistics_sites: Vec::new(),
-        dimensions: Vec::new(),
         context_id: "fixture".into(),
         qualities: vec!["normal".into()],
         names: Default::default(),
@@ -77,6 +75,7 @@ fn desktop_and_mcp_keep_the_exact_fluid_interval() {
             localized_name: "蒸汽".into(),
             ..Default::default()
         }],
+        ..Default::default()
     };
     let flow = |temperature| DualVar::fluid("steam".into(), temperature);
     for (low, high) in [
@@ -563,9 +562,9 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     );
     let doc = AppDocument::from_projects(serde_json::from_value(json!([{
         "id": 1, "context_id": "asset", "settings":{"all_accessible": true},
-        "scopes":[{"factory":{"id": 2, "mechanics": [{"id": 3, "mechanic":{
+        "scopes":[{"id": 2, "mechanics": [{"id": 3, "mechanic":{"activity":{
             "type":"boiler", "boiler":{"id":"heat-exchanger","quality":"normal"}, "fluid":"water"
-        }}]}}]
+        }}}]}]
     }])).unwrap());
     state
         .runtime
@@ -691,17 +690,17 @@ async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
     let metric = json!({"linear": area});
     let doc = AppDocument::from_projects(serde_json::from_value(json!([{
         "id":1,"context_id":"asset","settings":{"all_accessible":true},
-        "scopes":[{"factory":{"id":2, "settings":{"planet":"nauvis"}, "strict_source":true,
-            "mechanics":[{"id":3, "enabled":true, "mechanic":{
+        "scopes":[{"id":2, "settings":{"planet":"nauvis"}, "strict_source":true,
+            "mechanics":[{"id":3, "enabled":true, "mechanic":{"activity":{
                 "type":"recipe","machine":{"id":"electric-furnace","quality":"normal"},
                 "recipe":{"id":"iron-plate","quality":"normal"}
-            }}],
-            "targets":[{"id":4,"flow":{"Item":{"id":"iron-plate","quality":"normal"}},"amount":10.}],
+            }}}],
+            "targets":[{"id":4,"flow":{"flow":{"Item":{"id":"iron-plate","quality":"normal"}}},"amount":10.}],
             "external_inputs":[
-                {"id":5,"flow":{"Item":{"id":"iron-ore","quality":"normal"}},"penalty":1.},
-                {"id":6,"flow":"Electricity","penalty":1e-6}
+                {"id":5,"flow":{"flow":{"Item":{"id":"iron-ore","quality":"normal"}}},"penalty":1.},
+                {"id":6,"flow":{"flow":"Electricity"},"penalty":1e-6}
             ]
-        }}]
+        }]
     }])).unwrap());
     state
         .runtime

@@ -3,7 +3,7 @@
 //! Source discovery never needs coefficients, modules or a transport plan.
 use super::*;
 use crate::analysis::Indicator;
-use metatorio_core::{Accessibility, Accessible};
+use metatorio_core::Accessibility;
 use std::collections::BTreeSet;
 
 /// Distinguish explicit locations from those mentioned only in an indicator.
@@ -64,7 +64,7 @@ impl SourceSites {
         // Metric-only planets must be real and accessible. The metric
         // cannot grant a previously unavailable energy or resource source.
         for location in self.metrics {
-            if available(store, accessibility, &location) {
+            if location.accessible(store, accessibility) {
                 locations.insert(location);
             }
         }
@@ -107,24 +107,4 @@ pub(super) fn natural_sources(
                 .into_iter()
                 .map(Resource::from)
         }))
-}
-
-pub(crate) fn available(
-    store: &PrototypeStore,
-    accessibility: &Accessibility,
-    location: &Location,
-) -> bool {
-    if let Some(id) = location.custom_id() {
-        return metatorio_core::Processes::active(store).knows_site(id);
-    }
-    let Some(name) = location.environment().0 else {
-        return true;
-    };
-    let group = if location.is_space() && store.get(PrototypeGroup::Planet, name).is_none() {
-        PrototypeGroup::SpaceLocation
-    } else {
-        PrototypeGroup::Planet
-    };
-    store.get(group, name).is_some()
-        && accessibility.is_accessible(&Accessible::for_prototype(group, name.into()))
 }
