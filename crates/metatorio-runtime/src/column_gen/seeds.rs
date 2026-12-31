@@ -26,7 +26,7 @@ fn classifier<'a, I: FlowKey, V: IndexKey>(
     problem: &'a BalanceModel<I, V>,
     crops: impl Fn(&V) -> bool,
     cargo: Option<&'a CargoRoutes>,
-) -> impl Fn(&Sparse<I>) -> bool + 'a {
+) -> Option<impl Fn(&Sparse<I>) -> bool + 'a> {
     let targets: AIndexSet<_> = problem
         .target
         .iter()
@@ -35,10 +35,11 @@ fn classifier<'a, I: FlowKey, V: IndexKey>(
         .map(|(key, _)| key.clone())
         .collect();
     let mut roots: AIndexSet<_> = problem.sources.keys().filter_map(node).collect();
-    let mut items = AIndexSet::<&'a str>::default();
     let mut edges = AIndexSet::default();
-    let routes = cargo.filter(|c| !c.is_empty());
-    for (var, spec) in &problem.flows {
+    for (i, (var, spec)) in problem.flows.iter().enumerate() {
+        if i.is_multiple_of(1024) {
+            metatorio_tasks::check_cancelled().ok()?;
+        }
         let mut inputs = Vec::new();
         let mut outputs = Vec::new();
         let crop = crops(var);
@@ -53,11 +54,6 @@ fn classifier<'a, I: FlowKey, V: IndexKey>(
             if problem.unconstrained.contains(flow) {
                 continue;
             }
-            if routes.is_some()
-                && let (PrototypeGroup::Item, name) = key.1
-            {
-                items.insert(name);
-            }
             let part = if coefficient < 0. {
                 &mut inputs
             } else {
@@ -71,30 +67,9 @@ fn classifier<'a, I: FlowKey, V: IndexKey>(
             edges.insert((inputs, outputs));
         }
     }
-    let mut transfers = Vec::new();
-    if let Some(routes) = routes {
-        for &(_, (group, name)) in &roots {
-            if group == PrototypeGroup::Item {
-                items.insert(name);
-            }
-        }
-        for name in items {
-            let export = routes.can_export_item_name(name);
-            let drop = routes.can_drop_item_name(name);
-            if !export && !drop {
-                continue;
-            }
-            // A shared platform is one hop away only from its neighbours.
-            // Distinct platforms in the same orbit never become one node.
-            for (platform, ids) in routes.stops.iter().filter(|(at, _)| at.is_space()) {
-                let node = |site| (Some(site), (PrototypeGroup::Item, name));
-                let ground = ids.iter().map(|&id| node(routes.link(id).ground)).collect();
-                transfers.push((node(platform), ground, export, drop));
-            }
-        }
-    }
-    let depths = compute_forward_depths(roots, edges, &transfers);
-    move |coefficients| {
+    let routes = cargo.filter(|c| !c.is_empty());
+    let depths = compute_forward_depths(roots, edges, |key| shipments(routes, key))?;
+    Some(move |coefficients: &Sparse<I>| {
         is_back_edge_seed_flow(
             coefficients,
             &problem.unconstrained,
@@ -105,7 +80,34 @@ fn classifier<'a, I: FlowKey, V: IndexKey>(
                 None => (false, None),
             },
         )
-    }
+    })
+}
+
+/// This heuristic ignores quality and load, as for local recipes. A parcel
+/// can take one step only from an endpoint it has actually reached.
+fn shipments<'a>(
+    routes: Option<&'a CargoRoutes>,
+    (site, material): Node<'a>,
+) -> impl Iterator<Item = Node<'a>> {
+    let departure = routes.and_then(|routes| {
+        let site = site?;
+        let (PrototypeGroup::Item, name) = material else {
+            return None;
+        };
+        let allowed = if site.is_space() {
+            routes.can_drop_item_name(name)
+        } else {
+            routes.can_export_item_name(name)
+        };
+        allowed.then_some((routes, site))
+    });
+    departure.into_iter().flat_map(move |(routes, site)| {
+        routes.incident(site).map(move |lane| {
+            let link = routes.link(lane);
+            let (_, to) = link.endpoints(link.direction(site, false));
+            (Some(to), material)
+        })
+    })
 }
 
 // A seed owns the activity column, never a conversion or another seed's
@@ -117,10 +119,15 @@ fn defer<I: FlowKey, G>(
     cargo: Option<&CargoRoutes>,
     mut defer_group: impl FnMut(G),
 ) {
-    if !problem.strict_source {
+    let mut links = links.into_iter().peekable();
+    if !problem.strict_source || links.peek().is_none() {
         return;
     }
-    let back_edge = classifier(problem, |id| id.mechanic().is_some_and(&crop), cargo);
+    // Cancellation before classification leaves all seeds in the master.
+    // The caller reports it at the next solve checkpoint.
+    let Some(back_edge) = classifier(problem, |id| id.mechanic().is_some_and(&crop), cargo) else {
+        return;
+    };
     let mut deferred = AIndexSet::default();
     for (id, group) in links {
         let var = ExpandedVarId::Mechanic(id);
@@ -190,91 +197,84 @@ fn trace(scope: &str, deferred: usize, remaining: usize) {
     }
 }
 
-/// The last arriving input determines a recipe's first possible
-/// output depth. FIFO visits inputs in nondecreasing depth, so each rule
-/// fires only once. Alternative exporters share an OR gate into orbit.
-fn compute_forward_depths<K: Eq + std::hash::Hash + Clone>(
+/// FIFO visits inputs in nondecreasing depth. The first exporter to reach
+/// a platform sets its depth. A recipe fires only on arrival of its last input.
+fn compute_forward_depths<K: Eq + std::hash::Hash + Copy, Next: IntoIterator<Item = K>>(
     roots: impl IntoIterator<Item = K>,
     raw_edges: impl IntoIterator<Item = (Vec<K>, Vec<K>)>,
-    transfer_edges: &[(K, Vec<K>, bool, bool)],
-) -> AIndexMap<K, usize> {
-    struct Rule {
-        pending: usize,
-        outputs: Vec<usize>,
-    }
-
+    shipments: impl Fn(K) -> Next,
+) -> Option<AIndexMap<K, usize>> {
     let mut nodes = AIndexMap::<K, usize>::default();
-    let mut readers = Vec::<Vec<usize>>::new();
-    let mut intern = |key| nodes.insert_full(key, usize::MAX).0;
-    // Delay writing distances until the full key space has been interned.
-    let sources: Vec<_> = roots.into_iter().map(&mut intern).collect();
-    let mut rules = Vec::new();
-    let mut link = |inputs: Vec<K>, outputs: Vec<K>, any: bool| {
-        if outputs.is_empty() || (any && inputs.is_empty()) {
-            return;
-        }
-        let pending = if any { 1 } else { inputs.len() };
-        let index = rules.len();
-        for input in inputs {
-            let id = intern(input);
-            if readers.len() <= id {
-                readers.resize_with(id + 1, Vec::new);
-            }
-            readers[id].push(index);
-        }
-        rules.push(Rule {
-            pending,
-            outputs: outputs.into_iter().map(&mut intern).collect(),
-        });
+    for key in roots {
+        nodes.insert(key, 0);
+    }
+    let mut queue: Vec<_> = (0..nodes.len()).collect();
+    let intern = |nodes: &mut AIndexMap<K, usize>, key| {
+        let entry = nodes.entry(key);
+        let id = entry.index();
+        entry.or_insert(usize::MAX);
+        id
     };
-    for (inputs, outputs) in raw_edges {
-        link(inputs, outputs, false);
-    }
-    for (space, planets, export, drop) in transfer_edges {
-        if *export {
-            link(planets.clone(), vec![space.clone()], true);
-        }
-        if *drop {
-            link(vec![space.clone()], planets.clone(), false);
-        }
-    }
-
-    readers.resize_with(nodes.len(), Vec::new);
-    let mut queue = Vec::with_capacity(nodes.len());
-    let discover = |rows: &mut AIndexMap<K, usize>, queue: &mut Vec<usize>, id: usize, depth| {
-        if rows[id] == usize::MAX {
-            rows[id] = depth;
+    let discover = |nodes: &mut AIndexMap<K, usize>, queue: &mut Vec<usize>, id: usize, depth| {
+        if nodes[id] == usize::MAX {
+            nodes[id] = depth;
             queue.push(id);
         }
     };
-    for id in sources {
-        discover(&mut nodes, &mut queue, id, 0);
-    }
-    for rule in rules.iter().filter(|r| r.pending == 0) {
-        for &id in &rule.outputs {
-            discover(&mut nodes, &mut queue, id, 1);
+
+    // Keep local rules indexed. A port reached only by transport needs
+    // neither an input list nor preallocated rules for its neighbours.
+    let mut readers = Vec::<Vec<usize>>::new();
+    let mut rules = Vec::new();
+    for (i, (inputs, outputs)) in raw_edges.into_iter().enumerate() {
+        if i.is_multiple_of(1024) {
+            metatorio_tasks::check_cancelled().ok()?;
         }
-    }
-    let mut head = 0;
-    while head < queue.len() {
-        let id = queue[head];
-        head += 1;
-        for &i in &readers[id] {
-            let rule = &mut rules[i];
-            if rule.pending == 0 {
-                continue;
+        if inputs.is_empty() {
+            for key in outputs {
+                let id = intern(&mut nodes, key);
+                discover(&mut nodes, &mut queue, id, 1);
             }
-            rule.pending -= 1;
-            if rule.pending == 0 {
-                let depth = nodes[id] + 1;
-                for &out in &rule.outputs {
-                    discover(&mut nodes, &mut queue, out, depth);
+            continue;
+        }
+        let pending = inputs.len();
+        for key in inputs {
+            let id = intern(&mut nodes, key);
+            if id >= readers.len() {
+                readers.resize_with(id + 1, Vec::new);
+            }
+            readers[id].push(rules.len());
+        }
+        let outputs = outputs
+            .into_iter()
+            .map(|k| intern(&mut nodes, k))
+            .collect::<Vec<_>>();
+        rules.push((pending, outputs));
+    }
+
+    let mut head = 0usize;
+    while let Some(&id) = queue.get(head) {
+        if head.is_multiple_of(1024) {
+            metatorio_tasks::check_cancelled().ok()?;
+        }
+        head += 1;
+        let (&key, &depth) = nodes.get_index(id).unwrap();
+        for &index in readers.get(id).into_iter().flatten() {
+            let (pending, outputs) = &mut rules[index];
+            *pending -= 1;
+            if *pending == 0 {
+                for &out in outputs.iter() {
+                    discover(&mut nodes, &mut queue, out, depth + 1);
                 }
             }
         }
+        for next in shipments(key) {
+            let to = intern(&mut nodes, next);
+            discover(&mut nodes, &mut queue, to, depth + 1);
+        }
     }
     nodes.retain(|_, d| *d < usize::MAX);
-    nodes
+    Some(nodes)
 }
 
 /// 纯图论回边与纯耗散空槽判据（零配方名/类别名依赖，适用于任意 Mod）：
@@ -376,8 +376,9 @@ mod tests {
                 (vec![mk_ore], vec![mk_plate]),
                 (vec![mk_plate], vec![mk_ore]),
             ],
-            &[],
-        );
+            |_| [],
+        )
+        .unwrap();
 
         assert_eq!(depths.get(&mk_scrap), Some(&0));
         assert_eq!(depths.get(&mk_ore), Some(&1));
@@ -423,7 +424,7 @@ mod tests {
     #[test]
     fn dissipative_self_loop_respects_strict_sink_and_target() {
         let mk_x = (PrototypeGroup::Item, "widget");
-        let depths = compute_forward_depths(vec![mk_x], vec![], &[]);
+        let depths = compute_forward_depths([mk_x], [], |_| []).unwrap();
         let unconstrained: metatorio_solver::AIndexSet<DualVar> = Default::default();
         let empty_target: metatorio_solver::AIndexSet<DualVar> = Default::default();
         let x_target: metatorio_solver::AIndexSet<DualVar> =
@@ -477,8 +478,9 @@ mod tests {
                 (vec![mk_b], vec![mk_a]),
                 (vec![mk_raw], vec![mk_fuel]),
             ],
-            &[],
-        );
+            |_| [],
+        )
+        .unwrap();
 
         assert!(!depths.contains_key(&mk_a));
         assert!(!depths.contains_key(&mk_b));
@@ -518,60 +520,68 @@ mod tests {
 
     #[test]
     fn universe_one_hop_item_transfer_distinguishes_local_vs_remote_unbarreling() {
+        use metatorio_core::OrbitalLink;
+        use metatorio_data::store::PrototypeStore;
+
         let aquilo = Location::planet("aquilo");
         let nauvis = Location::planet("nauvis");
+        let pier = Location::space().named("pier");
+        let relay = Location::orbit("nauvis").named("relay");
+        let factory = nauvis.clone().named("factory");
+        let isolated = nauvis.clone().named("isolated");
+        let private = Location::orbit("nauvis").named("private");
+        let store = PrototypeStore::load(&serde_json::json!({"item":{
+            "steel-plate":{"weight":1000, "stack_size":100},
+            "cold-fluid-barrel":{"weight":1000, "stack_size":10},
+            "cold-fluid":{"weight":1000, "stack_size":100}
+        }}))
+        .unwrap();
+        let routes = CargoRoutes::new(
+            &store,
+            [
+                (&aquilo, &pier),
+                (&nauvis, &pier),
+                (&nauvis, &relay),
+                (&factory, &relay),
+                (&isolated, &private),
+            ]
+            .map(|(ground, platform)| OrbitalLink {
+                ground: ground.clone(),
+                platform: platform.clone(),
+            })
+            .into(),
+            &["normal".into()],
+            Default::default(),
+            &crate::solve::rockets::Lifts::compile(&store, &crate::UniverseFrame::default()),
+        );
         let mk_steel = (PrototypeGroup::Item, "steel-plate");
         let mk_barrel = (PrototypeGroup::Item, "cold-fluid-barrel");
         let mk_fluid = (PrototypeGroup::Fluid, "cold-fluid");
+        let a = Some(&aquilo);
+        let n = Some(&nauvis);
+        let depths = compute_forward_depths(
+            [(a, mk_steel), (a, mk_fluid), (n, mk_steel)],
+            [
+                (vec![(a, mk_steel), (a, mk_fluid)], vec![(a, mk_barrel)]),
+                (vec![(a, mk_barrel)], vec![(a, mk_steel), (a, mk_fluid)]),
+                (vec![(n, mk_barrel)], vec![(n, mk_steel), (n, mk_fluid)]),
+            ],
+            |node| shipments(Some(&routes), node),
+        )
+        .unwrap();
+        assert_eq!(depths[&(a, mk_fluid)], 0);
+        assert_eq!(depths[&(a, mk_barrel)], 1);
+        assert_eq!(depths[&(Some(&pier), mk_barrel)], 2);
+        assert_eq!(depths[&(n, mk_barrel)], 3);
+        assert_eq!(depths[&(n, mk_fluid)], 4);
+        assert_eq!(depths[&(Some(&factory), mk_barrel)], 5);
+        assert!(!depths.contains_key(&(Some(&isolated), mk_barrel)));
+        assert!(!depths.contains_key(&(Some(&pier), mk_fluid)));
 
-        let roots = vec![
-            (aquilo.clone(), mk_steel),
-            (aquilo.clone(), mk_fluid),
-            (nauvis.clone(), mk_steel),
-        ];
-        let raw_edges = vec![
-            // Aquilo 装桶与本地拆桶
-            (
-                vec![(aquilo.clone(), mk_steel), (aquilo.clone(), mk_fluid)],
-                vec![(aquilo.clone(), mk_barrel)],
-            ),
-            (
-                vec![(aquilo.clone(), mk_barrel)],
-                vec![(aquilo.clone(), mk_steel), (aquilo.clone(), mk_fluid)],
-            ),
-            // Nauvis 拆桶（Nauvis 本地无 cold-fluid 源）
-            (
-                vec![(nauvis.clone(), mk_barrel)],
-                vec![(nauvis.clone(), mk_steel), (nauvis.clone(), mk_fluid)],
-            ),
-        ];
-        // 物品支持跨星 0 跳运送，流体不跨星运输。
-        let transfers = vec![
-            (
-                (Location::space(), mk_barrel),
-                vec![(aquilo.clone(), mk_barrel), (nauvis.clone(), mk_barrel)],
-                true,
-                true,
-            ),
-            (
-                (Location::space(), mk_steel),
-                vec![(aquilo.clone(), mk_steel), (nauvis.clone(), mk_steel)],
-                true,
-                true,
-            ),
-        ];
-
-        let depths = compute_forward_depths(roots, raw_edges, &transfers);
-        assert_eq!(depths.get(&(aquilo.clone(), mk_fluid)), Some(&0));
-        assert_eq!(depths.get(&(aquilo.clone(), mk_barrel)), Some(&1));
-        assert_eq!(depths.get(&(Location::space(), mk_barrel)), Some(&2));
-        assert_eq!(depths.get(&(nauvis.clone(), mk_barrel)), Some(&3));
-        assert_eq!(depths.get(&(nauvis.clone(), mk_fluid)), Some(&4));
-
-        let unconstrained: metatorio_solver::AIndexSet<LocatedDualVar> = Default::default();
-        let target: metatorio_solver::AIndexSet<LocatedDualVar> = Default::default();
-        let lookup = |located: &LocatedDualVar| match located.flow.access_prototype() {
-            Some(mk) => (true, depths.get(&(located.location.clone(), mk)).copied()),
+        let unconstrained = AIndexSet::default();
+        let target = AIndexSet::default();
+        let lookup = |located: &LocatedDualVar| match node(located) {
+            Some(key) => (true, depths.get(&key).copied()),
             None => (false, None),
         };
 
@@ -598,7 +608,7 @@ mod tests {
             lookup
         ));
 
-        // Nauvis 跨星进口拆桶：depth 1 -> max(0, 2) = 2，前向供液边，应保留在种子中。
+        // Nauvis receives the barrel at depth 3. Its fluid first appears at depth 4.
         let remote_unbarrel = flow_from(vec![
             (
                 LocatedDualVar::new(nauvis.clone(), item_var("cold-fluid-barrel")),
@@ -637,7 +647,12 @@ mod tests {
             (vec![12], vec![11]),
         ];
         for _ in 0..2 {
-            let h = compute_forward_depths([0], rules.clone(), &[(7, vec![4, 3, 8], true, true)]);
+            let h = compute_forward_depths([0], rules.clone(), |at| match at {
+                3 | 4 | 8 => vec![7],
+                7 => vec![4, 3, 8],
+                _ => vec![],
+            })
+            .unwrap();
             let got = (0..13).map(|i| h.get(&i).copied()).collect::<Vec<_>>();
             assert_eq!(
                 got,
@@ -661,7 +676,7 @@ mod tests {
         }
         let n = 4096;
         let backwards = (1..=n).rev().map(|i| (vec![i - 1], vec![i]));
-        let h = compute_forward_depths([0], backwards, &[]);
+        let h = compute_forward_depths([0], backwards, |_| []).unwrap();
         assert_eq!(h.get(&n), Some(&n));
     }
 }
