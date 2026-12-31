@@ -3,7 +3,7 @@
 use super::*;
 use ecs_app::App;
 use metatorio_games::{
-    Capability, Document, Editor, Empty, Game, Games, Provider, Service, Writable,
+    Capability, Document, Editor, Empty, Game, Games, Preference, Provider, Service, Writable,
 };
 use std::sync::{Mutex, mpsc};
 use tokio::sync::oneshot;
@@ -22,6 +22,7 @@ fn gate() -> (Wait, oneshot::Receiver<()>, mpsc::Sender<()>) {
 }
 
 struct Note {
+    games: Games,
     text: String,
     before_reply: Mutex<Option<Wait>>,
 }
@@ -34,7 +35,7 @@ impl Document for Note {
     type Solve = Empty;
 
     fn open(
-        _: &Games,
+        games: &Games,
         _: &mut metatorio_games::Slots<'_>,
         source: Source<'_>,
         _: Empty,
@@ -43,6 +44,7 @@ impl Document for Note {
             return Err("empty note".into());
         }
         Ok(Self {
+            games: games.clone(),
             text: source.document.to_owned(),
             before_reply: Mutex::new(None),
         })
@@ -55,20 +57,24 @@ impl Document for Note {
         Ok(metatorio_games::present(self.text.clone(), |value| {
             let mut view = metatorio_games::ReportView::default();
             if value == "choices" || value == "locked" {
-                for (game, provider) in [
-                    (Note::GAME, "rename"),
-                    ("other", "rename"),
-                    (Note::GAME, "missing"),
-                    (Note::GAME, "copy"),
-                ] {
-                    view.edits.push(metatorio_games::ProposedEdit {
-                        game: game.into(),
-                        capability: Rename::ID.into(),
-                        provider: provider.into(),
-                        label: "Use name".into(),
-                        input: serde_json::to_string(provider).unwrap(),
-                    });
-                }
+                let mut offer = |games: &Games, provider: Option<&str>, text: &str| {
+                    let editor = games.select::<Rename>(provider).unwrap();
+                    view.propose(editor, "Use name", &text.to_owned());
+                };
+                // The same caption and input from a previous installation
+                // must not displace the current offer, in either order.
+                let foreign = registry();
+                let mut changed = self.games.clone();
+                changed
+                    .set_preference(Note::GAME, Rename::ID, Preference::Provider("copy".into()))
+                    .unwrap();
+                offer(&foreign, None, "rename");
+                offer(&self.games, None, "rename");
+                offer(&self.games, Some("copy"), "copy");
+                offer(&changed, None, "copy");
+                // Reject conflicts from both before grouping valid captions.
+                offer(&foreign, None, "stale");
+                offer(&changed, None, "stale");
             }
             view
         }))
@@ -76,6 +82,10 @@ impl Document for Note {
 }
 
 fn host() -> DocumentHost {
+    DocumentHost::new(registry())
+}
+
+fn registry() -> Games {
     let mut app = App::new();
     app.provide::<Game>(Game::writable::<Note>("Notes", "Test reader"));
     app.provide::<Service>(Service::editor::<Rename>("Edit", "Change text"));
@@ -92,7 +102,7 @@ fn host() -> DocumentHost {
     app.provide::<Provider>(
         Provider::new::<Repeat>("repeat", "Repeat", "Copy", Arc::default()).preferred(),
     );
-    DocumentHost::new(app.try_finish(Games::assemble).unwrap())
+    app.try_finish(Games::assemble).unwrap()
 }
 
 #[tokio::test]
@@ -343,6 +353,7 @@ impl metatorio_games::Editable for Note {
             return Err("empty note".into());
         }
         Ok((self.text != text).then(|| Self {
+            games: self.games.clone(),
             text,
             before_reply: Mutex::new(None),
         }))

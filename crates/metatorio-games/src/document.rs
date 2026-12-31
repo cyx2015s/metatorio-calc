@@ -220,7 +220,7 @@ impl Native {
     }
 
     fn publish(mut self, game: &Game) -> Self {
-        for service in &game.services {
+        for service in game.services.iter() {
             let Some(command) = service.operation else {
                 continue;
             };
@@ -711,14 +711,15 @@ impl Session {
     ) -> Reply {
         let game = &self.games.entries[self.game];
         if let Some(view) = &mut view {
-            // An arbitrary presentation cannot publish a disabled editor or
-            // target another game's similarly named operation.
+            // Resolve against the pinned document before merging captions.
+            // An obsolete offer must not hide a valid one with the same label.
             view.edits.retain(|edit| {
                 edit.game == game.id
                     && game
                         .named(&edit.capability, Some(&edit.provider))
                         .is_ok_and(|cmd| {
-                            cmd.handler.write_mode() == Some(crate::WriteMode::Editor)
+                            matches!(cmd.handler.write, Some(editing::Write::Edit(_)))
+                                && edit.targets(cmd.selected)
                                 && self.document.restriction(cmd.selected).is_none()
                         })
             });

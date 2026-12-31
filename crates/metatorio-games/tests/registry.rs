@@ -104,6 +104,8 @@ fn selection_is_host_local_and_explicit_overrides_are_checked() {
     assert_eq!((choice.provider)(&names), Some("iron"));
     let worker = choice.shared();
     let explicit = host.select::<Catalogue>(Some("basic")).unwrap();
+    assert!(choice.is_implementation(&worker));
+    assert!(!explicit.is_implementation(&worker));
     assert_eq!((explicit.provider)(&names), Some("kaolin"));
     assert!(host.select::<Catalogue>(Some("")).is_err());
     assert!(host.resolve("studio", "catalogue", Some("stale")).is_err());

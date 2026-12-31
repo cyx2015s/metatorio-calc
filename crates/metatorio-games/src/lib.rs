@@ -54,7 +54,7 @@ use ecs_app::{App, Slot};
 use serde::Serialize;
 use std::any::{Any, TypeId};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// A public marker from the game or an extension SDK. Use a trait object
 /// or `dyn Fn` for multiple implementations with the same calling convention.
@@ -204,7 +204,9 @@ pub struct Game {
     description: String,
     // Retained when extending a registry, independent of the other games.
     origin: Arc<()>,
-    services: Vec<Service>,
+    // A game's resolved dependencies and provider choices are one snapshot.
+    // Changing another game's policy must not invalidate this game's offers.
+    services: Arc<Vec<Service>>,
     prepare_order: Vec<usize>,
     bind: Vec<Arc<Bind>>,
     reader: Option<document::Reader>,
@@ -226,7 +228,7 @@ impl Game {
             label: label.into(),
             description: description.into(),
             origin: Arc::new(()),
-            services: Vec::new(),
+            services: Arc::default(),
             prepare_order: Vec::new(),
             bind: Vec::new(),
             reader: None,
@@ -320,7 +322,9 @@ impl Game {
                     ));
                 }
             }
-            self.services[i].blocked = blocked;
+            if service.blocked != blocked {
+                Arc::make_mut(&mut self.services)[i].blocked = blocked;
+            }
         }
         self.prepare_order.retain(|&i| {
             let service = &self.services[i];
@@ -572,7 +576,32 @@ struct Binding<'a> {
     provider: &'a Provider,
 }
 
+// A provider can be shared by several installations with different defaults
+// for its dependencies. Keep neither the installation nor the plugin alive.
+#[derive(Debug)]
+struct BindingIdentity {
+    services: Weak<Vec<Service>>,
+    registration: Weak<dyn Any + Send + Sync>,
+}
+
+impl BindingIdentity {
+    fn matches(&self, selected: Binding<'_>) -> bool {
+        self.services
+            .ptr_eq(&Arc::downgrade(&selected.game.services))
+            && self
+                .registration
+                .ptr_eq(&Arc::downgrade(&selected.provider.implementation))
+    }
+}
+
 impl<'a> Binding<'a> {
+    fn identity(self) -> BindingIdentity {
+        BindingIdentity {
+            services: Arc::downgrade(&self.game.services),
+            registration: Arc::downgrade(&self.provider.implementation),
+        }
+    }
+
     fn typed<C: Capability>(self) -> Selected<'a, C> {
         let shared = self
             .provider
@@ -734,6 +763,12 @@ impl<'a, C: Capability> Selected<'a, C> {
     pub fn shared(&self) -> Arc<C::Provider> {
         self.shared.clone()
     }
+
+    /// Is this the same implementation object, including if it was registered
+    /// under another ID? This says nothing about its selected dependencies.
+    pub fn is_implementation(&self, implementation: &Arc<C::Provider>) -> bool {
+        Arc::ptr_eq(self.shared, implementation)
+    }
 }
 
 /// Check a stored reference using the same case-sensitive registration
@@ -821,7 +856,7 @@ impl Games {
             if owner.services.iter().any(|s| s.contract.id == id) {
                 return Err(format!("重复注册能力 {game}/{id}"));
             }
-            owner.services.push(service);
+            Arc::make_mut(&mut owner.services).push(service);
         }
         for provider in providers {
             let Contract {
@@ -833,7 +868,8 @@ impl Games {
             let info = &provider.info;
             validate(&info.id, &info.label, &info.description)?;
             let (g, s) = next.locate(game, id)?;
-            let owner = &mut Arc::make_mut(&mut next.entries)[g].services[s];
+            let entry = &mut Arc::make_mut(&mut next.entries)[g];
+            let owner = &mut Arc::make_mut(&mut entry.services)[s];
             owner.contract.check(marker)?;
             if owner.providers.iter().any(|p| p.info.id == info.id) {
                 return Err(format!("重复注册实现 {game}/{id}/{}", info.id));
@@ -982,7 +1018,7 @@ impl Games {
             .contract
             .check(TypeId::of::<C>())?;
         let game = &mut Arc::make_mut(&mut self.entries)[g];
-        game.services[s].load_error = Some(reason);
+        Arc::make_mut(&mut game.services)[s].load_error = Some(reason);
         game.check_services()
     }
 
@@ -1024,7 +1060,7 @@ impl Games {
         }
         if service.preference != preference {
             let entry = &mut Arc::make_mut(&mut self.entries)[g];
-            entry.services[s].preference = preference;
+            Arc::make_mut(&mut entry.services)[s].preference = preference;
             // The validated graph and marker types have not changed.
             entry
                 .check_services()

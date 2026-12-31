@@ -74,8 +74,9 @@ fn encode_rgba<S: serde::Serializer>(pixels: &[u8], encoder: S) -> Result<S::Ok,
     encoder.collect_str(&Base64Display::new(pixels, &STANDARD))
 }
 
-/// Portable editor input for callers without a document host. An interactive
-/// host keeps this data with the reviewed snapshot and issues an action ID.
+/// Offer created by [ReportView::propose]. Its serialized fields are portable
+/// editor input. The in-process binding is checked before publication and is
+/// never part of a CLI request or an interactive action ID.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Serialize)]
 pub struct ProposedEdit {
@@ -84,6 +85,19 @@ pub struct ProposedEdit {
     pub provider: String,
     pub label: String,
     pub input: String,
+    #[serde(skip)]
+    #[cfg_attr(feature = "specta", specta(skip))]
+    binding: crate::BindingIdentity,
+}
+
+impl ProposedEdit {
+    pub(super) fn targets(&self, selected: crate::Binding<'_>) -> bool {
+        self.binding.matches(selected)
+    }
+
+    fn caption(&self) -> (&str, &str, &str, &str) {
+        (&self.game, &self.capability, &self.provider, &self.label)
+    }
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -116,6 +130,7 @@ impl ReportView {
                 provider: editor.id().to_owned(),
                 label: label.into(),
                 input,
+                binding: editor.binding.identity(),
             }),
             Err(e) => self.notes.push(format!("无法编码建议修改，{e}")),
         }
@@ -183,51 +198,40 @@ impl ReportView {
     // provider, two indistinguishable buttons must not mean different edits.
     // The resulting order and budget never depend on registration order.
     fn bound_edits(&mut self) {
-        let mut offers = std::collections::BTreeMap::new();
         let mut omitted = false;
-        for ProposedEdit {
-            game,
-            capability,
-            provider,
-            label,
-            input,
-        } in self.edits.drain(..)
-        {
-            let label = label.trim();
-            if label.is_empty() || label.len() > 512 || input.is_empty() {
+        self.edits.retain_mut(|edit| {
+            let label = edit.label.trim();
+            if label.is_empty() || label.len() > 512 || edit.input.is_empty() {
                 omitted = true;
-                continue;
+                return false;
             }
-            offers
-                .entry((game, capability, provider, label.to_owned()))
-                .and_modify(|stored: &mut Option<String>| {
-                    if stored.as_ref() != Some(&input) {
-                        *stored = None;
-                    }
-                })
-                .or_insert(Some(input));
-        }
+            if label.len() != edit.label.len() {
+                edit.label = label.to_owned();
+            }
+            true
+        });
+        self.edits
+            .sort_unstable_by(|a, b| a.caption().cmp(&b.caption()));
+        let mut offers = std::mem::take(&mut self.edits).into_iter().peekable();
         // The caller explicitly requested portable edits (CLI --view) or
         // keeps them locally. Only captions are rendered on the screen.
         let mut caption_budget = 128 * 1024usize;
-        for ((game, capability, provider, label), input) in offers {
-            let Some(input) = input else {
-                omitted = true;
-                continue;
-            };
-            let caption = game.len() + capability.len() + provider.len() + label.len() + 16;
-            if caption > caption_budget {
+        while let Some(edit) = offers.next() {
+            let mut ambiguous = false;
+            while let Some(other) = offers.next_if(|o| o.caption() == edit.caption()) {
+                ambiguous |= other.input != edit.input;
+            }
+            let caption = edit.game.len()
+                + edit.capability.len()
+                + edit.provider.len()
+                + edit.label.len()
+                + 16;
+            if ambiguous || caption > caption_budget {
                 omitted = true;
                 continue;
             }
             caption_budget -= caption;
-            self.edits.push(ProposedEdit {
-                game,
-                capability,
-                provider,
-                label,
-                input,
-            });
+            self.edits.push(edit);
         }
         if omitted {
             self.notes
@@ -397,6 +401,10 @@ mod tests {
             label: "Apply".into(),
             provider: provider.into(),
             input: input.into(),
+            binding: crate::BindingIdentity {
+                services: std::sync::Weak::new(),
+                registration: std::sync::Weak::<()>::new(),
+            },
         };
         let edits = vec![
             offer("c", "1"),

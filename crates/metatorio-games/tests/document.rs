@@ -1,12 +1,12 @@
 use ecs_app::App;
 use metatorio_games::{
     Capability, Document, Empty, Game, GameSelection, Games, Operation, Preference, Provider,
-    Request, Service, Source, Writable,
+    ReportView, Request, Service, Source, Writable,
 };
 use serde::Deserialize;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-struct Textile(String);
+struct Textile(String, Mutex<ReportView>);
 
 impl Document for Textile {
     const GAME: &'static str = "loom";
@@ -21,11 +21,13 @@ impl Document for Textile {
         _: Empty,
     ) -> Result<Self, String> {
         assert_eq!(source.data.unwrap(), [255, 0, 3]);
-        Ok(Self(source.document.to_owned()))
+        Ok(Self(source.document.to_owned(), Mutex::default()))
     }
 
     fn solve(&self, _: Empty) -> Result<impl metatorio_games::Response, String> {
-        Ok(&self.0)
+        Ok(metatorio_games::present(&self.0, |_| {
+            std::mem::take(&mut *self.1.lock().unwrap())
+        }))
     }
 }
 
@@ -92,6 +94,118 @@ fn source() -> Source<'static> {
         document: "red,green,blue",
         data: Some(&[255, 0, 3]),
     }
+}
+
+impl metatorio_games::Editable for Textile {
+    type Draft<'a> = String;
+    fn propose(
+        &self,
+        apply: impl FnOnce(&mut String) -> Result<(), String>,
+    ) -> Result<Option<Self>, String> {
+        let mut draft = self.0.clone();
+        apply(&mut draft)?;
+        Ok((draft != self.0).then_some(Self(draft, Mutex::default())))
+    }
+}
+
+#[test]
+fn worksheet_offers_keep_their_own_provider_across_unrelated_game_changes() {
+    use metatorio_games::worksheet::{RowEdit, SheetGroup, SheetRow, Worksheet, WorksheetEditor};
+    use metatorio_games::{Editor, Selected};
+
+    struct Threads;
+    impl Capability for Threads {
+        const GAME: &'static str = Textile::GAME;
+        const ID: &'static str = "threads";
+        type Provider = ();
+    }
+    impl Editor for Threads {
+        type Document = Textile;
+        type Change = RowEdit;
+        fn edit(
+            _: &Textile,
+            text: &mut String,
+            _: Selected<'_, Self>,
+            edit: RowEdit,
+        ) -> Result<(), String> {
+            let RowEdit::Remove { row, .. } = edit else {
+                return Err("remove only".into());
+            };
+            *text = text
+                .split(',')
+                .filter(|id| *id != row)
+                .collect::<Vec<_>>()
+                .join(",");
+            Ok(())
+        }
+    }
+    impl WorksheetEditor for Threads {
+        fn worksheet(doc: &Textile, _: Selected<'_, Self>) -> Result<Worksheet, String> {
+            Ok(Worksheet {
+                groups: vec![SheetGroup {
+                    id: "colours".into(),
+                    rows: doc
+                        .0
+                        .split(',')
+                        .map(|id| SheetRow {
+                            id: id.into(),
+                            removable: true,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        }
+    }
+
+    let mut app = App::new();
+    app.provide::<Game>(Game::writable::<Textile>("Loom", "Weave fabric"));
+    app.provide::<Service>(Service::worksheet::<Threads>("Threads", "Remove a colour"));
+    let shared = Arc::new(());
+    for id in ["local", "alias"] {
+        app.provide::<Provider>(Provider::new::<Threads>(
+            id,
+            id,
+            "Thread editor",
+            shared.clone(),
+        ));
+    }
+    let games = app.try_finish(Games::assemble).unwrap();
+
+    let remove = RowEdit::Remove {
+        group: "colours".into(),
+        row: "green".into(),
+    };
+    let mut view = ReportView::default();
+    let local = || games.select::<Threads>(Some("local")).unwrap();
+    view.propose(local(), "Remove green", &remove);
+    // A stale address cannot rebind a proposal, even to another registration
+    // of the same implementation.
+    for (game, provider) in [("loom", "alias"), ("dye", "local"), ("loom", "missing")] {
+        view.propose(local(), "Retarget", &remove);
+        let edit = view.edits.last_mut().unwrap();
+        edit.game = game.to_owned();
+        edit.provider = provider.to_owned();
+    }
+    let mut extra = App::new();
+    extra.provide::<Game>(Game::new("dye", "Dye", "Unrelated game"));
+    let extended = extra.try_finish(|slots| games.extend(slots)).unwrap();
+    let doc = extended.open(Textile::GAME, source(), "{}").unwrap();
+    *doc.read::<Textile>().unwrap().1.lock().unwrap() = view;
+    let query = doc.query(None, None, "{}").unwrap();
+    let [offer]: [_; 1] = query.view.unwrap().edits.try_into().unwrap();
+    let wire = serde_json::to_value(offer).unwrap();
+    let next = doc
+        .edited(
+            wire["capability"].as_str().unwrap(),
+            wire["provider"].as_str(),
+            wire["input"].as_str().unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.save().unwrap().document, "red,blue");
 }
 
 #[test]
