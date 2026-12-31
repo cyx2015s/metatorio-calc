@@ -1,5 +1,4 @@
 import { physicalFlows } from './rates.ts';
-import { distinctSite } from './located.ts';
 import { isSelectedScope, scopeMessage, type ScopeAddress } from '../runtime/scope.ts';
 import { mechanicOptions, previewLocalEdit } from '../runtime/client';
 import { selectors, isCargoKind, mechanicKindLabels, placementIssue, type PrototypeField, type Selector } from './editor';
@@ -161,7 +160,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
     const value = m?.[role];
     if (m && value === undefined) return;
     const {commands, ready, openSelector, review, place, location} = beginSelection(entry?.id ?? replacing?.entry.id, replacing);
-    const presetFields = "create" in source && source.platform && distinctSite(source.platform)
+    const presetFields = "create" in source && source.platform
       ? [{ "set-platform": source.platform }] : [];
     const target = "id" in source ? source.id
       : {template:{kind:source.create, ...(presetFields.length ? {fields:presetFields} : {})}, ...(location ? {location} : {})};

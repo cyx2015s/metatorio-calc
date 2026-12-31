@@ -531,7 +531,12 @@ impl Editor {
                         ui.colored_label(WARN, text);
                     }
                     if let Err(err) = &view.readings {
-                        ui.colored_label(WARN, err);
+                        ScrollArea::vertical()
+                            .id_salt("solution-diagnostics")
+                            .max_height(125.)
+                            .show(ui, |ui| {
+                                ui.colored_label(WARN, err);
+                            });
                     }
                 }
                 if self.show_flows {

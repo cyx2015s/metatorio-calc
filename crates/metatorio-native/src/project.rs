@@ -232,7 +232,18 @@ impl<'a> RowText<'a> for Row<'a> {
             parts.insert(0, labels::activity(self.content).to_owned());
         }
         if let Some(location) = self.location {
-            parts.insert(0, location.to_string());
+            let place = match self.content {
+                Content::Local(_) => location.to_string(),
+                Content::Cargo(direction, _, platform) => {
+                    let (from, to) = metatorio_core::OrbitalLink {
+                        ground: location,
+                        platform,
+                    }
+                    .endpoints(direction);
+                    format!("{from} → {to}")
+                }
+            };
+            parts.insert(0, place);
         }
         parts.join("  ·  ")
     }
@@ -251,7 +262,9 @@ impl<'a> RowText<'a> for Row<'a> {
             return true;
         }
         match self.content {
-            Content::Cargo(_, c, _) => contains(&c.quality),
+            Content::Cargo(_, c, platform) => {
+                contains(&c.quality) || contains(&platform.to_string())
+            }
             Content::Local(m) => {
                 [m.tile, m.resource, m.fluid]
                     .into_iter()

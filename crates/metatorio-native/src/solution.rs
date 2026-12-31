@@ -126,7 +126,21 @@ impl ResultView {
                     })
                     .collect(),
             }),
-            SolveStatus::NotSolved { description, .. } => Err(description.clone()),
+            SolveStatus::NotSolved {
+                description,
+                no_provider,
+                no_consumer,
+                ..
+            } => {
+                use std::fmt::Write;
+                let mut detail = description.clone();
+                for (issue, resources) in [("无供给", no_provider), ("无消耗", no_consumer)] {
+                    for item in resources {
+                        write!(detail, "\n{issue} · {}", resource(item)).unwrap();
+                    }
+                }
+                Err(detail)
+            }
         };
         let mut notices = report.planning_notices.clone();
         if let Some(count) = report.conversion_witnesses {

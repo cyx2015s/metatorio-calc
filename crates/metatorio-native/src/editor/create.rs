@@ -4,15 +4,15 @@ use super::{
     Intent, Scope, View, WARN,
     fields::{
         production::{ModeTarget, Modes, Names},
-        routes::choose_location,
+        routes::Sites,
     },
 };
-use crate::project::{RowText, Rows};
+use crate::project::{Content, RowText, Rows};
 use egui::{Button, Context, Label, ScrollArea, Ui};
 use metatorio_core::{Location, Processes};
 use metatorio_data::store::{PrototypeGroup as Group, PrototypeStore};
 use metatorio_runtime::{
-    AppMessage, EditGuard, MechanicId, NewMechanic,
+    AppMessage, EditGuard, MechanicAction, MechanicId, NewMechanic,
     analysis::AnalysisScope,
     editor::{Form, PrototypeRole, form, forms},
 };
@@ -29,6 +29,8 @@ pub(super) struct Panel {
     pub replacing: Option<MechanicId>,
     title: String,
     location: Option<Location>,
+    platform: Option<Location>,
+    sites: Sites,
     selected: Option<(&'static Form, Choices)>,
     review: Option<(NewMechanic, String)>,
     pub error: Option<String>,
@@ -75,6 +77,8 @@ impl Panel {
             replacing,
             title,
             location,
+            platform: None,
+            sites: Sites::default(),
             selected: None,
             review: None,
             error: None,
@@ -139,6 +143,21 @@ impl Panel {
                 }
                 let store = state.context_store(self.scope.project);
                 let labels = state.labels(self.scope.project);
+                let cargo = self.selected.as_ref().is_some_and(|(form, _)| form.cargo);
+                // An omitted override keeps the original cargo platform.
+                // Explicitly choosing shared space must override it too.
+                let platform = cargo.then(|| {
+                    self.platform
+                        .as_ref()
+                        .or_else(|| {
+                            let original = rows.row(rows.index(self.replacing?)?);
+                            match original.content {
+                                Content::Cargo(_, _, at) => Some(at),
+                                Content::Local(_) => None,
+                            }
+                        })
+                        .unwrap_or_else(|| Location::shared_space())
+                });
                 if replacing {
                     ui.colored_label(
                         WARN,
@@ -150,12 +169,20 @@ impl Panel {
                     }
                 } else if let Some(at) = &mut self.location {
                     if let Some(store) = store {
-                        let local = self.selected.as_ref().is_none_or(|(f, _)| !f.cargo);
-                        if let Some(chosen) = choose_location(ui, store, at, local) {
+                        if let Some(chosen) = self.sites.choose(ui, store, rows, at, platform) {
                             *at = chosen;
                         }
                     } else {
                         ui.weak("没有可用的行星目录，只能在太空添加空白机制。");
+                    }
+                }
+                if let (Some(store), Some(at), Some(platform)) = (store, &self.location, platform) {
+                    if self.review.is_some() {
+                        ui.strong(format!("货运平台 · {platform}"));
+                    } else if let Some(chosen) =
+                        self.sites.choose(ui, store, rows, platform, Some(at))
+                    {
+                        self.platform = Some(chosen);
                     }
                 }
                 // The modal is centred. Keep its hit targets stationary when
@@ -225,6 +252,7 @@ impl Panel {
             .inner
         {
             self.selected = None;
+            self.platform = None;
             self.review = None;
             self.error = None;
             return None;
@@ -277,6 +305,10 @@ impl Panel {
                     (new.with(edit), caption)
                 }
             }
+        };
+        let new = match &self.platform {
+            Some(platform) if form.cargo => new.with(MechanicAction::SetPlatform(platform.clone())),
+            _ => new,
         };
         if replacing {
             self.review = Some((new, caption));

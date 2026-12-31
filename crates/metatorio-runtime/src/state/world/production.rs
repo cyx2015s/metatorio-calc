@@ -273,6 +273,15 @@ impl Edit<'_> {
                     .kind
                     .initial()
                     .ok_or(RuntimeError::UnsupportedMechanic)?;
+                // Replacing the payload preserves both endpoints. An explicit
+                // SetPlatform in this same command can still move the far end.
+                let content = match (before.content, content) {
+                    (
+                        ReadContent::Cargo(_, _, platform),
+                        ReadContent::Cargo(direction, item, _),
+                    ) => ReadContent::Cargo(direction, item, platform),
+                    _ => content,
+                };
                 if matches!(content, ReadContent::Cargo(..)) {
                     let site = before
                         .location

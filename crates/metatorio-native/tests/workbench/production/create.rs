@@ -398,6 +398,92 @@ fn equal_scope_ids_do_not_leak_drafts_and_orbital_routes_require_a_planet() {
 }
 
 #[test]
+fn reversing_cargo_keeps_the_named_platform_until_the_user_selects_shared_space() {
+    use metatorio_core::{DualVar, LocatedDualVar};
+
+    // The row and its properties behind the dialog already display the
+    // same payload and platform. Hit the frontmost painted match.
+    let in_dialog = |f: &mut Frame, label: &str| {
+        click(
+            |events| {
+                let mut frame = f.events(events);
+                frame.shapes.reverse();
+                frame
+            },
+            label,
+        );
+    };
+    let submit = |mut f: Frame, rt: &mut Runtime| {
+        in_dialog(&mut f, "payload");
+        f.click("确认替换");
+        let Some(Intent::Adjust { message, base }) = f.action else {
+            panic!("expected a guarded cargo replacement")
+        };
+        assert!(rt.dispatch_checked(&base, message).unwrap().changed);
+    };
+    let mut rt = press();
+    let scope = Scope::new(P, UniverseId(2));
+    let ground = Location::planet("nauvis");
+    let platform = Location::orbit("nauvis").named("Dock");
+    let shared = Location::space();
+
+    for direction in ["火箭发运", "轨道投送"] {
+        let mut f = changing(&rt, scope);
+        in_dialog(&mut f, direction);
+        f.events(vec![]);
+        if direction == "火箭发运" {
+            f.click("货运平台 · space");
+            f.click("nauvis (orbit)");
+            f.click("货运平台 · nauvis (orbit)");
+            f.type_in("当前环境中的站点名", "Dock");
+            f.click("使用站点");
+        }
+        assert!(visible(&mut f, "货运平台 · nauvis (orbit) / Dock"));
+        submit(f, &mut rt);
+    }
+
+    let payload = DualVar::item(IdWithQuality::from("payload"));
+    let at = |site: &Location| LocatedDualVar::new(site.clone(), payload.clone());
+    for action in [
+        ScopeAction::SetStrictSource { strict: true },
+        ScopeAction::Target(TargetAction::add(at(&ground), 3.)),
+        ScopeAction::ExternalInput(ExternalInputAction::add(at(&platform), 7.)),
+        ScopeAction::ExternalInput(ExternalInputAction::add(at(&shared), 1.)),
+    ] {
+        rt.dispatch(AppMessage::edit(P, scope.target, action))
+            .unwrap();
+    }
+    let check = |rt: &Runtime, from: &Location, cost: f64| {
+        let row = rt.state().read_scope(P, scope.target).unwrap().row(0);
+        assert_eq!(row.location, Some(&ground));
+        assert!(
+            matches!(row.content, ReadContent::Cargo(Transport::OrbitalDrop, _, site) if site == from)
+        );
+        if LpSolver::default().is_available() {
+            let solution = rt.solve(P, scope.target).unwrap();
+            let [supply] = solution.report.supplies.as_slice() else {
+                panic!("expected one purchase, got {:?}", solution.status)
+            };
+            assert_eq!(supply.resource.location.as_ref(), Some(from));
+            assert_eq!(supply.resource.flow, payload);
+            assert!((supply.amount - 3.).abs() < 1e-8);
+            assert!((supply.cost - cost).abs() < 1e-8);
+        }
+    };
+    check(&rt, &platform, 21.);
+    let mut f = changing(&rt, scope);
+    in_dialog(&mut f, "轨道投送");
+    f.events(vec![]);
+    in_dialog(&mut f, "货运平台 · nauvis (orbit) / Dock");
+    f.click("太空");
+    assert!(visible(&mut f, "货运平台 · space"));
+    submit(f, &mut rt);
+    check(&rt, &shared, 3.);
+    rt.undo().unwrap();
+    check(&rt, &platform, 21.);
+}
+
+#[test]
 fn planetary_replacements_keep_the_row_not_its_configuration_in_both_directions() {
     let mut rt = press();
     let scope = Scope::new(P, UniverseId(2));

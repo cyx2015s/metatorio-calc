@@ -63,6 +63,12 @@ impl SourceSites {
         locations
     }
 
+    /// Addresses already in the table, including disabled cargo platforms.
+    /// Listing pickable sites requires neither a solve nor source expansion.
+    pub fn mentioned(&self) -> impl Iterator<Item = &Location> {
+        self.explicit.iter().chain(&self.metrics)
+    }
+
     pub fn sources(
         self,
         store: &PrototypeStore,

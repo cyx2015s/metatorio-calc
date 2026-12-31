@@ -279,6 +279,7 @@ pub(super) struct Draft {
     pub base: EditGuard,
     fields: Vec<NumberField>,
     heat_min: Option<f64>,
+    sites: routes::Sites,
     slots: Option<Slots>,
     fuel: Option<FuelDraft>,
     picker: Option<production::Picker>,
@@ -344,6 +345,7 @@ impl Draft {
             id: row.id,
             base,
             fields,
+            sites: routes::Sites::default(),
             picker: None,
             tower: None,
             offline_towers,
@@ -384,9 +386,11 @@ impl Draft {
                 .show(ui, store, rows, row, labels)
                 .map(|edit| self.scope.edit(self.id, edit));
         }
-        if let Some((store, _, row)) = source {
+        if let Some((store, rows, row)) = source {
             if let Some(message) = ui
-                .add_enabled_ui(!self.dirty(), |ui| routes::show(ui, store, self.scope, row))
+                .add_enabled_ui(!self.dirty(), |ui| {
+                    routes::show(ui, store, self.scope, rows, row, &mut self.sites)
+                })
                 .inner
             {
                 return Some(message);
