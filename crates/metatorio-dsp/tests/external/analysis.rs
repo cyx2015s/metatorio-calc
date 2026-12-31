@@ -187,6 +187,10 @@ fn an_estimate_can_change_feasibility_and_the_solver_explanation() {
     let reason = &model.bindings.excluded[0].reason;
     assert!(model.bindings.describe(error).contains(reason));
     assert!(declined.contains(reason));
+    assert!(
+        declined.contains("4 L/s") && declined.contains("3 L/s"),
+        "{declined}"
+    );
     let trial = doc.analysis_model(TRIAL).unwrap();
     let admitted = doc
         .evaluate(Solve {
@@ -207,6 +211,24 @@ fn an_estimate_can_change_feasibility_and_the_solver_explanation() {
             .any(|run| run.candidate.line.kind == "dry" && run.activity_per_second >= 3.)
     );
     assert_eq!(&admitted.approximation, std::slice::from_ref(reason));
+
+    // Pause the first line and allow buying half a finished part. Without
+    // airless tooling, 3.5 L/s is mandatory. With it, only feed is missing.
+    let mut blocked = project();
+    blocked["lines"][0]["max_machines"] = json!(0);
+    blocked["supplies"] = json!([{"item":2, "cost":5, "max_per_second":0.5}]);
+    let blocked = open(&games, blocked).unwrap();
+    let failure = |pilot| {
+        let input = json!({"automatic":true,"allow_approximate":pilot});
+        blocked.run(None, None, &input.to_string()).unwrap_err()
+    };
+    let exact = failure(false);
+    assert!(exact.contains("3.5 L/s"), "{exact}");
+    let pilot = failure(true);
+    assert!(
+        pilot.contains("Part 1") && !pilot.contains("L/s"),
+        "{pilot}"
+    );
 }
 
 #[cfg(all(feature = "marginals", any(feature = "microlp", feature = "highs")))]

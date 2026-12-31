@@ -1,28 +1,76 @@
 //! Necessary conditions for a rejected steady-state order. Never ask a
 //! generator for a second set of choices or treat a startup loop as a deficit.
-use super::{Material, ModelBindings, Project, Site, Sum, Supply, Target};
-use crate::report::number;
+use super::{
+    CapacityKey, Material, ModelBindings, Project, Site, SolveFailure, Sum, Supply, Target,
+};
+use crate::{mechanism::Draw, report::number};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
+
+/// One proven necessary condition in the admitted model. Meeting this
+/// lower bound alone need not make an order feasible.
+#[derive(Debug)]
+pub enum Gap {
+    /// Rates in items/s. Available includes purchases. A missing supply
+    /// differs from an existing supply with a zero limit.
+    Material {
+        material: Material,
+        required: f64,
+        available: f64,
+        purchase_limit: Option<f64>,
+    },
+    /// Both amounts use the shared limit's own unit.
+    Capacity {
+        material: Material,
+        key: Arc<CapacityKey>,
+        required: f64,
+        available: f64,
+    },
+}
+
+struct Column<'a> {
+    net: BTreeMap<Material, Sum>,
+    draws: &'a [Draw],
+}
 
 #[derive(Default)]
 struct Flow<'a> {
     target: f64,
-    purchase: f64,
+    purchase_limit: Option<f64>,
     consumed: bool,
     producers: Vec<(usize, f64)>,
     independent: f64,
     sites: BTreeMap<&'a str, f64>,
 }
 
-pub(super) fn explain(project: &Project, model: &ModelBindings<'_>) -> Option<String> {
+impl Flow<'_> {
+    // A mix cannot beat the smallest amount per net unit across ALL
+    // producers. An alternative that omits this input invalidates the bound.
+    fn minimum(&self, production: f64, coefficient: impl Fn(usize) -> f64) -> Option<f64> {
+        let mut ratio = f64::INFINITY;
+        for &(i, made) in &self.producers {
+            let amount = coefficient(i);
+            if amount <= 0. {
+                return None;
+            }
+            ratio = ratio.min((amount / made).next_down());
+        }
+        let bound = (production * ratio).next_down();
+        (bound > 0. && bound.is_finite()).then_some(bound)
+    }
+}
+
+pub(super) fn explain(project: &Project, model: &ModelBindings<'_>) -> Option<SolveFailure> {
     let world = project.world();
     let mut flows = BTreeMap::<Material, Flow<'_>>::new();
     for (_, t) in world.iter::<Target>() {
         flows.entry(Material::raw(t.item)).or_default().target = t.per_second;
     }
     for (_, s) in world.iter::<Supply>() {
-        flows.entry(Material::raw(s.item)).or_default().purchase =
-            s.max_per_second.unwrap_or(f64::INFINITY);
+        flows
+            .entry(Material::raw(s.item))
+            .or_default()
+            .purchase_limit = Some(s.max_per_second.unwrap_or(f64::INFINITY));
     }
     let positions: BTreeMap<_, _> = world
         .iter::<Site>()
@@ -46,7 +94,7 @@ pub(super) fn explain(project: &Project, model: &ModelBindings<'_>) -> Option<St
                 continue;
             }
             flow.producers.push((columns.len(), amount));
-            // An upper bound may ignore power and other shared constraints.
+            // Upper-bound supply before considering power and shared limits.
             // Different machines at the same site compete for its positions.
             let rate = (amount / c.process.machine_seconds).next_up();
             if let Some(site) = c.process.site.as_deref()
@@ -59,7 +107,10 @@ pub(super) fn explain(project: &Project, model: &ModelBindings<'_>) -> Option<St
                 flow.independent = (flow.independent + (rate * max).next_up()).next_up();
             }
         }
-        columns.push(net);
+        columns.push(Column {
+            net,
+            draws: &c.process.draws,
+        });
     }
 
     // Follow one demand at a time. Two branches could share a coproduct, so
@@ -69,13 +120,19 @@ pub(super) fn explain(project: &Project, model: &ModelBindings<'_>) -> Option<St
         let mut seen = BTreeSet::new();
         while let Some((key, need)) = pending.pop_front() {
             let flow = &flows[&key];
-            if !seen.insert(key) || need <= flow.purchase {
+            let purchase = flow.purchase_limit.unwrap_or_default();
+            if !seen.insert(key) || need <= purchase {
                 continue;
             }
-            let limit = flow.sites.values().fold(
-                (flow.independent + flow.purchase).next_up(),
-                |total, site| (total + site).next_up(),
-            );
+            let limit = if flow.producers.is_empty() {
+                purchase
+            } else {
+                flow.sites
+                    .values()
+                    .fold((flow.independent + purchase).next_up(), |total, site| {
+                        (total + site).next_up()
+                    })
+            };
             if need > limit {
                 let name = key.label(model.catalog).ok()?;
                 let source = if key.points > 0 {
@@ -85,38 +142,68 @@ pub(super) fn explain(project: &Project, model: &ModelBindings<'_>) -> Option<St
                 } else {
                     "请检查生产或采集配置、设备上限和外供。".to_owned()
                 };
-                let available = if flow.producers.is_empty() && flow.purchase == 0. {
+                let available = if flow.producers.is_empty() && purchase == 0. {
                     "当前没有可用来源".to_owned()
                 } else {
                     format!("当前产线和外供合计至多 {}/s", number(limit))
                 };
-                return Some(format!(
-                    "{name} 至少需要 {}/s，{available}。{source}",
-                    number(need)
-                ));
+                return Some(SolveFailure {
+                    message: format!("{name} 至少需要 {}/s，{available}。{source}", number(need)),
+                    gap: Some(Gap::Material {
+                        material: key,
+                        required: need,
+                        available: limit,
+                        purchase_limit: flow.purchase_limit,
+                    }),
+                });
             }
             let Some(&(first, _)) = flow.producers.first() else {
                 continue;
             };
-            // Only propagate an input or coproduct common to EVERY way of
-            // supplying this material, after exhausting possible purchases.
-            for (&other, term) in &columns[first] {
+            let production = (need - purchase).next_down();
+            // Only limits drawn by the first producer can be shared by all.
+            // Never combine the requirements of two dependency paths.
+            for draw in columns[first].draws {
+                let Some(required) = flow.minimum(production, |i| {
+                    columns[i]
+                        .draws
+                        .iter()
+                        .find(|d| d.key == draw.key)
+                        .map_or(0., |d| d.amount)
+                }) else {
+                    continue;
+                };
+                let capacity = &model.choices.capacities[&draw.key];
+                if required > capacity.maximum {
+                    return Some(SolveFailure {
+                        message: format!(
+                            "供应{}至少需要{} {} {}，当前上限为 {} {}。",
+                            key.label(model.catalog).ok()?,
+                            capacity.label,
+                            number(required),
+                            capacity.unit,
+                            number(capacity.maximum),
+                            capacity.unit,
+                        ),
+                        gap: Some(Gap::Capacity {
+                            material: key,
+                            key: draw.key.clone(),
+                            required,
+                            available: capacity.maximum,
+                        }),
+                    });
+                }
+            }
+            for (&other, term) in &columns[first].net {
                 if other == key || term.value() == 0. {
                     continue;
                 }
                 let sign = term.value().signum();
-                let ratio = flow
-                    .producers
-                    .iter()
-                    .map(|&(i, made)| {
-                        let amount = columns[i].get(&other).map_or(0., Sum::value);
-                        (sign * amount / made).next_down()
-                    })
-                    .fold(f64::INFINITY, f64::min);
-                let amount = ((need - flow.purchase).next_down() * ratio).next_down();
-                if amount <= 0. || !amount.is_finite() {
+                let Some(amount) = flow.minimum(production, |i| {
+                    sign * columns[i].net.get(&other).map_or(0., Sum::value)
+                }) else {
                     continue;
-                }
+                };
                 let side = &flows[&other];
                 if sign < 0. {
                     pending.push_back((other, (amount + side.target).next_down()));
@@ -134,7 +221,7 @@ pub(super) fn explain(project: &Project, model: &ModelBindings<'_>) -> Option<St
                         "同时产出的{name}至少有 {}/s，交付目标为 {}/s，剩余部分没有去向。{action}",
                         number(amount),
                         number(side.target)
-                    ));
+                    ).into());
                 }
             }
         }

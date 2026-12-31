@@ -20,6 +20,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 mod diagnostics;
+pub use diagnostics::Gap;
+
+#[derive(Debug)]
+pub(crate) struct SolveFailure {
+    pub message: String,
+    pub gap: Option<Gap>,
+}
+
+impl From<String> for SolveFailure {
+    fn from(message: String) -> Self {
+        Self { message, gap: None }
+    }
+}
+
+impl From<&str> for SolveFailure {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -655,19 +674,20 @@ impl ModelBindings<'_> {
         message
     }
 
-    fn order_error(&self, error: Error, project: &Project, automatic: bool) -> String {
+    fn order_error(&self, error: Error, project: &Project, automatic: bool) -> SolveFailure {
         if !matches!(error, Error::Infeasible) {
-            return self.describe(error);
+            return self.describe(error).into();
         }
-        let mut message = self.describe(error);
+        let mut failure = SolveFailure::from(self.describe(error));
         if let Some(reason) = diagnostics::explain(project, self) {
-            message.push('\n');
-            message.push_str(&reason);
+            failure.message.push('\n');
+            failure.message.push_str(&reason.message);
+            failure.gap = reason.gap;
         }
         if !automatic {
-            message.push_str("\n本次仅使用已配置的产线。可开启“自动规划”尝试其他工艺和设备，采集地点和外供仍需在订单中指定。");
+            failure.message.push_str("\n本次仅使用已配置的产线。可开启“自动规划”尝试其他工艺和设备，采集地点和外供仍需在订单中指定。");
         }
-        message
+        failure
     }
 }
 
@@ -693,10 +713,14 @@ impl Document {
     /// configured limits, constraints and approximation policy as a solve.
     /// Reading its coefficients does not require a local solver.
     pub fn analysis_model(&self, input: AnalysisOptions) -> Result<AnalysisModel<'_>, String> {
-        self.problem(input, false)
+        self.problem(input, false).map_err(|e| e.message)
     }
 
-    fn problem(&self, input: AnalysisOptions, reduce: bool) -> Result<AnalysisModel<'_>, String> {
+    fn problem(
+        &self,
+        input: AnalysisOptions,
+        reduce: bool,
+    ) -> Result<AnalysisModel<'_>, SolveFailure> {
         let mut choices = self.candidates(input.automatic)?;
         let excluded = if input.allow_approximate {
             Vec::new()
@@ -730,6 +754,10 @@ impl Document {
     /// Optional analyses and exporters consume the same validated physical
     /// decisions as a headless or GUI solve.
     pub fn evaluate(&self, input: Solve) -> Result<Answer, String> {
+        self.evaluate_diagnosed(input).map_err(|e| e.message)
+    }
+
+    pub(crate) fn evaluate_diagnosed(&self, input: Solve) -> Result<Answer, SolveFailure> {
         if matches!(input.method, Method::Full) && input.pricing.is_some() {
             return Err("全量 LP 不接受定价提供者".into());
         }
@@ -794,5 +822,6 @@ impl Document {
             pricing,
             &program,
         )
+        .map_err(Into::into)
     }
 }
