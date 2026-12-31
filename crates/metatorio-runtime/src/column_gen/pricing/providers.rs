@@ -9,6 +9,7 @@ use metatorio_data::types::Effect;
 use metatorio_games::Capability;
 use metatorio_solver::{AIndexMap, matrix::Phase};
 use rayon::prelude::*;
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 pub struct Pricing;
@@ -78,7 +79,10 @@ pub struct Round<'a> {
 /// Keep the witness cheap even if materializing it requires hundreds of slots.
 #[derive(Clone, Copy)]
 pub struct Offer<'a> {
-    owner: &'a Round<'a>,
+    // Only Round::examine issues offers. The invariant lifetime is the
+    // borrow required by Algorithm::price, not the lifetime of the model.
+    round: PhantomData<fn(&'a ()) -> &'a ()>,
+    family: &'a PricingGroup<'a>,
     group: usize,
     candidate: usize,
     rc: f64,
@@ -97,11 +101,11 @@ impl<'a> Offer<'a> {
     }
     /// The same catalog key as the originating [Proposal].
     pub fn process(self) -> Option<&'a metatorio_core::ProcessKey> {
-        self.owner.groups[self.group].process(self.candidate)
+        self.family.process(self.candidate)
     }
     /// Recreate the physical proposal only if a custom policy needs it.
     pub fn mechanic(self) -> LocalActivity {
-        self.owner.groups[self.group].materialize(self.candidate)
+        self.family.materialize(self.candidate)
     }
 }
 
@@ -182,7 +186,8 @@ impl Round<'_> {
             } else if crate::column_gen::improves(rc, base) {
                 state |= IMPROVING;
                 visit(Offer {
-                    owner: self,
+                    round: PhantomData,
+                    family,
                     group,
                     candidate,
                     rc,
@@ -342,12 +347,11 @@ pub(in crate::column_gen) fn price_using(
     .then(std::collections::HashSet::new);
     let mut winners = Vec::with_capacity(selected.len());
     for offer in selected {
-        if !std::ptr::eq(offer.owner, &round)
-            || seen
-                .as_mut()
-                .is_some_and(|set| !set.insert((offer.group, offer.candidate)))
+        if seen
+            .as_mut()
+            .is_some_and(|set| !set.insert((offer.group, offer.candidate)))
         {
-            return Err("定价器提交了重复或来自不同轮次的候选".into());
+            return Err("定价器提交了重复的候选".into());
         }
         winners.push((offer.group, offer.candidate, offer.normalized()));
     }

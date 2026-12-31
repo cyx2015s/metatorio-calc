@@ -7,6 +7,7 @@ use crate::analysis::{Budget, metrics::Origin};
 use crate::state::ProductionPlan;
 use metatorio_games::{Capability, Games, Provider, Service};
 use metatorio_solver::IndexKey;
+use std::marker::PhantomData;
 
 pub use super::publication::PlanSource;
 
@@ -326,7 +327,9 @@ pub struct Job<'a> {
 }
 
 pub struct Verified<'a> {
-    source: PlanSource<'a>,
+    // Only Job::evaluate can issue this result. Keep the request lifetime
+    // invariant, so a planner cannot retag a result from an enclosing call.
+    request: PhantomData<fn(&'a ()) -> &'a ()>,
     rows: ProductionPlan,
     report: AutoPlanReport,
 }
@@ -398,7 +401,7 @@ impl<'a> Job<'a> {
             }
         };
         Ok(Verified {
-            source: self.source,
+            request: PhantomData,
             rows,
             report,
         })
@@ -522,18 +525,12 @@ pub(super) fn run_with(
 ) -> Result<(ProductionPlan, AutoPlanReport), RuntimeError> {
     check_solve_cancelled()?;
     source.check_automatic()?;
+    // Planner::plan must work for every lifetime of this local borrow,
+    // independent of both the provider and the longer-lived snapshot.
     let verified = planner.plan(Job {
         source,
         progress: &mut progress,
     })?;
     check_solve_cancelled()?;
-    let same = match (source, verified.source) {
-        (PlanSource::Factory(a), PlanSource::Factory(b)) => std::ptr::eq(a, b),
-        (PlanSource::Universe(a), PlanSource::Universe(b)) => std::ptr::eq(a, b),
-        _ => false,
-    };
-    if !same {
-        return Err(RuntimeError::InvalidOperation("规划结果与输入快照不一致"));
-    }
     Ok((verified.rows, verified.report))
 }

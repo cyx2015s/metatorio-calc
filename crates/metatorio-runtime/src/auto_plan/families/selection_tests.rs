@@ -62,12 +62,15 @@ fn sites_share_only_the_unconfigured_selection() {
         true
     });
     assert_eq!(emitted.len(), 2);
+    // The configured variant must reuse the first site's allocation as well
+    // as its values. A rebuilt cache entry would also compare equal.
+    assert!(std::ptr::eq(
+        emitted[1].components().recipe.unwrap(),
+        first.components().recipe.unwrap()
+    ));
     for (slots, row) in emitted.iter().enumerate() {
         let view = row.components();
-        assert!(std::ptr::eq(
-            view.recipe.unwrap(),
-            first.components().recipe.unwrap()
-        ));
+        assert!(row.same_selection(&first));
         assert_eq!(view.fuel.unwrap().as_ref(), Some(&fuel));
         assert_eq!(view.modules.unwrap().modules.len(), slots);
         assert_eq!(view.modules.unwrap().beacons[0].beacon.id, "tower");

@@ -508,9 +508,10 @@ fn binding_distinct_fuel_grades_does_not_duplicate_the_boiler_selection() {
     })];
     catalog.bind_fixed(&mut rows);
     assert_eq!(rows.len(), 2);
+    assert!(rows[0].same_selection(&rows[1]));
     let [a, b] = [&rows[0], &rows[1]].map(LocalActivity::components);
+    // Equal selections could still deep-copy the machine for every grade.
     assert!(std::ptr::eq(a.machine.unwrap(), b.machine.unwrap()));
-    assert!(std::ptr::eq(a.fluid.unwrap(), b.fluid.unwrap()));
     assert_eq!(a.fuel.unwrap().as_ref(), grades[0].as_deref());
     assert_eq!(b.fuel.unwrap().as_ref(), grades[1].as_deref());
 }

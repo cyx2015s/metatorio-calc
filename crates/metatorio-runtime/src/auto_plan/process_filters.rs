@@ -74,21 +74,31 @@ impl<'a> Selection<'a> {
         Ok(Self(Some((Processes::active(store), Arc::new(keep)))))
     }
 
+    /// Deferred pricing borrows modes for the life of the store, beyond the
+    /// temporary selection. Offsets can only be rebound to their exact index.
+    fn bind_mask<'s>(
+        &self,
+        store: &'s PrototypeStore,
+    ) -> Result<Option<(&'s Processes, &BitSet)>, String> {
+        let Some((installation, mask)) = &self.0 else {
+            return Ok(None);
+        };
+        let modes = Processes::active(store);
+        if !std::ptr::eq(*installation, modes) {
+            return Err("工作点限制与当前原型目录不匹配".into());
+        }
+        Ok(Some((modes, mask)))
+    }
+
     pub(super) fn modes<'b, 's: 'b>(
         &'b self,
         store: &'s PrototypeStore,
     ) -> Result<impl Iterator<Item = (&'s ProcessKey, &'s FrozenProcess)> + 'b, String> {
-        let modes = Processes::active(store);
-        if let Some((installation, _)) = self.0.as_ref()
-            && !std::ptr::eq(*installation, modes)
-        {
-            return Err("工作点限制与当前原型目录不匹配".into());
-        }
-        let all = self.0.is_none().then(|| Processes::modes(store));
-        let selected = self.0.iter().flat_map(|(_, set)| set.iter()).map(move |i| {
-            modes
-                .at(i)
-                .expect("selected indices belong to this installation")
+        let bound = self.bind_mask(store)?;
+        let all = bound.is_none().then(|| Processes::modes(store));
+        let selected = bound.into_iter().flat_map(|(modes, mask)| {
+            mask.iter()
+                .map(move |i| modes.at(i).expect("bound process index"))
         });
         Ok(all.into_iter().flatten().chain(selected))
     }
