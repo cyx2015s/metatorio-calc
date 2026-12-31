@@ -3,6 +3,7 @@
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { presentFlow } from "$lib/dual-var";
   import { normalizeSearch } from "$lib/rich-text";
+  import { locationLabel } from "$lib/mechanics/located";
   import FlowRef from "./FlowRef.svelte";
   import LocationIcon from "./LocationIcon.svelte";
 
@@ -42,13 +43,11 @@
   let needle = $derived(normalizeSearch(query));
 
   function matches(row: Resource) {
+    if (!needle) return true;
     const flow = row.flow;
-    return (
-      !needle ||
-      normalizeSearch(
-        `${presentFlow(flow, (kind, name) => runtime.localizedName(kind, name)).description} ${JSON.stringify(flow)} ${JSON.stringify(row.location)}`,
-      ).includes(needle)
-    );
+    const name = (kind: string, id: string) => runtime.localizedName(kind, id);
+    const location = row.location ? locationLabel(row.location, name) : "";
+    return normalizeSearch(`${presentFlow(flow, name).description} ${location} ${JSON.stringify(row)}`).includes(needle);
   }
 </script>
 

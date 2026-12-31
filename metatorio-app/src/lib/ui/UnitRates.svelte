@@ -1,6 +1,7 @@
 <script lang="ts">
   import { isEnergyFlow } from "$lib/dual-var";
   import { runtime } from "$lib/runtime/store.svelte";
+  import { locationLabel } from "$lib/mechanics/located";
   import type { ProductionPreview_Serialize as Preview } from "$lib/runtime/bindings";
   import FlowRef from "./FlowRef.svelte";
 
@@ -33,7 +34,7 @@
 {:else}
   {#each flows as [location, flow, amount]}
     <div>
-      {#if location}<span class="place">{location.kind === "planet" ? runtime.localizedName("planet", location.name) : "太空"}</span>{/if}
+      {#if location}<span class="place">{locationLabel(location, (k,n) => runtime.localizedName(k,n))}</span>{/if}
       <FlowRef {flow} size={18} />
       {#if amount === null}
         <span role="alert">无效净流量</span>

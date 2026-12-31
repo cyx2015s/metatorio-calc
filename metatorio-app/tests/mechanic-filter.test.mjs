@@ -44,9 +44,10 @@ test('heterogeneous flows retain their identities and fuel constraints', () => {
   for (const kind of ['ItemFuel', 'ItemFuelSupply']) {
     const forward = {[kind]: {category:['a','b']}};
     const reversed = {[kind]: {category:['b','a'], has_burnt_result:false}};
-    assert.notEqual(flowObjectKey(forward), flowObjectKey(reversed));
-    assert.ok(!matchesFlow(forward, {flow:reversed}));
-    assert.ok(matchesFlow(forward, {flow:{[kind]: {category:['a','b'],has_burnt_result:false}}}));
+    assert.equal(flowObjectKey(forward), flowObjectKey(reversed));
+    assert.ok(matchesFlow(forward, {flow:reversed}));
+    assert.ok(matchesFlow(forward, {flow:{[kind]: {category:['a','b','a'],has_burnt_result:false}}}));
+    assert.ok(!matchesFlow(forward, {flow:{[kind]: {category:['a','c']}}}));
   }
   assert.notEqual(flowObjectKey({ItemFuel:{category:['a']}}), flowObjectKey({ItemFuel:{category:['a'],has_burnt_result:true}}));
 });

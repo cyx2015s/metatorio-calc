@@ -123,6 +123,10 @@ export class MechanicCommands {
     await this.commitMechanic(mechanic, { select: { role: "process", value: key } });
   }
 
+  async setPlatform(mechanic: MechanicId, platform: Location) {
+    await this.commitMechanic(mechanic, { "set-platform": platform });
+  }
+
   /** 由 Rust 对当前机制分派；null 恢复相应温度字段的默认行为。 */
   async setTemperature(mechanic: MechanicId, edit: TemperatureEdit): Promise<DispatchResult> {
     // JSON.stringify would silently transform NaN/Infinity into a reset.

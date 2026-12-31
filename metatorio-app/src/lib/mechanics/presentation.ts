@@ -1,8 +1,8 @@
 import type { IdWithQuality, Location, Mechanic, MechanicEntry, Suggestion } from "../runtime/types";
-import { locationKey } from "./located.ts";
+import { locationKey, locationLabel } from "./located.ts";
 import { processCaption, processKey, type ProcessIndex } from "./processes.ts";
 
-import { selectors, selected } from "./editor.ts";
+import { isCargoKind, selectors, selected } from "./editor.ts";
 export { isCargoKind, machineKind, mechanicKindLabels, mechanicUnit } from "./editor.ts";
 
 /** One primary identity for editor selection, icons, quality and group headings. */
@@ -29,8 +29,11 @@ function identity(value: Value) {
   if (value && typeof value === "object") {
     if ("provider" in value) return processKey(value);
     if ("quality" in value) return pair(value);
-    if ("kind" in value) return value.kind === "item"
-      ? [value.kind, pair(value.item)] : [value.kind, value.fluid, value.temperature];
+    if ("kind" in value) {
+      if (value.kind === "item") return [value.kind, pair(value.item)];
+      if (value.kind === "fluid") return [value.kind, value.fluid, value.temperature];
+      return locationKey(value);
+    }
     if ("modules" in value) return [value.modules.map(pair), value.beacons.map(b =>
       [pair(b.beacon), b.count, b.share, b.modules.map(([item, count]) => [pair(item), count])])];
   }
@@ -132,6 +135,10 @@ export function suggestionView({preset: {kind, fields}}: Suggestion, processes: 
         const v = choice.value;
         details.push(selector.label + " " + (typeof v === "string" ? name(selector.catalog, v) : graded(selector.catalog, v)));
       }
+    } else if (field["set-platform"]) {
+      const platform = field["set-platform"];
+      remember("platform", platform);
+      details.push("货运平台 " + locationLabel(platform, localize));
     } else if (field["set-launch"] !== undefined) {
       const launch = field["set-launch"];
       remember("launch", launch);
@@ -167,6 +174,7 @@ export function suggestionView({preset: {kind, fields}}: Suggestion, processes: 
       details.push(inherited ? inherited.label + " 继承设备默认" : JSON.stringify(field));
     }
   }
+  if (isCargoKind(kind) && !wanted.has("platform")) remember("platform", {kind:"space"});
   const slots = [...wanted.keys()].sort();
   const shape = JSON.stringify([kind, slots]);
   const selection = primary && selected && !unavailable ? {

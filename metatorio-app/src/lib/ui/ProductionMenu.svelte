@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { MechanicActions, Replacement } from "$lib/mechanics/actions";
   import { mechKindGroups, placementIssue } from "$lib/mechanics/editor";
+  import { locationKey, locationLabel } from "$lib/mechanics/located";
+  import { cargoPartner } from "$lib/mechanics/universe-locations";
   import { DEFAULT_ORBITAL_TRANSPORT_COSTS } from "$lib/runtime/project-settings";
   import { runtime } from "$lib/runtime/store.svelte";
   import type { Mechanic } from "$lib/runtime/types";
@@ -11,6 +13,8 @@
   } = $props();
   const located = $derived(actions.commands.scope.target.universe != null);
   const site = $derived(located ? replacing?.entry.location ?? runtime.universeAddLocation : undefined);
+  const platforms = $derived(site?.kind === "planet" ? runtime.selectableSites.filter(p => cargoPartner(p, site)) : []);
+  let platform = $derived(platforms.find(p => locationKey(p) === locationKey(replacing?.entry.mechanic.platform)) ?? platforms[0]);
   let draft = $state(false);
   const blank = $derived(draft || !runtime.catalogIndex);
   const groups = $derived(mechKindGroups.map(({label, items}) => ({
@@ -44,6 +48,15 @@
   {#each groups as group (group.label)}
     <div class="mech-add-group">
       <div class="menu-label">{group.label}</div>
+      {#if platforms.length && group.items.some(item => item.cargo)}
+        <label>货运平台
+          <select bind:value={platform}>
+            {#each platforms as option (locationKey(option))}
+              <option value={option}>{locationLabel(option, (k,n) => runtime.localizedName(k,n))}</option>
+            {/each}
+          </select>
+        </label>
+      {/if}
       <div class="mech-add-grid">
         {#each group.items as option (option.kind)}
           {#if option.selectors[0].role === "process"}
@@ -57,7 +70,7 @@
               title={option.cargo ? cargoHint(option.kind) : undefined}
               onclick={() => {
                 close();
-                void actions.create(option.kind, blank, replacing);
+                void actions.create(option.kind, blank, replacing, option.cargo ? platform : undefined);
               }}>{option.label}</button>
           {/if}
         {/each}
@@ -74,6 +87,7 @@
   .summary, label { padding: 4px 9px; font-size: 12px; }
   .summary { color: var(--muted); overflow-wrap: anywhere; }
   label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+  select { flex: 1; min-width: 0; }
   .mech-add-group + .mech-add-group { padding-top: 6px; border-top: 1px solid var(--line); }
   .mech-add-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(116px, 1fr)); gap: 2px; }
   .menu-label { padding: 6px 9px 4px; color: var(--faint); font-size: 11px; font-weight: 700; }

@@ -9,7 +9,7 @@ import { mergeDocument } from './snapshot';
 import { mechanicFlowSettings } from './flow-settings';
 import { effectiveProject, scopeDocument, type DirectSetting } from './project-settings';
 import { locationKey } from "$lib/mechanics/located";
-import { chooseLocation, initialLocations, planetChoices, type LocationChange } from "$lib/mechanics/universe-locations";
+import { chooseLocation, environments, initialLocations, selectableSites, tableSites, type LocationChange } from "$lib/mechanics/universe-locations";
 import { isCargoKind } from "$lib/mechanics/presentation";
 import { InstalledProcesses, catalogPin } from "./process-index.svelte";
 import { MechanicCommands } from "./mechanic-commands";
@@ -1617,7 +1617,8 @@ class RuntimeStore {
   }
 
 
-  readonly planets = $derived(planetChoices(this.catalogIndex));
+  private environments = $derived(environments(this.catalogIndex));
+  readonly universeSites = $derived(tableSites(this.selectedScope));
   // A local choice can override this default only for this universe and
   // catalog binding. Ordinary row publications must leave the choice alone.
   private locations = $derived.by(() => {
@@ -1625,8 +1626,10 @@ class RuntimeStore {
     void this.selectedProjectId;
     void this.selectedTarget;
     void this.detailGeneration;
-    return initialLocations(this.planets);
+    return initialLocations(this.environments);
   });
+  readonly selectableSites = $derived(selectableSites(this.locations, this.universeSites,
+    this.selectedProject?.planning.orbital_links ?? []));
   get universeLocations() { return this.locations; }
   get universeAddLocation() { return this.locations.entries; }
   selectUniverseLocation(change: LocationChange) {

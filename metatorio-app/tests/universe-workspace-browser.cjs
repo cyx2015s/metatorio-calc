@@ -83,10 +83,10 @@ async function checkEditing(browser,url) {
     assert.equal(result.status.status,'solved');
     assert.equal(result.status.cost,cost);
     assert.equal(result.report.supplies.length,expected.length);
+    assert.deepEqual(new Set(result.report.supplies),new Set(expected));
     const rows=page.locator('.solve-panel .transaction');
     for(const trade of expected) {
-      const site=trade.resource.location?.name;
-      assert.deepEqual(result.report.supplies.find(t=>t.resource.location?.name===site),trade);
+      const site=trade.resource.location?.site ?? trade.resource.location?.name;
       const row=site?rows.filter({hasText:site}):rows;
       await row.getByText(`${trade.amount*60}/min`,{exact:true}).waitFor();
       await row.getByText(`费用 ${trade.cost}`,{exact:true}).waitFor();
@@ -129,6 +129,31 @@ async function checkEditing(browser,url) {
   assert.deepEqual(original,[{id:401,...nauvis,coefficient:1},{id:402,...vulcanus,coefficient:3}]);
   const changed=[{...original[0],coefficient:2},original[1]];
   await page.getByRole('button',{name:/目标表达式/}).click();
+
+  // Move demand, then the price. The planet's original quote must not
+  // suppress this other site's free deposit, even with the same flow.
+  const north={...nauvis,location:{...nauvis.location,site:'北港 | A:1'}};
+  const northPurchases=cost=>checkPurchases(cost,[
+    {resource:north,amount:2,cost},{resource:vulcanus,amount:2,cost:0},
+  ]);
+  await page.getByRole('button',{name:'表达式项地点',exact:true}).first().click();
+  const termSite=page.getByRole('dialog',{name:'表达式项地点'});
+  await termSite.getByLabel('站点名称').fill(north.location.site);
+  await termSite.getByRole('button',{name:'使用站点'}).click();
+  await waitFor(async()=>(await readTerms())[0].location.site===north.location.site);
+  assert.deepEqual(await readTerms(),[{...original[0],...north},original[1]]);
+  await northPurchases(0);
+  await inputsPanel.getByRole('button',{name:'外部输入地点',exact:true}).click();
+  await page.getByRole('dialog',{name:'外部输入地点',exact:true}).getByRole('button',{name:/北港/}).click();
+  await waitFor(async()=>(await readInputs())[0].location.site===north.location.site);
+  await northPurchases(240);
+  await page.evaluate(()=>window.editor.undo());
+  await northPurchases(0);
+  await page.evaluate(()=>window.editor.undo());
+  assert.deepEqual(await readTerms(),original);
+  assert.deepEqual(await readInputs(),promoted.inputs);
+  await purchases(2,240);
+
   const coefficient=page.getByLabel('表达式系数').first();
   await coefficient.fill('2');
   await coefficient.press('Tab');
@@ -330,6 +355,97 @@ async function checkMechanicMenus(page) {
   await card.getByRole('switch').click();
   await page.waitForFunction(()=>!window.editor.busy && window.editor.selectedScope.mechanics[0].enabled);
   assert.equal((await cloneRow()).copy.enabled,true);
+
+  // A platform referenced by a single transport is already reusable
+  // for production. Choosing it binds the ground end to that orbit.
+  const rocket=page.locator('[data-mechanic-id="103"]');
+  const platformButton=rocket.getByRole('button',{name:'货运平台'});
+  const platformMenu=page.getByRole('dialog',{name:'货运平台'});
+  const cargo=async()=>(await snapshot()).rows.find(row=>row.id===103);
+  const before=await cargo();
+  await platformButton.click();
+  await platformMenu.getByLabel('站点环境').selectOption({label:'nauvis轨道'});
+  await platformMenu.getByLabel('站点名称').fill('前哨');
+  await platformMenu.getByRole('button',{name:'使用站点'}).click();
+  await waitFor(async()=>(await cargo()).mechanic.platform.site==='前哨');
+  const platform={kind:'space',orbit:'nauvis',site:'前哨'};
+  assert.deepEqual(await cargo(),{...before,mechanic:{...before.mechanic,platform}});
+  const ground=rocket.getByRole('button',{name:'机制地点',exact:true});
+  const menu=page.getByRole('dialog',{name:'机制地点',exact:true});
+  await ground.click();
+  await menu.waitFor();
+  assert.equal(await fulgora.count(),0);
+  await menu.getByRole('button',{name:'关闭'}).click();
+  await place.click();
+  await menu.getByRole('button',{name:/前哨/}).click();
+  await waitFor(async()=>(await snapshot()).rows[0].location.site==='前哨');
+  assert.deepEqual((await snapshot()).rows[0].location,platform);
+  await page.evaluate(()=>window.editor.undo());
+  await checkOrbitalLinks(page,{ground:before.location,platform});
+  assert.deepEqual((await cargo()).mechanic.platform,platform,'planning permissions leave manual connections alone');
+  const transports=(await snapshot()).rows;
+  await page.locator('[data-guide="manual"]').click();
+  const add=page.getByRole('dialog',{name:'选择要添加的机制'});
+  await add.getByLabel('货运平台').selectOption({label:'nauvis轨道 · 前哨'});
+  await add.getByRole('button',{name:'轨道投送',exact:true}).click();
+  const item=page.getByRole('dialog',{name:'选择轨道投送物品',exact:true}).getByLabel('搜索原型');
+  await item.fill('iron-plate');
+  await item.press('Enter');
+  await waitFor(async()=>(await snapshot()).rows.length===transports.length+1);
+  const drop=(await snapshot()).rows.at(-1);
+  assert.deepEqual(drop.location,before.location);
+  assert.deepEqual(drop.mechanic,{...before.mechanic,type:'orbital-drop',platform});
+  await page.evaluate(()=>window.editor.undo());
+  assert.deepEqual((await snapshot()).rows,transports);
+  await platformButton.click();
+  await platformMenu.getByRole('button',{name:'太空',exact:true}).click();
+  await waitFor(async()=>!(await cargo()).mechanic.platform.site);
+  await ground.click();
+  await fulgora.click();
+  await waitFor(async()=>(await cargo()).location.name==='fulgora');
+  assert.deepEqual((await cargo()).mechanic,before.mechanic);
+}
+
+async function checkOrbitalLinks(page,link) {
+  await page.getByRole('button',{name:'规划偏好',exact:true}).click();
+  const prefs=page.getByRole('dialog',{name:'规划偏好',exact:true});
+  const button=name=>prefs.getByRole('button',{name,exact:true});
+  const open=async owner=>{
+    await button(owner).click();
+    await prefs.locator('summary').filter({hasText:'自动货运'}).click();
+  };
+  const read=()=>page.evaluate(()=>({
+    project:window.editor.projectDefaults.planning.orbital_links ?? null,
+    active:window.editor.selectedProject.planning.orbital_links ?? null,
+    local:window.editor.selectedScope.overrides?.filter(o=>o.field==='orbital_links').map(o=>o.value) ?? [],
+  }));
+  const save=async()=>{
+    const apply=button('应用货运设置');
+    await apply.click();
+    await apply.waitFor({state:'detached'});
+  };
+  await open('项目默认');
+  const original=await read();
+  await button('+ 添加连接').click();
+  await button('连接平台').click();
+  await page.getByRole('dialog',{name:'连接平台'}).getByRole('button',{name:/前哨/}).click();
+  assert.deepEqual(await read(),original);
+  await save();
+  const inherited={project:[link],active:[link],local:[]};
+  assert.deepEqual(await read(),inherited);
+  await open('当前工厂');
+  await button('不自动运货').click();
+  await save();
+  const disabled={project:[link],active:[],local:[[]]};
+  assert.deepEqual(await read(),disabled);
+  await button('默认网络').click();
+  await save();
+  assert.deepEqual(await read(),{project:[link],active:null,local:[null]});
+  await button('完成').click();
+  for (const previous of [disabled,inherited,original]) {
+    await page.evaluate(()=>window.editor.undo());
+    assert.deepEqual(await read(),previous);
+  }
 }
 
 withBrowser({ port: 5214 }, async (browser, url) => {
@@ -344,7 +460,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
    const local=(id,location)=>({id,enabled:true,location,mechanic:structuredClone(p.scopes[0].mechanics[0].mechanic)});
    const u={id:{universe:7},name:'宇宙工厂',external_inputs:[],strict_source:true,strict_sink:false,
     mechanics:[local(101,planet('nauvis')),local(102,planet('fulgora')),
-     {id:103,enabled:true,location:planet('nauvis'),mechanic:{type:'rocket-export',item:q('iron-plate')}}],
+     {id:103,enabled:true,location:planet('nauvis'),mechanic:{type:'rocket-export',platform:{kind:'space'},item:q('iron-plate')}}],
     targets:[{id:201,location:planet('nauvis'),flow:{Fluid:{name:'water',temperature:[15,15]}},amount:1},
      {id:202,location:{kind:'space'},flow,amount:2}],
     target_expressions:[]};
@@ -402,7 +518,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      if (row?.id!==id) return null;
      const {location,mechanic:{type}}=row;
      const at=(location,amount)=>[location,flow,amount];
-     const space={kind:'space'};
+     const space=row.mechanic.platform;
      const flows=type==='rocket-export'?[at(location,-1),at(space,1)]
        :type==='orbital-drop'?[at(space,-1),at(location,1)]
        :[at(location,id===102?-1:1)];
@@ -426,7 +542,8 @@ withBrowser({ port: 5214 }, async (browser, url) => {
       const {location,mechanic:{kind,fields}}=a['add-mechanic'];
       if(!location || args.expected?.revision!==revision)
        throw Error('missing location or stale insertion');
-      const entry=kind==='recipe'?local(next++,location):{id:next++,enabled:true,location,mechanic:{type:kind}};
+      if(!['recipe','rocket-export','orbital-drop'].includes(kind))throw Error('unexpected network insertion');
+      const entry=kind==='recipe'?local(next++,location):{id:next++,enabled:true,location,mechanic:{type:kind,platform:{kind:'space'}}};
       for(const {select} of fields)entry.mechanic[select.role]=select.value;
       created.mechanics.push(entry.id);
       u.mechanics.push(entry);
@@ -765,7 +882,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await waitFor(async()=>(await rows())?.length===table.length+1);
   const cargo=(await rows()).at(-1);
   assert.deepEqual(cargo.location,{kind:'planet',name:'fulgora'});
-  assert.deepEqual(cargo.mechanic,{type:'orbital-drop',item:{id:'iron-plate',quality:'rare'}});
+  assert.deepEqual(cargo.mechanic,{type:'orbital-drop',platform:{kind:'space'},item:{id:'iron-plate',quality:'rare'}});
   assert.deepEqual(await page.evaluate(n=>window.__universeWrites.slice(n),beforeCargo),
     [insertion(cargo.location,'orbital-drop','item','rare')]);
   await page.locator('[data-mechanic-id="'+cargo.id+'"]').waitFor();

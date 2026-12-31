@@ -58,9 +58,8 @@ function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: s
       parts.push(mod.id, localize('module', mod.id));
     }
   }
-  if (entry.location) {
-    parts.push(locationKey(entry.location), locationLabel(entry.location, localize));
-    if (entry.location.kind === 'planet') parts.push(entry.location.name);
+  for (const location of [entry.location, m.platform]) {
+    if (location) parts.push(locationKey(location), locationLabel(location, localize));
   }
   return parts;
 }

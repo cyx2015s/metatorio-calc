@@ -67,7 +67,8 @@
       const target = event.target as Element;
       if (panel?.contains(target) || anchor?.contains(target)) return;
       // 原型选择器虽挂载在 DOM 其他位置，仍属于当前二级菜单的子交互。
-      if (target.closest('[aria-modal="true"], .backdrop')) return;
+      if (target.closest('[aria-modal="true"], .backdrop') &&
+        !anchor?.closest('[aria-modal="true"]')?.contains(target)) return;
       close();
     }
     function keydown(event: KeyboardEvent) {

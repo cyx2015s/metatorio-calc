@@ -146,7 +146,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       { 'target-expression': { 'set-term-flow': { expression: 3, term: 4, resource: at(water) } } });
     assert.equal(await low.inputValue(), '15');
     if (!normal) await stale(() => page.getByLabel('目标地点').first().click(),
-      () => page.locator('.location-choice:not(.selected)').click(),
+      () => page.getByRole('dialog',{name:'目标地点'}).getByRole('button',{name:'太空',exact:true}).click(),
       { target: { 'set-flow': { target: 1, resource: { location: { kind: 'space' },
         flow: { Item: { id: 'iron-plate', quality: 'normal' } } } } } });
 

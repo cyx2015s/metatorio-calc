@@ -15,18 +15,22 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
       external_inputs: Array.from({length: 300}, (_, i) => ({id: i + 100, ...located(i, 'nauvis'),
         penalty: i === 0 ? 0 : i === 1 ? 1e12 : 1})), strict_source: true, strict_sink: false});
     const invoke = window.__TAURI_INTERNALS__.invoke;
-    window.__sourceKeys = 0; window.__sourceRequests = [];
-    const stringify = JSON.stringify;
-    JSON.stringify = function(value, ...rest) {
-      if (Array.isArray(value) && value.length === 2 && typeof value[0] === 'string' && value[0].startsWith('planet:')) window.__sourceKeys++;
-      return stringify.call(this, value, ...rest);
-    };
+    window.__sourceReads = 0; window.__sourceRequests = [];
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
       if (command === 'natural_sources') {
         const {request} = args;
         if (request.scope.factory === p.scopes[0].id.factory) return [];
         window.__sourceRequests.push(request);
-        return structuredClone(sources);
+        // Observe work on the actual rows, independent of how a key is encoded.
+        const rows = structuredClone(sources);
+        for (const {location} of rows) {
+          const name = location.name;
+          Object.defineProperty(location, 'name', {enumerable:true, get() {
+            window.__sourceReads++;
+            return name;
+          }});
+        }
+        return rows;
       }
       if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:{universe:9},revision:0, project: 1, status: {status: 'solved', cost: 0, mechanics: [], flows: []}};
       return invoke(command, args);
@@ -37,12 +41,12 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
   await page.evaluate(async () => {
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
     window.__runtime = runtime;
-    window.__sourceKeys = 0;
+    window.__sourceReads = 0;
     await runtime.selectScope({project:1,target:{universe:9}});
   });
   const implicit = page.locator('.inputs-panel .implicit');
   await waitFor(async () => await implicit.count() === 300);
-  const initialKeys = await page.evaluate(() => window.__sourceKeys);
+  const initialReads = await page.evaluate(() => window.__sourceReads);
   assert.ok((await implicit.first().textContent()).includes('source-0'));
   const visible = () => page.evaluate(() => Object.fromEntries(window.__runtime.implicitSources.map(
     row => [row.flow.Entity.id, row.location.name])));
@@ -69,8 +73,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
     runtime.clearMechanicFlowCache(); await paint();
     return {displayReads, numericRequests, reloadRequests: requests.length - before};
   });
-  console.log(JSON.stringify({initialKeys, ...metrics}));
-  assert.ok(initialKeys < 10000, `matching must be linear, observed ${initialKeys} serializations`);
+  console.log(JSON.stringify({initialReads, ...metrics}));
+  assert.ok(initialReads >= 600 && initialReads < 30000, `expected linear matching, observed ${initialReads} reads`);
   assert.deepEqual(metrics, {displayReads: 0, numericRequests: 1, reloadRequests: 1});
   assert.equal(await implicit.count(), 300, 'same flow on another planet stays implicit');
   await page.evaluate(async () => {

@@ -204,7 +204,9 @@ function addActivities({source, nodes, visible, flowNode, edge}: Graph) {
     const machine = node.entries[0].mechanic.machine;
     if (machine && mechanicPrimary(node.entries[0].mechanic).role !== "machine") node.label += `\n${source.localize('entity', machine.id)}`;
     node.search = node.entries.map(entry => `${JSON.stringify(entry.mechanic)} ${entry.id}`).join(' ') + ' ' + node.label;
-    if (node.location) node.search += ` ${locationLabel(node.location, source.localize)}`;
+    for (const location of [node.location, node.entries[0].mechanic.platform]) {
+      if (location) node.search += ` ${locationLabel(location, source.localize)}`;
+    }
   }
 }
 

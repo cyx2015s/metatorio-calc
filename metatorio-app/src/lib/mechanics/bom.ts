@@ -28,6 +28,7 @@ export interface BomTransportRow {
   id: number;
   transport: CargoKind;
   location?: Location;
+  platform?: Location;
   item: IdWithQuality;
   rate: number;
 }
@@ -114,7 +115,7 @@ export function aggregateBomBucket(entries: readonly ActiveMechanic[], preview: 
   const groups = new Map<string, Towers>();
   for (const {id, location, mechanic: m, amount} of entries) {
     if (isCargoKind(m.type) && m.item) {
-      transports.push({id, transport: m.type, location, item: m.item, rate: amount});
+      transports.push({id, transport: m.type, location, platform: m.platform, item: m.item, rate: amount});
       continue;
     }
     const installed = preview?.installed[id];

@@ -52,7 +52,7 @@
               </div>
               <div>
                 {#if location}
-                  <LocationIcon {location} size={16} />
+                  <LocationIcon {location} size={16} caption={false} />
                   <span>{locationLabel(location, name)}</span>
                 {/if}
                 {#if "cost" in entry}

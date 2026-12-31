@@ -3,7 +3,7 @@
   import { runtime } from "$lib/runtime/store.svelte";
   import { signedWatts, summarizePreviews, watts, type EnergySummary } from "$lib/mechanics/energy-summary";
   import { flowName } from "$lib/display-labels";
-  import { locationLabel } from "$lib/mechanics/located";
+  import { cargoLabel, locationLabel } from "$lib/mechanics/located";
   import { mechanicKindLabels } from "$lib/mechanics/presentation";
   import type { DualVar, TimeScale } from "$lib/runtime/types";
   import type { ScopeAddress } from "$lib/runtime/scope";
@@ -250,7 +250,7 @@
           {#each locationGroups as group (group.key)}
             <section class="bom-loc-card">
               <div class="bom-loc-head">
-                <LocationIcon location={group.location} size={18} />
+                <LocationIcon location={group.location} size={18} caption={false} />
                 <strong>{group.label}</strong>
                 <span class="count">{group.bucket.buildings.length} 种建筑</span>
               </div>
@@ -297,7 +297,7 @@
             {@const label = powerLabel(port.flow)}
             <div class="bom-row">
               {#if port.location}
-                <LocationIcon location={port.location} size={16} />
+                <LocationIcon location={port.location} size={16} caption={false} />
               {/if}
               <span class="bom-name power-label">
                 {port.location ? locationLabel(port.location, (k, n) => runtime.localizedName(k, n)) + " · " + label : label}
@@ -333,7 +333,7 @@
         <div class="bom-rows">
           {#each globalBucket.transports as row (row.id)}
             <div class="bom-row">
-              {#if row.location}<LocationIcon location={row.location} size={16} />{/if}
+              {#if row.location}<LocationIcon location={row.location} size={16} caption={false} />{/if}
               <HoverIcon
                 type="item"
                 name={row.item.id}
@@ -344,6 +344,9 @@
               <span class="bom-name">
                 <RichText text={runtime.richName("item", row.item.id)} />
                 <span class="bom-tag">{mechanicKindLabels[row.transport]}</span>
+                {#if row.location && row.platform}
+                  {cargoLabel(row.transport, row.location, row.platform, (k,n) => runtime.localizedName(k,n))}
+                {/if}
               </span>
               <span class="bom-ceil mono">{bomQuantity(row.rate * timeFactor)} 件{timeSuffix}</span>
             </div>

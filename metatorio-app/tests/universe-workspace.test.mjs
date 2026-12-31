@@ -1,7 +1,7 @@
 import { unpricedSources } from '../src/lib/mechanics/sources.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chooseLocation, initialLocations, planetChoices} from '../src/lib/mechanics/universe-locations.ts';
+import {cargoPartner, chooseLocation, environments, initialLocations, selectableSites, tableSites} from '../src/lib/mechanics/universe-locations.ts';
 import {mergeDocument} from '../src/lib/runtime/snapshot.ts';
 import {buildNetwork} from '../src/lib/mechanics/network.ts';
 import {isCargoKind,mechanicPrimary,mechanicUnit} from '../src/lib/mechanics/presentation.ts';
@@ -10,7 +10,7 @@ const planet=name=>({kind:'planet',name}), space={kind:'space'};
 
 test('input location overrides cannot redirect a filtered target, activity or cargo', () => {
   const fulgora = planet('fulgora'), nauvis = planet('nauvis');
-  const defaults = initialLocations([fulgora, nauvis]);
+  const defaults = initialLocations(environments({entries: [fulgora, nauvis]}));
   assert.deepEqual(defaults.entries, nauvis);
   const filtered = chooseLocation(defaults, {filter: planet('fulgora')});
   const split = chooseLocation(filtered, {inputs: space});
@@ -29,15 +29,17 @@ test('input location overrides cannot redirect a filtered target, activity or ca
   assert.equal(defaults.filter, null);
 });
 
-test('only current catalog planets and space can be selected for new entries', () => {
-  const catalog = {entries: [planet('fulgora'), {kind:'recipe', name:'nauvis'}, planet('fulgora')]};
-  const choice = initialLocations(planetChoices(catalog));
-  assert.deepEqual(choice.choices, [planet('fulgora'), space]);
+test('only catalog planets can be landed on, both planets and space locations can be orbited', () => {
+  const catalog = {entries: [planet('fulgora'), {kind:'recipe', name:'nauvis'}, planet('fulgora'), {kind:'space-location',name:'edge'}]};
+  const choice = initialLocations(environments(catalog));
+  assert.deepEqual(choice.choices, [planet('fulgora'), space, {...space,orbit:'fulgora'}, {...space,orbit:'edge'}]);
   assert.deepEqual(choice.entries, planet('fulgora'));
   assert.equal(chooseLocation(choice, {filter: planet('nauvis')}), choice);
   assert.equal(chooseLocation(choice, {entries: planet('nauvis')}), choice);
   assert.equal(chooseLocation(choice, {inputs: planet('nauvis')}), choice);
-  assert.deepEqual(initialLocations(planetChoices(null)).entries, space);
+  assert.equal(chooseLocation(choice, {inputs: planet('edge')}), choice);
+  assert.equal(chooseLocation(choice, {inputs: {...space,orbit:'nauvis'}}), choice);
+  assert.deepEqual(initialLocations(environments(null)).entries, space);
 });
 
 const item={Item:{id:'iron',quality:'normal'}};
@@ -45,7 +47,7 @@ const local=(id,location)=>({id,enabled:true,location,mechanic:{type:'recipe',fu
 const universe = {
   id:{universe:7}, name:'宇宙', strict_source:true, strict_sink:false,
   mechanics:[local(1,planet('nauvis')),local(2,planet('fulgora')),
-    {id:3,enabled:true,location:planet('nauvis'),mechanic:{type:'rocket-export',item:item.Item}}],
+    {id:3,enabled:true,location:planet('nauvis'),mechanic:{type:'rocket-export',platform:space,item:item.Item}}],
   external_inputs:[],
   targets:[{id:4, location:space, flow:item, amount:1}],
   target_expressions:[{id:5, constant:0, terms:[{id:6, location:planet('fulgora'), flow:item, coefficient:1}]}],
@@ -59,7 +61,7 @@ test('the editor publishes sites and cargo directly without a second table',()=>
   const before=structuredClone(universe),view=publish(universe).projects[0].scopes[0];
   assert.equal(view, universe);
   const cargo = view.mechanics[2];
-  assert.deepEqual(cargo.mechanic,{type:'rocket-export',item:item.Item});
+  assert.deepEqual(cargo.mechanic,{type:'rocket-export',platform:space,item:item.Item});
   assert.deepEqual(cargo.location,planet('nauvis'));
   assert.equal('transport' in cargo,false);
   assert.deepEqual(view.targets[0].location,space);
@@ -70,9 +72,9 @@ test('the editor publishes sites and cargo directly without a second table',()=>
 test('both cargo directions retain type and quality without acquiring a local launch role',()=>{
   const ref={id:'ore',quality:'legendary'},location=planet('fulgora');
   for (const type of ['rocket-export','orbital-drop']) {
-    const row={id:2,enabled:true,location,mechanic:{type,item:ref}};
+    const row={id:2,enabled:true,location,mechanic:{type,platform:space,item:ref}};
     const view=publish({...universe,mechanics:[row]}).projects[0].scopes[0].mechanics[0];
-    assert.deepEqual(view,{id:2,enabled:true,location,mechanic:{type,item:ref}});
+    assert.deepEqual(view,{id:2,enabled:true,location,mechanic:{type,platform:space,item:ref}});
     assert.equal(view,row);
     assert.equal(mechanicPrimary(view.mechanic).quality,'legendary');
     assert.equal(isCargoKind(view.mechanic.type),true);
@@ -105,6 +107,32 @@ test('same recipe on different planets never merges and equal items never share 
   assert.equal(model.nodes.filter(n=>n.kind==='mechanic').length,3);
   assert.equal(model.nodes.filter(n=>n.kind==='flow').length,2);
   assert.equal(new Set(model.nodes.filter(n=>n.kind==='flow').map(n=>n.id)).size,2);
+});
+
+test('named sites and cargo-only platforms survive a fresh selection, partitioning both machines and prices',()=>{
+  const near={...planet('a:b'),site:'港'}, far={...near,site:'第二港'};
+  const other={...planet('a'),site:'b:港'};
+  const platform={...space,orbit:'a:b',site:'港'};
+  const table=publish({...universe,mechanics:[
+    local(1,near),local(2,far),local(3,other),
+    {id:4,enabled:true,location:near,mechanic:{type:'rocket-export',item:item.Item,platform}},
+  ],external_inputs:[{id:7,location:near,flow:item,penalty:2}],targets:[],target_expressions:[]})
+    .projects[0].scopes[0];
+  const defaults=initialLocations(environments({entries:[planet('a:b'),planet('a')]}));
+  const choices=selectableSites(defaults,tableSites(structuredClone(table)));
+  assert.deepEqual(choices.filter(p=>p.site),[near,far,other,platform]);
+  assert.deepEqual(choices.filter(p=>cargoPartner(p,platform)),[planet('a:b'),near,far]);
+  const picked=chooseLocation(defaults,{filter:{site:'港',name:'a:b',kind:'planet'}});
+  const index=new Map(table.mechanics.map(row=>[row.id,[{location:row.location,flow:item,amount:-1}]]));
+  index.get(4).push({location:platform,flow:item,amount:1});
+  const implicitInputs=unpricedSources([near,far,other,platform].map(location=>({flow:item,location})),table.external_inputs);
+  const graph=source({entries:table.mechanics,index,implicitInputs,externalInputs:table.external_inputs});
+  const model=buildNetwork(graph);
+  assert.equal(model.nodes.filter(n=>n.kind==='mechanic').length,4);
+  const prices=model.nodes.filter(n=>n.kind==='external');
+  assert.equal(prices.length,4);
+  assert.deepEqual(prices.filter(n=>!n.implicit).map(n=>n.location),[near]);
+  assert.deepEqual(buildNetwork({...graph,locationFilter:picked.filter}).nodes.flatMap(n=>n.entries.map(e=>e.id)),[1,4]);
 });
 test('transfer edges bridge its own source and space; targets and compatibility stay location scoped',()=>{
   const fluid=t=>({Fluid:{name:'water',temperature:t}});

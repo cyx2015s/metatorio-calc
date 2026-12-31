@@ -3,7 +3,7 @@
   import {layoutLocations} from "$lib/mechanics/location-layout";
   import {networkPngTiles} from "$lib/mechanics/network-export";
   import {createNetworkPngSnapshot} from "$lib/mechanics/network-render";
-  import {locationKey, locationLabel} from "$lib/mechanics/located";
+  import {distinctSite, locationKey, locationLabel} from "$lib/mechanics/located";
   import { onMount, untrack, tick } from 'svelte';
   import type { Core, ElementDefinition, StylesheetJson } from 'cytoscape';
   import type { ElkNode } from 'elkjs/lib/elk-api';
@@ -613,7 +613,9 @@
     renderedGrouping = grouping;
     renderedLocationKey = locKey;
     const hadViewport = ownerState.zoom !== undefined;
-    const elements: ElementDefinition[] = snapshot.nodes.map(node => ({data: {id: node.id, label: node.label, kind: node.kind,
+    const elements: ElementDefinition[] = snapshot.nodes.map(node => ({data: {id: node.id, kind: node.kind,
+      label: !clustered && node.location && distinctSite(node.location)
+        ? node.label + '\n' + locationLabel(node.location, (k,n) => runtime.localizedName(k,n)) : node.label,
       ...(clustered?.owner.has(node.id)?{parent:clustered.owner.get(node.id)}:{}),
       ...(node.flow && typeof node.flow !== 'string' && 'Fluid' in node.flow ? {fluid: true} : {}),
       ...(node.utility ? {utility: true} : {}), ...(node.target ? {target: true} : {}),

@@ -1,11 +1,36 @@
-import type { Location, MechanicEntry } from '../runtime/types';
+import type { CargoKind, Location, MechanicEntry } from '../runtime/types';
 
-export function validLocation(site?: Location | null): site is Location {
-  return site?.kind === 'space' || (site?.kind === 'planet' && typeof site.name === 'string');
+function nonempty(value: unknown) {
+  return typeof value === 'string' && value.trim().length > 0;
 }
 
-export const locationKey = (location?: Location) => location ? location.kind === 'space' ? 'space' : `planet:${location.name}` : '';
-export const locationLabel = (location: Location, localize: (kind: string, name: string) => string) => location.kind === 'space' ? '太空' : localize('planet', location.name);
+export function validLocation(location?: Location | null): location is Location {
+  if (!location || (location.site != null && !nonempty(location.site))) return false;
+  return location.kind === 'space' ? location.orbit == null || nonempty(location.orbit)
+    : location.kind === 'planet' && nonempty(location.name);
+}
+
+/** A stock belongs to an environment AND a site. Keep both names opaque,
+ * independent of display labels, delimiters and JSON property order. */
+export function locationKey(location?: Location | null): string {
+  if (!location) return '';
+  return JSON.stringify([location.kind, location.kind === 'planet' ? location.name : location.orbit, location.site]);
+}
+
+export function locationLabel(location: Location, localize: (kind: string, name: string) => string) {
+  const environment = location.kind === 'planet' ? localize('planet', location.name)
+    : location.orbit ? `${localize('space-location', location.orbit)}轨道` : '太空';
+  return location.site ? `${environment} · ${location.site}` : environment;
+}
+
+export function distinctSite(location: Location) {
+  return !!location.site || (location.kind === 'space' && !!location.orbit);
+}
+
+export function cargoLabel(transport: CargoKind, ground: Location, platform: Location, localize: (kind: string, name: string) => string) {
+  const [from, to] = transport === 'rocket-export' ? [ground, platform] : [platform, ground];
+  return `${locationLabel(from, localize)} → ${locationLabel(to, localize)}`;
+}
 
 /** Group grades of the same work and device only at the same site.
  * Keep prototype names opaque, including colons in imported identifiers. */

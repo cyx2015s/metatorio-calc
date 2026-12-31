@@ -2,20 +2,28 @@
   import { runtime, type EditGuard } from '$lib/runtime/store.svelte';
   import type { Location, ProjectId } from '$lib/runtime/types';
   import { locationKey, locationLabel } from '$lib/mechanics/located';
-  import type { Destination } from '$lib/mechanics/universe-locations';
+  import { cargoPartner, inEnvironment, type Destination } from '$lib/mechanics/universe-locations';
   import LocationIcon from './LocationIcon.svelte';
   import SecondaryMenu from './SecondaryMenu.svelte';
   type Picker =
     | { forNew: Destination; project?: never; value?: never; onChange?: never }
     | { forNew?: never; project: ProjectId; value: Location; onChange: (value: Location, expected: EditGuard) => void };
-  let picker: Picker & { planetsOnly?: boolean; label?: string } = $props();
+  let picker: Picker & { partner?: Location; candidates?: Location[]; label?: string; showName?: boolean } = $props();
   const label = $derived(picker.label ?? '地点');
   const value = $derived(picker.forNew ? runtime.universeLocations[picker.forNew] : picker.value);
+  const name = (location: Location) => locationLabel(location, (k,n) => runtime.localizedName(k,n));
+  const accepts = (location: Location) => !picker.partner || cargoPartner(location, picker.partner);
+  const environments = $derived(runtime.universeLocations.choices.filter(accepts));
+  const choices = $derived((picker.candidates ?? runtime.selectableSites).filter(accepts));
+  let environment = $state.raw<Location>();
+  let site = $state('');
 
   // Only the default for new rows is local. Bind a persisted edit to the
   // publication shown when the user opened this menu, including across undo.
   let choose: (location: Location) => void;
   function beginChoice() {
+    environment = environments.find(p => inEnvironment(value, p)) ?? environments[0];
+    site = '';
     if (picker.forNew) {
       const destination = picker.forNew, owner = runtime.universeLocations;
       return (location: Location) => {
@@ -28,29 +36,55 @@
     return (location: Location) => apply(location, expected);
   }
 
-  const choices=$derived.by(()=>{
-    const sites = picker.planetsOnly ? runtime.planets : runtime.universeLocations.choices;
-    if (!picker.forNew && value.kind === "planet" && !sites.some(p => locationKey(p) === locationKey(value))) {
-      return [value, ...sites];
-    }
-    return sites;
-  });
-  const name=(location:Location)=>locationLabel(location,(k,n)=>runtime.localizedName(k,n));
 </script>
 <SecondaryMenu title={label}>
   {#snippet trigger(toggle,open)}
-    <button class="location-picker" aria-label={label} title={`${label}：${name(value)}`} aria-haspopup="dialog" aria-expanded={open}
+    <button type="button" class="location-picker" aria-label={label} title={`${label}：${name(value)}`} aria-haspopup="dialog" aria-expanded={open}
       onclick={() => {
         if (!open) choose = beginChoice();
         toggle();
-      }}><LocationIcon location={value} /></button>
+      }}>
+      <LocationIcon location={value} caption={!picker.showName} />
+      {#if picker.showName}<span class="name">{name(value)}</span>{/if}
+    </button>
   {/snippet}
   {#snippet children(close)}
+    {#if picker.partner?.kind === 'space' && picker.partner.orbit}
+      <p>当前平台位于{runtime.localizedName('planet', picker.partner.orbit)}轨道。要换星球，请先将货运平台改为「太空」或不限轨道的站点。</p>
+    {:else if picker.partner?.kind === 'planet'}
+      <p>可选地面星球的轨道，或能连接多颗星球的太空站点。</p>
+    {/if}
+    {#if !choices.some(p => locationKey(p) === locationKey(value))}
+      <p role="status">「{name(value)}」不在当前可选地点中。可选择下方地点替换。</p>
+    {/if}
     <div class="location-grid">
       {#each choices as location (locationKey(location))}
-        <button class="location-choice" class:selected={locationKey(location)===locationKey(value)} aria-label={name(location)} aria-pressed={locationKey(location)===locationKey(value)} title={name(location)} onclick={()=>{choose(location);close();}}><LocationIcon {location} size={36} /></button>
+        {@const selected = locationKey(location) === locationKey(value)}
+        <button type="button" class="location-choice" class:selected aria-label={name(location)} aria-pressed={selected}
+          title={name(location)} onclick={()=>{choose(location);close();}}>
+          <LocationIcon {location} size={24} caption={false} /><span>{name(location)}</span>
+        </button>
       {/each}
     </div>
+    {#if environments.length}
+      <form onsubmit={event => {
+        event.preventDefault();
+        if (!environment || !site.trim()) return;
+        choose({...environment, site: site.trim()});
+        close();
+      }}>
+        <label>站点环境
+          <select bind:value={environment}>
+            {#each environments as option (locationKey(option))}
+              <option value={option}>{name(option)}</option>
+            {/each}
+          </select>
+        </label>
+        <label>站点名称<input type="text" bind:value={site} placeholder="例如 北港" /></label>
+        <button class="btn" disabled={!site.trim() || !environment}>使用站点</button>
+      </form>
+      <p>同一环境中，同名站点共享库存。不同站点需要货运连接。{picker.forNew ? '添加条目后，站点会随工程保存。' : ''}</p>
+    {/if}
   {/snippet}
 </SecondaryMenu>
 <style>
@@ -72,19 +106,42 @@
   }
   .location-picker {
     min-width: 26px;
+    max-width: 100%;
+    gap: 3px;
     min-height: 26px;
     padding: 2px;
   }
   .location-grid {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+    max-height: min(40dvh, 320px);
+    overflow-y: auto;
     gap: 6px;
+    padding: 2px;
   }
   .location-choice {
-    min-width: 44px;
-    min-height: 44px;
+    justify-content: flex-start;
+    gap: 7px;
+    min-width: 0;
+    min-height: 38px;
     padding: 6px;
+    text-align: left;
+    font-size: 12px;
   }
+  .location-choice span { overflow-wrap: anywhere; white-space: pre-wrap; }
+  .name { font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; text-align: left; }
+  form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px;
+    border-top: 1px solid var(--line);
+    padding-top: 12px;
+    margin-top: 10px;
+  }
+  label { display: grid; gap: 5px; flex: 1 1 120px; min-width: 0; font-size: 12px; }
+  input, select { min-width: 0; width: 100%; height: 30px; }
+  p { margin: 6px 0; font-size: 12px; color: var(--muted); line-height: 1.55; }
   .location-picker:hover,
   .location-choice:hover {
     background: var(--card-hover);

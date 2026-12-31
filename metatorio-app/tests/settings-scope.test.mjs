@@ -37,6 +37,7 @@ function fixture(overrides) {
       preserve_existing_mechanics: false, ignore_surface_conditions: false, alternative_count: 2,
       machine_preferences: [{ id: 'assembling-machine-3', quality: 'rare' }],
       process_filters: [{ provider: 'field/test', revision: 2, facets: { feed: 'wet' } }],
+      orbital_links: [{ground:{kind:'planet',name:'nauvis'},platform:{kind:'space',orbit:'nauvis',site:'outpost'}}],
       enumerate_modules: [{ id: 'speed-module', quality: 'normal' }],
       enumerate_beacons: [{ strategy: 'custom', module_config: { modules: [], beacons: [] } }],
     },
@@ -58,7 +59,7 @@ test('each registered setting overrides only its own field and scope, leaving pe
     mining_productivity: 0, recipe_productivity: [], reactor_neighbours: {},
     orbital_transport_costs: { ...DEFAULT_ORBITAL_TRANSPORT_COSTS, item_flow_penalty_per_sec: 2 },
     preserve_existing_mechanics: true, ignore_surface_conditions: true, alternative_count: null,
-    machine_preferences: [], process_filters: [], enumerate_modules: [], enumerate_beacons: [],
+    machine_preferences: [], process_filters: [], orbital_links: [], enumerate_modules: [], enumerate_beacons: [],
   };
   assert.deepEqual(Object.keys(replacements).sort(), SETTINGS_CATALOG.map(e => e.field).sort());
   for (const [field, value] of Object.entries(replacements)) {

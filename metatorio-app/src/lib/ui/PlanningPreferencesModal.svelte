@@ -14,6 +14,7 @@
   import RichText from "$lib/ui/RichText.svelte";
   import SettingsScope from "./SettingsScope.svelte";
   import ProcessFilters from "./ProcessFilters.svelte";
+  import OrbitalLinks from "./OrbitalLinks.svelte";
   import { createBackdropClose, focusDialog } from "$lib/ui/modal-backdrop";
 
   let {
@@ -173,6 +174,11 @@
 
       <ProcessFilters saved={planning.process_filters ?? []}
         commit={(value, expected) => submit({ field: "process_filters", value }, expected)} />
+
+      {#if project && (projectDefaults || runtime.settingsOwner.target?.universe != null)}
+        <OrbitalLinks project={project.id} saved={planning.orbital_links ?? null}
+          commit={(value, expected) => submit({ field: "orbital_links", value }, expected)} />
+      {/if}
 
       <div class="prefs-section">
         <div class="prefs-title">机器偏好（同机型不同品质各自参选，只占一个名额）</div>

@@ -274,7 +274,7 @@
           {#if groupLocations}
           <div class="mechanic-list-item">
           {#if groupLocations && location && (i === 0 || locationKey(contents.get(dragGroups[i-1].key)!.entries[0].location) !== locationKey(location))}
-            <div class="location-heading"><LocationIcon {location} size={24}/><strong>{locationLabel(location,(k,n)=>runtime.localizedName(k,n))}</strong></div>
+            <div class="location-heading"><LocationIcon {location} size={24} caption={false}/><strong>{locationLabel(location,(k,n)=>runtime.localizedName(k,n))}</strong></div>
           {/if}
           {@render renderGroup(group)}
           </div>

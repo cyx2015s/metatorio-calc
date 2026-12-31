@@ -12,7 +12,7 @@
   import QuickMenu from "./QuickMenu.svelte";
   import { groupModules } from "../mechanics/inventory";
   import ModuleEditor from "./ModuleEditor.svelte";
-  import { isCargoKind, machineKind, mechanicKindLabels, mechanicPrimary, mechanicUnit } from "$lib/mechanics/presentation";
+  import { machineKind, mechanicKindLabels, mechanicPrimary, mechanicUnit } from "$lib/mechanics/presentation";
   import { compactNumber } from "$lib/format";
   import { underflowed } from "./input";
   import { beginEdit, continueEdit, editGuard, sameEdit } from "./edit-guard";
@@ -242,8 +242,14 @@
     </div>
     <div class="configuration">
       {#if entry.location}
-        <LocationPicker {project} value={entry.location} planetsOnly={isCargoKind(kind)} label="机制地点"
+        <LocationPicker {project} value={entry.location} partner={entry.mechanic.platform} label="机制地点"
           onChange={(location, expected) => actions.setLocation(entry.id, location, expected).catch(() => {})} />
+        {#if entry.mechanic.platform}
+          <span aria-hidden="true">{kind === "rocket-export" ? "→" : "←"}</span>
+          <LocationPicker {project} value={entry.mechanic.platform} partner={entry.location} label="货运平台"
+            onChange={(platform, expected) => runtime.mechanicCommands(actions.commands.scope, expected)
+              .setPlatform(entry.id, platform).catch(() => {})} />
+        {/if}
       {/if}
       {#each fields.pickers as picker, index (picker.role)}
         {#if picker.role === "process"}
@@ -534,7 +540,8 @@
     line-height: 1.25;
   }
   .configuration, .metadata { display: flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; }
-  .configuration :global(.location-picker) { width: 28px; height: 28px; padding: 2px; overflow: hidden; }
+  .configuration :global(.menu-anchor:has(.location-picker)) { min-width: 28px; max-width: 36%; }
+  .configuration :global(.location-picker) { height: 28px; padding: 2px; overflow: hidden; }
   .primary, .machine-button { flex: 0 0 auto; width: 28px; height: 28px; }
   .icon-btn.unused { width: auto; gap: 3px; padding-right: 4px; border: 1px dashed var(--line-strong); }
   .kind-label {

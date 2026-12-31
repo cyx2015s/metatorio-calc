@@ -587,34 +587,16 @@
   }
 
   const universeLocations = $derived.by(() => {
-    if (!universe || !factory) return [] as { location: Location; key: string; label: string; count: number }[];
-    const counts = new Map<string, number>();
-    const seen = new Map<string, Location>();
-    const addLoc = (loc: Location | undefined) => {
-      if (!loc) return;
-      const key = locationKey(loc);
-      if (!seen.has(key)) seen.set(key, loc);
-    };
-    for (const entry of mechanics) {
-      if (!entry.location) continue;
-      const key = locationKey(entry.location);
-      addLoc(entry.location);
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    for (const target of targets) addLoc(target.location);
-    for (const input of factory.external_inputs) addLoc(input.location);
-    for (const expr of targetExpressions) {
-      for (const term of expr.terms) addLoc(term.location);
-    }
-    if (seen.size === 0) return [];
-    // 只要宇宙工厂中已有地点，始终在末尾提供「太空」切换切片。
-    addLoc({ kind: "space" });
-    const list = [...seen.entries()].map(([key, location]) => ({
-      key,
-      location,
+    const sites = runtime.universeSites;
+    const list = [...sites].map(([key, {location, count}]) => ({
+      key, location, count,
       label: locationLabel(location, (k, n) => runtime.localizedName(k, n)),
-      count: counts.get(key) ?? 0,
     }));
+    // Moving the last row out of a filtered site must leave a way back.
+    if (universeLocationFilter && !sites.has(locationKey(universeLocationFilter))) {
+      list.push({key: locationKey(universeLocationFilter), location: universeLocationFilter, count: 0,
+        label: locationLabel(universeLocationFilter, (k, n) => runtime.localizedName(k, n))});
+    }
     list.sort((a, b) => {
       if (a.location.kind !== b.location.kind) return a.location.kind === "space" ? 1 : -1;
       return a.label.localeCompare(b.label, "zh-Hans");
@@ -625,7 +607,7 @@
   function selectUniverseScope(loc: Location | null) {
     runtime.selectUniverseLocation({ filter: loc });
     if (loc && locationKey(universeLocationFilter ?? undefined) !== locationKey(loc)) {
-      showNotice("当前目录中没有该星球，请先更换条目地点。");
+      showNotice("当前目录中没有这个星球或轨道，请先更换条目地点。");
     }
   }
 
@@ -1495,11 +1477,11 @@
                 class:active={locationKey(universeLocationFilter ?? undefined) === loc.key}
                 aria-pressed={locationKey(universeLocationFilter ?? undefined) === loc.key}
                 title={loc.location.kind === "space"
-                  ? "筛选「太空」并设为默认新增地点（太空不可火箭发运或轨道投送）"
+                  ? `筛选「${loc.label}」并设为默认新增地点（请在星球上配置货运）`
                   : `筛选「${loc.label}」并同步设为新增地点（启用火箭发运/轨道投送）`}
                 onclick={() => selectUniverseScope(loc.location)}
               >
-                <LocationIcon location={loc.location} size={15} />
+                <LocationIcon location={loc.location} size={15} caption={false} />
                 <span>{loc.label}</span>
                 <span class="scope-count">{loc.count}</span>
               </button>

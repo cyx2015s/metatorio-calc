@@ -1,4 +1,5 @@
 import { physicalFlows } from './rates.ts';
+import { distinctSite } from './located.ts';
 import { isSelectedScope, scopeMessage, type ScopeAddress } from '../runtime/scope.ts';
 import { mechanicOptions, previewLocalEdit } from '../runtime/client';
 import { selectors, isCargoKind, mechanicKindLabels, placementIssue, type PrototypeField, type Selector } from './editor';
@@ -153,15 +154,17 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
 
   /** All reference controls use the same picker, including the first field
    * of an unsaved local or cargo row. Provider controls bind a whole tuple. */
-  async function reference(source: MechanicEntry | {create: Mechanic["type"]}, field: ReferenceField, replacing?: Replacement) {
+  async function reference(source: MechanicEntry | {create: Mechanic["type"]; platform?: Location}, field: ReferenceField, replacing?: Replacement) {
     const entry = "id" in source ? source : undefined;
     const m = entry?.mechanic;
     const {role, catalog, title, label, picker} = field;
     const value = m?.[role];
     if (m && value === undefined) return;
     const {commands, ready, openSelector, review, place, location} = beginSelection(entry?.id ?? replacing?.entry.id, replacing);
+    const presetFields = "create" in source && source.platform && distinctSite(source.platform)
+      ? [{ "set-platform": source.platform }] : [];
     const target = "id" in source ? source.id
-      : {template:{kind:source.create}, ...(location ? {location} : {})};
+      : {template:{kind:source.create, ...(presetFields.length ? {fields:presetFields} : {})}, ...(location ? {location} : {})};
     try {
       const options = picker === null ? null
         : await mechanicOptions(runtime.previewRequest(scope), target, picker);
@@ -181,7 +184,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
           const choice = prototypeSelection(field, name, quality);
           const text = runtime.localizedName(catalog, name) || name;
           const description = field.graded ? text + " · " + (runtime.localizedName("quality", quality) || quality) : text;
-          await place({kind: source.create, fields: [choice]}, description);
+          await place({kind: source.create, fields: [choice, ...presetFields]}, description);
         } else {
           const change = commands.prototypeEdit(source.id, field, name, quality);
           if (isCargoKind(source.mechanic.type)) await change.apply();
@@ -206,7 +209,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
     };
   }
 
-  async function create(kind: Mechanic["type"], draft = false, replacing?: Replacement) {
+  async function create(kind: Mechanic["type"], draft = false, replacing?: Replacement, platform?: Location) {
     const [first] = selectors(kind);
     if (!first || first.role === "process") return;
     if (isCargoKind(kind)) {
@@ -219,7 +222,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
       await place({kind}).catch(error => showNotice(diagnosticFrom(error).message));
       return;
     }
-    return reference({create: kind}, first, replacing);
+    return reference({create: kind, platform}, first, replacing);
   }
 
   async function pick(mechanic: MechanicId, role: MechanicPickKind, a?: number, b?: number) {

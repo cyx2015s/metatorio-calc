@@ -1,7 +1,7 @@
 import { presentFlow, isEnergyFlow } from "../../dual-var.ts";
 import { sourceFlow } from "../../flow-key.ts";
 import { groupModules, installedModules } from "../../mechanics/inventory.ts";
-import { locationLabel } from "../../mechanics/located.ts";
+import { cargoLabel, locationKey, locationLabel } from "../../mechanics/located.ts";
 import { isCargoKind, mechanicKindLabels, mechanicPrimary } from "../../mechanics/presentation.ts";
 import { processCaption, type ProcessIndex } from "../../mechanics/processes.ts";
 import type { Localize } from "../../display-labels.ts";
@@ -83,7 +83,8 @@ export function modulesLabel(config: ModuleConfig, name: Localize) {
 
 export function usageLabel(entry: Usage, name: Localize, processes?: ProcessIndex) {
   const {location, mechanic: m} = entry.column;
-  const prefix = place(location ?? null, name);
+  const prefix = location && m.platform && isCargoKind(m.type)
+    ? cargoLabel(m.type, location, m.platform, name) + " · " : place(location ?? null, name);
   const proto = mechanicPrimary(m, processes);
   const pieces = [qualityName(proto.prototypeKind, { id: proto.name, quality: proto.quality }, name)];
   if (isCargoKind(m.type)) pieces.unshift(mechanicKindLabels[m.type]);
@@ -151,7 +152,7 @@ export function validateBudget(b: Budget): string | undefined {
 // Compare configurations only within a single recipe, location and quality.
 // Do not treat a missing ratio as either 0% or 100%.
 export function recipeGroup(row: Recipe) {
-  return JSON.stringify([row.location, row.recipe.id, row.recipe.quality]);
+  return JSON.stringify([locationKey(row.location), row.recipe.id, row.recipe.quality]);
 }
 
 export function bestRows(rows: Recipe[]) {
