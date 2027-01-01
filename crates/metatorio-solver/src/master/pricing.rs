@@ -38,6 +38,18 @@ pub enum Coverage {
     Exhausted,
 }
 
+impl Coverage {
+    /// All domains must certify the same dual solution. An unfinished
+    /// domain keeps the search open even if other domains are exhausted.
+    pub fn combine(self, other: Self) -> Self {
+        use Coverage::*;
+        match (self, other) {
+            (Pending, _) | (_, Pending) => Pending,
+            (Exhausted, Exhausted) => Exhausted,
+            _ => NoImprovement,
+        }
+    }
+}
 type Oracle<'a> = dyn FnMut(Prices<'_>, &mut Offers<'_>) -> Result<Coverage, Error> + 'a;
 type Members = crate::AIndexMap<usize, usize>;
 
@@ -230,12 +242,9 @@ impl<'a> Generation<'a> {
                         return Err(err);
                     }
                     match result {
-                        Ok(Coverage::Pending) => coverage = Coverage::Pending,
-                        Ok(Coverage::Exhausted) => family.exhausted = true,
-                        Ok(Coverage::NoImprovement) => {
-                            if coverage == Coverage::Exhausted {
-                                coverage = Coverage::NoImprovement;
-                            }
+                        Ok(status) => {
+                            family.exhausted = status == Coverage::Exhausted;
+                            coverage = coverage.combine(status);
                         }
                         // Provider failures aren't certificates about this LP.
                         Err(e @ (Error::Infeasible | Error::Unbounded)) => {

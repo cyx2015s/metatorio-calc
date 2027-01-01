@@ -1,25 +1,19 @@
-//! Independent rows on the restricted master. A delayed family fixes site,
-//! operation, machine and qualities. Purchases and generators are seed
-//! columns. Charge signed flow measurements at each site.
-
-use super::{
-    Algorithm, BalanceModel, Failure, HighsColumnGenMaster, PriceRound, PricingGroup,
-    pricing::price_using,
-};
+//! Compile fixed and flow-dependent parts of the same physical budget.
+//! Each search describes its families in its own order. The master receives
+//! coefficients measured again on each selected, fully expanded column.
+use super::{BalanceModel, Failure, HighsColumnGenMaster, PriceRound, auction::Domain};
 use crate::analysis::metrics::Evaluator;
-use metatorio_core::Resource;
-use metatorio_core::{Context, DualVar, Location, dimensions::Dimensions};
-use metatorio_factorio_candidates::routes::{LinkId, RouteIndex};
-use metatorio_factorio_model::OrbitalTransportCosts;
+use metatorio_core::{DualVar, Location, Resource, dimensions::Dimensions, mechanic::MechanicRefs};
 use metatorio_factorio_model::{
     budget::{Budget, Indicator},
     plan::Candidate,
 };
 use metatorio_production::IndexKey;
 use metatorio_production::column_gen::SideRow;
+use metatorio_solver::AIndexSet;
 use metatorio_solver::study::{metric_penalty, metric_scale};
 use metatorio_solver::{AIndexMap, CompensatedSum, Sparse as Flow, matrix::Phase};
-use std::borrow::Cow;
+use std::ops::Range;
 
 /// The full analysis LP rescales very small costs as one objective.
 /// Never compare a delayed charge to a differently scaled seed.
@@ -37,7 +31,7 @@ pub(super) struct GroupRows<'a> {
     coefficients: Vec<f64>,
     meters: Vec<Meter<'a>>,
     rates: AIndexMap<(Option<Location>, Dimensions), SiteRates>,
-    first_route: usize,
+    blocks: Vec<Range<usize>>,
     cost_rows: Vec<usize>,
 }
 
@@ -51,6 +45,60 @@ struct Meter<'a> {
     evaluator: Evaluator<'a>,
 }
 
+/// Solve-local descriptions. Only families need a fixed coefficient.
+/// Do not allocate anything per module loadout, item or quality here.
+pub(super) struct Profiles<'b> {
+    meters: Vec<Evaluator<'b>>,
+    fixed: Vec<f64>,
+    sites: AIndexSet<(Option<Location>, Dimensions)>,
+    debits: AIndexMap<DualVar, AIndexSet<DualVar>>,
+    magnitudes: Vec<[f64; 2]>,
+}
+
+impl Profiles<'_> {
+    pub fn family(&mut self, site: Option<&Location>, fields: MechanicRefs<'_>) {
+        self.fixed.extend(
+            self.meters
+                .iter()
+                .map(|meter| meter.equipment(site, fields)),
+        );
+    }
+
+    pub fn address(&mut self, site: Option<&Location>, dimensions: &Dimensions) {
+        self.sites.insert((site.cloned(), dimensions.clone()));
+    }
+
+    pub fn debit(&mut self, private: DualVar) {
+        let public = metatorio_factorio_candidates::lifts::metered_input(&private);
+        if public != &private {
+            self.debits
+                .entry(public.clone())
+                .or_default()
+                .insert(private);
+        }
+    }
+
+    /// Include data-dependent measurements when choosing the scale of a
+    /// budget. The producer can stream a whole precompiled table once.
+    pub fn measure(
+        &mut self,
+        mut visit: impl FnMut(&Evaluator<'_>, &mut dyn FnMut(f64)) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for (meter, [min, max]) in self.meters.iter().zip(&mut self.magnitudes) {
+            if meter.has_rates() {
+                visit(meter, &mut |value| {
+                    if value != 0. {
+                        if *min == 0. || value.abs() < *min {
+                            *min = value.abs();
+                        }
+                        *max = max.max(value.abs());
+                    }
+                })?;
+            }
+        }
+        Ok(())
+    }
+}
 /// A single dual solution and its prices for all sites. Keep the original
 /// shadow prices for verifying the columns selected under folded prices.
 pub(super) struct Quote<'a> {
@@ -59,8 +107,6 @@ pub(super) struct Quote<'a> {
     side: &'a [f64],
     pub objective: Objective,
     adjustments: Vec<f64>,
-    algorithm: &'a dyn Algorithm,
-    costs: &'a OrbitalTransportCosts,
 }
 
 /// In Phase I only the direct cost vanishes. The complete original
@@ -97,8 +143,6 @@ impl<'b> GroupRows<'b> {
     pub fn quote<'a, V: IndexKey>(
         &'a self,
         round: &'a PriceRound<Resource, V>,
-        algorithm: &'a dyn Algorithm,
-        costs: &'a OrbitalTransportCosts,
     ) -> Result<Quote<'a>, Failure> {
         let side = &round.side;
         if self.width != side.len() {
@@ -112,8 +156,6 @@ impl<'b> GroupRows<'b> {
                 .objective(round.phase(), side)
                 .map_err(Failure::unsupported)?,
             adjustments: self.adjustments(side).map_err(Failure::backend)?,
-            algorithm,
-            costs,
         })
     }
 
@@ -127,7 +169,7 @@ impl<'b> GroupRows<'b> {
         }
         let factor = sum.value();
         // A binding minimum can pay for a column independently of every
-        // material price. Local and cargo searches both handle that sign.
+        // material price. Every search must handle that sign.
         if !factor.is_finite() {
             return Err("总成本的边际价格超出浮点范围".into());
         }
@@ -138,10 +180,9 @@ impl<'b> GroupRows<'b> {
     /// supplies the true coefficients for seeds and admitted loadouts.
     pub fn compile<'a, V: IndexKey + Copy>(
         budgets: &'b [Budget],
-        routes: &RouteIndex,
+        sources: &[Box<dyn Domain + '_>],
         seed: &BalanceModel<Resource, V>,
         origin: impl Fn(&V) -> Result<Option<Candidate<'a>>, String>,
-        groups: impl Iterator<Item = (Option<&'a Location>, &'a PricingGroup<'a>)> + Clone,
     ) -> Result<(Vec<SideRow<Resource, V>>, Self), String> {
         if budgets.is_empty() {
             return Ok((vec![], Self::default()));
@@ -157,30 +198,29 @@ impl<'b> GroupRows<'b> {
             .chain(seed.activities.iter().map(|a| a.cost))
             .try_for_each(check_price)?;
         let width = budgets.len();
-        let first_route = groups.clone().count();
-        let families = first_route
-            .checked_add(routes.all_links().len())
-            .ok_or("预算矩阵过大")?;
-        let mut classes = None;
-        let mut coefficients = vec![0.; width.checked_mul(families).ok_or("预算矩阵过大")?];
-        let sites: metatorio_solver::AIndexSet<_> = groups
-            .clone()
-            .flat_map(|(site, group)| {
-                std::iter::once((site, Dimensions::empty())).chain(
-                    group
-                        .channels()
-                        .iter()
-                        .map(|(key, _)| (key.location.as_ref(), &key.dimensions)),
-                )
-            })
-            .chain(
-                routes
-                    .fixed_materials()
-                    .map(|(key, _)| (key.location.as_ref(), &key.dimensions)),
-            )
-            .collect();
+
+        let mut profiles = Profiles {
+            meters: budgets.iter().map(|b| Evaluator::new(&b.metric)).collect(),
+            fixed: Vec::new(),
+            sites: Default::default(),
+            debits: Default::default(),
+            magnitudes: vec![[0.; 2]; width],
+        };
+        let mut blocks = Vec::with_capacity(sources.len());
+        for source in sources {
+            let first = profiles.fixed.len() / width;
+            source.describe(&mut profiles)?;
+            blocks.push(first..profiles.fixed.len() / width);
+        }
+        let Profiles {
+            meters: measures,
+            fixed: mut coefficients,
+            sites,
+            debits,
+            magnitudes,
+        } = profiles;
         let mut rows = Vec::with_capacity(width);
-        for (i, budget) in budgets.iter().enumerate() {
+        for (i, (budget, evaluator)) in budgets.iter().zip(measures).enumerate() {
             metatorio_tasks::check_cancelled()?;
             budget
                 .metric
@@ -202,25 +242,21 @@ impl<'b> GroupRows<'b> {
                 });
                 continue;
             }
-            let evaluator = Evaluator::new(&budget.metric);
             let mut slopes = AIndexMap::default();
-            evaluator.visit_rates(sites.iter().copied(), |site, dims, key, both| {
-                let at = (site.cloned(), dims.clone());
-                slopes.insert((at.clone(), key.clone()), both);
-                // Each parcel debits either the public weight or a private
-                // grade, never both. Only physical debits count for a budget.
-                if key.is::<metatorio_core::dual_var::role::RocketWeightCapacity>() && both[0] != 0.
-                {
-                    let values = classes.get_or_insert_with(|| {
-                        routes
-                            .freight_ports()
-                            .collect::<metatorio_solver::AIndexSet<_>>()
-                    });
-                    for grade in values.iter() {
-                        slopes.insert((at.clone(), grade.clone()), [both[0], 0.]);
+            evaluator.visit_rates(
+                sites.iter().map(|(site, dims)| (site.as_ref(), dims)),
+                |site, dims, key, both| {
+                    let at = (site.cloned(), dims.clone());
+                    slopes.insert((at.clone(), key.clone()), both);
+                    if both[0] != 0.
+                        && let Some(inputs) = debits.get(key)
+                    {
+                        for input in inputs {
+                            slopes.insert((at.clone(), input.clone()), [both[0], 0.]);
+                        }
                     }
-                }
-            });
+                },
+            );
             let mut activities = Flow::default();
             for spec in seed.activities.iter() {
                 let id = spec.key;
@@ -241,28 +277,7 @@ impl<'b> GroupRows<'b> {
                     (c != 0.).then(|| (key.clone(), c))
                 })
                 .collect();
-            let mut smallest = 0f64;
-            let mut largest = 0f64;
-            for ((location, group), chunk) in
-                groups.clone().zip(coefficients.chunks_exact_mut(width))
-            {
-                if !slopes.is_empty() && group.has_pending() {
-                    group.measure_pending(location, &evaluator, |value| {
-                        if value != 0. {
-                            if smallest == 0. || value.abs() < smallest {
-                                smallest = value.abs();
-                            }
-                            largest = largest.max(value.abs());
-                        }
-                    })?;
-                }
-                chunk[i] = evaluator.equipment(location, group.template.references());
-            }
-            for id in routes.all_links() {
-                let (at, fields) = routes.descriptor(id);
-                coefficients[(first_route + id.index()) * width + i] =
-                    evaluator.equipment(Some(at), fields);
-            }
+            let [smallest, largest] = magnitudes[i];
             let scale = metric_scale(
                 activities
                     .values()
@@ -294,27 +309,25 @@ impl<'b> GroupRows<'b> {
             if let Some(price) = penalty {
                 check_price(price)?;
             }
-            if !slopes.is_empty() {
-                for ((site, key), weights) in slopes {
-                    let scaled = weights.map(|w| w * scale);
-                    for (w, v) in weights.into_iter().zip(scaled) {
-                        if !v.is_finite() || (v == 0. && w != 0.) {
-                            return Err(format!("{key:?} 预算权重超出浮点范围"));
-                        }
+            for ((site, key), weights) in slopes {
+                let scaled = weights.map(|w| w * scale);
+                for (w, v) in weights.into_iter().zip(scaled) {
+                    if !v.is_finite() || (v == 0. && w != 0.) {
+                        return Err(format!("{key:?} 预算权重超出浮点范围"));
                     }
-                    rates
-                        .entry(site)
-                        .or_default()
-                        .entry(key)
-                        .or_default()
-                        .push((i, scaled));
                 }
-                meters.push(Meter {
-                    row: i,
-                    scale,
-                    evaluator,
-                });
+                rates
+                    .entry(site)
+                    .or_default()
+                    .entry(key)
+                    .or_default()
+                    .push((i, scaled));
             }
+            meters.push(Meter {
+                row: i,
+                scale,
+                evaluator,
+            });
             rows.push(SideRow {
                 min,
                 max,
@@ -328,7 +341,7 @@ impl<'b> GroupRows<'b> {
             rows,
             Self {
                 width,
-                first_route,
+                blocks,
                 coefficients,
                 meters,
                 rates,
@@ -391,31 +404,15 @@ impl Quote<'_> {
         }
     }
 
-    pub fn price_site(
-        &self,
-        markets: &super::pricing::Markets<'_>,
-        site: Option<&Location>,
-        first: usize,
-        groups: &[PricingGroup],
-        ctx: &Context,
-    ) -> Result<Vec<(usize, usize, f64)>, Failure> {
-        if groups.is_empty() {
-            return Ok(Vec::new());
-        }
-        let offsets = if self.rows.width == 0 {
-            &[][..]
+    /// A search always indexes from its own first family. With no side
+    /// rows every adjustment is zero and even the range table is absent.
+    pub fn adjustments(&self, index: usize) -> &[f64] {
+        if self.rows.width == 0 {
+            &[]
         } else {
-            self.adjustments
-                .get(first..first + groups.len())
-                .ok_or_else(|| Failure::invalid("预算价格与候选组不匹配"))?
-        };
-        let prices = super::pricing::Prices::at(ctx, self.costs, site, markets, self.objective);
-        if prices.idle(groups, offsets) {
-            return Ok(Vec::new());
+            &self.adjustments[self.rows.blocks[index].clone()]
         }
-        price_using(self.algorithm, groups, prices, offsets).map_err(Failure::pricing)
     }
-
     /// Form one sparse bid per address and direction before *any* kernel
     /// visits the market. A binding shipment quota can be the sole bid
     /// on a previously unseen inventory row.
@@ -448,32 +445,20 @@ impl Quote<'_> {
         Ok(())
     }
 
-    pub fn route_adjustments(&self) -> &[f64] {
-        &self.adjustments[self.rows.first_route..]
-    }
-    pub fn route_fixed(&self, id: LinkId) -> &[f64] {
-        self.fixed(self.rows.first_route + id.index())
-    }
-    pub fn fixed(&self, group: usize) -> &[f64] {
-        &self.rows.coefficients[group * self.rows.width..(group + 1) * self.rows.width]
-    }
-
-    /// Re-evaluate only the metered rows of admitted columns, in the
-    /// original physical model. This is also an independent check of the
-    /// folded price against the unfolded dual in either phase.
+    /// Physical replay is independent of family ordinals and the folded
+    /// equipment offset. The master adds cost-weighted rows from `cost`.
     pub fn append<V: IndexKey>(
         &self,
         master: &mut HighsColumnGenMaster<Resource, V>,
         id: V,
-        fixed: &[f64],
         origin: Candidate<'_>,
         cost: f64,
         flow: Flow<Resource>,
     ) -> Result<(), Failure> {
-        let mut side = Cow::Borrowed(fixed);
-        if !self.rows.meters.is_empty() || !self.rows.cost_rows.is_empty() {
+        let mut side = vec![0.; self.rows.width];
+        if !side.is_empty() {
             for meter in &self.rows.meters {
-                side.to_mut()[meter.row] = meter.scale
+                side[meter.row] = meter.scale
                     * meter
                         .evaluator
                         .coefficient(origin, cost, flow.iter().map(|(k, &v)| (k, v)))

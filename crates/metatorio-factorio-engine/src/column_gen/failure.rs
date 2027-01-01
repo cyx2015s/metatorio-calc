@@ -1,6 +1,5 @@
-use super::{PricingGroup, RouteIndex, pricing::pricing_group_io};
+use metatorio_core::Resource;
 use metatorio_core::resource::FlowView;
-use metatorio_core::{Context, Resource};
 use metatorio_production::BalanceModel;
 use metatorio_production::IndexKey;
 use metatorio_solver::FailureReason;
@@ -115,11 +114,15 @@ impl Failure {
 /// if the active columns and all still-delayed families lack that direction.
 /// An overestimate of possible support can only suppress a hint.
 pub(super) struct Gaps {
-    providers: AIndexSet<Resource>,
-    consumers: AIndexSet<Resource>,
+    pub(super) providers: AIndexSet<Resource>,
+    pub(super) consumers: AIndexSet<Resource>,
 }
 
 impl Gaps {
+    pub(super) fn is_empty(&self) -> bool {
+        self.providers.is_empty() && self.consumers.is_empty()
+    }
+
     pub(super) fn of<R: IndexKey>(
         active: BalanceModel<Resource, R>,
         prices: &Sparse<Resource>,
@@ -147,60 +150,5 @@ impl Gaps {
             no_provider: self.providers.into_iter().collect(),
             no_consumer: self.consumers.into_iter().collect(),
         }
-    }
-}
-
-impl Gaps {
-    pub(super) fn exclude_groups(
-        &mut self,
-        ctx: &Context<'_>,
-        groups: &[PricingGroup],
-        site: Option<&metatorio_core::Location>,
-    ) -> Result<(), Failure> {
-        for (i, group) in groups.iter().enumerate() {
-            if self.providers.is_empty() && self.consumers.is_empty() {
-                break;
-            }
-            if i.is_multiple_of(256) {
-                metatorio_factorio_model::check_solve_cancelled()?;
-            }
-            let (inputs, outputs) = pricing_group_io(group, ctx, site);
-            for key in inputs {
-                self.consumers.swap_remove(&key);
-            }
-            for key in outputs {
-                self.providers.swap_remove(&key);
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn exclude_routes(
-        &mut self,
-        routes: &RouteIndex,
-        prices: &Sparse<Resource>,
-    ) -> Result<(), Failure> {
-        for (key, &price) in prices {
-            let gaps = if price > 0. {
-                &mut self.providers
-            } else {
-                &mut self.consumers
-            };
-            if let Some(location) = key.location.as_ref()
-                && gaps.contains(key)
-            {
-                let terminal = metatorio_core::expand::Terminal {
-                    location,
-                    dimensions: &key.dimensions,
-                };
-                routes
-                    .visit_direction(terminal, &key.flow, price > 0., |_, _| {
-                        gaps.swap_remove(key);
-                        Ok(())
-                    })
-                    .map_err(Failure::backend)?;
-            }
-        }
-        Ok(())
     }
 }

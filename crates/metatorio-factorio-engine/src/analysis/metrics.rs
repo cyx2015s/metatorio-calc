@@ -110,6 +110,18 @@ impl<'a> Evaluator<'a> {
     /// Fold directional prices at complete addresses. A finite set
     /// of pre-expanded columns can instead use its original coefficients.
     #[cfg(feature = "highs")]
+    pub(crate) fn has_rates(&self) -> bool {
+        match self.kind {
+            Indicator::Power | Indicator::Pollution(_) => true,
+            Indicator::Linear(def) => def
+                .terms
+                .iter()
+                .any(|t| matches!(t.measure, Measure::NetInput(_) | Measure::NetOutput(_))),
+            _ => false,
+        }
+    }
+
+    #[cfg(feature = "highs")]
     pub(crate) fn visit_rates<'s>(
         &self,
         sites: impl Iterator<

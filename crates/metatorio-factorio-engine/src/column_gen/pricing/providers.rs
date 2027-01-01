@@ -7,7 +7,7 @@ use metatorio_core::{Context, DualVar, IdWithQuality, LocalActivity};
 use metatorio_data::types::Effect;
 use metatorio_factorio_model::OrbitalTransportCosts;
 use metatorio_games::Capability;
-use metatorio_solver::matrix::Phase;
+use metatorio_solver::{master::Coverage, matrix::Phase};
 use rayon::prelude::*;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -323,7 +323,7 @@ pub(in crate::column_gen) fn price_using(
     groups: &[PricingGroup],
     prices: Prices<'_>,
     adjustments: &[f64],
-) -> Result<Vec<(usize, usize, f64)>, String> {
+) -> Result<(Coverage, Vec<(usize, usize, f64)>), String> {
     if !adjustments.is_empty() && adjustments.len() != groups.len() {
         return Err("预算价格与候选组不匹配".into());
     }
@@ -345,7 +345,7 @@ pub(in crate::column_gen) fn price_using(
         }
     }
     let Decision::Admit(selected) = decision else {
-        return Ok(Vec::new());
+        return Ok((Coverage::NoImprovement, Vec::new()));
     };
     if selected.is_empty() {
         return Err("定价未完成，未提交改进列或给出证书".into());
@@ -366,5 +366,5 @@ pub(in crate::column_gen) fn price_using(
         }
         winners.push((offer.group, offer.candidate, offer.normalized()));
     }
-    Ok(winners)
+    Ok((Coverage::Pending, winners))
 }

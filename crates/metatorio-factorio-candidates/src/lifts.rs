@@ -12,6 +12,17 @@ pub fn freight_capacity(key: &DualVar) -> Option<f64> {
     key.private_key::<Freight>().map(f64::from_bits)
 }
 
+/// A physical debit can settle against a private capacity row. Measurements
+/// still charge the public input once, never the conversion which feeds it.
+pub fn metered_input(key: &DualVar) -> &DualVar {
+    static WEIGHT: std::sync::LazyLock<DualVar> = std::sync::LazyLock::new(DualVar::rocket_weight);
+    if freight_capacity(key).is_some() {
+        &WEIGHT
+    } else {
+        key
+    }
+}
+
 pub fn classes(store: &PrototypeStore, weight: bool) -> Vec<f64> {
     let mut values = store
         .query::<RocketSiloComponent>()

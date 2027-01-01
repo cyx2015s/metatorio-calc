@@ -1,16 +1,6 @@
-//! 延迟列生成（Delayed Column Generation）自动规划引擎。
-//!
-//! 将原本一次性全量枚举全部 `配方 × 机器 × 插件组合 × 插件塔 × 品质` 的做法改为：
-//! 1. **种子集**：每个 `(配方/采矿, 机器, 品质)` 优先选取无塔空槽列，
-//!    补齐不同温度转换所必需的代表列。反馈回边和纯耗散列可退回定价组。
-//! 2. **截断后效应去重**：同一分组下，经 `restrict_effect` / `maximum_productivity` / `clamped`
-//!    后产生完全相同有效效应时，缓存表只保留一个代表。大组按需重放全部组合；
-//! 3. **Phase I（Farkas 定价）+ Phase II（对偶定价）**：
-//!    - 若初始种子集不可行（例如高倍率品质模组跳过相邻品质，必须混插速度插件降品），
-//!      自动切入 Phase I 取 Farkas 影子价格拉入可行混合列；
-//!    - Phase II 从 HiGHS 提取行对偶。普通配方用标量检验数，有回流、动态热级或采矿时用完整展开，
-//!      只把检验数 `< 0` 的组合实例化并通过 `HighsColumnGenMaster::add_flow` 热启动追加。
-
+//! Delayed generation of physical columns. Candidate domains own search,
+//! pruning and witnesses. Each round uses one set of duals, one submission
+//! policy and one physical admission path, in both feasibility and cost phases.
 use std::collections::HashSet;
 use std::time::Instant;
 
@@ -33,7 +23,10 @@ use metatorio_factorio_model::budget::Budget;
 use metatorio_factorio_model::id::MechanicId;
 use metatorio_factorio_model::plan::PlanEntry;
 
+mod auction;
 mod cone;
+mod prepare;
+use prepare::LocationPricing;
 mod failure;
 use failure::Failure;
 mod limits;
@@ -43,9 +36,7 @@ pub use pricing::{
 };
 mod seeds;
 mod transport;
-use cone::prune_backward_cone;
 use metatorio_factorio_candidates::routes::RouteIndex;
-use pricing::{PricingGroup, reserve_pricing_slots};
 
 /// A unit-independent stopping test for the nonnegative Factorio objective.
 /// With an exact restricted dual, omitted prices r_j >= -eps*c_j imply
@@ -259,112 +250,6 @@ fn columns_only<M>(
     Ok((rows, cost, stats))
 }
 
-struct LocationPricing<'s> {
-    location: Option<metatorio_core::Location>,
-    game: metatorio_core::GameState,
-    groups: Vec<PricingGroup<'s>>,
-    /// Start in the shared budget matrix, populated after any pruning.
-    first_group: usize,
-}
-
-const MIN_ROUTE_BATCH: usize = 128;
-
-/// Early Phase I duals are often degenerate. Admitting thousands of tied
-/// offers at once can leave a much more expensive basis for Phase II.
-/// Reserve separate batches for production and routes. Even a single tiny
-/// offer survives when it is the only improvement. The caller marks only
-/// selected columns, reprices the others and eventually removes both caps.
-fn select_feasibility_columns<R>(
-    local: &mut Vec<(usize, usize, usize, f64)>,
-    routes: &mut Vec<(R, f64)>,
-    rows: usize,
-) {
-    let batch = (rows / 8).max(MIN_ROUTE_BATCH);
-    if local.len() > batch {
-        local.sort_by(|a, b| a.3.total_cmp(&b.3));
-        local.truncate(batch);
-        local.sort_unstable_by_key(|x| (x.0, x.1));
-    }
-    if routes.len() > batch {
-        routes.sort_by(|a, b| a.1.total_cmp(&b.1));
-        routes.truncate(batch);
-    }
-}
-
-/// 优先改进当前解正在使用的配方链（先同品质、再同配方、最后其他），其次按归一化检验数排序。
-/// 这里只决定本轮加入顺序。未选中的组合保留到下一轮重新定价。
-fn select_local_columns<'a>(
-    winners: &mut Vec<(usize, usize, usize, f64)>,
-    batch_size: usize,
-    locations: &[LocationPricing],
-    used: impl Iterator<Item = &'a PlanColumn>,
-) {
-    if winners.len() <= 2 * batch_size {
-        return;
-    }
-
-    let mut exact_recipes = HashSet::new();
-    let mut recipes = HashSet::new();
-    let mut mines = HashSet::new();
-    for mechanic in used {
-        let PlanColumn { activity, location } = mechanic;
-        {
-            let fields = activity.components();
-            if let Some(recipe) = fields.recipe {
-                exact_recipes.insert((location, recipe.id.as_str(), recipe.quality.as_str()));
-                recipes.insert((location, recipe.id.as_str()));
-            }
-            if let Some(resource) = fields.resource {
-                mines.insert((location, resource.as_str()));
-            }
-        }
-    }
-    let priority = |&(location, group, _, _): &(usize, usize, usize, f64)| -> u8 {
-        let local = &locations[location];
-        let fields = local.groups[group].template.components();
-        if let Some(r) = fields.recipe {
-            if exact_recipes.contains(&(&local.location, r.id.as_str(), r.quality.as_str())) {
-                2
-            } else if recipes.contains(&(&local.location, r.id.as_str())) {
-                1
-            } else {
-                0
-            }
-        } else if fields
-            .resource
-            .is_some_and(|m| mines.contains(&(&local.location, m.as_str())))
-        {
-            2
-        } else {
-            0
-        }
-    };
-    // 保留约 3/4 名额优先改进当前活跃生产链，同时预留 1/4 名额给全局归一化检验数最负的替代路线
-    //（如高品质循环回收链或跨星球替代路线），避免替代路线长期被活跃链尾部微调饿死。
-    let mut active = Vec::new();
-    let mut other = Vec::new();
-    for item in winners.drain(..) {
-        if priority(&item) > 0 {
-            active.push(item);
-        } else {
-            other.push(item);
-        }
-    }
-    active.sort_by(|a, b| {
-        priority(b)
-            .cmp(&priority(a))
-            .then_with(|| a.3.total_cmp(&b.3))
-    });
-    other.sort_by(|a, b| a.3.total_cmp(&b.3));
-
-    let other_quota = (batch_size / 4).min(other.len());
-    let active_quota = (batch_size - other_quota).min(active.len());
-    let extra_other = (batch_size - active_quota - other_quota).min(other.len() - other_quota);
-    winners.extend_from_slice(&active[..active_quota]);
-    winners.extend_from_slice(&other[..other_quota + extra_other]);
-    winners.sort_unstable_by_key(|&(location, group, _, _)| (location, group));
-}
-
 // Rebuilding the sparse support with presolve can expose a flow that the
 // larger master balanced only within its feasibility tolerance. Re-optimize
 // over nearly zero reduced-cost alternatives, then verify the compact result.
@@ -463,215 +348,24 @@ pub(crate) fn plan_selected(
     let effective = inputs.rules;
     let universe_doc = inputs.frame();
     let budgets = &universe_doc.budgets;
-    metatorio_factorio_model::check_solve_cancelled()?;
-    let t_enum = Instant::now();
-    let emission_sites = crate::combustion::emission_sites(
-        budgets,
-        &universe_doc.targets,
-        &universe_doc.target_expressions,
-    );
-    let price_emissions = emission_sites;
-    let metatorio_factorio_candidates::Search {
-        locations,
-        mut sites,
-        routes: mut transport_pool,
-    } = inputs.search(metatorio_factorio_candidates::MeasuredGrades::saved(
-        budgets,
-    ))?;
-    let lifts = inputs.lifts();
-    transport_pool
-        .check_prices(|cost| {
-            if budgets.is_empty() {
-                Ok(())
-            } else {
-                limits::check_price(cost)
-            }
-        })
-        .map_err(Failure::unsupported)?;
-    let mut entries: Vec<ProductionEntry> = Vec::new();
-    let mut loc_pricings: Vec<LocationPricing> = Vec::with_capacity(locations.len());
-    let mut seed_links = Vec::new();
-    let mut next_mechanic = 1u64;
-    let mut cache = pricing::EffectCache::default();
-    let mut raw_full_candidates = 0usize;
-    let mut total_unique_candidates = 0usize;
-    let mut coverage = metatorio_factorio_candidates::CandidateCoverage::default();
-
-    for location in &locations {
-        metatorio_factorio_model::check_solve_cancelled()?;
-        let (game, options, local) = sites.at(location.as_ref());
-
-        // 宇宙工厂使用精简种子（仅无插件塔空槽），所有插件/插件塔组合与星际货运均延迟定价；
-        // 随后基于纯图论前向深度分层将回边与纯耗散空槽列也退回定价组，保持前向骨架行集稳定。
-        let pricing::SeedSet {
-            unavailable,
-            seeds,
-            groups,
-            recipe_seed_links,
-            raw_full_candidates: loc_raw,
-            total_unique_candidates: loc_unique,
-            coverage: loc_search,
-        } = {
-            let ctx = lifts.context(store, &game);
-            pricing::enumerate_cached(
-                store,
-                &ctx,
-                options,
-                local,
-                &mut cache,
-                pricing::Site {
-                    budgets,
-                    location: location.as_ref(),
-                    price_emissions: price_emissions(location.as_ref()),
-                },
-            )
-            .map_err(Failure::pricing)?
-        };
-        metatorio_factorio_model::check_solve_cancelled()?;
-        if let Some(reason) = unavailable {
-            return Err(Failure::unsupported(reason));
-        }
-        raw_full_candidates = raw_full_candidates.saturating_add(loc_raw);
-        total_unique_candidates = total_unique_candidates.saturating_add(loc_unique);
-        coverage.merge(loc_search);
-
-        let base_mechanic_id = next_mechanic;
-        for mechanic in seeds {
-            let id = MechanicId(next_mechanic);
-            next_mechanic += 1;
-            entries.push(ProductionEntry {
-                id,
-                enabled: true,
-                mechanic: PlanColumn::placed(mechanic, location.clone()),
-            });
-        }
-
-        if !groups.is_empty() {
-            let loc_idx = loc_pricings.len();
-            if budgets.is_empty() {
-                seed_links.extend(recipe_seed_links.into_iter().map(|(seed, group)| {
-                    (MechanicId(base_mechanic_id + seed as u64), (loc_idx, group))
-                }));
-            }
-            loc_pricings.push(LocationPricing {
-                location: location.clone(),
-                game,
-                groups,
-                first_group: 0,
-            });
-        }
-    }
-
-    if effective.planning.preserve_existing_mechanics {
-        let ctx = metatorio_core::Context::new(store, &inputs.game);
-        for mechanic in metatorio_factorio_model::plan::existing::additional_located(
-            &ctx,
-            universe_doc,
-            &entries,
-        ) {
-            transport_pool.remove(&mechanic);
-            let id = MechanicId(next_mechanic);
-            next_mechanic += 1;
-            entries.push(ProductionEntry {
-                id,
-                enabled: true,
-                mechanic,
-            });
-        }
-    }
-
-    for mechanic in transport_pool.witnesses().map_err(Failure::pricing)? {
-        entries.push(ProductionEntry {
-            id: MechanicId(next_mechanic),
-            enabled: true,
-            mechanic,
-        });
-        next_mechanic += 1;
-    }
-    let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
-
-    let mut temp = inputs.plan_frame(entries.into());
-
-    // The same implicit sites are needed for a diagnostic replay even when
-    // all pending routes have subsequently been priced and removed.
-    let cargo_sites = if transport_pool.is_empty() {
-        Vec::new()
-    } else {
-        transport_pool.stops().cloned().collect()
-    };
-    let pending_lifts = transport_pool.lift_ports();
-    let columns = |document: &metatorio_factorio_model::FactoryFrame| {
-        crate::compile::build_problem(
-            inputs,
-            document,
-            budgets.iter().map(|b| &b.metric),
-            &metatorio_factorio_candidates::Enumeration::Physical,
-            Some(crate::compile::RestrictedSites {
-                connections: &cargo_sites,
-                lifts: &pending_lifts,
-                price_emissions: &price_emissions,
-            }),
-            None,
-        )
-        .map_err(Failure::from)
-    };
-    let (mut seed_problem, routing) = columns(&temp)?;
-    if routing.ambiguous() {
+    let Some(prepare::Initial {
+        frame: mut temp,
+        mut domains,
+        boundary,
+        model: (seed_problem, routing),
+        useful_rows,
+        mut stats,
+    }) = prepare::start(inputs, pricing)?
+    else {
         return Ok(None);
-    }
+    };
+    let lifts = inputs.lifts();
     let conversions = crate::support::ConversionSupport::collect(&seed_problem, &routing.vent)
         .map_err(Failure::invalid)?;
     let mut bindings = routing.bindings;
     let mut active_entries = temp.mechanics;
-
-    // Material reachability says nothing about production required by an
-    // independent lower bound (or a negative coefficient on an upper bound).
-    if budgets.is_empty() {
-        seeds::universe(
-            &mut seed_problem,
-            &mut loc_pricings,
-            &active_entries,
-            seed_links,
-            &transport_pool,
-        );
-    }
-    let seed_candidates = seed_problem.activities.len();
-    let before_groups: usize = loc_pricings.iter().map(|lp| lp.groups.len()).sum();
-    let useful_rows = if budgets.is_empty() {
-        prune_backward_cone(
-            &mut seed_problem,
-            &mut loc_pricings,
-            &mut transport_pool,
-            store,
-            lifts,
-        )
-    } else {
-        let mut next = 0;
-        for site in &mut loc_pricings {
-            site.first_group = next;
-            next += site.groups.len();
-        }
-        None
-    };
-    metatorio_factorio_model::check_solve_cancelled()?;
-    reserve_pricing_slots(loc_pricings.iter_mut().flat_map(|lp| lp.groups.iter_mut()));
-    if std::env::var_os("METATORIO_CG_TRACE").is_some() {
-        let after_groups: usize = loc_pricings.iter().map(|lp| lp.groups.len()).sum();
-        eprintln!(
-            "[UNIV-CONE] flows: {} -> {}, groups: {} -> {}, useful_rows={}",
-            seed_candidates,
-            seed_problem.activities.len(),
-            before_groups,
-            after_groups,
-            useful_rows.as_ref().map_or(0, |u| u.len())
-        );
-    }
-
-    let (side_rows, group_rows) = limits::GroupRows::compile(
-        budgets,
-        &transport_pool,
-        &seed_problem,
-        |var| {
+    let (side_rows, group_rows) =
+        limits::GroupRows::compile(budgets, &domains, &seed_problem, |var| {
             var.mechanic()
                 .map(|id| {
                     crate::support::located_candidate(&active_entries, id)
@@ -679,12 +373,8 @@ pub(crate) fn plan_selected(
                         .map_err(|e| e.to_string())
                 })
                 .transpose()
-        },
-        loc_pricings
-            .iter()
-            .flat_map(|site| site.groups.iter().map(move |g| (site.location.as_ref(), g))),
-    )
-    .map_err(Failure::unsupported)?;
+        })
+        .map_err(Failure::unsupported)?;
     let mut master = if side_rows.is_empty() {
         HighsColumnGenMaster::from_seed_with_useful_rows(&seed_problem, useful_rows)
     } else {
@@ -697,102 +387,20 @@ pub(crate) fn plan_selected(
     master.use_primal_reoptimization();
     on_solving(master.num_cols(), master.num_rows());
 
-    let mut stats = ColumnGenStats {
-        planning_notices: coverage.plan_notices(
-            !active_entries.is_empty() || before_groups > 0 || !transport_pool.is_empty(),
-        ),
-        seed_candidates,
-        total_unique_candidates,
-        raw_full_candidates,
-        enumerate_ms,
-        ..ColumnGenStats::default()
-    };
-
-    // Throttle only the early, often degenerate batches. Deferred offers
-    // stay eligible. Neither constant limits the number of pricing passes.
-    const SMALL_FEASIBILITY_BATCHES: usize = 32;
-    const SMALL_COST_BATCHES: usize = 48;
-
+    let mut schedule = auction::Schedule::default();
     let mut environments = std::collections::HashMap::new();
-    let mut prev_cost: Option<f64> = None;
-    let mut stagnant_rounds: usize = 0;
     loop {
         let result = price_all(&mut master, &mut stats, |master, round, stats| {
-            if let PricingState::Cost { cost, .. } = &round.state {
-                let cost = *cost;
-                if let Some(prev) = prev_cost {
-                    let rel_improve = (prev - cost) / prev.abs().max(1.0);
-                    if rel_improve < 5e-4 {
-                        stagnant_rounds += 1;
-                    } else {
-                        stagnant_rounds = 0;
-                    }
-                }
-                prev_cost = Some(cost);
-            }
             let t_price = Instant::now();
-            let quote = group_rows.quote(round, pricing, &effective.costs)?;
-            let mut by_loc = pricing::Markets::new(&round.material);
-            quote
-                .fold_rates(&mut by_loc)
-                .map_err(Failure::unsupported)?;
-            let mut routes = transport::price_candidates(
-                &transport_pool,
-                &by_loc,
-                quote.objective,
-                quote.route_adjustments(),
-            )
-            .map_err(Failure::backend)?;
-            let mut local_w = Vec::new();
-            for (index, site) in loc_pricings.iter().enumerate() {
-                let offers = quote.price_site(
-                    &by_loc,
-                    site.location.as_ref(),
-                    site.first_group,
-                    &site.groups,
-                    &lifts.context(store, &site.game),
-                )?;
-                local_w.extend(offers.into_iter().map(|(g, c, rc)| (index, g, c, rc)));
-            }
-            match &round.state {
-                PricingState::Feasibility { .. }
-                    if stats.phase1_rounds <= SMALL_FEASIBILITY_BATCHES =>
-                {
-                    select_feasibility_columns(&mut local_w, &mut routes, master.num_rows());
-                }
-                // 按非零列数控制每批大小；若目标已停滞则迅速放宽批次，避免几十轮空转。
-                PricingState::Cost {
-                    primal: primal_flows,
-                    ..
-                } if stats.phase2_rounds <= SMALL_COST_BATCHES && stagnant_rounds < 2 => {
-                    let batch_size = primal_flows.values().filter(|&&v| v > 0.0).count().max(64);
-                    let used = primal_flows
-                        .iter()
-                        .filter(|&(_, &amount)| amount > 0.0)
-                        .filter_map(|(var, _)| var.mechanic())
-                        .map(|id| &active_entries[id.0 as usize - 1].mechanic);
-                    select_local_columns(&mut local_w, batch_size, &loc_pricings, used);
-                    let trans_batch = batch_size.max(MIN_ROUTE_BATCH);
-                    if routes.len() > 2 * trans_batch {
-                        routes.sort_by(|a, b| a.1.total_cmp(&b.1));
-                        routes.truncate(trans_batch);
-                    }
-                }
-                _ => {}
-            }
+            let quote = group_rows.quote(round)?;
+            let (coverage, chosen) =
+                schedule.price(&mut domains, &quote, round, stats, master.num_rows())?;
             stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.;
-            if local_w.is_empty() && routes.is_empty() {
-                return Ok(Coverage::NoImprovement);
-            }
-            let (a1, a2) = (local_w.len(), routes.len());
-            // The search may use a closed form, an ordinal or a sparse
-            // incidence index. Only the actual, fully bound activity enters
-            // the master. Use the very same physical expansion as for a file.
-            let mut admit = |mechanic: PlanColumn,
-                             game: &metatorio_core::GameState,
-                             fixed: &[f64]|
-             -> Result<(), Failure> {
-                metatorio_factorio_model::check_solve_cancelled()?;
+            let added = chosen.len();
+            for mechanic in chosen {
+                let game = environments
+                    .entry(mechanic.location.clone())
+                    .or_insert_with(|| inputs.environment(mechanic.location()));
                 let (flow, cost) = crate::compile::column(
                     &lifts.context(store, game),
                     mechanic.location(),
@@ -809,7 +417,6 @@ pub(crate) fn plan_selected(
                 quote.append(
                     master,
                     ExpandedVarId::Mechanic(id),
-                    fixed,
                     mechanic.candidate(),
                     cost,
                     flow,
@@ -819,56 +426,22 @@ pub(crate) fn plan_selected(
                     enabled: true,
                     mechanic,
                 });
-                Ok(())
-            };
-            for (loc, group, choice, _) in local_w {
-                let site = &mut loc_pricings[loc];
-                let activity = site.groups[group]
-                    .select(choice)
-                    .map_err(Failure::pricing)?;
-                admit(
-                    PlanColumn::placed(activity, site.location.clone()),
-                    &site.game,
-                    quote.fixed(site.first_group + group),
-                )?;
-            }
-            for ((lane, key), _) in routes {
-                let cargo = transport_pool.manifest(lane, key);
-                if !transport_pool.admit(lane, key) {
-                    return Err(Failure::pricing(
-                        "定价未完成：重复提交已进入主问题的活动".into(),
-                    ));
-                }
-                let game = environments
-                    .entry(cargo.location.clone())
-                    .or_insert_with(|| inputs.environment(cargo.location()));
-                admit(cargo, game, quote.route_fixed(lane))?;
             }
             if std::env::var_os("METATORIO_CG_TRACE").is_some() {
-                match &round.state {
-                    PricingState::Feasibility { violation } => eprintln!(
-                        "[UNIV-P1] round={} art={:.4} cols={} rows={} added_local={} added_trans={}",
-                        stats.phase1_rounds,
-                        violation,
-                        master.num_cols(),
-                        master.num_rows(),
-                        a1,
-                        a2
-                    ),
-                    PricingState::Cost { cost, .. } => eprintln!(
-                        "[CG] round={} cost={:.4} cols={} rows={} added_local={} added_trans={} solve_ms={:.1} price_ms={:.1}",
-                        stats.phase2_rounds,
-                        cost,
-                        stats.final_cols,
-                        stats.final_rows,
-                        a1,
-                        a2,
-                        stats.master_solve_ms,
-                        stats.pricing_ms
-                    ),
-                }
+                let (n, value) = match round.state {
+                    PricingState::Feasibility { violation } => (stats.phase1_rounds, violation),
+                    PricingState::Cost { cost, .. } => (stats.phase2_rounds, cost),
+                };
+                eprintln!(
+                    "[CG] phase={:?} round={n} value={value:.5} cols={} rows={} added={added} solve_ms={:.1} price_ms={:.1}",
+                    round.phase(),
+                    master.num_cols(),
+                    master.num_rows(),
+                    stats.master_solve_ms,
+                    stats.pricing_ms
+                );
             }
-            Ok(Coverage::Pending)
+            Ok(coverage)
         })?;
         let PricingState::Cost {
             cost,
@@ -878,13 +451,14 @@ pub(crate) fn plan_selected(
         else {
             drop(master);
             temp.mechanics = active_entries;
-            let problem = columns(&temp)?.0;
+            let problem = boundary.compile(inputs, &temp)?.0;
             let mut gaps = failure::Gaps::of(problem, &result.material)?;
-            for site in &loc_pricings {
-                let ctx = lifts.context(store, &site.game);
-                gaps.exclude_groups(&ctx, &site.groups, site.location.as_ref())?;
+            for domain in &domains {
+                if gaps.is_empty() {
+                    break;
+                }
+                domain.exclude_supported(&mut gaps)?;
             }
-            gaps.exclude_routes(&transport_pool, &result.material)?;
             return Err(gaps.infeasible(&stats.planning_notices));
         };
         stats.candidate_cols = master
@@ -924,8 +498,7 @@ pub(crate) fn plan_selected(
                     return Ok(Some((used, cost, stats)));
                 }
                 Err(_) if !universe_doc.strict_sink && master.refine_bound_scale() => {
-                    prev_cost = None;
-                    stagnant_rounds = 0;
+                    schedule = auction::Schedule::default();
                     continue;
                 }
                 Err(e) if !universe_doc.strict_sink => {
@@ -943,8 +516,7 @@ pub(crate) fn plan_selected(
         }) {
             Ok(used) => used,
             Err(_) if master.refine_bound_scale() => {
-                prev_cost = None;
-                stagnant_rounds = 0;
+                schedule = auction::Schedule::default();
                 continue;
             }
             Err(error) => return Err(Failure::backend(error)),
@@ -997,30 +569,6 @@ mod tests {
             matches!(result,Err(metatorio_factorio_model::RuntimeError::Diagnostic(d)) if d.reason==Some(FailureReason::InvalidModel))
         );
         assert!(notes.is_empty());
-    }
-
-    #[test]
-    fn feasibility_batches_defer_without_marking_or_starving_routes() {
-        let mut local = (0..130).map(|i| (0, i, 0, -1.)).collect::<Vec<_>>();
-        local[0].3 = -1e-30;
-        local[129].3 = -10.;
-        let mut routes = vec![((), -1e-30)];
-        select_feasibility_columns(&mut local, &mut routes, 1000);
-        // A stable tie is broken by enumeration order. Materialization
-        // stays in (location, group) order, not price order.
-        assert_eq!(
-            local.iter().map(|x| x.1).collect::<Vec<_>>(),
-            (1..128).chain([129]).collect::<Vec<_>>()
-        );
-        assert_eq!(routes.len(), 1);
-        // Reprice deferred offers: there is no minimum improvement cutoff.
-        local = vec![(0, 0, 0, -1e-30)];
-        routes = vec![((), -1.); 140];
-        routes[139].1 = -4.;
-        select_feasibility_columns(&mut local, &mut routes, 1000);
-        assert_eq!(routes.len(), 128);
-        assert_eq!(routes[0].1, -4.);
-        assert_eq!(local, [(0, 0, 0, -1e-30)]);
     }
 
     #[test]

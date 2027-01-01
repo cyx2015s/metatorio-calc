@@ -161,7 +161,7 @@ fn defer<G>(
     );
 }
 
-pub(super) fn universe(
+pub(super) fn defer_redundant(
     problem: &mut BalanceModel<Resource, ExpandedVarId>,
     locations: &mut [LocationPricing],
     rows: &[metatorio_factorio_model::ProductionEntry],

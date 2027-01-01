@@ -121,14 +121,9 @@ impl<'a> WeightsByKind<'a> {
                 } else {
                     &self.outputs
                 };
-                // Freight replaces the physical debit. Batch coordinates, by
-                // contrast, are a second constraint on an existing public flow.
-                let key;
-                let flow = if rate < 0.
-                    && metatorio_factorio_candidates::lifts::freight_capacity(&port.flow).is_some()
-                {
-                    key = DualVar::rocket_weight();
-                    &key
+
+                let flow = if rate < 0. {
+                    metatorio_factorio_candidates::lifts::metered_input(&port.flow)
                 } else {
                     &port.flow
                 };

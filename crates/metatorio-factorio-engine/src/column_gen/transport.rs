@@ -21,6 +21,66 @@ use metatorio_factorio_candidates::routes::{LinkId, Parcel, RouteIndex};
 use metatorio_solver::AIndexMap;
 
 use super::pricing::{Markets, PortPrice};
+use super::{Coverage, Failure, auction, failure::Gaps, limits::Profiles};
+
+// In a dense repricing pass stop scanning after a productive page. The
+// common scheduler may defer some or all but one of its offers.
+const DENSE_PAGE: usize = 128;
+
+impl auction::Domain for RouteIndex {
+    fn describe(&self, profiles: &mut Profiles<'_>) -> Result<(), String> {
+        for id in self.all_links() {
+            let (at, fields) = self.descriptor(id);
+            profiles.family(Some(at), fields);
+        }
+        for (key, _) in self.fixed_materials() {
+            profiles.address(key.location.as_ref(), &key.dimensions);
+        }
+        for input in self.freight_ports() {
+            profiles.debit(input);
+        }
+        Ok(())
+    }
+
+    fn search(&mut self, round: &mut auction::Prices<'_>) -> Result<Coverage, Failure> {
+        let (coverage, offers) =
+            price_candidates(self, round.materials, round.objective, round.offsets)
+                .map_err(Failure::backend)?;
+        round.submit(coverage, offers, |(lane, item)| {
+            if !self.admit(lane, item) {
+                return Err(Failure::pricing(
+                    "定价未完成：重复提交已进入主问题的活动".into(),
+                ));
+            }
+            Ok(self.manifest(lane, item))
+        })
+    }
+
+    fn exclude_supported(&self, gaps: &mut Gaps) -> Result<(), Failure> {
+        for (keys, output) in [(&mut gaps.providers, true), (&mut gaps.consumers, false)] {
+            for i in (0..keys.len()).rev() {
+                let key = &keys[i];
+                let Some(location) = key.location.as_ref() else {
+                    continue;
+                };
+                let at = Terminal {
+                    location,
+                    dimensions: &key.dimensions,
+                };
+                let mut supported = false;
+                self.visit_direction(at, &key.flow, output, |_, _| {
+                    supported = true;
+                    Ok(())
+                })
+                .map_err(Failure::backend)?;
+                if supported {
+                    keys.swap_remove_index(i);
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Nonzero quotes only. The ordinal identifies the trigger in the master
 /// without a second structural comparison of sites, names or grade data.
@@ -35,9 +95,9 @@ pub(super) fn price_candidates(
     duals: &Markets<'_>,
     objective: super::limits::Objective,
     offsets: &[f64],
-) -> Result<Vec<((LinkId, Parcel), f64)>, String> {
+) -> Result<(Coverage, Vec<((LinkId, Parcel), f64)>), String> {
     if routes.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Coverage::Exhausted, Vec::new()));
     }
     debug_assert!(offsets.is_empty() || offsets.len() == routes.all_links().len());
     let mut rates = AIndexMap::<Terminal<'_>, Rates>::default();
@@ -140,8 +200,8 @@ pub(super) fn price_candidates(
                 }
                 if let Some(rc) = quote(None, lane, key)? {
                     winners.push(((lane, key), rc));
-                    if winners.len() >= super::MIN_ROUTE_BATCH {
-                        return Ok(winners);
+                    if winners.len() >= DENSE_PAGE {
+                        return Ok((Coverage::Pending, winners));
                     }
                 }
             }
@@ -166,7 +226,14 @@ pub(super) fn price_candidates(
             }
         }
     }
-    Ok(winners)
+    Ok((
+        if winners.is_empty() {
+            Coverage::NoImprovement
+        } else {
+            Coverage::Pending
+        },
+        winners,
+    ))
 }
 
 #[cfg(test)]
@@ -261,7 +328,7 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
 #[test]
 fn negative_cost_reprices_every_pending_quality_across_batches() {
     use metatorio_data::store::PrototypeStore;
-    let count = super::MIN_ROUTE_BATCH + 1;
+    let count = DENSE_PAGE + 1;
     let mut data = serde_json::json!({
         "planet":{"test":{}}, "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
         "item":{}
@@ -286,14 +353,15 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
     objective.factor = -1.;
     let mut seen = 0;
     while seen < 4 * count - 1 {
-        let batch = price_candidates(
+        let (coverage, batch) = price_candidates(
             &pool,
             &Markets::new(&AIndexMap::<Resource, f64>::default()),
             objective,
             &[],
         )
         .unwrap();
-        assert!(!batch.is_empty() && batch.len() <= super::MIN_ROUTE_BATCH);
+        assert_eq!(coverage, Coverage::Pending);
+        assert!(!batch.is_empty());
         for ((id, key), rc) in batch {
             let mechanic = pool.manifest(id, key);
             assert_eq!(rc, -0.5);
@@ -303,16 +371,15 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
     }
     assert_eq!(seen, 4 * count - 1);
     assert!(pool.at(&site).next().is_none());
-    assert!(
-        price_candidates(
-            &pool,
-            &Markets::new(&AIndexMap::<Resource, f64>::default()),
-            objective,
-            &[]
-        )
-        .unwrap()
-        .is_empty()
-    );
+    let (coverage, last) = price_candidates(
+        &pool,
+        &Markets::new(&AIndexMap::<Resource, f64>::default()),
+        objective,
+        &[],
+    )
+    .unwrap();
+    assert_ne!(coverage, Coverage::Pending);
+    assert!(last.is_empty());
 }
 
 #[test]
@@ -397,7 +464,7 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
     let big_a = Resource::new(a.clone(), freight(2500.));
     let prices = [(big_a.clone(), -0.005)].into_iter().collect();
     for phase_one in [true, false] {
-        let winners = price_candidates(
+        let (_, winners) = price_candidates(
             &pool,
             &Markets::new(&prices),
             super::limits::Objective::uncapped(phase_one),
@@ -456,6 +523,7 @@ fn check_sparse_prices(
             objective.factor += shadow;
             let mut quotes = price_candidates(&pool, &Markets::new(&duals), objective, &[])
                 .unwrap()
+                .1
                 .into_iter()
                 .map(|((id, k), v)| (pool.manifest(id, k), v))
                 .collect::<Vec<_>>();

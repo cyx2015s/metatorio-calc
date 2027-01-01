@@ -6,8 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 mod providers;
+mod sites;
 pub(super) use providers::price_using;
 pub use providers::{Algorithm, Decision, Expanded, Fast, Offer, Pricing, Proposal, Round, Scan};
+pub(super) use sites::Sites;
 
 use metatorio_core::dual_var::{ELECTRICITY, HEAT, role as port};
 use metatorio_core::expand::Terminal;
@@ -1258,6 +1260,7 @@ pub(super) fn price_all_groups(
         ),
         adjustments,
     )
+    .map(|(_, bids)| bids)
 }
 
 #[cfg(test)]
