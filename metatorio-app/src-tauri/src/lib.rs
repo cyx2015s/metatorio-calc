@@ -32,7 +32,12 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
         .factorio()?
         .with_solve_timeout(cli.solve_timeout_ms);
     let requests = cli.requests(&std::env::current_dir().map_err(|e| e.to_string())?);
-    let server = (!cli.no_mcp && !cfg!(mobile)).then_some(cli.http);
+    // A side-by-side preview must not claim the installed application's
+    // endpoint. An explicitly selected alternate port still enables MCP.
+    let context = tauri::generate_context!();
+    let reserved =
+        context.config().identifier.ends_with("-preview") && cli.http.port == mcp::DEFAULT_MCP_PORT;
+    let server = (!cli.no_mcp && !cfg!(mobile) && !reserved).then_some(cli.http);
     let interfaces = interfaces();
     let invoke = metatorio_game_tauri::handler(&interfaces)?;
     let builder = tauri::Builder::default();
@@ -66,7 +71,7 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
             Ok(())
         })
         .invoke_handler(invoke)
-        .run(tauri::generate_context!())
+        .run(context)
         .map_err(|e| e.to_string())
 }
 

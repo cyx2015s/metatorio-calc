@@ -5,8 +5,11 @@ use metatorio_extensions::{Distribution, WorkspaceScripts};
 /// Use the same product directory as the packaged desktop. No editor
 /// library depends on the user's home directory or a product identifier.
 pub fn app_data_dir() -> Result<std::path::PathBuf, String> {
+    // The preview builder supplies the desktop's identifier at compile time.
+    // A user's environment at startup cannot redirect the workspace.
+    let id = option_env!("METATORIO_PREVIEW_ID").unwrap_or("com.mirac.metatorio-app");
     dirs::data_dir()
-        .map(|base| base.join("com.mirac.metatorio-app"))
+        .map(|base| base.join(id))
         .ok_or_else(|| "无法定位应用数据目录".to_owned())
 }
 

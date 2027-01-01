@@ -8,10 +8,10 @@ description = "切向量化：纯 MCP 服务（无 GUI，不链接 tauri/webview
 # 链接 GTK，也不需要 xvfb——这是「真 headless」的关键。
 
 [features]
-default = ["product", "all-lp"]
+default = ["product", "all-lp", "updater"]
 product = ["factorio-editor", "metatorio-bundle/product", "factorio-lua", "stdio", "http"]
-factorio-editor = ["catalog", "dep:metatorio-factorio-host", "metatorio-bundle/factorio-editor",
-   "dep:base64", "dep:minisign-verify", "dep:semver", "dep:reqwest"]
+factorio-editor = ["catalog", "dep:metatorio-factorio-host", "metatorio-bundle/factorio-editor"]
+updater = ["dep:base64", "dep:minisign-verify", "dep:semver", "dep:reqwest"]
 stdio = ["dep:tokio", "dep:metatorio-game-mcp", "metatorio-game-mcp/stdio", "metatorio-factorio-host?/mcp"]
 http = ["dep:tokio", "dep:metatorio-game-mcp", "metatorio-game-mcp/http-cli", "metatorio-factorio-host?/mcp"]
 factorio = ["metatorio-bundle/factorio"]

@@ -17,7 +17,10 @@ struct Options {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    const TITLE: &str = "Metatorio · 原生编辑器";
+    let title = match option_env!("METATORIO_PREVIEW_ID") {
+        Some(_) => "Metatorio 2.0 预览版 · 原生编辑器",
+        None => "Metatorio · 原生编辑器",
+    };
     let options = Options::parse();
     #[cfg(not(any(feature = "factorio-editor", feature = "activities")))]
     let _ = options;
@@ -46,7 +49,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .projects
             .open(services.factorio()?, &metatorio_bundle::app_data_dir()?),
     )?;
-    desktop::run(TITLE, runtime, services.documents, move |ctx, workers| {
+    desktop::run(title, runtime, services.documents, move |ctx, workers| {
         #[cfg(not(feature = "factorio-editor"))]
         let _ = (ctx, workers);
         Ok(vec![

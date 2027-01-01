@@ -2,6 +2,12 @@
 
 在 Windows 环境下构建工作区时，由于底层引入了 C++ 求解器依赖（SoPlex 7.1.2 与 HiGHS，两者均通过 Rust `cmake` crate 驱动构建系统），可能遇到特定的生成器与沙箱权限问题。本文档记录了关键排查点与处置策略。
 
+## 构建隔离的 Windows 试用包
+
+在 `metatorio-app` 完成 `pnpm install` 后，从仓库根目录运行 `python scripts/build-preview.py`。脚本编译优化版主桌面、原生编辑器和离线命令行，核对每份产物中的应用 ID 和更新渠道，生成带示例的目录及压缩包，打印可直接打开的路径。试用方法见 [预览说明](preview.md)。
+
+试用包前端使用 `metatorio-app/build-preview`。Cargo 会重建目标目录中的同名 release 产物。分发时只取 `target/previews` 下本次生成的包。正式打包仍使用原发布流程。
+
 ---
 
 ## 1. CMake 生成器版本不兼容

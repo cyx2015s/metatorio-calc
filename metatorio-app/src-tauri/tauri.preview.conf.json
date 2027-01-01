@@ -1,0 +1,16 @@
+{
+  "productName": "Metatorio Planner Preview",
+  "identifier": "com.mirac.metatorio-planner-preview",
+  "build": {
+    "frontendDist": "../build-preview"
+  },
+  "bundle": {
+    "fileAssociations": [],
+    "createUpdaterArtifacts": false
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": []
+    }
+  }
+}

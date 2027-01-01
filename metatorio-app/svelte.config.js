@@ -10,6 +10,7 @@ const config = {
   preprocess: vitePreprocess(),
   kit: {
     adapter: adapter({
+      pages: process.env.VITE_METATORIO_PREVIEW === "1" ? "build-preview" : "build",
       fallback: "index.html",
     }),
   },

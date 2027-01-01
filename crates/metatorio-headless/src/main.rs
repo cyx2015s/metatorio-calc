@@ -10,7 +10,7 @@ mod exchange;
 mod mcp;
 #[cfg(feature = "factorio-editor")]
 mod profile;
-#[cfg(feature = "factorio-editor")]
+#[cfg(feature = "updater")]
 mod update;
 #[cfg(all(feature = "factorio-editor", any(feature = "stdio", feature = "http")))]
 mod workspace;
@@ -53,7 +53,7 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
 
-    #[cfg(feature = "factorio-editor")]
+    #[cfg(feature = "updater")]
     #[command(flatten)]
     update: update::Options,
 
@@ -99,7 +99,7 @@ fn main() {
         }
         return;
     }
-    #[cfg(feature = "factorio-editor")]
+    #[cfg(feature = "updater")]
     if let Some(code) = update::handle(&cli.update) {
         std::process::exit(code);
     }
@@ -161,7 +161,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "factorio-editor")]
+    #[cfg(feature = "updater")]
     #[test]
     fn update_stays_independent_of_offline_commands() {
         assert!(
