@@ -2,90 +2,13 @@
 //! column and row units unavailable to an open-ended provider.
 //! Only selected candidates reach the native solver.
 
+use super::round::{PriceRound, Search, rank, require_improvement};
 use super::{Error, IndexKey, LpSolver, Phase, Plan, Program, Row};
 pub use metatorio_solver::master::GenerationLimits;
-use metatorio_solver::master::{
-    Coverage, Generation, Offers, Prices, Pricing, Restricted, RowOptions,
-};
+use metatorio_solver::master::{Coverage, Generation, Offers, Prices, Restricted, RowOptions};
 use metatorio_solver::matrix::{Bounds, RowId};
 use metatorio_tasks::check_cancelled;
-use std::cmp::Ordering;
-
-fn by_price(a: &(f64, usize), b: &(f64, usize)) -> Ordering {
-    a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))
-}
-
-/// A read-only pricing pass over a *finite*, already frozen activity set.
-/// Keys are local to this solve. The game may inspect its native activity
-/// identifiers and use its own search or ranking strategy. Only the solver
-/// can quote a key or submit its coefficients. In particular, a reversible
-/// row reduction may make raw backend prices meaningless in original units.
-pub struct PriceRound<'a, I, A> {
-    program: &'a Program<I, A>,
-    phase: Phase,
-    prices: &'a [f64],
-    active: &'a [bool],
-    limit: usize,
-}
-
-impl<I: IndexKey, A: IndexKey> PriceRound<'_, I, A> {
-    pub fn phase(&self) -> Phase {
-        self.phase
-    }
-    pub fn limit(&self) -> usize {
-        self.limit
-    }
-
-    pub fn omitted(&self) -> impl Iterator<Item = (usize, &A)> {
-        self.program
-            .keys
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !self.active[*i])
-    }
-
-    /// Returns the exact same unscaled quote used in the built-in scanner,
-    /// with real costs set to zero during feasibility restoration.
-    pub fn reduced_cost(&self, key: usize) -> Result<f64, Error> {
-        if self.active.get(key) != Some(&false) {
-            return Err(Error::Other("pricing key outside the omitted activities"));
-        }
-        self.program
-            .reduced_cost(key, self.program.solver_columns(), self.prices, self.phase)
-    }
-
-    fn validate(&self, keys: &mut [usize]) -> Result<(), Error> {
-        if keys.len() > self.limit {
-            return Err(Error::Other("activity pricing batch exceeds limit"));
-        }
-        if keys.is_empty() {
-            // An empty selection is a claim of completeness, including in
-            // Phase I. A bug must not turn into infeasibility or suboptimality.
-            for (i, active) in self.active.iter().enumerate() {
-                if i.is_multiple_of(4096) {
-                    check_cancelled().map_err(Error::Str)?;
-                }
-                if !active && self.reduced_cost(i)? < 0. {
-                    return Err(Error::Other("activity pricer missed an improving column"));
-                }
-            }
-        }
-        keys.sort_unstable();
-        let mut last = None;
-        for &key in keys.iter() {
-            if last == Some(key) {
-                return Err(Error::Other("duplicate activity pricing key"));
-            }
-            if self.reduced_cost(key)? >= 0. {
-                return Err(Error::Other("activity pricing key is not improving"));
-            }
-            last = Some(key);
-        }
-        Ok(())
-    }
-}
-
-type Search<'a, I, A> = dyn FnMut(&PriceRound<'_, I, A>) -> Result<Vec<usize>, Error> + 'a;
+use std::borrow::Cow;
 
 struct Catalog<'a, I, A> {
     search: Option<&'a mut Search<'a, I, A>>,
@@ -114,50 +37,42 @@ impl<I: IndexKey, A: IndexKey> Catalog<'_, I, A> {
             self.prices[i] = p.row_scale[i] * price / k;
         }
     }
-}
 
-impl<I: IndexKey, A: IndexKey> Pricing for Catalog<'_, I, A> {
     fn price(&mut self, prices: Prices<'_>, offers: &mut Offers<'_>) -> Result<Coverage, Error> {
         let p = self.program;
         let size = offers.remaining().min(self.active.len());
         self.unscale(prices);
         self.pending.clear();
+        let phase = prices.phase();
+        let quote = |i| p.reduced_cost(i, p.solver_columns(), &self.prices, phase);
         if let Some(search) = self.search.as_mut() {
+            let mut native = Cow::Borrowed(self.prices.as_slice());
+            if let Some(reduced) = &p.reduced {
+                reduced.restore_prices(native.to_mut());
+            }
             let round = PriceRound {
-                program: p,
-                phase: prices.phase(),
-                prices: &self.prices,
-                active: &self.active,
+                phase,
                 limit: size,
+                len: p.keys.len(),
+                rows: &p.rows,
+                prices: &native,
+                available: &|i| (!self.active[i]).then(|| &p.keys[i]),
+                quote: &quote,
             };
-            self.pending = search(&round)?;
-            round.validate(&mut self.pending)?;
+            self.pending = round.select(*search)?;
+            for &i in &self.pending {
+                require_improvement(quote(i)?)?;
+            }
         } else {
-            let batch = &mut self.batch;
-            batch.clear();
-            for (i, &included) in self.active.iter().enumerate() {
-                if i.is_multiple_of(4096) {
-                    check_cancelled().map_err(Error::Str)?;
+            rank(&mut self.batch, self.active.len(), size, |i| {
+                if self.active[i] {
+                    return Ok(None);
                 }
-                if included {
-                    continue;
-                }
-                let rc = p.reduced_cost(i, p.solver_columns(), &self.prices, prices.phase())?;
-                // A tiny negative can matter for a large activity. At worst
-                // roundoff admits extra columns, each at most once.
-                if rc < 0. {
-                    batch.push((rc, i));
-                    if batch.len() == size.saturating_mul(2) {
-                        batch.select_nth_unstable_by(size, by_price);
-                        batch.truncate(size);
-                    }
-                }
-            }
-            if batch.len() > size {
-                batch.select_nth_unstable_by(size, by_price);
-                batch.truncate(size);
-            }
-            self.pending.extend(batch.iter().map(|&(_, i)| i));
+                let rc = quote(i)?;
+                // Even a tiny negative can matter for a large activity.
+                Ok((rc < 0.).then_some(rc))
+            })?;
+            self.pending.extend(self.batch.iter().map(|&(_, i)| i));
         }
         if self.pending.is_empty() {
             return Ok(Coverage::NoImprovement);
@@ -209,7 +124,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
     /// improving keys (up to the round limit) or an empty vector to certify
     /// the round. Unused batch slots may admit unique suppliers or consumers
     /// required to operate a chosen activity. For lazy, implicit families see
-    /// [metatorio_solver::master::Pricing].
+    /// [metatorio_solver::master::Generation::register].
     pub fn solve_generated_by(
         &self,
         limits: GenerationLimits,
@@ -253,7 +168,8 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
             unique: Vec::new(),
         };
         let mut session = Generation::new(master);
-        let family = (!self.keys.is_empty()).then(|| session.register(&mut catalog));
+        let family = (!self.keys.is_empty())
+            .then(|| session.register(|prices, offers| catalog.price(prices, offers)));
         let result = session.solve_with(limits)?;
         let values = result.point.primal();
         let amounts = family

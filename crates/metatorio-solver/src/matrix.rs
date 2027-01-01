@@ -22,6 +22,36 @@ pub enum Phase {
     Cost,
 }
 
+impl Phase {
+    /// Quote one canonical sparse column. Terms must be net coefficients,
+    /// in the same row coordinates and units as the supplied dual prices.
+    /// Feasibility restoration assigns zero objective to real activities.
+    #[inline]
+    pub fn reduced_cost(
+        self,
+        cost: f64,
+        terms: impl IntoIterator<Item = (usize, f64)>,
+        prices: &[f64],
+    ) -> Result<f64, Error> {
+        if !cost.is_finite() {
+            return Err(Error::Other("non-finite column cost"));
+        }
+        let mut sum = Sum::default();
+        if self == Self::Cost {
+            sum.add(cost);
+        }
+        for (row, a) in terms {
+            let price = prices.get(row).ok_or(Error::Other("unknown price row"))?;
+            sum.add(-a * price);
+        }
+        let rc = sum.value();
+        if !rc.is_finite() {
+            return Err(Error::Other("non-finite reduced cost"));
+        }
+        Ok(rc)
+    }
+}
+
 impl Row {
     /// The declared right-hand side in native units.
     pub fn rhs(self) -> f64 {

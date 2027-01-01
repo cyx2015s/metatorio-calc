@@ -8,8 +8,9 @@
 //! A net column cannot establish startup inventory, integer feasibility or
 //! scheduling. Keep those requirements in the adapter, outside this model.
 
+use crate::IndexKey;
 use metatorio_solver::Error;
-use metatorio_solver::{AIndexMap, AIndexSet, IndexKey, LpSolver, Sparse};
+use metatorio_solver::{AIndexMap, AIndexSet, LpSolver, Sparse};
 use metatorio_solver::{CompensatedSum as Sum, numerics::Measure};
 use std::sync::Arc;
 
@@ -18,9 +19,15 @@ mod generation;
 #[cfg(feature = "highs")]
 mod witness;
 #[cfg(feature = "highs")]
-pub use generation::{GenerationLimits, PriceRound};
+pub use generation::GenerationLimits;
 #[cfg(feature = "highs")]
-pub use witness::Replay;
+mod round;
+#[cfg(feature = "highs")]
+pub use round::PriceRound;
+#[cfg(feature = "highs")]
+mod delayed;
+#[cfg(feature = "highs")]
+pub use delayed::Admitted;
 mod model;
 mod table;
 pub use model::StudyKeys;
@@ -227,21 +234,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         prices: &[f64],
         phase: Phase,
     ) -> Result<f64, Error> {
-        let cost = if phase == Phase::Cost {
-            self.costs[i]
-        } else {
-            0.
-        };
-        let mut sum = Sum::default();
-        sum.add(cost);
-        for (row, a) in columns.terms(i) {
-            sum.add(-a * prices[row]);
-        }
-        let rc = sum.value();
-        if !rc.is_finite() {
-            return Err(Error::Other("non-finite activity price"));
-        }
-        Ok(rc)
+        phase.reduced_cost(self.costs[i], columns.terms(i), prices)
     }
 
     /// Reference path. Transpose directly into the existing backend-neutral LP
@@ -419,33 +412,20 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         solver: LpSolver,
         column_generation: bool,
     ) -> Result<Plan<I, A>, Error> {
-        let mut primal = Primal::new(self.rows.len());
-        for (n, value) in values.into_iter().enumerate() {
-            if n.is_multiple_of(4096) {
-                metatorio_tasks::check_cancelled().map_err(Error::Str)?;
-            }
-            let (i, x) = value?;
-            if primal.active(x)? && i < self.keys.len() {
-                primal.add(
-                    self.keys[i].clone(),
-                    x,
-                    self.costs[i],
-                    self.columns.terms(i).iter().copied(),
-                );
-            }
-        }
+        let primal = Primal::read(
+            self.rows.len(),
+            &self.keys,
+            &self.costs,
+            &self.columns,
+            values,
+        )?;
         if let Some(reduced) = &self.reduced {
             reduced.validate(&primal.amounts, &self.keys, &self.columns)?;
         }
-        let rows = self
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(i, (key, &row))| Ok((i, key.clone(), row)));
         Ok(Plan {
             snapshot: self.snapshot.clone(),
             values: primal.finish(
-                rows,
+                &self.rows,
                 cost,
                 solver,
                 column_generation,
@@ -466,36 +446,45 @@ struct Primal<A> {
 }
 
 impl<A: IndexKey> Primal<A> {
-    fn new(rows: usize) -> Self {
-        Self {
+    fn read(
+        rows: usize,
+        keys: &AIndexSet<A>,
+        costs: &[f64],
+        columns: &Columns,
+        values: impl IntoIterator<Item = Result<(usize, f64), Error>>,
+    ) -> Result<Self, Error> {
+        let mut result = Self {
             totals: vec![Measure::default(); rows],
             amounts: Sparse::default(),
             objective: Measure::default(),
             max_violation: 0.,
+        };
+        for (n, value) in values.into_iter().enumerate() {
+            if n.is_multiple_of(4096) {
+                metatorio_tasks::check_cancelled().map_err(Error::Str)?;
+            }
+            let (i, x) = value?;
+            if !x.is_finite() {
+                return Err(Error::Other("non-finite activity amount"));
+            }
+            if i >= keys.len() {
+                return Err(Error::Other("unknown activity position"));
+            }
+            result.max_violation = result.max_violation.max(-x);
+            if x > 0. {
+                result.amounts.insert(keys[i].clone(), x);
+                result.objective.add(costs[i] * x);
+                for &(row, amount) in columns.terms(i) {
+                    result.totals[row].add(amount * x);
+                }
+            }
         }
-    }
-
-    fn active(&mut self, x: f64) -> Result<bool, Error> {
-        if !x.is_finite() {
-            return Err(Error::Other("non-finite activity amount"));
-        }
-        // Some backends return tiny negative values at a bound. Revalidate
-        // rows and cost with these values projected to zero.
-        self.max_violation = self.max_violation.max(-x);
-        Ok(x > 0.)
-    }
-
-    fn add(&mut self, key: A, x: f64, cost: f64, terms: impl IntoIterator<Item = (usize, f64)>) {
-        self.amounts.insert(key, x);
-        self.objective.add(cost * x);
-        for (i, a) in terms {
-            self.totals[i].add(a * x);
-        }
+        Ok(result)
     }
 
     fn finish<I: IndexKey>(
         self,
-        rows: impl IntoIterator<Item = Result<(usize, I, Row), Error>>,
+        rows: &AIndexMap<I, Row>,
         cost: f64,
         solver: LpSolver,
         column_generation: bool,
@@ -513,8 +502,7 @@ impl<A: IndexKey> Primal<A> {
         }
         let mut max_violation = self.max_violation;
         let mut totals = Sparse::default();
-        for row in rows {
-            let (i, key, bound) = row?;
+        for (i, (key, &bound)) in rows.iter().enumerate() {
             let total = self.totals[i].value();
             if !bound.accepts(total, self.totals[i].volume) {
                 return Err(Error::Str(format!(
@@ -522,12 +510,7 @@ impl<A: IndexKey> Primal<A> {
                 )));
             }
             max_violation = max_violation.max(bound.violation(total));
-            if totals.insert(key, total).is_some() {
-                return Err(Error::Other("duplicate activity row key"));
-            }
-        }
-        if totals.len() != self.totals.len() {
-            return Err(Error::Other("incomplete activity row mapping"));
+            totals.insert(key.clone(), total);
         }
         Ok(PlanValues {
             solver,

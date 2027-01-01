@@ -4,6 +4,7 @@
 //! transactions and independent limits once. All columns, including late
 //! arrivals, go through the same projection as the seed.
 
+use crate::IndexKey;
 use crate::balance::BalanceModel;
 use crate::ports::{Port, Ports};
 use metatorio_solver::lp_model::ResolutionError;
@@ -12,7 +13,7 @@ use metatorio_solver::master::{
     price_until_complete,
 };
 use metatorio_solver::matrix::{Bounds, RowId};
-use metatorio_solver::{AIndexMap, AIndexSet, CompensatedSum, IndexKey, Sparse as Flow};
+use metatorio_solver::{AIndexMap, AIndexSet, CompensatedSum, Sparse as Flow};
 
 /// An independent constraint on activities and external supplies. These rows
 /// never alias resource balances, conversion flows or target expressions.
@@ -177,7 +178,7 @@ enum Pending {
 /// HiGHS 增量列生成主问题（Restricted Master Problem）。
 pub struct HighsColumnGenMaster<I, F>
 where
-    I: IndexKey,
+    I: IndexKey + 'static,
     F: IndexKey,
 {
     problem: Restricted,
@@ -195,7 +196,7 @@ where
 
 impl<I, F> HighsColumnGenMaster<I, F>
 where
-    I: IndexKey,
+    I: IndexKey + 'static,
     F: IndexKey,
 {
     /// 从初始种子 `BalanceModel` 构建 HiGHS 受限主问题。

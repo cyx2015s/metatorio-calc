@@ -4,8 +4,9 @@
 //! inventory or new candidate search takes place inside this service.
 use ecs_app::App;
 use metatorio_games::{Capability, Document, Operation, Provider, ReportView, Selected, Service};
+use metatorio_production::IndexKey;
 use metatorio_production::Program;
-use metatorio_solver::{Error, IndexKey, LpSolver};
+use metatorio_solver::{Error, LpSolver};
 use schemars::JsonSchema;
 use serde::{Serialize, de::DeserializeOwned};
 use std::{marker::PhantomData, sync::Arc};

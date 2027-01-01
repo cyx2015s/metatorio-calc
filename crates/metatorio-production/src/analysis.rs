@@ -4,6 +4,7 @@ mod connect;
 pub use connect::Link;
 
 use crate::Activity;
+use crate::IndexKey;
 use crate::balance::{
     BalanceModel, Columns, FailureReason, ProductionSolution, Readout, missing_directions, totals,
 };
@@ -14,7 +15,7 @@ use metatorio_solver::study::Study;
 pub use metatorio_solver::study::{
     Frontier, FrontierOptions, FrontierPoint, Limit, LimitRows, Metric, metric_scale,
 };
-use metatorio_solver::{AIndexMap, AIndexSet, Error, IndexKey, Sparse as Flow};
+use metatorio_solver::{AIndexMap, AIndexSet, Error, Sparse as Flow};
 
 pub struct Model<I: IndexKey, R: IndexKey> {
     study: Study,

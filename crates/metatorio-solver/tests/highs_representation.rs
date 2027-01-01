@@ -4,8 +4,8 @@
 
 use metatorio_solver::{
     EditSession, Error, LpSolver,
-    master::{Coverage, Generation, Offers, Prices, Pricing, Restricted},
-    matrix::{Bounds as B, Matrix, RowId},
+    master::{Coverage, Generation, Restricted},
+    matrix::{Bounds as B, Matrix},
     study::Study,
 };
 
@@ -56,22 +56,18 @@ fn changing_units_preserves_signed_endpoints_parameters_and_original_prices() {
 fn explicit_units_let_an_open_pricer_offer_a_tiny_cheap_direction() {
     const A: f64 = 1e-10;
     const U: f64 = (1_u64 << 34) as f64;
-    struct Cheap(RowId);
-    impl Pricing for Cheap {
-        fn price(&mut self, p: Prices<'_>, offers: &mut Offers<'_>) -> Result<Coverage, Error> {
-            let cost = 0.01 * A * U;
-            let column = [(self.0, A * U)];
-            near(p.get(self.0)?, 1.);
-            near(p.reduced_cost(cost, column)?, -0.99 * A * U);
-            offers.add(0, B::new(0., 2. / A / U), cost, column)?;
-            Ok(Coverage::Exhausted)
-        }
-    }
     let mut master = Restricted::new();
     let row = master.add_row(B::at_least(1.)).unwrap();
     let expensive = master.add_column(B::NONNEGATIVE, 1., [(row, 1.)]).unwrap();
     let mut generation = Generation::new(master);
-    let family = generation.register(Cheap(row));
+    let family = generation.register(|p, offers| {
+        let cost = 0.01 * A * U;
+        let column = [(row, A * U)];
+        near(p.get(row)?, 1.);
+        near(p.reduced_cost(cost, column)?, -0.99 * A * U);
+        offers.add(0, B::new(0., 2. / A / U), cost, column)?;
+        Ok(Coverage::Exhausted)
+    });
     let answer = generation.solve().unwrap();
     let (_, cheap) = answer.columns(family).unwrap().next().unwrap();
     near(answer.point.value(cheap).unwrap() * U, 1. / A);
@@ -155,17 +151,13 @@ fn unrepresentable_spans_do_not_leave_a_partially_submitted_lp() {
     assert_eq!((master.num_rows(), master.num_cols()), (1, 0));
 
     // A swallowed adapter error is not a pricing certificate.
-    struct Invalid(RowId);
-    impl Pricing for Invalid {
-        fn price(&mut self, _: Prices<'_>, offers: &mut Offers<'_>) -> Result<Coverage, Error> {
-            let _ = offers.add(0, B::new(0., 1e10), 1e-12, [(self.0, 1e-10)]);
-            Ok(Coverage::NoImprovement)
-        }
-    }
     master
         .add_column(B::NONNEGATIVE, 1., [(target, 1.)])
         .unwrap();
     let mut generation = Generation::new(master);
-    generation.register(Invalid(target));
+    generation.register(|_, offers| {
+        let _ = offers.add(0, B::new(0., 1e10), 1e-12, [(target, 1e-10)]);
+        Ok(Coverage::NoImprovement)
+    });
     unsupported(generation.solve());
 }

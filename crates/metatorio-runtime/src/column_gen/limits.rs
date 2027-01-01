@@ -11,9 +11,10 @@ use crate::document::OrbitalTransportCosts;
 use crate::universe::routes::{LinkId, RouteIndex};
 use metatorio_core::Resource;
 use metatorio_core::{Context, DualVar, Location, dimensions::Dimensions};
+use metatorio_production::IndexKey;
 use metatorio_production::column_gen::SideRow;
 use metatorio_solver::study::{metric_penalty, metric_scale};
-use metatorio_solver::{AIndexMap, CompensatedSum, IndexKey, Sparse as Flow, matrix::Phase};
+use metatorio_solver::{AIndexMap, CompensatedSum, Sparse as Flow, matrix::Phase};
 use std::borrow::Cow;
 
 /// The full analysis LP rescales very small costs as one objective.

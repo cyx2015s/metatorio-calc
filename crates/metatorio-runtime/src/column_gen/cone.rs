@@ -12,7 +12,8 @@ use metatorio_core::dual_var::role as port;
 use metatorio_core::{DualVar, Resource};
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::BalanceModel;
-use metatorio_solver::{AIndexMap, AIndexSet, IndexKey};
+use metatorio_production::IndexKey;
+use metatorio_solver::{AIndexMap, AIndexSet};
 
 use super::pricing::pricing_group_io;
 use super::{LocationPricing, RouteIndex};

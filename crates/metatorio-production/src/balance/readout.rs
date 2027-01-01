@@ -1,8 +1,9 @@
 //! Project physical totals and the external transactions separately. Keep
 //! only the original order and references into the frozen LP where possible.
 use super::{BalanceModel, Columns, ProductionSolution};
+use crate::IndexKey;
 use metatorio_solver::matrix::{Matrix, Parameters, RowId, RowReadout, SparseRow};
-use metatorio_solver::{EditSession, Error, IndexKey, Sparse};
+use metatorio_solver::{EditSession, Error, Sparse};
 
 pub(super) enum Output {
     Stored(RowId),

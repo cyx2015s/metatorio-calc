@@ -8,7 +8,8 @@ use metatorio_core::DualVar;
 use metatorio_core::{LocalActivity, Location, Resource};
 use metatorio_data::store::PrototypeGroup;
 use metatorio_production::BalanceModel;
-use metatorio_solver::{AIndexMap, AIndexSet, IndexKey};
+use metatorio_production::IndexKey;
+use metatorio_solver::{AIndexMap, AIndexSet};
 
 // The layering collapses quality and temperature, never site or namespace.
 // No owned prototype name is copied per nonzero or per route.
@@ -284,7 +285,7 @@ fn is_back_edge_seed_flow<'a, I: 'a, F>(
     mut mat_depth: F,
 ) -> bool
 where
-    I: metatorio_solver::IndexKey,
+    I: metatorio_production::IndexKey,
     F: FnMut(&I) -> (bool, Option<usize>),
 {
     let mut has_any_positive = false;
@@ -350,7 +351,7 @@ mod tests {
         DualVar::fluid(name.to_string(), [15.into(); 2])
     }
 
-    fn flow_from<I: metatorio_solver::IndexKey>(
+    fn flow_from<I: metatorio_production::IndexKey>(
         pairs: Vec<(I, f64)>,
     ) -> metatorio_solver::Sparse<I> {
         pairs.into_iter().collect()

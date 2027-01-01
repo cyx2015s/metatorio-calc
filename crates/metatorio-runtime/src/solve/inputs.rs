@@ -6,8 +6,9 @@ use crate::{
 };
 use crate::{FactoryFrame, analysis::PlanColumn};
 use metatorio_core::Resource;
+use metatorio_production::IndexKey;
 use metatorio_production::{BalanceModel, TargetSpec};
-use metatorio_solver::{IndexKey, LpSolver, Sparse as Flow};
+use metatorio_solver::{LpSolver, Sparse as Flow};
 use std::collections::HashMap;
 
 // File import repairs duplicate IDs, but a caller can supply a table directly.

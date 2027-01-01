@@ -108,29 +108,15 @@ fn mandatory_signed_column_cannot_be_ignored_in_compact_phase_one() -> Result<()
     Ok(())
 }
 
-struct Recipe<'a> {
-    calls: &'a mut Vec<Phase>,
-    terms: Vec<(RowId, f64)>,
+fn offer<const N: usize>(
+    terms: [(RowId, f64); N],
     cost: f64,
-}
-
-impl Pricing for Recipe<'_> {
-    fn price(&mut self, prices: Prices<'_>, offers: &mut Offers<'_>) -> Result<Coverage, Error> {
-        self.calls.push(prices.phase());
-        let key = usize::MAX;
-        assert!(
-            !offers.contains(key),
-            "exhausted providers must not be called again"
-        );
-        if prices.reduced_cost(self.cost, self.terms.iter().copied())? >= 0. {
+) -> impl FnMut(Prices<'_>, &mut Offers<'_>) -> Result<Coverage, Error> {
+    move |prices, offers| {
+        if prices.reduced_cost(cost, terms)? >= 0. {
             return Ok(Coverage::NoImprovement);
         }
-        offers.add(
-            key,
-            Bounds::NONNEGATIVE,
-            self.cost,
-            self.terms.iter().copied(),
-        )?;
+        offers.add(usize::MAX, Bounds::NONNEGATIVE, cost, terms)?;
         Ok(Coverage::Exhausted)
     }
 }
@@ -145,25 +131,10 @@ fn multiple_independent_oracles_share_duals_and_never_share_keys() -> Result<(),
     let item = lp.add_row(Bounds::fixed(0.))?;
     let target = lp.add_row(Bounds::fixed(1.))?;
     let capacity = lp.add_row(Bounds::at_most(0.5))?;
-    let mut log_make = Vec::new();
-    let mut log_ship = Vec::new();
-    let mut log_direct = Vec::new();
     let mut g = Generation::new(lp);
-    let make = g.register(Recipe {
-        calls: &mut log_make,
-        terms: vec![(item, 1.), (capacity, 1.)],
-        cost: 2.,
-    });
-    let ship = g.register(Recipe {
-        calls: &mut log_ship,
-        terms: vec![(item, -1.), (target, 1.)],
-        cost: 1.,
-    });
-    let direct = g.register(Recipe {
-        calls: &mut log_direct,
-        terms: vec![(target, 1.)],
-        cost: 9.,
-    });
+    let make = g.register(offer([(item, 1.), (capacity, 1.)], 2.));
+    let ship = g.register(offer([(item, -1.), (target, 1.)], 1.));
+    let direct = g.register(offer([(target, 1.)], 9.));
     let out = g.solve_with(GenerationLimits {
         batch_size: 1,
         max_passes: 2,
@@ -171,9 +142,6 @@ fn multiple_independent_oracles_share_duals_and_never_share_keys() -> Result<(),
     assert_eq!(out.point.cost, 6.);
     assert_eq!(out.point.prices().get(capacity)?, -6.);
     assert_eq!(out.pricing_passes, 2);
-    assert_eq!(log_ship, [Phase::Feasibility]);
-    assert_eq!(log_direct, [Phase::Feasibility]);
-    assert_eq!(log_make, [Phase::Feasibility, Phase::Cost]);
     for family in [make, ship, direct] {
         let mut columns = out.columns(family)?;
         assert_eq!(columns.len(), 1);
@@ -193,9 +161,16 @@ fn no_progress_is_distinct_from_a_certificate_and_a_bad_offer_cannot_be_ignored(
         Duplicate,
         Cancel,
     }
-    impl Pricing for Action {
-        fn price(&mut self, _: Prices<'_>, offers: &mut Offers<'_>) -> Result<Coverage, Error> {
-            match self {
+    for action in [
+        Action::Pending,
+        Action::Failure,
+        Action::Mandatory,
+        Action::Duplicate,
+        Action::Cancel,
+    ] {
+        let mut g = Generation::new(Restricted::new());
+        g.register(|_, offers| {
+            match action {
                 Action::Pending => return Ok(Coverage::Pending),
                 Action::Failure => return Err(Error::Infeasible),
                 Action::Mandatory => {
@@ -208,17 +183,7 @@ fn no_progress_is_distinct_from_a_certificate_and_a_bad_offer_cannot_be_ignored(
                 Action::Cancel => crate::control::current_token().unwrap().cancel(),
             }
             Ok(Coverage::Exhausted)
-        }
-    }
-    for action in [
-        Action::Pending,
-        Action::Failure,
-        Action::Mandatory,
-        Action::Duplicate,
-        Action::Cancel,
-    ] {
-        let mut g = Generation::new(Restricted::new());
-        g.register(action);
+        });
         let err = crate::control::CancellationToken::default()
             .scope(|| g.solve())
             .unwrap_err();

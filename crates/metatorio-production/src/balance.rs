@@ -6,9 +6,10 @@ mod trade_tests;
 use readout::Output;
 pub use readout::PreparedTargets;
 
+use crate::IndexKey;
 use crate::ports::{Port, Ports};
 use metatorio_solver::matrix::{Bounds, ColumnId, ColumnRange, Matrix, RowId, SparseRow};
-use metatorio_solver::{AIndexMap, AIndexSet, CompensatedSum, IndexKey, Sparse as Flow};
+use metatorio_solver::{AIndexMap, AIndexSet, CompensatedSum, Sparse as Flow};
 use metatorio_solver::{Error, SolveReport};
 use std::time::Instant;
 
@@ -27,7 +28,7 @@ pub struct ProblemSize {
 
 /// Both primal flows and projected target prices may involve cancellation.
 /// Use the result map's insertion order as the only index into the sums.
-pub(crate) fn totals<'a, I: IndexKey>(
+pub(crate) fn totals<'a, I: IndexKey + 'a>(
     terms: impl IntoIterator<Item = (&'a I, f64)>,
 ) -> Result<Flow<I>, Error> {
     let mut out = Flow::default();
@@ -106,7 +107,7 @@ impl<I: IndexKey> Columns<I> {
         )
     }
 
-    fn project<'a, R: IndexKey>(
+    fn project<'a, R: IndexKey + 'a>(
         &self,
         sol: metatorio_solver::LpSolution,
         readout: Readout,
@@ -114,7 +115,10 @@ impl<I: IndexKey> Columns<I> {
         source: impl Fn(usize) -> Option<(&'a I, &'a f64)>,
         sink: impl Fn(usize) -> Option<(&'a I, &'a f64)>,
         read: impl FnOnce(&metatorio_solver::LpSolution, &[f64]) -> Result<Flow<I>, Error>,
-    ) -> Result<ProductionSolution<I, R>, Error> {
+    ) -> Result<ProductionSolution<I, R>, Error>
+    where
+        I: 'a,
+    {
         let values = |range: ColumnRange| {
             range.values(&sol).ok_or(Error::Other(
                 "point does not belong to this production model",
@@ -160,7 +164,7 @@ impl<I: IndexKey> Columns<I> {
 
 /// Scan a contiguous slice of primal values. Only active ports need their
 /// resource and price, so a warm read never copies the entire supply table.
-fn trades<'a, I: IndexKey>(
+fn trades<'a, I: IndexKey + 'a>(
     values: &[f64],
     port: impl Fn(usize) -> Option<(&'a I, &'a f64)>,
 ) -> Result<Vec<Trade<I>>, Error> {

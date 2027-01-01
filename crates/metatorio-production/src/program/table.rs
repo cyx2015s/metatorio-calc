@@ -56,24 +56,10 @@ impl<I: IndexKey, A: IndexKey> ActivityTable<I, A> {
         if self.keys.contains(&key) {
             return Err(format!("duplicate activity {key:?}"));
         }
-        self.scratch.clear();
-        for (row, rate) in terms {
-            let Some(index) = self.rows.get_index_of(&row) else {
-                return Err(format!("undeclared row {row:?} in activity {key:?}"));
-            };
-            let total = self.scratch.entry(index).or_default();
-            total.add(rate);
-            if !total.value().is_finite() {
-                return Err(format!("non-finite coefficient for {row:?} in {key:?}"));
-            }
-        }
+        let net = net_terms(&self.rows, &mut self.scratch, &key, terms)?;
         self.keys.insert(key);
         self.costs.push(cost);
-        self.columns.push(
-            self.scratch
-                .iter()
-                .filter_map(|(&i, sum)| (sum.value() != 0.).then_some((i, sum.value()))),
-        );
+        self.columns.push(net);
         Ok(())
     }
 
@@ -99,6 +85,30 @@ impl<I: IndexKey, A: IndexKey> ActivityTable<I, A> {
         program.choose_units()?;
         Ok(program)
     }
+}
+
+/// Merge all appearances of a row before multiplication by its price.
+/// A quote must use exactly the net rate that admission will submit.
+pub(super) fn net_terms<'s, I: IndexKey, A: IndexKey, T: IntoIterator<Item = (I, f64)>>(
+    rows: &AIndexMap<I, Row>,
+    scratch: &'s mut AIndexMap<usize, Sum>,
+    key: &A,
+    terms: T,
+) -> Result<impl Iterator<Item = (usize, f64)> + use<'s, I, A, T>, String> {
+    scratch.clear();
+    for (row, rate) in terms {
+        let Some(index) = rows.get_index_of(&row) else {
+            return Err(format!("undeclared row {row:?} in activity {key:?}"));
+        };
+        let total = scratch.entry(index).or_default();
+        total.add(rate);
+        if !total.value().is_finite() {
+            return Err(format!("non-finite coefficient for {row:?} in {key:?}"));
+        }
+    }
+    Ok(scratch
+        .iter()
+        .filter_map(|(&i, sum)| (sum.value() != 0.).then_some((i, sum.value()))))
 }
 
 #[derive(Debug, Clone)]

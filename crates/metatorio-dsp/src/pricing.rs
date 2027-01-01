@@ -42,29 +42,16 @@ fn throughput(
     candidates: &[Candidate],
     round: &PriceRound<'_, Resource, Activity>,
 ) -> Result<Vec<usize>, Error> {
-    let mut offers = Vec::new();
-    for (i, key) in round.omitted() {
-        if i.is_multiple_of(1024) {
-            metatorio_tasks::check_cancelled().map_err(Error::Str)?;
-        }
-        let cost = round.reduced_cost(i)?;
-        if cost < 0. {
-            let volume = match *key {
-                Activity::Purchase(_) => 1.,
-                Activity::Run(k) => candidates[k]
-                    .process
-                    .ports
-                    .iter()
-                    .map(|p| p.units)
-                    .sum::<f64>(),
-            };
-            offers.push((cost / volume, i));
-        }
-    }
-    let order = |a: &(f64, usize), b: &(f64, usize)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
-    if offers.len() > round.limit() {
-        offers.select_nth_unstable_by(round.limit(), order);
-        offers.truncate(round.limit());
-    }
-    Ok(offers.into_iter().map(|(_, i)| i).collect())
+    round.best_by(|key, cost| {
+        let volume = match *key {
+            Activity::Purchase(_) => 1.,
+            Activity::Run(k) => candidates[k]
+                .process
+                .ports
+                .iter()
+                .map(|p| p.units)
+                .sum::<f64>(),
+        };
+        cost / volume
+    })
 }

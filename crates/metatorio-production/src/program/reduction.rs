@@ -7,7 +7,7 @@ use metatorio_tasks::check_cancelled;
 
 #[derive(Debug)]
 pub(super) struct Reduced {
-    rows: AIndexMap<usize, Row>,
+    rows: AIndexMap<usize, (Row, Shift)>,
     blocks: Vec<Block>,
     rates: Vec<f64>,
 }
@@ -149,7 +149,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         let rows = rules
             .iter()
             .enumerate()
-            .filter_map(|(i, rule)| rule.map(|r| (i, self.rows[i].with_rhs(r.rhs))))
+            .filter_map(|(i, rule)| rule.map(|r| (i, (self.rows[i].with_rhs(r.rhs), r.shift))))
             .collect();
         let mut blocks = Vec::with_capacity(self.columns.terms.len().div_ceil(64));
         let mut rates = Vec::new();
@@ -190,7 +190,14 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
 
 impl Reduced {
     pub(super) fn row(&self, index: usize, native: Row) -> Row {
-        self.rows.get(&index).copied().unwrap_or(native)
+        self.rows.get(&index).map_or(native, |r| r.0)
+    }
+    #[cfg(feature = "highs")]
+    pub(super) fn restore_prices(&self, prices: &mut [f64]) {
+        metatorio_solver::matrix::parallel::restore_prices(
+            prices,
+            self.rows.iter().map(|(&i, &(_, shift))| (i, shift, 1.)),
+        );
     }
 
     pub(super) fn validate<A: IndexKey>(
@@ -213,7 +220,7 @@ impl Reduced {
                 }
             }
         }
-        for ((i, row), sum) in self.rows.iter().zip(totals) {
+        for ((i, (row, _)), sum) in self.rows.iter().zip(totals) {
             if !row.accepts(sum.value(), sum.volume) {
                 return Err(Error::Str(format!(
                     "activity row {i} failed the equivalent row check"

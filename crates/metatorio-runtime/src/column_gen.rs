@@ -18,10 +18,11 @@ use crate::analysis::PlanColumn;
 use metatorio_core::Resource;
 #[cfg(test)]
 use metatorio_data::store::PrototypeStore;
+use metatorio_production::IndexKey;
 use metatorio_production::column_gen::{HighsColumnGenMaster, PriceRound, PricingState};
 use metatorio_production::{BalanceModel, FailureReason};
 use metatorio_solver::{
-    IndexKey, LpSolver,
+    LpSolver,
     master::{Coverage, DriveError},
     matrix::Phase,
 };

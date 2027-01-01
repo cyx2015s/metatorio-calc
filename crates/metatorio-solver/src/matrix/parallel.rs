@@ -289,17 +289,24 @@ impl Reduction {
     /// For a transformed row u(C - qA), its native marginal is uπ and the
     /// unchanged equality's marginal must also receive -quπ.
     pub(crate) fn restore_prices(&self, prices: &mut [f64]) {
-        let mut shifts = AIndexMap::<usize, Sum>::default();
-        for change in &self.0 {
-            prices[change.index] *= change.unit;
-            shifts
-                .entry(change.shift.pivot)
-                .or_default()
-                .add(-change.shift.factor * prices[change.index]);
-        }
-        for (pivot, mut sum) in shifts {
-            sum.add(prices[pivot]);
-            prices[pivot] = sum.value();
-        }
+        restore_prices(prices, self.0.iter().map(|c| (c.index, c.shift, c.unit)));
+    }
+}
+
+/// Undo the transpose of each row operation `(row - factor * pivot) * unit`.
+/// Indices refer to this price vector. Each pivot is an unchanged equality.
+/// Changes to the same pivot are summed before adding its original price.
+pub fn restore_prices(prices: &mut [f64], changes: impl IntoIterator<Item = (usize, Shift, f64)>) {
+    let mut shifts = AIndexMap::<usize, Sum>::default();
+    for (index, shift, unit) in changes {
+        prices[index] *= unit;
+        shifts
+            .entry(shift.pivot)
+            .or_default()
+            .add(-shift.factor * prices[index]);
+    }
+    for (pivot, mut sum) in shifts {
+        sum.add(prices[pivot]);
+        prices[pivot] = sum.value();
     }
 }

@@ -2,8 +2,9 @@
 //! can export the same sparse columns that it uses locally. Consumers need
 //! neither its game data nor any executable part of the adapter.
 
+use metatorio_production::IndexKey;
 use metatorio_production::{Program, Row};
-use metatorio_solver::{IndexKey, LpSolver, lp_model::ResolutionError};
+use metatorio_solver::{LpSolver, lp_model::ResolutionError};
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use serde_json::value::RawValue;
 

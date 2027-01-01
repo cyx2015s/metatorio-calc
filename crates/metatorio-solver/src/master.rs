@@ -6,7 +6,7 @@
 //!
 //! Use [`Restricted`] directly to control admission, feasibility recovery or
 //! row discovery. For fixed rows and delayed columns, [`Generation`] drives
-//! any number of [`Pricing`] implementations against the same dual vector.
+//! independent pricing callbacks against the same dual vector.
 
 use crate::Error;
 use crate::lp::{
@@ -23,7 +23,7 @@ mod pricing;
 #[cfg(test)]
 mod tests;
 pub use driver::{DriveError, Progress, Trial, price_until_complete};
-pub use pricing::{Coverage, FamilyId, Generated, Generation, GenerationLimits, Offers, Pricing};
+pub use pricing::{Coverage, FamilyId, Generated, Generation, GenerationLimits, Offers};
 
 fn check_cancelled() -> Result<(), Error> {
     crate::control::check_cancelled().map_err(Error::Str)
@@ -97,23 +97,10 @@ impl<'a> Prices<'a> {
         cost: f64,
         terms: impl IntoIterator<Item = (RowId, f64)>,
     ) -> Result<f64, Error> {
-        if !cost.is_finite() {
-            return Err(Error::Other("non-finite column cost"));
-        }
-        let mut sum = Sum::default();
-        if self.phase == Phase::Cost {
-            sum.add(cost);
-        }
         let mut sums = Sums::default();
         accumulate(&mut sums, terms, self.space, self.values.len())?;
-        for (&i, a) in &sums {
-            sum.add(-a.value() * self.values[i]);
-        }
-        let result = sum.value();
-        if !result.is_finite() {
-            return Err(Error::Other("non-finite reduced cost"));
-        }
-        Ok(result)
+        self.phase
+            .reduced_cost(cost, sums.iter().map(|(&i, a)| (i, a.value())), self.values)
     }
 }
 
@@ -138,15 +125,6 @@ impl Point {
 
     pub fn value(&self, column: ColumnId) -> Result<f64, Error> {
         self.lookup(column, self.primal())
-    }
-
-    /// Replay the same per-column coefficient reduction as admission and pricing.
-    pub fn accumulate(
-        &self,
-        sums: &mut Sums,
-        terms: impl IntoIterator<Item = (RowId, f64)>,
-    ) -> Result<(), Error> {
-        accumulate(sums, terms, self.space, self.prices.len())
     }
 
     pub fn reduced_cost(&self, column: ColumnId) -> Result<f64, Error> {

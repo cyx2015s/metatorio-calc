@@ -4,11 +4,12 @@ use std::collections::{HashMap, HashSet};
 
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{DualVar, IdWithQuality, Location, mechanic::MechanicRefs};
+use metatorio_production::IndexKey;
 use metatorio_production::{
     BalanceModel, ProblemSize, ProductionSolution,
     analysis::{Limit, Metric, Model},
 };
-use metatorio_solver::{EditSession, IndexKey};
+use metatorio_solver::EditSession;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

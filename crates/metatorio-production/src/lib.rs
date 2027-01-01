@@ -16,3 +16,8 @@ mod ports;
 
 pub use balance::*;
 pub use delivery::{Delivery, Settlement};
+
+/// Game-defined activity and resource identities. A table may borrow its
+/// keys from the current installation. Solver matrices only receive indices.
+pub trait IndexKey: std::fmt::Debug + Clone + Eq + std::hash::Hash + Send + Sync {}
+impl<T> IndexKey for T where T: std::fmt::Debug + Clone + Eq + std::hash::Hash + Send + Sync {}

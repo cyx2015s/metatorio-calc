@@ -38,26 +38,7 @@ pub enum Coverage {
     Exhausted,
 }
 
-/// Implements one independent family of optional columns on fixed rows.
-/// A family owns the mapping from stable, local keys to game-specific data.
-/// All terms and costs use exactly the units declared on the restricted LP.
-///
-/// Providers may submit extra support columns of either sign of reduced cost.
-/// Omitted variables must have lower bound zero. Mandatory, signed or fixed
-/// variables belong in the initial restricted problem. Returning
-/// [`Coverage::NoImprovement`] requires checking all omitted directions or
-/// proving an equivalent bound. A heuristic alone must return
-/// [`Coverage::Pending`] unless followed by a complete pricing step.
-pub trait Pricing {
-    fn price(&mut self, prices: Prices<'_>, offers: &mut Offers<'_>) -> Result<Coverage, Error>;
-}
-
-impl<P: Pricing + ?Sized> Pricing for &mut P {
-    fn price(&mut self, prices: Prices<'_>, offers: &mut Offers<'_>) -> Result<Coverage, Error> {
-        (**self).price(prices, offers)
-    }
-}
-
+type Oracle<'a> = dyn FnMut(Prices<'_>, &mut Offers<'_>) -> Result<Coverage, Error> + 'a;
 type Members = crate::AIndexMap<usize, usize>;
 
 /// A family can submit only its own optional columns. Invalid submissions
@@ -144,7 +125,7 @@ impl Generated {
 }
 
 struct Family<'a> {
-    oracle: Box<dyn Pricing + 'a>,
+    oracle: Box<Oracle<'a>>,
     members: Members,
     exhausted: bool,
 }
@@ -153,29 +134,23 @@ struct Family<'a> {
 /// catalog for the duration of a single solve.
 ///
 /// ```
-/// use metatorio_solver::{Error, matrix::{Bounds, RowId}};
-/// use metatorio_solver::master::{Coverage, Generation, Offers, Prices, Pricing, Restricted};
-///
-/// // A third-party cutting pattern generator. Only the maximal yield of
-/// // this single-size cut is needed for positive demand at positive cost.
-/// struct Cuts { rolls: RowId, width: usize, piece: usize }
-/// impl Pricing for Cuts {
-///     fn price(&mut self, prices: Prices<'_>, offers: &mut Offers<'_>) -> Result<Coverage, Error> {
-///         let n = self.width / self.piece;
-///         let pattern = [(self.rolls, n as f64)];
-///         if !offers.contains(n) && prices.reduced_cost(2., pattern)? < 0. {
-///             offers.add(n, Bounds::NONNEGATIVE, 2., pattern)?;
-///             Ok(Coverage::Pending)
-///         } else {
-///             Ok(Coverage::NoImprovement)
-///         }
-///     }
-/// }
+/// use metatorio_solver::{Error, matrix::Bounds, master::{Coverage, Generation, Restricted}};
 /// # fn run() -> Result<(), Error> {
 /// let mut lp = Restricted::new();
 /// let pieces = lp.add_row(Bounds::at_least(12.))?;
 /// let mut session = Generation::new(lp);
-/// let patterns = session.register(Cuts { rolls: pieces, width: 9, piece: 2 });
+/// // A single cut size. Only the largest yield per roll is needed.
+/// let (width, piece) = (9, 2);
+/// let patterns = session.register(|prices, offers| {
+///     let n = width / piece;
+///     let pattern = [(pieces, n as f64)];
+///     if prices.reduced_cost(2., pattern)? < 0. {
+///         offers.add(n, Bounds::NONNEGATIVE, 2., pattern)?;
+///         Ok(Coverage::Exhausted)
+///     } else {
+///         Ok(Coverage::NoImprovement)
+///     }
+/// });
 /// let solution = session.solve()?;
 /// assert_eq!(solution.point.cost, 6.);
 /// let (pieces_per_roll, variable) = solution.columns(patterns)?.next().unwrap();
@@ -196,7 +171,20 @@ impl<'a> Generation<'a> {
         }
     }
 
-    pub fn register(&mut self, provider: impl Pricing + 'a) -> FamilyId {
+    /// Register one independent family of optional columns on fixed rows.
+    /// A family owns the mapping from stable, local keys to game-specific data.
+    /// All terms and costs use exactly the units declared on the restricted LP.
+    ///
+    /// Providers may submit extra support columns of either sign of reduced cost.
+    /// Omitted variables must have lower bound zero. Mandatory, signed or fixed
+    /// variables belong in the initial restricted problem. Returning
+    /// [`Coverage::NoImprovement`] requires checking all omitted directions or
+    /// proving an equivalent bound. A heuristic alone must return
+    /// [`Coverage::Pending`] unless followed by a complete pricing step.
+    pub fn register(
+        &mut self,
+        provider: impl FnMut(Prices<'_>, &mut Offers<'_>) -> Result<Coverage, Error> + 'a,
+    ) -> FamilyId {
         let id = FamilyId(self.problem.space, self.families.len());
         self.families.push(Family {
             oracle: Box::new(provider),
@@ -236,7 +224,7 @@ impl<'a> Generation<'a> {
                         remaining: limits.batch_size,
                         rejected: None,
                     };
-                    let result = family.oracle.price(trial.prices(), &mut offers);
+                    let result = (family.oracle)(trial.prices(), &mut offers);
                     check_cancelled()?;
                     if let Some(err) = offers.rejected {
                         return Err(err);

@@ -425,29 +425,35 @@ impl<'a> Mixer<'a> {
         self.machine
     }
 
-    fn terms<I>(
-        self,
-        material: impl Fn(&'a Item) -> I,
-        network: I,
-    ) -> impl Iterator<Item = (I, f64)> {
-        let recipe = &self.project.recipe;
-        let fuel = material(&self.project.fuel.item);
-        let stack = move |s: &'a Stack, sign: f64| {
+    pub fn project(&self) -> &'a Project {
+        self.project
+    }
+
+    fn activity(self) -> (Activity, f64, impl Iterator<Item = (Resource, f64)> + 'a) {
+        let stack = move |s: &Stack, sign: f64| {
             (
-                material(&s.item),
+                Resource::Material(s.item.clone()),
                 sign * self.crafts * f64::from(s.count.get()),
             )
         };
-        let tail = [
-            stack(&recipe.output, 1.0),
-            (fuel, -self.fuel),
-            (network, self.machine.stress),
-        ];
-        recipe
-            .inputs
-            .iter()
-            .map(move |s| stack(s, -1.0))
-            .chain(tail)
+        let recipe = &self.project.recipe;
+        let inputs = recipe.inputs.iter().map(move |s| stack(s, -1.));
+        let rates = inputs.chain([
+            stack(&recipe.output, 1.),
+            (
+                Resource::Material(self.project.fuel.item.clone()),
+                -self.fuel,
+            ),
+            (
+                Resource::Stress(self.machine.network.clone()),
+                self.machine.stress,
+            ),
+        ]);
+        (
+            Activity::Mix(self.machine.id.clone()),
+            self.machine.cost,
+            rates,
+        )
     }
 }
 
@@ -592,19 +598,7 @@ impl Project {
         Ok(excluded)
     }
 
-    /// Freeze eligible machines and explicit supplies into one activity program.
-    pub fn compile(&self) -> Result<Compiled<'_>, String> {
-        check_cancelled()?;
-        let mut builder = ActivityTable::new();
-        let networks = self.declare_rows(|key, bound| builder.row(key, bound))?;
-        let excluded = self.mixers(&networks, |mix| {
-            let machine = mix.machine;
-            let terms = mix.terms(
-                |item| Resource::Material(item.clone()),
-                Resource::Stress(machine.network.clone()),
-            );
-            builder.activity(Activity::Mix(machine.id.clone()), machine.cost, terms)
-        })?;
+    fn imports(&self, builder: &mut ActivityTable<Resource, Activity>) -> Result<(), String> {
         for supply in &self.supplies {
             check_cancelled()?;
             builder.activity(
@@ -613,6 +607,19 @@ impl Project {
                 [(Resource::Material(supply.item.clone()), 1.0)],
             )?;
         }
+        Ok(())
+    }
+
+    /// Freeze eligible machines and explicit supplies into one activity program.
+    pub fn compile(&self) -> Result<Compiled<'_>, String> {
+        check_cancelled()?;
+        let mut builder = ActivityTable::new();
+        let networks = self.declare_rows(|key, bound| builder.row(key, bound))?;
+        let excluded = self.mixers(&networks, |mix| {
+            let (key, cost, rates) = mix.activity();
+            builder.activity(key, cost, rates)
+        })?;
+        self.imports(&mut builder)?;
         Ok(Compiled {
             project: self,
             program: builder.finish()?,

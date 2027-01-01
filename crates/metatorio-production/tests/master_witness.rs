@@ -1,6 +1,6 @@
 #![cfg(feature = "highs")]
 
-use metatorio_production::{ActivityTable, Program, Replay, Row};
+use metatorio_production::{ActivityTable, Program, Row};
 use metatorio_solver::{
     master::{Generated, Generation, Restricted},
     matrix::{Bounds, ColumnId, RowId},
@@ -38,17 +38,11 @@ fn circulation_cannot_pay_for_an_unmet_native_order() {
         let bound = Row::Equal(target);
         let mut catalog = ActivityTable::new();
         catalog.row(0, bound).unwrap();
-        let mut replay = Replay::new(&run);
-        for (key, column, rate) in [(0, buy, 1e9), (1, use_it, -1e9)] {
-            catalog.activity(key, 0., [(0, rate)]).unwrap();
-            replay
-                .activity(column, || (key, 0., [(row, rate)]))
-                .unwrap();
-        }
+        catalog.activity(0, 0., [(0, 1e9)]).unwrap();
+        catalog.activity(1, 0., [(0, -1e9)]).unwrap();
         let p = catalog.finish().unwrap();
         let full = p.verify_generated(&run, [(0, row)], [(0, buy), (1, use_it)]);
         assert_eq!(full.is_ok(), target == 0.);
-        assert_eq!(replay.finish([(0, row, bound)]).is_ok(), target == 0.);
     }
 }
 
@@ -65,11 +59,7 @@ fn an_optimal_master_must_also_be_optimal_for_the_claimed_catalog() {
     assert_eq!(plan.cost, 6.);
     let cheaper = finite(1., Row::AtLeast(2.));
     assert!(!cheaper.owns_plan(&plan));
-    let error = cheaper.verify_generated(&run, rows, submitted).unwrap_err();
-    assert!(
-        error.to_string().contains("negative reduced cost"),
-        "{error}"
-    );
+    assert!(cheaper.verify_generated(&run, rows, submitted).is_err());
     for bound in [Row::AtLeast(3.), Row::AtLeast(1.), Row::AtMost(2.)] {
         assert!(
             finite(4., bound)

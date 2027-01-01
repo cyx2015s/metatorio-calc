@@ -1,26 +1,17 @@
-//! An optional HiGHS planner. Only explicit purchases are in the initial
-//! master. Mixer alternatives stay in native units until priced or admitted.
-//! The game owns the coefficients and certifies completion independently of
-//! the chosen search strategy. A catalog of expanded columns is unnecessary.
+//! The native domain keeps mixers borrowed. Only purchases are seeded.
+//! Production owns row identities, pricing checks, admission and replay.
 
 use super::{
     Document, Estimate, Solution,
     candidates::{Candidates, Pool},
 };
-use crate::{Activity, Exclusion, Item, LOADER_ID, Machine, Mixer, Project, Resource};
+use crate::{Activity, Exclusion, LOADER_ID, Mixer, Project, Resource};
 use ecs_app::App;
 use metatorio_games::{Capability, Games, Provider, Selected};
-use metatorio_production::{Plan, PlanValues, Replay, Row};
-use metatorio_solver::{
-    Error,
-    master::{
-        Coverage, FamilyId, Generated, Generation, GenerationLimits, Offers, Phase, Prices,
-        Pricing, Restricted,
-    },
-    matrix::{Bounds, ColumnId, RowId},
+use metatorio_production::{
+    ActivityTable, Admitted, GenerationLimits, Plan, PlanValues, PriceRound,
 };
-use metatorio_tasks::check_cancelled;
-use std::collections::BTreeMap;
+use metatorio_solver::Error;
 use std::sync::Arc;
 
 /// Select up to [Round::limit] improving keys from [Round::omitted].
@@ -99,141 +90,9 @@ pub fn install(app: &mut App) {
     );
 }
 
-#[derive(Default)]
-struct Rows {
-    materials: BTreeMap<Item, RowId>,
-    networks: BTreeMap<String, RowId>,
-    bounds: Vec<Row>,
-}
-
-impl Rows {
-    fn keys(&self) -> impl Iterator<Item = (Resource, RowId)> + '_ {
-        self.materials
-            .iter()
-            .map(|(item, &id)| (Resource::Material(item.clone()), id))
-            .chain(
-                self.networks
-                    .iter()
-                    .map(|(name, &id)| (Resource::Stress(name.clone()), id)),
-            )
-    }
-
-    fn terms(&self, mix: Mixer<'_>) -> impl Iterator<Item = (RowId, f64)> {
-        mix.terms(
-            |item| self.materials[item],
-            self.networks[&mix.machine.network],
-        )
-    }
-}
-
-/// Keys are positions in this solve's eligible mixers, never persistent IDs.
-pub struct Round<'a, 'master> {
-    mixers: &'a [Mixer<'a>],
-    rows: &'a Rows,
-    prices: Prices<'a>,
-    offers: &'a Offers<'master>,
-}
-
-impl Round<'_, '_> {
-    /// The native recipe, requested output, fuel and network capacities
-    /// for this solve. At least one mixer passed physical validation.
-    pub fn project(&self) -> &Project {
-        self.mixers[0].project
-    }
-
-    pub fn phase(&self) -> Phase {
-        self.prices.phase()
-    }
-
-    pub fn limit(&self) -> usize {
-        self.offers.remaining()
-    }
-
-    pub fn omitted(&self) -> impl Iterator<Item = (usize, &Machine)> {
-        self.mixers
-            .iter()
-            .enumerate()
-            .filter_map(|(i, mix)| (!self.offers.contains(i)).then_some((i, mix.machine)))
-    }
-
-    /// Signed prices for domain-specific bounds in the original game units.
-    pub fn price(&self, resource: &Resource) -> Result<f64, Error> {
-        let row = match resource {
-            Resource::Material(item) => self.rows.materials.get(item),
-            Resource::Stress(network) => self.rows.networks.get(network),
-        }
-        .ok_or(Error::Other("unknown foundry resource"))?;
-        self.prices.get(*row)
-    }
-
-    /// The exact same lazily expanded terms go into the LP. In feasibility
-    /// recovery the master prices every real activity with zero cost.
-    pub fn reduced_cost(&self, key: usize) -> Result<f64, Error> {
-        check_cancelled().map_err(Error::Str)?;
-        let &mix = self
-            .mixers
-            .get(key)
-            .filter(|_| !self.offers.contains(key))
-            .ok_or(Error::Other("unknown or already admitted mixer"))?;
-        self.prices
-            .reduced_cost(mix.machine.cost, self.rows.terms(mix))
-    }
-}
-
-struct Family<'a> {
-    rows: &'a Rows,
-    mixers: &'a [Mixer<'a>],
-    provider: &'a <Pricer as Capability>::Provider,
-    submitted: usize,
-}
-
-impl Pricing for Family<'_> {
-    fn price(&mut self, prices: Prices<'_>, offers: &mut Offers<'_>) -> Result<Coverage, Error> {
-        let round = Round {
-            mixers: self.mixers,
-            rows: self.rows,
-            prices,
-            offers,
-        };
-        let batch = (self.provider)(&round)?;
-        if batch.is_empty() {
-            // The adapter can afford a complete pass on termination. A
-            // heuristic alone must not certify optimality or infeasibility.
-            for (key, machine) in round.omitted() {
-                if round.reduced_cost(key)? < 0. {
-                    return Err(Error::Str(format!(
-                        "incomplete pricing: omitted improving mixer {:?}",
-                        machine.id
-                    )));
-                }
-            }
-            return Ok(Coverage::NoImprovement);
-        }
-        if batch.len() > round.limit() {
-            return Err(Error::Other("mixer batch exceeds pricing limit"));
-        }
-        for &key in &batch {
-            if round.reduced_cost(key)? >= 0. {
-                return Err(Error::Other("mixer has no improving reduced cost"));
-            }
-        }
-        for key in batch {
-            let mix = self.mixers[key];
-            offers.add(
-                key,
-                Bounds::NONNEGATIVE,
-                mix.machine.cost,
-                self.rows.terms(mix),
-            )?;
-            self.submitted += 1;
-        }
-        Ok(if self.submitted == self.mixers.len() {
-            Coverage::Exhausted
-        } else {
-            Coverage::Pending
-        })
-    }
-}
+/// Search can inspect native mixers and their project. The same interface
+/// is available to a game with an already frozen activity catalog.
+pub type Round<'a, 'project> = PriceRound<'a, Resource, Mixer<'project>>;
 
 /// The input stays borrowed for the whole lifetime of the result. Reuse
 /// it with any foundry exporter, without inventing a finite program owner.
@@ -254,16 +113,6 @@ impl Allocation<'_> {
     }
 }
 
-struct Run<'a> {
-    project: &'a Project,
-    result: Generated,
-    family: FamilyId,
-    imports: Vec<ColumnId>,
-    rows: Rows,
-    mixers: Vec<Mixer<'a>>,
-    excluded: Vec<Exclusion<'a>>,
-}
-
 impl crate::Compiled<'_> {
     /// The native editor promises a specific, reviewed finite LP. Reuse
     /// native search but verify its witness against precisely that LP
@@ -274,19 +123,8 @@ impl crate::Compiled<'_> {
         pricer: &<Pricer as Capability>::Provider,
         limits: GenerationLimits,
     ) -> Result<Plan<Resource, Activity>, Error> {
-        let run = self.project.optimize(candidates, pricer, limits)?;
-        let imports = self
-            .project
-            .supplies
-            .iter()
-            .zip(run.imports)
-            .map(|(s, col)| (Activity::Import(s.item.clone()), col));
-        let mixes = run
-            .result
-            .columns(run.family)?
-            .map(|(key, col)| (Activity::Mix(run.mixers[key].machine.id.clone()), col));
-        self.program
-            .verify_generated(&run.result, run.rows.keys(), imports.chain(mixes))
+        let (admitted, _) = self.project.optimize(candidates, pricer, limits)?;
+        admitted.verify(&self.program)
     }
 }
 
@@ -309,8 +147,12 @@ impl Project {
         limits: GenerationLimits,
     ) -> Result<Allocation<'_>, Error> {
         let candidates = selected.required::<Candidates>().map_err(Error::Str)?;
-        self.optimize(candidates.provider, selected.provider, limits)?
-            .allocation()
+        let (admitted, excluded) = self.optimize(candidates.provider, selected.provider, limits)?;
+        Ok(Allocation {
+            project: self,
+            plan: admitted.into_values()?,
+            excluded,
+        })
     }
 
     fn optimize(
@@ -318,97 +160,16 @@ impl Project {
         candidates: &<Candidates as Capability>::Provider,
         provider: &<Pricer as Capability>::Provider,
         limits: GenerationLimits,
-    ) -> Result<Run<'_>, Error> {
-        let mut lp = Restricted::new();
-        let mut rows = Rows::default();
+    ) -> Result<(Admitted<Resource, Activity>, Vec<Exclusion<'_>>), Error> {
+        let mut table = ActivityTable::new();
         let networks = self
-            .declare_rows(|key, bound| {
-                let range = match bound {
-                    Row::Equal(v) => Bounds::fixed(v),
-                    Row::AtMost(v) => Bounds::at_most(v),
-                    Row::AtLeast(v) => Bounds::at_least(v),
-                };
-                let row = lp.add_row(range).map_err(|e| e.to_string())?;
-                rows.bounds.push(bound);
-                match key {
-                    Resource::Material(item) => {
-                        rows.materials.insert(item, row);
-                    }
-                    Resource::Stress(name) => {
-                        rows.networks.insert(name, row);
-                    }
-                }
-                Ok(())
-            })
+            .declare_rows(|key, bound| table.row(key, bound))
             .map_err(Error::Str)?;
         let Pool { mixers, excluded } = self
             .generate(&networks, candidates, |_| {})
             .map_err(Error::Str)?;
-        let mut imports = Vec::new();
-        for supply in &self.supplies {
-            check_cancelled().map_err(Error::Str)?;
-            let row = rows.materials[&supply.item];
-            imports.push(lp.add_column(Bounds::NONNEGATIVE, supply.cost_per_unit, [(row, 1.)])?);
-        }
-        let mut generation = Generation::new(lp);
-        let family = generation.register(Family {
-            rows: &rows,
-            mixers: &mixers,
-            provider,
-            submitted: 0,
-        });
-        let result = generation.solve_with(limits)?;
-        Ok(Run {
-            project: self,
-            result,
-            family,
-            imports,
-            rows,
-            mixers,
-            excluded,
-        })
-    }
-}
-
-impl<'a> Run<'a> {
-    fn allocation(self) -> Result<Allocation<'a>, Error> {
-        let Self {
-            project,
-            result,
-            family,
-            imports,
-            rows,
-            mixers,
-            excluded,
-        } = self;
-        let mut replay = Replay::new(&result);
-        for (supply, column) in project.supplies.iter().zip(imports) {
-            replay.activity(column, || {
-                (
-                    Activity::Import(supply.item.clone()),
-                    supply.cost_per_unit,
-                    [(rows.materials[&supply.item], 1.)],
-                )
-            })?;
-        }
-        for (key, column) in result.columns(family)? {
-            replay.activity(column, || {
-                let mix = mixers[key];
-                (
-                    Activity::Mix(mix.machine.id.clone()),
-                    mix.machine.cost,
-                    rows.terms(mix),
-                )
-            })?;
-        }
-        let plan = replay.finish(
-            rows.keys()
-                .map(|(key, row)| (key, row, rows.bounds[row.index()])),
-        )?;
-        Ok(Allocation {
-            project,
-            plan,
-            excluded,
-        })
+        self.imports(&mut table).map_err(Error::Str)?;
+        let result = table.generate_by(&mixers, limits, |mix| mix.activity(), provider)?;
+        Ok((result, excluded))
     }
 }
