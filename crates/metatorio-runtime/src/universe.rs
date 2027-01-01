@@ -5,8 +5,7 @@ use metatorio_core::PlanColumn;
 #[cfg(all(test, feature = "highs"))]
 mod edit_bench;
 mod inputs;
-pub(crate) mod routes;
-pub(crate) use inputs::UniverseInputs;
+use metatorio_factorio_candidates::FactoryInputs;
 use metatorio_factorio_project::frame::SourceSites;
 
 use metatorio_core::mechanic::MechanicComponents;
@@ -37,6 +36,7 @@ pub(crate) fn shipment(
     )
 }
 
+#[cfg(test)]
 use metatorio_data::store::PrototypeGroup;
 use metatorio_data::store::PrototypeStore;
 
@@ -91,7 +91,7 @@ pub(crate) fn column(
     location: Option<&Location>,
     fields: MechanicComponents<'_>,
     costs: &metatorio_factorio_project::document::OrbitalTransportCosts,
-    lifts: Option<&crate::solve::rockets::Lifts>,
+    lifts: Option<&metatorio_factorio_candidates::lifts::Lifts>,
 ) -> Result<Option<PhysicalColumn>, String> {
     let debit = |mass| lifts.map_or_else(DualVar::rocket_weight, |l| l.debit(mass).port());
     let v =
@@ -109,8 +109,10 @@ pub struct UniversePreview {
     pub sources: Vec<Resource>,
 }
 
-fn preview_selected(inputs: &UniverseInputs<'_>) -> UniversePreview {
-    let (store, _, universe, accessibility) = inputs.parts();
+fn preview_selected(inputs: &FactoryInputs<'_>) -> UniversePreview {
+    let store = inputs.store;
+    let universe = inputs.frame();
+    let accessibility = inputs.access;
     let local = inputs.environment(None);
     let mut page =
         PreviewRows::new(store, &local).with_home(universe.environment.default_location());
@@ -127,9 +129,9 @@ fn preview_selected(inputs: &UniverseInputs<'_>) -> UniversePreview {
 /// Expand only the supplied rows, reusing each site's environment. Both
 /// complete problems and physical quote windows retain the original IDs.
 pub(crate) fn visit_universe_columns(
-    inputs: &UniverseInputs<'_>,
+    inputs: &FactoryInputs<'_>,
     rows: &[metatorio_factorio_project::ProductionEntry],
-    enumeration: &crate::auto_plan::Enumeration,
+    enumeration: &metatorio_factorio_candidates::Enumeration,
     mut emit: impl FnMut(
         MechanicId,
         &PlanColumn,
@@ -137,7 +139,8 @@ pub(crate) fn visit_universe_columns(
         f64,
     ) -> Result<(), metatorio_factorio_project::RuntimeError>,
 ) -> Result<(), metatorio_factorio_project::RuntimeError> {
-    let (store, project, _, _) = inputs.parts();
+    let store = inputs.store;
+    let project = inputs.settings;
     let costs = &project.settings.orbital_transport_costs;
     costs
         .validate()
@@ -179,14 +182,17 @@ pub(crate) struct RestrictedSites<'a> {
 /// A restricted master can defer all cargo columns but the corresponding
 /// planets still contribute their implicit sources, just as in the full LP.
 pub(crate) fn build_universe_problem<'a>(
-    inputs: &UniverseInputs<'_>,
+    inputs: &FactoryInputs<'_>,
     universe: &FactoryFrame,
     metrics: impl IntoIterator<Item = &'a metatorio_factorio_project::budget::Indicator>,
-    enumeration: &crate::auto_plan::Enumeration,
+    enumeration: &metatorio_factorio_candidates::Enumeration,
     restricted: Option<RestrictedSites<'_>>,
     mut origins: Option<&mut Origins>,
 ) -> Result<PhysicalProblem, metatorio_factorio_project::RuntimeError> {
-    let (store, project, source, accessibility) = inputs.parts();
+    let store = inputs.store;
+    let project = inputs.settings;
+    let source = inputs.frame();
+    let accessibility = inputs.access;
     debug_assert_eq!(source.id, universe.id);
     metatorio_factorio_project::validate::frame_profile(store, universe, false)?;
     let sources = universe.source_prices(
@@ -240,7 +246,7 @@ pub(crate) fn build_universe_problem<'a>(
 /// A probe must keep the original snapshot's effective settings. Adding or
 /// dropping columns must not re-resolve an implicit quality limit.
 pub(crate) fn solve_universe_probe(
-    inputs: &UniverseInputs<'_>,
+    inputs: &FactoryInputs<'_>,
     universe: &FactoryFrame,
 ) -> Result<SolveResult, metatorio_factorio_project::RuntimeError> {
     solve_universe_inner(inputs, universe, None, None, None)
@@ -255,11 +261,11 @@ pub(crate) struct PreparedUniverse {
 /// Only a fixed, manual solve may publish a reusable numeric template.
 /// Cleanup also has a session, but tests a series of temporary row sets.
 pub(crate) fn solve_for_calculation(
-    inputs: &UniverseInputs<'_>,
+    inputs: &FactoryInputs<'_>,
     session: &metatorio_solver::EditSession,
 ) -> Result<(SolveResult, Option<PreparedUniverse>), metatorio_factorio_project::RuntimeError> {
     let mut model = None;
-    let universe = inputs.parts().2;
+    let universe = inputs.frame();
     let result = solve_universe_inner(inputs, universe, Some(session), None, Some(&mut model))?;
     Ok((result, model))
 }
@@ -267,13 +273,14 @@ pub(crate) fn solve_for_calculation(
 /// Manual edits and cleanup already carry physical rows. Compact or
 /// provider-selected candidates never enter the editor readout pipeline.
 pub(crate) fn solve_universe_inner(
-    inputs: &UniverseInputs<'_>,
+    inputs: &FactoryInputs<'_>,
     universe: &FactoryFrame,
     session: Option<&metatorio_solver::EditSession>,
     witnesses: Option<&mut Vec<MechanicId>>,
     output: Option<&mut Option<PreparedUniverse>>,
 ) -> Result<SolveResult, metatorio_factorio_project::RuntimeError> {
-    let (store, project, _, _) = inputs.parts();
+    let store = inputs.store;
+    let project = inputs.settings;
     metatorio_factorio_project::check_solve_cancelled()?;
     metatorio_factorio_project::validate::indicators(
         store,
@@ -284,7 +291,7 @@ pub(crate) fn solve_universe_inner(
         inputs,
         universe,
         universe.budgets.iter().map(|b| &b.metric),
-        &crate::auto_plan::Enumeration::Physical,
+        &metatorio_factorio_candidates::Enumeration::Physical,
         None,
         Some(&mut origins),
     )?;
@@ -315,7 +322,7 @@ pub(crate) fn solve_universe_inner(
     if witnesses.is_none()
         && let ProductionSolution::NotSolved { description, .. } = &mut solution
     {
-        crate::auto_plan::fluids::explain_inlets(
+        metatorio_factorio_candidates::fluids::explain_inlets(
             description,
             store,
             universe
@@ -333,7 +340,7 @@ pub(crate) fn solve_universe_inner(
     let mut result = origins.result(
         solution,
         boundary,
-        (inputs.snapshot.project, universe.id),
+        (inputs.project, universe.id),
         project.settings.solver,
         receipts,
     );
@@ -514,7 +521,7 @@ pub(crate) mod tests {
                         .unwrap();
                 }
                 let snap = r.factory_snapshot(project.id, universe.id).unwrap();
-                let inputs = snap.universe_inputs();
+                let inputs = snap.factory_inputs();
                 let warm = solve_universe_inner(&inputs, snap.frame(), Some(&session), None, None)
                     .unwrap();
                 let cold = solve_universe_inner(&inputs, snap.frame(), None, None, None).unwrap();

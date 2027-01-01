@@ -41,13 +41,13 @@ type Grades = HashMap<(PrototypeId, PrototypeId), Box<[usize]>>;
 /// A thermal fixed point can revisit a family as new outlets appear. Cache
 /// the submitted grade indices by ECS identity only when a revisit is
 /// possible. Fixed devices and single-pass sites require no per-pair table.
-pub(in crate::auto_plan) struct AtSite<'a> {
+pub(crate) struct AtSite<'a> {
     providers: Vec<(&'a str, &'a <Variants as Capability>::Provider)>,
     cache: Option<RefCell<Grades>>,
 }
 
 impl<'a> AtSite<'a> {
-    pub(in crate::auto_plan) fn new(
+    pub(crate) fn new(
         providers: Vec<(&'a str, &'a <Variants as Capability>::Provider)>,
     ) -> Option<Box<Self>> {
         if providers.is_empty() {
@@ -59,11 +59,11 @@ impl<'a> AtSite<'a> {
         }))
     }
 
-    pub(in crate::auto_plan) fn cache_revisited_pairs(&mut self) {
+    pub(crate) fn cache_revisited_pairs(&mut self) {
         self.cache = Some(RefCell::default());
     }
 
-    pub(in crate::auto_plan) fn for_device(
+    pub(crate) fn for_device(
         &self,
         context: &Context,
         options: &EnumerateOptions,

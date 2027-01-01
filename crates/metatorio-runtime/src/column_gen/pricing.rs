@@ -27,13 +27,13 @@ use metatorio_tasks as control;
 
 mod loadouts;
 mod modes;
-use crate::auto_plan::families::effects::exclusions;
-use crate::auto_plan::families::{Load, Operation, Slots, Unranked, visit_families};
-#[cfg(test)]
-use crate::auto_plan::fluids::LocalInputs;
-use crate::auto_plan::{EnumerateOptions, candidates::Source, prepare_candidates};
 pub(super) use loadouts::EffectCache;
 use loadouts::Replay;
+use metatorio_factorio_candidates::families::effects::exclusions;
+use metatorio_factorio_candidates::families::{Load, Operation, Slots, Unranked, visit_families};
+#[cfg(test)]
+use metatorio_factorio_candidates::fluids::LocalInputs;
+use metatorio_factorio_candidates::{EnumerateOptions, equipment::Source, prepare_candidates};
 pub(super) use modes::Site;
 
 #[derive(Debug, Clone)]
@@ -365,7 +365,7 @@ pub(super) struct SeedSet<'s> {
     pub recipe_seed_links: Vec<(usize, usize)>,
     pub raw_full_candidates: usize,
     pub total_unique_candidates: usize,
-    pub coverage: crate::auto_plan::CandidateCoverage,
+    pub coverage: metatorio_factorio_candidates::CandidateCoverage,
 }
 
 /// Keep a complete, de-duplicated set of affected loads in the master.
@@ -379,8 +379,8 @@ pub(super) fn enumerate_cached<'s>(
     cache: &mut EffectCache,
     site: Site<'_>,
 ) -> Result<SeedSet<'s>, String> {
-    let mut probe = crate::auto_plan::Enumeration::for_solve();
-    let mut pending = modes::Pending::new(&site, &source.inputs);
+    let mut probe = metatorio_factorio_candidates::Enumeration::for_solve();
+    let mut pending = modes::Pending::new(&site, source.local());
     let (environment, mut seeds, mut local, mut pool) = prepare_candidates(
         store,
         ctx,
@@ -396,7 +396,7 @@ pub(super) fn enumerate_cached<'s>(
     let mut conversion_keys = HashSet::new();
     let mut raw_full_candidates = environment.fixed_aliases.saturating_add(delayed);
     let mut total_unique_candidates = delayed;
-    let mut coverage = crate::auto_plan::CandidateCoverage::default();
+    let mut coverage = metatorio_factorio_candidates::CandidateCoverage::default();
     let mut unavailable = probe.into_failure();
 
     local.filter_generated(ctx, &mut seeds);

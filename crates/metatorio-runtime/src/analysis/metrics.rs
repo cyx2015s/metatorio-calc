@@ -5,9 +5,13 @@ use std::collections::HashMap;
 use super::linear::WeightsByKind;
 use super::{BudgetUsage, Candidate, PlanEntry, RuntimeError, analysis_error};
 use crate::ExpandedVarId;
+#[cfg(feature = "highs")]
+use metatorio_core::DualVar;
 use metatorio_core::dual_var::role as port;
-use metatorio_core::{DualVar, Location, mechanic::MechanicRefs};
-use metatorio_factorio_project::budget::{Budget, Indicator, Measure};
+use metatorio_core::{Location, mechanic::MechanicRefs};
+#[cfg(feature = "highs")]
+use metatorio_factorio_project::budget::Measure;
+use metatorio_factorio_project::budget::{Budget, Indicator};
 use metatorio_factorio_project::{FactoryFrame, MechanicId, ProductionEntry};
 use metatorio_production::IndexKey;
 use metatorio_production::{
@@ -20,60 +24,6 @@ use metatorio_core::resource::{FlowView, Resource};
 
 const WATTS_PER_MW: f64 = 1e6;
 /// A physical-column metric may put a price or a bound on a selectable
-/// temperature. Index the referenced keys once, even for many planets. A
-/// supply measurement prices existing sources and never requests a step.
-#[derive(Default)]
-pub(crate) struct MeasuredGrades<'a>(
-    metatorio_solver::AIndexMap<Option<&'a Location>, Vec<&'a DualVar>>,
-);
-
-impl<'a> MeasuredGrades<'a> {
-    pub(crate) fn locations(&self) -> impl Iterator<Item = &'a Location> + '_ {
-        self.0.keys().filter_map(|k| *k)
-    }
-    pub(crate) fn includes_local(&self) -> bool {
-        self.0.contains_key(&None)
-    }
-    pub(crate) fn saved(limits: &'a [Budget]) -> Self {
-        Self::new(limits.iter().map(|b| &b.metric))
-    }
-
-    pub(super) fn new(metrics: impl Iterator<Item = &'a Indicator>) -> Self {
-        let mut flows = Self::default();
-        for metric in metrics {
-            for site in metric.locations() {
-                flows.0.entry(Some(site)).or_default();
-            }
-            let Indicator::Linear(definition) = metric else {
-                continue;
-            };
-            for term in &definition.terms {
-                flows.0.entry(term.location.as_ref()).or_default();
-                if !term.dimensions.is_empty() {
-                    continue;
-                }
-                let key = match &term.measure {
-                    Measure::NetInput(key) if key.is::<port::HeatAt>() => key,
-                    Measure::NetInput(key) | Measure::NetOutput(key)
-                        if key
-                            .get::<port::Fluid>()
-                            .is_some_and(|f| f.temperature[0] == f.temperature[1]) =>
-                    {
-                        key
-                    }
-                    _ => continue,
-                };
-                flows.0.entry(term.location.as_ref()).or_default().push(key);
-            }
-        }
-        flows
-    }
-
-    pub(crate) fn at<'s>(&'s self, site: Option<&'s Location>) -> &'s [&'s DualVar] {
-        self.0.get(&site).map(Vec::as_slice).unwrap_or_default()
-    }
-}
-
 /// Build the evaluator once before walking the columns. The analysis objective,
 /// budget rows and quotes for additional recipes use exactly the same function.
 pub(crate) struct Evaluator<'a> {

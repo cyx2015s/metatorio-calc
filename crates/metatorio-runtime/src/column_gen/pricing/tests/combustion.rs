@@ -22,7 +22,7 @@ fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
             )
         })
     };
-    let full = crate::auto_plan::enumerate_all(&store, &ctx, &options);
+    let full = metatorio_factorio_candidates::enumerate_all(&store, &ctx, &options);
     let mut doc = FactoryFrame::default();
     let make = |doc: &FactoryFrame, priced| {
         enumerate_cached(

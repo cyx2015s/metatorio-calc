@@ -105,7 +105,7 @@ pub(super) fn candidate_limits(
     }
 }
 
-pub(crate) fn explain_inlets<'a>(
+pub fn explain_inlets<'a>(
     description: &mut String,
     store: &PrototypeStore,
     active: impl Iterator<Item = &'a LocalActivity>,

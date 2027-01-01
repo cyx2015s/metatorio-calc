@@ -3,10 +3,9 @@
 //! Visit only those directions. A negative launch-capacity dual is special:
 //! even an item absent from all rows could improve the objective.
 
-use crate::solve::rockets::freight_capacity;
-use crate::universe::routes::{LinkId, Parcel, RouteIndex};
 #[cfg(test)]
 use crate::universe::shipment;
+#[cfg(test)]
 use metatorio_core::DualVar;
 #[cfg(test)]
 use metatorio_core::Location;
@@ -17,6 +16,8 @@ use metatorio_core::{
     IdWithQuality, OrbitalLink, PlanColumn, Resource,
     process::{orbital_drop, orbital_export},
 };
+use metatorio_factorio_candidates::lifts::freight_capacity;
+use metatorio_factorio_candidates::routes::{LinkId, Parcel, RouteIndex};
 use metatorio_solver::AIndexMap;
 
 use super::pricing::{Markets, PortPrice};
@@ -29,217 +30,172 @@ struct Rates {
     lift: AIndexMap<Option<u64>, (usize, PortPrice)>,
 }
 
-impl RouteIndex {
-    pub fn freight_class(&self, item: Parcel) -> Option<f64> {
-        self.items[item.item].debit.class()
+pub(super) fn price_candidates(
+    routes: &RouteIndex,
+    duals: &Markets<'_>,
+    objective: super::limits::Objective,
+    offsets: &[f64],
+) -> Result<Vec<((LinkId, Parcel), f64)>, String> {
+    if routes.is_empty() {
+        return Ok(Vec::new());
     }
-
-    /// The feasibility oracle and Phase II visit precisely the incident
-    /// links. A negative capacity price also reaches missing material rows.
-    pub(super) fn visit_direction(
-        &self,
-        at: Terminal<'_>,
-        trigger: &DualVar,
-        supplies: bool,
-        mut offer: impl FnMut(LinkId, Parcel) -> Result<(), String>,
-    ) -> Result<(), String> {
-        if let Some(material) = trigger.item_id() {
-            if let Some(key) = self.parcel(material) {
-                for id in self.incident(at) {
-                    let m = self.movement(id);
-                    if (if supplies { m.output } else { m.input }) == at && self.pending(id, key) {
-                        offer(id, key)?;
-                    }
-                }
-            }
-            return Ok(());
+    debug_assert!(offsets.is_empty() || offsets.len() == routes.all_links().len());
+    let mut rates = AIndexMap::<Terminal<'_>, Rates>::default();
+    for (n, (site, flow, price)) in duals.terminals().enumerate() {
+        if price == PortPrice::default() {
+            continue;
         }
-        let class = freight_capacity(trigger);
-        if supplies || (class.is_none() && !trigger.is::<port::RocketWeightCapacity>()) {
-            return Ok(());
+        if let Some(item) = flow.item_id() {
+            if let Some(item) = routes.parcel(item) {
+                rates
+                    .entry(site)
+                    .or_default()
+                    .material
+                    .insert(item, (n, price));
+            }
+        } else {
+            let grade = freight_capacity(flow);
+            if grade.is_some() || flow.is::<port::RocketWeightCapacity>() {
+                rates
+                    .entry(site)
+                    .or_default()
+                    .lift
+                    .insert(grade.map(f64::to_bits), (n, price));
+            }
         }
-        for id in self.incident(at) {
-            if self.movement(id).lift != Some(at) {
-                continue;
-            }
-            let mut consider = |key| {
-                if self.pending(id, key) {
-                    offer(id, key)?;
-                }
-                Ok::<_, String>(())
-            };
-            if let Some(useful) = &self.useful {
-                if let Some(items) = useful.get(&id) {
-                    for &key in items {
-                        metatorio_tasks::check_cancelled()?;
-                        if class == self.freight_class(key) {
-                            consider(key)?;
-                        }
-                    }
-                }
-                continue;
-            }
-            for (item, data) in self.items.values().enumerate() {
-                metatorio_tasks::check_cancelled()?;
-                if data.debit.class() != class {
+    }
+    // Only admitted shipments allocate a document item. Missing duals
+    // are exactly zero, including for a material absent at both ends.
+    // Fixed item intersections have gone into the master. The
+    // remaining template now has disjoint variable and fixed support.
+    // Price power, cooling, and any other fixed ports once per link.
+    let mut offsets = std::borrow::Cow::Borrowed(offsets);
+    for id in routes.all_links() {
+        let Some(base) = routes.fixed(id) else {
+            continue;
+        };
+        if base.flow.is_empty() {
+            continue;
+        }
+        let mut bias = metatorio_solver::CompensatedSum::default();
+        bias.add(offsets.get(id.index()).copied().unwrap_or_default());
+        for (key, &amount) in &base.flow {
+            bias.add(-duals.price(key).at(amount) * amount);
+        }
+        if !bias.value().is_finite() {
+            return Err("工作点固定端口检验数溢出".into());
+        }
+        if offsets.is_empty() {
+            offsets = std::borrow::Cow::Owned(vec![0.; routes.all_links().len()]);
+        }
+        offsets.to_mut()[id.index()] = bias.value();
+    }
+    let offset = |id: LinkId| offsets.get(id.index()).copied().unwrap_or(0.);
+    let quote =
+        |trigger: Option<usize>, lane: LinkId, item: Parcel| -> Result<Option<f64>, String> {
+            let (properties, cost) = routes.terms(lane, item)?;
+            let terms = routes.movement(lane).terms(
+                properties,
+                |at| rates.get(&at).and_then(|r| r.material.get(&item)),
+                |at, _| {
+                    rates
+                        .get(&at)
+                        .and_then(|r| r.lift.get(&routes.freight_class(item).map(f64::to_bits)))
+                },
+            );
+            let weighted = objective.factor * cost;
+            let bias = offset(lane);
+            let mut scale = 1. + weighted.abs() + bias.abs();
+            let mut reduced = metatorio_solver::CompensatedSum::default();
+            reduced.add(weighted);
+            reduced.add(bias);
+            let mut owner = trigger;
+            for (price, coefficient) in terms {
+                let Some(&(index, price)) = price else {
                     continue;
-                }
-                for quality in 0..self.qualities.len() {
-                    consider(Parcel { item, quality })?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn price_candidates(
-        &self,
-        duals: &Markets<'_>,
-        objective: super::limits::Objective,
-        offsets: &[f64],
-    ) -> Result<Vec<((LinkId, Parcel), f64)>, String> {
-        if self.is_empty() {
-            return Ok(Vec::new());
-        }
-        debug_assert!(offsets.is_empty() || offsets.len() == self.all_links().len());
-        let mut rates = AIndexMap::<Terminal<'_>, Rates>::default();
-        for (n, (site, flow, price)) in duals.terminals().enumerate() {
-            if price == PortPrice::default() {
-                continue;
-            }
-            if let Some(item) = flow.item_id() {
-                if let Some(item) = self.parcel(item) {
-                    rates
-                        .entry(site)
-                        .or_default()
-                        .material
-                        .insert(item, (n, price));
-                }
-            } else {
-                let grade = freight_capacity(flow);
-                if grade.is_some() || flow.is::<port::RocketWeightCapacity>() {
-                    rates
-                        .entry(site)
-                        .or_default()
-                        .lift
-                        .insert(grade.map(f64::to_bits), (n, price));
-                }
-            }
-        }
-        // Only admitted shipments allocate a document item. Missing duals
-        // are exactly zero, including for a material absent at both ends.
-        // Fixed item intersections have gone into the master. The
-        // remaining template now has disjoint variable and fixed support.
-        // Price power, cooling, and any other fixed ports once per link.
-        let mut offsets = std::borrow::Cow::Borrowed(offsets);
-        for id in self.all_links() {
-            let Some(base) = self.fixed(id) else {
-                continue;
-            };
-            if base.flow.is_empty() {
-                continue;
-            }
-            let mut bias = metatorio_solver::CompensatedSum::default();
-            bias.add(offsets.get(id.0).copied().unwrap_or_default());
-            for (key, &amount) in &base.flow {
-                bias.add(-duals.price(key).at(amount) * amount);
-            }
-            if !bias.value().is_finite() {
-                return Err("工作点固定端口检验数溢出".into());
-            }
-            if offsets.is_empty() {
-                offsets = std::borrow::Cow::Owned(vec![0.; self.all_links().len()]);
-            }
-            offsets.to_mut()[id.0] = bias.value();
-        }
-        let offset = |id: LinkId| offsets.get(id.0).copied().unwrap_or(0.);
-        let quote =
-            |trigger: Option<usize>, lane: LinkId, item: Parcel| -> Result<Option<f64>, String> {
-                let (name, data) = self.items.get_index(item.item).unwrap();
-                let cost = data.properties.cost(
-                    self.route(lane),
-                    name,
-                    self.qualities[item.quality],
-                    self.costs.handling(),
-                )?;
-                let cost = self.price(lane, cost);
-                let terms = self.movement(lane).terms(
-                    data.properties,
-                    |at| rates.get(&at).and_then(|r| r.material.get(&item)),
-                    |at, _| {
-                        rates
-                            .get(&at)
-                            .and_then(|r| r.lift.get(&data.debit.class().map(f64::to_bits)))
-                    },
-                );
-                let weighted = objective.factor * cost;
-                let bias = offset(lane);
-                let mut scale = 1. + weighted.abs() + bias.abs();
-                let mut reduced = metatorio_solver::CompensatedSum::default();
-                reduced.add(weighted);
-                reduced.add(bias);
-                let mut owner = trigger;
-                for (price, coefficient) in terms {
-                    let Some(&(index, price)) = price else {
-                        continue;
-                    };
-                    let value = price.at(coefficient) * coefficient;
-                    if value > 0. && owner.take().is_some_and(|k| k != index) {
-                        return Ok(None);
-                    }
-                    reduced.add(-value);
-                    scale += value.abs();
-                }
-                let rc = reduced.value();
-                if !scale.is_finite() || !rc.is_finite() {
-                    return Err("运输检验数溢出".into());
-                }
-                Ok(super::improves(rc, objective.direct(cost)).then_some(rc / scale))
-            };
-        let mut winners = Vec::new();
-        // Only a negative fixed contribution (mode quota or reversed
-        // cost) can pay for a column untouched by all material bids.
-        // Stream just those links, keeping the others on the sparse path.
-        let dense = |id| objective.factor < 0. || offset(id) < 0.;
-        if objective.factor < 0. || offsets.iter().any(|v| *v < 0.) {
-            for lane in self.all_links().filter(|id| dense(*id)) {
-                for item in 0..self.items.len() {
-                    metatorio_tasks::check_cancelled()?;
-                    for quality in 0..self.qualities.len() {
-                        let key = Parcel { item, quality };
-                        if self.pending(lane, key)
-                            && let Some(rc) = quote(None, lane, key)?
-                        {
-                            winners.push(((lane, key), rc));
-                            if winners.len() >= super::MIN_ROUTE_BATCH {
-                                return Ok(winners);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if objective.factor >= 0. {
-            for (n, (at, trigger, price)) in duals.terminals().enumerate() {
-                metatorio_tasks::check_cancelled()?;
-                let mut bid = |lane, item| {
-                    if !dense(lane)
-                        && let Some(rc) = quote(Some(n), lane, item)?
-                    {
-                        winners.push(((lane, item), rc));
-                    }
-                    Ok(())
                 };
-                if price.input < 0. {
-                    self.visit_direction(at, trigger, false, &mut bid)?;
+                let value = price.at(coefficient) * coefficient;
+                if value > 0. && owner.take().is_some_and(|k| k != index) {
+                    return Ok(None);
                 }
-                if price.output > 0. {
-                    self.visit_direction(at, trigger, true, bid)?;
+                reduced.add(-value);
+                scale += value.abs();
+            }
+            let rc = reduced.value();
+            if !scale.is_finite() || !rc.is_finite() {
+                return Err("运输检验数溢出".into());
+            }
+            Ok(super::improves(rc, objective.direct(cost)).then_some(rc / scale))
+        };
+    let mut winners = Vec::new();
+    // Only a negative fixed contribution (mode quota or reversed
+    // cost) can pay for a column untouched by all material bids.
+    // Stream just those links, keeping the others on the sparse path.
+    let dense = |id| objective.factor < 0. || offset(id) < 0.;
+    if objective.factor < 0. || offsets.iter().any(|v| *v < 0.) {
+        for lane in routes.all_links().filter(|id| dense(*id)) {
+            for (n, key) in routes.parcels(lane).enumerate() {
+                if n % 1024 == 0 {
+                    metatorio_tasks::check_cancelled()?;
+                }
+                if let Some(rc) = quote(None, lane, key)? {
+                    winners.push(((lane, key), rc));
+                    if winners.len() >= super::MIN_ROUTE_BATCH {
+                        return Ok(winners);
+                    }
                 }
             }
         }
-        Ok(winners)
     }
+    if objective.factor >= 0. {
+        for (n, (at, trigger, price)) in duals.terminals().enumerate() {
+            metatorio_tasks::check_cancelled()?;
+            let mut bid = |lane, item| {
+                if !dense(lane)
+                    && let Some(rc) = quote(Some(n), lane, item)?
+                {
+                    winners.push(((lane, item), rc));
+                }
+                Ok(())
+            };
+            if price.input < 0. {
+                routes.visit_direction(at, trigger, false, &mut bid)?;
+            }
+            if price.output > 0. {
+                routes.visit_direction(at, trigger, true, bid)?;
+            }
+        }
+    }
+    Ok(winners)
+}
+
+#[cfg(test)]
+pub(super) fn routes(
+    store: &metatorio_data::store::PrototypeStore,
+    links: Vec<OrbitalLink>,
+    costs: metatorio_factorio_project::document::OrbitalTransportCosts,
+) -> RouteIndex {
+    use metatorio_factorio_candidates::{FactoryInputs, MeasuredGrades};
+    let mut settings = metatorio_factorio_project::ResolvedSettings::default();
+    settings.planning.orbital_links = Some(links);
+    settings.settings.all_accessible = true;
+    settings.settings.orbital_transport_costs = costs;
+    let frame = metatorio_factorio_project::FactoryFrame::default();
+    let mut game = metatorio_core::GameState::catalog(store);
+    game.max_quality = game.qualities.len().saturating_sub(1);
+    let access =
+        metatorio_core::build_graph(store).compute(&settings.accessibility_options(store).unwrap());
+    let games = crate::factorio::bundled();
+    let inputs = FactoryInputs::bind(
+        metatorio_factorio_project::ProjectId(1),
+        &games,
+        store,
+        &settings,
+        &frame,
+        &access,
+        game,
+    );
+    inputs.search(MeasuredGrades::default()).unwrap().routes
 }
 
 #[cfg(test)]
@@ -247,7 +203,7 @@ fn physical(
     store: &metatorio_data::store::PrototypeStore,
     mechanic: &PlanColumn,
     costs: &metatorio_factorio_project::document::OrbitalTransportCosts,
-    lifts: &crate::solve::rockets::Lifts,
+    lifts: &metatorio_factorio_candidates::lifts::Lifts,
 ) -> (metatorio_solver::Sparse<Resource>, f64) {
     let game = metatorio_core::GameState::default();
     crate::universe::column(
@@ -279,16 +235,14 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
     };
     let planets = [Location::planet("a"), Location::planet("b")];
     let qualities = ["normal".to_owned(), "rare".to_owned()];
-    let lifts = crate::solve::rockets::Lifts::compile(
+    let lifts = metatorio_factorio_candidates::lifts::Lifts::compile(
         &store,
         &metatorio_factorio_project::FactoryFrame::default(),
     );
-    let mut pool = RouteIndex::new(
+    let mut pool = routes(
         &store,
         planets.iter().cloned().map(OrbitalLink::shared).collect(),
-        &qualities,
         costs,
-        &lifts,
     );
     let mut columns = Vec::new();
     for location in &planets {
@@ -320,28 +274,22 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
     use metatorio_data::store::PrototypeStore;
     let count = super::MIN_ROUTE_BATCH + 1;
     let mut data = serde_json::json!({
-        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+        "planet":{"test":{}}, "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
         "item":{}
     });
     for i in 0..count {
         data["item"][format!("part-{i}")] = serde_json::json!({"weight":1000,"stack_size":1});
     }
     let store = PrototypeStore::load(&data).unwrap();
-    let lifts = crate::solve::rockets::Lifts::compile(
-        &store,
-        &metatorio_factorio_project::FactoryFrame::default(),
-    );
     let site = Location::planet("test");
-    let mut pool = RouteIndex::new(
+    let mut pool = routes(
         &store,
         vec![OrbitalLink::shared(site.clone())],
-        &["normal".into(), "rare".into()],
         metatorio_factorio_project::document::OrbitalTransportCosts {
             rocket_export_per_kg: 1.,
             orbital_drop_per_stack: 1.,
             ..Default::default()
         },
-        &lifts,
     );
     let disabled = shipment(orbital_drop(), &site, IdWithQuality::new("part-0", "rare"));
     assert!(pool.remove(&disabled));
@@ -349,13 +297,13 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
     objective.factor = -1.;
     let mut seen = 0;
     while seen < 4 * count - 1 {
-        let batch = pool
-            .price_candidates(
-                &Markets::new(&AIndexMap::<Resource, f64>::default()),
-                objective,
-                &[],
-            )
-            .unwrap();
+        let batch = price_candidates(
+            &pool,
+            &Markets::new(&AIndexMap::<Resource, f64>::default()),
+            objective,
+            &[],
+        )
+        .unwrap();
         assert!(!batch.is_empty() && batch.len() <= super::MIN_ROUTE_BATCH);
         for ((id, key), rc) in batch {
             let mechanic = pool.manifest(id, key);
@@ -367,7 +315,8 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
     assert_eq!(seen, 4 * count - 1);
     assert!(pool.at(&site).next().is_none());
     assert!(
-        pool.price_candidates(
+        price_candidates(
+            &pool,
             &Markets::new(&AIndexMap::<Resource, f64>::default()),
             objective,
             &[]
@@ -379,8 +328,8 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
 
 #[test]
 fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
-    use crate::solve::rockets::freight;
     use metatorio_data::store::PrototypeStore;
+    use metatorio_factorio_candidates::lifts::freight;
 
     let store = PrototypeStore::load(&serde_json::json!({
         "planet":{"a":{},"b":{}},
@@ -406,19 +355,17 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
     let a = Location::planet("a");
     let b = Location::planet("b");
     let qualities = ["normal".to_owned(), "rare".to_owned()];
-    let lifts = crate::solve::rockets::Lifts::compile(
+    let lifts = metatorio_factorio_candidates::lifts::Lifts::compile(
         &store,
         &metatorio_factorio_project::FactoryFrame::default(),
     );
-    let mut pool = RouteIndex::new(
+    let mut pool = routes(
         &store,
         vec![
             OrbitalLink::shared(a.clone()),
             OrbitalLink::shared(b.clone()),
         ],
-        &qualities,
         costs,
-        &lifts,
     );
     let heavy = IdWithQuality::new("heavy", "normal");
     let disabled = shipment(orbital_export(), &a, IdWithQuality::new("heavy", "rare"));
@@ -461,13 +408,13 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
     let big_a = Resource::new(a.clone(), freight(2500.));
     let prices = [(big_a.clone(), -0.005)].into_iter().collect();
     for phase_one in [true, false] {
-        let winners = pool
-            .price_candidates(
-                &Markets::new(&prices),
-                super::limits::Objective::uncapped(phase_one),
-                &[],
-            )
-            .unwrap();
+        let winners = price_candidates(
+            &pool,
+            &Markets::new(&prices),
+            super::limits::Objective::uncapped(phase_one),
+            &[],
+        )
+        .unwrap();
         assert_eq!(winners.len(), 1);
         let (id, k) = winners[0].0;
         assert_eq!(
@@ -518,8 +465,7 @@ fn check_sparse_prices(
         ] {
             let mut objective = super::limits::Objective::uncapped(phase_one);
             objective.factor += shadow;
-            let mut quotes = pool
-                .price_candidates(&Markets::new(&duals), objective, &[])
+            let mut quotes = price_candidates(&pool, &Markets::new(&duals), objective, &[])
                 .unwrap()
                 .into_iter()
                 .map(|((id, k), v)| (pool.manifest(id, k), v))

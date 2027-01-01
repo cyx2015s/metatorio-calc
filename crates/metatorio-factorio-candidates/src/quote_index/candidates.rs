@@ -5,7 +5,7 @@
 //! expanded flow or cloned module vector per physical configuration.
 
 use super::*;
-use crate::auto_plan::{
+use crate::{
     families::Operation,
     fluids::LocalInputs,
     for_solve::{Inverse, Ordinals, Witnesses},
@@ -19,7 +19,7 @@ fn mismatch() -> RuntimeError {
 }
 
 #[derive(Default)]
-pub(crate) struct RecipeValues(Vec<(f64, f64)>);
+pub struct RecipeValues(Vec<(f64, f64)>);
 
 impl RecipeValues {
     pub fn record(
@@ -224,7 +224,7 @@ impl Product {
 }
 
 impl RecipeIndex {
-    pub(crate) fn for_candidates(located: bool) -> Self {
+    pub fn for_candidates(located: bool) -> Self {
         let mut index = Self::new(located);
         index.plan = Some(Box::new(Plan {
             next: index.next,
@@ -238,7 +238,7 @@ impl RecipeIndex {
         index
     }
 
-    pub(in crate::auto_plan) fn record_family(
+    pub(crate) fn record_family(
         &mut self,
         ctx: &Context,
         family: &Family,
@@ -413,7 +413,7 @@ impl RecipeIndex {
         Ok(())
     }
 
-    pub(in crate::auto_plan) fn finish_direct(&mut self, start: usize) -> Result<(), RuntimeError> {
+    pub(crate) fn finish_direct(&mut self, start: usize) -> Result<(), RuntimeError> {
         let plan = self.plan.as_mut().unwrap();
         if plan.next != start {
             return Err(mismatch());
@@ -422,10 +422,7 @@ impl RecipeIndex {
         Ok(())
     }
 
-    pub(in crate::auto_plan) fn settle(
-        mut self,
-        values: RecipeValues,
-    ) -> Result<Self, RuntimeError> {
+    pub(crate) fn settle(mut self, values: RecipeValues) -> Result<Self, RuntimeError> {
         let plan = self.plan.as_mut().unwrap();
         // An unfinished manual draft can occupy a candidate ID without
         // producing an LP activity. Match the unpaged report: omit only its
@@ -436,7 +433,7 @@ impl RecipeIndex {
         self.finish()
     }
 
-    pub(crate) fn value(&self, id: MechanicId) -> Result<(f64, f64), RuntimeError> {
+    pub fn value(&self, id: MechanicId) -> Result<(f64, f64), RuntimeError> {
         let plan = self.plan.as_deref().ok_or_else(mismatch)?;
         if let Ok(i) = plan.manual.binary_search_by_key(&id.0, |row| row.id.0) {
             return plan.values.get(plan.manual[i].column, true);

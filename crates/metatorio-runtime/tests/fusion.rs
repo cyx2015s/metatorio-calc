@@ -7,12 +7,12 @@ use metatorio_factorio_project::{
     state::read::ReadScope,
 };
 use metatorio_runtime::solve::Runtime;
-#[cfg(feature = "highs")]
-use metatorio_runtime::{
-    auto_plan::{EnumerateOptions, enumerate_all},
-    solve::SolveStatus,
-};
 use serde_json::{Value, json};
+#[cfg(feature = "highs")]
+use {
+    metatorio_factorio_candidates::{EnumerateOptions, enumerate_all},
+    metatorio_runtime::solve::SolveStatus,
+};
 
 #[path = "../../../tests/support/fusion.rs"]
 mod fusion;

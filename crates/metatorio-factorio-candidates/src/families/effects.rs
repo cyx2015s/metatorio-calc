@@ -10,15 +10,15 @@ use metatorio_tasks as control;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-pub(crate) const CACHE_BYTES: usize = 32 * 1024 * 1024;
+pub const CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 // Use the same grouping budget with or without a delayed pricing backend.
 // The enumeration path keeps just the ordinal, with no duplicate effect vector.
-pub(crate) const CACHE_ROWS: usize = CACHE_BYTES / size_of::<(usize, Effect)>();
+pub const CACHE_ROWS: usize = CACHE_BYTES / size_of::<(usize, Effect)>();
 
 /// Compare physical configurations before effect deduplication. A different
 /// module producing exactly the same effect may still be allowed.
-pub(crate) fn exclusions<'a>(
+pub fn exclusions<'a>(
     disabled: impl IntoIterator<Item = &'a LocalActivity>,
     activity: &LocalActivity,
     beacons: &[BeaconConfig],
@@ -39,7 +39,7 @@ pub(crate) fn exclusions<'a>(
 
 // A repeated two-module effect is a cheap hint that suffix sharing may
 // pay off. A miss (or insufficient cache) simply uses physical replay.
-pub(crate) fn repeated_pair(modules: &[Effect], capacity: usize) -> bool {
+pub fn repeated_pair(modules: &[Effect], capacity: usize) -> bool {
     let m = modules.len();
     if m.saturating_mul(m.saturating_add(1)) / 2 > capacity {
         return false;
@@ -78,7 +78,7 @@ impl Prefix {
     }
 }
 
-pub(crate) struct Loadouts<T> {
+pub struct Loadouts<T> {
     pub combos: Vec<T>,
     pub complete: bool,
     pub unranked: Option<Arc<[Unranked]>>,
@@ -87,7 +87,7 @@ pub(crate) struct Loadouts<T> {
 /// The projection must depend only on the ordered raw sum and on inputs
 /// fixed throughout this family. Enumerated LPs keep the entire prefix state,
 /// while pricing can compare effects after towers and receiver caps.
-pub(crate) fn collect<K: std::hash::Hash + Eq, T>(
+pub fn collect<K: std::hash::Hash + Eq, T>(
     family: &Family,
     modules: &[Effect],
     excluded: &[Vec<IdWithQuality>],

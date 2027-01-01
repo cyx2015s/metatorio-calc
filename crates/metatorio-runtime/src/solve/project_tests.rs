@@ -112,8 +112,13 @@ fn physical_dimensions_drive_cost_and_layout_without_guessing_from_names() {
 
     // A stock name with no dimensions is still an unknown footprint.
     assert_eq!(cost("oil-refinery"), 16.);
-    let (variants, missing_layout) =
-        crate::auto_plan::beacon_variants(&store, &[&auto, &manual], "oil-refinery", None, true);
+    let (variants, missing_layout) = metatorio_factorio_candidates::beacon_variants(
+        &store,
+        &[&auto, &manual],
+        "oil-refinery",
+        None,
+        true,
+    );
     assert!(missing_layout);
     assert_eq!(variants, [vec![], manual.module_config.beacons]);
 }

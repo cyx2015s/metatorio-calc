@@ -203,7 +203,7 @@ fn private_tower_changes_the_drill_shortlist_and_the_price_of_the_remaining_load
         options.enumerate_modules = vec!["boost".into()];
         options.enumerate_beacons.clear();
         let ctx = Context::new(&store, &game);
-        let full = crate::auto_plan::enumerate_all(&store, &ctx, &options);
+        let full = metatorio_factorio_candidates::enumerate_all(&store, &ctx, &options);
         let row = full
             .iter()
             .find(|m| {

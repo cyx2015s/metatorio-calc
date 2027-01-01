@@ -43,8 +43,8 @@ pub use pricing::{
 };
 mod seeds;
 mod transport;
-use crate::universe::routes::RouteIndex;
 use cone::prune_universe_backward_cone;
+use metatorio_factorio_candidates::routes::RouteIndex;
 use pricing::{PricingGroup, reserve_pricing_slots};
 
 /// A unit-independent stopping test for the nonnegative Factorio objective.
@@ -371,7 +371,7 @@ fn select_local_columns<'a>(
 // larger master balanced only within its feasibility tolerance. Re-optimize
 // over nearly zero reduced-cost alternatives, then verify the compact result.
 fn verify_universe_support(
-    inputs: &crate::universe::UniverseInputs<'_>,
+    inputs: &metatorio_factorio_candidates::FactoryInputs<'_>,
     active: &[metatorio_factorio_project::document::ProductionEntry],
     mut selected: HashSet<MechanicId>,
     alternatives: impl Iterator<Item = MechanicId>,
@@ -447,7 +447,7 @@ pub fn solve_autoplan_column_gen(
     on_solving: impl FnMut(usize, usize),
 ) -> ColumnPlan<PlanColumn> {
     let pricing = snapshot.required_pricing()?;
-    let inputs = snapshot.universe_inputs();
+    let inputs = snapshot.factory_inputs();
     columns_only(
         plan_universe_selected(&inputs, pricing, on_solving),
         crate::solve::universe_failure,
@@ -456,13 +456,16 @@ pub fn solve_autoplan_column_gen(
 }
 
 pub(crate) fn plan_universe_selected(
-    inputs: &crate::universe::UniverseInputs<'_>,
+    inputs: &metatorio_factorio_candidates::FactoryInputs<'_>,
     pricing: &dyn Algorithm,
     mut on_solving: impl FnMut(usize, usize),
 ) -> ColumnAttempt<PlanColumn> {
     use metatorio_factorio_project::document::ProductionEntry;
 
-    let (store, effective, universe_doc, accessibility) = inputs.parts();
+    let store = inputs.store;
+    let effective = inputs.settings;
+    let universe_doc = inputs.frame();
+    let accessibility = inputs.access;
     let budgets = &universe_doc.budgets;
     metatorio_factorio_project::check_solve_cancelled()?;
     let t_enum = Instant::now();
@@ -472,10 +475,14 @@ pub(crate) fn plan_universe_selected(
         &universe_doc.target_expressions,
     );
     let price_emissions = emission_sites;
-    let mut sites = inputs.sites(crate::analysis::metrics::MeasuredGrades::saved(budgets))?;
-    let locations = sites.locations()?;
+    let metatorio_factorio_candidates::Search {
+        locations,
+        mut sites,
+        routes: mut transport_pool,
+    } = inputs.search(metatorio_factorio_candidates::MeasuredGrades::saved(
+        budgets,
+    ))?;
     let lifts = inputs.lifts();
-    let mut transport_pool = sites.routes(&locations)?;
     transport_pool
         .check_prices(|cost| {
             if budgets.is_empty() {
@@ -492,7 +499,7 @@ pub(crate) fn plan_universe_selected(
     let mut cache = pricing::EffectCache::default();
     let mut raw_full_candidates = 0usize;
     let mut total_unique_candidates = 0usize;
-    let mut coverage = crate::auto_plan::CandidateCoverage::default();
+    let mut coverage = metatorio_factorio_candidates::CandidateCoverage::default();
 
     for location in &locations {
         metatorio_factorio_project::check_solve_cancelled()?;
@@ -561,7 +568,7 @@ pub(crate) fn plan_universe_selected(
     }
 
     if effective.planning.preserve_existing_mechanics {
-        let ctx = metatorio_core::Context::new(store, inputs.base());
+        let ctx = metatorio_core::Context::new(store, &inputs.game);
         for mechanic in metatorio_factorio_project::plan::existing::additional_located(
             &ctx,
             universe_doc,
@@ -595,7 +602,7 @@ pub(crate) fn plan_universe_selected(
     let cargo_sites = if transport_pool.is_empty() {
         Vec::new()
     } else {
-        transport_pool.stops.keys().cloned().collect()
+        transport_pool.stops().cloned().collect()
     };
     let pending_lifts = transport_pool.lift_ports();
     let columns = |document: &metatorio_factorio_project::FactoryFrame| {
@@ -603,7 +610,7 @@ pub(crate) fn plan_universe_selected(
             inputs,
             document,
             budgets.iter().map(|b| &b.metric),
-            &crate::auto_plan::Enumeration::Physical,
+            &metatorio_factorio_candidates::Enumeration::Physical,
             Some(crate::universe::RestrictedSites {
                 connections: &cargo_sites,
                 lifts: &pending_lifts,
@@ -736,9 +743,13 @@ pub(crate) fn plan_universe_selected(
             quote
                 .fold_rates(&mut by_loc)
                 .map_err(Failure::unsupported)?;
-            let mut routes = transport_pool
-                .price_candidates(&by_loc, quote.objective, quote.route_adjustments())
-                .map_err(Failure::backend)?;
+            let mut routes = transport::price_candidates(
+                &transport_pool,
+                &by_loc,
+                quote.objective,
+                quote.route_adjustments(),
+            )
+            .map_err(Failure::backend)?;
             let mut local_w = Vec::new();
             for (index, site) in loc_pricings.iter().enumerate() {
                 let offers = quote.price_site(
@@ -1066,7 +1077,7 @@ mod tests {
         };
         let runtime = crate::universe::tests::mount(&store, &project, &universe);
         let snapshot = runtime.factory_snapshot(project.id, universe.id).unwrap();
-        let inputs = snapshot.universe_inputs();
+        let inputs = snapshot.factory_inputs();
         let check = |alternative: Option<MechanicId>| {
             verify_universe_support(
                 &inputs,
@@ -1088,4 +1099,31 @@ mod tests {
         assert!(!super::improves(-f64::EPSILON, 1.));
         assert!(!super::improves(0., 0.));
     }
+}
+
+pub(crate) fn install_pricing_service(app: &mut ecs_app::App) {
+    use metatorio_games::Service;
+    app.provide::<Service>(Service::new::<Pricing>(
+        "生产列定价",
+        "按物理展开和当前对偶价格生成补充列",
+    ));
+}
+pub(crate) fn install_pricing_providers(app: &mut ecs_app::App) {
+    use metatorio_games::Provider;
+    use std::sync::Arc;
+    app.provide::<Provider>(
+        Provider::new::<Pricing>(
+            "fast",
+            "分组定价",
+            "按效果分组并复核物理展开，优先加入相对改善最大的列",
+            Arc::new(Fast),
+        )
+        .preferred(),
+    );
+    app.provide::<Provider>(Provider::new::<Pricing>(
+        "expanded",
+        "逐列定价",
+        "逐个展开候选，优先加入检验数最小的列",
+        Arc::new(Expanded),
+    ));
 }

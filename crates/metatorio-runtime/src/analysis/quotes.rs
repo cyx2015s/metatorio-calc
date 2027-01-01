@@ -1,15 +1,10 @@
 //! Freeze the base optimum and the physical candidate order together. Asking
 //! for another window must never run a solver or select different duals.
-use super::{
-    AnalysisQuery, AnalysisReport, AnalysisResult, FactorySnapshot, PlanEntry,
-    metrics::MeasuredGrades, pricing,
-};
-use crate::{
-    Runtime,
-    auto_plan::{Enumeration, RecipeIndex, RecipeValues},
-    solve,
-};
+use super::{AnalysisQuery, AnalysisReport, AnalysisResult, FactorySnapshot, PlanEntry, pricing};
+use crate::Runtime;
 use metatorio_core::{LocalActivity, RecipeMechanic};
+use metatorio_factorio_candidates::MeasuredGrades;
+use metatorio_factorio_candidates::{Enumeration, RecipeIndex, RecipeValues};
 use metatorio_factorio_project::{
     MechanicId, ProductionEntry, RuntimeError, check_solve_cancelled,
 };
@@ -88,10 +83,9 @@ impl FactorySnapshot {
         }
         let mut enumeration = Enumeration::Index(Box::new(rows));
         {
-            let inputs = self.universe_inputs();
-            let (_, notices) = solve::enumerate_universe_rows(
-                &inputs,
-                MeasuredGrades::saved(&inputs.parts().2.budgets),
+            let inputs = self.factory_inputs();
+            let (_, notices) = inputs.enumerate(
+                MeasuredGrades::saved(&inputs.frame().budgets),
                 &mut enumeration,
             )?;
             report.planning_notices.extend(notices);
@@ -165,7 +159,7 @@ impl RecipeQuotes {
         // sources when solving the base LP. Validate each new configuration
         // with the very same expansion as a solve, using its physical rank.
         let total = {
-            let inputs = self.snapshot.universe_inputs();
+            let inputs = self.snapshot.factory_inputs();
             self.batches(
                 recipe,
                 offset,

@@ -24,7 +24,7 @@ use metatorio_factorio_project::id::MechanicId;
 use metatorio_tasks as control;
 use std::{borrow::Cow, ops::Range, sync::Arc};
 
-pub(crate) enum Enumeration {
+pub enum Enumeration {
     Physical,
     RecipesOnly,
     Index(Box<super::RecipeIndex>),
@@ -32,7 +32,7 @@ pub(crate) enum Enumeration {
 }
 
 #[derive(Default)]
-pub(crate) struct Packed {
+pub struct Packed {
     prices: Option<Box<super::RecipeIndex>>,
     pending: Vec<(Option<Location>, LocalActivity, Witnesses)>,
     failure: Option<String>,
@@ -92,14 +92,14 @@ impl Enumeration {
         Self::ForSolve(Packed::default())
     }
 
-    pub(crate) fn for_prices(prices: super::RecipeIndex) -> Self {
+    pub fn for_prices(prices: super::RecipeIndex) -> Self {
         Self::ForSolve(Packed {
             prices: Some(Box::new(prices)),
             ..Default::default()
         })
     }
 
-    pub(crate) fn into_prices(
+    pub fn into_prices(
         self,
         values: super::RecipeValues,
     ) -> Result<super::RecipeIndex, metatorio_factorio_project::RuntimeError> {
@@ -282,7 +282,7 @@ impl Enumeration {
     }
 
     #[cfg(feature = "highs")]
-    pub(crate) fn into_failure(self) -> Option<String> {
+    pub fn into_failure(self) -> Option<String> {
         match self {
             Self::ForSolve(packed) => packed.failure,
             _ => None,

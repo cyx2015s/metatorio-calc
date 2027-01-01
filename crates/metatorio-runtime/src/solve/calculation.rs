@@ -1,7 +1,7 @@
 //! Warm and cold solves read exactly the same immutable World.
 //! Reading an old snapshot never requires reconstructing an editable draft.
 use super::*;
-use crate::universe::{self, UniverseInputs};
+use crate::universe;
 use metatorio_factorio_project::frame::Requirements;
 use std::borrow::Cow;
 
@@ -86,11 +86,11 @@ impl FactorySnapshot {
             return Ok(result);
         }
         let table = self.scope().numerical_factory(&self.store);
-        let current = UniverseInputs::new(self, &table);
+        let current = self.bind_factory(&table);
         let (result, prepared) = universe::solve_for_calculation(&current, &sessions.factory)?;
         if let Some(model) = prepared {
-            let orders = current.parts().2.requirements.clone();
-            let game = current.into_game();
+            let orders = current.frame().requirements.clone();
+            let game = current.game;
             let next = Arc::new(Template {
                 store: StoreIdentity::of(&self.store),
                 game,
@@ -164,8 +164,8 @@ mod tests {
     fn compare_cold(rt: &mut Runtime) -> SolveStatus {
         let updated = rt.solve(P, F).unwrap().into_result();
         let original = rt.factory_snapshot(P, F).unwrap();
-        let inputs = original.universe_inputs();
-        let cold = universe::solve_universe_probe(&inputs, inputs.parts().2).unwrap();
+        let inputs = original.factory_inputs();
+        let cold = universe::solve_universe_probe(&inputs, inputs.frame()).unwrap();
         assert_eq!(updated.status, cold.status);
         assert_eq!(updated.report.boundary, cold.report.boundary);
         assert_eq!(updated.revision, rt.state.revision());

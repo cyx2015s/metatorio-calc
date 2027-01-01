@@ -209,9 +209,10 @@ impl Column {
 type Problem = BalanceModel<Resource, Column>;
 
 fn factory(
-    inputs: &crate::universe::UniverseInputs<'_>,
+    inputs: &metatorio_factorio_candidates::FactoryInputs<'_>,
 ) -> Result<(Problem, Vec<[Column; 2]>), RuntimeError> {
-    let (store, _, doc, _) = inputs.parts();
+    let store = inputs.store;
+    let doc = inputs.frame();
     if !doc.strict_source {
         return Err(RuntimeError::InvalidValue(
             "联合试算需要严格供给。请明确原料与电力来源后再试。".into(),
@@ -224,7 +225,7 @@ fn factory(
         inputs,
         doc,
         doc.budgets.iter().map(|b| &b.metric),
-        &crate::auto_plan::Enumeration::Physical,
+        &metatorio_factorio_candidates::Enumeration::Physical,
         None,
         None,
     )?;
@@ -295,12 +296,12 @@ pub fn solve(
     ports: &[Port],
 ) -> Result<Report, RuntimeError> {
     check_solve_cancelled()?;
-    let inputs = snapshot.universe_inputs();
+    let inputs = snapshot.factory_inputs();
     let (problem, pairs) = factory(&inputs)?;
     let (mut model, metrics) =
         Model::connect(problem, program, Column::Activity, links(snapshot, ports)?)
             .map_err(analysis_error)?;
-    let doc = inputs.parts().2;
+    let doc = inputs.frame();
     let limits = if doc.budgets.is_empty() {
         vec![]
     } else {

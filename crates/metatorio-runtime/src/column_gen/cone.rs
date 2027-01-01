@@ -25,10 +25,10 @@ pub(super) fn prune_universe_backward_cone(
     locations: &mut [LocationPricing],
     transport: &mut RouteIndex,
     store: &PrototypeStore,
-    lifts: &crate::solve::rockets::Lifts,
+    lifts: &metatorio_factorio_candidates::lifts::Lifts,
 ) -> Option<AIndexSet<Resource>> {
     // Consuming a capacity target can require *any* item on that planet.
-    if transport.costs.validate().is_err()
+    if transport.costs().validate().is_err()
         || problem.target.iter().any(|t| {
             t.coefficients
                 .keys()
@@ -67,7 +67,7 @@ pub(super) fn prune_universe_backward_cone(
     let (rows, mut keep) = prune(problem, supports, |row, target, push| {
         let Some(item) = row.flow.item_id() else {
             return row.flow.is::<port::RocketWeightCapacity>()
-                || crate::solve::rockets::freight_capacity(&row.flow).is_some();
+                || metatorio_factorio_candidates::lifts::freight_capacity(&row.flow).is_some();
         };
         let Some(key) = transport.parcel(item) else {
             return true;
@@ -99,7 +99,7 @@ pub(super) fn prune_universe_backward_cone(
                 exports.entry(id).or_default().insert(key);
                 push(lift.resource(DualVar::rocket_weight()));
                 if let Some(class) = transport.freight_class(key) {
-                    push(lift.resource(crate::solve::rockets::freight(class)));
+                    push(lift.resource(metatorio_factorio_candidates::lifts::freight(class)));
                 }
             }
         }
@@ -107,7 +107,7 @@ pub(super) fn prune_universe_backward_cone(
         // purchase in orbit with no local recipe may supply a later drop.
         true
     })?;
-    transport.useful = Some(exports);
+    transport.restrict_exports(exports);
     for local in locations {
         local.groups.retain(|_| keep.next().unwrap());
     }

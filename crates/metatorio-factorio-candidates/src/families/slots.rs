@@ -6,7 +6,7 @@ use metatorio_core::mechanic::ModuleEffects;
 use metatorio_data::types::Effect;
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Slots {
+pub struct Slots {
     pub capacity: usize,
     kinds: usize,
 }
@@ -20,7 +20,7 @@ struct Run {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Walk {
+pub enum Walk {
     Continue,
     SkipExtensions,
     Stop,
@@ -30,7 +30,7 @@ pub(crate) enum Walk {
 /// still fit. Store the run list of each distinct representative instead
 /// of assigning a physical rank which could overflow.
 #[derive(Debug)]
-pub(crate) struct Unranked(Box<[(usize, usize)]>);
+pub struct Unranked(Box<[(usize, usize)]>);
 
 impl Unranked {
     pub fn materialize(&self, allowed: &[IdWithQuality]) -> Vec<IdWithQuality> {
@@ -43,7 +43,7 @@ impl Unranked {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Load<'a> {
+pub struct Load<'a> {
     runs: &'a [Run],
     filled: usize,
 }

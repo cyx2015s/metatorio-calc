@@ -2,7 +2,7 @@ use super::*;
 
 /// An input declaration remains in the problem even when a particular
 /// machine cannot consume it. Surface this distinction on either solve outcome.
-pub(crate) fn planning_notices<'a>(
+pub fn planning_notices<'a>(
     store: &PrototypeStore,
     access: &Accessibility,
     ignore_surface: bool,

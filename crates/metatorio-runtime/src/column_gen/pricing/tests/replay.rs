@@ -11,7 +11,7 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
         .enumerate_modules
         .push(IdWithQuality::from("purity"));
     let ctx = Context::new(&store, &game);
-    let full = crate::auto_plan::enumerate_all(&store, &ctx, &options);
+    let full = metatorio_factorio_candidates::enumerate_all(&store, &ctx, &options);
     let mut set = enumerate_cached(
         &store,
         &ctx,
@@ -145,7 +145,7 @@ fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
             .recipe
             .is_some_and(|r| r.id == "grid" && r.quality == "normal")
     };
-    let all: Vec<_> = crate::auto_plan::enumerate_all(&store, &ctx, &options)
+    let all: Vec<_> = metatorio_factorio_candidates::enumerate_all(&store, &ctx, &options)
         .into_iter()
         .filter(grid)
         .collect();
@@ -410,7 +410,7 @@ fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
         .map(|i| IdWithQuality::from(format!("m{i}")))
         .collect();
     let ctx = Context::new(&store, &game);
-    let full: Vec<_> = crate::auto_plan::enumerate_all(&store, &ctx, &options)
+    let full: Vec<_> = metatorio_factorio_candidates::enumerate_all(&store, &ctx, &options)
         .into_iter()
         .filter(|m| m.components().recipe.is_some())
         .collect();

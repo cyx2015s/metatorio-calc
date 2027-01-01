@@ -25,14 +25,14 @@ pub fn install_game(app: &mut App) {
 fn base_services(app: &mut App) {
     parameters::install_service(app);
     processes::install_service(app);
-    crate::auto_plan::install_candidate_services(app);
+    metatorio_factorio_candidates::install_services(app);
     crate::solve::planning::install_service(app);
 }
 
 fn base_providers(app: &mut App) {
     parameters::install_provider(app);
     processes::install_providers(app);
-    crate::auto_plan::install_candidate_provider(app);
+    metatorio_factorio_candidates::install_providers(app);
     crate::solve::planning::install_providers(app);
 }
 
@@ -40,13 +40,13 @@ fn base_providers(app: &mut App) {
 pub fn install_services(app: &mut App) {
     base_services(app);
     #[cfg(feature = "highs")]
-    crate::auto_plan::install_pricing_service(app);
+    crate::column_gen::install_pricing_service(app);
 }
 
 pub fn install_providers(app: &mut App) {
     base_providers(app);
     #[cfg(feature = "highs")]
-    crate::auto_plan::install_pricing_providers(app);
+    crate::column_gen::install_pricing_providers(app);
 }
 
 /// The game and its planning algorithms, without column pricing.
@@ -58,8 +58,8 @@ pub fn install_base(app: &mut App) {
 
 #[cfg(feature = "highs")]
 pub fn install_pricing(app: &mut App) {
-    crate::auto_plan::install_pricing_service(app);
-    crate::auto_plan::install_pricing_providers(app);
+    crate::column_gen::install_pricing_service(app);
+    crate::column_gen::install_pricing_providers(app);
 }
 
 pub fn install(app: &mut App) {

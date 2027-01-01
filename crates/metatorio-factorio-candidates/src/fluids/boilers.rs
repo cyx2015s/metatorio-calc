@@ -36,7 +36,7 @@ pub(super) fn working_limit(
 }
 
 impl LocalInputs<'_> {
-    pub(in crate::auto_plan) fn boilers(
+    pub(crate) fn boilers(
         &self,
         ctx: &Context<'_>,
         id: IdWithQuality,

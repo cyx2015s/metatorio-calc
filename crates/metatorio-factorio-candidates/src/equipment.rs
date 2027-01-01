@@ -5,7 +5,7 @@
 //! fuel grades and other loadouts identically for full planning, delayed
 //! columns and recipe quotes.
 
-use crate::auto_plan::EnumerateOptions;
+use crate::EnumerateOptions;
 use metatorio_core::{Context, IdWithQuality};
 use metatorio_data::store::PrototypeRecord;
 use metatorio_games::Capability;
@@ -90,14 +90,17 @@ impl Providers<'_> {
     }
 }
 
-pub(crate) struct Source<'a> {
+pub struct Source<'a> {
     pub(crate) inputs: super::fluids::LocalInputs<'a>,
     pub(crate) providers: Providers<'a>,
     pub(crate) selections: Option<&'a mut super::families::SelectionPool>,
 }
 
 impl<'a> Source<'a> {
-    pub(crate) fn standalone(inputs: super::fluids::LocalInputs<'a>) -> Self {
+    pub fn local(&self) -> &super::fluids::LocalInputs<'a> {
+        &self.inputs
+    }
+    pub fn standalone(inputs: super::fluids::LocalInputs<'a>) -> Self {
         Self {
             inputs,
             selections: None,
@@ -116,10 +119,11 @@ impl Default for Source<'_> {
     }
 }
 
-pub(crate) fn selected(
-    snapshot: &crate::ProjectSnapshot,
-) -> Result<Providers<'_>, metatorio_factorio_project::RuntimeError> {
-    let games = &snapshot.games;
+pub(crate) fn selected<'a>(
+    games: &'a metatorio_games::Games,
+    store: &'a metatorio_data::store::PrototypeStore,
+    filters: &[metatorio_factorio_catalog::processes::ProcessFilter],
+) -> Result<Providers<'a>, metatorio_factorio_project::RuntimeError> {
     let generator = games
         .select::<Candidates>(None)
         .map_err(metatorio_factorio_project::RuntimeError::InvalidValue)?
@@ -133,10 +137,7 @@ pub(crate) fn selected(
     Ok(Providers {
         generator,
         variants,
-        processes: super::process_filters::Selection::checked(
-            &snapshot.store,
-            &snapshot.selected.planning.process_filters,
-        )?,
+        processes: super::process_filters::Selection::checked(store, filters)?,
     })
 }
 

@@ -13,13 +13,13 @@ pub(crate) use grades::RemoteGrades;
 mod inlet_limits;
 mod inlets;
 mod notices;
-pub(crate) use inlet_limits::explain_inlets;
-pub(crate) use notices::planning_notices;
+pub use inlet_limits::explain_inlets;
+pub use notices::planning_notices;
 
 type Grades = BTreeMap<String, BTreeSet<Temperature>>;
 
 #[derive(Default)]
-pub(crate) struct LocalInputs<'a> {
+pub struct LocalInputs<'a> {
     pub(crate) placement: Option<Location>,
     pub(crate) instances: &'a [LocalActivity],
     // Only populated during the pre-pass for a parameterized inlet.
@@ -64,11 +64,11 @@ impl<'a> LocalInputs<'a> {
         self
     }
 
-    pub(crate) fn retained(&self) -> impl Iterator<Item = &LocalActivity> + Clone {
+    pub fn retained(&self) -> impl Iterator<Item = &LocalActivity> + Clone {
         self.retained.iter().map(Indexed::value)
     }
 
-    pub(crate) fn disabled(&self) -> impl Iterator<Item = &LocalActivity> + Clone {
+    pub fn disabled(&self) -> impl Iterator<Item = &LocalActivity> + Clone {
         self.exclusions.iter()
     }
 
@@ -123,13 +123,13 @@ impl<'a> LocalInputs<'a> {
         local
     }
 
-    pub(crate) fn filter_generated(&self, ctx: &Context<'_>, rows: &mut Vec<LocalActivity>) {
+    pub fn filter_generated(&self, ctx: &Context<'_>, rows: &mut Vec<LocalActivity>) {
         if !self.exclusions.is_empty() {
             rows.retain(|m| self.exclusions.find(ctx, m).is_none());
         }
     }
 
-    pub(crate) fn at(
+    pub fn at(
         store: &'a PrototypeStore,
         u: &'a metatorio_factorio_project::FactoryFrame,
         here: Option<&Location>,

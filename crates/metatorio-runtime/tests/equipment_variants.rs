@@ -13,9 +13,9 @@ mod planner;
 use ecs_app::App;
 use metatorio_core::{DualVar, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_candidates::equipment::{Equipment, Variants};
 use metatorio_games::{Capability, Games, Preference, Provider};
 use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
-use metatorio_runtime::auto_plan::candidates::{Equipment, Variants};
 use metatorio_runtime::column_gen::{Algorithm, Decision, Pricing, Round, Scan};
 use metatorio_runtime::solve::{PlanMethod, factory_candidates};
 use metatorio_runtime::*;
@@ -544,7 +544,7 @@ fn invalid_or_failed_contributions_abort_without_fallback_or_partial_publication
 
 #[test]
 fn an_independent_shortlist_can_rank_actual_grades_but_not_displace_a_pin() {
-    use metatorio_runtime::auto_plan::candidates::{Candidates, Generator, Machine, Request};
+    use metatorio_factorio_candidates::equipment::{Candidates, Generator, Machine, Request};
     struct PreferRare;
     impl Generator for PreferRare {
         fn generate(&self, request: Request<'_>, devices: &mut [Machine<'_>]) {

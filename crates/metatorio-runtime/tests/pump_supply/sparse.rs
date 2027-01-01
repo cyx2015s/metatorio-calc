@@ -5,15 +5,12 @@ use ecs_app::App;
 use metatorio_core::PlanColumn;
 use metatorio_core::{Accessible, IdWithQuality, ProcessKey, ProcessMechanic, process::offshore};
 use metatorio_data::store::PrototypeCatalog;
+use metatorio_factorio_candidates::equipment::{Equipment, Variants};
 use metatorio_factorio_catalog::processes;
 use metatorio_factorio_project::ProductionEntry;
 use metatorio_factorio_project::document::Milestone;
 use metatorio_games::{Games, Preference, Provider};
-use metatorio_runtime::{
-    auto_plan::candidates::{Equipment, Variants},
-    factorio,
-    solve::factory_candidates,
-};
+use metatorio_runtime::{factorio, solve::factory_candidates};
 
 struct LicensedPump(offshore::Choice);
 impl processes::Physical for LicensedPump {

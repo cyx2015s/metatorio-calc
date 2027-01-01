@@ -124,13 +124,14 @@ impl<'a> WeightsByKind<'a> {
                 // Freight replaces the physical debit. Batch coordinates, by
                 // contrast, are a second constraint on an existing public flow.
                 let key;
-                let flow =
-                    if rate < 0. && crate::solve::rockets::freight_capacity(&port.flow).is_some() {
-                        key = DualVar::rocket_weight();
-                        &key
-                    } else {
-                        &port.flow
-                    };
+                let flow = if rate < 0.
+                    && metatorio_factorio_candidates::lifts::freight_capacity(&port.flow).is_some()
+                {
+                    key = DualVar::rocket_weight();
+                    &key
+                } else {
+                    &port.flow
+                };
                 if let Some(&factor) =
                     weights.get(&(port.location.as_ref(), flow, &port.dimensions))
                 {

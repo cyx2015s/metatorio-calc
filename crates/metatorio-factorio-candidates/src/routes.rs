@@ -2,9 +2,10 @@
 //! Only full enumeration or an admitted quote constructs an activity.
 //! Negative evidence is specific to a program, both sites and one parcel.
 use crate::{
-    solve::rockets::{Debit, Lifts},
-    universe::UniverseInputs,
+    FactoryInputs,
+    lifts::{Debit, Lifts, freight_capacity},
 };
+use metatorio_core::{DualVar, dual_var::role as port, expand::Terminal};
 use metatorio_core::{
     IdWithQuality, LocalActivity, Location, OrbitalLink, PlanColumn, ProcessKey, ProcessMechanic,
     Processes,
@@ -14,7 +15,7 @@ use metatorio_core::{
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_factorio_project::document::OrbitalTransportCosts;
-use metatorio_solver::{AIndexMap, AIndexSet};
+use metatorio_sparse::{AIndexMap, AIndexSet};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -27,12 +28,17 @@ struct Program {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct LinkId(pub(crate) usize);
+pub struct LinkId(usize);
+impl LinkId {
+    pub fn index(self) -> usize {
+        self.0
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Parcel {
-    pub item: usize,
-    pub quality: usize,
+pub struct Parcel {
+    item: usize,
+    quality: usize,
 }
 
 struct Binding {
@@ -43,33 +49,36 @@ struct Binding {
     excluded: HashSet<Parcel>,
 }
 
-pub(crate) struct Goods {
+struct Goods {
     pub properties: ItemProperties,
     /// Smallest usable catalog class. A real supplier at this inventory
     /// is still needed in the master.
     pub debit: Debit,
 }
 
-pub(crate) struct RouteIndex {
+#[derive(Default)]
+pub struct RouteIndex {
     programs: Vec<Program>,
     links: Vec<Binding>,
     hosts: AIndexMap<Location, Vec<LinkId>>,
-    pub(crate) stops: AIndexMap<Location, AIndexMap<Dimensions, Vec<LinkId>>>,
-    pub(crate) costs: OrbitalTransportCosts,
-    pub(crate) items: AIndexMap<String, Goods>,
-    pub(crate) qualities: AIndexMap<String, f64>,
-    #[cfg(feature = "highs")]
-    pub(crate) useful: Option<AIndexMap<LinkId, AIndexSet<Parcel>>>,
+    stops: AIndexMap<Location, AIndexMap<Dimensions, Vec<LinkId>>>,
+    costs: OrbitalTransportCosts,
+    items: AIndexMap<String, Goods>,
+    qualities: AIndexMap<String, f64>,
+    useful: Option<AIndexMap<LinkId, AIndexSet<Parcel>>>,
 }
 
 impl RouteIndex {
     pub(crate) fn for_sites(
-        inputs: &UniverseInputs<'_>,
+        inputs: &FactoryInputs<'_>,
         sites: &[Option<Location>],
-        options: &crate::auto_plan::EnumerateOptions,
+        options: &crate::EnumerateOptions,
         allows: impl Fn(&ProcessKey) -> bool,
     ) -> Result<Self, String> {
-        let (store, effective, doc, access) = inputs.parts();
+        let store = inputs.store;
+        let effective = inputs.settings;
+        let doc = inputs.frame();
+        let access = inputs.access;
         let mut hosts: AIndexMap<_, _> = sites
             .iter()
             .flatten()
@@ -88,7 +97,7 @@ impl RouteIndex {
                 .collect(),
             None => vec![],
         };
-        let qualities = crate::auto_plan::automatic_qualities(store, options);
+        let qualities = crate::automatic_qualities(store, options);
         let mut this = Self::compile(
             store,
             links,
@@ -102,7 +111,7 @@ impl RouteIndex {
                 if !allows(key) {
                     return false;
                 }
-                crate::auto_plan::OperatingPoint { key, mode }.enabled(
+                crate::OperatingPoint { key, mode }.enabled(
                     store,
                     Some(access),
                     &qualities,
@@ -177,7 +186,7 @@ impl RouteIndex {
         Ok(this)
     }
 
-    pub(crate) fn fixed_materials(&self) -> impl Iterator<Item = (&metatorio_core::Resource, f64)> {
+    pub fn fixed_materials(&self) -> impl Iterator<Item = (&metatorio_core::Resource, f64)> {
         self.all_links()
             .filter(move |&id| {
                 self.links[id.0].fixed.is_some() && self.parcels(id).next().is_some()
@@ -193,17 +202,6 @@ impl RouteIndex {
         self.links[id.0].fixed.as_deref()
     }
 
-    #[cfg(test)]
-    pub(crate) fn new(
-        store: &PrototypeStore,
-        links: Vec<OrbitalLink>,
-        qualities: &[String],
-        costs: OrbitalTransportCosts,
-        lifts: &Lifts,
-    ) -> Self {
-        Self::compile(store, links, qualities, costs, lifts, |_, _, _| true).unwrap()
-    }
-
     fn compile<'s>(
         store: &'s PrototypeStore,
         links: Vec<OrbitalLink>,
@@ -217,15 +215,8 @@ impl RouteIndex {
         ) -> bool,
     ) -> Result<Self, String> {
         let mut this = Self {
-            programs: vec![],
-            links: vec![],
-            hosts: Default::default(),
-            stops: Default::default(),
             costs,
-            items: Default::default(),
-            qualities: Default::default(),
-            #[cfg(feature = "highs")]
-            useful: None,
+            ..Self::default()
         };
         let links: AIndexSet<_> = links.into_iter().collect();
         for (key, mode) in Processes::active(store).routes() {
@@ -295,7 +286,6 @@ impl RouteIndex {
         Ok(this)
     }
 
-    #[cfg(feature = "highs")]
     pub fn descriptor(
         &self,
         id: LinkId,
@@ -311,8 +301,7 @@ impl RouteIndex {
             },
         )
     }
-    #[cfg(feature = "highs")]
-    pub(crate) fn lift_ports(&self) -> AIndexSet<metatorio_core::Resource> {
+    pub fn lift_ports(&self) -> AIndexSet<metatorio_core::Resource> {
         if self.is_empty() || !self.items.values().any(|v| v.debit.class().is_some()) {
             return Default::default();
         }
@@ -324,13 +313,11 @@ impl RouteIndex {
     pub fn route(&self, id: LinkId) -> &ItemRoute {
         &self.programs[self.links[id.0].program].route
     }
-    #[cfg(feature = "highs")]
     pub fn movement(&self, id: LinkId) -> Movement<'_> {
         let b = &self.links[id.0];
         Movement::new(self.route(id), &b.host, &b.peer)
     }
 
-    #[cfg(feature = "highs")]
     pub fn incident(
         &self,
         at: metatorio_core::expand::Terminal<'_>,
@@ -392,11 +379,9 @@ impl RouteIndex {
     }
 
     /// Keep the same addition order as priced_at and device_cost.
-    pub(crate) fn price(&self, id: LinkId, per_slot: f64) -> f64 {
+    fn price(&self, id: LinkId, per_slot: f64) -> f64 {
         match self.fixed(id) {
-            Some(base) => {
-                crate::solve::device_cost(base.cost + per_slot, base.items_per_second, &self.costs)
-            }
+            Some(base) => device_cost(base.cost + per_slot, base.items_per_second, &self.costs),
             None => per_slot,
         }
     }
@@ -407,8 +392,7 @@ impl RouteIndex {
     /// One real column witnesses the other fixed ports for temperature
     /// conversions and the exact/private row policy. A bare template
     /// would give the solver an impossible way to run without a payload.
-    #[cfg(feature = "highs")]
-    pub(crate) fn witnesses(&mut self) -> Result<Vec<PlanColumn>, String> {
+    pub fn witnesses(&mut self) -> Result<Vec<PlanColumn>, String> {
         let mut seeds = vec![];
         for id in self.all_links() {
             let Some(base) = self.fixed(id) else {
@@ -448,8 +432,7 @@ impl RouteIndex {
         Ok(seeds)
     }
 
-    #[cfg(feature = "highs")]
-    pub(crate) fn admit(&mut self, id: LinkId, key: Parcel) -> bool {
+    pub fn admit(&mut self, id: LinkId, key: Parcel) -> bool {
         self.links[id.0].excluded.insert(key)
     }
 
@@ -493,26 +476,15 @@ impl RouteIndex {
                 if route.lift.is_some() && goods.debit == Debit::Blocked {
                     continue;
                 }
-                for (quality, &mult) in self.qualities.values().enumerate() {
+                for quality in 0..self.qualities.len() {
+                    let key = Parcel { item, quality };
                     let price = goods
                         .properties
                         .check(route, name)
-                        .and_then(|_| {
-                            goods
-                                .properties
-                                .cost(route, name, mult, self.costs.handling())
-                        })
-                        .and_then(|v| {
-                            let cost = self.price(bindings[0], v);
-                            if !cost.is_finite() {
-                                return Err(format!("物品 {name} 的总活动费用溢出"));
-                            }
-                            check(cost)
-                        });
+                        .and_then(|_| self.terms(bindings[0], key))
+                        .and_then(|(_, price)| check(price));
                     if let Err(e) = price
-                        && bindings
-                            .iter()
-                            .any(|&id| self.pending(id, Parcel { item, quality }))
+                        && bindings.iter().any(|&id| self.pending(id, key))
                     {
                         return Err(e);
                     }
@@ -521,12 +493,11 @@ impl RouteIndex {
         }
         Ok(())
     }
-    pub(crate) fn pending(&self, id: LinkId, key: Parcel) -> bool {
+    pub fn pending(&self, id: LinkId, key: Parcel) -> bool {
         if self.route(id).lift.is_some() {
             if self.items[key.item].debit == Debit::Blocked {
                 return false;
             }
-            #[cfg(feature = "highs")]
             if let Some(useful) = &self.useful
                 && !useful.get(&id).is_some_and(|v| v.contains(&key))
             {
@@ -536,7 +507,7 @@ impl RouteIndex {
         !self.links[id.0].excluded.contains(&key)
     }
 
-    pub(crate) fn remove(&mut self, column: &PlanColumn) -> bool {
+    pub fn remove(&mut self, column: &PlanColumn) -> bool {
         let row = column.components();
         let (Some(host), Some(peer), Some(key), Some(item)) =
             (column.location(), row.peer, row.process, row.item)
@@ -553,5 +524,131 @@ impl RouteIndex {
             }
         }
         false
+    }
+
+    pub fn stops(&self) -> impl Iterator<Item = &Location> {
+        self.stops.keys()
+    }
+
+    pub fn costs(&self) -> &OrbitalTransportCosts {
+        &self.costs
+    }
+
+    pub fn freight_ports(&self) -> impl Iterator<Item = DualVar> + '_ {
+        self.items
+            .values()
+            .filter_map(|item| item.debit.class().map(crate::lifts::freight))
+    }
+
+    /// Ignore grade and volume for seed depth, but never invent a path for
+    /// an item which cannot fit or which is not in the transport inventory.
+    pub fn destinations<'a>(
+        &'a self,
+        at: Terminal<'a>,
+        name: &str,
+    ) -> impl Iterator<Item = Terminal<'a>> + 'a {
+        self.items.get(name).into_iter().flat_map(move |goods| {
+            self.incident(at).filter_map(move |id| {
+                let m = self.movement(id);
+                (m.input == at && (m.lift.is_none() || goods.debit != Debit::Blocked))
+                    .then_some(m.output)
+            })
+        })
+    }
+
+    /// Pruning has to retain exact item/grade pairs on each export.
+    pub fn restrict_exports(&mut self, active: AIndexMap<LinkId, AIndexSet<Parcel>>) {
+        self.useful = Some(active);
+    }
+
+    #[inline]
+    pub fn terms(&self, id: LinkId, key: Parcel) -> Result<(ItemProperties, f64), String> {
+        let (name, goods) = self.items.get_index(key.item).unwrap();
+        let charge = goods.properties.cost(
+            self.route(id),
+            name,
+            self.qualities[key.quality],
+            self.costs.handling(),
+        )?;
+        let price = self.price(id, charge);
+        if !price.is_finite() {
+            return Err(format!("物品 {name} 的总活动费用溢出"));
+        }
+        Ok((goods.properties, price))
+    }
+    pub fn freight_class(&self, item: Parcel) -> Option<f64> {
+        self.items[item.item].debit.class()
+    }
+
+    /// The feasibility oracle and Phase II visit precisely the incident
+    /// links. A negative capacity price also reaches missing material rows.
+    pub fn visit_direction(
+        &self,
+        at: Terminal<'_>,
+        trigger: &DualVar,
+        supplies: bool,
+        mut offer: impl FnMut(LinkId, Parcel) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if let Some(material) = trigger.item_id() {
+            if let Some(key) = self.parcel(material) {
+                for id in self.incident(at) {
+                    let m = self.movement(id);
+                    if (if supplies { m.output } else { m.input }) == at && self.pending(id, key) {
+                        offer(id, key)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let class = freight_capacity(trigger);
+        if supplies || (class.is_none() && !trigger.is::<port::RocketWeightCapacity>()) {
+            return Ok(());
+        }
+        for id in self.incident(at) {
+            if self.movement(id).lift != Some(at) {
+                continue;
+            }
+            let mut consider = |key| {
+                if self.pending(id, key) {
+                    offer(id, key)?;
+                }
+                Ok::<_, String>(())
+            };
+            if let Some(useful) = &self.useful {
+                if let Some(items) = useful.get(&id) {
+                    for &key in items {
+                        metatorio_tasks::check_cancelled()?;
+                        if class == self.freight_class(key) {
+                            consider(key)?;
+                        }
+                    }
+                }
+                continue;
+            }
+            for (item, data) in self.items.values().enumerate() {
+                metatorio_tasks::check_cancelled()?;
+                if data.debit.class() != class {
+                    continue;
+                }
+                for quality in 0..self.qualities.len() {
+                    consider(Parcel { item, quality })?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[inline]
+pub fn device_cost(
+    installed: f64,
+    items_per_second: f64,
+    costs: &metatorio_factorio_project::document::OrbitalTransportCosts,
+) -> f64 {
+    let rate = costs.item_flow_penalty_per_sec;
+    if rate > 0. {
+        installed + items_per_second * rate
+    } else {
+        installed
     }
 }

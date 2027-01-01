@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// Only a legacy row without a silo needs a default. This is a preference,
 /// not a filter on manually configured machines. A normal catalog with one
 /// silo per mode needs no extra snapshots or surface lookups.
-pub(crate) fn preferences(
+pub fn preferences(
     store: &PrototypeStore,
     game: &mut GameState,
     access: &Accessibility,

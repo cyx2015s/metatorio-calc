@@ -143,7 +143,7 @@ impl Gaps {
         }
         Failure::Model {
             reason: FailureReason::Infeasible,
-            description: crate::auto_plan::with_planning_notices(message, notices),
+            description: metatorio_factorio_candidates::with_planning_notices(message, notices),
             no_provider: self.providers.into_iter().collect(),
             no_consumer: self.consumers.into_iter().collect(),
         }

@@ -2,17 +2,17 @@
 //! to use a particular inlet, never a supply column. Only the LP can prove
 //! that all inputs, including those of upstream equipment, are available.
 use super::{
-    candidates::Providers,
+    equipment::Providers,
     existing::Exclusions,
     fluids::{LocalInputs, RemoteGrades},
     *,
 };
-use crate::universe::UniverseInputs;
+use crate::FactoryInputs;
 use metatorio_core::{
     DualVar, Location, Processes, Resource, dimensions::Dimensions, dual_var::role::Fluid,
     expand::preview_at,
 };
-use metatorio_solver::AIndexSet;
+use metatorio_sparse::AIndexSet;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) type Instances = HashMap<Option<Location>, Vec<LocalActivity>>;
@@ -28,7 +28,7 @@ struct Installation<'a> {
 /// Index the actual edges once, then subscribe each admitted inlet only
 /// to its own inventory. No temperatures are copied across unrelated sites.
 pub(crate) struct Parameters<'a> {
-    inputs: &'a UniverseInputs<'a>,
+    inputs: &'a FactoryInputs<'a>,
     connected: HashMap<&'a Location, Vec<Installation<'a>>>,
     blocked: HashMap<Option<&'a Location>, Exclusions<'a>>,
     inlets: HashMap<Stock<'a>, Vec<Installation<'a>>>,
@@ -38,14 +38,15 @@ pub(crate) struct Parameters<'a> {
 
 impl<'a> Parameters<'a> {
     pub(crate) fn new(
-        inputs: &'a UniverseInputs<'a>,
+        inputs: &'a FactoryInputs<'a>,
         sites: &'a [Option<Location>],
     ) -> Result<Self, String> {
-        let (store, _, frame, _) = inputs.parts();
+        let store = inputs.store;
+        let frame = inputs.frame();
         let modes = Processes::active(store);
         let active: HashSet<_> = sites.iter().flatten().collect();
         let mut connected = HashMap::<_, Vec<_>>::new();
-        for edge in inputs.base().connections.iter() {
+        for edge in inputs.game.connections.iter() {
             metatorio_tasks::check_cancelled()?;
             if !active.contains(&edge.from) || !active.contains(&edge.to) {
                 continue;
@@ -101,7 +102,7 @@ impl<'a> Parameters<'a> {
     ) -> Result<(), String> {
         let Installation { host, peer, point } = installation;
         let row = point.mode.instantiate(point.key, peer, input);
-        let ctx = Context::new(self.inputs.parts().0, self.inputs.base());
+        let ctx = Context::new(self.inputs.store, &self.inputs.game);
         if self
             .blocked
             .get(&host)
@@ -149,7 +150,10 @@ impl<'a> Parameters<'a> {
         measured: &[&DualVar],
         remote: &mut RemoteGrades,
     ) -> Result<(), String> {
-        let (store, project, frame, progress) = self.inputs.parts();
+        let store = self.inputs.store;
+        let project = self.inputs.settings;
+        let frame = self.inputs.frame();
+        let progress = self.inputs.access;
         let game = self.inputs.environment(host);
         let ctx = Context::new(store, &game);
         let mut local = LocalInputs::at(

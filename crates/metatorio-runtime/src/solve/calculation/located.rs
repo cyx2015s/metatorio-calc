@@ -100,7 +100,7 @@ fn change(rt: &mut Runtime) {
 }
 
 fn cold(s: &FactorySnapshot) -> SolveStatus {
-    crate::universe::solve_universe_probe(&s.universe_inputs(), s.frame())
+    crate::universe::solve_universe_probe(&s.factory_inputs(), s.frame())
         .unwrap()
         .status
 }

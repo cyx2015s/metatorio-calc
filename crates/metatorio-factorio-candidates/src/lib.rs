@@ -1,8 +1,14 @@
-//! 自动规划：按规划偏好生成候选，完整模型与延迟定价共用同一组生产族。
-//!
-//! 为每种机制枚举候选实例（配方 × 机器 × 插件组合 × 信塔配置 × 品质），
-//! 在这些候选内优化。按实际槽位枚举全部允许的插件多重集，包括部分填充。
+//! Factorio candidate generation. Physical expansion, recipe indexing and
+//! delayed pricing share selection, parameter binding and capacity grades.
+#![forbid(unsafe_code)]
 
+mod factory;
+pub use factory::{FactoryInputs, MeasuredGrades, Search, with_factory_environment};
+pub mod lifts;
+pub mod routes;
+#[cfg(test)]
+#[path = "../../../tests/support/factorio.rs"]
+mod test_dumps;
 use metatorio_core::accessibility::recipe_available;
 use metatorio_core::{
     Accessibility, Accessible, Context, IdWithQuality, LocalActivity, ModuleConfig, NORMAL_QUALITY,
@@ -127,7 +133,7 @@ impl CandidateCoverage {
         self.examples.iter().any(|(name, _)| name == first)
     }
 
-    pub(crate) fn merge(&mut self, other: Self) {
+    pub fn merge(&mut self, other: Self) {
         self.skipped_locked_recipes += other.skipped_locked_recipes;
         if self.missing_layout.is_none() {
             self.missing_layout = other.missing_layout;
@@ -141,7 +147,7 @@ impl CandidateCoverage {
 
     /// No generated process is a valid outcome. Purchases may cover all
     /// demand. Keep the unlock explanation for both success and infeasibility.
-    pub(crate) fn plan_notices(&self, has_candidates: bool) -> Vec<String> {
+    pub fn plan_notices(&self, has_candidates: bool) -> Vec<String> {
         let mut notes = self.notices();
         if !has_candidates && self.skipped_locked_recipes > 0 {
             notes.push(format!(
@@ -176,7 +182,7 @@ impl CandidateCoverage {
     }
 }
 
-pub(crate) fn with_planning_notices(mut message: String, notices: &[String]) -> String {
+pub fn with_planning_notices(mut message: String, notices: &[String]) -> String {
     for notice in notices {
         message.push('\n');
         message.push_str(notice);
@@ -239,7 +245,7 @@ pub(crate) fn enumerate_with_inputs(
     options: &EnumerateOptions,
     accessibility: Option<&Accessibility>,
     enumeration: &mut Enumeration,
-    source: candidates::Source<'_>,
+    source: equipment::Source<'_>,
     location: Option<&metatorio_core::Location>,
 ) -> Result<CandidateSet, String> {
     let recipes_only = enumeration.recipes_only();
@@ -293,16 +299,16 @@ type Prepared<'a> = (
 
 /// Prepare the local fixed columns and each machine's admissible fuels once,
 /// before either enumerating the full product or compiling delayed groups.
-pub(crate) fn prepare_candidates<'a, 's: 'a>(
+pub fn prepare_candidates<'a, 's: 'a>(
     store: &'s PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
     accessibility: Option<&Accessibility>,
     enumeration: &mut Enumeration,
-    source: candidates::Source<'a>,
+    source: equipment::Source<'a>,
     mut defer: impl FnMut(OperatingPoint<'s>) -> Result<bool, String>,
 ) -> Result<Prepared<'a>, String> {
-    let candidates::Source {
+    let equipment::Source {
         providers,
         mut inputs,
         selections,
@@ -410,7 +416,7 @@ fn point_environment<'a: 'q, 'q>(
     store: &'a PrototypeStore,
     options: &'q EnumerateOptions,
     accessibility: Option<&'q Accessibility>,
-    providers: candidates::Providers<'a>,
+    providers: equipment::Providers<'a>,
     inputs: &fluids::LocalInputs<'a>,
 ) -> (SurfaceEnvironment<'a>, ProcessAccess<'q>) {
     let processes = providers.processes.clone();
@@ -432,9 +438,9 @@ struct ProcessAccess<'a> {
 /// A catalog-bound pair. Preserve both references until a physical row
 /// actually enters the LP. No registry lookup, JSON or callback per scan.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct OperatingPoint<'a> {
-    pub(crate) key: &'a metatorio_core::ProcessKey,
-    pub(crate) mode: &'a metatorio_core::process::FrozenProcess,
+pub struct OperatingPoint<'a> {
+    pub key: &'a metatorio_core::ProcessKey,
+    pub mode: &'a metatorio_core::process::FrozenProcess,
 }
 
 impl<'a> OperatingPoint<'a> {
@@ -467,7 +473,7 @@ impl<'a> OperatingPoint<'a> {
                 .is_some_and(|r| can_install(r, tile, options, site()))
         })
     }
-    pub(crate) fn materialize(self) -> LocalActivity {
+    pub fn materialize(self) -> LocalActivity {
         self.mode.instantiate(self.key, None, None)
     }
 }
@@ -533,13 +539,13 @@ fn enumerate_tiles<'a>(
     environment: &mut SurfaceEnvironment,
     access: &ProcessAccess<'_>,
     out: &mut Vec<LocalActivity>,
-) -> Result<metatorio_solver::AIndexSet<&'a str>, String> {
+) -> Result<metatorio_sparse::AIndexSet<&'a str>, String> {
     if !environment.site.permits_any_tile() {
         return Ok(Default::default());
     }
     let processes = metatorio_core::Processes::active(store);
     use metatorio_core::planet::TileDisposal;
-    let mut disposals = metatorio_solver::AIndexSet::default();
+    let mut disposals = metatorio_sparse::AIndexSet::default();
     for record in store.group(PrototypeGroup::Tile) {
         metatorio_tasks::check_cancelled()?;
         if !environment.site.permits_tile(&record.name) {
@@ -606,7 +612,7 @@ fn pick_intake<'a>(
             if !entity_available_on(record, Some(&tile.name), options, environment) {
                 return None;
             }
-            Some(candidates::Machine {
+            Some(equipment::Machine {
                 record,
                 // Prove at least one possible grade before calling variants.
                 // Only the grades actually offered contribute to the score.
@@ -658,7 +664,7 @@ fn enumerate_disposals<'a>(
     environment: &mut SurfaceEnvironment,
     disabled: impl Iterator<Item = &'a LocalActivity>,
     exhaustive: bool,
-    disposals: metatorio_solver::AIndexSet<&str>,
+    disposals: metatorio_sparse::AIndexSet<&str>,
     out: &mut Vec<LocalActivity>,
 ) -> Result<(), String> {
     let store = ctx.prototype;
@@ -718,9 +724,9 @@ fn enumerate_disposals<'a>(
 }
 
 /// 同一次枚举共享地形闭包，避免为每个机器/配方重复计算铺地可达性。
-pub(crate) struct SurfaceEnvironment<'a> {
-    generator: &'a dyn candidates::Generator,
-    variants: Option<Box<candidates::AtSite<'a>>>,
+pub struct SurfaceEnvironment<'a> {
+    generator: &'a dyn equipment::Generator,
+    variants: Option<Box<equipment::AtSite<'a>>>,
     exclusions: existing::Exclusions<'a>,
     fuels: fluids::FuelCatalog,
     machine_preferences: Vec<IdWithQuality>,
@@ -728,15 +734,15 @@ pub(crate) struct SurfaceEnvironment<'a> {
     // contribution can also name a grade with no declared unlock.
     automatic_qualities: Vec<String>,
     preferred_qualities: Vec<String>,
-    pub(crate) fixed_search: CandidateCoverage,
+    pub fixed_search: CandidateCoverage,
     /// Equivalent physical columns represented by another tile or silo.
-    pub(crate) fixed_aliases: usize,
+    pub fixed_aliases: usize,
     placement: Option<metatorio_core::Location>,
     pub(crate) site: metatorio_core::planet::BuildSite<'a>,
 }
 
 impl SurfaceEnvironment<'_> {
-    pub(crate) fn logistics_only(&self) -> bool {
+    pub fn logistics_only(&self) -> bool {
         self.placement
             .as_ref()
             .is_some_and(|s| s.custom_id().is_some())
@@ -780,7 +786,7 @@ impl<'a> SurfaceEnvironment<'a> {
     pub(crate) fn new(
         store: &'a PrototypeStore,
         options: &EnumerateOptions,
-        providers: candidates::Providers<'a>,
+        providers: equipment::Providers<'a>,
     ) -> Self {
         let mut env = Self::at(
             store,
@@ -801,7 +807,7 @@ impl<'a> SurfaceEnvironment<'a> {
                 env.machine_preferences.push(machine.clone());
             }
         }
-        env.variants = candidates::AtSite::new(providers.variants);
+        env.variants = equipment::AtSite::new(providers.variants);
         env
     }
 
@@ -812,7 +818,7 @@ impl<'a> SurfaceEnvironment<'a> {
         ignore: bool,
     ) -> Self {
         Self {
-            generator: &candidates::Ranked,
+            generator: &equipment::Ranked,
             variants: None,
             exclusions: Default::default(),
             fuels: Default::default(),
@@ -859,7 +865,7 @@ fn can_install(
 
 /// A tower is a preference, not a hard constraint. Validate its own sockets
 /// before expanding machine combinations. Receiver limits apply per family.
-pub(crate) fn check_beacon_plan(
+pub fn check_beacon_plan(
     store: &PrototypeStore,
     plan: &metatorio_factorio_project::document::AutoBeaconPlan,
     access: Option<&Accessibility>,
@@ -955,7 +961,7 @@ fn pick_machines<'a>(
 ) -> Result<(Vec<IdWithQuality>, Option<OmittedMachine<'a>>), String> {
     let candidates = records
         .filter_map(|record| {
-            Some(candidates::Machine {
+            Some(equipment::Machine {
                 record,
                 score: score(record)?,
                 variants: Vec::new(),
@@ -981,9 +987,9 @@ fn select_machines<'a>(
     operation: PrototypeRecord<'_>,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
-    mut candidates: Vec<candidates::Machine<'a>>,
+    mut candidates: Vec<equipment::Machine<'a>>,
     allowed: impl Fn(&str, &str) -> bool,
-    finish: impl Fn(&mut candidates::Machine<'a>, bool) -> bool,
+    finish: impl Fn(&mut equipment::Machine<'a>, bool) -> bool,
 ) -> Result<(Vec<IdWithQuality>, Option<OmittedMachine<'a>>), String> {
     // Grades travel with their machine through ranking. Reject disabled
     // configurations before they can displace another device type.
@@ -1033,7 +1039,7 @@ fn select_machines<'a>(
     let remaining = options.shortlist(available).saturating_sub(preferred);
     if !candidates.is_empty() {
         environment.generator.generate(
-            candidates::Request {
+            equipment::Request {
                 context,
                 operation,
                 options,
@@ -1065,7 +1071,7 @@ fn select_machines<'a>(
 }
 
 /// Resolve geometry once per machine/recipe, before expanding quality and module combinations.
-pub(crate) fn beacon_variants(
+pub fn beacon_variants(
     store: &PrototypeStore,
     plans: &[&metatorio_factorio_project::document::AutoBeaconPlan],
     machine: &str,
@@ -1096,12 +1102,12 @@ pub(crate) fn beacon_variants(
     (variants, missing_layout)
 }
 
-pub mod candidates;
+pub mod equipment;
 use metatorio_factorio_project::plan::existing;
-pub(crate) mod families;
-pub(crate) mod fluids;
+pub mod families;
+pub mod fluids;
 mod for_solve;
-pub(crate) mod launch;
+pub mod launch;
 pub(crate) mod parameters;
 pub(crate) mod process_filters;
 mod quote_index;
@@ -1109,76 +1115,33 @@ mod solar;
 
 /// Declare the contracts independently of their implementations.
 pub fn install_services(app: &mut ecs_app::App) {
-    install_candidate_services(app);
-    #[cfg(feature = "highs")]
-    install_pricing_service(app);
-}
-
-pub(crate) fn install_candidate_services(app: &mut ecs_app::App) {
     use metatorio_games::Service;
-    app.provide::<Service>(Service::new::<candidates::Candidates>(
+    app.provide::<Service>(Service::new::<equipment::Candidates>(
         "候选生成",
         "从合法机器中补充未指定的生产族",
     ));
-    app.provide::<Service>(Service::new::<candidates::Variants>(
+    app.provide::<Service>(Service::new::<equipment::Variants>(
         "扩展设备候选",
         "为同一工艺补充不同品质的设备及其完整装填方案",
     ));
 }
 
-#[cfg(feature = "highs")]
-pub(crate) fn install_pricing_service(app: &mut ecs_app::App) {
-    use metatorio_games::Service;
-    app.provide::<Service>(Service::new::<crate::column_gen::Pricing>(
-        "生产列定价",
-        "按物理展开和当前对偶价格生成补充列",
-    ));
-}
-
-/// Register the bundled algorithms. A host may install its own instead.
 pub fn install_providers(app: &mut ecs_app::App) {
-    install_candidate_provider(app);
-    #[cfg(feature = "highs")]
-    install_pricing_providers(app);
-}
-
-pub(crate) fn install_candidate_provider(app: &mut ecs_app::App) {
     use metatorio_games::Provider;
     use std::sync::Arc;
     app.provide::<Provider>(
-        Provider::new::<candidates::Candidates>(
+        Provider::new::<equipment::Candidates>(
             "ranked",
             "产能与占地",
             "在保留偏好机型后按速度、占地、插件槽和供能排序",
-            Arc::new(candidates::Ranked),
+            Arc::new(equipment::Ranked),
         )
         .preferred(),
     );
 }
 
-#[cfg(feature = "highs")]
-pub(crate) fn install_pricing_providers(app: &mut ecs_app::App) {
-    use crate::column_gen::{Expanded, Fast, Pricing};
-    use metatorio_games::Provider;
-    use std::sync::Arc;
-    app.provide::<Provider>(
-        Provider::new::<Pricing>(
-            "fast",
-            "分组定价",
-            "按效果分组并复核物理展开，优先加入相对改善最大的列",
-            Arc::new(Fast),
-        )
-        .preferred(),
-    );
-    app.provide::<Provider>(Provider::new::<Pricing>(
-        "expanded",
-        "逐列定价",
-        "逐个展开候选，优先加入检验数最小的列",
-        Arc::new(Expanded),
-    ));
-}
-pub(crate) use for_solve::Enumeration;
-pub(crate) use quote_index::{RecipeIndex, RecipeValues};
+pub use for_solve::Enumeration;
+pub use quote_index::{RecipeIndex, RecipeValues};
 
 // ── 简单机制（无机器/插件） ───────────────────────────────────────
 

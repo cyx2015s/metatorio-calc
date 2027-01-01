@@ -48,7 +48,7 @@ impl FactorySnapshot {
         let frame = self.frame();
         let home = frame.environment.default_location();
         let enabled = frame.enabled_by_id().map_err(|e| e.to_string())?;
-        let inputs = self.universe_inputs();
+        let inputs = self.factory_inputs();
         let mut games = HashMap::new();
         let mut seen = HashSet::with_capacity(mechanics.len());
         let mut activities = Vec::with_capacity(mechanics.len());
@@ -94,7 +94,9 @@ impl FactorySnapshot {
         }
         check_draws(&activities)?;
 
-        let (store, _, bound, access) = inputs.parts();
+        let store = inputs.store;
+        let bound = inputs.frame();
+        let access = inputs.access;
         let settlement = crate::boundary::receipts(&bound, result, store, access)?;
         replay::check(&activities, &settlement)?;
         Ok(Solution {

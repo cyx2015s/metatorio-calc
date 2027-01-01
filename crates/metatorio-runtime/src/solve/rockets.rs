@@ -19,120 +19,14 @@
 use super::ExpandedVarId;
 use super::routing::{Exit, Routing};
 use metatorio_core::dual_var::role as port;
+use metatorio_core::expand::launch::batch_port;
 use metatorio_core::resource::{FlowView, Resource};
-use metatorio_core::{
-    DualVar,
-    expand::{launch::batch_port, launch_capacity},
-};
-use metatorio_data::{RocketSiloComponent, store::PrototypeStore};
+use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_candidates::lifts::{classes, freight};
 use metatorio_factorio_output::{FlowChannel, ResourceTransfer};
 use metatorio_factorio_project::RuntimeError;
 use metatorio_production::BalanceModel;
 use metatorio_solver::{AIndexSet, Sparse};
-
-struct Freight;
-
-pub(crate) fn freight(capacity: f64) -> DualVar {
-    DualVar::private::<Freight>(capacity.to_bits())
-}
-pub(crate) fn freight_capacity(key: &DualVar) -> Option<f64> {
-    key.private_key::<Freight>().map(f64::from_bits)
-}
-
-fn classes(store: &PrototypeStore, weight: bool) -> Vec<f64> {
-    let mut values = store
-        .query::<RocketSiloComponent>()
-        .filter(|(_, silo)| silo.launch_to_space_platforms == weight)
-        .map(|(_, silo)| launch_capacity(store, silo))
-        .filter(|v| v.is_finite() && *v > 0.)
-        .collect::<Vec<_>>();
-    values.sort_unstable_by(f64::total_cmp);
-    values.dedup();
-    values
-}
-
-/// Compile one coordinate system for seeds, offers, physical expansion
-/// and replay. If every batch of each unit is interchangeable and W
-/// cannot be imported, all eligible weight can use W directly. Overweight
-/// exports must then be zero. This is the projection of the exact model:
-/// W = -sum(q_i) - H >= 0 forces both abstract draws and oversize to zero.
-pub(crate) enum Lifts {
-    Uniform(f64),
-    Graded(Vec<f64>),
-}
-
-impl Lifts {
-    pub(crate) fn compile(
-        store: &PrototypeStore,
-        frame: &metatorio_factorio_project::FactoryFrame,
-    ) -> Self {
-        let lifts = classes(store, true);
-        if let [capacity] = lifts.as_slice()
-            && frame.strict_source
-            && !frame
-                .balance_keys()
-                .any(|v| v.flow.is::<port::RocketWeightCapacity>())
-            && classes(store, false).len() <= 1
-        {
-            return Self::Uniform(*capacity);
-        }
-        Self::Graded(lifts)
-    }
-
-    pub(crate) fn context<'a>(
-        &self,
-        store: &'a PrototypeStore,
-        game: &'a metatorio_core::GameState,
-    ) -> metatorio_core::Context<'a> {
-        let ctx = metatorio_core::Context::new(store, game);
-        match self {
-            Self::Uniform(_) => ctx,
-            Self::Graded(_) => ctx.for_balance(),
-        }
-    }
-
-    pub(crate) fn debit(&self, weight: f64) -> Debit {
-        match self {
-            Self::Uniform(max) if weight > *max => Debit::Blocked,
-            Self::Uniform(_) => Debit::Public,
-            Self::Graded(values) => values
-                .get(values.partition_point(|&c| c < weight))
-                .map_or(Debit::Public, |&v| Debit::Freight(v)),
-        }
-    }
-}
-
-struct Oversize;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Debit {
-    Public,
-    Freight(f64),
-    Blocked,
-}
-
-impl Debit {
-    pub(crate) fn port(self) -> DualVar {
-        match self {
-            Self::Public => DualVar::rocket_weight(),
-            Self::Freight(capacity) => freight(capacity),
-            // Keep user-authored rows observable even if their value must
-            // be zero. No physical producer can offer this coordinate.
-            Self::Blocked => DualVar::private::<Oversize>(0),
-        }
-    }
-
-    #[cfg(feature = "highs")]
-    pub(crate) fn class(self) -> Option<f64> {
-        match self {
-            Self::Freight(v) => Some(v),
-            _ => None,
-        }
-    }
-}
-pub(super) fn blocked(port: &DualVar) -> bool {
-    port.private_key::<Oversize>().is_some()
-}
 
 /// The catalogue defines the eligible grades. Only actual physical columns
 /// at this site produce them. Pending route pricing can start with no cargo.

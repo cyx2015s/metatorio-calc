@@ -65,8 +65,8 @@ impl FactorySnapshot {
         let removing = action != CleanupAction::SortBySolutionRate;
         let mut hints = Vec::new();
         let (usage, witnesses) = {
-            let inputs = self.universe_inputs();
-            let doc = inputs.parts().2;
+            let inputs = self.factory_inputs();
+            let doc = inputs.frame();
             let result = solve_universe_inner(
                 &inputs,
                 doc,

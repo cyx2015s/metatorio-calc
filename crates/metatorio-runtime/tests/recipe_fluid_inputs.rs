@@ -3,7 +3,7 @@ use metatorio_core::IdWithQuality;
 use metatorio_core::{Context, GameState, LocalActivity, RecipeMechanic, expand::expand};
 use metatorio_data::{CraftingMachineComponent, store::PrototypeStore};
 #[cfg(feature = "highs")]
-use metatorio_runtime::auto_plan::{EnumerateOptions, enumerate_all};
+use metatorio_factorio_candidates::{EnumerateOptions, enumerate_all};
 use serde_json::Value;
 #[cfg(feature = "highs")]
 use serde_json::json;

@@ -3,10 +3,10 @@
 //! Cache size affects how often a price is recomputed, never eligibility.
 
 use super::*;
-use crate::auto_plan::families::{Family, effects};
 use metatorio_core::mechanic::ModuleEffects;
 use metatorio_data::store::PrototypeGroup;
 use metatorio_data::{CraftingMachineComponent, RecipeComponent};
+use metatorio_factorio_candidates::families::{Family, effects};
 
 pub(in crate::column_gen) struct EffectCache(pub(super) usize);
 

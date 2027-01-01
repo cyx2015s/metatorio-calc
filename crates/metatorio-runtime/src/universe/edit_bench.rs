@@ -119,10 +119,10 @@ fn model(snapshot: &crate::solve::FactorySnapshot) -> BalanceModel<Resource, Exp
     let doc = snapshot.frame();
     assert!(doc.budgets.is_empty());
     build_universe_problem(
-        &snapshot.universe_inputs(),
+        &snapshot.factory_inputs(),
         doc,
         std::iter::empty(),
-        &crate::auto_plan::Enumeration::Physical,
+        &metatorio_factorio_candidates::Enumeration::Physical,
         Default::default(),
         None,
     )

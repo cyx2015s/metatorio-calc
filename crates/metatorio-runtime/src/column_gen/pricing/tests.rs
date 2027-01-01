@@ -561,7 +561,7 @@ fn all_columns_and_signed_dependencies_cover_full_expansion() {
         total_unique_candidates: unique,
         ..
     } = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default());
-    let full = crate::auto_plan::enumerate_all(&store, &ctx, &options);
+    let full = metatorio_factorio_candidates::enumerate_all(&store, &ctx, &options);
     assert_eq!(raw, full.len());
     let seeded: HashSet<_> = expand(seeds.iter().enumerate(), &ctx)
         .variables

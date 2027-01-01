@@ -12,10 +12,8 @@ use metatorio_factorio_project::{
     SettingAction, TargetAction, TargetId, editor, settings,
 };
 
-use metatorio_runtime::{
-    auto_plan::{EnumerateOptions, enumerate_all},
-    *,
-};
+use metatorio_factorio_candidates::{EnumerateOptions, enumerate_all};
+use metatorio_runtime::*;
 use serde_json::{Value, json};
 
 #[path = "../../../tests/support/factorio.rs"]
@@ -1254,7 +1252,7 @@ fn machine_preference_grades_are_explicit_accessible_and_count_as_one_type() {
         }
     }
     let run = |opts: &EnumerateOptions, qualities: &[&str]| {
-        let set = auto_plan::enumerate_with_coverage(
+        let set = metatorio_factorio_candidates::enumerate_with_coverage(
             &store,
             &Context::new(&store, &game),
             opts,

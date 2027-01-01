@@ -40,7 +40,7 @@ pub(super) fn generator<'a>(
 }
 
 impl LocalInputs<'_> {
-    pub(in crate::auto_plan) fn generators(
+    pub(crate) fn generators(
         &self,
         store: &PrototypeStore,
         id: IdWithQuality,

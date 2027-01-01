@@ -1,0 +1,26 @@
+[package]
+name = "metatorio-factorio-candidates"
+version = "0.1.0"
+edition = "2024"
+description = "Factorio candidate domains, equipment, physical variants and site search"
+license = "MIT"
+
+[features]
+default = []
+# The HiGHS product also consumes the delayed-pricing helpers.
+highs = []
+
+[dependencies]
+metatorio-core = { path = "../metatorio-core" }
+metatorio-data = { path = "../metatorio-data" }
+metatorio-factorio-catalog.workspace = true
+metatorio-factorio-project.workspace = true
+metatorio-games.workspace = true
+metatorio-ecs.workspace = true
+metatorio-tasks.workspace = true
+metatorio-sparse.workspace = true
+ecs-app.workspace = true
+bit-set = "0.8"
+
+[dev-dependencies]
+serde_json.workspace = true

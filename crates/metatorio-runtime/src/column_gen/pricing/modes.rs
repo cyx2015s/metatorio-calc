@@ -2,8 +2,8 @@
 //! rows. Subsequent choices need only their catalog references and numeric
 //! coefficients. They remain distinct even at identical rates.
 use super::*;
-use crate::auto_plan::{OperatingPoint, fluids::LocalInputs};
 use metatorio_core::{Location, ProcessKey, Resource, resource::FlowView};
+use metatorio_factorio_candidates::{OperatingPoint, fluids::LocalInputs};
 use metatorio_factorio_project::budget::{Budget, Indicator, Measure};
 
 #[derive(Default)]
@@ -227,8 +227,11 @@ impl Modes<'_> {
                 return;
             }
             if !added[idx] {
-                let cost =
-                    crate::solve::device_cost(data[0], point.mode.items_per_second(), prices.costs);
+                let cost = metatorio_factorio_candidates::routes::device_cost(
+                    data[0],
+                    point.mode.items_per_second(),
+                    prices.costs,
+                );
                 price_net(
                     idx,
                     prices,

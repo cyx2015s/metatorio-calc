@@ -10,17 +10,16 @@ specta = ["dep:specta", "metatorio-factorio-project/specta", "metatorio-factorio
 default = ["all-lp"]
 all-lp = ["clarabel", "highs", "microlp", "soplex"]
 clarabel = ["metatorio-production/clarabel"]
-highs = ["metatorio-production/highs", "dep:rayon"]
+highs = ["metatorio-production/highs", "metatorio-factorio-candidates/highs", "dep:rayon"]
 microlp = ["metatorio-production/microlp"]
 soplex = ["metatorio-production/soplex"]
 
 [dependencies]
+metatorio-factorio-candidates.workspace = true
 metatorio-factorio-project.workspace = true
 metatorio-factorio-catalog.workspace = true
 metatorio-tasks.workspace = true
-bit-set = "0.8"
 metatorio-production.workspace = true
-metatorio-ecs.workspace = true
 metatorio-games.workspace = true
 ecs-app.workspace = true
 metatorio-json.workspace = true

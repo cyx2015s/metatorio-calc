@@ -4,7 +4,7 @@ use metatorio_factorio_project::FlowTarget;
 #[test]
 fn recipe_quotes_keep_the_same_boiler_grades_as_full_candidates() {
     use metatorio_core::{Context, GameState};
-    use metatorio_runtime::auto_plan::{EnumerateOptions, enumerate_with_coverage};
+    use metatorio_factorio_candidates::{EnumerateOptions, enumerate_with_coverage};
     let mut d = data();
     d["assembling-machine"]["plant"]["energy_source"] = json!({
         "type":"fluid","fluid_box":{"filter":"steam"},"scale_fluid_usage":true

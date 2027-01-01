@@ -3670,6 +3670,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "metatorio-factorio-candidates"
+version = "0.1.0"
+dependencies = [
+ "bit-set",
+ "ecs-app",
+ "metatorio-core",
+ "metatorio-data",
+ "metatorio-ecs",
+ "metatorio-factorio-catalog",
+ "metatorio-factorio-project",
+ "metatorio-games",
+ "metatorio-sparse",
+ "metatorio-tasks",
+ "serde_json",
+]
+
+[[package]]
 name = "metatorio-factorio-catalog"
 version = "0.1.0"
 dependencies = [
@@ -4141,11 +4158,10 @@ version = "0.1.0"
 name = "metatorio-runtime"
 version = "0.1.0"
 dependencies = [
- "bit-set",
  "ecs-app",
  "metatorio-core",
  "metatorio-data",
- "metatorio-ecs",
+ "metatorio-factorio-candidates",
  "metatorio-factorio-catalog",
  "metatorio-factorio-output",
  "metatorio-factorio-project",

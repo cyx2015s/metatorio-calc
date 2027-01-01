@@ -7,9 +7,9 @@ use super::{
     pricing::price_using,
 };
 use crate::analysis::metrics::Evaluator;
-use crate::universe::routes::{LinkId, RouteIndex};
 use metatorio_core::Resource;
 use metatorio_core::{Context, DualVar, Location, dimensions::Dimensions};
+use metatorio_factorio_candidates::routes::{LinkId, RouteIndex};
 use metatorio_factorio_project::document::OrbitalTransportCosts;
 use metatorio_factorio_project::{
     budget::{Budget, Indicator},
@@ -213,11 +213,7 @@ impl<'b> GroupRows<'b> {
                 {
                     let values = classes.get_or_insert_with(|| {
                         routes
-                            .items
-                            .values()
-                            .filter_map(|item| {
-                                item.debit.class().map(crate::solve::rockets::freight)
-                            })
+                            .freight_ports()
                             .collect::<metatorio_solver::AIndexSet<_>>()
                     });
                     for grade in values.iter() {
@@ -264,7 +260,7 @@ impl<'b> GroupRows<'b> {
             }
             for id in routes.all_links() {
                 let (at, fields) = routes.descriptor(id);
-                coefficients[(first_route + id.0) * width + i] =
+                coefficients[(first_route + id.index()) * width + i] =
                     evaluator.equipment(Some(at), fields);
             }
             let scale = metric_scale(
@@ -456,7 +452,7 @@ impl Quote<'_> {
         &self.adjustments[self.rows.first_route..]
     }
     pub fn route_fixed(&self, id: LinkId) -> &[f64] {
-        self.fixed(self.rows.first_route + id.0)
+        self.fixed(self.rows.first_route + id.index())
     }
     pub fn fixed(&self, group: usize) -> &[f64] {
         &self.rows.coefficients[group * self.rows.width..(group + 1) * self.rows.width]

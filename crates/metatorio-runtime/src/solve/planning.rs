@@ -197,7 +197,7 @@ impl CandidateModel<'_> {
                 no_provider.retain(|key| !key.flow().internal());
                 no_consumer.retain(|key| !key.flow().internal());
                 let mut diagnostic = failure(reason, description, no_provider, no_consumer);
-                diagnostic.message = crate::auto_plan::with_planning_notices(
+                diagnostic.message = metatorio_factorio_candidates::with_planning_notices(
                     diagnostic.message,
                     &self.planning_notices,
                 );
@@ -279,7 +279,7 @@ pub trait Planner: Send + Sync {
 pub fn install_service(app: &mut ecs_app::App) {
     app.provide::<Service>(
         Service::proposal::<Planning>("自动规划", "在独立快照上选择可行生产方式，核对后一次写入")
-            .requires::<crate::auto_plan::candidates::Candidates>(),
+            .requires::<metatorio_factorio_candidates::equipment::Candidates>(),
     );
 }
 
@@ -408,18 +408,20 @@ impl Search<'_> {
     pub(super) fn filter(
         self,
         rows: &mut Vec<metatorio_factorio_project::ProductionEntry>,
-        inputs: &crate::universe::UniverseInputs<'_>,
+        inputs: &metatorio_factorio_candidates::FactoryInputs<'_>,
         notes: &mut Vec<String>,
     ) -> Result<(), RuntimeError> {
         if let Self::Select(select) = self {
             let indices = select(&mut rows.iter().map(|row| row.mechanic.candidate()))
                 .map_err(RuntimeError::InvalidValue)?;
             restrict(rows, indices, notes)?;
-            let (store, settings, frame, _) = inputs.parts();
+            let store = inputs.store;
+            let settings = inputs.settings;
+            let frame = inputs.frame();
             if settings.planning.preserve_existing_mechanics {
                 // Retained rows use exactly the same bound host as the
                 // candidates seen by the selector, including inherited sites.
-                let ctx = Context::new(store, inputs.base());
+                let ctx = Context::new(store, &inputs.game);
                 for mechanic in metatorio_factorio_project::plan::existing::additional_located(
                     &ctx, frame, rows,
                 ) {

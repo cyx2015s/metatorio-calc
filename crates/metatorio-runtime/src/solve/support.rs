@@ -284,13 +284,14 @@ pub(crate) struct Expected {
 }
 
 pub(crate) fn universe<'a>(
-    inputs: &'a crate::universe::UniverseInputs<'_>,
+    inputs: &'a metatorio_factorio_candidates::FactoryInputs<'_>,
     used: &mut Vec<PlanColumn>,
     witnesses: impl Iterator<Item = &'a PlanColumn>,
     expected: Expected,
 ) -> Result<usize, RuntimeError> {
     use crate::SolveStatus;
-    let (_, project, doc, _) = inputs.parts();
+    let project = inputs.settings;
+    let doc = inputs.frame();
     let retained = doc
         .mechanics
         .iter()

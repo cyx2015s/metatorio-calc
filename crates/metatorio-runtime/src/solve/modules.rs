@@ -62,7 +62,7 @@ impl BestModulesTask {
     /// modules once. Neither operation requires the mutable Runtime.
     pub fn resolve(self) -> Result<PreparedBestModules, RuntimeError> {
         let inputs = self.inputs.resolve()?;
-        let modules = crate::auto_plan::best_modules(
+        let modules = metatorio_factorio_candidates::best_modules(
             &inputs.store,
             inputs.resolve_accessibility(),
             &self.quality,

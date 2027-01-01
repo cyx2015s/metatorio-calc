@@ -115,15 +115,12 @@ fn shipments<'a>(
             location: site?,
             dimensions,
         };
-        Some((routes, at, routes.items.get(name)?))
+        Some((routes, at, name))
     });
-    departure.into_iter().flat_map(move |(routes, at, goods)| {
-        routes.incident(at).filter_map(move |id| {
-            let m = routes.movement(id);
-            (m.input == at
-                && (m.lift.is_none() || goods.debit != crate::solve::rockets::Debit::Blocked))
-                .then_some((Some(m.output.location), material, m.output.dimensions))
-        })
+    departure.into_iter().flat_map(move |(routes, at, name)| {
+        routes
+            .destinations(at, name)
+            .map(move |to| (Some(to.location), material, to.dimensions))
     })
 }
 
@@ -527,13 +524,15 @@ mod tests {
         let factory = nauvis.clone().named("factory");
         let isolated = nauvis.clone().named("isolated");
         let private = Location::orbit("nauvis").named("private");
-        let store = PrototypeStore::load(&serde_json::json!({"item":{
-            "steel-plate":{"weight":1000, "stack_size":100},
-            "cold-fluid-barrel":{"weight":1000, "stack_size":10},
-            "cold-fluid":{"weight":1000, "stack_size":100}
-        }}))
+        let store = PrototypeStore::load(
+            &serde_json::json!({"planet":{"nauvis":{},"aquilo":{}},"item":{
+                "steel-plate":{"weight":1000, "stack_size":100},
+                "cold-fluid-barrel":{"weight":1000, "stack_size":10},
+                "cold-fluid":{"weight":1000, "stack_size":100}
+            }}),
+        )
         .unwrap();
-        let routes = RouteIndex::new(
+        let routes = crate::column_gen::transport::routes(
             &store,
             [
                 (&aquilo, &pier),
@@ -547,12 +546,7 @@ mod tests {
                 platform: platform.clone(),
             })
             .into(),
-            &["normal".into()],
             Default::default(),
-            &crate::solve::rockets::Lifts::compile(
-                &store,
-                &metatorio_factorio_project::FactoryFrame::default(),
-            ),
         );
         let mk_steel = (PrototypeGroup::Item, "steel-plate");
         let mk_barrel = (PrototypeGroup::Item, "cold-fluid-barrel");

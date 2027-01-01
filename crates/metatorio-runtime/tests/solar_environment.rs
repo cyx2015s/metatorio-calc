@@ -6,7 +6,7 @@ use metatorio_core::{
 };
 use metatorio_data::store::PrototypeStore;
 #[cfg(feature = "highs")]
-use metatorio_runtime::auto_plan::{EnumerateOptions, enumerate_all};
+use metatorio_factorio_candidates::{EnumerateOptions, enumerate_all};
 use serde_json::json;
 
 #[path = "../../../tests/support/factorio.rs"]

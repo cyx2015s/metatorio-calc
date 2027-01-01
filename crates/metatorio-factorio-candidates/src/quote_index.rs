@@ -2,7 +2,7 @@
 //! classes cannot be used here: two interchangeable modules are two quotes.
 //! Keep one product description per family and only the exceptional ranks.
 mod candidates;
-pub(crate) use candidates::RecipeValues;
+pub use candidates::RecipeValues;
 
 use super::families::{Family, Slots, Walk};
 use metatorio_core::{
@@ -41,7 +41,7 @@ struct Product {
     allowed: Vec<IdWithQuality>,
 }
 
-pub(crate) struct RecipeIndex {
+pub struct RecipeIndex {
     plan: Option<Box<candidates::Plan>>,
     next: usize,
     claims: HashMap<String, Vec<Claim>>,
@@ -201,7 +201,7 @@ impl RecipeIndex {
 
     /// A sizing hint for temporary module vectors. Generated IDs are
     /// owned strings. Wide families should use smaller transport batches.
-    pub(crate) fn largest_loadout_bytes(&self) -> usize {
+    pub fn largest_loadout_bytes(&self) -> usize {
         self.products
             .iter()
             .map(|p| {

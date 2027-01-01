@@ -112,7 +112,7 @@ impl RemoteGrades {
         store: &PrototypeStore,
         options: &EnumerateOptions,
         accessibility: &Accessibility,
-        source: candidates::Source<'_>,
+        source: equipment::Source<'_>,
     ) -> Result<(), String> {
         let here = source.inputs.placement.as_ref();
         // An enabled row can be retained even when current preferences
@@ -156,10 +156,7 @@ impl LocalInputs<'_> {
 
     /// Look at the net effect at the host *after* substitution. A
     /// same-temperature return cannot seed a thermal converter.
-    pub(in crate::auto_plan) fn observe_process(
-        &mut self,
-        mode: &metatorio_core::process::FrozenProcess,
-    ) {
+    pub(crate) fn observe_process(&mut self, mode: &metatorio_core::process::FrozenProcess) {
         observe_mode(
             &mut self.grades,
             &mut self.requested,
@@ -171,7 +168,7 @@ impl LocalInputs<'_> {
     /// This test must precede slot enumeration *and* construction of any
     /// exact representatives. The fuel pass also visits non-recipe families
     /// which may have more physical ranks than the final quote index can hold.
-    pub(in crate::auto_plan) fn missing_grades(
+    pub(crate) fn missing_grades(
         &self,
         ctx: &Context<'_>,
         family: &families::Family<'_>,
@@ -243,7 +240,7 @@ impl LocalInputs<'_> {
     /// Only an enabled column with positive net production can introduce
     /// a local grade. A catalyst may break even on the seed and first appear
     /// with productivity. Stop as soon as each declared outlet is witnessed.
-    pub(crate) fn observe(
+    pub fn observe(
         &mut self,
         ctx: &Context<'_>,
         family: &families::Family<'_>,
@@ -262,7 +259,7 @@ impl LocalInputs<'_> {
         });
     }
 
-    pub(crate) fn add_converters(self, ctx: &Context<'_>, out: &mut Vec<LocalActivity>) {
+    pub fn add_converters(self, ctx: &Context<'_>, out: &mut Vec<LocalActivity>) {
         for (name, mut points) in self.grades {
             let Some(f) = fluid_record(ctx, &name) else {
                 continue;
@@ -290,10 +287,7 @@ impl LocalInputs<'_> {
         }
     }
 
-    pub(in crate::auto_plan) fn observe_retained(
-        &mut self,
-        ctx: &Context<'_>,
-    ) -> Result<(), String> {
+    pub(crate) fn observe_retained(&mut self, ctx: &Context<'_>) -> Result<(), String> {
         // Disabled duplicates cannot erase an enabled manual configuration.
         for m in &self.retained {
             metatorio_tasks::check_cancelled()?;
@@ -308,7 +302,7 @@ impl LocalInputs<'_> {
         Ok(())
     }
 
-    pub(in crate::auto_plan) fn observe_materials(
+    pub(crate) fn observe_materials(
         &mut self,
         ctx: &Context<'_>,
         rows: &[LocalActivity],

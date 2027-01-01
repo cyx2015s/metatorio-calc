@@ -22,12 +22,13 @@ pub use quotes::{QuoteWindow, RecipeQuotes};
 use crate::ExpandedVarId;
 use crate::Runtime;
 use crate::solve::FactorySnapshot;
+use metatorio_factorio_candidates::MeasuredGrades;
 use metatorio_factorio_project::check_solve_cancelled;
 use metatorio_factorio_project::plan::{Candidate, PlanColumn, PlanEntry, PlanUsage};
 use metatorio_factorio_project::{ProjectId, RuntimeError};
 use metatorio_production::analysis::{FrontierOptions, Model};
 use metatorio_solver::{LpSolution, lp_model::ResolutionError};
-use metrics::{Columns, MeasuredGrades};
+use metrics::Columns;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -170,9 +171,12 @@ impl AnalysisSearch<'_> {
         // base problem cannot be caused by the additional candidate set.
         let candidate_failure = self.candidates && matches!(error, ResolutionError::Infeasible);
         match analysis_error(error) {
-            RuntimeError::InvalidValue(message) if candidate_failure => RuntimeError::InvalidValue(
-                crate::auto_plan::with_planning_notices(message, &self.planning_notices),
-            ),
+            RuntimeError::InvalidValue(message) if candidate_failure => {
+                RuntimeError::InvalidValue(metatorio_factorio_candidates::with_planning_notices(
+                    message,
+                    &self.planning_notices,
+                ))
+            }
             other => other,
         }
     }
@@ -209,9 +213,9 @@ impl FactorySnapshot {
         // baseline. A large candidate price request should use the book.
         let quote = matches!(query, AnalysisQuery::RecipeQuotes);
         let mut enumeration = if candidates && matches!(query, AnalysisQuery::Frontier { .. }) {
-            crate::auto_plan::Enumeration::for_solve()
+            metatorio_factorio_candidates::Enumeration::for_solve()
         } else {
-            crate::auto_plan::Enumeration::physical_rows(quote)
+            metatorio_factorio_candidates::Enumeration::physical_rows(quote)
         };
         let pricing = if quote {
             pricing::Rows::WithOffers
@@ -226,7 +230,7 @@ impl FactorySnapshot {
         candidates: bool,
         query: &AnalysisQuery,
         mut progress: impl FnMut(usize, usize),
-        enumeration: &mut crate::auto_plan::Enumeration,
+        enumeration: &mut metatorio_factorio_candidates::Enumeration,
         pricing: pricing::Rows<'_>,
     ) -> Result<AnalysisReport, RuntimeError> {
         check_solve_cancelled()?;
@@ -240,8 +244,8 @@ impl FactorySnapshot {
         // Frontier requests replace the saved budgets for this query. Check
         // the actual definitions against this snapshot, including reloads.
         let store = &self.store;
-        let inputs = self.universe_inputs();
-        let current = inputs.parts().2;
+        let inputs = self.factory_inputs();
+        let current = inputs.frame();
         let saved = &current.budgets;
         // A preview is evaluated at the same resolved addresses as a solve.
         // AnalysisRun retains the original request for editing and publication.
@@ -308,11 +312,8 @@ impl FactorySnapshot {
         let result = {
             let snapshot = self;
             let expanded = if candidates || quote {
-                let (document, notices) = crate::solve::universe_candidates(
-                    &inputs,
-                    MeasuredGrades::new(metrics.clone()),
-                    enumeration,
-                )?;
+                let (document, notices) =
+                    inputs.enumerate_frame(MeasuredGrades::new(metrics.clone()), enumeration)?;
                 search.planning_notices = notices;
                 search.planning_notices.extend(if candidates {
                     snapshot.planning_notices(&[])

@@ -146,9 +146,17 @@ fn force_flags_fixed_machines_and_technology_cannot_revive_a_retired_recipe() {
         };
         let access = compute_accessibility(&store, &options);
         assert!(!access.is_accessible(&old));
-        assert!(!auto_plan::recipe_unlocked(&store, &access, "basic"));
-        assert!(auto_plan::recipe_unlocked(&store, &access, "advanced"));
-        assert!(auto_plan::recipe_unlocked(&store, &access, "unknown-mod"));
+        assert!(!metatorio_factorio_candidates::recipe_unlocked(
+            &store, &access, "basic"
+        ));
+        assert!(metatorio_factorio_candidates::recipe_unlocked(
+            &store, &access, "advanced"
+        ));
+        assert!(metatorio_factorio_candidates::recipe_unlocked(
+            &store,
+            &access,
+            "unknown-mod"
+        ));
     }
 }
 

@@ -194,7 +194,7 @@ pub(crate) fn with_conversions(
         problem
             .exact_balance
             .iter()
-            .any(|port| rockets::blocked(port.flow()))
+            .any(|port| metatorio_factorio_candidates::lifts::blocked(port.flow()))
     };
     // Assignment and shipment lowering may introduce private slots and
     // additional end points. Validate their ECS bindings before admission.

@@ -1,6 +1,5 @@
 //! Factorio planning, analysis and game sessions over immutable project snapshots.
 pub mod analysis;
-pub mod auto_plan;
 mod boundary;
 #[cfg(feature = "highs")]
 pub mod column_gen;

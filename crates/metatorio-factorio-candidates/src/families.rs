@@ -2,27 +2,27 @@
 //! Full enumeration materializes each visit. Delayed pricing can hold just
 //! a physical loadout ordinal and reconstruct winning modules on demand.
 
-pub(crate) mod effects;
+pub mod effects;
 #[cfg(all(test, feature = "highs"))]
 mod selection_tests;
 mod slots;
 
 use super::*;
 use metatorio_core::{BeaconConfig, Fuel, MiningMechanic, RecipeMechanic};
-pub(crate) use slots::Slots;
-pub(crate) use slots::{Load, Unranked, Walk};
+pub use slots::Slots;
+pub use slots::{Load, Unranked, Walk};
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 /// One universe traversal. The same machine and work can be admitted at
 /// several sites, each with independent fuels, modules, towers and exclusions.
 /// Keep only the unconfigured selections, never a decision about admission.
 #[derive(Default)]
-pub(crate) struct SelectionPool {
+pub struct SelectionPool {
     machines: HashMap<IdWithQuality, HashMap<Box<str>, Vec<LocalActivity>>>,
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Operation<'a> {
+pub enum Operation<'a> {
     Recipe {
         recipe: &'a RecipeComponent,
         machine: &'a CraftingMachineComponent,
@@ -31,7 +31,7 @@ pub(crate) enum Operation<'a> {
 }
 
 impl<'a> Operation<'a> {
-    pub(crate) fn host(self) -> metatorio_core::modules::ModuleHost<'a> {
+    pub fn host(self) -> metatorio_core::modules::ModuleHost<'a> {
         use metatorio_core::modules::ModuleHost;
         match self {
             Self::Recipe { recipe, machine } => ModuleHost::Crafting(machine, Some(recipe)),
@@ -72,7 +72,7 @@ impl<'a> Operation<'a> {
 }
 
 #[derive(Clone)]
-pub(crate) struct Family<'a> {
+pub struct Family<'a> {
     pub name: &'a str,
     pub machine: IdWithQuality,
     pub operation: Operation<'a>,
@@ -109,7 +109,7 @@ impl Family<'_> {
         (0..self.qualities).map(|q| self.activity(ctx, q)).collect()
     }
 
-    pub(crate) fn selections<'p>(
+    pub fn selections<'p>(
         &self,
         ctx: &Context,
         pool: Option<&'p mut SelectionPool>,
@@ -153,7 +153,7 @@ impl Family<'_> {
     }
 
     /// Stop early once all the requested thermal outputs are witnessed.
-    pub(crate) fn visit_candidates(&self, ctx: &Context, next: impl FnMut(LocalActivity) -> bool) {
+    pub fn visit_candidates(&self, ctx: &Context, next: impl FnMut(LocalActivity) -> bool) {
         self.visit_selected(&self.build_selections(ctx), next);
     }
 
@@ -220,7 +220,7 @@ impl Family<'_> {
 
 /// Apply all availability/compatibility checks before multiplying by slot
 /// combinations. Both planning paths check unlocks once per buildable recipe.
-pub(crate) fn visit_families<'a>(
+pub fn visit_families<'a>(
     store: &'a PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
