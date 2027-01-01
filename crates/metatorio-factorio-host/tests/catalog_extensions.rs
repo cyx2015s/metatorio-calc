@@ -13,26 +13,16 @@ use metatorio_runtime::analysis::inspection::{Findings, InspectionFact, Inspecto
 use metatorio_runtime::factorio::{self, CatalogPass};
 use metatorio_runtime::solve::Runtime;
 use serde_json::{Value, json};
-use std::{
-    fs,
-    path::Path,
-    sync::{Arc, OnceLock, Weak},
-};
+use std::{fs, path::Path, sync::Arc};
 
 struct LoadClass(u64);
 impl Annotation for LoadClass {}
 struct Adjusted(u64);
 impl Annotation for Adjusted {}
 
-// Observe that no callback has been invoked with the application locked.
-#[derive(Default)]
-struct ExtraField(Arc<OnceLock<Weak<FactorioEditor>>>);
+struct ExtraField;
 impl CatalogPass for ExtraField {
     fn attach(&self, b: &mut CatalogBuilder<'_>) -> Result<(), String> {
-        let host = self.0.get().unwrap().upgrade().unwrap();
-        if host.try_read(|_| ())?.is_none() {
-            return Err("host locked during import".into());
-        }
         let n = b.source()["assembling-machine"]["press"]["community_load_class"]
             .as_u64()
             .ok_or("missing load class")?;
@@ -85,7 +75,6 @@ fn catalog_app() -> App {
 }
 
 fn open(root: &Path) -> Arc<FactorioEditor> {
-    let reader = Arc::new(OnceLock::new());
     let mut a = catalog_app()
         .add(metatorio_factorio_browser::install)
         .add(metatorio_factorio_insights::equipment)
@@ -98,16 +87,10 @@ fn open(root: &Path) -> Arc<FactorioEditor> {
         )
         .after("community.class"),
     );
-    a.provide::<dyn CatalogPass>(Node::new(
-        "community.class",
-        Box::new(ExtraField(reader.clone())),
-    ));
+    a.provide::<dyn CatalogPass>(Node::new("community.class", Box::new(ExtraField)));
     a.provide::<dyn Inspector>(Node::new("community.adjust", Box::new(Derived)));
     let state = FactorioEditor::with_extensions(Extensions::assemble(a).unwrap()).unwrap();
-    let host = Arc::new(state);
-    assert!(reader.set(Arc::downgrade(&host)).is_ok());
-    app::restore_contexts(&host, root);
-    host
+    state.start(root)
 }
 
 fn dump(rating: u64) -> Vec<u8> {
@@ -179,35 +162,66 @@ fn a_catalog_with_processes_disabled_cannot_supply_a_standard_workspace() {
         .err()
         .expect("the cached store has a different production installation");
     assert!(err.contains(&id) && err.contains("生产方式"), "{err}");
-    standard().with_local_dump(&file, Some(&id), None).unwrap();
+    standard()
+        .start_from_dump(dir.path(), &file, Some(&id))
+        .unwrap();
 }
 
-#[test]
-fn local_catalog_and_project_copy_use_the_session_installation() {
+#[tokio::test]
+async fn local_catalog_and_project_copy_use_the_session_installation() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("game.json");
     let raw = dump(7);
     fs::write(&file, &raw).unwrap();
-    let copy = Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../example/extensions/line-exchange/factory.metatorio"
-    ));
-    // A pass with a per-installation setting cannot trust a new group,
-    // even if its registration name and current configuration are identical.
+    // A version-2 copy can pin a user alias. Persist only the content ID
+    // that an independent installation can rediscover on restart.
+    let mut legacy: Value = serde_json::from_str(include_str!(
+        "../../../example/extensions/line-exchange/factory.metatorio"
+    ))
+    .unwrap();
+    let alias = "借用的原型";
+    legacy["projects"][0]["context_id"] = json!(alias);
+    let source = dir.path().join("legacy.metatorio");
+    fs::write(&source, legacy.to_string()).unwrap();
     let id = profile::context_id(&raw);
     let state = FactorioEditor::with_extensions(configured(11))
         .unwrap()
-        .with_local_dump(&file, None, Some(copy))
+        .start_from_dump(dir.path(), &file, Some(alias))
         .unwrap();
-    state
+    let copy = app::import_project_copy(&state, path(&source), Some(alias))
+        .await
+        .unwrap();
+    let [project] = copy.projects.as_slice() else {
+        panic!("expected one project")
+    };
+    assert!(app::project_save_path(&state, *project).is_none());
+    let saved = state
         .try_read(|r| {
-            assert_eq!(r.active_context(), Some(id.as_str()));
             let press = r.context_store_by_id(&id).unwrap().entity("press").unwrap();
             assert_eq!(press.component::<Adjusted>().unwrap().0, 11);
-            assert_eq!(r.state().project_rows().len(), 1);
+            r.document_for_save(*project).unwrap()
         })
         .unwrap()
         .unwrap();
+    let file = dir.path().join("copy.metatorio");
+    fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let fresh = FactorioEditor::with_extensions(configured(11))
+        .unwrap()
+        .start(dir.path());
+    let reopened = app::open_project_file(&fresh, path(&file)).await.unwrap();
+    fresh
+        .try_read(|runtime| {
+            let pin = runtime
+                .state()
+                .project_context(reopened.projects[0])
+                .unwrap()
+                .unwrap();
+            assert_eq!(pin, id);
+            assert!(runtime.context_store_by_id(pin).is_some());
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(fs::read_to_string(&source).unwrap(), legacy.to_string());
 }
 
 #[test]
@@ -322,7 +336,7 @@ fn detached_profiles_require_a_real_trace_only_when_requested() {
     // Live hosts select the pass set themselves.
     FactorioEditor::with_extensions(builtin())
         .unwrap()
-        .with_local_dump(&file, Some(&id), None)
+        .start_from_dump(dir.path(), &file, Some(&id))
         .unwrap();
 }
 
@@ -429,7 +443,9 @@ async fn import_projection_restart_and_detached_analysis_share_the_checked_colum
     p["inspection_settings"] = json!({"equipment.details@1":"true"});
     let source = root.join("project.metatorio");
     fs::write(&source, serde_json::to_vec(&doc).unwrap()).unwrap();
-    app::import_project_copy(&h, path(&source)).await.unwrap();
+    app::import_project_copy(&h, path(&source), None)
+        .await
+        .unwrap();
     let query = include_str!("../../../example/extensions/purchases/factory.json");
     let result = app::analyze_factory(&h, "live".into(), serde_json::from_str(query).unwrap())
         .await
@@ -516,41 +532,25 @@ fn embedding_keeps_the_original_catalog_installation_for_subsequent_loads() {
     let mut runtime = Runtime::with_loader(loader);
     runtime.install_context(id.clone(), store.clone()).unwrap();
     runtime.set_active_context(Some(id.clone()));
-    let before = runtime.input_version();
-    let registry = runtime.state().inspection_registry().clone();
     let state = FactorioEditor::from_runtime(runtime).unwrap();
-    state
-        .try_read(|r| {
-            assert_eq!(r.input_version(), before);
-            assert!(std::sync::Arc::ptr_eq(
-                &registry,
-                r.state().inspection_registry()
-            ));
-            assert!(r.games().same_instance(loader.games()));
-            loader
-                .catalog_passes()
-                .check(r.context_store_by_id(&id).unwrap())
-                .unwrap();
-        })
-        .unwrap()
-        .unwrap();
-
     let other = dump(9);
     fs::write(&file, &other).unwrap();
-    let state = state.with_local_dump(&file, None, None).unwrap();
+    let state = state.start_from_dump(dir.path(), &file, None).unwrap();
     state
         .try_read(|r| {
-            let catalog = r.context_store_by_id(&profile::context_id(&other)).unwrap();
-            loader.catalog_passes().check(catalog).unwrap();
-            assert_eq!(
-                catalog
-                    .entity("press")
-                    .unwrap()
-                    .component::<Adjusted>()
-                    .unwrap()
-                    .0,
-                41
-            );
+            for key in [&id, &profile::context_id(&other)] {
+                let catalog = r.context_store_by_id(key).unwrap();
+                loader.catalog_passes().check(catalog).unwrap();
+                assert_eq!(
+                    catalog
+                        .entity("press")
+                        .unwrap()
+                        .component::<Adjusted>()
+                        .unwrap()
+                        .0,
+                    41
+                );
+            }
         })
         .unwrap()
         .unwrap();

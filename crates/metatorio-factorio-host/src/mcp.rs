@@ -86,19 +86,14 @@ impl FactoryTools {
     }
 }
 
-/// Only factory operations await workspace startup. Other tools can already
-/// use the shared task group, including cancellation of long computations.
+/// Add project operations to the same router, after the editor is initialized.
 pub fn mount(server: GameServer, host: Arc<FactorioEditor>) -> Result<GameServer, String> {
     if !host.documents().same_instance(server.documents()) {
         return Err("工厂工具与游戏工具须共用当前宿主的文档会话".into());
     }
-    server.register(FactoryTools::routes(&host), move |server| {
-        let host = host.clone();
-        let server = server.clone();
-        async move {
-            host.wait_for_startup().await;
-            FactoryTools { host, server }
-        }
+    server.register(FactoryTools::routes(&host), move |server| FactoryTools {
+        host: host.clone(),
+        server: server.clone(),
     })
 }
 

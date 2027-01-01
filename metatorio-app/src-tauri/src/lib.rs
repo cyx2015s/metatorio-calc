@@ -28,13 +28,10 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
     use metatorio_factorio_tauri::project_files;
     use metatorio_game_mcp::{self as mcp, GameServer};
     use metatorio_game_tauri::StartupDocument;
-    use std::sync::Arc;
     use tauri::Manager;
 
-    let state = Arc::new(
-        FactorioEditor::configured(metatorio_bundle::BUNDLED)?
-            .with_solve_timeout(cli.solve_timeout_ms),
-    );
+    let state = FactorioEditor::configured(metatorio_bundle::BUNDLED)?
+        .with_solve_timeout(cli.solve_timeout_ms);
     let project_window = !cli.headless;
     let single_instance = !cli.document_window();
     let server = (!cli.no_mcp && !cfg!(mobile)).then(|| cli.server_config());
@@ -96,11 +93,11 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
             }
         })
         .setup(move |app| {
+            let state = state.start(&app.path().app_data_dir()?);
             setup_ipc.mount_events(app);
             metatorio_factorio_tauri::mount(app, state.clone());
             metatorio_game_tauri::mount(app, state.documents().clone());
             app.manage(state.activities().clone());
-            metatorio_factorio_host::app::restore_contexts(&state, &app.path().app_data_dir()?);
             if let Some(config) = server {
                 let router = GameServer::with_host(state.documents().clone())
                     .with_activities(state.activities().clone())?;

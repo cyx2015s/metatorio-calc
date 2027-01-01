@@ -147,47 +147,72 @@ pub async fn load_game_context(
     Ok(info)
 }
 
+impl FactorioEditor {
+    /// Like the file picker, but use the explicitly selected source instead
+    /// of also parsing the last default. An explicit profile is valid here;
+    /// automatic activation on restart still excludes save-specific rules.
+    pub fn start_from_dump(
+        self,
+        data_dir: &Path,
+        path: &Path,
+        expected: Option<&str>,
+    ) -> Result<Arc<Self>, String> {
+        let editor = self.scan_contexts(data_dir);
+        let info = import_dump(&editor, path, expected)
+            .map_err(|e| format!("{} · {e}", path.display()))?;
+        if info.profile.is_some() {
+            editor.runtime.lock()?.set_active_context(Some(info.id));
+        }
+        Ok(editor)
+    }
+}
+
 pub async fn load_dump(host: &Arc<FactorioEditor>, path: String) -> Result<ContextInfo, String> {
-    // 读盘 + 目录探测放在阻塞线程池（dump 可能几十 MB）。
     let worker = host.clone();
-    let info = tokio::task::spawn_blocking(move || {
-        let raw = std::fs::read(&path).map_err(|error| error.to_string())?;
-        let name = Path::new(&path)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("dump")
-            .to_string();
-        // 翻译：dump 旁的游戏导出目录里通常有多个 `{category}-locale.json`。
-        let locale_raw = {
-            let map = Path::new(&path)
-                .parent()
-                .map(collect_locale_map)
-                .unwrap_or_default();
-            if map.is_empty() {
-                None
-            } else {
-                serde_json::to_vec(&map).ok()
-            }
-        };
-        // 图标根：优先 dump 旁的 icons/（旧约定），否则 dump 所在目录本身
-        // （导出时类型目录直接位于 script-output 根下）。
-        let icon = match Path::new(&path).parent() {
-            Some(parent) => {
-                let sibling = parent.join("icons");
-                if sibling.is_dir() {
-                    IconSource::Copy(sibling)
-                } else if parent.join("item").is_dir() {
-                    IconSource::Copy(parent.to_path_buf())
-                } else {
-                    IconSource::None
-                }
-            }
-            None => IconSource::None,
-        };
-        profiles::import(&worker, name, &raw, locale_raw.as_deref(), &icon)
-    })
-    .await
-    .map_err(|error| error.to_string())??;
+    let info = tokio::task::spawn_blocking(move || import_dump(&worker, Path::new(&path), None))
+        .await
+        .map_err(|error| error.to_string())??;
     publish_contexts(host);
     Ok(info)
+}
+
+fn import_dump(
+    editor: &FactorioEditor,
+    path: &Path,
+    expected: Option<&str>,
+) -> Result<ContextInfo, String> {
+    let raw = std::fs::read(path).map_err(|error| error.to_string())?;
+    if let Some(id) = expected {
+        metatorio_data::profile::check_binding(id, &raw)?;
+    }
+    let name = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("dump")
+        .to_string();
+    // 翻译：dump 旁的游戏导出目录里通常有多个 `{category}-locale.json`。
+    let locale_raw = {
+        let map = path.parent().map(collect_locale_map).unwrap_or_default();
+        if map.is_empty() {
+            None
+        } else {
+            serde_json::to_vec(&map).ok()
+        }
+    };
+    // 图标根：优先 dump 旁的 icons/（旧约定），否则 dump 所在目录本身
+    // （导出时类型目录直接位于 script-output 根下）。
+    let icon = match path.parent() {
+        Some(parent) => {
+            let sibling = parent.join("icons");
+            if sibling.is_dir() {
+                IconSource::Copy(sibling)
+            } else if parent.join("item").is_dir() {
+                IconSource::Copy(parent.to_path_buf())
+            } else {
+                IconSource::None
+            }
+        }
+        None => IconSource::None,
+    };
+    profiles::import(editor, name, &raw, locale_raw.as_deref(), &icon)
 }

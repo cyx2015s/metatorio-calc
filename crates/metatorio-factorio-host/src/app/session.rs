@@ -12,8 +12,6 @@ pub struct FactorioEditor {
     pub(super) inspections: Arc<Inspectors>,
     pub(super) compilers: Result<crate::profiles::Compilers, String>,
     pub(crate) runtime: Editor<Runtime>,
-    // Workspace tools wait for the complete scan and activation.
-    pub(super) restoring: tokio::sync::RwLock<()>,
     /// Shared numeric reads and one-shot cleanup serialize by tagged scope.
     pub(crate) solve_jobs: solve_jobs::SolveJobs<ScopedSolution>,
     pub(crate) autoplan_jobs: solve_jobs::SolveJobs<()>,
@@ -149,7 +147,6 @@ impl FactorioEditor {
             compilers,
             runtime,
             project_files,
-            restoring: Default::default(),
             solve_jobs: Default::default(),
             autoplan_jobs: solve_jobs::SolveJobs::for_auto_plan(),
             context_loads: Default::default(),
@@ -171,11 +168,6 @@ impl FactorioEditor {
 
     pub fn try_read<T>(&self, read: impl FnOnce(&Runtime) -> T) -> Result<Option<T>, String> {
         Ok(self.runtime.available()?.map(|runtime| read(&runtime)))
-    }
-    #[cfg(feature = "mcp")]
-    pub(crate) async fn wait_for_startup(&self) {
-        // Wait without holding any business lock or a permit during the call.
-        drop(self.restoring.read().await);
     }
 
     pub fn profile_compilers(&self) -> Result<&crate::profiles::Compilers, String> {
@@ -205,32 +197,6 @@ impl FactorioEditor {
             .install_loader(self.inspections.project_loader())
             .map_err(|e| e.to_string())?;
         *self.runtime.lock()? = runtime;
-        Ok(self)
-    }
-
-    /// Initialize an unshared host from a local dump and an optional project
-    /// copy. The installed passes may depend on per-session configuration.
-    /// Build the catalog with this group, before importing legacy data that
-    /// uses its quality order and milestones. Neither path is a save binding.
-    pub fn with_local_dump(
-        self,
-        dump: &Path,
-        expected: Option<&str>,
-        project: Option<&Path>,
-    ) -> Result<Self, String> {
-        let (id, store) = load_context_dump_with(dump, expected, &self.catalog_passes())
-            .map_err(|e| format!("{} · {e}", dump.display()))?;
-        let mut runtime = self.runtime.lock()?;
-        runtime
-            .install_context(id.clone(), store)
-            .map_err(|e| e.to_string())?;
-        runtime.set_active_context(Some(id));
-        if let Some(path) = project {
-            runtime
-                .load_document_file(path)
-                .map_err(|e| format!("{} · {e}", path.display()))?;
-        }
-        drop(runtime);
         Ok(self)
     }
 

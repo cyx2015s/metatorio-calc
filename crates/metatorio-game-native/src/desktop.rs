@@ -79,6 +79,7 @@ impl eframe::App for Window {
 
 pub fn run(
     title: &str,
+    runtime: tokio::runtime::Runtime,
     host: std::sync::Arc<DocumentHost>,
     views: impl FnOnce(
         &egui::Context,
@@ -86,7 +87,6 @@ pub fn run(
     ) -> Result<Vec<(&'static str, Box<dyn Editor>)>, String>
     + 'static,
 ) -> Result<(), Box<dyn Error>> {
-    let runtime = workers()?;
     let handle = runtime.handle().clone();
     eframe::run_native(
         title,

@@ -38,17 +38,32 @@ fn main() -> Result<(), Box<dyn Error>> {
                 (panel.unsaved(), panel.pending())
             });
         }
-        let projects = options.projects.open(BUNDLED)?;
-        desktop::run(TITLE, projects.documents().clone(), move |ctx, workers| {
-            Ok(vec![
-                metatorio_factorio_native::desktop::attach(projects, ctx, workers)?.mount(),
-            ])
-        })
+        let runtime = desktop::workers()?;
+        let projects = runtime.block_on(
+            options
+                .projects
+                .open(BUNDLED, &metatorio_bundle::app_data_dir()?),
+        )?;
+        desktop::run(
+            TITLE,
+            runtime,
+            projects.documents().clone(),
+            move |ctx, workers| {
+                Ok(vec![
+                    metatorio_factorio_native::desktop::attach(projects, ctx, workers)?.mount(),
+                ])
+            },
+        )
     }
     #[cfg(not(feature = "workspace"))]
     {
         let _ = options;
         let host = metatorio_workspace::DocumentHost::new(metatorio_bundle::configured_games()?);
-        desktop::run(TITLE, std::sync::Arc::new(host), |_, _| Ok(vec![]))
+        desktop::run(
+            TITLE,
+            desktop::workers()?,
+            std::sync::Arc::new(host),
+            |_, _| Ok(vec![]),
+        )
     }
 }

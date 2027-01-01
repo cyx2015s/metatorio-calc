@@ -23,10 +23,14 @@ pub fn context_id(raw: &[u8]) -> String {
     format!("{:016x}", xxhash_rust::xxh3::xxh3_64(raw))
 }
 
-/// Existing test/legacy aliases are not content IDs. Once a caller has a
-/// real cache key, never attach a different file by renaming it in memory.
+pub fn is_context_id(text: &str) -> bool {
+    text.len() == 16 && text.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Never substitute a different source for a content ID. Older files
+/// can use a user-specified alias instead of a content ID.
 pub fn check_binding(expected: &str, raw: &[u8]) -> Result<(), String> {
-    if expected.len() == 16 && expected.bytes().all(|c| c.is_ascii_hexdigit()) {
+    if is_context_id(expected) {
         let actual = context_id(raw);
         if expected != actual {
             return Err(format!(
@@ -257,9 +261,7 @@ impl Profile {
                 self.version
             ));
         }
-        if self.base_context.len() != 16
-            || !self.base_context.bytes().all(|c| c.is_ascii_hexdigit())
-        {
+        if !is_context_id(&self.base_context) {
             return Err("规则档缺少有效的原始上下文 ID".into());
         }
         named("存档标识", &self.save)?;

@@ -21,8 +21,9 @@ async fn setup(name: &str, dump: &[u8]) -> (tempfile::TempDir, FactoryTools, Str
         .join(name)
         .join("profile.json")])
     .unwrap();
-    let host = Arc::new(FactorioEditor::with_extensions(plugins).unwrap());
-    app::restore_contexts(&host, temp.path());
+    let host = FactorioEditor::with_extensions(plugins)
+        .unwrap()
+        .start(temp.path());
     let path = temp.path().join("base.json");
     fs::write(&path, dump).unwrap();
     let base = app::load_dump(&host, path.to_string_lossy().into_owned())
@@ -47,9 +48,7 @@ fn document_with_pinned_game(id: &str) -> metatorio_runtime::RuntimeState {
 }
 
 fn local_mcp(dir: &std::path::Path) -> FactoryTools {
-    let host = Arc::new(FactorioEditor::default());
-    app::restore_contexts(&host, dir);
-    FactoryTools::new(host)
+    FactoryTools::new(FactorioEditor::default().start(dir))
 }
 
 #[tokio::test]

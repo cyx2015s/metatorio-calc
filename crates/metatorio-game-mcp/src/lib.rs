@@ -26,7 +26,7 @@ use rmcp::{
     model::CallToolRequestParams,
     tool_handler,
 };
-use std::{future::Future, sync::Arc};
+use std::sync::Arc;
 
 /// All cancellable tools on this transport share a namespace. Reserve
 /// four of the task group's 128 ID bytes for its transport prefix.
@@ -61,17 +61,15 @@ impl GameServer {
         &self.host
     }
 
-    /// Bind a typed rmcp router to its receiver. The receiver is only acquired
-    /// for an enabled tool, so one host can await its startup without delaying
-    /// other tools. No extra router or name-based dispatch survives registration.
-    pub fn register<S, F>(
+    /// Bind a typed rmcp router to its receiver. Construct the receiver
+    /// from the restricted server so tool hints honor the active selection.
+    pub fn register<S>(
         mut self,
         routes: ToolRouter<S>,
-        acquire: impl Fn(&GameServer) -> F + Send + Sync + Clone + 'static,
+        acquire: impl Fn(&GameServer) -> S + Send + Sync + Clone + 'static,
     ) -> Result<Self, String>
     where
         S: Send + Sync + 'static,
-        F: Future<Output = S> + Send + 'static,
     {
         let tools = Arc::make_mut(&mut self.tools);
         for route in routes {
@@ -84,7 +82,6 @@ impl GameServer {
                 let service = acquire(cx.service);
                 let invoke = invoke.clone();
                 Box::pin(async move {
-                    let service = service.await;
                     // rmcp's context is non-exhaustive. Keep the original
                     // request context and all arguments, including retry state.
                     let mut request = CallToolRequestParams::new(cx.name);

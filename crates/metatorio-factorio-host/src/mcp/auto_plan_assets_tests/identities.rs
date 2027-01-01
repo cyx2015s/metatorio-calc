@@ -9,8 +9,7 @@ fn args<T: serde::de::DeserializeOwned>(value: Value) -> Parameters<T> {
 
 async fn fixture() -> (tempfile::TempDir, FactoryTools) {
     let root = tempfile::tempdir().unwrap();
-    let host = Arc::new(FactorioEditor::default());
-    restore_contexts(&host, root.path());
+    let host = FactorioEditor::default().start(root.path());
     let mut dump: Value = serde_json::from_str(DEMO_DUMP).unwrap();
     dump["planet"] = json!({"nauvis":{}});
     dump["assembling-machine"]["assembling-machine-1"]["collision_box"] = json!([[0, 0], [1, 1]]);

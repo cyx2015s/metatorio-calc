@@ -128,6 +128,27 @@ impl ProjectImport {
         matches!(self.0, Contents::Legacy(_))
     }
 
+    /// Resolve a user-supplied alias in a detached import only. Never use an
+    /// alias as a file name, change an unrelated pin, or rewrite a content ID.
+    pub fn resolve_context_alias(&mut self, alias: &str, id: &str) -> Result<(), RuntimeError> {
+        use metatorio_data::profile::is_context_id;
+        if alias == id {
+            return Ok(());
+        }
+        if alias.trim().is_empty() || is_context_id(alias) || !is_context_id(id) {
+            return Err(RuntimeError::DataLoad(format!(
+                "无法将上下文 {alias} 映射到 {id}"
+            )));
+        }
+        if let Contents::Current(document) = &mut self.0 {
+            for project in &mut document.projects {
+                if project.context_id.as_deref() == Some(alias) {
+                    project.context_id = Some(id.to_owned());
+                }
+            }
+        }
+        Ok(())
+    }
     /// Use the checked file without merging it into a session or remapping
     /// IDs. The older level-indexed format requires a runtime game context.
     pub fn into_document(self) -> Result<AppDocument, RuntimeError> {

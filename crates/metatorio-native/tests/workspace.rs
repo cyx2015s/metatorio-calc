@@ -82,9 +82,12 @@ fn projects(
     }
     let dump =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
-    let state = Cli::parse_from(["test", "--dump", dump.to_str().unwrap(), "--rows", "7"])
-        .startup
-        .open(metatorio_bundle::BUNDLED)
+    let cli = Cli::parse_from(["test", "--dump", dump.to_str().unwrap(), "--rows", "7"]);
+    let state = workers
+        .block_on(
+            cli.startup
+                .open(metatorio_bundle::BUNDLED, project.parent().unwrap()),
+        )
         .unwrap();
     let host = state.documents().clone();
     let session = Session::from_state(state, ctx, workers.handle().clone()).unwrap();

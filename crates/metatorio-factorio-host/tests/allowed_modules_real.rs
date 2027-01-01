@@ -9,7 +9,7 @@ use metatorio_runtime::{
 
 use metatorio_factorio_host::app::{
     FactorioEditor, PickerTarget, PreviewRequest, dispatch, load_dump, mechanic_options,
-    restore_contexts, sync_document,
+    sync_document,
 };
 use serde_json::json;
 
@@ -93,8 +93,7 @@ async fn allowed_modules_filters_by_machine_and_recipe() {
 
     let state =
         FactorioEditor::with_extensions(metatorio_bundle::BUNDLED.install().unwrap()).unwrap();
-    let host = std::sync::Arc::new(state);
-    restore_contexts(&host, &app_dir);
+    let host = state.start(&app_dir);
     let ctx = load_dump(&host, dump_path.to_string_lossy().into_owned())
         .await
         .expect("load_dump");

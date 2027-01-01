@@ -248,8 +248,7 @@ pub fn load_store_from_dump(dump_path: &Path) -> Result<PrototypeStore, String> 
 }
 
 /// Detached load without product-specific catalog passes. Return the
-/// content ID when the caller has no binding. To open a native workspace
-/// with its configured passes, prefer [FactorioEditor::with_local_dump].
+/// content ID when the caller has no binding.
 pub fn load_context_dump(
     dump_path: &Path,
     expected: Option<&str>,
@@ -450,21 +449,31 @@ pub fn list_contexts(state: &FactorioEditor) -> ContextList {
     context_list(state)
 }
 /// 启动时恢复上下文注册表并激活最近使用的上下文（Tauri setup 与 headless 共用）。
-pub fn restore_contexts(state: &FactorioEditor, data_dir: &Path) {
-    let _startup = state.restoring.try_write().expect("启动前尚未发布宿主");
-    let dir = data_dir.join("contexts");
-    {
-        let mut registry = state.contexts.lock().expect("contexts 锁");
-        registry.dir = dir;
-        registry.scan();
+impl FactorioEditor {
+    // This consumes the unpublished editor. Neither a task nor a second
+    // caller can rescan the cache over an active session.
+    pub(super) fn scan_contexts(self, data_dir: &Path) -> Arc<Self> {
+        {
+            let mut registry = self.contexts.lock().expect("unpublished context registry");
+            registry.dir = data_dir.join("contexts");
+            registry.scan();
+        }
+        Arc::new(self)
     }
-    let newest = state.contexts.lock().ok().and_then(|r| r.newest_default());
-    if let Some(id) = newest {
-        if let Err(error) = with_loaded_context(state, &id, |runtime| {
-            runtime.set_active_context(Some(id.clone()));
-            Ok(())
-        }) {
+
+    /// Open the product cache. A stale default must not block the user
+    /// from importing its replacement or editing a different game.
+    pub fn start(self, data_dir: &Path) -> Arc<Self> {
+        let editor = self.scan_contexts(data_dir);
+        let newest = editor.contexts.lock().ok().and_then(|r| r.newest_default());
+        if let Some(id) = newest
+            && let Err(error) = with_loaded_context(&editor, &id, |runtime| {
+                runtime.set_active_context(Some(id.clone()));
+                Ok(())
+            })
+        {
             eprintln!("载入缓存上下文失败：{error}");
         }
+        editor
     }
 }

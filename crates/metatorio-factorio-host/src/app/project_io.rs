@@ -51,7 +51,7 @@ pub async fn open_project_file(
     host: &Arc<FactorioEditor>,
     path: String,
 ) -> Result<ProjectFileOpen, String> {
-    open(host, path, true).await
+    open(host, path, true, None).await
 }
 
 /// Open a detached copy. The same parser, migration, ID allocator, history
@@ -59,16 +59,27 @@ pub async fn open_project_file(
 pub async fn import_project_copy(
     host: &Arc<FactorioEditor>,
     path: String,
+    alias: Option<&str>,
 ) -> Result<ProjectFileOpen, String> {
-    open(host, path, false).await
+    open(host, path, false, alias).await
 }
 
 async fn open(
     host: &Arc<FactorioEditor>,
     path: String,
     bind: bool,
+    alias: Option<&str>,
 ) -> Result<ProjectFileOpen, String> {
-    let workspace = with_runtime(host, |r| Ok(r.workspace_id()))?;
+    let (workspace, mapping) = with_runtime(host, |r| {
+        let mapping = alias
+            .map(|name| {
+                r.active_context()
+                    .map(|id| (name, id.to_owned()))
+                    .ok_or("请先载入该别名对应的原型数据")
+            })
+            .transpose()?;
+        Ok((r.workspace_id(), mapping))
+    })?;
     let current = |r: &Runtime| {
         if r.workspace_id() != workspace {
             return Err("打开期间工作区已更换，请在当前工作区重新打开工程。".to_owned());
@@ -110,7 +121,7 @@ async fn open(
             reused: true,
         });
     }
-    let (value, file) = tokio::task::spawn_blocking(move || {
+    let (mut value, file) = tokio::task::spawn_blocking(move || {
         // Opening once ensures that even a concurrent replacement cannot
         // give the parser and the recorded version two different inputs.
         let raw = fs::read_to_string(canonical).map_err(|e| e.to_string())?;
@@ -123,6 +134,11 @@ async fn open(
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| format!("读取工程「{path}」失败：{error}"))?;
+    if let Some((old, id)) = mapping {
+        value
+            .resolve_context_alias(old, &id)
+            .map_err(|e| e.to_string())?;
+    }
     let legacy_context = if value.is_legacy() {
         let active = with_runtime(host, |runtime| {
             current(runtime)?;

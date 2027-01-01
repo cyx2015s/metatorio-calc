@@ -3,9 +3,7 @@ use metatorio_runtime::message::{ApplicationAction, HistoryAction, ProjectAction
 use serde_json::json;
 
 fn open(dir: &Path) -> Arc<FactorioEditor> {
-    let host = Arc::new(FactorioEditor::default());
-    restore_contexts(&host, dir);
-    host
+    FactorioEditor::default().start(dir)
 }
 
 const RAW: &[u8] = br#"{"recipe":{"old":{"enabled":true},"new":{"enabled":false}}}"#;
@@ -462,9 +460,7 @@ end
     let open_compiler = || {
         let mut state = FactorioEditor::default();
         state.compilers = Ok(compilers.clone());
-        let host = Arc::new(state);
-        restore_contexts(&host, dir.path());
-        host
+        state.start(dir.path())
     };
     let first = open_compiler();
     assert!(preview_profile(first.as_ref(), base, &input, vec![]).is_err());

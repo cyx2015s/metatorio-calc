@@ -98,7 +98,11 @@ impl Session {
         ctx: &Context,
         workers: tokio::runtime::Handle,
     ) -> Result<Self, String> {
-        Self::from_state(FactorioEditor::from_runtime(runtime)?, ctx, workers)
+        Self::from_state(
+            Arc::new(FactorioEditor::from_runtime(runtime)?),
+            ctx,
+            workers,
+        )
     }
 
     /// Embed a private game/editor configuration without setting global
@@ -110,7 +114,7 @@ impl Session {
         extensions: metatorio_extensions::Extensions,
     ) -> Result<Self, String> {
         Self::from_state(
-            FactorioEditor::with_extensions(extensions)?.with_workspace(runtime)?,
+            Arc::new(FactorioEditor::with_extensions(extensions)?.with_workspace(runtime)?),
             ctx,
             workers,
         )
@@ -119,11 +123,11 @@ impl Session {
     /// Adopt the prepared workspace, including the exact installation that
     /// built its prototype catalogs. No providers are discovered here.
     pub fn from_state(
-        state: FactorioEditor,
+        host: Arc<FactorioEditor>,
         ctx: &Context,
         workers: tokio::runtime::Handle,
     ) -> Result<Self, String> {
-        let (view, editor) = state
+        let (view, editor) = host
             .try_read(|runtime| {
                 let view = View::capture(runtime);
                 let mut editor = Editor::default();
@@ -136,7 +140,6 @@ impl Session {
             })?
             .ok_or("无法读取初始工程")?;
         let (tx, rx) = mpsc::channel();
-        let host = Arc::new(state);
         let inbox = Inbox {
             tx,
             ctx: ctx.clone(),
@@ -319,7 +322,7 @@ impl Session {
                         let result = if matches!(dialog, Dialog::OpenProject) {
                             app::open_project_file(&host, path).await
                         } else {
-                            app::import_project_copy(&host, path).await
+                            app::import_project_copy(&host, path, None).await
                         };
                         inbox.notify(Event::Opened { workspace, result });
                     });

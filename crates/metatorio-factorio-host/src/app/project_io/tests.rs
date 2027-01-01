@@ -197,7 +197,7 @@ async fn importing_a_copy_has_a_new_revision_and_no_automatic_destination() {
         .await
         .unwrap();
     let before = file.state.runtime.lock().unwrap().state().revision();
-    let copy = import_project_copy(&host, source.to_string_lossy().into_owned())
+    let copy = import_project_copy(&host, source.to_string_lossy().into_owned(), None)
         .await
         .unwrap();
     assert!(!copy.reused);
@@ -334,7 +334,7 @@ async fn detached_copy_cannot_inherit_a_destination_from_an_abandoned_branch() {
     // the source path, and an outside client may still address 'original'.
     create(&file.state, "new branch");
     let path = source.to_str().unwrap().to_owned();
-    let copy = import_project_copy(&host, path.clone())
+    let copy = import_project_copy(&host, path.clone(), None)
         .await
         .unwrap()
         .projects[0];
@@ -357,7 +357,12 @@ async fn queued_open_and_copy_cannot_import_into_a_replacement_workspace() {
         let path = file.dir.path().join("queued.metatorio");
         metatorio_runtime::write_document_file(&collection_document(&file.state), &path).unwrap();
         let gate = file.state.documents().files().lock().await;
-        let mut opening = Box::pin(open(&host, project_path_text(&path).unwrap().into(), bind));
+        let mut opening = Box::pin(open(
+            &host,
+            project_path_text(&path).unwrap().into(),
+            bind,
+            None,
+        ));
         queue(opening.as_mut()).await;
         let replacement = {
             let mut runtime = file.state.runtime.lock().unwrap();
@@ -914,7 +919,7 @@ async fn save_as_preserves_unbound_collections_and_keeps_the_previous_autosave_p
     assert!(!dirty(&file.state, project));
 
     // The native host can import all members without binding the source.
-    let copy = import_project_copy(&host, target.to_string_lossy().into_owned())
+    let copy = import_project_copy(&host, target.to_string_lossy().into_owned(), None)
         .await
         .unwrap();
     assert_eq!(copy.projects.len(), 2);

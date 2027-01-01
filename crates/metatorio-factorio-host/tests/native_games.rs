@@ -232,9 +232,10 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
             .with_games(games.clone(), std::iter::empty::<&Path>())
             .unwrap();
         let dump = Path::new(purchases::DIR).join("dump.json");
+        let temp = tempfile::tempdir().unwrap();
         let host = FactorioEditor::with_extensions(plugins)
             .unwrap()
-            .with_local_dump(&dump, None, None)
+            .start_from_dump(temp.path(), &dump, None)
             .unwrap();
         host.try_read(|runtime| {
             let id = runtime.active_context().unwrap();

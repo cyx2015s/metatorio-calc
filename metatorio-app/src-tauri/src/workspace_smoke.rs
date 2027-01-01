@@ -1,7 +1,7 @@
 //! Actual workspace round trip. See docs/typed-ipc.md for the build command.
 //! The sample manifest is the only script allowed by this test. Neither
-//! the user's window/profile nor the on-disk context registry are opened.
-use metatorio_factorio_host::FactorioEditor;
+//! the user's window/profile nor the product cache are opened.
+use metatorio_factorio_host::app::{self, FactorioEditor};
 use metatorio_factorio_tauri::project_files;
 use metatorio_runtime::{FactoryId, ProjectId};
 use std::{
@@ -28,11 +28,7 @@ fn sorter_workspace() -> Result<()> {
     assert_eq!(manifests, [dir.join("manifest.json").canonicalize()?]);
     let games = metatorio_bundle::configured_games()?;
     let extensions = metatorio_bundle::BUNDLED.with_games(games, std::iter::empty::<PathBuf>())?;
-    let state = FactorioEditor::with_extensions(extensions)?.with_local_dump(
-        &dir.join("dump.json"),
-        None,
-        Some(&dir.join("sample.metatorio")),
-    )?;
+    let editor = FactorioEditor::with_extensions(extensions)?;
     let nonce = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)?
         .as_nanos();
@@ -43,7 +39,12 @@ fn sorter_workspace() -> Result<()> {
         std::process::id()
     ));
     fs::create_dir(&profile)?;
-    let result = run(Arc::new(state), profile.clone(), nonce);
+    let result = (|| -> Result<()> {
+        let state = editor.start_from_dump(&profile, &dir.join("dump.json"), None)?;
+        let path = app::project_path_text(&dir.join("sample.metatorio"))?.to_owned();
+        tauri::async_runtime::block_on(app::import_project_copy(&state, path, None))?;
+        run(state, profile.clone(), nonce)
+    })();
     for _ in 0..60 {
         if !profile.exists() || fs::remove_dir_all(&profile).is_ok() {
             return result;

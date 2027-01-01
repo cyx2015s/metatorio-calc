@@ -6,11 +6,12 @@ use crate::{
     session::{Dialog, Session},
 };
 use metatorio_extensions::Distribution;
-use metatorio_factorio_host::app::FactorioEditor;
+use metatorio_factorio_host::app::{self, FactorioEditor};
 use metatorio_runtime::Runtime;
 use std::{
     error::Error,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 #[derive(clap::Args)]
@@ -41,7 +42,11 @@ impl Startup {
             move || distribution.configured_profiles(),
         ))
     }
-    pub fn open(self, distribution: Distribution) -> Result<FactorioEditor, Box<dyn Error>> {
+    pub async fn open(
+        self,
+        distribution: Distribution,
+        data_dir: &Path,
+    ) -> Result<Arc<FactorioEditor>, Box<dyn Error>> {
         if self.rows.is_some_and(|n| n < 3) {
             return Err("--rows 至少为 3".into());
         }
@@ -53,34 +58,42 @@ impl Startup {
             return Err("上下文 ID 不能为空".into());
         }
         let editor = FactorioEditor::configured(distribution)?;
-        // No arguments always opens the shared game chooser, even in a source checkout.
-        if self.project.is_none() && self.dump.is_none() && self.rows.is_none() {
-            return Ok(editor);
-        }
-        let demo = self.project.is_none();
-        let editor = if demo {
-            editor.with_workspace(Runtime::from_document(
-                self.rows.map_or_else(scenario::demo, scenario::document),
-            )?)?
-        } else {
-            editor
+        let editor = match self.project {
+            Some(project) => {
+                let editor = match self.dump {
+                    Some(path) => {
+                        editor.start_from_dump(data_dir, &path, self.context_id.as_deref())?
+                    }
+                    None => editor.start(data_dir),
+                };
+                let path = app::project_path_text(&project)?.to_owned();
+                app::import_project_copy(&editor, path, self.context_id.as_deref()).await?;
+                editor
+            }
+            None if self.rows.is_none() && self.dump.is_none() => editor.start(data_dir),
+            None => {
+                let demo = self.rows.map_or_else(scenario::demo, scenario::document);
+                let dump = self
+                    .dump
+                    .or_else(|| {
+                        let sample = Path::new("assets/data-raw-dump.json");
+                        (Path::new("crates/metatorio-factorio-native/Cargo.toml").is_file()
+                            && sample.is_file())
+                        .then(|| sample.to_owned())
+                    })
+                    .or_else(|| pick(&Dialog::LoadDump))
+                    .ok_or("未选择原型数据")?;
+                editor
+                    .with_workspace(Runtime::from_document(demo)?)?
+                    .start_from_dump(data_dir, &dump, self.context_id.as_deref())?
+            }
         };
-        let dump = self
-            .dump
-            .or_else(|| {
-                let sample = Path::new("assets/data-raw-dump.json");
-                (Path::new("crates/metatorio-factorio-native/Cargo.toml").is_file()
-                    && sample.is_file())
-                .then(|| sample.to_owned())
-            })
-            .or_else(|| pick(&Dialog::LoadDump))
-            .ok_or("未选择原型数据")?;
-        Ok(editor.with_local_dump(&dump, self.context_id.as_deref(), self.project.as_deref())?)
+        Ok(editor)
     }
 }
 
 pub fn attach(
-    editor: FactorioEditor,
+    editor: Arc<FactorioEditor>,
     ctx: &egui::Context,
     workers: tokio::runtime::Handle,
 ) -> Result<Projects, String> {

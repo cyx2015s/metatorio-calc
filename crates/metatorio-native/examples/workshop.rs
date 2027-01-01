@@ -14,6 +14,7 @@ fn installation() -> Result<Games, String> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     desktop::run(
         "Metatorio · 黄铜混料",
+        desktop::workers()?,
         std::sync::Arc::new(metatorio_workspace::DocumentHost::new(installation()?)),
         |_, _| Ok(vec![]),
     )
