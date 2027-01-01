@@ -284,6 +284,7 @@
           {@const label = unused ? picker.title + '（持续日照，不参与配平）'
             : index === 0 ? '更换' + kindText + '：' + (primaryLabel || '未设置')
             : picker.role === "item" && entry.mechanic.process ? "更换运输物品：" + (name ? runtime.localizedName("item", name) : "未选择")
+            : picker.role === "tile" ? '更换地格：' + (name ? runtime.localizedName("tile", name) || name : '未选择')
             : picker.role === "machine" ? '更换机器：' + (machineLabel || '未选择')
             : picker.role === "fluid" ? '更换流体：' + (fluidLabel || '未选择')
             : picker.role === "accumulator" ? "更换蓄电器" : picker.title}

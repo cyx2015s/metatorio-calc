@@ -223,7 +223,7 @@ impl Form {
             Tile if self.kind == MechanicKind::TileDispose => {
                 ("地格", "选择可销毁物品的地格", "tile", query)
             }
-            Tile => ("地格", "选择地格", "tile", None),
+            Tile => ("地格", "选择抽取地格", "tile", query),
             Accumulator => ("蓄电器", "选择蓄电器", "accumulator", None),
         };
         self.selectors.push(Selector {
@@ -290,8 +290,11 @@ impl Form {
         for role in roles {
             f.select(role, caption);
         }
-        if kind == Process {
+        if fields.process.is_some() {
+            // Optional bindings are absent from an unconfigured template.
+            // Each editor exposes only those present on the live row.
             f.select(PrototypeRole::Item, caption);
+            f.select(PrototypeRole::Tile, caption);
         }
         Some(f)
     }

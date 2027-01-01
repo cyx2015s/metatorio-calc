@@ -118,6 +118,16 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5262)}, async (browser, ur
     const result = await second.solve();
     assert.equal(result.status.status,'solved');
     assert.ok(Math.abs(result.status.cost - 4.2) < 1e-8);
+    // A tile edit must not reset the operating point, peer or inlet.
+    await button(table,'更换地格：marsh').click();
+    const shores = table.getByRole('dialog',{name:'选择抽取地格'});
+    await button(shores,'lake').waitFor();
+    assert.equal(await button(shores,'dry').count(),0);
+    await button(shores,'lake').dblclick();
+    await second.idle();
+    assert.deepEqual(await read(),[{...entry,mechanic:{...entry.mechanic,tile:'lake'}}]);
+    await table.evaluate(() => window.editor.undo());
+    assert.deepEqual(await read(),[entry]);
     await table.evaluate(() => window.editor.undo());
     assert.deepEqual(await read(),[]);
 

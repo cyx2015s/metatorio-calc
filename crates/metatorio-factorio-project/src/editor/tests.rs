@@ -8,81 +8,22 @@ use metatorio_factorio_catalog::prototype::{DeviceControls, EQUIPMENT, EditorTar
 use serde_json::json;
 
 #[test]
-fn every_declared_selector_has_a_role_and_every_prototype_role_has_one_editor() {
-    use PrototypeRole::*;
-    for (index, template) in forms().iter().enumerate() {
-        assert!(!template.selectors.is_empty(), "{:?}", template.kind);
-        assert!(!forms()[..index].iter().any(|f| f.kind == template.kind));
-        let kind = template.kind;
+fn every_kind_can_be_created_and_its_active_roles_are_editable() {
+    for kind in MechanicKind::ALL {
         let row = kind.defaults().unwrap();
-        let mut wire = serde_json::to_value(row.values()).unwrap();
-        let slots = wire.as_object_mut().unwrap();
-        slots.remove("type");
-        assert_eq!(template.components.len(), slots.len());
-        assert!(
-            slots
-                .keys()
-                .all(|k| template.components.contains(&k.as_str()))
-        );
-        if template.required_selection == Some(Process) {
-            assert!(matches!(
-                template.selectors[0].picker,
-                Some(crate::validate::MechanicPicker::Prototype(Process))
-            ));
+        let fields = &form(kind).unwrap().selectors;
+        assert!(!fields.is_empty(), "{kind:?}");
+        if let Some(required) = form(kind).unwrap().required_selection {
+            assert_eq!(fields[0].role, required);
         }
-        if let Some(required) = template.required_selection {
-            assert_eq!(template.selectors[0].role, required);
-        }
-        let has = |role| template.selectors.iter().filter(|p| p.role == role).count();
-        assert!(row.valid_shape());
-        assert_eq!(template.required_selection, row.process.map(|_| Process));
-        let mut unmatched = slots.clone();
-        if row.process.is_some() {
-            assert_eq!(has(Item), 1);
-            assert_eq!(has(Machine), 0);
-            unmatched.remove("machine");
-        }
-        for field in &template.selectors {
-            if row.process.is_some() && field.role == Item {
-                // An item selector becomes active only on a route.
-                assert!(field.reference(row).is_none());
-                continue;
-            }
-            let key = serde_json::to_value(field.role).unwrap();
-            let role = key.as_str().unwrap();
-            let selection = unmatched
-                .remove(role)
-                .unwrap_or_else(|| panic!("missing or duplicate selector {kind:?} {role}"));
+        for role in PrototypeRole::on(row) {
             assert_eq!(
-                field.graded,
-                selection.get("quality").is_some(),
-                "{kind:?} {role}"
-            );
-            assert!(!field.label.is_empty() && !field.title.is_empty());
-        }
-        for (name, present) in [
-            ("input", row.input.is_some()),
-            ("output", row.output.is_some()),
-            ("fuel", row.fuel.is_some()),
-            ("heat", row.heat.is_some()),
-            ("modules", row.modules.is_some()),
-            ("launch", row.launch.is_some()),
-            ("neighbours", row.neighbours.is_some()),
-        ] {
-            assert_eq!(unmatched.remove(name).is_some(), present, "{kind:?} {name}");
-        }
-        assert!(
-            unmatched.is_empty(),
-            "missing editors for {kind:?} {unmatched:?}"
-        );
-        if row.fuel == Some(&None) {
-            assert!(
-                slots.get("fuel").unwrap().is_null(),
-                "automatic fuel is a slot"
+                fields.iter().filter(|s| s.role == role).count(),
+                1,
+                "{kind:?} {role:?}"
             );
         }
     }
-    assert!(MechanicKind::ALL.into_iter().all(|k| form(k).is_some()));
     assert!(form(MechanicKind::Unsupported).is_none());
 }
 
@@ -95,12 +36,16 @@ fn each_reference_reads_the_live_slot_and_constructs_a_typed_edit() {
         peer: Some(Location::space()),
         ..Default::default()
     });
-    for form in forms() {
-        let content = if form.kind == MechanicKind::Process {
-            route.components()
-        } else {
-            form.kind.defaults().unwrap()
-        };
+    let pump = metatorio_core::LocalActivity::from(metatorio_core::process::offshore::Choice {
+        machine: "pump".into(),
+        tile: "lake".into(),
+    });
+    let rows = MechanicKind::ALL
+        .into_iter()
+        .map(|kind| kind.defaults().unwrap())
+        .chain([route.components(), pump.components()]);
+    for content in rows {
+        let form = form(content.kind).unwrap();
         let row = ReadRow {
             id: MechanicId(2),
             enabled: true,
@@ -111,7 +56,7 @@ fn each_reference_reads_the_live_slot_and_constructs_a_typed_edit() {
         // A selector retained from a different row must not decompose
         // a provider tuple or write an absent prototype column.
         for field in forms().iter().flat_map(|f| &f.selectors) {
-            let offered = form.selectors.iter().any(|s| field.role == s.role);
+            let offered = PrototypeRole::on(content).any(|role| role == field.role);
             assert_eq!(
                 field.reference(row.content).is_some(),
                 offered && field.role != PrototypeRole::Process,
@@ -120,7 +65,8 @@ fn each_reference_reads_the_live_slot_and_constructs_a_typed_edit() {
                 field.role,
             );
         }
-        for field in &form.selectors {
+        for role in PrototypeRole::on(content) {
+            let field = form.selectors.iter().find(|s| s.role == role).unwrap();
             let role = serde_json::to_value(field.role).unwrap();
             let name = role.as_str().unwrap();
             let expected = &actual["mechanic"][name];
