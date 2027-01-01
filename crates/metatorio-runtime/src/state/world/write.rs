@@ -47,7 +47,6 @@ impl Edit<'_> {
         let (i, _) = lookup(w, *root, p).ok_or(RuntimeError::ProjectNotFound(p))?;
         erase::<ProjectId>(w, *root, i);
         w.insert(*root, Changed(self.rev));
-        self.closed = Some(p);
         Ok(())
     }
 

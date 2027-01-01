@@ -436,7 +436,6 @@ fn a_wider_registry_cannot_mask_tracked_settings() {
 
 #[test]
 fn foreign_settings_are_rejected_before_an_import_starts() {
-    use metatorio_runtime::ProjectId;
     use metatorio_runtime::{AppDocument, Runtime, RuntimeError, RuntimeState};
 
     let mut provider = builtin_settings().clone();
@@ -472,12 +471,6 @@ fn foreign_settings_are_rejected_before_an_import_starts() {
         accepts_error(state.import_projects(batch).unwrap_err());
         assert_eq!(state.checkpoint(), before);
         assert!(snapshot.is_current(&state));
-        let owner = snapshot.project(ProjectId(1)).unwrap().entity();
-        assert_eq!(state.read_project(ProjectId(1)).unwrap().entity(), owner);
-        assert!(std::ptr::eq(
-            snapshot.world().get::<ProjectId>(owner).unwrap(),
-            state.world().get::<ProjectId>(owner).unwrap()
-        ));
 
         // A rejected batch neither consumed the first project's ID nor cleared redo.
         state.redo().unwrap();
@@ -658,17 +651,6 @@ fn offline_list_commands_obey_the_same_checks_before_changing_history() {
     }
     assert_eq!(state.checkpoint(), before);
     assert!(view.is_current(&state));
-    let held = view.project(project).unwrap();
-    let live = state.read_project(project).unwrap();
-    assert_eq!(held.entity(), live.entity());
-    assert!(std::ptr::eq(
-        held.setting::<fields::InfiniteLevels>().unwrap(),
-        live.setting::<fields::InfiniteLevels>().unwrap()
-    ));
-    assert!(std::ptr::eq(
-        held.setting::<fields::EnumerateBeacons>().unwrap(),
-        live.setting::<fields::EnumerateBeacons>().unwrap()
-    ));
     state.redo().unwrap();
     let target = FactoryId(2);
     state

@@ -105,7 +105,7 @@ async fn conflict(target: AnalysisScope) {
     let undone = {
         let mut runtime = runtime.lock().unwrap();
         let state = runtime.state();
-        assert!(state.dirty_projects().contains(&P));
+        assert!(state.is_modified(P));
         assert!(!state.read_scope(P, target).unwrap().is_empty());
         runtime
             .dispatch(AppMessage::History {
@@ -222,8 +222,7 @@ async fn background_poll_keeps_its_committed_solution_and_reports_a_save_conflic
             .lock()
             .unwrap()
             .state()
-            .dirty_projects()
-            .contains(&P)
+            .is_modified(P)
     );
 }
 

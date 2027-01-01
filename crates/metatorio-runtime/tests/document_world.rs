@@ -165,7 +165,12 @@ fn local_and_located_roles_are_queryable_and_history_tracks_the_real_components(
     let b = s.child_entity(there, M).unwrap();
     let drop = s.child_entity(there, MechanicId(6)).unwrap();
     assert_ne!(a, b);
-    assert!(s.production(drop).is_none());
+    let delivery = s.production(drop).unwrap();
+    assert_eq!(
+        delivery.process,
+        Some(&metatorio_core::process::orbital_drop())
+    );
+    assert!(delivery.machine.is_none());
     let input = |s: &RuntimeState, e| s.production(e).unwrap().input.copied().unwrap();
     let action = MechanicAction::SetTemperature(TemperatureEdit::Input(Some(500.into())));
     s.dispatch(AppMessage::edit(
@@ -895,7 +900,7 @@ fn backtracking_past_a_deletion_keeps_the_new_incarnation_and_its_links() {
     r.close_project(P).unwrap();
     r.mark_saved(P);
     r.undo().unwrap();
-    assert!(r.state().dirty_projects().contains(&P));
+    assert!(r.state().is_modified(P));
     let owner = r.state().project_entity(P).unwrap();
     let scope = r.state().scope_entity(P, F).unwrap();
     let renewed = r.state().child_entity(scope, M).unwrap();

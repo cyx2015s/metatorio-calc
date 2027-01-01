@@ -41,16 +41,12 @@ struct Frame<W = DocumentWorld> {
     authored: u64,
     /// The last revision at which a reader could have observed this state.
     published: Option<u64>,
-    /// Only projects absent after crossing this edge. Reopening consumes
-    /// these IDs. This never restores file paths, versions or entity handles.
-    clean_on_return: BTreeSet<ProjectId>,
 }
 
-pub(super) struct Step<'a> {
+pub(super) struct Step {
     pub world: DocumentWorld,
     pub focus: Option<HistoryFocus>,
     pub row: Option<row::Address>,
-    pub clean_on_return: &'a mut BTreeSet<ProjectId>,
 }
 
 #[derive(Clone, Debug)]
@@ -85,7 +81,6 @@ impl History {
                 entry: frame.entry,
                 authored: frame.authored,
                 published: frame.published,
-                clean_on_return: frame.clean_on_return.clone(),
             })
             .collect();
         HistoryId {
@@ -110,7 +105,6 @@ impl History {
                     delta: Delta::Full,
                     effect: Effect::Workspace,
                 },
-                clean_on_return: BTreeSet::new(),
             }],
             cursor: 0,
             replay: DocumentWorld::replay(),
@@ -208,20 +202,13 @@ impl History {
             .unwrap_or(Delta::Full)
     }
 
-    pub(super) fn record(
-        &mut self,
-        world: &DocumentWorld,
-        revision: u64,
-        entry: Entry,
-        clean_closed: Option<ProjectId>,
-    ) {
+    pub(super) fn record(&mut self, world: &DocumentWorld, revision: u64, entry: Entry) {
         self.frames.truncate(self.cursor + 1);
         self.frames.push(Frame {
             world: world.clone(),
             authored: revision,
             published: Some(revision),
             entry,
-            clean_on_return: clean_closed.into_iter().collect(),
         });
         // A full run of project undos needs room for its inverse edges.
         // Ordinary edits retain the original bound; replay cannot grow forever.
@@ -260,15 +247,6 @@ impl History {
         self.frames[self.cursor].published = Some(revision);
     }
 
-    pub(super) fn mark_unsaved(&mut self, project: ProjectId) {
-        // A closed project may return through undo, an import through redo.
-        for frame in &mut self.frames {
-            if frame.clean_on_return.remove(&project) {
-                break;
-            }
-        }
-    }
-
     fn entry_at(&self, i: usize) -> Entry {
         let frame = &self.frames[i];
         let mut entry = frame.entry;
@@ -284,9 +262,9 @@ impl History {
         project: Option<ProjectId>,
         action: HistoryAction,
         revision: u64,
-    ) -> Result<Option<Step<'_>>, RuntimeError> {
+    ) -> Result<Option<Step>, RuntimeError> {
         let redo = action == HistoryAction::Redo;
-        let (world, entry, edge) = if let Some(p) = project {
+        let (world, entry) = if let Some(p) = project {
             live.owner(p, None)?;
             let Some(i) = self
                 .actions()
@@ -316,8 +294,8 @@ impl History {
                     .world
                     .restore_project(live, &after.world, p, after.authored, revision)?
             };
-            self.record(&world, revision, entry, None);
-            (world, entry, self.cursor)
+            self.record(&world, revision, entry);
+            (world, entry)
         } else {
             let later = self.cursor + usize::from(redo);
             if later == 0 || later >= self.frames.len() {
@@ -335,7 +313,7 @@ impl History {
             );
             self.cursor = next;
             self.frames[next].published = Some(revision);
-            (world, entry, later)
+            (world, entry)
         };
         let row = match entry.delta {
             Delta::Row(key) => Some(key),
@@ -345,7 +323,6 @@ impl History {
             world,
             focus: entry.focus,
             row,
-            clean_on_return: &mut self.frames[edge].clean_on_return,
         }))
     }
 }

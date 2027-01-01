@@ -322,7 +322,7 @@ async fn persist_with(
                 check(runtime)?;
                 let files = writable(runtime, origin)?;
                 let covered = automatic
-                    && !runtime.state().dirty_projects().contains(&project)
+                    && !runtime.state().is_modified(project)
                     && files.saved_revision(project).is_some_and(|version| {
                         runtime.state().project_revision(project).ok() == Some(version)
                     });
@@ -377,7 +377,7 @@ async fn persist_with(
             for id in files.bind(file, &[project], false, (!remains_dirty).then_some(revision)) {
                 runtime.mark_unsaved(id);
             }
-            let was_dirty = runtime.state().dirty_projects().contains(&project);
+            let was_dirty = runtime.state().is_modified(project);
             // Save As can change just the destination, even for a clean file.
             metadata_changed = !target.is_bound() || was_dirty != remains_dirty;
             if remains_dirty {

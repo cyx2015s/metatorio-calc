@@ -90,7 +90,7 @@ fn whole_order_is_one_guarded_edit_without_solve_or_row_changes() {
         assert_persist_only(&edit);
         assert_eq!(edit.revision, noop.revision + 1);
         assert!(edit.history.workspace.undo.is_some() && edit.history.workspace.redo.is_none());
-        assert!(rt.state().dirty_projects().contains(&P));
+        assert!(rt.state().is_modified(P));
         assert_order(&rt, &original, Some(target));
         rt.check_edit(&guard, &order(sibling, &MOVED)).unwrap();
 

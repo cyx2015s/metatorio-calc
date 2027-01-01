@@ -64,12 +64,12 @@ fn run(
 fn unchanged(s: &mut RuntimeState, scope: FactoryId, action: CleanupAction, rates: [f64; 3]) {
     let before = s.read_snapshot();
     let status = s.history_status();
-    let dirty = s.session.dirty_projects.clone();
+    let dirty = s.dirty_projects();
     let revision = s.session.revision;
     let outcome = run(s, scope, action, rates);
     assert!(!outcome.changed, "{scope:?} {action:?}");
     assert!(outcome.commands.is_empty());
-    assert_eq!(s.session.dirty_projects, dirty);
+    assert_eq!(s.dirty_projects(), dirty);
     assert_eq!(s.session.revision, revision);
     assert_eq!(s.history_status(), status);
     assert!(before.is_current(s));

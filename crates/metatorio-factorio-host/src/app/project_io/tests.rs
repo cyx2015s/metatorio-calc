@@ -119,13 +119,7 @@ fn rename(state: &FactorioEditor, project: ProjectId, name: &str) {
 }
 
 fn dirty(state: &FactorioEditor, project: ProjectId) -> bool {
-    state
-        .runtime
-        .lock()
-        .unwrap()
-        .state()
-        .dirty_projects()
-        .contains(&project)
+    state.runtime.lock().unwrap().state().is_modified(project)
 }
 
 async fn replay(

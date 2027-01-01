@@ -41,6 +41,11 @@ struct Title(String);
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Changed(pub u64);
 
+/// Identity of a file-editable project revision. Unlike Changed, it is
+/// restored verbatim by history. An imported project starts at zero.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub(super) struct Content(u64);
+
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 struct Dependencies {
     inputs: u64,
@@ -210,6 +215,25 @@ impl DocumentWorld {
         });
         let level = self.increases(project, store)?.floor(local);
         Ok((level > 0).then(|| store.quality_order()[level].as_str()))
+    }
+
+    pub(super) fn content(&self, id: ProjectId) -> Option<Content> {
+        Some(
+            self.w
+                .get::<Content>(self.project(id)?)
+                .copied()
+                .unwrap_or_default(),
+        )
+    }
+
+    pub(super) fn authored(
+        &mut self,
+        project: ProjectId,
+        revision: u64,
+    ) -> Result<(), RuntimeError> {
+        let entity = self.owner(project, None)?;
+        self.w.insert(entity, Content(revision));
+        Ok(())
     }
 
     fn project(&self, id: ProjectId) -> Option<Entity> {

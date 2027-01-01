@@ -71,7 +71,9 @@ pub struct RuntimeState {
 #[derive(Debug, Clone, PartialEq)]
 struct SessionState {
     revision: u64,
-    dirty_projects: BTreeSet<ProjectId>,
+    // Missing = imported baseline. None = lost binding or failed write,
+    // including a project that may return through workspace undo.
+    saved: HashMap<ProjectId, Option<world::Content>>,
     import_notices: HashMap<ProjectId, Vec<crate::Diagnostic>>,
     ids: ids::IdSpace,
 }
@@ -106,21 +108,31 @@ impl RuntimeState {
     pub fn revision(&self) -> u64 {
         self.session.revision
     }
-    pub fn dirty_projects(&self) -> &BTreeSet<ProjectId> {
-        &self.session.dirty_projects
+    pub fn is_modified(&self, project: ProjectId) -> bool {
+        self.world.content(project).is_some_and(|current| {
+            self.session
+                .saved
+                .get(&project)
+                .copied()
+                .unwrap_or(Some(world::Content::default()))
+                != Some(current)
+        })
+    }
+    pub fn dirty_projects(&self) -> BTreeSet<ProjectId> {
+        self.world
+            .project_ids()
+            .filter(|&id| self.is_modified(id))
+            .collect()
     }
 
-    /// The host verified that the same project publication was saved.
+    /// Only publish a save point after the file reservation was committed.
     pub fn mark_saved(&mut self, project: ProjectId) {
-        self.session.dirty_projects.remove(&project);
-    }
-
-    pub(crate) fn mark_unsaved(&mut self, project: ProjectId) {
-        if self.read_project(project).is_some() {
-            self.session.dirty_projects.insert(project);
-        } else {
-            self.history.mark_unsaved(project);
+        if let Some(stamp) = self.world.content(project) {
+            self.session.saved.insert(project, Some(stamp));
         }
+    }
+    pub(crate) fn mark_unsaved(&mut self, project: ProjectId) {
+        self.session.saved.insert(project, None);
     }
 }
 
@@ -206,7 +218,7 @@ impl RuntimeState {
                 import_notices,
                 ids,
                 revision: 0,
-                dirty_projects: BTreeSet::new(),
+                saved: HashMap::new(),
             },
         }
     }
@@ -309,7 +321,6 @@ impl RuntimeState {
             world: mut next,
             focus,
             row,
-            clean_on_return,
         }) = self.history.step(&self.world, project, action, rev)?
         else {
             return self.finish(Outcome::none());
@@ -329,15 +340,10 @@ impl RuntimeState {
                 {
                     next.publish_implicit_quality(&self.world, p, store, rev);
                 }
-                self.session.dirty_projects.insert(p);
                 outcome.commands.push(RuntimeCommand::Persist {
                     project: p,
                     path: None,
                 });
-            } else if !clean_on_return.remove(&p) {
-                // Restoring workspace membership invalidates edit and solve
-                // receipts without authorizing a write of remapped file IDs.
-                self.session.dirty_projects.insert(p);
             }
             // The shell returns the primary solve. If restoring
             // a single row changes the shared quality floor, lead with that
@@ -352,11 +358,6 @@ impl RuntimeState {
                         .commands
                         .push(RuntimeCommand::Recompute { project: p, target });
                 }
-            }
-        }
-        for p in self.world.project_ids() {
-            if next.owner(p, None).is_err() && !self.session.dirty_projects.remove(&p) {
-                clean_on_return.insert(p);
             }
         }
         self.world = next;
@@ -394,7 +395,6 @@ impl RuntimeState {
     fn finish(&mut self, mut outcome: Outcome) -> Result<DispatchResult, RuntimeError> {
         if outcome.changed {
             if let Some(project) = outcome.project {
-                self.session.dirty_projects.insert(project);
                 outcome.commands.push(RuntimeCommand::Persist {
                     project,
                     path: None,
@@ -501,6 +501,9 @@ impl Edit<'_> {
             }
         }
         let state = if outcome.changed {
+            if let Some(p) = outcome.project {
+                self.world.authored(p, self.rev)?;
+            }
             // Membership, unlike a project change, belongs to the window.
             let project = outcome
                 .project
@@ -1609,7 +1612,7 @@ mod tests {
         state.redo().unwrap();
         let restored = state.project_rows().next().unwrap();
         assert_eq!(restored.id(), project);
-        assert!(state.dirty_projects().contains(&project));
+        assert!(state.is_modified(project));
         let (id, rows) = restored.factories().next().unwrap();
         assert_eq!(id, factory_id);
         assert_ne!(restored.entity(), owner.entity());
@@ -1646,7 +1649,7 @@ mod tests {
         assert_eq!(state.project_rows().len(), 0);
         let undone = state.undo().unwrap();
         assert_eq!(state.project_rows().len(), 1);
-        assert!(state.dirty_projects().contains(&project));
+        assert!(state.is_modified(project));
         assert_eq!(
             undone.history.focus.map(|focus| focus.project),
             Some(project)
@@ -1676,7 +1679,7 @@ mod tests {
         assert!(state.dirty_projects().is_empty());
         state.redo().unwrap();
         assert_eq!(state.project_rows().len(), 2);
-        assert_eq!(state.dirty_projects(), &BTreeSet::from([ProjectId(2)]));
+        assert_eq!(state.dirty_projects(), BTreeSet::from([ProjectId(2)]));
     }
 
     #[test]
@@ -2029,10 +2032,7 @@ mod tests {
         let outcome = install_plan(&mut state, project, factory, vec![recipe.clone(), recipe]);
         assert!(outcome.changed, "回写应标记文档已变更");
         assert_eq!(state.session.revision, before + 1, "回写应 bump revision");
-        assert!(
-            state.session.dirty_projects.contains(&project),
-            "回写应标记 dirty"
-        );
+        assert!(state.is_modified(project), "回写应标记 dirty");
         assert!(outcome.commands.contains(&RuntimeCommand::Persist {
             project,
             path: None,

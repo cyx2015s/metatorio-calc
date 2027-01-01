@@ -133,7 +133,7 @@ async fn conflicting_plan(target: AnalysisScope) -> (Arc<TestHost>, DispatchResu
         let runtime = concrete.state.runtime.lock().unwrap();
         let state = runtime.state();
         assert_eq!(state.revision(), receipt.revision);
-        assert!(state.dirty_projects().contains(&P));
+        assert!(state.is_modified(P));
         let written = state.read_scope(P, target).unwrap();
         assert!(written.strict_source() && !written.is_empty());
         let sibling = if target == F { U } else { F };

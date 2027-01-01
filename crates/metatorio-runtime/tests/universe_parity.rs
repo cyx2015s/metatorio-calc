@@ -175,7 +175,7 @@ fn auto_plan_commit_parity() {
     );
     assert!(!u.is_empty());
     assert!(r.state().revision() > rev);
-    assert!(r.state().dirty_projects().contains(&ProjectId(1)));
+    assert!(r.state().is_modified(ProjectId(1)));
     assert!(r.state().history_status().workspace.undo.is_some());
     assert!(u.strict_source());
     assert!(original_disabled);

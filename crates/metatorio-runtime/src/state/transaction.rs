@@ -11,7 +11,6 @@ pub(super) struct Edit<'a> {
     pub(super) focus: Option<HistoryFocus>,
     pub(super) row: Option<row::Address>,
     pub(super) notices: Vec<(ProjectId, Vec<crate::Diagnostic>)>,
-    pub(super) closed: Option<ProjectId>,
     pub(super) settings_changed: Option<ProjectId>,
 }
 
@@ -28,7 +27,6 @@ impl RuntimeState {
             focus: None,
             row: None,
             notices: Vec::new(),
-            closed: None,
             settings_changed: None,
             state: self,
         }
@@ -58,9 +56,6 @@ impl<'a> Edit<'a> {
         effect: Effect,
     ) -> &'a mut RuntimeState {
         let state = self.state;
-        let clean_closed = self
-            .closed
-            .filter(|id| !state.session.dirty_projects.remove(id));
         state.history.record(
             &self.world,
             self.rev,
@@ -70,7 +65,6 @@ impl<'a> Edit<'a> {
                 effect,
                 focus: self.focus,
             },
-            clean_closed,
         );
         state.world = self.world;
         state.session.ids = self.ids;

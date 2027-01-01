@@ -127,7 +127,7 @@ impl FactorioEditor {
                         game: metatorio_runtime::factorio::ID.to_owned(),
                         title: view.project_name(project).unwrap_or_default().to_owned(),
                         session: session.clone(),
-                        modified: state.dirty_projects().contains(&project),
+                        modified: state.is_modified(project),
                         can_undo: actions.undo.is_some(),
                         can_redo: actions.redo.is_some(),
                         file: files.info(project),

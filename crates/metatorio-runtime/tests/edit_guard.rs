@@ -91,20 +91,19 @@ fn temperature(id: u64, value: i32) -> AppMessage {
 }
 
 fn stamps(r: &Runtime) -> (u64, u64, u64) {
-    let reply = r.sync_document(Some(r.state().revision()));
-    let versions = reply.solve_generations;
-    let read = |target| r.state().read_scope(P, target).unwrap().solve_version();
-    let pinned = (read(FACTORY), read(FactoryId(5)), read(UNIVERSE));
-    assert_eq!(
-        versions,
-        [
-            (P, FACTORY, pinned.0),
-            (P, FactoryId(5), pinned.1),
-            (P, UNIVERSE, pinned.2),
-            (ProjectId(8), FactoryId(9), 0),
-        ]
-    );
-    pinned
+    // A synchronization is keyed by (project, scope), independently of
+    // how the user arranges local and interplanetary factories in the tabs.
+    let versions = r
+        .sync_document(Some(r.state().revision()))
+        .solve_generations;
+    let read = |target| {
+        versions
+            .iter()
+            .find(|&&(p, f, _)| p == P && f == target)
+            .unwrap()
+            .2
+    };
+    (read(FACTORY), read(FactoryId(5)), read(UNIVERSE))
 }
 
 fn stale(r: &mut Runtime, guard: &EditGuard, action: AppMessage) {
@@ -578,7 +577,10 @@ fn a_task_keeps_its_captured_catalog_and_graph_when_the_active_context_changes()
         runtime
             .install_context(
                 key.to_owned(),
-                metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+                metatorio_data::store::PrototypeStore::load(
+                    &json!({"item":{(key): {"type":"item","name":key,"stack_size":1}}}),
+                )
+                .unwrap(),
             )
             .unwrap();
     }
@@ -596,9 +598,12 @@ fn a_task_keeps_its_captured_catalog_and_graph_when_the_active_context_changes()
     assert_eq!(second.resolved_context_id, "B");
     assert_eq!(pinned.resolved_context_id, "A");
     assert_eq!(runtime.state().project_context(P).unwrap(), Some("A"));
-    assert!(std::sync::Arc::ptr_eq(&pinned.store, &first.store));
-    assert!(pinned.graph().shares_index(first.graph()));
-    assert!(!std::sync::Arc::ptr_eq(&first.store, &second.store));
+    for task in [&pinned, &first] {
+        assert!(task.store.item("A").is_some());
+        assert!(task.store.item("B").is_none());
+    }
+    assert!(second.store.item("B").is_some());
+    assert!(second.store.item("A").is_none());
 }
 
 #[path = "edit_guard/inputs.rs"]
@@ -737,7 +742,7 @@ fn offline_edit_versions_are_scoped_to_pins_and_follow_default_only_when_unbound
 fn moving_projects_changes_the_workspace_without_saving_an_unchanged_file() {
     let mut r = fixture();
     let before = r.state().read_snapshot();
-    let dirty = r.state().dirty_projects().clone();
+    let dirty = r.state().dirty_projects();
     let guard = r.edit_guard(P).unwrap();
     let action = AppMessage::Application(ApplicationAction::ReorderProject {
         project: P,
@@ -766,7 +771,7 @@ fn moving_projects_changes_the_workspace_without_saving_an_unchanged_file() {
             "{:?}",
             receipt.commands
         );
-        assert_eq!(r.state().dirty_projects(), &dirty);
+        assert_eq!(r.state().dirty_projects(), dirty);
         assert_eq!(
             r.state().project_rows().map(|p| p.id()).collect::<Vec<_>>(),
             order

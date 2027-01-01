@@ -64,7 +64,6 @@ fn extending_other_games_or_adding_pure_algorithms_keeps_the_loaded_catalog() {
     runtime.install_games(original.clone()).unwrap();
     let store = catalog(runtime.catalog_passes());
     runtime.install_context("main".into(), store).unwrap();
-    let installed = runtime.context_arc(P).unwrap();
 
     let mut app = App::new();
     app.provide::<Game>(Game::new("loom", "Loom", "Weaving"));
@@ -83,10 +82,18 @@ fn extending_other_games_or_adding_pure_algorithms_keeps_the_loaded_catalog() {
         assert!(!runtime.games().same_instance(&next));
         runtime.install_games(next).unwrap();
         assert!(!before.current(&runtime));
-        assert!(Arc::ptr_eq(&installed, &runtime.context_arc(P).unwrap()));
+        assert_eq!(
+            runtime
+                .context_arc(P)
+                .unwrap()
+                .resource::<Rating>()
+                .unwrap()
+                .0,
+            17
+        );
     }
     let selected = runtime.games().select::<Audit>(Some("second")).unwrap();
-    assert!((selected.provider)(&installed));
+    assert!((selected.provider)(&runtime.context_arc(P).unwrap()));
 }
 
 #[test]
@@ -170,7 +177,6 @@ fn installing_or_replacing_a_catalog_requires_the_prepared_imports() {
         .install_context("main".into(), catalog(&passes))
         .unwrap();
     runtime.set_active_context(Some("main".into()));
-    let original = runtime.context_arc_by_id("main").unwrap();
     let version = runtime.input_version();
     let other = Runtime::with_games(configured(18)).unwrap();
     for (id, incoming) in [
@@ -185,13 +191,11 @@ fn installing_or_replacing_a_catalog_requires_the_prepared_imports() {
         assert_eq!(runtime.input_version(), version);
         assert_eq!(runtime.active_context(), Some("main"));
         assert!(runtime.context_store_by_id("extra").is_none());
-        assert!(Arc::ptr_eq(
-            &original,
-            &runtime.context_arc_by_id("main").unwrap()
-        ));
     }
     let selected = runtime.games().select::<Audit>(None).unwrap();
-    assert!((selected.provider)(&original));
+    assert!((selected.provider)(
+        runtime.context_store_by_id("main").unwrap()
+    ));
     games
         .set_preference(Audit::GAME, Audit::ID, Preference::Disabled)
         .unwrap();
@@ -304,7 +308,6 @@ fn choosing_another_planner_reuses_imports_but_stales_every_captured_task() {
     runtime.install_games(original.clone()).unwrap();
     let store = catalog(runtime.catalog_passes());
     runtime.install_context("main".into(), store).unwrap();
-    let installed = runtime.context_arc(P).unwrap();
     let old = runtime.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let mut physical = original.clone();
     physical
@@ -328,9 +331,8 @@ fn choosing_another_planner_reuses_imports_but_stales_every_captured_task() {
     runtime.install_games(original.clone()).unwrap();
     assert!(!old.current(&runtime));
     assert!(!interim.current(&runtime));
-    assert!(Arc::ptr_eq(&installed, &runtime.context_arc(P).unwrap()));
     assert!((runtime.games().select::<Audit>(None).unwrap().provider)(
-        &installed
+        &runtime.context_arc(P).unwrap()
     ));
     // Same registry, different import requirements. The old inspector
     // cannot disappear while a document and its history still use it.

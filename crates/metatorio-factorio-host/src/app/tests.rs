@@ -1157,7 +1157,7 @@ async fn opening_project_does_not_attach_unrelated_unsaved_projects_and_reuses_e
             snapshot.project_rows().last().unwrap().name(),
             document.projects[0].name
         );
-        assert!(runtime.state().dirty_projects().contains(&project));
+        assert!(runtime.state().is_modified(project));
     }
     let alias = host.dir.path().join(".").join("中文 空格.metatorio");
     let repeated = open_project_file(&app, alias.to_string_lossy().into())

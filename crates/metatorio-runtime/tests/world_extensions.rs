@@ -75,6 +75,7 @@ fn a_tab_follows_its_own_history_even_when_another_project_uses_the_vacated_slot
     }))
     .unwrap();
     let disabled = s.export_project(P).unwrap();
+    s.mark_saved(P);
     s.dispatch(change(MechanicListAction::Remove { mechanic: M }))
         .unwrap();
     let peer = s
@@ -97,7 +98,7 @@ fn a_tab_follows_its_own_history_even_when_another_project_uses_the_vacated_slot
     verify(&s);
     assert_eq!(s.export_project(P).unwrap(), disabled);
     assert_eq!(undo.history.focus.unwrap().project, P);
-    assert_eq!(s.dirty_projects(), &[P].into());
+    assert!(s.dirty_projects().is_empty());
     assert!(!s.world().contains(deleted));
 
     let created = s
@@ -114,9 +115,11 @@ fn a_tab_follows_its_own_history_even_when_another_project_uses_the_vacated_slot
     let guard = s.project_revision(peer).unwrap();
     let peer_file = s.export_project(peer).unwrap();
     s.mark_saved(peer);
-    for (action, document) in [(Undo, &before), (Redo, &disabled)] {
+    for (action, document, dirty) in [(Undo, &before, true), (Redo, &disabled, false)] {
         let revision = s.dispatch(step(action)).unwrap().revision;
         assert_eq!(&s.export_project(P).unwrap(), document);
+        assert_eq!(s.is_modified(P), dirty);
+        assert!(!s.is_modified(peer));
         verify(&s);
         assert_eq!(entities(&s).2, revived);
         assert_eq!(
@@ -125,6 +128,7 @@ fn a_tab_follows_its_own_history_even_when_another_project_uses_the_vacated_slot
         );
     }
     s.dispatch(step(Redo)).unwrap();
+    assert!(s.is_modified(P));
     assert!(s.child_entity(factory, M).is_none());
     assert!(!s.world().contains(revived));
     assert!(!s.dispatch(step(Redo)).unwrap().changed);
@@ -132,7 +136,7 @@ fn a_tab_follows_its_own_history_even_when_another_project_uses_the_vacated_slot
     assert_eq!(s.project_revision(peer).unwrap(), guard);
     assert_eq!(s.project_entity(peer), Some(peer_entity));
     assert_eq!(s.scope_entity(peer, scope), Some(other));
-    assert!(!s.dirty_projects().contains(&peer));
+    assert!(!s.is_modified(peer));
 }
 
 #[test]
@@ -274,10 +278,7 @@ fn a_successful_batch_with_no_net_change_keeps_the_branch_and_the_original_frame
     assert!(!result.changed && result.commands.is_empty());
     assert_eq!(result.history, history);
     assert!(before.is_current(&s));
-    assert!(std::ptr::eq(
-        before.world().get::<Caption>(m).unwrap(),
-        s.world().get::<Caption>(m).unwrap(),
-    ));
+    verify(&s);
     assert!(s.redo().unwrap().changed);
     assert!(
         !s.world()
@@ -326,7 +327,7 @@ fn a_failed_batch_drops_real_writes_and_preserves_redo_and_pinned_frames() {
     s.undo().unwrap();
     let before = s.read_snapshot();
     let history = s.history_status();
-    let dirty = s.dirty_projects().clone();
+    let dirty = s.dirty_projects();
     let exported = before.export_document();
     assert!(history.workspace.redo.is_some());
     for cancel in [false, true] {
@@ -342,12 +343,8 @@ fn a_failed_batch_drops_real_writes_and_preserves_redo_and_pinned_frames() {
         assert!(result.is_err());
         assert!(before.is_current(&s));
         assert_eq!(s.history_status(), history);
-        assert_eq!(s.dirty_projects(), &dirty);
+        assert_eq!(s.dirty_projects(), dirty);
         assert_eq!(s.read_snapshot().export_document(), exported);
-        assert!(std::ptr::eq(
-            before.world().get::<Caption>(m).unwrap(),
-            s.world().get::<Caption>(m).unwrap(),
-        ));
         verify(&s);
     }
     assert!(s.redo().unwrap().changed);

@@ -73,7 +73,7 @@ fn a_note_is_one_persistent_edit_without_a_numerical_invalidation() {
     let receipt = s
         .set_row_annotation(&start, owner, Some(change.clone()))
         .unwrap();
-    assert!(receipt.changed && s.dirty_projects().contains(&P));
+    assert!(receipt.changed && s.is_modified(P));
     assert!(matches!(
         receipt.commands.as_slice(),
         [RuntimeCommand::Persist {

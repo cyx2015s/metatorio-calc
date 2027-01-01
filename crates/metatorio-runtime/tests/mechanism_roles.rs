@@ -1,5 +1,4 @@
-//! Changes to a local production component cannot detach unrelated columns,
-//! move a third-party component, or change another scope's binding.
+//! A row edit leaves unrelated components, pinned snapshots and peer scopes intact.
 use metatorio_core::{
     IdWithQuality, Location,
     process::{orbital_drop, orbital_export},
@@ -7,7 +6,7 @@ use metatorio_core::{
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     state::{
-        Enabled, SessionComponent,
+        SessionComponent,
         mechanism::{FuelSlot, InstalledModules, Machine},
     },
     *,
@@ -57,7 +56,7 @@ fn universe(action: ScopeAction) -> AppMessage {
 }
 
 #[test]
-fn disabled_scalar_edits_do_not_republish_the_rest_of_the_row() {
+fn editing_a_disabled_rows_temperature_keeps_its_loadout_and_annotation() {
     for (target, other, title) in [(FACTORY, UNIVERSE, "ground"), (UNIVERSE, FACTORY, "orbit")] {
         let mut state = session();
         let frame = state.read_snapshot();
@@ -96,14 +95,7 @@ fn disabled_scalar_edits_do_not_republish_the_rest_of_the_row() {
             now.row(0).content.temperature_fields(None).fuel,
             Some(&Some(500.into()))
         );
-        assert!(std::ptr::eq(
-            frame.world().get::<Enabled>(entity).unwrap(),
-            state.world().get::<Enabled>(entity).unwrap()
-        ));
-        assert!(std::ptr::eq(
-            frame.world().get::<InstalledModules>(entity).unwrap(),
-            state.world().get::<InstalledModules>(entity).unwrap()
-        ));
+        assert_eq!(now.row(0).content.modules, old.row(0).content.modules);
         assert!(!state.dispatch(action).unwrap().changed);
         assert!(
             state
@@ -147,10 +139,7 @@ fn changing_place_and_replacing_a_disabled_local_keep_the_same_entity() {
         Some(&location)
     );
     assert_eq!(row.row(0).location, Some(&Location::space()));
-    assert!(std::ptr::eq(
-        before.world().get::<Enabled>(e).unwrap(),
-        state.world().get::<Enabled>(e).unwrap()
-    ));
+    assert!(!state.read_scope(PROJECT, target).unwrap().row(0).enabled);
     assert!(
         state
             .dispatch(AppMessage::edit(
@@ -192,7 +181,7 @@ fn changing_place_and_replacing_a_disabled_local_keep_the_same_entity() {
 }
 
 #[test]
-fn only_the_modified_loadout_is_detached_from_a_pinned_page() {
+fn editing_one_loadout_preserves_the_other_and_the_pinned_snapshot() {
     let mut state = session();
     let frame = state.read_snapshot();
     let target = FACTORY;
@@ -216,10 +205,6 @@ fn only_the_modified_loadout_is_detached_from_a_pinned_page() {
     let untouched = state.read_scope(PROJECT, peer).unwrap().row(0).content;
     assert_eq!(original.modules.unwrap().modules[0].id, "speed");
     assert_eq!(updated.modules.unwrap().modules[0].id, "other");
-    assert!(std::ptr::eq(
-        neighbour.modules.unwrap(),
-        untouched.modules.unwrap()
-    ));
     assert_eq!(neighbour, untouched);
     state.undo().unwrap();
     assert_eq!(

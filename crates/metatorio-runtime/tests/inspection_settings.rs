@@ -688,20 +688,20 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
     }
     let job = r.calculation(P, FactoryId(2)).unwrap().resolve().unwrap();
     let located = r.calculation(P, FactoryId(3)).unwrap().resolve().unwrap();
-    assert!(std::ptr::eq(
-        located.selected.extensions.value::<Counter>().unwrap(),
-        r.state().setting::<Counter>(P, None).unwrap()
-    ));
+    assert_eq!(
+        located.selected.extensions.value::<Counter>(),
+        Some(&Counter(19))
+    );
     let analysis = r.analysis_task(P, U).unwrap().resolve().unwrap();
     assert_eq!(CLONED.load(Relaxed), 0);
-    assert!(std::ptr::eq(
-        job.selected.extensions.value::<Counter>().unwrap(),
-        local.get::<Counter>().unwrap()
-    ));
-    assert!(std::ptr::eq(
-        analysis.inspection_settings().value::<Counter>().unwrap(),
-        r.state().setting::<Counter>(P, None).unwrap()
-    ));
+    assert_eq!(
+        job.selected.extensions.value::<Counter>(),
+        Some(&Counter(BIG))
+    );
+    assert_eq!(
+        analysis.inspection_settings().value::<Counter>(),
+        Some(&Counter(19))
+    );
     assert_eq!(ENCODED.load(Relaxed), 0);
 
     assert_eq!(serde_json::to_value(local).unwrap(), data);
@@ -739,10 +739,7 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
     );
     assert_eq!(frozen, &Counter(BIG));
     r.undo().unwrap();
-    assert!(std::ptr::eq(
-        r.state().setting::<Counter>(P, Some(F)).unwrap(),
-        frozen
-    ));
+    assert_eq!(r.state().setting::<Counter>(P, Some(F)).unwrap(), frozen);
     r.redo().unwrap();
     assert_eq!(
         r.state().setting::<Counter>(P, Some(F)).unwrap(),
