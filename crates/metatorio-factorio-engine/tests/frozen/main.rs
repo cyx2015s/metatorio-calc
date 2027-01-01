@@ -19,6 +19,7 @@ use metatorio_factorio_model::{
 use std::sync::LazyLock;
 
 mod budgets;
+mod fluid_energy;
 mod pricing;
 
 mod services;

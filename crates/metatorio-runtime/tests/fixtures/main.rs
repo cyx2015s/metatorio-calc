@@ -5,3 +5,5 @@ mod factorio;
 
 mod quantum;
 mod replay;
+
+mod energy;

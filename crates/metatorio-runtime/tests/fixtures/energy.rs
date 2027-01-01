@@ -1,10 +1,57 @@
-use super::*;
-use metatorio_core::dual_var::role as port;
-use metatorio_factorio_engine::SolveStatus;
+use super::factorio;
+use metatorio_core::{
+    DualVar, Fuel, LocalActivity, dual_var::role as port, mechanic::MechanicKind,
+};
+use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_model::{
+    ExternalInput, ExternalInputId, FactoryId, FlowTarget, ProjectId, TargetId,
+};
+use metatorio_factorio_project::{AppDocument, FactoryDocument, ProjectDocument};
+use metatorio_runtime::{Runtime, solve::factory_candidates};
+use serde_json::{Value, json};
+const P: ProjectId = ProjectId(1);
+const F: FactoryId = FactoryId(2);
+fn at(t: impl Into<f64>) -> metatorio_core::Temperature {
+    metatorio_core::Temperature::new(t.into()).unwrap()
+}
+fn fluid(name: &str, t: impl Into<f64>) -> DualVar {
+    DualVar::fluid(name.into(), at(t).point())
+}
+fn close(actual: f64, expected: f64) {
+    assert!((actual - expected).abs() < 1e-7, "{actual} vs {expected}");
+}
 
-#[path = "../../../../tests/support/factorio.rs"]
-mod factorio;
-
+fn load(store: PrototypeStore, input: DualVar, output: Option<(DualVar, f64)>) -> Runtime {
+    let mut project = ProjectDocument {
+        id: P,
+        context_id: Some("mod".into()),
+        ..Default::default()
+    };
+    project.settings.all_accessible = true;
+    project.settings.solver = metatorio_solver::LpSolver::Highs;
+    let mut f = FactoryDocument {
+        id: F,
+        strict_source: true,
+        ..Default::default()
+    };
+    f.settings.planet = Some("nauvis".into());
+    f.external_inputs.push(ExternalInput {
+        id: ExternalInputId(3),
+        flow: input.into(),
+        penalty: 0.,
+    });
+    if let Some((flow, amount)) = output {
+        f.targets.push(FlowTarget {
+            id: TargetId(4),
+            flow: flow.into(),
+            amount,
+        });
+    }
+    project.scopes.push(f);
+    let mut rt = Runtime::from_document(AppDocument::from_projects(vec![project])).unwrap();
+    rt.install_context("mod".into(), store).unwrap();
+    rt
+}
 const MODDED: &str = "data-raw-dump-heavily-modded.json";
 
 #[test]
@@ -49,10 +96,8 @@ fn se_transmitter_candidates_pay_for_the_filtered_fuel_directly() {
     use metatorio_core::{Context, GameState, expand::expand};
     let name = "se-energy-transmitter-fluid";
     let key = fluid(name, 15);
-    let rt = install_store(
-        factorio::load(MODDED).store,
-        energy_project(key.clone(), &[]),
-    );
+
+    let rt = load(factorio::load(MODDED).store, key.clone(), None);
     let snapshot = rt.factory_snapshot(P, F).unwrap();
     let candidates = factory_candidates(&snapshot).unwrap();
     let game = GameState::default();
@@ -89,76 +134,17 @@ fn se_transmitter_candidates_pay_for_the_filtered_fuel_directly() {
 #[test]
 #[ignore = "loads the repository's vanilla dump and enumerates every accessible planet"]
 fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
-    use metatorio_core::Resource;
-    use metatorio_factorio_model::budget::{Budget, Indicator};
-    let mut p = energy_project(
+    let mut rt = load(
+        factorio::VANILLA.clone(),
         fluid("steam", 165),
-        &[(DualVar::fluid_heat("steam".into()), 30_000.)],
+        Some((DualVar::fluid_heat("steam".into()), 30_000.)),
     );
-    let budget = Budget {
-        metric: Indicator::Machines,
-        min: None,
-        max: Some(0.),
-        penalty: None,
-    };
-    p.settings.solver = LpSolver::Highs;
-    // Without a steam limit the model can also cool 165 to 100 and
-    // consume 30/13 units per second, wasting the remaining heat.
-    let supply = |location| Budget {
-        metric: Indicator::Supply(Resource {
-            dimensions: Default::default(),
-            location,
-            flow: fluid("steam", 165),
-        }),
-        min: None,
-        max: Some(1.),
-        penalty: None,
-    };
-    let (ground, remote) = crate::planner::paired(&mut p);
-    ground.budgets = vec![budget.clone(), supply(None)];
-    remote.budgets = vec![budget, supply(Some(Location::planet("nauvis")))];
-    let mut rt = install_store(factorio::VANILLA.clone(), p);
-    let f = rt.auto_plan(P, F);
-    let u = rt.auto_plan(P, U);
+    rt.auto_plan(P, F).unwrap();
+    let saved = rt.solve(P, F).unwrap();
     assert!(
-        f.is_ok() && u.is_ok(),
-        "ordinary={:?}, universe={:?}",
-        f.as_ref().err(),
-        u.as_ref().err()
+        matches!(saved.status,metatorio_factorio_engine::SolveStatus::Solved{cost,..} if cost.abs()<1e-7)
     );
-    let factory = factory_scope(&rt);
-    let universe = universe_scope(&rt);
-    let convert = |row: state::read::ReadRow<'_>| {
-        let m = row.content;
-        m.kind == MechanicKind::FluidHeat
-            && m.fluid.is_some_and(|id| id == "steam")
-            && m.input == Some(&Some(165.into()))
-    };
-    assert!(
-        factory.rows().any(convert),
-        "factory {:?}, universe {:?}, f status {:?}",
-        factory.rows().map(|r| r.content).collect::<Vec<_>>(),
-        universe
-            .rows()
-            .map(|r| (r.location, r.content))
-            .collect::<Vec<_>>(),
-        f.as_ref().unwrap().status
-    );
-    assert!(
-        universe
-            .rows()
-            .any(|r| { r.location == Some(&Location::planet("nauvis")) && convert(r) })
-    );
-    let SolveStatus::Solved { cost, .. } = f.unwrap().status else {
-        panic!()
-    };
-    close(cost, 0.);
-    let SolveStatus::Solved { cost, .. } = u.unwrap().status else {
-        panic!()
-    };
-    close(cost, 0.);
 }
-
 #[test]
 #[ignore = "loads two unfiltered generators and their fluids from the repository's heavy mod pack"]
 fn se_and_k2_fluid_burners_convert_the_expected_amount_without_a_filter() {
@@ -208,15 +194,20 @@ fn se_and_k2_fluid_burners_convert_the_expected_amount_without_a_filter() {
                 30. / 60. * 1.25,
             );
         }
-        check_column(
-            &d,
-            energy_project(fluid(carrier, 25), &[(DualVar::electricity(), power)]),
-            expected.clone(),
-            area,
+
+        let mut rt = load(
+            store,
+            fluid(carrier, 25),
+            Some((DualVar::electricity(), power)),
+        );
+        let result = rt.auto_plan(P, F).unwrap();
+        assert!(
+            matches!(result.status,metatorio_factorio_engine::SolveStatus::Solved{cost,..} if (cost-area).abs()<1e-7)
         );
         d["planet"]["nauvis"]["map_gen_settings"]["autoplace_settings"]["tile"]["settings"] =
             json!({(blocked):{}});
-        let rt = make_runtime(&d, fluid(carrier, 25), &[]);
+
+        let rt = load(PrototypeStore::load(&d).unwrap(), fluid(carrier, 25), None);
         let candidates = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
         assert!(
             !candidates

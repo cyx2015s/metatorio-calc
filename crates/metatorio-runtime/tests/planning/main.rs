@@ -83,3 +83,11 @@ fn nauvis_order(
         ..Default::default()
     }])
 }
+
+fn installed(store: &PrototypeStore, doc: &AppDocument) -> Runtime {
+    let mut rt = Runtime::from_document(doc.clone()).unwrap();
+    rt.install_context("test".into(), store.clone()).unwrap();
+    rt
+}
+
+mod ports;

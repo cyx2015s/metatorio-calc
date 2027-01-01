@@ -1,12 +1,24 @@
-//! A filter names the carrier. The port must also have at least one
-//! usable operating point, independent of the currently selected grade.
 use super::*;
+use metatorio_core::{Fuel, LocalActivity, mechanic::MechanicKind};
 use metatorio_data::store::PrototypeGroup;
+use metatorio_factorio_catalog::preset::{MechanicAction, SelectionEdit};
 use metatorio_factorio_model::ExternalInput;
+use metatorio_factorio_model::MechanicId;
 use metatorio_factorio_model::ProductionEntry;
 use metatorio_factorio_project::validate::{MechanicOptions, MechanicPicker};
+use metatorio_factorio_project::{AppMessage, ScopeAction};
+use metatorio_runtime::solve::factory_candidates;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+const P: ProjectId = ProjectId(1);
+const F: FactoryId = FactoryId(2);
+fn at(t: impl Into<f64>) -> metatorio_core::Temperature {
+    metatorio_core::Temperature::new(t.into()).unwrap()
+}
+fn fluid(name: &str, t: impl Into<f64>) -> DualVar {
+    DualVar::fluid(name.into(), at(t).point())
+}
 fn catalog() -> Value {
     json!({
         "quality":{"normal":{"level":0}},
@@ -55,24 +67,27 @@ fn inspect(d: &Value, kind: MechanicKind, machine: &str, usable: &[&str], automa
         "{machine}"
     );
 
-    let mut project = energy_project(fluid("water", 15), &[]);
-    if kind == MechanicKind::Generator {
-        // Supply a concrete grade in the fractional window. The picker tests
-        // physical admissibility, not the existence of a source at this site.
-        for (index, name) in ["water", "empty"].into_iter().enumerate() {
-            project
-                .factories_mut()
-                .next()
-                .unwrap()
-                .external_inputs
-                .push(ExternalInput {
-                    id: ExternalInputId(100 + index as u64),
-                    flow: fluid(name, 24.5).into(),
-                    penalty: 0.,
-                });
-        }
-    }
-    let rt = install(d, project.clone());
+    let mut doc = nauvis_order("unused", "normal", "normal", 1., vec![]);
+    let f = doc.projects[0].factories_mut().next().unwrap();
+
+    let feeds: &[(&str, f64)] = if kind == MechanicKind::Generator {
+        // Two physical grades inside the turbine window, absent from the dump.
+        &[("water", 15.), ("empty", 24.5), ("water", 24.5)]
+    } else {
+        &[("water", 15.)]
+    };
+    f.external_inputs = feeds
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(idx, (name, t))| ExternalInput {
+            id: ExternalInputId(100 + idx as u64),
+            flow: fluid(name, t).into(),
+            penalty: 0.,
+        })
+        .collect();
+    f.targets.clear();
+    let rt = installed(&store, &doc);
     let autos = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     let supplied: BTreeSet<_> = autos
         .iter()
@@ -88,7 +103,8 @@ fn inspect(d: &Value, kind: MechanicKind, machine: &str, usable: &[&str], automa
         },
         "{machine}"
     );
-    project
+
+    doc.projects[0]
         .factories_mut()
         .next()
         .unwrap()
@@ -98,8 +114,8 @@ fn inspect(d: &Value, kind: MechanicKind, machine: &str, usable: &[&str], automa
             enabled: true,
             mechanic: activity.into(),
         });
+    let mut rt = installed(&store, &doc);
     for record in store.group(PrototypeGroup::Fluid) {
-        let mut rt = install(d, project.clone());
         let before = rt.state().checkpoint();
         let result = rt.dispatch(AppMessage::edit(
             P,
@@ -117,6 +133,8 @@ fn inspect(d: &Value, kind: MechanicKind, machine: &str, usable: &[&str], automa
         );
         if result.is_err() {
             assert_eq!(before, rt.state().checkpoint());
+        } else {
+            rt.undo().unwrap();
         }
     }
 }
@@ -212,4 +230,58 @@ fn empty_filter_names_use_the_same_open_boxes_in_the_picker_and_expansion() {
     let steam = metatorio_core::expand::port_flows_components(heater.components(), &ctx).unwrap();
     assert!((rate(&steam, fluid("water", 50)) - 100. / 35.).abs() < 1e-10);
     assert!((rate(&steam, fluid("water", 15)) + 100. / 35.).abs() < 1e-10);
+}
+
+#[test]
+fn repair_a_saved_fuel_on_an_electric_machine_and_reject_the_reverse_edit() {
+    let store=PrototypeStore::load(&json!({
+        "quality":{"normal":{"level":0}},
+        "planet":{"nauvis":{}},
+        "item":{"coal":{"stack_size":100,"fuel_value":"600J","fuel_category":"chemical"},"product":{"stack_size":10}},
+        "recipe":{"make":{"enabled":true,"energy_required":1,"ingredients":[],
+                "results":[{"type":"item","name":"product","amount":1}]}},
+        "assembling-machine":{"plant":{"crafting_speed":1,"crafting_categories":["crafting"],
+            "energy_usage":"600W","energy_source":{"type":"electric","usage_priority":"secondary-input"},
+            "collision_box":[[0,0],[1,1]]}}
+    })).unwrap();
+    let mut doc = nauvis_order("product", "normal", "normal", 1., vec![]);
+    let f = doc.projects[0].factories_mut().next().unwrap();
+    f.external_inputs = vec![ExternalInput {
+        id: ExternalInputId(3),
+        flow: DualVar::electricity().into(),
+        penalty: 0.,
+    }];
+    let fuel = Fuel::Item {
+        item: "coal".into(),
+    };
+    f.mechanics.push(ProductionEntry {
+        id: MechanicId(4),
+        enabled: true,
+        mechanic: LocalActivity::recipe(metatorio_core::RecipeMechanic {
+            recipe: "make".into(),
+            machine: "plant".into(),
+            fuel: Some(fuel.clone()),
+            module_config: Default::default(),
+        })
+        .into(),
+    });
+    let mut rt = installed(&store, &doc);
+    assert!(rt.solve(P, F).is_err());
+    let edit = |value| {
+        AppMessage::edit(
+            P,
+            F,
+            ScopeAction::Mechanic {
+                mechanic: MechanicId(4),
+                action: MechanicAction::SetFuel(value),
+            },
+        )
+    };
+    rt.dispatch(edit(None)).unwrap();
+    let before = rt.state().checkpoint();
+    rt.dispatch(edit(Some(fuel))).unwrap_err();
+    assert_eq!(rt.state().checkpoint(), before);
+    assert!(
+        matches!(rt.solve(P,F).unwrap().status, SolveStatus::Solved{cost,..} if (cost-1.).abs()<1e-7)
+    );
 }
