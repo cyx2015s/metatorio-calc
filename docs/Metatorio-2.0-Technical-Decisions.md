@@ -1,8 +1,15 @@
 # Metatorio 2.0 技术决策报告
 
-## 当前实施结论 · 2026-12-31
+## 当前实施结论 · 2027-01-01
 
-本轮 [从 ECS 身份到候选定价](Metatorio-2.0-Families.md) 记录了统一生产表、端口结算、驳运扩展、删列反例和性能边界。新增有限工作点优先声明实际安装条件、参数和物理端口。求解时只使用已冻结数据。上一阶段实机对照和失败实验见[沿用户操作复查架构](Metatorio-2.0-Audit.md)。前两阶段记录见[从游戏接入到物理交付](Metatorio-2.0-Components.md)与[游戏、文档和数学内核](Metatorio-2.0-Architecture.md)。本文下半保留 12 月 25 日讨论时的候选方案，方便比较哪些设想落地、哪些被推翻。
+本次收尾的取舍与待办见[下一轮如何重构](Metatorio-2.0-TODO.md#下一轮如何重构)。先检查第三方增加一个工作模式后，哪些既有模块仍须同时修改。
+
+- **领域数据与执行分离。** [模型](../crates/metatorio-factorio-model/src/frame.rs)和[求解引擎](../crates/metatorio-factorio-engine/src/planning.rs)可独立使用。设置继承、World 查询、文件迁移和编辑归入项目层。运行时协调安装与异步发布。没有额外的 schema crate。
+- **公共循环只核对数学契约。** [搜索域](../crates/metatorio-factorio-engine/src/column_gen/auction.rs)在引擎内部描述计量、报价和覆盖，候选身份留给各域。前向提示只影响首批提案。没有完整支持图时不做相应的硬裁剪和缺失供给断言。空的部分搜索仍然不完整。该内部接口没有作为外部插件 ABI 发布。
+- **工艺、地点与产率独立。** [同一台泵的多种运行模式](../example/extensions/intakes/README.md)通过相同的工艺声明和绑定路径接入。地格、工程连接和跟温端口可同时参与。原生泵保留设备功率与品质计算。行内选择器由[编辑描述](../crates/metatorio-factorio-project/src/editor.rs)驱动，[前端](../metatorio-app/src/lib/ui/MechanicEditor.svelte)不根据流量或设备名猜测角色。
+- **验证改为观察业务结果。** [冻结订单](../crates/metatorio-factorio-engine/tests/frozen)保留独立的成本、热量、预算与高槽位混插反例。[项目交换](../crates/metatorio-factorio-project/tests/exchange)检查原子编辑和文件契约，[会话](../crates/metatorio-runtime/tests/session)检查发布与撤销。本轮迁移时，定价夹具漏装 `factorio/plan`，调用在进入预算检查前就失败。复用完整的测试装配后，原错误分类通过。当前仅做定向验证，以下历史性能数据未重测。
+
+上一阶段的[从 ECS 身份到候选定价](Metatorio-2.0-Families.md) 记录了统一生产表、端口结算、驳运扩展、删列反例和性能边界。新增有限工作点优先声明实际安装条件、参数和物理端口。求解时只使用已冻结数据。上一阶段实机对照和失败实验见[沿用户操作复查架构](Metatorio-2.0-Audit.md)。前两阶段记录见[从游戏接入到物理交付](Metatorio-2.0-Components.md)与[游戏、文档和数学内核](Metatorio-2.0-Architecture.md)。本文下半保留 12 月 25 日讨论时的候选方案，方便比较哪些设想落地、哪些被推翻。
 
 | 问题 | 现在的决定 | 可直接核对的证据 |
 | --- | --- | --- |

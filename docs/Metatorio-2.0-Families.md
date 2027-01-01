@@ -11,7 +11,7 @@
 | 什么东西可以被观察 | [原型 World](../crates/metatorio-core/src/prototype_world.rs) 中的实体与类型化角色。一个原型可以出现在不同关系中 | 安装后查询不需要每次拼接名称 |
 | 哪些产物可以互换 | [资源](../crates/metatorio-core/src/resource.rs)由流身份、物理状态、可选地点和已声明的结算维度确定。轴及成员有稳定身份，维度按轴排序且互斥 | 同一个轴集的声明顺序 |
 | 哪里安装，哪里扣账 | 一行活动可继承默认地点或显式选址。每个端口独立解析地点和结算轴，固定端口与参数端口一起展开 | 先确定完整地址，再在同址相加。计算净值后仍保留毛流 |
-| 这一行在本次数学模型里的编号 | [Balances](../crates/metatorio-core/src/prototype_world/dimensions.rs) 只登记观察到的状态与域组合。[StockBook](../crates/metatorio-runtime/src/solve/stocks.rs) 给出带所属表的短索引 | 求解、定价无需每次散列原型、地点、温度和整套轴 |
+| 这一行在本次数学模型里的编号 | [Balances](../crates/metatorio-core/src/prototype_world/dimensions.rs) 只登记观察到的状态与域组合。`Stock` 保存所属表和行的紧凑标识 | 求解、定价无需每次散列原型、地点、温度和整套轴 |
 | 重开文件后如何绑定 | 文件保留提供者、版本、选择、物理端口和可解析的目录身份。工程的 World 管编辑、撤销与重做 | 实体代次、私有运力档编号和 LP 行号不跨文件复用 |
 
 工厂与宇宙工厂合并为同一种生产表。地点、探索候选地点、环境与项目设置的继承分别起作用。一张表允许既有显式地点又有跟随默认地点的行。采纳规划时要保存原来跟随默认地点的含义。否则第一次求解相同，改默认星球时就会留下意外的固定设备。历史双表、旧发运记录仅在加载时解释。
@@ -32,7 +32,7 @@
 ### 为什么保留运力算法
 
 - 单件准入看物品本身的重量。流量看重量乘每秒件数。运力供给以实际发射设备的等级分层。当地整批发射和跨地点连续货物吞吐使用不同的约束，公共重量账不能代替内部的资格约束。
-- [运输定价](../crates/metatorio-runtime/src/column_gen/transport.rs)只按实际连接建立端点索引。在成本非负时，一个改善列必须有正的对偶贡献。根据端口方向访问相应集合。激励发运的运力对偶、强制下限、固定端口收入或反向目标可能使零物品价格也有改善列，这时要覆盖相关的整个候选域。
+- [运输定价](../crates/metatorio-factorio-engine/src/column_gen/transport.rs)只按实际连接建立端点索引。在成本非负时，一个改善列必须有正的对偶贡献。根据端口方向访问相应集合。激励发运的运力对偶、强制下限、固定端口收入或反向目标可能使零物品价格也有改善列，这时要覆盖相关的整个候选域。
 - [物理对照](../crates/metatorio-runtime/tests/rocket_capacity.rs)同时检查整件准入、星球隔离、大小火箭和采纳后重算。另用两个小模型遍历 3⁵ 和 3⁶ 组正、负、零对偶，结合六种阶段和目标权重，核对改善列集合、重复列和每列分数。无改善用例还需要正对照，避免一个始终返回空集的实现跑得很快。
 
 ## 以新增机制需要改多少处为准
@@ -45,7 +45,7 @@
 | --- | --- | --- |
 | 识别地点、决定是否解锁 | [Place 与天体访问实体](../crates/metatorio-core/src/process/inventory.rs)及共享地点目录 | 码头需要发现星球，不能因此继承矿藏和大气。两个编辑器显示同一标题，仍按身份选择 |
 | 设备、参数、端口和科技 | [Process](../crates/metatorio-core/src/process.rs) 直接携带可选安装点和科技条件。[绑定](../crates/metatorio-core/src/process/binding.rs)提供正向物理端口和推荐见证 | 普通船不需要设备。快船占储液罐，消耗加压气。询问固定副产物时，承运物品或宿主不同会改变净流 |
-| 决定哪些工作点可以报价 | [有限档定价](../crates/metatorio-runtime/src/column_gen/pricing/modes.rs)按设备和已绑定的带符号端口分组。工作点保留各自费率和毛周转量 | 以前有独立地址的档位会绕过提供者。现在第三方可用同一轮的完整库存价格选择它们。纯本地档可借冻结净流，定址或额外供暖仍做完整展开 |
+| 决定哪些工作点可以报价 | [有限档定价](../crates/metatorio-factorio-engine/src/column_gen/pricing/modes.rs)按设备和已绑定的带符号端口分组。工作点保留各自费率和毛周转量 | 以前有独立地址的档位会绕过提供者。现在第三方可用同一轮的完整库存价格选择它们。纯本地档可借冻结净流，定址或额外供暖仍做完整展开 |
 | 把报价写入 LP | 选中的有限档和稀疏货物共同经过实际物理展开、紧凑库存绑定和预算入列。脚本在安装时执行 | [独立分流器](../crates/metatorio-runtime/tests/process_pricing/allocation.rs)的两个档分别产出 4/6 和 8/2，目标 6/4 强制各半。含超额费用 0.5，合计 2.5。故意遗漏改进列时必须拒绝，工程保持原样 |
 | 网络归属、设备计数和采购明细 | 净物料边决定连通，设备数决定占用和拆分成本。采购明细按流身份、品质和完整维度取值，跨地点汇总 | 无设备中转曾切断上游。采购明细把两条同物不同通道映到同一个下标，既会串账，也可能越界 |
 
@@ -104,7 +104,7 @@ cargo test -p metatorio-shell --no-default-features --features highs --lib app::
 在同一台 Windows 机器上使用 release、HiGHS 与 6 个 Rayon 工作线程。列数会受约化成本排序、退化基和初始列影响。核对目标值、交付与物理约束，另列时间和峰值工作集。不同时间段有其他应用在用这台机器，单次总耗时只能作为量级参考。
 
 - `c373e994` 的[多轴微基准](../crates/metatorio-runtime/tests/process_families/domains.rs)用 64 个站点、32 个电路、512 种流，每个站点与电路组合只出现 8 种流。1,048,576 个系数只对应 16,384 条实际出现的行。每项含系数的内联大小从 40 字节降到 16 字节。六次交错测量的建表中位数从 79.81 到 59.17 毫秒，单次价格扫描从 41.45 到 5.83 毫秒。两者点积同为 134479872。内联大小不含索引表、共享堆数据和求解器分配。
-- [六地量子处理器](../crates/metatorio-runtime/tests/column_gen_bench.rs)用仓库的 Space Age 数据。普通、稀有、传说三种品质上限的目标值依次为 604616.220564、518092.148485、446664.296602。统一表前后经济结果一致，采用活动数从 139、280、351 变为 139、279、350。没有把相同费用解释为相同布局。
+- 六地量子处理器的历史对照（`07f8d5ba` 的 `column_gen_bench.rs`）用仓库的 Space Age 数据。普通、稀有、传说三种品质上限的目标值依次为 604616.220564、518092.148485、446664.296602。统一表前后经济结果一致，采用活动数从 139、280、351 变为 139、279、350。没有把相同费用解释为相同布局。
 - 运输微基准用过渡版本的本机适配器，独立生成对偶和预期结果。16 处地面、4096 种物品、两种品质、双向，共 262144 个可能选择。稀疏用例只需要 32 个结果。另一用例只有运力对偶，每克 −0.0005，1 千克运费 1，无改善。把最后一个地点的对偶改成 −0.002，正对照应找到 8192 个改善结果。每组计时取 9 次中位数，稀疏用例每次 256 轮。比较时把构造文档选择的开销单列，内部短索引与完整记录不直接比较。
 
 | 本地阶段 | 稀疏报价，微秒 | 运力有价但无改善，毫秒 | 六地三轮合计，秒 | 六地峰值工作集，MiB |
@@ -122,8 +122,8 @@ cargo test -p metatorio-shell --no-default-features --features highs --lib app::
 ```powershell
 $env:RAYON_NUM_THREADS = '6'
 cargo test --release -p metatorio-runtime --no-default-features --features highs --test process_families sparse_grid_prices -- --ignored --nocapture
-cargo test --release -p metatorio-runtime --no-default-features --features highs --test column_gen_bench universe_column_generation_timings -- --exact --ignored --nocapture
-cargo test -p metatorio-runtime --no-default-features --features highs --lib column_gen::transport
+cargo test --release -p metatorio-runtime --no-default-features --features highs --test fixtures quantum:: -- --ignored
+cargo test -p metatorio-factorio-engine --no-default-features --features highs --lib column_gen::transport
 cargo test -p metatorio-runtime --no-default-features --features highs --test rocket_capacity --test orbital_cargo
 cargo test -p metatorio-factorio-lua --test processes
 ```

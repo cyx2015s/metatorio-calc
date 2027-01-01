@@ -7,9 +7,9 @@
 | 已有输入 | 接口 | 需要自行处理的语义 |
 | --- | --- | --- |
 | 完整稀疏矩阵 | [matrix](../crates/metatorio-solver/src/matrix.rs) | 行、列、上下界、成本与变量解释 |
-| 已知的有限活动目录 | [activities](../crates/metatorio-solver/src/activities.rs) 的 `Program` | 资源身份、每个活动及其净系数、支持程度 |
+| 已知的有限活动目录 | [生产活动](../crates/metatorio-production/src/program.rs) 的 `Program` | 资源身份、每个活动及其净系数、支持程度 |
 | 能按需生成的列 | [master](../crates/metatorio-solver/src/master.rs) 的 `Restricted` 与 `Generation` | 哪些变量必须预置，如何证明漏列不会改善，如何从接受的列还原游戏状态 |
-| Factorio 候选与定价 | [Candidates](../crates/metatorio-runtime/src/auto_plan/candidates.rs) 与 [Pricing](../crates/metatorio-runtime/src/column_gen/pricing/providers.rs) 两个能力 | 在合法机型中选择新候选族，或实现局部配方、采矿和作者工作点的搜索与报价策略 |
+| Factorio 候选与定价 | [Candidates](../crates/metatorio-factorio-candidates/src/equipment.rs) 与 [Pricing](../crates/metatorio-factorio-engine/src/column_gen/pricing/providers.rs) 两个能力 | 在合法机型中选择新候选族，或实现局部配方、采矿和作者工作点的搜索与报价策略 |
 
 增量求解需要 `highs` 特性。`Restricted` 只持有数值模型，不认识游戏、物流、星球、品质、污染、外供或缺料政策。[生产适配器](../crates/metatorio-production/src/column_gen.rs) 把守恒、目标表达式、独立预算等投影到这个模型。非严格供给下“没有任何生产者才允许免费缺料”依赖完整目录，不能由一个开放种子集推出。生产列生成不接受该策略。Factorio 自动规划原本就按严格供给建模，手工求解仍按工厂设置执行。
 
@@ -84,7 +84,7 @@ let runtime = Runtime::with_games(games);
 
 ### 候选与定价的保证范围
 
-- `factorio.plan` 的默认实现 `optimize` 会按可用算法选用列生成或完整建模。`physical` 显式保留每个物理配置，适合小模型的独立对照。大型插件族的多个配置可能在数学上完全等价，按物理身份枚举的费用仍随全部组合数增长。自定义规划器可以在同一快照内比较这两种求解，也可以用 [Job::select](../crates/metatorio-runtime/src/solve/planning.rs) 按位置挑选一批物理候选。此时最优性只对所选集合成立。宿主仍负责校验、恢复要求保留的行和核准写回。
+- `factorio.plan` 的默认实现 `optimize` 会按可用算法选用列生成或完整建模。`physical` 显式保留每个物理配置，适合小模型的独立对照。大型插件族的多个配置可能在数学上完全等价，按物理身份枚举的费用仍随全部组合数增长。自定义规划器可以在同一快照内比较这两种求解，也可以用 [Job::select](../crates/metatorio-factorio-engine/src/planning.rs) 按位置挑选一批物理候选。此时最优性只对所选集合成立。宿主仍负责校验、恢复要求保留的行和核准写回。
 - `factorio.candidates` 的默认实现为 `ranked`。`Generator::generate` 在当前地点可用的配方制造机、矿机或泵中重排合法候选，前 `remaining` 名进入后续展开。已固定的合法偏好不参与替换，同一机型不同品质仍各自保留。候选策略必须对相同输入给出确定结果，热级闭包和最终遍历可能分别调用。它不接管科技与地点许可、燃料计量、模块组合、手工行验证。禁用候选服务会阻止自动规划、候选重算和追加报价，已有机制仍能求解。
 - 普通厂、宇宙各地点、全量建模、延迟列和候选报价共用此选择。新工程默认不限制机型数。显式限制（包括旧文件里保存的 3）在排除不可用的选择后生效并显示截断提示。即使对已选集合证明最优，也不表示所有被排除机型都不可能更优。
 - `factorio.pricing` 的 `fast` 使用已编译价格与必要的物理复核。`expanded` 对每个尚未加入的代表配置做完整展开。两者共用同一物理候选与约束，差别在取价和优先次序。等效果组合可以只定价代表列，物理报价仍保留不同配置。固定列、辅助转换、星际运输和主问题调度仍由游戏实现负责。
@@ -105,7 +105,7 @@ let runtime = Runtime::with_games(games);
 
 [ModuleEffects](../crates/metatorio-core/src/mechanic/effects.rs) 对能够按本地原型规范 `EffectValue` 的四位小数单位严格往返的品质值，使用整数累加。其余值用带补偿的浮点和保留，包含塔分发、脚本与微小修正。接收器限制仍按原顺序应用。该处理没有改变速度、产能、耗能和污染的累加次序，也没有在数学内核设置忽略小数的阈值。
 
-编写新的组合搜索时，在仍可加装插件或接收塔效果的阶段，使用 `ModuleEffects::key()` 判定后续计算能否共享。还要核对可选后缀、原型、禁用项和其它影响成本或约束的条件。对 +0.025 加 10⁻¹⁸ 后，取 `total()` 仍可得到 +0.025，但继续加入 −0.025 时，应当保留 10⁻¹⁸ 的实际贡献。详见[物理反例](../crates/metatorio-core/tests/quality_sum.rs)及[前缀共享和两阶段定价对照](../crates/metatorio-runtime/src/column_gen/pricing/tests/replay.rs)。
+编写新的组合搜索时，在仍可加装插件或接收塔效果的阶段，使用 `ModuleEffects::key()` 判定后续计算能否共享。还要核对可选后缀、原型、禁用项和其它影响成本或约束的条件。对 +0.025 加 10⁻¹⁸ 后，取 `total()` 仍可得到 +0.025，但继续加入 −0.025 时，应当保留 10⁻¹⁸ 的实际贡献。详见[物理反例](../crates/metatorio-core/tests/quality_sum.rs)及[前缀共享和两阶段定价对照](../crates/metatorio-factorio-engine/src/column_gen/pricing/tests/replay.rs)。
 
 ## HiGHS 输入单位与拒绝条件
 
@@ -128,10 +128,11 @@ cargo test --locked -p metatorio-solver --no-default-features --features highs -
 cargo test --locked -p metatorio-solver --no-default-features --features highs,microlp --test highs_representation
 cargo test --locked -p metatorio-runtime --no-default-features --features highs --test pricing_extensions
 cargo test --locked -p metatorio-core --test quality_sum
-cargo test --locked -p metatorio-runtime --no-default-features --features highs --lib rounded_prefix_aliases
-cargo test --locked -p metatorio-runtime --no-default-features --features highs --test column_gen_bench space_age_budget:: -- --nocapture
+cargo test --locked -p metatorio-factorio-engine --no-default-features --features highs --lib rounded_prefix_aliases
+cargo test --locked -p metatorio-factorio-engine --no-default-features --features highs --test frozen
+cargo test --locked -p metatorio-runtime --no-default-features --features highs --test planning
 ```
 
 黑盒案例中，12 件每秒的订单在紧凑机型下用 4 台，按占地计成本 4。标准机型占地为 2，满速只需 1 台，成本 2。漏掉两个加速插件导致最优值错误停在 12 的反例由空证书测试覆盖。
 
-[Space Age 双预算](../crates/metatorio-runtime/tests/column_gen_bench/space_age_budget.rs) 把电磁科技包从雷神星送回新地星，机器上限 2、轨道采购上限 0.25/s。已验证的全量矩阵 15,683 列，默认列生成从 3,542 加到 3,559 列。两者与 `expanded` 及[故意把所有候选都报为有利的插件](../crates/metatorio-runtime/tests/column_gen_bench/space_age_budget/pricing.rs) 最终均为 60.35，预算都取等号。该插件分多轮提出 43,138 次检查，仅 53 次得到实际改善提案。列数和检查次数是本次运行的观察值，会随求解器基和搜索顺序变化。
+**历史对照。** `07f8d5ba` 的 `column_gen_bench/space_age_budget.rs` 把电磁科技包从雷神星送回新地星，机器上限 2、轨道采购上限 0.25/s。已验证的全量矩阵 15,683 列，默认列生成从 3,542 加到 3,559 列。两者与 `expanded` 及故意把所有候选都报为有利的插件 最终均为 60.35，预算都取等号。该插件分多轮提出 43,138 次检查，仅 53 次得到实际改善提案。列数和检查次数是本次运行的观察值，会随求解器基和搜索顺序变化。
