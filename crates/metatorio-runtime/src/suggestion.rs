@@ -3,7 +3,7 @@
 
 use metatorio_core::Resource;
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::editor::{Suggestion, Suggestions};
+use metatorio_factorio_catalog::preset::{Suggestion, Suggestions};
 
 mod page;
 pub use page::{PAGE, RecommendationQuery, SuggestionEntry, SuggestionPage};
@@ -17,8 +17,7 @@ pub struct Recommendations;
 impl metatorio_games::Capability for Recommendations {
     const GAME: &'static str = metatorio_factorio_catalog::ID;
     const ID: &'static str = "recommend";
-    type Provider =
-        dyn Fn(&PrototypeStore, Resource, &mut dyn Suggestions) -> Result<(), String> + Send + Sync;
+    type Provider = metatorio_factorio_catalog::preset::Recommender;
 }
 
 impl Recommendations {

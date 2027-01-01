@@ -31,7 +31,11 @@ fn scenario(unlocked: bool) -> (Runtime, ProcessKey) {
 
 fn add(rt: &mut Runtime, scope: FactoryId, row: NewMechanic) -> MechanicId {
     let location = (scope == U).then(|| Location::planet("nauvis"));
-    let message = AppMessage::edit(P, scope, row.at(location));
+    let message = AppMessage::edit(
+        P,
+        scope,
+        metatorio_factorio_project::ScopeAction::place(row, location),
+    );
     rt.dispatch(message).unwrap().created.mechanics[0]
 }
 

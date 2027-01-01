@@ -3,7 +3,8 @@
 use metatorio_core::mechanic::MechanicComponents;
 use metatorio_core::{AIndexMap, DualVar, Fuel, IdWithQuality, LaunchChoice, NORMAL_QUALITY};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::editor::{self, PrototypeRole, Reference};
+use metatorio_factorio_catalog::preset::PrototypeRole;
+use metatorio_factorio_project::editor::{self, Reference};
 
 pub fn qualified(id: &IdWithQuality) -> String {
     id.to_string()

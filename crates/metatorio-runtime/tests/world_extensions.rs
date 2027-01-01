@@ -1,11 +1,12 @@
 //! A third party needs no serde, IPC type, registration list or built-in
 //! message variant to participate in the session's transaction history.
+use metatorio_factorio_catalog::preset::NewMechanic;
 use metatorio_factorio_project::state::{Entity, EntityMap, SessionComponent};
 use metatorio_factorio_project::{
     AppDocument, AppMessage, ApplicationAction, CleanupAction, DispatchResult, ExpressionTerm,
     ExternalInputAction, FactoryEnvironment, FactoryId, FactorySettings, HistoryAction, MechanicId,
-    MechanicKind, MechanicListAction, NewMechanic, ProjectAction, ProjectId, RuntimeError,
-    RuntimeState, ScopeAction, SettingAction, SolveAction, TargetAction, TargetExpressionAction,
+    MechanicKind, MechanicListAction, ProjectAction, ProjectId, RuntimeError, RuntimeState,
+    ScopeAction, SettingAction, SolveAction, TargetAction, TargetExpressionAction,
     TargetExpressionId, TargetId, TargetTermId, TimeScale, state,
 };
 use metatorio_runtime::*;

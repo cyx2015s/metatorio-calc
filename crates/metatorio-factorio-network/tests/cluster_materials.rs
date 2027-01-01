@@ -946,10 +946,10 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
         Process, ProcessKey,
         process::{Declaration, offshore},
     };
+    use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic, SelectionEdit};
     use metatorio_factorio_catalog::processes;
     use metatorio_factorio_project::{
-        AppMessage, ApplicationAction, MechanicAction, MechanicKind, NewMechanic, ScopeAction,
-        SelectionEdit, TargetAction,
+        AppMessage, ApplicationAction, MechanicKind, ScopeAction, TargetAction,
     };
     use metatorio_games::{Games, Provider};
     use metatorio_runtime::factorio;
@@ -1025,10 +1025,14 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
     .map(|key| {
         let row = NewMechanic::new(MechanicKind::Process)
             .with(MechanicAction::Select(SelectionEdit::Process(key)));
-        rt.dispatch(AppMessage::edit(project, factory, row.at(None)))
-            .unwrap()
-            .created
-            .mechanics[0]
+        rt.dispatch(AppMessage::edit(
+            project,
+            factory,
+            metatorio_factorio_project::ScopeAction::place(row, None),
+        ))
+        .unwrap()
+        .created
+        .mechanics[0]
     });
     rt.dispatch(add(ScopeAction::Target(TargetAction::Add {
         id: None,

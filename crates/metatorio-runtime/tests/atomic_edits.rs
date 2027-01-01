@@ -8,11 +8,12 @@ use metatorio_core::{
     mechanic::MechanicComponents,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::MechanicAction;
+use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_project::{
     AppDocument, AppMessage, ExternalInputAction, ExternalPrice, FactoryId, HistoryAction,
-    MechanicAction, MechanicId, MechanicKind, PlanningAction, RuntimeCommand, RuntimeState,
-    ScopeAction, SettingAction,
+    MechanicId, MechanicKind, PlanningAction, RuntimeCommand, RuntimeState, ScopeAction,
+    SettingAction,
 };
 use metatorio_factorio_project::{
     settings::fields::QualityLimit,

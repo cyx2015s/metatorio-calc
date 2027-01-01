@@ -15,10 +15,11 @@ mod shore;
 
 use ecs_app::App;
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_catalog::preset::MechanicAction::Select;
+use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::processes::{DualVar, IdWithQuality, ResourceId, Temperature};
 use metatorio_factorio_lua::install_processes;
-use metatorio_factorio_project::SelectionEdit;
-use metatorio_factorio_project::{MechanicAction::Select, ProjectId, ProjectImport};
+use metatorio_factorio_project::{ProjectId, ProjectImport};
 use metatorio_games::{Games, Session, Source, select_providers};
 use metatorio_runtime::{
     Runtime,
@@ -99,7 +100,7 @@ fn selection(
     provider: &str,
     revision: u32,
     id: &str,
-) -> metatorio_factorio_project::MechanicAction {
+) -> metatorio_factorio_catalog::preset::MechanicAction {
     serde_json::from_value(json!({"select":{"role":"process","value":{
         "provider":provider, "revision":revision, "id":id
     }}}))

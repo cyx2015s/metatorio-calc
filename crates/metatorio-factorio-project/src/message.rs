@@ -1,6 +1,6 @@
-use metatorio_core::{
-    Accessible, BeaconConfig, Fuel, IdWithQuality, Location, ModuleConfig, Temperature,
-};
+use metatorio_core::{Accessible, IdWithQuality, Location};
+use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction, NewMechanic};
+use metatorio_json::named_input;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -134,28 +134,6 @@ pub enum InspectionAction {
     Localize,
     /// Resume inheritance, or restore the registered default at the project.
     Reset,
-}
-
-// These records come from the save format. Preserve supported defaults
-// (e.g. omitted row IDs and older cost tables), but do not turn a misspelled
-// price, bound or tower configuration into its default during an edit.
-// Forward the original map so that duplicates still reach the typed decoder.
-fn named_input<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<T, D::Error> {
-    use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
-
-    struct Record<T>(std::marker::PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for Record<T> {
-        type Value = T;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("含具名字段的编辑对象")
-        }
-
-        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
-            metatorio_json::reject_unknown(MapAccessDeserializer::new(map))
-        }
-    }
-    d.deserialize_map(Record(std::marker::PhantomData))
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -365,49 +343,19 @@ pub enum ScopeAction {
     Solve(SolveAction),
 }
 
-/// 新增与首次配置共享一次事务。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub struct NewMechanic {
-    pub kind: crate::MechanicKind,
-    /// A process selects its declared roles before the remaining edits.
-    /// Routes require a payload and can supply their own peer by default.
-    #[serde(default)]
-    pub fields: Vec<MechanicAction>,
-}
-
-impl NewMechanic {
-    pub fn new(kind: crate::MechanicKind) -> Self {
-        Self {
-            kind,
-            fields: Vec::new(),
-        }
-    }
-
-    pub fn with(mut self, field: MechanicAction) -> Self {
-        self.fields.push(field);
-        self
-    }
-
-    /// Reconfigure one existing row in place, keeping its location, state
-    /// and independent components. No new ID is allocated.
-    pub fn replace(self, mechanic: MechanicId) -> ScopeAction {
-        ScopeAction::ReplaceMechanic(MechanicReplacement {
+impl ScopeAction {
+    /// Keep row identity, placement and independent components intact.
+    pub fn replace(mechanic: MechanicId, with: NewMechanic) -> Self {
+        Self::ReplaceMechanic(MechanicReplacement {
             mechanic,
-            with: self,
+            with,
             location: None,
         })
     }
-
-    pub fn at(self, location: Option<Location>) -> ScopeAction {
-        ScopeAction::AddMechanic {
-            location,
-            mechanic: self,
-        }
+    pub fn place(mechanic: NewMechanic, location: Option<Location>) -> Self {
+        Self::AddMechanic { location, mechanic }
     }
 }
-
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -461,22 +409,6 @@ impl MechanicListAction {
     }
 }
 
-/// 温度（℃）。传 null 恢复该字段的默认行为，不得省略要编辑的字段。
-/// 流体温度保留有限小数，−0 ℃ 与 0 ℃ 对应同一档。
-/// - Input 选择输入流体或等离子体温度，默认按原型决定。
-/// - Output 选择连续加热的输出流体温度，默认使用最高温度。
-/// - Fuel 锁定供能流体的温度。清空后化学燃烧接受整个入口温区，显热按原型默认温度计算。
-/// - Heat 限制热源的可用温度，默认按额定负荷运行。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum TemperatureEdit {
-    Input(Option<Temperature>),
-    Output(Option<Temperature>),
-    Fuel(Option<Temperature>),
-    Heat(Option<f64>),
-}
-
 /// 在同一实体上重建生产或运输内容。先按模板初始化组件，
 /// 与新建共用配置规则。先选设备，省略时按工作内容应用工厂偏好，再按顺序写入其余字段。
 /// 任一字段或最终配置不合法时，整次替换回滚。
@@ -491,220 +423,6 @@ pub struct MechanicReplacement {
     #[serde(deserialize_with = "named_input")]
     #[cfg_attr(feature = "specta", specta(type = NewMechanic))]
     pub with: NewMechanic,
-}
-
-// Fuel is internally tagged. Serde buffers those variants, hiding ignored
-// fields from the surrounding map visitor. Keep the stricter decoder local
-// to edit requests so that historical files keep their original defaults.
-fn requested_fuel<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Fuel>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(
-        remote = "Fuel",
-        tag = "kind",
-        rename_all = "kebab-case",
-        deny_unknown_fields
-    )]
-    enum Choice {
-        Item {
-            #[serde(deserialize_with = "named_input")]
-            item: IdWithQuality,
-        },
-        Fluid {
-            fluid: String,
-            temperature: Option<Temperature>,
-        },
-    }
-    #[derive(Deserialize)]
-    #[serde(transparent)]
-    struct Requested(#[serde(with = "Choice")] Fuel);
-    Ok(Option::<Requested>::deserialize(d)?.map(|value| value.0))
-}
-
-// The only two encodings for individual prototype references are a
-// graded id and a name. A provider selection owns a whole tuple, including
-// its device. None of these edits accepts a client-supplied role type.
-macro_rules! selection_edits {
-    (
-        graded { $( $gfield:ident: $graded:ident, )+ }
-        named { $( $nfield:ident: $named:ident, )+ }
-        $($other:tt)*
-    ) => {
-        #[cfg_attr(feature = "specta", derive(specta::Type))]
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-        #[serde(tag = "role", content = "value", rename_all = "snake_case", deny_unknown_fields)]
-        pub enum SelectionEdit {
-            $(
-                $graded(
-                    #[serde(deserialize_with = "named_input")]
-                    #[cfg_attr(feature = "specta", specta(type = IdWithQuality))]
-                    IdWithQuality,
-                ),
-            )+
-            $( $named(String), )+
-            /// 同时选择目录中的生产方式及其设备。流量与功率由本次安装的扩展冻结。
-            Process(
-                #[serde(deserialize_with = "named_input")]
-                #[cfg_attr(feature = "specta", specta(type = metatorio_core::ProcessKey))]
-                metatorio_core::ProcessKey,
-            ),
-        }
-
-        /// Component address shared by the form, eligibility query and edit.
-        #[cfg_attr(feature = "specta", derive(specta::Type))]
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-        #[serde(rename_all = "snake_case")]
-        pub enum PrototypeRole {
-            $( $graded, )+
-            $( $named, )+
-            Process,
-        }
-
-        impl SelectionEdit {
-            pub fn role(&self) -> PrototypeRole {
-                match self {
-                    $( Self::$graded(_) => PrototypeRole::$graded, )+
-                    $( Self::$named(_) => PrototypeRole::$named, )+
-                    Self::Process(_) => PrototypeRole::Process,
-                }
-            }
-        }
-    };
-}
-
-metatorio_core::production_roles!(selection_edits);
-
-/// 修改行上已有的字段。由当前 World 校验字段是否存在及原型限制。
-/// 普通生产、带地点的生产和轨道货运共用这组操作。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum MechanicAction {
-    /// 恢复从设备继承。仅当相应选择器提供有效的默认原型时可用。
-    Inherit(PrototypeRole),
-    SetTemperature(TemperatureEdit),
-    Select(
-        #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = SelectionEdit))]
-        SelectionEdit,
-    ),
-    SetFuel(
-        #[serde(deserialize_with = "requested_fuel")]
-        #[cfg_attr(feature = "specta", specta(type = Option<Fuel>))]
-        Option<Fuel>,
-    ),
-    Module(ModuleAction),
-    SetNeighbours(Option<u8>),
-    SetLaunch(metatorio_core::LaunchChoice),
-    SetPeer(Location),
-}
-
-/// 整组替换必须明确给出两列及每座塔的所有字段。存档里的默认值仅适用于迁移，
-/// 不能让命令中漏写或拼错的字段清空已有配置。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ModuleConfigInput {
-    pub modules: Vec<IdWithQuality>,
-    pub beacons: Vec<BeaconConfigInput>,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BeaconConfigInput {
-    pub modules: Vec<(IdWithQuality, usize)>,
-    pub beacon: IdWithQuality,
-    pub count: usize,
-    pub share: f64,
-}
-
-impl From<ModuleConfig> for ModuleConfigInput {
-    fn from(config: ModuleConfig) -> Self {
-        let ModuleConfig { modules, beacons } = config;
-        let beacons = beacons
-            .into_iter()
-            .map(|b| BeaconConfigInput {
-                modules: b.modules,
-                beacon: b.beacon,
-                count: b.count,
-                share: b.share,
-            })
-            .collect();
-        Self { modules, beacons }
-    }
-}
-
-impl From<ModuleConfigInput> for ModuleConfig {
-    fn from(input: ModuleConfigInput) -> Self {
-        let ModuleConfigInput { modules, beacons } = input;
-        let beacons = beacons
-            .into_iter()
-            .map(|b| BeaconConfig {
-                modules: b.modules,
-                beacon: b.beacon,
-                count: b.count,
-                share: b.share,
-            })
-            .collect();
-        Self { modules, beacons }
-    }
-}
-
-/// ReplaceConfig 以一次编辑替换整套插件和插件塔，其余操作按槽位或列表下标编辑。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum ModuleAction {
-    ReplaceConfig {
-        #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = ModuleConfigInput))]
-        config: ModuleConfigInput,
-    },
-    SetModuleSlot {
-        slot: usize,
-        #[serde(deserialize_with = "Option::deserialize")]
-        #[schemars(schema_with = "Option::<IdWithQuality>::json_schema")]
-        #[cfg_attr(feature = "specta", specta(type = Option<IdWithQuality>))]
-        module: Option<IdWithQuality>,
-    },
-    ClearModules,
-    /// 添加一组插件塔。每组分别记录数量、共享比例和装填，仍受设备及频道约束。
-    AddBeacon {
-        beacon: IdWithQuality,
-    },
-    RemoveBeacon {
-        beacon: usize,
-    },
-    SetBeacon {
-        beacon: usize,
-        value: IdWithQuality,
-    },
-    SetBeaconCount {
-        beacon: usize,
-        count: usize,
-    },
-    SetBeaconShare {
-        beacon: usize,
-        share: f64,
-    },
-    AddBeaconModule {
-        beacon: usize,
-        module: IdWithQuality,
-    },
-    RemoveBeaconModule {
-        beacon: usize,
-        module: usize,
-    },
-    SetBeaconModule {
-        beacon: usize,
-        module: usize,
-        value: IdWithQuality,
-    },
-    SetBeaconModuleCount {
-        beacon: usize,
-        module: usize,
-        count: usize,
-    },
 }
 
 /// 自动规划使用的机型、插件和插件塔候选集合。

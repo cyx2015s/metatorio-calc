@@ -34,13 +34,13 @@ async fn fusion_catalog_details_suggestions_and_quality_facts() {
             .iter()
             .any(|s| s.preset.kind
                 == metatorio_factorio_project::MechanicKind::FusionGenerator.into()
-                && s.preset
-                    .fields
-                    .contains(&metatorio_factorio_project::MechanicAction::Select(
-                        metatorio_factorio_project::SelectionEdit::Machine(
+                && s.preset.fields.contains(
+                    &metatorio_factorio_catalog::preset::MechanicAction::Select(
+                        metatorio_factorio_catalog::preset::SelectionEdit::Machine(
                             metatorio_core::IdWithQuality::from("g")
                         )
-                    )))
+                    )
+                ))
     );
     let reactor = prototype_detail(
         &state,

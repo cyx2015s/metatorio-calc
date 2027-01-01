@@ -6,10 +6,10 @@ mod heap;
 
 use fixture::plating;
 use metatorio_core::{DualVar, IdWithQuality, Location, ProcessKey, ProcessMechanic, Resource};
+use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic, SelectionEdit};
 use metatorio_factorio_host::app::{self, CatalogPin, FactorioEditor, ProcessQuery};
 use metatorio_factorio_project::{
-    AppMessage, DocumentUpdate, FactoryId, MechanicAction, MechanicKind, NewMechanic,
-    SelectionEdit, editor::EditorDocument,
+    AppMessage, DocumentUpdate, FactoryId, MechanicKind, editor::EditorDocument,
 };
 use metatorio_runtime::EditGuard;
 use serde_json::json;
@@ -80,7 +80,7 @@ async fn add_and_preview_rated(
     let message = AppMessage::Edit {
         project: guard.project,
         target,
-        action: preset.at(location.clone()),
+        action: metatorio_factorio_project::ScopeAction::place(preset, location.clone()),
     };
     let result = app::dispatch_desktop(
         host,

@@ -2,10 +2,11 @@
 //! when its machine is replaced with a different force's burner prototype.
 use metatorio_core::{DualVar, GeneratorMechanic, IdWithQuality, LocalActivity};
 use metatorio_data::profile::{context_id, prepare};
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic, TemperatureEdit};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, FactoryId, HistoryAction, MechanicAction, MechanicId, MechanicKind,
-    NewMechanic, RuntimeState, ScopeAction, TemperatureEdit,
+    AppDocument, AppMessage, FactoryId, HistoryAction, MechanicId, MechanicKind, RuntimeState,
+    ScopeAction,
 };
 use metatorio_runtime::*;
 use serde_json::json;
@@ -175,13 +176,15 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
     let edit = AppMessage::edit(
         P,
         U,
-        NewMechanic {
-            kind: MechanicKind::Generator,
-            fields: vec![MechanicAction::Select(SelectionEdit::Machine(
-                IdWithQuality::new("new-generator", "rare"),
-            ))],
-        }
-        .replace(MechanicId(5)),
+        metatorio_factorio_project::ScopeAction::replace(
+            MechanicId(5),
+            NewMechanic {
+                kind: MechanicKind::Generator,
+                fields: vec![MechanicAction::Select(SelectionEdit::Machine(
+                    IdWithQuality::new("new-generator", "rare"),
+                ))],
+            },
+        ),
     );
     assert!(rt.dispatch(edit).unwrap_err().to_string().contains("rare"));
     assert_eq!(rt.state().checkpoint(), before);
@@ -225,13 +228,15 @@ fn another_entity_is_rejected_in_saved_and_replacement_generators() {
     let edit = AppMessage::edit(
         P,
         U,
-        NewMechanic {
-            kind: MechanicKind::Generator,
-            fields: vec![MechanicAction::Select(SelectionEdit::Machine(
-                "assembler".into(),
-            ))],
-        }
-        .replace(MechanicId(5)),
+        metatorio_factorio_project::ScopeAction::replace(
+            MechanicId(5),
+            NewMechanic {
+                kind: MechanicKind::Generator,
+                fields: vec![MechanicAction::Select(SelectionEdit::Machine(
+                    "assembler".into(),
+                ))],
+            },
+        ),
     );
     assert!(
         rt.dispatch(edit)
@@ -315,7 +320,11 @@ fn a_whole_replacement_never_repairs_away_an_explicit_inlet() {
                     kind: MechanicKind::Generator,
                     fields,
                 };
-                let message = AppMessage::edit(P, scope, row.replace(id));
+                let message = AppMessage::edit(
+                    P,
+                    scope,
+                    metatorio_factorio_project::ScopeAction::replace(id, row),
+                );
                 assert!(rt.dispatch(message).is_err());
                 assert!(before.is_current(rt.state()));
             }

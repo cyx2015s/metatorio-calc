@@ -1,12 +1,13 @@
 //! Replay each delta against its captured editor snapshot and check wire roles independently.
 use metatorio_core::Resource;
+use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction};
 use metatorio_factorio_project::state::read::ReadSnapshot;
 use metatorio_factorio_project::{
     AppDocument, AppMessage, DocumentSync, DocumentUpdate, ExternalInputAction, ExternalInputId,
-    ExternalPrice, FactoryContextAction, FactoryId, LpSolver, MechanicAction, MechanicId,
-    MechanicListAction, ModuleAction, NewTarget, ProjectAction, ProjectId, RuntimeCommand,
-    RuntimeState, ScopeAction, SettingAction, TargetAction, TargetExpressionAction,
-    TargetExpressionId, TargetId, TargetTermId, TimeScale, settings, state,
+    ExternalPrice, FactoryContextAction, FactoryId, LpSolver, MechanicId, MechanicListAction,
+    NewTarget, ProjectAction, ProjectId, RuntimeCommand, RuntimeState, ScopeAction, SettingAction,
+    TargetAction, TargetExpressionAction, TargetExpressionId, TargetId, TargetTermId, TimeScale,
+    settings, state,
 };
 use metatorio_runtime::*;
 use serde_json::{Value, json};

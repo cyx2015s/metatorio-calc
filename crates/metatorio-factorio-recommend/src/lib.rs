@@ -11,32 +11,27 @@ use metatorio_data::{
     store::{PrototypeGroup, PrototypeStore},
     types::{Ingredient, Product},
 };
-use metatorio_factorio_project::SelectionEdit;
-use metatorio_factorio_project::{
-    MechanicAction as Field, MechanicKind as Kind, NewMechanic,
-    editor::{Suggestion, Suggestions},
-};
-use metatorio_runtime::{
-    solve::catalog_game,
-    suggestion::{Recommendations, install_service},
+use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_catalog::preset::{
+    MechanicAction as Field, NewMechanic, Suggestion, Suggestions,
 };
 
+use metatorio_core::GameState;
+use metatorio_core::mechanic::MechanicKind as Kind;
+use metatorio_factorio_catalog::preset::Recommender;
 mod ports;
 
 #[cfg(test)]
 mod port_tests;
 
-/// Install the service and the default catalog provider together.
-pub fn install(app: &mut ecs_app::App) {
-    install_service(app);
-    install_provider(app);
-}
-
-/// For a host that has already installed the recommendation contract.
-pub fn install_provider(app: &mut ecs_app::App) {
+/// Install a catalog-only implementation. The game selects the operation
+/// that connects this read-only contract to its document.
+pub fn install_provider<C: metatorio_games::Capability<Provider = Recommender>>(
+    app: &mut ecs_app::App,
+) {
     use metatorio_games::Provider;
     app.provide::<Provider>(
-        Provider::new::<Recommendations>(
+        Provider::new::<C>(
             "catalog",
             "原型端口",
             "按原型端口和工作点净流量筛选目录候选，不判断工厂可达性",
@@ -114,7 +109,7 @@ fn item_suggestions(
     item: &IdWithQuality,
     emit: &mut dyn FnMut(Suggestion),
 ) {
-    let mut game = catalog_game(store);
+    let mut game = GameState::catalog(store);
     game.max_quality = game.qualities.len().saturating_sub(1);
     let ctx = Context::new(store, &game);
     let wanted = game
@@ -263,7 +258,7 @@ mod tests {
                 }
             }
         })).unwrap();
-        let mut game = catalog_game(&store);
+        let mut game = GameState::catalog(&store);
         assert_eq!(game.qualities, ["normal", "middle", "rare"]);
         game.max_quality = 2;
         let ctx = Context::new(&store, &game);

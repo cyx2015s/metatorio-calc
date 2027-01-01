@@ -174,7 +174,7 @@ pub async fn preview_local_edit(
 pub enum PickerTarget {
     Row(MechanicId),
     Template {
-        template: metatorio_factorio_project::NewMechanic,
+        template: metatorio_factorio_catalog::preset::NewMechanic,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         location: Option<metatorio_core::Location>,
     },
@@ -347,7 +347,7 @@ pub(crate) async fn focus_row(
 pub(crate) async fn focus_template(
     state: &FactorioEditor,
     task: SettingsTask,
-    template: metatorio_factorio_project::NewMechanic,
+    template: metatorio_factorio_catalog::preset::NewMechanic,
     location: Option<metatorio_core::Location>,
 ) -> Result<ProductionPreview, String> {
     preview_rows(state, task, move |scope, page, store| {
@@ -370,7 +370,7 @@ pub(crate) async fn focus_template(
 pub async fn preview_template(
     host: &Arc<FactorioEditor>,
     request: PreviewRequest,
-    template: metatorio_factorio_project::NewMechanic,
+    template: metatorio_factorio_catalog::preset::NewMechanic,
     location: Option<metatorio_core::Location>,
 ) -> Result<ProductionPreview, String> {
     let task = request.pin_template(host).await?;

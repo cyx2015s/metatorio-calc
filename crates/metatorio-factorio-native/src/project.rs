@@ -1,12 +1,12 @@
 //! Borrow the production rows directly. Equipment and peer addresses are independent.
 use metatorio_core::{Location, Processes};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_catalog::preset::MechanicAction;
 use metatorio_factorio_host::app::{self, CatalogLabels, FactorioEditor};
 use metatorio_factorio_project::state::read::ReadSnapshot;
 pub(crate) use metatorio_factorio_project::state::read::{ReadRow as Row, ReadScope as Rows};
 use metatorio_factorio_project::{
-    AppMessage, FactoryId, MechanicAction, MechanicId, MechanicListAction, ProjectId, ScopeAction,
-    SolveAction,
+    AppMessage, FactoryId, MechanicId, MechanicListAction, ProjectId, ScopeAction, SolveAction,
 };
 #[cfg(test)]
 use metatorio_factorio_project::{ApplicationAction, MechanicKind, ProjectAction};

@@ -9,11 +9,12 @@ use metatorio_data::{
     profile::{context_id, materialize},
     store::PrototypeStore,
 };
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic};
 use metatorio_factorio_project::{
-    AppMessage, FactoryId, HistoryAction, LpSolver, MechanicAction, MechanicId, MechanicKind,
-    MechanicListAction, NewMechanic, ProjectId, RecipeProductivity, RuntimeError, RuntimeState,
-    ScopeAction, SettingAction, settings, validate,
+    AppMessage, FactoryId, HistoryAction, LpSolver, MechanicId, MechanicKind, MechanicListAction,
+    ProjectId, RecipeProductivity, RuntimeError, RuntimeState, ScopeAction, SettingAction,
+    settings, validate,
 };
 use metatorio_runtime::*;
 use serde_json::json;
@@ -281,7 +282,8 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
     let old = saved.scope(F).unwrap().factory_entry(0).unwrap().mechanic;
     let located = saved.scope(U).unwrap().factory_entry(0).unwrap().mechanic;
     rejected(
-        rt.dispatch(universe(
+        rt.dispatch(universe(metatorio_factorio_project::ScopeAction::replace(
+            U_ROW,
             NewMechanic {
                 kind: MechanicKind::Recipe,
                 fields: vec![
@@ -292,9 +294,8 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
                         old.components().machine.unwrap().clone(),
                     )),
                 ],
-            }
-            .replace(U_ROW),
-        )),
+            },
+        ))),
     );
     rejected(rt.factory_snapshot(P, F).unwrap().publish(&mut rt, &[old]));
     rejected(

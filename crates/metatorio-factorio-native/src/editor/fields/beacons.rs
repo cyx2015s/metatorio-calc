@@ -5,10 +5,8 @@ use crate::editor::catalog::show_results;
 use egui::Ui;
 use metatorio_core::{BeaconConfig, IdWithQuality, mechanic::MechanicComponents};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::{
-    MechanicAction, ModuleAction as Action,
-    validate::{ModuleOptions, beacon_options, module_options},
-};
+use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction as Action};
+use metatorio_factorio_project::validate::{ModuleOptions, beacon_options, module_options};
 
 #[derive(Clone, Copy)]
 pub(super) enum Amount {

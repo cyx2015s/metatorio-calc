@@ -1,11 +1,9 @@
 use super::*;
-use crate::SelectionEdit;
-use crate::{
-    MechanicAction,
-    validate::{MechanicOptions, MechanicPicker, validate_mechanic_site},
-};
+use crate::validate::{MechanicOptions, MechanicPicker, validate_mechanic_site};
 use metatorio_core::IdWithQuality;
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
+use metatorio_factorio_catalog::preset::MechanicAction;
+use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::prototype::{DeviceControls, EQUIPMENT, EditorTarget, Inlet};
 use serde_json::json;
 

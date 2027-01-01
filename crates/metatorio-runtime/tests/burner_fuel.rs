@@ -1,10 +1,11 @@
 //! Typed edits, old projects and whole-row replacement meet the same burner.
 use metatorio_core::{Fuel, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, ExternalInputId, MechanicAction, MechanicId, MechanicKind,
-    NewMechanic, ScopeAction, SettingAction, TargetId, settings,
+    AppDocument, AppMessage, ExternalInputId, MechanicId, MechanicKind, ScopeAction, SettingAction,
+    TargetId, settings,
 };
 use metatorio_runtime::*;
 use serde_json::json;
@@ -128,11 +129,13 @@ fn invalid_burner_choices_cannot_change_document_history_or_revision() {
         .dispatch(AppMessage::edit(
             P,
             U,
-            NewMechanic {
-                kind: MechanicKind::Recipe,
-                fields,
-            }
-            .replace(MechanicId(5)),
+            metatorio_factorio_project::ScopeAction::replace(
+                MechanicId(5),
+                NewMechanic {
+                    kind: MechanicKind::Recipe,
+                    fields,
+                },
+            ),
         ))
         .unwrap_err();
     assert!(error.to_string().contains("热值"));

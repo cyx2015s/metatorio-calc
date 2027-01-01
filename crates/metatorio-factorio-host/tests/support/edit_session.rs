@@ -26,7 +26,7 @@ pub fn session(
     let mut app = ecs_app::App::new()
         .add(metatorio_runtime::factorio::install)
         .add(metatorio_foundry::install)
-        .add(metatorio_factorio_recommend::install)
+        .add(metatorio_factorio::install_recommend)
         .add(metatorio_factorio_browser::install);
     if let Some(racks) = plating_racks {
         app.provide::<metatorio_games::Provider>(plating::provider(1..=7, 0..racks));

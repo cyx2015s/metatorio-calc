@@ -3,9 +3,8 @@ use crate::app::DEMO_DUMP;
 
 use metatorio_core::{DualVar, IdWithQuality, Location, Resource};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::{
-    AppDocument, AppMessage, FactoryId, HistoryAction, MechanicAction, ScopeAction, TemperatureEdit,
-};
+use metatorio_factorio_catalog::preset::{MechanicAction, TemperatureEdit};
+use metatorio_factorio_project::{AppDocument, AppMessage, FactoryId, HistoryAction, ScopeAction};
 use metatorio_runtime::Runtime;
 use serde_json::{Value, json};
 
@@ -262,11 +261,11 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     // cold site requires a separate heating flow even though the nominal
     // operating point is identical. The return loop survives both views.
     let before = host.runtime.lock().unwrap().state().checkpoint();
-    let planned = metatorio_factorio_project::NewMechanic::new(
+    let planned = metatorio_factorio_catalog::preset::NewMechanic::new(
         metatorio_factorio_project::MechanicKind::Process,
     )
-    .with(metatorio_factorio_project::MechanicAction::Select(
-        metatorio_factorio_project::SelectionEdit::Process(key("cycle")),
+    .with(metatorio_factorio_catalog::preset::MechanicAction::Select(
+        metatorio_factorio_catalog::preset::SelectionEdit::Process(key("cycle")),
     ));
     let rated = preview_template(&host, factory.clone(), planned.clone(), None)
         .await
@@ -288,14 +287,14 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
             .is_err()
     );
     let peer = Location::orbit("cold").named("dock");
-    let drop = metatorio_factorio_project::NewMechanic::new(
+    let drop = metatorio_factorio_catalog::preset::NewMechanic::new(
         metatorio_factorio_project::MechanicKind::Process,
     )
     .with(MechanicAction::Select(
-        metatorio_factorio_project::SelectionEdit::Process(route),
+        metatorio_factorio_catalog::preset::SelectionEdit::Process(route),
     ))
     .with(MechanicAction::Select(
-        metatorio_factorio_project::SelectionEdit::Item("plate".into()),
+        metatorio_factorio_catalog::preset::SelectionEdit::Item("plate".into()),
     ))
     .with(MechanicAction::SetPeer(peer.clone()));
     let delivery = preview_template(&host, factory.clone(), drop, Some(Location::planet("cold")))

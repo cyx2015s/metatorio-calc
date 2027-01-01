@@ -81,7 +81,7 @@ pub use dispatch::*;
 mod sync;
 pub use sync::*;
 
-pub use metatorio_factorio_project::editor::Suggestion;
+pub use metatorio_factorio_catalog::preset::Suggestion;
 pub use metatorio_runtime::factorio::browse::PrototypeDetail;
 
 mod flow;

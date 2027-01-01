@@ -1,13 +1,14 @@
 //! A whole module paste is one transaction, including all beacon rows.
 use metatorio_core::{BeaconConfig, IdWithQuality, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::MechanicAction;
+use metatorio_factorio_catalog::preset::ModuleAction;
+use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, AutoBeaconPlan, FactoryId, HistoryAction, MechanicAction, MechanicId,
-    MechanicKind, PlanningAction, ProjectId, RuntimeCommand, ScopeAction, SettingAction,
-    beacon_strategy,
+    AppDocument, AppMessage, AutoBeaconPlan, FactoryId, HistoryAction, MechanicId, MechanicKind,
+    PlanningAction, ProjectId, RuntimeCommand, ScopeAction, SettingAction, beacon_strategy,
 };
-use metatorio_factorio_project::{BeaconLayoutStrategy, ModuleAction, validate};
+use metatorio_factorio_project::{BeaconLayoutStrategy, validate};
 use metatorio_factorio_project::{
     settings::fields::{EnumerateBeacons, QualityLimit},
     state::{mechanism::InstalledModules, read::ReadSnapshot},

@@ -46,7 +46,7 @@ fn draft(rt: &Runtime) -> PreparedProject {
                 AppMessage::edit(
                     project,
                     factory,
-                    NewMechanic::new(MechanicKind::Boiler).at(None),
+                    ScopeAction::place(NewMechanic::new(MechanicKind::Boiler), None),
                 ),
                 row(ScopeAction::Target(TargetAction::add(DualVar::heat(), 3.))),
                 row(ScopeAction::ExternalInput(ExternalInputAction::add(
@@ -188,7 +188,10 @@ fn new_project_commands_cannot_escape_the_draft_or_schedule_host_work() {
                 let add = AppMessage::edit(
                     project,
                     factory,
-                    NewMechanic::new(MechanicKind::Boiler).at(None),
+                    metatorio_factorio_project::ScopeAction::place(
+                        NewMechanic::new(MechanicKind::Boiler),
+                        None,
+                    ),
                 );
                 let message = bad(project, factory);
                 attempted = Some(message.clone());

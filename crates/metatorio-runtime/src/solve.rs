@@ -1699,18 +1699,6 @@ fn max_quality_index(order: &[String], all_accessible: bool, limit: Option<&str>
     }
 }
 
-/// Build a neutral expansion state in catalog quality order. A catalog
-/// without quality prototypes retains the single normal grade. No project
-/// settings, research progress or surface assumptions are applied.
-pub fn catalog_game(store: &PrototypeStore) -> GameState {
-    let mut game = GameState::default();
-    let qualities = store.quality_order();
-    if !qualities.is_empty() {
-        game.qualities = qualities.to_vec();
-    }
-    game
-}
-
 pub(crate) fn with_factory_environment(
     store: &PrototypeStore,
     environment: &FactoryEnvironment,
@@ -1729,7 +1717,7 @@ fn production_game(
     settings: &ProjectSettings,
     accessibility: &Accessibility,
 ) -> GameState {
-    let mut game = catalog_game(prototype);
+    let mut game = GameState::catalog(prototype);
     game.reactor_neighbours = settings.reactor_neighbours.clone();
     game.max_quality = max_quality_index(
         &game.qualities,
@@ -1787,12 +1775,13 @@ mod tests {
     use super::*;
     use metatorio_core::IdWithQuality;
     use metatorio_data::store::PrototypeStore;
-    use metatorio_factorio_project::SelectionEdit;
+    use metatorio_factorio_catalog::preset::MechanicAction;
+    use metatorio_factorio_catalog::preset::SelectionEdit;
     use metatorio_factorio_project::document::{MechanicKind, RecipeProductivity};
     #[cfg(feature = "highs")]
     use metatorio_factorio_project::message::ExternalInputAction;
     use metatorio_factorio_project::message::{
-        MechanicAction, ProjectAction, RuntimeCommand, SolveAction, TargetAction,
+        ProjectAction, RuntimeCommand, SolveAction, TargetAction,
     };
     use metatorio_factorio_project::{ProjectImport, stage_document_file, write_document_file};
     use metatorio_factorio_project::{settings::fields, state::read::ReadScope};
@@ -2965,7 +2954,10 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project_id,
                 factory_id,
-                metatorio_factorio_project::NewMechanic::new(MechanicKind::Recipe).at(None),
+                metatorio_factorio_project::ScopeAction::place(
+                    metatorio_factorio_catalog::preset::NewMechanic::new(MechanicKind::Recipe),
+                    None,
+                ),
             ))
             .unwrap();
         let mechanic_id = factory_rows(&runtime, project_id, factory_id).row(0).id;
@@ -3053,10 +3045,12 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                metatorio_factorio_project::NewMechanic::new(
-                    metatorio_factorio_project::document::MechanicKind::Recipe,
-                )
-                .at(None),
+                metatorio_factorio_project::ScopeAction::place(
+                    metatorio_factorio_catalog::preset::NewMechanic::new(
+                        metatorio_factorio_project::document::MechanicKind::Recipe,
+                    ),
+                    None,
+                ),
             ))
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
@@ -3155,7 +3149,10 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                metatorio_factorio_project::NewMechanic::new(MechanicKind::Recipe).at(None),
+                metatorio_factorio_project::ScopeAction::place(
+                    metatorio_factorio_catalog::preset::NewMechanic::new(MechanicKind::Recipe),
+                    None,
+                ),
             ))
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
@@ -3437,7 +3434,10 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                metatorio_factorio_project::NewMechanic::new(MechanicKind::Recipe).at(None),
+                metatorio_factorio_project::ScopeAction::place(
+                    metatorio_factorio_catalog::preset::NewMechanic::new(MechanicKind::Recipe),
+                    None,
+                ),
             ))
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
@@ -3615,7 +3615,10 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 planned,
-                metatorio_factorio_project::NewMechanic::new(MechanicKind::Recipe).at(None),
+                metatorio_factorio_project::ScopeAction::place(
+                    metatorio_factorio_catalog::preset::NewMechanic::new(MechanicKind::Recipe),
+                    None,
+                ),
             ))
             .unwrap();
         assert!(!snapshot.current(&runtime), "目标工厂变化应使快照失效");
@@ -3638,7 +3641,10 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                metatorio_factorio_project::NewMechanic::new(MechanicKind::Recipe).at(None),
+                metatorio_factorio_project::ScopeAction::place(
+                    metatorio_factorio_catalog::preset::NewMechanic::new(MechanicKind::Recipe),
+                    None,
+                ),
             ))
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;

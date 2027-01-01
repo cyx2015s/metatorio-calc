@@ -2,6 +2,9 @@ mod support;
 use egui::{Context, Event, FullOutput, ImeEvent, RawInput, Rect, Shape, Vec2};
 use metatorio_core::PlanColumn;
 use metatorio_core::{LocalActivity, Temperature};
+use metatorio_factorio_catalog::preset::{
+    MechanicAction, ModuleAction, NewMechanic, TemperatureEdit,
+};
 use metatorio_factorio_host::app;
 use metatorio_factorio_native::{
     editor::{Editor, Intent},
@@ -12,10 +15,9 @@ use metatorio_factorio_native::{
 use metatorio_factorio_project::state::read::{ReadScope, ReadSnapshot};
 use metatorio_factorio_project::{
     AppDocument, AppMessage, ApplicationAction, Diagnostic, ExternalInputAction, FactoryDocument,
-    FactoryId, HistoryAction, LpSolver, MechanicAction, MechanicId, MechanicKind,
-    MechanicListAction, ModuleAction, NewMechanic, PlanningAction, ProductionEntry, ProjectAction,
-    ProjectDocument, ProjectId, RuntimeState, ScopeAction, SettingAction, TargetAction,
-    TemperatureEdit,
+    FactoryId, HistoryAction, LpSolver, MechanicId, MechanicKind, MechanicListAction,
+    PlanningAction, ProductionEntry, ProjectAction, ProjectDocument, ProjectId, RuntimeState,
+    ScopeAction, SettingAction, TargetAction,
 };
 use metatorio_runtime::*;
 use std::{

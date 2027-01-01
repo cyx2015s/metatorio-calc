@@ -3,16 +3,15 @@
 mod route;
 use metatorio_core::{Context, GameState, IdWithQuality, expand::expand_components};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction};
+use metatorio_factorio_catalog::preset::{NewMechanic, TemperatureEdit};
 use metatorio_factorio_project::{
     AppDocument, AppMessage, AutoBeaconPlan, ExternalInputId, HistoryAction, LpSolver,
-    MachineIssue, MechanicId, NewMechanic, PlanningPreferences, ProductionEntry, ProjectDocument,
-    RuntimeCommand, RuntimeState, ScopeAction, SettingAction, TargetId, TemperatureEdit, editor,
-    settings,
+    MachineIssue, MechanicId, PlanningPreferences, ProductionEntry, ProjectDocument,
+    RuntimeCommand, RuntimeState, ScopeAction, SettingAction, TargetId, editor, settings,
 };
-use metatorio_factorio_project::{
-    BeaconLayoutStrategy, MechanicAction, MechanicKind, ModuleAction, validate,
-};
+use metatorio_factorio_project::{BeaconLayoutStrategy, MechanicKind, validate};
 use metatorio_runtime::*;
 use serde_json::{Value, json};
 

@@ -5,11 +5,11 @@ use metatorio_core::{
     BoilerMechanic, DualVar, Fuel, IdWithQuality, LocalActivity, Location, ProcessMechanic,
     RecipeMechanic, Resource, Temperature,
 };
+use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction, TemperatureEdit};
 use metatorio_factorio_project::{
     AppDocument, AppMessage, ExternalInput, ExternalInputId, FactoryDocument, FactoryId,
-    FactorySettings, FlowTarget, HistoryAction, MechanicAction, MechanicId, MechanicListAction,
-    ModuleAction, ProductionEntry, ProjectDocument, ProjectId, ProjectSettings, ScopeAction,
-    TargetId, TemperatureEdit,
+    FactorySettings, FlowTarget, HistoryAction, MechanicId, MechanicListAction, ProductionEntry,
+    ProjectDocument, ProjectId, ProjectSettings, ScopeAction, TargetId,
 };
 
 fn item(id: &str) -> IdWithQuality {

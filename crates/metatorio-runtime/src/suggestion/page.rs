@@ -3,7 +3,8 @@
 use super::{Recommendations, Suggestion, Suggestions};
 use metatorio_core::{ProcessKey, Processes, Resource, process::ProcessOption};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::{MechanicAction as Edit, SelectionEdit, editor::ProcessSearch};
+use metatorio_factorio_catalog::preset::{MechanicAction as Edit, SelectionEdit};
+use metatorio_factorio_project::editor::ProcessSearch;
 use serde::Serialize;
 use std::collections::HashMap;
 

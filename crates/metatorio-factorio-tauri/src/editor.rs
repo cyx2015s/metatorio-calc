@@ -30,7 +30,7 @@ pub(crate) async fn mechanic_preview_batch(
 pub(crate) async fn preview_template(
     host: HostState<'_>,
     request: app::PreviewRequest,
-    template: metatorio_factorio_project::NewMechanic,
+    template: metatorio_factorio_catalog::preset::NewMechanic,
     location: Option<metatorio_core::Location>,
 ) -> Result<app::ProductionPreview, String> {
     app::preview_template(&host, request, template, location).await

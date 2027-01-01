@@ -1,7 +1,7 @@
 //! Commands are edits, not partial save documents. A reset is always explicit.
+use metatorio_factorio_catalog::preset::ModuleAction;
 use metatorio_factorio_project::{
-    AppMessage, FactoryContextAction, ModuleAction, ProjectAction, ScopeAction, SettingAction,
-    settings::fields,
+    AppMessage, FactoryContextAction, ProjectAction, ScopeAction, SettingAction, settings::fields,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};

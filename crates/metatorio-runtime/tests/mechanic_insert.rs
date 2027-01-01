@@ -5,11 +5,12 @@ mod edit_project;
 use edit_project::P;
 use metatorio_core::{IdWithQuality, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::MechanicAction;
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::MechanicAction;
+use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_catalog::preset::{NewMechanic, PrototypeRole};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, DocumentUpdate, FactoryId, HistoryAction, MechanicKind, NewMechanic,
-    PlanningAction, PrototypeRole, ScopeAction, SettingAction,
+    AppDocument, AppMessage, DocumentUpdate, FactoryId, HistoryAction, MechanicKind,
+    PlanningAction, ScopeAction, SettingAction,
 };
 use metatorio_runtime::*;
 use serde_json::json;
@@ -50,7 +51,11 @@ fn preset(scope: FactoryId, location: Option<Location>, fields: Vec<MechanicActi
         kind: MechanicKind::Recipe,
         fields,
     };
-    let msg = AppMessage::edit(P, scope, mechanic.at(location));
+    let msg = AppMessage::edit(
+        P,
+        scope,
+        metatorio_factorio_project::ScopeAction::place(mechanic, location),
+    );
     serde_json::from_value(json!(msg)).unwrap()
 }
 
@@ -318,11 +323,13 @@ fn a_preset_is_atomic_and_explicit_devices_override_preferences_in_either_order(
             AppMessage::edit(
                 P,
                 scope,
-                NewMechanic {
-                    kind: MechanicKind::Recipe,
-                    fields,
-                }
-                .replace(id),
+                metatorio_factorio_project::ScopeAction::replace(
+                    id,
+                    NewMechanic {
+                        kind: MechanicKind::Recipe,
+                        fields,
+                    },
+                ),
             )
         };
         assert!(
@@ -376,7 +383,10 @@ fn a_provider_choice_is_required_for_both_insert_and_in_place_replacement() {
                 kind: MechanicKind::Process,
                 fields,
             };
-            for action in [new.clone().at(location.clone()), new.replace(recipe)] {
+            for action in [
+                metatorio_factorio_project::ScopeAction::place(new.clone(), location.clone()),
+                metatorio_factorio_project::ScopeAction::replace(recipe, new),
+            ] {
                 assert!(
                     rt.dispatch_checked(&guard, AppMessage::edit(P, scope, action))
                         .is_err()
@@ -384,7 +394,10 @@ fn a_provider_choice_is_required_for_both_insert_and_in_place_replacement() {
                 assert!(before.is_current(rt.state()));
             }
         }
-        let fresh = NewMechanic::new(MechanicKind::Recipe).at(location);
+        let fresh = metatorio_factorio_project::ScopeAction::place(
+            NewMechanic::new(MechanicKind::Recipe),
+            location,
+        );
         let id = rt
             .dispatch_checked(&guard, AppMessage::edit(P, scope, fresh))
             .unwrap()
@@ -403,7 +416,13 @@ fn replacing_a_recipe_with_cargo_and_back_reuses_the_site_and_quality_index() {
         .dispatch(create(U, Some(home.clone()), choose()))
         .unwrap();
     let id = receipt.created.mechanics[0];
-    let edit = |new: NewMechanic| AppMessage::edit(P, U, new.replace(id));
+    let edit = |new: NewMechanic| {
+        AppMessage::edit(
+            P,
+            U,
+            metatorio_factorio_project::ScopeAction::replace(id, new),
+        )
+    };
     let limit = |rt: &Runtime| rt.effective_quality_limit(P, Some(U)).unwrap();
     let snapshot = rt.state().read_snapshot();
     let before = snapshot.scope(P, U).unwrap().row(0).editor_row();
@@ -507,7 +526,11 @@ fn trial_templates_match_the_world_including_inference_and_unbound_choices() {
             .with(MechanicAction::Select(SelectionEdit::Item("gear".into())));
         assert!(rows.template_options(store, site, bad, machine).is_err());
         assert!(state.is_current(rt.state()) && rows.is_empty());
-        let edit = AppMessage::edit(P, scope, template.at(site.cloned()));
+        let edit = AppMessage::edit(
+            P,
+            scope,
+            metatorio_factorio_project::ScopeAction::place(template, site.cloned()),
+        );
         let added = rt.dispatch_checked(&guard, edit).unwrap().created.mechanics[0];
         let now = rt.state().read_scope(P, scope).unwrap().row(0);
         assert_eq!(now.id, added);

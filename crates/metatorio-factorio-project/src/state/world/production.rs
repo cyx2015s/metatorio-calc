@@ -55,7 +55,7 @@ impl read::ReadScope<'_> {
         self,
         store: &PrototypeStore,
         location: Option<&Location>,
-        new: crate::NewMechanic,
+        new: metatorio_factorio_catalog::preset::NewMechanic,
         picker: crate::validate::MechanicPicker,
     ) -> Result<Option<crate::validate::MechanicOptions>, RuntimeError> {
         if new.fields.is_empty() {
@@ -71,7 +71,9 @@ impl read::ReadScope<'_> {
             // connect valid endpoints. No placeholder may reach a preview.
             if matches!(
                 picker,
-                crate::validate::MechanicPicker::Prototype(crate::PrototypeRole::Item)
+                crate::validate::MechanicPicker::Prototype(
+                    metatorio_factorio_catalog::preset::PrototypeRole::Item
+                )
             ) && let Some(key) = content.process
                 && content.item.is_some_and(|item| item.id.is_empty())
             {
@@ -100,7 +102,7 @@ impl read::ReadScope<'_> {
         self,
         store: &PrototypeStore,
         location: Option<&Location>,
-        new: crate::NewMechanic,
+        new: metatorio_factorio_catalog::preset::NewMechanic,
         inspect: impl FnOnce(MechanicComponents<'_>) -> T,
     ) -> Result<T, RuntimeError> {
         self.trial_template(store, location, new, |content| {
@@ -113,7 +115,7 @@ impl read::ReadScope<'_> {
         self,
         store: &PrototypeStore,
         location: Option<&Location>,
-        new: crate::NewMechanic,
+        new: metatorio_factorio_catalog::preset::NewMechanic,
         inspect: impl FnOnce(MechanicComponents<'_>) -> Result<T, RuntimeError>,
     ) -> Result<T, RuntimeError> {
         crate::validate::validate_initial(Some(store), location, &new)?;
@@ -391,7 +393,7 @@ impl Edit<'_> {
         p: ProjectId,
         s: FactoryId,
         location: Option<&Location>,
-        new: crate::NewMechanic,
+        new: metatorio_factorio_catalog::preset::NewMechanic,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         let content = new

@@ -4,13 +4,14 @@
 mod edit_project;
 use edit_project::P;
 use metatorio_core::{BoilerMechanic, LocalActivity};
+use metatorio_factorio_catalog::preset::{MechanicAction, TemperatureEdit};
 use metatorio_factorio_project::state::read::ReadScope;
 use metatorio_factorio_project::{
     AppDocument, AppMessage, ApplicationAction, ExternalInput, ExternalInputAction,
-    ExternalInputId, FactoryDocument, FactoryId, FlowTarget, HistoryAction, MechanicAction,
-    MechanicId, MechanicListAction, ProductionEntry, ProjectAction, ProjectDocument, ProjectId,
-    ScopeAction, SettingAction, TargetAction, TargetExpression, TargetExpressionAction,
-    TargetExpressionId, TargetId, TargetTerm, TargetTermId, TemperatureEdit, TimeScale, settings,
+    ExternalInputId, FactoryDocument, FactoryId, FlowTarget, HistoryAction, MechanicId,
+    MechanicListAction, ProductionEntry, ProjectAction, ProjectDocument, ProjectId, ScopeAction,
+    SettingAction, TargetAction, TargetExpression, TargetExpressionAction, TargetExpressionId,
+    TargetId, TargetTerm, TargetTermId, TimeScale, settings,
 };
 use metatorio_runtime::*;
 use serde_json::json;

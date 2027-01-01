@@ -2,8 +2,10 @@ use super::*;
 use metatorio_core::{
     Flow, ItemFuelMechanic, Location, Temperature, expand::expand_one, mechanic::MechanicComponents,
 };
-use metatorio_factorio_project::SelectionEdit;
-use metatorio_factorio_project::{AppMessage, FactoryId, ProjectId, TemperatureEdit};
+use metatorio_runtime::suggestion::{Recommendations, install_service};
+
+use metatorio_factorio_catalog::preset::TemperatureEdit;
+use metatorio_factorio_project::{AppMessage, FactoryId, ProjectId};
 use metatorio_games::{Games, Preference, Provider};
 use serde_json::json;
 use std::sync::Arc;
@@ -56,7 +58,10 @@ fn replay_on(
             let command = AppMessage::edit(
                 project,
                 scope,
-                suggestion.preset.clone().at(location.cloned()),
+                metatorio_factorio_project::ScopeAction::place(
+                    suggestion.preset.clone(),
+                    location.cloned(),
+                ),
             );
             let id = rt.dispatch(command).unwrap().created.mechanics[0];
             let rows = rt.state().read_scope(project, scope).unwrap();
@@ -73,7 +78,7 @@ fn replay_on(
                 assert_eq!(fields.machine.unwrap().id, suggestion.name);
             }
             let store = rt.context_store_by_id("catalog").unwrap();
-            let mut game = catalog_game(store);
+            let mut game = GameState::catalog(store);
             game.reactor_neighbours.insert("core".into(), 0);
             let flow = expand_one((), fields, &Context::new(store, &game))
                 .unwrap()
@@ -367,7 +372,7 @@ fn a_host_can_select_only_stocked_fuels_without_replacing_the_catalog() {
     let mut app = ecs_app::App::new()
         .add(metatorio_runtime::factorio::install_game)
         .add(install_service)
-        .add(install_provider);
+        .add(install_provider::<Recommendations>);
     app.provide::<Provider>(Provider::new::<Recommendations>(
         "stock",
         "库存",
@@ -376,7 +381,7 @@ fn a_host_can_select_only_stocked_fuels_without_replacing_the_catalog() {
             visit_for_flow(
                 store,
                 flow,
-                &mut |row: metatorio_factorio_project::editor::Suggestion| {
+                &mut |row: metatorio_factorio_catalog::preset::Suggestion| {
                     if row.name == "coal" {
                         emit.push(row);
                     }
@@ -473,7 +478,10 @@ fn selecting_a_transfer_preserves_the_exact_inventory_and_item_quality() {
         flow: DualVar::item("stamp".into()),
         ..incoming.clone()
     };
-    let mut app = ecs_app::App::new().add(factorio::install).add(install);
+    let mut app = ecs_app::App::new()
+        .add(factorio::install)
+        .add(install_service)
+        .add(install_provider::<Recommendations>);
     let host = site.clone();
     let input = incoming.dimensions.clone();
     let output = outgoing.dimensions.clone();
@@ -604,7 +612,10 @@ fn replay_at(
             .dispatch(AppMessage::edit(
                 p,
                 f,
-                offer.preset.clone().at(Some(host.clone())),
+                metatorio_factorio_project::ScopeAction::place(
+                    offer.preset.clone(),
+                    Some(host.clone()),
+                ),
             ))
             .unwrap();
     }
@@ -625,7 +636,10 @@ fn overlapping_ports_can_return_or_supply_by_changing_site_or_grade() {
         host: home.clone(),
         peer: away.clone(),
     };
-    let mut app = ecs_app::App::new().add(factorio::install).add(install);
+    let mut app = ecs_app::App::new()
+        .add(factorio::install)
+        .add(install_service)
+        .add(install_provider::<Recommendations>);
     app.provide::<Provider>(compiled_provider("press", 1, "Press", "Stamp", move |_| {
         Ok(vec![
             Declaration {
@@ -739,7 +753,10 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
         }
     }
 
-    let mut app = ecs_app::App::new().add(factorio::install).add(install);
+    let mut app = ecs_app::App::new()
+        .add(factorio::install)
+        .add(install_service)
+        .add(install_provider::<Recommendations>);
     app.provide::<Provider>(processes::provider(
         "screen",
         1,

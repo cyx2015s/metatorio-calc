@@ -7,13 +7,13 @@ use metatorio_core::{
     process::{orbital_drop, orbital_export},
 };
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic, SelectionEdit};
 use metatorio_factorio_project::FactoryId;
 use metatorio_factorio_project::ProductionEntry;
 #[cfg(feature = "highs")]
 use metatorio_factorio_project::settings::fields;
 use metatorio_factorio_project::{
-    AppMessage, MechanicAction, MechanicId, MechanicKind, NewMechanic, ProjectId, SelectionEdit,
-    document::AppDocument, state::read::ReadScope,
+    AppMessage, MechanicId, MechanicKind, ProjectId, document::AppDocument, state::read::ReadScope,
 };
 use metatorio_runtime::{Runtime, SolveStatus, universe::expand_located_mechanic};
 use serde_json::json;
@@ -190,20 +190,24 @@ fn bound_shipments_require_one_item_and_a_planet_before_publication() {
         let one = blank.clone().with(item.clone());
         let planet = Some(Location::planet("b"));
         for bad in [
-            blank
-                .clone()
-                .with(MechanicAction::Select(SelectionEdit::Item(
-                    IdWithQuality::new("ore", ""),
-                )))
-                .at(planet.clone()),
-            blank.at(planet.clone()),
-            one.clone().with(item).at(planet.clone()),
-            one.clone()
-                .with(MechanicAction::Select(SelectionEdit::Machine("ore".into())))
-                .at(planet),
-            one.clone().at(None),
-            one.clone().at(Some(Location::space())),
-            one.at(Some(Location::planet(""))),
+            metatorio_factorio_project::ScopeAction::place(
+                blank
+                    .clone()
+                    .with(MechanicAction::Select(SelectionEdit::Item(
+                        IdWithQuality::new("ore", ""),
+                    ))),
+                planet.clone(),
+            ),
+            metatorio_factorio_project::ScopeAction::place(blank, planet.clone()),
+            metatorio_factorio_project::ScopeAction::place(one.clone().with(item), planet.clone()),
+            metatorio_factorio_project::ScopeAction::place(
+                one.clone()
+                    .with(MechanicAction::Select(SelectionEdit::Machine("ore".into()))),
+                planet,
+            ),
+            metatorio_factorio_project::ScopeAction::place(one.clone(), None),
+            metatorio_factorio_project::ScopeAction::place(one.clone(), Some(Location::space())),
+            metatorio_factorio_project::ScopeAction::place(one, Some(Location::planet(""))),
         ] {
             let message = AppMessage::edit(ProjectId(1), FactoryId(3), bad);
             assert!(runtime.dispatch_checked(&guard, message).is_err());
@@ -231,7 +235,7 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
         .dispatch(AppMessage::edit(
             ProjectId(1),
             FactoryId(3),
-            drop.at(Some(Location::planet("b"))),
+            metatorio_factorio_project::ScopeAction::place(drop, Some(Location::planet("b"))),
         ))
         .unwrap();
     let [drop_id] = added.created.mechanics.as_slice() else {
@@ -339,9 +343,11 @@ fn transport_commands_are_editable_clonable_and_undoable() {
     let before = r.state().read_snapshot().export_document();
     use metatorio_factorio_project::{MechanicListAction, ScopeAction};
     let edit = |action| AppMessage::edit(ProjectId(1), FactoryId(3), action);
-    let delivery = route_template(orbital_drop())
-        .with(MechanicAction::Select(SelectionEdit::Item("ore".into())))
-        .at(Some(Location::planet("b")));
+    let delivery = metatorio_factorio_project::ScopeAction::place(
+        route_template(orbital_drop())
+            .with(MechanicAction::Select(SelectionEdit::Item("ore".into()))),
+        Some(Location::planet("b")),
+    );
     let id = r.dispatch(edit(delivery)).unwrap().created.mechanics[0];
     r.dispatch(edit(ScopeAction::Mechanic {
         mechanic: id,

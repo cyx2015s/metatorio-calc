@@ -1,14 +1,14 @@
 //! Search installed working points and authored presets using the same
 //! visible names, typed prototype references and gross material ports.
-use crate::{
-    MechanicAction as Edit, ModuleAction as Module, SelectionEdit, TemperatureEdit,
-    editor::Suggestion, editor::form,
-};
+use crate::editor::form;
 use metatorio_core::{
     Fuel, IdWithQuality, Location, ProcessKey, Processes, ResourceId, dual_var::role,
     process::FrozenProcess,
 };
 use metatorio_data::locale::{self as rich_text, normalize_for_match};
+use metatorio_factorio_catalog::preset::{
+    MechanicAction as Edit, ModuleAction as Module, SelectionEdit, Suggestion, TemperatureEdit,
+};
 use metatorio_factorio_catalog::processes::{CatalogAxis, CatalogValue};
 use std::collections::HashMap;
 

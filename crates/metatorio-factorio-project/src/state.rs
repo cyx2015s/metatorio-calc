@@ -52,9 +52,10 @@ use crate::id::{
 };
 use crate::message::{
     AppMessage, ApplicationAction, CleanupAction, ExternalInputAction, FactoryContextAction,
-    HistoryAction, MechanicAction, MechanicListAction, ModuleAction, PlanningAction, ProjectAction,
-    RuntimeCommand, SolveAction, TargetAction, TargetExpressionAction, TemperatureEdit,
+    HistoryAction, MechanicListAction, PlanningAction, ProjectAction, RuntimeCommand, SolveAction,
+    TargetAction, TargetExpressionAction,
 };
+use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction, TemperatureEdit};
 
 /// 独立于任何 GUI 框架的可变应用状态。
 #[derive(Debug)]
@@ -1360,10 +1361,12 @@ fn validate_positive(name: &str, value: f64) -> Result<(), RuntimeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::{AppMessage, MechanicAction, MechanicListAction, ProjectAction};
+    use crate::MechanicKind;
+    use crate::message::{AppMessage, MechanicListAction, ProjectAction};
     use crate::settings::fields;
-    use crate::{MechanicKind, SelectionEdit};
     use metatorio_core::{DualVar, IdWithQuality};
+    use metatorio_factorio_catalog::preset::MechanicAction;
+    use metatorio_factorio_catalog::preset::SelectionEdit;
     use read::ReadScope;
 
     fn factory_rows(state: &RuntimeState, project: ProjectId, factory: FactoryId) -> ReadScope<'_> {
@@ -1689,7 +1692,10 @@ mod tests {
                 mechanic,
                 action: MechanicAction::Select(SelectionEdit::Item(Default::default())),
             }),
-            edit(crate::NewMechanic::new(MechanicKind::Recipe).replace(mechanic)),
+            edit(crate::ScopeAction::replace(
+                mechanic,
+                metatorio_factorio_catalog::preset::NewMechanic::new(MechanicKind::Recipe),
+            )),
             edit(crate::ScopeAction::Mechanic {
                 mechanic,
                 action: MechanicAction::Select(SelectionEdit::Recipe(Default::default())),
@@ -1749,7 +1755,10 @@ mod tests {
                 .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+                    crate::ScopeAction::place(
+                        metatorio_factorio_catalog::preset::NewMechanic::new(MechanicKind::Recipe),
+                        None,
+                    ),
                 ))
                 .unwrap();
         }
@@ -2069,7 +2078,10 @@ mod tests {
                 .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+                    crate::ScopeAction::place(
+                        metatorio_factorio_catalog::preset::NewMechanic::new(MechanicKind::Recipe),
+                        None,
+                    ),
                 ))
                 .unwrap();
         }
@@ -2143,7 +2155,10 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+                crate::ScopeAction::place(
+                    metatorio_factorio_catalog::preset::NewMechanic::new(MechanicKind::Recipe),
+                    None,
+                ),
             ))
             .unwrap();
         assert_eq!(outcome.created.mechanics.len(), 1);
@@ -2222,7 +2237,10 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+                crate::ScopeAction::place(
+                    metatorio_factorio_catalog::preset::NewMechanic::new(MechanicKind::Recipe),
+                    None,
+                ),
             ))
             .unwrap();
         assert!(result.changed);
@@ -2347,7 +2365,10 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::NewMechanic::new(MechanicKind::Mining).at(None),
+                crate::ScopeAction::place(
+                    metatorio_factorio_catalog::preset::NewMechanic::new(MechanicKind::Mining),
+                    None,
+                ),
             ))
             .unwrap();
         let mechanic = factory_rows(&state, project, factory).row(0).id;
@@ -2407,7 +2428,10 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+                crate::ScopeAction::place(
+                    metatorio_factorio_catalog::preset::NewMechanic::new(MechanicKind::Recipe),
+                    None,
+                ),
             ))
             .unwrap();
         let mechanic = factory_rows(&state, project, factory).row(0).id;
@@ -2446,7 +2470,10 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+                crate::ScopeAction::place(
+                    metatorio_factorio_catalog::preset::NewMechanic::new(MechanicKind::Recipe),
+                    None,
+                ),
             ))
             .unwrap();
         let mechanic = factory_rows(&state, project, factory).row(0).id;
@@ -2530,7 +2557,10 @@ mod tests {
                 .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    crate::NewMechanic::new(kind).at(None),
+                    crate::ScopeAction::place(
+                        metatorio_factorio_catalog::preset::NewMechanic::new(kind),
+                        None,
+                    ),
                 ))
                 .unwrap();
             let rows = factory_rows(state, project, factory);
@@ -2587,7 +2617,10 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::NewMechanic::new(MechanicKind::Solar).at(None),
+                crate::ScopeAction::place(
+                    metatorio_factorio_catalog::preset::NewMechanic::new(MechanicKind::Solar),
+                    None,
+                ),
             ))
             .unwrap();
         let mechanic = factory_rows(&state, project, factory).row(0).id;

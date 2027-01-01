@@ -1,4 +1,4 @@
-use crate::{MechanicAction, MechanicKind, NewMechanic, SelectionEdit};
+use super::{MechanicAction, MechanicKind, NewMechanic, SelectionEdit};
 use metatorio_core::{Location, ProcessKey, process::RouteEnd};
 use serde::Serialize;
 /// 目录中的候选机制。仅按名称匹配或需要额外编辑、降温时在 note 中说明。

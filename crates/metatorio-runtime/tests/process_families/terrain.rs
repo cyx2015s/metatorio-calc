@@ -214,7 +214,11 @@ fn disabling_fast_at_the_lake_does_not_remove_the_quiet_mode() {
             }),
         ));
         for (scope, location) in [(F, None), (U, Some(Location::planet("nauvis")))] {
-            let action = AppMessage::edit(P, scope, fast.clone().at(location));
+            let action = AppMessage::edit(
+                P,
+                scope,
+                metatorio_factorio_project::ScopeAction::place(fast.clone(), location),
+            );
             let id = rt.dispatch(action).unwrap().created.mechanics[0];
             rt.dispatch(AppMessage::edit(
                 P,

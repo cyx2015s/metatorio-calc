@@ -7,9 +7,10 @@ use metatorio_core::{
     PlantMechanic, SpoilMechanic, VirtualScienceMechanic,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::MechanicAction;
+use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_project::{
-    AppMessage, FactoryId, MechanicAction, MechanicId, MechanicKind, ProjectId, ScopeAction,
+    AppMessage, FactoryId, MechanicId, MechanicKind, ProjectId, ScopeAction,
 };
 use metatorio_runtime::{
     Runtime, SolveStatus, column_gen::solve_autoplan_column_gen, solve::factory_candidates,
@@ -214,7 +215,7 @@ fn heat_edits_and_previews_share_the_grade_check_before_commit() {
         )
     };
     let grade = |value: Option<i32>| {
-        MechanicAction::SetTemperature(metatorio_factorio_project::TemperatureEdit::Input(
+        MechanicAction::SetTemperature(metatorio_factorio_catalog::preset::TemperatureEdit::Input(
             value.map(Into::into),
         ))
     };

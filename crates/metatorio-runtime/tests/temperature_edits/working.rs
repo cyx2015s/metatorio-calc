@@ -168,7 +168,13 @@ fn an_unresolved_inlet_can_be_completed_but_an_explicit_bad_preset_rolls_back() 
     let mut rt = heating(json!({"type":"boiler"}));
     for (scope, location) in [(F, None), (U, Some(metatorio_core::Location::space()))] {
         let before = rt.state().read_snapshot();
-        let submit = |new: NewMechanic| AppMessage::edit(P, scope, new.at(location.clone()));
+        let submit = |new: NewMechanic| {
+            AppMessage::edit(
+                P,
+                scope,
+                metatorio_factorio_project::ScopeAction::place(new, location.clone()),
+            )
+        };
         let new = NewMechanic::new(MechanicKind::Boiler).with(select("narrow"));
         let invalid = new
             .clone()

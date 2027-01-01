@@ -15,8 +15,9 @@ fn shipment(process: metatorio_core::ProcessKey, host: Location) -> metatorio_co
     });
     metatorio_core::PlanColumn::placed(activity, Some(host))
 }
+use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, ApplicationAction, HistoryAction, ScopeAction, SelectionEdit,
+    AppDocument, AppMessage, ApplicationAction, HistoryAction, ScopeAction,
 };
 
 fn params<T: serde::de::DeserializeOwned>(json: Value) -> Parameters<T> {
@@ -25,7 +26,8 @@ fn params<T: serde::de::DeserializeOwned>(json: Value) -> Parameters<T> {
 
 #[tokio::test]
 async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
-    use metatorio_factorio_project::{MechanicAction as Field, MechanicId};
+    use metatorio_factorio_catalog::preset::MechanicAction as Field;
+    use metatorio_factorio_project::MechanicId;
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
     let state = mcp.host.as_ref();

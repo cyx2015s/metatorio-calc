@@ -5,7 +5,7 @@ use metatorio_bundle::bundled_games;
 use metatorio_core::DualVar;
 #[cfg(feature = "highs")]
 use metatorio_extensions::select_providers;
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::SelectionEdit;
 #[cfg(feature = "highs")]
 use metatorio_games::Request;
 use metatorio_games::{Games, Source};
@@ -339,7 +339,7 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
 
     let mut app = App::new()
         .add(factorio::install)
-        .add(metatorio_factorio_recommend::install);
+        .add(metatorio_factorio::install_recommend);
     let recipe = "smelt".to_owned();
     app.provide::<Provider>(
         Provider::new::<Recommendations>(
@@ -351,7 +351,7 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
                 // already emitted by this provider.
                 for mut row in suggest_for_flow(store, flow) {
                     if let Some(id) = row.preset.fields.iter().find_map(|field| match field {
-                        metatorio_factorio_project::MechanicAction::Select(
+                        metatorio_factorio_catalog::preset::MechanicAction::Select(
                             SelectionEdit::Recipe(id),
                         ) => Some(id),
                         _ => None,

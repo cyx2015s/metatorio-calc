@@ -1,8 +1,8 @@
 //! Read each role from the private working World, including earlier writes
 //! in the same replacement. Nothing is published until the command succeeds.
 use super::*;
-use crate::SelectionEdit;
 use crate::state::*;
+use metatorio_factorio_catalog::preset::SelectionEdit;
 
 pub(in crate::state) fn apply(
     world: &mut World,
@@ -230,7 +230,9 @@ impl Production<'_> {
             crate::validate::validate_mechanic_site(store, self.components(), &action)?;
         }
         match action {
-            MechanicAction::Inherit(role @ crate::PrototypeRole::Fluid) => {
+            MechanicAction::Inherit(
+                role @ metatorio_factorio_catalog::preset::PrototypeRole::Fluid,
+            ) => {
                 let store = self
                     .store
                     .ok_or(RuntimeError::InvalidOperation("恢复继承需要游戏数据"))?;

@@ -4,14 +4,14 @@
 mod route;
 use metatorio_core::{Accessible, DualVar, IdWithQuality, LocalActivity, Location, RecipeMechanic};
 use metatorio_data::profile::{context_id, prepare};
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction, NewMechanic};
 #[cfg(feature = "highs")]
 use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, ExternalInput, ExternalInputId, HistoryAction, MechanicAction,
-    MechanicKind, MechanicListAction, ModuleAction, NewMechanic, PlanningAction, RuntimeError,
-    RuntimeState, ScopeAction, SettingAction, TargetAction, TargetExpression, TargetExpressionId,
-    TargetTerm, TargetTermId,
+    AppDocument, AppMessage, ExternalInput, ExternalInputId, HistoryAction, MechanicKind,
+    MechanicListAction, PlanningAction, RuntimeError, RuntimeState, ScopeAction, SettingAction,
+    TargetAction, TargetExpression, TargetExpressionId, TargetTerm, TargetTermId,
 };
 use metatorio_runtime::*;
 use serde_json::{Value, json};
@@ -191,7 +191,8 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
             key,
         );
         let edit = |recipe: &RecipeMechanic| {
-            universe(
+            universe(metatorio_factorio_project::ScopeAction::replace(
+                LOCAL,
                 NewMechanic {
                     kind: MechanicKind::Recipe.into(),
                     fields: vec![
@@ -201,9 +202,8 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
                             config: recipe.module_config.clone().into(),
                         }),
                     ],
-                }
-                .replace(LOCAL),
-            )
+                },
+            ))
         };
         reject(rt.dispatch(edit(&stale)), key);
         assert_eq!(rt.state().checkpoint(), disabled);

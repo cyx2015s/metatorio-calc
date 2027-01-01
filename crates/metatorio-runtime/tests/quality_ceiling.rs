@@ -4,14 +4,15 @@ use metatorio_core::{
     Accessible, DualVar, IdWithQuality, LocalActivity, Location, RecipeMechanic, Resource,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::MechanicAction;
+use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_project::settings::{SettingField as _, fields};
 use metatorio_factorio_project::{
     AppDocument, AppMessage, CleanupAction, DispatchResult, DocumentSync, DocumentUpdate,
     ExternalInput, ExternalInputAction, ExternalInputId, FactoryDocument, FactoryId, FlowTarget,
-    HistoryAction, MechanicAction, MechanicId, MechanicListAction, Milestone, PlanningAction,
-    ProductionEntry, ProjectAction, ProjectDocument, ProjectId, ProjectSettings, RuntimeCommand,
-    RuntimeError, ScopeAction, SettingAction, TargetAction, TargetId, TimeScale, document,
+    HistoryAction, MechanicId, MechanicListAction, Milestone, PlanningAction, ProductionEntry,
+    ProjectAction, ProjectDocument, ProjectId, ProjectSettings, RuntimeCommand, RuntimeError,
+    ScopeAction, SettingAction, TargetAction, TargetId, TimeScale, document,
 };
 use metatorio_runtime::*;
 use serde_json::json;

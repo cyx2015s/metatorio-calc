@@ -1,9 +1,9 @@
 //! Exercise a real context load and the same World picker as the desktop.
 
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction, NewMechanic};
 use metatorio_factorio_project::{
-    AppMessage, ApplicationAction, MechanicAction, MechanicKind, ModuleAction, NewMechanic,
-    ProjectAction, ScopeAction,
+    AppMessage, ApplicationAction, MechanicKind, ProjectAction, ScopeAction,
     validate::{MechanicOptions, MechanicPicker as Pick, ModuleOptions},
 };
 
@@ -138,11 +138,12 @@ async fn allowed_modules_filters_by_machine_and_recipe() {
         AppMessage::edit(
             project,
             factory,
-            NewMechanic::new(MechanicKind::Recipe)
-                .with(MechanicAction::Select(SelectionEdit::Recipe(
-                    "electronic-circuit".into(),
-                )))
-                .at(None),
+            metatorio_factorio_project::ScopeAction::place(
+                NewMechanic::new(MechanicKind::Recipe).with(MechanicAction::Select(
+                    SelectionEdit::Recipe("electronic-circuit".into()),
+                )),
+                None,
+            ),
         ),
     )
     .await

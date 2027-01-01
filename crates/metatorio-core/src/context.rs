@@ -158,3 +158,17 @@ impl GameState {
         self.day_night_cycle = property("day-night-cycle").unwrap_or(25_200.0);
     }
 }
+
+impl GameState {
+    /// Build a neutral expansion state in catalog quality order. A catalog
+    /// without quality prototypes retains the single normal grade. No project
+    /// settings, research progress or surface assumptions are applied.
+    pub fn catalog(store: &PrototypeStore) -> GameState {
+        let mut game = GameState::default();
+        let qualities = store.quality_order();
+        if !qualities.is_empty() {
+            game.qualities = qualities.to_vec();
+        }
+        game
+    }
+}

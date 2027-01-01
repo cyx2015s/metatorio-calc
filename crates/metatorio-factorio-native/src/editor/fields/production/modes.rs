@@ -5,9 +5,10 @@ use crate::{editor::catalog::show_results, project::site_name};
 use metatorio_core::{
     Location, ProcessKey, Processes, expand::AddressedPreview, process::FrozenProcess,
 };
+use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::processes::ProcessCatalog;
 use metatorio_factorio_host::app::{CatalogLabels, CatalogStamp};
-use metatorio_factorio_project::{SelectionEdit, editor::ProcessSite};
+use metatorio_factorio_project::editor::ProcessSite;
 
 mod filters;
 use filters::Filters;

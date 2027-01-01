@@ -1,18 +1,19 @@
 //! Read-only, component-shaped publication for production editors.
 //! This boundary has no deserializer. Edits must use checked commands,
 //! including edits initiated by a host with an older component snapshot.
+pub use crate::MechanicKind;
 use crate::{
-    ExternalInput, FactoryId, FlowTarget, MechanicAction as Edit, MechanicId, SelectionEdit,
-    TargetExpressionId, TargetTerm, document::ProjectContent, state::read::ReadRow,
-    validate::MechanicPicker as Pick,
+    ExternalInput, FactoryId, FlowTarget, MechanicId, TargetExpressionId, TargetTerm,
+    document::ProjectContent, state::read::ReadRow, validate::MechanicPicker as Pick,
 };
-pub use crate::{MechanicKind, PrototypeRole};
 use metatorio_core::{
     IdWithQuality, Location,
     dimensions::Dimensions,
     mechanic::{ComponentValues, MechanicComponents},
 };
 use metatorio_data::store::PrototypeGroup as Group;
+use metatorio_factorio_catalog::preset::PrototypeRole;
+use metatorio_factorio_catalog::preset::{MechanicAction as Edit, SelectionEdit};
 use serde::Serialize;
 
 mod preview;
@@ -119,40 +120,6 @@ macro_rules! selector_roles {
         named { $( $n:ident: $named:ident, )+ }
         $($rest:tt)*
     ) => {
-        impl PrototypeRole {
-            fn graded(self) -> bool {
-                matches!(self, $( Self::$graded )|+)
-            }
-
-            // A provider owns the device and its quality as a tuple.
-            fn offered(self, row: metatorio_core::mechanic::MechanicComponents<'_>) -> bool {
-                self != Self::Machine || row.process.is_none()
-            }
-
-            pub(crate) fn on(row: metatorio_core::mechanic::MechanicComponents<'_>) -> impl Iterator<Item = Self> {
-                [
-                    $( row.$g.map(|_| Self::$graded), )+
-                    $( row.$n.map(|_| Self::$named), )+
-                    row.process.map(|_| Self::Process),
-                ]
-                .into_iter()
-                .flatten()
-                .filter(move |role| role.offered(row))
-            }
-        }
-
-        impl SelectionEdit {
-            /// Borrow the selected catalog name and optional quality without
-            /// applying a draft to a dummy entity. A mode owns a whole tuple.
-            pub fn prototype(&self) -> Option<(&str, Option<&str>)> {
-                match self {
-                    $( Self::$graded(v) => Some((&v.id, Some(&v.quality))), )+
-                    $( Self::$named(v) => Some((v, None)), )+
-                    Self::Process(_) => None,
-                }
-            }
-        }
-
         impl Selector {
             pub fn reference<'a>(&self, m: MechanicComponents<'a>) -> Option<Reference<'a>> {
                 use Reference::*;
@@ -237,12 +204,6 @@ pub struct Form {
     pub allows_fluid_fuel: bool,
     pub default_neighbours: Option<u8>,
     pub selectors: Vec<Selector>,
-}
-
-impl PrototypeRole {
-    pub(crate) fn selects_work(self) -> bool {
-        matches!(self, Self::Recipe | Self::Resource)
-    }
 }
 
 impl Form {
@@ -365,6 +326,3 @@ pub fn form(kind: MechanicKind) -> Option<&'static Form> {
 
 #[cfg(test)]
 mod tests;
-
-mod suggestion;
-pub use suggestion::{Suggestion, Suggestions};

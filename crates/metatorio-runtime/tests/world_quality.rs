@@ -10,13 +10,13 @@ use metatorio_core::{
     process::{orbital_drop, orbital_export},
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::MechanicAction;
+use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_project::{
     AppDocument, AppMessage, ExpressionTerm, ExternalInput, ExternalInputAction, ExternalInputId,
-    ExternalPrice, FactoryDocument, FactoryId, FlowTarget, MechanicAction, MechanicId,
-    ProductionEntry, ProjectDocument, ProjectId, RuntimeState, ScopeAction, TargetAction,
-    TargetExpression, TargetExpressionAction, TargetExpressionId, TargetId, TargetTerm,
-    TargetTermId,
+    ExternalPrice, FactoryDocument, FactoryId, FlowTarget, MechanicId, ProductionEntry,
+    ProjectDocument, ProjectId, RuntimeState, ScopeAction, TargetAction, TargetExpression,
+    TargetExpressionAction, TargetExpressionId, TargetId, TargetTerm, TargetTermId,
 };
 use metatorio_runtime::*;
 use serde_json::json;

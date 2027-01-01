@@ -2,12 +2,12 @@
 //! World and the prototype store together. Picking never expands a row,
 //! enumerates loadouts or relaxes a constraint in the eventual edit.
 use super::{ModuleSite, RuntimeError, allowed_machines, module_edit};
-use crate::PrototypeRole as Role;
 use metatorio_core::{mechanic::MechanicComponents, modules::ModuleHost};
 use metatorio_data::{
     MiningDrillComponent, ModuleComponent, ResourceEntityComponent,
     store::{PrototypeGroup, PrototypeStore},
 };
+use metatorio_factorio_catalog::preset::PrototypeRole as Role;
 use metatorio_factorio_catalog::prototype::Inlet;
 use metatorio_factorio_catalog::prototype::{AllowedFuels, allowed_fuels};
 
@@ -65,22 +65,6 @@ pub enum MechanicOptions {
     LaunchSilo {
         names: Vec<String>,
     },
-}
-
-impl Role {
-    /// Only a fixed working inlet has an unbound, resolved form. Missing
-    /// prototypes, conversion inputs and open ports cannot supply a default.
-    pub(crate) fn inherited_name<'s>(
-        self,
-        store: &'s PrototypeStore,
-        row: MechanicComponents<'_>,
-    ) -> Option<&'s str> {
-        if self != Self::Fluid || row.fluid.is_none() {
-            return None;
-        }
-        let name = row.inlet_filter(store)?;
-        row.accepts_working_fluid(store, name).then_some(name)
-    }
 }
 
 fn compatible(store: &PrototypeStore, host: ModuleHost<'_>) -> Vec<String> {

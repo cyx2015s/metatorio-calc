@@ -2,8 +2,8 @@
 //! without requiring a legacy configuration to be repaired in one step.
 use super::*;
 use ModuleAction::*;
+use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_project::FactoryId;
-use metatorio_factorio_project::SelectionEdit;
 
 fn slot(index: usize, name: Option<&str>) -> ModuleAction {
     SetModuleSlot {

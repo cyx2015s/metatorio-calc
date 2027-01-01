@@ -3,8 +3,9 @@
 use ecs_app::App;
 use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeGroup;
-use metatorio_factorio_project::SelectionEdit;
-use metatorio_factorio_project::{MechanicAction, MechanicKind, editor::Suggestion};
+use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_catalog::preset::{MechanicAction, Suggestion};
+use metatorio_factorio_project::MechanicKind;
 use metatorio_games::{Games, Provider, Source};
 use metatorio_runtime::{
     Runtime, factorio,
@@ -59,10 +60,12 @@ fn an_independent_provider_can_run_on_the_original_project_without_a_catalog_fal
                 emit.push(Suggestion {
                     host: None,
                     matched_end: None,
-                    preset: metatorio_factorio_project::NewMechanic::new(MechanicKind::Recipe)
-                        .with(MechanicAction::Select(SelectionEdit::Recipe(
-                            "smelt".into(),
-                        ))),
+                    preset: metatorio_factorio_catalog::preset::NewMechanic::new(
+                        MechanicKind::Recipe,
+                    )
+                    .with(MechanicAction::Select(SelectionEdit::Recipe(
+                        "smelt".into(),
+                    ))),
                     name: "smelt".into(),
                     role: "producer".into(),
                     note: Some("approved".into()),

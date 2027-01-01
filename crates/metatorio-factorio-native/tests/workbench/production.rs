@@ -2,7 +2,7 @@
 use super::*;
 use metatorio_core::IdWithQuality;
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::SelectionEdit;
 use serde_json::{Value, json};
 
 const P: ProjectId = ProjectId(1);

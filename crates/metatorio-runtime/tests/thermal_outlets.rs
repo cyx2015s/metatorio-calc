@@ -7,11 +7,12 @@ mod planner;
 use ecs_app::App;
 use metatorio_core::{Context, DualVar, Fuel, GameState, Process, Processes, Temperature};
 use metatorio_data::store::{PrototypeCatalog, PrototypeStore};
+use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic};
 use metatorio_factorio_catalog::processes::{self, Mechanism};
-use metatorio_factorio_project::SelectionEdit;
 use metatorio_factorio_project::{
-    AppMessage, Diagnostic, FactoryId, LpSolver, MechanicAction, MechanicKind, MechanicListAction,
-    NewMechanic, ProjectId, ScopeAction,
+    AppMessage, Diagnostic, FactoryId, LpSolver, MechanicKind, MechanicListAction, ProjectId,
+    ScopeAction,
 };
 use metatorio_games::{Games, Provider};
 use metatorio_runtime::{
@@ -138,7 +139,11 @@ fn add_bath(rt: &mut Runtime, enabled: bool) {
         .process;
     let bath = NewMechanic::new(MechanicKind::Process)
         .with(MechanicAction::Select(SelectionEdit::Process(key)));
-    let edit = AppMessage::edit(P, F, bath.at(None));
+    let edit = AppMessage::edit(
+        P,
+        F,
+        metatorio_factorio_project::ScopeAction::place(bath, None),
+    );
     let id = rt.dispatch(edit).unwrap().created.mechanics[0];
     if !enabled {
         rt.dispatch(AppMessage::edit(

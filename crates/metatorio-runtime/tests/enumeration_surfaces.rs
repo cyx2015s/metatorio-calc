@@ -2,13 +2,14 @@
 use metatorio_core::{Accessibility, BeaconConfig, IdWithQuality, ModuleConfig};
 use metatorio_core::{AccessibilityOptions, Accessible, Context, GameState, LocalActivity};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_catalog::preset::MechanicAction;
 #[cfg(feature = "highs")]
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_project::{
     AppDocument, AppMessage, ApplicationAction, AutoBeaconPlan, ExternalInputId,
-    FactoryContextAction, FactoryId, HistoryAction, LpSolver, MechanicAction, MechanicId,
-    MechanicKind, Milestone, PlanningAction, ProjectAction, ProjectDocument, ProjectId,
-    ProjectSettings, ScopeAction, SettingAction, TargetAction, TargetId, editor, settings,
+    FactoryContextAction, FactoryId, HistoryAction, LpSolver, MechanicId, MechanicKind, Milestone,
+    PlanningAction, ProjectAction, ProjectDocument, ProjectId, ProjectSettings, ScopeAction,
+    SettingAction, TargetAction, TargetId, editor, settings,
 };
 
 use metatorio_runtime::{

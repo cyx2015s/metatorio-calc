@@ -227,3 +227,27 @@ mod tests {
         assert_eq!(v["💧"][4].as_f64(), Some(1.5));
     }
 }
+
+// These records come from the save format. Preserve supported defaults
+// (e.g. omitted row IDs and older cost tables), but do not turn a misspelled
+// price, bound or tower configuration into its default during an edit.
+// Forward the original map so that duplicates still reach the typed decoder.
+pub fn named_input<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<T, D::Error> {
+    use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+
+    struct Record<T>(std::marker::PhantomData<T>);
+    impl<'de, T: serde::Deserialize<'de>> Visitor<'de> for Record<T> {
+        type Value = T;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("含具名字段的编辑对象")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+            reject_unknown(MapAccessDeserializer::new(map))
+        }
+    }
+    d.deserialize_map(Record(std::marker::PhantomData))
+}

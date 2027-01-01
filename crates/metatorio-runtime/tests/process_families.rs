@@ -27,15 +27,16 @@ use metatorio_core::{
     expand::{expand, port_flows, port_flows_components},
 };
 use metatorio_data::store::{PrototypeCatalog, PrototypeStore};
+use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction, NewMechanic};
 use metatorio_factorio_catalog::processes::{self, Mechanism};
 use metatorio_factorio_project::FactoryId;
-use metatorio_factorio_project::SelectionEdit;
 use metatorio_factorio_project::{
     AppDocument, AppMessage, BudgetEdit, Diagnostic, ExternalInput, ExternalInputAction,
-    ExternalInputId, FactoryDocument, FactorySettings, FlowTarget, MechanicAction, MechanicEntry,
-    MechanicId, MechanicKind, MechanicListAction, Milestone, ModuleAction, NewMechanic,
-    ProjectDocument, ProjectId, ProjectImport, ProjectSettings, ScopeAction, SettingAction,
-    TargetAction, TargetId, editor, validate, write_document_file,
+    ExternalInputId, FactoryDocument, FactorySettings, FlowTarget, MechanicEntry, MechanicId,
+    MechanicKind, MechanicListAction, Milestone, ProjectDocument, ProjectId, ProjectImport,
+    ProjectSettings, ScopeAction, SettingAction, TargetAction, TargetId, editor, validate,
+    write_document_file,
 };
 use metatorio_games::{Games, Preference, Provider, Source};
 use metatorio_runtime::{
@@ -458,7 +459,11 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
     };
     let quiet = NewMechanic::new(MechanicKind::Process)
         .with(MechanicAction::Select(SelectionEdit::Process(key("quiet"))));
-    let add = AppMessage::edit(P, F, quiet.at(None));
+    let add = AppMessage::edit(
+        P,
+        F,
+        metatorio_factorio_project::ScopeAction::place(quiet, None),
+    );
     let id = rt.dispatch(add).unwrap().created.mechanics[0];
     let edit = |action| {
         AppMessage::edit(
@@ -485,14 +490,16 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
         rt.dispatch(AppMessage::edit(
             P,
             F,
-            NewMechanic {
-                kind: MechanicKind::Process,
-                fields: vec![
-                    MechanicAction::Select(SelectionEdit::Process(key("quiet"))),
-                    MechanicAction::Select(SelectionEdit::Process(key("fast")))
-                ],
-            }
-            .replace(id)
+            metatorio_factorio_project::ScopeAction::replace(
+                id,
+                NewMechanic {
+                    kind: MechanicKind::Process,
+                    fields: vec![
+                        MechanicAction::Select(SelectionEdit::Process(key("quiet"))),
+                        MechanicAction::Select(SelectionEdit::Process(key("fast")))
+                    ],
+                }
+            )
         ))
         .is_err()
     );
@@ -576,7 +583,11 @@ fn recalibrated_zero_cannot_duplicate_or_reenable_a_disabled_mode() {
     let add = NewMechanic::new(MechanicKind::Process)
         .with(MechanicAction::Select(SelectionEdit::Process(legacy)));
     let mechanic = rt
-        .dispatch(AppMessage::edit(P, F, add.at(None)))
+        .dispatch(AppMessage::edit(
+            P,
+            F,
+            metatorio_factorio_project::ScopeAction::place(add, None),
+        ))
         .unwrap()
         .created
         .mechanics[0];

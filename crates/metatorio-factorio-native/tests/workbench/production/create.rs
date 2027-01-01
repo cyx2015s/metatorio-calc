@@ -544,9 +544,10 @@ fn planetary_replacements_keep_the_row_not_its_configuration_in_both_directions(
     )))
     .unwrap();
     let other = rt
-        .dispatch(edit(
-            NewMechanic::new(MechanicKind::Solar).at(Some(Location::space())),
-        ))
+        .dispatch(edit(metatorio_factorio_project::ScopeAction::place(
+            NewMechanic::new(MechanicKind::Solar),
+            Some(Location::space()),
+        )))
         .unwrap()
         .created
         .mechanics[0];
@@ -695,7 +696,10 @@ fn replacing_with_a_published_mode_requires_the_complete_previewed_choice() {
         .dispatch(AppMessage::edit(
             scope.project,
             scope.target,
-            NewMechanic::new(MechanicKind::Solar).at(None),
+            metatorio_factorio_project::ScopeAction::place(
+                NewMechanic::new(MechanicKind::Solar),
+                None,
+            ),
         ))
         .unwrap()
         .created

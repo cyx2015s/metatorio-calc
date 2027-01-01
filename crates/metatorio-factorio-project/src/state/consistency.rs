@@ -1,11 +1,11 @@
 //! Dependent edits are part of the initiating transaction. A host must
 //! never repair a newer document by executing an older command receipt.
 use super::*;
-use crate::SelectionEdit;
 use crate::settings::{Setting, fields};
 use metatorio_core::{DualVar, IdWithQuality, mechanic::MechanicComponents};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord};
 use metatorio_data::{MiningDrillComponent, RecipeComponent};
+use metatorio_factorio_catalog::preset::SelectionEdit;
 
 impl Edit<'_> {
     pub(super) fn edit_mechanic(
@@ -106,7 +106,8 @@ pub(super) fn apply_field(
     let grade_edit = matches!(
         &action,
         MechanicAction::SetTemperature(
-            crate::TemperatureEdit::Input(Some(_)) | crate::TemperatureEdit::Output(Some(_))
+            metatorio_factorio_catalog::preset::TemperatureEdit::Input(Some(_))
+                | metatorio_factorio_catalog::preset::TemperatureEdit::Output(Some(_))
         )
     );
     let parameter_edit = matches!(

@@ -3,15 +3,16 @@ use metatorio_core::{
     IdWithQuality, Location,
     process::{orbital_drop, orbital_export},
 };
-use metatorio_factorio_project::MechanicAction;
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::MechanicAction;
+use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_catalog::preset::{ModuleAction, NewMechanic, TemperatureEdit};
 use metatorio_factorio_project::state::{
     SessionComponent,
     mechanism::{FuelSlot, InstalledModules, Machine},
 };
 use metatorio_factorio_project::{
-    AppMessage, FactoryId, MechanicId, MechanicKind, ModuleAction, NewMechanic, ProjectAction,
-    ProjectId, RuntimeState, ScopeAction, TemperatureEdit,
+    AppMessage, FactoryId, MechanicId, MechanicKind, ProjectAction, ProjectId, RuntimeState,
+    ScopeAction,
 };
 use metatorio_runtime::*;
 use serde_json::json;
@@ -160,7 +161,10 @@ fn changing_place_and_replacing_a_disabled_local_keep_the_same_entity() {
     let switch = AppMessage::edit(
         PROJECT,
         UNIVERSE,
-        NewMechanic::new(MechanicKind::Solar).replace(ROW),
+        metatorio_factorio_project::ScopeAction::replace(
+            ROW,
+            NewMechanic::new(MechanicKind::Solar),
+        ),
     );
     assert!(state.dispatch(switch.clone()).unwrap().changed);
     assert!(!state.dispatch(switch).unwrap().changed);
@@ -220,11 +224,13 @@ fn replace_local(target: FactoryId, kind: MechanicKind, fields: Vec<MechanicActi
     AppMessage::edit(
         PROJECT,
         target,
-        NewMechanic {
-            kind: kind.into(),
-            fields,
-        }
-        .replace(ROW),
+        metatorio_factorio_project::ScopeAction::replace(
+            ROW,
+            NewMechanic {
+                kind: kind.into(),
+                fields,
+            },
+        ),
     )
 }
 
@@ -240,9 +246,10 @@ fn creation_publishes_only_the_final_roles_in_one_guarded_step() {
             AppMessage::edit(
                 PROJECT,
                 scope,
-                NewMechanic::new(MechanicKind::Boiler)
-                    .with(field)
-                    .at(location),
+                metatorio_factorio_project::ScopeAction::place(
+                    NewMechanic::new(MechanicKind::Boiler).with(field),
+                    location,
+                ),
             )
         };
         let before = runtime.state().checkpoint();
@@ -308,7 +315,7 @@ fn new_factories_are_empty_and_explicit_drafts_round_trip_all_roles() {
         let change = state.dispatch(AppMessage::edit(
             PROJECT,
             factory,
-            NewMechanic::new(kind).at(None),
+            metatorio_factorio_project::ScopeAction::place(NewMechanic::new(kind), None),
         ));
         if kind == MechanicKind::Process {
             assert!(change.is_err());
@@ -395,17 +402,41 @@ fn shipment_bindings_survive_a_reopen_without_the_catalog() {
         let draft = NewMechanic::new(MechanicKind::Process)
             .with(MechanicAction::Select(SelectionEdit::Process(key)));
         let shipment = draft.clone().with(select(item.clone()));
-        let add = |row: NewMechanic| AppMessage::edit(PROJECT, scope, row.at(Some(planet.clone())));
-        let before = runtime.state().checkpoint();
-        for bad in [
-            AppMessage::edit(PROJECT, scope, shipment.clone().at(Some(Location::space()))),
+        let add = |row: NewMechanic| {
             AppMessage::edit(
                 PROJECT,
                 scope,
-                shipment.clone().at(Some(Location::planet(""))),
+                metatorio_factorio_project::ScopeAction::place(row, Some(planet.clone())),
+            )
+        };
+        let before = runtime.state().checkpoint();
+        for bad in [
+            AppMessage::edit(
+                PROJECT,
+                scope,
+                metatorio_factorio_project::ScopeAction::place(
+                    shipment.clone(),
+                    Some(Location::space()),
+                ),
             ),
-            AppMessage::edit(PROJECT, scope, shipment.clone().at(None)),
-            AppMessage::edit(PROJECT, FACTORY, shipment.clone().at(None)),
+            AppMessage::edit(
+                PROJECT,
+                scope,
+                metatorio_factorio_project::ScopeAction::place(
+                    shipment.clone(),
+                    Some(Location::planet("")),
+                ),
+            ),
+            AppMessage::edit(
+                PROJECT,
+                scope,
+                metatorio_factorio_project::ScopeAction::place(shipment.clone(), None),
+            ),
+            AppMessage::edit(
+                PROJECT,
+                FACTORY,
+                metatorio_factorio_project::ScopeAction::place(shipment.clone(), None),
+            ),
             add(draft.clone().with(select(IdWithQuality::default()))),
             add(draft.clone().with(select(IdWithQuality::new("cargo", "")))),
             add(draft),
@@ -481,7 +512,10 @@ fn offline_item_drafts_can_still_select_and_clear_the_same_role_as_cargo() {
     let mut state = session();
     for scope in BOTH {
         let site = (scope == UNIVERSE).then_some(Location::space());
-        let draft = NewMechanic::new(MechanicKind::ItemFuel).at(site);
+        let draft = metatorio_factorio_project::ScopeAction::place(
+            NewMechanic::new(MechanicKind::ItemFuel),
+            site,
+        );
         let id = state
             .dispatch(AppMessage::edit(PROJECT, scope, draft))
             .unwrap()
@@ -669,7 +703,13 @@ fn replacing_a_machine_with_an_item_route_keeps_only_compatible_bindings() {
     use metatorio_factorio_project::state::mechanism::Item;
     let mut runtime = freight();
     let scope = UNIVERSE;
-    let edit = |new: NewMechanic| AppMessage::edit(PROJECT, scope, new.replace(ROW));
+    let edit = |new: NewMechanic| {
+        AppMessage::edit(
+            PROJECT,
+            scope,
+            metatorio_factorio_project::ScopeAction::replace(ROW, new),
+        )
+    };
     let payload = IdWithQuality::new("cargo", "rare");
     let drop = NewMechanic::new(MechanicKind::Process)
         .with(MechanicAction::Select(SelectionEdit::Process(
@@ -686,7 +726,11 @@ fn replacing_a_machine_with_an_item_route_keeps_only_compatible_bindings() {
     // The other owner has an identically numbered row and no site. The
     // universe row is in space. Neither can host a shipment.
     for target in BOTH {
-        let cmd = AppMessage::edit(PROJECT, target, drop.clone().replace(ROW));
+        let cmd = AppMessage::edit(
+            PROJECT,
+            target,
+            metatorio_factorio_project::ScopeAction::replace(ROW, drop.clone()),
+        );
         assert!(runtime.dispatch_checked(&guard, cmd).is_err());
         assert!(initial.is_current(runtime.state()));
     }

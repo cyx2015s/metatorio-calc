@@ -8,10 +8,10 @@ use metatorio_core::{
     process::{orbital_drop, orbital_export},
 };
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic, SelectionEdit};
 use metatorio_factorio_project::FactoryId;
 use metatorio_factorio_project::{
-    AppMessage, MechanicAction, MechanicId, MechanicKind, MechanicListAction, NewMechanic,
-    ProjectId, ScopeAction, SelectionEdit,
+    AppMessage, MechanicId, MechanicKind, MechanicListAction, ProjectId, ScopeAction,
     document::AppDocument,
     state::{DisplayAnnotation, RowAnnotation, SessionComponent},
 };
@@ -135,7 +135,11 @@ fn add_drop(location: Location, item: IdWithQuality) -> AppMessage {
             orbital_drop(),
         )))
         .with(MechanicAction::Select(SelectionEdit::Item(item)));
-    AppMessage::edit(P, U, delivery.at(Some(location)))
+    AppMessage::edit(
+        P,
+        U,
+        metatorio_factorio_project::ScopeAction::place(delivery, Some(location)),
+    )
 }
 
 #[test]
@@ -151,7 +155,11 @@ fn an_active_reverse_route_cannot_steal_a_disabled_delivery_or_its_notes() {
         )))
         .with(MechanicAction::Select(SelectionEdit::Item(ore.clone())));
     let reverse_id = runtime
-        .dispatch(AppMessage::edit(P, U, reverse.at(Some(planet.clone()))))
+        .dispatch(AppMessage::edit(
+            P,
+            U,
+            metatorio_factorio_project::ScopeAction::place(reverse, Some(planet.clone())),
+        ))
         .unwrap()
         .created
         .mechanics[0];

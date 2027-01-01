@@ -6,14 +6,14 @@ publish = false
 description = "Optional Factorio supply and demand suggestions from prototype ports"
 
 [dependencies]
-metatorio-factorio-project.workspace = true
+metatorio-factorio-catalog.workspace = true
 metatorio-recommend.workspace = true
 ecs-app.workspace = true
 metatorio-games.workspace = true
 metatorio-core = { path = "../metatorio-core" }
 metatorio-data = { path = "../metatorio-data" }
-metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
 
 [dev-dependencies]
-metatorio-factorio-catalog.workspace = true
+metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
+metatorio-factorio-project.workspace = true
 serde_json.workspace = true

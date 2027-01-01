@@ -11,10 +11,11 @@ mod route;
 
 use metatorio_core::{Accessible, DualVar, LaunchChoice, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_catalog::preset::MechanicAction;
+use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_project::{
-    AppMessage, ExternalInputId, LpSolver, MechanicAction, MechanicId, MechanicKind, Milestone,
-    ProductionEntry, ProjectDocument, ScopeAction, TargetId,
+    AppMessage, ExternalInputId, LpSolver, MechanicId, MechanicKind, Milestone, ProductionEntry,
+    ProjectDocument, ScopeAction, TargetId,
 };
 use metatorio_runtime::{
     solve::{PlanMethod, factory_candidates},
@@ -450,11 +451,11 @@ fn an_item_field_only_checks_the_launch_role_when_installed() {
             })
         );
         assert_eq!(
-            MechanicPicker::Prototype(metatorio_factorio_project::PrototypeRole::Item)
+            MechanicPicker::Prototype(metatorio_factorio_catalog::preset::PrototypeRole::Item)
                 .options(&catalog, local)
                 .unwrap(),
             Some(MechanicOptions::Prototype {
-                role: metatorio_factorio_project::PrototypeRole::Item,
+                role: metatorio_factorio_catalog::preset::PrototypeRole::Item,
                 inherited_name: None,
                 names: vec!["payload".into()]
             })

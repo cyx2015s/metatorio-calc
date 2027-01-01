@@ -3696,6 +3696,7 @@ dependencies = [
  "metatorio-core",
  "metatorio-data",
  "metatorio-extensions",
+ "metatorio-factorio",
  "metatorio-factorio-browser",
  "metatorio-factorio-catalog",
  "metatorio-factorio-insights",

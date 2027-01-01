@@ -9,10 +9,11 @@ mod desktop;
 mod fixture;
 
 use metatorio_core::{Location, ProcessKey, Resource};
+use metatorio_factorio_catalog::preset::NewMechanic;
 use metatorio_factorio_catalog::{processes::ProcessFilter, prototype::EditorTarget};
 use metatorio_factorio_host::app::{self, FactorioEditor};
 use metatorio_factorio_project::{
-    AppMessage, FactoryId, MechanicId, NewMechanic, ProjectId, validate::MechanicPicker,
+    AppMessage, FactoryId, MechanicId, ProjectId, validate::MechanicPicker,
 };
 use metatorio_runtime::EditGuard;
 use serde::Deserialize;

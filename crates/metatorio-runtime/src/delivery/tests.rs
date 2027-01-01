@@ -90,7 +90,8 @@ fn a_metered_burn_and_a_separate_order_can_share_a_converter_but_not_spend_the_s
 #[test]
 fn an_idle_draft_is_not_a_source_and_a_load_cannot_change_sites() {
     use crate::Runtime;
-    use metatorio_factorio_project::{AppMessage, FactoryId, MechanicKind, NewMechanic, ProjectId};
+    use metatorio_factorio_catalog::preset::NewMechanic;
+    use metatorio_factorio_project::{AppMessage, FactoryId, MechanicKind, ProjectId};
     use serde_json::json;
     let mut rt = Runtime::new();
     rt.import_document_value(
@@ -108,7 +109,10 @@ fn an_idle_draft_is_not_a_source_and_a_load_cannot_change_sites() {
         .dispatch(AppMessage::edit(
             p,
             f,
-            NewMechanic::new(MechanicKind::Recipe).at(Some(home.clone())),
+            metatorio_factorio_project::ScopeAction::place(
+                NewMechanic::new(MechanicKind::Recipe),
+                Some(home.clone()),
+            ),
         ))
         .unwrap()
         .created

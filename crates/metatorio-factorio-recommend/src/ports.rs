@@ -13,8 +13,8 @@ use metatorio_data::{
     store::PrototypeRecord,
     types::BoilerMode,
 };
-use metatorio_factorio_project::SelectionEdit;
-use metatorio_factorio_project::TemperatureEdit;
+use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_catalog::preset::TemperatureEdit;
 use metatorio_recommend::{Offer, Offered, Ports};
 use std::fmt::Write;
 
@@ -249,7 +249,7 @@ pub(super) fn processes(store: &PrototypeStore, resource: &Resource, emit: &mut 
 }
 
 pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar, emit: &mut dyn FnMut(Suggestion)) {
-    let game = catalog_game(store);
+    let game = GameState::catalog(store);
     let ctx = Context::new(store, &game);
     let fluid = wanted
         .get::<port::Fluid>()

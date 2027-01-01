@@ -11,22 +11,23 @@
 //! 按名删除设置时，World 中当前生效的完整键优先。更换 Mod 后仍可清理旧条目。
 //! 未命中时再查目录，已知键允许重复删除，拼错名称或品质则报错。
 
-use crate::SelectionEdit;
 use metatorio_core::dual_var::role;
 use metatorio_core::{
     BeaconConfig, DualVar, Fuel, IdWithQuality, LocalActivity, Location, Processes, ResourceId,
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
+use metatorio_factorio_catalog::preset::SelectionEdit;
 
 use crate::ScopeAction;
 use crate::document::AutoBeaconPlan;
 use crate::id::MechanicId;
 use crate::message::{
-    AppMessage, ExternalInputAction, FactoryContextAction, MechanicAction, ModuleAction,
-    PlanningAction, SettingAction, TargetAction, TargetExpressionAction, TemperatureEdit,
+    AppMessage, ExternalInputAction, FactoryContextAction, PlanningAction, SettingAction,
+    TargetAction, TargetExpressionAction,
 };
 use crate::state::RuntimeError;
 use metatorio_core::resource::Resource;
+use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction, TemperatureEdit};
 
 mod category;
 pub use category::allowed_machines;
@@ -1060,7 +1061,7 @@ pub(crate) fn validate_heat_temperature(
 pub(crate) fn validate_initial(
     store: Option<&PrototypeStore>,
     location: Option<&metatorio_core::Location>,
-    new: &crate::NewMechanic,
+    new: &metatorio_factorio_catalog::preset::NewMechanic,
 ) -> Result<(), RuntimeError> {
     validate_destination(store, location, new.kind)?;
     validate_preset(store, new)
@@ -1087,7 +1088,7 @@ pub(crate) fn validate_destination(
 // The chosen declaration decides which additional fields exist.
 fn validate_preset(
     store: Option<&PrototypeStore>,
-    new: &crate::NewMechanic,
+    new: &metatorio_factorio_catalog::preset::NewMechanic,
 ) -> Result<(), RuntimeError> {
     if crate::editor::required_selection(new.kind).is_some() {
         let (mut selected, mut item, mut peer) = (false, false, false);
@@ -1851,8 +1852,9 @@ mod tests {
 
     #[test]
     fn switching_processes_keeps_compatible_ports_and_checks_the_resolved_host() {
-        use crate::{FactoryId, MechanicKind, NewMechanic, ProjectId, editor::PreviewRows};
+        use crate::{FactoryId, MechanicKind, ProjectId, editor::PreviewRows};
         use metatorio_core::process::{offshore, orbital_drop, orbital_export};
+        use metatorio_factorio_catalog::preset::NewMechanic;
         let store = process_catalog();
         let mut state = crate::RuntimeState::new(
             serde_json::from_value(json!({
@@ -1869,10 +1871,16 @@ mod tests {
         let edit = |action| AppMessage::edit(ProjectId(1), FactoryId(2), action);
         let process = |key| MechanicAction::Select(SelectionEdit::Process(key));
         let route = NewMechanic::new(MechanicKind::Process).with(process(orbital_drop()));
-        assert!(edit_world(&mut state, edit(route.clone().at(None))).is_err());
+        assert!(
+            edit_world(
+                &mut state,
+                edit(crate::ScopeAction::place(route.clone(), None))
+            )
+            .is_err()
+        );
         let item = IdWithQuality::from("gear");
         let add = route.with(MechanicAction::Select(SelectionEdit::Item(item.clone())));
-        let id = edit_world(&mut state, edit(add.at(None)))
+        let id = edit_world(&mut state, edit(crate::ScopeAction::place(add, None)))
             .unwrap()
             .created
             .mechanics[0];
@@ -1885,7 +1893,7 @@ mod tests {
         let peer = Location::orbit("nauvis").named("north");
         edit_world(&mut state, field(MechanicAction::SetPeer(peer.clone()))).unwrap();
         let export = NewMechanic::new(MechanicKind::Process).with(process(orbital_export()));
-        edit_world(&mut state, edit(export.replace(id))).unwrap();
+        edit_world(&mut state, edit(crate::ScopeAction::replace(id, export))).unwrap();
 
         let before = state.read_snapshot();
         assert!(

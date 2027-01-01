@@ -109,8 +109,9 @@ CHECKS = [
     ("runtime", "*", LIBRARY | ADAPTERS | PROVIDERS | packages("extensions network recommend")),
     # Enabling an adapter should install its algorithm but no sibling.
     *((name, "*", LIBRARY | ADAPTERS | (PROVIDERS - packages(name)), packages(algorithm))
-      for name, algorithm in (("factorio-insights", "insights"), ("factorio-browser", "browser"),
-                              ("factorio-recommend", "recommend"))),
+      for name, algorithm in (("factorio-insights", "insights"), ("factorio-browser", "browser"))),
+    ("factorio-recommend", "*", LIBRARY | MATH | ADAPTERS | (PROVIDERS - packages("factorio-recommend"))
+     | packages("runtime factorio-project extensions"), packages("recommend factorio-catalog")),
     ("factorio-browser", None, LIBRARY | BACKENDS),
     ("browser", "*", LIBRARY | MATH | ADAPTERS | FACTORIO | packages("network insights forms")),
     ("factorio", "", LIBRARY | ADAPTERS | BACKENDS | PROVIDERS | SCRIPTS, packages("runtime")),

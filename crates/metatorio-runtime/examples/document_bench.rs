@@ -15,12 +15,12 @@ use metatorio_core::{
     GeneratorMechanic, IdWithQuality, LocalActivity, Location, ModuleConfig, PlanColumn,
     RecipeMechanic,
 };
+use metatorio_factorio_catalog::preset::{MechanicAction, TemperatureEdit};
 use metatorio_factorio_project::settings::{SettingField as _, fields};
 use metatorio_factorio_project::{
     AppDocument, AppMessage, DispatchResult, DocumentUpdate, FactoryDocument, FactoryId,
-    HistoryAction, MechanicAction, MechanicId, MechanicListAction, ProductionEntry, ProjectAction,
-    ProjectDocument, ProjectId, RuntimeError, RuntimeState, ScopeAction, SettingAction,
-    TemperatureEdit,
+    HistoryAction, MechanicId, MechanicListAction, ProductionEntry, ProjectAction, ProjectDocument,
+    ProjectId, RuntimeError, RuntimeState, ScopeAction, SettingAction,
 };
 use metatorio_runtime::*;
 use serde::Serialize;

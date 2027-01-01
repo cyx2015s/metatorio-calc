@@ -155,7 +155,7 @@ async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
     assert!(error.contains("未安装任何实现"), "{error}");
 
     let installed =
-        local(Extensions::assemble(base().add(metatorio_factorio_recommend::install)).unwrap());
+        local(Extensions::assemble(base().add(metatorio_factorio::install_recommend)).unwrap());
     assert!(
         app::suggest(installed.as_ref(), "", DualVar::electricity(), None, 0, 50)
             .await
@@ -269,7 +269,7 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
             metatorio_factorio_recommend::visit_for_flow(
                 store,
                 flow,
-                &mut |row: metatorio_factorio_project::editor::Suggestion| {
+                &mut |row: metatorio_factorio_catalog::preset::Suggestion| {
                     saw_stamp |= row.name == "stamp";
                     if row.role == "consumer" {
                         emit.push(row);

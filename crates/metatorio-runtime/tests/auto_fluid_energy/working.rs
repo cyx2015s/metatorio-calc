@@ -37,11 +37,12 @@ fn inspect(d: &Value, kind: MechanicKind, machine: &str, usable: &[&str], automa
     let mut activity = kind.default_activity().unwrap();
     *activity.components_mut().machine.unwrap() = machine.into();
     let expected: BTreeSet<_> = usable.iter().map(|v| v.to_string()).collect();
-    let choices = MechanicPicker::Prototype(metatorio_factorio_project::PrototypeRole::Fluid)
-        .options(&store, activity.components())
-        .unwrap();
+    let choices =
+        MechanicPicker::Prototype(metatorio_factorio_catalog::preset::PrototypeRole::Fluid)
+            .options(&store, activity.components())
+            .unwrap();
     let Some(MechanicOptions::Prototype {
-        role: metatorio_factorio_project::PrototypeRole::Fluid,
+        role: metatorio_factorio_catalog::preset::PrototypeRole::Fluid,
         names,
         ..
     }) = choices

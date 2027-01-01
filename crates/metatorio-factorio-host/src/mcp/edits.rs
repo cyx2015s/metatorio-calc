@@ -8,7 +8,7 @@ pub(super) struct LocalEditParams {
     expected: metatorio_runtime::EditGuard,
     target: FactoryId,
     mechanic: metatorio_factorio_project::MechanicId,
-    action: metatorio_factorio_project::MechanicAction,
+    action: metatorio_factorio_catalog::preset::MechanicAction,
 }
 
 /// A World edit and its optional concurrency and replay guards.

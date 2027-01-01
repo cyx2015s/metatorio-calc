@@ -12,10 +12,9 @@ pub(super) fn disk_name(path: &Path) -> String {
 }
 #[cfg(feature = "highs")]
 use crate::events::observe;
+use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic};
 use metatorio_factorio_project::AppDocument;
-use metatorio_factorio_project::message::{
-    ApplicationAction, MechanicAction, NewMechanic, ProjectAction, SettingAction,
-};
+use metatorio_factorio_project::message::{ApplicationAction, ProjectAction, SettingAction};
 use metatorio_factorio_project::settings::fields;
 use metatorio_runtime::SolveStatus;
 
@@ -61,7 +60,7 @@ async fn suggestions_for_a_quality_item_are_not_normal_recipe_rows() {
             assert_eq!(
                 choice.preset.fields,
                 [MechanicAction::Select(
-                    metatorio_factorio_project::SelectionEdit::Recipe(IdWithQuality::new(
+                    metatorio_factorio_catalog::preset::SelectionEdit::Recipe(IdWithQuality::new(
                         name, quality
                     ))
                 )]
@@ -1304,7 +1303,10 @@ async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_mode
                 .dispatch(AppMessage::edit(
                     project,
                     target,
-                    NewMechanic::new(metatorio_factorio_project::MechanicKind::Recipe).at(location),
+                    metatorio_factorio_project::ScopeAction::place(
+                        NewMechanic::new(metatorio_factorio_project::MechanicKind::Recipe),
+                        location,
+                    ),
                 ))
                 .unwrap()
                 .created
@@ -1312,7 +1314,7 @@ async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_mode
             (project, target, mechanic)
         };
         let empty = preview_request(state, project, target);
-        let role = metatorio_factorio_project::PrototypeRole::Machine;
+        let role = metatorio_factorio_catalog::preset::PrototypeRole::Machine;
         let field = metatorio_factorio_project::validate::MechanicPicker::Prototype(role);
         let location = universe_mode.then(|| metatorio_core::Location::planet("nauvis"));
         let draft = serde_json::from_value(
@@ -1378,8 +1380,9 @@ async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_mode
             });
             if !valid {
                 use metatorio_factorio_project::validate::{MechanicOptions, MechanicPicker};
-                let machine =
-                    MechanicPicker::Prototype(metatorio_factorio_project::PrototypeRole::Machine);
+                let machine = MechanicPicker::Prototype(
+                    metatorio_factorio_catalog::preset::PrototypeRole::Machine,
+                );
                 assert!(
                     mechanic_options(&app, empty.clone(), PickerTarget::Row(mechanic), machine)
                         .await
@@ -1393,7 +1396,7 @@ async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_mode
                 assert_eq!(
                     offered,
                     Some(MechanicOptions::Prototype {
-                        role: metatorio_factorio_project::PrototypeRole::Machine,
+                        role: metatorio_factorio_catalog::preset::PrototypeRole::Machine,
                         inherited_name: None,
                         names: vec!["blast-furnace".into()]
                     })
@@ -1500,7 +1503,10 @@ fn mechanic_flow_reports_recipe_rates_at_coefficient_one() {
         .dispatch(AppMessage::edit(
             project,
             factory,
-            NewMechanic::new(metatorio_factorio_project::document::MechanicKind::Recipe).at(None),
+            metatorio_factorio_project::ScopeAction::place(
+                NewMechanic::new(metatorio_factorio_project::document::MechanicKind::Recipe),
+                None,
+            ),
         ))
         .unwrap();
     let mechanic = runtime
@@ -1510,10 +1516,10 @@ fn mechanic_flow_reports_recipe_rates_at_coefficient_one() {
         .row_id(0)
         .unwrap();
     for action in [
-        MechanicAction::Select(metatorio_factorio_project::SelectionEdit::Recipe(
+        MechanicAction::Select(metatorio_factorio_catalog::preset::SelectionEdit::Recipe(
             IdWithQuality::new("iron-gear-wheel", "normal"),
         )),
-        MechanicAction::Select(metatorio_factorio_project::SelectionEdit::Machine(
+        MechanicAction::Select(metatorio_factorio_catalog::preset::SelectionEdit::Machine(
             IdWithQuality::new("assembling-machine-1", "normal"),
         )),
     ] {

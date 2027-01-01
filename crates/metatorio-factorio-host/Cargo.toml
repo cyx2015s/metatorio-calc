@@ -46,6 +46,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+metatorio-factorio = { path = "../metatorio-factorio", features = ["recommend"] }
 ecs-app.workspace = true
 metatorio-game-mcp = { path = "../metatorio-game-mcp", features = ["activities"] }
 metatorio-workspace = { workspace = true, features = ["file-test-hook"] }
