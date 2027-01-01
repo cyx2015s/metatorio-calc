@@ -290,7 +290,7 @@ impl Port {
 }
 
 impl Mode {
-    fn declaration(self) -> Result<Declaration<Process<ProcessPort>>, String> {
+    fn declaration(self) -> Result<Declaration<ProcessPort>, String> {
         if matches!(self.id, Value::Bool(_) | Value::Number(_)) || !valid_choice(&self.id) {
             return Err("生产方式 id 需要非空名称、参数记录或参数数组，不能包含空值".into());
         }

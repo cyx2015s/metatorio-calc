@@ -48,12 +48,11 @@ pub use route::{
     FixedPair, ItemRoute, RouteCharges, RouteEnd, RoutePort, orbital_drop, orbital_export,
 };
 
-/// Produce a complete finite manifest. Each choice is the author's own type.
-/// Its versioned key is sufficient to replay it on the same installation.
-/// This contract does not imply that every Factorio family is finite.
-pub trait Mechanism: Send + Sync + 'static {
+/// Define templates with author-owned keys. The saved key selects a
+/// template. Its terrain, edge, item and temperature are separate bindings.
+/// Use `Mechanism<Resource>` or `Mechanism<ProcessPort>` for placed ports.
+pub trait Mechanism<P = DualVar>: Send + Sync + 'static {
     type Choice: Serialize + serde::de::DeserializeOwned + PartialEq;
-    type Output: Physical;
 
     fn inventory(&self, _catalog: &PrototypeCatalog) -> Result<Inventory, String> {
         Ok(Inventory::default())
@@ -64,7 +63,7 @@ pub trait Mechanism: Send + Sync + 'static {
         &self,
         catalog: &PrototypeCatalog,
         choice: &Self::Choice,
-    ) -> Result<Self::Output, String>;
+    ) -> Result<Process<P>, String>;
 
     /// Short, human-readable mode name. It never participates in identity.
     fn title(&self, _choice: &Self::Choice) -> Option<String> {
@@ -96,39 +95,9 @@ pub struct Facet {
 /// Unsupported is a deliberate, named exclusion, visible both in automated
 /// coverage and when an existing document requests this precise selection.
 /// Err still invalidates the complete import, including other providers.
-pub enum Support {
+enum Support {
     Ready(FrozenProcess),
     Unsupported { device: String, reason: String },
-}
-
-pub trait Physical {
-    fn freeze(self, catalog: &PrototypeCatalog) -> Result<Support, String>;
-}
-
-impl Support {
-    /// Additional discovery condition for a provider that delegates the physical
-    /// calculation (for example to the native offshore pump).
-    pub fn require_technology(
-        mut self,
-        catalog: &PrototypeCatalog,
-        name: String,
-    ) -> Result<Self, String> {
-        if name.trim().is_empty()
-            || catalog
-                .get(PrototypeGroup::Technology, &name)
-                .and_then(|r| r.component::<TechnologyComponent>())
-                .is_none()
-        {
-            return Err(format!("工作点要求的科技 {name:?} 不存在"));
-        }
-        if let Self::Ready(mode) = &mut self {
-            if mode.research.is_some() {
-                return Err("工作点重复声明科技要求".into());
-            }
-            mode.research = Some(Accessible::technology(name));
-        }
-        Ok(self)
-    }
 }
 
 // An explicit null must never erase a placement or lift requirement.
@@ -558,7 +527,7 @@ impl FrozenProcess {
     }
 }
 
-impl<P: Into<ProcessPort>> Physical for Process<P> {
+impl<P: Into<ProcessPort>> Process<P> {
     fn freeze(self, store: &PrototypeCatalog) -> Result<Support, String> {
         if let Some(tile) = self.required_tile.as_deref()
             && (tile.trim().is_empty()
@@ -659,11 +628,18 @@ impl<P: Into<ProcessPort>> Physical for Process<P> {
                 point.required_site = Some(site);
             }
         }
-        let support = Support::Ready(point);
-        match self.required_technology {
-            Some(name) => support.require_technology(store, name),
-            None => Ok(support),
+        if let Some(name) = self.required_technology {
+            if name.trim().is_empty()
+                || store
+                    .get(PrototypeGroup::Technology, &name)
+                    .and_then(|r| r.component::<TechnologyComponent>())
+                    .is_none()
+            {
+                return Err(format!("工作点要求的科技 {name:?} 不存在"));
+            }
+            point.research = Some(Accessible::technology(name));
         }
+        Ok(Support::Ready(point))
     }
 }
 

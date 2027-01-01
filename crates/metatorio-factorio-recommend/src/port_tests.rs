@@ -719,7 +719,6 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
     struct Screen;
     impl Mechanism for Screen {
         type Choice = String;
-        type Output = Process;
         fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<String>, String> {
             Ok(["neutral", "enrich", "exhaust", "scrub"]
                 .map(String::from)

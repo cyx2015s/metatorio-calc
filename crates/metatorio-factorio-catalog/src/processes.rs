@@ -18,8 +18,8 @@ pub use index::{
 use ecs_app::{App, Slot};
 pub use metatorio_core::process::{
     Connection, Connections, Declaration, Facet, FixedPair, Inventory, ItemRoute, Manifest,
-    Mechanism, Physical, Place, Process, ProcessPort, Relation, RouteCharges, RouteEnd, RoutePort,
-    Support, TileOutput, exact_amount,
+    Mechanism, Place, Process, ProcessPort, Relation, RouteCharges, RouteEnd, RoutePort,
+    TileOutput, exact_amount,
 };
 use metatorio_core::process::{Family, standard};
 pub use metatorio_core::{
@@ -74,12 +74,12 @@ pub(super) fn load_error(games: &Games) -> Option<String> {
 
 /// Only declared choices can be used in a document. Change the revision
 /// if the same saved choice now describes a different physical operation.
-pub fn provider(
+pub fn provider<P: Into<ProcessPort>>(
     id: impl Into<String>,
     revision: u32,
     label: impl Into<String>,
     description: impl Into<String>,
-    family: impl Mechanism,
+    family: impl Mechanism<P>,
 ) -> Provider {
     registration(Arc::new(Family::new(
         id,
@@ -93,7 +93,7 @@ pub fn provider(
 /// Register a batch compiler. It sees the resolved prototype catalog once,
 /// and returns a list of operating points, independent inventory coordinates
 /// or both. All three use the same validation and publication as a Rust family.
-pub fn compiled_provider<P: Physical, Batch: Into<Manifest<P>>>(
+pub fn compiled_provider<P: Into<ProcessPort>, Batch: Into<Manifest<P>>>(
     id: impl Into<String>,
     revision: u32,
     label: impl Into<String>,

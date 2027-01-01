@@ -3,7 +3,7 @@
 use super::*;
 use ecs_app::App;
 use metatorio_core::PlanColumn;
-use metatorio_core::{Accessible, IdWithQuality, ProcessKey, ProcessMechanic, process::offshore};
+use metatorio_core::{Accessible, IdWithQuality, ProcessKey, ProcessMechanic};
 use metatorio_data::store::PrototypeCatalog;
 use metatorio_factorio_candidates::equipment::{Equipment, Variants};
 use metatorio_factorio_catalog::processes;
@@ -13,40 +13,22 @@ use metatorio_factorio_project::document::Milestone;
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::{factorio, solve::factory_candidates};
 
-struct LicensedPump(offshore::Choice);
-impl processes::Physical for LicensedPump {
-    fn freeze(self, store: &PrototypeCatalog) -> Result<processes::Support, String> {
-        let restricted = self.0.machine.quality == "rare";
-        let point = self.0.freeze(store)?;
-        if restricted {
-            point.require_technology(store, "deep-drilling".into())
-        } else {
-            Ok(point)
-        }
-    }
-}
-
-struct Permits(Vec<offshore::Choice>);
+struct Permits(Vec<IdWithQuality>);
 impl processes::Mechanism for Permits {
-    type Choice = offshore::Choice;
-    type Output = LicensedPump;
-
+    type Choice = IdWithQuality;
     fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<Self::Choice>, String> {
         Ok(self.0.clone())
     }
-
-    fn expand(&self, _: &PrototypeCatalog, c: &Self::Choice) -> Result<Self::Output, String> {
-        Ok(LicensedPump(c.clone()))
+    fn expand(&self, _: &PrototypeCatalog, c: &Self::Choice) -> Result<processes::Process, String> {
+        Ok(processes::Process {
+            machine: Some(c.clone()),
+            required_tile: Some("deepwater".into()),
+            tile_output: Some(processes::TileOutput::Pumping(1.)),
+            required_technology: (c.quality == "rare").then(|| "deep-drilling".into()),
+            ..Default::default()
+        })
     }
 }
-
-fn permit(name: &str, grade: &str) -> offshore::Choice {
-    offshore::Choice {
-        machine: IdWithQuality::new(name, grade),
-        tile: "deepwater".into(),
-    }
-}
-
 fn project() -> AppDocument {
     let mut doc = document(true, None);
     let p = &mut doc.projects[0];
@@ -71,10 +53,10 @@ fn project() -> AppDocument {
 }
 
 fn block(doc: &mut AppDocument, grade: &str) {
-    let m = permit("pump", grade);
+    let m = IdWithQuality::new("pump", grade);
     let row = LocalActivity::process(ProcessMechanic {
         process: ProcessKey::new("permits", 1, &m).unwrap(),
-        machine: Some(m.machine),
+        machine: Some(m),
         ..Default::default()
     });
     let p = &mut doc.projects[0];
@@ -103,8 +85,8 @@ fn open(doc: AppDocument, grades: &[&str], variants: bool) -> Runtime {
     // attainable rates of the fine (1320/s) and rare (1800/s) pump.
     dump["offshore-pump"]["backup"] = dump["offshore-pump"]["pump"].clone();
     dump["offshore-pump"]["backup"]["pumping_speed"] = json!(25);
-    let mut choices = vec![permit("backup", "normal")];
-    choices.extend(grades.iter().map(|q| permit("pump", q)));
+    let mut choices = vec![IdWithQuality::new("backup", "normal")];
+    choices.extend(grades.iter().map(|&q| IdWithQuality::new("pump", q)));
     let mut app = App::new().add(factorio::install);
     app.provide::<Provider>(processes::provider(
         "permits",
@@ -205,12 +187,12 @@ fn a_rare_only_license_works_with_and_without_a_preference_at_both_sites() {
                 let rows = rt.state().read_scope(P, scope).unwrap();
                 assert_eq!(rows.len(), 1);
                 let fields = rows.row(0).content;
-                let m = permit("pump", "rare");
+                let m = IdWithQuality::new("pump", "rare");
                 assert_eq!(
                     fields.process,
                     Some(&ProcessKey::new("permits", 1, &m).unwrap())
                 );
-                assert_eq!(fields.machine, Some(&m.machine));
+                assert_eq!(fields.machine, Some(&m));
             }
             let (SolveStatus::Solved { cost: f, .. }, SolveStatus::Solved { cost: u, .. }) =
                 fixed(&mut rt)

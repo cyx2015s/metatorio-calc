@@ -8,13 +8,12 @@ struct Drives(Sorter);
 
 impl Mechanism for Drives {
     type Choice = Drive;
-    type Output = Process;
 
     fn generate(&self, catalog: &PrototypeCatalog) -> Result<Vec<Drive>, String> {
         self.0.generate(catalog)
     }
 
-    fn expand(&self, catalog: &PrototypeCatalog, drive: &Drive) -> Result<Self::Output, String> {
+    fn expand(&self, catalog: &PrototypeCatalog, drive: &Drive) -> Result<Process, String> {
         Ok(Process {
             required_technology: (*drive == Drive::Fast).then(|| "precision".into()),
             ..self.0.expand(catalog, drive)?

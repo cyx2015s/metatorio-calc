@@ -92,7 +92,6 @@ enum Drive {
 
 impl Mechanism for Sorter {
     type Choice = Drive;
-    type Output = Process;
     fn generate(&self, source: &PrototypeCatalog) -> Result<Vec<Drive>, String> {
         if source.entity("sorter").is_none() {
             return Ok(vec![]);
@@ -558,7 +557,6 @@ fn recalibrated_zero_cannot_duplicate_or_reenable_a_disabled_mode() {
 
     impl Mechanism for Dial {
         type Choice = [f64; 1];
-        type Output = Process;
         fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<Self::Choice>, String> {
             Ok(self.0.map(|offset| [offset]).into())
         }
@@ -825,7 +823,6 @@ fn disabled_contributions_do_not_execute_or_leak_into_another_family() {
 struct Heater;
 impl Mechanism for Heater {
     type Choice = String;
-    type Output = Process;
     fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<String>, String> {
         Ok(vec!["vapor".into(), "exchanger".into(), "lake".into()])
     }
@@ -976,7 +973,6 @@ fn rare_die() -> (Games, Value) {
     struct RareReturn;
     impl Mechanism for RareReturn {
         type Choice = String;
-        type Output = Process;
         fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<String>, String> {
             Ok(vec!["precise".into()])
         }

@@ -1,7 +1,7 @@
 //! One typed-to-erased adapter at the import boundary. The default assembly
 //! is also used by detached physical readers. No author code in a catalog.
 use super::{
-    Facet, Inventory, Mechanism, Physical, Process, ProcessKey, Processes, Support, offshore,
+    Facet, Inventory, Mechanism, Process, ProcessKey, ProcessPort, Processes, Support, offshore,
 };
 use crate::{AIndexMap, DualVar, Flow};
 use metatorio_data::store::PrototypeCatalog;
@@ -11,16 +11,16 @@ use std::sync::{Arc, LazyLock};
 
 /// A batch compiler (e.g. Lua) supplies every physical mode in one call.
 /// Author data and the interpreter do not become part of a saved key.
-pub struct Declaration<P = Process> {
+pub struct Declaration<P = DualVar> {
     pub id: serde_json::Value,
     pub title: String,
     pub facets: Vec<Facet>,
-    pub process: P,
+    pub process: Process<P>,
 }
 
 /// One compiler result, frozen atomically. A family can return just its
 /// declarations or just its inventory when it has only one of the two.
-pub struct Manifest<P = Process> {
+pub struct Manifest<P = DualVar> {
     pub inventory: Inventory,
     pub modes: Vec<Declaration<P>>,
 }
@@ -143,11 +143,11 @@ impl Import<'_> {
         choice: &C,
         title: Option<String>,
         facets: Vec<Facet>,
-        expand: impl FnOnce(&PrototypeCatalog) -> Result<P, String>,
+        expand: impl FnOnce(&PrototypeCatalog) -> Result<Process<P>, String>,
     ) -> Result<(), String>
     where
         C: serde::Serialize + serde::de::DeserializeOwned + PartialEq,
-        P: Physical,
+        P: Into<ProcessPort>,
     {
         (self.check)()?;
         let key = ProcessKey::new(&self.family.id, self.family.revision, choice)?;
@@ -175,7 +175,7 @@ pub struct Family {
 }
 
 impl Family {
-    pub fn new<M: Mechanism>(
+    pub fn new<P: Into<ProcessPort>, M: Mechanism<P>>(
         id: impl Into<String>,
         revision: u32,
         label: impl Into<String>,
@@ -202,7 +202,7 @@ impl Family {
         }
     }
 
-    pub fn compiled<P: Physical, Batch: Into<Manifest<P>>>(
+    pub fn compiled<P: Into<ProcessPort>, Batch: Into<Manifest<P>>>(
         id: impl Into<String>,
         revision: u32,
         label: impl Into<String>,

@@ -41,7 +41,6 @@ fn item() -> DualVar {
 struct Device(Vec<(DualVar, f64)>);
 impl Mechanism for Device {
     type Choice = String;
-    type Output = Process;
     fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<String>, String> {
         Ok(vec!["continuous".into()])
     }

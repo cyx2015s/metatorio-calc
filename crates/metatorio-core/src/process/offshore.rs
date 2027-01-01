@@ -1,6 +1,6 @@
 //! The native pump contributes a device calibration, one per quality.
 //! Terrain is a separate activity argument, shared with scripted processes.
-use super::{Mechanism, Physical, Process, ProcessKey, ProcessMechanic, Support, TileOutput};
+use super::{Mechanism, Process, ProcessKey, ProcessMechanic, TileOutput};
 use crate::{
     IdWithQuality, LocalActivity, NORMAL_QUALITY,
     energy::{PumpLoad, pump_load},
@@ -39,7 +39,6 @@ pub(super) fn load<'a>(
 
 impl Mechanism for Pumps {
     type Choice = IdWithQuality;
-    type Output = Process;
     fn generate(&self, store: &PrototypeCatalog) -> Result<Vec<Self::Choice>, String> {
         if !super::terrain::has_products(store) {
             return Ok(vec![]);
@@ -66,14 +65,6 @@ impl Mechanism for Pumps {
     }
     fn title(&self, _: &Self::Choice) -> Option<String> {
         Some("地格抽取".into())
-    }
-}
-
-impl Physical for Choice {
-    fn freeze(self, store: &PrototypeCatalog) -> Result<Support, String> {
-        let mut mode = Pumps.expand(store, &self.machine)?;
-        mode.required_tile = Some(self.tile);
-        mode.freeze(store)
     }
 }
 

@@ -41,7 +41,6 @@ pub fn provider(currents: RangeInclusive<u8>, racks: impl IntoIterator<Item = u1
 
 impl Mechanism for Bath {
     type Choice = Setting;
-    type Output = Process;
 
     fn generate(&self, catalog: &PrototypeCatalog) -> Result<Vec<Setting>, String> {
         if catalog.entity(BATH).is_none() {

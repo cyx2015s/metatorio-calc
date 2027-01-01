@@ -293,7 +293,7 @@ fn a_power_limited_pump_competes_at_its_attainable_throughput() {
 #[test]
 fn a_replacement_intake_keeps_its_own_key_through_edits_and_both_planners() {
     use ecs_app::App;
-    use metatorio_core::{Processes, process::offshore};
+    use metatorio_core::Processes;
     use metatorio_data::store::PrototypeCatalog;
     use metatorio_factorio_catalog::processes;
     use metatorio_games::{Games, Preference, Provider};
@@ -306,17 +306,22 @@ fn a_replacement_intake_keeps_its_own_key_through_edits_and_both_planners() {
     struct WaterWorks;
     impl processes::Mechanism for WaterWorks {
         type Choice = Permit;
-        type Output = offshore::Choice;
         fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<Permit>, String> {
             Ok(vec![Permit {
                 site: "deepwater".into(),
                 grant: 9_007_199_254_740_993,
             }])
         }
-        fn expand(&self, _: &PrototypeCatalog, permit: &Permit) -> Result<Self::Output, String> {
-            Ok(offshore::Choice {
-                tile: permit.site.clone(),
-                machine: "pump".into(),
+        fn expand(
+            &self,
+            _: &PrototypeCatalog,
+            permit: &Permit,
+        ) -> Result<processes::Process, String> {
+            Ok(processes::Process {
+                machine: Some("pump".into()),
+                required_tile: Some(permit.site.clone()),
+                tile_output: Some(processes::TileOutput::Pumping(1.)),
+                ..Default::default()
             })
         }
     }
