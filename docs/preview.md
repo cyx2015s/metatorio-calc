@@ -26,11 +26,11 @@
 
 - 独立混料工艺用 `.\metatorio-app.exe --game foundry .\examples\foundry\brass-oriented.json` 打开。变更混料机数量或工艺参数后可比较不同工具的结果。
 - `examples\catalog` 是独立生产表，`examples\twin-mill` 内有 Lua 加载器示例。原生编辑器的 `--processes` 可单独打开产线试算台。
-- Factorio 的旧蓝图生成器已经移除。可以用下面的示例检查社区 Lua 扩展、设备限额和自动规划。只加载自己信任的脚本。
+- Factorio 的旧蓝图生成器已经移除。可以用下面的示例检查社区 Lua 扩展、设备限额和自动规划。工程含两张表，以下 PowerShell 7.3+ 命令选择表 2。只加载自己信任的脚本。
 
 ```powershell
 $env:METATORIO_LUA_PROCESSES = (Resolve-Path .\examples\sorter\manifest.json).Path
-.\metatorio-headless.exe game factorio .\examples\sorter\sample.metatorio --data .\examples\sorter\dump.json --capability plan
+.\metatorio-headless.exe game factorio .\examples\sorter\sample.metatorio --data .\examples\sorter\dump.json --capability plan --selection '{"scope":2}'
 ```
 
 示例目标为每秒 6 个齿轮。应选 1 台高速分拣机、3 台静音分拣机和 3 台压力机，总成本 10。要在桌面使用该扩展，请先关闭正在运行的预览版，从同一 PowerShell 会话启动 `.\metatorio-app.exe --game factorio .\examples\sorter\sample.metatorio`，再选择同目录下的 `dump.json`。关闭 PowerShell 窗口即可结束本次环境设置。
