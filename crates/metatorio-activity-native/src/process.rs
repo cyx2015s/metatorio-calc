@@ -6,7 +6,7 @@ use metatorio_activity_io::{
     editor::{Change, Field},
     loaders::{LoaderDescriptor, Loaders},
 };
-use metatorio_solver::{LpSolver, activities::Row};
+use metatorio_solver::{LpSolver, matrix::Row};
 use metatorio_tasks::CancellationToken;
 use std::{
     collections::HashMap,

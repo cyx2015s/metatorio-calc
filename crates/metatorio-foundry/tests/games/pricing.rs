@@ -58,7 +58,7 @@ fn compare(project: &Project, provider: &str) {
         assert!((lazy.totals[key] - total).abs() < 1e-6, "{key:?}");
     }
     for column in compiled.program().activities() {
-        let amount = |map: &metatorio_solver::activities::PlanValues<Resource, Activity>| {
+        let amount = |map: &metatorio_production::PlanValues<Resource, Activity>| {
             map.amounts.get(column.key).copied().unwrap_or(0.)
         };
         assert!(
@@ -209,12 +209,11 @@ fn a_partial_pricer_cannot_certify_either_phase_or_publish_invalid_keys() {
         max_passes: 1,
         batch_size: 1,
     };
-    assert!(
+    assert_eq!(
         project
             .plan_on_demand(&games(), Some("scan"), limits)
-            .unwrap_err()
-            .to_string()
-            .contains("incomplete")
+            .unwrap_err(),
+        Error::IncompletePricing { passes: 1 }
     );
     project.machines[1].cost = 100.;
     assert!(

@@ -2,7 +2,7 @@
 name = "metatorio-production"
 version = "0.1.0"
 edition = "2024"
-description = "Resource balance and open-port semantics for production planners"
+description = "Production activities, resource settlement, pricing and analysis"
 license = "MIT"
 
 [features]

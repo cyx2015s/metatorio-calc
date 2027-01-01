@@ -277,6 +277,10 @@ pub enum ResolutionError {
     /// 所选求解后端不支持该模型表示形式。
     /// 这既不是不可行证明，也不是可重试的数值失败。
     UnsupportedModel(String),
+    /// Pricing stopped before the remaining directions were certified.
+    IncompletePricing {
+        passes: usize,
+    },
     Other(&'static str),
     Str(String),
 }
@@ -286,6 +290,9 @@ impl std::fmt::Display for ResolutionError {
             Self::Unbounded => f.write_str("unbounded LP"),
             Self::Infeasible => f.write_str("infeasible LP"),
             Self::UnsupportedModel(s) => write!(f, "unsupported LP model: {s}"),
+            Self::IncompletePricing { passes } => {
+                write!(f, "pricing incomplete after {passes} passes")
+            }
             Self::Other(s) => f.write_str(s),
             Self::Str(s) => f.write_str(s),
         }

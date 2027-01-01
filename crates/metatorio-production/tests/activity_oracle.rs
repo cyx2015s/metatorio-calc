@@ -3,11 +3,8 @@
 //! implementations under test. Coefficients are at most 4, bounds at most
 //! 52, so even the cross products below fit comfortably in i64.
 
-use metatorio_solver::{
-    LpSolver,
-    activities::{Builder, Plan, Row},
-    lp_model::ResolutionError,
-};
+use metatorio_production::{Builder, Plan, Row};
+use metatorio_solver::{LpSolver, lp_model::ResolutionError};
 use std::cmp::Ordering::{self, Equal, Greater, Less};
 
 #[derive(Copy, Clone, Debug)]
@@ -99,7 +96,7 @@ fn solve(rows: &[Constraint], c: i64, d: i64) {
     #[cfg(feature = "highs")]
     verify(
         "delayed",
-        program.solve_generated_with(metatorio_solver::activities::GenerationLimits {
+        program.solve_generated_with(metatorio_production::GenerationLimits {
             batch_size: 1,
             max_passes: 4,
         }),

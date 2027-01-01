@@ -4,19 +4,19 @@ pub(crate) use metatorio_sparse::CompensatedSum as Sum;
 /// One signed observation and the total magnitude of its contributions.
 /// Keep both while accumulating, whether reading a row or visiting columns.
 #[derive(Clone, Default)]
-pub(crate) struct Measure {
+pub struct Measure {
     sum: Sum,
-    pub(crate) volume: f64,
+    pub volume: f64,
 }
 
 impl Measure {
     #[inline]
-    pub(crate) fn add(&mut self, term: f64) {
+    pub fn add(&mut self, term: f64) {
         self.sum.add(term);
         self.volume += term.abs();
     }
 
-    pub(crate) fn value(&self) -> f64 {
+    pub fn value(&self) -> f64 {
         self.sum.value()
     }
 }
@@ -67,13 +67,13 @@ impl LimitValue {
     }
 }
 
-pub(crate) fn reciprocal_binade(x: f64) -> f64 {
+pub fn reciprocal_binade(x: f64) -> f64 {
     2_f64.powi((-(x.log2().floor() as i32)).clamp(-1022, 1023))
 }
 
 /// Only scale up. Scaling down a large row just because its coefficients
 /// are large can erase a small but binding difference between two columns.
-pub(crate) fn scale_up(smallest: f64, largest: f64) -> f64 {
+pub fn scale_up(smallest: f64, largest: f64) -> f64 {
     if smallest >= 1e-5 {
         return 1.;
     }

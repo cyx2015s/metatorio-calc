@@ -9,7 +9,7 @@ use metatorio_activity_io::{
     loaders::{self, Loader, Loaders},
     project,
 };
-use metatorio_solver::activities::{Builder, Program, Row};
+use metatorio_production::{Builder, Program, Row};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 enum Resource {

@@ -17,7 +17,7 @@ soplex = ["metatorio-production/soplex"]
 [dependencies]
 metatorio-tasks.workspace = true
 bit-set = "0.8"
-metatorio-production = { path = "../metatorio-production", default-features = false }
+metatorio-production.workspace = true
 metatorio-ecs.workspace = true
 metatorio-games.workspace = true
 ecs-app.workspace = true

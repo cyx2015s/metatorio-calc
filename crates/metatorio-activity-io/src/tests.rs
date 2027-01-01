@@ -2,7 +2,7 @@ use super::*;
 use ecs_app::{App, order::Node};
 use editor::{Change, Choice, Editor};
 use loaders::{DEFAULT_ID, Loader, Loaders, install};
-use metatorio_solver::activities::Builder;
+use metatorio_production::Builder;
 use serde_json::{Value, json};
 
 const WASHING: &str = include_str!("../../../example/extensions/ore-washing/washing.json");

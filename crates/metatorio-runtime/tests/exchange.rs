@@ -2,6 +2,7 @@
 //! material, electricity, price and budget rows. No script engine required.
 use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
+use metatorio_production::{Builder, Program, Row};
 use metatorio_runtime::{
     analysis::{
         Budget, Indicator, LinearIndicator, LinearTerm, Measure, Resource,
@@ -13,7 +14,6 @@ use metatorio_runtime::{
     },
     *,
 };
-use metatorio_solver::activities::{Builder, Program, Row};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);

@@ -262,6 +262,7 @@ impl From<&Error> for FailureReason {
             Error::Infeasible => Self::Infeasible,
             Error::Unbounded => Self::Unbounded,
             Error::UnsupportedModel(_) => Self::UnsupportedModel,
+            Error::IncompletePricing { .. } => Self::Incomplete,
             Error::Other(_) | Error::Str(_) => Self::Backend,
         }
     }
@@ -825,6 +826,9 @@ where
                 let mut description = match err {
                     Error::Unbounded => "求解无界（总成本可无限降低）".to_string(),
                     Error::Infeasible => "无可行解（目标不可达）".to_string(),
+                    Error::IncompletePricing { passes } => {
+                        format!("已完成 {passes} 轮定价，尚未确认搜索结束")
+                    }
                     Error::UnsupportedModel(reason) => {
                         format!("当前求解后端不支持此模型（不代表无可行解）：{reason}")
                     }

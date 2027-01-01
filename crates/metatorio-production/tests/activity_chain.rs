@@ -1,11 +1,8 @@
 //! A long but sparse production line is small enough for an independent full LP.
 #![cfg(feature = "highs")]
 
-use metatorio_solver::{
-    LpSolver,
-    activities::{Builder, GenerationLimits, Program, Row},
-    lp_model::ResolutionError,
-};
+use metatorio_production::{Builder, GenerationLimits, Program, Row};
+use metatorio_solver::{LpSolver, lp_model::ResolutionError};
 
 fn chain(n: usize, link: Row, terminal: Row, sign: f64, final_cost: f64) -> Builder<usize, usize> {
     let mut b = Builder::new();
@@ -104,8 +101,11 @@ fn no_extra_capacity_is_borrowed_from_later_passes() {
         };
         let rounds = 3_usize.div_ceil(batch_size);
         let error = result(rounds - 1).unwrap_err();
-        assert!(error.to_string().contains("pricing incomplete"));
-        assert_eq!(result(rounds).unwrap().pricing_passes, rounds);
+        assert_eq!(
+            error,
+            ResolutionError::IncompletePricing { passes: rounds - 1 }
+        );
+        assert_eq!(result(rounds).unwrap().cost, 3.);
     }
 }
 

@@ -2429,7 +2429,6 @@ checksum = "c4255eb1d65eea322f73a326038f2bcec19dae13ca50fa557da19b03274b4d56"
 dependencies = [
  "clarabel",
  "fnv",
- "highs",
  "microlp",
 ]
 
@@ -3444,6 +3443,7 @@ dependencies = [
  "metatorio-games",
  "metatorio-insights",
  "metatorio-json",
+ "metatorio-production",
  "metatorio-solver",
  "metatorio-tasks",
  "schemars 1.2.3",
@@ -3843,6 +3843,7 @@ dependencies = [
  "metatorio-games",
  "metatorio-insights",
  "metatorio-lua",
+ "metatorio-production",
  "metatorio-solver",
  "metatorio-tasks",
  "schemars 1.2.3",
@@ -3964,6 +3965,7 @@ version = "0.1.0"
 dependencies = [
  "ecs-app",
  "metatorio-games",
+ "metatorio-production",
  "metatorio-solver",
  "metatorio-tasks",
  "schemars 1.2.3",
@@ -3987,6 +3989,7 @@ dependencies = [
  "metatorio-activity-io",
  "metatorio-forms",
  "metatorio-json",
+ "metatorio-production",
  "metatorio-solver",
  "metatorio-tasks",
  "mlua",

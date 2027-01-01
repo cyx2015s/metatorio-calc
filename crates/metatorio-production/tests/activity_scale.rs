@@ -1,12 +1,10 @@
-//! cargo test --release -p metatorio-solver --no-default-features --features highs --test activity_scale -- --ignored --nocapture
+//! cargo test --release -p metatorio-production --no-default-features --features highs --test activity_scale -- --ignored --nocapture
 //! Measures a finite native catalog, not Factorio's lazy combinatorial oracle.
 
 #![cfg(feature = "highs")]
 
-use metatorio_solver::{
-    Sparse,
-    activities::{Builder, GenerationLimits, Phase, Row},
-};
+use metatorio_production::{Builder, GenerationLimits, Phase, Row};
+use metatorio_solver::Sparse;
 use std::time::Instant;
 
 #[test]

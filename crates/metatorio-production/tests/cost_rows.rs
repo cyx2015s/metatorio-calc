@@ -287,10 +287,8 @@ fn incremental_calls_cannot_cap_an_outdated_objective() {
 
 #[test]
 fn native_orders_share_study_prices_and_exact_parallel_reduction() {
-    use metatorio_solver::{
-        EditSession,
-        activities::{Builder, Row},
-    };
+    use metatorio_production::{Builder, Row};
+    use metatorio_solver::EditSession;
     // The two lines look identical at backend precision. Their difference
     // forces at least half a unit of fine material even in the relaxed order.
     let d = 2f64.powi(-35);

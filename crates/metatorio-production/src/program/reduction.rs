@@ -2,8 +2,8 @@
 //! columns for previews, native quotes and independent validation.
 
 use super::{AIndexMap, AIndexSet, Arc, Columns, Error, IndexKey, Measure, Program, Row, Sparse};
-use crate::control::check_cancelled;
-use crate::matrix::parallel::{Pivots, Shift, Signature};
+use metatorio_solver::matrix::parallel::{Pivots, Shift, Signature};
+use metatorio_tasks::check_cancelled;
 
 #[derive(Debug)]
 pub(super) struct Reduced {

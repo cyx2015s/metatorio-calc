@@ -17,8 +17,8 @@ use metatorio_activity_io::{
 };
 use metatorio_forms::{Choice, Error as FormError, Fields};
 use metatorio_games::Games;
+use metatorio_production::{Builder, Plan, PlanValues, Program, Row};
 use metatorio_solver::LpSolver;
-use metatorio_solver::activities::{Builder, Plan, PlanValues, Program, Row};
 use metatorio_solver::lp_model::ResolutionError;
 use metatorio_tasks::check_cancelled;
 use serde::{Deserialize, Serialize};

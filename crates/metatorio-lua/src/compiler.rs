@@ -1,7 +1,7 @@
 use crate::bridge::{Bridge, Exporter, charge};
 use crate::vm::{Args, environment, state};
 use metatorio_activity_io::{Activity, Catalog, Constraint, Fidelity, Model, Term};
-use metatorio_solver::activities::Row;
+use metatorio_production::Row;
 use metatorio_tasks::check_cancelled;
 use mlua::{Error, MultiValue, Result, Value, chunk::ChunkMode};
 use std::cell::RefCell;

@@ -10,10 +10,8 @@ use crate::{
     order::{Project, RecordedLine, Site, Supply, Target},
 };
 use metatorio_production::Delivery;
-use metatorio_solver::{
-    CompensatedSum as Sum, Error, LpSolver,
-    activities::{Builder, Plan, Program, Row},
-};
+use metatorio_production::{Builder, Plan, Program, Row};
+use metatorio_solver::{CompensatedSum as Sum, Error, LpSolver};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

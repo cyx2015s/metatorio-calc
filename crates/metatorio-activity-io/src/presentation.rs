@@ -7,10 +7,8 @@ use crate::{
     Activity, Balance, Catalog, Constraint, Failure, Fidelity, Mode, Model, Outcome, Report, Term,
     Usage, check_cancelled, identity,
 };
-use metatorio_solver::{
-    IndexKey, LpSolver,
-    activities::{Builder, Plan, Program},
-};
+use metatorio_production::{Builder, Plan, Program};
+use metatorio_solver::{IndexKey, LpSolver};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::hash::{BuildHasher, RandomState};

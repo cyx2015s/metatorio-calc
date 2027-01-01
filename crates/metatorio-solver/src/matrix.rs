@@ -5,7 +5,7 @@
 //! compressed terms and native backends see ordinary contiguous indices.
 
 use crate::lp_model::ResolutionError as Error;
-pub(crate) mod parallel;
+pub mod parallel;
 
 /// Bounds apply to the weighted sum of the declared coefficients in this row.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,7 +39,7 @@ impl Row {
         }
     }
 
-    pub(crate) fn with_rhs(self, rhs: f64) -> Self {
+    pub fn with_rhs(self, rhs: f64) -> Self {
         match self {
             Self::Equal(_) => Self::Equal(rhs),
             Self::AtLeast(_) => Self::AtLeast(rhs),
@@ -56,7 +56,7 @@ impl Row {
         }
     }
 
-    pub(crate) fn accepts(self, total: f64, volume: f64) -> bool {
+    pub fn accepts(self, total: f64, volume: f64) -> bool {
         total.is_finite()
             && volume.is_finite()
             && self.violation(total) <= crate::numerics::row_tolerance(self.rhs(), volume)
@@ -261,6 +261,15 @@ impl Matrix {
         Self::default()
     }
 
+    pub fn with_capacity(rows: usize, columns: usize) -> Self {
+        Self {
+            defs: Vec::with_capacity(columns),
+            rows: Vec::with_capacity(rows),
+            images: Vec::with_capacity(rows),
+            ..Self::default()
+        }
+    }
+
     pub fn num_columns(&self) -> usize {
         self.defs.len()
     }
@@ -423,6 +432,17 @@ impl Matrix {
             constant: self.constant,
             images: self.images.clone(),
         }
+    }
+
+    /// Return a dense primal point and, when available, prices. Structural
+    /// zero elimination on this path requires exactly x >= 0 for every column.
+    pub fn solve_nonnegative(self, solver: LpSolver) -> Result<crate::PrimalDual, Error> {
+        if self.defs.iter().any(|&b| b != Bounds::NONNEGATIVE) {
+            return Err(Error::Other(
+                "nonnegative solve requires columns with bounds [0, +inf)",
+            ));
+        }
+        self.prepare(solver)?.solve_nonnegative()
     }
 
     pub fn solve(self, solver: LpSolver) -> Result<LpSolution, Error> {

@@ -224,9 +224,7 @@ impl<'a> Generation<'a> {
             |_, trial| Ok(trial),
             |session, trial, _| {
                 if passes == limits.max_passes {
-                    return Err(Error::Str(format!(
-                        "pricing incomplete after {passes} passes"
-                    )));
+                    return Err(Error::IncompletePricing { passes });
                 }
                 passes += 1;
                 let mut coverage = Coverage::Exhausted;

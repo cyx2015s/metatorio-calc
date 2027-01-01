@@ -1,7 +1,8 @@
 use super::*;
 #[cfg(feature = "highs")]
 use ecs_app::App;
-use metatorio_solver::{Sparse, activities::Phase};
+use metatorio_production::Phase;
+use metatorio_solver::Sparse;
 use serde_json::json;
 
 const BRASS: &str = include_str!("../fixtures/brass.json");
@@ -344,7 +345,7 @@ fn two_active_networks_force_three_machine_types_and_priced_imports() {
     check(compiled.solve(LpSolver::default()).unwrap());
     #[cfg(feature = "highs")]
     {
-        use metatorio_solver::activities::GenerationLimits;
+        use metatorio_production::GenerationLimits;
         let plan = compiled
             .program
             .solve_generated_with(GenerationLimits {

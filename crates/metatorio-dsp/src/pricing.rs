@@ -7,7 +7,8 @@ use crate::{
 };
 use ecs_app::App;
 use metatorio_games::{Capability, Provider, Service};
-use metatorio_solver::{Error, activities::PriceRound};
+use metatorio_production::PriceRound;
+use metatorio_solver::Error;
 use std::sync::Arc;
 
 pub struct Pricing;

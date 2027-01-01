@@ -79,6 +79,7 @@ CHECKS = [
     ("solver", "*", LIBRARY | FACTORIO | ADAPTERS | packages("forms games production")),
     ("solver", "", BACKENDS),
     ("solver", "microlp", OTHER_BACKENDS),
+    ("solver", "highs", BACKENDS - {"highs", "highs-sys"}, {"highs"}),
     ("reachability", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | packages("forms games network browser")),
     ("production", "*", LIBRARY | FACTORIO | ADAPTERS | packages("forms games")),
     ("core", "*", LIBRARY | MATH | ADAPTERS | packages("games")),
@@ -95,7 +96,7 @@ CHECKS = [
     ("dsp", "", BACKENDS | packages("network insights browser")),
     # Network analysis can consume solved production without installing any
     # one game. The physical Factorio handoff does not solve or load files.
-    ("insights", "*", LIBRARY | ADAPTERS | FACTORIO | BACKENDS | packages("network forms production")),
+    ("insights", "*", LIBRARY | ADAPTERS | FACTORIO | BACKENDS | packages("network forms"), packages("production")),
     ("foundry", "", BACKENDS | packages("insights")),
     ("recommend", "*", LIBRARY | ADAPTERS | FACTORIO | MATH | SCRIPTS | packages("games forms network browser insights")),
     ("network", "*", LIBRARY | ADAPTERS | FACTORIO | MATH | packages("forms games"), packages("sparse")),

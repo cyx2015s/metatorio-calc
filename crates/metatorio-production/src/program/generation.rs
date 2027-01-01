@@ -3,10 +3,12 @@
 //! Only selected candidates reach the native solver.
 
 use super::{Error, IndexKey, LpSolver, Phase, Plan, Program, Row};
-use crate::control::check_cancelled;
-pub use crate::master::GenerationLimits;
-use crate::master::{Coverage, Generation, Offers, Prices, Pricing, Restricted, RowOptions};
-use crate::matrix::{Bounds, RowId};
+pub use metatorio_solver::master::GenerationLimits;
+use metatorio_solver::master::{
+    Coverage, Generation, Offers, Prices, Pricing, Restricted, RowOptions,
+};
+use metatorio_solver::matrix::{Bounds, RowId};
+use metatorio_tasks::check_cancelled;
 use std::cmp::Ordering;
 
 fn by_price(a: &(f64, usize), b: &(f64, usize)) -> Ordering {
@@ -207,7 +209,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
     /// improving keys (up to the round limit) or an empty vector to certify
     /// the round. Unused batch slots may admit unique suppliers or consumers
     /// required to operate a chosen activity. For lazy, implicit families see
-    /// [crate::master::Pricing].
+    /// [metatorio_solver::master::Pricing].
     pub fn solve_generated_by(
         &self,
         limits: GenerationLimits,

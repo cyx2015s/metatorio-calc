@@ -1,7 +1,7 @@
 //! An adapter can hand a verified program to another Rust analysis without
 //! expanding the terms back to display labels or running a second compiler.
 use crate::{Activity, Constraint, Failure, Model, NativeProgram, identity, revision::Revision};
-use metatorio_solver::activities::Program;
+use metatorio_production::Program;
 
 #[derive(Debug)]
 pub struct Compiled {

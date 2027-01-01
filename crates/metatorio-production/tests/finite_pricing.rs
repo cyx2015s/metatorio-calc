@@ -1,8 +1,6 @@
 #![cfg(feature = "highs")]
-use metatorio_solver::{
-    Error, LpSolver,
-    activities::{Builder, GenerationLimits, Phase, PriceRound, Program, Row},
-};
+use metatorio_production::{Builder, GenerationLimits, Phase, PriceRound, Program, Row};
+use metatorio_solver::{Error, LpSolver};
 
 fn alternatives() -> Program<&'static str, &'static str> {
     let mut b = Builder::new();

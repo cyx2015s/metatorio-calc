@@ -8,7 +8,7 @@ description = "Trusted local Lua forms and inspections with optional finite acti
 [features]
 linked = ["dep:metatorio-forms"]
 default = ["microlp"]
-activities = ["dep:metatorio-activity-io", "dep:metatorio-solver"]
+activities = ["dep:metatorio-activity-io", "dep:metatorio-production"]
 microlp = ["activities", "metatorio-activity-io/microlp"]
 highs = ["activities", "metatorio-activity-io/highs"]
 
@@ -17,12 +17,13 @@ metatorio-forms = { workspace = true, features = ["linked"], optional = true }
 metatorio-tasks.workspace = true
 metatorio-json.workspace = true
 metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false, optional = true }
-metatorio-solver = { optional = true, path = "../metatorio-solver", default-features = false }
+metatorio-production = { workspace = true, optional = true }
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 
 [dev-dependencies]
+metatorio-solver = { path = "../metatorio-solver", default-features = false }
 ecs-app.workspace = true
 tempfile = "3"
 

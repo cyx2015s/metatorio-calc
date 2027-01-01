@@ -9,7 +9,7 @@ use crate::numerics::{Measure, Sum, reciprocal_binade};
 use crate::{AIndexMap, AIndexSet, Error, LpSolution};
 
 #[derive(Default, Clone, Copy)]
-pub(crate) struct Signature {
+pub struct Signature {
     first: usize,
     last: usize,
     count: usize,
@@ -17,7 +17,7 @@ pub(crate) struct Signature {
 }
 
 impl Signature {
-    pub(crate) fn observe(&mut self, column: usize, value: f64) {
+    pub fn observe(&mut self, column: usize, value: f64) {
         if self.count == 0 {
             self.first = column;
             self.lead = value;
@@ -45,10 +45,10 @@ impl Signature {
 
 /// One pivot per signature. A collision can miss an opportunity but cannot
 /// affect correctness: both storage layouts check the full support.
-pub(crate) struct Pivots(AIndexMap<(usize, usize, usize), (usize, f64)>);
+pub struct Pivots(AIndexMap<(usize, usize, usize), (usize, f64)>);
 
 impl Pivots {
-    pub(crate) fn new(rows: impl Iterator<Item = (Row, Signature)>) -> Self {
+    pub fn new(rows: impl Iterator<Item = (Row, Signature)>) -> Self {
         let mut pivots = AIndexMap::default();
         for (i, (bound, s)) in rows.enumerate() {
             if s.count >= 2 && matches!(bound, Row::Equal(_)) {
@@ -58,7 +58,7 @@ impl Pivots {
         Self(pivots)
     }
 
-    pub(crate) fn candidate(&self, index: usize, s: Signature) -> Option<Shift> {
+    pub fn candidate(&self, index: usize, s: Signature) -> Option<Shift> {
         let &(pivot, lead) = self.0.get(&s.key())?;
         let ratio = s.lead / lead;
         if index == pivot || !ratio.is_normal() {
@@ -75,13 +75,13 @@ impl Pivots {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Shift {
-    pub(crate) pivot: usize,
-    pub(crate) factor: f64,
+pub struct Shift {
+    pub pivot: usize,
+    pub factor: f64,
 }
 
 impl Shift {
-    pub(crate) fn delta(self, value: f64, pivot: f64) -> Option<f64> {
+    pub fn delta(self, value: f64, pivot: f64) -> Option<f64> {
         let shifted = pivot * self.factor;
         if shifted / self.factor != pivot || !shifted.is_finite() {
             return None;

@@ -84,6 +84,7 @@ metatorio-factorio-recommend = { path = "crates/metatorio-factorio-recommend" }
 metatorio-extensions = { path = "crates/metatorio-extensions", default-features = false }
 metatorio-bundle = { path = "crates/metatorio-bundle", default-features = false }
 metatorio-tasks = { path = "crates/metatorio-tasks" }
+metatorio-production = { path = "crates/metatorio-production", default-features = false }
 metatorio-games = { path = "crates/metatorio-games" }
 metatorio-workspace = { path = "crates/metatorio-workspace" }
 metatorio-ecs = { path = "vendor/ecs" }

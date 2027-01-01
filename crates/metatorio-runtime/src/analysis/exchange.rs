@@ -13,10 +13,8 @@ use metatorio_core::dual_var::role as port;
 use metatorio_core::{DualVar, IdWithQuality, Location, Resource, dimensions::Dimensions};
 use metatorio_json::{json_record, json_string_enum};
 use metatorio_production::{BalanceModel, FlowSpec, analysis::Model};
-use metatorio_solver::{
-    Sparse as Flow,
-    activities::{Program, Row},
-};
+use metatorio_production::{Program, Row};
+use metatorio_solver::Sparse as Flow;
 use schemars::JsonSchema;
 use serde::{
     Deserializer, Serialize,

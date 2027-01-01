@@ -170,7 +170,7 @@ pub(super) struct Exporter {
 
 #[cfg(feature = "activities")]
 impl Exporter {
-    pub fn render(self, plan: &metatorio_solver::activities::Plan<String, String>) -> Result<Json> {
+    pub fn render(self, plan: &metatorio_production::Plan<String, String>) -> Result<Json> {
         let view = self.lua.create_table()?;
         view.raw_set("cost", plan.cost)?;
         view.raw_set(

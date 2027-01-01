@@ -3,8 +3,8 @@
 //! row ownership and the inverse projection of dual prices on both paths.
 
 use super::{AIndexMap, AIndexSet, Error, IndexKey, LpSolver, Program, Row};
-use crate::matrix::{Bounds, ColumnId, Matrix, RowId, Space};
-use crate::study::Study;
+use metatorio_solver::matrix::{Bounds, ColumnId, ColumnRange, Matrix, RowId, SparseRow};
+use metatorio_solver::study::Study;
 use std::{borrow::Borrow, hash::Hash};
 
 /// Original coordinates of a single [Program::into_study]. Extra variables for
@@ -13,7 +13,8 @@ use std::{borrow::Borrow, hash::Hash};
 pub struct StudyKeys<I, A> {
     rows: AIndexMap<I, Row>,
     keys: AIndexSet<A>,
-    space: Space,
+    row_ids: Vec<RowId>,
+    columns: ColumnRange,
 }
 
 impl<I: IndexKey, A: IndexKey> StudyKeys<I, A> {
@@ -25,14 +26,17 @@ impl<I: IndexKey, A: IndexKey> StudyKeys<I, A> {
         impl ExactSizeIterator<Item = (I, Row, RowId)>,
         impl ExactSizeIterator<Item = (A, ColumnId)>,
     ) {
-        let Self { rows, keys, space } = self;
+        let Self {
+            rows,
+            keys,
+            row_ids,
+            columns,
+        } = self;
         (
             rows.into_iter()
-                .enumerate()
-                .map(move |(i, (key, bound))| (key, bound, space.row(i))),
-            keys.into_iter()
-                .enumerate()
-                .map(move |(i, key)| (key, space.column(i))),
+                .zip(row_ids)
+                .map(|((key, bound), id)| (key, bound, id)),
+            keys.into_iter().zip(columns.iter()),
         )
     }
 
@@ -40,14 +44,16 @@ impl<I: IndexKey, A: IndexKey> StudyKeys<I, A> {
     where
         I: Borrow<Q>,
     {
-        self.rows.get_index_of(key).map(|i| self.space.row(i))
+        self.rows.get_index_of(key).map(|i| self.row_ids[i])
     }
 
     pub fn column<Q: ?Sized + Hash + Eq>(&self, key: &Q) -> Option<ColumnId>
     where
         A: Borrow<Q>,
     {
-        self.keys.get_index_of(key).map(|i| self.space.column(i))
+        self.keys
+            .get_index_of(key)
+            .and_then(|i| self.columns.get(i))
     }
 }
 
@@ -57,25 +63,25 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
     /// Move the indexes and release the column-major catalogue before
     /// analysis. Delayed pricing does not materialize this full matrix.
     pub fn into_study(self, solver: LpSolver) -> Result<(Study, StudyKeys<I, A>), Error> {
-        let matrix = self.matrix(false)?;
+        let mut row_ids = Vec::with_capacity(self.rows.len());
+        let matrix = self.matrix(false, |id| row_ids.push(id))?;
         let keys = StudyKeys {
             rows: self.rows,
             keys: self.keys,
-            space: matrix.space,
+            row_ids,
+            columns: matrix.column_range(0..matrix.num_columns())?,
         };
         drop((self.columns, self.reduced, self.costs, self.column_scale));
         Ok((Study::new(matrix, solver)?, keys))
     }
 
-    pub(super) fn matrix(&self, conditioned: bool) -> Result<Matrix, Error> {
-        let mut matrix = Matrix::new();
-        matrix.defs.reserve_exact(self.keys.len());
-        matrix
-            .objective
-            .reserve_exact(self.costs.iter().filter(|&&v| v != 0.).count());
-        matrix.rows.reserve_exact(self.rows.len());
-        matrix.images.reserve_exact(self.rows.len());
-        let mut rows = vec![Vec::new(); self.rows.len()];
+    pub(super) fn matrix(
+        &self,
+        conditioned: bool,
+        mut bind: impl FnMut(RowId),
+    ) -> Result<Matrix, Error> {
+        let mut matrix = Matrix::with_capacity(self.rows.len(), self.keys.len());
+        let mut rows: Vec<SparseRow> = (0..self.rows.len()).map(|_| matrix.sparse_row()).collect();
         let columns = if conditioned {
             self.solver_columns()
         } else {
@@ -83,21 +89,21 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         };
         for i in 0..self.keys.len() {
             if i.is_multiple_of(4096) {
-                crate::control::check_cancelled().map_err(Error::Str)?;
+                metatorio_tasks::check_cancelled().map_err(Error::Str)?;
             }
             let cost = if conditioned {
                 self.internal_cost(i)
             } else {
                 self.costs[i]
             };
-            matrix.column(Bounds::NONNEGATIVE, cost)?;
+            let column = matrix.column(Bounds::NONNEGATIVE, cost)?;
             for (j, rate) in columns.terms(i) {
                 let value = if conditioned {
                     self.row_scale[j] * rate * self.column_unit(i)
                 } else {
                     rate
                 };
-                rows[j].push((i, value));
+                rows[j].add(column, value)?;
             }
         }
         // One coefficient per key was guaranteed by Builder. A column scan
@@ -108,7 +114,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
             } else {
                 self.rows[j]
             };
-            matrix.push_row(row.bounds(), terms);
+            bind(matrix.submit(row.bounds(), terms)?);
         }
         Ok(matrix)
     }

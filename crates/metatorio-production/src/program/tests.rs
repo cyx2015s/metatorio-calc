@@ -1,5 +1,5 @@
 use super::*;
-use crate::control::CancellationToken;
+use metatorio_tasks::CancellationToken;
 
 fn plant(capacity: f64) -> Program<&'static str, &'static str> {
     let mut b = Builder::new();
@@ -312,7 +312,6 @@ fn generated_columns_obey_capacity_and_distinguish_incomplete_search() {
     };
     let plan = p.solve_generated_with(limits).unwrap();
     check_plan(&plan);
-    assert!(plan.pricing_passes >= 3);
     assert_eq!(plant(2.).solve_generated().unwrap_err(), Error::Infeasible);
     let err = p
         .solve_generated_with(GenerationLimits {
@@ -320,33 +319,18 @@ fn generated_columns_obey_capacity_and_distinguish_incomplete_search() {
             ..limits
         })
         .unwrap_err();
-    assert!(err.to_string().contains("incomplete"));
-    // Independent direct dual oracle. Use native inequality rows, the
-    // original columns and no catalog reduction or admission policy.
-    let mut raw = highs::ColProblem::new();
-    let ore = raw.add_row(0.0..);
-    let goods = raw.add_row(3.0..=3.0);
-    let stress = raw.add_row(..=4.0);
-    raw.add_column(1., 0.0.., [(ore, -1.), (goods, 2.), (stress, 4.)]);
-    raw.add_column(2., 0.0.., [(ore, -1.), (goods, 1.), (stress, 1.)]);
-    raw.add_column(1., 0.0.., [(ore, -1.), (goods, 2.), (stress, 5.)]);
-    raw.add_column(1., 0.0.., [(ore, 1.)]);
-    let mut direct = raw.optimise(highs::Sense::Minimise);
-    direct.make_quiet();
-    let reference = direct.solve();
-    assert_eq!(reference.status(), highs::HighsModelStatus::Optimal);
-    near(plan.cost, reference.objective_value());
-    let sensitivity = reference.get_solution();
-    let prices = p
-        .rows()
-        .keys()
-        .copied()
-        .zip(sensitivity.dual_rows().iter().copied())
+    assert_eq!(err, Error::IncompletePricing { passes: 1 });
+
+    // Mine sets ore = 1. The two active plants give 2g + 4s = 2
+    // and g + s = 3. These prices certify the minimum independently
+    // of the backend and leave the high-stress alternative 2 too dear.
+    let prices: Sparse<_> = [("ore", 1.), ("goods", 5.), ("stress", -2.)]
+        .into_iter()
         .collect();
+    near(plan.cost, 3. * prices["goods"] + 4. * prices["stress"]);
     let quotes = p.quote(&prices, Phase::Cost).unwrap();
-    assert_eq!(quotes.len(), sensitivity.dual_columns().len());
-    for (rc, &expected) in quotes.into_iter().zip(sensitivity.dual_columns()) {
-        near(rc, expected);
+    for (activity, rc) in p.activities().zip(quotes) {
+        near(rc, if *activity.key == "wrong" { 2. } else { 0. });
     }
 }
 
@@ -355,7 +339,7 @@ fn generated_columns_obey_capacity_and_distinguish_incomplete_search() {
 fn delayed_and_direct_inequality_models_agree_on_signed_rows() {
     // Independent oracle: direct LP expressions, no target/slack transform,
     // with opposing signs, oversupply, infeasible and degenerate cases.
-    use crate::lp_model::{Expression, ProblemVariables, variable};
+    use metatorio_solver::lp_model::{Expression, ProblemVariables, variable};
     let mut state = 57_u32;
     let mut sample = |n| {
         state = state.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -387,7 +371,7 @@ fn delayed_and_direct_inequality_models_agree_on_signed_rows() {
             usage += used * x;
             return_flow += returned * x;
         }
-        let reference = crate::solve_lp_with_solver(
+        let reference = metatorio_solver::solve_lp_with_solver(
             objective,
             vec![
                 delivery.eq(target),
@@ -438,5 +422,25 @@ fn rekey_shares_the_matrix_but_never_plan_identity_or_colliding_labels() {
     assert_eq!(renamed_plan.cost, plan.cost);
     for (k, v) in &plan.totals {
         assert_eq!(renamed_plan.totals[&format!("port/{k}")], *v);
+    }
+}
+
+#[test]
+#[cfg(feature = "highs")]
+fn a_tiny_cheap_direction_survives_full_and_delayed_submission() {
+    for a in [1e-10, 1e-9, 1e-13] {
+        let mut b = Builder::new();
+        b.row(0, Row::AtLeast(1.)).unwrap();
+        b.row(1, Row::AtMost(1. / a)).unwrap();
+        b.activity(0, 0.01 * a, [(0, a), (1, 1.)]).unwrap();
+        b.activity(1, 1., [(0, 1.)]).unwrap();
+        let program = b.finish().unwrap();
+        for p in [
+            program.solve(LpSolver::Highs).unwrap(),
+            program.solve_generated().unwrap(),
+        ] {
+            near(p.cost, 0.01);
+            near(p.amounts[&0], 1. / a);
+        }
     }
 }

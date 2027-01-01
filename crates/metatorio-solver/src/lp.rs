@@ -644,7 +644,9 @@ impl Clone for PreparedLp {
     }
 }
 
-pub(crate) struct ActivityPoint {
+/// Point of a non-negative continuous program. Prices are in the declared
+/// row order when the selected backend supplies a dual solution.
+pub struct PrimalDual {
     pub cost: f64,
     pub values: Vec<f64>,
     /// In the order and sign of the declared matrix rows.
@@ -669,7 +671,7 @@ pub(crate) fn set_activity_tolerances(model: &mut highs::Model) -> Result<(), Re
 impl PreparedLp {
     /// The activity compiler already has contiguous row and column numbers.
     /// Avoid rebuilding a hash map per variable or retaining a second LP.
-    pub(crate) fn solve_activities(self) -> Result<ActivityPoint, ResolutionError> {
+    pub(crate) fn solve_nonnegative(self) -> Result<PrimalDual, ResolutionError> {
         crate::control::check_cancelled().map_err(ResolutionError::Str)?;
         if !self.solver.is_available() {
             return Err(ResolutionError::Str(self.solver.unavailable_reason()));
@@ -685,7 +687,7 @@ impl PreparedLp {
             )?;
             crate::control::check_cancelled().map_err(ResolutionError::Str)?;
             let cost = self.objective_value(&values)?;
-            return Ok(ActivityPoint {
+            return Ok(PrimalDual {
                 cost,
                 values,
                 prices: Some(self.declared_prices(&prices)),
@@ -694,14 +696,14 @@ impl PreparedLp {
         #[cfg(feature = "highs")]
         if self.solver == LpSolver::Highs {
             let (sol, prices) = self.solve_highs(false, true)?;
-            return Ok(ActivityPoint {
+            return Ok(PrimalDual {
                 cost: sol.cost,
                 values: sol.values,
                 prices: Some(self.declared_prices(&prices)),
             });
         }
         let solution = self.solve_cold()?;
-        Ok(ActivityPoint {
+        Ok(PrimalDual {
             cost: solution.cost,
             values: solution.values,
             prices: None,

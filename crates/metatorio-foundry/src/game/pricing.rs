@@ -10,9 +10,9 @@ use super::{
 use crate::{Activity, Exclusion, Item, LOADER_ID, Machine, Mixer, Project, Resource};
 use ecs_app::App;
 use metatorio_games::{Capability, Games, Provider, Selected};
+use metatorio_production::{Plan, PlanValues, Replay, Row};
 use metatorio_solver::{
     Error,
-    activities::{Plan, PlanValues, Replay, Row},
     master::{
         Coverage, FamilyId, Generated, Generation, GenerationLimits, Offers, Phase, Prices,
         Pricing, Restricted,

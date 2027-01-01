@@ -6,7 +6,7 @@ use metatorio_activity_io::{
     Activity, Catalog, Constraint, Fidelity, Model, Term,
     loaders::{self, Adapter, Loader, Loaders},
 };
-use metatorio_solver::activities::Row;
+use metatorio_production::Row;
 use std::time::Instant;
 
 fn sample(n: usize) -> Catalog {

@@ -141,7 +141,7 @@ impl Point {
     }
 
     /// Replay the same per-column coefficient reduction as admission and pricing.
-    pub(crate) fn accumulate(
+    pub fn accumulate(
         &self,
         sums: &mut Sums,
         terms: impl IntoIterator<Item = (RowId, f64)>,

@@ -10,7 +10,7 @@ specta = ["dep:specta"]
 default = ["all-lp"]
 all-lp = ["clarabel", "highs", "microlp", "soplex"]
 clarabel = ["dep:good_lp", "good_lp/clarabel", "dep:clarabel"]
-highs = ["dep:good_lp", "good_lp/highs", "dep:highs", "dep:highs-sys", "dep:log"]
+highs = ["dep:highs", "dep:highs-sys", "dep:log"]
 microlp = ["dep:good_lp", "good_lp/microlp"]
 soplex = ["dep:soplex-rs"]
 

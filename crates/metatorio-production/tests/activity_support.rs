@@ -1,8 +1,6 @@
 #![cfg(feature = "highs")]
-use metatorio_solver::{
-    Error, LpSolver,
-    activities::{Builder, Row},
-};
+use metatorio_production::{Builder, Row};
+use metatorio_solver::{Error, LpSolver};
 
 fn factory(trim: bool) -> (f64, usize) {
     // a + b -> goal + waste must include a sink, a return cycle can have

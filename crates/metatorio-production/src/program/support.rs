@@ -2,7 +2,7 @@
 //! reachability from a game's "raw materials", or presumed recipe direction.
 //! The full matrix remains available through the ordinary Builder::finish.
 use super::{Builder, Columns, Error, IndexKey, Program, Row};
-use crate::control::check_cancelled;
+use metatorio_tasks::check_cancelled;
 
 const NEG: usize = 0;
 const POS: usize = 1;

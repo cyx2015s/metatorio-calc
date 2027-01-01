@@ -2,7 +2,8 @@
 //! Feed the sparse program in the same order as the preview. No expansion
 //! into a second catalog or serialization of the terms is needed to solve.
 use crate::{Failure, Model, Row, check_cancelled};
-use metatorio_solver::{IndexKey, activities::Program};
+use metatorio_production::Program;
+use metatorio_solver::IndexKey;
 use xxhash_rust::xxh3::Xxh3;
 
 pub(super) struct Revision<'a> {

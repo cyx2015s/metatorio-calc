@@ -5,7 +5,7 @@ use super::{Activity, Compiled, Exclusion, LOADER_ID, Project, Report, Resource}
 use ecs_app::App;
 use metatorio_activity_io::NativeExport;
 use metatorio_games::{Capability, Game, Provider, Selected, Service};
-use metatorio_solver::activities::{Plan, PlanValues};
+use metatorio_production::{Plan, PlanValues};
 use std::sync::{Arc, LazyLock};
 
 pub mod candidates;

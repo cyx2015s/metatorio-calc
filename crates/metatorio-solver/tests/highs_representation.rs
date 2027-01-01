@@ -4,7 +4,6 @@
 
 use metatorio_solver::{
     EditSession, Error, LpSolver,
-    activities::{Builder, Row},
     master::{Coverage, Generation, Offers, Prices, Pricing, Restricted},
     matrix::{Bounds as B, Matrix, RowId},
     study::Study,
@@ -97,21 +96,6 @@ fn small_omitted_coefficient_can_hide_a_hundredfold_improvement() {
             near(p.cost, 0.01);
             near(p.value(x), 1. / a);
             near(p.value(y), 0.);
-        }
-        // Same inequalities as a finite activity catalog, using a row
-        // instead of a bound. Full and delayed must keep both units.
-        let mut b = Builder::new();
-        b.row(0, Row::AtLeast(1.)).unwrap();
-        b.row(1, Row::AtMost(1. / a)).unwrap();
-        b.activity(0, 0.01 * a, [(0, a), (1, 1.)]).unwrap();
-        b.activity(1, 1., [(0, 1.)]).unwrap();
-        let program = b.finish().unwrap();
-        for p in [
-            program.solve(H).unwrap(),
-            program.solve_generated().unwrap(),
-        ] {
-            near(p.cost, 0.01);
-            near(p.amounts[&0], 1. / a);
         }
     }
 }

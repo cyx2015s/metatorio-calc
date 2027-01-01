@@ -9,6 +9,7 @@ description = "Optional marginal analysis for frozen activity models in their na
 [dependencies]
 metatorio-games.workspace = true
 metatorio-tasks.workspace = true
+metatorio-production.workspace = true
 metatorio-solver = { path = "../metatorio-solver", default-features = false }
 ecs-app.workspace = true
 schemars = "1"

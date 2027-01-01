@@ -1,8 +1,11 @@
-//! Resource balance policy for production networks.
+//! Native-unit production models for games and planning tools.
 //!
-//! Manual import, disposal, closed balances, target membership, sales and
-//! missing-resource diagnostics live here. Other games may model directly
-//! in metatorio-solver without any of these conventions.
+//! [Builder] accepts explicit activity rows. [BalanceModel] adds settlement
+//! policies for resource ports, targets, trades and diagnostics. Neither
+//! requires a specific game's keys or interpreter.
+
+mod program;
+pub use program::*;
 
 pub mod analysis;
 mod balance;

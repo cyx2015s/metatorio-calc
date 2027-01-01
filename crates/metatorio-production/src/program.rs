@@ -8,9 +8,9 @@
 //! A net column cannot establish startup inventory, integer feasibility or
 //! scheduling. Keep those requirements in the adapter, outside this model.
 
-use crate::lp_model::ResolutionError as Error;
-use crate::numerics::{Measure, Sum};
-use crate::{AIndexMap, AIndexSet, IndexKey, LpSolver, Sparse};
+use metatorio_solver::Error;
+use metatorio_solver::{AIndexMap, AIndexSet, IndexKey, LpSolver, Sparse};
+use metatorio_solver::{CompensatedSum as Sum, numerics::Measure};
 use std::sync::Arc;
 
 #[cfg(feature = "highs")]
@@ -27,9 +27,9 @@ mod reduction;
 mod support;
 mod units;
 
-pub use crate::matrix::Row;
+pub use metatorio_solver::matrix::Row;
 
-pub use crate::matrix::Phase;
+pub use metatorio_solver::matrix::Phase;
 
 /// Only the builder can mutate a program. A failed insertion leaves no
 /// activity ID or partially compiled terms in the published columns.
@@ -107,7 +107,7 @@ impl<I: IndexKey, A: IndexKey> Builder<I, A> {
     }
 
     pub fn finish(self) -> Result<Program<I, A>, String> {
-        crate::control::check_cancelled()?;
+        metatorio_tasks::check_cancelled()?;
         if self.rows.is_empty() || self.keys.is_empty() {
             return Err("an activity program needs rows and activities".into());
         }
@@ -173,7 +173,7 @@ impl Columns {
 /// which relinquishes the link to the program.
 ///
 /// ```compile_fail
-/// use metatorio_solver::activities::Plan;
+/// use metatorio_production::Plan;
 /// fn edit(mut plan: Plan<usize, usize>) {
 ///     plan.totals.clear();
 /// }
@@ -258,7 +258,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         rows.reserve(self.rows.len());
         for (i, (key, &bound)) in self.rows.iter().enumerate() {
             if i.is_multiple_of(4096) {
-                crate::control::check_cancelled()?;
+                metatorio_tasks::check_cancelled()?;
             }
             if rows.insert(row(key), bound).is_some() {
                 return Err(format!("duplicate row label at {key:?}"));
@@ -268,7 +268,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         keys.reserve(self.keys.len());
         for (i, key) in self.keys.iter().enumerate() {
             if i.is_multiple_of(4096) {
-                crate::control::check_cancelled()?;
+                metatorio_tasks::check_cancelled()?;
             }
             if !keys.insert(column(key)) {
                 return Err(format!("duplicate activity label at {key:?}"));
@@ -331,7 +331,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
     /// Quote every activity, in declaration order, against a complete vector
     /// of row prices in native units. Missing prices are not free resources.
     pub fn quote(&self, prices: &Sparse<I>, phase: Phase) -> Result<Vec<f64>, Error> {
-        crate::control::check_cancelled().map_err(Error::Str)?;
+        metatorio_tasks::check_cancelled().map_err(Error::Str)?;
         if prices.len() != self.rows.len() {
             return Err(Error::Other("expected one price per declared activity row"));
         }
@@ -349,7 +349,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         let mut result = Vec::with_capacity(self.keys.len());
         for i in 0..self.keys.len() {
             if i.is_multiple_of(4096) {
-                crate::control::check_cancelled().map_err(Error::Str)?;
+                metatorio_tasks::check_cancelled().map_err(Error::Str)?;
             }
             result.push(self.reduced_cost(i, self.columns.basis(None), &dense, phase)?);
         }
@@ -387,14 +387,14 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         if !solver.is_available() {
             return Err(Error::Str(solver.unavailable_reason()));
         }
-        crate::control::check_cancelled().map_err(Error::Str)?;
+        metatorio_tasks::check_cancelled().map_err(Error::Str)?;
         if self.rows.values().all(|r| r.violation(0.) == 0.) && self.costs.iter().all(|&c| c >= 0.)
         {
             // Exact primal and dual witnesses. In particular a barrier solver
             // need not manufacture tiny positive rates on closed balances.
             return self.decode(0., [], 0, 0, solver, false);
         }
-        let mut point = self.matrix(true)?.prepare(solver)?.solve_activities()?;
+        let mut point = self.matrix(true, |_| {})?.solve_nonnegative(solver)?;
         if let Some(prices) = &mut point.prices {
             for (i, price) in prices.iter_mut().enumerate() {
                 *price *= self.row_scale[i] / self.cost_scale;
@@ -439,7 +439,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         }
         for (i, &cost) in self.costs.iter().enumerate() {
             if i.is_multiple_of(4096) {
-                crate::control::check_cancelled().map_err(Error::Str)?;
+                metatorio_tasks::check_cancelled().map_err(Error::Str)?;
             }
             let mut lower = cost;
             for (j, a) in self.solver_columns().terms(i) {
@@ -498,7 +498,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         }
         for i in 0..self.keys.len() {
             if i % 4096 == 0 {
-                crate::control::check_cancelled().map_err(Error::Str)?;
+                metatorio_tasks::check_cancelled().map_err(Error::Str)?;
             }
             let rc = self.reduced_cost(i, columns, prices, Phase::Cost)?;
             let tol = 1e-9 / self.cost_scale / self.column_unit(i);
@@ -558,7 +558,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         let mut primal = Primal::new(self.rows.len());
         for (n, value) in values.into_iter().enumerate() {
             if n.is_multiple_of(4096) {
-                crate::control::check_cancelled().map_err(Error::Str)?;
+                metatorio_tasks::check_cancelled().map_err(Error::Str)?;
             }
             let (i, x) = value?;
             if primal.active(x)? && i < self.keys.len() {

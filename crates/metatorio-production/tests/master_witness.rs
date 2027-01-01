@@ -1,7 +1,7 @@
 #![cfg(feature = "highs")]
 
+use metatorio_production::{Builder, Program, Replay, Row};
 use metatorio_solver::{
-    activities::{Builder, Program, Replay, Row},
     master::{Generated, Generation, Restricted},
     matrix::{Bounds, ColumnId, RowId},
 };

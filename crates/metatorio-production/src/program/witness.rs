@@ -2,9 +2,9 @@
 //! or the submitted columns of a game's on-demand model.
 
 use super::{AIndexMap, Error, IndexKey, LpSolver, Plan, PlanValues, Primal, Program, Row, Sum};
-use crate::control::check_cancelled;
-use crate::master::Generated;
-use crate::matrix::{ColumnId, RowId};
+use metatorio_solver::master::Generated;
+use metatorio_solver::matrix::{ColumnId, RowId};
+use metatorio_tasks::check_cancelled;
 
 /// Replay a generation run expressed in native units with nonnegative
 /// activities. The game is responsible for the pricing certificate and for

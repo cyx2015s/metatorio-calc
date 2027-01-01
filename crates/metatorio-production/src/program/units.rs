@@ -1,7 +1,7 @@
 //! Internal changes of units are part of the frozen program. Preview, full
 //! solve, delayed pricing and postsolve must agree on the same conversion.
 use super::{Error, IndexKey, LpSolver, Program};
-use crate::numerics::{reciprocal_binade, scale_up};
+use metatorio_solver::numerics::{reciprocal_binade, scale_up};
 
 // A nonzero bound gives a natural unit for its row. For a homogeneous
 // balance use the largest rate. Columns equilibrate against these units.
@@ -24,7 +24,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         let mut fine = false;
         for (n, (i, a)) in self.solver_columns().all().enumerate() {
             if n.is_multiple_of(16384) {
-                crate::control::check_cancelled()?;
+                metatorio_tasks::check_cancelled()?;
             }
             let (min, max) = &mut ranges[i];
             *min = min.min(a.abs());
@@ -42,7 +42,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
             ranges.fill((f64::INFINITY, 0.));
             for j in 0..self.keys.len() {
                 if j.is_multiple_of(4096) {
-                    crate::control::check_cancelled()?;
+                    metatorio_tasks::check_cancelled()?;
                 }
                 let peak = self
                     .solver_columns()
@@ -100,7 +100,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         let mut fine_cost = false;
         for (i, c) in self.costs.iter().enumerate() {
             if i.is_multiple_of(4096) {
-                crate::control::check_cancelled()?;
+                metatorio_tasks::check_cancelled()?;
             }
             let cost = c.abs() * self.column_unit(i);
             if *c != 0. && (cost == 0. || !cost.is_finite()) {
