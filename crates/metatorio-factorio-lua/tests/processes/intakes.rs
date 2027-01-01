@@ -95,11 +95,14 @@ fn a_remote_coproduct_of_a_bound_source_supplies_an_unlisted_inlet_grade() {
         dir.path(),
         r#"
         local api = ...
-        local remote = {kind="planet", name="vulcanus"}
-        return api.array{
-          {id="thermal", title="地热抽取", machine="intake", watts=0,
-           required_site={kind="planet",name="nauvis"}, tile_output={rate=50},
-           ports=api.array{{kind="fluid",name="steam",rate=1,temperature=api.array{338,338},location=remote}}},
+local remote = {kind="planet", name="vulcanus"}
+local function pump(id,cost)
+  return {id=id, title=id, machine="intake", watts=0, base_cost=cost,
+    required_site={kind="planet",name="nauvis"}, tile_output={rate=50},
+    ports=api.array{{kind="fluid",name="steam",rate=1,temperature=api.array{338,338},location=remote}}}
+end
+return api.array{
+  pump("backup",5), pump("thermal",0),
           {id="dry", title="干燥", required_site=remote, base_cost=1,
            ports=api.array{{kind="fluid",name="steam",rate=-1,temperature=api.array{165,500},track_temperature=true},
                            {kind="item",name="sand",rate=1}}}
@@ -114,7 +117,14 @@ fn a_remote_coproduct_of_a_bound_source_supplies_an_unlisted_inlet_grade() {
     let scope = &mut doc["projects"][0]["scopes"][0];
     let targets = scope["targets"].as_array_mut().unwrap();
     targets.pop();
-    targets[1]["flow"]["location"] = json!({"kind":"planet","name":"vulcanus"});
+    // No local demand or credit for the produced water. Only the remote
+    // steam bid can make the cheaper, delayed pump profitable.
+    targets.remove(0);
+    targets[0]["flow"]["location"] = json!({"kind":"planet","name":"vulcanus"});
+    scope["strict_sink"] = json!(false);
+    data["planet"]["nauvis"]["map_gen_settings"]["autoplace_settings"]["tile"]["settings"] =
+        json!({"lake":{}});
+
     for provider in ["physical", "optimize"] {
         let mut games = install(&path).unwrap();
         games
@@ -124,8 +134,26 @@ fn a_remote_coproduct_of_a_bound_source_supplies_an_unlisted_inlet_grade() {
         let p = ProjectId(1);
         let f = FactoryId(2);
         let solved = runtime.auto_plan(p, f).unwrap();
-        near(solved.report.plan.as_ref().unwrap().objective, 3.2);
+        let plan = solved.report.plan.as_ref().unwrap();
+        near(plan.objective, 3.2);
+        if provider == "optimize" {
+            assert!(
+                matches!(
+                    plan.method,
+                    metatorio_factorio_engine::PlanMethod::ColumnGeneration {
+                        added_columns: 1..,
+                        ..
+                    }
+                ),
+                "{plan:?}"
+            );
+        }
         let scope = runtime.state().read_scope(p, f.into()).unwrap();
+        let pump = scope
+            .rows()
+            .find(|r| r.content.process.is_some_and(|k| k.id == "thermal"))
+            .unwrap();
+        assert_eq!(pump.content.tile.map(String::as_str), Some("lake"));
         let dry = scope
             .rows()
             .find(|row| row.content.process.is_some_and(|key| key.id == "dry"))

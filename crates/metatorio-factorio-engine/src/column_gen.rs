@@ -25,9 +25,8 @@ use metatorio_factorio_model::plan::PlanEntry;
 
 mod auction;
 mod cone;
-mod prepare;
-use prepare::LocationPricing;
 mod failure;
+mod prepare;
 use failure::Failure;
 mod limits;
 mod pricing;

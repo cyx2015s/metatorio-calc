@@ -5,6 +5,7 @@
 use super::{Prices, PricingGroup, price_expanded, scan_expanded_prices, scan_prices};
 use metatorio_core::{Context, DualVar, IdWithQuality, LocalActivity};
 use metatorio_data::types::Effect;
+use metatorio_factorio_candidates::OperatingPoint;
 use metatorio_factorio_model::OrbitalTransportCosts;
 use metatorio_games::Capability;
 use metatorio_solver::{master::Coverage, matrix::Phase};
@@ -53,9 +54,10 @@ impl Proposal<'_> {
     pub fn machine(&self) -> Option<&IdWithQuality> {
         self.family.machine()
     }
-    /// Full, unparsed identity of a provider-defined mode, if applicable.
-    pub fn process(&self) -> Option<&metatorio_core::ProcessKey> {
-        self.family.process(self.candidate)
+    /// Includes the bound parameters. The provider key alone may identify
+    /// several choices on different terrain.
+    pub fn point(&self) -> Option<OperatingPoint<'_>> {
+        self.family.point(self.candidate)
     }
     pub fn mechanic(&self) -> LocalActivity {
         self.family.materialize(self.candidate)
@@ -68,6 +70,9 @@ const INVALID: u8 = 4;
 
 pub struct Round<'a> {
     groups: &'a [PricingGroup<'a>],
+    /// A sparse search may discharge entire families before invoking the policy.
+    /// Indices exposed to the policy are dense and local to this round.
+    selected: Option<&'a [usize]>,
     prices: Prices<'a>,
     adjustments: &'a [f64],
     // One byte per family, not per candidate. Independent scans may run
@@ -100,9 +105,9 @@ impl<'a> Offer<'a> {
     pub fn family(self) -> usize {
         self.group
     }
-    /// The same catalog key as the originating [Proposal].
-    pub fn process(self) -> Option<&'a metatorio_core::ProcessKey> {
-        self.family.process(self.candidate)
+    /// The same bound operating point as the originating [Proposal].
+    pub fn point(self) -> Option<OperatingPoint<'a>> {
+        self.family.point(self.candidate)
     }
     /// Recreate the physical proposal only if a custom policy needs it.
     pub fn mechanic(self) -> LocalActivity {
@@ -133,8 +138,13 @@ impl Round<'_> {
     pub fn context(&self) -> &Context<'_> {
         self.prices.ctx
     }
+    /// Families still needing a price. Group numbers are local to this
+    /// invocation. A sparse index may discharge different families next time.
     pub fn family_count(&self) -> usize {
-        self.groups.len()
+        self.coverage.len()
+    }
+    fn ordinal(&self, i: usize) -> usize {
+        self.selected.map_or(i, |indices| indices[i])
     }
     /// Local balance prices including activity limits. Multiply each net
     /// coefficient by the price for its own direction. Purchases and other
@@ -191,8 +201,12 @@ impl Round<'_> {
         filter: Option<&mut dyn FnMut(Proposal<'_>) -> bool>,
         mut visit: impl FnMut(Offer<'a>),
     ) -> Result<(), String> {
-        let family = self.groups.get(group).ok_or("未知定价候选组")?;
-        let adjustment = self.adjustments.get(group).copied().unwrap_or_default();
+        if group >= self.family_count() {
+            return Err("未知定价候选组".into());
+        }
+        let ordinal = self.ordinal(group);
+        let family = &self.groups[ordinal];
+        let adjustment = self.adjustments.get(ordinal).copied().unwrap_or_default();
         let mut state = COMPLETE;
         let mut consider = |candidate, rc: f64, scale: f64, base| {
             if !rc.is_finite() || !scale.is_finite() || scale <= 0. {
@@ -257,7 +271,7 @@ impl Round<'_> {
         // worker schedule. Only one borrowed offer per improving family.
         let invalid = std::sync::atomic::AtomicBool::new(false);
         let selected: Vec<_> = self
-            .groups
+            .coverage
             .par_iter()
             .with_min_len(64)
             .enumerate()
@@ -323,19 +337,24 @@ pub(in crate::column_gen) fn price_using(
     groups: &[PricingGroup],
     prices: Prices<'_>,
     adjustments: &[f64],
+    selected: Option<&[usize]>,
 ) -> Result<(Coverage, Vec<(usize, usize, f64)>), String> {
     if !adjustments.is_empty() && adjustments.len() != groups.len() {
         return Err("预算价格与候选组不匹配".into());
     }
     let round = Round {
         groups,
+        selected,
         prices,
         adjustments,
-        coverage: (0..groups.len()).map(|_| AtomicU8::new(0)).collect(),
+        coverage: (0..selected.map_or(groups.len(), <[usize]>::len))
+            .map(|_| AtomicU8::new(0))
+            .collect(),
     };
     let decision = algorithm.price(&round)?;
     metatorio_factorio_model::check_solve_cancelled().map_err(|e| e.to_string())?;
-    for (group, status) in groups.iter().zip(&round.coverage) {
+    for (i, status) in round.coverage.iter().enumerate() {
+        let group = &round.groups[round.ordinal(i)];
         let state = status.load(Ordering::Relaxed);
         if state & INVALID != 0 {
             return Err("候选检验数溢出".into());
@@ -364,7 +383,11 @@ pub(in crate::column_gen) fn price_using(
         {
             return Err("定价器提交了重复的候选".into());
         }
-        winners.push((offer.group, offer.candidate, offer.normalized()));
+        winners.push((
+            round.ordinal(offer.group),
+            offer.candidate,
+            offer.normalized(),
+        ));
     }
     Ok((Coverage::Pending, winners))
 }

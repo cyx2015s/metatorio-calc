@@ -7,9 +7,11 @@ use std::sync::Arc;
 
 mod providers;
 mod sites;
+use modes::Catalog;
 pub(super) use providers::price_using;
 pub use providers::{Algorithm, Decision, Expanded, Fast, Offer, Pricing, Proposal, Round, Scan};
-pub(super) use sites::Sites;
+use sites::Sites;
+pub(super) use sites::gather;
 
 use metatorio_core::dual_var::{ELECTRICITY, HEAT, role as port};
 use metatorio_core::expand::Terminal;
@@ -150,9 +152,9 @@ impl PricingGroup<'_> {
         self.replays() || self.added.contains(&false)
     }
 
-    fn process(&self, idx: usize) -> Option<&metatorio_core::ProcessKey> {
+    fn point(&self, idx: usize) -> Option<metatorio_factorio_candidates::OperatingPoint<'_>> {
         match &self.kernel {
-            PricingKernel::Frozen(modes) => Some(modes.points[idx].key),
+            PricingKernel::Frozen(modes) => Some(modes.points[idx]),
             _ => None,
         }
     }
@@ -364,6 +366,7 @@ pub(super) struct SeedSet<'s> {
     pub seeds: Vec<LocalActivity>,
     pub unavailable: Option<String>,
     pub groups: Vec<PricingGroup<'s>>,
+    pub catalog: Vec<PricingGroup<'s>>,
     pub recipe_seed_links: Vec<(usize, usize)>,
     pub raw_full_candidates: usize,
     pub total_unique_candidates: usize,
@@ -387,7 +390,8 @@ pub(super) fn enumerate_cached<'s>(
             pending.defer(point, ctx, site.location)
         })?;
     let mut groups = Vec::new();
-    let delayed = pending.finish(&mut groups);
+    let mut catalog = Vec::new();
+    let delayed = pending.finish(&mut catalog);
     let mut recipe_seed_links = Vec::new();
     let mut conversion_keys = HashSet::new();
     let mut raw_full_candidates = environment.fixed_aliases.saturating_add(delayed);
@@ -620,6 +624,7 @@ pub(super) fn enumerate_cached<'s>(
         seeds,
         unavailable,
         groups,
+        catalog,
         recipe_seed_links,
         raw_full_candidates,
         total_unique_candidates,
@@ -775,17 +780,11 @@ impl<'a> Prices<'a> {
         }
     }
 
-    // Non-negative direct prices and no nonzero bid on any supported
-    // channel certify that a group cannot improve. A zero host price alone
-    // says nothing about an activity with a remote endpoint.
-    pub(super) fn idle(&self, groups: &[PricingGroup], offsets: &[f64]) -> bool {
+    // Only loadouts with local, unqualified ports may use this certificate.
+    pub(super) fn idle(&self, offsets: &[f64]) -> bool {
         self.objective.factor >= 0.
-            && offsets.iter().all(|p| *p == 0.)
+            && offsets.iter().all(|p| *p >= 0.)
             && self.duals.values().all(|p| *p == PortPrice::default())
-            && groups
-                .iter()
-                .flat_map(PricingGroup::channels)
-                .all(|(key, _)| self.price_at(key) == PortPrice::default())
     }
 
     fn cancelled(&self) -> bool {
@@ -1259,6 +1258,7 @@ pub(super) fn price_all_groups(
             Objective::uncapped(phase1_zero_cost),
         ),
         adjustments,
+        None,
     )
     .map(|(_, bids)| bids)
 }

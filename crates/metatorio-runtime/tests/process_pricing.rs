@@ -579,10 +579,14 @@ fn omitting_the_only_feasible_setting_or_reusing_an_offer_cannot_modify_the_orde
             let mut improving = None;
             for i in 0..round.family_count() {
                 match self {
-                    Self::OmitRated => round.probe(i, |p| p.process() != Some(&key), |_| {})?,
+                    Self::OmitRated => round.probe(
+                        i,
+                        |p| p.point().is_none_or(|point| point.key != &key),
+                        |_| {},
+                    )?,
                     Self::HideOffer | Self::Duplicate => {
                         round.scan(i, Scan::Compiled, |offer| {
-                            if offer.process() == Some(&key) {
+                            if offer.point().is_some_and(|point| point.key == &key) {
                                 improving = Some(offer);
                             }
                         })?

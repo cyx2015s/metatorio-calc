@@ -1,22 +1,18 @@
 //! Decide which empty loadouts can wait for pricing. This is a search
-//! heuristic, never a rule for physically deleting an operation. Both
-//! scopes use the same balance keys. Only a cargo pool adds transfer edges.
-use super::LocationPricing;
+//! heuristic. It cannot discard an operation or certify reachability.
 use crate::ExpandedVarId;
 #[cfg(test)]
 use metatorio_core::DualVar;
 use metatorio_core::resource::FlowView;
 use metatorio_core::{LocalActivity, Location, Resource};
 use metatorio_data::store::PrototypeGroup;
-use metatorio_factorio_candidates::routes::RouteIndex;
 use metatorio_factorio_model::id::MechanicId;
 use metatorio_production::BalanceModel;
-use metatorio_production::IndexKey;
 use metatorio_solver::{AIndexMap, AIndexSet};
 
 // The layering collapses quality and temperature, never site or namespace.
 // No owned prototype name is copied per nonzero or per route.
-type Node<'a> = (
+pub(super) type Node<'a> = (
     Option<&'a Location>,
     (PrototypeGroup, &'a str),
     &'a metatorio_core::dimensions::Dimensions,
@@ -36,11 +32,23 @@ fn is_crop(row: &LocalActivity) -> bool {
     row.kind() == metatorio_core::mechanic::MechanicKind::Plant
 }
 
-fn classifier<'a, V: IndexKey>(
-    problem: &'a BalanceModel<Resource, V>,
-    crops: impl Fn(&V) -> bool,
-    cargo: Option<&'a RouteIndex>,
-) -> Option<impl Fn(&V) -> bool + 'a> {
+pub(super) fn back_edges<'a, Step: IntoIterator<Item = Node<'a>>>(
+    problem: &'a BalanceModel<Resource, ExpandedVarId>,
+    rows: &[metatorio_factorio_model::ProductionEntry],
+    ids: impl Iterator<Item = MechanicId>,
+    successors: impl Fn(Node<'a>) -> Step,
+) -> AIndexSet<ExpandedVarId> {
+    let mut ids = ids.peekable();
+    if !problem.strict_source || ids.peek().is_none() {
+        return AIndexSet::default();
+    }
+    let crops = |var: &ExpandedVarId| {
+        var.mechanic().is_some_and(|id| {
+            matches!(
+     crate::support::located_candidate(rows,id),Ok(row) if is_crop(&row.activity))
+        })
+    };
+
     let targets: AIndexSet<_> = problem
         .target
         .iter()
@@ -53,7 +61,9 @@ fn classifier<'a, V: IndexKey>(
     for (i, spec) in problem.activities.iter().enumerate() {
         let var = spec.key;
         if i.is_multiple_of(1024) {
-            metatorio_tasks::check_cancelled().ok()?;
+            if metatorio_tasks::check_cancelled().is_err() {
+                return AIndexSet::default();
+            }
         }
         let mut inputs = Vec::new();
         let mut outputs = Vec::new();
@@ -82,114 +92,26 @@ fn classifier<'a, V: IndexKey>(
             edges.insert((inputs, outputs));
         }
     }
-    let routes = cargo.filter(|c| !c.is_empty());
-    let depths = compute_forward_depths(roots, edges, |key| shipments(routes, key))?;
-    Some(move |id: &V| {
-        let Some(column) = problem.activities.get(id) else {
-            return false;
-        };
-        is_back_edge_seed_flow(
-            column.terms(),
-            &problem.unconstrained,
-            &targets,
-            problem.strict_sink,
-            |flow| match node(flow) {
-                Some(key) => (true, depths.get(&key).copied()),
-                None => (false, None),
-            },
-        )
-    })
-}
-
-/// This heuristic ignores quality and load, as for local recipes. A parcel
-/// can take one step only from an endpoint it has actually reached.
-fn shipments<'a>(
-    routes: Option<&'a RouteIndex>,
-    (site, material, dimensions): Node<'a>,
-) -> impl Iterator<Item = Node<'a>> {
-    use metatorio_core::expand::Terminal;
-    let departure = routes.and_then(|routes| {
-        let (PrototypeGroup::Item, name) = material else {
-            return None;
-        };
-        let at = Terminal {
-            location: site?,
-            dimensions,
-        };
-        Some((routes, at, name))
-    });
-    departure.into_iter().flat_map(move |(routes, at, name)| {
-        routes
-            .destinations(at, name)
-            .map(move |to| (Some(to.location), material, to.dimensions))
-    })
-}
-
-// A seed owns the activity column, never a conversion or another seed's
-// witness. Deferring it must leave every other numeric identity unchanged.
-fn defer<G>(
-    problem: &mut BalanceModel<Resource, ExpandedVarId>,
-    links: impl IntoIterator<Item = (MechanicId, G)>,
-    crop: impl Fn(MechanicId) -> bool,
-    cargo: Option<&RouteIndex>,
-    mut defer_group: impl FnMut(G),
-) {
-    let mut links = links.into_iter().peekable();
-    if !problem.strict_source || links.peek().is_none() {
-        return;
-    }
-    // Cancellation before classification leaves all seeds in the master.
-    // The caller reports it at the next solve checkpoint.
-    let Some(back_edge) = classifier(problem, |id| id.mechanic().is_some_and(&crop), cargo) else {
-        return;
+    let Some(depths) = compute_forward_depths(roots, edges, successors) else {
+        return AIndexSet::default();
     };
-    let mut deferred = AIndexSet::default();
-    for (id, group) in links {
-        let var = ExpandedVarId::Mechanic(id);
-        if back_edge(&var) {
-            defer_group(group);
-            deferred.insert(var);
-        }
-    }
-    drop(back_edge);
-    if !deferred.is_empty() {
-        problem.activities.retain(|id| !deferred.contains(id));
-    }
-    trace(
-        if cargo.is_some() { "UNIV" } else { "SINGLE" },
-        deferred.len(),
-        problem.activities.len(),
-    );
-}
-
-pub(super) fn defer_redundant(
-    problem: &mut BalanceModel<Resource, ExpandedVarId>,
-    locations: &mut [LocationPricing],
-    rows: &[metatorio_factorio_model::ProductionEntry],
-    links: Vec<(MechanicId, (usize, usize))>,
-    cargo: &RouteIndex,
-) {
-    defer(
-        problem,
-        links,
-        |id| {
-            matches!(
-                crate::support::located_candidate(rows, id),
-                Ok(row) if is_crop(&row.activity)
+    ids.map(ExpandedVarId::Mechanic)
+        .filter(|id| {
+            let Some(column) = problem.activities.get(id) else {
+                return false;
+            };
+            is_back_edge_seed_flow(
+                column.terms(),
+                &problem.unconstrained,
+                &targets,
+                problem.strict_sink,
+                |flow| match node(flow) {
+                    Some(key) => (true, depths.get(&key).copied()),
+                    None => (false, None),
+                },
             )
-        },
-        Some(cargo),
-        |(site, i)| locations[site].groups[i].defer_seed(),
-    );
-    for local in locations {
-        local.groups.retain(|g| g.has_pending());
-    }
-}
-
-fn trace(scope: &str, deferred: usize, remaining: usize) {
-    if std::env::var_os("METATORIO_CG_TRACE").is_some() {
-        eprintln!("[{scope}-BACKEDGE] deferred={deferred}, remaining_flows={remaining}");
-    }
+        })
+        .collect()
 }
 
 /// FIFO visits inputs in nondecreasing depth. The first exporter to reach
@@ -197,7 +119,7 @@ fn trace(scope: &str, deferred: usize, remaining: usize) {
 fn compute_forward_depths<K: Eq + std::hash::Hash + Copy, Next: IntoIterator<Item = K>>(
     roots: impl IntoIterator<Item = K>,
     raw_edges: impl IntoIterator<Item = (Vec<K>, Vec<K>)>,
-    shipments: impl Fn(K) -> Next,
+    successors: impl Fn(K) -> Next,
 ) -> Option<AIndexMap<K, usize>> {
     let mut nodes = AIndexMap::<K, usize>::default();
     for key in roots {
@@ -263,7 +185,7 @@ fn compute_forward_depths<K: Eq + std::hash::Hash + Copy, Next: IntoIterator<Ite
                 }
             }
         }
-        for next in shipments(key) {
+        for next in successors(key) {
             let to = intern(&mut nodes, next);
             discover(&mut nodes, &mut queue, to, depth + 1);
         }
@@ -575,7 +497,7 @@ mod tests {
                     vec![(n, mk_steel, bare), (n, mk_fluid, bare)],
                 ),
             ],
-            |node| shipments(Some(&routes), node),
+            |node| crate::column_gen::transport::successors(&routes, node),
         )
         .unwrap();
         assert_eq!(depths[&(a, mk_fluid, bare)], 0);

@@ -33,7 +33,7 @@ impl Algorithm for RatedFirst {
             let mut rated = None;
             round.probe(
                 group,
-                |proposal| proposal.process() == Some(&self.0),
+                |proposal| proposal.point().is_some_and(|point| point.key == &self.0),
                 |offer| rated = Some(offer),
             )?;
             if let Some(offer) = rated {

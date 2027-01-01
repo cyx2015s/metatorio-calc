@@ -59,8 +59,8 @@ impl Algorithm for Check {
                 group,
                 |proposal| {
                     if proposal
-                        .process()
-                        .is_some_and(|p| p.provider == "separator")
+                        .point()
+                        .is_some_and(|p| p.key.provider == "separator")
                     {
                         assert!(proposal.machine().is_none());
                         !self.omit
@@ -69,8 +69,8 @@ impl Algorithm for Check {
                     }
                 },
                 |offer| {
-                    if let Some(key) = offer.process().filter(|p| p.provider == "separator") {
-                        let args: serde_json::Value = serde_json::from_str(&key.id).unwrap();
+                    if let Some(point) = offer.point().filter(|p| p.key.provider == "separator") {
+                        let args: serde_json::Value = serde_json::from_str(&point.key.id).unwrap();
                         let north = args["north"].as_f64().unwrap();
                         let fee = if north == 4. { 1. } else { 3. };
                         let rc = round.cost_factor() * fee + 10. * round.price_at(&inlet()).input

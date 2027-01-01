@@ -30,6 +30,58 @@ use super::{
 // common scheduler may defer some or all but one of its offers.
 const DENSE_PAGE: usize = 128;
 
+/// Preserve typed manual selections before consuming any pending parcel.
+/// The replay boundary survives even if pricing consumes the last route.
+pub(super) fn seed(
+    routes: &mut RouteIndex,
+    manual: &[metatorio_factorio_model::ProductionEntry],
+    boundary: &mut super::prepare::Boundary,
+    metered: bool,
+) -> Result<Vec<metatorio_core::PlanColumn>, Failure> {
+    if routes.is_empty() {
+        return Ok(vec![]);
+    }
+    routes
+        .check_prices(|cost| {
+            if metered {
+                super::limits::check_price(cost)
+            } else {
+                Ok(())
+            }
+        })
+        .map_err(Failure::unsupported)?;
+    for row in manual {
+        routes.remove(&row.mechanic);
+    }
+    boundary.connections.extend(routes.stops().cloned());
+    boundary.lifts.extend(routes.lift_ports());
+    routes.witnesses().map_err(Failure::pricing)
+}
+/// This heuristic ignores quality and load, as for local recipes. A parcel
+/// can take one step only from an endpoint it has actually reached.
+pub(super) fn successors<'a>(
+    routes: &'a RouteIndex,
+    (site, material, dimensions): super::seeds::Node<'a>,
+) -> impl Iterator<Item = super::seeds::Node<'a>> {
+    use metatorio_core::expand::Terminal;
+    use metatorio_data::store::PrototypeGroup;
+    let departure = Some(routes).filter(|r| !r.is_empty()).and_then(|routes| {
+        let (PrototypeGroup::Item, name) = material else {
+            return None;
+        };
+        let at = Terminal {
+            location: site?,
+            dimensions,
+        };
+        Some((routes, at, name))
+    });
+    departure.into_iter().flat_map(move |(routes, at, name)| {
+        routes
+            .destinations(at, name)
+            .map(move |to| (Some(to.location), material, to.dimensions))
+    })
+}
+
 impl auction::Domain for RouteIndex {
     fn describe(&self, profiles: &mut Profiles<'_>) -> Result<(), String> {
         for id in self.all_links() {
