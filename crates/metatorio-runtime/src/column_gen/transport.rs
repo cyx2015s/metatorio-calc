@@ -3,12 +3,10 @@
 //! Visit only those directions. A negative launch-capacity dual is special:
 //! even an item absent from all rows could improve the objective.
 
-use crate::flow::FlowView;
 use crate::solve::rockets::freight_capacity;
 use crate::universe::routes::{LinkId, Parcel, RouteIndex};
 #[cfg(test)]
 use crate::universe::shipment;
-#[cfg(test)]
 use metatorio_core::DualVar;
 #[cfg(test)]
 use metatorio_core::Location;
@@ -40,18 +38,12 @@ impl RouteIndex {
     /// links. A negative capacity price also reaches missing material rows.
     pub(super) fn visit_direction(
         &self,
-        trigger: &impl FlowView,
+        at: Terminal<'_>,
+        trigger: &DualVar,
         supplies: bool,
         mut offer: impl FnMut(LinkId, Parcel) -> Result<(), String>,
     ) -> Result<(), String> {
-        let Some(location) = trigger.location() else {
-            return Ok(());
-        };
-        let at = Terminal {
-            location,
-            dimensions: trigger.dimensions(),
-        };
-        if let Some(material) = trigger.flow().item_id() {
+        if let Some(material) = trigger.item_id() {
             if let Some(key) = self.parcel(material) {
                 for id in self.incident(at) {
                     let m = self.movement(id);
@@ -62,8 +54,8 @@ impl RouteIndex {
             }
             return Ok(());
         }
-        let class = freight_capacity(trigger.flow());
-        if supplies || (class.is_none() && !trigger.flow().is::<port::RocketWeightCapacity>()) {
+        let class = freight_capacity(trigger);
+        if supplies || (class.is_none() && !trigger.is::<port::RocketWeightCapacity>()) {
             return Ok(());
         }
         for id in self.incident(at) {
@@ -111,18 +103,10 @@ impl RouteIndex {
         }
         debug_assert!(offsets.is_empty() || offsets.len() == self.all_links().len());
         let mut rates = AIndexMap::<Terminal<'_>, Rates>::default();
-        for (n, (key, price)) in duals.ports().enumerate() {
+        for (n, (site, flow, price)) in duals.terminals().enumerate() {
             if price == PortPrice::default() {
                 continue;
             }
-            let Some(location) = key.location else {
-                continue;
-            };
-            let site = Terminal {
-                location,
-                dimensions: key.dimensions,
-            };
-            let flow = key.flow;
             if let Some(item) = flow.item_id() {
                 if let Some(item) = self.parcel(item) {
                     rates
@@ -236,7 +220,7 @@ impl RouteIndex {
             }
         }
         if objective.factor >= 0. {
-            for (n, (trigger, price)) in duals.ports().enumerate() {
+            for (n, (at, trigger, price)) in duals.terminals().enumerate() {
                 metatorio_tasks::check_cancelled()?;
                 let mut bid = |lane, item| {
                     if !dense(lane)
@@ -247,10 +231,10 @@ impl RouteIndex {
                     Ok(())
                 };
                 if price.input < 0. {
-                    self.visit_direction(&trigger, false, &mut bid)?;
+                    self.visit_direction(at, trigger, false, &mut bid)?;
                 }
                 if price.output > 0. {
-                    self.visit_direction(&trigger, true, bid)?;
+                    self.visit_direction(at, trigger, true, bid)?;
                 }
             }
         }
@@ -361,7 +345,7 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
     while seen < 4 * count - 1 {
         let batch = pool
             .price_candidates(
-                &Markets::new(&(), &AIndexMap::<Resource, f64>::default()),
+                &Markets::new(&AIndexMap::<Resource, f64>::default()),
                 objective,
                 &[],
             )
@@ -378,7 +362,7 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
     assert!(pool.at(&site).next().is_none());
     assert!(
         pool.price_candidates(
-            &Markets::new(&(), &AIndexMap::<Resource, f64>::default()),
+            &Markets::new(&AIndexMap::<Resource, f64>::default()),
             objective,
             &[]
         )
@@ -470,7 +454,7 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
     for phase_one in [true, false] {
         let winners = pool
             .price_candidates(
-                &Markets::new(&(), &prices),
+                &Markets::new(&prices),
                 super::limits::Objective::uncapped(phase_one),
                 &[],
             )
@@ -526,7 +510,7 @@ fn check_sparse_prices(
             let mut objective = super::limits::Objective::uncapped(phase_one);
             objective.factor += shadow;
             let mut quotes = pool
-                .price_candidates(&Markets::new(&(), &duals), objective, &[])
+                .price_candidates(&Markets::new(&duals), objective, &[])
                 .unwrap()
                 .into_iter()
                 .map(|((id, k), v)| (pool.manifest(id, k), v))

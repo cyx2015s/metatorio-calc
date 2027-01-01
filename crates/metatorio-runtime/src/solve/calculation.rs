@@ -2,7 +2,6 @@
 //! Reading an old snapshot never requires reconstructing an editable draft.
 use super::*;
 use crate::universe::{self, UniverseInputs};
-use metatorio_core::Resource;
 use std::borrow::Cow;
 
 pub(super) type FactorySlot = Mutex<Option<Arc<Template>>>;
@@ -18,7 +17,7 @@ pub(super) struct Template {
     merged: Option<inputs::MergeOrder>,
     costs: crate::document::OrbitalTransportCosts,
     solver: metatorio_solver::LpSolver,
-    lp: stocks::Prepared<Resource>,
+    lp: Prepared,
     origins: Origins,
 }
 

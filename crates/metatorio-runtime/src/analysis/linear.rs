@@ -3,7 +3,7 @@
 //! Coefficients are per unit of activity, never per *rounded* building.
 
 use super::{Indicator, RuntimeError};
-use crate::flow::FlowView as Key;
+use crate::flow::Resource;
 use metatorio_core::dimensions::Dimensions;
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{DualVar, IdWithQuality, Location, ProcessKey, mechanic::MechanicRefs};
@@ -297,7 +297,7 @@ impl<'a> WeightsByKind<'a> {
     pub(super) fn activity<'f>(
         &self,
         local: Option<(MechanicRefs<'_>, Option<&Location>)>,
-        flows: impl Iterator<Item = (crate::solve::stocks::Port<'f>, f64)>,
+        flows: impl Iterator<Item = (&'f Resource, f64)>,
     ) -> Result<f64, RuntimeError> {
         let mut result = if let Some((fields, loc)) = local {
             self.equipment(loc, fields)
@@ -315,13 +315,15 @@ impl<'a> WeightsByKind<'a> {
                 // contrast, are a second constraint on an existing public flow.
                 let key;
                 let flow =
-                    if rate < 0. && crate::solve::rockets::freight_capacity(port.flow).is_some() {
+                    if rate < 0. && crate::solve::rockets::freight_capacity(&port.flow).is_some() {
                         key = DualVar::rocket_weight();
                         &key
                     } else {
-                        port.flow
+                        &port.flow
                     };
-                if let Some(&factor) = weights.get(&(port.location, flow, port.dimensions)) {
+                if let Some(&factor) =
+                    weights.get(&(port.location.as_ref(), flow, &port.dimensions))
+                {
                     let contribution = factor * rate.abs();
                     if contribution == 0. && rate != 0. {
                         return Err(RuntimeError::InvalidValue(
@@ -340,7 +342,7 @@ impl<'a> WeightsByKind<'a> {
         Ok(result.value())
     }
 
-    pub(super) fn supply<K: Key>(&self, key: &K) -> f64 {
+    pub(super) fn supply(&self, key: &Resource) -> f64 {
         self.supplies
             .get(&key.supply_key())
             .copied()

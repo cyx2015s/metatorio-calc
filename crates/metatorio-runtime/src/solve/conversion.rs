@@ -3,18 +3,20 @@
 //! columns mentioning a port. Compute the same closure for both scopes.
 use super::{
     ExpandedVarId, MechanicId, MechanicSolution, ResourceBalance, RuntimeError, SolveDiagnostics,
-    SolveResult, SolveStatus, stocks::StockBook,
+    SolveResult, SolveStatus,
 };
 use crate::flow::FlowView;
+use metatorio_core::dimensions::{Balances, Domain as BoundDomain};
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{DualVar, FlowId, Location, Resource, Temperature};
 use metatorio_data::{
     FluidComponent,
     store::{PrototypeGroup, PrototypeId, PrototypeStore},
 };
+use metatorio_production::Incidence;
 use metatorio_production::{BalanceModel, ProductionSolution};
 use metatorio_solver::{AIndexMap, Sparse};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use metatorio_factorio_output::FlowChannel;
 pub use metatorio_factorio_output::ResourceTransfer;
@@ -338,56 +340,67 @@ impl Origins {
 /// Add zero-cost directional columns without using any physical row ID.
 pub(crate) fn append(
     model: &mut BalanceModel<Resource, ExpandedVarId>,
-    stocks: &mut StockBook,
-    record: Option<&mut Vec<(ExpandedVarId, ResourceTransfer)>>,
-    allocate: impl FnMut() -> ExpandedVarId,
-) -> Result<(), RuntimeError> {
-    let columns = infer(
-        stocks,
-        model.target.iter().flat_map(|row| row.coefficients.keys()),
-        &model.sources,
-        model.activities.iter().flat_map(|spec| spec.terms()),
-        record,
-        allocate,
-    )?;
-    model.activities.reserve(columns.len());
-    for (id, flow) in columns {
-        model
-            .activities
-            .activity(id, 0., flow)
-            .expect("conversion column ID reused");
-    }
-    Ok(())
-}
-
-fn infer<'a>(
-    stocks: &mut StockBook,
-    target: impl Iterator<Item = &'a Resource>,
-    sources: &'a Sparse<Resource>,
-    flows: impl Iterator<Item = (&'a Resource, f64)>,
+    stocks: &mut Balances,
     mut record: Option<&mut Vec<(ExpandedVarId, ResourceTransfer)>>,
     mut allocate: impl FnMut() -> ExpandedVarId,
-) -> Result<Vec<(ExpandedVarId, Sparse<Resource>)>, RuntimeError> {
-    let mut sites = BTreeMap::<Domain<'_>, (&Resource, Ports)>::new();
-    for key in target {
-        observe(stocks, &mut sites, key, Origin::Target)?;
+) -> Result<(), RuntimeError> {
+    let mut sites = AIndexMap::<BoundDomain, (Resource, Ports)>::default();
+    let mut observe =
+        |key: &Resource, usage: Incidence, external: bool| -> Result<(), RuntimeError> {
+            let id = stocks
+                .bind_resource(key)
+                .map_err(RuntimeError::InvalidValue)?;
+            let flow = &key.flow;
+            if !flow.is::<port::Fluid>() && (!flow.is_energy() || flow.is::<port::Electricity>()) {
+                return Ok(());
+            }
+            let row = stocks.get(id).expect("just bound");
+            let (_, ports) = sites
+                .entry(row.domain)
+                .or_insert_with(|| (key.clone(), Ports::default()));
+            if flow.is::<port::HeatSupply>() {
+                if external {
+                    ports.external_heat = Some(row.port);
+                }
+            } else {
+                let roles = ports.keys.entry(row.port).or_default();
+                roles.input |= usage.input;
+                roles.output |= usage.output;
+            }
+            Ok(())
+        };
+    for key in model.target.iter().flat_map(|t| t.coefficients.keys()) {
+        observe(
+            key,
+            Incidence {
+                input: true,
+                output: true,
+            },
+            false,
+        )?;
     }
-    for key in sources.keys() {
-        observe(stocks, &mut sites, key, Origin::Source)?;
+    for key in model.sources.keys() {
+        observe(
+            key,
+            Incidence {
+                input: false,
+                output: true,
+            },
+            true,
+        )?;
     }
-    for (key, value) in flows {
-        observe(stocks, &mut sites, key, Origin::Column(value))?;
+    for (key, usage) in model.activities.ports() {
+        observe(key, usage, false)?;
     }
-
-    // The input keys are borrowed until the last graph has been built.
-    // Never materialize a local copy of each universe column per location.
-    let mut columns = Vec::new();
+    // Preserve stable conversion order independently of entity allocation.
+    sites.sort_unstable_by(|_, (a, _), _, (b, _)| a.domain().cmp(&b.domain()));
     for (site, ports) in sites.into_values() {
         ports.emit(stocks, |stocks, from, to, amount, heat| {
             let id = allocate();
-            let from = site.at_site(stocks.key(from).clone());
-            let to = site.at_site(stocks.key(to).clone());
-            let heat = heat.map(|(port, value)| (site.at_site(stocks.key(port).clone()), value));
+            let at = |id| site.at_site(stocks.world().flow(id).expect("local port").clone());
+            let from = at(from);
+            let to = at(to);
+            let heat = heat.map(|(id, value)| (at(id), value));
             if let Some(entries) = record.as_deref_mut() {
                 entries.push((
                     id,
@@ -410,72 +423,27 @@ fn infer<'a>(
             if let Some((port, value)) = heat {
                 flow.insert(port, value);
             }
-            columns.push((id, flow));
+            model
+                .activities
+                .activity(id, 0., flow)
+                .expect("unique transfer");
         })?;
     }
-    Ok(columns)
+    Ok(())
 }
-
-enum Origin {
-    Target,
-    Source,
-    Column(f64),
-}
-
 #[derive(Default)]
 struct Ports {
     // True if a heat grade can start a downgrade path. Membership in a
     // target matters even at zero RHS since an edit can reverse its sign.
-    keys: AIndexMap<FlowId, Directions>,
+    keys: AIndexMap<FlowId, Incidence>,
     external_heat: Option<FlowId>,
-}
-
-#[derive(Default)]
-struct Directions {
-    supplies: bool,
-    receives: bool,
-}
-
-fn observe<'a>(
-    stocks: &mut StockBook,
-    sites: &mut BTreeMap<Domain<'a>, (&'a Resource, Ports)>,
-    key: &'a Resource,
-    origin: Origin,
-) -> Result<(), RuntimeError> {
-    let flow = key.flow();
-    if !flow.is::<port::Fluid>() && (!flow.is_energy() || flow.is::<port::Electricity>()) {
-        return Ok(());
-    }
-    let id = stocks.bind(flow)?;
-    let (_, ports) = sites
-        .entry(key.domain())
-        .or_insert_with(|| (key, Ports::default()));
-    if flow.is::<port::HeatSupply>() {
-        if matches!(origin, Origin::Source) {
-            ports.external_heat = Some(id);
-        }
-    } else {
-        let roles = ports.keys.entry(id).or_default();
-        match origin {
-            Origin::Target => {
-                roles.supplies = true;
-                roles.receives = true;
-            }
-            Origin::Source => roles.supplies = true,
-            Origin::Column(value) => {
-                roles.supplies |= value > 0.;
-                roles.receives |= value < 0.;
-            }
-        }
-    }
-    Ok(())
 }
 
 impl Ports {
     fn emit(
         self,
-        stocks: &mut StockBook,
-        mut transfer: impl FnMut(&StockBook, FlowId, FlowId, f64, Option<(FlowId, f64)>),
+        stocks: &mut Balances,
+        mut transfer: impl FnMut(&Balances, FlowId, FlowId, f64, Option<(FlowId, f64)>),
     ) -> Result<(), RuntimeError> {
         let world = stocks.world();
         let mut grades = Vec::new();
@@ -491,11 +459,11 @@ impl Ports {
                 fluids
                     .entry(subject)
                     .or_default()
-                    .push(id, temperature, roles.receives);
+                    .push(id, temperature, roles.input);
             } else if let Some(heat) = world.state::<port::HeatAt>(id) {
-                grades.push((heat.0, id, roles.supplies));
+                grades.push((heat.0, id, roles.output));
             } else if world.state::<port::Heat>(id).is_some() {
-                grades.push((f64::NEG_INFINITY, id, roles.supplies));
+                grades.push((f64::NEG_INFINITY, id, roles.output));
             } else if world.state::<port::ItemFuel>(id).is_some() {
                 demands.push(id);
             } else if world.state::<port::ItemFuelSupply>(id).is_some() {
@@ -543,8 +511,8 @@ impl Ports {
             }
         }
         for from in self.keys.into_keys().chain(extra_heat) {
-            if let Some(wildcard) = unfiltered(stocks.key(from)) {
-                let to = stocks.bind(wildcard)?;
+            if let Some(wildcard) = unfiltered(stocks.world().flow(from).expect("local port")) {
+                let to = stocks.bind(wildcard).map_err(RuntimeError::InvalidValue)?;
                 transfer(stocks, from, to, 1., None);
             }
         }
@@ -610,8 +578,8 @@ impl FluidPorts {
     fn emit(
         mut self,
         subject: PrototypeId,
-        stocks: &mut StockBook,
-        transfer: &mut impl FnMut(&StockBook, FlowId, FlowId, f64, Option<(FlowId, f64)>),
+        stocks: &mut Balances,
+        transfer: &mut impl FnMut(&Balances, FlowId, FlowId, f64, Option<(FlowId, f64)>),
     ) -> Result<Option<FlowId>, RuntimeError> {
         self.fixed.sort_unstable_by_key(|&(t, _)| t);
         let capacity = stocks
@@ -620,7 +588,7 @@ impl FluidPorts {
             .get::<FluidComponent>(subject)
             .map_or(0., |f| f.heat_capacity().amount);
         let mut heat = None;
-        let mut step = |stocks: &mut StockBook, from, to, delta: f64| -> Result<(), RuntimeError> {
+        let mut step = |stocks: &mut Balances, from, to, delta: f64| -> Result<(), RuntimeError> {
             let watts = capacity * delta;
             // Most fluids never cool. Only a real heat yield requires a
             // third port. Reuse it across all grades and sites in this solve.
@@ -630,7 +598,9 @@ impl FluidPorts {
                     Some(id) => id,
                     None => {
                         let name = world.prototype_ref(subject).expect("bound fluid").1;
-                        stocks.bind(&DualVar::fluid_heat(name.to_owned()))?
+                        stocks
+                            .bind(&DualVar::fluid_heat(name.to_owned()))
+                            .map_err(RuntimeError::InvalidValue)?
                     }
                 });
             }

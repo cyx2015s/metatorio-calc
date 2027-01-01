@@ -7,7 +7,7 @@ use std::{collections::HashMap, sync::Arc};
 
 mod access;
 mod answer;
-pub(crate) mod stocks;
+pub(crate) type Prepared = metatorio_production::PreparedTargets<Resource, ExpandedVarId>;
 pub use answer::ScopedSolution;
 mod calculation;
 mod frame;
@@ -1508,16 +1508,8 @@ fn classify_balances(
 ) -> metatorio_solver::AIndexSet<Resource> {
     let mut rocket_ports = metatorio_solver::AIndexSet::default();
     use metatorio_factorio_output::FlowChannel;
-    let physical = problem
-        .activities
-        .iter()
-        .flat_map(|a| a.terms().map(move |(key, _)| (Some(*a.key), key)));
-    let external = problem
-        .sources
-        .keys()
-        .chain(problem.target.iter().flat_map(|t| t.coefficients.keys()))
-        .map(|key| (None, key));
-    for (id, item) in physical.chain(external) {
+    let per_activity = record.is_some();
+    let mut classify = |id: Option<ExpandedVarId>, item: &Resource| {
         let flow = item.flow();
         if flow.internal() {
             let lift = if let Some((weight, size)) =
@@ -1551,11 +1543,30 @@ fn classify_balances(
         } else if flow.requires_energy_use() {
             problem.exact_balance.insert(item.clone());
         }
+    };
+    if per_activity {
+        // Delivery needs the owner of each physical channel.
+        for a in problem.activities.iter() {
+            for (key, _) in a.terms() {
+                classify(Some(*a.key), key);
+            }
+        }
+    } else {
+        for (key, _) in problem.activities.ports() {
+            classify(None, key);
+        }
+    }
+    for key in problem
+        .sources
+        .keys()
+        .chain(problem.target.iter().flat_map(|t| t.coefficients.keys()))
+    {
+        classify(None, key);
     }
     rocket_ports
 }
 
-/// 手动工厂求解允许地表条件例外，而自动枚举严格遵守条件；失败时向调用方说明差异而不误拒合法候选。
+/// 手动工厂允许地表条件例外，自动枚举严格遵守条件。仅在手动求解失败时说明差异。
 fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) -> String {
     let mut rejected = Vec::new();
     for entry in factory.mechanics.iter().filter(|entry| entry.enabled) {

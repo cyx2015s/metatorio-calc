@@ -179,7 +179,6 @@ impl PricingGroup<'_> {
         rule: &crate::analysis::metrics::Evaluator<'_>,
         mut include: impl FnMut(f64),
     ) -> Result<(), String> {
-        use crate::solve::stocks::Lookup;
         let PricingKernel::Frozen(modes) = &self.kernel else {
             return Ok(());
         };
@@ -193,7 +192,7 @@ impl PricingGroup<'_> {
                 .ports
                 .iter()
                 .zip(&data[1..])
-                .map(|((k, _), &rate)| (().read(k), rate));
+                .map(|((k, _), &rate)| (k, rate));
             let value = rule
                 .measured_rate(Some((fields, site)), rates)
                 .map_err(|e| e.to_string())?;

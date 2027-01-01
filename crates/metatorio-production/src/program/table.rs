@@ -152,7 +152,21 @@ impl<'a, I: IndexKey, A, B> Activity<'a, I, A, B> {
     }
 }
 
-impl<I: IndexKey, A: IndexKey> ActivityTable<I, A, ()> {
+/// The signs present at one resource across the declared net coefficients.
+/// Zeros declare a port, without making it a supplier or consumer.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Incidence {
+    pub input: bool,
+    pub output: bool,
+}
+impl Incidence {
+    pub(crate) fn observe(&mut self, coefficient: f64) {
+        self.input |= coefficient < 0.;
+        self.output |= coefficient > 0.;
+    }
+}
+
+impl<I: IndexKey, A: IndexKey, B> ActivityTable<I, A, B> {
     pub fn len(&self) -> usize {
         self.keys.len()
     }
@@ -171,15 +185,15 @@ impl<I: IndexKey, A: IndexKey> ActivityTable<I, A, ()> {
     pub fn index(&self, key: &A) -> Option<usize> {
         self.keys.get_index_of(key)
     }
-    pub fn get(&self, key: &A) -> Option<Activity<'_, I, A, ()>> {
+    pub fn get(&self, key: &A) -> Option<Activity<'_, I, A, B>> {
         self.index(key).map(|i| self.at(i))
     }
     pub fn iter(
         &self,
-    ) -> impl ExactSizeIterator<Item = Activity<'_, I, A, ()>> + DoubleEndedIterator {
+    ) -> impl ExactSizeIterator<Item = Activity<'_, I, A, B>> + DoubleEndedIterator {
         (0..self.len()).map(|i| self.at(i))
     }
-    pub(crate) fn at(&self, i: usize) -> Activity<'_, I, A, ()> {
+    pub(crate) fn at(&self, i: usize) -> Activity<'_, I, A, B> {
         let key = &self.keys[i];
         Activity {
             key,
@@ -189,13 +203,30 @@ impl<I: IndexKey, A: IndexKey> ActivityTable<I, A, ()> {
             terms: self.columns.terms(i),
         }
     }
-    pub(crate) fn resources(&self) -> impl ExactSizeIterator<Item = &I> {
+    /// Interned resource identities in index order. Rewriting or removing
+    /// activities keeps these IDs stable. Use `ports` for current incidences.
+    pub fn resources(&self) -> impl ExactSizeIterator<Item = &I> {
         self.rows.keys()
     }
     pub(crate) fn into_keys(self) -> impl ExactSizeIterator<Item = A> {
         self.keys.into_iter()
     }
 
+    /// Count each used resource once, including declarations on fixed
+    /// activities. Retained and rewritten tables can have unused row IDs.
+    pub fn ports(&self) -> impl Iterator<Item = (&I, Incidence)> {
+        let mut used = vec![None::<Incidence>; self.rows.len()];
+        for &(i, rate) in &self.columns.terms {
+            used[i].get_or_insert_default().observe(rate);
+        }
+        self.rows
+            .keys()
+            .zip(used)
+            .filter_map(|(key, usage)| Some((key, usage?)))
+    }
+}
+
+impl<I: IndexKey, A: IndexKey> ActivityTable<I, A, ()> {
     /// Sparse input already has one coefficient per physical identity.
     /// Preserve explicit zero ports in the readout, without declaring supply.
     pub fn activity(&mut self, key: A, cost: f64, terms: Sparse<I>) -> Result<(), Error> {
@@ -259,30 +290,6 @@ impl<I: IndexKey, A: IndexKey> ActivityTable<I, A, ()> {
             keys,
             columns: self.columns,
             costs: self.costs,
-            fixed: self.fixed,
-            scratch: self.scratch,
-        })
-    }
-
-    /// Rebind each distinct resource exactly once, moving the term buffer.
-    /// A collapsing key map must be settled by the caller before interning.
-    pub fn try_map_resources<J: IndexKey, E: From<String>>(
-        self,
-        mut bind: impl FnMut(&I) -> Result<J, E>,
-    ) -> Result<ActivityTable<J, A, ()>, E> {
-        let mut rows = AIndexMap::with_capacity_and_hasher(self.rows.len(), Default::default());
-        for k in self.rows.keys() {
-            if rows.insert(bind(k)?, ()).is_some() {
-                return Err(E::from(format!(
-                    "resource rebinding collapses distinct ports at {k:?}"
-                )));
-            }
-        }
-        Ok(ActivityTable {
-            rows,
-            keys: self.keys,
-            costs: self.costs,
-            columns: self.columns,
             fixed: self.fixed,
             scratch: self.scratch,
         })

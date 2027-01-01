@@ -1,6 +1,6 @@
 //! A direct all-pairs oracle for the continuous cooling graph.
 //! It has no recipe, plant, machine or search dependency.
-use super::{ExpandedVarId, StockBook};
+use super::{Balances, ExpandedVarId};
 use metatorio_core::{DualVar, Resource};
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::BalanceModel;
@@ -12,9 +12,12 @@ type Model = BalanceModel<Resource, ExpandedVarId>;
 fn generated(store: &PrototypeStore, targets: Flow, sources: Flow) -> Model {
     let mut model = BalanceModel::from_targets(targets).with_sources(sources);
     let mut serial = (0..).map(ExpandedVarId::Conversion);
-    super::append(&mut model, &mut StockBook::new(store), None, || {
-        serial.next().unwrap()
-    })
+    super::append(
+        &mut model,
+        &mut Balances::new(metatorio_core::PrototypeWorld::new(store)),
+        None,
+        || serial.next().unwrap(),
+    )
     .unwrap();
     model
 }

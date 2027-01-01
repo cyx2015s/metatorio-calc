@@ -211,6 +211,13 @@ impl Balances {
         })
     }
 
+    /// Bind the declared physical state and the complete set of axes together.
+    /// A compiler can share this identity across successively admitted columns.
+    pub fn bind_resource(&mut self, key: &crate::Resource) -> Result<Stock, String> {
+        let domain = self.address(key.location.as_ref(), &key.dimensions)?;
+        self.stock(&key.flow, domain)
+    }
+
     pub fn stock(&mut self, flow: &DualVar, domain: Domain) -> Result<Stock, String> {
         if domain.owner != self.compilation {
             return Err("结算维度超出范围".into());
@@ -239,6 +246,10 @@ impl Balances {
             world: &self.world,
             flow,
             port: *port,
+            domain: Domain {
+                owner: self.compilation,
+                slot: pair.domain,
+            },
             axes,
             dimensions,
         })
@@ -257,6 +268,7 @@ pub struct Balance<'a> {
     world: &'a PrototypeWorld,
     pub flow: &'a DualVar,
     pub port: FlowId,
+    pub domain: Domain,
     axes: &'a [Axis],
     pub dimensions: &'a Dimensions,
 }

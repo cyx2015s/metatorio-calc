@@ -280,7 +280,7 @@ pub(crate) fn solve_universe_probe(
 pub(crate) struct PreparedUniverse {
     pub direct: usize,
     pub origins: Origins,
-    pub lp: crate::solve::stocks::Prepared<Resource>,
+    pub lp: crate::solve::Prepared,
 }
 
 /// Only a fixed, manual solve may publish a reusable numeric template.
@@ -308,7 +308,7 @@ pub(crate) fn solve_universe_inner(
     crate::solve::check_solve_cancelled()?;
     crate::validate::indicators(store, universe.budgets.iter().map(|b| &b.metric))?;
     let mut origins = Origins::default();
-    let (problem, mut routing) = build_universe_problem(
+    let (problem, routing) = build_universe_problem(
         inputs,
         universe,
         universe.budgets.iter().map(|b| &b.metric),

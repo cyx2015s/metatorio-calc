@@ -182,9 +182,15 @@ impl Gaps {
             } else {
                 &mut self.consumers
             };
-            if gaps.contains(key) {
+            if let Some(location) = key.location.as_ref()
+                && gaps.contains(key)
+            {
+                let terminal = metatorio_core::expand::Terminal {
+                    location,
+                    dimensions: &key.dimensions,
+                };
                 routes
-                    .visit_direction(key, price > 0., |_, _| {
+                    .visit_direction(terminal, &key.flow, price > 0., |_, _| {
                         gaps.swap_remove(key);
                         Ok(())
                     })

@@ -25,39 +25,6 @@ pub struct PreparedTargets<I: IndexKey, R: IndexKey> {
 }
 
 impl<I: IndexKey, R: IndexKey> PreparedTargets<I, R> {
-    /// Release the compilation-local row dictionary while retaining the
-    /// matrix. The caller must provide the inverse (one-to-one) labelling
-    /// used when building the model. No coefficients or row IDs change.
-    pub fn relabel<K: IndexKey>(self, label: impl Fn(I) -> K) -> PreparedTargets<K, R> {
-        let Columns {
-            activities,
-            supplies,
-            disposals,
-            open_inputs,
-        } = self.columns;
-        PreparedTargets {
-            parameters: self.parameters,
-            columns: Columns {
-                activities,
-                supplies,
-                disposals,
-                open_inputs: open_inputs.into_iter().map(&label).collect(),
-            },
-            activities: self.activities,
-            sources: self
-                .sources
-                .into_iter()
-                .map(|(k, v)| (label(k), v))
-                .collect(),
-            sinks: self.sinks.into_iter().map(|(k, v)| (label(k), v)).collect(),
-            totals: self
-                .totals
-                .into_iter()
-                .map(|(k, v)| (label(k), v))
-                .collect(),
-        }
-    }
-
     pub(super) fn new(
         matrix: Matrix,
         targets: Vec<RowId>,

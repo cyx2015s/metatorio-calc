@@ -4,7 +4,7 @@
 //! Nothing in this file changes the production LP or teaches it about a game.
 use super::{ExpandedVarId, RuntimeError, combustion, rockets};
 use crate::flow::{FlowView, Resource};
-use metatorio_core::DualVar;
+use metatorio_core::{DualVar, PrototypeWorld, dimensions::Balances};
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::{BalanceModel, ProductionSolution, TargetSpec};
 use metatorio_solver::Sparse;
@@ -13,7 +13,7 @@ use metatorio_solver::Sparse;
 /// the public physical surplus from their solution, in its original unit.
 #[derive(Debug)]
 pub(crate) struct Routing {
-    pub(crate) stocks: super::stocks::StockBook,
+    pub(crate) bindings: Balances,
     pub(crate) fuel: combustion::Routing,
     pub(crate) vent: Vec<(ExpandedVarId, Resource, f64)>,
     pub(crate) exclusive: Vec<[ExpandedVarId; 2]>,
@@ -21,9 +21,9 @@ pub(crate) struct Routing {
     terminals: u64,
 }
 impl Routing {
-    fn new(stocks: super::stocks::StockBook) -> Self {
+    fn new(bindings: Balances) -> Self {
         Self {
-            stocks,
+            bindings,
             fuel: Default::default(),
             vent: vec![],
             exclusive: vec![],
@@ -105,11 +105,11 @@ impl Routing {
     }
 
     pub(crate) fn solve_document(
-        &mut self,
+        &self,
         problem: BalanceModel<Resource, ExpandedVarId>,
         frame: &super::FactoryFrame,
         session: Option<&metatorio_solver::EditSession>,
-        prepared: Option<&mut Option<super::stocks::Prepared<Resource>>>,
+        prepared: Option<&mut Option<super::Prepared>>,
     ) -> Result<
         (
             ProductionSolution<Resource, ExpandedVarId>,
@@ -117,25 +117,14 @@ impl Routing {
         ),
         RuntimeError,
     > {
-        let problem = self.stocks.freeze(problem)?;
-        let (solution, usage) = if frame.budgets.is_empty() && !self.ambiguous() {
-            let mut indexed = None;
-            let answer =
-                problem.solve_and_prepare(session, |_| {}, prepared.as_ref().map(|_| &mut indexed));
-            if let Some(out) = prepared {
-                *out = indexed.map(|lp| lp.relabel(|key| self.stocks.expose(&key)));
-            }
-            (answer, Vec::new())
+        if frame.budgets.is_empty() && !self.ambiguous() {
+            Ok((
+                problem.solve_and_prepare(session, |_| {}, prepared),
+                Vec::new(),
+            ))
         } else {
-            crate::analysis::solve_document_budgets(
-                &self.stocks,
-                problem,
-                frame,
-                &self.exclusive,
-                session,
-            )?
-        };
-        Ok((self.stocks.publish(solution), usage))
+            crate::analysis::solve_document_budgets(problem, frame, &self.exclusive, session)
+        }
     }
 
     pub fn decode(
@@ -179,15 +168,16 @@ pub(crate) fn with_conversions(
 ) -> Result<Routing, RuntimeError> {
     let mut conversions = (0..).map(ExpandedVarId::Conversion);
     let mut next = || conversions.next().unwrap();
-    let mut stocks = super::stocks::StockBook::new(store);
+    let mut bindings = Balances::new(PrototypeWorld::new(store));
+    let declared = problem.activities.resources().len();
     super::conversion::append(
         problem,
-        &mut stocks,
+        &mut bindings,
         record.as_deref_mut().map(|r| &mut r.transfers),
         &mut next,
     )?;
 
-    let mut routing = Routing::new(stocks);
+    let mut routing = Routing::new(bindings);
     routing.fuel = fuel.lower(problem, &mut next, &mut routing, record.as_deref_mut())?;
     let mut sites = super::classify_balances(problem, record.as_deref_mut());
     sites.extend(pending);
@@ -206,5 +196,20 @@ pub(crate) fn with_conversions(
             .iter()
             .any(|port| rockets::blocked(port.flow()))
     };
+    // Assignment and shipment lowering may introduce private slots and
+    // additional end points. Validate their ECS bindings before admission.
+    for key in problem
+        .activities
+        .resources()
+        .skip(declared)
+        .chain(problem.sinks.keys())
+        .chain(problem.exact_balance.iter())
+        .chain(problem.unconstrained.iter())
+    {
+        routing
+            .bindings
+            .bind_resource(key)
+            .map_err(RuntimeError::InvalidValue)?;
+    }
     Ok(routing)
 }

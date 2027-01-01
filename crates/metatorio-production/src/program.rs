@@ -26,7 +26,7 @@ mod table;
 pub use model::StudyKeys;
 pub(crate) use model::transpose;
 use table::Columns;
-pub use table::{Activity, ActivityTable};
+pub use table::{Activity, ActivityTable, Incidence};
 mod reduction;
 mod support;
 mod units;

@@ -344,17 +344,21 @@ impl Inputs {
         };
         let mut surplus = Vec::new();
         if !problem.strict_sink {
+            let demands = problem
+                .activities
+                .ports()
+                .map(|(k, _)| k)
+                .chain(problem.sources.keys())
+                .filter(|k| {
+                    k.flow().is::<port::ItemFuel>() && !k.flow().requires_energy_use() && !owned(k)
+                })
+                .collect::<Vec<_>>();
+
             for (source, (s, _, private)) in grades.iter().enumerate() {
                 if s.flow().requires_energy_use() || !owned(s) {
                     continue;
                 }
-                if let Some(d) = problem
-                    .activities
-                    .iter()
-                    .flat_map(|v| v.terms().map(|(k, _)| k))
-                    .chain(problem.sources.keys())
-                    .find(|d| accepts(s, d) && !d.flow().requires_energy_use() && !owned(d))
-                {
+                if let Some(d) = demands.iter().copied().find(|d| accepts(s, d)) {
                     surplus.push((source, s.clone(), private.clone(), d.clone()));
                 }
             }

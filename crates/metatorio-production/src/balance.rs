@@ -378,21 +378,18 @@ struct Balance {
 #[derive(Clone, Copy, Default)]
 struct Directions {
     seen: bool,
-    nonzero: bool,
-    // A declared producer prevents a free import even at fixed load zero.
-    // Only a column capable of running is evidence for either direction.
-    declared_supply: bool,
-    supply: bool,
-    consumption: bool,
+    // An installed supplier closes the ledger even when fixed to zero.
+    // Only usable coefficients can satisfy a demand.
+    declared: crate::Incidence,
+    active: crate::Incidence,
 }
-
 impl Directions {
     fn observe(&mut self, weight: f64, active: bool) {
         self.seen = true;
-        self.nonzero |= weight != 0.;
-        self.declared_supply |= weight > 0.;
-        self.supply |= active && weight > 0.;
-        self.consumption |= active && weight < 0.;
+        self.declared.observe(weight);
+        if active {
+            self.active.observe(weight);
+        }
     }
 
     fn check<I: IndexKey>(
@@ -402,10 +399,10 @@ impl Directions {
         missing: &mut AIndexSet<I>,
         excess: &mut AIndexSet<I>,
     ) {
-        if self.consumption && !self.supply {
+        if self.active.input && !self.active.output {
             missing.insert(key.clone());
         }
-        if bound.upper == 0. && self.supply && !self.consumption {
+        if bound.upper == 0. && self.active.output && !self.active.input {
             excess.insert(key.clone());
         }
     }
@@ -527,10 +524,10 @@ where
             {
                 // Use signs directly. A ratio of unlike units could overflow.
                 if coef.is_sign_positive() == target.constant.is_sign_positive() {
-                    if !row.supply {
+                    if !row.active.output {
                         missing.insert(item.clone());
                     }
-                } else if !row.consumption {
+                } else if !row.active.input {
                     excess.insert(item.clone());
                 }
             }
@@ -571,7 +568,7 @@ where
             &mut excess,
         );
         for (key, d) in prices.keys().zip(directions) {
-            if (self.strict_source || d.declared_supply)
+            if (self.strict_source || d.declared.output)
                 && let Port::Material(bound) = ports.classify(key)
             {
                 d.check(key, bound, &mut missing, &mut excess);
@@ -653,7 +650,9 @@ where
         );
         for (index, (key, balance)) in rows.into_iter().enumerate() {
             let output = match ports.classify(&key) {
-                _ if !balance.directions.nonzero => Output::Other(balance.row),
+                _ if balance.directions.declared == crate::Incidence::default() => {
+                    Output::Other(balance.row)
+                }
                 Port::Target(terms) => {
                     if let [(index, 1.)] = terms
                         && self.target[*index].coefficients.len() == 1
@@ -670,7 +669,7 @@ where
                     }
                 }
                 Port::Material(bound)
-                    if self.strict_source || balance.directions.declared_supply =>
+                    if self.strict_source || balance.directions.declared.output =>
                 {
                     balance
                         .directions

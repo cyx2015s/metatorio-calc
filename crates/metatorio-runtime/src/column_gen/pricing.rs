@@ -9,8 +9,8 @@ mod providers;
 pub(super) use providers::price_using;
 pub use providers::{Algorithm, Decision, Expanded, Fast, Offer, Pricing, Proposal, Round, Scan};
 
-use crate::solve::stocks::Lookup;
 use metatorio_core::dual_var::{ELECTRICITY, HEAT, role as port};
+use metatorio_core::expand::Terminal;
 use metatorio_core::expand::{
     RecipeProduct, RecipeTerms, mining_effects, quality_count, quality_limit, recipe_effects,
 };
@@ -682,7 +682,7 @@ fn unmetered(duals: &AIndexMap<DualVar, f64>) -> Bids {
 }
 
 /// The sparse price surface is shared by all local and orbital families.
-/// Extension axes are independently priced against full Stock keys. They
+/// Each settlement domain has its own quote book. Supplemental axes
 /// cannot be used as bids on otherwise identical unqualified resources.
 #[derive(Default)]
 pub(super) struct Markets<'a> {
@@ -690,15 +690,14 @@ pub(super) struct Markets<'a> {
 }
 
 impl<'a> Markets<'a> {
-    pub fn new<K>(book: &'a impl Lookup<K>, ordered: &'a AIndexMap<K, f64>) -> Self {
+    pub fn new(ordered: &'a AIndexMap<Resource, f64>) -> Self {
         let mut all = Self::default();
         for (k, &p) in ordered {
             if p == 0. {
                 continue;
             }
-            let port = book.read(k);
-            all.at(port.location, port.dimensions)
-                .insert(port.flow.clone(), PortPrice::balance(p));
+            all.at(k.location.as_ref(), &k.dimensions)
+                .insert(k.flow.clone(), PortPrice::balance(p));
         }
         all
     }
@@ -718,23 +717,19 @@ impl<'a> Markets<'a> {
             .copied()
             .unwrap_or_default()
     }
-    pub(super) fn ports(
-        &self,
-    ) -> impl Iterator<Item = (crate::solve::stocks::Port<'_>, PortPrice)> {
+    pub(super) fn terminals(&self) -> impl Iterator<Item = (Terminal<'_>, &DualVar, PortPrice)> {
         self.sites
             .iter()
-            .flat_map(|(&(location, dimensions), prices)| {
-                prices.iter().map(move |(flow, &price)| {
-                    (
-                        crate::solve::stocks::Port {
-                            location,
-                            flow,
-                            dimensions,
-                        },
-                        price,
-                    )
-                })
+            .filter_map(|(&(location, dimensions), prices)| {
+                Some((
+                    Terminal {
+                        location: location?,
+                        dimensions,
+                    },
+                    prices,
+                ))
             })
+            .flat_map(|(at, prices)| prices.iter().map(move |(flow, &price)| (at, flow, price)))
     }
 }
 

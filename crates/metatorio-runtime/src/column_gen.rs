@@ -11,7 +11,6 @@
 //!    - Phase II 从 HiGHS 提取行对偶。普通配方用标量检验数，有回流、动态热级或采矿时用完整展开，
 //!      只把检验数 `< 0` 的组合实例化并通过 `HighsColumnGenMaster::add_flow` 热启动追加。
 
-use crate::solve::stocks::{Stock, StockBook};
 use std::collections::HashSet;
 use std::time::Instant;
 
@@ -22,7 +21,7 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_production::column_gen::{HighsColumnGenMaster, PriceRound, PricingState};
 use metatorio_production::{BalanceModel, FailureReason};
 use metatorio_solver::{
-    AIndexMap, IndexKey, LpSolver,
+    IndexKey, LpSolver,
     master::{Coverage, DriveError},
     matrix::Phase,
 };
@@ -117,24 +116,18 @@ impl From<DriveError> for Failure {
 }
 
 /// Only a failed master needs a diagnostic in the authored vocabulary.
-fn expose_prices(stocks: &StockBook, prices: &AIndexMap<Stock, f64>) -> AIndexMap<Resource, f64> {
-    prices
-        .iter()
-        .map(|(port, &price)| (stocks.expose(port), price))
-        .collect()
-}
 
 // A change of units starts a new search on the same admitted columns. Record
 // both searches, including zero-violation repairs that have no prices to quote.
 fn price_all<F: IndexKey>(
-    master: &mut HighsColumnGenMaster<Stock, F>,
+    master: &mut HighsColumnGenMaster<Resource, F>,
     stats: &mut ColumnGenStats,
     mut price: impl FnMut(
-        &mut HighsColumnGenMaster<Stock, F>,
-        &PriceRound<Stock, F>,
+        &mut HighsColumnGenMaster<Resource, F>,
+        &PriceRound<Resource, F>,
         &mut ColumnGenStats,
     ) -> Result<Coverage, Failure>,
-) -> Result<PriceRound<Stock, F>, Failure> {
+) -> Result<PriceRound<Resource, F>, Failure> {
     master.generate_sparse(|master, round, progress| {
         stats.master_solve_ms += progress.solve_time.as_secs_f64() * 1000.;
         stats.phase1_rounds += usize::from(progress.repaired);
@@ -604,7 +597,7 @@ pub(crate) fn plan_universe_selected(
     let conversions =
         crate::solve::support::ConversionSupport::collect(&seed_problem, &routing.vent)
             .map_err(Failure::invalid)?;
-    let mut stocks = routing.stocks;
+    let mut bindings = routing.bindings;
     let mut active_entries = temp.mechanics;
 
     // Material reachability says nothing about production required by an
@@ -650,16 +643,7 @@ pub(crate) fn plan_universe_selected(
         );
     }
 
-    let useful_rows = useful_rows
-        .map(|keys| {
-            keys.iter()
-                .map(|k| stocks.stock(k))
-                .collect::<Result<_, _>>()
-        })
-        .transpose()?;
-    let seed_problem = stocks.freeze(seed_problem)?;
     let (side_rows, group_rows) = limits::GroupRows::compile(
-        &stocks,
         budgets,
         &transport_pool,
         &seed_problem,
@@ -725,7 +709,7 @@ pub(crate) fn plan_universe_selected(
             let t_price = Instant::now();
             let quote =
                 group_rows.quote(round, pricing, &effective.settings.orbital_transport_costs)?;
-            let mut by_loc = pricing::Markets::new(&stocks, &round.material);
+            let mut by_loc = pricing::Markets::new(&round.material);
             quote
                 .fold_rates(&mut by_loc)
                 .map_err(Failure::unsupported)?;
@@ -792,9 +776,10 @@ pub(crate) fn plan_universe_selected(
                 .map_err(Failure::invalid)?
                 .ok_or_else(|| Failure::pricing("定价未完成：改善配置未能展开为生产列".into()))?;
                 let id = MechanicId(active_entries.len() as u64 + 1);
-                let flow = stocks.terms(flow)?;
+                for key in flow.keys() {
+                    bindings.bind_resource(key).map_err(Failure::invalid)?;
+                }
                 quote.append(
-                    &stocks,
                     master,
                     ExpandedVarId::Mechanic(id),
                     fixed,
@@ -867,13 +852,12 @@ pub(crate) fn plan_universe_selected(
             drop(master);
             temp.mechanics = active_entries;
             let problem = columns(&temp)?.0;
-            let material = expose_prices(&stocks, &result.material);
-            let mut gaps = failure::Gaps::of(problem, &material)?;
+            let mut gaps = failure::Gaps::of(problem, &result.material)?;
             for site in &loc_pricings {
                 let ctx = lifts.context(store, &site.game);
                 gaps.exclude_groups(&ctx, &site.groups, site.location.as_ref())?;
             }
-            gaps.exclude_routes(&transport_pool, &material)?;
+            gaps.exclude_routes(&transport_pool, &result.material)?;
             return Err(gaps.infeasible(&stats.planning_notices));
         };
         stats.candidate_cols = master

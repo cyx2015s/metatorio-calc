@@ -8,8 +8,8 @@ use super::{
 };
 use crate::analysis::{Budget, Candidate, Indicator, metrics::Evaluator};
 use crate::document::OrbitalTransportCosts;
-use crate::solve::stocks::{Lookup, Stock, StockBook};
 use crate::universe::routes::{LinkId, RouteIndex};
+use metatorio_core::Resource;
 use metatorio_core::{Context, DualVar, Location, dimensions::Dimensions};
 use metatorio_production::column_gen::SideRow;
 use metatorio_solver::study::{metric_penalty, metric_scale};
@@ -50,7 +50,7 @@ struct Meter<'a> {
 /// shadow prices for verifying the columns selected under folded prices.
 pub(super) struct Quote<'a> {
     rows: &'a GroupRows<'a>,
-    material: &'a Flow<Stock>,
+    material: &'a Flow<Resource>,
     side: &'a [f64],
     pub objective: Objective,
     adjustments: Vec<f64>,
@@ -91,7 +91,7 @@ impl Objective {
 impl<'b> GroupRows<'b> {
     pub fn quote<'a, V: IndexKey>(
         &'a self,
-        round: &'a PriceRound<Stock, V>,
+        round: &'a PriceRound<Resource, V>,
         algorithm: &'a dyn Algorithm,
         costs: &'a OrbitalTransportCosts,
     ) -> Result<Quote<'a>, Failure> {
@@ -132,13 +132,12 @@ impl<'b> GroupRows<'b> {
     /// Bind only the family-constant part up front. The same evaluator
     /// supplies the true coefficients for seeds and admitted loadouts.
     pub fn compile<'a, V: IndexKey + Copy>(
-        stocks: &StockBook,
         budgets: &'b [Budget],
         routes: &RouteIndex,
-        seed: &BalanceModel<Stock, V>,
+        seed: &BalanceModel<Resource, V>,
         origin: impl Fn(&V) -> Result<Option<Candidate<'a>>, String>,
         groups: impl Iterator<Item = (Option<&'a Location>, &'a PricingGroup<'a>)> + Clone,
-    ) -> Result<(Vec<SideRow<Stock, V>>, Self), String> {
+    ) -> Result<(Vec<SideRow<Resource, V>>, Self), String> {
         if budgets.is_empty() {
             return Ok((vec![], Self::default()));
         }
@@ -180,7 +179,7 @@ impl<'b> GroupRows<'b> {
             metatorio_tasks::check_cancelled()?;
             budget
                 .metric
-                .check_supplies(stocks, &seed.sources)
+                .check_supplies(&seed.sources)
                 .map_err(|e| e.to_string())?;
             // A cost row is one copy of the original objective in
             // native units. The master also includes every paid slack
@@ -225,10 +224,8 @@ impl<'b> GroupRows<'b> {
             for spec in seed.activities.iter() {
                 let id = spec.key;
                 let amount = match origin(id)? {
-                    Some(activity) => {
-                        evaluator.coefficient(stocks, activity, spec.cost, spec.terms())
-                    }
-                    None => evaluator.conversion(stocks, spec.terms()),
+                    Some(activity) => evaluator.coefficient(activity, spec.cost, spec.terms()),
+                    None => evaluator.conversion(spec.terms()),
                 }
                 .map_err(|e| e.to_string())?;
                 if amount != 0. {
@@ -239,8 +236,8 @@ impl<'b> GroupRows<'b> {
                 .sources
                 .iter()
                 .filter_map(|(key, cost)| {
-                    let c = evaluator.supply(&stocks.read(key), *cost);
-                    (c != 0.).then(|| (*key, c))
+                    let c = evaluator.supply(key, *cost);
+                    (c != 0.).then(|| (key.clone(), c))
                 })
                 .collect();
             let mut smallest = 0f64;
@@ -366,7 +363,7 @@ impl Quote<'_> {
     pub(super) fn reduced(
         &self,
         cost: f64,
-        flow: &Flow<Stock>,
+        flow: &Flow<Resource>,
         side: &[f64],
     ) -> Result<f64, &'static str> {
         if side.len() != self.side.len() {
@@ -465,13 +462,12 @@ impl Quote<'_> {
     /// folded price against the unfolded dual in either phase.
     pub fn append<V: IndexKey>(
         &self,
-        stocks: &StockBook,
-        master: &mut HighsColumnGenMaster<Stock, V>,
+        master: &mut HighsColumnGenMaster<Resource, V>,
         id: V,
         fixed: &[f64],
         origin: Candidate<'_>,
         cost: f64,
-        flow: Flow<Stock>,
+        flow: Flow<Resource>,
     ) -> Result<(), Failure> {
         let mut side = Cow::Borrowed(fixed);
         if !self.rows.meters.is_empty() || !self.rows.cost_rows.is_empty() {
@@ -479,7 +475,7 @@ impl Quote<'_> {
                 side.to_mut()[meter.row] = meter.scale
                     * meter
                         .evaluator
-                        .coefficient(stocks, origin, cost, flow.iter().map(|(k, &v)| (k, v)))
+                        .coefficient(origin, cost, flow.iter().map(|(k, &v)| (k, v)))
                         .map_err(Failure::invalid)?;
             }
             let rc = self.reduced(cost, &flow, &side).map_err(Failure::backend)?;
