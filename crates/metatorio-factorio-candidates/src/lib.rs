@@ -304,7 +304,7 @@ pub fn prepare_candidates<'a, 's: 'a>(
     if environment.logistics_only() {
         let mut fixed = vec![];
         if !enumeration.recipes_only() {
-            visit_processes(store, options, &environment, |point| {
+            visit_processes(store, ctx, options, &mut environment, |point| {
                 if !defer(point)? {
                     fixed.push(point.materialize());
                 }
@@ -343,17 +343,16 @@ pub fn prepare_candidates<'a, 's: 'a>(
         );
         environment.fixed_aliases = batches.map_or(0, |b| b.aliases);
         let energy_position = fixed.len();
-        visit_processes(store, options, &environment, |point| {
+        let disposals = visit_processes(store, ctx, options, &mut environment, |point| {
             if quote {
                 // Recipe quotes need the operating point's fluid temperatures,
                 // but never place this device in a candidate model.
-                inputs.observe_process(point.mode);
+                inputs.observe_process(store, point)?;
             } else if !defer(point)? {
                 fixed.push(point.materialize());
             }
             Ok(())
         })?;
-        let disposals = enumerate_tiles(store, ctx, options, &mut environment, &mut fixed)?;
         inputs.observe_materials(ctx, &fixed)?;
         // These instances have already contributed their bound grades at
         // every endpoint. Keep their full parameter identity in both plans.
@@ -415,6 +414,8 @@ fn point_environment<'a>(
 pub struct OperatingPoint<'a> {
     pub key: &'a metatorio_core::ProcessKey,
     pub mode: &'a metatorio_core::process::FrozenProcess,
+    /// The value belongs to the catalog, never to the mode ID.
+    pub tile: Option<&'a String>,
 }
 
 impl<'a> OperatingPoint<'a> {
@@ -439,18 +440,30 @@ impl<'a> OperatingPoint<'a> {
         {
             return false;
         }
+        let tile = self.mode.placement_tile(self.tile);
         let Some(device) = self.mode.machine() else {
-            return true;
+            return tile.is_none_or(|t| site().permits_tile(t));
         };
-        let tile = self.mode.required_tile();
         *installed.entry((&device.id, tile)).or_insert_with(|| {
             store
                 .entity(&device.id)
                 .is_some_and(|r| can_install(r, tile, options, site()))
         })
     }
+
+    pub fn components(self) -> metatorio_core::mechanic::MechanicComponents<'a> {
+        metatorio_core::mechanic::MechanicComponents {
+            process: Some(self.key),
+            machine: self.mode.machine(),
+            tile: self.tile,
+            kind: metatorio_core::mechanic::MechanicKind::Process,
+            ..Default::default()
+        }
+    }
     pub fn materialize(self) -> LocalActivity {
-        self.mode.instantiate(self.key, None, None)
+        self.components()
+            .to_activity()
+            .expect("complete operating point")
     }
 }
 
@@ -458,11 +471,12 @@ impl<'a> OperatingPoint<'a> {
 /// reachability, including in the recipe-only quoting probe.
 fn visit_processes<'s>(
     store: &'s PrototypeStore,
+    ctx: &Context,
     options: &EnumerateOptions,
-    environment: &SurfaceEnvironment,
+    environment: &mut SurfaceEnvironment,
     mut visit: impl FnMut(OperatingPoint<'s>) -> Result<(), String>,
-) -> Result<(), String> {
-    visit_host(store, options, environment, |point| {
+) -> Result<metatorio_sparse::AIndexSet<&'s str>, String> {
+    visit_host(store, ctx, options, environment, |point| {
         if point.mode.inlet().is_none() {
             visit(point)?;
         }
@@ -472,10 +486,11 @@ fn visit_processes<'s>(
 
 fn visit_host<'s>(
     store: &'s PrototypeStore,
+    ctx: &Context,
     options: &EnumerateOptions,
-    environment: &SurfaceEnvironment,
+    environment: &mut SurfaceEnvironment,
     mut visit: impl FnMut(OperatingPoint<'s>) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<metatorio_sparse::AIndexSet<&'s str>, String> {
     // Only placement and the entity unlock are constant across modes of
     // the same device on the same tile. Borrow the keys for this site only.
     let mut available = std::collections::HashMap::new();
@@ -484,38 +499,30 @@ fn visit_host<'s>(
         .modes(store, environment.placement.as_ref())?
     {
         metatorio_tasks::check_cancelled()?;
-        let point = OperatingPoint { key, mode };
-        if mode.intake_rate().is_none()
+        for tile in mode.tile_choices(store) {
+            let point = OperatingPoint { key, mode, tile };
             // Disabled instances of a template exclude only those values.
-            && (mode.inlet().is_some() || !environment.exclusions.blocks_process(key))
-            && point.enabled(
-                store,
-                &environment.automatic_qualities,
-                options,
-                &mut available,
-                || &environment.site,
-            )
-        {
-            visit(point)?;
+            if (mode.inlet().is_some() || !environment.exclusions.blocks_process(key, tile))
+                && point.enabled(
+                    store,
+                    &environment.automatic_qualities,
+                    options,
+                    &mut available,
+                    || &environment.site,
+                )
+            {
+                visit(point)?;
+            }
         }
     }
-    Ok(())
-}
 
-/// Materialize the physical intake families registered for reachable tiles.
-/// The family owns the load and throughput score. Users and equipment plugins
-/// still choose which distinct machine names and qualities are explored.
-fn enumerate_tiles<'a>(
-    store: &'a PrototypeStore,
-    ctx: &Context,
-    options: &EnumerateOptions,
-    environment: &mut SurfaceEnvironment,
-    out: &mut Vec<LocalActivity>,
-) -> Result<metatorio_sparse::AIndexSet<&'a str>, String> {
-    if !environment.site.permits_any_tile() {
+    // The terrain index is a second join order. All consumers see the same
+    // admitted operating points, including catalogs with remote coproducts.
+    if environment.logistics_only() || !environment.site.permits_any_tile() {
         return Ok(Default::default());
     }
     let processes = metatorio_core::Processes::active(store);
+    let products = store.projection::<metatorio_core::process::TileProducts>();
     use metatorio_core::planet::TileDisposal;
     let mut disposals = metatorio_sparse::AIndexSet::default();
     for record in store.group(PrototypeGroup::Tile) {
@@ -537,44 +544,62 @@ fn enumerate_tiles<'a>(
             }
             _ => {}
         }
+        if products.get(name).is_none() {
+            continue;
+        }
         for family in processes.alternatives(name) {
-            let (machines, omitted) = pick_intake(ctx, record, options, environment, &family)?;
+            let (points, omitted) = pick_sources(ctx, record, options, environment, &family)?;
             environment.fixed_search.record(&record.name, omitted);
-            for machine in machines {
-                let (key, _) = family
-                    .get(&machine.id, &machine.quality)
-                    .ok_or_else(|| format!("抽取设备 {} 没有对应工作点", machine.id))?;
-                out.push(LocalActivity::process(metatorio_core::ProcessMechanic {
-                    process: key.clone(),
-                    machine: Some(machine),
-                    ..Default::default()
-                }));
+            for mut point in points {
+                point.tile = point.mode.needs_tile().then_some(&record.identity().name);
+                visit(point)?;
             }
         }
     }
     Ok(disposals)
 }
 
-/// A provider may only declare some grades at a given tile. Resolve the
-/// exact choices before shortlisting a machine name. In particular the
-/// factory's usual grade is not proof that the device exists at that grade.
-fn pick_intake<'a>(
-    ctx: &Context<'a>,
+// Score device names, then emit *all* eligible operating points for
+// the selected variants. A different tariff or byproduct is not a duplicate.
+fn pick_sources<'s, 'c>(
+    ctx: &Context<'c>,
     tile: PrototypeRecord<'_>,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
-    family: &metatorio_core::process::Alternatives<'_>,
-) -> Result<(Vec<IdWithQuality>, Option<OmittedMachine<'a>>), String> {
+    family: &metatorio_core::process::Alternatives<'s>,
+) -> Result<(Vec<OperatingPoint<'s>>, Option<OmittedMachine<'c>>), String> {
     let major = quality_at(ctx, options.major_quality);
-    let rate = |id: &str, grade: &str| {
-        let (key, mode) = family.get(id, grade)?;
-        (environment.processes.allows(key)
-            && !environment.exclusions.blocks_process(key)
+    let output = ctx
+        .prototype
+        .projection::<metatorio_core::process::TileProducts>()
+        .get(&tile.name)
+        .expect("tile with products");
+    let available = |(key, mode): &(
+        &metatorio_core::ProcessKey,
+        &metatorio_core::process::FrozenProcess,
+    )| {
+        mode.check_site(environment.placement.as_ref()).is_ok()
+            && environment.processes.allows(key)
+            && !environment
+                .exclusions
+                .blocks_process(key, mode.needs_tile().then_some(&tile.name))
             && options
                 .accessibility
                 .as_ref()
-                .is_none_or(|p| mode.discovered(ctx.prototype, p)))
-        .then_some(mode.intake_rate()?)
+                .is_none_or(|p| mode.discovered(ctx.prototype, p))
+            && mode.grades().all(|q| {
+                environment
+                    .automatic_qualities
+                    .iter()
+                    .any(|grade| grade == q)
+            })
+    };
+    let rate = |id: &str, grade: &str| {
+        family
+            .modes(id, grade)
+            .filter(available)
+            .map(|(_, mode)| mode.output_on(output))
+            .reduce(f64::max)
     };
     let candidates = family
         .machines()
@@ -595,7 +620,7 @@ fn pick_intake<'a>(
             })
         })
         .collect();
-    select_machines(
+    let (selected, omitted) = select_machines(
         ctx,
         tile,
         options,
@@ -607,7 +632,7 @@ fn pick_intake<'a>(
             // An absent default does not disqualify a sparse family. A
             // disabled or locked default must not trigger this fallback.
             // Pinned names have already left the automatic shortlist.
-            if !include_major && family.get(id, major).is_none() {
+            if !include_major && family.modes(id, major).next().is_none() {
                 for grade in &environment.automatic_qualities {
                     if rate(id, grade).is_some()
                         && !machine.variants.iter().any(|v| v.quality == *grade)
@@ -626,7 +651,22 @@ fn pick_intake<'a>(
             machine.score = score;
             true
         },
-    )
+    )?;
+    let mut points = Vec::new();
+    for variant in selected {
+        for (key, mode) in family
+            .modes(&variant.id, &variant.quality)
+            .filter(available)
+        {
+            metatorio_tasks::check_cancelled()?;
+            points.push(OperatingPoint {
+                key,
+                mode,
+                tile: None,
+            });
+        }
+    }
+    Ok((points, omitted))
 }
 
 fn enumerate_disposals<'a>(

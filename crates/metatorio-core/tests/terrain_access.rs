@@ -44,8 +44,8 @@ fn uninstalling_the_provider_removes_the_supply_not_the_tile() {
     let stock = PrototypeStore::load(&raw).unwrap();
     let empty =
         PrototypeStore::load_with(&raw, |builder| Processes::default().publish(builder)).unwrap();
-    assert_eq!(Processes::modes(&stock).count(), 1);
-    assert_eq!(Processes::modes(&empty).count(), 0);
+    assert_eq!(Processes::choices(&stock).count(), 1);
+    assert_eq!(Processes::choices(&empty).count(), 0);
     for ignore_surface_conditions in [false, true] {
         let mut options = AccessibilityOptions {
             ignore_surface_conditions,
@@ -66,7 +66,7 @@ fn relaxing_terrain_never_bypasses_the_device_or_its_recipe() {
     let stock = PrototypeStore::load(&raw).unwrap();
     raw["offshore-pump"]["pump"]["energy_source"] = json!({"type":"burner"});
     let unsupported = PrototypeStore::load(&raw).unwrap();
-    assert_eq!(Processes::modes(&unsupported).count(), 0);
+    assert_eq!(Processes::choices(&unsupported).count(), 0);
     for ignore_surface_conditions in [false, true] {
         let mut options = AccessibilityOptions {
             ignore_surface_conditions,

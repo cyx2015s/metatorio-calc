@@ -399,7 +399,7 @@ fn shipment_bindings_survive_a_reopen_without_the_catalog() {
     for key in [orbital_export(), orbital_drop()] {
         let select = |item| MechanicAction::Select(SelectionEdit::Item(item));
         let draft = NewMechanic::new(MechanicKind::Process)
-            .with(MechanicAction::Select(SelectionEdit::Process(key)));
+            .with(MechanicAction::Select(SelectionEdit::Process(key.into())));
         let shipment = draft.clone().with(select(item.clone()));
         let add = |row: NewMechanic| {
             AppMessage::edit(
@@ -712,7 +712,7 @@ fn replacing_a_machine_with_an_item_route_keeps_only_compatible_bindings() {
     let payload = IdWithQuality::new("cargo", "rare");
     let drop = NewMechanic::new(MechanicKind::Process)
         .with(MechanicAction::Select(SelectionEdit::Process(
-            orbital_drop(),
+            orbital_drop().into(),
         )))
         .with(MechanicAction::Select(SelectionEdit::Item(payload.clone())));
     let initial = runtime.state().read_snapshot();

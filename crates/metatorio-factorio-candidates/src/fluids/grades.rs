@@ -44,19 +44,25 @@ fn observe_mode(
     grades: &mut Grades,
     controls: &mut Grades,
     host: Option<&Location>,
+    store: &PrototypeStore,
     mode: &metatorio_core::process::FrozenProcess,
-) {
-    if !mode.addressed_ports().iter().any(|(k, ..)| {
-        k.location.as_ref() == host && k.dimensions.is_empty() && k.flow.is::<port::Fluid>()
-    }) {
+    tile: Option<&String>,
+) -> Result<(), String> {
+    if tile.is_none()
+        && !mode.addressed_ports().iter().any(|(k, ..)| {
+            k.location.as_ref() == host && k.dimensions.is_empty() && k.flow.is::<port::Fluid>()
+        })
+    {
         observe_net(grades, Some(controls), mode.net());
-    } else if let Ok(preview) = mode.rated_at(host) {
+    } else {
+        let preview = mode.rated_on(store, host, tile.map(String::as_str))?;
         for (key, amount) in preview.net {
             if key.location.as_ref() == host && key.dimensions.is_empty() {
                 record(grades, Some(controls), &key.flow, amount);
             }
         }
     }
+    Ok(())
 }
 
 fn material(
@@ -72,7 +78,14 @@ fn material(
         // The table pass observes the actual bound net of parameterized
         // rows. Its fixed legs alone can have a different sign.
         if !mode.parameterized() {
-            observe_mode(grades, controls, host, mode);
+            observe_mode(
+                grades,
+                controls,
+                host,
+                ctx.prototype,
+                mode,
+                m.components().tile,
+            )?;
         }
     } else {
         ports(ctx, grades, Some(controls), m);
@@ -110,6 +123,7 @@ impl RemoteGrades {
     pub(crate) fn collect(
         &mut self,
         store: &PrototypeStore,
+        ctx: &Context,
         options: &EnumerateOptions,
         source: equipment::Source<'_>,
     ) -> Result<(), String> {
@@ -124,11 +138,12 @@ impl RemoteGrades {
                 }
             }
         }
-        let env = point_environment(store, options, source.providers, &source.inputs);
-        visit_processes(store, options, &env, |point| {
+        let mut env = point_environment(store, options, source.providers, &source.inputs);
+        visit_processes(store, ctx, options, &mut env, |point| {
             self.observe(point.mode, here);
             Ok(())
         })
+        .map(drop)
     }
 }
 
@@ -149,13 +164,19 @@ impl LocalInputs<'_> {
 
     /// Look at the net effect at the host *after* substitution. A
     /// same-temperature return cannot seed a thermal converter.
-    pub(crate) fn observe_process(&mut self, mode: &metatorio_core::process::FrozenProcess) {
+    pub(crate) fn observe_process(
+        &mut self,
+        store: &PrototypeStore,
+        point: OperatingPoint<'_>,
+    ) -> Result<(), String> {
         observe_mode(
             &mut self.grades,
             &mut self.requested,
             self.placement.as_ref(),
-            mode,
-        );
+            store,
+            point.mode,
+            point.tile,
+        )
     }
 
     /// This test must precede slot enumeration *and* construction of any

@@ -87,7 +87,7 @@ export function usageLabel(entry: Usage, name: Localize, processes?: ProcessInde
   const address = mechanicPlace(m, location, name, processes);
   const proto = mechanicPrimary(m, processes);
   const pieces = proto.name ? [qualityName(proto.prototypeKind, { id: proto.name, quality: proto.quality }, name)] : [];
-  if (proto.mode) pieces.unshift(proto.mode);
+  if (proto.mode) pieces.unshift(proto.tile ? proto.mode + " · " + name("tile", proto.tile) : proto.mode);
   if (m.machine && proto.prototypeKind !== "entity") pieces.push(qualityName("machine", m.machine, name));
   if (m.modules) pieces.push(modulesLabel(installedModules(m.modules, entry.reception), name));
   return [address,...pieces].filter(Boolean).join(" · ");
@@ -128,7 +128,8 @@ export function termLabel({ measure: m, factor, location: site, dimensions }: Li
     const option = processes?.lookup(m.mode);
     const label = option?.machine ? option.caption + " · " + qualityName("entity", option.machine, name)
       : option?.caption ?? processCaption(m.mode, undefined, processes);
-    return weight + place(location, name) + label + " · " + (option?.machine ? "台" : "系数");
+    const tile = m.mode.tile ? " · " + name("tile", m.mode.tile) : "";
+    return weight + place(location, name) + label + tile + " · " + (option?.machine ? "台" : "系数");
   }
   const flow = m.supply ?? m["net-input"] ?? m["net-output"]!;
   const kind = m.supply ? "外供" : m["net-input"] ? "逐机制净消耗" : "逐机制净产出";

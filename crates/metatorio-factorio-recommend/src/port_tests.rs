@@ -790,7 +790,7 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
         assert_eq!(choice.name, format!("screen/{id}@1"));
         assert_eq!(choice.role, role);
         assert!(
-            matches!(choice.preset.fields.as_slice(), [Field::Select(SelectionEdit::Process(key))] if key.id==id)
+            matches!(choice.preset.fields.as_slice(), [Field::Select(SelectionEdit::Process(key))] if key.key.id==id)
         );
         assert!(choice.note.is_some());
     }).unwrap();

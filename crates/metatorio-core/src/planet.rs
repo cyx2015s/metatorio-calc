@@ -284,10 +284,18 @@ impl<'s> BuildSite<'s> {
     /// The device and its required operating tile must fit a single
     /// platform. Independent devices may use different platforms.
     pub fn allows_on(&self, record: PrototypeRecord<'_>, tile: Option<&str>) -> bool {
+        self.permits_installation(Some(record), tile)
+    }
+    /// Placement and terrain can be required even without an entity.
+    pub fn permits_installation(
+        &self,
+        record: Option<PrototypeRecord<'_>>,
+        tile: Option<&str>,
+    ) -> bool {
         if self.ignore {
             return true;
         }
-        let Some(entity) = record.component::<EntityComponent>() else {
+        let Some(entity) = record.and_then(|r| r.component::<EntityComponent>()) else {
             return tile.is_none_or(|t| self.permits_tile(t));
         };
         if let Some(properties) = &self.properties
@@ -856,7 +864,11 @@ pub fn tile_capabilities(store: &PrototypeStore, name: &str) -> Option<TileCapab
         .get(PrototypeGroup::Tile, name)?
         .component::<TileComponent>()?;
     Some(TileCapabilities {
-        fluid: tile_fluid(store, tile).map(|(name, _)| name.to_owned()),
+        fluid: store
+            .projection::<crate::process::TileProducts>()
+            .get(name)
+            .and_then(|flow| flow.get::<crate::dual_var::role::Fluid>())
+            .map(|f| f.name.clone()),
         destroys_dropped_items: tile_disposal(name, tile).is_some(),
     })
 }

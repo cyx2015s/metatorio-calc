@@ -23,6 +23,7 @@ impl ReadScope<'_> {
         self,
         store: &PrototypeStore,
         mode: &FrozenProcess,
+        tile: Option<&String>,
         location: Option<&Location>,
     ) -> Result<ProcessSite, String> {
         let env = self.factory_environment();
@@ -47,7 +48,7 @@ impl ReadScope<'_> {
         } else {
             0.
         };
-        let required = mode.required_tile();
+        let required = mode.placement_tile(tile);
         let missing_tile = required.filter(|t| !site.permits_tile(t));
         // Report an absent tile independently. When the tile does exist,
         // the device must fit a platform where that tile is available.

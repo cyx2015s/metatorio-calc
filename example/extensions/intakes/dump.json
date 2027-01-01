@@ -1,0 +1,18 @@
+{
+  "planet": {
+    "nauvis": {"map_gen_settings":{"autoplace_settings":{"tile":{"settings":{"deepwater":{},"lake":{},"marsh":{}}}}}}
+  },
+  "quality": {"normal":{"level":0}},
+  "fluid": {
+    "water":{"default_temperature":15,"max_temperature":100,"heat_capacity":"200J"},
+    "brine":{"default_temperature":25,"max_temperature":120,"heat_capacity":"200J"}
+  },
+  "tile": {"deepwater":{"fluid":"water"},"lake":{"fluid":"water"},"marsh":{"fluid":"brine"},"dry":{}},
+  "item": {"sand":{"stack_size":50},"pebble":{"stack_size":50}},
+  "offshore-pump": {
+    "intake": {
+      "pumping_speed":1, "tile_width":1, "tile_height":1, "collision_box":[[-0.45,-0.45],[0.45,0.45]],
+      "energy_usage":"12kW", "energy_source":{"type":"electric","usage_priority":"secondary-input"}
+    }
+  }
+}

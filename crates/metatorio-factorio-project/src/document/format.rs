@@ -378,7 +378,12 @@ fn features(
         .nth(shipments)
         .is_some();
     let parameterized = activities(projects)
-        .filter(|r| parameters(r))
+        .filter(|r| {
+            parameters(r) || {
+                let fields = r.mechanic.components();
+                fields.process.is_some() && fields.tile.is_some()
+            }
+        })
         .nth(shipments)
         .is_some();
     FileFeatures::new(metatorio_factorio_catalog::ID)
@@ -462,7 +467,7 @@ impl<'de> Deserialize<'de> for AppDocument {
                 && matches!(&schema_version,Header::Declared(h) if h.requires.iter().any(|v| v=="unified-factories")));
         let mut remapped = BTreeMap::new();
         let mut shipments = 0;
-        let projects = projects
+        let mut projects = projects
             .into_iter()
             .enumerate()
             .map(|(i, p)| {
@@ -527,6 +532,9 @@ impl<'de> Deserialize<'de> for AppDocument {
                 features(&projects, ordered, &origin, shipments)
                     .check(&header)
                     .map_err(de::Error::custom)?;
+                // Check capabilities against the *stored* selections before
+                // splitting old fixed intakes into mode and terrain.
+                production::migrate_intakes::<D::Error>(&mut projects)?;
                 origin
             }
         };

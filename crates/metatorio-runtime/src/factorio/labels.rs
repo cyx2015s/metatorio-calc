@@ -93,7 +93,7 @@ pub fn details(m: MechanicComponents<'_>, store: Option<&PrototypeStore>) -> Vec
         }
         if let Some(mode) = store.and_then(|s| key.get(s).ok()) {
             parts.push(mode.caption());
-            if let Some(tile) = mode.required_tile() {
+            if let Some(tile) = m.tile.map(String::as_str).or_else(|| mode.required_tile()) {
                 parts.push(format!("地格 {tile}"));
             }
         }

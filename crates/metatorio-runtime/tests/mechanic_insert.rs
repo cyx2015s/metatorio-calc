@@ -433,7 +433,7 @@ fn replacing_a_recipe_with_cargo_and_back_reuses_the_site_and_quality_index() {
         edit(
             NewMechanic::new(MechanicKind::Process)
                 .with(MechanicAction::Select(SelectionEdit::Process(
-                    orbital_export(),
+                    orbital_export().into(),
                 )))
                 .with(MechanicAction::Select(SelectionEdit::Item(item))),
         )
@@ -484,7 +484,7 @@ fn trial_templates_match_the_world_including_inference_and_unbound_choices() {
     let machine = MechanicPicker::Prototype(PrototypeRole::Machine);
     let process = MechanicPicker::Prototype(PrototypeRole::Process);
     let cargo = NewMechanic::new(MechanicKind::Process).with(MechanicAction::Select(
-        SelectionEdit::Process(metatorio_core::process::orbital_drop()),
+        SelectionEdit::Process(metatorio_core::process::orbital_drop().into()),
     ));
     let home = Location::planet("home");
     for (scope, site) in [(F, None), (U, Some(&home))] {

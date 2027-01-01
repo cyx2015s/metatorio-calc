@@ -17,7 +17,7 @@ pub(super) struct WeightsByKind<'a> {
     machines: Weights<'a, &'a IdWithQuality>,
     recipes: Weights<'a, &'a IdWithQuality>,
     processes: Weights<'a, (&'a IdWithQuality, &'a IdWithQuality)>,
-    modes: Weights<'a, &'a ProcessKey>,
+    modes: Weights<'a, (&'a ProcessKey, Option<&'a String>)>,
     inputs: PortWeights<'a>,
     outputs: PortWeights<'a>,
     supplies: PortWeights<'a>,
@@ -32,7 +32,9 @@ impl<'a> WeightsByKind<'a> {
             match &term.measure {
                 Measure::Machine(m) => weights.machines.insert((loc, m), f),
                 Measure::Recipe(r) => weights.recipes.insert((loc, r), f),
-                Measure::Mode(key) => weights.modes.insert((loc, key), f),
+                Measure::Mode(key) => weights
+                    .modes
+                    .insert((loc, (&key.key, key.tile.as_ref())), f),
                 Measure::Process { machine, recipe } => {
                     weights.processes.insert((loc, (machine, recipe)), f)
                 }
@@ -97,7 +99,7 @@ impl<'a> WeightsByKind<'a> {
             result.add(*factor);
         }
         if let Some(key) = process
-            && let Some(weight) = self.modes.get(&(loc, key))
+            && let Some(weight) = self.modes.get(&(loc, (key, fields.tile)))
         {
             result.add(*weight);
         }

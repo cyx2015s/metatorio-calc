@@ -724,7 +724,7 @@ fn a_provider_mode_owns_the_machine_and_grade_and_a_reinstall_invalidates_cached
         f.click("选择生产方式");
         f.type_in("搜索工艺、参数、设备、地格、物料或来源", "LAKE");
         assert!(visible(&mut f, "匹配 2 项"));
-        f.click("地格抽取 · lake · pump · rare");
+        f.click("地格抽取 · pump · rare");
         assert!(visible(&mut f, "换用 pump · rare"));
         if stale {
             install(&mut rt);
@@ -739,7 +739,7 @@ fn a_provider_mode_owns_the_machine_and_grade_and_a_reinstall_invalidates_cached
                 &mut rt,
                 scope.edit(
                     M,
-                    MechanicAction::Select(SelectionEdit::Process(selected.key())),
+                    MechanicAction::Select(SelectionEdit::Process(selected.clone().into())),
                 ),
             );
             let m = rt
@@ -749,6 +749,7 @@ fn a_provider_mode_owns_the_machine_and_grade_and_a_reinstall_invalidates_cached
                 .row(0)
                 .content;
             assert_eq!(m.process, Some(&selected.key()));
+            assert_eq!(m.tile, Some(&selected.tile));
             assert_eq!(m.machine, Some(&selected.machine));
             rt.undo().unwrap();
             let m = rt
@@ -870,7 +871,10 @@ fn scripted_parameters_only_stage_complete_published_modes() {
     apply(
         &mut f,
         &mut rt,
-        scope.edit(M, MechanicAction::Select(SelectionEdit::Process(key(next)))),
+        scope.edit(
+            M,
+            MechanicAction::Select(SelectionEdit::Process(key(next).into())),
+        ),
     );
     assert_eq!(
         rt.state()

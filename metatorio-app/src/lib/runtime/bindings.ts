@@ -29,7 +29,7 @@ export const commands = {
 	processLookup: (pin: CatalogPin_Deserialize, keys: ProcessKey_Deserialize[]) => __TAURI_INVOKE<ProcessOption_Serialize[]>("process_lookup", { pin, keys }),
 	processValues: (pin: CatalogPin_Deserialize, axis: number, search: string, offset: number) => __TAURI_INVOKE<ProcessValues_Serialize>("process_values", { pin, axis, search, offset }),
 	processCoverage: (pin: CatalogPin_Deserialize, rules: ProcessFilter_Deserialize[]) => __TAURI_INVOKE<(ProcessCoverage_Serialize | null)[]>("process_coverage", { pin, rules }),
-	processPreview: (request: PreviewRequest_Deserialize, process: ProcessKey_Deserialize, location: Location_Deserialize | null) => __TAURI_INVOKE<ProcessPreview_Serialize>("process_preview", { request, process, location }),
+	processPreview: (request: PreviewRequest_Deserialize, process: ProcessPick_Deserialize, location: Location_Deserialize | null) => __TAURI_INVOKE<ProcessPreview_Serialize>("process_preview", { request, process, location }),
 	previewTemplate: (request: PreviewRequest_Deserialize, template: NewMechanic_Deserialize, location: Location_Deserialize | null) => __TAURI_INVOKE<ProductionPreview_Serialize>("preview_template", { request, template, location }),
 	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: PickerTarget_Deserialize, field: MechanicPicker_Deserialize) => __TAURI_INVOKE<MechanicOptions_Serialize | null>("mechanic_options", { request, mechanic, field }),
 	previewLocalEdit: (message: AppMessage_Deserialize, expected: EditGuard) => __TAURI_INVOKE<LocalEditPreview_Serialize>("preview_local_edit", { message, expected }),
@@ -2351,7 +2351,7 @@ export type Measure_Deserialize = ({ machine: IdWithQuality }) & { "net-input"?:
  *  Compare the entire native key. Different modes may have identical
  *  hosts, rates, costs and even identical material balances.
  */
-({ mode: ProcessKey_Deserialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ "net-input": DualVar }) & { "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ "net-output": DualVar }) & { "net-input"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ supply: DualVar }) & { "net-input"?: never; "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never };
+({ mode: ProcessPick_Deserialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ "net-input": DualVar }) & { "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ "net-output": DualVar }) & { "net-input"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ supply: DualVar }) & { "net-input"?: never; "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never };
 
 /**
  *  Process measures the load of one exact machine and recipe pair, including
@@ -2369,7 +2369,7 @@ export type Measure_Serialize = ({ machine: IdWithQuality }) & { "net-input"?: n
  *  Compare the entire native key. Different modes may have identical
  *  hosts, rates, costs and even identical material balances.
  */
-({ mode: ProcessKey_Serialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ "net-input": DualVar }) & { "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ "net-output": DualVar }) & { "net-input"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ supply: DualVar }) & { "net-input"?: never; "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never };
+({ mode: ProcessPick_Serialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ "net-input": DualVar }) & { "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ "net-output": DualVar }) & { "net-input"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ supply: DualVar }) & { "net-input"?: never; "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never };
 
 /**
  *  修改行上已有的字段。由当前 World 校验字段是否存在及原型限制。
@@ -3204,6 +3204,7 @@ export type ProcessMechanic = ProcessMechanic_Serialize | ProcessMechanic_Deseri
 export type ProcessMechanic_Deserialize = {
 	process: ProcessKey_Deserialize,
 	machine?: IdWithQuality | null,
+	tile?: string | null,
 	item?: IdWithQuality | null,
 	peer?: Location_Deserialize | null,
 	/**  Absence of the component differs from an editor draft with no value. */
@@ -3217,6 +3218,7 @@ export type ProcessMechanic_Deserialize = {
 export type ProcessMechanic_Serialize = {
 	process: ProcessKey_Serialize,
 	machine?: IdWithQuality,
+	tile?: string,
 	item?: IdWithQuality,
 	peer?: Location_Serialize,
 	/**  Absence of the component differs from an editor draft with no value. */
@@ -3233,6 +3235,8 @@ export type ProcessOption_Deserialize = {
 	inlet?: Resource_Deserialize | null,
 	title: string,
 	tile?: string | null,
+	/**  Choose a tile when instantiating this mode. */
+	needs_tile: boolean,
 	/**  Technology checked by automatic discovery, independent of the machine. */
 	required_technology?: string | null,
 	/**  Fixed device location, regardless of the locations of its ports. */
@@ -3256,6 +3260,8 @@ export type ProcessOption_Serialize = {
 	inlet?: Resource_Serialize,
 	title: string,
 	tile: string | null,
+	/**  Choose a tile when instantiating this mode. */
+	needs_tile: boolean,
 	/**  Technology checked by automatic discovery, independent of the machine. */
 	required_technology?: string,
 	/**  Fixed device location, regardless of the locations of its ports. */
@@ -3284,6 +3290,28 @@ export type ProcessPage_Serialize = {
 	matched: number,
 	entries: ProcessOption_Serialize[],
 };
+
+/**
+ *  A menu or meter selects a definition and its physical arguments.
+ *  In World these live in separate process and tile columns.
+ */
+export type ProcessPick = ProcessPick_Serialize | ProcessPick_Deserialize;
+
+/**
+ *  A menu or meter selects a definition and its physical arguments.
+ *  In World these live in separate process and tile columns.
+ */
+export type ProcessPick_Deserialize = {
+	tile?: string | null,
+} & ProcessKey_Deserialize;
+
+/**
+ *  A menu or meter selects a definition and its physical arguments.
+ *  In World these live in separate process and tile columns.
+ */
+export type ProcessPick_Serialize = {
+	tile?: string,
+} & ProcessKey_Serialize;
 
 /**
  *  A single installed operating point at rated load. Keep ambient heating
@@ -4255,11 +4283,11 @@ export type SelectionEdit = SelectionEdit_Serialize | SelectionEdit_Deserialize;
 
 export type SelectionEdit_Deserialize = { role: "machine"; value: IdWithQuality } | { role: "recipe"; value: IdWithQuality } | { role: "item"; value: IdWithQuality } | { role: "accumulator"; value: IdWithQuality } | { role: "fluid"; value: string } | { role: "tile"; value: string } | { role: "resource"; value: string } |
 /**  同时选择目录中的生产方式及其设备。流量与功率由本次安装的扩展冻结。 */
-{ role: "process"; value: ProcessKey_Deserialize };
+{ role: "process"; value: ProcessPick_Deserialize };
 
 export type SelectionEdit_Serialize = { role: "machine"; value: IdWithQuality } | { role: "recipe"; value: IdWithQuality } | { role: "item"; value: IdWithQuality } | { role: "accumulator"; value: IdWithQuality } | { role: "fluid"; value: string } | { role: "tile"; value: string } | { role: "resource"; value: string } |
 /**  同时选择目录中的生产方式及其设备。流量与功率由本次安装的扩展冻结。 */
-{ role: "process"; value: ProcessKey_Serialize };
+{ role: "process"; value: ProcessPick_Serialize };
 
 /**  项目和工厂共用一套字段操作。集合的增量操作以当前可见值为起点。 */
 export type SettingAction = SettingAction_Serialize | SettingAction_Deserialize;

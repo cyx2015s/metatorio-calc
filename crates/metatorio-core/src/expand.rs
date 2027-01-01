@@ -107,7 +107,10 @@ impl Operation for operands::Process<'_> {
         {
             return None;
         }
-        Some(Output::new(A::process(operation)))
+        let leg = operation
+            .bind_tile(ctx.prototype, self.tile.map(String::as_str))
+            .ok()?;
+        Some(Output::new(A::operating_point(operation, leg)))
     }
     fn handling_area(self, store: &PrototypeStore) -> f64 {
         self.process.get(store).map_or(0., |m| m.base_cost())

@@ -139,7 +139,7 @@ fn platform_starter_packs_cannot_lend_terrain_to_each_other() {
             .find(|(key, _)| key.provider == "sorter")
             .unwrap();
         let scope = rt.state().read_scope(P, F).unwrap();
-        let site = scope.process_site(store, mode, None).unwrap();
+        let site = scope.process_site(store, mode, None, None).unwrap();
         assert_eq!(site.missing_tile, None);
         assert_eq!(site.machine_allowed, pave);
         let rows = solve::factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
@@ -176,8 +176,6 @@ fn same_tile_and_device_can_have_two_indispensable_working_points() {
                     ["die", "ore", "plate"].map(metatorio_core::IdWithQuality::from)
                 );
                 assert!(option.fluids.is_empty());
-                let op = option.process.get(catalog).unwrap();
-                assert!(op.intake_rate().is_none());
             }
             assert_eq!(
                 rt.project_accessibility(P)
@@ -207,11 +205,14 @@ fn disabling_fast_at_the_lake_does_not_remove_the_quiet_mode() {
         let mut rt = setup(doc, with_tile(), data(true, true));
         mode.install(&mut rt);
         let fast = NewMechanic::new(MechanicKind::Process).with(MechanicAction::Select(
-            SelectionEdit::Process(ProcessKey {
-                provider: "sorter".into(),
-                revision: 4,
-                id: "fast".into(),
-            }),
+            SelectionEdit::Process(
+                ProcessKey {
+                    provider: "sorter".into(),
+                    revision: 4,
+                    id: "fast".into(),
+                }
+                .into(),
+            ),
         ));
         for (scope, location) in [(F, None), (U, Some(Location::planet("nauvis")))] {
             let action = AppMessage::edit(

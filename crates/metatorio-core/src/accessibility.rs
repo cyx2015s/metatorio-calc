@@ -328,18 +328,15 @@ impl GraphData<'_> {
                 if mode.required_site().is_some_and(|site| site != &edge.from) {
                     continue;
                 }
-                if !options.ignore_surface_conditions
-                    && let Some(device) = mode.machine()
-                {
-                    let Some(record) = self.store.entity(&device.id) else {
-                        continue;
-                    };
-                    if mode.required_tile().is_some() || BuildSite::constrained(record) {
+                if !options.ignore_surface_conditions {
+                    let device = mode.machine().and_then(|d| self.store.entity(&d.id));
+                    let tile = mode.required_tile();
+                    if tile.is_some() || device.is_some_and(BuildSite::constrained) {
                         let (body, surface) = edge.from.environment();
                         let site = sites
                             .entry((body, surface))
                             .or_insert_with(|| BuildSite::new(self.store, body, surface, false));
-                        if !site.allows_on(record, mode.required_tile()) {
+                        if !site.permits_installation(device, tile) {
                             continue;
                         }
                     }
@@ -583,27 +580,29 @@ impl<'s> Sites<'s> {
         }
     }
 
-    fn for_device(&self, machine: PrototypeRecord<'_>, tile: Option<&str>) -> Requirement {
+    fn placement(&self, machine: Option<PrototypeRecord<'_>>, tile: Option<&str>) -> Requirement {
         let orbit = self
             .platforms
             .iter()
-            .any(|site| site.allows_on(machine, tile));
+            .any(|site| site.permits_installation(machine, tile));
         // A single surface must meet all conditions. Check this once, not
         // for every combination of planet terrain and property override.
-        let overridden = machine.component::<EntityComponent>().filter(|entity| {
-            !orbit
-                && !entity.surface_conditions.is_empty()
-                && self.ground_surfaces.iter().any(|surface| {
-                    crate::planet::surface_condition_satisfied(
-                        self.store,
-                        &entity.surface_conditions,
-                        &surface.surface_properties,
-                    )
-                })
-        });
+        let overridden = machine
+            .and_then(|r| r.component::<EntityComponent>())
+            .filter(|entity| {
+                !orbit
+                    && !entity.surface_conditions.is_empty()
+                    && self.ground_surfaces.iter().any(|surface| {
+                        crate::planet::surface_condition_satisfied(
+                            self.store,
+                            &entity.surface_conditions,
+                            &surface.surface_properties,
+                        )
+                    })
+            });
         let supports = |site: &crate::planet::BuildSite| match overridden {
             Some(entity) => site.allows_terrain(entity, tile),
-            None => site.allows_on(machine, tile),
+            None => site.permits_installation(machine, tile),
         };
         Requirement::Any(
             self.locations
@@ -668,12 +667,19 @@ impl DeviceOutputs {
                 let last = range.map(|f| f.temperature[1]);
                 std::iter::once(first)
                     .chain((first != last).then_some(last))
-                    .map(move |input| (row, mode, input))
+                    .flat_map(move |input| {
+                        mode.tile_choices(store)
+                            .map(move |tile| (row, mode, input, tile))
+                    })
             });
-        for (row, mode, temperature) in samples {
+        for (row, mode, temperature, tile) in samples {
             // A parameter selecting an existing inventory cannot be its
             // own first source. Only an actual net gain introduces stock.
-            if !mode.parameterized() && mode.net().is_empty() && mode.addressed_ports().is_empty() {
+            if tile.is_none()
+                && !mode.parameterized()
+                && mode.net().is_empty()
+                && mode.addressed_ports().is_empty()
+            {
                 continue;
             }
             // Compare typed prototype identities, independent of port order,
@@ -681,7 +687,14 @@ impl DeviceOutputs {
             let mut needs = Vec::new();
             needs.extend(mode.research_node().map(|key| bind(world, key)));
             // Relaxing terrain cannot grant access to a named planet or orbit.
-            let simple = mode.addressed_ports().is_empty() && !mode.parameterized();
+            let simple =
+                tile.is_none() && mode.addressed_ports().is_empty() && !mode.parameterized();
+            if let Some((flow, amount)) = mode
+                .bind_tile(store, tile.map(String::as_str))
+                .expect("from installed tile domain")
+            {
+                totals.entry(Cow::Borrowed(flow)).or_default().add(amount);
+            }
             for site in mode.declared_sites() {
                 needs.extend(site.access_node(store).expect("validated process location"));
             }
@@ -730,7 +743,11 @@ impl DeviceOutputs {
                         .or_insert_with(|| world.world_mut().spawn()),
                 );
             }
-            let machine = if mode.connection().is_some() {
+            let device = mode
+                .machine()
+                .map(|d| world.subject_id(PrototypeGroup::Entity, &d.id));
+            needs.extend(device);
+            let installation = if mode.connection().is_some() {
                 // The project supplies the placement alternatives for this
                 // template. Keep equipment access in the shared catalog rule.
                 needs.push(
@@ -739,16 +756,18 @@ impl DeviceOutputs {
                         .entry(row)
                         .or_insert_with(|| world.world_mut().spawn()),
                 );
-                if let Some(device) = mode.machine() {
-                    needs.push(world.subject_id(PrototypeGroup::Entity, &device.id));
-                }
                 None
             } else {
-                mode.machine().map(|device| {
+                let tile = mode.placement_tile(tile);
+                (tile.is_some()
+                    || device
+                        .and_then(|id| store.record(id))
+                        .is_some_and(BuildSite::constrained))
+                .then(|| {
                     devices_at_sites
                         .insert_full((
-                            device.id.as_str(),
-                            mode.required_tile(),
+                            device,
+                            tile,
                             mode.required_site().map(crate::Location::environment),
                         ))
                         .0
@@ -756,7 +775,7 @@ impl DeviceOutputs {
             };
             needs.sort_unstable();
             needs.dedup();
-            let (route, _) = routes.insert_full((machine, needs));
+            let (route, _) = routes.insert_full((installation, needs));
             for product in products.drain(..) {
                 devices.producers.entry(product).or_default().insert(route);
             }
@@ -766,25 +785,17 @@ impl DeviceOutputs {
         devices.startup = routes.into_iter().collect();
         let sites = std::cell::OnceCell::new();
         for (device, tile, anchor) in devices_at_sites {
-            let id = world.subject_id(PrototypeGroup::Entity, device);
-            let node = Requirement::Node(id);
-            let gate = if let Some(machine) = store.record(id)
-                && (tile.is_some() || BuildSite::constrained(machine))
-            {
-                let site = if let Some((body, surface)) = anchor {
-                    if BuildSite::new(store, body, surface, false).allows_on(machine, tile) {
-                        Requirement::All(Vec::new())
-                    } else {
-                        Requirement::Fact(AccessFact::RelaxPlacement)
-                    }
+            let machine = device.and_then(|id| store.record(id));
+            let gate = if let Some((body, surface)) = anchor {
+                if BuildSite::new(store, body, surface, false).permits_installation(machine, tile) {
+                    Requirement::All(Vec::new())
                 } else {
-                    sites
-                        .get_or_init(|| Sites::new(store))
-                        .for_device(machine, tile)
-                };
-                Requirement::All(vec![node, site])
+                    Requirement::Fact(AccessFact::RelaxPlacement)
+                }
             } else {
-                node
+                sites
+                    .get_or_init(|| Sites::new(store))
+                    .placement(machine, tile)
             };
             devices.placement.push(gate);
         }

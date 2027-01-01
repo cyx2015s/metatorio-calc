@@ -1,0 +1,19 @@
+{
+  "schema_version": {"game": "factorio", "requires": ["ordered-scopes", "unified-factories"]},
+  "projects": [{
+    "id": 1, "name": "水泵筛分",
+    "settings": {"all_accessible":true, "solver":"highs", "time_scale":"seconds"},
+    "planning": {"ignore_surface_conditions":false, "preserve_existing_mechanics":false},
+    "scopes": [{
+      "id": 2, "name": "取水筛砂",
+      "settings": {"planet":"nauvis"},
+      "strict_source": true, "strict_sink": true,
+      "targets": [
+        {"id":3, "flow":{"flow":{"Fluid":{"name":"water","temperature":[15,15]}}}, "amount":50},
+        {"id":4, "flow":{"flow":{"Item":{"id":"sand","quality":"normal"}}}, "amount":1},
+        {"id":5, "flow":{"flow":{"Item":{"id":"pebble","quality":"normal"}}}, "amount":1}
+      ],
+      "external_inputs": [{"id":6,"flow":{"flow":"Electricity"},"penalty":0.0001}]
+    }]
+  }]
+}

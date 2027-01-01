@@ -1017,8 +1017,10 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
             tile: "lake".into(),
             machine: "pump".into(),
         }
-        .key(),
-        ProcessKey::new("tidal", 1, &"job".to_owned()).unwrap(),
+        .into(),
+        ProcessKey::new("tidal", 1, &"job".to_owned())
+            .unwrap()
+            .into(),
     ]
     .map(|key| {
         let row = NewMechanic::new(MechanicKind::Process)

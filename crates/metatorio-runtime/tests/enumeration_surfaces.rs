@@ -217,10 +217,10 @@ fn ignoring_surface_conditions_relaxes_both_prototype_and_tile_filters() {
     assert!(pooled.iter().any(|m| m.kind() == MechanicKind::Plant));
     assert!(pooled.iter().any(|m| m.kind() == MechanicKind::ItemLaunch));
     assert!(pooled.iter().any(|m| {
-        m.components()
-            .process
-            .and_then(metatorio_core::process::offshore::Choice::from_key)
-            .is_some_and(|c| c.tile == "unobtainable-water")
+        m.components().process.is_some()
+            && m.components()
+                .tile
+                .is_some_and(|t| t == "unobtainable-water")
     }));
     assert!(
         pooled
@@ -650,12 +650,11 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
         .unwrap();
     let snapshot = runtime.factory_snapshot(project, factory).unwrap();
     let (mechanics, _) = snapshot.plan(|_| {}).unwrap();
-    assert!(mechanics.iter().any(|row| {
-        row.components()
-            .process
-            .and_then(metatorio_core::process::offshore::Choice::from_key)
-            .is_some()
-    }));
+    assert!(
+        mechanics
+            .iter()
+            .any(|row| { row.components().process.is_some() && row.components().tile.is_some() })
+    );
     runtime
         .dispatch(AppMessage::History {
             project: None,
@@ -746,10 +745,7 @@ fn a_named_tile_fluid_remains_reachable_but_needs_physical_data_to_generate_a_pu
     let node = Accessible::fluid("untyped-water".into());
     let has_pump = |store: &PrototypeStore, opts: &EnumerateOptions| {
         enumerate(store, opts).iter().any(|m| {
-            m.components()
-                .process
-                .and_then(metatorio_core::process::offshore::Choice::from_key)
-                .is_some_and(|c| c.tile == "water")
+            m.components().process.is_some() && m.components().tile.is_some_and(|t| t == "water")
         })
     };
     for ignore in [false, true] {
@@ -788,12 +784,7 @@ fn a_named_tile_fluid_remains_reachable_but_needs_physical_data_to_generate_a_pu
         .unwrap()
         .row(0)
         .content;
-    assert_eq!(
-        metatorio_core::process::offshore::Choice::from_key(row.process.unwrap())
-            .unwrap()
-            .tile,
-        "water"
-    );
+    assert_eq!(row.tile.unwrap(), "water");
     assert!(row.machine.is_some_and(|machine| machine.id == "pump"));
 
     dump["fluid"]["untyped-water"] = json!({"default_temperature":42});
@@ -831,10 +822,7 @@ fn tile_reachability_recurses_on_ground_and_platform_without_crossing_environmen
         );
         let mechanics = enumerate(&store, &options(planet, Some("space-platform")));
         assert!(mechanics.iter().any(|m| {
-            m.components()
-                .process
-                .and_then(metatorio_core::process::offshore::Choice::from_key)
-                .is_some_and(|c| c.tile == "pool")
+            m.components().process.is_some() && m.components().tile.is_some_and(|t| t == "pool")
         }));
         assert!(
             mechanics

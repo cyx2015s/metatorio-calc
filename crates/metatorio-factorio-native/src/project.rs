@@ -252,7 +252,7 @@ pub(crate) fn row_filter<'a>(
     let needle = text.trim().to_lowercase();
     let mut search = store.map(|store| {
         metatorio_factorio_project::editor::ProcessSearch::words(
-            Processes::active(store),
+            store,
             labels.map(|l| l.names.as_ref()),
             &needle,
         )
@@ -273,7 +273,9 @@ pub(crate) fn row_filter<'a>(
             return true;
         }
         match &mut search {
-            Some(search) => search.matches_at(m.process, row.location, m.peer),
+            Some(search) => {
+                search.matches_at(m.process, row.location, m.peer, m.tile.map(String::as_str))
+            }
             None => {
                 m.process.is_some_and(|key| contains(&key.to_string()))
                     || row

@@ -61,6 +61,7 @@ impl<'a> Bindings<'a> {
         } = fields;
         mode.check_instance(site, machine, item, peer)?;
         mode.check_input(fields.input)?;
+        mode.bind_tile(store, fields.tile.map(String::as_str))?;
         if let Some(id) = mode.connection() {
             let catalog = crate::Processes::active(store);
             let relation = catalog
@@ -162,7 +163,7 @@ impl crate::ProcessKey {
         host: Option<&Location>,
     ) -> Result<(&'a crate::process::FrozenProcess, MechanicComponents<'a>), String> {
         let mode = self.get(store)?;
-        if mode.parameterized() {
+        if mode.needs_tile() || mode.parameterized() {
             return Err("按工程绑定的工作点不能作为固定负荷展开".into());
         }
         mode.check_site(host)?;
@@ -415,13 +416,34 @@ impl crate::process::FrozenProcess {
     /// A catalog preview at nominal duty. Heating is a site fact, added
     /// when physically expanding a row, not part of the rated process.
     pub fn rated_at(&self, site: Option<&Location>) -> Result<AddressedPreview, String> {
+        if self.needs_tile() {
+            return Err("请选择提供流体的地格".into());
+        }
+        self.rated(site, None)
+    }
+
+    pub fn rated_on(
+        &self,
+        store: &PrototypeStore,
+        site: Option<&Location>,
+        tile: Option<&str>,
+    ) -> Result<AddressedPreview, String> {
+        self.rated(site, self.bind_tile(store, tile)?)
+    }
+    fn rated(
+        &self,
+        site: Option<&Location>,
+        leg: Option<(&DualVar, f64)>,
+    ) -> Result<AddressedPreview, String> {
         use crate::temp_flow::ActivityFlow;
         self.check_instance(site, self.machine(), None, None)?;
         self.check_input(None)?;
-        Ok(
-            AddressedFlows::bind(PhysicalFlows::process(self), self.addressed_ports(), site)
-                .preview(),
+        Ok(AddressedFlows::bind(
+            PhysicalFlows::operating_point(self, leg),
+            self.addressed_ports(),
+            site,
         )
+        .preview())
     }
 
     /// Evaluate a fully specified parameter choice at nominal duty, using

@@ -19,7 +19,7 @@ use ecs_app::{App, Slot};
 pub use metatorio_core::process::{
     Connection, Connections, Declaration, Facet, FixedPair, Inventory, ItemRoute, Manifest,
     Mechanism, Physical, Place, Process, ProcessPort, Relation, RouteCharges, RouteEnd, RoutePort,
-    Support, exact_amount,
+    Support, TileOutput, exact_amount,
 };
 use metatorio_core::process::{Family, standard};
 pub use metatorio_core::{

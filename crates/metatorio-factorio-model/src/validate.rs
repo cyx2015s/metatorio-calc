@@ -397,6 +397,8 @@ fn bindings(
         let mode = key
             .get(store)
             .map_err(|e| RuntimeError::InvalidValue(format!("机制 {}，{e}", id.0)))?;
+        mode.bind_tile(store, row.tile.map(String::as_str))
+            .map_err(|e| RuntimeError::InvalidValue(format!("机制 {}，{e}", id.0)))?;
         mode.check_input(row.input)
             .map_err(|e| RuntimeError::InvalidValue(format!("机制 {}，{e}", id.0)))?;
         if !mode.matches_roles(row.machine, row.item, row.peer) {

@@ -357,7 +357,7 @@ fn a_manifest_can_be_required_by_two_quotas_without_any_item_order() {
         // consumes 1500 g in one operation. The 500 g silo is ineligible.
         u.budgets = vec![
             quota("mass", Measure::NetInput(DualVar::rocket_weight()), 1500.),
-            quota("count", Measure::Mode(orbital_export()), 1.),
+            quota("count", Measure::Mode(orbital_export().into()), 1.),
         ];
         let mut rt = runtime(&catalog(true), p);
         mode.install(&mut rt);

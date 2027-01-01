@@ -143,6 +143,7 @@ pub struct PortBinding<'a> {
     pub peer: Option<&'a Location>,
     pub matched_end: Option<RouteEnd>,
     pub item: Option<&'a IdWithQuality>,
+    pub tile: Option<&'a str>,
     pub example: bool,
     mode: &'a FrozenProcess,
     request: &'a Resource,
@@ -189,16 +190,19 @@ impl PortBinding<'_> {
 impl FrozenProcess {
     // All other placements make the same contribution at the requested
     // address. Use one concrete, buildable site, never an invented station.
-    fn distinct_host(&self, store: &PrototypeStore, wanted: &Location) -> Option<Location> {
+    fn distinct_host(
+        &self,
+        store: &PrototypeStore,
+        wanted: &Location,
+        tile: Option<&str>,
+    ) -> Option<Location> {
         let device = self.machine().and_then(|m| store.entity(&m.id));
         Location::catalog(store).find(|site| {
-            site != wanted
-                && self.check_site(Some(site)).is_ok()
-                && device.is_none_or(|device| {
-                    let (planet, surface) = site.environment();
-                    crate::planet::BuildSite::new(store, planet, surface, false)
-                        .allows_on(device, self.required_tile())
-                })
+            site != wanted && self.check_site(Some(site)).is_ok() && {
+                let (planet, surface) = site.environment();
+                crate::planet::BuildSite::new(store, planet, surface, false)
+                    .permits_installation(device, self.required_tile().or(tile))
+            }
         })
     }
 
@@ -222,12 +226,13 @@ impl FrozenProcess {
             peer: None,
             matched_end: None,
             item: None,
+            tile: None,
             example: false,
             mode: self,
             request,
             placed: None,
         };
-        if !self.needs_item() && self.addressed_ports().is_empty() {
+        if !self.needs_item() && !self.needs_tile() && self.addressed_ports().is_empty() {
             if request.dimensions.is_empty() && self.check_site(site).is_ok() {
                 proposal.host = site;
                 visit(proposal);
@@ -252,34 +257,62 @@ impl FrozenProcess {
                 }
             }
         }
-        let relative = relative && self.check_site(site).is_ok();
-        if relative {
-            proposal.host = site;
-        }
+
+        let at_site = self.check_site(site).is_ok();
+        let relative = relative && at_site;
         let Some(rule) = self.route() else {
-            if (relative || absolute)
-                && let Ok(preview) = self.rated_at(proposal.host)
-            {
-                visit(PortBinding {
-                    placed: Some(&preview),
-                    ..proposal
-                });
-            }
-            if relative
-                && absolute
-                && self.required_site().is_none()
-                && let Some(host) = site.and_then(|s| self.distinct_host(store, s))
-                && let Ok(preview) = self.rated_at(Some(&host))
-            {
-                visit(PortBinding {
-                    host: Some(&host),
-                    example: true,
-                    placed: Some(&preview),
-                    ..proposal
-                });
+            let mut offer = |tile: Option<&str>, local: bool| {
+                let host = if local { site } else { self.required_site() };
+                if (local || absolute)
+                    && let Ok(preview) = self.rated_on(store, host, tile)
+                {
+                    visit(PortBinding {
+                        tile,
+                        host,
+                        placed: Some(&preview),
+                        ..proposal
+                    });
+                }
+                // A remote and a local leg may cancel at this address. Show one
+                // other legal installation if placement can separate the two.
+                if local
+                    && absolute
+                    && self.required_site().is_none()
+                    && let Some(other) = site.and_then(|s| self.distinct_host(store, s, tile))
+                    && let Ok(preview) = self.rated_on(store, Some(&other), tile)
+                {
+                    visit(PortBinding {
+                        tile,
+                        host: Some(&other),
+                        example: true,
+                        placed: Some(&preview),
+                        ..proposal
+                    });
+                }
+            };
+            if !self.needs_tile() {
+                offer(None, relative);
+            } else {
+                // Only a fixed co-product can match independently of the tile.
+                let tiles = store.projection::<super::TileProducts>();
+                let fluid = wanted
+                    .get::<role::Fluid>()
+                    .filter(|_| request.dimensions.is_empty() && at_site);
+                if relative || absolute {
+                    for (tile, output) in tiles.all() {
+                        offer(Some(tile), relative || (fluid.is_some() && related(output)));
+                    }
+                } else if let Some(f) = fluid {
+                    for (tile, _) in tiles.matching(&f.name) {
+                        offer(Some(tile), true);
+                    }
+                }
             }
             return;
         };
+        if relative {
+            proposal.host = site;
+        }
 
         let Some(site) = site else { return };
         let ground;

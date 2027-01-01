@@ -21,12 +21,12 @@ fn legacy(tile: &str, quality: &str) -> Value {
 fn check_saved(row: &Value, tile: &str, quality: &str) {
     let machine = json!({"id":"pump","quality":quality});
     assert_eq!(row["type"], "process");
-    assert!(row.get("tile").is_none());
+    assert_eq!(row["tile"], tile);
     assert_eq!(row["machine"], machine);
     assert_eq!(row["process"]["provider"], "offshore");
     assert_eq!(row["process"]["revision"], 1);
     let choice: Value = serde_json::from_str(row["process"]["id"].as_str().unwrap()).unwrap();
-    assert_eq!(choice, json!({"machine":machine, "tile":tile}));
+    assert_eq!(choice, machine);
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn tile_extract_imports_offline_in_both_scopes_and_reopens_as_a_process() {
             let wire: Value = serde_json::from_slice(&fs::read(&new).unwrap()).unwrap();
             assert_eq!(
                 wire["schema_version"],
-                json!({"game":"factorio","requires":["process-keys","ordered-scopes","unified-factories"]})
+                json!({"game":"factorio","requires":["process-keys","parameterized-processes","ordered-scopes","unified-factories"]})
             );
             let p = &wire["projects"][0]["scopes"];
             check_saved(
@@ -94,7 +94,7 @@ fn tile_extract_rejects_extra_fields_and_mixed_formats_before_appending() {
         (extra, "rate_limit"),
         (nested, "machine.tier"),
         (old_mixed, "process"),
-        (new_mixed, "tile"),
+        (new_mixed, "process-keys"),
     ] {
         for value in [
             project(bad.clone(), valid.clone()),
@@ -113,4 +113,36 @@ fn tile_extract_rejects_extra_fields_and_mixed_formats_before_appending() {
             }
         }
     }
+}
+
+#[test]
+fn declared_file_binds_previous_pump_keys_before_edit_and_preserves_the_two_tiles() {
+    let machine = json!({"id":"pump","quality":"normal"});
+    let activity = |tile: &str| {
+        json!({"type":"process","machine":machine,"process":{
+            "provider":"offshore","revision":1,"id":serde_json::to_string(&json!({"machine":machine,"tile":tile})).unwrap()
+        }})
+    };
+    let mut input = project(activity("bay"), activity("marsh"));
+    input["schema_version"] = json!({"game":"factorio","requires":["process-keys"]});
+    let mut rt = Runtime::new();
+    rt.import_document_value(input).unwrap();
+    let doc = rt.state().read_snapshot().export_document();
+    let p = &doc.projects[0];
+    let row = |i: usize| p.scopes[i].mechanics[0].mechanic.components();
+    assert_eq!(row(0).tile.unwrap(), "bay");
+    assert_eq!(row(1).tile.unwrap(), "marsh");
+    assert_eq!(row(0).process, row(1).process);
+    let saved = serde_json::to_value(&doc).unwrap();
+    let mut replay = Runtime::new();
+    replay.import_document_value(saved.clone()).unwrap();
+    assert_eq!(replay.state().read_snapshot().export_document(), doc);
+    let mut bad = saved;
+    bad["schema_version"]["requires"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|k| k != "parameterized-processes");
+    let before = replay.state().checkpoint();
+    assert!(replay.import_document_value(bad).is_err());
+    assert_eq!(before, replay.state().checkpoint());
 }

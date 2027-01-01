@@ -1,0 +1,195 @@
+use super::{import, install, near, reopen};
+use metatorio_factorio_engine::SolveStatus;
+use metatorio_factorio_model::{FactoryId, ProjectId};
+use metatorio_games::Preference;
+use metatorio_runtime::factorio::Project;
+use std::path::Path;
+
+const DATA: &str = include_str!("../../../../example/extensions/intakes/dump.json");
+const PROJECT: &str = include_str!("../../../../example/extensions/intakes/sample.metatorio");
+
+#[test]
+fn one_pump_on_one_tile_can_need_both_an_explicit_and_a_bound_mode() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../example/extensions/intakes/manifest.json");
+    let p = ProjectId(1);
+    let f = FactoryId(2);
+
+    // Same pump and same operating mode on two freshwater tiles. The
+    // material rows cannot determine this split, only the bound meter can.
+    use serde_json::{Value, json};
+    let mut doc: Value = serde_json::from_str(PROJECT).unwrap();
+    doc["schema_version"]["requires"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("process-measures"));
+    doc["projects"][0]["planning"]["alternative_count"] = json!(1);
+    doc["projects"][0]["scopes"][0]["budgets"] = json!([{
+      "metric":{"linear":{"version":1,"id":"intakes:lake","label":"湖泊细筛负荷","unit":"台","assumptions":[],
+        "terms":[{"factor":1,"measure":{"mode":{"provider":"intakes","revision":1,"id":"screen","tile":"lake"}}}]}},
+      "min":0.4,"max":0.4
+    }]);
+    for plan in ["physical", "optimize"] {
+        let mut games = install(&manifest).unwrap();
+        games
+            .set_preference("factorio", "plan", Preference::Provider(plan.into()))
+            .unwrap();
+        let mut runtime = import(&games, DATA, &doc.to_string());
+        let outcome = runtime.auto_plan(p, f).unwrap();
+        near(outcome.report.plan.as_ref().unwrap().objective, 4.4);
+        let session = reopen(&games, &runtime, p, DATA);
+        let replay = session.read::<Project>().unwrap().runtime();
+        let solved = replay.solve(p, f).unwrap().into_result();
+        let SolveStatus::Solved {
+            cost,
+            mechanics,
+            flows,
+            ..
+        } = solved.status
+        else {
+            panic!("cannot replay {plan} plan")
+        };
+        near(cost, 4.4);
+        let power = metatorio_factorio_catalog::processes::DualVar::electricity();
+        near(
+            flows
+                .iter()
+                .find(|r| r.resource.flow == power)
+                .unwrap()
+                .amount,
+            -24000.,
+        );
+        let scope = replay.state().read_scope(p, f.into()).unwrap();
+        assert_eq!(scope.len(), 3);
+        for (mode, tile, count) in [
+            ("dredge", None, 1.),
+            ("screen", Some("deepwater"), 0.6),
+            ("screen", Some("lake"), 0.4),
+        ] {
+            let row = scope
+                .rows()
+                .find(|row| {
+                    row.content
+                        .process
+                        .is_some_and(|k| k.provider == "intakes" && k.id == mode)
+                        && row.content.tile.map(String::as_str) == tile
+                })
+                .unwrap();
+            near(
+                mechanics
+                    .iter()
+                    .find(|m| m.mechanic == row.id)
+                    .unwrap()
+                    .amount,
+                count,
+            );
+        }
+    }
+}
+
+#[test]
+fn a_remote_coproduct_of_a_bound_source_supplies_an_unlisted_inlet_grade() {
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let path = super::script(
+        dir.path(),
+        r#"
+        local api = ...
+        local remote = {kind="planet", name="vulcanus"}
+        return api.array{
+          {id="thermal", title="地热抽取", machine="intake", watts=0,
+           required_site={kind="planet",name="nauvis"}, tile_output={rate=50},
+           ports=api.array{{kind="fluid",name="steam",rate=1,temperature=api.array{338,338},location=remote}}},
+          {id="dry", title="干燥", required_site=remote, base_cost=1,
+           ports=api.array{{kind="fluid",name="steam",rate=-1,temperature=api.array{165,500},track_temperature=true},
+                           {kind="item",name="sand",rate=1}}}
+        }
+    "#,
+    );
+    let mut data: Value = serde_json::from_str(DATA).unwrap();
+    data["planet"]["vulcanus"] = json!({});
+    data["fluid"]["steam"] =
+        json!({"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"});
+    let mut doc: Value = serde_json::from_str(PROJECT).unwrap();
+    let scope = &mut doc["projects"][0]["scopes"][0];
+    let targets = scope["targets"].as_array_mut().unwrap();
+    targets.pop();
+    targets[1]["flow"]["location"] = json!({"kind":"planet","name":"vulcanus"});
+    for provider in ["physical", "optimize"] {
+        let mut games = install(&path).unwrap();
+        games
+            .set_preference("factorio", "plan", Preference::Provider(provider.into()))
+            .unwrap();
+        let mut runtime = import(&games, &data.to_string(), &doc.to_string());
+        let p = ProjectId(1);
+        let f = FactoryId(2);
+        let solved = runtime.auto_plan(p, f).unwrap();
+        near(solved.report.plan.as_ref().unwrap().objective, 3.2);
+        let scope = runtime.state().read_scope(p, f.into()).unwrap();
+        let dry = scope
+            .rows()
+            .find(|row| row.content.process.is_some_and(|key| key.id == "dry"))
+            .unwrap();
+        assert_eq!(dry.content.input, Some(&Some(338.into())));
+    }
+}
+
+#[test]
+fn a_spring_requires_the_terrain_but_no_machine_and_preserves_its_return() {
+    use super::{Select, SelectionEdit, load, script, selection};
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = script(
+        dir.path(),
+        r#"
+        local api=...
+        local function spring(id, tile, cost)
+            return {id=id,title=id,required_tile=tile,base_cost=cost,tile_output={rate=60},
+              ports=api.array{{kind="fluid",name="water",temperature=api.array{15,15},rate=-10}}}
+        end
+        return api.array{spring("fixed","deepwater",1),spring("any",nil,2)}
+    "#,
+    );
+    let games = install(&manifest).unwrap();
+    let mut data: Value = serde_json::from_str(DATA).unwrap();
+    data.as_object_mut().unwrap().remove("offshore-pump");
+    let store = load(&games, &data).unwrap();
+    for (id, tile) in [("fixed", None), ("any", Some("lake"))] {
+        let Select(SelectionEdit::Process(mut pick)) = selection("trial", 7, id) else {
+            unreachable!()
+        };
+        pick.tile = tile.map(str::to_owned);
+        let preview = pick
+            .get(&store)
+            .unwrap()
+            .rated_on(&store, None, tile)
+            .unwrap();
+        let [(stock, draw, output)] = preview.returns.as_slice() else {
+            panic!("lost return")
+        };
+        near(*draw, -10.);
+        near(*output, 60.);
+        near(*preview.net.get(stock).unwrap(), 50.);
+    }
+    let mut doc: Value = serde_json::from_str(PROJECT).unwrap();
+    doc["projects"][0]["scopes"][0]["targets"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    let p = ProjectId(1);
+    let f = FactoryId(2);
+    for (tile, expected) in [("lake", Some(2.)), ("deepwater", Some(1.)), ("dry", None)] {
+        data["planet"]["nauvis"]["map_gen_settings"]["autoplace_settings"]["tile"]["settings"] =
+            json!({(tile):{}});
+        let mut runtime = import(&games, &data.to_string(), &doc.to_string());
+        let result = runtime.auto_plan(p, f);
+        if let Some(cost) = expected {
+            near(
+                result.unwrap().report.plan.as_ref().unwrap().objective,
+                cost,
+            );
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}

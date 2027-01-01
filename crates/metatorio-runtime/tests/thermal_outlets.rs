@@ -135,7 +135,7 @@ fn add_bath(rt: &mut Runtime, enabled: bool) {
         .unwrap()
         .process;
     let bath = NewMechanic::new(MechanicKind::Process)
-        .with(MechanicAction::Select(SelectionEdit::Process(key)));
+        .with(MechanicAction::Select(SelectionEdit::Process(key.into())));
     let edit = AppMessage::edit(
         P,
         F,

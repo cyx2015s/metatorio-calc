@@ -46,7 +46,7 @@ export function indexProcesses(options: readonly Option[], localize: Localize) {
   for (const option of options) {
     const labels = [option.title];
     for (const facet of option.facets ?? []) labels.push(facet.label + " " + facet.text);
-    if (option.tile) labels.push(localize("tile", option.tile));
+    if (option.tile && !option.needs_tile) labels.push(localize("tile", option.tile));
     const caption = labels.join(" · ");
     counts.set(caption, (counts.get(caption) ?? 0) + 1);
     result.set(processKey(option.process), { ...option, caption });

@@ -135,7 +135,7 @@ fn exact_cargo_replacement_keeps_order_ids_and_both_kinds_of_metadata() {
 fn add_drop(location: Location, item: IdWithQuality) -> AppMessage {
     let delivery = NewMechanic::new(MechanicKind::Process)
         .with(MechanicAction::Select(SelectionEdit::Process(
-            orbital_drop(),
+            orbital_drop().into(),
         )))
         .with(MechanicAction::Select(SelectionEdit::Item(item)));
     AppMessage::edit(
@@ -154,7 +154,7 @@ fn an_active_reverse_route_cannot_steal_a_disabled_delivery_or_its_notes() {
     // exact item nor an active drop of a different grade is a twin of #7.
     let reverse = NewMechanic::new(MechanicKind::Process)
         .with(MechanicAction::Select(SelectionEdit::Process(
-            orbital_export(),
+            orbital_export().into(),
         )))
         .with(MechanicAction::Select(SelectionEdit::Item(ore.clone())));
     let reverse_id = runtime

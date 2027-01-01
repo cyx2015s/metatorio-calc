@@ -14,6 +14,7 @@ import { processLabel, type ProcessOption } from "./processes";
 import { routeLabel, type Endpoints } from "./item-route";
 import { locationKey, locationLabel } from "./located";
 
+export type ProcessPlacement = Partial<Endpoints> & {tile?: string};
 export type Replacement = { entry: MechanicEntry; expected: EditGuard; title: string };
 type ReferenceField = Exclude<Selector, {role: "process"}>;
 export type MechanicPickKind = Exclude<PrototypeField, "process"> | 'module' | 'beacon' | 'beacon-module';
@@ -205,13 +206,15 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
   function beginProcess(kind: Mechanic["type"], replacing?: Replacement, editing?: MechanicId) {
     const { commands, location, place, openSelector } = beginSelection(replacing?.entry.id, replacing);
     const name = (kind: string, id: string) => runtime.localizedName(kind, id) || id;
-    function choose(option: ProcessOption, placement: Partial<Endpoints>) {
-      const process = {select: { role: "process" as const, value: option.process }};
-      const text = option.caption + " · " + processLabel(option.process);
+    function choose(option: ProcessOption, placement: ProcessPlacement) {
+      const { tile } = placement;
+      const value = tile ? { ...option.process, tile } : option.process;
+      const process = {select: { role: "process" as const, value }};
+      const text = [option.caption, tile && name("tile", tile), processLabel(option.process)].filter(Boolean).join(" · ");
       if (!option.route) {
         // Moving the host or dropping a peer needs the whole guarded edit.
         if (editing != null && !replacing?.entry.mechanic.peer && locationKey(location) === locationKey(placement.location))
-          return commands.setProcess(editing, option.process).catch(() => {});
+          return commands.setProcess(editing, value).catch(() => {});
         return place({kind, fields: [process]}, text, placement)
           .catch(error => showNotice(diagnosticFrom(error).message));
       }

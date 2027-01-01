@@ -9,8 +9,8 @@ use metatorio_data::{
 };
 use metatorio_factorio_catalog::processes::{
     Declaration, Dimensions, DualVar, Facet, IdWithQuality, Inventory, ItemRoute, Location,
-    Manifest, Process, ProcessPort, Resource, ResourceId, RouteEnd, Temperature, compiled_provider,
-    exact_amount as scalar,
+    Manifest, Process, ProcessPort, Resource, ResourceId, RouteEnd, Temperature, TileOutput,
+    compiled_provider, exact_amount as scalar,
 };
 use metatorio_games::Provider;
 use metatorio_lua::catalog::Compiler;
@@ -155,6 +155,8 @@ struct Mode {
     #[serde(default, deserialize_with = "present")]
     required_tile: Option<String>,
     #[serde(default, deserialize_with = "present")]
+    tile_output: Option<Yield>,
+    #[serde(default, deserialize_with = "present")]
     required_technology: Option<String>,
     #[serde(default, deserialize_with = "present")]
     required_site: Option<Location>,
@@ -170,6 +172,20 @@ struct Mode {
     connection: Option<ResourceId>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Yield {
+    Rate(Number),
+    Pumping(Number),
+}
+impl Yield {
+    fn compile(self) -> Result<TileOutput, String> {
+        Ok(match self {
+            Self::Rate(value) => TileOutput::Rate(scalar(value)?),
+            Self::Pumping(value) => TileOutput::Pumping(scalar(value)?),
+        })
+    }
+}
 // The game canonicalizes the complete choice, including its JSON types.
 // A missing lookup result must not become part of a replayable key.
 fn valid_choice(value: &Value) -> bool {
@@ -295,6 +311,7 @@ impl Mode {
             required_technology: self.required_technology,
             required_site: self.required_site,
             required_tile: self.required_tile,
+            tile_output: self.tile_output.map(Yield::compile).transpose()?,
             watts: self.watts.map(scalar).transpose()?.unwrap_or(0.),
             base_cost: self.base_cost.map(scalar).transpose()?.unwrap_or(0.),
             ports: self

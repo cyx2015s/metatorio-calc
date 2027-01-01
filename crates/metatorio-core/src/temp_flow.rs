@@ -45,6 +45,13 @@ impl FlowSink for Flow {
 /// coefficient alone is insufficient to reconstruct a returned ingredient.
 pub(crate) trait ActivityFlow: FlowSink + Default {
     fn process(mode: &FrozenProcess) -> Self;
+    fn operating_point(mode: &FrozenProcess, leg: Option<(&DualVar, f64)>) -> Self {
+        let mut flow = Self::process(mode);
+        if let Some((key, rate)) = leg {
+            flow.add(key.clone(), rate);
+        }
+        flow
+    }
 }
 
 #[derive(Default)]

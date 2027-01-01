@@ -279,6 +279,14 @@ impl MechanicPicker {
                 names.sort_unstable();
                 Choices::LaunchSilo { names }
             }
+            Self::Prototype(Role::Tile) if row.process.is_some() => list(
+                Role::Tile,
+                store
+                    .projection::<metatorio_core::process::TileProducts>()
+                    .all()
+                    .map(|(t, _)| t.to_owned())
+                    .collect(),
+            ),
             Self::Prototype(Role::Tile) if row.item.is_some() => {
                 let mut names: Vec<_> = store
                     .group(PrototypeGroup::Tile)

@@ -6,6 +6,8 @@
 mod barge;
 #[path = "processes/condenser.rs"]
 mod condenser;
+#[path = "processes/intakes.rs"]
+mod intakes;
 #[path = "processes/logistics.rs"]
 mod logistics;
 #[path = "processes/routes.rs"]
@@ -290,7 +292,8 @@ fn technology_and_both_sites_gate_discovery_and_downstream_unlocks() {
         let rows =
             factory_candidates(&rt.factory_snapshot(project, FactoryId(2)).unwrap()).unwrap();
         assert_eq!(
-            rows.iter().any(|r| r.components().process == Some(&key)),
+            rows.iter()
+                .any(|r| r.components().process == Some(&key.key)),
             unlocked
         );
     }

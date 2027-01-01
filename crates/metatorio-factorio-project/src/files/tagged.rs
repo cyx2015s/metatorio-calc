@@ -6,7 +6,6 @@
 use super::{AppDocument, RuntimeError, Value, unknown};
 use crate::{FactoryDocument, ProjectDocument};
 use metatorio_core::PlanColumn;
-use metatorio_core::process::offshore;
 use metatorio_factorio_model::ProductionEntry;
 
 pub(super) fn check(doc: &AppDocument, input: &Value) -> Result<(), RuntimeError> {
@@ -173,16 +172,6 @@ impl Node<'_> {
                     Fields(child)
                 } else {
                     match (saved.get("type").and_then(Value::as_str), key) {
-                        // The typed decoder already moved a legacy intake's tile
-                        // into its ProcessKey. Choice and ProcessMechanic both
-                        // deny unknown fields, so neither accepts a mixed record.
-                        (Some("process"), "tile")
-                            if legacy
-                                && saved["process"]["provider"] == offshore::ID
-                                && saved["process"]["revision"] == offshore::REVISION =>
-                        {
-                            Ignore
-                        }
                         (Some("boiler"), "heat_temperature") if is_null => Ignore,
                         (Some("fluid-fuel"), "temperature") => {
                             return Err(Issue::Unknown(

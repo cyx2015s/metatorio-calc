@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "kind": "factorio-processes",
+  "id": "intakes",
+  "revision": 1,
+  "title": "水泵筛分",
+  "description": "普通端口与随地格变化的端口共用一台泵",
+  "script": "intakes.lua"
+}

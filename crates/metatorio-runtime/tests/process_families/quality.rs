@@ -41,8 +41,9 @@ fn add(rt: &mut Runtime, scope: FactoryId, row: NewMechanic) -> MechanicId {
 }
 
 fn sorter(key: &ProcessKey) -> NewMechanic {
-    NewMechanic::new(MechanicKind::Process)
-        .with(MechanicAction::Select(SelectionEdit::Process(key.clone())))
+    NewMechanic::new(MechanicKind::Process).with(MechanicAction::Select(SelectionEdit::Process(
+        key.clone().into(),
+    )))
 }
 
 fn candidate(rt: &Runtime, key: &ProcessKey) -> bool {

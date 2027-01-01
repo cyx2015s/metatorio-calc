@@ -185,6 +185,9 @@ pub(super) fn processes(store: &PrototypeStore, resource: &Resource, emit: &mut 
     for (key, mode) in metatorio_core::Processes::modes(store) {
         let mut offered = Offered::default();
         mode.visit_bindings(store, resource, |binding| {
+            if binding.tile.is_some() {
+                offered = Offered::default();
+            }
             let mut ports = Ports::default();
             let returning = binding.visit_rates(|flow, amount| {
                 rate(&mut ports, &resource.flow, flow, amount, ());
@@ -200,6 +203,9 @@ pub(super) fn processes(store: &PrototypeStore, resource: &Resource, emit: &mut 
                         Some(machine) => format!("每台 {}（{}）。", machine.id, machine.quality),
                         None => format!("无设备工艺，基础费用 {}。", mode.base_cost()),
                     };
+                    if let Some(tile) = binding.tile {
+                        write!(note, "地格 {tile}。").unwrap();
+                    }
                     if let Some(site) = mode.required_site() {
                         write!(note, "地点 {site}。").unwrap();
                     } else if binding.example
@@ -229,10 +235,10 @@ pub(super) fn processes(store: &PrototypeStore, resource: &Resource, emit: &mut 
                 };
                 if binding.item.is_none() && binding.peer.is_none() && binding.matched_end.is_none()
                 {
-                    emit.process(key, binding.host, role, &note);
+                    emit.process(key, binding.tile, binding.host, role, &note);
                     return;
                 }
-                let mut row = Suggestion::process(key, binding.host, role, note());
+                let mut row = Suggestion::process(key, binding.tile, binding.host, role, note());
                 row.matched_end = binding.matched_end;
                 if let Some(item) = binding.item {
                     row.preset

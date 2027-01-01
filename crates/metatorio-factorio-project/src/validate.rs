@@ -494,6 +494,13 @@ pub(crate) fn validate_mechanic_site(
         Select(SelectionEdit::Fluid(fluid)) if row.kind.conversion().is_some() => {
             conversion(PrototypeGroup::Fluid, "流体", fluid)
         }
+        Select(SelectionEdit::Tile(tile)) if row.process.is_some() => row
+            .process
+            .unwrap()
+            .get(store)
+            .and_then(|mode| mode.bind_tile(store, Some(tile)))
+            .map(drop)
+            .map_err(RuntimeError::InvalidValue),
         Select(SelectionEdit::Tile(tile)) => require_disposal_tile(store, tile),
         _ => Ok(()),
     }
@@ -1179,7 +1186,9 @@ mod tests {
             state.dispatch_in(msg, Some(&store), Some("game"))
         };
         let edit = |action| AppMessage::edit(ProjectId(1), FactoryId(2), action);
-        let process = |key| MechanicAction::Select(SelectionEdit::Process(key));
+        let process = |key: metatorio_core::ProcessKey| {
+            MechanicAction::Select(SelectionEdit::Process(key.into()))
+        };
         let route = NewMechanic::new(MechanicKind::Process).with(process(orbital_drop()));
         assert!(
             edit_world(
@@ -1237,7 +1246,7 @@ mod tests {
             tile: "water".into(),
             machine: "pump".into(),
         };
-        let switch = process(pump.key());
+        let switch = MechanicAction::Select(SelectionEdit::Process(pump.clone().into()));
         let preview = table
             .preview_local_edit(&store, id, switch.clone())
             .unwrap();
@@ -1292,7 +1301,7 @@ mod tests {
                                         tile: tile.into(),
                                         machine: "pump".into(),
                                     }
-                                    .key(),
+                                    .into(),
                                 ))
                             } else {
                                 MechanicAction::Select(SelectionEdit::Tile(tile.into()))
@@ -1310,17 +1319,9 @@ mod tests {
                         .unwrap();
                     let row = rows.row((id - 3) as usize).content;
                     if id == 3 {
-                        let key = row.process.unwrap();
                         assert_eq!(row.machine.unwrap().id, "pump");
-                        assert_eq!(
-                            metatorio_core::process::offshore::Choice::from_key(key)
-                                .unwrap()
-                                .tile,
-                            tile
-                        );
-                    } else {
-                        assert_eq!(row.tile.unwrap(), tile);
                     }
+                    assert_eq!(row.tile.unwrap(), tile);
                 } else {
                     assert!(before.is_current(&state));
                 }

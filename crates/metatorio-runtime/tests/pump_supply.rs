@@ -374,7 +374,7 @@ fn a_replacement_intake_keeps_its_own_key_through_edits_and_both_planners() {
             scope,
             ScopeAction::Mechanic {
                 mechanic,
-                action: MechanicAction::Select(SelectionEdit::Process(key.clone())),
+                action: MechanicAction::Select(SelectionEdit::Process(key.clone().into())),
             },
         ))
         .unwrap();
@@ -405,9 +405,8 @@ fn old_file_tags_migrate_once_with_their_original_quality_and_tile() {
     let row: LocalActivity = serde_json::from_value(old).unwrap();
     let saved = serde_json::to_value(&row).unwrap();
     assert_eq!(saved["type"], "process");
-    let key = row.components().process.unwrap();
-    let choice = metatorio_core::process::offshore::Choice::from_key(key).unwrap();
-    assert_eq!(choice.tile, "deepwater");
-    assert_eq!(choice.machine.quality, "rare");
+    let fields = row.components();
+    assert_eq!(fields.tile.unwrap(), "deepwater");
+    assert_eq!(fields.machine.unwrap().quality, "rare");
     assert_eq!(serde_json::from_value::<LocalActivity>(saved).unwrap(), row);
 }

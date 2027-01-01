@@ -190,20 +190,29 @@ fn process_key_cannot_borrow_another_device() {
     };
     let ctx = Context::new(&store, &game);
     let (key, mode) = Processes::modes(&store)
-        .find(|(_, mode)| mode.machine().is_some())
+        .find(|(_, mode)| mode.needs_tile())
         .unwrap();
     let row = Row {
         kind: Kind::Process,
         machine: mode.machine(),
         process: Some(key),
+        tile: Some(&"sea".into()),
         ..Default::default()
     };
-    let wrong = Row {
-        machine: Some(&"different".into()),
-        ..row
-    };
-    assert!(expand_components([((), wrong)], &ctx).is_empty());
-    assert!(port_flows_components(wrong, &ctx).is_none());
+    for invalid in [
+        Row {
+            machine: Some(&"different".into()),
+            ..row
+        },
+        Row { tile: None, ..row },
+        Row {
+            tile: Some(&"unknown".into()),
+            ..row
+        },
+    ] {
+        assert!(expand_components([((), invalid)], &ctx).is_empty());
+        assert!(port_flows_components(invalid, &ctx).is_none());
+    }
     rejected(
         &ctx,
         Row {

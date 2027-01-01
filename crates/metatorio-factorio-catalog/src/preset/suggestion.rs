@@ -32,11 +32,12 @@ pub trait Suggestions {
     fn process(
         &mut self,
         key: &ProcessKey,
+        tile: Option<&str>,
         host: Option<&Location>,
         role: &str,
         note: &dyn Fn() -> Option<String>,
     ) {
-        self.push(Suggestion::process(key, host, role, note()));
+        self.push(Suggestion::process(key, tile, host, role, note()));
     }
 }
 
@@ -49,11 +50,17 @@ impl<F: FnMut(Suggestion)> Suggestions for F {
 impl Suggestion {
     pub fn process(
         key: &ProcessKey,
+        tile: Option<&str>,
         host: Option<&Location>,
         role: &str,
         note: Option<String>,
     ) -> Self {
-        let choose = MechanicAction::Select(SelectionEdit::Process(key.clone()));
+        let choose = MechanicAction::Select(SelectionEdit::Process(
+            metatorio_core::process::ProcessPick {
+                key: key.clone(),
+                tile: tile.map(str::to_owned),
+            },
+        ));
         Self {
             preset: NewMechanic::new(MechanicKind::Process).with(choose),
             host: host.cloned(),

@@ -137,6 +137,7 @@ impl<'s> Term<'s> {
 /// The cache borrows both this installation's labels and candidate IDs.
 pub struct ProcessSearch<'l, 's> {
     modes: &'s Processes,
+    store: &'s metatorio_data::store::PrototypeStore,
     labels: &'l HashMap<String, String>,
     terms: Vec<Term<'s>>,
 }
@@ -147,12 +148,13 @@ impl<'l, 's> ProcessSearch<'l, 's> {
     }
 
     pub fn new<'t>(
-        modes: &'s Processes,
+        store: &'s metatorio_data::store::PrototypeStore,
         labels: &'l HashMap<String, String>,
         terms: impl IntoIterator<Item = &'t str>,
     ) -> Self {
         Self {
-            modes,
+            modes: Processes::active(store),
+            store,
             labels,
             terms: terms
                 .into_iter()
@@ -166,13 +168,13 @@ impl<'l, 's> ProcessSearch<'l, 's> {
     }
 
     pub fn words(
-        modes: &'s Processes,
+        store: &'s metatorio_data::store::PrototypeStore,
         labels: Option<&'l HashMap<String, String>>,
         text: &str,
     ) -> Self {
         static EMPTY: std::sync::LazyLock<HashMap<String, String>> =
             std::sync::LazyLock::new(HashMap::new);
-        let mut search = Self::new(modes, labels.unwrap_or(&EMPTY), text.split_whitespace());
+        let mut search = Self::new(store, labels.unwrap_or(&EMPTY), text.split_whitespace());
         search.terms.retain(|term| !term.needle.is_empty());
         search
     }
@@ -187,10 +189,45 @@ impl<'l, 's> ProcessSearch<'l, 's> {
             .all(|term| term.preset(self.labels, self.modes, row))
     }
 
+    /// A match must use one real assignment for all the search words.
+    /// Do not satisfy the tile on one shore and the product on another.
+    fn tiles<'q>(
+        &'q mut self,
+        key: &'q ProcessKey,
+        mode: &'s FrozenProcess,
+    ) -> impl Iterator<Item = &'s str> + 'q {
+        self.store
+            .projection::<metatorio_core::process::TileProducts>()
+            .all()
+            .filter_map(move |(tile, flow)| {
+                let fluid = &flow.get::<role::Fluid>()?.name;
+                self.terms
+                    .iter_mut()
+                    .all(|term| {
+                        term.point(self.labels, self.modes, key, Some(mode))
+                            || term.reference(self.labels, "tile", tile)
+                            || term.reference(self.labels, "fluid", fluid)
+                    })
+                    .then_some(tile)
+            })
+    }
+
     pub fn matches(&mut self, key: &ProcessKey, mode: Option<&'s FrozenProcess>) -> bool {
+        if let Some(mode) = mode.filter(|m| m.needs_tile()) {
+            return self.tiles(key, mode).next().is_some();
+        }
         self.terms
             .iter_mut()
             .all(|term| term.point(self.labels, self.modes, key, mode))
+    }
+
+    pub fn unique_tile(&mut self, key: &ProcessKey, mode: &'s FrozenProcess) -> Option<&'s str> {
+        if !mode.needs_tile() {
+            return None;
+        }
+        let mut hits = self.tiles(key, mode);
+        let first = hits.next()?;
+        hits.next().is_none().then_some(first)
     }
 
     /// Include the actual endpoints of an installed row or offered choice.
@@ -199,10 +236,20 @@ impl<'l, 's> ProcessSearch<'l, 's> {
         key: Option<&ProcessKey>,
         host: Option<&Location>,
         peer: Option<&Location>,
+        tile: Option<&str>,
     ) -> bool {
         let mode = key.and_then(|key| self.modes.by_key(key));
+        let fluid = tile
+            .and_then(|t| {
+                self.store
+                    .projection::<metatorio_core::process::TileProducts>()
+                    .get(t)
+            })
+            .and_then(|flow| flow.get::<role::Fluid>());
         self.terms.iter_mut().all(|term| {
             key.is_some_and(|key| term.point(self.labels, self.modes, key, mode))
+                || tile.is_some_and(|t| term.named(self.labels, "tile", t))
+                || fluid.is_some_and(|f| term.reference(self.labels, "fluid", &f.name))
                 || host
                     .into_iter()
                     .chain(peer)
@@ -246,8 +293,13 @@ impl<'s> Term<'s> {
             let hit = match field {
                 Edit::SetPeer(peer) => self.placement(modes, peer),
                 Edit::Select(SelectionEdit::Process(key)) => {
-                    let mode = modes.by_key(key);
-                    if self.point(labels, modes, key, mode) {
+                    let mode = modes.by_key(&key.key);
+                    if key
+                        .tile
+                        .as_ref()
+                        .is_some_and(|t| self.named(labels, "tile", t))
+                        || self.point(labels, modes, &key.key, mode)
+                    {
                         return true;
                     }
                     continue;

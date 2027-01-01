@@ -109,8 +109,8 @@ macro_rules! selection_edits {
             /// 同时选择目录中的生产方式及其设备。流量与功率由本次安装的扩展冻结。
             Process(
                 #[serde(deserialize_with = "named_input")]
-                #[cfg_attr(feature = "specta", specta(type = metatorio_core::ProcessKey))]
-                metatorio_core::ProcessKey,
+                #[cfg_attr(feature = "specta", specta(type = metatorio_core::process::ProcessPick))]
+                metatorio_core::process::ProcessPick,
             ),
         }
 

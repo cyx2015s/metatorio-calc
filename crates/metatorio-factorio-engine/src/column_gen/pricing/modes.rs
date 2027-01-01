@@ -29,7 +29,7 @@ struct Block<'s> {
 }
 
 pub(super) struct Pending<'s> {
-    fixed: HashSet<ProcessKey>,
+    fixed: HashMap<ProcessKey, HashSet<Option<String>>>,
     groups: AIndexMap<Shape<'s>, Block<'s>>,
     scratch: Vec<(Resource, bool)>,
 }
@@ -39,10 +39,16 @@ impl<'s> Pending<'s> {
         // Keep user rows visible to the common existing-row matcher. A
         // mode meter also singles out its exact key: all *remaining*
         // candidates have the same (zero) coefficient for that term.
-        let mut fixed: HashSet<_> = inputs
-            .retained()
-            .filter_map(|m| m.references().process.cloned())
-            .collect();
+        let mut fixed = HashMap::<_, HashSet<_>>::new();
+        for m in inputs.retained() {
+            let row = m.references();
+            if let Some(k) = row.process {
+                fixed
+                    .entry(k.clone())
+                    .or_default()
+                    .insert(row.tile.cloned());
+            }
+        }
         for budget in site.budgets {
             let Indicator::Linear(definition) = &budget.metric else {
                 continue;
@@ -52,7 +58,10 @@ impl<'s> Pending<'s> {
                     continue;
                 }
                 if let Measure::Mode(key) = &term.measure {
-                    fixed.insert(key.clone());
+                    fixed
+                        .entry(key.key.clone())
+                        .or_default()
+                        .insert(key.tile.clone());
                 }
             }
         }
@@ -69,13 +78,20 @@ impl<'s> Pending<'s> {
         ctx: &Context,
         site: Option<&Location>,
     ) -> Result<bool, String> {
-        if self.fixed.contains(point.key) {
+        if self
+            .fixed
+            .get(point.key)
+            .is_some_and(|tiles| tiles.contains(&point.tile.cloned()))
+        {
             return Ok(false);
         }
-        if let Some((net, cost)) = point.key.borrowed_fixed_terms_at(ctx, site)? {
+        if point.tile.is_none()
+            && let Some((net, cost)) = point.key.borrowed_fixed_terms_at(ctx, site)?
+        {
             return Ok(self.record(point, site, net, cost));
         }
-        let terms = metatorio_core::expand::fixed_terms_at(point.key, ctx, site)?;
+        let terms = metatorio_core::expand::expand_at((), point.components(), ctx, site)?
+            .ok_or_else(|| format!("{} 无法展开工作点", point.key))?;
         Ok(self.record(point, None, &terms.flow, terms.cost))
     }
 
@@ -188,6 +204,7 @@ impl PricingGroup<'_> {
                 control::check_cancelled()?;
             }
             fields.process = Some(point.key);
+            fields.tile = point.tile;
             let rates = modes
                 .ports
                 .iter()

@@ -99,7 +99,7 @@ pub struct ProcessPreview {
 pub async fn process_preview(
     host: &Arc<FactorioEditor>,
     request: PreviewRequest,
-    process: metatorio_core::ProcessKey,
+    process: impl Into<metatorio_core::process::ProcessPick>,
     location: Option<metatorio_core::Location>,
 ) -> Result<ProcessPreview, String> {
     // Unlike a saved row, a menu option can only originate from an
@@ -108,6 +108,7 @@ pub async fn process_preview(
         return Err("生产方式目录尚未同步，请刷新后重新选择".into());
     }
     let task = request.pin_template(host).await?;
+    let process = process.into();
     tokio::task::spawn_blocking(move || {
         let mode = process.get(task.store())?;
         if mode.route().is_some() {
@@ -116,9 +117,13 @@ pub async fn process_preview(
         let rows = task.scope().ok_or(STALE_VIEW)?;
         let home = rows.factory_environment().default_location();
         let site = location.as_ref().or_else(|| mode.required_site());
-        let rated = mode.rated_at(site.or(home.as_ref()))?;
+        let rated = mode.rated_on(
+            task.store(),
+            site.or(home.as_ref()),
+            process.tile.as_deref(),
+        )?;
         Ok(ProcessPreview {
-            site: rows.process_site(task.store(), mode, site)?,
+            site: rows.process_site(task.store(), mode, process.tile.as_ref(), site)?,
             machine: mode.machine().cloned(),
             net: rated.net.into_iter().collect(),
             returns: rated.returns,
@@ -318,7 +323,8 @@ impl ProductionPreview {
         if let Some(key) = content.process {
             // Keep a retired point readable with the original expansion error.
             if result.expansion.error.is_none() {
-                result.site = Some(scope.process_site(store, key.get(store)?, location)?);
+                result.site =
+                    Some(scope.process_site(store, key.get(store)?, content.tile, location)?);
             }
         } else if content.machine.is_some() {
             result.controls = Some(DeviceControls::for_row(store, content));

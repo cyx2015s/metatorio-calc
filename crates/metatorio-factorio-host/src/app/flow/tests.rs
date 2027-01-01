@@ -266,7 +266,7 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
         metatorio_core::mechanic::MechanicKind::Process,
     )
     .with(metatorio_factorio_catalog::preset::MechanicAction::Select(
-        metatorio_factorio_catalog::preset::SelectionEdit::Process(key("cycle")),
+        metatorio_factorio_catalog::preset::SelectionEdit::Process(key("cycle").into()),
     ));
     let rated = preview_template(&host, factory.clone(), planned.clone(), None)
         .await
@@ -292,7 +292,7 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
         metatorio_core::mechanic::MechanicKind::Process,
     )
     .with(MechanicAction::Select(
-        metatorio_factorio_catalog::preset::SelectionEdit::Process(route),
+        metatorio_factorio_catalog::preset::SelectionEdit::Process(route.into()),
     ))
     .with(MechanicAction::Select(
         metatorio_factorio_catalog::preset::SelectionEdit::Item("plate".into()),

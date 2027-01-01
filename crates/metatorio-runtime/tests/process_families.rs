@@ -460,8 +460,9 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
         id: id.into(),
         revision: 3,
     };
-    let quiet = NewMechanic::new(MechanicKind::Process)
-        .with(MechanicAction::Select(SelectionEdit::Process(key("quiet"))));
+    let quiet = NewMechanic::new(MechanicKind::Process).with(MechanicAction::Select(
+        SelectionEdit::Process(key("quiet").into()),
+    ));
     let add = AppMessage::edit(
         P,
         F,
@@ -478,13 +479,13 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
             },
         )
     };
-    rt.dispatch(edit(MechanicAction::Select(SelectionEdit::Process(key(
-        "fast",
-    )))))
+    rt.dispatch(edit(MechanicAction::Select(SelectionEdit::Process(
+        key("fast").into(),
+    ))))
     .unwrap();
     for action in [
         MechanicAction::Select(SelectionEdit::Machine("press".into())),
-        MechanicAction::Select(SelectionEdit::Process(key("bogus"))),
+        MechanicAction::Select(SelectionEdit::Process(key("bogus").into())),
     ] {
         assert!(rt.dispatch(edit(action)).is_err());
     }
@@ -498,8 +499,8 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
                 NewMechanic {
                     kind: MechanicKind::Process,
                     fields: vec![
-                        MechanicAction::Select(SelectionEdit::Process(key("quiet"))),
-                        MechanicAction::Select(SelectionEdit::Process(key("fast")))
+                        MechanicAction::Select(SelectionEdit::Process(key("quiet").into())),
+                        MechanicAction::Select(SelectionEdit::Process(key("fast").into()))
                     ],
                 }
             )
@@ -583,8 +584,9 @@ fn recalibrated_zero_cannot_duplicate_or_reenable_a_disabled_mode() {
     let mut rt = setup(doc, installed(Dial([0., 1.]), 3), raw());
     let legacy: ProcessKey =
         serde_json::from_value(json!({"provider":"sorter","revision":3,"id":"[-0.0]"})).unwrap();
-    let add = NewMechanic::new(MechanicKind::Process)
-        .with(MechanicAction::Select(SelectionEdit::Process(legacy)));
+    let add = NewMechanic::new(MechanicKind::Process).with(MechanicAction::Select(
+        SelectionEdit::Process(legacy.into()),
+    ));
     let mechanic = rt
         .dispatch(AppMessage::edit(
             P,
@@ -1014,9 +1016,8 @@ fn the_catalog_owns_device_physics_and_gate_checks_include_balanced_returns() {
     let (games, mut data) = rare_die();
     let rt = setup(document(), games.clone(), data.clone());
     let store = rt.context_store_by_id("book").unwrap();
-    let modes = store.resource::<Processes>().unwrap();
-    assert_eq!(modes.selectable(|q| q == "normal").count(), 0);
-    let mut selected = modes.selectable(|_| true).next().unwrap();
+    assert_eq!(Processes::selectable(store, |q| q == "normal").count(), 0);
+    let mut selected = Processes::selectable(store, |_| true).next().unwrap();
     let process = selected.process.clone();
     selected.machine = Some("press".into());
     let mut doc = document();

@@ -195,7 +195,7 @@ async fn the_game_contract_and_desktop_page_the_same_gross_returns() -> Result<(
             else {
                 panic!("unexpected preset at {offset}: {preset:?}");
             };
-            assert_eq!(selected, &expected);
+            assert_eq!(selected.key, expected);
             offset += 1;
         }
     }

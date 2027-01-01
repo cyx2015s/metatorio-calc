@@ -34,7 +34,7 @@ macro_rules! define_mechanics {
                     OldIntake(crate::process::offshore::Choice),
                 }
                 Ok(match Mechanic::deserialize(d)? {
-                    $( Mechanic::$kind(record) => Self::$borrow(record), )+
+$( Mechanic::$kind(record) => Self::$borrow(record), )+
                     Mechanic::OldIntake(choice) => choice.into(),
                 })
             }
@@ -432,6 +432,7 @@ macro_rules! native_roles {
             pub fuel: Option<&'a Fuel>,
             pub silo: Option<&'a str>,
             pub process: Option<&'a crate::ProcessKey>,
+            pub tile: Option<&'a String>,
         }
 
         impl<'a> MechanicComponents<'a> {
@@ -443,6 +444,7 @@ macro_rules! native_roles {
                     fuel: self.fuel.and_then(Option::as_ref),
                     silo: self.launch.and_then(LaunchChoice::silo),
                     process: self.process,
+                    tile: self.tile,
                 }
             }
         }
@@ -491,7 +493,7 @@ production_roles! {
     FluidHeat(FluidHeatMechanic as fluid_heat) { fluid: fluid, temperature: input },
     TileDispose(TileDisposeMechanic as tile_dispose) { tile: tile, item: item },
     VirtualScience(VirtualScienceMechanic as virtual_science) { item: item },
-    Process(ProcessMechanic as process) { process: process; machine: machine, item: item, peer: peer, input: input },
+    Process(ProcessMechanic as process) { process: process; machine: machine, tile: tile, item: item, peer: peer, input: input },
 }
 
 impl<'a> MechanicComponents<'a> {

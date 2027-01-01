@@ -1,7 +1,7 @@
 import type { Selector } from "../mechanics/editor";
 import { reorderIds } from '../reorder.ts';
 import { captureScope, scopeMessage, type ScopeAddress } from "./scope.ts";
-import type { LaunchChoice, NewMechanic_Deserialize as NewMechanic, ProcessKey, TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
+import type { LaunchChoice, NewMechanic_Deserialize as NewMechanic, ProcessPick_Deserialize as ProcessPick, TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
 import type {
   AppMessage, DispatchResult, ProductionTable, Location, MechanicAction,
   MechanicId, ModuleAction, ScopeAction,
@@ -116,7 +116,7 @@ export class MechanicCommands {
     return this.proposal(mechanic, { inherit: role });
   }
 
-  async setProcess(mechanic: MechanicId, key: ProcessKey) {
+  async setProcess(mechanic: MechanicId, key: ProcessPick) {
     await this.commitMechanic(mechanic, { select: { role: "process", value: key } });
   }
 

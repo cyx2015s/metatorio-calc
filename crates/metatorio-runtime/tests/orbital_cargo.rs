@@ -29,8 +29,9 @@ fn shipment(direction: ProcessKey) -> PlanColumn {
     route::shipment(direction, Location::planet("a"), ore())
 }
 fn route_template(direction: ProcessKey) -> NewMechanic {
-    NewMechanic::new(MechanicKind::Process)
-        .with(MechanicAction::Select(SelectionEdit::Process(direction)))
+    NewMechanic::new(MechanicKind::Process).with(MechanicAction::Select(SelectionEdit::Process(
+        direction.into(),
+    )))
 }
 fn store() -> PrototypeStore {
     PrototypeStore::load(&json!({"item":{"ore":{"stack_size":50,"weight":2000}},"planet":{"a":{},"b":{}},"quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}}})).unwrap()

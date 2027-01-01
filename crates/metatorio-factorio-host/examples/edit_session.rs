@@ -71,7 +71,7 @@ enum Request {
     },
     ProcessPreview {
         request: app::PreviewRequest,
-        process: ProcessKey,
+        process: metatorio_core::process::ProcessPick,
         location: Option<Location>,
     },
     Suggest {

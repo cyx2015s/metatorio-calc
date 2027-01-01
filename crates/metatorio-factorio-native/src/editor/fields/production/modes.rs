@@ -21,6 +21,7 @@ pub(in crate::editor) struct Modes {
     language: Option<CatalogStamp>,
     matches: Option<Vec<usize>>,
     staged: Option<ProcessKey>,
+    tile: Option<String>,
     // Only one staged mode in a guarded editor. A location change in the
     // add dialog can change the environment without editing the World.
     site: Option<Inspection>,
@@ -127,6 +128,7 @@ impl Modes {
             language: None,
             matches: None,
             staged: None,
+            tile: None,
             site: None,
         }
     }
@@ -145,7 +147,7 @@ impl Modes {
         }
         let modes = Processes::active(store);
         let mut search = metatorio_factorio_project::editor::ProcessSearch::words(
-            modes,
+            store,
             labels.map(|l| l.names.as_ref()),
             &self.search,
         );
@@ -190,6 +192,7 @@ impl Modes {
                 let key = m.process?;
                 let home = rows.factory_environment().default_location();
                 if let Err(error) = key.get(store).and_then(|mode| {
+                    mode.bind_tile(store, m.tile.map(String::as_str))?;
                     mode.check_instance(row.location.or(home.as_ref()), m.machine, m.item, m.peer)
                 }) {
                     ui.colored_label(WARN, error);
@@ -224,6 +227,33 @@ impl Modes {
             let mode = key.get(store).ok()?;
             ui.strong(caption(store, mode));
             details(ui, key, mode);
+            if mode.needs_tile() {
+                let selected = self.tile.clone();
+                let products = store.projection::<metatorio_core::process::TileProducts>();
+                egui::ComboBox::from_id_salt("process-tile")
+                    .selected_text(self.tile.as_deref().unwrap_or("选择抽取地格"))
+                    .show_ui(ui, |ui| {
+                        for (tile, flow) in products.all() {
+                            let fluid = &flow
+                                .get::<metatorio_core::dual_var::role::Fluid>()
+                                .expect("bound tile fluid")
+                                .name;
+                            if ui
+                                .selectable_label(
+                                    self.tile.as_deref() == Some(tile),
+                                    format!("{tile} → {fluid}"),
+                                )
+                                .clicked()
+                            {
+                                self.tile = Some(tile.to_owned());
+                            }
+                        }
+                    });
+                if self.tile != selected {
+                    self.site = None;
+                    self.trial.0 = None;
+                }
+            }
             // The stored address stays relative if the current default
             // already satisfies the declaration. Otherwise move atomically.
             let home = rows.factory_environment().default_location();
@@ -271,18 +301,29 @@ impl Modes {
                 let current_site = self.site.get_or_insert_with(|| Inspection {
                     location: location.cloned(),
                     revision,
-                    site: rows.process_site(store, mode, location).and_then(|site| {
-                        let rated = mode.rated_at(host)?;
-                        Ok((site, rated))
-                    }),
+                    site: rows
+                        .process_site(store, mode, self.tile.as_ref(), location)
+                        .and_then(|site| {
+                            let rated = mode.rated_on(store, host, self.tile.as_deref())?;
+                            Ok((site, rated))
+                        }),
                 });
                 operating_point(ui, store, &current_site.site);
                 current_site.site.is_ok()
             };
-            let select = || Edit::Select(SelectionEdit::Process(key.clone()));
+            let select = || {
+                Edit::Select(SelectionEdit::Process(
+                    metatorio_core::process::ProcessPick {
+                        key: key.clone(),
+                        tile: self.tile.clone(),
+                    },
+                ))
+            };
             match target {
                 ModeTarget::Edit(row, _) if moved.is_none() => {
-                    let changed = current != Some(key) || mode.machine() != row.content.machine;
+                    let changed = current != Some(key)
+                        || mode.machine() != row.content.machine
+                        || self.tile.as_ref() != row.content.tile;
                     if let Some(edit) =
                         self.trial
                             .apply(ui, store, rows, row, valid && changed, select)
@@ -334,6 +375,26 @@ impl Modes {
                     .clicked()
                 {
                     self.staged = Some(key.clone());
+                    self.tile = if mode.needs_tile() {
+                        let mut search = metatorio_factorio_project::editor::ProcessSearch::words(
+                            store,
+                            labels.map(|l| l.names.as_ref()),
+                            &self.search,
+                        );
+                        search
+                            .unique_tile(key, mode)
+                            .map(str::to_owned)
+                            .or_else(|| match target {
+                                ModeTarget::Edit(row, _) => row
+                                    .content
+                                    .tile
+                                    .filter(|t| mode.bind_tile(store, Some(t)).is_ok())
+                                    .cloned(),
+                                _ => None,
+                            })
+                    } else {
+                        None
+                    };
                     self.site = None;
                     self.trial.0 = None;
                 }

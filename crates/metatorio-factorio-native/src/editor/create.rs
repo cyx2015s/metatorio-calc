@@ -295,7 +295,7 @@ impl Panel {
         let mut new = NewMechanic::new(form.kind);
         if let Some(key) = &self.selected_key {
             new = new.with(MechanicAction::Select(
-                metatorio_factorio_catalog::preset::SelectionEdit::Process(key.clone()),
+                metatorio_factorio_catalog::preset::SelectionEdit::Process(key.clone().into()),
             ));
         }
         if let Some(peer) = &self.peer {
@@ -353,13 +353,13 @@ impl Panel {
                         field,
                         MechanicComponents {
                             kind: form.kind,
-                            process: Some(key),
+                            process: Some(&key.key),
                             item: Some(&IdWithQuality::default()),
                             peer: Some(peer),
                             ..Default::default()
                         },
                     )?);
-                    self.selected_key = Some(key.clone());
+                    self.selected_key = Some(key.key.clone());
                     self.peer = Some(peer.clone());
                     return None;
                 }

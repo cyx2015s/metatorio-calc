@@ -5,7 +5,7 @@
 use super::{Indicator, RuntimeError};
 use metatorio_core::dimensions::Dimensions;
 use metatorio_core::dual_var::role as port;
-use metatorio_core::{DualVar, IdWithQuality, Location, ProcessKey};
+use metatorio_core::{DualVar, IdWithQuality, Location, process::ProcessPick};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -80,12 +80,27 @@ pub enum Measure {
     /// Continuous device load of one provider-defined operating point.
     /// Compare the entire native key. Different modes may have identical
     /// hosts, rates, costs and even identical material balances.
-    Mode(ProcessKey),
+    Mode(
+        #[serde(deserialize_with = "read_mode")]
+        #[cfg_attr(feature="specta",specta(type=ProcessPick))]
+        ProcessPick,
+    ),
     NetInput(DualVar),
     NetOutput(DualVar),
     Supply(DualVar),
 }
 
+// The former pump key identified a single terrain even in a mode meter.
+fn read_mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ProcessPick, D::Error> {
+    let mut pick = ProcessPick::deserialize(d)?;
+    if let Some(old) = metatorio_core::process::offshore::Choice::from_key(&pick.key) {
+        if pick.tile.is_some() {
+            return Err(serde::de::Error::custom("旧抽取计量已有地格参数"));
+        }
+        pick = old.into();
+    }
+    Ok(pick)
+}
 impl LinearIndicator {
     pub fn parse(json: &str) -> Result<Self, RuntimeError> {
         let metric: Self = serde_json::from_str(json.trim_start_matches('\u{feff}'))

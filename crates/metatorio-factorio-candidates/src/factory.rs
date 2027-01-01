@@ -348,9 +348,9 @@ impl CandidateSites<'_> {
             let mut remote = RemoteGrades::default();
             for site in &locations {
                 metatorio_factorio_model::check_solve_cancelled()?;
-                let (_, options, source) = self.at(site.as_ref());
+                let (game, options, source) = self.at(site.as_ref());
                 remote
-                    .collect(store, options, source)
+                    .collect(store, &Context::new(store, &game), options, source)
                     .map_err(metatorio_factorio_model::RuntimeError::InvalidValue)?;
             }
             self.remote = remote;

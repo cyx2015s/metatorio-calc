@@ -185,3 +185,26 @@ fn read_column<'de, D: Deserializer<'de>>(d: D) -> Result<(PlanColumn, bool), D:
         _ => Err(de::Error::custom("生产行缺少活动或混用了不兼容的旧字段")),
     }
 }
+
+pub(super) fn migrate_intakes<E: de::Error>(
+    projects: &mut [super::ProjectDocument],
+) -> Result<(), E> {
+    for scope in projects.iter_mut().flat_map(|p| &mut p.scopes) {
+        for entry in scope.mechanics.iter_mut() {
+            let row = entry.mechanic.components();
+            let Some(choice) = row.process.and_then(process::offshore::Choice::from_key) else {
+                continue;
+            };
+            if row.machine != Some(&choice.machine)
+                || row.tile.is_some()
+                || row.peer.is_some()
+                || row.item.is_some()
+                || row.input.is_some()
+            {
+                return Err(E::custom("旧抽取工作点与设备、地格或参数冲突"));
+            }
+            entry.mechanic.activity = choice.into();
+        }
+    }
+    Ok(())
+}

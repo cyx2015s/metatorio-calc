@@ -2,8 +2,8 @@
 //! on the production row. Neither topology nor a new supply temperature changes
 //! the identity of a template.
 
-use super::{FrozenProcess, ProcessKey, ProcessMechanic, RouteEnd, check_port, check_site};
-use crate::{DualVar, LocalActivity, Location, Resource, ResourceId, Temperature, dual_var::role};
+use super::{FrozenProcess, RouteEnd, check_port, check_site};
+use crate::{DualVar, Location, Resource, ResourceId, Temperature, dual_var::role};
 use metatorio_data::store::PrototypeCatalog;
 
 /// A port relative to the work site, a connected peer, or an absolute address.
@@ -198,22 +198,6 @@ impl FrozenProcess {
             .iter()
             .flat_map(|m| &m.ports)
             .map(|(p, r)| (p, *r))
-    }
-
-    /// Use the same components for generated candidates, user edits and reloads.
-    pub fn instantiate(
-        &self,
-        key: &ProcessKey,
-        peer: Option<&Location>,
-        input: Option<Temperature>,
-    ) -> LocalActivity {
-        LocalActivity::process(ProcessMechanic {
-            process: key.clone(),
-            machine: self.machine().cloned(),
-            peer: peer.cloned(),
-            input: input.map(Some),
-            ..Default::default()
-        })
     }
 
     pub fn check_input(&self, input: Option<&Option<Temperature>>) -> Result<(), String> {

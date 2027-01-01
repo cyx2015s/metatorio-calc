@@ -110,23 +110,22 @@ impl RouteIndex {
                 if !allows(key) {
                     return false;
                 }
-                crate::OperatingPoint { key, mode }.enabled(
-                    store,
-                    &qualities,
-                    options,
-                    machines,
-                    || {
-                        build_site.get_or_insert_with(|| {
-                            let (planet, surface) = host.environment();
-                            metatorio_core::planet::BuildSite::new(
-                                store,
-                                planet,
-                                surface,
-                                options.ignore_surface_conditions,
-                            )
-                        })
-                    },
-                )
+                crate::OperatingPoint {
+                    key,
+                    mode,
+                    tile: None,
+                }
+                .enabled(store, &qualities, options, machines, || {
+                    build_site.get_or_insert_with(|| {
+                        let (planet, surface) = host.environment();
+                        metatorio_core::planet::BuildSite::new(
+                            store,
+                            planet,
+                            surface,
+                            options.ignore_surface_conditions,
+                        )
+                    })
+                })
             },
         )?;
         if effective.planning.preserve_existing_mechanics {

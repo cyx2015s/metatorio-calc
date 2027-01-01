@@ -162,7 +162,7 @@ impl Import<'_> {
         if let Support::Ready(point) = &mut mode {
             share_net(&mut self.nets, &mut point.net);
         }
-        self.output.insert(key, title, facets, mode)
+        self.output.insert(self.catalog, key, title, facets, mode)
     }
 }
 

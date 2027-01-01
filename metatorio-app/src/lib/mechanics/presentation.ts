@@ -14,14 +14,14 @@ export function mechanicPrimary(mechanic: Mechanic, processes?: ProcessIndex) {
   const value = field && selected(mechanic, field.role);
   return {
     role: field?.role, kind, prototypeKind: field?.role === "machine" ? "entity" : kind,
-    ...(mechanic.process ? {mode: processCaption(mechanic.process, mechanic.machine, processes)} : {}),
+    ...(mechanic.process ? {mode: processCaption(mechanic.process, mechanic.machine, processes), tile: mechanic.tile} : {}),
     name: typeof value === "string" ? value : value?.id ?? "",
     quality: typeof value === "object" ? value.quality : "normal",
   };
 }
 
 export function mechanicTitle(ref: ReturnType<typeof mechanicPrimary>, localize: Localize) {
-  if (ref.mode && ref.role !== "item") return ref.mode;
+  if (ref.mode && ref.role !== "item") return ref.tile ? ref.mode + " · " + localize("tile", ref.tile) : ref.mode;
   const label = ref.name && localize(ref.prototypeKind, ref.name);
   return ref.mode ? [ref.mode, label].filter(Boolean).join(" · ") : label;
 }
@@ -160,13 +160,15 @@ export function suggestionView({preset: original, host, matched_end}: Suggestion
       }
       remember(choice.role, choice.value);
       if (choice.role === "process") {
-        if (!mode) unavailable = true;
+        const { tile } = choice.value;
+        if (tile) remember("tile", tile);
+        if (!mode || !!mode.needs_tile !== !!tile) unavailable = true;
         else {
           if (mode.machine) {
             remember("machine", mode.machine);
             if (route) details.push("设备 " + graded("entity", mode.machine));
           }
-          selected = {value: mode.machine, mode: mode.caption};
+          selected = {value: mode.machine, mode: tile ? mode.caption + " · " + name("tile", tile) : mode.caption};
         }
         if (repeated) details.push(JSON.stringify(choice.value));
       } else {

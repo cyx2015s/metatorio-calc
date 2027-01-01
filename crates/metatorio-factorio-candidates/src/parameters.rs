@@ -57,7 +57,11 @@ impl<'a> Parameters<'a> {
                     connected.entry(&edge.from).or_default().push(Installation {
                         host: Some(&edge.from),
                         peer: Some(&edge.to),
-                        point: OperatingPoint { key, mode },
+                        point: OperatingPoint {
+                            key,
+                            mode,
+                            tile: None,
+                        },
                     });
                 }
             }
@@ -101,7 +105,14 @@ impl<'a> Parameters<'a> {
         remote: &mut RemoteGrades,
     ) -> Result<(), String> {
         let Installation { host, peer, point } = installation;
-        let row = point.mode.instantiate(point.key, peer, input);
+        let input = input.map(Some);
+        let row = metatorio_core::mechanic::MechanicComponents {
+            peer,
+            input: input.as_ref(),
+            ..point.components()
+        }
+        .to_activity()
+        .expect("bound operating point");
         let ctx = Context::new(self.inputs.store, &self.inputs.game);
         if self
             .blocked
@@ -196,7 +207,7 @@ impl<'a> Parameters<'a> {
                 self.register(installation, &mut local, remote)?;
             }
         }
-        visit_host(store, options, &environment, |point| {
+        visit_host(store, &ctx, options, &mut environment, |point| {
             let mode = point.mode;
             if mode.inlet().is_some() {
                 return self.register(
@@ -209,7 +220,8 @@ impl<'a> Parameters<'a> {
                     remote,
                 );
             }
-            if mode.addressed_ports().is_empty() {
+            local.observe_process(store, point)?;
+            if mode.addressed_ports().is_empty() && point.tile.is_none() {
                 for (flow, &rate) in mode.net() {
                     if rate > 0. && flow.is::<Fluid>() {
                         self.offer(&Resource {
@@ -220,7 +232,10 @@ impl<'a> Parameters<'a> {
                     }
                 }
             } else {
-                for (stock, rate) in mode.rated_at(host)?.net {
+                for (stock, rate) in mode
+                    .rated_on(store, host, point.tile.map(String::as_str))?
+                    .net
+                {
                     self.observe((&stock, rate));
                     remote.observe_bound((&stock, rate));
                 }
@@ -232,9 +247,7 @@ impl<'a> Parameters<'a> {
             // recipe productivity and the site's actual equipment filters.
             let mut enumeration = Enumeration::for_solve();
             let mut devices = Vec::new();
-            enumerate_tiles(store, &ctx, options, &mut environment, &mut devices)?;
             local.observe_retained(&ctx)?;
-            local.observe_materials(&ctx, &devices)?;
             enumerate_energy(store, &ctx, options, &environment, &local, &mut devices);
             let fuels = fluids::FuelSites::collect(store, options, &environment);
             fuels.bind(

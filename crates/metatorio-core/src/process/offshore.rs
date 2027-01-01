@@ -1,153 +1,111 @@
-//! Water, lava and other shore intakes. The tile supplies the fluid,
-//! equipment supplies flow, power, drain and emissions. The identity
-//! carries no cached coefficients. All hosts use the same choice codec.
-use super::{FrozenProcess, Mechanism, Physical, ProcessKey, ProcessMechanic, Support, Terrain};
-use crate::{DualVar, Flow, LocalActivity, NORMAL_QUALITY, Temperature, energy::pump_load};
+//! The native pump contributes a device calibration, one per quality.
+//! Terrain is a separate activity argument, shared with scripted processes.
+use super::{Mechanism, Physical, Process, ProcessKey, ProcessMechanic, Support, TileOutput};
+use crate::{
+    IdWithQuality, LocalActivity, NORMAL_QUALITY,
+    energy::{PumpLoad, pump_load},
+};
 use metatorio_data::{
-    OffshorePumpComponent, QualityComponent, TileComponent,
+    OffshorePumpComponent, QualityComponent,
     store::{PrototypeCatalog, PrototypeGroup},
 };
-
 use serde::{Deserialize, Serialize};
-/// 地格抽取组件：在指定地格上放抽取机械，产出**该地格对应的流体**。
-///
-/// 地格决定产出什么（`TileComponent.fluid`：water / lava / heavy-oil / …），
-/// 机械决定产出多少（`OffshorePumpComponent.pumping_speed`）。原版里
-/// offshore-pump 的 `fluid_box` 没有 filter——抽什么由地格决定——所以这两件事
-/// 必须分开配置。原版 offshore-pump 的 `energy_source` 是 `void`（不耗电）。
-// The legacy tile-extract decoder uses this record before it builds a
-// ProcessKey. An extra modern "process" field must not disappear in that step.
+
+/// The released tile-extract record and the historical process choice.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Choice {
-    /// 地格名（决定产出的流体）。
     pub tile: String,
-    /// 抽取机械（决定速率）。
-    pub machine: crate::IdWithQuality,
+    pub machine: IdWithQuality,
 }
 
 pub const ID: &str = "offshore";
 pub const REVISION: u32 = 1;
-
 pub struct Pumps;
 
-fn multiplier(store: &PrototypeCatalog, quality: &str) -> f64 {
-    store
-        .get(PrototypeGroup::Quality, quality)
+/// A rated throughput and all unavoidable working loads. A process may
+/// add electrical demand but cannot replace these values with its own.
+pub(super) fn load<'a>(
+    store: &'a PrototypeCatalog,
+    device: &IdWithQuality,
+    pump: &'a OffshorePumpComponent,
+) -> Result<PumpLoad<'a>, &'static str> {
+    let multiplier = store
+        .get(PrototypeGroup::Quality, &device.quality)
         .and_then(|r| r.component::<QualityComponent>())
-        .map_or(1., QualityComponent::default_multiplier)
+        .map_or(1., QualityComponent::default_multiplier);
+    pump_load(pump, multiplier)
 }
 
 impl Mechanism for Pumps {
-    type Choice = Choice;
-    type Output = Choice;
-
-    fn generate(&self, store: &PrototypeCatalog) -> Result<Vec<Choice>, String> {
+    type Choice = IdWithQuality;
+    type Output = Process;
+    fn generate(&self, store: &PrototypeCatalog) -> Result<Vec<Self::Choice>, String> {
+        if !super::terrain::has_products(store) {
+            return Ok(vec![]);
+        }
         let grades = store.quality_order();
-        let mut machines = Vec::new();
-        for record in store.group(PrototypeGroup::Entity) {
-            let Some(_) = record.component::<OffshorePumpComponent>() else {
-                continue;
-            };
-            for grade in grades
-                .iter()
-                .map(String::as_str)
-                .chain(grades.is_empty().then_some(NORMAL_QUALITY))
-            {
-                machines.push(crate::IdWithQuality::new(&record.name, grade));
-            }
-        }
-        let mut out = Vec::new();
-        if machines.is_empty() {
-            return Ok(out);
-        }
-        for record in store.group(PrototypeGroup::Tile) {
-            let Some(tile) = record.component::<TileComponent>() else {
-                continue;
-            };
-            let Some((_, fluid)) = crate::planet::tile_fluid(store, tile) else {
-                continue;
-            };
-            if Temperature::range([fluid.default_temperature; 2]).is_none() {
-                continue;
-            }
-            out.extend(machines.iter().map(|machine| Choice {
-                tile: record.name.clone(),
-                machine: machine.clone(),
-            }));
-        }
-        Ok(out)
+        Ok(store
+            .group(PrototypeGroup::Entity)
+            .filter(|r| r.component::<OffshorePumpComponent>().is_some())
+            .flat_map(|r| {
+                grades
+                    .iter()
+                    .map(String::as_str)
+                    .chain(grades.is_empty().then_some(NORMAL_QUALITY))
+                    .map(move |grade| IdWithQuality::new(&r.name, grade))
+            })
+            .collect())
     }
-
-    fn expand(&self, _: &PrototypeCatalog, choice: &Choice) -> Result<Self::Output, String> {
-        Ok(choice.clone())
+    fn expand(&self, _: &PrototypeCatalog, machine: &Self::Choice) -> Result<Process, String> {
+        Ok(Process {
+            machine: Some(machine.clone()),
+            tile_output: Some(TileOutput::Pumping(1.)),
+            ..Process::default()
+        })
     }
-
-    fn title(&self, _: &Choice) -> Option<String> {
+    fn title(&self, _: &Self::Choice) -> Option<String> {
         Some("地格抽取".into())
     }
 }
 
 impl Physical for Choice {
     fn freeze(self, store: &PrototypeCatalog) -> Result<Support, String> {
-        if !super::quality(store, &self.machine.quality) {
-            return Err("抽取设备品质不存在".into());
-        }
-        let tile = store
-            .get(PrototypeGroup::Tile, &self.tile)
-            .and_then(|r| r.component::<TileComponent>())
-            .ok_or("找不到抽取地格")?;
-        let (name, fluid) = crate::planet::tile_fluid(store, tile).ok_or("地格没有可抽取的流体")?;
-        let temperature =
-            Temperature::range([fluid.default_temperature; 2]).ok_or("抽取流体温度无效")?;
-        let pump = store
-            .entity(&self.machine.id)
-            .and_then(|r| r.component::<OffshorePumpComponent>())
-            .ok_or("没有可用的抽取设备")?;
-        let unavailable = |reason: &str| Support::Unsupported {
-            device: self.machine.id.clone(),
-            reason: format!("海上泵 {} 未参与自动规划，{reason}。", self.machine.id),
-        };
-        let load = match pump_load(pump, multiplier(store, &self.machine.quality)) {
-            Ok(load) => load,
-            Err(reason) => return Ok(unavailable(reason)),
-        };
-        let mut net = Flow::default();
-        let rate = load.rate;
-        net.insert(DualVar::fluid(name.into(), temperature), rate);
-        load.add_energy(&mut net);
-        if !net.values().all(|rate| rate.is_finite()) {
-            return Ok(unavailable("抽取的流量或能量无效"));
-        }
-        Ok(Support::Ready(FrozenProcess {
-            machine: Some(self.machine),
-            terrain: Some(Terrain {
-                tile: self.tile,
-                intake_rate: Some(rate),
-            }),
-            ..FrozenProcess::with_net(net)
-        }))
+        let mut mode = Pumps.expand(store, &self.machine)?;
+        mode.required_tile = Some(self.tile);
+        mode.freeze(store)
     }
 }
 
 impl Choice {
     pub fn key(&self) -> ProcessKey {
-        ProcessKey::new(ID, REVISION, self).expect("strings in a pump choice round-trip")
+        ProcessKey::new(ID, REVISION, &self.machine).expect("a pump machine round-trips")
     }
-    /// Decompose saved references even when the original catalog is offline.
+    /// Split only a canonical historical key. A new machine-only ID or an
+    /// unrelated provider cannot accidentally acquire a tile argument.
     pub fn from_key(key: &ProcessKey) -> Option<Self> {
-        (key.provider == ID && key.revision == REVISION)
-            .then(|| serde_json::from_str(&key.id).ok())
-            .flatten()
+        if key.provider != ID || key.revision != REVISION {
+            return None;
+        }
+        let choice: Self = serde_json::from_str(&key.id).ok()?;
+        (ProcessKey::new(ID, REVISION, &choice).ok()?.id == key.id).then_some(choice)
     }
 }
 
+impl From<Choice> for super::ProcessPick {
+    fn from(choice: Choice) -> Self {
+        Self {
+            key: choice.key(),
+            tile: Some(choice.tile),
+        }
+    }
+}
 impl From<Choice> for LocalActivity {
     fn from(choice: Choice) -> Self {
-        let process = choice.key();
         Self::process(ProcessMechanic {
-            process,
+            process: choice.key(),
             machine: Some(choice.machine),
+            tile: Some(choice.tile),
             ..Default::default()
         })
     }

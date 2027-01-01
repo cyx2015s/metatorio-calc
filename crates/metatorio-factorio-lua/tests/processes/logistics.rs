@@ -107,7 +107,7 @@ fn native_consumer_can_select_a_lua_channel_and_return_stock_on_another_axis() {
     );
     assert_eq!(launch.net()[&cargo], -10.);
     assert!(launch.addressed_ports().contains(&(orbit.clone(), 0., 10.)));
-    let mut search = ProcessSearch::words(catalog, None, "orbit south 全速");
+    let mut search = ProcessSearch::words(&store, None, "orbit south 全速");
     let (_, dispatch) = Processes::modes(&store)
         .find(|&(key, mode)| search.matches(key, Some(mode)))
         .unwrap();

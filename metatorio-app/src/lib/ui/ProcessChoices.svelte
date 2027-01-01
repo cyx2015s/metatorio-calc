@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import { indexProcesses, matchesProcess, processKey, processLabel, type ProcessOption } from "$lib/mechanics/processes";
   import { locationKey, locationLabel } from "$lib/mechanics/located";
-  import { processFields, type QuickFilter } from "$lib/mechanics/process-picker";
+  import { menuChoices, processFields, type QuickFilter } from "$lib/mechanics/process-picker";
   import type {
     ProcessSelection_Deserialize as Selection, ProcessValue_Serialize as Choice,
     ProcessPage_Serialize as Page, ProcessQuery_Deserialize as Query,
@@ -10,10 +10,10 @@
   import { processPage } from "$lib/runtime/client";
   import ProcessAxis from "./ProcessAxis.svelte";
   import CatalogPages, { type Position } from "./CatalogPages.svelte";
-  import { endpoints, installationSite, missingHost, type Endpoints } from "$lib/mechanics/item-route";
+  import { endpoints, installationSite, missingHost } from "$lib/mechanics/item-route";
   import RouteEndpoints from "./RouteEndpoints.svelte";
   import { runtime } from "$lib/runtime/store.svelte.ts";
-  import type { MechanicActions, Replacement } from "$lib/mechanics/actions";
+  import type { MechanicActions, ProcessPlacement, Replacement } from "$lib/mechanics/actions";
   import type { Location, MechanicEntry } from "$lib/runtime/types";
   import HoverIcon from "./HoverIcon.svelte";
   import ProcessPreview from "./ProcessPreview.svelte";
@@ -31,6 +31,7 @@
     const saved = editing?.mechanic;
     const focus = saved?.process ? {
       process: saved.process,
+      ...(saved.tile && {tile: saved.tile}),
       ...(saved.machine && {machine: saved.machine}),
       ...(saved.item && {item: saved.item}),
       ...(saved.peer && {peer: saved.peer}),
@@ -53,7 +54,14 @@
   const matches = $derived(current && matchesProcess(current, session.focus?.machine));
   const menu = session.catalog?.process_menu;
   const previewId = $props.id();
-  let inspected = $state.raw<{key: string} & Partial<Endpoints>>();
+  let inspected = $state.raw<{key: string} & ProcessPlacement>();
+  let tile = $state(session.focus?.tile);
+  const tiles = $derived.by(() => {
+    const entries = session.catalog?.entries ?? [];
+    const choices = entries.flatMap(({kind, name, tile}) => kind === "tile" && tile?.fluid
+      ? [{value: name, text: runtime.localizedName("tile", name) + " → " + runtime.localizedName("fluid", tile.fluid)}] : []);
+    return menuChoices(choices, id => id);
+  });
   let last = $state<number>();
   let search = $state("");
   let position = $state.raw<Position>({ offset: 0 });
@@ -92,6 +100,11 @@
           }
         }
         page = reply;
+        const first = reply.entries[0];
+        if (first?.needs_tile && (reply.matched === 1 ||
+          (read.focus && processKey(first.process) === processKey(read.focus.process)))) {
+          configure(first, installationSite(first.required_site, session.location, session.ambient));
+        }
       }, reason => { if (live) error = String(reason); });
     }, read.search && !read.offset ? 120 : 0);
     return () => { live = false; clearTimeout(timer); };
@@ -125,6 +138,10 @@
       inspected = undefined;
       return;
     }
+    if (option.needs_tile) {
+      configure(option, location);
+      return;
+    }
     if (!option.route) {
       inspected = {key, location};
       return;
@@ -136,7 +153,12 @@
     inspected = {key, ...pair};
   }
 
-  function choose(option: ProcessOption, placement: Partial<Endpoints>) {
+  function configure(option: Page["entries"][number], location?: Location) {
+    if (option.tile) tile = option.tile;
+    inspected = {key: processKey(option.process), location};
+  }
+
+  function choose(option: ProcessOption, placement: ProcessPlacement) {
     if (!active || !page) return;
     void session.choose(option, placement);
     close();
@@ -191,15 +213,16 @@
           {@const selected = session.focus && key === processKey(session.focus.process) && matchesProcess(option, session.focus?.machine)}
           {@const expanded = active && inspected?.key === key ? inspected : undefined}
           {@const site = expanded ? expanded.location : installationSite(option.required_site, session.location, session.ambient)}
+          {@const configurable = option.needs_tile || !!option.route}
           {@const moves = locationKey(site) !== locationKey(session.location)}
           {@const label = previewId + "-choice-" + i}
           <div class="mode">
-            <button type="button" class="choice" disabled={selected && !option.route && !moves} title={processLabel(option.process)}
-              aria-expanded={option.route ? !!expanded : undefined} onclick={() => option.route ? inspect(option, site) : choose(option, {location: site})}>
+            <button type="button" class="choice" disabled={selected && !configurable && !moves} title={processLabel(option.process)}
+              aria-expanded={configurable ? !!expanded : undefined} onclick={() => configurable ? inspect(option, site) : choose(option, {location: site})}>
               {#if option.machine}<HoverIcon type="entity" name={option.machine.id} size={24} quality={option.machine.quality} />{/if}
               <span id={label}>
-                <strong>{option.caption}</strong>{selected && !moves ? "（当前）" : ""}
-                <small>{#if option.machine}{runtime.localizedName("entity", option.machine.id)} · {runtime.localizedName("quality", option.machine.quality)} · {/if}{#if option.route}物品运输 · {/if}{option.process.provider} @{option.process.revision}</small>
+                <strong>{option.caption}</strong>{#if selected && !moves}（当前{session.focus?.tile ? " · " + runtime.localizedName("tile", session.focus.tile) : ""}）{/if}
+                <small>{#if option.machine}{runtime.localizedName("entity", option.machine.id)} · {runtime.localizedName("quality", option.machine.quality)} · {/if}{#if option.route}物品运输 · {:else if option.needs_tile}按地格配置 · {/if}{option.process.provider} @{option.process.revision}</small>
                 {#if !option.route && (option.required_site || moves)}
                   <small>{moves ? "同时改到" : "指定地点"} {locationLabel(site ?? session.ambient, (k,n) => runtime.localizedName(k,n))}</small>
                 {/if}
@@ -210,7 +233,7 @@
             </button>
             <button type="button" class="btn ghost" aria-expanded={!!expanded} aria-describedby={label}
               aria-controls={expanded ? previewId : undefined}
-              onclick={() => inspect(option, site)}>{expanded ? "收起" : option.route ? "配置" : "查看"}</button>
+              onclick={() => inspect(option, site)}>{expanded ? "收起" : configurable ? "配置" : "查看"}</button>
           </div>
           {#if expanded?.peer && option.route}
             {@const ends = {location: site, peer: expanded.peer}}
@@ -220,6 +243,17 @@
                 onclick={() => choose(option, ends)}>选择物品并试配</button>
             </div>
           {:else if expanded}
+            {#if option.needs_tile}
+              <label>抽取地格
+                {#if tile}<HoverIcon type="tile" name={tile} size={20} />{/if}
+                <select aria-label="抽取地格" value={tile ?? ""} onchange={e => tile = e.currentTarget.value || undefined}>
+                  <option value="" disabled>{tiles.length ? "选择地格与产物" : "没有提供流体的地格"}</option>
+                  {#each tiles as choice (choice.id)}
+                    <option value={choice.id}>{choice.text}</option>
+                  {/each}
+                </select>
+              </label>
+            {/if}
             {#if !option.required_site}
               <label>安装地点
                 <select value={locationKey(site)} onchange={e => {
@@ -233,9 +267,17 @@
                 </select>
               </label>
             {/if}
-            {#key locationKey(site)}
-              <ProcessPreview id={previewId} request={session.request} option={option} location={site ?? null} />
-            {/key}
+            {#if !option.needs_tile || tile}
+              {#key JSON.stringify([locationKey(site), option.needs_tile && tile])}
+                <ProcessPreview id={previewId} request={session.request} {option} location={site ?? null}
+                  tile={option.needs_tile ? tile : undefined}
+                  apply={option.needs_tile ? {
+                    label: session.source ? "应用工作点" : "添加工作点",
+                    chosen: !!selected && !moves && session.focus?.tile === tile,
+                    run: () => choose(option, {location: site, tile}),
+                  } : undefined} />
+              {/key}
+            {/if}
           {/if}
         {:else}
           <small>没有符合条件的组合，请调整筛选或查看全部组合。</small>

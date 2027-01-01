@@ -29,6 +29,7 @@ pub fn extract_factory_graph(
         return Err("传送带速率必须为正的有限值".into());
     }
     let mut routes = Routing::default();
+    let home = solved.environment.default_location();
     for activity in solved.activities.iter() {
         let row = activity.row;
         if row.amount == 0. {
@@ -49,7 +50,23 @@ pub fn extract_factory_graph(
         let units = activity.machines().unwrap_or_default();
         let mode = fields.process.map(|p| p.get(solved.store)).transpose()?;
         // A terrain requirement alone doesn't imply a natural intake.
-        let fixed = fields.resource.is_some() || mode.is_some_and(|m| m.intake_rate().is_some());
+        let fixed = fields.resource.is_some()
+            || mode
+                .and_then(|m| m.terrain_source(solved.store, fields.tile))
+                .is_some_and(|natural| {
+                    let host = activity.definition.location().or(home.as_ref());
+                    activity
+                        .ports
+                        .iter()
+                        .filter_map(|(k, v)| {
+                            (k.flow == *natural
+                                && k.dimensions.is_empty()
+                                && k.location.as_ref() == host)
+                                .then_some(v)
+                        })
+                        .sum::<f64>()
+                        > 0.
+                });
         let role = if fixed {
             Role::Boundary
         } else {
@@ -171,7 +188,7 @@ fn caption(
     }
     if let Some(mode) = mode {
         let mut name = mode.caption();
-        if let Some(tile) = mode.required_tile() {
+        if let Some(tile) = mode.placement_tile(row.tile) {
             name.push_str(" · ");
             name.push_str(tile);
         }

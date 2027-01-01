@@ -2,33 +2,13 @@ const { withBrowser } = require('./browser-harness.cjs');
 const {installNetworkPngMock}=require('./network-png-mock.cjs');
 const {seed,waitFor}=require('./mechanic-layout.cjs');
 const {routes,selectRoute,confirmRoute}=require('./route-fixture.cjs');
-const {editSession,peerEdit}=require('./edit-session.cjs');
+const {editSession,peerEdit,openExample}=require('./edit-session.cjs');
 const assert=require('node:assert/strict');
 const {isDeepStrictEqual}=require('node:util');
 
 async function moveFirstDown(page,rows) {
   await rows.first().focus();
   for(const key of ['Space','ArrowDown','Space']) await page.keyboard.press(key);
-}
-
-async function openExample(browser,url,name,prepare,provider) {
-  const extension = require('node:path').resolve(__dirname, '../../example/extensions',name);
-  const read = file => JSON.parse(require('node:fs').readFileSync(require('node:path').join(extension, file), 'utf8'));
-  const {projects} = read('sample.metatorio');
-  projects[0].settings.time_scale = 'seconds';
-  const factory = projects[0].scopes[0];
-  const prototypes=read('dump.json');
-  prepare?.(projects[0],factory,prototypes);
-  const page = await browser.newPage({viewport:{width:1600,height:1000}});
-  await editSession(page,projects,{extension:provider??extension,prototypes,solve:true});
-  await page.goto(url);
-  await page.evaluate(async () => { window.editor = (await import('/src/lib/runtime/store.svelte.ts')).runtime; });
-  const idle = () => page.waitForFunction(() => !window.editor.busy && !window.editor.isSolvingCurrent);
-  const solve = async () => {
-    await idle();
-    return page.evaluate(async () => { await window.editor.recompute(); return window.editor.solve; });
-  };
-  return {page,factory,idle,solve};
 }
 
 async function chooseTargetSite(page, name, detail) {

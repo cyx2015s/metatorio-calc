@@ -37,7 +37,10 @@ mod connections;
 pub use connections::{Connection, Connections, Relation};
 mod inventory;
 pub mod offshore;
+mod terrain;
 pub use inventory::{Inventory, Place};
+use terrain::Sources;
+pub use terrain::{Alternatives, TileOutput, TileProducts};
 mod registry;
 mod route;
 pub use registry::{Declaration, Family, Manifest, standard};
@@ -143,14 +146,6 @@ pub fn check_site(catalog: &PrototypeCatalog, site: &Location) -> Result<(), Str
     inventory::body(catalog, site).map(|_| ())
 }
 
-/// A site may be required without offering a ranked extraction alternative.
-/// For example, a shoreline device can run multiple nets on the same tile.
-#[derive(Debug)]
-struct Terrain {
-    tile: String,
-    intake_rate: Option<f64>,
-}
-
 /// Stable identity owned by one installed family. A revision change
 /// requires an explicit new selection in an existing document.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -241,6 +236,35 @@ impl std::fmt::Display for ProcessKey {
     }
 }
 
+/// A menu or meter selects a definition and its physical arguments.
+/// In World these live in separate process and tile columns.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessPick {
+    #[serde(flatten)]
+    pub key: ProcessKey,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature="specta",specta(type=Option<String>))]
+    pub tile: Option<String>,
+}
+impl From<ProcessKey> for ProcessPick {
+    fn from(key: ProcessKey) -> Self {
+        Self { key, tile: None }
+    }
+}
+impl ProcessPick {
+    pub fn get<'s>(&self, store: &'s PrototypeStore) -> Result<&'s FrozenProcess, String> {
+        let mode = self.key.get(store)?;
+        mode.bind_tile(store, self.tile.as_deref())?;
+        Ok(mode)
+    }
+}
+
 /// Concrete role values only. Equipment belongs to a device declaration.
 /// A route instead identifies an item with quality and a second endpoint.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -250,6 +274,13 @@ pub struct ProcessMechanic {
     pub process: ProcessKey,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<IdWithQuality>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature="specta",specta(type=Option<String>))]
+    pub tile: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item: Option<IdWithQuality>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -282,6 +313,8 @@ pub struct Process<P = DualVar> {
     /// other surface conditions it can be relaxed by the planner. A tile
     /// does not imply a particular fluid, product or ranking policy.
     pub required_tile: Option<String>,
+    /// A local fluid port whose resource is read from the bound terrain.
+    pub tile_output: Option<TileOutput>,
     pub watts: f64,
     pub base_cost: f64,
     pub ports: Vec<(P, f64)>,
@@ -297,6 +330,7 @@ impl<P> Default for Process<P> {
             required_site: None,
             required_technology: None,
             required_tile: None,
+            tile_output: None,
             watts: 0.,
             base_cost: 0.,
             ports: Vec::new(),
@@ -348,7 +382,8 @@ pub(crate) fn quality(store: &PrototypeCatalog, q: &str) -> bool {
 pub struct FrozenProcess {
     pub(crate) title: String,
     facets: Box<[Arc<Facet>]>,
-    terrain: Option<Terrain>,
+    required_tile: Option<String>,
+    tile_output: Option<f64>,
     required_site: Option<Location>,
     // Borrow the same typed node for every site. Never rebuild a technology
     // name inside the planning or pricing loops.
@@ -372,7 +407,8 @@ impl FrozenProcess {
         Self {
             title: String::new(),
             facets: Box::new([]),
-            terrain: None,
+            required_tile: None,
+            tile_output: None,
             required_site: None,
             research: None,
             machine: None,
@@ -469,7 +505,7 @@ impl FrozenProcess {
         self.items_per_second
     }
     pub fn required_tile(&self) -> Option<&str> {
-        Some(&self.terrain.as_ref()?.tile)
+        self.required_tile.as_deref()
     }
 
     pub(crate) fn research_node(&self) -> Option<&Accessible> {
@@ -483,13 +519,6 @@ impl FrozenProcess {
     pub fn research_met(&self, access: &Accessibility) -> bool {
         self.research_node()
             .is_none_or(|node| access.is_accessible(node))
-    }
-
-    /// Only extractions with interchangeable equipment participate in
-    /// the intake shortlist. Ordinary modes remain distinct even when
-    /// they have identical machines, grades and terrain prerequisites.
-    pub fn intake_rate(&self) -> Option<f64> {
-        self.terrain.as_ref()?.intake_rate
     }
 
     /// One flow per declared coordinate, including balanced returns.
@@ -531,10 +560,14 @@ impl FrozenProcess {
 
 impl<P: Into<ProcessPort>> Physical for Process<P> {
     fn freeze(self, store: &PrototypeCatalog) -> Result<Support, String> {
-        if let Some(machine) = &self.machine {
-            check_device(store, machine, self.required_tile.as_deref())?;
-        } else if self.required_tile.is_some() {
-            return Err("无设备时不能指定设备地格".into());
+        if let Some(tile) = self.required_tile.as_deref()
+            && (tile.trim().is_empty()
+                || store
+                    .get(PrototypeGroup::Tile, tile)
+                    .and_then(|r| r.component::<TileComponent>())
+                    .is_none())
+        {
+            return Err(format!("工作点要求的地格 {tile:?} 不存在"));
         }
         if !self.watts.is_finite() || self.watts < 0. {
             return Err("工作功率必须有限且非负".into());
@@ -545,13 +578,66 @@ impl<P: Into<ProcessPort>> Physical for Process<P> {
         if let Some(route) = &self.route {
             route.check(store)?;
         }
-        let mut point =
-            FrozenProcess::from_ports(store, self.ports, self.watts, self.route, self.connection)?;
+        let mut device_flows = Flow::default();
+        let mut pump = None;
+        if let Some(device) = &self.machine {
+            if let Some(proto) = store
+                .entity(&device.id)
+                .and_then(|p| p.component::<metatorio_data::OffshorePumpComponent>())
+            {
+                if !quality(store, &device.quality) {
+                    return Err("抽取设备品质不存在".into());
+                }
+                let load = match offshore::load(store, device, proto) {
+                    Ok(load) => load,
+                    Err(reason) => {
+                        return Ok(Support::Unsupported {
+                            device: device.id.clone(),
+                            reason: format!("海上泵 {} 未参与自动规划，{reason}。", device.id),
+                        });
+                    }
+                };
+                load.add_energy(&mut device_flows);
+                pump = Some(load);
+            } else {
+                check_device(store, device)?;
+            }
+        }
+        let mut open = None;
+        if let Some(output) = self.tile_output {
+            let rate = output.resolve(pump)?;
+            if let Some(name) = &self.required_tile {
+                let flow =
+                    terrain::fluid_at(store, name).ok_or("找不到地格流体或其默认温度无效")?;
+                device_flows.insert(flow, rate);
+            } else {
+                open = Some(rate);
+            }
+        }
+        let mut point = FrozenProcess::from_ports(
+            store,
+            self.ports,
+            self.route,
+            self.connection,
+            device_flows,
+            self.tile_output.is_some(),
+        )?;
+        if open.is_some() && (point.route().is_some() || point.parameterized()) {
+            return Err("动态地格输出暂不支持同时绑定路线、连接或跟温参数".into());
+        }
+        point.tile_output = open;
+        point.required_tile = self.required_tile;
         point.machine = self.machine;
-        point.terrain = self.required_tile.map(|tile| Terrain {
-            tile,
-            intake_rate: None,
-        });
+        if pump.is_some() && self.tile_output.is_none() && point.fixed_source(store).is_none() {
+            return Err("抽取设备必须声明地格流体输出，不能省略原生负载".into());
+        }
+        if self.watts > 0. {
+            use crate::temp_flow::FlowSink;
+            Arc::make_mut(&mut point.net).add(DualVar::electricity(), -self.watts);
+            if !point.net[&DualVar::electricity()].is_finite() {
+                return Err("设备负载溢出".into());
+            }
+        }
         point.base_cost = self.base_cost;
         if let Some(site) = self.required_site {
             check_site(store, &site)?;
@@ -575,20 +661,7 @@ impl<P: Into<ProcessPort>> Physical for Process<P> {
     }
 }
 
-fn check_device(
-    store: &PrototypeCatalog,
-    machine: &IdWithQuality,
-    required_tile: Option<&str>,
-) -> Result<(), String> {
-    if let Some(tile) = required_tile
-        && (tile.trim().is_empty()
-            || store
-                .get(PrototypeGroup::Tile, tile)
-                .and_then(|r| r.component::<TileComponent>())
-                .is_none())
-    {
-        return Err(format!("设备 {} 要求的地格 {tile:?} 不存在", machine.id));
-    }
+fn check_device(store: &PrototypeCatalog, machine: &IdWithQuality) -> Result<(), String> {
     let device = store
         .entity(&machine.id)
         .filter(|_| quality(store, &machine.quality))
@@ -623,9 +696,10 @@ impl FrozenProcess {
     fn from_ports<P: Into<ProcessPort>>(
         store: &PrototypeCatalog,
         ports: Vec<(P, f64)>,
-        watts: f64,
         route: Option<ItemRoute>,
         connection: Option<ResourceId>,
+        device_flows: Flow,
+        has_output: bool,
     ) -> Result<Self, String> {
         let mut parameters = Parameters::new(connection);
         let mut gross = AIndexMap::<Resource, [f64; 2]>::default();
@@ -649,6 +723,22 @@ impl FrozenProcess {
         let parameters = parameters.finish()?;
         if parameters.is_some() && route.is_some() {
             return Err("同一工作点不能同时选择物品路线与按工程参数绑定的端口".into());
+        }
+        if !has_output
+            && route.is_none()
+            && parameters.as_ref().is_none_or(|p| !p.has_ports())
+            && !gross.values().any(|[i, o]| i + o != 0.)
+        {
+            return Err("生产方式没有物料、资源或排放净变化".into());
+        }
+        // Combine implicit ports before netting. A drain can also be an explicit
+        // return and emissions can offset a negative pollution port.
+        for (key, rate) in device_flows {
+            let amount = &mut gross.entry(key.into()).or_default()[usize::from(rate > 0.)];
+            *amount += rate;
+            if !amount.is_finite() {
+                return Err("设备负载溢出".into());
+            }
         }
         let mut net = Flow::default();
         let mut returns = Vec::new();
@@ -676,18 +766,6 @@ impl FrozenProcess {
         if !items_per_second.is_finite() {
             return Err("工作点的物品总周转量溢出".into());
         }
-        if route.is_none()
-            && parameters.as_ref().is_none_or(|p| !p.has_ports())
-            && net.is_empty()
-            && !addressed
-                .iter()
-                .any(|(_, input, output)| input + output != 0.)
-        {
-            return Err("生产方式没有物料、资源或排放净变化".into());
-        }
-        if watts > 0. {
-            net.insert(DualVar::electricity(), -watts);
-        }
         Ok(Self {
             route: route.map(Box::new),
             parameters,
@@ -708,34 +786,17 @@ pub struct Processes {
     // host or uses route parameters. Offsets preserve declaration order.
     anchors: AIndexMap<Location, Vec<usize>>,
     portable: Vec<usize>,
+    separate_hosts: bool,
     routes: Vec<usize>,
     by_relation: AIndexMap<ResourceId, Vec<usize>>,
     parameters: bool,
     remote_fluids: bool,
     unavailable: AIndexMap<ProcessKey, (String, String)>,
-    intakes: AIndexMap<String, AIndexMap<String, Equipment>>,
+    sources: Sources,
     resources: metatorio_sparse::AIndexSet<ResourceId>,
     sites: AIndexMap<ResourceId, Option<Place>>,
     relations: AIndexMap<ResourceId, Relation>,
     dimensions: metatorio_sparse::AIndexSet<DimensionValue>,
-}
-
-/// Compact offsets into this catalog's modes. No names or rates are ever
-/// re-derived from a choice key during the shortlist or quote pass.
-#[derive(Default)]
-struct Equipment(AIndexMap<String, AIndexMap<String, usize>>);
-pub struct Alternatives<'a> {
-    owner: &'a Processes,
-    devices: &'a Equipment,
-}
-impl<'a> Alternatives<'a> {
-    pub fn machines(&self) -> impl Iterator<Item = &'a str> {
-        self.devices.0.keys().map(String::as_str)
-    }
-    pub fn get(&self, name: &str, quality: &str) -> Option<(&'a ProcessKey, &'a FrozenProcess)> {
-        let i = *self.devices.0.get(name)?.get(quality)?;
-        self.owner.modes.get_index(i)
-    }
 }
 
 impl Annotation for Processes {}
@@ -769,6 +830,8 @@ pub struct ProcessOption {
     pub inlet: Option<Resource>,
     pub title: String,
     pub tile: Option<String>,
+    /// Choose a tile when instantiating this mode.
+    pub needs_tile: bool,
     /// Technology checked by automatic discovery, independent of the machine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required_technology: Option<String>,
@@ -811,6 +874,7 @@ impl From<(&ProcessKey, &FrozenProcess)> for ProcessOption {
             title: def.title.clone(),
             facets: def.facets().cloned().collect(),
             tile: def.required_tile().map(str::to_owned),
+            needs_tile: def.needs_tile(),
             required_technology: def.required_technology().map(str::to_owned),
             required_site: def.required_site().cloned(),
             items: items
@@ -886,6 +950,7 @@ impl Processes {
 
     fn insert(
         &mut self,
+        catalog: &PrototypeCatalog,
         key: ProcessKey,
         title: String,
         facets: Vec<Arc<Facet>>,
@@ -914,27 +979,7 @@ impl Processes {
         };
         mode.title = title;
         mode.facets = facets.into_boxed_slice();
-        if let Some(Terrain {
-            tile,
-            intake_rate: Some(_),
-        }) = &mode.terrain
-        {
-            let machine = mode.machine().ok_or("抽取工作点缺少设备")?;
-            let slots = &mut self
-                .intakes
-                .entry(tile.clone())
-                .or_default()
-                .entry(key.provider.clone())
-                .or_default()
-                .0;
-            let positions = slots.entry(machine.id.clone()).or_default();
-            if positions.contains_key(&machine.quality) {
-                return Err(format!(
-                    "生产方式 {key} 重复声明同一地格、设备和品质的抽取工作点"
-                ));
-            }
-            positions.insert(machine.quality.clone(), self.modes.len());
-        }
+        let indexed_source = self.sources.index(catalog, &key, &mode, self.modes.len());
         self.resources
             .extend(mode.port_keys().filter_map(DualVar::resource_id).cloned());
         for id in mode.declared_sites().filter_map(Location::custom_id) {
@@ -948,14 +993,15 @@ impl Processes {
         });
         let row = self.modes.len();
         self.parameters |= mode.parameterized();
-        let indexed =
-            !self.anchors.is_empty() || !self.routes.is_empty() || !self.by_relation.is_empty();
+        let indexed = self.separate_hosts;
         if !indexed
-            && (mode.route().is_some()
+            && (indexed_source
+                || mode.route().is_some()
                 || mode.required_site().is_some()
                 || mode.connection().is_some())
         {
             self.portable.extend(0..row);
+            self.separate_hosts = true;
         }
         if let Some(relation) = mode.connection() {
             if self.relation(relation).is_none() {
@@ -967,24 +1013,13 @@ impl Processes {
                 .push(row);
         } else if mode.route().is_some() {
             self.routes.push(row);
-        } else if let Some(site) = mode.required_site() {
+        } else if let Some(site) = mode.required_site().filter(|_| !indexed_source) {
             self.anchors.entry(site.clone()).or_default().push(row);
-        } else if indexed {
+        } else if indexed && !indexed_source {
             self.portable.push(row);
         }
         self.modes.insert(key, mode);
         Ok(())
-    }
-
-    pub fn alternatives(&self, tile: &str) -> impl Iterator<Item = Alternatives<'_>> {
-        self.intakes
-            .get(tile)
-            .into_iter()
-            .flat_map(|m| m.values())
-            .map(|devices| Alternatives {
-                owner: self,
-                devices,
-            })
     }
 
     pub fn publish(self, builder: &mut CatalogBuilder<'_>) -> Result<(), String> {
@@ -1008,10 +1043,7 @@ impl Processes {
     /// parameters bind once over the table's link relation via [Self::routes].
     pub fn at_host<'a>(&'a self, site: Option<&Location>) -> impl Iterator<Item = usize> + use<'a> {
         let portable = !site.is_some_and(|s| s.custom_id().is_some());
-        let all = self.anchors.is_empty()
-            && self.routes.is_empty()
-            && self.by_relation.is_empty()
-            && portable;
+        let all = !self.separate_hosts && portable;
         let mut mobile = portable
             .then_some(&self.portable)
             .into_iter()
@@ -1052,24 +1084,28 @@ impl Processes {
     }
 
     pub fn choices(store: &PrototypeStore) -> impl Iterator<Item = ProcessMechanic> + '_ {
-        Self::active(store).selectable(|_| true)
+        Self::selectable(store, |_| true)
     }
 
     /// A fixed declaration has no rule for downgrading a locked product.
     /// Omit the complete choice when one of its concrete grades is blocked.
     pub fn selectable<'a>(
-        &'a self,
+        store: &'a PrototypeStore,
         allowed: impl Fn(&str) -> bool + 'a,
     ) -> impl Iterator<Item = ProcessMechanic> + 'a {
-        self.modes
+        Self::active(store)
+            .modes
             .iter()
             .filter(move |(_, def)| {
                 def.route().is_none() && !def.parameterized() && def.grades().all(&allowed)
             })
-            .map(|(process, def)| ProcessMechanic {
-                process: process.clone(),
-                machine: def.machine.clone(),
-                ..Default::default()
+            .flat_map(move |(process, def)| {
+                def.tile_choices(store).map(move |tile| ProcessMechanic {
+                    process: process.clone(),
+                    machine: def.machine.clone(),
+                    tile: tile.cloned(),
+                    ..Default::default()
+                })
             })
     }
 }

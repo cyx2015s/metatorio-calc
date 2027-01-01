@@ -1,7 +1,7 @@
 //! Page a provider's actual sequence. Keep duplicate presets and distinct
 //! roles. A skipped frozen point need not construct a command or notes.
 use super::{Recommendations, Suggestion, Suggestions};
-use metatorio_core::{ProcessKey, Processes, Resource, process::ProcessOption};
+use metatorio_core::{ProcessKey, Resource, process::ProcessOption};
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::{MechanicAction as Edit, SelectionEdit};
 use metatorio_factorio_project::editor::ProcessSearch;
@@ -32,7 +32,7 @@ impl RecommendationQuery {
     ) -> Result<SuggestionPage, String> {
         let mut rows = Collector {
             page: SuggestionPage::default(),
-            search: ProcessSearch::words(Processes::active(store), labels, &self.search),
+            search: ProcessSearch::words(store, labels, &self.search),
             seen: std::collections::HashSet::new(),
             offset: self.offset,
             limit,
@@ -89,7 +89,7 @@ impl Collector<'_, '_> {
         let suggestion = build();
         for edit in &suggestion.preset.fields {
             if let Edit::Select(SelectionEdit::Process(key)) = edit
-                && let Some(i) = self.search.processes().position(key)
+                && let Some(i) = self.search.processes().position(&key.key)
                 && self.seen.insert(i)
                 && let Some(pair) = self.search.processes().at(i)
             {
@@ -112,11 +112,12 @@ impl Suggestions for Collector<'_, '_> {
     fn process(
         &mut self,
         key: &ProcessKey,
+        tile: Option<&str>,
         host: Option<&metatorio_core::Location>,
         role: &str,
         note: &dyn Fn() -> Option<String>,
     ) {
-        let hit = self.search.is_empty() || self.search.matches_at(Some(key), host, None);
-        self.visit(hit, || Suggestion::process(key, host, role, note()));
+        let hit = self.search.is_empty() || self.search.matches_at(Some(key), host, None, tile);
+        self.visit(hit, || Suggestion::process(key, tile, host, role, note()));
     }
 }

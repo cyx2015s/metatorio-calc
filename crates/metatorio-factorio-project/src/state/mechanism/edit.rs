@@ -32,7 +32,10 @@ impl Production<'_> {
         super::query(self.world, self.entity).expect("installed production roles")
     }
 
-    fn select_process(&mut self, key: metatorio_core::ProcessKey) -> Result<bool, RuntimeError> {
+    fn select_process(
+        &mut self,
+        pick: metatorio_core::process::ProcessPick,
+    ) -> Result<bool, RuntimeError> {
         let old = self.components();
         if old.process.is_none() {
             return Err(RuntimeError::InvalidOperation("该机制没有生产方式组件"));
@@ -40,15 +43,16 @@ impl Production<'_> {
         let store = self
             .store
             .ok_or(RuntimeError::InvalidOperation("选择生产方式需要游戏数据"))?;
-        let mode = key.get(store).map_err(RuntimeError::InvalidValue)?;
+        let mode = pick.get(store).map_err(RuntimeError::InvalidValue)?;
         let (item, peer) = mode.draft_parameters(old.item, old.peer);
         let input = mode
             .inlet()
             .map(|_| old.input.copied().flatten().filter(|&t| mode.accepts(t)));
         let next = MechanicComponents {
             kind: MechanicKind::Process,
-            process: Some(&key),
+            process: Some(&pick.key),
             machine: mode.machine(),
+            tile: pick.tile.as_ref(),
             item: item.as_ref(),
             peer: peer.as_ref(),
             input: input.as_ref(),

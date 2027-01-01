@@ -261,7 +261,9 @@ impl Projection for ProcessCatalog {
             group.or_default().push(row);
             let device = mode.machine();
             let required = mode.required_tile();
-            tile.record(required, required.is_none().then_some("无地格"), row);
+            if !mode.needs_tile() {
+                tile.record(required, required.is_none().then_some("无地格"), row);
+            }
             machine.record(
                 device.map(|d| d.id.as_str()),
                 device.is_none().then_some("无设备"),
@@ -312,6 +314,9 @@ impl Projection for ProcessCatalog {
                 // A common constant adds no control. Keep authored keys
                 // even if currently constant: a saved planning restriction
                 // may still refer to them after a catalog refresh.
+                if axis.catalog == Some("tile") && axis.choices.keys().all(Option::is_none) {
+                    return None;
+                }
                 let first = axis.choices.first()?.1;
                 (source.is_some() || first.rows.len() < count).then(|| CatalogAxis {
                     source,

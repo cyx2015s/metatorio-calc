@@ -99,7 +99,7 @@ impl<'a> Exclusions<'a> {
             .is_some()
     }
 
-    pub fn blocks_process(&self, key: &metatorio_core::ProcessKey) -> bool {
+    pub fn blocks_process(&self, key: &metatorio_core::ProcessKey, tile: Option<&String>) -> bool {
         self.0.as_ref().is_some_and(|blocked| {
             blocked
                 .rows
@@ -109,7 +109,7 @@ impl<'a> Exclusions<'a> {
                         kind: MechanicKind::Process,
                         ..Default::default()
                     },
-                    |_| true,
+                    |row| row.references().tile == tile,
                 )
                 .is_some()
         })
