@@ -10,7 +10,7 @@ use serde_json::json;
 
 fn dump() -> Value {
     serde_json::from_str(include_str!(
-        "../../metatorio-data/tests/fixtures/ammonia-fluid-smelting.json"
+        "../../../metatorio-data/tests/fixtures/ammonia-fluid-smelting.json"
     ))
     .unwrap()
 }

@@ -151,3 +151,52 @@ fn prepared_project_checks_setting_type_identity() {
     );
     assert!(invalid.is_err());
 }
+
+#[test]
+fn restoring_a_milestone_keeps_the_new_seed_order() {
+    use metatorio_core::Accessible;
+    use metatorio_factorio_project::SettingAction::{AddMilestone, RemoveMilestone};
+    let mut rt = crate::Runtime::new();
+    let store = PrototypeStore::load(&serde_json::json!({"item":{"plate":{},"steel":{}}})).unwrap();
+    rt.install_context("base".into(), store).unwrap();
+    rt.set_active_context(Some("base".into()));
+    let project = rt
+        .dispatch(AppMessage::Application(ApplicationAction::NewProject {
+            name: "forge".into(),
+        }))
+        .unwrap()
+        .created
+        .projects[0];
+    let first = Accessible::item("plate".into());
+    let second = Accessible::item("steel".into());
+    let add = |n: &Accessible| AddMilestone {
+        node: n.clone(),
+        unlocked: true,
+    };
+    let trace = |rt: &crate::Runtime| {
+        rt.project_accessibility(project)
+            .unwrap()
+            .addresses()
+            .take(2)
+            .collect::<Vec<_>>()
+    };
+    let apply = |rt: &mut crate::Runtime, action| {
+        rt.dispatch(AppMessage::Settings {
+            project,
+            target: None,
+            action,
+        })
+        .unwrap();
+    };
+    apply(&mut rt, add(&first));
+    apply(&mut rt, add(&second));
+    assert_eq!(trace(&rt), [first.clone(), second.clone()]);
+    apply(
+        &mut rt,
+        RemoveMilestone {
+            node: first.clone(),
+        },
+    );
+    apply(&mut rt, add(&first));
+    assert_eq!(trace(&rt), [second, first]);
+}

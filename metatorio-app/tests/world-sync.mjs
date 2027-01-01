@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { mergeDocument } from '../src/lib/runtime/snapshot.ts';
 
 const result = spawnSync('cargo', [
-  'test', '--locked', '-p', 'metatorio-runtime', '--test', 'document_sync',
-  '--no-default-features', '--features', 'highs', '--', '--show-output',
+  'test', '--locked', '-p', 'metatorio-factorio-project', '--test', 'exchange',
+  '--no-default-features', '--', 'publications::', '--show-output',
 ], {
   cwd: fileURLToPath(new URL('../../', import.meta.url)),
   env: { ...process.env, METATORIO_TRACE_SYNC: '1' },

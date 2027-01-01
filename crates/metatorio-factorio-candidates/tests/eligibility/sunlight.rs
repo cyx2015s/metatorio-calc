@@ -9,7 +9,7 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_candidates::{EnumerateOptions, enumerate_all};
 use serde_json::json;
 
-#[path = "../../../tests/support/factorio.rs"]
+#[path = "../../../../tests/support/factorio.rs"]
 mod factorio;
 
 fn fixture() -> PrototypeStore {
