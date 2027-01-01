@@ -1435,13 +1435,9 @@ async fn concurrent_file_opens_are_deduplicated_and_save_as_updates_origin() {
     assert_eq!(a.projects, b.projects);
     assert_ne!(a.reused, b.reused);
     let new_file = dir.path().join("saved-as.metatorio");
-    persist_project(
-        &app,
-        a.projects[0],
-        SaveTo::As(new_file.to_string_lossy().into()),
-    )
-    .await
-    .unwrap();
+    project_io::tests::save_as(&app, a.projects[0], &new_file)
+        .await
+        .unwrap();
     assert!(
         open_project_file(&app, new_file.to_string_lossy().into())
             .await
@@ -2315,93 +2311,6 @@ fn index_entry_filter_ignores_separators() {
         names(filter_index_entries(&entries, None, Some("IRON_PLATE"))),
         vec!["iron-plate".to_string()]
     );
-}
-
-/// 命令汇总契约：求解产出取第一个、错误全部收集、命令按序序列化。
-/// 这是「求解失败必须让 agent 看见」的实现基础。
-#[tokio::test]
-async fn run_commands_collects_errors_and_solve() {
-    use metatorio_runtime::{SolveResult, message::RuntimeCommand};
-    let commands = vec![
-        RuntimeCommand::SaveProject {
-            project: ProjectId(1),
-        },
-        RuntimeCommand::Recompute {
-            project: ProjectId(1),
-            target: FactoryId(2).into(),
-        },
-    ];
-    let CommandResults {
-        solve,
-        errors,
-        diagnostics,
-        ..
-    } = run_commands(&commands, |command| {
-        let failed = matches!(command, RuntimeCommand::SaveProject { .. });
-        async move {
-            if failed {
-                let mut diagnostic = metatorio_runtime::Diagnostic::new("test", "boom");
-                diagnostic.flows.push(DualVar::heat().into());
-                CommandOutcome::failed(diagnostic)
-            } else {
-                CommandOutcome::done(
-                    ScopedSolution::detached(SolveResult {
-                        revision: 0,
-                        project: ProjectId(1),
-                        scope: FactoryId(2).into(),
-                        report: Default::default(),
-                        status: SolveStatus::NotSolved {
-                            reason: metatorio_runtime::solve::FailureReason::NotRun,
-                            no_provider: Vec::new(),
-                            no_consumer: Vec::new(),
-                            description: "test".to_string(),
-                        },
-                    }),
-                    SolveOrigin::capture(&Runtime::new(), ProjectId(1)),
-                )
-            }
-        }
-    })
-    .await;
-
-    assert!(solve.is_some(), "应保留求解产出");
-    assert_eq!(errors, vec!["boom".to_string()], "错误必须被收集");
-    assert_eq!(diagnostics[0].message, "boom");
-    assert_eq!(
-        diagnostics[0].flows,
-        [metatorio_runtime::analysis::Resource::from(DualVar::heat())]
-    );
-    assert_eq!(
-        serde_json::to_value(&commands).unwrap(),
-        serde_json::json!([
-            serde_json::json!({"save-project":{"project":1}}),
-            serde_json::json!({"recompute":{"project":1,"target":2}}),
-        ]),
-        "失败与成功命令均按原顺序保留"
-    );
-
-    let mut sibling = solve;
-    let primary = RuntimeCommand::Recompute {
-        project: ProjectId(1),
-        target: FactoryId(3),
-    };
-    let reply = run_commands(&[primary.clone(), commands[1].clone()], |command| {
-        std::future::ready(if command == &primary {
-            CommandOutcome::failed("failed to read universe".to_owned())
-        } else {
-            CommandOutcome::done(
-                sibling.take().unwrap(),
-                SolveOrigin::capture(&Runtime::new(), ProjectId(1)),
-            )
-        })
-    })
-    .await;
-    assert!(sibling.is_none(), "the sibling still runs and can publish");
-    assert!(
-        reply.solve.is_none(),
-        "the sibling cannot answer for the primary table"
-    );
-    assert_eq!(reply.errors, ["failed to read universe"]);
 }
 
 #[cfg(feature = "highs")]

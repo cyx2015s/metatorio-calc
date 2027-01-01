@@ -241,6 +241,10 @@ impl Runtime {
         self.state.read_snapshot().document_for_save(project)
     }
 
+    pub fn mark_published(&mut self, written: crate::state::ProjectVersion) {
+        self.state.mark_published(written);
+    }
+
     /// The caller has verified the current revision was successfully saved.
     pub fn mark_saved(&mut self, project: ProjectId) {
         self.state.mark_saved(project);

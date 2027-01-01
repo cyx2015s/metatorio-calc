@@ -103,11 +103,12 @@ pub async fn save_game_document(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn persist_game_document(
+pub async fn persist_tab(
     app: tauri::AppHandle,
     documents: Documents<'_>,
-    session: String,
+    expected: metatorio_workspace::TabStamp,
     save_as: bool,
+    close: bool,
 ) -> Result<Option<metatorio_workspace::GameDocumentTicket>, String> {
     let destination = if save_as {
         let Some(path) = FileDialog::SaveAs.choose(app).await? else {
@@ -117,15 +118,22 @@ pub async fn persist_game_document(
     } else {
         None
     };
-    metatorio_workspace::persist_game_document(&documents, session, destination)
+    documents
+        .persist_tab(expected, destination, close)
         .await
         .map(Some)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn close_game_document(documents: Documents<'_>, session: String) -> Result<(), String> {
-    metatorio_workspace::close_game_document(&documents, &session)
+pub async fn close_tab(
+    documents: Documents<'_>,
+    expected: metatorio_workspace::TabStamp,
+) -> Result<(), String> {
+    let host = documents.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || host.close_tab(&expected))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

@@ -61,15 +61,9 @@ fn assert_order(rt: &Runtime, original: &ProjectDocument, moved: Option<FactoryI
     }
 }
 
-fn assert_persist_only(result: &DispatchResult) {
+fn assert_metadata_change(result: &DispatchResult) {
     assert!(result.changed);
-    assert_eq!(
-        result.commands,
-        [RuntimeCommand::Persist {
-            project: P,
-            path: None
-        }]
-    );
+    assert!(result.commands.is_empty());
 }
 
 #[test]
@@ -87,7 +81,7 @@ fn whole_order_is_one_guarded_edit_without_solve_or_row_changes() {
         assert_eq!(rt.state().checkpoint(), before);
 
         let edit = rt.dispatch_checked(&guard, order(target, &MOVED)).unwrap();
-        assert_persist_only(&edit);
+        assert_metadata_change(&edit);
         assert_eq!(edit.revision, noop.revision + 1);
         assert!(edit.history.workspace.undo.is_some() && edit.history.workspace.redo.is_none());
         assert!(rt.state().is_modified(P));
@@ -95,7 +89,7 @@ fn whole_order_is_one_guarded_edit_without_solve_or_row_changes() {
         rt.check_edit(&guard, &order(sibling, &MOVED)).unwrap();
 
         let undo = rt.undo().unwrap();
-        assert_persist_only(&undo);
+        assert_metadata_change(&undo);
         assert!(undo.history.workspace.undo.is_none() && undo.history.workspace.redo.is_some());
         assert_order(&rt, &original, None);
 
@@ -107,7 +101,7 @@ fn whole_order_is_one_guarded_edit_without_solve_or_row_changes() {
         assert_eq!(error.code, "stale-edit");
         assert_eq!(rt.state().checkpoint(), restored);
         let redo = rt.redo().unwrap();
-        assert_persist_only(&redo);
+        assert_metadata_change(&redo);
         assert!(redo.history.workspace.undo.is_some() && redo.history.workspace.redo.is_none());
         assert_order(&rt, &original, Some(target));
     }

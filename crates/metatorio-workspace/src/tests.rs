@@ -205,15 +205,17 @@ async fn tabs_open_concurrently_without_replacing_or_closing_another_revision() 
         .unwrap();
         let edited = change(&state, &other.session, rename("B2")).await.unwrap();
         let third = open(&state, "C").await.unwrap();
-        close_game_document(&state, &other.session).unwrap();
+        assert!(state.close_tab(&other.stamp()).is_err());
         release.send(()).unwrap();
         (edited, third)
     };
     let (first, (second, third)) = tokio::join!(first, meanwhile);
-    let first = first.unwrap().unwrap().session;
+    let first = first.unwrap().unwrap();
+    let close = first.stamp();
+    let first = first.session;
     assert_eq!(read(&state, &original).await.unwrap(), "original");
     assert_eq!(read(&state, &first).await.unwrap(), "A");
-    close_game_document(&state, &first).unwrap();
+    state.close_tab(&close).unwrap();
     assert!(read(&state, &first).await.is_err());
     assert_eq!(read(&state, &second.session).await.unwrap(), "B2");
     let undone = change(&state, &second.session, GameDocumentEdit::Undo {})
@@ -227,6 +229,7 @@ async fn tabs_open_concurrently_without_replacing_or_closing_another_revision() 
 async fn closing_the_source_discards_its_in_flight_reply() {
     let state = host();
     let old = open(&state, "A").await.unwrap();
+    let stamp = state.read_tabs().unwrap().tabs[0].stamp();
     for replace in [false, true] {
         let (pause, started, release) = gate();
         let reader = current(&state, &old).unwrap();
@@ -235,7 +238,7 @@ async fn closing_the_source_discards_its_in_flight_reply() {
             started.await.unwrap();
             let replacement = open(&state, if replace { "B" } else { "" }).await;
             if replacement.is_ok() {
-                close_game_document(&state, &old).unwrap();
+                state.close_tab(&stamp).unwrap();
             }
             release.send(()).unwrap();
             replacement
@@ -245,7 +248,7 @@ async fn closing_the_source_discards_its_in_flight_reply() {
             let new = replacement.unwrap();
             assert_ne!(old, new);
             assert_eq!(reply.unwrap_err(), STALE);
-            close_game_document(&state, &old).unwrap();
+            assert!(state.close_tab(&stamp).is_err());
             assert_eq!(read(&state, &new).await.unwrap(), "B");
         } else {
             assert!(replacement.is_err());
@@ -458,7 +461,7 @@ async fn replacing_a_review_while_its_editor_runs_preserves_the_new_selection() 
 async fn undo_reissues_authority_while_rejected_edits_preserve_redo() {
     let state = host();
     let old = open(&state, "A").await.unwrap();
-    let initial = current(&state, &old).unwrap();
+    let opened = state.read_tabs().unwrap().tabs[0].stamp();
     let b = change(&state, &old, rename("B")).await.unwrap();
     assert!(b.can_undo && !b.can_redo && b.modified);
     assert_eq!(b.data_name.as_deref(), Some("attachment"));
@@ -467,7 +470,8 @@ async fn undo_reissues_authority_while_rejected_edits_preserve_redo() {
         .unwrap();
     assert!(!a.can_undo && a.can_redo && !a.modified);
     assert_ne!(a.session, old);
-    assert!(Arc::ptr_eq(&initial, &current(&state, &a.session).unwrap()));
+    assert!(state.close_tab(&opened).is_err());
+    assert!(state.close_tab(&b.stamp()).is_err());
     for expired in [&old, &b.session] {
         assert!(change(&state, expired, rename("C")).await.is_err());
         assert!(
@@ -475,7 +479,6 @@ async fn undo_reissues_authority_while_rejected_edits_preserve_redo() {
                 .await
                 .is_err()
         );
-        close_game_document(&state, expired).unwrap();
     }
     assert!(change(&state, &a.session, rename("")).await.is_err());
     assert!(
@@ -738,11 +741,12 @@ async fn migrated_notes_keep_their_original_through_edits_then_follow_the_saved_
     let changed = change(&host, &note.session, rename("new")).await.unwrap();
     assert!(changed.modified && changed.file.as_ref().unwrap().protected);
     assert!(
-        persist_game_document(&host, changed.session.clone(), Some(original.clone()))
+        host.persist_tab(changed.stamp(), Some(original.clone()), false)
             .await
             .is_err()
     );
-    let saved = persist_game_document(&host, changed.session, Some(copy.clone()))
+    let saved = host
+        .persist_tab(changed.stamp(), Some(copy.clone()), false)
         .await
         .unwrap();
     assert!(!saved.modified);
@@ -756,7 +760,7 @@ async fn migrated_notes_keep_their_original_through_edits_then_follow_the_saved_
         .unwrap();
     assert_eq!(std::fs::read_to_string(original).unwrap(), "legacy");
     assert!(!redo.modified);
-    close_game_document(&host, &redo.session).unwrap();
+    host.close_tab(&redo.stamp()).unwrap();
     let reopened = open_note(&host, &copy).await.unwrap();
     assert_eq!(read(&host, &reopened.session).await.unwrap(), "new");
 }
@@ -779,7 +783,7 @@ async fn external_change_keeps_the_edit_and_save_as_cannot_steal_a_sibling_file(
     assert!(pending.modified && pending.file.as_ref().unwrap().error.is_some());
     assert_eq!(read(&host, &pending.session).await.unwrap(), "my edit");
     assert!(
-        persist_game_document(&host, pending.session.clone(), Some(b.clone()))
+        host.persist_tab(pending.stamp(), Some(b.clone()), false)
             .await
             .is_err()
     );
@@ -787,7 +791,8 @@ async fn external_change_keeps_the_edit_and_save_as_cannot_steal_a_sibling_file(
     let other = change(&host, &two.session, rename("safe")).await.unwrap();
     assert!(!other.modified);
     assert_eq!(std::fs::read_to_string(&b).unwrap(), "safe");
-    let saved = persist_game_document(&host, pending.session, Some(c.clone()))
+    let saved = host
+        .persist_tab(pending.stamp(), Some(c.clone()), false)
         .await
         .unwrap();
     assert!(!saved.modified && saved.file.unwrap().error.is_none());
@@ -814,7 +819,11 @@ async fn save_as_must_not_publish_after_an_edit_and_undo_to_the_same_revision() 
         restored
     };
     let (write, restored) = tokio::join!(
-        persist_game_document(&host, session.clone(), Some(path.clone())),
+        host.persist_tab(
+            host.read_tabs().unwrap().tabs[0].stamp(),
+            Some(path.clone()),
+            false
+        ),
         meanwhile
     );
     assert!(write.is_err() && !path.exists());

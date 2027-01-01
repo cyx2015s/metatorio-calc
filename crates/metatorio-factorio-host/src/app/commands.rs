@@ -1,30 +1,35 @@
 use super::*;
 
-/// 一条（或一组嵌套）命令的执行结果。
-///
-/// 失败时 GUI 侧已经 `emit` 了错误事件；`errors` 是给**发起方**（MCP 工具、
-/// 未来的其它适配层）的显式回执——否则调用方只能看到 `solve: null`，无法区分
-/// 「无解」「参数无效」「什么都没做」。
+/// The primary solution and all diagnostics of a numerical operation.
 #[derive(Default)]
 pub(crate) struct CommandOutcome {
     /// 求解类命令的结构化产出。
-    pub(super) effect: Option<(ScopedSolution, SolveOrigin)>,
+    pub(crate) effect: Option<(ScopedSolution, SolveOrigin)>,
     /// A nested plan or cleanup may commit before its persistence and re-solve.
     pub(super) changed: bool,
     /// 失败信息（按发生顺序累积；GUI 事件不受影响）。
-    pub(super) errors: Vec<String>,
-    pub(super) diagnostics: Vec<metatorio_runtime::Diagnostic>,
+    pub(crate) errors: Vec<String>,
+    pub(crate) diagnostics: Vec<metatorio_runtime::Diagnostic>,
 }
 
 impl CommandOutcome {
-    pub(super) fn published(host: &Arc<FactorioEditor>, receipt: &DispatchResult) -> Self {
+    pub(super) async fn published(host: &Arc<FactorioEditor>, receipt: &DispatchResult) -> Self {
         if receipt.changed {
             host.changed(Some(receipt.revision));
         }
-        Self {
+        let mut result = Self {
             changed: receipt.changed,
             ..Self::default()
+        };
+        for &project in &receipt.updated {
+            if let Err(error) = project_io::autosave(host, project).await {
+                result.absorb(Self::failed(format!(
+                    "保存项目 {} 失败：{error}",
+                    project.project().0
+                )));
+            }
         }
+        result
     }
 
     pub(super) fn done(effect: ScopedSolution, origin: SolveOrigin) -> Self {
@@ -55,14 +60,6 @@ impl CommandOutcome {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct CommandResults {
-    pub(crate) solve: Option<ScopedSolution>,
-    pub(crate) errors: Vec<String>,
-    pub(crate) diagnostics: Vec<metatorio_runtime::Diagnostic>,
-    pub(super) changed: bool,
-}
-
 /// Both desktop and MCP dispatch observe the same publication, errors and
 /// history. A command may publish a plan or a cleanup after the reducer.
 /// An unrelated concurrent write must not be counted as this request's edit.
@@ -71,18 +68,19 @@ pub(crate) async fn run_dispatch_commands(
     outcome: &mut DispatchResult,
     expected: Option<&metatorio_runtime::EditGuard>,
     planning: Option<&CancellationToken>,
-) -> Result<CommandResults, metatorio_runtime::Diagnostic> {
-    if outcome.changed {
-        host.changed(Some(outcome.revision));
-    }
-    // A normal edit invalidates its own guard. An explicit save or plan
-    // must validate its guard again before accessing any project inputs.
+) -> Result<CommandOutcome, metatorio_runtime::Diagnostic> {
+    let mut result = CommandOutcome::published(host, outcome).await;
     let pending = expected.filter(|_| !outcome.changed);
-    let commands = run_commands(&outcome.commands, |command| {
-        execute_guarded_command(host, command, pending, planning)
-    })
-    .await;
-    outcome.changed |= commands.changed;
+    for (index, command) in outcome.commands.iter().enumerate() {
+        // The edited table leads. If its solve failed, a successful
+        // sibling must not masquerade as its answer.
+        let mut next = execute_guarded_command(host, command, pending, planning).await;
+        if index != 0 {
+            next.effect = None;
+        }
+        result.absorb(next);
+    }
+    outcome.changed = result.changed;
     with_runtime(host, |runtime| {
         // Keep the focus returned by same-revision undo/redo. A later
         // publication needs the history and revision from the same read.
@@ -92,51 +90,7 @@ pub(crate) async fn run_dispatch_commands(
         }
         Ok(())
     })?;
-    Ok(commands)
-}
-
-pub(super) async fn run_commands<'a, F, Fut>(
-    commands: &'a [RuntimeCommand],
-    mut execute: F,
-) -> CommandResults
-where
-    F: FnMut(&'a RuntimeCommand) -> Fut,
-    Fut: std::future::Future<Output = CommandOutcome>,
-{
-    let mut results = CommandResults::default();
-    // Shared settings can invalidate siblings. State orders the edited
-    // table first. Its failed solve must not inherit a sibling's answer.
-    let primary = commands.iter().find_map(|command| match command {
-        RuntimeCommand::Recompute { project, target }
-        | RuntimeCommand::AutoPlan { project, target }
-        | RuntimeCommand::Cleanup {
-            project, target, ..
-        } => Some((*project, *target)),
-        _ => None,
-    });
-    for (index, command) in commands.iter().enumerate() {
-        // CloseDecision::Save emits this pair. Let CloseProject do the write
-        // and conditional close in one operation, preserving both commands in
-        // the receipt. A failed save must never fall through to a discard.
-        if let RuntimeCommand::Persist {
-            project,
-            path: None,
-        } = command
-            && matches!(commands.get(index + 1), Some(RuntimeCommand::CloseProject { project: p }) if p == project)
-        {
-            continue;
-        }
-        let outcome = execute(command).await;
-        if let Some((solution, _)) = outcome.effect
-            && primary.is_none_or(|key| key == solution.scope_key())
-        {
-            results.solve.get_or_insert(solution);
-        }
-        results.changed |= outcome.changed;
-        results.errors.extend(outcome.errors);
-        results.diagnostics.extend(outcome.diagnostics);
-    }
-    results
+    Ok(result)
 }
 
 /// Use the command's initial scope before a store is available. On every
@@ -217,13 +171,7 @@ pub(super) fn stale_plan() -> metatorio_runtime::Diagnostic {
     )
 }
 
-/// 在共享运行时上执行单条 [`RuntimeCommand`] 的副作用，并广播常规事件使 GUI 保持同步。
-///
-/// 每条分支只在自己的**短临界区**内持锁；求解（Recompute / AutoPlan）与
-/// 文件/上下文 IO 都在锁外进行，因此本函数是 `async` 的。
-///
-/// 返回 [`CommandOutcome`]：求解类命令带上 `ScopedSolution` 供 MCP 等非 GUI
-/// 消费方直接取用；任何失败都会记录在 `errors` 里（同时仍 emit 事件）。
+/// Run one numerical job without holding the document lock.
 pub(crate) async fn execute_command(
     host: &Arc<FactorioEditor>,
     command: &RuntimeCommand,
@@ -249,75 +197,5 @@ pub(super) async fn execute_guarded_command(
             target,
             action,
         } => production::cleanup(host, *project, *target, *action, expected).await,
-        RuntimeCommand::Persist { project, .. }
-        | RuntimeCommand::SaveProject { project }
-        | RuntimeCommand::CloseProject { project } => {
-            let destination = match command {
-                RuntimeCommand::Persist {
-                    path: Some(path), ..
-                } => SaveTo::As(path.clone()),
-                RuntimeCommand::Persist { path: None, .. } => SaveTo::Automatic,
-                RuntimeCommand::SaveProject { .. } => SaveTo::Current,
-                _ => SaveTo::BeforeClose,
-            };
-            match project_io::persist_checked(host, *project, destination, expected).await {
-                Ok(None) => CommandOutcome::default(),
-                Ok(Some(closed)) => {
-                    let mut outcome = CommandOutcome {
-                        changed: closed.changed,
-                        ..CommandOutcome::default()
-                    };
-                    for command in &closed.commands {
-                        outcome.absorb(Box::pin(execute_command(host, command)).await);
-                    }
-                    outcome
-                }
-                Err(error) => {
-                    CommandOutcome::failed(format!("保存项目 {} 失败: {error}", project.0))
-                }
-            }
-        }
-        RuntimeCommand::LoadGameContext {
-            executable_path,
-            mod_path,
-        } => context_result(
-            host,
-            load_game_context(host, executable_path.clone(), mod_path.clone()).await,
-        ),
-        RuntimeCommand::LoadCachedContext => {
-            let newest = host.contexts.lock().ok().and_then(|r| r.newest_default());
-            let result = match newest {
-                Some(id) => activate_context(host, Some(id)).await,
-                None => Err("没有缓存的游戏数据".to_owned()),
-            };
-            context_result(host, result)
-        }
-        RuntimeCommand::SetActiveContext { context } => {
-            context_result(host, activate_context(host, context.clone()).await)
-        }
-        RuntimeCommand::RenameContext { id, name } => context_result(
-            host,
-            rename_registered_context(host, id.clone(), name.clone()).await,
-        ),
-        RuntimeCommand::DeleteContext { id } => {
-            context_result(host, delete_registered_context(host, id.clone()).await)
-        }
-        RuntimeCommand::LoadProject { path } => match open_project_file(host, path.clone()).await {
-            Ok(opened) => CommandOutcome {
-                changed: !opened.reused,
-                diagnostics: opened.notices,
-                ..CommandOutcome::default()
-            },
-            Err(error) => CommandOutcome::failed(error),
-        },
-    }
-}
-
-fn context_result<T>(editor: &FactorioEditor, result: Result<T, String>) -> CommandOutcome {
-    if let Err(error) = result {
-        editor.events.context_error.publish(&error);
-        CommandOutcome::failed(error)
-    } else {
-        CommandOutcome::default()
     }
 }

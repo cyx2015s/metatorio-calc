@@ -271,14 +271,16 @@ fn reordering_preserves_row_identity_but_removal_and_reinsertion_do_not() {
 }
 
 #[test]
-fn close_and_game_replacement_are_checked_even_on_equal_bytes() {
+fn guard_expires_on_project_or_game_replacement_even_for_equal_bytes() {
     let mut r = fixture();
-    let close = AppMessage::Application(ApplicationAction::CloseProject {
-        project: P,
-        decision: CloseDecision::Discard,
-    });
+    let edit = project(
+        P,
+        ProjectAction::SetName {
+            name: "new name".into(),
+        },
+    );
     let first = r.edit_guard(P).unwrap();
-    stale(&mut fixture(), &first, close.clone());
+    stale(&mut fixture(), &first, edit.clone());
     stale(
         &mut r,
         &first,
@@ -301,14 +303,14 @@ fn close_and_game_replacement_are_checked_even_on_equal_bytes() {
         revision: 1,
         ..first.clone()
     };
-    stale(&mut r, &future, close.clone());
+    stale(&mut r, &future, edit.clone());
     let store = || metatorio_data::store::PrototypeStore::load(&json!({})).unwrap();
     r.install_context("A".into(), store()).unwrap();
-    stale(&mut r, &first, close.clone());
+    stale(&mut r, &first, edit.clone());
     let pinned = r.edit_guard(P).unwrap();
     r.install_context("B".into(), store()).unwrap();
     r.set_active_context(Some("B".into()));
-    r.check_edit(&pinned, &close).unwrap();
+    r.check_edit(&pinned, &edit).unwrap();
     let other = r.edit_guard(ProjectId(8)).unwrap();
     r.set_active_context(Some("A".into()));
     r.set_active_context(Some("B".into()));
@@ -320,14 +322,14 @@ fn close_and_game_replacement_are_checked_even_on_equal_bytes() {
             SettingAction::replace::<settings::fields::AllAccessible>(true),
         ),
     );
-    r.check_edit(&pinned, &close).unwrap();
+    r.check_edit(&pinned, &edit).unwrap();
     r.install_context("A".into(), store()).unwrap();
-    stale(&mut r, &pinned, close.clone());
+    stale(&mut r, &pinned, edit.clone());
     let opened = r.edit_guard(P).unwrap();
-    r.dispatch_checked(&opened, close.clone()).unwrap();
-    stale(&mut r, &opened, close.clone());
+    r.close_project(P).unwrap();
+    stale(&mut r, &opened, edit.clone());
     r.undo().unwrap();
-    stale(&mut r, &opened, close);
+    stale(&mut r, &opened, edit);
     let file = serde_json::to_string(&r.document_for_save(P).unwrap()).unwrap();
     assert!(!file.contains(&pinned.session));
     assert!(!file.contains("generation"));

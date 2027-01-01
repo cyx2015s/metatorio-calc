@@ -446,8 +446,8 @@ mod shifts {
     #[test]
     fn a_late_or_ignored_failure_cannot_publish_a_partial_proposal() {
         use metatorio_runtime::{
-            ApplicationAction, CleanupAction, HistoryAction, ProjectAction, SettingAction,
-            SolveAction, TargetId, TimeScale, settings::fields,
+            CleanupAction, HistoryAction, ProjectAction, SettingAction, SolveAction, TargetId,
+            TimeScale, settings::fields,
         };
         let games = installation();
         let source = open(&games, ORDERS, LOCAL);
@@ -491,7 +491,6 @@ mod shifts {
                 project,
                 action: ProjectAction::RemoveScope { target: scope },
             },
-            AppMessage::Application(ApplicationAction::SaveProject { project }),
             AppMessage::edit(project, scope, ScopeAction::Solve(SolveAction::Recompute)),
             AppMessage::edit(
                 project,

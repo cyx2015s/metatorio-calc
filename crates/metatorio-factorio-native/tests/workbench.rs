@@ -896,11 +896,20 @@ fn native_and_headless_match_real_factory_and_delivery_and_late_publications_are
     }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("factory.metatorio");
-    session.send(AppMessage::Application(ApplicationAction::SaveProjectAs {
-        project: ProjectId(1),
-        path: path.to_string_lossy().into_owned(),
-    }));
-    finish(&mut session, &ctx);
+    let selected = host
+        .documents()
+        .read_tabs()
+        .unwrap()
+        .tabs
+        .into_iter()
+        .find(|tab| tab.id == "1")
+        .unwrap();
+    workers
+        .block_on(
+            host.documents()
+                .persist_tab(selected.stamp(), Some(path.clone()), false),
+        )
+        .unwrap();
     let saved = std::fs::read(&path).unwrap();
     assert_eq!(
         serde_json::from_slice::<AppDocument>(&saved).unwrap(),
@@ -1062,10 +1071,10 @@ fn context_changes_reject_late_solutions_and_drafts_at_the_same_revision() {
     // Leave and re-enter the same context. Neither the project ID, document
     // revision nor context name can establish input freshness here.
     for context in [None, Some("game".to_owned())] {
-        let _receipt = workers
-            .block_on(app::dispatch(
+        workers
+            .block_on(app::change_context(
                 &host,
-                AppMessage::Application(ApplicationAction::SetActiveContext { context }),
+                app::ContextChange::Activate { id: context },
             ))
             .unwrap();
         tick(&mut session, &ctx);

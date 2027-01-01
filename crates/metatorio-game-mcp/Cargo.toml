@@ -8,19 +8,19 @@ license = "MIT"
 [features]
 activities = ["dep:metatorio-activity-io"]
 stdio = ["rmcp/transport-io"]
-http = ["dep:axum", "dep:tokio", "rmcp/transport-streamable-http-server"]
+http = ["dep:axum", "tokio/net", "tokio/rt-multi-thread", "rmcp/transport-streamable-http-server"]
 
 http-cli = ["http", "dep:clap"]
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"], optional = true }
 metatorio-games.workspace = true
-metatorio-workspace.workspace = true
+metatorio-workspace = { workspace = true, features = ["schema"] }
 metatorio-activity-io = { path = "../metatorio-activity-io", optional = true, default-features = false, features = ["host"] }
 base64 = "0.22"
 rmcp = { version = "3.2", default-features = false, features = ["server", "macros"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"], optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "net"], optional = true }
+tokio = { version = "1", features = ["rt"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true

@@ -3,12 +3,16 @@ use egui::{Button, Context, Key};
 use metatorio_workspace::{GameDocumentTicket, TabStamp};
 
 #[derive(Clone, Copy)]
-pub enum Action {
+pub enum History {
     Undo,
     Redo,
-    Save,
-    SaveAs,
-    Close,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    History(History),
+    Save { choose: bool, close: bool },
+    Discard,
 }
 
 /// Per-frame interaction state. File and history authority remain in the ticket.
@@ -59,13 +63,13 @@ impl Bar {
                     "撤销",
                     ticket.can_undo,
                     shortcut(Key::Z, false),
-                    Action::Undo,
+                    Action::History(History::Undo),
                 );
                 button(
                     "重做",
                     ticket.can_redo,
                     shortcut(Key::Z, true) || shortcut(Key::Y, false),
-                    Action::Redo,
+                    Action::History(History::Redo),
                 );
                 let writable = ticket
                     .file
@@ -80,7 +84,10 @@ impl Bar {
                         },
                         true,
                         shortcut(Key::S, false),
-                        Action::Save,
+                        Action::Save {
+                            choose: false,
+                            close: false,
+                        },
                     );
                 }
                 if state.writable {
@@ -88,7 +95,10 @@ impl Bar {
                         "另存为…",
                         true,
                         shortcut(Key::S, true) || (writable.is_none() && shortcut(Key::S, false)),
-                        Action::SaveAs,
+                        Action::Save {
+                            choose: true,
+                            close: false,
+                        },
                     );
                 }
                 if ui
@@ -98,7 +108,7 @@ impl Bar {
                     if ticket.modified || state.draft {
                         self.closing = Some(ticket.into());
                     } else {
-                        action = Some(Action::Close);
+                        action = Some(Action::Discard);
                     }
                 }
                 if let Some(file) = &ticket.file {
@@ -135,12 +145,23 @@ impl Bar {
                 if stale {
                     ui.label("文档或保存状态已改变，请重新确认关闭。");
                 } else {
-                    ui.label("未应用的草稿和未保存的修改将丢失。已保存到文件的内容会保留。");
+                    if state.writable
+                        && !state.draft
+                        && ui
+                            .add_enabled(!state.blocked, Button::new("保存并关闭"))
+                            .clicked()
+                    {
+                        action = Some(Action::Save {
+                            choose: ticket.file.as_ref().is_none_or(|file| file.protected),
+                            close: true,
+                        });
+                    }
+                    ui.label("放弃修改会丢弃未保存的编辑和草稿，保留已保存的文件。");
                     if ui
                         .add_enabled(!state.blocked, Button::new("放弃修改并关闭"))
                         .clicked()
                     {
-                        action = Some(Action::Close);
+                        action = Some(Action::Discard);
                     }
                 }
                 ui.button("继续编辑").clicked()

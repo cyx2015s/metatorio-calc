@@ -42,7 +42,6 @@ event_contracts! {
     solve_error: SolveErrorEvent(metatorio_factorio_host::events::SolveError) => "solve-error",
     planning: AutoPlanProgressNotification(metatorio_factorio_host::events::AutoPlanProgressEvent) => "auto-plan-progress",
     contexts: ContextsChangedEvent(ContextList) => "contexts-changed",
-    context_error: ContextErrorEvent(String) => "context-error",
     command_error: CommandErrorEvent(Vec<metatorio_runtime::Diagnostic>) => "command-error",
 }
 
@@ -69,6 +68,7 @@ pub fn ipc() -> Interface {
             context::preview_profile,
             context::profile_rules,
             context::list_contexts,
+            context::change_context,
             context::pick_game_executable,
             context::pick_dump_file,
             context::pick_mod_dir,
@@ -101,7 +101,6 @@ pub fn ipc() -> Interface {
             editor::effective_quality_limit,
             editor::milestones_ordered,
             editor::productivity,
-            project_files::pick_project_save_path,
             network_png::begin_network_png,
             network_png::write_network_png_tile,
             network_png::finish_network_png,

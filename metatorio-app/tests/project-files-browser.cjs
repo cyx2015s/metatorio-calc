@@ -35,7 +35,10 @@ function fileDialogs({files, pending = []}) {
     }));
     if (command === 'plugin:resources|close' && handles.delete(args.rid)) return;
     if (command === 'pick_game_document') return choose(window.__pickedFile);
-    if (command === 'pick_project_save_path') return window.__pickedFile ?? null;
+    if (command === 'persist_tab' && args.saveAs) {
+      if (!window.__pickedFile) return null;
+      args = {...args, file:files.indexOf(window.__pickedFile)};
+    }
     if (command === 'open_project_file') args = {file: handles.get(args.file)};
     const result = await invoke(command, args);
     if (command === 'open_project_file') window.__opened.push(result);

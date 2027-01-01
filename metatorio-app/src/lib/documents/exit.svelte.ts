@@ -2,7 +2,7 @@ import { getContext, onDestroy, setContext } from "svelte";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { Resource } from "@tauri-apps/api/core";
-import { documents, refreshTabs, installedGame } from "./session.svelte";
+import { documents, refreshTabs, installedGame, stamp } from "./session.svelte";
 
 // Only unsubmitted drafts or pending UI actions belong to a view.
 // Saved status and the single close reservation belong to the host.
@@ -101,9 +101,7 @@ export class WindowExit {
           return;
         }
       }
-      hold = new Resource(await documents.prepareWorkspaceExit(
-        tabs.map(({ game, id, session, modified, file }) =>
-          ({game, id, session, modified, binding: file?.binding ?? null}))));
+      hold = new Resource(await documents.prepareWorkspaceExit(tabs.map(stamp)));
       if (install) await install();
       else {
         await this.#disconnect();

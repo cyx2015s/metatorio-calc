@@ -74,13 +74,6 @@ fn a_note_is_one_persistent_edit_without_a_numerical_invalidation() {
         .set_row_annotation(&start, owner, Some(change.clone()))
         .unwrap();
     assert!(receipt.changed && s.is_modified(P));
-    assert!(matches!(
-        receipt.commands.as_slice(),
-        [RuntimeCommand::Persist {
-            project: P,
-            path: None
-        }]
-    ));
     assert!(!save(&s).origin.is_legacy());
     let unmarked = s.read_snapshot().document_for_save(ProjectId(8)).unwrap();
     assert!(!unmarked.origin.is_legacy());
@@ -119,13 +112,6 @@ fn a_note_is_one_persistent_edit_without_a_numerical_invalidation() {
                 target: Some(FactoryId(2)),
             })
         );
-        assert!(matches!(
-            receipt.commands.as_slice(),
-            [RuntimeCommand::Persist {
-                project: P,
-                path: None
-            }]
-        ));
         assert_eq!(read(&s, owner), redo.then(|| change.clone()));
         for target in [F, U] {
             let now = s.read_scope(P, target).unwrap();

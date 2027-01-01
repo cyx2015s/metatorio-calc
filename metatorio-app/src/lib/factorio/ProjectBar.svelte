@@ -222,7 +222,8 @@
             class="danger"
             onclick={() => {
               projectMenuOpen = false;
-              onCloseProject({ expected: runtime.captureEdit(currentProject.id), name: currentProject.name });
+              const tab = runtime.projectTab(currentProject.id);
+              if (tab) onCloseProject(tab);
             }}
           >关闭项目…</button>
         {/if}

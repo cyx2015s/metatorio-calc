@@ -133,39 +133,56 @@ pub(super) async fn read(
     .await
 }
 
-/// Save the exact published version. None always means *the current
-/// binding*, never a path provided by a document. A picker cancellation
-/// must return to the caller without calling this function.
-///
-/// A failed in-place save returns the live ticket with a file error, so an
-/// already committed edit never becomes inaccessible. A failed Save As
-/// leaves the previous file and save point alone.
-pub async fn persist_game_document(
-    state: &DocumentHost,
-    session: String,
-    destination: Option<PathBuf>,
-) -> Result<GameDocumentTicket, String> {
-    let mut queue = state.files().lock().await;
-    let documents = state.documents.clone();
-    let target = {
-        let mut documents = documents.lock()?;
-        let live = documents.current(&session)?;
-        match destination {
-            Some(path) => SaveTarget::selected(path),
-            None => live
-                .file
-                .as_ref()
-                .and_then(Binding::target)
-                .ok_or("文档尚无可写的原文件，请另存为")?,
+impl crate::TabStore for crate::Editor<crate::Documents> {
+    fn tabs(&self, wait: bool, out: &mut Vec<GameDocumentTicket>) -> Result<(), String> {
+        self.read(wait, |live| {
+            out.extend(live.tabs.iter().map(|tab| tab.receipt()));
+            Ok(())
+        })
+    }
+
+    fn assets(&self, game: &str, scope: &str) -> Result<Option<metatorio_games::Assets>, String> {
+        let mut live = self.lock()?;
+        let tab = live.current(scope)?;
+        if tab.game != game {
+            return Err(crate::STALE.to_owned());
         }
-    };
-    // Cancellation of the caller must not release the path while a
-    // replacement is pending. No game code or flush runs under the lock.
-    let receipt = tokio::task::spawn_blocking(move || {
+        Ok(tab.document().assets().cloned())
+    }
+
+    fn close(&self, expected: &crate::TabStamp) -> Result<Option<u64>, String> {
+        let mut live = self.lock()?;
+        expected.verify(&live.current(&expected.session)?.receipt())?;
+        let removed = live.remove(&expected.session);
+        drop(live);
+        drop(removed);
+        Ok(None)
+    }
+
+    fn persist(
+        &self,
+        queue: &mut crate::files::Directory,
+        expected: &crate::TabStamp,
+        destination: Option<PathBuf>,
+    ) -> Result<GameDocumentTicket, String> {
+        let target = {
+            let mut documents = self.lock()?;
+            let live = documents.current(&expected.session)?;
+            expected.verify(&live.receipt())?;
+            match destination {
+                Some(path) => SaveTarget::selected(path),
+                None => live
+                    .file
+                    .as_ref()
+                    .and_then(Binding::target)
+                    .ok_or("文档尚无可写的原文件，请另存为")?,
+            }
+        };
         let result = (|| {
             let (plan, reader) = target.prepare(|origin| {
-                let mut jobs = documents.lock()?;
-                let live = jobs.current(&session)?;
+                let mut jobs = self.lock()?;
+                let live = jobs.current(&expected.session)?;
+                expected.verify(&live.receipt())?;
                 let file = live.file.as_ref();
                 if file.is_some_and(|f| !f.linked() && f.path() == origin) {
                     return Err("原件受保护，请另存到不同的文件".to_owned());
@@ -174,8 +191,9 @@ pub async fn persist_game_document(
             })?;
             let copy = reader.save()?;
             let staged = Staged::text(plan.path(), &copy.document).map_err(|e| e.to_string())?;
-            plan.commit(&documents, staged, |jobs, pending| {
-                let live = jobs.current(&session)?;
+            plan.commit(self, staged, |jobs, pending| {
+                let live = jobs.current(&expected.session)?;
+                expected.verify(&live.receipt())?;
                 let mut binding = pending.publish().map_err(|e| e.to_string())?;
                 binding.selection(copy.selection);
                 live.file = Some(binding);
@@ -187,17 +205,14 @@ pub async fn persist_game_document(
             if !target.is_bound() {
                 return Err(format!("保存「{}」失败：{error}", target.path().display()));
             }
-            let mut jobs = documents.lock()?;
-            let live = jobs.current(&session)?;
+            let mut jobs = self.lock()?;
+            let live = jobs.current(&expected.session)?;
+            expected.verify(&live.receipt())?;
             live.saved = None;
             if let Some(file) = &mut live.file {
-                file.failed(error);
+                file.failed(error.clone());
             }
-            Ok(live.receipt())
+            Err(error)
         })
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    state.changed(&receipt.game, None);
-    Ok(receipt)
+    }
 }

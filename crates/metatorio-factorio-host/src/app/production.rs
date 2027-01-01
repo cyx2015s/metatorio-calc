@@ -286,7 +286,7 @@ async fn after_write(
     written: DispatchResult,
     publication: Option<Publication>,
 ) -> CommandOutcome {
-    let mut outcome = CommandOutcome::published(host, &written);
+    let mut outcome = CommandOutcome::published(host, &written).await;
     let mut requested = publication.is_some();
     // Save conflicts and sibling errors belong in the receipt, but must
     // neither swallow the requested solve nor replace it with a sibling.

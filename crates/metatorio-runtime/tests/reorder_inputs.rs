@@ -202,10 +202,6 @@ fn unchanged_effective_values_only_move_in_the_document() {
             let result = r.dispatch(action).unwrap();
             assert!(result.changed);
             assert!(r.state().is_modified(P));
-            assert!(result.commands.contains(&RuntimeCommand::Persist {
-                project: P,
-                path: None
-            }));
             if result.revision > 2 {
                 let focus = result.history.focus.unwrap();
                 assert_eq!(focus.project, P);

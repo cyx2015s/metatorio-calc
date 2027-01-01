@@ -538,13 +538,6 @@ fn price_permutation_is_one_guarded_undo_without_repricing_or_solving() {
             .unwrap();
         assert!(changed.changed);
         assert_eq!(changed.revision, noop.revision + 1);
-        assert_eq!(
-            changed.commands,
-            [RuntimeCommand::Persist {
-                project: P,
-                path: None
-            }]
-        );
         let after = rt.state().read_snapshot();
         for target in [scope, sibling] {
             let old = before.scope(P, target).unwrap();

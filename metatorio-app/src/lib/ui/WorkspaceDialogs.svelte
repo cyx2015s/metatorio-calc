@@ -28,10 +28,7 @@
     | { kind: "project"; name: string; expected: EditGuard }
     | ({ kind: "factory" } & FactoryTarget);
 
-  export type CloseProjectState = {
-    expected: EditGuard;
-    name: string;
-  };
+  export type CloseProjectState = import("$lib/runtime/game-bindings").GameDocumentTicket_Serialize;
 </script>
 
 <script lang="ts">
@@ -101,9 +98,13 @@
 
   function closeProject(decision: "save" | "discard") {
     if (!closeProjectState) return;
-    const { expected } = closeProjectState;
+    const tab = closeProjectState;
     closeProjectState = null;
-    if (stillSelected(expected)) runtime.closeProject(decision, expected).catch(() => {});
+    if (String(runtime.selectedProjectId) !== tab.id) {
+      onNotice("当前项目已切换，操作已取消。请在目标项目中重新操作。", "warn");
+      return;
+    }
+    runtime.closeProject(tab, decision).catch(() => {});
   }
 
   function confirmRename() {
@@ -256,7 +257,7 @@
   {@const closing = closeProjectState}
   <div class="backdrop" role="button" tabindex="0" {...closeProjectBackdrop}>
     <div class="mini-modal">
-      <div class="mini-title">关闭项目「{closing.name}」</div>
+      <div class="mini-title">关闭项目「{closing.title}」</div>
       <div class="confirm-text">
         关闭后项目从当前工作区移除（文件不会删除）。未保存的改动将丢失。
       </div>

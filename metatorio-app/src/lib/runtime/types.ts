@@ -13,7 +13,6 @@ export type TargetTermId = Wire.TargetTermId;
 export type IdWithQuality = Wire.IdWithQuality;
 export type DualVar = Wire.DualVar;
 export type FlowChannel = Wire.FlowChannel;
-export type ApplicationAction = Variant<Wire.ApplicationAction_Deserialize>;
 export type TimeScale = Wire.TimeScale;
 export type Accessible = Wire.Accessible;
 export type AppMessage = Variant<Wire.AppMessage_Deserialize>;

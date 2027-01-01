@@ -554,20 +554,18 @@ async fn import_and_repeated_add_report_the_price_that_will_be_used() {
         }]
     }]});
     std::fs::write(&source, serde_json::to_vec(&doc).unwrap()).unwrap();
-    let open = AppMessage::Application(ApplicationAction::OpenProject {
-        path: source.to_string_lossy().into_owned(),
-    });
-    let result = payload(mcp.dispatch(params(json!({"message":open}))).await.unwrap());
-    assert_eq!(result["diagnostics"][0]["code"], "merged-external-price");
+    let result = payload(
+        mcp.open_project_file(params(json!({"path":source})))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(result["notices"][0]["code"], "merged-external-price");
     let read = payload(
         mcp.get_planning_state(params(json!({"project":1})))
             .await
             .unwrap(),
     );
-    assert_eq!(
-        read["import_notices"][0],
-        result["diagnostics"][0]["message"]
-    );
+    assert_eq!(read["import_notices"][0], result["notices"][0]["message"]);
     let add = AppMessage::edit(
         ProjectId(1),
         FactoryId(2),

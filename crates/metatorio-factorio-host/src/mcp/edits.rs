@@ -11,7 +11,7 @@ pub(super) struct LocalEditParams {
     action: metatorio_runtime::MechanicAction,
 }
 
-/// `dispatch`（逃生通道）的参数：一份原始 `AppMessage` JSON。
+/// A World edit and its optional concurrency and replay guards.
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct DispatchParams {
@@ -61,8 +61,45 @@ pub(super) struct DispatchParams {
     offset: Option<usize>,
 }
 
-#[tool_router(router = edit_tools, vis="pub(super)")]
+#[derive(serde::Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OpenProject {
+    path: String,
+}
+
+#[derive(serde::Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ContextUpdate {
+    change: ContextChange,
+}
+
+#[tool_router(router=edit_tools,vis="pub(super)")]
 impl FactoryTools {
+    #[tool(
+        description = "在当前工作区打开本机 Factorio 文件。重复打开会复用已打开的项目。请检查 notices 与 workspace_tabs 的原件保护状态。"
+    )]
+    pub(super) async fn open_project_file(
+        &self,
+        Parameters(OpenProject { path }): Parameters<OpenProject>,
+    ) -> Result<CallToolResult, McpError> {
+        let opened = crate::app::open_project_file(&self.host, path)
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        Ok(CallToolResult::structured(serde_json::json!(opened)))
+    }
+
+    #[tool(
+        description = "使用 list_contexts 返回的 ID 激活、重命名或移除已注册的原型缓存。activate.id 传 null 取消激活。不能移除正在引用的数据。"
+    )]
+    async fn change_context(
+        &self,
+        Parameters(ContextUpdate { change }): Parameters<ContextUpdate>,
+    ) -> Result<CallToolResult, McpError> {
+        let list = crate::app::change_context(&self.host, change)
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        Ok(CallToolResult::structured(serde_json::json!(list)))
+    }
     #[tool(
         description = "只读试算一次本地生产行字段修改，支持混合地点。传 get_planning_state 的 edit_guard 作为 expected。返回换用的机器、移除的机内插件数量、清空的字段和保留配置的首个冲突。不会修改工程或运行 LP。核对后用原凭据和同一字段动作调用 dispatch（scope=edit）。"
     )]
@@ -86,13 +123,8 @@ impl FactoryTools {
         Ok(CallToolResult::structured(serde_json::json!(preview)))
     }
 
-    /// 把一条 `AppMessage` 原样转发给规划 runtime（项目 / 工厂 / 机制 / 求解），
-    /// 与 GUI 的 dispatch 走同一条路径，返回新的 revision 与求解状态。这是**万能
-    /// 逃生通道**：任何规划动作都能用它完成。
     #[tool(
-        description = "把一条 AppMessage 转发给切向量化（Metatorio）规划 runtime\
-        （项目 / 工厂 / 机制 / 求解），返回新的 revision。这是**万能逃生通道**，任何\
-        规划动作都能用它完成。  \
+        description = "编辑 Factorio 项目或执行求解，返回新的 revision。文件操作使用 open_project_file、workspace_tabs、save_tab 和 close_tab。  \
         返回里 `created` 是本次调用新建对象的 id。两类工厂的求解结果均见 `solve`，按 limit、offset 分页。`errors` 非空时 `isError` 为真。  \
         `new-project` 同时创建一个默认空工厂，id 分别位于 `created.projects` 与 `created.scopes`。  \
         用 scope=settings 修改默认值或规划偏好，target 传 null 表示项目默认值，传工厂地址表示本地覆盖。  \
@@ -103,8 +135,7 @@ impl FactoryTools {
         字段分别给出 workspace 和 projects 的 undo、redo 标签（null 表示不可用）与聚焦对象。  \
         `solve` 的输出始终有界：`mechanics`/`flows` 按 `limit`（默认 50、上限 1000）+\
         `offset` 分页，`page.totals`/`page.truncated` 如实说明被截断的集合。  \
-        这是**逃生通道**：常规规划请优先用 `auto_plan`（权威入口），不要一个个配方\
-        手工拼装——那样既费力又容易漏配严格供给。"
+    常规规划可直接使用 auto_plan。"
     )]
     pub(super) async fn dispatch(
         &self,
@@ -183,8 +214,8 @@ async fn execute_dispatch(
     .map_err(|error| McpError::internal_error(format!("dispatch join 失败: {error}"), None))?
     .map_err(edit_error)?;
     let mut outcome = pending.finish(&host).await.map_err(edit_error)?;
-    let crate::app::CommandResults {
-        solve,
+    let crate::app::CommandOutcome {
+        effect,
         mut errors,
         mut diagnostics,
         ..
@@ -193,28 +224,26 @@ async fn execute_dispatch(
         .map_err(edit_error)?;
     let mut report = PageReport::default();
     // Losing a response after commit must not make a keyed edit retryable.
-    let solve =
-        solve.and_then(
-            |result| match solutions::solution(&mut report, &result, page, "solve") {
-                Ok(value) => Some(value),
-                Err(error) => {
-                    let message = format!("求解结果序列化失败 {error}");
-                    diagnostics.push(metatorio_runtime::Diagnostic::new(
-                        "solve-serialization",
-                        message.clone(),
-                    ));
-                    errors.push(message);
-                    None
-                }
-            },
-        );
+    let solve = effect.map(|(solution, _)| solution).and_then(|result| {
+        match solutions::solution(&mut report, &result, page, "solve") {
+            Ok(value) => Some(value),
+            Err(error) => {
+                let message = format!("求解结果序列化失败 {error}");
+                diagnostics.push(metatorio_runtime::Diagnostic::new(
+                    "solve-serialization",
+                    message.clone(),
+                ));
+                errors.push(message);
+                None
+            }
+        }
+    });
     let payload = serde_json::json!({
         "revision": outcome.revision,
         "changed": outcome.changed,
         "created": &outcome.created,
         "existing_external_input": outcome.existing_external_input,
         "history": &outcome.history,
-        "scheduled_commands": &outcome.commands,
         "solve": solve,
         "errors": errors, "diagnostics": diagnostics,
         "page": report.value(page),

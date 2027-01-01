@@ -23,7 +23,6 @@ pub(crate) async fn prepare_edit_context(
     } else if !matches!(message, AppMessage::Application(_))
         && let Some(project) = message.project()
     {
-        // File commands never depend on the project's game being available.
         // An unrelated offline edit does not depend on installing a new store.
         let _ = ensure_context_for_project_offlock(state, project).await;
     }
@@ -162,7 +161,7 @@ pub async fn dispatch_desktop(
     {
         return Err(metatorio_runtime::Diagnostic::new(
             "stale-edit",
-            "请从已同步的项目提交编辑或保存操作",
+            "请从已同步的项目提交编辑",
         ));
     }
     // Only a plan has an interruptible preparation phase before its edit.
@@ -253,28 +252,23 @@ pub(super) async fn finish_dispatch(
     expected: Option<&metatorio_runtime::EditGuard>,
     planning: Option<&CancellationToken>,
 ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
-    let CommandResults {
-        solve,
+    let CommandOutcome {
+        effect,
         errors,
         diagnostics,
         ..
     } = run_dispatch_commands(host, &mut outcome, expected, planning).await?;
-    if errors.is_empty() {
-        outcome.notices = diagnostics;
-    } else if matches!(
-        outcome.commands.as_slice(),
-        [RuntimeCommand::AutoPlan { .. }
-            | RuntimeCommand::SaveProject { .. }
-            | RuntimeCommand::Persist { path: Some(_), .. }]
-    ) && solve.is_none()
-    {
-        // An explicit save must report rejection to the editor. An autosave
-        // failure must never suppress the receipt of an already committed edit.
-        return Err(diagnostics
-            .into_iter()
-            .last()
-            .unwrap_or_else(|| errors.join("\n").into()));
-    } else {
+    if !errors.is_empty() {
+        if matches!(
+            outcome.commands.as_slice(),
+            [RuntimeCommand::AutoPlan { .. }]
+        ) && effect.is_none()
+        {
+            return Err(diagnostics
+                .into_iter()
+                .last()
+                .unwrap_or_else(|| errors.join("\n").into()));
+        }
         host.events.command_error.publish(&diagnostics);
     }
     Ok(outcome)

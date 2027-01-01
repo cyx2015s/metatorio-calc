@@ -12,6 +12,7 @@ export const commands = {
 	previewProfile: (base: string, input: string, changes: FormChange[]) => __TAURI_INVOKE<ProfilePreview_Serialize>("preview_profile", { base, input, changes }),
 	profileRules: (context: string) => __TAURI_INVOKE<string>("profile_rules", { context }),
 	listContexts: () => __TAURI_INVOKE<ContextList_Serialize>("list_contexts"),
+	changeContext: (change: ContextChange_Deserialize) => __TAURI_INVOKE<ContextList_Serialize>("change_context", { change }),
 	/**  打开系统文件对话框，选择 Factorio 可执行文件（用于导出游戏上下文）。 */
 	pickGameExecutable: () => __TAURI_INVOKE<string | null>("pick_game_executable"),
 	/**  打开系统文件对话框，选择预生成的 `data-raw-dump.json`。 */
@@ -47,11 +48,6 @@ export const commands = {
 	effectiveQualityLimit: (expected: EditGuard, target: FactoryId | null) => __TAURI_INVOKE<string | null>("effective_quality_limit", { expected, target }),
 	milestonesOrdered: (project: ProjectId, target: FactoryId | null) => __TAURI_INVOKE<Milestone_Serialize[]>("milestones_ordered", { project, target }),
 	productivity: (project: ProjectId, target: FactoryId | null) => __TAURI_INVOKE<ProductivityView_Serialize>("productivity", { project, target }),
-	/**
-	 *  OS 文件对话框：选「另存为」的路径。写盘走
-	 *  `ApplicationAction::SaveProjectAs` 消息（`RuntimeCommand::Persist`）。
-	 */
-	pickProjectSavePath: () => __TAURI_INVOKE<string | null>("pick_project_save_path"),
 	/**  打开一次保存对话框；后续画布分块流式写入原生 PNG 编码器。 */
 	beginNetworkPng: (fileName: string, width: number, height: number) => __TAURI_INVOKE<ExportInfo | null>("begin_network_png", { fileName, width, height }),
 	writeNetworkPngTile: (exportId: number, x: number, y: number, imageBase64: string) => __TAURI_INVOKE<null>("write_network_png_tile", { exportId, x, y, imageBase64 }),
@@ -65,7 +61,6 @@ export const events = {
 	analysisProgress: makeEvent<AnalysisProgressEvent, AnalysisProgressEvent>("analysis-progress"),
 	autoPlanProgress: makeEvent<AutoPlanProgressNotification_Serialize, AutoPlanProgressNotification_Deserialize>("auto-plan-progress"),
 	commandError: makeEvent<CommandErrorEvent_Serialize, CommandErrorEvent_Deserialize>("command-error"),
-	contextError: makeEvent<ContextErrorEvent, ContextErrorEvent>("context-error"),
 	contextsChanged: makeEvent<ContextsChangedEvent_Serialize, ContextsChangedEvent_Deserialize>("contexts-changed"),
 	solveError: makeEvent<SolveErrorEvent_Serialize, SolveErrorEvent_Deserialize>("solve-error"),
 	solveResult: makeEvent<SolveResultEvent_Serialize, SolveResultEvent_Deserialize>("solve-result"),
@@ -217,7 +212,7 @@ export type AnnotationRow = {
 export type AppMessage = AppMessage_Serialize | AppMessage_Deserialize;
 
 /**  与框架无关的「用户意图」。渲染层应当发出这些消息，而不是直接改项目文档。 */
-export type AppMessage_Deserialize = { scope: "application"; action: ApplicationAction_Deserialize } | { scope: "project"; action: {
+export type AppMessage_Deserialize = { scope: "application"; action: ApplicationAction } | { scope: "project"; action: {
 	project: ProjectId,
 	action: ProjectAction_Deserialize,
 } } |
@@ -253,7 +248,7 @@ export type AppMessage_Deserialize = { scope: "application"; action: Application
 } };
 
 /**  与框架无关的「用户意图」。渲染层应当发出这些消息，而不是直接改项目文档。 */
-export type AppMessage_Serialize = { scope: "application"; action: ApplicationAction_Serialize } | { scope: "project"; action: {
+export type AppMessage_Serialize = { scope: "application"; action: ApplicationAction } | { scope: "project"; action: {
 	project: ProjectId,
 	action: ProjectAction_Serialize,
 } } |
@@ -289,97 +284,14 @@ export type AppMessage_Serialize = { scope: "application"; action: ApplicationAc
 } };
 
 /**  文件、游戏数据上下文、更新与进程级操作。 */
-export type ApplicationAction = ApplicationAction_Serialize | ApplicationAction_Deserialize;
-
-/**  文件、游戏数据上下文、更新与进程级操作。 */
-export type ApplicationAction_Deserialize =
+export type ApplicationAction =
 /**  新建项目及一个默认空工厂，两个 id 都由 created 回传。 */
 ({ "new-project": {
 	name: string,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | ({ "open-project": {
-	path: string,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | ({ "save-project": {
-	project: ProjectId,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | ({ "save-project-as": {
-	project: ProjectId,
-	path: string,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "set-active-context"?: never } | ({ "close-project": {
-	project: ProjectId,
-	decision: CloseDecision,
-} }) & { "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | ({ "delete-project": {
-	project: ProjectId,
-	decision: DeleteDecision,
-} }) & { "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | ({ "reorder-project": {
+} }) & { "reorder-project"?: never } | ({ "reorder-project": {
 	project: ProjectId,
 	position: number,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | ({ "load-game-context": {
-	executable_path: string,
-	mod_path?: string | null,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | "load-cached-context" |
-/**
- *  切换当前激活的上下文（`None` = 不激活任何上下文）。
- *
- *  上下文注册表（磁盘缓存清单 + 内存 store）由 app 层持有，reducer 不
- *  接触它，因此 reducer 只发 [`RuntimeCommand::SetActiveContext`]；app 层
- *  负责校验 id 是否存在、按需从磁盘载入并广播 `contexts-changed`。
- */
-({ "set-active-context": {
-	context: string | null,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never } |
-/**  重命名已注册的上下文（只改显示名；id 是内容哈希，不可变）。 */
-({ "rename-context": {
-	id: string,
-	name: string,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } |
-/**  删除已注册的上下文：被项目引用时拒绝，否则清缓存并卸载 store。 */
-({ "delete-context": {
-	id: string,
-} }) & { "close-project"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never };
-
-/**  文件、游戏数据上下文、更新与进程级操作。 */
-export type ApplicationAction_Serialize =
-/**  新建项目及一个默认空工厂，两个 id 都由 created 回传。 */
-({ "new-project": {
-	name: string,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | ({ "open-project": {
-	path: string,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | ({ "save-project": {
-	project: ProjectId,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | ({ "save-project-as": {
-	project: ProjectId,
-	path: string,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "set-active-context"?: never } | ({ "close-project": {
-	project: ProjectId,
-	decision: CloseDecision,
-} }) & { "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | ({ "delete-project": {
-	project: ProjectId,
-	decision: DeleteDecision,
-} }) & { "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | ({ "reorder-project": {
-	project: ProjectId,
-	position: number,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | ({ "load-game-context": {
-	executable_path: string,
-	mod_path: string | null,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | "load-cached-context" |
-/**
- *  切换当前激活的上下文（`None` = 不激活任何上下文）。
- *
- *  上下文注册表（磁盘缓存清单 + 内存 store）由 app 层持有，reducer 不
- *  接触它，因此 reducer 只发 [`RuntimeCommand::SetActiveContext`]；app 层
- *  负责校验 id 是否存在、按需从磁盘载入并广播 `contexts-changed`。
- */
-({ "set-active-context": {
-	context: string | null,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never } |
-/**  重命名已注册的上下文（只改显示名；id 是内容哈希，不可变）。 */
-({ "rename-context": {
-	id: string,
-	name: string,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } |
-/**  删除已注册的上下文：被项目引用时拒绝，否则清缓存并卸载 store。 */
-({ "delete-context": {
-	id: string,
-} }) & { "close-project"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never };
+} }) & { "new-project"?: never };
 
 export type AutoBeaconPlan = AutoBeaconPlan_Serialize | AutoBeaconPlan_Deserialize;
 
@@ -736,8 +648,6 @@ export type CleanupAction =
 /**  按求解用量从大到小重排机制（不动机制集合）。 */
 "sort-by-solution-rate";
 
-export type CloseDecision = "cancel" | "discard" | "save";
-
 /**
  *  Counts refer to the submitted matrix in the caller's coordinates,
  *  including boundary and auxiliary columns. No tolerance is applied.
@@ -824,7 +734,28 @@ export type Connection_Serialize = {
 	to: Location_Serialize,
 };
 
-export type ContextErrorEvent = string;
+/**  Changes to the installed catalog are independent of document history. */
+export type ContextChange = ContextChange_Serialize | ContextChange_Deserialize;
+
+/**  Changes to the installed catalog are independent of document history. */
+export type ContextChange_Deserialize = ({ activate: {
+	id: string | null,
+} }) & { remove?: never; rename?: never } | ({ rename: {
+	id: string,
+	name: string,
+} }) & { activate?: never; remove?: never } | ({ remove: {
+	id: string,
+} }) & { activate?: never; rename?: never };
+
+/**  Changes to the installed catalog are independent of document history. */
+export type ContextChange_Serialize = ({ activate: {
+	id: string | null,
+} }) & { remove?: never; rename?: never } | ({ rename: {
+	id: string,
+	name: string,
+} }) & { activate?: never; remove?: never } | ({ remove: {
+	id: string,
+} }) & { activate?: never; rename?: never };
 
 export type ContextInfo = ContextInfo_Serialize | ContextInfo_Deserialize;
 
@@ -904,8 +835,6 @@ export type CreatedIds_Serialize = {
 	target_terms: TargetTermId[],
 	external_inputs: ExternalInputId[],
 };
-
-export type DeleteDecision = "cancel" | "confirm";
 
 /**
  *  Physical inlets for the selected device, before binding to row values.
@@ -1004,13 +933,10 @@ export type DispatchGuard = EditGuard | DocumentCursor;
 export type DispatchResult = DispatchResult_Serialize | DispatchResult_Deserialize;
 
 export type DispatchResult_Deserialize = {
-	/**  宿主成功执行命令时产生的提示，如载入旧项目后必须另存。 */
-	notices?: Diagnostic_Deserialize[],
 	/**  Add encountered this resource in the current scope. Its price was not changed. */
 	existing_external_input?: ExistingExternalInput | null,
 	revision: number,
 	changed: boolean,
-	commands: RuntimeCommand_Deserialize[],
 	/**
 	 *  本次 dispatch 新建的对象 id（按创建顺序）。
 	 *
@@ -1022,13 +948,10 @@ export type DispatchResult_Deserialize = {
 };
 
 export type DispatchResult_Serialize = {
-	/**  宿主成功执行命令时产生的提示，如载入旧项目后必须另存。 */
-	notices?: Diagnostic_Serialize[],
 	/**  Add encountered this resource in the current scope. Its price was not changed. */
 	existing_external_input?: ExistingExternalInput,
 	revision: number,
 	changed: boolean,
-	commands: RuntimeCommand_Serialize[],
 	/**
 	 *  本次 dispatch 新建的对象 id（按创建顺序）。
 	 *
@@ -4262,103 +4185,6 @@ export type RoutePort_Serialize = {
 
 /**  No default. An unknown or numerical effect cannot be downgraded to a note. */
 export type RowAnnotationKind = "display";
-
-/**  提交后仍需宿主执行的操作。品质和设备修复已在本次编辑中完成。 */
-export type RuntimeCommand = RuntimeCommand_Serialize | RuntimeCommand_Deserialize;
-
-/**  提交后仍需宿主执行的操作。品质和设备修复已在本次编辑中完成。 */
-export type RuntimeCommand_Deserialize = ({ recompute: {
-	project: ProjectId,
-	target: FactoryId,
-} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never } | ({ "auto-plan": {
-	project: ProjectId,
-	target: FactoryId,
-} }) & { "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ cleanup: {
-	project: ProjectId,
-	target: FactoryId,
-	action: CleanupAction,
-} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; persist?: never; recompute?: never } | ({ persist: {
-	project: ProjectId,
-	path?: string | null,
-} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; recompute?: never } |
-/**
- *  显式保存到「已记忆的路径」：与自动落盘的 [`Self::Persist`] 不同，这里
- *  没有记忆路径时由 app 层**报错**（而不是静默 no-op），否则 agent 会把
- *  「什么都没做」当成保存成功。
- */
-({ "save-project": {
-	project: ProjectId,
-} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-project": {
-	path: string,
-} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-game-context": {
-	executable_path: string,
-	mod_path?: string | null,
-} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | "load-cached-context" |
-/**
- *  切换当前激活的上下文（`None` = 不激活；项目需自带 `context_id`）。
- *  上下文注册表在 app 层，reducer 只发命令。
- */
-({ "set-active-context": {
-	context?: string | null,
-} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; cleanup?: never; persist?: never; recompute?: never } |
-/**  重命名已注册的上下文（只改显示名；`id` 是内容哈希，不可变）。 */
-({ "rename-context": {
-	id: string,
-	name: string,
-} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
-/**  删除已注册的上下文；被项目引用时由 app 层拒绝。 */
-({ "delete-context": {
-	id: string,
-} }) & { "auto-plan"?: never; "close-project"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "close-project": {
-	project: ProjectId,
-} }) & { "auto-plan"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never };
-
-/**  提交后仍需宿主执行的操作。品质和设备修复已在本次编辑中完成。 */
-export type RuntimeCommand_Serialize = ({ recompute: {
-	project: ProjectId,
-	target: FactoryId,
-} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never } | ({ "auto-plan": {
-	project: ProjectId,
-	target: FactoryId,
-} }) & { "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ cleanup: {
-	project: ProjectId,
-	target: FactoryId,
-	action: CleanupAction,
-} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; persist?: never; recompute?: never } | ({ persist: {
-	project: ProjectId,
-	path: string | null,
-} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; recompute?: never } |
-/**
- *  显式保存到「已记忆的路径」：与自动落盘的 [`Self::Persist`] 不同，这里
- *  没有记忆路径时由 app 层**报错**（而不是静默 no-op），否则 agent 会把
- *  「什么都没做」当成保存成功。
- */
-({ "save-project": {
-	project: ProjectId,
-} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-project": {
-	path: string,
-} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-game-context": {
-	executable_path: string,
-	mod_path: string | null,
-} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | "load-cached-context" |
-/**
- *  切换当前激活的上下文（`None` = 不激活；项目需自带 `context_id`）。
- *  上下文注册表在 app 层，reducer 只发命令。
- */
-({ "set-active-context": {
-	context: string | null,
-} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; cleanup?: never; persist?: never; recompute?: never } |
-/**  重命名已注册的上下文（只改显示名；`id` 是内容哈希，不可变）。 */
-({ "rename-context": {
-	id: string,
-	name: string,
-} }) & { "auto-plan"?: never; "close-project"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
-/**  删除已注册的上下文；被项目引用时由 app 层拒绝。 */
-({ "delete-context": {
-	id: string,
-} }) & { "auto-plan"?: never; "close-project"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "close-project": {
-	project: ProjectId,
-} }) & { "auto-plan"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never };
 
 /**
  *  Only the payload is opaque. The host owns and relocates all links,

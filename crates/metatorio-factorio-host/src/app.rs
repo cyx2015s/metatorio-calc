@@ -125,14 +125,9 @@ mod analysis;
 pub use analysis::*;
 mod production;
 mod project_io;
-use project_io::SaveTo;
+pub use project_io::{import_project_copy, open_project_file, project_path_text};
 #[cfg(test)]
-use project_io::persist_project;
-#[cfg(test)]
-pub(crate) use project_io::prepare_test_destination;
-pub use project_io::{
-    import_project_copy, open_project_file, project_path_text, project_save_path,
-};
+pub(crate) use project_io::{prepare_test_destination, project_save_path};
 #[cfg(test)]
 mod browser_tests;
 

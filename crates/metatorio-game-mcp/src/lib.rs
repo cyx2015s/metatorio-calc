@@ -6,6 +6,7 @@
 mod activities;
 mod documents;
 pub mod paging;
+mod tabs;
 #[cfg(feature = "http")]
 mod transport;
 
@@ -46,14 +47,20 @@ pub struct GameServer {
 }
 
 impl GameServer {
+    /// Detached tools can evaluate inline copies but have no file authority.
     pub fn new(games: Games) -> Self {
-        Self::with_host(Arc::new(DocumentHost::new(games)))
+        Self {
+            host: Arc::new(DocumentHost::new(games)),
+            tools: Arc::new(Self::document_tools()),
+        }
     }
+
+    /// Opt into live operations, including local file writes, before selection.
 
     pub fn with_host(host: Arc<DocumentHost>) -> Self {
         Self {
             host,
-            tools: Arc::new(Self::document_tools()),
+            tools: Arc::new(Self::document_tools() + Self::tab_tools()),
         }
     }
 

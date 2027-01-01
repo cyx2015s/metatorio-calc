@@ -11,7 +11,7 @@ mod fixture;
 use metatorio_core::{Location, ProcessKey, Resource};
 use metatorio_factorio_host::app::{self, FactorioEditor};
 use metatorio_runtime::{
-    AppMessage, ApplicationAction, EditGuard, MechanicId, NewMechanic, ProcessFilter, ProjectId,
+    AppMessage, EditGuard, MechanicId, NewMechanic, ProcessFilter, ProjectId,
     analysis::AnalysisScope, prototype::EditorTarget, validate::MechanicPicker,
 };
 use serde::Deserialize;
@@ -187,7 +187,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let state = &host;
-    let mut desktop = desktop::Desktop::default();
+    let mut desktop = desktop::Desktop::with_paths(files.clone());
     for line in lines {
         let line = line?;
         let request = match serde_json::from_str::<Request>(&line) {
@@ -292,18 +292,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 message,
                 run_id,
             } => {
-                // No shadow list of editor operations. Restrict only application
-                // commands that can access resources outside the fixture.
-                if let AppMessage::Application(action) = &message {
-                    match action {
-                        ApplicationAction::SaveProjectAs { path, .. } if files.contains(path) => (),
-                        ApplicationAction::NewProject { .. }
-                        | ApplicationAction::ReorderProject { .. }
-                        | ApplicationAction::CloseProject { .. }
-                        | ApplicationAction::SaveProject { .. } => (),
-                        _ => return Err("external operation outside the browser fixture".into()),
-                    }
-                }
                 reply(app::dispatch_desktop(&host, expected, message, run_id.as_deref()).await)?;
             }
         }

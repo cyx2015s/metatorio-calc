@@ -59,12 +59,12 @@ async function verifyIndependentGame(browser, url) {
         }
         if (cmd === 'prepare_workspace_exit') return 8;
         if (cmd === 'plugin:resources|close' && [7,8].includes(args.rid)) return;
-        if (cmd === 'close_game_document' && args.session === session) return null;
+        if (cmd === 'close_tab' && args.expected.session === session) return null;
         throw new Error('Unexpected command ' + cmd);
       },
     };
   });
-  await mockGameWindow(page);
+  await mockGameWindow(page, {fixtures:true});
   await page.goto(url);
   await page.getByRole('alert').filter({hasText:'Discovery failed'}).waitFor({timeout:60000});
   await page.getByRole('button', {name:'重试连接'}).click();
@@ -161,12 +161,12 @@ async function verifyDocumentWriters(browser, url) {
           return {raw:JSON.stringify({result:{game:args.session,cost:12}}),view:null};
         if (cmd === 'save_game_document')
           return {document:'repaired ' + args.session + '\r\n', selection:'{}',warnings:warnings(args.session)};
-        if (cmd === 'close_game_document') return null;
+        if (cmd === 'close_tab') return null;
         throw new Error('Unexpected command ' + cmd);
       },
     };
   });
-  await mockGameWindow(page);
+  await mockGameWindow(page, {fixtures:true});
   await page.goto(url);
   const dialog = page.getByRole('region', {name:'游戏文档'});
   const button = name => dialog.getByRole('button', {name, exact:true});
@@ -250,12 +250,12 @@ async function verifyGameReport(browser, url) {
           return {raw,view};
         }
         if (cmd === 'cancel_analysis') { calls.cancelled.push(args.runId); return null; }
-        if (cmd === 'close_game_document') return null;
+        if (cmd === 'close_tab') return null;
         throw new Error('Unexpected command ' + cmd);
       },
     };
   }, {raw,literal});
-  await mockGameWindow(page);
+  await mockGameWindow(page, {fixtures:true});
   await page.goto(url);
   const dialog = page.getByRole('region', {name:'游戏文档'});
   const button = name => dialog.getByRole('button',{name,exact:true});
@@ -339,12 +339,12 @@ async function verifyDocumentSources(browser, url) {
             warnings:[],data_name:args.directory ? '本机数据' : 'table.bin'};
         }
         if (cmd === 'save_game_document') return {document:opened.at(-1).document ?? example,selection:'{}',warnings:[]};
-        if (cmd === 'close_game_document') return null;
+        if (cmd === 'close_tab') return null;
         throw new Error('Unexpected command ' + cmd);
       },
     };
   },example);
-  await mockGameWindow(page);
+  await mockGameWindow(page, {fixtures:true});
   await page.goto(url);
   const dialog = page.getByRole('region', {name:'游戏文档'});
   const button = name => dialog.getByRole('button',{name,exact:true});
@@ -505,11 +505,11 @@ async function verifyDocumentServiceInWorkspace(browser, url) {
         && args.provider === 'blue') return {raw:'{"result":"blue"}',view:null};
       if (cmd === 'query_game_document' && args.session === 'test' && args.capability === 'summary'
         && args.provider === 'third') return {raw:'{"result":"standalone"}',view:null};
-      if (cmd === 'close_game_document') return null;
+      if (cmd === 'close_tab') return null;
       return raw(cmd,args);
     };
   });
-  await mockGameWindow(page);
+  await mockGameWindow(page, {fixtures:true});
   await page.goto(url);
   await page.locator('.solve-panel .cost-value').waitFor();
   await page.getByRole('button',{name:'打开游戏文档'}).click();

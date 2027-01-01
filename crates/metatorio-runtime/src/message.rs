@@ -106,24 +106,13 @@ impl AppMessage {
         selected == Some(scope)
     }
 
-    /// The existing project addressed by this message. A save, close or
-    /// reorder has an owner even though it need not load its game data.
+    /// The existing project addressed by this edit.
     pub fn project(&self) -> Option<ProjectId> {
         match self {
             Self::History { project, .. } => *project,
             Self::Application(action) => match action {
-                ApplicationAction::SaveProject { project }
-                | ApplicationAction::SaveProjectAs { project, .. }
-                | ApplicationAction::CloseProject { project, .. }
-                | ApplicationAction::DeleteProject { project, .. }
-                | ApplicationAction::ReorderProject { project, .. } => Some(*project),
-                ApplicationAction::NewProject { .. }
-                | ApplicationAction::OpenProject { .. }
-                | ApplicationAction::LoadGameContext { .. }
-                | ApplicationAction::LoadCachedContext
-                | ApplicationAction::SetActiveContext { .. }
-                | ApplicationAction::RenameContext { .. }
-                | ApplicationAction::DeleteContext { .. } => None,
+                ApplicationAction::ReorderProject { project, .. } => Some(*project),
+                ApplicationAction::NewProject { .. } => None,
             },
             Self::Project { project, .. }
             | Self::Settings { project, .. }
@@ -197,70 +186,10 @@ pub enum ApplicationAction {
     NewProject {
         name: String,
     },
-    OpenProject {
-        path: String,
-    },
-    SaveProject {
-        project: ProjectId,
-    },
-    SaveProjectAs {
-        project: ProjectId,
-        path: String,
-    },
-    CloseProject {
-        project: ProjectId,
-        decision: CloseDecision,
-    },
-    DeleteProject {
-        project: ProjectId,
-        decision: DeleteDecision,
-    },
     ReorderProject {
         project: ProjectId,
         position: usize,
     },
-    LoadGameContext {
-        executable_path: String,
-        mod_path: Option<String>,
-    },
-    LoadCachedContext,
-    /// 切换当前激活的上下文（`None` = 不激活任何上下文）。
-    ///
-    /// 上下文注册表（磁盘缓存清单 + 内存 store）由 app 层持有，reducer 不
-    /// 接触它，因此 reducer 只发 [`RuntimeCommand::SetActiveContext`]；app 层
-    /// 负责校验 id 是否存在、按需从磁盘载入并广播 `contexts-changed`。
-    SetActiveContext {
-        #[serde(deserialize_with = "Option::deserialize")]
-        #[schemars(schema_with = "Option::<String>::json_schema")]
-        #[cfg_attr(feature = "specta", specta(type = Option<String>))]
-        context: Option<String>,
-    },
-    /// 重命名已注册的上下文（只改显示名；id 是内容哈希，不可变）。
-    RenameContext {
-        id: String,
-        name: String,
-    },
-    /// 删除已注册的上下文：被项目引用时拒绝，否则清缓存并卸载 store。
-    DeleteContext {
-        id: String,
-    },
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum CloseDecision {
-    Cancel,
-    Discard,
-    Save,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum DeleteDecision {
-    Cancel,
-    Confirm,
 }
 
 /// 项目身份、结构与原型上下文。字段值使用 [SettingAction]。
@@ -856,10 +785,8 @@ pub enum SolveAction {
     AutoPlan,
 }
 
-/// 提交后仍需宿主执行的操作。品质和设备修复已在本次编辑中完成。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+/// Numerical work requested by the user or invalidated by an edit.
+#[derive(Debug, Clone, PartialEq)]
 pub enum RuntimeCommand {
     Recompute {
         project: ProjectId,
@@ -873,41 +800,6 @@ pub enum RuntimeCommand {
         project: ProjectId,
         target: FactoryId,
         action: CleanupAction,
-    },
-    Persist {
-        project: ProjectId,
-        path: Option<String>,
-    },
-    /// 显式保存到「已记忆的路径」：与自动落盘的 [`Self::Persist`] 不同，这里
-    /// 没有记忆路径时由 app 层**报错**（而不是静默 no-op），否则 agent 会把
-    /// 「什么都没做」当成保存成功。
-    SaveProject {
-        project: ProjectId,
-    },
-    LoadProject {
-        path: String,
-    },
-    LoadGameContext {
-        executable_path: String,
-        mod_path: Option<String>,
-    },
-    LoadCachedContext,
-    /// 切换当前激活的上下文（`None` = 不激活；项目需自带 `context_id`）。
-    /// 上下文注册表在 app 层，reducer 只发命令。
-    SetActiveContext {
-        context: Option<String>,
-    },
-    /// 重命名已注册的上下文（只改显示名；`id` 是内容哈希，不可变）。
-    RenameContext {
-        id: String,
-        name: String,
-    },
-    /// 删除已注册的上下文；被项目引用时由 app 层拒绝。
-    DeleteContext {
-        id: String,
-    },
-    CloseProject {
-        project: ProjectId,
     },
 }
 

@@ -3,7 +3,7 @@
 use super::*;
 use metatorio_activity_io::host::ActivityHost;
 use metatorio_runtime::analysis::inspection::Inspectors;
-use metatorio_workspace::{Editor, GameDocumentTicket};
+use metatorio_workspace::Editor;
 
 pub struct FactorioEditor {
     pub events: crate::events::Events,
@@ -101,43 +101,14 @@ impl FactorioEditor {
         let files = project_files.clone();
         let contexts = Arc::new(Mutex::new(ContextRegistry::default()));
         let catalogs = contexts.clone();
-        let runtime = documents.mount(
-            metatorio_runtime::factorio::ID,
-            runtime,
-            move |id| icons::catalog(&catalogs, id),
-            move |runtime, tabs| {
-                let state = runtime.state();
-                let view = state.read_snapshot();
-                let mut history = state
-                    .history_status()
-                    .projects
-                    .into_iter()
-                    .collect::<HashMap<_, _>>();
-                let files = project_io::files_for(&files, runtime)?;
-                let session = format!(
-                    "{}:{}",
-                    runtime.workspace_id().wire_session(),
-                    state.revision()
-                );
-                for (project, _) in state.project_bindings() {
-                    let actions = history.remove(&project).unwrap_or_default();
-                    tabs.push(GameDocumentTicket {
-                        id: project.0.to_string(),
-                        game: metatorio_runtime::factorio::ID.to_owned(),
-                        title: view.project_name(project).unwrap_or_default().to_owned(),
-                        session: session.clone(),
-                        modified: state.is_modified(project),
-                        can_undo: actions.undo.is_some(),
-                        can_redo: actions.redo.is_some(),
-                        file: files.info(project),
-                        warnings: vec![],
-                        unavailable: vec![],
-                        data_name: None,
-                    });
+        let runtime =
+            documents.mount(metatorio_runtime::factorio::ID, runtime, move |runtime| {
+                project_io::Projects {
+                    runtime,
+                    files,
+                    catalogs,
                 }
-                Ok(())
-            },
-        )?;
+            })?;
         let activities = Arc::new(ActivityHost::new(documents.tasks().clone(), loaders));
         Ok(Self {
             documents: Arc::new(documents),

@@ -131,13 +131,5 @@ fn pick(intent: &Dialog) -> Option<PathBuf> {
             .set_title("选择 Factorio 原型数据")
             .add_filter("JSON", &["json"])
             .pick_file(),
-        Dialog::SaveAs { base } => dialog
-            .set_title(format!(
-                "另存项目 #{} · 后续编辑将自动保存到此文件",
-                base.project.0
-            ))
-            .add_filter("Metatorio", &["metatorio"])
-            .set_file_name("factory.metatorio")
-            .save_file(),
     }
 }

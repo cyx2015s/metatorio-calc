@@ -1,6 +1,6 @@
 //! Default presentation for games with a document reader. The workspace
 //! holds immutable revisions. Only form inputs and query results live here.
-use crate::{Action, Command, Editor, GamesPanel, Interaction, Reply};
+use crate::{Command, Editor, GamesPanel, History, Interaction, Reply};
 use egui::{Context, Ui};
 use metatorio_workspace::{DocumentHost, GameDocumentEdit, GameDocumentTicket, TabId};
 use std::{collections::HashMap, sync::Arc};
@@ -16,13 +16,22 @@ impl Sheets {
     /// their forms, catalog textures or follow-up queries alive in this view.
     pub fn sync(&mut self, tabs: &metatorio_workspace::WorkspaceTabs) {
         self.open.retain(|_, panel| {
-            let alive = panel.ticket.as_ref().is_some_and(|ticket| {
-                tabs.tabs
-                    .iter()
-                    .any(|t| t.game == ticket.game && t.id == ticket.id)
-            });
-            if !alive && let Some(id) = panel.task.as_ref().and_then(|task| task.run.as_deref()) {
-                let _ = panel.host.tasks().cancel(id);
+            let current = panel
+                .ticket
+                .as_ref()
+                .and_then(|ticket| tabs.get(&ticket.into()));
+            if let Some(tab) = current
+                && panel
+                    .ticket
+                    .as_ref()
+                    .is_some_and(|t| t.session == tab.session)
+            {
+                // A new binding must not invalidate a live worksheet or a draft.
+                panel.ticket = Some(tab.clone());
+            }
+            let alive = current.is_some();
+            if !alive && let Some(task) = &panel.task {
+                let _ = panel.host.tasks().cancel(&task.run);
             }
             alive
         });
@@ -121,14 +130,11 @@ impl Editor for Sheets {
             });
         });
     }
-    fn act(&mut self, ctx: &Context, tab: &GameDocumentTicket, action: Action) {
-        let command = match action {
-            Action::Undo => Command::Edit(GameDocumentEdit::Undo {}),
-            Action::Redo => Command::Edit(GameDocumentEdit::Redo {}),
-            Action::Save => Command::Save,
-            Action::SaveAs => Command::SaveAs,
-            Action::Close => Command::Close,
-        };
+    fn history(&mut self, ctx: &Context, tab: &GameDocumentTicket, action: History) {
+        let command = Command::Edit(match action {
+            History::Undo => GameDocumentEdit::Undo {},
+            History::Redo => GameDocumentEdit::Redo {},
+        });
         if let Some(panel) = self.open.get_mut(&tab.id) {
             panel.start(ctx, command);
         }

@@ -3,7 +3,7 @@
 use super::{
     Arc, DispatchResult, InstalledContext, PrototypeStore, Runtime, RuntimeError, WorkspaceId,
 };
-use crate::{AppMessage, FactoryId, ProjectAction, ProjectId, RuntimeCommand};
+use crate::{AppMessage, FactoryId, ProjectAction, ProjectId};
 
 /// A named installation, pinned before name resolution and before the
 /// preparation worker is scheduled. No project exists at capture time.
@@ -90,17 +90,7 @@ impl NewProjectTask {
                     "新项目草稿只接受当前项目及工厂的配置",
                 ));
             }
-            let receipt = draft.dispatch(message)?;
-            for command in &receipt.commands {
-                if !matches!(
-                    command,
-                    RuntimeCommand::Persist { path: None, .. } | RuntimeCommand::Recompute { .. }
-                ) {
-                    return Err(RuntimeError::InvalidValue(format!(
-                        "新项目草稿不能执行外部命令 {command:?}"
-                    )));
-                }
-            }
+            draft.dispatch(message)?;
         }
         let draft = crate::state::ProjectDraft::capture(draft.state, project, factory)?;
         Ok(PreparedProject {

@@ -16,7 +16,6 @@ pub struct Events {
     pub planning: Signal<AutoPlanProgressEvent>,
     pub analysis: Signal<AnalysisProgress>,
     pub contexts: Signal<ContextList>,
-    pub context_error: Signal<String>,
     pub command_error: Signal<Vec<Diagnostic>>,
 }
 

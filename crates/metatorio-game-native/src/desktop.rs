@@ -67,7 +67,7 @@ pub fn game_path(prompt: Prompt) -> Option<PathBuf> {
         Prompt::Open => dialog.set_title("打开游戏文档").pick_file(),
         Prompt::Companion(label) => dialog.set_title(format!("选择 {label}")).pick_file(),
         Prompt::Directory(label) => dialog.set_title(format!("选择 {label}")).pick_folder(),
-        Prompt::Save => dialog.set_title("游戏文档另存为").save_file(),
+        Prompt::Save(_) => dialog.set_title("游戏文档另存为").save_file(),
     }
 }
 

@@ -24,7 +24,7 @@ async function verifyWindowExit(browser, url) {
     window.installs = 0;
     api.invoke = async (cmd, args) => {
       if (cmd === 'game_capabilities') return games;
-      if (cmd === 'pick_project_save_path') {
+      if (cmd === 'persist_tab' && args.saveAs) {
         window.quantityAtSave = window.editor.selectedScope.targets[0].amount;
         return new Promise(done => {window.cancelSave = () => done(null);});
       }

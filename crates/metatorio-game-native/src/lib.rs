@@ -18,7 +18,7 @@ mod sheets;
 mod tasks;
 mod window;
 mod worksheet;
-pub use controls::{Action, Interaction};
+pub use controls::{History, Interaction};
 pub use tasks::Prompt;
 use tasks::{Command, Menu, OpenInput, Picker, Reply, Task};
 pub use window::{Editor, Window};
@@ -235,25 +235,6 @@ impl GamesPanel {
                 }
             }
             Reply::Preview(saved) => self.copy = Some(saved),
-            Reply::Saved(ticket) => {
-                // Saving neither consumes a reviewed action nor changes its
-                // document. Keep the visible result and any worksheet state.
-                if let Some(file) = &ticket.file
-                    && file.error.is_none()
-                {
-                    self.message = format!("已保存到「{}」", file.name);
-                }
-                self.bind(ticket);
-            }
-            Reply::Closed => {
-                self.ticket = None;
-                self.icons = None;
-                self.scope_label = None;
-                self.operation = None;
-                self.provider = None;
-                self.sheet = worksheet::Sheet::default();
-                self.reset_input();
-            }
         }
         None
     }

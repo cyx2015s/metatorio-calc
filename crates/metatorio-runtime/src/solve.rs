@@ -57,9 +57,7 @@ use crate::auto_plan::Enumeration;
 use crate::document::{AppDocument, InfiniteTechLevel, ProjectSettings};
 use crate::factorio::{CatalogPasses, ProjectLoader};
 use crate::id::{FactoryId, MechanicId, ProjectId};
-use crate::message::{
-    AppMessage, ApplicationAction, PlanningAction, ProjectAction, RuntimeCommand,
-};
+use crate::message::{AppMessage, PlanningAction, ProjectAction, RuntimeCommand};
 use crate::state::{DispatchResult, RuntimeError, RuntimeState};
 
 /// 真实生产单元各占一个变量；虚拟转换流按独立索引编号。
@@ -876,12 +874,7 @@ impl Runtime {
         Ok(result)
     }
 
-    /// 统一执行一个 `RuntimeCommand`，返回结构化产出。
-    ///
-    /// 这里只处理**纯运行时**命令（求解/自动规划/清理），返回 [`CommandEffect`]
-    /// 供外层（Tauri 的 `execute_command` / MCP 工具）统一消费。需要外部资源
-    /// 的命令（加载游戏上下文/项目文件/更新等）与此处无关，由框架层单独处理；
-    /// 此处返回 [`CommandEffect::Nothing`]。
+    /// Execute a numerical request directly in a detached runtime.
     pub fn run_command(&mut self, command: &RuntimeCommand) -> Result<CommandEffect, RuntimeError> {
         match command {
             RuntimeCommand::Recompute { project, target } => {
@@ -909,7 +902,6 @@ impl Runtime {
                 }
                 Ok(CommandEffect::Solve(result))
             }
-            _ => Ok(CommandEffect::Nothing),
         }
     }
 }
@@ -1702,13 +1694,6 @@ fn message_affects_accessibility(message: &AppMessage) -> bool {
             action: ProjectAction::SetContext { .. },
             ..
         } => true,
-        AppMessage::Application(action) => matches!(
-            action,
-            ApplicationAction::LoadGameContext { .. }
-                | ApplicationAction::LoadCachedContext
-                | ApplicationAction::SetActiveContext { .. }
-                | ApplicationAction::DeleteContext { .. }
-        ),
         _ => false,
     }
 }
@@ -2701,14 +2686,6 @@ mod tests {
         assert!(result.changed, "默认里程碑改变了文档");
         assert_eq!(result.revision, revision.wrapping_add(1), "revision 应递增");
         assert!(
-            result.commands.contains(&RuntimeCommand::Persist {
-                project,
-                path: None
-            }),
-            "改变了文档必须落盘：{:?}",
-            result.commands
-        );
-        assert!(
             result.commands.contains(&RuntimeCommand::Recompute {
                 project,
                 target: factory.into()
@@ -2852,14 +2829,6 @@ mod tests {
         );
         assert!(result.changed);
         assert_eq!(result.revision, revision.wrapping_add(1));
-        assert!(
-            result.commands.contains(&RuntimeCommand::Persist {
-                project,
-                path: None
-            }),
-            "改了文档必须落盘：{:?}",
-            result.commands
-        );
         assert!(
             !result
                 .commands
@@ -4137,7 +4106,6 @@ mod tests {
     /// 可达性缓存失效守卫：只有可能改变可达性的消息才清空 accessibilities。
     #[test]
     fn message_accessibility_guard_targets_only_relevant_actions() {
-        use crate::message::ApplicationAction;
         let project = ProjectId(1);
         let proj = |action| AppMessage::Settings {
             project,
@@ -4171,9 +4139,6 @@ mod tests {
                 context: Some("c".to_string())
             }
         }));
-        assert!(message_affects_accessibility(&AppMessage::Application(
-            ApplicationAction::LoadCachedContext
-        )));
         // 无关 → false
         assert!(!message_affects_accessibility(&proj(
             crate::SettingAction::replace::<crate::settings::fields::MiningProductivity>(1.0)
@@ -4185,9 +4150,6 @@ mod tests {
                     productivity: 0.1,
                 },
             }
-        )));
-        assert!(!message_affects_accessibility(&AppMessage::Application(
-            ApplicationAction::SaveProject { project }
         )));
     }
 

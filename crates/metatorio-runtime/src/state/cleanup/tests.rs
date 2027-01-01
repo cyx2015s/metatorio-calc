@@ -94,10 +94,6 @@ fn a_clean_document_and_a_pending_redo_survive_repeated_cleanup() {
         let child = s.child_entity(owner, MechanicId(7)).unwrap();
         let first = run(&mut s, scope, CleanupAction::RemoveUnused, [2., 0., 1e-12]);
         assert!(first.changed);
-        assert!(first.commands.contains(&RuntimeCommand::Persist {
-            project: P,
-            path: None
-        }));
         assert!(s.child_entity(owner, MechanicId(4)).is_none());
         assert_eq!(s.child_entity(owner, MechanicId(7)), Some(child));
         for id in [F, U] {

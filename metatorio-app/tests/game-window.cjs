@@ -1,6 +1,34 @@
 // Exercise the installed Tauri JS close-request handler, including its
 // automatic destroy() fallback. Only the native window side is simulated.
-async function mockGameWindow(page, {pauseConnect = false} = {}) {
+async function mockGameWindow(page, {pauseConnect = false, fixtures = []} = {}) {
+  // UI-only plugins share one in-memory set of tabs. Real Rust sessions
+  // below this wrapper supply their own ids, file state and history.
+  if (fixtures === true || fixtures.length) await page.addInitScript(games => {
+    const api = window.__TAURI_INTERNALS__;
+    const invoke = api.invoke.bind(api);
+    const tabs = new Map();
+    let next = 0;
+    api.invoke = async (cmd, args) => {
+      const result = await invoke(cmd, args);
+      if (cmd === 'workspace_tabs') return {...result, tabs:[...result.tabs, ...tabs.values()]};
+      if (cmd === 'close_tab') tabs.delete(args.expected.id);
+      if (cmd === 'open_game_document' && result && (games === true || games.includes(args.game))) {
+        const id = 'sample-' + ++next;
+        const tab = {id, game:args.game, title:args.game, file:null, unavailable:[], ...result};
+        tabs.set(id, tab);
+        return tab;
+      }
+      if (cmd === 'edit_game_document') {
+        const base = [...tabs.values()].find(t => t.session === args.session);
+        if (base) {
+          const tab = {...base, ...result};
+          tabs.set(tab.id, tab);
+          return tab;
+        }
+      }
+      return result;
+    };
+  }, fixtures);
   await page.addInitScript(pauseConnect => {
     const api = window.__TAURI_INTERNALS__;
     const invoke = api.invoke.bind(api);

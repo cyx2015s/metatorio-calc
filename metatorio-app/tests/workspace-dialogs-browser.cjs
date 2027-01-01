@@ -1,209 +1,149 @@
-// Exercise the real workspace and store. The IPC fixture never writes user files.
+// Exercise the real window and Rust document host. Only native picker results are supplied here.
 const assert = require('node:assert/strict');
 const { withBrowser } = require('./browser-harness.cjs');
-const { seed } = require('./mechanic-layout.cjs');
+const {editSession, peerEdit} = require('./edit-session.cjs');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const {seed} = require('./mechanic-layout.cjs');
 
 withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, url) => {
   const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
-  await seed(page, 2);
-  await page.addInitScript(() => {
-    const api = window.__TAURI_INTERNALS__, invoke = api.invoke;
-    const doc = window.__layoutDocument, a = doc.projects[0];
-    a.name = '项目甲';
-    a.scopes[0].name = '甲工厂';
-    const b = structuredClone(a);
-    b.id = 3;
-    b.name = '项目乙';
-    b.scopes[0].id = 4;
-    b.scopes[0].name = '乙工厂';
-    doc.projects.push(b);
-    window.edits = [];
-    const {projectHistory} = window.__layoutEdits;
-    let revision = 1, history = window.__layoutEdits.history;
-    let noteBase, session = 'browser';
-    window.__catalogSource = () => ({session});
-    window.mountPeers = () => {
-      // A direct World mount may reuse scope IDs across projects. File import
-      // normally rekeys them, so attach the snapshot directly.
-      noteBase = undefined;
-      history = window.__layoutEdits.history;
-      session = 'mounted';
-      revision = 0;
-      doc.projects = [a, b];
-      for (const project of [a, b]) {
-        project.scopes.push({ id: 17, discover_sites:true, settings:{planet:null,surface:null}, name: '宇宙', mechanics: [], targets: [], external_inputs: [],
-          target_expressions: [], strict_source: true, strict_sink: true });
-        project.scopes.push({ ...structuredClone(project.scopes[0]), id: 18, name: '同号工厂' });
-      }
+  const temp=await fs.mkdtemp(path.join(os.tmpdir(),'metatorio-confirm-'));
+  const destination=path.join(temp,'closed.metatorio');
+  try {
+    const host=await editSession(page,[
+      {id:1,name:'项目甲',factories:[{id:2,name:'甲工厂'}]},
+      {id:3,name:'项目乙',factories:[{id:4,name:'乙工厂'}]},
+    ], {projectFiles:[destination]});
+    await page.addInitScript(() => {
+      const api=window.__TAURI_INTERNALS__,invoke=api.invoke;
+      api.invoke=(cmd,args)=>invoke(cmd,cmd==='persist_tab' && args.saveAs ? {...args,file:0} : args);
+    });
+    const button = name => page.getByRole('button', { name, exact: true });
+    const project = page.locator('.project-trigger');
+    const openProjectAction = async name => {
+      await project.click();
+      await button(name).click();
     };
-    window.showPeer = open => { doc.projects = open ? [a, b] : [b]; revision++; };
-    window.addSessionNote = () => {
-      noteBase = revision++;
-      history = projectHistory(b.id, '临时标注');
-    };
-    window.externalEdit = () => {
-      a.scopes[0].strict_source = !a.scopes[0].strict_source;
-      revision++;
-    };
-    api.invoke = async (command, args) => {
-      if (command === 'sync_document')
-        return { revision, history, ...window.__catalogFrame(), context_generations: [], offline_generations: [],
-          solve_generations: window.__scopeVersions(doc, noteBase ?? revision),
-          update: noteBase != null && args.base === revision - 1
-            ? { kind: 'revision-only', base: args.base }
-            : { kind: 'full', document: structuredClone(doc) } };
-      if (command === 'solve_scope' && args.target === 17) return {session,scope:args.target,
-        project: args.project, revision, report: {},
-        status: { status: 'solved', cost: args.project, mechanics: [], flows: [] },
-      };
-      if (command !== 'dispatch') return invoke(command, args);
-      const { message, expected } = args, created = {};
-      if (message.scope === 'history') {
-        const {project, action} = message.action;
-        if (noteBase == null || project !== b.id || !['undo', 'redo'].includes(action))
-          throw Error('expected project B session history');
-        history = action === 'undo'
-          ? projectHistory(b.id, null, '临时标注')
-          : projectHistory(b.id, '临时标注');
-      } else {
-        if (expected?.session !== session || expected.revision !== revision || expected.project !== a.id)
-          throw Error('stale workspace edit');
-        const action = message.scope === 'project' && message.action.project === a.id && message.action.action;
-        const add = action?.['add-factory'];
-        const close = message.scope === 'application' && message.action['close-project'];
-        if (add) {
-          created.scopes = [7];
-          a.scopes.push({ ...structuredClone(a.scopes[0]), id: 7, name: add.name });
-          // An unrelated addition can arrive before the next snapshot.
-          a.scopes.push({ ...structuredClone(a.scopes[0]), id: 8, name: '同步添加' });
-        } else if (action?.['set-name']) a.name = action['set-name'].name;
-        else if (close?.project === a.id && close.decision === 'discard') doc.projects = [b];
-        else throw Error('Unexpected workspace edit: ' + JSON.stringify(message));
-        window.edits.push(args);
-      }
-      return { revision: ++revision, changed: true, created, commands: [], history };
-    };
-  });
-  const button = name => page.getByRole('button', { name, exact: true });
-  const project = page.locator('.project-trigger');
-  const openProjectAction = async name => {
-    await project.click();
-    await button(name).click();
-  };
-  await page.goto(url);
-  await project.filter({ hasText: '项目甲' }).waitFor();
-  await page.evaluate(async () => {
-    const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
-    window.workspace = runtime;
-  });
-  const select = id => page.evaluate(id => window.workspace.selectProject(id), id);
-  const edits = () => page.evaluate(() => window.edits.map(e => e.message.action));
-  const modal = page.locator('.mini-modal');
-  const name = modal.locator('input');
-  const busyDone = () => page.waitForFunction(() => !window.workspace.busy);
+    await page.goto(url);
+    await project.filter({ hasText: '项目甲' }).waitFor();
+    await page.evaluate(async () => {
+      const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
+      window.workspace = runtime;
+    });
+    const select = id => page.evaluate(id => window.workspace.selectProject(id), id);
+    const projects = async () => (await host('workspace_tabs')).tabs.map(t => t.title);
+    const modal = page.locator('.mini-modal');
+    const name = modal.locator('input');
+    const busyDone = () => page.waitForFunction(() => !window.workspace.busy);
 
-  // A project switch behind the modal must not redirect a close request.
-  await openProjectAction('关闭项目…');
-  await button('不保存关闭').focus();
-  await select(3);
-  await project.filter({ hasText: '项目乙' }).waitFor();
-  assert.match(await modal.innerText(), /项目甲/);
-  await button('不保存关闭').click();
-  await page.getByText(/当前项目已切换/).first().waitFor();
-  assert.deepEqual(await edits(), [], 'never discard B from the dialog for A');
-
-  // The other drafts must also retain their original destination.
-  for (const open of [
-    () => openProjectAction('重命名项目…'),
-    () => button('新建工厂').click(),
-  ]) {
-    await select(1);
-    await open();
-    await name.fill('旧草稿');
+    // A project switch behind the modal must not redirect a close request.
+    await openProjectAction('关闭项目…');
+    await button('不保存关闭').focus();
     await select(3);
+    await project.filter({ hasText: '项目乙' }).waitFor();
+    assert.match(await modal.innerText(), /项目甲/);
+    await button('不保存关闭').click();
+    await page.getByText(/当前项目已切换/).first().waitFor();
+    assert.deepEqual(await projects(), ['项目甲', '项目乙']);
+
+    // The other drafts must also retain their original destination.
+    for (const open of [
+      () => openProjectAction('重命名项目…'),
+      () => button('新建工厂').click(),
+    ]) {
+      await select(1);
+      await open();
+      await name.fill('旧草稿');
+      await select(3);
+      await name.press('Enter');
+      await modal.waitFor({ state: 'hidden' });
+      assert.deepEqual(await projects(), ['项目甲', '项目乙']);
+      assert.deepEqual(await page.evaluate(() => window.workspace.selectedProject.scopes.map(s=>s.name)), ['乙工厂']);
+    }
+
+    // Stale intent must not be rebound to a newer revision of the SAME project.
+    const changeBehindDialog = async () => {
+      const strict=await page.evaluate(()=> !window.workspace.selectedScope.strict_source);
+      await peerEdit(page,{scope:'edit',action:{project:1,target:2,action:{'set-strict-source':{strict}}}});
+    };
+    await select(1);
+    await openProjectAction('关闭项目…');
+    await changeBehindDialog();
+    await button('保存并关闭').click();
+    await busyDone();
+    assert.deepEqual(await projects(),['项目甲','项目乙']);
+    assert.deepEqual(await fs.readdir(temp),[], 'an old close confirmation must not write');
+    await button('甲工厂').click({ button: 'right' });
+    await changeBehindDialog();
+    await button('删除工厂…').click();
+    await modal.getByText('删除', { exact: true }).click();
+    await busyDone();
+    assert.deepEqual(await page.evaluate(()=>window.workspace.selectedProject.scopes.map(s=>s.name)), ['甲工厂']);
+
+    // A fresh action remains valid. Follow the receipt, never the last array item.
+    await button('新建工厂').click();
+    await name.fill('我的新工厂');
     await name.press('Enter');
-    await modal.waitFor({ state: 'hidden' });
-    assert.deepEqual(await edits(), [], 'no dialog may redirect a draft to B');
+    await busyDone();
+    assert.equal(await page.evaluate(() => window.workspace.selectedScope.name),'我的新工厂');
+    await openProjectAction('重命名项目…');
+    await name.fill('新名称');
+    await name.press('Enter');
+    await busyDone();
+    assert.equal(await page.evaluate(() => window.workspace.selectedProject.name), '新名称');
+    await openProjectAction('关闭项目…');
+    await button('不保存关闭').click();
+    await busyDone();
+    assert.deepEqual(await page.evaluate(() => window.workspace.document.projects.map(p => p.id)), [3]);
+    assert.deepEqual(await projects(),['项目乙']);
+    assert.deepEqual(await fs.readdir(temp),[], 'discard must not write either');
+    await openProjectAction('关闭项目…');
+    await button('保存并关闭').click();
+    await busyDone();
+    assert.deepEqual(await projects(),[]);
+    assert.equal(JSON.parse(await fs.readFile(destination,'utf8')).projects[0].name,'项目乙');
+  } finally {
+    await page.close();
+    await fs.rm(temp,{recursive:true,force:true});
   }
-
-  // Stale intent must not be rebound to a newer revision of the SAME project.
-  const changeBehindDialog = () => page.evaluate(async () => {
-    window.externalEdit();
-    await window.workspace.refresh();
-  });
-  await select(1);
-  await openProjectAction('关闭项目…');
-  await changeBehindDialog();
-  await button('保存并关闭').click();
-  await busyDone();
-  assert.deepEqual(await edits(), [], 'a stale save-and-close is also rejected');
-  await button('甲工厂').click({ button: 'right' });
-  await changeBehindDialog();
-  await button('删除工厂…').click();
-  await modal.getByText('删除', { exact: true }).click();
-  await busyDone();
-  assert.deepEqual(await edits(), [], 'deletion keeps the guard captured at menu open');
-
-  // A fresh action remains valid. Follow the receipt, never the last array item.
-  await button('新建工厂').click();
-  await name.fill('我的新工厂');
-  await name.press('Enter');
-  await busyDone();
-  assert.equal(await page.evaluate(() => window.workspace.selectedTarget), 7);
-  await openProjectAction('重命名项目…');
-  await name.fill('新名称');
-  await name.press('Enter');
-  await busyDone();
-  assert.equal(await page.evaluate(() => window.workspace.selectedProject.name), '新名称');
-  await openProjectAction('关闭项目…');
-  await button('不保存关闭').click();
-  await busyDone();
-  assert.deepEqual(await page.evaluate(() => window.workspace.document.projects.map(p => p.id)), [3]);
-  const [created, renamed, closed] = await edits();
-  assert.equal(created.action['add-factory'].name, '我的新工厂');
-  assert.equal(renamed.action['set-name'].name, '新名称');
-  assert.deepEqual(closed, { 'close-project': { project: 1, decision: 'discard' } });
-  assert.deepEqual(await page.evaluate(() => window.edits.map(e => e.expected?.project)), [1, 1, 1]);
-  // A session-only entry for B belongs to B's shortcuts even though the
-  // document projection has not changed.
-  await select(3);
-  await busyDone();
-  await page.evaluate(async () => {
-    window.beforeNote = window.workspace.document;
-    window.addSessionNote();
-    await window.workspace.refresh();
-  });
-  const note = () => page.evaluate(() => {
-    const r = window.workspace;
-    return [r.document === window.beforeNote, r.selectedProjectId, r.selectedTarget];
-  });
-  await button('撤销').focus();
-  await page.keyboard.press('Control+z');
-  await button('重做').and(page.locator(':enabled')).waitFor();
-  assert.deepEqual(await note(), [true, 3, 4]);
-  await button('重做').click();
-  await button('撤销').and(page.locator(':enabled')).waitFor();
-  assert.deepEqual(await note(), [true, 3, 4]);
-  await checkMountedPeers(page);
   assert.deepEqual(errors, []);
-  await page.close();
+  await checkMountedPeers(browser,url);
   await environmentControls(browser, url);
   console.log('Workspace dialogs passed.');
 }).catch(error => { console.error(error); process.exitCode = 1; });
 
-async function checkMountedPeers(page) {
+async function checkMountedPeers(browser,url) {
+  const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
+  page.setDefaultTimeout(10000);
+  // Mount two projects with identical local IDs. A saved-file import can
+  // remap identifiers, so this starts with two independent World roots.
+  const invoke=await editSession(page,[1,3].map(id=>({id,name:'Peer '+id,scopes:[
+    {id:id+1, name:'默认'},
+    {id:17,name:'远端',discover_sites:true,targets:[{id:20,flow:{flow:'Electricity'},amount:id}],
+     external_inputs:[{id:21,flow:{flow:'Electricity'},penalty:1}]},
+    {id:18,name:'同号工厂'},
+  ]})),{solve:true});
+  await page.goto(url);
+  await page.locator('.project-trigger').filter({hasText:'Peer 1'}).waitFor();
   await page.evaluate(async () => {
-    window.mountPeers();
-    await window.workspace.refresh();
-    await window.workspace.selectProject(1);
+    window.workspace=(await import('/src/lib/runtime/store.svelte.ts')).runtime;
   });
-  const active = () => page.evaluate(() => {
-    const r = window.workspace;
-    return [r.selectedAddress, r.solve?.project ?? null];
-  });
+  const active = async () => {
+    await page.waitForFunction(() => !window.workspace.isSolvingCurrent);
+    return page.evaluate(() => {
+      const r=window.workspace;
+      // Empty tables need not run a solve. Any visible answer has to
+      // belong to the exact selected project and table.
+      if (r.solve && (r.solve.project !== r.selectedProjectId || r.solve.scope !== r.selectedTarget))
+        throw Error('A sibling answer leaked into the selection');
+      return [r.selectedAddress,r.solve?.status.cost ?? 0];
+    });
+  };
   const solve = async () => {
     await page.evaluate(() => window.workspace.selectScope({project:window.workspace.selectedProjectId,target:17}));
     await page.waitForFunction(() => !window.workspace.isSolvingCurrent);
@@ -214,23 +154,30 @@ async function checkMountedPeers(page) {
   await select(1);
   assert.deepEqual(await active(), [{project:1,target:17}, 1], 'active project click preserves the selected universe');
   await select(3);
-  assert.deepEqual(await active(), [{project:3,target:4}, null], 'project switch cannot inherit a sibling result');
+  assert.deepEqual(await active(), [{project:3,target:4}, 0]);
   await solve();
   assert.deepEqual(await active(), [{project:3,target:17}, 3]);
   await select(1);
   await solve();
   assert.deepEqual(await active(), [{project:1,target:17}, 1], 'restore the matching project cache');
-  const showPeer = open => page.evaluate(async open => {
-    window.showPeer(open);
-    await window.workspace.refresh();
-  }, open);
+  const showPeer = async open => {
+    if (open) {
+      await page.evaluate(()=>window.workspace.undo(null));
+    } else {
+      const {tabs}=await invoke('workspace_tabs');
+      const {game,id,session,modified,file}=tabs.find(t=>t.id==='1');
+      await invoke('close_tab',{expected:{game,id,session,modified,binding:file?.binding ?? null}});
+      await page.evaluate(()=>window.workspace.refresh());
+    }
+  };
   await showPeer(false);
-  assert.deepEqual(await active(), [{project:3,target:4}, null], 'external close also selects the first local factory');
+  assert.deepEqual(await active(), [{project:3,target:4}, 0]);
   await showPeer(true);
   await select(1);
   await page.evaluate(() => window.workspace.selectScope({project:window.workspace.selectedProjectId,target:18}));
   await showPeer(false);
-  assert.deepEqual(await active(), [{project:3,target:4}, null], 'ordinary factory IDs are project-local too');
+  assert.deepEqual(await active(), [{project:3,target:4}, 0]);
+  await page.close();
 }
 
 // The selector outlives the click that opened it. A native checkbox, in

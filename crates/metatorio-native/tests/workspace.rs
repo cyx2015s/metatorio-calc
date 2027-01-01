@@ -92,10 +92,7 @@ fn projects(
     let host = state.documents().clone();
     let session = Session::from_state(state, ctx, workers.handle().clone()).unwrap();
     let view = Projects::new(session, move |prompt| {
-        assert!(matches!(
-            prompt,
-            Dialog::OpenProject | Dialog::SaveAs { .. }
-        ));
+        assert!(matches!(prompt, Dialog::OpenProject));
         Some(project.clone())
     });
     (host, view.mount())
@@ -177,7 +174,7 @@ fn exercise(
     let project = temp.path().join("smelting.metatorio");
     #[cfg(feature = "workspace")]
     let (host, editors) = {
-        let (host, view) = projects(&ctx, &runtime, project);
+        let (host, view) = projects(&ctx, &runtime, project.clone());
         (host, vec![view])
     };
     #[cfg(not(feature = "workspace"))]
@@ -194,7 +191,9 @@ fn exercise(
         runtime.handle().clone(),
         move |prompt| {
             Some(match prompt {
-                Prompt::Save | Prompt::Open => pick_order.clone(),
+                #[cfg(feature = "workspace")]
+                Prompt::Save(tab) if tab.game == "factorio" => project.clone(),
+                Prompt::Save(_) | Prompt::Open => pick_order.clone(),
                 Prompt::Directory(_) => directory.clone()?,
                 _ => panic!("expected an installation directory"),
             })

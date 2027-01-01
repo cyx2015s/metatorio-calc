@@ -1,5 +1,8 @@
 //! The window owns focus and interaction, never document contents.
-use crate::{Action, GamesPanel, Interaction, Prompt, controls::Bar};
+use crate::{
+    GamesPanel, History, Interaction, Picker, Prompt,
+    controls::{Action, Bar},
+};
 use egui::{Context, Ui, ViewportCommand};
 use metatorio_workspace::{
     DocumentHost, GameDocumentTicket, TabId, TabStamp, WorkspaceExit, WorkspaceTabs,
@@ -13,6 +16,7 @@ use std::{
     },
 };
 use tokio::runtime::Handle;
+use tokio::sync::oneshot;
 
 /// Mount one native view over a workspace editor. IDs and session tokens
 /// are opaque to the window. Only the owner interprets an editing command.
@@ -27,7 +31,7 @@ pub trait Editor {
     }
     fn interaction(&self, tab: &GameDocumentTicket) -> Interaction;
     fn draw(&mut self, ctx: &Context, tab: &GameDocumentTicket);
-    fn act(&mut self, ctx: &Context, tab: &GameDocumentTicket, action: Action);
+    fn history(&mut self, ctx: &Context, tab: &GameDocumentTicket, action: History);
 }
 
 use crate::sheets::Sheets;
@@ -50,6 +54,9 @@ impl Views {
 }
 pub struct Window {
     host: Arc<DocumentHost>,
+    workers: Handle,
+    pick: Picker,
+    writing: Option<oneshot::Receiver<Result<(), String>>>,
     views: Views,
     selected: Option<TabId>,
     opening: Option<TabId>,
@@ -88,7 +95,8 @@ impl Window {
         {
             return Err(format!("{missing} 缺少原生视图"));
         }
-        let launcher = GamesPanel::on_host(host.clone(), workers, Arc::new(pick))?;
+        let pick: Picker = Arc::new(pick);
+        let launcher = GamesPanel::on_host(host.clone(), workers.clone(), pick.clone())?;
         let views = Views {
             mounted,
             sheets: Sheets {
@@ -105,6 +113,9 @@ impl Window {
         let opening = tabs.tabs.first().map(TabId::from);
         Ok(Self {
             host,
+            workers,
+            pick,
+            writing: None,
             views,
             selected: None,
             opening,
@@ -133,6 +144,18 @@ impl Window {
     }
 
     fn poll(&mut self, ctx: &Context) {
+        if let Some(job) = &mut self.writing {
+            match job.try_recv() {
+                Err(oneshot::error::TryRecvError::Empty) => {}
+                result => {
+                    self.writing = None;
+                    self.error = result
+                        .unwrap_or_else(|_| Err("文档写入任务异常结束".into()))
+                        .err();
+                    self.changed.store(true, Ordering::Release);
+                }
+            }
+        }
         for editor in self.views.iter_mut() {
             match editor.poll(ctx) {
                 Ok(Some(key)) if self.selected.is_none() => {
@@ -168,7 +191,9 @@ impl Window {
     }
 
     pub fn pending(&self) -> bool {
-        self.views.mounted.values().any(|e| e.pending()) || self.views.sheets.pending()
+        self.writing.is_some()
+            || self.views.mounted.values().any(|e| e.pending())
+            || self.views.sheets.pending()
     }
 
     fn draft(&self, tab: &GameDocumentTicket) -> bool {
@@ -234,15 +259,39 @@ impl Window {
         });
         if let Some(tab) = self.selected.as_ref().and_then(|id| self.tabs.get(id)) {
             let editor = self.views.editor(&tab.game);
-            let before = editor.interaction(tab);
+            let mut before = editor.interaction(tab);
+            before.blocked |= self.writing.is_some();
             let draft = before.draft;
             let action = self.bar.show(ctx, tab, before);
             editor.draw(ctx, tab);
             // Text input and a command can arrive on the same frame.
             if let Some(action) = action {
                 let after = editor.interaction(tab);
-                if !after.blocked && (!after.draft || draft && matches!(action, Action::Close)) {
-                    editor.act(ctx, tab, action);
+                if !after.blocked && (!after.draft || draft && matches!(action, Action::Discard)) {
+                    match action {
+                        Action::History(history) => editor.history(ctx, tab, history),
+                        Action::Save { choose, close } => {
+                            self.writing = Some(submit(
+                                &self.workers,
+                                ctx,
+                                save(
+                                    self.host.clone(),
+                                    tab.stamp(),
+                                    self.pick.clone(),
+                                    choose,
+                                    close,
+                                ),
+                            ))
+                        }
+                        Action::Discard => {
+                            let (host, stamp) = (self.host.clone(), tab.stamp());
+                            self.writing = Some(submit(&self.workers, ctx, async move {
+                                tokio::task::spawn_blocking(move || host.close_tab(&stamp))
+                                    .await
+                                    .map_err(|e| e.to_string())?
+                            }));
+                        }
+                    }
                 }
             }
         } else {
@@ -324,6 +373,45 @@ impl Window {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
     }
+}
+
+fn submit(
+    workers: &Handle,
+    ctx: &Context,
+    work: impl Future<Output = Result<(), String>> + Send + 'static,
+) -> oneshot::Receiver<Result<(), String>> {
+    let ctx = ctx.clone();
+    let (sender, receiver) = oneshot::channel();
+    workers.spawn(async move {
+        let _ = sender.send(work.await);
+        ctx.request_repaint();
+    });
+    receiver
+}
+
+async fn save(
+    host: Arc<DocumentHost>,
+    expected: TabStamp,
+    pick: Picker,
+    choose: bool,
+    close: bool,
+) -> Result<(), String> {
+    let path = if choose {
+        let tab = TabId {
+            game: expected.game.clone(),
+            id: expected.id.clone(),
+        };
+        let Some(file) = tokio::task::spawn_blocking(move || pick(Prompt::Save(tab)))
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(());
+        };
+        Some(file)
+    } else {
+        None
+    };
+    host.persist_tab(expected, path, close).await.map(drop)
 }
 
 #[cfg(test)]

@@ -2,8 +2,8 @@
 //! through the generic document host. No live Factorio editor is mounted.
 use metatorio_games::Games;
 use metatorio_workspace::{
-    Companion, DocumentHost, GameDocumentEdit, close_game_document, edit_game_document,
-    open_game_document, query_game_document, save_game_document,
+    Companion, DocumentHost, GameDocumentEdit, edit_game_document, open_game_document,
+    query_game_document, save_game_document,
 };
 use serde_json::{Value, json};
 
@@ -114,7 +114,7 @@ async fn reads_reuse_a_frozen_selection_and_obey_provider_and_cancel_guards() {
     .await
     .unwrap();
     assert_eq!(item["result"]["result"]["stack_size"], 100.);
-    close_game_document(&state, &ticket.session).unwrap();
+    state.close_tab(&ticket.stamp()).unwrap();
     assert!(
         query(&state, &ticket.session, "compute", None, None, "{}")
             .await
@@ -212,7 +212,7 @@ async fn native_parameter_edits_survive_undo_redo_and_reopen_with_the_selected_o
             .await
             .unwrap();
         assert_eq!(copy.warnings, t.warnings);
-        close_game_document(&state, &redone.session).unwrap();
+        state.close_tab(&redone.stamp()).unwrap();
         let opened = load(copy.document, copy.selection).await.unwrap().unwrap();
         assert!(opened.warnings.is_empty());
         assert!(!opened.modified && !opened.can_undo);
@@ -229,7 +229,7 @@ async fn native_parameter_edits_survive_undo_redo_and_reopen_with_the_selected_o
             .await
             .unwrap();
         assert!((solved.pointer(cost_path).unwrap().as_f64().unwrap() - cost).abs() < 1e-6);
-        close_game_document(&state, &opened.session).unwrap();
+        state.close_tab(&opened.stamp()).unwrap();
     }
 }
 
@@ -289,7 +289,7 @@ async fn native_import_warns_before_the_first_query_without_any_registered_edito
         let copy = save_game_document(&state, "save".into(), opened.session.clone())
             .await
             .unwrap();
-        close_game_document(&state, &opened.session).unwrap();
+        state.close_tab(&opened.stamp()).unwrap();
         assert_eq!(opened.warnings, copy.warnings);
         let reopened = load(copy.document, copy.selection).await.unwrap().unwrap();
         assert!(reopened.warnings.is_empty());

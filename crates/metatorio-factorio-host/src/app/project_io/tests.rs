@@ -1,7 +1,9 @@
 use super::*;
-use crate::app::{RuntimeCommand, dispatch, execute_command, tests::disk_name};
+use crate::app::{dispatch, tests::disk_name};
+#[cfg(feature = "highs")]
+use metatorio_runtime::AppDocument;
 use metatorio_runtime::HistoryAction::{Redo, Undo};
-use metatorio_runtime::message::{AppMessage, ApplicationAction, CloseDecision, ProjectAction};
+use metatorio_runtime::message::{AppMessage, ApplicationAction, ProjectAction};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Mutex, task::Poll};
 use tokio::sync::oneshot;
 
@@ -15,7 +17,6 @@ mod order;
 struct FileFixture {
     state: Arc<FactorioEditor>,
     dir: tempfile::TempDir,
-    errors: Mutex<Vec<metatorio_runtime::Diagnostic>>,
     revisions: Mutex<Vec<u64>>,
     metadata: Mutex<Vec<bool>>,
     changed: tokio::sync::Notify,
@@ -52,12 +53,6 @@ fn fixture() -> (Arc<FactorioEditor>, Arc<FileFixture>, ProjectId) {
 fn fixture_with(state: FactorioEditor) -> (Arc<FactorioEditor>, Arc<FileFixture>, ProjectId) {
     let state = Arc::new(state);
     let file = Arc::new_cyclic(|weak: &std::sync::Weak<FileFixture>| {
-        let log = weak.clone();
-        let errors = state.events.command_error.listen(move |diagnostics| {
-            if let Some(file) = log.upgrade() {
-                file.errors.lock().unwrap().extend_from_slice(diagnostics);
-            }
-        });
         let client = weak.clone();
         let changed = state.documents().changes.listen(move |change| {
             let Some(file) = client.upgrade() else { return };
@@ -71,19 +66,15 @@ fn fixture_with(state: FactorioEditor) -> (Arc<FactorioEditor>, Arc<FileFixture>
             };
             file.revisions.lock().unwrap().push(revision);
             file.changed.notify_one();
-            // A view can query the document or open another file from here.
-            assert!(file.state.documents().files().try_lock().is_ok());
-            assert!(file.state.runtime.try_lock().is_ok());
-            assert!(file.state.project_files.try_lock().is_ok());
+            assert!(file.state.documents().tabs().is_ok());
         });
         FileFixture {
             state: state.clone(),
             dir: tempfile::tempdir().unwrap(),
-            errors: Default::default(),
             revisions: Default::default(),
             metadata: Default::default(),
             changed: tokio::sync::Notify::new(),
-            _listeners: vec![errors, changed],
+            _listeners: vec![changed],
         }
     });
     let project = create(&state, "original");
@@ -119,10 +110,7 @@ fn dirty(state: &FactorioEditor, project: ProjectId) -> bool {
     state.runtime.lock().unwrap().state().is_modified(project)
 }
 
-async fn replay(
-    host: &Arc<FactorioEditor>,
-    step: metatorio_runtime::HistoryAction,
-) -> DispatchResult {
+async fn replay(host: &Arc<FactorioEditor>, step: metatorio_runtime::HistoryAction) {
     dispatch(
         host,
         AppMessage::History {
@@ -131,7 +119,7 @@ async fn replay(
         },
     )
     .await
-    .unwrap()
+    .unwrap();
 }
 
 // Only disk fixtures need the complete collection. Release the runtime lock
@@ -149,34 +137,70 @@ fn pathname(path: &Path) -> String {
         .unwrap()
 }
 
-fn save_as(path: &Path) -> SaveTo {
-    SaveTo::As(path.to_string_lossy().into_owned())
-}
-
-/// Hold a real writer strictly between snapshot and serialization. Dropping
-/// the sender on a test failure also releases the blocking thread.
-async fn paused(
+// Use the same stamp as an open window. Capture before awaiting or
+// scheduling the future so tests can deliberately queue stale saves.
+fn save(
     host: &Arc<FactorioEditor>,
     project: ProjectId,
-    destination: SaveTo,
+    path: Option<&Path>,
+    close: bool,
+) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+    let expected = status(host, project).stamp();
+    let documents = host.documents().clone();
+    let path = path.map(Path::to_path_buf);
+    async move { documents.persist_tab(expected, path, close).await.map(drop) }
+}
+pub(in crate::app) fn save_as(
+    host: &Arc<FactorioEditor>,
+    project: ProjectId,
+    path: &Path,
+) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+    save(host, project, Some(path), false)
+}
+fn discard(host: &Arc<FactorioEditor>, project: ProjectId) {
+    host.documents()
+        .close_tab(&status(host, project).stamp())
+        .unwrap();
+}
+fn automatic(
+    host: &Arc<FactorioEditor>,
+    project: ProjectId,
+) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+    let owner = host
+        .runtime
+        .lock()
+        .unwrap()
+        .state()
+        .project_version(project)
+        .unwrap();
+    let host = host.clone();
+    async move { autosave(&host, owner).await }
+}
+
+/// Pause the real writer after capture, before exporting the pinned World.
+async fn paused(
+    host: &Arc<FactorioEditor>,
+    write: impl Future<Output = Result<(), String>> + Send + 'static,
 ) -> (
     oneshot::Sender<()>,
-    tokio::task::JoinHandle<Result<Option<DispatchResult>, String>>,
+    tokio::task::JoinHandle<Result<(), String>>,
 ) {
     let (started, ready) = oneshot::channel();
     let (release, wait) = oneshot::channel();
-    let app = host.clone();
-    let task = tokio::spawn(async move {
-        let observer = app.clone();
-        persist_with(&app, project, destination, None, move |doc, path| {
-            assert!(observer.runtime.try_lock().is_ok());
-            assert!(observer.project_files.try_lock().is_ok());
-            started.send(()).unwrap();
-            wait.blocking_recv().map_err(|e| e.to_string())?;
-            metatorio_runtime::stage_document_file(doc, path).map_err(|e| e.to_string())
-        })
-        .await
-    });
+    let gate = Mutex::new(Some((started, wait)));
+    let _watch = host
+        .documents()
+        .files()
+        .try_lock()
+        .unwrap()
+        .before_stage
+        .listen(move |_| {
+            if let Some((start, wait)) = gate.lock().unwrap().take() {
+                let _ = start.send(());
+                let _ = wait.blocking_recv();
+            }
+        });
+    let task = tokio::spawn(write);
     ready.await.unwrap();
     (release, task)
 }
@@ -193,9 +217,7 @@ async fn queue<F: Future>(mut operation: Pin<&mut F>) {
 async fn importing_a_copy_has_a_new_revision_and_no_automatic_destination() {
     let (host, file, original) = fixture();
     let source = file.dir.path().join("sample.metatorio");
-    persist_project(&host, original, save_as(&source))
-        .await
-        .unwrap();
+    save_as(&host, original, &source).await.unwrap();
     let before = file.state.runtime.lock().unwrap().state().revision();
     let copy = import_project_copy(&host, source.to_string_lossy().into_owned(), None)
         .await
@@ -214,9 +236,7 @@ async fn importing_a_copy_has_a_new_revision_and_no_automatic_destination() {
     ));
     assert_eq!(project_save_path(&file.state, detached), None);
     rename(&file.state, detached, "new");
-    persist_project(&host, detached, SaveTo::Automatic)
-        .await
-        .unwrap();
+    automatic(&host, detached).await.unwrap();
     assert_eq!(disk_name(&source), "original");
     let opened = open_project_file(&host, source.to_string_lossy().into_owned())
         .await
@@ -230,9 +250,7 @@ async fn replaying_an_import_does_not_save_workspace_ids_over_the_source() {
     let (host, file, project) = fixture();
     let original = file.dir.path().join("original.metatorio");
     let copy = file.dir.path().join("copy.metatorio");
-    persist_project(&host, project, save_as(&original))
-        .await
-        .unwrap();
+    save_as(&host, project, &original).await.unwrap();
     fs::copy(&original, &copy).unwrap();
     let bytes = fs::read(&copy).unwrap();
 
@@ -244,11 +262,7 @@ async fn replaying_an_import_does_not_save_workspace_ids_over_the_source() {
     assert_ne!(imported, project);
     replay(&host, Undo).await;
     assert!(fs::read(&copy).unwrap() == bytes);
-    let replayed = replay(&host, Redo).await;
-    assert!(replayed.commands.iter().any(|command| matches!(
-        command,
-        RuntimeCommand::Recompute { project, .. } if *project == imported
-    )));
+    replay(&host, Redo).await;
     let disk = metatorio_runtime::ProjectImport::read(&copy)
         .unwrap()
         .into_document()
@@ -257,20 +271,13 @@ async fn replaying_an_import_does_not_save_workspace_ids_over_the_source() {
     assert!(fs::read(&copy).unwrap() == bytes);
     assert!(!dirty(&file.state, imported));
 
-    dispatch(
-        &host,
-        AppMessage::Application(ApplicationAction::CloseProject {
-            project: imported,
-            decision: CloseDecision::Discard,
-        }),
-    )
-    .await
-    .unwrap();
+    discard(&host, imported);
     replay(&host, Undo).await;
     assert!(fs::read(&copy).unwrap() == bytes);
-    assert!(!dirty(&file.state, imported));
-
-    // Editing the reopened copy, including undo and redo of that edit, still autosaves.
+    assert!(dirty(&file.state, imported));
+    assert!(status(&host, imported).file.unwrap().protected);
+    // Only a fresh selection restores autosave authority after closing.
+    save_as(&host, imported, &copy).await.unwrap();
     dispatch(
         &host,
         AppMessage::Project {
@@ -302,16 +309,16 @@ async fn redo_import_keeps_an_unsaved_copy_if_save_as_claimed_its_file() {
         .unwrap();
     let copy = opened.projects[0];
     replay(&host, Undo).await;
-    persist_project(&host, owner, save_as(&path)).await.unwrap();
+    save_as(&host, owner, &path).await.unwrap();
     replay(&host, Redo).await;
     assert_eq!(disk_name(&path), "original");
     assert_eq!(project_save_path(&file.state, copy), None);
     assert!(dirty(&file.state, copy));
     assert!(!dirty(&file.state, owner));
-    assert!(persist_project(&host, copy, save_as(&path)).await.is_err());
+    assert!(save_as(&host, copy, &path).await.is_err());
 
     let other = file.dir.path().join("recovered.metatorio");
-    persist_project(&host, copy, save_as(&other)).await.unwrap();
+    save_as(&host, copy, &other).await.unwrap();
     replay(&host, Undo).await;
     replay(&host, Redo).await;
     assert!(!dirty(&file.state, copy));
@@ -326,9 +333,7 @@ async fn redo_import_keeps_an_unsaved_copy_if_save_as_claimed_its_file() {
 async fn detached_copy_cannot_inherit_a_destination_from_an_abandoned_branch() {
     let (host, file, original) = fixture();
     let source = file.dir.path().join("branch.metatorio");
-    persist_project(&host, original, save_as(&source))
-        .await
-        .unwrap();
+    save_as(&host, original, &source).await.unwrap();
     file.state.runtime.lock().unwrap().undo().unwrap();
     // Creating a project truncates the redo stack. The host still has
     // the source path, and an outside client may still address 'original'.
@@ -339,9 +344,7 @@ async fn detached_copy_cannot_inherit_a_destination_from_an_abandoned_branch() {
         .unwrap()
         .projects[0];
     rename(&file.state, copy, "must not overwrite the source");
-    persist_project(&host, copy, SaveTo::Automatic)
-        .await
-        .unwrap();
+    automatic(&host, copy).await.unwrap();
     assert_eq!(disk_name(&source), "original");
     assert_ne!(original, copy);
     assert_eq!(project_save_path(&file.state, copy), None);
@@ -381,7 +384,7 @@ async fn queued_save_as_cannot_cross_workspace_boundaries() {
     let (host, file, p) = fixture();
     let path = file.dir.path().join("queued.metatorio");
     let gate = file.state.documents().files().lock().await;
-    let mut save = Box::pin(persist_project(&host, p, save_as(&path)));
+    let mut save = Box::pin(save_as(&host, p, &path));
     queue(save.as_mut()).await;
     {
         let mut runtime = file.state.runtime.lock().unwrap();
@@ -399,7 +402,7 @@ async fn queued_save_as_cannot_cross_workspace_boundaries() {
 async fn save_as_cannot_bind_an_identical_replacement_workspace() {
     let (host, file, p) = fixture();
     let path = file.dir.path().join("old-session.metatorio");
-    let (release, task) = paused(&host, p, save_as(&path)).await;
+    let (release, task) = paused(&host, save_as(&host, p, &path)).await;
     {
         let mut runtime = file.state.runtime.lock().unwrap();
         // Same file IDs, byte-identical project, same revision, new lifetimes.
@@ -419,7 +422,7 @@ async fn save_as_cannot_bind_an_identical_replacement_workspace() {
 async fn mount_over_saved_project() -> (Arc<FactorioEditor>, Arc<FileFixture>, ProjectId, PathBuf) {
     let (host, file, p) = fixture();
     let path = file.dir.path().join("original.metatorio");
-    persist_project(&host, p, save_as(&path)).await.unwrap();
+    save_as(&host, p, &path).await.unwrap();
     assert_eq!(disk_name(&path), "original");
     assert_eq!(project_save_path(&file.state, p), Some(pathname(&path)));
 
@@ -442,8 +445,8 @@ async fn mount_over_saved_project() -> (Arc<FactorioEditor>, Arc<FileFixture>, P
 async fn mounted_project_has_no_remembered_path_for_save_or_close() {
     let (host, file, p, path) = mount_over_saved_project().await;
     assert_eq!(project_save_path(&file.state, p), None);
-    for to in [SaveTo::Current, SaveTo::BeforeClose] {
-        assert!(persist_project(&host, p, to).await.is_err());
+    for close in [false, true] {
+        assert!(save(&host, p, None, close).await.is_err());
     }
     assert!(dirty(&file.state, p));
     assert_eq!(disk_name(&path), "original");
@@ -453,15 +456,15 @@ async fn mounted_project_has_no_remembered_path_for_save_or_close() {
 async fn mounted_project_autosaves_only_after_its_own_save_as() {
     let (host, file, p, path) = mount_over_saved_project().await;
     let original = fs::read(&path).unwrap();
-    persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+    automatic(&host, p).await.unwrap();
     assert_eq!(fs::read(&path).unwrap(), original);
     assert!(dirty(&file.state, p));
 
     let own = file.dir.path().join("replacement.metatorio");
-    persist_project(&host, p, save_as(&own)).await.unwrap();
+    save_as(&host, p, &own).await.unwrap();
     assert_eq!(disk_name(&own), "replacement");
     rename(&file.state, p, "edited");
-    persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+    automatic(&host, p).await.unwrap();
     assert_eq!(disk_name(&own), "edited");
     assert_eq!(fs::read(&path).unwrap(), original);
     assert!(!dirty(&file.state, p));
@@ -494,7 +497,9 @@ async fn mounted_project_does_not_shadow_the_original_on_open() {
 async fn returning_to_the_pinned_value_during_save_can_mark_it_clean() {
     let (host, file, p) = fixture();
     let path = file.dir.path().join("undone.metatorio");
-    let (release, task) = paused(&host, p, save_as(&path)).await;
+    save_as(&host, p, &path).await.unwrap();
+    rename(&file.state, p, "pinned");
+    let (release, task) = paused(&host, automatic(&host, p)).await;
     let stamp = || {
         file.state
             .runtime
@@ -511,7 +516,7 @@ async fn returning_to_the_pinned_value_during_save_can_mark_it_clean() {
     assert!(before < changed && changed < stamp());
     release.send(()).unwrap();
     task.await.unwrap().unwrap();
-    assert_eq!(disk_name(&path), "original");
+    assert_eq!(disk_name(&path), "pinned");
     assert!(!dirty(&file.state, p));
 }
 
@@ -543,7 +548,7 @@ async fn cancelling_a_desktop_plan_leaves_other_saves_and_accepted_edits_alone()
         fixture_with(FactorioEditor::default().with_workspace(runtime).unwrap());
     let first = file.dir.path().join("order.metatorio");
     let second = file.dir.path().join("other.metatorio");
-    persist_project(&host, P, save_as(&first)).await.unwrap();
+    save_as(&host, P, &first).await.unwrap();
     let original = fs::read(&first).unwrap();
     let plan = || AppMessage::edit(P, F, ScopeAction::Solve(SolveAction::AutoPlan));
 
@@ -557,24 +562,7 @@ async fn cancelling_a_desktop_plan_leaves_other_saves_and_accepted_edits_alone()
         Some("early")
     ));
     queue(pending.as_mut()).await;
-    let save = AppMessage::Application(ApplicationAction::SaveProjectAs {
-        project: other,
-        path: second.to_string_lossy().into_owned(),
-    });
-    assert!(
-        dispatch_desktop(
-            &host,
-            project_guard(&host, other),
-            save.clone(),
-            Some("not-a-plan")
-        )
-        .await
-        .is_err()
-    );
-    assert!(!second.exists());
-    dispatch_desktop(&host, project_guard(&host, other), save, None)
-        .await
-        .unwrap();
+    save_as(&host, other, &second).await.unwrap();
     assert_eq!(disk_name(&second), "original");
     cancel_analysis(&file.state, "early").unwrap();
     let stopped = tokio::time::timeout(std::time::Duration::from_secs(3), pending)
@@ -618,7 +606,7 @@ async fn cancelling_a_desktop_plan_leaves_other_saves_and_accepted_edits_alone()
 #[tokio::test]
 async fn desktop_requires_a_guard_before_an_edit_can_reach_the_world_or_disk() {
     use crate::app::dispatch_desktop;
-    use metatorio_runtime::message::{DeleteDecision, ScopeAction, SolveAction};
+    use metatorio_runtime::message::{ScopeAction, SolveAction};
     let (host, file, project) = fixture();
     let path = file.dir.path().join("copy.metatorio");
     let read = || file.state.runtime.lock().unwrap().state().read_snapshot();
@@ -631,10 +619,6 @@ async fn desktop_requires_a_guard_before_an_edit_can_reach_the_world_or_disk() {
         .next()
         .unwrap()
         .0;
-    let save = AppMessage::Application(ApplicationAction::SaveProjectAs {
-        project,
-        path: path.to_string_lossy().into_owned(),
-    });
     let rename = AppMessage::Project {
         project,
         action: ProjectAction::SetName {
@@ -643,16 +627,6 @@ async fn desktop_requires_a_guard_before_an_edit_can_reach_the_world_or_disk() {
     };
     let changes = [
         rename.clone(),
-        save.clone(),
-        AppMessage::Application(ApplicationAction::SaveProject { project }),
-        AppMessage::Application(ApplicationAction::CloseProject {
-            project,
-            decision: CloseDecision::Discard,
-        }),
-        AppMessage::Application(ApplicationAction::DeleteProject {
-            project,
-            decision: DeleteDecision::Confirm,
-        }),
         AppMessage::Application(ApplicationAction::ReorderProject {
             project,
             position: 0,
@@ -673,22 +647,19 @@ async fn desktop_requires_a_guard_before_an_edit_can_reach_the_world_or_disk() {
     assert_eq!(read().revision(), start.revision());
     assert!(!path.exists());
     assert!(file.revisions.lock().unwrap().is_empty());
-    let stale = project_guard(&host, project);
+    let stale = status(&host, project).stamp();
     let saved = dispatch_desktop(&host, project_guard(&host, project), rename, None)
         .await
         .unwrap();
     assert!(saved.changed);
-    assert_eq!(
-        dispatch_desktop(&host, stale, save.clone(), None)
+    assert!(
+        host.documents()
+            .persist_tab(stale, Some(path.clone()), false)
             .await
-            .unwrap_err()
-            .code,
-        "stale-edit"
+            .is_err()
     );
     assert!(!path.exists());
-    dispatch_desktop(&host, project_guard(&host, project), save, None)
-        .await
-        .unwrap();
+    save_as(&host, project, &path).await.unwrap();
     assert_eq!(disk_name(&path), "edited");
 }
 
@@ -710,22 +681,14 @@ async fn project_file_status_can_change_without_a_document_edit() {
     let (host, file, p) = fixture();
     let first = file.dir.path().join("first.metatorio");
     let second = file.dir.path().join("second.metatorio");
-    let error = crate::app::dispatch_desktop(
-        &host,
-        project_guard(&host, p),
-        AppMessage::Application(ApplicationAction::SaveProject { project: p }),
-        None,
-    )
-    .await
-    .unwrap_err();
-    assert!(error.message.contains("尚无保存路径"));
+    assert!(save(&host, p, None, false).await.is_err());
     let initial = status(&host, p);
     assert!(initial.modified && initial.file.is_none());
     let mut binding = None;
 
     // A second Save As of an already clean file changes the binding alone.
     for dest in [&first, &second] {
-        persist_project(&host, p, save_as(dest)).await.unwrap();
+        save_as(&host, p, dest).await.unwrap();
         let current = status(&host, p);
         assert!(!current.modified);
         assert_eq!(current.session, initial.session);
@@ -737,32 +700,33 @@ async fn project_file_status_can_change_without_a_document_edit() {
     }
     let saved = fs::read(&second).unwrap();
     fs::write(&second, b"outside writer").unwrap();
-    assert!(persist_project(&host, p, SaveTo::Current).await.is_err());
+    assert!(save(&host, p, None, false).await.is_err());
     assert_eq!(fs::read(&second).unwrap(), b"outside writer");
     let conflict = status(&host, p);
     assert!(conflict.modified && conflict.file.unwrap().error.is_some());
 
     fs::write(&second, saved).unwrap();
-    persist_project(&host, p, SaveTo::Current).await.unwrap();
+    save(&host, p, None, false).await.unwrap();
     assert!(!status(&host, p).modified);
     // Repaint hints carry no revision. The host can immediately re-read.
-    assert_eq!(*file.metadata.lock().unwrap(), [true; 4]);
+    let events = file.metadata.lock().unwrap();
+    assert!(!events.is_empty() && events.iter().all(|available| *available));
     assert!(file.revisions.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn late_save_does_not_mark_new_edits_clean_and_ignores_other_projects() {
+async fn stale_selection_does_not_write_and_an_independent_project_does_not_expire_it() {
     let (host, file, p) = fixture();
     let path = file.dir.path().join("current.metatorio");
-    let (release, task) = paused(&host, p, save_as(&path)).await;
+    let (release, task) = paused(&host, save_as(&host, p, &path)).await;
     rename(&file.state, p, "new edit");
     release.send(()).unwrap();
-    task.await.unwrap().unwrap();
+    assert!(task.await.unwrap().is_err());
     assert!(dirty(&file.state, p));
     assert!(status(&host, p).modified);
-    assert_eq!(disk_name(&path), "original");
-    assert_eq!(project_save_path(&file.state, p).unwrap(), pathname(&path));
-    let (release, task) = paused(&host, p, SaveTo::Current).await;
+    assert!(!path.exists());
+    assert!(project_save_path(&file.state, p).is_none());
+    let (release, task) = paused(&host, save_as(&host, p, &path)).await;
     let other = create(&file.state, "unrelated");
     release.send(()).unwrap();
     task.await.unwrap().unwrap();
@@ -775,10 +739,10 @@ async fn late_save_does_not_mark_new_edits_clean_and_ignores_other_projects() {
 async fn save_before_close_notifies_the_committed_revision_even_if_the_waiter_left() {
     let (host, file, p) = fixture();
     let path = file.dir.path().join("closing.metatorio");
-    persist_project(&host, p, save_as(&path)).await.unwrap();
+    save_as(&host, p, &path).await.unwrap();
     rename(&file.state, p, "final state");
     let expected = file.state.runtime.lock().unwrap().state().revision() + 1;
-    let (release, task) = paused(&host, p, SaveTo::BeforeClose).await;
+    let (release, task) = paused(&host, save(&host, p, None, true)).await;
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     release.send(()).unwrap();
@@ -802,37 +766,33 @@ async fn save_before_close_notifies_the_committed_revision_even_if_the_waiter_le
 }
 
 #[tokio::test]
-async fn queued_saves_and_open_follow_a_save_as_even_after_its_waiter_is_cancelled() {
+async fn cancelled_save_as_waiter_cannot_release_the_file_queue_early() {
     let (host, file, p) = fixture();
     let old = file.dir.path().join("old.metatorio");
     let new = file.dir.path().join("new.metatorio");
-    persist_project(&host, p, save_as(&old)).await.unwrap();
+    save_as(&host, p, &old).await.unwrap();
     rename(&file.state, p, "at save as");
-    let (release, task) = paused(&host, p, save_as(&new)).await;
+    let (release, task) = paused(&host, save_as(&host, p, &new)).await;
 
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
-    rename(&file.state, p, "latest");
-    let auto = RuntimeCommand::Persist {
-        project: p,
-        path: None,
-    };
-    let explicit = RuntimeCommand::SaveProject { project: p };
-    let mut auto = std::pin::pin!(execute_command(&host, &auto));
-    let mut explicit = std::pin::pin!(execute_command(&host, &explicit));
+    let mut auto = std::pin::pin!(automatic(&host, p));
+    let mut explicit = std::pin::pin!(save(&host, p, None, false));
     let mut open = std::pin::pin!(open_project_file(&host, new.to_string_lossy().into_owned()));
     queue(auto.as_mut()).await;
     queue(explicit.as_mut()).await;
     queue(open.as_mut()).await;
     release.send(()).unwrap();
     let (a, b, opened) = tokio::join!(auto, explicit, open);
-    assert!(a.errors.is_empty() && b.errors.is_empty());
+    a.unwrap();
+    // This save still referred to the previous binding.
+    assert!(b.is_err());
     let opened = opened.unwrap();
     assert!(opened.reused);
     assert_eq!(opened.projects, [p]);
     assert_eq!(project_save_path(&file.state, p).unwrap(), opened.path);
     assert_eq!(disk_name(&old), "original");
-    assert_eq!(disk_name(&new), "latest");
+    assert_eq!(disk_name(&new), "at save as");
     assert!(!dirty(&file.state, p));
 }
 
@@ -843,20 +803,14 @@ async fn two_projects_cannot_take_the_same_destination_or_a_collection() {
     let path = file.dir.path().join("claimed.metatorio");
     let alias = file.dir.path().join(".").join("claimed.metatorio");
     let before = file.dir.path().join("other.metatorio");
-    persist_project(&host, other, save_as(&before))
-        .await
-        .unwrap();
+    save_as(&host, other, &before).await.unwrap();
     rename(&file.state, other, "unsaved");
-    let (release, first) = paused(&host, p, save_as(&path)).await;
-    let mut second = std::pin::pin!(persist_project(&host, other, save_as(&alias)));
+    let (release, first) = paused(&host, save_as(&host, p, &path)).await;
+    let mut second = std::pin::pin!(save_as(&host, other, &alias));
     queue(second.as_mut()).await;
     release.send(()).unwrap();
     first.await.unwrap().unwrap();
-    let error = second.await.unwrap_err();
-    assert!(
-        error.contains("其他项目") && error.contains("claimed.metatorio"),
-        "{error}"
-    );
+    assert!(second.await.is_err());
     assert_eq!(disk_name(&path), "original");
     assert!(dirty(&file.state, other));
     assert_eq!(
@@ -870,18 +824,17 @@ async fn two_projects_cannot_take_the_same_destination_or_a_collection() {
         .await
         .unwrap();
     // Even when only one member remains, this file is still a collection.
-    persist_project(
+    save_as(
         &host,
         imported.projects[0],
-        save_as(&file.dir.path().join("split.metatorio")),
+        &file.dir.path().join("split.metatorio"),
     )
     .await
     .unwrap();
     assert!(
-        persist_project(&host, imported.projects[1], save_as(&collection))
+        save_as(&host, imported.projects[1], &collection)
             .await
-            .unwrap_err()
-            .contains("合集")
+            .is_err()
     );
     let mut runtime = Runtime::new();
     runtime.load_document_file(&collection).unwrap();
@@ -892,9 +845,7 @@ async fn two_projects_cannot_take_the_same_destination_or_a_collection() {
 async fn save_as_preserves_unbound_collections_and_keeps_the_previous_autosave_path() {
     let (host, file, project) = fixture();
     let bound = file.dir.path().join("current.metatorio");
-    persist_project(&host, project, save_as(&bound))
-        .await
-        .unwrap();
+    save_as(&host, project, &bound).await.unwrap();
     create(&file.state, "second");
     let target = file.dir.path().join("collection.json");
     let document = collection_document(&file.state);
@@ -904,17 +855,11 @@ async fn save_as_preserves_unbound_collections_and_keeps_the_previous_autosave_p
     // Even an unopened file is protected. A failed Save As cannot redirect
     // the next automatic write or mark the current project clean.
     rename(&file.state, project, "edited");
-    assert!(
-        persist_project(&host, project, save_as(&target))
-            .await
-            .is_err()
-    );
+    assert!(save_as(&host, project, &target).await.is_err());
     assert_eq!(fs::read(&target).unwrap(), before);
     assert!(dirty(&file.state, project));
     assert_eq!(disk_name(&bound), "original");
-    persist_project(&host, project, SaveTo::Automatic)
-        .await
-        .unwrap();
+    automatic(&host, project).await.unwrap();
     assert_eq!(disk_name(&bound), "edited");
     assert!(!dirty(&file.state, project));
 
@@ -925,15 +870,9 @@ async fn save_as_preserves_unbound_collections_and_keeps_the_previous_autosave_p
     assert_eq!(copy.projects.len(), 2);
     let member = copy.projects[0];
     rename(&file.state, member, "detached");
-    assert!(
-        persist_project(&host, member, save_as(&target))
-            .await
-            .is_err()
-    );
+    assert!(save_as(&host, member, &target).await.is_err());
     assert_eq!(project_save_path(&file.state, member), None);
-    persist_project(&host, member, SaveTo::Automatic)
-        .await
-        .unwrap();
+    automatic(&host, member).await.unwrap();
     assert!(dirty(&file.state, member));
     assert_eq!(std::fs::read(target).unwrap(), before);
 }
@@ -942,7 +881,7 @@ async fn save_as_preserves_unbound_collections_and_keeps_the_previous_autosave_p
 async fn bound_file_same_size_and_mtime_change_blocks_automatic_current_and_close() {
     let (host, file, p) = fixture();
     let path = file.dir.path().join("changed.metatorio");
-    persist_project(&host, p, save_as(&path)).await.unwrap();
+    save_as(&host, p, &path).await.unwrap();
     let original = std::fs::read_to_string(&path).unwrap();
     let modified = path.metadata().unwrap().modified().unwrap();
     let outside = original.replacen("original", "external", 1);
@@ -958,22 +897,10 @@ async fn bound_file_same_size_and_mtime_change_blocks_automatic_current_and_clos
     assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
 
     rename(&file.state, p, "my edit");
-    for destination in [SaveTo::Automatic, SaveTo::Current] {
-        let err = persist_project(&host, p, destination).await.unwrap_err();
-        assert!(
-            err.contains("changed.metatorio") && err.contains("另存"),
-            "{err}"
-        );
+    assert!(automatic(&host, p).await.is_err());
+    for close in [false, true] {
+        assert!(save(&host, p, None, close).await.is_err());
     }
-    dispatch(
-        &host,
-        AppMessage::Application(ApplicationAction::CloseProject {
-            project: p,
-            decision: CloseDecision::Save,
-        }),
-    )
-    .await
-    .unwrap();
     assert!(
         file.state
             .runtime
@@ -984,15 +911,12 @@ async fn bound_file_same_size_and_mtime_change_blocks_automatic_current_and_clos
             .is_some()
     );
     assert!(dirty(&file.state, p));
-    assert_eq!(file.errors.lock().unwrap().len(), 1);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), outside);
 
     let alternate = file.dir.path().join("recovered.metatorio");
-    persist_project(&host, p, save_as(&alternate))
-        .await
-        .unwrap();
+    save_as(&host, p, &alternate).await.unwrap();
     rename(&file.state, p, "next edit");
-    persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+    automatic(&host, p).await.unwrap();
     assert_eq!(disk_name(&alternate), "next edit");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), outside);
 }
@@ -1016,23 +940,14 @@ async fn bound_file_replaced_with_a_collection_while_saving_is_not_lost() {
         .unwrap()
         .projects[0];
     rename(&file.state, p, "my edit");
-    let (release, save) = paused(&host, p, SaveTo::Automatic).await;
+    let (release, save) = paused(&host, automatic(&host, p)).await;
     let collection = collection_document(&file.state);
     assert_eq!(collection.projects.len(), 2);
     metatorio_runtime::write_document_file(&collection, &path).unwrap();
     let outside = std::fs::read(&path).unwrap();
     release.send(()).unwrap();
-    let err = save.await.unwrap().unwrap_err();
-    assert!(
-        err.contains("switched.metatorio") && err.contains("另存"),
-        "{err}"
-    );
-    assert!(
-        persist_project(&host, p, save_as(&path))
-            .await
-            .unwrap_err()
-            .contains("合集")
-    );
+    assert!(save.await.unwrap().is_err());
+    assert!(save_as(&host, p, &path).await.is_err());
     assert!(dirty(&file.state, p));
     assert_eq!(std::fs::read(&path).unwrap(), outside);
     assert_eq!(std::fs::read_dir(file.dir.path()).unwrap().count(), 1);
@@ -1042,7 +957,7 @@ async fn bound_file_replaced_with_a_collection_while_saving_is_not_lost() {
 async fn bound_file_cross_editor_conflict_keeps_clean_project_open_for_explicit_save_as() {
     let (first, source, a) = fixture();
     let path = source.dir.path().join("shared.metatorio");
-    persist_project(&first, a, save_as(&path)).await.unwrap();
+    save_as(&first, a, &path).await.unwrap();
     // A separate app has its own queue, IDs and copy of the opened file.
     let (second, editor, _) = fixture();
     let b = open_project_file(&second, path.to_str().unwrap().to_owned())
@@ -1051,12 +966,8 @@ async fn bound_file_cross_editor_conflict_keeps_clean_project_open_for_explicit_
         .projects[0];
     assert!(!dirty(&editor.state, b));
     rename(&source.state, a, "changed in first editor");
-    persist_project(&first, a, SaveTo::Automatic).await.unwrap();
-    assert!(
-        persist_project(&second, b, SaveTo::BeforeClose)
-            .await
-            .is_err()
-    );
+    automatic(&first, a).await.unwrap();
+    assert!(save(&second, b, None, true).await.is_err());
     assert!(dirty(&editor.state, b));
     assert_eq!(disk_name(&path), "changed in first editor");
 
@@ -1064,48 +975,16 @@ async fn bound_file_cross_editor_conflict_keeps_clean_project_open_for_explicit_
     // that save, nor present the in-memory copy as already saved.
     replay(&second, Undo).await;
     assert!(!dirty(&editor.state, b));
-    let restored = replay(&second, Redo).await;
+    replay(&second, Redo).await;
     assert!(dirty(&editor.state, b));
-    assert!(
-        !restored
-            .commands
-            .iter()
-            .any(|c| matches!(c, RuntimeCommand::Persist { .. }))
-    );
     assert_eq!(disk_name(&path), "changed in first editor");
 
     // Explicitly naming an existing single-project destination still
     // authorizes replacing it. The other app will detect that revision.
     rename(&editor.state, b, "chosen version");
-    persist_project(&second, b, save_as(&path)).await.unwrap();
-    assert!(persist_project(&first, a, SaveTo::Current).await.is_err());
+    save_as(&second, b, &path).await.unwrap();
+    assert!(save(&first, a, None, false).await.is_err());
     assert_eq!(disk_name(&path), "chosen version");
-}
-
-#[test]
-fn a_wait_for_the_editor_discards_the_previous_disk_check() {
-    let state = FactorioEditor::default();
-    let mut checks = 0;
-    let observed = state
-        .runtime
-        .commit_after_check(
-            || {
-                let lock = state
-                    .runtime
-                    .try_lock()
-                    .expect("must check the disk outside the editor");
-                checks += 1;
-                // The first check ends with the editor still busy. Release it
-                // exactly when the stale observation is discarded, without timers.
-                (checks, (checks == 1).then_some(lock))
-            },
-            |_, (generation, lock)| {
-                assert!(lock.is_none());
-                Ok(generation)
-            },
-        )
-        .unwrap();
-    assert_eq!(observed, 2);
 }
 
 #[tokio::test]
@@ -1113,34 +992,23 @@ async fn save_as_cannot_take_the_path_of_a_project_restored_while_staging() {
     let (host, file, a) = fixture();
     let first = file.dir.path().join("a.metatorio");
     let second = file.dir.path().join("b.metatorio");
-    persist_project(&host, a, save_as(&first)).await.unwrap();
+    save_as(&host, a, &first).await.unwrap();
     rename(&file.state, a, "unsaved");
     let b = create(&file.state, "other");
-    persist_project(&host, b, save_as(&second)).await.unwrap();
+    save_as(&host, b, &second).await.unwrap();
     let before = fs::read(&second).unwrap();
-    let binding = project_save_path(&file.state, b).unwrap();
-    {
-        let mut runtime = file.state.runtime.lock().unwrap();
-        runtime
-            .dispatch(AppMessage::Application(ApplicationAction::CloseProject {
-                project: b,
-                decision: CloseDecision::Discard,
-            }))
-            .unwrap();
-        assert!(runtime.state().project_entity(b).is_none());
-    }
+    discard(&host, b);
 
-    // A may initially choose the closed project's file. Undo publishes B
-    // immediately, before B's own persistence command can enter the queue.
-    let (release, task) = paused(&host, a, save_as(&second)).await;
+    // B may be restored and reclaim its file before A has published.
+    let (release, task) = paused(&host, save_as(&host, a, &second)).await;
     file.state.runtime.lock().unwrap().undo().unwrap();
-    assert_eq!(project_save_path(&file.state, b).as_ref(), Some(&binding));
+    assert!(status(&host, b).file.unwrap().protected);
     release.send(()).unwrap();
     assert!(task.await.unwrap().is_err());
     assert_eq!(fs::read(&second).unwrap(), before);
-    assert_eq!(project_save_path(&file.state, b), Some(binding));
+    assert!(project_save_path(&file.state, b).is_none());
     assert!(dirty(&file.state, a));
-    persist_project(&host, a, SaveTo::Automatic).await.unwrap();
+    automatic(&host, a).await.unwrap();
     assert_eq!(disk_name(&first), "unsaved");
     assert_eq!(fs::read(&second).unwrap(), before);
 }
@@ -1150,25 +1018,15 @@ async fn queued_save_as_belongs_to_the_original_project_generation() {
     let (host, file, p) = fixture();
     let path = file.dir.path().join("queued.metatorio");
     let gate = file.state.documents().files().lock().await;
-    let mut save = Box::pin(persist_project(&host, p, save_as(&path)));
+    let mut save = Box::pin(save_as(&host, p, &path));
     queue(save.as_mut()).await;
-    {
-        let mut runtime = file.state.runtime.lock().unwrap();
-        let writer = runtime.state().project_entity(p).unwrap();
-        runtime
-            .dispatch(AppMessage::Application(ApplicationAction::CloseProject {
-                project: p,
-                decision: CloseDecision::Discard,
-            }))
-            .unwrap();
-        runtime.undo().unwrap();
-        assert_ne!(runtime.state().project_entity(p).unwrap(), writer);
-    }
+    discard(&host, p);
+    host.runtime.lock().unwrap().undo().unwrap();
     drop(gate);
-    assert!(save.await.unwrap_err().contains("已关闭"));
+    assert!(save.await.is_err());
     assert!(!path.exists());
     assert_eq!(project_save_path(&file.state, p), None);
-    persist_project(&host, p, save_as(&path)).await.unwrap();
+    save_as(&host, p, &path).await.unwrap();
     assert_eq!(disk_name(&path), "original");
 }
 
@@ -1177,27 +1035,13 @@ async fn discarded_writer_cannot_publish_even_if_undo_restores_the_same_project_
     for restore in [false, true] {
         let (host, file, p) = fixture();
         let path = file.dir.path().join("bound.metatorio");
-        persist_project(&host, p, save_as(&path)).await.unwrap();
+        save_as(&host, p, &path).await.unwrap();
         let before = fs::read(&path).unwrap();
         rename(&file.state, p, "not yet saved");
-        let (release, task) = paused(&host, p, SaveTo::Automatic).await;
-        {
-            let mut runtime = file.state.runtime.lock().unwrap();
-            let writer = runtime.state().project_entity(p).unwrap();
-            runtime
-                .dispatch(AppMessage::Application(ApplicationAction::CloseProject {
-                    project: p,
-                    decision: CloseDecision::Discard,
-                }))
-                .unwrap();
-            assert!(runtime.state().project_entity(p).is_none());
-            drop(runtime);
-            assert!(project_save_path(&file.state, p).is_none());
-            if restore {
-                let mut runtime = file.state.runtime.lock().unwrap();
-                runtime.undo().unwrap();
-                assert_ne!(runtime.state().project_entity(p).unwrap(), writer);
-            }
+        let (release, task) = paused(&host, automatic(&host, p)).await;
+        discard(&host, p);
+        if restore {
+            host.runtime.lock().unwrap().undo().unwrap();
         }
         release.send(()).unwrap();
         assert!(task.await.unwrap().is_err());
@@ -1205,7 +1049,9 @@ async fn discarded_writer_cannot_publish_even_if_undo_restores_the_same_project_
         assert_eq!(fs::read(&path).unwrap(), before, "restore={restore}");
         if restore {
             assert!(dirty(&file.state, p));
-            persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+            automatic(&host, p).await.unwrap();
+            assert_eq!(fs::read(&path).unwrap(), before);
+            save_as(&host, p, &path).await.unwrap();
             assert_eq!(disk_name(&path), "not yet saved");
         }
     }
@@ -1215,7 +1061,7 @@ async fn discarded_writer_cannot_publish_even_if_undo_restores_the_same_project_
 async fn save_as_cannot_replace_a_newer_version_of_the_selected_single_project() {
     let (host, file, p) = fixture();
     let original = file.dir.path().join("original.metatorio");
-    persist_project(&host, p, save_as(&original)).await.unwrap();
+    save_as(&host, p, &original).await.unwrap();
     rename(&file.state, p, "my edit");
     let path = file.dir.path().join("existing.metatorio");
     let selected = r#"{"projects":[{"id":18,"name":"selected"}]}"#;
@@ -1223,7 +1069,7 @@ async fn save_as_cannot_replace_a_newer_version_of_the_selected_single_project()
     assert_eq!(outside.len(), selected.len());
     fs::write(&path, selected).unwrap();
     let modified = path.metadata().unwrap().modified().unwrap();
-    let (release, task) = paused(&host, p, save_as(&path)).await;
+    let (release, task) = paused(&host, save_as(&host, p, &path)).await;
     fs::write(&path, &outside).unwrap();
     fs::File::options()
         .write(true)
@@ -1241,7 +1087,7 @@ async fn save_as_cannot_replace_a_newer_version_of_the_selected_single_project()
     );
 
     // Explicitly choosing the latest file still permits replacing it.
-    persist_project(&host, p, save_as(&path)).await.unwrap();
+    save_as(&host, p, &path).await.unwrap();
     assert_eq!(disk_name(&path), "my edit");
     assert_eq!(disk_name(&original), "original");
 }
@@ -1250,7 +1096,7 @@ async fn save_as_cannot_replace_a_newer_version_of_the_selected_single_project()
 async fn bound_file_new_save_as_path_is_not_claimed_if_another_writer_got_there_first() {
     let (host, file, p) = fixture();
     let path = file.dir.path().join("not-there-yet.metatorio");
-    let (release, save) = paused(&host, p, save_as(&path)).await;
+    let (release, save) = paused(&host, save_as(&host, p, &path)).await;
     let outside = r#"{"projects":[{"id":18,"name":"the other editor"}]}"#;
     std::fs::write(&path, outside).unwrap();
     release.send(()).unwrap();
@@ -1281,20 +1127,18 @@ async fn bound_file_tracks_the_opened_bytes_and_can_be_recreated_after_deletion(
         .projects[0];
     assert_ne!(p, ProjectId(1));
     rename(&file.state, p, "autosaved");
-    persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+    automatic(&host, p).await.unwrap();
     assert_eq!(disk_name(&path), "autosaved");
     std::fs::remove_file(&path).unwrap();
     rename(&file.state, p, "recreated");
-    persist_project(&host, p, SaveTo::Current).await.unwrap();
+    save(&host, p, None, false).await.unwrap();
     assert_eq!(disk_name(&path), "recreated");
     assert!(!dirty(&file.state, p));
 }
 
 #[tokio::test]
 async fn save_as_checks_the_installed_formats_even_when_another_game_is_writing() {
-    use metatorio_workspace::{
-        DocumentHost, DocumentSource, open_local_game_document, persist_game_document,
-    };
+    use metatorio_workspace::{DocumentHost, DocumentSource, open_local_game_document};
     let foundry = ecs_app::App::new()
         .add(metatorio_foundry::install)
         .try_finish(metatorio_games::Games::assemble)
@@ -1319,7 +1163,7 @@ async fn save_as_checks_the_installed_formats_even_when_another_game_is_writing(
         (Arc::new(DocumentHost::new(foundry)), false),
         (Arc::new(DocumentHost::new(both)), true),
     ] {
-        let order = open_local_game_document(
+        let mut order = open_local_game_document(
             &host,
             "open".into(),
             metatorio_foundry::LOADER_ID.into(),
@@ -1351,9 +1195,13 @@ async fn save_as_checks_the_installed_formats_even_when_another_game_is_writing(
         {
             let path = dir.path().join(index.to_string());
             fs::write(&path, raw).unwrap();
-            let saved =
-                persist_game_document(&host, order.session.clone(), Some(path.clone())).await;
+            let saved = host
+                .persist_tab(order.stamp(), Some(path.clone()), false)
+                .await;
             assert_eq!(saved.is_err(), protected, "{raw} {saved:?}");
+            if let Ok(ticket) = saved {
+                order = ticket;
+            }
             assert_eq!(
                 fs::read_to_string(path).unwrap(),
                 if protected { raw } else { &expected }
@@ -1365,12 +1213,6 @@ async fn save_as_checks_the_installed_formats_even_when_another_game_is_writing(
 #[tokio::test]
 async fn close_only_after_successful_current_save_but_discard_still_works() {
     let (host, file, p) = fixture();
-    let close = |decision| {
-        AppMessage::Application(ApplicationAction::CloseProject {
-            project: p,
-            decision,
-        })
-    };
     let still_open = || {
         file.state
             .runtime
@@ -1380,38 +1222,27 @@ async fn close_only_after_successful_current_save_but_discard_still_works() {
             .read_project(p)
             .is_some()
     };
-    dispatch(&host, close(CloseDecision::Save)).await.unwrap();
+    assert!(save(&host, p, None, true).await.is_err());
     assert!(still_open());
-    assert_eq!(file.errors.lock().unwrap().len(), 1);
     let path = file.dir.path().join("save.metatorio");
-    persist_project(&host, p, save_as(&path)).await.unwrap();
+    save_as(&host, p, &path).await.unwrap();
     rename(&file.state, p, "needs saving");
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
-    dispatch(&host, close(CloseDecision::Save)).await.unwrap();
+    assert!(save(&host, p, None, true).await.is_err());
     assert!(still_open() && dirty(&file.state, p));
-    assert_eq!(file.errors.lock().unwrap().len(), 2);
     std::fs::remove_dir(&path).unwrap();
-    let (release, task) = paused(&host, p, SaveTo::BeforeClose).await;
+    let (release, task) = paused(&host, save(&host, p, None, true)).await;
     rename(&file.state, p, "edited while saving");
     release.send(()).unwrap();
-    assert!(task.await.unwrap().unwrap_err().contains("已修改"));
+    assert!(task.await.unwrap().is_err());
+    assert!(!path.exists());
     assert!(still_open() && dirty(&file.state, p));
-    let closed = dispatch(&host, close(CloseDecision::Save)).await.unwrap();
-    assert!(closed.changed && closed.history.workspace.undo.is_some());
-    assert_eq!(*file.revisions.lock().unwrap(), [closed.revision]);
+    save(&host, p, None, true).await.unwrap();
     assert!(!still_open());
     assert_eq!(disk_name(&path), "edited while saving");
     let other = create(&file.state, "discard");
-    dispatch(
-        &host,
-        AppMessage::Application(ApplicationAction::CloseProject {
-            project: other,
-            decision: CloseDecision::Discard,
-        }),
-    )
-    .await
-    .unwrap();
+    discard(&host, other);
     assert!(
         file.state
             .runtime
@@ -1436,18 +1267,10 @@ async fn undo_restoring_a_discarded_project_cannot_overwrite_an_imported_file() 
         } else {
             file.dir.path().join("B.metatorio")
         };
-        persist_project(&host, p, save_as(&first)).await.unwrap();
+        save_as(&host, p, &first).await.unwrap();
         let mut unrelated = collection_document(&file.state);
         unrelated.projects[0].name = "different project, same file-local ID".into();
-        dispatch(
-            &host,
-            AppMessage::Application(ApplicationAction::CloseProject {
-                project: p,
-                decision: CloseDecision::Discard,
-            }),
-        )
-        .await
-        .unwrap();
+        discard(&host, p);
         metatorio_runtime::write_document_file(&unrelated, &second).unwrap();
         let opened = open_project_file(&host, second.to_string_lossy().into_owned())
             .await
@@ -1482,10 +1305,8 @@ async fn undo_restoring_a_discarded_project_cannot_overwrite_an_imported_file() 
             opened.projects
         );
         assert_ne!(opened.projects, [p]);
-        assert_eq!(dirty(&file.state, p), same_path);
-        if same_path {
-            assert_eq!(project_save_path(&file.state, p), None);
-        }
+        assert!(dirty(&file.state, p));
+        assert!(project_save_path(&file.state, p).is_none());
         for _ in 0..2 {
             dispatch(
                 &host,
@@ -1507,16 +1328,8 @@ async fn undo_after_saving_and_closing_allows_explicit_save_to_the_same_file() {
     use metatorio_runtime::HistoryAction;
     let (host, file, p) = fixture();
     let path = file.dir.path().join("undo.metatorio");
-    persist_project(&host, p, save_as(&path)).await.unwrap();
-    dispatch(
-        &host,
-        AppMessage::Application(ApplicationAction::CloseProject {
-            project: p,
-            decision: CloseDecision::Save,
-        }),
-    )
-    .await
-    .unwrap();
+    save_as(&host, p, &path).await.unwrap();
+    save(&host, p, None, true).await.unwrap();
     assert_eq!(project_save_path(&file.state, p), None);
     dispatch(
         &host,
@@ -1530,7 +1343,7 @@ async fn undo_after_saving_and_closing_allows_explicit_save_to_the_same_file() {
     let restored = status(&host, p);
     assert!(restored.modified && restored.file.is_none_or(|f| f.protected));
     rename(&file.state, p, "restored");
-    persist_project(&host, p, save_as(&path)).await.unwrap();
+    save_as(&host, p, &path).await.unwrap();
     assert_eq!(disk_name(&path), "restored");
 }
 
@@ -1574,7 +1387,7 @@ async fn migrated_quotes_are_opened_once_as_a_protected_copy_and_resave_cleanly(
     assert!(!dirty(&file.state, p));
     assert_eq!(project_save_path(&file.state, p), None);
     rename(&file.state, p, "after");
-    persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+    automatic(&host, p).await.unwrap();
     assert!(dirty(&file.state, p));
     let again = open().await.unwrap();
     assert!(again.reused);
@@ -1585,23 +1398,10 @@ async fn migrated_quotes_are_opened_once_as_a_protected_copy_and_resave_cleanly(
             .iter()
             .any(|d| d.code == "fuel-category-sets")
     );
-    assert!(
-        crate::app::dispatch_desktop(
-            &host,
-            project_guard(&host, p),
-            AppMessage::Application(ApplicationAction::SaveProjectAs {
-                project: p,
-                path: source.to_string_lossy().into_owned(),
-            }),
-            None,
-        )
-        .await
-        .is_err()
-    );
     assert!(dirty(&file.state, p));
     assert_eq!(again.notices, opened.notices);
-    assert!(persist_project(&host, p, save_as(&source)).await.is_err());
-    persist_project(&host, p, save_as(&output)).await.unwrap();
+    assert!(save_as(&host, p, &source).await.is_err());
+    save_as(&host, p, &output).await.unwrap();
     assert_eq!(disk_name(&output), "after");
     assert_eq!(std::fs::read(&source).unwrap(), original);
     let mut fresh = Runtime::new();
@@ -1634,15 +1434,15 @@ async fn legacy_zero_term_is_kept_but_requires_review_before_overwriting() {
     assert_eq!(opened.notices[0].code, "inactive-zero-term");
     assert_eq!(project_save_path(&file.state, p), None);
     rename(&file.state, p, "new equation semantics");
-    persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+    automatic(&host, p).await.unwrap();
     assert!(dirty(&file.state, p));
     assert!(
-        persist_project(&host, p, save_as(&source))
+        save_as(&host, p, &source)
             .await
             .unwrap_err()
             .contains("另存")
     );
-    persist_project(&host, p, save_as(&output)).await.unwrap();
+    save_as(&host, p, &output).await.unwrap();
     assert_eq!(std::fs::read(&source).unwrap(), original);
     let mut fresh = Runtime::new();
     fresh.load_document_file(&output).unwrap();
@@ -1685,15 +1485,15 @@ async fn reused_sibling_number_protects_the_source_even_without_conflicting_reso
     );
     assert_eq!(project_save_path(&file.state, p), None);
     rename(&file.state, p, "renamed");
-    persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+    automatic(&host, p).await.unwrap();
     assert!(dirty(&file.state, p));
     assert!(
-        persist_project(&host, p, save_as(&source))
+        save_as(&host, p, &source)
             .await
             .unwrap_err()
             .contains("另存")
     );
-    persist_project(&host, p, save_as(&output)).await.unwrap();
+    save_as(&host, p, &output).await.unwrap();
     assert_eq!(std::fs::read(&source).unwrap(), original);
     let mut fresh = Runtime::new();
     fresh.load_document_file(&output).unwrap();
@@ -1718,20 +1518,7 @@ async fn duplicate_expression_alone_protects_the_source_until_save_as() {
     std::fs::write(&source, serde_json::to_vec(&old).unwrap()).unwrap();
     let original = std::fs::read(&source).unwrap();
     let open = || open_project_file(&host, source.to_string_lossy().into_owned());
-    let generic = crate::app::dispatch_desktop(
-        &host,
-        None,
-        AppMessage::Application(ApplicationAction::OpenProject {
-            path: source.to_string_lossy().into_owned(),
-        }),
-        None,
-    )
-    .await
-    .unwrap();
-    assert!(
-        file.errors.lock().unwrap().is_empty(),
-        "migration is a successful open"
-    );
+    let generic = open().await.unwrap();
     assert!(
         generic
             .notices
@@ -1750,19 +1537,19 @@ async fn duplicate_expression_alone_protects_the_source_until_save_as() {
     );
     assert_eq!(project_save_path(&file.state, p), None);
     rename(&file.state, p, "renamed");
-    persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+    automatic(&host, p).await.unwrap();
     assert!(dirty(&file.state, p));
     assert_eq!(std::fs::read(&source).unwrap(), original);
     let again = open().await.unwrap();
     assert!(again.reused);
     assert_eq!(again.notices, opened.notices);
     assert!(
-        persist_project(&host, p, save_as(&source))
+        save_as(&host, p, &source)
             .await
             .unwrap_err()
             .contains("另存")
     );
-    persist_project(&host, p, save_as(&output)).await.unwrap();
+    save_as(&host, p, &output).await.unwrap();
     assert_eq!(disk_name(&output), "renamed");
     let mut fresh = Runtime::new();
     fresh.load_document_file(&output).unwrap();
@@ -1783,22 +1570,14 @@ async fn duplicate_expression_alone_protects_the_source_until_save_as() {
 async fn queued_guarded_close_cannot_save_intervening_edits_or_close_the_project() {
     let (host, file, p) = fixture();
     let target = file.dir.path().join("close.metatorio");
-    persist_project(&host, p, save_as(&target)).await.unwrap();
+    save_as(&host, p, &target).await.unwrap();
     rename(&file.state, p, "visible to dialog");
-    let guard = file.state.runtime.lock().unwrap().edit_guard(p).unwrap();
-    let gate = file.state.documents().files().lock().await;
-    let mut close = Box::pin(crate::app::dispatch_edit(
-        &host,
-        Some(guard),
-        AppMessage::Application(ApplicationAction::CloseProject {
-            project: p,
-            decision: CloseDecision::Save,
-        }),
-    ));
+    let gate = host.documents().files().lock().await;
+    let mut close = Box::pin(save(&host, p, None, true));
     queue(close.as_mut()).await;
     rename(&file.state, p, "edited elsewhere");
     drop(gate);
-    close.await.unwrap();
+    assert!(close.await.is_err());
     assert_eq!(disk_name(&target), "original");
     assert_eq!(
         file.state
@@ -1812,7 +1591,6 @@ async fn queued_guarded_close_cannot_save_intervening_edits_or_close_the_project
         "edited elsewhere"
     );
     assert!(dirty(&file.state, p));
-    assert_eq!(file.errors.lock().unwrap().len(), 1);
 }
 
 fn scoped_project() -> String {
@@ -1854,21 +1632,17 @@ async fn check_protected_upgrade(original: String, expected_notice: &str) {
     assert_eq!(opened.notices[0].code, expected_notice);
     assert_eq!(project_save_path(&file.state, project), None);
     rename(&file.state, project, "new copy");
-    persist_project(&host, project, SaveTo::Automatic)
-        .await
-        .unwrap();
+    automatic(&host, project).await.unwrap();
     assert!(dirty(&file.state, project));
     assert_eq!(fs::read_to_string(&old).unwrap(), original);
     assert!(
-        persist_project(&host, project, save_as(&old))
+        save_as(&host, project, &old)
             .await
             .unwrap_err()
             .contains("另存")
     );
 
-    persist_project(&host, project, save_as(&copy))
-        .await
-        .unwrap();
+    save_as(&host, project, &copy).await.unwrap();
     assert!(!dirty(&file.state, project));
     assert_eq!(
         project_save_path(&file.state, project).unwrap(),
@@ -1876,9 +1650,7 @@ async fn check_protected_upgrade(original: String, expected_notice: &str) {
     );
     assert_eq!(disk_name(&copy), "new copy");
     rename(&file.state, project, "next edit");
-    persist_project(&host, project, SaveTo::Automatic)
-        .await
-        .unwrap();
+    automatic(&host, project).await.unwrap();
     let mut expected = metatorio_runtime::ProjectImport::parse(&original)
         .unwrap()
         .into_document()
@@ -1907,9 +1679,7 @@ async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
     let (host, file, plain) = fixture();
     let plain_path = file.dir.path().join("plain.metatorio");
     let local = file.dir.path().join("local.metatorio");
-    persist_project(&host, plain, save_as(&plain_path))
-        .await
-        .unwrap();
+    save_as(&host, plain, &plain_path).await.unwrap();
     fs::write(&local, scoped_project()).unwrap();
     let opened = open_project_file(&host, local.to_string_lossy().into_owned())
         .await
@@ -1923,9 +1693,7 @@ async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
             .unwrap()
     };
     rename(&file.state, plain, "still compatible");
-    persist_project(&host, plain, SaveTo::Automatic)
-        .await
-        .unwrap();
+    automatic(&host, plain).await.unwrap();
     let untouched = on_disk(&plain_path);
     assert!(!untouched.origin.is_legacy());
     assert_eq!(untouched.projects.len(), 1);
@@ -1944,9 +1712,7 @@ async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
             },
         ))
         .unwrap();
-    persist_project(&host, project, SaveTo::Automatic)
-        .await
-        .unwrap();
+    automatic(&host, project).await.unwrap();
     let inherited = on_disk(&local);
     assert!(!inherited.origin.is_legacy());
     assert!(
@@ -1959,9 +1725,7 @@ async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
     );
 
     file.state.runtime.lock().unwrap().undo().unwrap();
-    persist_project(&host, project, SaveTo::Automatic)
-        .await
-        .unwrap();
+    automatic(&host, project).await.unwrap();
     let restored = on_disk(&local);
     assert!(!restored.origin.is_legacy());
     let scoped = &restored.projects[0];
@@ -2029,14 +1793,14 @@ async fn legacy_template_conflicts_are_scoped_to_the_import_and_protect_the_orig
     );
     assert_eq!(project_save_path(&file.state, id), None);
     rename(&file.state, id, "reviewed");
-    persist_project(&host, id, SaveTo::Automatic).await.unwrap();
+    automatic(&host, id).await.unwrap();
     assert!(
-        persist_project(&host, id, save_as(&path))
+        save_as(&host, id, &path)
             .await
             .unwrap_err()
             .contains("另存")
     );
-    persist_project(&host, id, save_as(&copy)).await.unwrap();
+    save_as(&host, id, &copy).await.unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     let mut fresh = Runtime::new();
     fresh.load_document_file(&copy).unwrap();
@@ -2060,25 +1824,26 @@ async fn queued_autosaves_stage_the_latest_bound_revision_only_once() {
 
     let (host, file, project) = fixture();
     let path = file.dir.path().join("queued.metatorio");
-    persist_project(&host, project, save_as(&path))
-        .await
-        .unwrap();
+    save_as(&host, project, &path).await.unwrap();
     let stages = Arc::new(AtomicUsize::new(0));
-    let save = |to| {
-        let stages = stages.clone();
-        persist_with(&host, project, to, None, move |doc, target| {
-            stages.fetch_add(1, Ordering::Relaxed);
-            metatorio_runtime::stage_document_file(doc, target).map_err(|e| e.to_string())
-        })
-    };
+    let counter = stages.clone();
+    let _watch = host
+        .documents()
+        .files()
+        .try_lock()
+        .unwrap()
+        .before_stage
+        .listen(move |_| {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
 
     // Both requests reach the queue before either is allowed to take a snapshot.
     let gate = file.state.documents().files().lock().await;
     rename(&file.state, project, "early");
-    let mut first = Box::pin(save(SaveTo::Automatic));
+    let mut first = Box::pin(automatic(&host, project));
     queue(first.as_mut()).await;
     rename(&file.state, project, "latest");
-    let mut second = Box::pin(save(SaveTo::Automatic));
+    let mut second = Box::pin(automatic(&host, project));
     queue(second.as_mut()).await;
     drop(gate);
     first.await.unwrap();
@@ -2089,20 +1854,20 @@ async fn queued_autosaves_stage_the_latest_bound_revision_only_once() {
 
     // Explicit saves still write. A clean flag from a different destination
     // is insufficient to deduplicate a new World revision.
-    save(SaveTo::Current).await.unwrap();
+    save(&host, project, None, false).await.unwrap();
     assert_eq!(stages.load(Ordering::Relaxed), 2);
     rename(&file.state, project, "newer");
     file.state.runtime.lock().unwrap().mark_saved(project);
-    save(SaveTo::Automatic).await.unwrap();
+    automatic(&host, project).await.unwrap();
     assert_eq!(disk_name(&path), "newer");
     assert_eq!(stages.load(Ordering::Relaxed), 3);
 
     // The destination can disappear or change even at the same revision.
     fs::remove_file(&path).unwrap();
-    save(SaveTo::Automatic).await.unwrap();
+    automatic(&host, project).await.unwrap();
     assert_eq!(disk_name(&path), "newer");
     fs::write(&path, b"external writer").unwrap();
-    assert!(save(SaveTo::Automatic).await.is_err());
+    assert!(automatic(&host, project).await.is_err());
     assert_eq!(fs::read(&path).unwrap(), b"external writer");
     assert!(dirty(&file.state, project));
 }

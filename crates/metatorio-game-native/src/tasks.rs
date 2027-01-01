@@ -9,7 +9,7 @@ pub enum Prompt {
     Open,
     Companion(String),
     Directory(String),
-    Save,
+    Save(metatorio_workspace::TabId),
 }
 
 pub(super) type Picker = Arc<dyn Fn(Prompt) -> Option<PathBuf> + Send + Sync>;
@@ -56,9 +56,6 @@ pub(super) enum Command {
     },
     Edit(GameDocumentEdit),
     Preview,
-    Save,
-    SaveAs,
-    Close,
 }
 
 pub(super) enum Reply {
@@ -68,8 +65,6 @@ pub(super) enum Reply {
     Query(GameQuery, Option<Arguments>),
     Edited(GameDocumentTicket),
     Preview(SavedDocument),
-    Saved(GameDocumentTicket),
-    Closed,
 }
 
 async fn blocking<T: Send + 'static>(
@@ -179,33 +174,13 @@ impl Command {
             Self::Preview => host::save_game_document(&host, id, session)
                 .await
                 .map(Reply::Preview),
-            Self::Save => host::persist_game_document(&host, session, None)
-                .await
-                .map(Reply::Saved),
-            Self::SaveAs => {
-                // None is a request to overwrite the bound file, never a
-                // picker cancellation. Only forward an explicit selection.
-                let Some(path) = blocking(move || Ok(pick(Prompt::Save))).await? else {
-                    return Ok(Reply::Cancelled);
-                };
-                host::persist_game_document(&host, session, Some(path))
-                    .await
-                    .map(Reply::Saved)
-            }
-            Self::Close => {
-                blocking(move || {
-                    host::close_game_document(&host, &session)?;
-                    Ok(Reply::Closed)
-                })
-                .await
-            }
         }
     }
 }
 
 pub(super) struct Task {
     reply: oneshot::Receiver<Result<Reply, String>>,
-    pub(super) run: Option<String>,
+    pub(super) run: String,
     stopping: bool,
 }
 
@@ -214,14 +189,7 @@ impl GamesPanel {
         if self.pending() {
             return;
         }
-        // The toolbar precedes the form in layout order. A last-minute
-        // keystroke must also guard the command queued earlier this frame.
-        if self.draft()
-            && !matches!(
-                command,
-                Command::Edit(GameDocumentEdit::Apply { .. }) | Command::Close
-            )
-        {
+        if self.draft() && !matches!(command, Command::Edit(GameDocumentEdit::Apply { .. })) {
             self.error = Some("请先应用修改或放弃草稿".into());
             return;
         }
@@ -230,10 +198,6 @@ impl GamesPanel {
             (Command::Open { .. }, _) | (_, None) => return,
             (_, Some(ticket)) => ticket.session.clone(),
         };
-        let cancellable = matches!(
-            command,
-            Command::Open { .. } | Command::Query { .. } | Command::Edit(_) | Command::Preview
-        );
         if matches!(command, Command::Query { .. }) {
             self.answer = None;
         }
@@ -245,7 +209,7 @@ impl GamesPanel {
         let id = format!("native-game-document:{session}");
         self.task = Some(Task {
             reply,
-            run: cancellable.then(|| id.clone()),
+            run: id.clone(),
             stopping: false,
         });
         self.error = None;
@@ -268,7 +232,7 @@ impl GamesPanel {
         };
         ui.horizontal(|ui| {
             ui.spinner();
-            if task.run.is_some() && !task.stopping && ui.button("取消任务").clicked() {
+            if !task.stopping && ui.button("取消任务").clicked() {
                 task.stopping = true;
                 ui.ctx().request_repaint();
             }
@@ -288,9 +252,8 @@ impl GamesPanel {
             Err(TryRecvError::Closed) => Err("游戏文档后台任务意外结束".into()),
             Err(TryRecvError::Empty) => {
                 // A request may precede registration. Keep polling even off-screen.
-                if task.stopping
-                    && let Some(id) = &task.run
-                {
+                if task.stopping {
+                    let id = &task.run;
                     if let Err(error) = self.host.tasks().cancel(id) {
                         self.error = Some(error);
                     }

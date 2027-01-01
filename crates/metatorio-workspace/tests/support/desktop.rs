@@ -15,9 +15,18 @@ fn arg<T: DeserializeOwned>(args: &Value, name: &str) -> Result<T, String> {
 pub struct Desktop {
     exits: std::collections::HashMap<u32, host::WorkspaceExit>,
     next: u32,
+    paths: Vec<String>,
 }
 
 impl Desktop {
+    #[allow(dead_code)]
+    pub fn with_paths(paths: Vec<String>) -> Self {
+        Self {
+            paths,
+            ..Self::default()
+        }
+    }
+
     pub async fn invoke(
         &mut self,
         host: &DocumentHost,
@@ -96,7 +105,19 @@ impl Desktop {
             "save_game_document" => {
                 json!(host::save_game_document(host, run()?, session()?).await?)
             }
-            "close_game_document" => json!(host::close_game_document(host, &session()?)?),
+            "persist_tab" => {
+                let path = if arg::<bool>(args, "saveAs")? {
+                    let i: usize = arg(args, "file")?;
+                    Some(self.paths.get(i).ok_or("unsupported fixture file")?.into())
+                } else {
+                    None
+                };
+                json!(
+                    host.persist_tab(arg(args, "expected")?, path, arg(args, "close")?)
+                        .await?
+                )
+            }
+            "close_tab" => json!(host.close_tab(&arg(args, "expected")?)?),
             _ => return Err(format!("unexpected command {command}")),
         })
     }

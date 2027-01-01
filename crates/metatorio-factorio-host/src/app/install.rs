@@ -35,11 +35,38 @@ pub(crate) async fn load_game_context_and_activate(
 
 // ── Commands ──────────────────────────────────────────────────────
 
-/// 激活指定上下文（按需从缓存加载其数据仓库）并广播变更。
-///
-/// GUI 命令与消息层（`ApplicationAction::SetActiveContext`）共用：上下文的
-/// 注册表/缓存只有 app 层能碰，把它做成单一实现，避免「GUI 能切、agent 不能」
-/// 或两条路径行为漂移。
+/// Changes to the installed catalog are independent of document history.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ContextChange {
+    Activate {
+        #[serde(deserialize_with = "Option::deserialize")]
+        #[schemars(schema_with = "Option::<String>::json_schema")]
+        #[cfg_attr(feature="specta",specta(type=Option<String>))]
+        id: Option<String>,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    Remove {
+        id: String,
+    },
+}
+
+pub async fn change_context(
+    host: &Arc<FactorioEditor>,
+    change: ContextChange,
+) -> Result<ContextList, String> {
+    match change {
+        ContextChange::Activate { id } => activate_context(host, id).await,
+        ContextChange::Rename { id, name } => rename_registered_context(host, id, name).await,
+        ContextChange::Remove { id } => delete_registered_context(host, id).await,
+    }
+}
+
+/// Activate a registered context and notify every editor.
 pub(crate) async fn activate_context(
     host: &Arc<FactorioEditor>,
     id: Option<String>,

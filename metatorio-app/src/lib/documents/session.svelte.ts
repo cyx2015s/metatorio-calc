@@ -2,7 +2,7 @@ import { commands, events, type WorkspaceTabs_Serialize, type WorkspaceChangedEv
 import { desktopCommands } from "$lib/runtime/desktop-commands";
 
 import { Resource } from "@tauri-apps/api/core";
-import type { ChosenDocument } from "$lib/runtime/game-bindings";
+import type { ChosenDocument, GameDocumentTicket_Serialize as Ticket, TabStamp_Deserialize } from "$lib/runtime/game-bindings";
 
 export const documents = desktopCommands(commands);
 export type OpenRequest = Awaited<ReturnType<typeof documents.takeOpenRequests>>[number];
@@ -64,6 +64,24 @@ export function gameTabs(game: string) {
 
 export function documentTab(game: string, id: number | string) {
   return snapshot.tabs.find(t => t.game === game && t.id === String(id));
+}
+
+// Use the exact publication behind a confirmation, even if a later
+// notification moves or saves this tab while a native dialog is open.
+export function stamp({game, id, session, modified, file}: Ticket): TabStamp_Deserialize {
+  return {game, id, session, modified, binding: file?.binding ?? null};
+}
+
+export function saveTab(tab: Ticket, saveAs = false, close = false) {
+  return documents.persistTab(stamp(tab), saveAs || !tab.file || tab.file.protected, close);
+}
+
+export function closeTab(tab: Ticket) {
+  return documents.closeTab(stamp(tab));
+}
+
+export function sheetTabs() {
+  return snapshot.tabs.filter(tab => !hasEditor(tab.game));
 }
 
 export function nativeGames() {

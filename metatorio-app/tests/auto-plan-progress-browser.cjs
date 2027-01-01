@@ -22,7 +22,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
         const id = rawCallback(callback); callbacks.set(id, callback); return id;
       };
       window.__TAURI_INTERNALS__.invoke = async (command, args) => {
-        if (command === 'pick_project_save_path') {
+        if (command === 'persist_tab' && args.saveAs) {
           window.__savedAmount = other.scopes[0].targets[0].amount;
           return null;
         }

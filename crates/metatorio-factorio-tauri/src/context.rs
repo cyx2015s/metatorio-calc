@@ -66,6 +66,15 @@ pub(crate) fn list_contexts(host: HostState<'_>) -> ContextList {
     app::list_contexts(&host)
 }
 
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn change_context(
+    host: HostState<'_>,
+    change: app::ContextChange,
+) -> Result<ContextList, String> {
+    app::change_context(&host, change).await
+}
+
 /// 打开系统文件对话框，选择 Factorio 可执行文件（用于导出游戏上下文）。
 #[tauri::command]
 #[specta::specta]

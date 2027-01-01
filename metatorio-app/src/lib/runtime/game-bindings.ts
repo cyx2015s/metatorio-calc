@@ -20,8 +20,8 @@ export const commands = {
 	queryGameDocument: (runId: string, session: string, capability: string | null, provider: string | null, input: string) => __TAURI_INVOKE<GameQuery_Serialize>("query_game_document", { runId, session, capability, provider, input }),
 	editGameDocument: (runId: string, session: string, edit: GameDocumentEdit_Deserialize) => __TAURI_INVOKE<GameDocumentTicket_Serialize>("edit_game_document", { runId, session, edit }),
 	saveGameDocument: (runId: string, session: string) => __TAURI_INVOKE<SavedDocument>("save_game_document", { runId, session }),
-	persistGameDocument: (session: string, saveAs: boolean) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("persist_game_document", { session, saveAs }),
-	closeGameDocument: (session: string) => __TAURI_INVOKE<null>("close_game_document", { session }),
+	persistTab: (expected: TabStamp_Deserialize, saveAs: boolean, close: boolean) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("persist_tab", { expected, saveAs, close }),
+	closeTab: (expected: TabStamp_Deserialize) => __TAURI_INVOKE<null>("close_tab", { expected }),
 	cancelAnalysis: (runId: string) => __TAURI_INVOKE<null>("cancel_analysis", { runId }),
 	/**  Snapshot all open documents, including any live editor registrations. */
 	workspaceTabs: () => __TAURI_INVOKE<WorkspaceTabs_Serialize>("workspace_tabs"),

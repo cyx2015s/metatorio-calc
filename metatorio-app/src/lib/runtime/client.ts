@@ -4,7 +4,7 @@ import { documents } from "$lib/documents/session.svelte";
 import { commands as generatedCommands, events } from "./bindings.ts";
 import { desktopCommands } from "./desktop-commands.ts";
 import type {
-  AutoPlanProgressNotification_Serialize, CommandErrorEvent_Serialize, ContextErrorEvent,
+  AutoPlanProgressNotification_Serialize, CommandErrorEvent_Serialize,
   ContextsChangedEvent_Serialize, SolveErrorEvent_Serialize, SolveResultEvent_Serialize,
 } from "./bindings";
 export type { ProjectFileOpen, ExportInfo as NetworkPngExport } from "./bindings.ts";
@@ -59,7 +59,7 @@ export const processLookup = commands.processLookup;
 export const processCoverage = commands.processCoverage;
 export const previewTemplate = commands.previewTemplate;
 export const openProjectFile = commands.openProjectFile;
-export const pickProjectSavePath = commands.pickProjectSavePath;
+export const changeContext = commands.changeContext;
 
 // 适配器保留现有界面的参数顺序与可选 mod 目录参数。
 export const loadGameContext = (executablePath: string, modDir?: string | null) => commands.loadGameContext(executablePath, modDir ?? null);
@@ -82,5 +82,4 @@ export const onAutoPlanProgress = (handler: (progress: AutoPlanProgressNotificat
 export const onSolveResult = (handler: (result: SolveResultEvent_Serialize) => void) => events.solveResult.listen(event => handler(event.payload));
 export const onSolveError = (handler: (message: SolveErrorEvent_Serialize) => void) => events.solveError.listen(event => handler(event.payload));
 export const onContextsChanged = (handler: (list: ContextsChangedEvent_Serialize) => void) => events.contextsChanged.listen(event => handler(event.payload));
-export const onContextError = (handler: (message: ContextErrorEvent) => void) => events.contextError.listen(event => handler(event.payload));
 export const onCommandError = (handler: (errors: CommandErrorEvent_Serialize) => void) => events.commandError.listen(event => handler(event.payload));

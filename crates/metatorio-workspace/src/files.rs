@@ -54,6 +54,9 @@ struct Claim {
 
 #[derive(Default)]
 pub struct Directory {
+    #[cfg(feature = "file-test-hook")]
+    #[doc(hidden)]
+    pub before_stage: crate::Signal<()>,
     paths: Vec<Weak<Claim>>,
     checks: Arc<[ReplacementCheck]>,
 }

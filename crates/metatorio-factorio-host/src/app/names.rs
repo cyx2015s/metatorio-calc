@@ -357,8 +357,7 @@ pub(crate) fn resolve_context_id(
     }
     with_runtime(state, |runtime| {
         runtime.active_context().map(str::to_string).ok_or_else(|| {
-            "没有激活的游戏上下文：先在返回值里指定 context_id，或用 dispatch 的 set-active-context 选中一个"
-                .to_string()
+            "没有激活的游戏上下文：先指定 context_id，或用 change_context 激活一份数据".to_string()
         })
     })
 }

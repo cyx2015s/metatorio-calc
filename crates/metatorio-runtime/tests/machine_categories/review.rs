@@ -106,13 +106,7 @@ fn exact_machine_check_is_read_only_and_disabling_is_one_guarded_transaction() {
             .unwrap();
         assert!(receipt.changed);
         assert_eq!(rt.state().revision(), before_view.revision() + 1);
-        assert_eq!(receipt.commands.len(), 2);
-        assert!(
-            receipt
-                .commands
-                .iter()
-                .any(|c| matches!(c, RuntimeCommand::Persist { project: P, .. }))
-        );
+        assert!(rt.state().is_modified(P));
         let mut expected = before_view.export_document();
         let p = &mut expected.projects[0];
         let rows = &mut p

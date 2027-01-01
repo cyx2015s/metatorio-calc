@@ -1,7 +1,7 @@
 //! Commands are edits, not partial save documents. A reset is always explicit.
 use metatorio_runtime::{
-    AppMessage, ApplicationAction, FactoryContextAction, ModuleAction, ProjectAction, ScopeAction,
-    SettingAction, settings::fields,
+    AppMessage, FactoryContextAction, ModuleAction, ProjectAction, ScopeAction, SettingAction,
+    settings::fields,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -27,7 +27,6 @@ fn nullable<T: DeserializeOwned>(mut wire: Value, field: &str) {
 
 #[test]
 fn reset_requires_a_present_nullable_field() {
-    nullable::<ApplicationAction>(json!({"set-active-context":{"context":"A"}}), "context");
     nullable::<ProjectAction>(json!({"set-context":{"context":"A"}}), "context");
     nullable::<SettingAction>(
         json!({"set-value":{"field":"quality_limit","value":"rare"}}),

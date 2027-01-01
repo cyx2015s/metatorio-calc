@@ -231,7 +231,7 @@ fn native_sample_and_user_document_share_an_explicit_directory_import() {
         rt.handle().clone(),
         move |prompt| match prompt {
             Prompt::Open => Some(source.clone()),
-            Prompt::Save => saves.lock().unwrap().next(),
+            Prompt::Save(_) => saves.lock().unwrap().next(),
             Prompt::Directory(label) => {
                 assert_eq!(label, "table folder");
                 folders.lock().unwrap().next().unwrap()
@@ -285,7 +285,7 @@ fn native_sample_and_user_document_share_an_explicit_directory_import() {
     click(&mut panel, &ctx, "运行");
     assert_eq!(answer(&panel)["result"], "legacy:User text");
     click(&mut panel, &ctx, "另存为…");
-    assert!(form(&panel).error.is_some());
+    assert!(visible(&frame(&mut panel, &ctx, vec![]), "知道了").is_some());
     assert!(visible(&frame(&mut panel, &ctx, vec![]), "保存").is_none());
     click(&mut panel, &ctx, "另存为…");
     assert_eq!(fs::read_to_string(output).unwrap(), "legacy:User text");
@@ -363,12 +363,12 @@ fn file_conflicts_and_cancelled_save_as_preserve_the_document_and_its_selection(
     assert!(visible(&frame(&mut panel, &ctx, vec![]), "重试保存").is_some());
     // A directory is not a document. Keep the original binding and error.
     click(&mut panel, &ctx, "另存为…");
-    assert!(form(&panel).error.is_some());
+    assert!(visible(&frame(&mut panel, &ctx, vec![]), "知道了").is_some());
     let source = form(&panel).ticket.as_ref().unwrap().file.as_ref().unwrap();
     assert!(source.error.is_some());
     assert_eq!(source.name, "lines.txt");
     click(&mut panel, &ctx, "另存为…");
-    assert_eq!(form(&panel).error, None);
+    assert!(visible(&frame(&mut panel, &ctx, vec![]), "知道了").is_none());
     assert!(!panel.unsaved());
     let target = form(&panel).ticket.as_ref().unwrap().file.as_ref().unwrap();
     assert_eq!(target.name, "copy.txt");
@@ -619,7 +619,7 @@ fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo()
         app.try_finish(Games::assemble).unwrap(),
         rt.handle().clone(),
         move |prompt| {
-            assert!(matches!(prompt, Prompt::Save));
+            assert!(matches!(prompt, Prompt::Save(_)));
             Some(selected.clone())
         },
     )

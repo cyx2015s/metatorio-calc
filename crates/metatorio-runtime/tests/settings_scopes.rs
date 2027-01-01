@@ -552,10 +552,6 @@ fn inherited_planning_changes_expire_plans_but_only_changed_lps_are_scheduled() 
             let plans = [A, B, U].map(|s| r.analysis_snapshot(P, s).unwrap());
             let result = r.dispatch(change).unwrap();
             assert!(result.changed);
-            assert!(result.commands.contains(&RuntimeCommand::Persist {
-                project: P,
-                path: None
-            }));
             assert_eq!(
                 requests(&result),
                 if raises_limit { vec![A, U] } else { vec![] }

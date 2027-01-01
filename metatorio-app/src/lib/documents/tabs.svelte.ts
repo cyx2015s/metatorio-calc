@@ -1,9 +1,9 @@
 import { getContext, setContext, type Snippet } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
-import type { ChosenDocument } from "$lib/runtime/game-bindings";
+import type { ChosenDocument, GameDocumentTicket_Serialize as Ticket } from "$lib/runtime/game-bindings";
 import type { OpenRequest } from "./session.svelte";
 import { windowExit } from "./exit.svelte";
-import { gameTabs } from "./session.svelte";
+import { documentTab, gameTabs, sheetTabs } from "./session.svelte";
 
 export type Menu = Snippet<[close: () => void]>;
 
@@ -41,7 +41,23 @@ type Editor = {
 
 export class DocumentTab {
   pane = $state.raw<Pane & Actions | null>(null);
-  constructor(readonly id: number, readonly initial: OpenRequest | null) {}
+  // A launcher can become a reader and return to the picker. Its local
+  // key is for the DOM only. File status and history live on the host tab.
+  reading = $state.raw<Pick<Ticket, "game" | "id"> | null>(null);
+  opening = $state(false);
+
+  constructor(readonly id: number, readonly initial: OpenRequest | null, ticket?: Ticket) {
+    this.attach(ticket);
+  }
+
+  attach(ticket?: Ticket) {
+    this.reading = ticket ? {game: ticket.game, id: ticket.id} : null;
+  }
+
+  get ticket() {
+    const key = this.reading;
+    return key ? documentTab(key.game, key.id) ?? null : null;
+  }
 }
 
 const key = Symbol("document-tabs");
@@ -63,6 +79,16 @@ export class DocumentTabs {
 
   constructor() {
     setContext(key, this);
+    $effect(() => {
+      // A local open publishes before its IPC reply. Let the launcher
+      // claim that tab first. Attach other clients' tabs without stealing focus.
+      if (this.items.some(tab => tab.opening)) return;
+      const missing = sheetTabs().filter(t => !this.items.some(({reading}) => reading?.id === t.id && reading.game === t.game));
+      if (!missing.length) return;
+      const pages = missing.map(t => new DocumentTab(++this.#serial, null, t));
+      this.items = [...this.items, ...pages];
+      this.current ??= pages[0];
+    });
   }
 
   get active() {

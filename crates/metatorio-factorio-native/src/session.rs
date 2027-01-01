@@ -9,8 +9,8 @@ use egui::Context;
 use metatorio_activity_native::ProcessPanel;
 use metatorio_factorio_host::app::{self, FactorioEditor};
 use metatorio_runtime::{
-    AppMessage, ApplicationAction, Diagnostic, EditGuard, HistoryFocus, MachineReview, MechanicId,
-    ProjectId, Runtime, solve::WorkspaceId, state::read::ReadSnapshot,
+    AppMessage, Diagnostic, EditGuard, HistoryFocus, MachineReview, MechanicId, ProjectId, Runtime,
+    solve::WorkspaceId, state::read::ReadSnapshot,
 };
 use std::{
     path::PathBuf,
@@ -70,7 +70,6 @@ pub enum Dialog {
     LoadDump,
     OpenCopy,
     ExchangePorts,
-    SaveAs { base: EditGuard },
 }
 
 pub struct Session {
@@ -286,12 +285,6 @@ impl Session {
         });
     }
 
-    pub(crate) fn save_as(&self, project: ProjectId) -> Option<Dialog> {
-        Some(Dialog::SaveAs {
-            base: self.view.guard(project)?.clone(),
-        })
-    }
-
     pub fn complete_dialog(&mut self, dialog: Dialog, path: PathBuf) {
         match app::project_path_text(&path) {
             Err(error) => self.editor.report(error.to_string().into()),
@@ -327,14 +320,6 @@ impl Session {
                         inbox.notify(Event::Opened { workspace, result });
                     });
                 }
-                Dialog::SaveAs { base } => self.submit(
-                    AppMessage::Application(ApplicationAction::SaveProjectAs {
-                        project: base.project,
-                        path: path.to_owned(),
-                    }),
-                    Some(base),
-                    Submission::Command,
-                ),
             },
         }
     }

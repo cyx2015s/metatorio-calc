@@ -194,7 +194,13 @@ async fn local_catalog_and_project_copy_use_the_session_installation() {
     let [project] = copy.projects.as_slice() else {
         panic!("expected one project")
     };
-    assert!(app::project_save_path(&state, *project).is_none());
+    let tabs = state.documents().read_tabs().unwrap();
+    let tab = tabs
+        .tabs
+        .iter()
+        .find(|t| t.id == project.0.to_string())
+        .unwrap();
+    assert!(tab.file.is_none());
     let saved = state
         .try_read(|r| {
             let press = r.context_store_by_id(&id).unwrap().entity("press").unwrap();

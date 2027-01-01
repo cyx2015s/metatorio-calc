@@ -6,13 +6,12 @@ pub mod files;
 pub mod jobs;
 mod local;
 mod sessions;
-pub use local::{
-    DocumentFile, DocumentSource, FileRead, GameDocumentMenu, game_document_menu,
-    persist_game_document,
+pub use local::{DocumentFile, DocumentSource, FileRead, GameDocumentMenu, game_document_menu};
+use metatorio_games::{
+    Document, GameQuery, Games, ReplacementCheck, SavedDocument, Session, Source,
 };
-use metatorio_games::{Document, Games, ReplacementCheck, SavedDocument, Session, Source};
 use metatorio_tasks::Tasks;
-pub use sessions::{Editor, TabId, TabStamp, WorkspaceExit, WorkspaceTabs};
+pub use sessions::{Editor, TabId, TabStamp, TabStore, WorkspaceExit, WorkspaceTabs};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, MutexGuard},
@@ -21,10 +20,10 @@ use std::{
 pub struct DocumentHost {
     games: Result<Games, String>,
     tasks: Tasks,
-    documents: Editor<Documents>,
+    documents: Arc<Editor<Documents>>,
     editors: Vec<sessions::Registration>,
     files: files::FileQueue,
-    pub changes: Signal<WorkspaceChange>,
+    pub changes: Arc<Signal<WorkspaceChange>>,
 }
 
 #[derive(Default)]
@@ -79,7 +78,7 @@ impl DocumentHost {
             files: files::FileQueue::with_checks(checks.collect()),
             games,
             tasks: Tasks::default(),
-            documents: Editor::new(Documents::default(), Arc::default()),
+            documents: Arc::new(Editor::new(Documents::default(), Arc::default())),
             editors: vec![],
             changes: Default::default(),
         }
@@ -443,19 +442,7 @@ fn current(state: &DocumentHost, id: &str) -> Result<Arc<Session>, String> {
     Ok(state.documents()?.current(id)?.document().clone())
 }
 
-/// A late close is idempotent and can never release a newer document.
-pub fn close_game_document(state: &DocumentHost, session: &str) -> Result<(), String> {
-    let removed = state.documents()?.remove(session);
-    if let Some(closed) = removed {
-        state.changed(&closed.game, None);
-    }
-    Ok(())
-}
-
-use metatorio_games::GameQuery;
-
-/// Return text all the way through WebView. A JS JSON round-trip would
-/// round large identifiers and long numeric tokens in third-party results.
+/// Preserve integer identifiers and long numeric tokens across the WebView.
 pub async fn query_game_document(
     state: &DocumentHost,
     run_id: String,
@@ -633,9 +620,20 @@ pub async fn edit_game_document(
         state.changed(&reply.game, None);
     }
     if autosave {
-        // An edit that committed must return its publication even when the
-        // disk write fails. A solver failure likewise cannot undo the edit.
-        persist_game_document(state, reply.session, None).await
+        // The edit has committed. A disk conflict belongs to the live
+        // binding. Return it with the publication, including any Save As
+        // that already covered this edit. Never resurrect a closed tab.
+        state
+            .persist_tab(reply.stamp(), None, false)
+            .await
+            .or_else(|error| {
+                let live = state.documents()?.current(&reply.session)?.receipt();
+                if !live.modified || live.file.as_ref().is_some_and(|f| f.error.is_some()) {
+                    Ok(live)
+                } else {
+                    Err(error)
+                }
+            })
     } else {
         Ok(reply)
     }

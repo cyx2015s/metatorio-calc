@@ -2,10 +2,8 @@
 //! workspace ticket, including undo availability and save conflicts.
 use crate::session::{Dialog, Session};
 use egui::{Context, Ui};
-use metatorio_game_native::{Action, Editor, Interaction};
-use metatorio_runtime::{
-    AppMessage, ApplicationAction, CloseDecision, HistoryAction, ProjectId, factorio,
-};
+use metatorio_game_native::{Editor, History, Interaction};
+use metatorio_runtime::{AppMessage, ApplicationAction, HistoryAction, ProjectId, factorio};
 use metatorio_workspace::{DocumentHost, GameDocumentTicket, TabId};
 use std::{path::PathBuf, sync::Arc};
 
@@ -106,29 +104,16 @@ impl Editor for Projects {
         }
     }
 
-    fn act(&mut self, _: &Context, tab: &GameDocumentTicket, action: Action) {
-        let Some(project) = project(tab) else { return };
-        let message = match action {
-            Action::Undo | Action::Redo => AppMessage::History {
-                project: Some(project),
-                action: if matches!(action, Action::Undo) {
-                    HistoryAction::Undo
-                } else {
-                    HistoryAction::Redo
-                },
-            },
-            Action::Close => AppMessage::Application(ApplicationAction::CloseProject {
-                project,
-                decision: CloseDecision::Discard,
-            }),
-            Action::Save => AppMessage::Application(ApplicationAction::SaveProject { project }),
-            Action::SaveAs => {
-                if let Some(dialog) = self.session.save_as(project) {
-                    self.dialog(dialog);
-                }
-                return;
-            }
+    fn history(&mut self, _: &Context, tab: &GameDocumentTicket, action: History) {
+        let Some(project) = project(tab) else {
+            return;
         };
-        self.session.send(message);
+        self.session.send(AppMessage::History {
+            project: Some(project),
+            action: match action {
+                History::Undo => HistoryAction::Undo,
+                History::Redo => HistoryAction::Redo,
+            },
+        })
     }
 }

@@ -36,6 +36,17 @@ impl<T> Editor<T> {
             closing,
         }
     }
+    /// Read-only publication for rendering or exit review, including while
+    /// the exit gate prevents writers from entering the editor.
+    pub fn read<R>(
+        &self,
+        wait: bool,
+        read: impl FnOnce(&T) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let live = snapshot(&self.value, wait)?;
+        read(&live)
+    }
+
     fn admit<'a>(&self, lock: MutexGuard<'a, T>) -> Result<MutexGuard<'a, T>, &'static str> {
         if self.closing.load(Ordering::Acquire) {
             return Err(CLOSING);
@@ -83,11 +94,33 @@ fn snapshot<T>(state: &Mutex<T>, wait: bool) -> Result<MutexGuard<'_, T>, String
     }
 }
 
-type Collect = dyn Fn(&mut Vec<GameDocumentTicket>, bool) -> Result<(), String> + Send + Sync;
+/// One document store can expose several tabs sharing a model and a history.
+/// A new game normally uses the built-in store for immutable game sessions.
+/// Implement this only when the game's editor owns the live documents.
+pub trait TabStore: Send + Sync + 'static {
+    fn tabs(&self, wait: bool, out: &mut Vec<GameDocumentTicket>) -> Result<(), String>;
+
+    /// Called off the UI thread, with the workspace file queue held. Recheck
+    /// the displayed stamp before staging and again before publishing.
+    fn persist(
+        &self,
+        directory: &mut crate::files::Directory,
+        expected: &TabStamp,
+        destination: Option<std::path::PathBuf>,
+    ) -> Result<GameDocumentTicket, String>;
+
+    /// Discard only the indicated publication. A structured editor can
+    /// return a revision to invalidate other views of the same model.
+    fn close(&self, expected: &TabStamp) -> Result<Option<u64>, String>;
+
+    fn assets(&self, _game: &str, _scope: &str) -> Result<Option<Assets>, String> {
+        Ok(None)
+    }
+}
+
 pub(super) struct Registration {
     pub game: &'static str,
-    collect: Box<Collect>,
-    assets: Box<dyn Fn(&str) -> Option<Assets> + Send + Sync>,
+    store: Arc<dyn TabStore>,
 }
 
 /// Capture exactly what was displayed, including changes in save status that
@@ -95,12 +128,29 @@ pub(super) struct Registration {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq, Clone)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TabStamp {
     pub game: String,
     pub id: String,
     pub session: String,
     pub modified: bool,
     pub binding: Option<String>,
+}
+
+impl GameDocumentTicket {
+    pub fn stamp(&self) -> TabStamp {
+        self.into()
+    }
+}
+
+impl TabStamp {
+    pub fn verify(&self, actual: &GameDocumentTicket) -> Result<(), String> {
+        if self == &actual.stamp() {
+            Ok(())
+        } else {
+            Err(crate::STALE.into())
+        }
+    }
 }
 
 impl From<&GameDocumentTicket> for TabStamp {
@@ -167,28 +217,73 @@ impl Drop for WorkspaceExit {
 impl DocumentHost {
     /// Register a game with a live editor (e.g. a multi-project ECS world).
     /// The editor is the sole writer for this game's documents in this host.
-    pub fn mount<T: Send + 'static>(
+    pub fn mount<T: Send + 'static, S: TabStore>(
         &mut self,
         game: &'static str,
         value: T,
-        assets: impl Fn(&str) -> Option<Assets> + Send + Sync + 'static,
-        tabs: impl Fn(&T, &mut Vec<GameDocumentTicket>) -> Result<(), String> + Send + Sync + 'static,
+        build: impl FnOnce(Editor<T>) -> S,
     ) -> Result<Editor<T>, String> {
         if self.mounted(game) || self.tabs()?.tabs.iter().any(|t| t.game == game) {
             return Err(format!("游戏 {game} 已有编辑器或打开的文档"));
         }
         let editor = Editor::new(value, self.documents.closing.clone());
-        let state = editor.value.clone();
         self.editors.push(Registration {
             game,
-            assets: Box::new(assets),
-            collect: Box::new(move |out, wait| {
-                let guard = snapshot(&state, wait)?;
-                tabs(&guard, out)
-            }),
+            store: Arc::new(build(editor.clone())),
         });
         Ok(editor)
     }
+
+    fn store(&self, game: &str) -> Arc<dyn TabStore> {
+        match self.editors.iter().find(|e| e.game == game) {
+            Some(editor) => editor.store.clone(),
+            None => self.documents.clone(),
+        }
+    }
+
+    /// A user-initiated write names a particular publication and binding.
+    /// Closing after save consumes the newly issued stamp, never a later edit.
+    /// The blocking job owns the file reservation even if its caller leaves.
+    pub async fn persist_tab(
+        &self,
+        expected: TabStamp,
+        destination: Option<std::path::PathBuf>,
+        close: bool,
+    ) -> Result<GameDocumentTicket, String> {
+        let store = self.store(&expected.game);
+        let mut files = self.files.lock().await;
+        let changes = self.changes.clone();
+        tokio::task::spawn_blocking(move || {
+            let saved = store.persist(&mut files, &expected, destination);
+            let mut revision = None;
+            let result = saved.and_then(|ticket| {
+                if close {
+                    if ticket.modified {
+                        return Err("保存期间文档已修改，已保留文档，请重新保存后关闭。".into());
+                    }
+                    revision = store.close(&ticket.stamp())?;
+                }
+                Ok(ticket)
+            });
+            drop(files);
+            // A failed write may have detached a destination or made a
+            // previously clean tab dirty. Refresh status on either outcome.
+            changes.publish(&crate::WorkspaceChange {
+                game: expected.game,
+                revision,
+            });
+            result
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    pub fn close_tab(&self, expected: &TabStamp) -> Result<(), String> {
+        let revision = self.store(&expected.game).close(expected)?;
+        self.changed(&expected.game, revision);
+        Ok(())
+    }
+
     /// Resolve an opaque asset only in its owning game and current scope.
     /// A live editor selects its own catalog. For native documents the stamp
     /// selects an immutable revision. Never perform image I/O under a lock.
@@ -198,17 +293,7 @@ impl DocumentHost {
         scope: &str,
         key: &AssetKey,
     ) -> Result<Option<Vec<u8>>, String> {
-        let reader = if let Some(editor) = self.editors.iter().find(|e| e.game == game) {
-            (editor.assets)(scope)
-        } else {
-            let mut documents = self.documents()?;
-            let live = documents.current(scope)?;
-            if live.game != game {
-                return Err(crate::STALE.into());
-            }
-            live.document().assets().cloned()
-        };
-        match reader {
+        match self.store(game).assets(game, scope)? {
             Some(assets) => assets.png(key),
             None => Ok(None),
         }
@@ -221,10 +306,9 @@ impl DocumentHost {
     fn collect(&self, wait: bool) -> Result<WorkspaceTabs, String> {
         let mut tabs = Vec::new();
         for editor in &self.editors {
-            (editor.collect)(&mut tabs, wait)?;
+            editor.store.tabs(wait, &mut tabs)?;
         }
-        let jobs = snapshot(&self.documents.value, wait)?;
-        tabs.extend(jobs.tabs.iter().map(|doc| doc.receipt()));
+        self.documents.tabs(wait, &mut tabs)?;
         Ok(WorkspaceTabs {
             editors: self.editors.iter().map(|e| e.game.to_owned()).collect(),
             tabs,

@@ -28,7 +28,7 @@ async function editSession(page, projects, {
     const commands = new Set(['dispatch','sync_document','workspace_tabs','prepare_workspace_exit','plugin:resources|close','open_project_file','natural_sources','effective_quality_limit','machine_review']);
     for (const name of [
       'game_capabilities', 'game_document_menu', 'open_game_document', 'query_game_document',
-      'edit_game_document', 'save_game_document', 'close_game_document', 'cancel_analysis',
+      'edit_game_document', 'save_game_document', 'close_tab', 'persist_tab', 'cancel_analysis',
     ]) commands.add(name);
     if (solve) commands.add('solve_scope');
     if (catalog) for (const command of [

@@ -1,4 +1,4 @@
-// The project editor and the document tabs each use their Rust session.
+// One Rust workspace owns both the project editor and independent documents.
 // Two synthetic forms exercise schema and transport edge cases.
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -59,14 +59,14 @@ async function verifyGameTools(browser, url) {
     if (cmd === 'edit_game_document') edits.push(args.edit);
     if (cmd === 'query_game_document') requests.push(args);
     if (cmd === 'cancel_analysis') canceled.push(args.runId);
-    if (cmd === 'close_game_document') released.push(args.session);
-    if (!synthetic.has(args.session)) {
+    if (cmd === 'close_tab') released.push(args.expected.session);
+    if (!synthetic.has(args.expected?.session ?? args.session)) {
       const result = await invoke(cmd, args);
         if (result?.session) session = result.session;
       return result;
     }
 
-    if (cmd === 'close_game_document') return null;
+    if (cmd === 'close_tab') return null;
     assert.equal(args.session,session);
     if (cmd === 'edit_game_document') {
       if (args.edit.kind === 'undo') return formTicket('restored');
@@ -86,7 +86,7 @@ async function verifyGameTools(browser, url) {
   await page.addInitScript(() => {
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
-      if (!['game_capabilities','game_document_menu','open_game_document','close_game_document','query_game_document','edit_game_document','save_game_document','cancel_analysis'].includes(cmd)) return invoke(cmd,args);
+      if (!['game_capabilities','game_document_menu','open_game_document','close_tab','query_game_document','edit_game_document','save_game_document','cancel_analysis'].includes(cmd)) return invoke(cmd,args);
       const result = await window.gameBridge(cmd,args);
       if (cmd === 'query_game_document' && window.holdRead) {
         window.holdRead = false;
@@ -99,12 +99,14 @@ async function verifyGameTools(browser, url) {
       return result;
     };
   });
-  await mockGameWindow(page);
+  await mockGameWindow(page, {fixtures:['weigh','meters']});
   await page.goto(url, {timeout:60_000});
   const tabs = page.getByRole('navigation',{name:'已打开的文档'});
   const initialProject = tabs.getByTitle('原项目',{exact:true});
   const renamed = tabs.getByTitle('合金车间',{exact:true});
-  await initialProject.waitFor();
+  await initialProject.waitFor({timeout:30_000}).catch(async e => {
+    throw Error(e.message + '\n' + errors.join('\n') + '\n' + (await page.locator('body').innerText()).slice(0,500));
+  });
   await page.locator('.project-trigger').click();
   await page.getByRole('button',{name:'重命名项目…'}).click();
   const name = page.getByRole('dialog',{name:'重命名项目'}).getByRole('textbox');
@@ -388,6 +390,28 @@ async function verifyGameTools(browser, url) {
   await dialog.waitFor({state:'detached'});
   await waitFor(()=>released.length===6);
   assert.deepEqual(released,[editedSession,weighSession,metersSession,plainCatalog,exampleSession,catalogSession]);
+  // Another client opens a tab, edits while our form is dirty and then
+  // closes its own publication. Only an explicit reload can drop this draft.
+  const notify = () => page.evaluate(() => window.gameWindow.changed({game:'foundry',revision:null}));
+  const peer = await invoke('open_game_document', opened[0]);
+  await notify();
+  const remote = tabs.getByTitle(peer.title,{exact:true});
+  await remote.click();
+  await operation.selectOption(edit.id);
+  await target.fill('75');
+  const next = await invoke('edit_game_document',{
+    session:peer.session,runId:'peer-order',
+    edit:{kind:'apply',capability:edit.id,provider:null,input:JSON.stringify({target:'60'})},
+  });
+  await notify();
+  await button('放弃草稿并重读').waitFor();
+  assert.equal(await target.inputValue(),'75');
+  await button('放弃草稿并重读').click();
+  await waitFor(async () => (await target.count()) && (await target.inputValue()) === '60');
+  const {game,id,modified} = next;
+  await invoke('close_tab',{expected:{game,id,session:next.session,modified,binding:null}});
+  await notify();
+  await remote.waitFor({state:'detached'});
   assert.equal((await invoke('workspace_tabs')).tabs.length,1);
   assert.equal(await page.evaluate(() => window.gameWindow.closed), false);
   assert.deepEqual(errors,[]);

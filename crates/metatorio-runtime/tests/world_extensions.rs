@@ -207,12 +207,6 @@ fn session_history_omits_focus_but_document_removals_keep_the_affected_project()
             .unwrap();
         assert!(result.changed);
         assert_eq!(result.history.focus, None);
-        assert!(
-            serde_json::to_value(result.history)
-                .unwrap()
-                .get("focus")
-                .is_none()
-        );
     }
 
     for message in [
@@ -226,14 +220,6 @@ fn session_history_omits_focus_but_document_removals_keep_the_affected_project()
             project: P,
             action: ProjectAction::RemoveScope { target: F },
         },
-        AppMessage::Application(ApplicationAction::CloseProject {
-            project: P,
-            decision: CloseDecision::Discard,
-        }),
-        AppMessage::Application(ApplicationAction::DeleteProject {
-            project: P,
-            decision: DeleteDecision::Confirm,
-        }),
     ] {
         let mut s = session();
         assert!(s.dispatch(message).unwrap().changed);

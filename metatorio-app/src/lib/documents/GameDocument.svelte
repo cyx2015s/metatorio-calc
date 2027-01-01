@@ -3,8 +3,8 @@
   import { IconCache } from "$lib/runtime/icon-cache";
   import { guardWindow } from "./exit.svelte";
   import { documentTabs, type DocumentTab } from "./tabs.svelte";
-  import type { ChosenDocument, DocumentSource, GameDocumentEdit, GameQuery, SelectionChoice, Value } from "$lib/runtime/game-bindings";
-  import { documents, discard, nativeGames } from "./session.svelte";
+  import type { GameDocumentTicket_Serialize as Ticket, ChosenDocument, DocumentSource, GameDocumentEdit, GameQuery, SelectionChoice, Value } from "$lib/runtime/game-bindings";
+  import { documents, discard, nativeGames, refreshTabs, saveTab, closeTab as closeDocument } from "./session.svelte";
   import { downloadFile } from "$lib/ui/download";
   import { decodeExtension } from "$lib/ui/input";
   import GameArguments from "./GameArguments.svelte";
@@ -15,12 +15,11 @@
   let { tab }: { tab: DocumentTab } = $props();
   const tabs = documentTabs();
   const initial = untrack(() => tab.initial);
-  const close = () => release(true);
-  const { cancelAnalysis, closeGameDocument, openGameDocument, queryGameDocument, editGameDocument, saveGameDocument } = documents;
+  const { cancelAnalysis, openGameDocument, queryGameDocument, editGameDocument, saveGameDocument } = documents;
   const games = nativeGames();
   // Launch parameters only initialize this tab. Neither a retry nor a
   // picker cancellation may overwrite a user's subsequent file selection.
-  let gameId = $state(untrack(() => initial?.game ?? games[0]?.id ?? ""));
+  let gameId = $state(untrack(() => initial?.game ?? tab.reading?.game ?? games[0]?.id ?? ""));
   const game = $derived(games.find(item => item.id === gameId));
   const operations = $derived(game?.capabilities.filter(item => item.input_schema !== null) ?? []);
   let operation = $state("");
@@ -50,14 +49,20 @@
   let directory = $state(untrack(() => !!game?.document?.data_directory));
   // Opening a starter leaves the user's file or pasted input untouched.
   let openedExample = $state(false);
-  let ticket = $state.raw<Awaited<ReturnType<typeof openGameDocument>>>(null);
+  // Keep the form's base only while there is unsent input. A save may change
+  // the binding without changing the document revision.
+  let draft = $state.raw<Ticket | null>(null);
+  let loaded = $state<string>();
+  const pending = $derived(!!draft);
+  const stale = $derived(!!draft && (draft.session !== tab.ticket?.session ||
+    draft.file?.binding !== tab.ticket?.file?.binding));
+  const ticket = $derived(stale ? draft : tab.ticket);
   const images = $derived(ticket ? {cache: new IconCache(ticket.game, documents.documentAsset), scope: ticket.session} : null);
   setContext(IconCache, () => images);
   let job = $state("");
   let phase = $state<"reading" | "choosing" | "opening" | "running" | "writing" | "saving" | null>(null);
   let editor = $state<GameArguments>();
   let form = $state.raw<Value>();
-  let pending = $state(false);
   let sheet = $state.raw<Worksheet>();
   let controls = $state<GameSheet>();
   let presetId = $state("");
@@ -70,7 +75,7 @@
   const starter = $derived(operations.find(o => o.write === "worksheet" && !o.unavailable && o.default_provider));
 
   const title = $derived(ticket?.file?.name ?? (openedExample ? (starter ? "新建规划" : "示例文档") :
-    filename || (source ? "粘贴的文档" : "打开文档")));
+    filename || (source ? "粘贴的文档" : ticket?.title || "打开文档")));
 
   let pasted = $state(false);
   let proposal = $state.raw<(() => void) | null>(null);
@@ -81,7 +86,7 @@
   const writable = $derived(!!game?.document?.writable);
   const editable = $derived(operations.some(item => item.write && enabled(item).length));
   let saving = $state(false);
-  const paused = $derived(tabs.current !== tab || saving || !!proposal || !!tabs.exit.question || tabs.exit.busy);
+  const paused = $derived(stale || tabs.current !== tab || saving || !!proposal || !!tabs.exit.question || tabs.exit.busy);
   const linked = $derived(!!ticket?.file && !ticket.file.protected);
   const writing = $derived(phase === "writing");
   let error = $state("");
@@ -114,6 +119,7 @@
   }
 
   function closeTab() {
+    const close = () => release(true);
     if (!pasted) return leave(close);
     proposalText = "这份粘贴的原文还没有打开。关闭文档会丢弃原文和本页的修改。";
     proposal = close;
@@ -125,14 +131,22 @@
       proposalText = dropDocument && ticket?.modified
         ? "修改只保留在这个窗口。离开会丢弃当前副本和历史，请先保存需要保留的内容。"
         : "这份表单有尚未应用的修改。";
-      proposal = action;
+      const seen = ticket;
+      proposal = () => {
+        if (seen?.session !== tab.ticket?.session || seen?.file?.binding !== tab.ticket?.file?.binding ||
+            seen?.modified !== tab.ticket?.modified) {
+          error = "文档或保存位置已更改，请重新确认。";
+          return;
+        }
+        action();
+      };
     } else action();
   }
 
   function forgetForm() {
     form = undefined;
     controls?.reset();
-    pending = false;
+    draft = null;
   }
 
   function clearMenu() {
@@ -155,10 +169,11 @@
     clearMenu();
     if (ticket) {
       saving = true;
-      try { await closeGameDocument(ticket.session); }
+      try { await closeDocument(ticket); await refreshTabs(); }
       catch (e) { error = String(e); return; }
       finally { saving = false; }
-      ticket = null;
+      tab.attach();
+      loaded = undefined;
     }
     approvals = [];
     sheet = undefined;
@@ -199,7 +214,6 @@
   function acceptLeave() {
     const action = proposal;
     proposal = null;
-    forgetForm();
     action?.();
   }
 
@@ -307,21 +321,57 @@
 
   async function openSelected(id: string, input: DocumentSource<number>, selected: string) {
     phase = "opening";
-    const current = await openGameDocument(id, gameId, input, selected, directory);
-    if (!current) return;
-    if (job !== id) {
-      await closeGameDocument(current.session);
-      return;
+
+    tab.opening = true;
+    try {
+      const current = await openGameDocument(id, gameId, input, selected, directory);
+      if (!current) return;
+      if (job !== id) {
+        await closeDocument(current);
+        await refreshTabs();
+        return;
+      }
+      clearMenu();
+      if (input !== null) pasted = false;
+      openedExample = input === null;
+      await refreshTabs();
+      tab.attach(current);
+    } finally {
+      tab.opening = false;
     }
-    clearMenu();
-    ticket = current;
-    if (input !== null) pasted = false;
-    openedExample = input === null;
+    if (job === id && ticket) await readPublished(id);
+  }
+
+  // A file-only change updates the title and save controls without rebuilding
+  // the editor, dropping focus or invalidating a reviewed solver answer.
+  $effect(() => {
+    const current = tab.ticket;
+    if (!tab.reading || writing || saving || tab.opening || pending || proposal ||
+        (current && current.session === loaded)) return;
+    untrack(() => {
+      stop();
+      if (!current) tabs.close(tab);
+      else void run("running", readPublished);
+    });
+  });
+
+  async function readPublished(id: string) {
+    if (!ticket) return;
+    const first = !loaded;
+    loaded = ticket.session;
+    forgetForm();
+    clearResult();
+    sheet = undefined;
+    approvals = [];
+    if (first) chooseDefault();
+    await loadForm(id);
+  }
+
+  function chooseDefault() {
     const primary = operations.find(item => item.write === "worksheet" && item.default_provider &&
       enabled(item).some(p => p.id === item.default_provider));
     operation = primary?.id ?? "";
     provider = "";
-    await loadForm(id);
   }
 
   async function loadForm(id: string) {
@@ -359,8 +409,8 @@
   function draftChanged(dirty: boolean) {
     if (calculating) stop();
     clearResult();
-    pending = dirty;
-    if (!dirty) refresh();
+    draft = dirty ? draft ?? ticket : null;
+    if (!dirty && live) refresh();
   }
 
   function submitRows(edits: RowEdit[]) {
@@ -370,19 +420,17 @@
   }
 
   function write(edit: GameDocumentEdit, origin?: Result, saveAs?: boolean) {
-    if (!ticket) return;
+    if (!ticket || stale || ticket.session !== loaded) return;
     if (origin && (origin !== response || origin.session !== ticket.session || pending)) return;
     const session = ticket.session;
     void run("writing", async id => {
       const next = await editGameDocument(id, session, edit);
-      if (ticket?.session !== session) {
-        await closeGameDocument(next.session);
-        return;
-      }
-      ticket = next;
+      await refreshTabs();
+      forgetForm();
+      if (tab.ticket?.session !== next.session) return;
+      loaded = next.session;
       feedback = next.session === session ? "参数没有变化" :
         edit.kind === "undo" ? "已撤销" : edit.kind === "redo" ? "已重做" : "已应用修改";
-      forgetForm();
       // A linked edit has already tried to write its own revision.
       if (saveAs === true || (saveAs === false && !linked)) await persist(true);
       await loadForm(id);
@@ -414,11 +462,12 @@
     const session = ticket.session;
     saving = true;
     try {
-      const saved = await documents.persistGameDocument(session, saveAs);
-      if (!saved || ticket?.session !== session) return;
-      ticket = saved;
+      const saved = await saveTab(ticket, saveAs);
+      if (!saved) return;
+      await refreshTabs();
+      if (ticket?.session !== session || ticket.file?.binding !== saved.file?.binding) return;
       if (saveAs && !openedExample) clearInput(false);
-      feedback = saved.file?.error ? "" : "已保存 " + saved.file?.name;
+      feedback = "已保存 " + saved.file?.name;
     } catch (e) {
       error = String(e);
     } finally {
@@ -466,7 +515,16 @@
 
 <section class="document" aria-label="游戏文档" inert={saving}>
   {#if saving}<span role="status">正在保存文档…</span>{/if}
-  <div class="tools">
+  {#if stale && !writing}
+    <div role="alert" class="notice">
+      {tab.ticket ? "其他视图已修改文档或保存位置，草稿已暂停提交。" : "其他视图已关闭文档，保留本页草稿供核对。"}
+      {#if tab.ticket?.session === draft?.session}
+        <button class="btn" onclick={() => { draft = tab.ticket; }}>改用{tab.ticket?.file?.name ?? "当前位置"}</button>
+      {/if}
+      <button class="btn" onclick={forgetForm}>放弃草稿并{tab.ticket ? "重读" : "关闭"}</button>
+    </div>
+  {/if}
+  <div class="tools" inert={stale && !writing}>
     <header>
       <h2>{game?.label ?? "游戏文档"}</h2>
       <span>{pending ? "待应用" : ticket?.modified ? "未保存" : linked ? "自动保存" : editable ? "可编辑" : writable ? "可另存为" : "只读"}</span>
@@ -661,7 +719,7 @@
             {#if form !== undefined}
               {#key form}
                 <GameArguments edit bind:this={editor} schema={form} label={service.label}
-                  disabled={!!phase} changed={dirty => { clearResult(); pending = dirty; }} />
+                  disabled={!!phase} changed={draftChanged} />
               {/key}
               <button class="btn primary" disabled={!!phase || !!unavailable} onclick={apply}>应用修改</button>
             {/if}

@@ -51,10 +51,9 @@ use crate::id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
 };
 use crate::message::{
-    AppMessage, ApplicationAction, CleanupAction, CloseDecision, DeleteDecision,
-    ExternalInputAction, FactoryContextAction, HistoryAction, MechanicAction, MechanicListAction,
-    ModuleAction, PlanningAction, ProjectAction, RuntimeCommand, SolveAction, TargetAction,
-    TargetExpressionAction, TemperatureEdit,
+    AppMessage, ApplicationAction, CleanupAction, ExternalInputAction, FactoryContextAction,
+    HistoryAction, MechanicAction, MechanicListAction, ModuleAction, PlanningAction, ProjectAction,
+    RuntimeCommand, SolveAction, TargetAction, TargetExpressionAction, TemperatureEdit,
 };
 
 /// 独立于任何 GUI 框架的可变应用状态。
@@ -87,6 +86,26 @@ pub struct StateCheckpoint {
     document: world::DocumentId,
     session: SessionState,
     history: history::HistoryId,
+}
+
+/// Identity and saved content of one project in a pinned World. A write
+/// queued for an old entity must never mark a restored project clean.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProjectVersion {
+    instance: u64,
+    project: ProjectId,
+    entity: Entity,
+    content: world::Content,
+}
+
+impl ProjectVersion {
+    pub fn project(self) -> ProjectId {
+        self.project
+    }
+    pub fn still_open(self, state: &RuntimeState) -> bool {
+        self.instance == state.document_instance()
+            && state.project_entity(self.project) == Some(self.entity)
+    }
 }
 
 impl StateCheckpoint {
@@ -123,6 +142,29 @@ impl RuntimeState {
             .project_ids()
             .filter(|&id| self.is_modified(id))
             .collect()
+    }
+
+    pub fn project_version(&self, project: ProjectId) -> Result<ProjectVersion, RuntimeError> {
+        let entity = self.world.owner(project, None)?;
+        Ok(ProjectVersion {
+            instance: self.document_instance(),
+            project,
+            entity,
+            content: self
+                .world
+                .content(project)
+                .ok_or(RuntimeError::ProjectNotFound(project))?,
+        })
+    }
+
+    /// Associate the exact version written, even if the user has edited
+    /// again. Undo may subsequently restore that version.
+    pub(crate) fn mark_published(&mut self, written: ProjectVersion) {
+        if written.still_open(self) {
+            self.session
+                .saved
+                .insert(written.project, Some(written.content));
+        }
     }
 
     /// Only publish a save point after the file reservation was committed.
@@ -340,10 +382,7 @@ impl RuntimeState {
                 {
                     next.publish_implicit_quality(&self.world, p, store, rev);
                 }
-                outcome.commands.push(RuntimeCommand::Persist {
-                    project: p,
-                    path: None,
-                });
+                outcome.updated.push(p);
             }
             // The shell returns the primary solve. If restoring
             // a single row changes the shared quality floor, lead with that
@@ -367,7 +406,7 @@ impl RuntimeState {
         Ok(result)
     }
 
-    /// 关闭（从工作区移除）一个项目（`RuntimeCommand::CloseProject` 的回写）。
+    /// Remove a project from the World as an undoable membership change.
     pub fn close_project(&mut self, project: ProjectId) -> Result<DispatchResult, RuntimeError> {
         let mut edit = self.transaction();
         edit.remove_project(project)?;
@@ -395,10 +434,7 @@ impl RuntimeState {
     fn finish(&mut self, mut outcome: Outcome) -> Result<DispatchResult, RuntimeError> {
         if outcome.changed {
             if let Some(project) = outcome.project {
-                outcome.commands.push(RuntimeCommand::Persist {
-                    project,
-                    path: None,
-                });
+                outcome.updated.push(project);
                 if let Some(scope) = outcome.reordered
                     && self.solve_inputs_changed(project, scope)
                 {
@@ -431,7 +467,11 @@ impl RuntimeState {
             }
         }
         Ok(DispatchResult {
-            notices: Vec::new(),
+            updated: outcome
+                .updated
+                .into_iter()
+                .map(|p| self.project_version(p))
+                .collect::<Result<_, _>>()?,
             existing_external_input: outcome.existing_external_input,
             revision: self.session.revision,
             changed: outcome.changed,
@@ -547,48 +587,6 @@ impl Edit<'_> {
                 outcome.created.project(id);
                 Ok(outcome)
             }
-            ApplicationAction::OpenProject { path } => {
-                Ok(Outcome::command(RuntimeCommand::LoadProject { path }))
-            }
-            ApplicationAction::SaveProject { project } => {
-                self.world.owner(project, None)?;
-                // 显式保存用专用命令：没有记忆路径时 app 层报错，而不是像自动
-                // 落盘那样静默跳过（否则 agent 无法区分「已保存」与「没保存」）。
-                Ok(Outcome::command(RuntimeCommand::SaveProject { project }))
-            }
-            ApplicationAction::SaveProjectAs { project, path } => {
-                self.world.owner(project, None)?;
-                Ok(Outcome::command(RuntimeCommand::Persist {
-                    project,
-                    path: Some(path),
-                }))
-            }
-            ApplicationAction::CloseProject { project, decision } => {
-                self.world.owner(project, None)?;
-                match decision {
-                    CloseDecision::Cancel => Ok(Outcome::none()),
-                    CloseDecision::Discard => {
-                        self.remove_project(project)?;
-                        Ok(Outcome::meta_without_project())
-                    }
-                    CloseDecision::Save => Ok(Outcome::commands(vec![
-                        RuntimeCommand::Persist {
-                            project,
-                            path: None,
-                        },
-                        RuntimeCommand::CloseProject { project },
-                    ])),
-                }
-            }
-            ApplicationAction::DeleteProject { project, decision } => {
-                if matches!(decision, DeleteDecision::Confirm) {
-                    self.remove_project(project)?;
-                    Ok(Outcome::meta_without_project())
-                } else {
-                    self.world.owner(project, None)?;
-                    Ok(Outcome::none())
-                }
-            }
             ApplicationAction::ReorderProject { project, position } => {
                 // The open-project order belongs to this workspace.
                 // Each project's file and dirty flag are independent.
@@ -597,34 +595,6 @@ impl Edit<'_> {
                 } else {
                     Outcome::none()
                 })
-            }
-            ApplicationAction::LoadGameContext {
-                executable_path,
-                mod_path,
-            } => Ok(Outcome::command(RuntimeCommand::LoadGameContext {
-                executable_path,
-                mod_path,
-            })),
-            ApplicationAction::LoadCachedContext => {
-                Ok(Outcome::command(RuntimeCommand::LoadCachedContext))
-            }
-            // 上下文注册表（磁盘缓存清单 + 内存 store）在 app 层，reducer 只
-            // 发命令；这样 GUI 与 MCP 走同一条路径，而不是只有 Tauri 命令能改。
-            ApplicationAction::SetActiveContext { context } => {
-                Ok(Outcome::command(RuntimeCommand::SetActiveContext {
-                    context: context.clone(),
-                }))
-            }
-            ApplicationAction::RenameContext { id, name } => {
-                Ok(Outcome::command(RuntimeCommand::RenameContext {
-                    id: id.clone(),
-                    name: name.clone(),
-                }))
-            }
-            ApplicationAction::DeleteContext { id } => {
-                Ok(Outcome::command(RuntimeCommand::DeleteContext {
-                    id: id.clone(),
-                }))
             }
         }
     }
@@ -819,14 +789,18 @@ impl Edit<'_> {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DispatchResult {
-    /// 宿主成功执行命令时产生的提示，如载入旧项目后必须另存。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub notices: Vec<crate::Diagnostic>,
+    /// Pinned project lifetimes for observers. Neither these nor the
+    /// numerical work queue are part of an editor's wire receipt.
+    #[serde(skip)]
+    #[cfg_attr(feature = "specta", specta(skip))]
+    pub updated: Vec<ProjectVersion>,
     /// Add encountered this resource in the current scope. Its price was not changed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_external_input: Option<ExistingExternalInput>,
     pub revision: u64,
     pub changed: bool,
+    #[serde(skip)]
+    #[cfg_attr(feature = "specta", specta(skip))]
     pub commands: Vec<RuntimeCommand>,
     /// 本次 dispatch 新建的对象 id（按创建顺序）。
     ///
@@ -870,11 +844,7 @@ fn message_label(message: &AppMessage) -> &'static str {
     match message {
         AppMessage::Application(action) => match action {
             ApplicationAction::NewProject { .. } => "新建项目",
-            ApplicationAction::OpenProject { .. } => "打开项目",
-            ApplicationAction::CloseProject { .. } => "关闭项目",
-            ApplicationAction::DeleteProject { .. } => "删除项目",
             ApplicationAction::ReorderProject { .. } => "重排项目",
-            _ => "应用操作",
         },
         AppMessage::DisableIncompatible { .. } => "禁用不兼容设备",
         AppMessage::Settings {
@@ -1064,20 +1034,14 @@ struct Outcome {
     reordered: Option<FactoryId>,
     removed_scope: bool,
     recompute_all: bool,
+    updated: Vec<ProjectId>,
     commands: Vec<RuntimeCommand>,
     /// 本次新建的对象 id（随 [`DispatchResult`] 回传）。
     created: CreatedIds,
 }
 
-/// 变更分类（决定 `finish` 追加哪些副作用命令）：
-///
-/// - [`Outcome::meta`] —— 文档变了但**不影响求解**（改名/排序等元数据）：
-///   只落盘，不追加 `Recompute`。
-/// - [`Outcome::solve`] —— 影响该工厂的求解：落盘 + 重解该工厂。
-/// - [`Outcome::solve_all`] —— 影响项目内所有工厂（可达性/产能/上下文等）：
-///   落盘 + 重解全部工厂。
-///
-/// 构造器命名即意图：写 `meta` 就是声明"这里不需要求解"。
+/// Document edits report the affected projects independently of whether
+/// any fixed solve must be refreshed. Workspace order has no project owner.
 impl Outcome {
     fn existing_input(id: ExternalInputId, penalty: f64) -> Self {
         Self {
@@ -1166,13 +1130,6 @@ impl Outcome {
     fn command(command: RuntimeCommand) -> Self {
         Self {
             commands: vec![command],
-            ..Self::default()
-        }
-    }
-
-    fn commands(commands: Vec<RuntimeCommand>) -> Self {
-        Self {
-            commands,
             ..Self::default()
         }
     }
@@ -1507,14 +1464,6 @@ mod tests {
         assert!(
             undone.revision > revision_before,
             "撤销是文档变更，revision 必须前进"
-        );
-        assert!(
-            undone
-                .commands
-                .iter()
-                .any(|command| matches!(command, RuntimeCommand::Persist { .. })),
-            "撤销后应落盘：{:?}",
-            undone.commands
         );
         assert!(state.history_status().workspace.redo.is_some());
 
@@ -1900,22 +1849,7 @@ mod tests {
 
         let assert_meta_only = |result: DispatchResult, what: &str| {
             assert!(result.changed, "{what} 应标记文档已变更");
-            assert!(
-                result.commands.contains(&RuntimeCommand::Persist {
-                    project,
-                    path: None,
-                }),
-                "{what} 应仍然落盘：{:?}",
-                result.commands
-            );
-            assert!(
-                !result
-                    .commands
-                    .iter()
-                    .any(|command| matches!(command, RuntimeCommand::Recompute { .. })),
-                "{what} 不应触发求解：{:?}",
-                result.commands
-            );
+            assert!(result.commands.is_empty(), "{what} 不应触发求解");
         };
 
         let outcome = state
@@ -2018,7 +1952,7 @@ mod tests {
     }
 
     /// 自动规划的回写必须走与 reducer 相同的收尾流程，bump revision、
-    /// 标记 dirty、产生 Persist/Recompute 命令。否则机制被换掉了却不落盘、
+    /// 标记 dirty、触发重算。否则机制被换掉了却不落盘、
     /// GUI 也收不到变更广播。
     #[cfg(feature = "highs")]
     #[test]
@@ -2033,10 +1967,6 @@ mod tests {
         assert!(outcome.changed, "回写应标记文档已变更");
         assert_eq!(state.session.revision, before + 1, "回写应 bump revision");
         assert!(state.is_modified(project), "回写应标记 dirty");
-        assert!(outcome.commands.contains(&RuntimeCommand::Persist {
-            project,
-            path: None,
-        }));
         assert!(outcome.commands.contains(&RuntimeCommand::Recompute {
             project,
             target: factory
@@ -2133,7 +2063,7 @@ mod tests {
     }
 
     /// 自动规划回写：替换机制**并**把工厂标记为严格供给；三态行为都要对——
-    /// - 机制不同 → 换列表 + 补标记（同一次 finish：一次 revision/Persist/Recompute）；
+    /// - 机制不同 → 换列表 + 补标记（同一次 finish：一次发布和重算）；
     /// - 机制等价但未严格供给 → **不动机制列表**（保住机制 id，前端选择态不失效），
     ///   只补标记（仍要落盘 + 重解，因为求解语义变了）；
     /// - 机制等价且已严格供给 → `changed = false`、无副作用命令（调用方可直接重解）。
@@ -2162,10 +2092,6 @@ mod tests {
             factory_rows(&state, project, factory).strict_source(),
             "自动规划回写必须把工厂标记为严格供给"
         );
-        assert!(outcome.commands.contains(&RuntimeCommand::Persist {
-            project,
-            path: None,
-        }));
         assert!(outcome.commands.contains(&RuntimeCommand::Recompute {
             project,
             target: factory
@@ -2240,10 +2166,6 @@ mod tests {
             vec![ids[0], ids[1], ids[2]],
             "只应删掉用量为 0 的机制"
         );
-        assert!(outcome.commands.contains(&RuntimeCommand::Persist {
-            project,
-            path: None,
-        }));
         assert!(outcome.commands.contains(&RuntimeCommand::Recompute {
             project,
             target: factory
@@ -2264,7 +2186,6 @@ mod tests {
         assert_eq!(reordered, vec![ids[2], ids[1], ids[0]], "应按用量降序重排");
     }
 
-    /// `CloseProject` 命令（「保存后关闭」的第二步）必须真的把项目移出工作区。
     #[test]
     fn close_project_removes_it_from_the_workspace() {
         let (mut state, project, _factory) = state_with_factory();
@@ -2370,10 +2291,6 @@ mod tests {
             ))
             .unwrap();
         assert!(result.changed);
-        assert!(result.commands.contains(&RuntimeCommand::Persist {
-            project,
-            path: None,
-        }));
         assert!(result.commands.contains(&RuntimeCommand::Recompute {
             project,
             target: factory
@@ -2403,16 +2320,10 @@ mod tests {
         );
         assert_eq!(
             result.commands,
-            [
-                RuntimeCommand::Persist {
-                    project,
-                    path: None
-                },
-                RuntimeCommand::Recompute {
-                    project,
-                    target: factory
-                },
-            ]
+            [RuntimeCommand::Recompute {
+                project,
+                target: factory
+            },]
         );
     }
 

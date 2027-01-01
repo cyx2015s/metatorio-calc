@@ -1,5 +1,5 @@
-import { discard, documentTab, documents, refreshTabs } from "$lib/documents/session.svelte";
-import type { ChosenDocument } from "./game-bindings";
+import { closeTab, discard, documentTab, documents, refreshTabs, saveTab } from "$lib/documents/session.svelte";
+import type { ChosenDocument, GameDocumentTicket_Serialize as Ticket } from "./game-bindings";
 import { factorioService } from "./games.svelte";
 import { editorFacts } from "./client";
 import { reorderIds } from '../reorder.ts';
@@ -40,14 +40,13 @@ import {
   loadDump,
   installProfile,
   loadGameContext,
-  onContextError,
+  changeContext,
   onCommandError,
   onContextsChanged,
   onSolveError,
   onSolveResult,
   onAutoPlanProgress,
   openProjectFile,
-  pickProjectSavePath,
   prototypeDetail,
   milestonesOrdered,
   productivity,
@@ -336,10 +335,6 @@ class RuntimeStore {
         this.restoreSolveForSelection();
       }).catch(error => this.setOperationError(error));
     });
-    await onContextError((message) => {
-      this.contextError = message;
-      this.contextBusy = false;
-    });
     // 命令阶段失败（自动保存写盘失败等）：没有专属事件，统一进「操作」错误条，
     // 否则失败只写 stderr，界面上完全看不出来。
     await onCommandError((diagnostics) => {
@@ -526,11 +521,7 @@ class RuntimeStore {
     return this.signatures.get(scopeKey(owner.project, owner.target));
   }
 
-  /** Send one AppMessage to the Rust runtime and refresh the snapshot.
-   *
-   * 返回本次 dispatch 的结果（revision / changed / created / commands），供需要
-   * 「刚刚创建了什么」的调用方使用（如 openProject 选出新导入的项目）。
-   */
+  /** Refresh the World and the tab projection after a completed edit. */
   async send(message: AppMessage, expected?: EditGuard): Promise<DispatchResult> {
     const solve = message.scope === "edit" && "solve" in message.action.action ? message.action.action.solve : null;
     // A draft or picker owns its original guard. An immediate button still
@@ -562,13 +553,6 @@ class RuntimeStore {
     try {
       result = await operation();
       checkWorkspace();
-      if (result.notices?.length) {
-        for (const command of result.commands) {
-          if (typeof command === "object" && command["load-project"]) {
-            this.rememberImportWarnings(command["load-project"].path, result.notices);
-          }
-        }
-      }
       this.revision = Math.max(this.revision,result.revision);
       await Promise.all([this.refresh(), refreshTabs()]);
       checkWorkspace();
@@ -820,36 +804,23 @@ class RuntimeStore {
     });
   }
 
-  async setActiveContext(id: string | null): Promise<void> {
-    await this.runContext(async () => {
-      // 走消息而不是 Tauri 命令：上下文动作进入 dispatch 管线后，MCP agent 与
-      // GUI 走同一条路径（app 层共用 activate_context 实现）。
-      await this.send({
-        scope: "application",
-        action: { "set-active-context": { context: id } },
-      });
-      await this.refreshContexts();
+  private editContext(change: Parameters<typeof changeContext>[0]) {
+    return this.runContext(async () => {
+      await changeContext(change);
+      await Promise.all([this.refreshContexts(), this.refresh(), refreshTabs()]);
     });
   }
 
-  async renameContext(id: string, name: string): Promise<void> {
-    await this.runContext(async () => {
-      await this.send({
-        scope: "application",
-        action: { "rename-context": { id, name } },
-      });
-      await this.refreshContexts();
-    });
+  setActiveContext(id: string | null) {
+    return this.editContext({ activate: {id} });
   }
 
-  async deleteContext(id: string): Promise<void> {
-    await this.runContext(async () => {
-      await this.send({
-        scope: "application",
-        action: { "delete-context": { id } },
-      });
-      await this.refreshContexts();
-    });
+  renameContext(id: string, name: string) {
+    return this.editContext({ rename: {id, name} });
+  }
+
+  deleteContext(id: string) {
+    return this.editContext({ remove: {id} });
   }
 
   /** 把项目绑定到某个上下文；null = 跟随激活上下文。 */
@@ -918,29 +889,34 @@ class RuntimeStore {
     return task;
   }
 
-  async saveCurrentProject(): Promise<boolean> {
-    const project = this.requireProject();
-    if (this.projectSaveName(project) == null) return this.saveProjectAs();
-    await this.send({ scope: "application", action: { "save-project": { project } } }, this.captureEdit(project));
-    return true;
+  projectTab(project: ProjectId) {
+    const tab = documentTab("factorio", project);
+    if (!tab) this.setOperationError("项目已关闭或正在刷新，请重新选择项目。");
+    return tab;
   }
 
-  async saveProjectAs(): Promise<boolean> {
-    const project = this.requireProject();
-    // External clients can edit or replace the workspace while the native
-    // file picker is open. Keep the identity the user chose to save.
-    const expected = this.captureEdit(project);
+  saveCurrentProject() {
+    return this.writeProject(false);
+  }
+
+  saveProjectAs() {
+    return this.writeProject(true);
+  }
+
+  private async writeProject(saveAs: boolean, closing?: { tab: Ticket; discard: boolean }): Promise<boolean> {
+    const tab = closing?.tab ?? this.projectTab(this.requireProject());
+    if (!tab) return false;
     this.pendingSends++;
+    this.lastError = null;
+    this.operationFailure = null;
     try {
-      const path = await pickProjectSavePath();
-      if (!path) return false;
-      await this.send({
-        scope: "application",
-        action: { "save-project-as": { project, path } },
-      }, expected);
+      if (closing?.discard) await closeTab(tab);
+      else if (!await saveTab(tab, saveAs, !!closing)) return false;
+      await Promise.all([refreshTabs(), ...(closing ? [this.refresh()] : [])]);
       return true;
     } catch (error) {
       this.setOperationError(error);
+      await Promise.allSettled([this.refresh(), refreshTabs()]);
       throw error;
     } finally {
       this.pendingSends--;
@@ -1158,13 +1134,8 @@ class RuntimeStore {
     return this.createAndSelect({ scope: "application", action: { "new-project": { name } } });
   }
 
-  /** 关闭项目：decision = "discard"（不保存关闭）| "save"（先保存再关闭）。 */
-  async closeProject(decision: "discard" | "save" = "discard", expected?: EditGuard): Promise<void> {
-    const project = expected?.project ?? this.requireProject();
-    await this.send({
-      scope: "application",
-      action: { "close-project": { project, decision } },
-    }, expected ?? this.captureEdit(project));
+  closeProject(tab: Ticket, decision: "discard" | "save") {
+    return this.writeProject(false, {tab, discard: decision === "discard"});
   }
 
   projectSaveName(project: ProjectId): string | null {

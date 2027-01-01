@@ -92,9 +92,7 @@ async fn windows_file_races() {
         } else {
             path.clone()
         };
-        persist_project(&host, project, save_as(&base))
-            .await
-            .unwrap();
+        save_as(&host, project, &base).await.unwrap();
         let binding = project_save_path(&file.state, project).unwrap();
         if another_destination {
             fs::copy(&base, &path).unwrap();
@@ -105,19 +103,14 @@ async fn windows_file_races() {
         assert_eq!(original.len(), outside.len());
         fs::write(file.dir.path().join("incoming.metatorio"), &outside).unwrap();
         rename(&file.state, project, "my edits");
-        let request = if another_destination {
-            ApplicationAction::SaveProjectAs {
-                project,
-                path: path.to_str().unwrap().to_owned(),
-            }
-        } else {
-            ApplicationAction::CloseProject {
-                project,
-                decision: CloseDecision::Save,
-            }
-        };
         *INTERLEAVE.lock().unwrap() = Some((path.clone(), operation));
-        let outcome = dispatch(&host, AppMessage::Application(request)).await;
+        let outcome = save(
+            &host,
+            project,
+            another_destination.then_some(path.as_path()),
+            !another_destination,
+        )
+        .await;
         assert!(INTERLEAVE.lock().unwrap().is_none());
         let backups: Vec<_> = fs::read_dir(file.dir.path())
             .unwrap()
@@ -129,7 +122,6 @@ async fn windows_file_races() {
             outcome.unwrap();
             assert!(project_save_path(&file.state, project).is_none());
             assert!(backups.is_empty());
-            assert!(file.errors.lock().unwrap().is_empty());
             continue;
         }
         let [backup] = backups.as_slice() else {
@@ -145,17 +137,7 @@ async fn windows_file_races() {
             Some(binding.as_str())
         );
         assert!(dirty(&file.state, project));
-        let errors = file.errors.lock().unwrap().clone();
-        // Explicit Save As returns its diagnostic to the caller. The
-        // close command reports it to the host and keeps the project open.
-        let error = if another_destination {
-            assert!(errors.is_empty());
-            outcome.unwrap_err().message
-        } else {
-            outcome.unwrap();
-            assert_eq!(errors.len(), 1);
-            errors[0].to_string()
-        };
+        let error = outcome.unwrap_err();
         assert!(
             error.contains("文件替换冲突")
                 && error.contains(backup.file_name().unwrap().to_str().unwrap()),
@@ -163,21 +145,13 @@ async fn windows_file_races() {
         );
         if another_destination {
             assert_eq!(disk_name(&base), "original");
-            persist_project(&host, project, SaveTo::Automatic)
-                .await
-                .unwrap();
+            automatic(&host, project).await.unwrap();
             assert_eq!(disk_name(&base), "my edits");
         } else {
-            assert!(
-                persist_project(&host, project, SaveTo::Automatic)
-                    .await
-                    .is_err()
-            );
+            assert!(automatic(&host, project).await.is_err());
         }
         let copy = file.dir.path().join("recovered.metatorio");
-        persist_project(&host, project, save_as(&copy))
-            .await
-            .unwrap();
+        save_as(&host, project, &copy).await.unwrap();
         assert_eq!(disk_name(&copy), "my edits");
         assert_eq!(fs::read_to_string(backup).unwrap(), outside);
     }
@@ -189,9 +163,7 @@ async fn windows_sharing_conflicts_leave_the_old_file_bound_and_retryable() {
     use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
     let (host, file, project) = fixture();
     let path = file.dir.path().join("正在使用的工程.metatorio");
-    persist_project(&host, project, save_as(&path))
-        .await
-        .unwrap();
+    save_as(&host, project, &path).await.unwrap();
     let binding = project_save_path(&file.state, project).unwrap();
     for write in [true, false] {
         // A writer prevents the guard. A reader denying DELETE allows the
@@ -203,9 +175,7 @@ async fn windows_sharing_conflicts_leave_the_old_file_bound_and_retryable() {
             .open(&path)
             .unwrap();
         file.metadata.lock().unwrap().clear();
-        let error = persist_project(&host, project, SaveTo::BeforeClose)
-            .await
-            .unwrap_err();
+        let error = save(&host, project, None, true).await.unwrap_err();
         assert!(
             error.contains("其他程序") && error.contains("另存"),
             "{error}"
@@ -219,9 +189,7 @@ async fn windows_sharing_conflicts_leave_the_old_file_bound_and_retryable() {
         assert_eq!(disk_name(&path), "original");
         assert_eq!(fs::read_dir(file.dir.path()).unwrap().count(), 1);
         drop(handle);
-        persist_project(&host, project, SaveTo::Current)
-            .await
-            .unwrap();
+        save(&host, project, None, false).await.unwrap();
         assert!(!dirty(&file.state, project));
         assert_eq!(fs::read_dir(file.dir.path()).unwrap().count(), 1);
     }
