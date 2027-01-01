@@ -1,5 +1,5 @@
 //! The typed API can supply values that no valid JSON file can express.
-use super::{AppDocument, ProjectId, Runtime, fs, sample, write_document_file};
+use super::{AppDocument, ProjectId, RuntimeState, fs, sample, write_document_file};
 use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
 use metatorio_core::mechanic::MechanicKind;
@@ -64,8 +64,15 @@ fn persisted_values_survive_a_world_file_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("offline.metatorio");
     let d = draft();
-    let mut runtime = Runtime::from_document(d.clone()).unwrap();
-    runtime.save_document_file(ProjectId(1), &path).unwrap();
+    let runtime = RuntimeState::new(d.clone()).unwrap();
+    write_document_file(
+        &runtime
+            .read_snapshot()
+            .document_for_save(ProjectId(1))
+            .unwrap(),
+        &path,
+    )
+    .unwrap();
     assert_eq!(
         ProjectImport::read(&path)
             .unwrap()
@@ -83,8 +90,8 @@ fn invalid_values_do_not_replace_a_file_or_install_part_of_an_import() {
     let original = draft();
     write_document_file(&original, &path).unwrap();
     let bytes = fs::read(&path).unwrap();
-    let mut runtime = Runtime::from_document(sample()).unwrap();
-    let before = runtime.state().read_snapshot();
+    let mut runtime = RuntimeState::new(sample()).unwrap();
+    let before = runtime.read_snapshot();
     for (case, field) in [
         "max",
         "min",
@@ -154,21 +161,21 @@ fn invalid_values_do_not_replace_a_file_or_install_part_of_an_import() {
         let error = write_document_file(&d, &path).unwrap_err().to_string();
         assert!(error.contains(field), "{field}: {error}");
         assert_eq!(fs::read(&path).unwrap(), bytes);
-        assert!(Runtime::from_document(d.clone()).is_err(), "{field}");
+        assert!(RuntimeState::new(d.clone()).is_err(), "{field}");
         let mut batch = sample();
         batch.projects.extend(d.projects);
         assert!(runtime.import_projects(batch).is_err(), "{field}");
-        assert!(before.is_current(runtime.state()));
-        assert_eq!(runtime.state().read_snapshot().export_document(), sample());
-        assert!(runtime.state().history_status().workspace.undo.is_none());
+        assert!(before.is_current(&runtime));
+        assert_eq!(runtime.read_snapshot().export_document(), sample());
+        assert!(runtime.history_status().workspace.undo.is_none());
     }
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 #[test]
 fn private_balance_rows_cannot_enter_through_offline_supply_budgets() {
-    let mut runtime = Runtime::from_document(draft()).unwrap();
-    let before = runtime.state().read_snapshot();
+    let mut runtime = RuntimeState::new(draft()).unwrap();
+    let before = runtime.read_snapshot();
     for (scope, location) in [
         (FactoryId(2), None),
         (FactoryId(3), Some(Location::space())),
@@ -195,8 +202,8 @@ fn private_balance_rows_cannot_enter_through_offline_supply_budgets() {
             .unwrap_err()
             .to_string();
         assert!(err.contains("内部平衡行"), "{err}");
-        assert!(before.is_current(runtime.state()));
-        assert!(runtime.state().history_status().workspace.undo.is_none());
+        assert!(before.is_current(&runtime));
+        assert!(runtime.history_status().workspace.undo.is_none());
     }
 }
 
@@ -243,8 +250,8 @@ fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
             }),
         )
     };
-    let mut rt = Runtime::from_document(draft()).unwrap();
-    let before = rt.state().read_snapshot();
+    let mut rt = RuntimeState::new(draft()).unwrap();
+    let before = rt.read_snapshot();
     for (target, metric) in [
         (
             orbital,
@@ -254,8 +261,8 @@ fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
         (local, quote(None, DualVar::default())),
     ] {
         assert!(rt.dispatch(change(target, metric)).is_err());
-        assert!(before.is_current(rt.state()));
-        assert!(rt.state().history_status().workspace.undo.is_none());
+        assert!(before.is_current(&rt));
+        assert!(rt.history_status().workspace.undo.is_none());
     }
     let custom = Some(Location::planet("not-yet-installed"));
     for (target, metric) in [
@@ -271,7 +278,7 @@ fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
         (orbital, line(custom)),
     ] {
         rt.dispatch(change(target, metric.clone())).unwrap();
-        let after = rt.state().read_snapshot().export_document();
+        let after = rt.read_snapshot().export_document();
         let restored = ProjectImport::parse(&serde_json::to_string(&after).unwrap())
             .unwrap()
             .into_document()
@@ -291,7 +298,7 @@ fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
         })
         .unwrap();
         assert_eq!(
-            rt.state().read_snapshot().export_document(),
+            rt.read_snapshot().export_document(),
             before.export_document()
         );
     }

@@ -257,3 +257,4 @@ fn partial_repeated_and_foreign_row_orders_do_not_commit() {
         Some(MechanicId(3))
     );
 }
+mod files;

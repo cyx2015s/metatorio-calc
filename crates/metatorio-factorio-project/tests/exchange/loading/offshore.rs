@@ -1,6 +1,6 @@
 //! Exercise the two checked project loaders, including the second pass over
 //! fields that the internally tagged record decoder may have buffered.
-use super::{Runtime, fs, sample, write_document_file};
+use super::{RuntimeState, fs, sample, write_document_file};
 use metatorio_factorio_model::RuntimeError;
 use metatorio_factorio_project::ProjectImport;
 use serde_json::{Value, json};
@@ -40,13 +40,17 @@ fn tile_extract_imports_offline_in_both_scopes_and_reopens_as_a_process() {
         let original = value.to_string();
         fs::write(&old, &original).unwrap();
         for from_file in [true, false] {
-            let mut rt = Runtime::new();
+            let mut rt = RuntimeState::default();
             if from_file {
-                rt.load_document_file(&old).unwrap();
+                ProjectImport::read(&old)
+                    .and_then(|file| rt.import_file(file, None, None))
+                    .unwrap();
             } else {
-                rt.import_document_value(value.clone()).unwrap();
+                ProjectImport::from_value(value.clone())
+                    .and_then(|file| rt.import_file(file, None, None))
+                    .unwrap();
             }
-            let saved = rt.state().read_snapshot().export_document();
+            let saved = rt.read_snapshot().export_document();
             write_document_file(&saved, &new).unwrap();
             let wire: Value = serde_json::from_slice(&fs::read(&new).unwrap()).unwrap();
             assert_eq!(
@@ -75,8 +79,8 @@ fn tile_extract_imports_offline_in_both_scopes_and_reopens_as_a_process() {
 fn tile_extract_rejects_extra_fields_and_mixed_formats_before_appending() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("invalid.metatorio");
-    let mut rt = Runtime::from_document(sample()).unwrap();
-    let before = rt.state().checkpoint();
+    let mut rt = RuntimeState::new(sample()).unwrap();
+    let before = rt.checkpoint();
     let valid = legacy("water", "normal");
     let mut extra = valid.clone();
     extra["rate_limit"] = json!(1);
@@ -102,14 +106,14 @@ fn tile_extract_rejects_extra_fields_and_mixed_formats_before_appending() {
         ] {
             fs::write(&path, value.to_string()).unwrap();
             for result in [
-                rt.load_document_file(&path),
-                rt.import_document_value(value),
+                ProjectImport::read(&path).and_then(|file| rt.import_file(file, None, None)),
+                ProjectImport::from_value(value).and_then(|file| rt.import_file(file, None, None)),
             ] {
                 let RuntimeError::DataLoad(reason) = result.unwrap_err() else {
                     panic!("expected a document error for {field}")
                 };
                 assert!(reason.contains(field), "{field}: {reason}");
-                assert_eq!(rt.state().checkpoint(), before);
+                assert_eq!(rt.checkpoint(), before);
             }
         }
     }
@@ -125,24 +129,32 @@ fn declared_file_binds_previous_pump_keys_before_edit_and_preserves_the_two_tile
     };
     let mut input = project(activity("bay"), activity("marsh"));
     input["schema_version"] = json!({"game":"factorio","requires":["process-keys"]});
-    let mut rt = Runtime::new();
-    rt.import_document_value(input).unwrap();
-    let doc = rt.state().read_snapshot().export_document();
+    let mut rt = RuntimeState::default();
+    ProjectImport::from_value(input)
+        .and_then(|file| rt.import_file(file, None, None))
+        .unwrap();
+    let doc = rt.read_snapshot().export_document();
     let p = &doc.projects[0];
     let row = |i: usize| p.scopes[i].mechanics[0].mechanic.components();
     assert_eq!(row(0).tile.unwrap(), "bay");
     assert_eq!(row(1).tile.unwrap(), "marsh");
     assert_eq!(row(0).process, row(1).process);
     let saved = serde_json::to_value(&doc).unwrap();
-    let mut replay = Runtime::new();
-    replay.import_document_value(saved.clone()).unwrap();
-    assert_eq!(replay.state().read_snapshot().export_document(), doc);
+    let mut replay = RuntimeState::default();
+    ProjectImport::from_value(saved.clone())
+        .and_then(|file| replay.import_file(file, None, None))
+        .unwrap();
+    assert_eq!(replay.read_snapshot().export_document(), doc);
     let mut bad = saved;
     bad["schema_version"]["requires"]
         .as_array_mut()
         .unwrap()
         .retain(|k| k != "parameterized-processes");
-    let before = replay.state().checkpoint();
-    assert!(replay.import_document_value(bad).is_err());
-    assert_eq!(before, replay.state().checkpoint());
+    let before = replay.checkpoint();
+    assert!(
+        ProjectImport::from_value(bad)
+            .and_then(|file| replay.import_file(file, None, None))
+            .is_err()
+    );
+    assert_eq!(before, replay.checkpoint());
 }

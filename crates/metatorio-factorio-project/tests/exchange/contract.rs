@@ -1,9 +1,9 @@
 //! Required behavior is a property of the payload, independent of the
 //! editor release, enabled tools and the provenance of detached DTOs.
 use metatorio_factorio_model::ProjectId;
+use metatorio_factorio_project::RuntimeState;
 use metatorio_factorio_project::settings::{SettingField as _, fields};
 use metatorio_factorio_project::{AppDocument, ProjectImport, SettingKey, write_document_file};
-use metatorio_runtime::Runtime;
 use serde_json::{Value, json};
 use std::fs;
 
@@ -61,13 +61,13 @@ fn individual_saves_and_collections_always_write_the_current_format() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("selection.metatorio");
     let mut document = parse(&mixed());
-    let rt = Runtime::from_document(document.clone()).unwrap();
+    let rt = RuntimeState::new(document.clone()).unwrap();
     assert_eq!(
-        rt.state().read_snapshot().export_document(),
+        rt.read_snapshot().export_document(),
         current(document.clone())
     );
     for id in [41, 51, 61] {
-        let saved = rt.document_for_save(ProjectId(id)).unwrap();
+        let saved = rt.read_snapshot().document_for_save(ProjectId(id)).unwrap();
         assert!(!saved.origin.is_legacy());
         write_document_file(&saved, &file).unwrap();
         let written = read_json(&file);
@@ -123,10 +123,9 @@ fn explicit_machine_limit_and_local_unlimited_survive_save_and_reopen() {
     );
     assert!(!old.origin.is_legacy());
     let project = ProjectId(1);
-    let check = |rt: &Runtime, limit: usize| {
+    let check = |rt: &RuntimeState, limit: usize| {
         let value = |scope| {
-            *rt.state()
-                .setting::<fields::AlternativeCount>(project, scope)
+            *rt.setting::<fields::AlternativeCount>(project, scope)
                 .unwrap()
         };
         assert_eq!(value(None), Some(limit));
@@ -139,12 +138,16 @@ fn explicit_machine_limit_and_local_unlimited_survive_save_and_reopen() {
             assert_eq!(value(Some(scope)), expected, "{scope:?}");
         }
     };
-    let mut rt = Runtime::from_document(old.clone()).unwrap();
-    assert!(rt.state().import_notices(project).is_empty());
+    let rt = RuntimeState::new(old.clone()).unwrap();
+    assert!(rt.import_notices(project).is_empty());
     check(&rt, 3);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("limits.metatorio");
-    rt.save_document_file(project, &path).unwrap();
+    write_document_file(
+        &rt.read_snapshot().document_for_save(project).unwrap(),
+        &path,
+    )
+    .unwrap();
     let file = read_json(&path);
     assert_requires(&file, &["scoped-settings"]);
     assert_eq!(file["projects"][0]["planning"]["alternative_count"], 3);
@@ -152,9 +155,11 @@ fn explicit_machine_limit_and_local_unlimited_survive_save_and_reopen() {
     assert_eq!(scopes[1]["overrides"], unrestricted);
     assert_eq!(scopes[3]["overrides"], unrestricted);
     assert_eq!(parse(&file), current(old));
-    let mut reopened = Runtime::new();
-    reopened.load_document_file(&path).unwrap();
-    assert!(reopened.state().import_notices(project).is_empty());
+    let mut reopened = RuntimeState::default();
+    ProjectImport::read(&path)
+        .and_then(|file| reopened.import_file(file, None, None))
+        .unwrap();
+    assert!(reopened.import_notices(project).is_empty());
     check(&reopened, 3);
     reopened
         .dispatch(AppMessage::Settings {
@@ -174,12 +179,11 @@ fn raw_checked_document_keeps_original_ids_and_explicit_empty_or_null_values() {
     let local = p.factories().next().unwrap();
     assert!(local.overrides.contains(fields::QualityLimit::KEY));
     assert!(local.overrides.contains(fields::Milestones::KEY));
-    let mut r = Runtime::new();
-    r.import_document_value(raw).unwrap();
-    let resolved = r
-        .state()
-        .resolved_settings(p.id, Some(local.id.into()))
+    let mut r = RuntimeState::default();
+    ProjectImport::from_value(raw)
+        .and_then(|file| r.import_file(file, None, None))
         .unwrap();
+    let resolved = r.resolved_settings(p.id, Some(local.id.into())).unwrap();
     assert!(resolved.settings.quality_limit.is_none());
     assert!(resolved.settings.milestones.is_empty());
     assert_eq!(resolved.settings.mining_productivity, 1.);
@@ -189,7 +193,13 @@ fn raw_checked_document_keeps_original_ids_and_explicit_empty_or_null_values() {
     assert_eq!(local.id.0, 52);
     assert_eq!(doc.projects[2].factories().last().unwrap().id.0, 62);
 
-    assert_eq!(r.document_for_save(ProjectId(51)).unwrap().projects[0], *p);
+    assert_eq!(
+        r.read_snapshot()
+            .document_for_save(ProjectId(51))
+            .unwrap()
+            .projects[0],
+        *p
+    );
     assert!(
         ProjectImport::parse(r#"{"proj":{},"factories":[]}"#)
             .unwrap()
@@ -199,15 +209,17 @@ fn raw_checked_document_keeps_original_ids_and_explicit_empty_or_null_values() {
 }
 
 fn reject_both(text: &str) {
-    let mut rt = Runtime::from_document(parse(&mixed())).unwrap();
-    let before = rt.state().checkpoint();
+    let mut rt = RuntimeState::new(parse(&mixed())).unwrap();
+    let before = rt.checkpoint();
     assert!(ProjectImport::parse(text).is_err(), "accepted raw {text}");
     let value = serde_json::from_str(text).unwrap();
     assert!(
-        rt.import_document_value(value).is_err(),
+        ProjectImport::from_value(value)
+            .and_then(|file| rt.import_file(file, None, None))
+            .is_err(),
         "accepted value {text}"
     );
-    assert_eq!(rt.state().checkpoint(), before);
+    assert_eq!(rt.checkpoint(), before);
 }
 
 #[test]
@@ -216,15 +228,19 @@ fn old_per_kind_milestones_are_protected_but_new_addresses_require_a_declaration
         "id":1,"settings":{"milestones":[{"node":{"Entity":"shore-basket"},"unlocked":true}]},
         "factories":[{"id":2}]
     }]});
-    let runtime = Runtime::from_document(parse(&legacy)).unwrap();
+    let runtime = RuntimeState::new(parse(&legacy)).unwrap();
     assert!(
         runtime
-            .state()
             .import_notices(ProjectId(1))
             .iter()
             .any(|n| n.code == "prototype-milestones")
     );
-    let mut copy = json!(runtime.document_for_save(ProjectId(1)).unwrap());
+    let mut copy = json!(
+        runtime
+            .read_snapshot()
+            .document_for_save(ProjectId(1))
+            .unwrap()
+    );
     assert_requires(&copy, &["prototype-milestones"]);
     let reopened = parse(&copy);
     let milestone = &reopened.projects[0].settings.milestones[0];
@@ -272,18 +288,24 @@ fn published_inputs_keep_notices_through_both_paths() {
         }
         let source = parse(&old);
         assert!(source.origin.is_legacy());
-        let detached = Runtime::from_document(source.clone()).unwrap();
-        let mut runtime = Runtime::new();
+        let detached = RuntimeState::new(source.clone()).unwrap();
+        let mut runtime = RuntimeState::default();
         runtime
-            .import_project_file(ProjectImport::parse(&old.to_string()).unwrap())
+            .import_file(ProjectImport::parse(&old.to_string()).unwrap(), None, None)
             .unwrap();
-        let notices = runtime.state().import_notices(id);
+        let notices = runtime.import_notices(id);
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].code, "format-upgrade");
-        assert_eq!(notices, detached.state().import_notices(id));
+        assert_eq!(notices, detached.import_notices(id));
         let expected = current(source);
-        assert_eq!(detached.document_for_save(id).unwrap(), expected);
-        assert_eq!(runtime.document_for_save(id).unwrap(), expected);
+        assert_eq!(
+            detached.read_snapshot().document_for_save(id).unwrap(),
+            expected
+        );
+        assert_eq!(
+            runtime.read_snapshot().document_for_save(id).unwrap(),
+            expected
+        );
         assert_eq!(parse(&json!(expected)), expected);
     }
 }
@@ -325,12 +347,15 @@ fn gross_item_flow_is_required_even_if_a_default_is_temporarily_shadowed() {
         project(10,0.125,0.,0.), project(20,0.,2.,0.), project(30,0.,0.,3.),
         project(40,0.25,0.5,0.75), project(50,0.,0.,0.)
     ]});
-    let runtime = Runtime::from_document(parse(&input)).unwrap();
+    let runtime = RuntimeState::new(parse(&input)).unwrap();
     for id in [10, 20, 30, 40, 50] {
-        let doc = runtime.document_for_save(ProjectId(id)).unwrap();
+        let doc = runtime
+            .read_snapshot()
+            .document_for_save(ProjectId(id))
+            .unwrap();
         let mut wire = json!(doc);
         assert_eq!(doc, parse(&wire));
-        assert!(runtime.state().import_notices(ProjectId(id)).is_empty());
+        assert!(runtime.import_notices(ProjectId(id)).is_empty());
         if id == 50 {
             assert_requires(&wire, &["scoped-settings"]);
         } else {
@@ -355,9 +380,11 @@ fn headerless_item_flow_warning_keeps_both_duplicate_diagnostics_and_zero_term_w
             {"id":8,"flow":"Heat","coefficient":0}
         ]}]}]
     }]});
-    let mut rt = Runtime::new();
-    rt.import_document_value(old).unwrap();
-    let notices = rt.state().import_notices(ProjectId(1));
+    let mut rt = RuntimeState::default();
+    ProjectImport::from_value(old)
+        .and_then(|file| rt.import_file(file, None, None))
+        .unwrap();
+    let notices = rt.import_notices(ProjectId(1));
     for code in [
         "merged-external-price",
         "merged-expression-flow",
@@ -366,7 +393,7 @@ fn headerless_item_flow_warning_keeps_both_duplicate_diagnostics_and_zero_term_w
     ] {
         assert!(notices.iter().any(|d| d.code == code), "{notices:?}");
     }
-    let saved = rt.document_for_save(ProjectId(1)).unwrap();
+    let saved = rt.read_snapshot().document_for_save(ProjectId(1)).unwrap();
     assert_requires(&json!(saved), &["inactive-zero-terms", "gross-item-flow"]);
     let f = saved.projects[0].factories().next().unwrap();
     assert_eq!(f.external_inputs[0].penalty, 2.);
@@ -430,11 +457,11 @@ fn checked_overrides_preserve_defaults_numbers_and_uninstalled_inspectors() {
         }]});
         let doc = parse(&input);
         assert_eq!(serde_json::from_value::<AppDocument>(input).unwrap(), doc);
-        let rt = Runtime::from_document(doc.clone()).unwrap();
-        let saved = rt.document_for_save(ProjectId(1)).unwrap();
+        let rt = RuntimeState::new(doc.clone()).unwrap();
+        let saved = rt.read_snapshot().document_for_save(ProjectId(1)).unwrap();
         assert_eq!(saved, current(doc));
         assert_eq!(parse(&json!(saved)), saved);
-        let editor = rt.state().read_snapshot().editor_document();
+        let editor = rt.read_snapshot().editor_document();
         let p = &editor.projects[0];
         let table = &p.scopes[0];
         let layer = &table.overrides;
@@ -514,9 +541,8 @@ fn old_factory_quality_differences_migrate_once_and_never_shadow_a_local_setting
             .map(|f| f.overrides.is_empty())
             .eq([true, false, true])
     );
-    let rt = Runtime::from_document(choices.clone()).unwrap();
+    let rt = RuntimeState::new(choices.clone()).unwrap();
     let values = rt
-        .state()
         .read_project(p.id)
         .unwrap()
         .scopes()
@@ -532,10 +558,10 @@ fn old_factory_quality_differences_migrate_once_and_never_shadow_a_local_setting
     assert!(ProjectImport::parse(&encoded.to_string()).is_err());
     let mut explicit = legacy("rare", "epic");
     explicit["projects"][0]["settings"] = json!({"major_quality":"legendary"});
-    let mut raw = Runtime::new();
+    let mut raw = RuntimeState::default();
     raw.import_projects(serde_json::from_value(explicit).unwrap())
         .unwrap();
-    let view = raw.state().read_snapshot();
+    let view = raw.read_snapshot();
     let p = view.project(ProjectId(11)).unwrap();
     assert_eq!(p.setting::<fields::MajorQuality>().unwrap(), "legendary");
     let fields: Vec<_> = p
@@ -574,11 +600,19 @@ fn launch_choice_migrates_in_the_file_reader_and_survives_world_export() {
         }]}]});
         let legacy_path = format!("/projects/0/{collection}/0/mechanics/0/mechanic{suffix}");
         let current_path = "/projects/0/scopes/0/mechanics/0/mechanic/activity";
-        let rt = Runtime::from_document(parse(&old)).unwrap();
-        let saved = rt.document_for_save(ProjectId(1)).unwrap();
-        let mut by_value = Runtime::new();
-        by_value.import_document_value(old.clone()).unwrap();
-        assert_eq!(by_value.document_for_save(ProjectId(1)).unwrap(), saved);
+        let rt = RuntimeState::new(parse(&old)).unwrap();
+        let saved = rt.read_snapshot().document_for_save(ProjectId(1)).unwrap();
+        let mut by_value = RuntimeState::default();
+        ProjectImport::from_value(old.clone())
+            .and_then(|file| by_value.import_file(file, None, None))
+            .unwrap();
+        assert_eq!(
+            by_value
+                .read_snapshot()
+                .document_for_save(ProjectId(1))
+                .unwrap(),
+            saved
+        );
         let mut current = json!(saved);
         assert!(!saved.origin.is_legacy());
         assert_requires(&current, &["launch-selection"]);

@@ -1,35 +1,32 @@
 //! Boundaries shared by desktop and headless file operations.
 use metatorio_factorio_model::ProjectId;
+use metatorio_factorio_project::ProjectImport;
 use metatorio_factorio_project::ScopeAction;
 use metatorio_factorio_project::{
     AppDocument, ProjectDocument, RuntimeState, settings::fields, write_document_file,
 };
-use metatorio_runtime::Runtime;
 use std::fs;
 
-#[path = "project_files/offshore.rs"]
 mod offshore;
-#[path = "project_files/persisted.rs"]
 mod persisted;
 
 #[test]
 fn bom_legacy_and_typed_documents_append_without_changing_existing_projects() {
-    use metatorio_factorio_project::ProjectImport;
-    let mut runtime = Runtime::from_document(sample()).unwrap();
+    let mut runtime = RuntimeState::new(sample()).unwrap();
     let old =
         ProjectImport::parse("\u{feff}{\"proj\":{},\"factories\":[],\"name\":\"legacy\"}").unwrap();
     assert!(old.is_legacy());
-    runtime.import_project_file(old).unwrap();
+    runtime.import_file(old, None, None).unwrap();
     let mut saved = sample();
     saved.projects[0].name = "typed".into();
     let json = serde_json::to_string(&saved).unwrap();
     let modern = ProjectImport::parse(&format!("\u{feff}{json}")).unwrap();
     assert!(!modern.is_legacy());
-    runtime.import_project_file(modern).unwrap();
-    let projects: Vec<_> = runtime.state().project_rows().collect();
+    runtime.import_file(modern, None, None).unwrap();
+    let projects: Vec<_> = runtime.project_rows().collect();
     assert_eq!(projects.len(), 3);
     assert_eq!(
-        runtime.state().export_project(projects[0].id()).unwrap(),
+        runtime.export_project(projects[0].id()).unwrap(),
         sample().projects[0]
     );
     assert_eq!(projects[1].name(), "legacy");
@@ -81,82 +78,31 @@ fn failed_replacement_leaves_the_destination_and_no_scratch_file() {
 }
 
 #[test]
-fn ambiguous_or_newer_documents_do_not_commit_a_partial_import() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("bad.json");
-    let mut runtime = Runtime::from_document(sample()).unwrap();
-    let first = runtime.state().revision();
+fn duplicate_keys_are_rejected_before_migration_or_overwriting_a_budget() {
     for text in [
-        r#"{"schema_version":999,"projects":[{"id":9}]}"#,
         r#"{"projects":[{"id":9}],"projects":[{"id":10}]}"#,
         r#"{"projects":[{"id":9,"factories":[{"id":10,"budgets":[{"metric":"machines","max":0,"max":10}]}]}]}"#,
         r#"{"projects":[{"id":9,"factories":[{"id":10,"budgets":[{
           "metric":{"linear":{"version":1,"id":"n:k","label":"load","unit":"kW","assumptions":[],
           "terms":[{"measure":{"machine":{"id":"mill","quality":"normal"}},"factor":2,"factor":0.01}]}},
           "max":1}]}]}]}"#,
-    ] {
-        fs::write(&path, text).unwrap();
-        assert!(
-            runtime.load_document_file(&path).is_err(),
-            "accepted {text}"
-        );
-        assert_eq!(runtime.state().read_snapshot().export_document(), sample());
-        assert_eq!(runtime.state().revision(), first);
-        assert!(runtime.state().history_status().workspace.undo.is_none());
-    }
-}
-
-fn reject_duplicates(cases: &[&str]) {
-    use metatorio_factorio_project::parse_document_file;
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("repeat.metatorio");
-    let mut rt = Runtime::from_document(sample()).unwrap();
-    let before = rt.state().checkpoint();
-    for text in cases {
-        fs::write(&file, text).unwrap();
-        let error = rt.load_document_file(&file).expect_err(text).to_string();
-        assert!(
-            error.contains("重复") || error.contains("duplicate"),
-            "{error}"
-        );
-        assert_eq!(rt.state().checkpoint(), before);
-        let raw = parse_document_file(&file).expect_err(text).to_string();
-        assert!(raw.contains("重复") || raw.contains("duplicate"), "{raw}");
-        assert_eq!(fs::read_to_string(&file).unwrap(), *text);
-    }
-}
-
-#[test]
-fn repeated_dynamic_map_keys_cannot_override_reactor_production() {
-    reject_duplicates(&[
         r#"{"projects":[{"settings":{"reactor_neighbours":{"reactor":0,"reactor":4}}}]}"#,
         r#"{"projects":[{"settings":{"reactor_neighbours":{"reactor":0,"\u0072eactor":4}}}]}"#,
         r#"{"projects":[{"settings":{"reactor_neighbours":{"\ud83c\udf0c":0,"🌌":4}}}]}"#,
-    ]);
-}
-
-#[test]
-fn repeated_fields_in_legacy_snapshots_cannot_be_erased_by_migration() {
-    reject_duplicates(&[
         r#"{"proj":{"recipe_productivity":{"r":1.0,"\u0072":2.0}},"factories":[]}"#,
         r#"{"proj":{},"factories":[{"target":[["Electricity",2]],"target":[]}]}"#,
         r#"{"schema_version":1,"projects":[{"settings":{"marked_inaccessible":["x"],"marked_inaccessible":[]}}]}"#,
         r#"{"schema_version":1,"projects":[{"factories":[{"mechanics":[{"mechanic":{"type":"boiler","mode":"x","mode":null}}]}]}]}"#,
-    ]);
-}
-
-#[test]
-fn repeated_variant_tags_and_nested_keys_are_ambiguous() {
-    reject_duplicates(&[
         r#"{"projects":[{"factories":[{"mechanics":[{"mechanic":{"type":"recipe","type":"mining"}}]}]}]}"#,
         r#"{"projects":[{"factories":[{"mechanics":[{"mechanic":{"fuel":{"fluid":"oil","kind":"fluid","k\u0069nd":"fluid"},"type":"recipe"}}]}]}]}"#,
         r#"{"projects":[{"universes":[{"mechanics":[{"mechanic":{"type":"local","mechanic":{"type":"recipe","machine":{"quality":"normal","id":"a","id":"b"}}}}]}]}]}"#,
-    ]);
+    ] {
+        assert!(ProjectImport::parse(text).is_err(), "accepted {text}");
+    }
 }
 
 #[test]
 fn escaped_and_late_keys_are_compared_per_object_and_after_decoding() {
-    use metatorio_factorio_project::ProjectImport;
     let names = (0..300)
         .map(|i| format!(r#""n{i}":1"#))
         .collect::<Vec<_>>()
@@ -166,11 +112,15 @@ fn escaped_and_late_keys_are_compared_per_object_and_after_decoding() {
             r#"{{"pr\u006Fjects":[{{"settings":{{"reactor_neighbours":{{{names},{last}}}}},"factories":[{{"name":"\"n0\":3, 1e-500, \\n","mechanics":[{{"mechanic":{{"machine":{{"id":"n1","quality":"normal"}},"type":"recipe"}}}},{{"mechanic":{{"type":"recipe"}}}}]}}]}},{{"settings":{{"reactor_neighbours":{{"n0":2}}}}}}]}}"#
         )
     };
-    let mut runtime = Runtime::new();
+    let mut runtime = RuntimeState::default();
     runtime
-        .import_project_file(ProjectImport::parse(&file(r#""n\u00330x":3"#)).unwrap())
+        .import_file(
+            ProjectImport::parse(&file(r#""n\u00330x":3"#)).unwrap(),
+            None,
+            None,
+        )
         .unwrap();
-    let mut projects = runtime.state().project_rows();
+    let mut projects = runtime.project_rows();
     let first = projects
         .next()
         .unwrap()
@@ -183,12 +133,11 @@ fn escaped_and_late_keys_are_compared_per_object_and_after_decoding() {
         .unwrap();
     assert_eq!(first["n30x"], 3);
     assert_eq!(second["n0"], 2);
-    reject_duplicates(&[&file(r#""n\u00330":3"#)]);
+    assert!(ProjectImport::parse(&file(r#""n\u00330":3"#)).is_err());
 }
 
 #[test]
 fn typed_setting_errors_point_to_the_original_unsorted_override() {
-    use metatorio_factorio_project::ProjectImport;
     for scope in ["factories", "universes"] {
         let input = serde_json::json!({"schema_version":{"game":"factorio","requires":["scoped-settings"]},"projects":[{},{
             scope:[{},{"overrides":[
@@ -196,9 +145,11 @@ fn typed_setting_errors_point_to_the_original_unsorted_override() {
                 {"field":"machine_preferences","value":[{"id":"mill","quality":"rare","rank":7}]}
             ]}]
         }]});
-        let mut runtime = Runtime::new();
+        let mut runtime = RuntimeState::default();
         let from_text = ProjectImport::parse(&input.to_string()).err().unwrap();
-        let from_value = runtime.import_document_value(input).unwrap_err();
+        let from_value = ProjectImport::from_value(input)
+            .and_then(|file| runtime.import_file(file, None, None))
+            .unwrap_err();
         let path = format!("projects[1].{scope}[1].overrides[1]");
         for error in [from_text, from_value] {
             let message = error.to_string();
@@ -210,7 +161,6 @@ fn typed_setting_errors_point_to_the_original_unsorted_override() {
 
 #[test]
 fn flow_tags_and_escaped_names_keep_the_same_path_after_multiple_entries() {
-    use metatorio_factorio_project::ProjectImport;
     let source = r#"{"projects":[{"factories":[{"mechanics":[
         {"mechanic":{"type":"recipe","fuel":{"kind":"item","item":{"id":"oil","quality":"normal"}}}},
         {"mechanic":{"type":"boiler","heat_temperature":null}},
@@ -224,54 +174,12 @@ fn flow_tags_and_escaped_names_keep_the_same_path_after_multiple_entries() {
     let path = "projects.0.factories.0.mechanics.2.mechanic.fuel.item";
     let file = ProjectImport::parse(&bad).err().unwrap().to_string();
     assert!(file.contains(path), "{file}");
-    let mut rt = Runtime::new();
-    let from_value = rt
-        .import_document_value(serde_json::from_str(&bad).unwrap())
+    let mut rt = RuntimeState::default();
+    let from_value = ProjectImport::from_value(serde_json::from_str(&bad).unwrap())
+        .and_then(|file| rt.import_file(file, None, None))
         .unwrap_err()
         .to_string();
     assert_eq!(from_value, file);
-}
-
-#[test]
-fn raw_reader_handles_the_serde_nesting_limit_and_disjoint_key_scopes() {
-    use metatorio_factorio_project::parse_document_file;
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("nested.json");
-    let nested = |leaf: &str| format!(r#"{{"x":{leaf}}}"#);
-    let mut raw = r#"{"x": 1, "X": 2, "x ": "\u0022" }"#.to_owned();
-    for _ in 0..120 {
-        raw = nested(&raw);
-    }
-    let expected: serde_json::Value = serde_json::from_str(&raw).unwrap();
-    fs::write(&file, &raw).unwrap();
-    assert_eq!(parse_document_file(&file).unwrap(), expected);
-    fs::write(&file, raw.replace(r#""X""#, r#""\u0078""#)).unwrap();
-    assert!(
-        parse_document_file(&file)
-            .unwrap_err()
-            .to_string()
-            .contains("重复")
-    );
-}
-
-#[test]
-fn generic_flow_records_deserialize_external_types_without_a_runtime_trait() {
-    use metatorio_factorio_model::{FlowTarget, TargetExpression, TargetTerm};
-
-    #[derive(Default, serde::Deserialize)]
-    struct Ore<'a>(&'a str);
-
-    let row =
-        serde_json::from_str::<FlowTarget<Ore<'_>>>(r#"{"flow":"copper","amount":2}"#).unwrap();
-    assert_eq!((row.flow.0, row.amount), ("copper", 2.));
-    let expr = serde_json::from_str::<TargetExpression<Ore<'_>>>(
-        r#"{"constant":0,"terms":[{"flow":"iron","coefficient":0},{"flow":"coal"}]}"#,
-    )
-    .unwrap();
-    assert_eq!(expr.constant, 0.);
-    let terms: &[TargetTerm<Ore<'_>>] = &expr.terms;
-    assert_eq!((terms[0].flow.0, terms[0].coefficient), ("iron", 0.));
-    assert_eq!((terms[1].flow.0, terms[1].coefficient), ("coal", 1.));
 }
 
 #[test]
@@ -279,8 +187,8 @@ fn unknown_constraints_are_rejected_before_import_from_either_source() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("unknown.metatorio");
-    let mut rt = Runtime::from_document(sample()).unwrap();
-    let before = rt.state().checkpoint();
+    let mut rt = RuntimeState::new(sample()).unwrap();
+    let before = rt.checkpoint();
     for (project, field) in [
         (
             json!({"required_extensions":{"third:heat":1}}),
@@ -333,8 +241,8 @@ fn unknown_constraints_are_rejected_before_import_from_either_source() {
         let text = value.to_string();
         fs::write(&path, &text).unwrap();
         for result in [
-            rt.load_document_file(&path),
-            rt.import_document_value(value),
+            ProjectImport::read(&path).and_then(|file| rt.import_file(file, None, None)),
+            ProjectImport::from_value(value).and_then(|file| rt.import_file(file, None, None)),
         ] {
             let error = result.unwrap_err().to_string();
             // Strict readers report the offending field separately from its
@@ -348,14 +256,13 @@ fn unknown_constraints_are_rejected_before_import_from_either_source() {
                 "{error}"
             );
         }
-        assert_eq!(rt.state().checkpoint(), before);
+        assert_eq!(rt.checkpoint(), before);
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
     }
 }
 
 #[test]
 fn positional_envelopes_do_not_bypass_tagged_mechanism_checks() {
-    use metatorio_factorio_project::ProjectImport;
     let good = r#"[2,[[1,"project",{},{},null,[
         [2,"factory",{},[],[],[],[
             [3,true,{"type":"recipe","module_config":[[],[]],"recipe":["gear","normal"]}]
@@ -372,8 +279,8 @@ fn positional_envelopes_do_not_bypass_tagged_mechanism_checks() {
     let unknown = positional.replace(r#"["mill","normal"],{}"#, r#"["mill","normal"],{"tier":3}"#);
     let error = ProjectImport::parse(&unknown).err().unwrap().to_string();
     assert!(error.contains("tier"), "{error}");
-    let from_value = Runtime::new()
-        .import_document_value(serde_json::from_str(&unknown).unwrap())
+    let from_value = ProjectImport::from_value(serde_json::from_str(&unknown).unwrap())
+        .and_then(|file| RuntimeState::default().import_file(file, None, None))
         .unwrap_err()
         .to_string();
     assert_eq!(from_value, error);
@@ -394,8 +301,7 @@ fn positional_envelopes_do_not_bypass_tagged_mechanism_checks() {
 
 #[test]
 fn known_old_fields_and_empty_legacy_templates_stay_readable() {
-    use metatorio_factorio_project::ProjectImport;
-    let mut rt = Runtime::new();
+    let mut rt = RuntimeState::default();
     let text = r#"{"schema_version":1,"projects":[{
         "settings":{"marked_accessible":[],"marked_inaccessible":[],"tech_milestones":[]},
         "factories":[{
@@ -407,17 +313,17 @@ fn known_old_fields_and_empty_legacy_templates_stay_readable() {
              "planning":{"alternative_count":1,"enumerate_modules":[],"enumerate_beacons":[],"machine_preferences":[]}}
         ]
     }]}]}"#;
-    rt.import_project_file(ProjectImport::parse(text).unwrap())
+    rt.import_file(ProjectImport::parse(text).unwrap(), None, None)
         .unwrap();
-    let first = rt.state().project_rows().next().unwrap();
+    let first = rt.project_rows().next().unwrap();
     assert_eq!(first.setting::<fields::MajorQuality>().unwrap(), "rare");
     let old = r#"{"proj":{},"factories":[{"mechanics":[
         {"type":"third:machine","instances":[]},
         {"type":"factorio:recipe","instances":[{"machine":["old",0]}]}
     ]}]}"#;
-    rt.import_project_file(ProjectImport::parse(old).unwrap())
+    rt.import_file(ProjectImport::parse(old).unwrap(), None, None)
         .unwrap();
-    let legacy = rt.state().project_rows().nth(1).unwrap();
+    let legacy = rt.project_rows().nth(1).unwrap();
     let (_, factory) = legacy.factories().next().unwrap();
     assert_eq!(factory.len(), 1);
     assert_eq!(factory.row(0).content.machine.unwrap().id, "old");
@@ -425,7 +331,6 @@ fn known_old_fields_and_empty_legacy_templates_stay_readable() {
 
 #[test]
 fn removed_v1_overrides_are_not_equivalent_to_empty_defaults() {
-    use metatorio_factorio_project::ProjectImport;
     use serde_json::json;
     for (project, path) in [
         (
@@ -457,8 +362,8 @@ fn removed_v1_overrides_are_not_equivalent_to_empty_defaults() {
 #[test]
 fn legacy_migration_cannot_drop_an_unsupported_machine() {
     use serde_json::json;
-    let mut rt = Runtime::from_document(sample()).unwrap();
-    let before = rt.state().checkpoint();
+    let mut rt = RuntimeState::new(sample()).unwrap();
+    let before = rt.checkpoint();
     for bad in [
         json!({"type":"third:kiln","instances":[{"heat":10}]}),
         json!({"type":"third:kiln","instances":{"heat":10}}),
@@ -467,12 +372,15 @@ fn legacy_migration_cannot_drop_an_unsupported_machine() {
     ] {
         let fuel = bad["type"] == "factorio:fluid-fuel";
         let old = json!({"proj":{},"factories":[{},{"mechanics":[bad]}]});
-        let e = rt.import_document_value(old).unwrap_err().to_string();
+        let e = ProjectImport::from_value(old)
+            .and_then(|file| rt.import_file(file, None, None))
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("factories.1.mechanics.0"), "{e}");
         if fuel {
             assert!(e.contains("instances.0.temperature"), "{e}");
         }
-        assert_eq!(rt.state().checkpoint(), before);
+        assert_eq!(rt.checkpoint(), before);
     }
 }
 
@@ -511,7 +419,6 @@ fn stable_ids(state: &RuntimeState) -> std::collections::HashSet<u64> {
 
 #[test]
 fn import_resolves_sibling_and_nested_collisions_before_recording_history() {
-    use metatorio_factorio_project::ProjectImport;
     let input = r#"{"projects":[
       {"id":10,"factories":[
         {"id":11,"targets":[{"id":12},{"id":12}],"external_inputs":[{"id":13,"flow":"Heat"},{"id":13,"flow":"Electricity"}],
@@ -525,12 +432,12 @@ fn import_resolves_sibling_and_nested_collisions_before_recording_history() {
          "mechanics":[{"id":16},{"id":16}]},
         {"id":17}]},
       {"id":19,"factories":[{"id":20}]}]}"#;
-    let mut runtime = Runtime::from_document(sample()).unwrap();
+    let mut runtime = RuntimeState::new(sample()).unwrap();
     runtime
-        .import_project_file(ProjectImport::parse(input).unwrap())
+        .import_file(ProjectImport::parse(input).unwrap(), None, None)
         .unwrap();
-    stable_ids(runtime.state());
-    let snapshot = runtime.state().read_snapshot();
+    stable_ids(&runtime);
+    let snapshot = runtime.read_snapshot();
     let mut projects = snapshot.project_rows().skip(1);
     let p = projects.next().unwrap();
     assert_eq!(p.id().0, 10);
@@ -559,16 +466,18 @@ fn import_resolves_sibling_and_nested_collisions_before_recording_history() {
     assert_eq!(extra.0, 20);
     let repaired = snapshot.export_document();
     runtime.undo().unwrap();
-    assert_eq!(runtime.state().read_snapshot().export_document(), sample());
+    assert_eq!(runtime.read_snapshot().export_document(), sample());
     runtime.redo().unwrap();
-    assert_eq!(runtime.state().read_snapshot().export_document(), repaired);
-    let mut fresh = Runtime::new();
+    assert_eq!(runtime.read_snapshot().export_document(), repaired);
+    let mut fresh = RuntimeState::default();
     fresh
-        .import_project_file(
+        .import_file(
             ProjectImport::parse(&serde_json::to_string(&repaired).unwrap()).unwrap(),
+            None,
+            None,
         )
         .unwrap();
-    assert_eq!(fresh.state().read_snapshot().export_document(), repaired);
+    assert_eq!(fresh.read_snapshot().export_document(), repaired);
 }
 
 #[test]
@@ -608,62 +517,6 @@ fn high_ids_cannot_exhaust_the_allocator_or_alias_javascript_keys() {
         let id = state.allocate_id::<u64>();
         assert!(id <= JS_MAX && ids.insert(id));
     }
-}
-
-#[test]
-fn high_project_ids_remain_distinct_across_close_undo_redo_and_reimport() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut runtime = Runtime::new();
-    let path = |name: &str, id: u64| {
-        let file = dir.path().join(format!("{name}.metatorio"));
-        fs::write(
-            &file,
-            serde_json::json!({
-                "schema_version":{"game":"factorio","requires":[]}, "projects":[{"id":id,"name":name}]
-            })
-            .to_string(),
-        )
-        .unwrap();
-        file
-    };
-    let a_path = path("a", JS_MAX);
-    let b_path = path("b", JS_MAX);
-    runtime.load_document_file(&a_path).unwrap();
-    runtime.close_project(ProjectId(JS_MAX)).unwrap();
-    runtime.load_document_file(&b_path).unwrap();
-    let b = runtime.state().project_rows().next().unwrap().id();
-    assert_ne!(b.0, JS_MAX);
-    runtime.undo().unwrap();
-    runtime.undo().unwrap();
-    assert_eq!(
-        runtime.state().project_rows().next().unwrap().id().0,
-        JS_MAX
-    );
-    runtime
-        .save_document_file(ProjectId(JS_MAX), &a_path)
-        .unwrap();
-    runtime.redo().unwrap();
-    runtime.redo().unwrap();
-    assert_eq!(runtime.state().project_rows().next().unwrap().id(), b);
-    runtime.save_document_file(b, &b_path).unwrap();
-    runtime.undo().unwrap();
-    let c_path = path("c", b.0);
-    runtime.load_document_file(&c_path).unwrap();
-    let c = runtime.state().project_rows().next().unwrap().id();
-    assert_ne!(c, b);
-    assert_ne!(c.0, JS_MAX);
-    assert!(runtime.state().history_status().workspace.redo.is_none());
-    runtime.save_document_file(c, &c_path).unwrap();
-    let mut fresh = Runtime::new();
-    for (file, id, name) in [
-        (a_path, ProjectId(JS_MAX), "a"),
-        (b_path, b, "b"),
-        (c_path, c, "c"),
-    ] {
-        fresh.load_document_file(file).unwrap();
-        assert_eq!(fresh.state().read_project(id).unwrap().name(), name);
-    }
-    stable_ids(fresh.state());
 }
 
 #[test]
@@ -726,7 +579,6 @@ fn automatic_terms_and_subsequent_edits_share_the_same_safe_id_space() {
 
 #[test]
 fn allocations_skip_reserved_ids_even_when_the_cursor_reaches_the_sparse_range() {
-    use metatorio_factorio_project::ProjectImport;
     let pivot = 1u64 << 52;
     let input = serde_json::json!({"projects":[
         {"id":pivot-1,"factories":[
