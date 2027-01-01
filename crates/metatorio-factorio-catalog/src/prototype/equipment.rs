@@ -61,6 +61,57 @@ const fn device(
 
 use MechanicKind::*;
 
+/// Devices that actually enter a machine shortlist. A script can supply
+/// one grade on one terrain without manufacturing the other grades.
+#[derive(Default)]
+pub struct RankedMachines(std::collections::HashMap<data::store::PrototypeId, Vec<String>>);
+
+impl data::store::Projection for RankedMachines {
+    fn build(store: &data::store::PrototypeStore) -> Self {
+        let mut devices = Self::default();
+        for record in store.group(PrototypeGroup::Entity) {
+            if has::<data::CraftingMachineComponent>(record)
+                || has::<data::MiningDrillComponent>(record)
+            {
+                let mut grades = store.quality_order().to_vec();
+                if grades.is_empty() {
+                    grades.push(metatorio_core::NORMAL_QUALITY.into());
+                }
+                devices.0.insert(record.id(), grades);
+            }
+        }
+        for variant in metatorio_core::Processes::active(store).ranked_variants() {
+            let entity = store.entity(&variant.id).expect("installed process device");
+            let grades = devices.0.entry(entity.id()).or_default();
+            if !grades.contains(&variant.quality) {
+                grades.push(variant.quality.clone());
+            }
+        }
+        devices
+    }
+}
+
+impl RankedMachines {
+    pub fn grades(&self, record: PrototypeRecord<'_>) -> &[String] {
+        self.0
+            .get(&record.id())
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+    pub fn choices(store: &data::store::PrototypeStore) -> Vec<metatorio_core::IdWithQuality> {
+        let devices = store.projection::<Self>();
+        store
+            .group(PrototypeGroup::Entity)
+            .flat_map(|r| {
+                devices
+                    .grades(r)
+                    .iter()
+                    .map(move |q| metatorio_core::IdWithQuality::new(&r.name, q))
+            })
+            .collect()
+    }
+}
+
 /// A provider-owned selection has a Machine role for costing and display,
 /// but changing just that role would invalidate its private selection.
 pub const EQUIPMENT: &[Equipment] = &[

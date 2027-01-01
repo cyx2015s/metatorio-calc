@@ -5,8 +5,7 @@ use super::{
 };
 use metatorio_core::{Accessible, IdWithQuality};
 use metatorio_data::{
-    CraftingMachineComponent, MiningDrillComponent, ModuleComponent, OffshorePumpComponent,
-    TechnologyComponent,
+    ModuleComponent, TechnologyComponent,
     store::{PrototypeGroup as Group, PrototypeRecord, PrototypeStore},
 };
 use metatorio_factorio_host::app::{technology_base_level, technology_max_level_value};
@@ -35,7 +34,12 @@ impl Picker {
         }
     }
 
-    fn include(key: Key, record: PrototypeRecord<'_>) -> bool {
+    fn include(
+        key: Key,
+        store: &PrototypeStore,
+        record: PrototypeRecord<'_>,
+        quality: Option<&String>,
+    ) -> bool {
         match key {
             fields::InfiniteLevels::KEY => {
                 record
@@ -45,11 +49,12 @@ impl Picker {
                             .is_none_or(|max| max > technology_base_level(&record.name))
                     })
             }
-            fields::MachinePreferences::KEY => {
-                record.component::<CraftingMachineComponent>().is_some()
-                    || record.component::<MiningDrillComponent>().is_some()
-                    || record.component::<OffshorePumpComponent>().is_some()
-            }
+            fields::MachinePreferences::KEY => quality.is_some_and(|q| {
+                store
+                    .projection::<metatorio_factorio_catalog::prototype::RankedMachines>()
+                    .grades(record)
+                    .contains(q)
+            }),
             fields::EnumerateModules::KEY => record.component::<ModuleComponent>().is_some(),
             fields::ReactorNeighbours::KEY => {
                 metatorio_factorio_catalog::prototype::supports_reactor_neighbours(record)
@@ -93,7 +98,9 @@ impl Picker {
             ui.horizontal_wrapped(|ui| {
                 ui.label("品质");
                 for value in store.quality_order() {
-                    ui.selectable_value(q, value.clone(), value);
+                    if ui.selectable_value(q, value.clone(), value).changed() {
+                        self.catalog.invalidate();
+                    }
                 }
             });
         }
@@ -111,7 +118,7 @@ impl Picker {
         self.catalog.show(
             ui,
             store,
-            |r| Self::include(self.key, r),
+            |r| Self::include(self.key, store, r, self.quality.as_ref()),
             |ui, record| {
                 let name = &record.name;
                 let pick = |ui: &mut Ui, exists: bool| {

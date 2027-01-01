@@ -55,6 +55,9 @@ impl Search {
         true
     }
 
+    pub fn invalidate(&mut self) {
+        self.matches = None;
+    }
     pub fn input(&mut self, ui: &mut Ui) {
         if ui
             .add(

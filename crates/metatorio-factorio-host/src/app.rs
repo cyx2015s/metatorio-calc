@@ -14,8 +14,8 @@ use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 use metatorio_data::types::TechnologyMaxLevel;
 use metatorio_data::{
     AccumulatorComponent, BeaconComponent, CraftingMachineComponent, EntityComponent,
-    MiningDrillComponent, ModuleComponent, OffshorePumpComponent, RecipeComponent,
-    ResourceEntityComponent, TechnologyComponent,
+    MiningDrillComponent, ModuleComponent, RecipeComponent, ResourceEntityComponent,
+    TechnologyComponent,
 };
 use metatorio_factorio_catalog::prototype::{
     effective_recipe_categories, effective_resource_category, fluid_fuel_info, fluid_tags,

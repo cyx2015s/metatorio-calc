@@ -11,6 +11,9 @@
   },
   "tile": {"deepwater":{"fluid":"water"},"lake":{"fluid":"water"},"marsh":{"fluid":"brine"},"dry":{}},
   "item": {"sand":{"stack_size":50},"pebble":{"stack_size":50}},
+  "container": {
+    "brine-well": {"inventory_size":1, "collision_box":[[-0.4,-0.4],[0.4,0.4]]}
+  },
   "offshore-pump": {
     "intake": {
       "pumping_speed":1, "tile_width":1, "tile_height":1, "collision_box":[[-0.45,-0.45],[0.45,0.45]],

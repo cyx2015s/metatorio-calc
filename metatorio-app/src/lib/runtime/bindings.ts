@@ -535,6 +535,8 @@ export type CatalogIndex_Deserialize = {
 	context_id: string,
 	/**  可用品质（normal 起，按 order）。 */
 	qualities: string[],
+	/**  参加设备偏好排序的实际机型和品质。与配方机器选择器独立。 */
+	ranked_machines: IdWithQuality[],
 	/**
 	 *  **不在 `entries` 里的本地化名**：`"<section>/<name>" → 中文名`。
 	 *  包含分组、燃料/插件/配方/资源类别、表面属性等辅助原型，严格保留所属命名空间。
@@ -551,6 +553,8 @@ export type CatalogIndex_Serialize = {
 	context_id: string,
 	/**  可用品质（normal 起，按 order）。 */
 	qualities: string[],
+	/**  参加设备偏好排序的实际机型和品质。与配方机器选择器独立。 */
+	ranked_machines: IdWithQuality[],
 	/**
 	 *  **不在 `entries` 里的本地化名**：`"<section>/<name>" → 中文名`。
 	 *  包含分组、燃料/插件/配方/资源类别、表面属性等辅助原型，严格保留所属命名空间。

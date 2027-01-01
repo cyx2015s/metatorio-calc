@@ -247,6 +247,7 @@ impl Slot {
         CatalogIndex {
             context_id: self.id.clone(),
             qualities: store.quality_order().to_vec(),
+            ranked_machines: metatorio_factorio_catalog::prototype::RankedMachines::choices(store),
             names: auxiliary_names(locale),
             entries: catalog_index_from_store(store, locale),
             locations: metatorio_core::Location::catalog(store).collect(),

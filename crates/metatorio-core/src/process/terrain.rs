@@ -206,6 +206,28 @@ pub struct Alternatives<'a> {
     extra: Option<&'a Equipment>,
 }
 impl Processes {
+    /// Installed, rankable variants. A device can be listed in several
+    /// sources, but unsupported devices and non-ranked modes have no vote.
+    pub fn ranked_variants(&self) -> impl Iterator<Item = &crate::IdWithQuality> {
+        self.sources
+            .open
+            .values()
+            .chain(
+                self.sources
+                    .pinned
+                    .values()
+                    .flat_map(|group| group.values()),
+            )
+            .flat_map(|by_machine| by_machine.0.values())
+            .flat_map(|by_grade| by_grade.values())
+            .map(|rows| {
+                self.at(rows[0])
+                    .expect("indexed process")
+                    .1
+                    .machine()
+                    .expect("indexed device")
+            })
+    }
     pub fn alternatives(&self, tile: &str) -> impl Iterator<Item = Alternatives<'_>> {
         let pinned = self.sources.pinned.get(tile);
         let open = &self.sources.open;

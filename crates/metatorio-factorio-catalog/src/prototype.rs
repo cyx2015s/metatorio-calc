@@ -128,7 +128,7 @@ pub fn allowed_fuels(
 mod editing;
 mod equipment;
 pub use editing::{DeviceControls, EditorFacts, EditorTarget, Inlet, fluid_temperature_range};
-pub use equipment::{EQUIPMENT, Equipment, equipment};
+pub use equipment::{EQUIPMENT, Equipment, RankedMachines, equipment};
 pub use metatorio_core::modules::effective_module_slots;
 
 /// 数字去尾零（3.000 → 3，1.500 → 1.5）。

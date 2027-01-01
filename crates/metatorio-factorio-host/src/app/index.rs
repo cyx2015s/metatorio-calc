@@ -42,6 +42,8 @@ pub struct CatalogIndex {
     pub context_id: String,
     /// 可用品质（normal 起，按 order）。
     pub qualities: Vec<String>,
+    /// 参加设备偏好排序的实际机型和品质。与配方机器选择器独立。
+    pub ranked_machines: Vec<metatorio_core::IdWithQuality>,
     /// **不在 `entries` 里的本地化名**：`"<section>/<name>" → 中文名`。
     /// 包含分组、燃料/插件/配方/资源类别、表面属性等辅助原型，严格保留所属命名空间。
     pub names: std::collections::BTreeMap<String, String>,
@@ -234,9 +236,6 @@ pub(crate) fn catalog_index_from_store(
             }
         }
     };
-    extra("offshore-pump", |r| {
-        r.component::<OffshorePumpComponent>().is_some()
-    });
     extra("accumulator", |r| {
         r.component::<AccumulatorComponent>().is_some()
     });

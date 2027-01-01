@@ -64,9 +64,13 @@
     }
   }
 
-  function choose(kind: "machine" | "module" | "beacon", title: string, action: (id: IdWithQuality) => PlanningAction) {
+  function choose(kind: "entity" | "module" | "beacon", title: string, action: (id: IdWithQuality) => PlanningAction) {
     const expected = capture();
-    onOpenSelector({ kind, title, onSelect: (id, quality) => void submit(action({ id, quality }), expected) });
+    onOpenSelector({
+      kind, title, projectDefaults,
+      allowedChoices: kind === "entity" ? runtime.catalogIndex?.ranked_machines ?? [] : undefined,
+      onSelect: (id, quality) => void submit(action({ id, quality }), expected),
+    });
   }
 
   function towerAction(index: number, action: ModuleAction): PlanningAction {
@@ -185,8 +189,8 @@
         <div class="prefs-list">
           {#each planning.machine_preferences as pref, i (i)}
             <div class="prefs-item">
-              <HoverIcon {projectDefaults} type="entity" name={pref.id} size={22} detailKind="machine" quality={pref.quality} />
-              <span class="prefs-name"><RichText text={runtime.richName("machine", pref.id)} /></span>
+              <HoverIcon {projectDefaults} type="entity" name={pref.id} size={22} detailKind="entity" quality={pref.quality} />
+              <span class="prefs-name"><RichText text={runtime.richName("entity", pref.id)} /></span>
               <button
                 class="btn ghost"
                 title="移除"
@@ -199,7 +203,7 @@
         </div>
         <button
           class="btn block"
-          onclick={() => choose("machine", "添加机器偏好", machine => ({ "add-machine-preference": { machine } }))}
+          onclick={() => choose("entity", "添加机器偏好", machine => ({ "add-machine-preference": { machine } }))}
         >+ 添加机器</button>
       </div>
 

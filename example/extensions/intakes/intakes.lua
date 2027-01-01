@@ -1,5 +1,17 @@
 local api = ...
 local modes = api.array()
+
+-- A driven container can compete for a machine slot on the same shore.
+-- It has no native pumping speed and no power draw.
+local well = api.lookup("entity", "brine-well")
+local marsh = api.lookup("tile", "marsh")
+if well ~= api.null and well.type == "container" and marsh ~= api.null and marsh.fluid == "brine" then
+  modes[#modes + 1] = {
+    id="well", title="风力卤水井", machine="brine-well", watts=0, required_tile="marsh",
+    ports=api.array{{kind="fluid", name="brine", temperature=api.array{25,25}, rate=12}}
+  }
+end
+
 if api.lookup("entity", "intake") == api.null then return modes end
 
 -- The filter cuts the attainable throughput in half. The pump still

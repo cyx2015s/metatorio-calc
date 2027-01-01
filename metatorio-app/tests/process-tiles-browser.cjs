@@ -62,6 +62,24 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5262)}, async (browser, ur
     assert.equal(result.status.status,'solved');
     assert.ok(Math.abs(result.status.cost - 4.4) < 1e-8);
     assert.equal(result.report.supplies[0].amount, 24000);
+
+    // The planning picker must include declared device variants, independent
+    // of the crafting-machine selector and the native pump prototype.
+    await button(page,'规划偏好').click();
+    const prefs = page.getByRole('dialog',{name:'规划偏好',exact:true});
+    await button(prefs,'+ 添加机器').click();
+    const devices = page.getByRole('dialog',{name:'添加机器偏好'});
+    const lookup = devices.getByLabel('搜索原型',{exact:true});
+    await lookup.fill('intake');
+    await button(devices,'intake').waitFor();
+    await lookup.fill('brine-well');
+    await button(devices,'brine-well').dblclick();
+    await prefs.getByText('brine-well',{exact:true}).waitFor();
+    await button(prefs,'完成').click();
+    await idle();
+    await button(page,'规划偏好').click();
+    await prefs.getByText('brine-well',{exact:true}).waitFor();
+    await button(prefs,'完成').click();
     assert.deepEqual(errors,[]);
   } finally {
     await page.close();
