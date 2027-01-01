@@ -1,5 +1,5 @@
 use clap::Parser;
-#[cfg(feature = "workspace")]
+#[cfg(feature = "factorio-editor")]
 use metatorio_game_mcp as mcp;
 use metatorio_game_tauri::OpenRequest;
 use std::path::{Path, PathBuf};
@@ -20,15 +20,15 @@ pub struct Cli {
     #[arg(long, conflicts_with = "files")]
     pub games: bool,
 
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "factorio-editor")]
     #[command(flatten)]
     pub http: mcp::ServerConfig,
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "factorio-editor")]
     /// 单次求解的等待上限（毫秒）。超时后后台任务继续运行。
     #[arg(long, env = "METATORIO_SOLVE_TIMEOUT_MS")]
     pub solve_timeout_ms: Option<u64>,
 
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "factorio-editor")]
     /// 不启动 MCP 端点（只想要 GUI、不开本地端口时用）。
     #[arg(long = "no-mcp", env = "METATORIO_NO_MCP")]
     pub no_mcp: bool,
@@ -52,7 +52,7 @@ impl Cli {
                 let game = self.game.clone();
                 // Windows file association declared in tauri.conf.json. An
                 // ambiguous JSON file needs a reader choice, not a guessed game.
-                #[cfg(feature = "workspace")]
+                #[cfg(feature = "factorio-editor")]
                 let game = game.or_else(|| {
                     path.extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("metatorio"))
@@ -71,14 +71,14 @@ pub fn validate(cli: &Cli) -> Result<(), String> {
     if cli.game.as_ref().is_some_and(|id| id.trim().is_empty()) {
         return Err("--game 需要指定游戏 ID".into());
     }
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "factorio-editor")]
     if !cli.no_mcp {
         cli.http.validate()?;
     }
     Ok(())
 }
 
-#[cfg(feature = "workspace")]
+#[cfg(feature = "factorio-editor")]
 pub(crate) fn forward(args: Vec<String>, cwd: &Path) -> Result<Vec<OpenRequest<PathBuf>>, String> {
     let cli = Cli::try_parse_from(args).map_err(|error| error.to_string())?;
     validate(&cli)?;
@@ -113,7 +113,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "factorio-editor")]
     #[test]
     fn desktop_checks_the_endpoint_only_if_enabled() {
         let bind = ["app", "--mcp-bind", "0.0.0.0"];

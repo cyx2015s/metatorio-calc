@@ -33,9 +33,12 @@ pub(super) fn configured_host(
     let inspections = metatorio_bundle::BUNDLED
         .inspection_group_for(&games, inspectors)
         .unwrap();
+    let documents = Arc::new(metatorio_workspace::DocumentHost::new(games));
+    let activities =
+        metatorio_activity_io::host::ActivityHost::new(documents.tasks().clone(), loaders);
     FactorioEditor::mount(
-        metatorio_workspace::DocumentHost::new(games),
-        loaders,
+        documents,
+        Arc::new(activities),
         inspections,
         Ok(Default::default()),
     )

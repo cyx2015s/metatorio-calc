@@ -55,7 +55,7 @@ DESKTOP_EXTRAS = PRODUCT_SERVICES | FACTORIO | SCRIPTS | FOUNDRY | packages("app
 # The main executable may select games from the bundle without installing
 # the separate Factorio project editor and product services.
 DOCUMENT_APP_EXTRAS = PRODUCT_SERVICES | FACTORIO | SCRIPTS | {
-    "metatorio-app/workspace", "metatorio-bundle/workspace",
+    "metatorio-app/factorio-editor", "metatorio-bundle/factorio-editor", "metatorio-bundle/factorio-extensions",
 }
 DEFAULTS = DSP | FOUNDRY | packages("bundle factorio") | PROVIDERS
 # A document host has no game or LP policy. Its optional activity tools
@@ -121,7 +121,10 @@ CHECKS = [
     ("factorio-lua", "*", LIBRARY | DEFAULTS | BACKENDS | packages("forms activity-io extensions icons")),
     ("extensions", None, LIBRARY | DEFAULTS | SCRIPTS),
     ("extensions", "*", LIBRARY | DEFAULTS),
-    ("bundle", "*", HOST | HTTP),
+    ("bundle", "*", GUI | HTTP | MCP | packages("headless"), DOCUMENTS | packages("factorio-host")),
+    ("bundle", "sessions", (HOST - packages("workspace")) | HTTP | FACTORIO | ADAPTERS | MATH, DOCUMENTS),
+    ("bundle", "sessions,catalog,microlp", (HOST - packages("workspace")) | HTTP | FACTORIO | DSP | FOUNDRY | SCRIPTS, DOCUMENTS | packages("activity-io/host")),
+    ("bundle", "factorio-editor,microlp", GUI | HTTP | MCP | DSP | FOUNDRY | SCRIPTS | PROVIDERS, DOCUMENTS | packages("factorio-host")),
     ("bundle", "", HOST | HTTP | FACTORIO | MATH | ADAPTERS | SCRIPTS),
     ("bundle", "factorio,marginals,highs", HOST | HTTP | ADAPTERS | SCRIPTS | (PROVIDERS - packages("factorio-insights")), packages("factorio-insights insights")),
     ("bundle", "foundry,catalog,dsp,marginals,microlp", HOST | HTTP | FACTORIO | SCRIPTS | OTHER_BACKENDS | packages("network dsp-logistics foundry-layout")),
@@ -129,7 +132,7 @@ CHECKS = [
     ("bundle", "lua-adapters,highs", HOST | HTTP | FACTORIO | DSP | FOUNDRY),
     ("bundle", "dsp,microlp", HOST | HTTP | FACTORIO | FOUNDRY | SCRIPTS | OTHER_BACKENDS | packages("dsp-logistics browser network insights dsp/editors")),
     ("bundle", "factorio,highs", HOST | HTTP | ADAPTERS | SCRIPTS | PROVIDERS | packages("icons extensions")),
-    ("bundle", "workspace,microlp", HOST | HTTP | FOUNDRY | DSP | SCRIPTS | PROVIDERS | OTHER_BACKENDS),
+    ("bundle", "factorio-extensions,microlp", HOST | HTTP | FOUNDRY | DSP | SCRIPTS | PROVIDERS | OTHER_BACKENDS),
     ("game-tauri", "", DESKTOP_EXTRAS | ADAPTERS | MATH, DOCUMENTS),
     ("game-tauri", "*", DESKTOP_EXTRAS | DSP | BACKENDS, DOCUMENTS | ACTIVITY_TOOLS),
     ("dsp-desktop", "", DESKTOP_EXTRAS | packages("activity-io dsp-logistics") | ALGORITHMS,
@@ -143,9 +146,9 @@ CHECKS = [
     ("app", "dsp-tools,highs", DOCUMENT_APP_EXTRAS | FOUNDRY | packages("activity-io dsp-logistics")),
     ("app", "foundry-layout,microlp", DOCUMENT_APP_EXTRAS | DSP | OTHER_BACKENDS),
     ("app", "factorio,highs", PRODUCT_SERVICES | SCRIPTS | PROVIDERS | ADAPTERS | packages("icons extensions")),
-    ("app", "workspace,highs", DSP | FOUNDRY | SCRIPTS | PROVIDERS | STDIO,
+    ("app", "factorio-editor,highs", DSP | FOUNDRY | SCRIPTS | PROVIDERS | STDIO,
      DOCUMENTS | FACTORY_TOOLS | SERVER | packages("factorio-tauri game-tauri/activities")),
-    ("app", "workspace,network,highs", DSP | FOUNDRY | SCRIPTS | (PROVIDERS - packages("factorio-network")),
+    ("app", "factorio-editor,network,highs", DSP | FOUNDRY | SCRIPTS | (PROVIDERS - packages("factorio-network")),
      packages("factorio-network network factorio-tauri factorio-host")),
     ("app", "factorio,network,highs", PRODUCT_SERVICES | DSP | FOUNDRY | SCRIPTS | (PROVIDERS - packages("factorio-network")),
      packages("factorio-network network")),
@@ -188,7 +191,7 @@ CHECKS = [
      packages("native app"), DOCUMENTS | packages("game-native activity-native factorio-host")),
     ("native", "desktop,activities,highs", MCP | FACTORIO | DSP | FOUNDRY | SCRIPTS,
      DOCUMENTS | packages("activity-native game-native")),
-    ("native", "desktop,workspace,microlp", MCP | SERVER | OTHER_BACKENDS,
+    ("native", "desktop,factorio-editor,microlp", MCP | SERVER | SCRIPTS | DSP | FOUNDRY | PROVIDERS | OTHER_BACKENDS,
      DOCUMENTS | packages("factorio-host factorio-native game-native activity-native")),
     ("native", "", STANDALONE | MATH | ADAPTERS),
     ("native", "desktop,workshop", STANDALONE | OTHER_BACKENDS | SCRIPTS),
@@ -198,8 +201,8 @@ CHECKS = [
     ("headless", "*", GUI, FACTORY_TOOLS | STDIO | SERVER),
     ("headless", None, GUI, FACTORY_TOOLS | STDIO | SERVER),
     ("headless", "product,microlp", GUI | OTHER_BACKENDS, FACTORY_TOOLS | STDIO | SERVER),
-    ("headless", "workspace,microlp", GUI | MCP | SERVER | OTHER_BACKENDS, DOCUMENTS | packages("factorio-host")),
-    ("headless", "workspace,stdio,microlp", GUI | SERVER | OTHER_BACKENDS, FACTORY_TOOLS | STDIO),
+    ("headless", "factorio-editor,microlp", GUI | MCP | SERVER | OTHER_BACKENDS, DOCUMENTS | packages("factorio-host")),
+    ("headless", "factorio-editor,stdio,microlp", GUI | SERVER | OTHER_BACKENDS, FACTORY_TOOLS | STDIO),
     ("headless", "catalog,microlp", GUI | HTTP | MCP | FACTORIO | DSP | FOUNDRY | SCRIPTS | OTHER_BACKENDS),
     *(("headless", "catalog," + mode, GUI | extra | FACTORIO | DSP | FOUNDRY | SCRIPTS | BACKENDS,
        transport | ACTIVITY_TOOLS | packages("game-mcp/activities"))
@@ -387,7 +390,7 @@ def installations(root):
     linked = priced_games + ["microlp"] + [f"metatorio-{g}/highs" for g in priced_games]
     for features in (games + extra, linked, ["product", "highs"],
                      ["dsp-editors", "highs", "metatorio-dsp/tools"],
-                     ["workspace", "highs", "dsp", "marginals", "browser", "network",
+                     ["factorio-extensions", "highs", "dsp", "marginals", "browser", "network",
                       "metatorio-extensions/lua"]):
         subprocess.run(["cargo", "test", "--locked", "-p", "metatorio-bundle",
                         "--no-default-features", "--features", ",".join(features),

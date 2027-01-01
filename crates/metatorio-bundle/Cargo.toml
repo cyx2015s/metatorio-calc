@@ -10,13 +10,16 @@ publish = false
 # No implicit games, backends, scripts, UI or servers. Keep the product
 # selection separate from the capability graph of each game's SDK.
 product = [
-    "workspace", "lua", "network", "browser", "recommend", "insights",
+    "factorio-extensions", "lua", "network", "browser", "recommend", "insights",
     "foundry-layout", "dsp-logistics", "dsp-tools", "marginals",
 ]
-workspace = ["factorio", "dep:metatorio-extensions", "catalog", "dep:dirs"]
+# Live services are assembled only for products which open a workspace.
+sessions = ["dep:metatorio-workspace", "metatorio-activity-io?/host"]
+factorio-editor = ["sessions", "factorio-extensions", "dep:metatorio-factorio-host"]
+factorio-extensions = ["factorio", "dep:metatorio-extensions", "catalog", "dep:dirs"]
 catalog = ["dep:metatorio-activity-io", "metatorio-activity-io/game"]
 lua-adapters = ["catalog", "dep:metatorio-lua"]
-lua = ["workspace", "lua-adapters", "factorio-lua", "metatorio-extensions/lua"]
+lua = ["factorio-extensions", "lua-adapters", "factorio-lua", "metatorio-extensions/lua"]
 factorio = ["dep:metatorio-factorio"]
 factorio-lua = ["factorio", "metatorio-factorio/lua"]
 
@@ -49,6 +52,8 @@ metatorio-factorio = { path = "../metatorio-factorio", optional = true }
 ecs-app.workspace = true
 metatorio-lua = { path = "../metatorio-lua", default-features = false, features = ["activities"], optional = true }
 metatorio-games.workspace = true
+metatorio-workspace = { workspace = true, optional = true }
+metatorio-factorio-host = { path = "../metatorio-factorio-host", default-features = false, optional = true }
 metatorio-extensions = { workspace = true, optional = true }
 metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false, optional = true }
 metatorio-foundry = { path = "../metatorio-foundry", default-features = false, optional = true }

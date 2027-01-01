@@ -3515,10 +3515,12 @@ dependencies = [
  "metatorio-dsp-logistics",
  "metatorio-extensions",
  "metatorio-factorio",
+ "metatorio-factorio-host",
  "metatorio-foundry",
  "metatorio-foundry-layout",
  "metatorio-games",
  "metatorio-lua",
+ "metatorio-workspace",
 ]
 
 [[package]]

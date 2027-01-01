@@ -1,7 +1,7 @@
 //! Use a child test process to isolate host settings from other tests.
 #![cfg(feature = "factorio")]
 
-#[cfg(feature = "workspace")]
+#[cfg(feature = "factorio-extensions")]
 use metatorio_bundle::BUNDLED;
 use metatorio_bundle::LUA_PROCESSES;
 use metatorio_bundle::configured_games;
@@ -29,7 +29,7 @@ fn workspace_and_detached_hosts_load_the_same_provider_before_selection() {
         let detached = configured_games().unwrap();
         if cfg!(feature = "factorio-lua") {
             assert_eq!(active(&detached), ["sorter"]);
-            #[cfg(feature = "workspace")]
+            #[cfg(feature = "factorio-extensions")]
             {
                 let workspace = BUNDLED.catalog.configured().games.unwrap();
                 assert_eq!(active(&workspace), active(&detached));
@@ -49,7 +49,7 @@ fn workspace_and_detached_hosts_load_the_same_provider_before_selection() {
             );
             assert!(active(&detached).is_empty());
         }
-        #[cfg(feature = "workspace")]
+        #[cfg(feature = "factorio-extensions")]
         assert_eq!(active(BUNDLED.install().unwrap().games()), ["offshore"]);
         return;
     }

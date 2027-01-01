@@ -44,7 +44,7 @@ impl Startup {
     }
     pub async fn open(
         self,
-        distribution: Distribution,
+        editor: FactorioEditor,
         data_dir: &Path,
     ) -> Result<Arc<FactorioEditor>, Box<dyn Error>> {
         if self.rows.is_some_and(|n| n < 3) {
@@ -57,7 +57,6 @@ impl Startup {
         {
             return Err("上下文 ID 不能为空".into());
         }
-        let editor = FactorioEditor::configured(distribution)?;
         let editor = match self.project {
             Some(project) => {
                 let editor = match self.dump {

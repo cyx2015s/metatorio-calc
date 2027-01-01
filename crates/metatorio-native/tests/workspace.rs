@@ -3,14 +3,14 @@
 #![cfg(all(
     feature = "desktop",
     feature = "highs",
-    any(feature = "workspace", feature = "dsp")
+    any(feature = "dsp", all(feature = "factorio-editor", feature = "foundry"))
 ))]
 
 use egui::{Context, ViewportCommand, ViewportEvent, ViewportId};
 use metatorio_game_native::{Prompt, Window, desktop};
 use metatorio_workspace::DocumentHost;
 use serde_json::Value;
-#[cfg(feature = "workspace")]
+#[cfg(feature = "factorio-editor")]
 use std::fs;
 use std::{path::PathBuf, sync::Arc};
 
@@ -60,7 +60,7 @@ fn copy_result(window: &mut Window, ctx: &Context) -> Value {
         .expect("query copied")
 }
 
-#[cfg(feature = "workspace")]
+#[cfg(feature = "factorio-editor")]
 fn projects(
     ctx: &Context,
     workers: &tokio::runtime::Runtime,
@@ -83,13 +83,14 @@ fn projects(
     let dump =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
     let cli = Cli::parse_from(["test", "--dump", dump.to_str().unwrap(), "--rows", "7"]);
+    let services = metatorio_bundle::Services::configured().unwrap();
     let state = workers
         .block_on(
             cli.startup
-                .open(metatorio_bundle::BUNDLED, project.parent().unwrap()),
+                .open(services.factorio().unwrap(), project.parent().unwrap()),
         )
         .unwrap();
-    let host = state.documents().clone();
+    let host = services.documents;
     let session = Session::from_state(state, ctx, workers.handle().clone()).unwrap();
     let view = Projects::new(session, move |prompt| {
         assert!(matches!(prompt, Dialog::OpenProject));
@@ -98,7 +99,7 @@ fn projects(
     (host, view.mount())
 }
 
-#[cfg(feature = "workspace")]
+#[cfg(feature = "factorio-editor")]
 fn edit_target(window: &mut Window, ctx: &Context) {
     click(window, ctx, "订单与外供");
     let page = frame(window, ctx, vec![]);
@@ -126,7 +127,7 @@ fn exit_blocked(ctx: &Context, window: &mut Window) -> bool {
         .any(|c| matches!(c, ViewportCommand::CancelClose))
 }
 
-#[cfg(feature = "workspace")]
+#[cfg(all(feature = "factorio-editor", feature = "foundry"))]
 #[test]
 fn brass_and_smelting_edits_share_a_window_but_not_save_points() {
     exercise("foundry", None, 100., 60., |result, amount| {
@@ -142,6 +143,7 @@ fn brass_and_smelting_edits_share_a_window_but_not_save_points() {
     });
 }
 
+#[cfg(feature = "dsp")]
 #[test]
 #[ignore = "reads the local installation at METATORIO_DSP_ROOT"]
 fn iron_orders_share_the_workspace_and_survive_a_round_trip() {
@@ -170,18 +172,16 @@ fn exercise(
     let ctx = Context::default();
     metatorio_game_native::configure(&ctx);
     let runtime = desktop::workers().unwrap();
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "factorio-editor")]
     let project = temp.path().join("smelting.metatorio");
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "factorio-editor")]
     let (host, editors) = {
         let (host, view) = projects(&ctx, &runtime, project.clone());
         (host, vec![view])
     };
-    #[cfg(not(feature = "workspace"))]
+    #[cfg(not(feature = "factorio-editor"))]
     let (host, editors) = (
-        Arc::new(DocumentHost::new(
-            metatorio_bundle::configured_games().unwrap(),
-        )),
+        metatorio_bundle::Services::configured().unwrap().documents,
         vec![],
     );
     let pick_order = order.clone();
@@ -191,7 +191,7 @@ fn exercise(
         runtime.handle().clone(),
         move |prompt| {
             Some(match prompt {
-                #[cfg(feature = "workspace")]
+                #[cfg(feature = "factorio-editor")]
                 Prompt::Save(tab) if tab.game == "factorio" => project.clone(),
                 Prompt::Save(_) | Prompt::Open => pick_order.clone(),
                 Prompt::Directory(_) => directory.clone()?,
@@ -201,7 +201,7 @@ fn exercise(
         editors,
     )
     .unwrap();
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "factorio-editor")]
     {
         edit_target(&mut window, &ctx);
         assert!(host.tabs().unwrap().tabs[0].modified);
@@ -229,7 +229,7 @@ fn exercise(
     assert!(exit_blocked(&ctx, &mut window));
     click(&mut window, &ctx, "返回编辑");
     click(&mut window, &ctx, "另存为…");
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "factorio-editor")]
     {
         let saved = fs::read(&order).unwrap();
         let tabs = host.tabs().unwrap();

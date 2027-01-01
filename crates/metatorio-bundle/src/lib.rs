@@ -3,9 +3,14 @@
 use ecs_app::App;
 use metatorio_games::Games;
 
-#[cfg(feature = "workspace")]
+#[cfg(feature = "sessions")]
+mod sessions;
+#[cfg(feature = "sessions")]
+pub use sessions::Services;
+
+#[cfg(feature = "factorio-extensions")]
 mod workspace;
-#[cfg(feature = "workspace")]
+#[cfg(feature = "factorio-extensions")]
 pub use workspace::{BUNDLED, app_data_dir};
 #[cfg(feature = "catalog")]
 mod catalog;

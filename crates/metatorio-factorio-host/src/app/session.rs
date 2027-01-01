@@ -36,26 +36,11 @@ impl Default for FactorioEditor {
 }
 
 impl FactorioEditor {
-    pub fn configured(distribution: metatorio_extensions::Distribution) -> Result<Self, String> {
-        let installation = distribution.catalog.configured();
-        let games = installation.games?;
-        let inspections = distribution.configured_inspections(&games)?;
-        Self::mount(
-            DocumentHost::new(games),
-            installation.loaders,
-            inspections,
-            distribution.configured_profiles(),
-        )
-    }
-
     pub fn with_extensions(extensions: crate::extensions::Extensions) -> Result<Self, String> {
         let (games, loaders, inspections, compilers) = extensions.into_parts();
-        Self::mount(
-            DocumentHost::new(games),
-            Ok(loaders),
-            inspections,
-            Ok(compilers),
-        )
+        let documents = Arc::new(DocumentHost::new(games));
+        let activities = Arc::new(ActivityHost::new(documents.tasks().clone(), Ok(loaders)));
+        Self::mount(documents, activities, inspections, Ok(compilers))
     }
 
     pub fn from_runtime(runtime: Runtime) -> Result<Self, String> {
@@ -63,9 +48,10 @@ impl FactorioEditor {
         let adapters = metatorio_extensions::portable_loaders(&games)?;
         let inspections = Inspectors::for_runtime(&runtime);
         let documents = DocumentHost::for_editor::<metatorio_runtime::factorio::Project>(Ok(games));
+        let activities = Arc::new(ActivityHost::new(documents.tasks().clone(), Ok(adapters)));
         Self::attach(
-            documents,
-            Ok(adapters),
+            Arc::new(documents),
+            activities,
             inspections,
             Ok(Default::default()),
             runtime,
@@ -73,11 +59,14 @@ impl FactorioEditor {
     }
 
     pub fn mount(
-        documents: DocumentHost,
-        loaders: Result<crate::activities::loaders::Loaders, String>,
+        documents: Arc<DocumentHost>,
+        activities: Arc<ActivityHost>,
         inspections: Inspectors,
         compilers: Result<crate::profiles::Compilers, String>,
     ) -> Result<Self, String> {
+        if !activities.tasks().same_instance(documents.tasks()) {
+            return Err("活动目录与文档来自不同工作区".into());
+        }
         let games = documents.games()?;
         if !games.contains_document::<metatorio_runtime::factorio::Project>() {
             return Err("安装中没有 Factorio 工程读取器".into());
@@ -87,12 +76,12 @@ impl FactorioEditor {
             return Err("游戏与原型加载器来自不同安装".into());
         }
         let runtime = Runtime::with_loader(loader);
-        Self::attach(documents, loaders, inspections, compilers, runtime)
+        Self::attach(documents, activities, inspections, compilers, runtime)
     }
 
     fn attach(
-        mut documents: DocumentHost,
-        loaders: Result<crate::activities::loaders::Loaders, String>,
+        documents: Arc<DocumentHost>,
+        activities: Arc<ActivityHost>,
         inspections: Inspectors,
         compilers: Result<crate::profiles::Compilers, String>,
         runtime: Runtime,
@@ -109,9 +98,8 @@ impl FactorioEditor {
                     catalogs,
                 }
             })?;
-        let activities = Arc::new(ActivityHost::new(documents.tasks().clone(), loaders));
         Ok(Self {
-            documents: Arc::new(documents),
+            documents,
             events: Default::default(),
             activities,
             inspections: Arc::new(inspections),

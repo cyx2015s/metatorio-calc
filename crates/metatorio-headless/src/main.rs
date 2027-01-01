@@ -2,17 +2,17 @@
 
 #[cfg(feature = "catalog")]
 mod activities;
-#[cfg(feature = "workspace")]
+#[cfg(feature = "factorio-editor")]
 mod analysis;
-#[cfg(feature = "workspace")]
+#[cfg(feature = "factorio-editor")]
 mod exchange;
 #[cfg(any(feature = "stdio", feature = "http"))]
 mod mcp;
-#[cfg(feature = "workspace")]
+#[cfg(feature = "factorio-editor")]
 mod profile;
-#[cfg(feature = "workspace")]
+#[cfg(feature = "factorio-editor")]
 mod update;
-#[cfg(all(feature = "workspace", any(feature = "stdio", feature = "http")))]
+#[cfg(all(feature = "factorio-editor", any(feature = "stdio", feature = "http")))]
 mod workspace;
 
 use clap::{CommandFactory, FromArgMatches, Parser};
@@ -31,13 +31,13 @@ enum Command {
     #[cfg(feature = "catalog")]
     Activities(activities::Args),
     /// 离线复算工厂分析请求，并在前沿点上执行已安装的只读检查。
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "factorio-editor")]
     Analyze(analysis::Args),
     /// 离线联合求解一个普通工厂和一份外部生产模型，只输出报告。
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "factorio-editor")]
     Exchange(exchange::Args),
     /// 检查 Factorio 数据 ID，或将伴随 Mod 提供的选择应用到独立的数据副本。
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "factorio-editor")]
     Profile(profile::Args),
 }
 
@@ -53,7 +53,7 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
 
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "factorio-editor")]
     #[command(flatten)]
     update: update::Options,
 
@@ -86,11 +86,11 @@ fn main() {
                 .map_err(|e| serde_json::json!({"code":"stdio","message":e})),
             #[cfg(feature = "catalog")]
             Command::Activities(args) => activities::run(args),
-            #[cfg(feature = "workspace")]
+            #[cfg(feature = "factorio-editor")]
             Command::Analyze(args) => analysis::run(args),
-            #[cfg(feature = "workspace")]
+            #[cfg(feature = "factorio-editor")]
             Command::Exchange(args) => exchange::run(args),
-            #[cfg(feature = "workspace")]
+            #[cfg(feature = "factorio-editor")]
             Command::Profile(args) => profile::run(args),
         };
         if let Err(error) = result {
@@ -99,7 +99,7 @@ fn main() {
         }
         return;
     }
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "factorio-editor")]
     if let Some(code) = update::handle(&cli.update) {
         std::process::exit(code);
     }
@@ -161,7 +161,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "factorio-editor")]
     #[test]
     fn update_stays_independent_of_offline_commands() {
         assert!(

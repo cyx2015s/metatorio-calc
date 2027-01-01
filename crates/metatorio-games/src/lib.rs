@@ -677,9 +677,9 @@ impl Game {
         }
         let mut theirs = other.imports();
         self.imports().all(|(id, provider, hook)| {
-            theirs
-                .next()
-                .is_some_and(|(key, name, other)| id == key && provider == name && hook.id == other.id)
+            theirs.next().is_some_and(|(key, name, other)| {
+                id == key && provider == name && hook.id == other.id
+            })
         }) && theirs.next().is_none()
     }
 
@@ -1099,6 +1099,12 @@ impl Games {
     /// revision. Matching wire IDs alone cannot establish this.
     pub fn same_instance(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.entries, &other.entries)
+    }
+
+    /// Installed game identities in discovery order. Enumerating slots does
+    /// not materialize the provider descriptions or their input schemas.
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|game| game.id.as_str())
     }
 
     /// Separate discovery from invocation, in per-slot installation order.

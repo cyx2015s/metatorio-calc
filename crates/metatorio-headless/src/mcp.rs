@@ -1,10 +1,10 @@
 //! Choose the installation once, independently of its transport.
 use metatorio_game_mcp::GameServer;
 
-#[cfg(feature = "workspace")]
+#[cfg(feature = "factorio-editor")]
 use crate::workspace::server;
 
-#[cfg(not(feature = "workspace"))]
+#[cfg(not(feature = "factorio-editor"))]
 fn server() -> Result<GameServer, String> {
     #[cfg(feature = "catalog")]
     {
@@ -32,7 +32,7 @@ pub(super) fn run<F: Future<Output = Result<(), String>>>(
         .block_on(start(server))
 }
 
-#[cfg(all(test, feature = "catalog", not(feature = "workspace")))]
+#[cfg(all(test, feature = "catalog", not(feature = "factorio-editor")))]
 #[test]
 fn detached_catalog_serves_its_example_and_game_tools() {
     use metatorio_activity_io::loaders::DEFAULT_ID;

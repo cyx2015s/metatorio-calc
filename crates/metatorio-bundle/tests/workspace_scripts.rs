@@ -1,6 +1,6 @@
 //! A dependency can compile the Lua SDK without enabling local scripts
 //! in this executable. Exercise both host settings in an isolated process.
-#![cfg(feature = "workspace")]
+#![cfg(feature = "factorio-extensions")]
 
 use metatorio_bundle::BUNDLED;
 use metatorio_extensions::{LUA_INSPECTORS, LUA_PROFILES};

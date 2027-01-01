@@ -1,10 +1,10 @@
 //! Product assembly. Only installed editors contribute commands or MCP tools.
 pub mod launch;
 
-#[cfg(all(test, feature = "workspace"))]
+#[cfg(all(test, feature = "factorio-editor"))]
 mod bindings;
 
-#[cfg(feature = "workspace")]
+#[cfg(feature = "factorio-editor")]
 fn interfaces() -> [metatorio_game_tauri::Interface; 3] {
     [
         metatorio_game_tauri::ipc(),
@@ -13,7 +13,7 @@ fn interfaces() -> [metatorio_game_tauri::Interface; 3] {
     ]
 }
 
-#[cfg(not(feature = "workspace"))]
+#[cfg(not(feature = "factorio-editor"))]
 pub fn run(cli: launch::Cli) -> Result<(), String> {
     let games = metatorio_bundle::configured_games()?;
     let requests = cli.requests(&std::env::current_dir().map_err(|e| e.to_string())?);
@@ -22,13 +22,14 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-#[cfg(feature = "workspace")]
+#[cfg(feature = "factorio-editor")]
 pub fn run(cli: launch::Cli) -> Result<(), String> {
-    use metatorio_factorio_host::FactorioEditor;
     use metatorio_game_mcp::{self as mcp, GameServer};
     use tauri::Manager;
 
-    let state = FactorioEditor::configured(metatorio_bundle::BUNDLED)?
+    let services = metatorio_bundle::Services::configured()?;
+    let state = services
+        .factorio()?
         .with_solve_timeout(cli.solve_timeout_ms);
     let requests = cli.requests(&std::env::current_dir().map_err(|e| e.to_string())?);
     let server = (!cli.no_mcp && !cfg!(mobile)).then_some(cli.http);
@@ -45,7 +46,7 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
             let _ = window.set_focus();
         }
     }));
-    metatorio_game_tauri::workspace(builder, state.documents().clone(), requests)
+    metatorio_game_tauri::workspace(builder, services.documents.clone(), requests)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -55,10 +56,10 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
                 api.mount_events(app);
             }
             metatorio_factorio_tauri::mount(app, state.clone());
-            app.manage(state.activities().clone());
+            app.manage(services.activities.clone());
             if let Some(config) = server {
-                let router = GameServer::with_host(state.documents().clone())
-                    .with_activities(state.activities().clone())?;
+                let router = GameServer::with_host(services.documents)
+                    .with_activities(services.activities)?;
                 let router = metatorio_factorio_host::mcp::mount(router, state)?;
                 mcp::spawn_server(router, config)?;
             }
@@ -74,7 +75,7 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
     windows,
     not(dev),
     feature = "factorio-lua",
-    feature = "workspace",
+    feature = "factorio-editor",
     feature = "highs"
 ))]
 mod workspace_smoke;

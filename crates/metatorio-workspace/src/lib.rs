@@ -21,7 +21,7 @@ pub struct DocumentHost {
     games: Result<Games, String>,
     tasks: Tasks,
     documents: Arc<Editor<Documents>>,
-    editors: Vec<sessions::Registration>,
+    editors: Vec<sessions::EditorSlot>,
     files: files::FileQueue,
     pub changes: Arc<Signal<WorkspaceChange>>,
 }
@@ -56,7 +56,7 @@ impl DocumentHost {
     /// An installation failure is surfaced on access without disabling
     /// the host's other tools or silently selecting an empty registry.
     pub fn from_installation(games: Result<Games, String>) -> Self {
-        Self::build(games, None)
+        Self::build(games, None, None)
     }
 
     /// An embedded editor can still save when optional game installation
@@ -66,10 +66,24 @@ impl DocumentHost {
             Ok(games) if games.contains_document::<D>() => None,
             _ => D::REPLACEMENT_CHECK,
         };
-        Self::build(games, extra)
+        Self::build(games, Some(D::GAME), extra)
     }
 
-    fn build(games: Result<Games, String>, extra: Option<ReplacementCheck>) -> Self {
+    fn build(
+        games: Result<Games, String>,
+        embedded: Option<&str>,
+        extra: Option<ReplacementCheck>,
+    ) -> Self {
+        let mut editors: Vec<_> = games
+            .iter()
+            .flat_map(Games::ids)
+            .map(sessions::EditorSlot::new)
+            .collect();
+        if let Some(game) = embedded
+            && !editors.iter().any(|slot| slot.game == game)
+        {
+            editors.push(sessions::EditorSlot::new(game));
+        }
         let checks = games
             .iter()
             .flat_map(Games::replacement_checks)
@@ -79,7 +93,7 @@ impl DocumentHost {
             games,
             tasks: Tasks::default(),
             documents: Arc::new(Editor::new(Documents::default(), Arc::default())),
-            editors: vec![],
+            editors,
             changes: Default::default(),
         }
     }
@@ -412,7 +426,9 @@ async fn open_selected(
         return Ok(None);
     };
     let mut jobs = state.documents()?;
-    if running.token().is_cancelled() {
+    // Registration and first publication share this short critical section.
+    // An importer may have been waiting for the user's data picker.
+    if running.token().is_cancelled() || state.mounted(&game_id) {
         return Err(STALE.into());
     }
     let ticket = Publication::issue()?;

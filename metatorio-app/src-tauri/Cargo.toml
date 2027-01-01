@@ -18,9 +18,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # The shared document window only needs the game host. The product adds
 # the Factorio project workspace, its desktop integration and MCP server.
 default = ["product", "all-lp"]
-product = ["workspace", "metatorio-bundle/product"]
-workspace = [
-    "factorio", "metatorio-bundle/workspace", "dep:metatorio-factorio-host",
+product = ["factorio-editor", "metatorio-bundle/product"]
+factorio-editor = [
+    "factorio", "metatorio-bundle/factorio-editor", "dep:metatorio-factorio-host",
     "dep:metatorio-factorio-tauri", "metatorio-game-tauri/activities", "metatorio-factorio-host/mcp",
     "metatorio-game-mcp/activities", "metatorio-game-mcp/http-cli",
     "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater",
@@ -33,7 +33,7 @@ network = ["metatorio-bundle/network"]
 recommend = ["metatorio-bundle/recommend"]
 insights = ["metatorio-bundle/insights"]
 factorio-lua = ["factorio", "metatorio-bundle/factorio-lua"]
-lua = ["workspace", "factorio-lua", "metatorio-bundle/lua"]
+lua = ["factorio-editor", "factorio-lua", "metatorio-bundle/lua"]
 foundry = ["metatorio-bundle/foundry"]
 foundry-layout = ["foundry", "metatorio-bundle/foundry-layout"]
 catalog = ["metatorio-bundle/catalog"]

@@ -5,7 +5,7 @@
 use crate::{DocumentHost, GameDocumentTicket};
 use metatorio_games::{AssetKey, Assets};
 use std::sync::{
-    Arc, Mutex, MutexGuard, TryLockError,
+    Arc, Mutex, MutexGuard, OnceLock, TryLockError,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -118,9 +118,18 @@ pub trait TabStore: Send + Sync + 'static {
     }
 }
 
-pub(super) struct Registration {
-    pub game: &'static str,
-    store: Arc<dyn TabStore>,
+pub(super) struct EditorSlot {
+    pub game: String,
+    store: OnceLock<Arc<dyn TabStore>>,
+}
+
+impl EditorSlot {
+    pub(super) fn new(game: &str) -> Self {
+        Self {
+            game: game.to_owned(),
+            store: OnceLock::new(),
+        }
+    }
 }
 
 /// Capture exactly what was displayed, including changes in save status that
@@ -218,27 +227,44 @@ impl DocumentHost {
     /// Register a game with a live editor (e.g. a multi-project ECS world).
     /// The editor is the sole writer for this game's documents in this host.
     pub fn mount<T: Send + 'static, S: TabStore>(
-        &mut self,
-        game: &'static str,
+        &self,
+        game: &str,
         value: T,
         build: impl FnOnce(Editor<T>) -> S,
     ) -> Result<Editor<T>, String> {
-        if self.mounted(game) || self.tabs()?.tabs.iter().any(|t| t.game == game) {
+        let slot = self
+            .editors
+            .iter()
+            .find(|slot| slot.game == game)
+            .ok_or_else(|| format!("未安装游戏 {game}"))?;
+        let editor = Editor::new(value, self.documents.closing.clone());
+        let store = Arc::new(build(editor.clone()));
+        let sheets = self.documents.lock()?;
+        if sheets.tabs.iter().any(|tab| tab.game == game) {
             return Err(format!("游戏 {game} 已有编辑器或打开的文档"));
         }
-        let editor = Editor::new(value, self.documents.closing.clone());
-        self.editors.push(Registration {
-            game,
-            store: Arc::new(build(editor.clone())),
-        });
+        // Only installation writes this slot. Readers and other plugins
+        // can already share the host without obtaining a mutable registry.
+        slot.store
+            .set(store)
+            .map_err(|_| format!("游戏 {game} 已有编辑器"))?;
+        drop(sheets);
+        self.changed(game, None);
         Ok(editor)
     }
 
+    fn editor(&self, game: &str) -> Option<&Arc<dyn TabStore>> {
+        self.editors
+            .iter()
+            .find(|slot| slot.game == game)?
+            .store
+            .get()
+    }
+
     fn store(&self, game: &str) -> Arc<dyn TabStore> {
-        match self.editors.iter().find(|e| e.game == game) {
-            Some(editor) => editor.store.clone(),
-            None => self.documents.clone(),
-        }
+        self.editor(game)
+            .cloned()
+            .unwrap_or_else(|| self.documents.clone())
     }
 
     /// A user-initiated write names a particular publication and binding.
@@ -300,19 +326,24 @@ impl DocumentHost {
     }
 
     pub fn mounted(&self, game: &str) -> bool {
-        self.editors.iter().any(|e| e.game == game)
+        self.editor(game).is_some()
     }
 
     fn collect(&self, wait: bool) -> Result<WorkspaceTabs, String> {
         let mut tabs = Vec::new();
-        for editor in &self.editors {
-            editor.store.tabs(wait, &mut tabs)?;
-        }
+        // Synchronize with mounting before asking any plugin to publish.
+        // No host lock is held while calling into another editor.
         self.documents.tabs(wait, &mut tabs)?;
-        Ok(WorkspaceTabs {
-            editors: self.editors.iter().map(|e| e.game.to_owned()).collect(),
-            tabs,
-        })
+        let sheets = tabs.len();
+        let mut editors = Vec::new();
+        for slot in &self.editors {
+            if let Some(store) = slot.store.get() {
+                store.tabs(wait, &mut tabs)?;
+                editors.push(slot.game.clone());
+            }
+        }
+        tabs.rotate_left(sheets);
+        Ok(WorkspaceTabs { editors, tabs })
     }
 
     pub fn tabs(&self) -> Result<WorkspaceTabs, String> {

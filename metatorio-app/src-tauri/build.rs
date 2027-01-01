@@ -25,9 +25,9 @@ fn add_windows_test_manifest() {
 fn main() {
     // Match the context selected in main.rs. Building the document-only
     // target must not prepare updater permissions or workspace assets.
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "factorio-editor")]
     tauri_build::build();
-    #[cfg(not(feature = "workspace"))]
+    #[cfg(not(feature = "factorio-editor"))]
     tauri_build::try_build(tauri_build::Attributes::new().config_path("documents/tauri.conf.json"))
         .expect("failed to build the document window");
     #[cfg(windows)]
