@@ -76,7 +76,7 @@ fn setup() -> FactoryTools {
             .replace_workspace(RuntimeState::new(doc).unwrap())
             .unwrap();
     }
-    FactoryTools::new(Arc::new(TestHost { state }))
+    FactoryTools::new(Arc::new(state))
 }
 
 fn request(args: Value) -> Parameters<crate::mcp::network::Request> {
@@ -192,7 +192,6 @@ fn install(
     );
     let games = app.try_finish(Games::assemble).unwrap();
     mcp.host
-        .state()
         .runtime
         .lock()
         .unwrap()
@@ -264,12 +263,11 @@ async fn replacement_and_disabled_networks_do_not_silently_restore_the_stock_alg
     assert!(read(Some("fafp-ns")).await.is_err());
     // This test deliberately reinstalls providers in the editor only.
     // The server's detached installation stays pinned to its original set.
-    let mut disabled = mcp.host.state().runtime.lock().unwrap().games().clone();
+    let mut disabled = mcp.host.runtime.lock().unwrap().games().clone();
     disabled
         .set_preference("factorio", "network", Preference::Disabled)
         .unwrap();
     mcp.host
-        .state()
         .runtime
         .lock()
         .unwrap()
@@ -359,8 +357,7 @@ async fn provider_cannot_publish_invalid_members_or_race_a_reinstallation() {
         let host = host.upgrade().unwrap();
         // Callback runs off-lock. A new installation leaves all document IDs
         // and the revision untouched but must invalidate this pending result.
-        host.state()
-            .runtime
+        host.runtime
             .try_lock()
             .unwrap()
             .install_games(metatorio_runtime::factorio::bundled())

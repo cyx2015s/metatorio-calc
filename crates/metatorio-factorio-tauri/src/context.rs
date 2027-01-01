@@ -45,7 +45,7 @@ pub(crate) async fn preview_profile(
 ) -> Result<metatorio_factorio_host::profiles::ProfilePreview, String> {
     let host = host.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        app::preview_profile(host.state(), &base, &input, changes)
+        app::preview_profile(&host, &base, &input, changes)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -55,7 +55,7 @@ pub(crate) async fn preview_profile(
 #[specta::specta]
 pub(crate) async fn profile_rules(host: HostState<'_>, context: String) -> Result<String, String> {
     let host = host.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || app::profile_rules(host.state(), &context))
+    tauri::async_runtime::spawn_blocking(move || app::profile_rules(&host, &context))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -63,7 +63,7 @@ pub(crate) async fn profile_rules(host: HostState<'_>, context: String) -> Resul
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn list_contexts(host: HostState<'_>) -> ContextList {
-    app::list_contexts(host.state())
+    app::list_contexts(&host)
 }
 
 /// 打开系统文件对话框，选择 Factorio 可执行文件（用于导出游戏上下文）。

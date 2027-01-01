@@ -22,11 +22,11 @@ fn fixture(extensions: Option<Extensions>) -> FactoryTools {
 }
 
 fn with_factory(state: FactorioEditor) -> FactoryTools {
-    let mcp = FactoryTools::new(memory(state));
+    let mcp = FactoryTools::new(Arc::new(state));
     let dir =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../example/extensions/line-exchange");
     {
-        let mut runtime = mcp.host.state().runtime.lock().unwrap();
+        let mut runtime = mcp.host.runtime.lock().unwrap();
         let (id, store) =
             app::load_context_dump_with(&dir.join("dump.json"), None, runtime.catalog_passes())
                 .unwrap();
@@ -46,7 +46,7 @@ fn input() -> Input {
 #[tokio::test]
 async fn port_paging_keeps_units_and_costs_and_freezing_removes_the_script_dependency() {
     let mcp = fixture(None);
-    let state = mcp.host.state();
+    let state = mcp.host.as_ref();
     let (before, guard) = {
         let r = state.runtime.lock().unwrap();
         (r.state().read_snapshot(), r.edit_guard(PROJECT).unwrap())
@@ -98,7 +98,7 @@ async fn port_paging_keeps_units_and_costs_and_freezing_removes_the_script_depen
         &[],
     ));
     let err = analyze(
-        broken.host.state(),
+        broken.host.as_ref(),
         "unavailable".into(),
         PROJECT,
         FACTORY,
@@ -112,7 +112,7 @@ async fn port_paging_keeps_units_and_costs_and_freezing_removes_the_script_depen
     for guest in [&unloaded, &broken] {
         let copy: Input = serde_json::from_value(serde_json::to_value(&frozen).unwrap()).unwrap();
         let replay = analyze(
-            guest.host.state(),
+            guest.host.as_ref(),
             "replay".into(),
             PROJECT,
             FACTORY,
@@ -138,7 +138,7 @@ async fn port_paging_keeps_units_and_costs_and_freezing_removes_the_script_depen
 #[tokio::test]
 async fn unit_and_approximation_errors_cannot_be_covered_by_explicit_port_names() {
     let mcp = fixture(None);
-    let state = mcp.host.state();
+    let state = mcp.host.as_ref();
     let raw = evaluate_activity_catalog(
         state.activities(),
         "preview".into(),
@@ -214,7 +214,7 @@ async fn edited_then_restored_data_cannot_publish_a_late_joint_report() {
     let host = fixture(Some(Extensions::assemble(plugins).unwrap())).host;
     let mcp = fixture(None);
     let preview = evaluate_activity_catalog(
-        mcp.host.state().activities(),
+        mcp.host.activities(),
         "p".into(),
         DOCUMENT.into(),
         ActivityRequest::Preview,
@@ -222,13 +222,7 @@ async fn edited_then_restored_data_cannot_publish_a_late_joint_report() {
     )
     .await
     .unwrap();
-    let guard = host
-        .state()
-        .runtime
-        .lock()
-        .unwrap()
-        .edit_guard(PROJECT)
-        .unwrap();
+    let guard = host.runtime.lock().unwrap().edit_guard(PROJECT).unwrap();
     let execute = |expected| {
         let mut work = input();
         work.json = serde_json::to_string(&preview.frozen_catalog().unwrap()).unwrap();
@@ -236,7 +230,7 @@ async fn edited_then_restored_data_cannot_publish_a_late_joint_report() {
         let worker = host.clone();
         tokio::spawn(async move {
             analyze(
-                worker.state(),
+                worker.as_ref(),
                 "pause".into(),
                 PROJECT,
                 FACTORY,
@@ -252,7 +246,7 @@ async fn edited_then_restored_data_cannot_publish_a_late_joint_report() {
         .unwrap()
         .unwrap();
     {
-        let mut runtime = host.state().runtime.lock().unwrap();
+        let mut runtime = host.runtime.lock().unwrap();
         let before = runtime.state().read_snapshot();
         runtime
             .dispatch(AppMessage::edit(
@@ -286,7 +280,7 @@ async fn edited_then_restored_data_cannot_publish_a_late_joint_report() {
         .await
         .unwrap()
         .unwrap();
-    app::cancel_analysis(host.state(), "pause").unwrap();
+    app::cancel_analysis(host.as_ref(), "pause").unwrap();
     continue_tx.send(()).unwrap();
     assert!(task.await.unwrap().unwrap_err().contains("取消"));
 }

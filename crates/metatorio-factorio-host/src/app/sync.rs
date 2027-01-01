@@ -12,12 +12,12 @@ pub struct FactorioSync {
 }
 
 pub async fn sync_document(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     base: Option<u64>,
 ) -> Result<FactorioSync, String> {
     let host = host.clone();
     tokio::task::spawn_blocking(move || {
-        let state = host.state();
+        let state = &host;
         let (task, active_context, catalog_stamps) = with_runtime(state, |runtime| {
             Ok((
                 runtime.sync_task(base),

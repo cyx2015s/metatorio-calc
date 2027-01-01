@@ -1,19 +1,16 @@
 //! Exercise the catalog and planning tools on the same installation, including
 //! collisions that cannot be represented by a single normalized lookup key.
 use super::*;
-use crate::host::testing::FileHost;
 use std::fs;
 
 fn args<T: serde::de::DeserializeOwned>(value: Value) -> Parameters<T> {
     Parameters(serde_json::from_value(value).unwrap())
 }
 
-async fn fixture() -> FactoryTools {
-    let host: Arc<dyn FactorioHost> = Arc::new(FileHost {
-        state: FactorioEditor::default(),
-        dir: tempfile::tempdir().unwrap(),
-    });
-    restore_contexts(&host);
+async fn fixture() -> (tempfile::TempDir, FactoryTools) {
+    let root = tempfile::tempdir().unwrap();
+    let host = Arc::new(FactorioEditor::default());
+    restore_contexts(&host, root.path());
     let mut dump: Value = serde_json::from_str(DEMO_DUMP).unwrap();
     dump["planet"] = json!({"nauvis":{}});
     dump["assembling-machine"]["assembling-machine-1"]["collision_box"] = json!([[0, 0], [1, 1]]);
@@ -25,10 +22,10 @@ async fn fixture() -> FactoryTools {
     }
     dump["module"] = json!({"speed-module-3":{"stack_size":50,"category":"speed","tier":3}});
     dump["beacon"] = json!({"beacon":{"module_slots":2}});
-    let path = host.app_data_dir().join("dump.json");
+    let path = root.path().join("dump.json");
     fs::write(&path, dump.to_string()).unwrap();
     fs::write(
-        host.app_data_dir().join("locale.json"),
+        root.path().join("locale.json"),
         json!({
             "item/iron-plate":"steam", "fluid/steam":"蒸汽", "fluid/water":"水",
             "item/a-b":"合金", "item/a_b":"[color=red]合金[/color]",
@@ -41,13 +38,13 @@ async fn fixture() -> FactoryTools {
     load_dump(&host, path.to_string_lossy().into_owned())
         .await
         .unwrap();
-    FactoryTools::new(host)
+    (root, FactoryTools::new(host))
 }
 
 #[tokio::test]
 async fn auto_plan_writes_literal_and_unambiguous_target_identities() {
     let _permit = GATE.acquire().await.unwrap();
-    let mcp = fixture().await;
+    let (_root, mcp) = fixture().await;
     let searches = payload(
         mcp.localized_names(args(json!({
             "queries":["steam","a b","合金","stea"], "limit_per_query":1
@@ -142,7 +139,7 @@ async fn auto_plan_writes_literal_and_unambiguous_target_identities() {
 #[tokio::test]
 async fn auto_plan_typed_fields_reject_aliases_and_ordinary_items_atomically() {
     let _permit = GATE.acquire().await.unwrap();
-    let mcp = fixture().await;
+    let (_root, mcp) = fixture().await;
     let valid = json!({"request_id":"typed","targets":[{"item":"iron-plate","amount":1}],
         "external_inputs":[{"flow":{"Item":IdWithQuality::from("iron-plate")}}]});
     let id = |name: &str| IdWithQuality::from(name);

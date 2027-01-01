@@ -1,8 +1,8 @@
 //! Share admission, replay and completion for every idempotent MCP write.
 //! The response belongs to one command family and one mounted workspace.
 use super::{
-    Arc, CallToolResult, Claimed, FactorioHost, McpError, RequestClaim, RequestKind, RequestSource,
-    claim_request_id, with_runtime,
+    Arc, CallToolResult, Claimed, FactorioEditor, McpError, RequestClaim, RequestKind,
+    RequestSource, claim_request_id, with_runtime,
 };
 use metatorio_runtime::{Diagnostic, Runtime, solve::WorkspaceId};
 use serde_json::{Value, json};
@@ -19,11 +19,11 @@ pub(super) struct Write {
 
 impl Write {
     pub(super) async fn begin(
-        host: &Arc<dyn FactorioHost>,
+        host: &Arc<FactorioEditor>,
         kind: RequestKind,
         key: Option<&str>,
     ) -> Result<Admission, McpError> {
-        let workspace = with_runtime(host.state(), |r| Ok(r.workspace_id()))
+        let workspace = with_runtime(&host, |r| Ok(r.workspace_id()))
             .map_err(|e| McpError::internal_error(e, None))?;
         let claim = if let Some(id) = key {
             let source = RequestSource { workspace, kind };
@@ -56,9 +56,8 @@ impl Write {
         Ok(Admission::Start(Self { workspace, claim }))
     }
 
-    fn check(workspace: WorkspaceId, host: &Arc<dyn FactorioHost>) -> Result<(), McpError> {
+    fn check(workspace: WorkspaceId, host: &Arc<FactorioEditor>) -> Result<(), McpError> {
         let state = host
-            .state()
             .runtime
             .lock()
             .map_err(|_| McpError::internal_error("runtime 锁已损坏", None))?;

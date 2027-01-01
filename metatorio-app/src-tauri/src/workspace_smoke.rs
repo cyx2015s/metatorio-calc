@@ -1,8 +1,8 @@
 //! Actual workspace round trip. See docs/typed-ipc.md for the build command.
 //! The sample manifest is the only script allowed by this test. Neither
 //! the user's window/profile nor the on-disk context registry are opened.
-use metatorio_factorio_host::{FactorioHost, app::FactorioEditor};
-use metatorio_factorio_tauri::{TauriHost, project_files};
+use metatorio_factorio_host::FactorioEditor;
+use metatorio_factorio_tauri::project_files;
 use metatorio_runtime::{FactoryId, ProjectId};
 use std::{
     env, fs,
@@ -66,15 +66,12 @@ fn run(state: Arc<FactorioEditor>, profile: PathBuf, nonce: u128) -> Result<()> 
     let desktop = tauri::Builder::default()
         .any_thread()
         .manage(project_files::OpenRequests::default())
-        .manage(metatorio_factorio_host::network_png::NetworkPngExports::default())
         .manage(state.activities().clone())
         .invoke_handler(ipc.invoke_handler())
         .setup(move |app| {
             ipc.mount_events(app);
             metatorio_game_tauri::mount(app, workspace.documents().clone());
-            let host: Arc<dyn FactorioHost> =
-                Arc::new(TauriHost::new(app.handle().clone(), workspace));
-            app.manage(host);
+            metatorio_factorio_tauri::mount(app, workspace);
             WebviewWindowBuilder::from_config(app, &config)?
                 .visible(false)
                 .focused(false)

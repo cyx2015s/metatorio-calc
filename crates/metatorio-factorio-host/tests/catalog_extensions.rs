@@ -1,6 +1,5 @@
 //! A foreign crate owns both annotation types. There is no host-side
 //! branch for the extra dump field, the derived component or its reader.
-pub mod support;
 
 use ecs_app::{App, order::Node};
 use metatorio_activity_io::loaders;
@@ -9,10 +8,7 @@ use metatorio_data::{
     store::{Annotation, CatalogBuilder, PrototypeStore},
 };
 use metatorio_extensions::Extensions;
-use metatorio_factorio_host::{
-    FactorioHost,
-    app::{self, FactorioEditor},
-};
+use metatorio_factorio_host::app::{self, FactorioEditor};
 use metatorio_runtime::analysis::inspection::{Findings, InspectionFact, Inspector, PointViewV1};
 use metatorio_runtime::factorio::{self, CatalogPass};
 use metatorio_runtime::solve::Runtime;
@@ -30,11 +26,11 @@ impl Annotation for Adjusted {}
 
 // Observe that no callback has been invoked with the application locked.
 #[derive(Default)]
-struct ExtraField(Arc<OnceLock<Weak<dyn FactorioHost>>>);
+struct ExtraField(Arc<OnceLock<Weak<FactorioEditor>>>);
 impl CatalogPass for ExtraField {
     fn attach(&self, b: &mut CatalogBuilder<'_>) -> Result<(), String> {
         let host = self.0.get().unwrap().upgrade().unwrap();
-        if host.state().try_read(|_| ())?.is_none() {
+        if host.try_read(|_| ())?.is_none() {
             return Err("host locked during import".into());
         }
         let n = b.source()["assembling-machine"]["press"]["community_load_class"]
@@ -88,7 +84,7 @@ fn catalog_app() -> App {
         .add(factorio::processes::install_providers)
 }
 
-fn open(root: &Path) -> Arc<dyn FactorioHost> {
+fn open(root: &Path) -> Arc<FactorioEditor> {
     let reader = Arc::new(OnceLock::new());
     let mut a = catalog_app()
         .add(metatorio_factorio_browser::install)
@@ -108,9 +104,9 @@ fn open(root: &Path) -> Arc<dyn FactorioHost> {
     ));
     a.provide::<dyn Inspector>(Node::new("community.adjust", Box::new(Derived)));
     let state = FactorioEditor::with_extensions(Extensions::assemble(a).unwrap()).unwrap();
-    let host = support::in_dir(state, root);
+    let host = Arc::new(state);
     assert!(reader.set(Arc::downgrade(&host)).is_ok());
-    app::restore_contexts(&host);
+    app::restore_contexts(&host, root);
     host
 }
 
@@ -126,14 +122,13 @@ fn dump(rating: u64) -> Vec<u8> {
 fn path(file: &Path) -> String {
     file.to_string_lossy().into_owned()
 }
-fn rating(host: &Arc<dyn FactorioHost>, id: &str) -> Option<u64> {
-    host.state()
-        .try_read(|rt| {
-            rt.context_store_by_id(id)
-                .and_then(|s| s.entity("press")?.component::<Adjusted>().map(|x| x.0))
-        })
-        .unwrap()
-        .unwrap()
+fn rating(host: &Arc<FactorioEditor>, id: &str) -> Option<u64> {
+    host.try_read(|rt| {
+        rt.context_store_by_id(id)
+            .and_then(|s| s.entity("press")?.component::<Adjusted>().map(|x| x.0))
+    })
+    .unwrap()
+    .unwrap()
 }
 fn rules(base: &str) -> String {
     json!({"version":1,"save":"lab","force":"player","revision":"10","base_context":base,
@@ -362,7 +357,7 @@ async fn pass_failure_cannot_publish_a_partial_store_or_replace_the_active_conte
     );
     assert_eq!(rating(&h, &bad_id), None);
     assert!(!dir.path().join("contexts").join(&bad_id).exists());
-    let registry = app::list_contexts(h.state());
+    let registry = app::list_contexts(h.as_ref());
     assert_eq!(registry.active.as_ref(), Some(&base));
     assert_eq!(registry.contexts.len(), 1);
     assert_eq!(rating(&h, &base), Some(7));
@@ -411,7 +406,7 @@ async fn import_projection_restart_and_detached_analysis_share_the_checked_colum
     assert_eq!(rating(&h, &projected), None);
     assert!(
         app::prototype_detail(
-            h.state(),
+            h.as_ref(),
             projected.clone(),
             "entity".into(),
             "press".into(),
@@ -447,7 +442,6 @@ async fn import_projection_restart_and_detached_analysis_share_the_checked_colum
     let req = metatorio_runtime::analysis::AnalysisRequest::parse(query).unwrap();
     assert!(!req.candidates);
     let task = h
-        .state()
         .try_read(|rt| rt.analysis_task(req.project, req.scope))
         .unwrap()
         .unwrap()

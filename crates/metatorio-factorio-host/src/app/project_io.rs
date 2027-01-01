@@ -5,8 +5,8 @@
 //! queries never take the gate. Acquire the workspace file queue, runtime and project_files in that order.
 
 use super::{
-    FactorioEditor, FactorioHost, ProjectFileOpen, ProjectId, Runtime,
-    ensure_context_loaded_offlock, with_runtime,
+    FactorioEditor, ProjectFileOpen, ProjectId, Runtime, ensure_context_loaded_offlock,
+    with_runtime,
 };
 use metatorio_runtime::{AppDocument, DispatchResult, solve::WorkspaceId};
 use metatorio_workspace::files::{DiskVersion, SaveTarget, Sources, Staged};
@@ -48,7 +48,7 @@ pub fn project_save_path(state: &FactorioEditor, project: ProjectId) -> Option<S
 
 /// GUI 与消息共用的工程文件打开入口。重复打开同一文件保留内存中的编辑。
 pub async fn open_project_file(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     path: String,
 ) -> Result<ProjectFileOpen, String> {
     open(host, path, true).await
@@ -57,26 +57,25 @@ pub async fn open_project_file(
 /// Open a detached copy. The same parser, migration, ID allocator, history
 /// and notification apply, but edits never auto-save over the source.
 pub async fn import_project_copy(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     path: String,
 ) -> Result<ProjectFileOpen, String> {
     open(host, path, false).await
 }
 
 async fn open(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     path: String,
     bind: bool,
 ) -> Result<ProjectFileOpen, String> {
-    let state = host.state();
-    let workspace = with_runtime(state, |r| Ok(r.workspace_id()))?;
+    let workspace = with_runtime(host, |r| Ok(r.workspace_id()))?;
     let current = |r: &Runtime| {
         if r.workspace_id() != workspace {
             return Err("打开期间工作区已更换，请在当前工作区重新打开工程。".to_owned());
         }
         Ok(())
     };
-    let mut gate = state.documents().files().lock().await;
+    let mut gate = host.documents().files().lock().await;
     let requested = path.clone();
     let canonical = tokio::task::spawn_blocking(move || dunce::canonicalize(&requested))
         .await
@@ -86,12 +85,12 @@ async fn open(
         .map_err(|e| e.to_string())?
         .to_owned();
     let mut claim = None;
-    let previous = with_runtime(state, |runtime| {
+    let previous = with_runtime(host, |runtime| {
         current(runtime)?;
         if !bind {
             return Ok(None);
         }
-        let files = files_for(&state.project_files, runtime)?;
+        let files = files_for(&host.project_files, runtime)?;
         let existing = files.live(&canonical, |id| {
             runtime.state().project_entity(id).is_some()
         });
@@ -125,20 +124,20 @@ async fn open(
     .map_err(|error| error.to_string())?
     .map_err(|error| format!("读取工程「{path}」失败：{error}"))?;
     let legacy_context = if value.is_legacy() {
-        let active = with_runtime(state, |runtime| {
+        let active = with_runtime(host, |runtime| {
             current(runtime)?;
             Ok(runtime.active_context().map(str::to_string))
         })?
             .ok_or_else(|| format!("旧版工程「{path}」需要游戏数据才能迁移品质和配方。请先加载对应游戏数据，再重新打开。"))?;
-        ensure_context_loaded_offlock(state, &active).await?;
+        ensure_context_loaded_offlock(host, &active).await?;
         Some(active)
     } else {
         None
     };
-    let (projects, reused, revision, notices) = with_runtime(state, |runtime| {
+    let (projects, reused, revision, notices) = with_runtime(host, |runtime| {
         // An undo during parsing can restore a project with this origin.
         current(runtime)?;
-        let existing = files_for(&state.project_files, runtime)?.live(Path::new(&path), |id| {
+        let existing = files_for(&host.project_files, runtime)?.live(Path::new(&path), |id| {
             runtime.state().project_entity(id).is_some()
         });
         if bind && !existing.is_empty() {
@@ -164,7 +163,7 @@ async fn open(
             .collect::<Vec<_>>();
         let notices = import_notices(runtime, &projects);
         if let Some(file) = file {
-            for id in files_for(&state.project_files, runtime)?.bind(
+            for id in files_for(&host.project_files, runtime)?.bind(
                 file,
                 &projects,
                 !notices.is_empty(),
@@ -177,7 +176,7 @@ async fn open(
     })?;
     drop(gate);
     if !reused {
-        host.state().changed(Some(revision));
+        host.changed(Some(revision));
     }
     Ok(ProjectFileOpen {
         path,
@@ -205,7 +204,7 @@ pub(super) enum SaveTo {
 /// can check that no disk write happened before an edit was accepted.
 #[cfg(test)]
 pub(crate) async fn prepare_test_destination(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     path: &Path,
 ) {
@@ -222,7 +221,7 @@ pub(crate) async fn prepare_test_destination(
 
 #[cfg(test)]
 pub(super) async fn persist_project(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     destination: SaveTo,
 ) -> Result<Option<DispatchResult>, String> {
@@ -230,7 +229,7 @@ pub(super) async fn persist_project(
 }
 
 pub(super) async fn persist_checked(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     destination: SaveTo,
     expected: Option<&metatorio_runtime::EditGuard>,
@@ -248,7 +247,7 @@ pub(super) async fn persist_checked(
 /// Ownership of the gate and host moves to the actual writer. Dropping the
 /// waiting IPC future cannot detach an old write from its place in the queue.
 async fn persist_with(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     destination: SaveTo,
     expected: Option<metatorio_runtime::EditGuard>,
@@ -256,13 +255,13 @@ async fn persist_with(
 ) -> Result<Option<DispatchResult>, String> {
     // Capture the workspace before waiting. Ordinary edits while queued must
     // still be included when the writer reaches the head of the queue.
-    let (workspace, writer) = with_runtime(host.state(), |runtime| {
+    let (workspace, writer) = with_runtime(host, |runtime| {
         Ok((
             runtime.workspace_id(),
             runtime.state().project_entity(project),
         ))
     })?;
-    let mut guard = host.state().documents().files().lock().await;
+    let mut guard = host.documents().files().lock().await;
     let close = matches!(destination, SaveTo::BeforeClose);
     let automatic = matches!(destination, SaveTo::Automatic) && expected.is_none();
     let same_writer = move |runtime: &Runtime| {
@@ -276,9 +275,9 @@ async fn persist_with(
     };
     let target = match destination {
         SaveTo::As(path) => SaveTarget::selected(PathBuf::from(path)),
-        _ => match with_runtime(host.state(), |runtime| {
+        _ => match with_runtime(host, |runtime| {
             same_writer(runtime)?;
-            Ok(files_for(&host.state().project_files, runtime)?
+            Ok(files_for(&host.project_files, runtime)?
                 .destination(project)
                 .and_then(|file| file.target()))
         })? {
@@ -294,7 +293,7 @@ async fn persist_with(
     };
     let host = host.clone();
     tokio::task::spawn_blocking(move || {
-        let state = host.state();
+        let state = &host;
         let path = project_path_text(target.path()).map_err(|e| e.to_string())?;
         let check = |runtime: &Runtime| {
             if let Some(expected) = &expected {
@@ -404,11 +403,11 @@ async fn persist_with(
         // lock before notifying and never sample a later edit's revision.
         drop(guard);
         if let Ok(Some(receipt)) = &closed && receipt.changed {
-            host.state().changed(Some(receipt.revision));
+            host.changed(Some(receipt.revision));
         } else if metadata_changed {
             // A save alone never advances the document cursor. Ask all
             // windows to read the latest status, including after an MCP save.
-            host.state().changed(None);
+            host.changed(None);
         }
         closed
     })

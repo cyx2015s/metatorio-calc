@@ -31,15 +31,7 @@ pub(crate) async fn analyze_exchange(
     input: app::exchange::Input,
     expected: metatorio_runtime::EditGuard,
 ) -> Result<app::exchange::Output, String> {
-    app::exchange::analyze(
-        host.state(),
-        run_id,
-        project,
-        factory,
-        input,
-        Some(expected),
-    )
-    .await
+    app::exchange::analyze(&host, run_id, project, factory, input, Some(expected)).await
 }
 
 #[tauri::command]
@@ -82,9 +74,8 @@ pub(crate) async fn solve_scope(
     host: HostState<'_>,
     project: ProjectId,
     target: metatorio_runtime::analysis::AnalysisScope,
-) -> Result<metatorio_factorio_host::events::SolutionEvent<metatorio_runtime::ScopedSolution>, String>
-{
-    app::solve_offlock(&host, host.state(), project, target).await
+) -> Result<metatorio_factorio_host::events::SolutionEvent, String> {
+    app::solve_offlock(&host, project, target).await
 }
 
 #[tauri::command]

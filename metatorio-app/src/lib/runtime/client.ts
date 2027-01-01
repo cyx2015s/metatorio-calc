@@ -4,9 +4,9 @@ import { documents } from "$lib/documents/session.svelte";
 import { commands as generatedCommands, events } from "./bindings.ts";
 import { desktopCommands } from "./desktop-commands.ts";
 import type {
-  AutoPlanProgressNotification_Serialize, SolveErrorEvent_Serialize, SolveResultEvent_Serialize,
+  AutoPlanProgressNotification_Serialize, CommandErrorEvent_Serialize, ContextErrorEvent,
+  ContextsChangedEvent_Serialize, SolveErrorEvent_Serialize, SolveResultEvent_Serialize,
 } from "./bindings";
-import type { ContextList, RuntimeDiagnostic } from "./types";
 export type { ProjectFileOpen, ExportInfo as NetworkPngExport } from "./bindings.ts";
 
 const commands = desktopCommands(generatedCommands);
@@ -84,6 +84,6 @@ export const onProjectOpenRequested = (handler: () => void) => events.projectOpe
 export const onAutoPlanProgress = (handler: (progress: AutoPlanProgressNotification_Serialize) => void) => events.autoPlanProgress.listen(event => handler(event.payload));
 export const onSolveResult = (handler: (result: SolveResultEvent_Serialize) => void) => events.solveResult.listen(event => handler(event.payload));
 export const onSolveError = (handler: (message: SolveErrorEvent_Serialize) => void) => events.solveError.listen(event => handler(event.payload));
-export const onContextsChanged = (handler: (list: ContextList) => void) => events.contextsChanged.listen(event => handler(event.payload));
-export const onContextError = (handler: (message: string) => void) => events.contextError.listen(event => handler(event.payload));
-export const onCommandError = (handler: (errors: (string | RuntimeDiagnostic)[]) => void) => events.commandError.listen(event => handler(event.payload));
+export const onContextsChanged = (handler: (list: ContextsChangedEvent_Serialize) => void) => events.contextsChanged.listen(event => handler(event.payload));
+export const onContextError = (handler: (message: ContextErrorEvent) => void) => events.contextError.listen(event => handler(event.payload));
+export const onCommandError = (handler: (errors: CommandErrorEvent_Serialize) => void) => events.commandError.listen(event => handler(event.payload));

@@ -84,7 +84,7 @@ pub(crate) fn commit_edit(
 }
 
 pub async fn dispatch(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     message: AppMessage,
 ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
     dispatch_at(host, None, message).await
@@ -135,7 +135,7 @@ pub(crate) fn commit_dispatch(
 }
 
 pub async fn dispatch_desktop(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     expected: Option<DispatchGuard>,
     message: AppMessage,
     run_id: Option<&str>,
@@ -180,7 +180,7 @@ pub async fn dispatch_desktop(
                 "仅自动规划接受取消任务标识",
             ));
         }
-        Some(host.state().tasks().begin(id)?)
+        Some(host.tasks().begin(id)?)
     } else {
         None
     };
@@ -195,7 +195,7 @@ pub async fn dispatch_desktop(
 
 /// Native editors use a project guard for drafts and dispatch_at for history.
 pub async fn dispatch_edit(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     expected: Option<metatorio_runtime::EditGuard>,
     message: AppMessage,
 ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
@@ -203,7 +203,7 @@ pub async fn dispatch_edit(
 }
 
 pub(super) async fn dispatch_guarded(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     expected: Option<DispatchGuard>,
     message: AppMessage,
     planning: Option<&CancellationToken>,
@@ -214,26 +214,26 @@ pub(super) async fn dispatch_guarded(
     // Foreground planning only emits a command here. Its own interruptible
     // preparation loads the catalog and rechecks the original edit guard.
     if planning.is_none() {
-        prepare_edit_context(host.state(), &message).await?;
+        prepare_edit_context(host, &message).await?;
     }
     let (outcome, edit) = {
-        let mut runtime = host.state().runtime.lock()?;
+        let mut runtime = host.runtime.lock()?;
         commit_dispatch(&mut runtime, Some(expected), message)?
     };
-    let outcome = outcome.finish(host.state()).await?;
+    let outcome = outcome.finish(host).await?;
     finish_dispatch(host, outcome, edit.as_ref(), planning).await
 }
 
 /// Compare a draft's document and game inputs and commit under the same lock.
 /// The optional precondition covers a concurrent dispatch from any other client.
 pub async fn dispatch_at(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     expected: Option<metatorio_runtime::InputVersion>,
     message: AppMessage,
 ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
-    prepare_edit_context(host.state(), &message).await?;
+    prepare_edit_context(host, &message).await?;
     let outcome = {
-        let state = host.state();
+        let state = host;
         let mut runtime = state.runtime.lock()?;
         if expected.is_some_and(|version| runtime.input_version() != version) {
             return Err(metatorio_runtime::Diagnostic::new(
@@ -243,12 +243,12 @@ pub async fn dispatch_at(
         }
         commit_edit(&mut runtime, None, message)?
     };
-    let outcome = outcome.finish(host.state()).await?;
+    let outcome = outcome.finish(host).await?;
     finish_dispatch(host, outcome, None, None).await
 }
 
 pub(super) async fn finish_dispatch(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     mut outcome: DispatchResult,
     expected: Option<&metatorio_runtime::EditGuard>,
     planning: Option<&CancellationToken>,
@@ -275,7 +275,7 @@ pub(super) async fn finish_dispatch(
             .last()
             .unwrap_or_else(|| errors.join("\n").into()));
     } else {
-        emit(host, "command-error", diagnostics);
+        host.events.command_error.publish(&diagnostics);
     }
     Ok(outcome)
 }

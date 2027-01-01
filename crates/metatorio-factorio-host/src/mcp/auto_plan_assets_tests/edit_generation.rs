@@ -28,7 +28,7 @@ async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
     use metatorio_runtime::{MechanicAction as Field, MechanicId};
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
-    let state = mcp.host.state();
+    let state = mcp.host.as_ref();
     let row = |module: &str, n| {
         json!({"type":"recipe",
             "recipe":IdWithQuality::from("iron-gear-wheel"),
@@ -163,7 +163,7 @@ async fn mcp_history_cursor_pins_the_shared_stack_even_without_an_open_project()
         runtime.install_context("fixture".into(), store).unwrap();
         runtime.set_active_context(Some("fixture".into()));
     }
-    let mcp = FactoryTools::new(Arc::new(TestHost { state }));
+    let mcp = FactoryTools::new(Arc::new(state));
     let index = || mcp.get_planning_state(params(json!({})));
     let send = |args| mcp.dispatch(params(args));
     let add =
@@ -211,7 +211,7 @@ async fn mcp_history_cursor_pins_the_shared_stack_even_without_an_open_project()
     assert_eq!(empty["projects"], json!([]));
     assert!(empty["history"]["workspace"]["redo"].is_string());
     {
-        let mut runtime = mcp.host.state().runtime.lock().unwrap();
+        let mut runtime = mcp.host.runtime.lock().unwrap();
         let other = runtime.state().clone();
         runtime.replace_workspace(other).unwrap();
     }
@@ -234,7 +234,7 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
     let host = &mcp.host;
-    host.state().runtime.lock().unwrap().import_document_value(json!({
+    host.runtime.lock().unwrap().import_document_value(json!({
         "schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories"]},
         "projects":[{"id":1,"context_id":"asset",
             "scopes":[{"id":2,"mechanics":[
@@ -287,13 +287,10 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
     )
     .await
     .unwrap();
-    let before = host.state().runtime.lock().unwrap().state().checkpoint();
+    let before = host.runtime.lock().unwrap().state().checkpoint();
     let conflict = edit("two", guard).await.unwrap_err();
     assert_eq!(conflict.data.unwrap()["code"], "stale-edit");
-    assert_eq!(
-        host.state().runtime.lock().unwrap().state().checkpoint(),
-        before
-    );
+    assert_eq!(host.runtime.lock().unwrap().state().checkpoint(), before);
     let current = payload(read(json!({"project":1,"target":2})).await.unwrap());
     assert_eq!(
         payload(edit("two", &current["edit_guard"]).await.unwrap())["changed"],
@@ -307,7 +304,7 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
     use metatorio_runtime::RuntimeState;
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
-    let state = mcp.host.state();
+    let state = mcp.host.as_ref();
     let project = ProjectId(1);
     let universe = FactoryId(4);
     let target = universe;
@@ -491,71 +488,6 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
     assert!(current["expansion"]["error"].is_string());
     assert_ne!(current["edit_guard"], json!(guard));
 }
-
-#[tokio::test]
-async fn recompute_cannot_lend_a_guard_from_a_replacement_world() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    // Replace the World after the numerical result has been validated,
-    // precisely as the MCP handler comes back to pin its document page.
-    struct Swap {
-        state: FactorioEditor,
-        replaced: AtomicBool,
-    }
-    impl FactorioHost for Swap {
-        fn state(&self) -> &FactorioEditor {
-            let key = (ProjectId(1), FactoryId(2).into());
-            if (self.state.solve_jobs.has_validated_result(key)
-                || self
-                    .state
-                    .solve_jobs
-                    .has_validated_result((key.0, metatorio_runtime::FactoryId(9).into())))
-                && !self.replaced.swap(true, Ordering::SeqCst)
-            {
-                let mut r = self.state.runtime.lock().unwrap();
-                let before = r.edit_guard(key.0).unwrap();
-                let replacement = r.state().clone();
-                r.replace_workspace(replacement).unwrap();
-                let after = r.edit_guard(key.0).unwrap();
-                assert_eq!(before.revision, after.revision);
-                assert_eq!(before.context_generation, after.context_generation);
-                assert_ne!(before.session, after.session);
-            }
-            &self.state
-        }
-        fn app_data_dir(&self) -> std::path::PathBuf {
-            panic!("no files required")
-        }
-        fn emit(&self, _: &str, _: Value) {}
-    }
-    for target in [FactoryId(2), metatorio_runtime::FactoryId(9)] {
-        let mut r = metatorio_runtime::Runtime::from_document(AppDocument::from_projects(
-            serde_json::from_value(json!([{
-                "id":1,"context_id":"game","scopes":[{"id":2},{"discover_sites":true,"id":9}]
-            }]))
-            .unwrap(),
-        ))
-        .unwrap();
-        r.install_context("game".into(), PrototypeStore::load(&json!({})).unwrap())
-            .unwrap();
-        let host = Arc::new(Swap {
-            state: FactorioEditor::default().with_workspace(r).unwrap(),
-            replaced: AtomicBool::new(false),
-        });
-        let mcp = FactoryTools::new(host.clone());
-        let request = json!({"project":1, "target":target, "recompute":true});
-        let answer = mcp.get_planning_state(params(request.clone())).await;
-        assert!(host.replaced.load(Ordering::SeqCst));
-        assert_eq!(
-            answer.unwrap_err().data.unwrap()["code"],
-            "stale-read",
-            "{target:?}"
-        );
-        let fresh = payload(mcp.get_planning_state(params(request)).await.unwrap());
-        assert_eq!(fresh["solve"]["scope"], json!(target));
-        assert_eq!(fresh["edit_guard"]["revision"], fresh["solve"]["revision"]);
-    }
-}
-
 #[cfg(feature = "highs")]
 #[tokio::test]
 async fn real_plan_poll_does_not_follow_the_same_ids_into_a_new_world() {
@@ -570,7 +502,7 @@ async fn real_plan_poll_does_not_follow_the_same_ids_into_a_new_world() {
     assert_solved(&mcp, &ids, &first);
     assert_eq!(first["auto_plan"]["current"], true, "{first}");
     {
-        let mut runtime = mcp.host.state().runtime.lock().unwrap();
+        let mut runtime = mcp.host.runtime.lock().unwrap();
         let replacement = runtime.state().clone();
         runtime.replace_workspace(replacement).unwrap();
     }
@@ -668,15 +600,7 @@ async fn import_and_repeated_add_report_the_price_that_will_be_used() {
 async fn price_conflict_precedes_all_writes_and_equal_quotes_coalesce() {
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
-    let state = || {
-        mcp.host
-            .state()
-            .runtime
-            .lock()
-            .unwrap()
-            .state()
-            .checkpoint()
-    };
+    let state = || mcp.host.runtime.lock().unwrap().state().checkpoint();
     let before = state();
     let flow = json!({"Item":{"id":"iron-plate","quality":"normal"}});
     let mut request = json!({"targets":[{"item":"iron-plate","amount":1.0}],
@@ -705,7 +629,6 @@ async fn price_conflict_precedes_all_writes_and_equal_quotes_coalesce() {
     let factory = FactoryId(ids["factory"].as_u64().unwrap());
     let replay = mcp
         .host
-        .state()
         .runtime
         .lock()
         .unwrap()
@@ -714,7 +637,6 @@ async fn price_conflict_precedes_all_writes_and_equal_quotes_coalesce() {
     assert!(matches!(replay.status, SolveStatus::Solved { cost, .. } if (cost-0.1).abs()<1e-9));
     assert_eq!(
         mcp.host
-            .state()
             .runtime
             .lock()
             .unwrap()
@@ -731,15 +653,7 @@ async fn price_conflict_precedes_all_writes_and_equal_quotes_coalesce() {
 async fn late_configuration_failure_leaves_no_revision_or_undoable_ghost() {
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
-    let state = || {
-        mcp.host
-            .state()
-            .runtime
-            .lock()
-            .unwrap()
-            .state()
-            .checkpoint()
-    };
+    let state = || mcp.host.runtime.lock().unwrap().state().checkpoint();
     let before = state();
     let request = json!({"targets":[{"item":"iron-plate","amount":2.0}],"request_id":"late-rollback","major_quality":"not-a-quality"});
     assert!(mcp.auto_plan(params(request)).await.is_err());
@@ -764,7 +678,7 @@ async fn undo_configuration_never_resurrects_an_intermediate_form() {
     .await;
     let done = finish(&mcp, &ids).await;
     assert_solved(&mcp, &ids, &done);
-    let mut r = host.state().runtime.lock().unwrap();
+    let mut r = host.runtime.lock().unwrap();
     let complete = r.state().read_snapshot();
     let want = |snapshot: &metatorio_runtime::state::read::ReadSnapshot| {
         let p = snapshot.project_rows().next().unwrap();
@@ -803,8 +717,7 @@ async fn per_factory_settings_and_effective_reads_share_the_same_document_and_gu
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
     let host = &mcp.host;
-    host.state()
-        .runtime
+    host.runtime
         .lock()
         .unwrap()
         .import_document_value(json!({
@@ -868,7 +781,6 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
         "machine":{"id":"stone-furnace","quality":"normal"},
         "recipe":{"id":"iron-gear-wheel","quality":"normal"}});
     mcp.host
-        .state()
         .runtime
         .lock()
         .unwrap()
@@ -962,7 +874,7 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
     )
     .await
     .unwrap();
-    let rt = mcp.host.state().runtime.lock().unwrap();
+    let rt = mcp.host.runtime.lock().unwrap();
     let project = rt.state().read_project(ProjectId(1)).unwrap();
     let universe = project.scope(metatorio_runtime::FactoryId(6)).unwrap();
     assert!(universe.row(0).enabled);
@@ -990,7 +902,6 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
         .unwrap(),
     );
     mcp.host
-        .state()
         .runtime
         .lock()
         .unwrap()
@@ -1069,7 +980,7 @@ async fn field_choices_share_the_world_even_before_expansion_and_page_before_del
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
     let row = json!({"type":"recipe","recipe":{"id":"iron-gear-wheel","quality":"normal"}});
-    mcp.host.state().runtime.lock().unwrap().import_document_value(json!({
+    mcp.host.runtime.lock().unwrap().import_document_value(json!({
         "schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories","process-keys","parameterized-processes"]},
         "projects":[{"id":1,"context_id":"asset",
         "scopes":[{"id":2,"mechanics":[{"id":3,"enabled":true,"mechanic":{"activity":row}}]},

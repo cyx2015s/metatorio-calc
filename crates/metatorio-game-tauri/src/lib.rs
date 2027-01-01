@@ -81,9 +81,9 @@ pub fn mount(app: &tauri::App, documents: Arc<DocumentHost>) {
     use tauri::{Emitter, Manager};
     use tauri_specta::Event;
     let sender = app.handle().clone();
-    documents.on_change(move |notice| {
+    app.manage(documents.changes.listen(move |notice| {
         let _ = sender.emit(WorkspaceChangedEvent::NAME, notice);
-    });
+    }));
     app.manage(documents);
 }
 

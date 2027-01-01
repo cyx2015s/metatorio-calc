@@ -3508,6 +3508,7 @@ dependencies = [
 name = "metatorio-bundle"
 version = "0.1.0"
 dependencies = [
+ "dirs",
  "ecs-app",
  "metatorio-activity-io",
  "metatorio-dsp",
@@ -3808,6 +3809,7 @@ dependencies = [
  "metatorio-forms",
  "metatorio-game-tauri",
  "metatorio-runtime",
+ "metatorio-workspace",
  "serde",
  "serde_json",
  "specta",

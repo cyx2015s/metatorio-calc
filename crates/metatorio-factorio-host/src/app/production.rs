@@ -54,7 +54,7 @@ impl SolveOrigin {
 }
 
 pub(super) fn solve_error(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     target: AnalysisScope,
     origin: Option<SolveOrigin>,
@@ -71,18 +71,14 @@ pub(super) fn solve_error(
         // error to the requester without attributing it to an editor.
         return;
     };
-    emit(
-        host,
-        "solve-error",
-        crate::events::SolveError {
-            session: workspace.wire_session(),
-            project,
-            target,
-            revision,
-            context_generation,
-            diagnostic,
-        },
-    );
+    host.events.solve_error.publish(&crate::events::SolveError {
+        session: workspace,
+        project,
+        target,
+        revision,
+        context_generation,
+        diagnostic,
+    });
 }
 
 /// A fresh read after a write can observe another catalog or workspace.
@@ -127,15 +123,13 @@ impl Publication {
 }
 
 pub(super) async fn recompute(
-    host: &Arc<dyn FactorioHost>,
-    state: &FactorioEditor,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     target: AnalysisScope,
     publication: Option<Publication>,
 ) -> CommandOutcome {
-    let mut origin = SolveOrigin::initial(state, project);
-    let (mut solution, read) = match solve_tracked(host, state, project, target, &mut origin).await
-    {
+    let mut origin = SolveOrigin::initial(host, project);
+    let (mut solution, read) = match solve_tracked(host, project, target, &mut origin).await {
         Ok(s) => s,
         Err(error) => {
             solve_error(host, project, target, origin, error.clone().into());
@@ -144,21 +138,24 @@ pub(super) async fn recompute(
     };
     let stale =
         publication.and_then(|origin| origin.attach((project, target), read, &mut solution));
-    host.publish_solution(read.workspace, &solution);
-    let mut outcome = CommandOutcome::done(solution, read);
+    let event = crate::events::SolutionEvent {
+        session: read.workspace,
+        result: solution,
+    };
+    host.events.solution.publish(&event);
+    let mut outcome = CommandOutcome::done(event.result, read);
     outcome.diagnostics.extend(stale);
     outcome
 }
 
 pub(super) async fn plan(
-    host: &Arc<dyn FactorioHost>,
-    state: &FactorioEditor,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     target: AnalysisScope,
     expected: Option<&EditGuard>,
     cancellation: Option<&CancellationToken>,
 ) -> CommandOutcome {
-    let mut origin = match SolveOrigin::begin_write(state, project, expected) {
+    let mut origin = match SolveOrigin::begin_write(host, project, expected) {
         Ok(origin) => origin,
         Err(error) => return CommandOutcome::failed(error),
     };
@@ -172,15 +169,14 @@ pub(super) async fn plan(
     let prepare = async {
         let task = origin
             .edit_task(
-                state,
+                host,
                 project,
                 target,
                 ScopeAction::Solve(SolveAction::AutoPlan),
                 expected,
             )
             .await?;
-        state
-            .autoplan_jobs
+        host.autoplan_jobs
             .prepare_write((project, target), task, move |snapshot| {
                 snapshot.prepare_auto_plan(observe)
             })
@@ -198,7 +194,7 @@ pub(super) async fn plan(
                 result = prepare => result?,
             },
         };
-        let mut runtime = state.runtime.lock()?;
+        let mut runtime = host.runtime.lock()?;
         // This is the commit decision. From here on, even a late cancellation
         // must let persistence and verification run for the accepted edit.
         if cancellation.is_some_and(CancellationToken::is_cancelled) {
@@ -232,7 +228,6 @@ pub(super) async fn plan(
     };
     after_write(
         host,
-        state,
         project,
         scope,
         written,
@@ -242,34 +237,33 @@ pub(super) async fn plan(
 }
 
 pub(super) async fn cleanup(
-    host: &Arc<dyn FactorioHost>,
-    state: &FactorioEditor,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     target: AnalysisScope,
     action: CleanupAction,
     expected: Option<&EditGuard>,
 ) -> CommandOutcome {
-    let mut origin = match SolveOrigin::begin_write(state, project, expected) {
+    let mut origin = match SolveOrigin::begin_write(host, project, expected) {
         Ok(origin) => origin,
         Err(error) => return CommandOutcome::failed(error),
     };
     let commit: Result<_, Diagnostic> = async {
         let task = origin
             .edit_task(
-                state,
+                host,
                 project,
                 target,
                 ScopeAction::Cleanup(action),
                 expected,
             )
             .await?;
-        let plan = state
+        let plan = host
             .solve_jobs
             .prepare_write((project, target), task, move |view| {
                 view.prepare_cleanup(action)
             })
             .await?;
-        let mut runtime = state.runtime.lock()?;
+        let mut runtime = host.runtime.lock()?;
         Ok(plan.apply(&mut runtime)?)
     }
     .await;
@@ -282,12 +276,11 @@ pub(super) async fn cleanup(
     };
     origin.revision = written.revision;
     let publication = witnesses.map(|count| Publication::Cleanup(origin, count));
-    after_write(host, state, project, target, written, publication).await
+    after_write(host, project, target, written, publication).await
 }
 
 async fn after_write(
-    host: &Arc<dyn FactorioHost>,
-    state: &FactorioEditor,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     scope: AnalysisScope,
     written: DispatchResult,
@@ -307,13 +300,13 @@ async fn after_write(
             requested = true;
             continue;
         }
-        let other = Box::pin(execute_command(host, state, command)).await;
+        let other = Box::pin(execute_command(host, command)).await;
         outcome.changed |= other.changed;
         outcome.errors.extend(other.errors);
         outcome.diagnostics.extend(other.diagnostics);
     }
     if requested {
-        outcome.absorb(recompute(host, state, project, scope, publication).await);
+        outcome.absorb(recompute(host, project, scope, publication).await);
     }
     outcome
 }

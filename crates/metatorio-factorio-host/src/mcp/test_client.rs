@@ -7,8 +7,8 @@ use rmcp::{
 };
 
 impl FactoryTools {
-    pub(super) fn new(host: Arc<dyn FactorioHost>) -> Self {
-        let state = host.state();
+    pub(super) fn new(host: Arc<FactorioEditor>) -> Self {
+        let state = &host;
         let base = GameServer::with_host(state.documents().clone())
             .with_activities(state.activities().clone())
             .unwrap();

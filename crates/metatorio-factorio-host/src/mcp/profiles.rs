@@ -1,6 +1,6 @@
 //! UI and remote sessions use the same installed, immutable compiler set.
 //! A remote caller never supplies a manifest, filesystem path or script.
-use super::{CallToolResult, FactorioHost, JsonSchema, McpError, PageParams, PageReport};
+use super::{CallToolResult, FactorioEditor, JsonSchema, McpError, PageParams, PageReport};
 use crate::{activities::editor::Change, app, profiles::ProfilePreview};
 use serde::Deserialize;
 use serde_json::json;
@@ -45,10 +45,10 @@ fn invalid(message: impl Into<String>) -> McpError {
     McpError::invalid_params(message.into(), None)
 }
 
-async fn compile(host: &Arc<dyn FactorioHost>, params: Input) -> Result<ProfilePreview, McpError> {
+async fn compile(host: &Arc<FactorioEditor>, params: Input) -> Result<ProfilePreview, McpError> {
     let worker = host.clone();
     tokio::task::spawn_blocking(move || {
-        let state = worker.state();
+        let state = &worker;
         let text = match (params.capture, params.source_context) {
             (Some(text), None) => text,
             (None, Some(id)) => app::profile_rules(state, &id)?,
@@ -66,7 +66,7 @@ fn revision(rules: &str) -> String {
 }
 
 pub(super) async fn preview(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     params: Preview,
 ) -> Result<CallToolResult, McpError> {
     let mut view = compile(host, params.input).await?;
@@ -88,7 +88,7 @@ pub(super) async fn preview(
 }
 
 pub(super) async fn publish(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     params: Publish,
 ) -> Result<CallToolResult, McpError> {
     let view = compile(host, params.input).await?;

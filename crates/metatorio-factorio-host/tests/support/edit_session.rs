@@ -2,10 +2,7 @@
 #[path = "../../../../example/extensions/plating/provider.rs"]
 pub mod plating;
 
-use metatorio_factorio_host::{
-    FactorioHost,
-    app::{self, FactorioEditor},
-};
+use metatorio_factorio_host::app::{self, FactorioEditor};
 use metatorio_runtime::{AppDocument, Runtime, document::ProjectDocument};
 use std::{path::Path, sync::Arc};
 
@@ -23,7 +20,7 @@ pub fn workspace(
 pub fn session(
     projects: Vec<ProjectDocument>,
     plating_racks: Option<u16>,
-) -> Result<Arc<dyn FactorioHost>, Box<dyn std::error::Error>> {
+) -> Result<Arc<FactorioEditor>, Box<dyn std::error::Error>> {
     let mut runtime = workspace(projects)?;
     let mut app = ecs_app::App::new()
         .add(metatorio_runtime::factorio::install)
@@ -45,7 +42,5 @@ pub fn session(
     let (_, store) = app::load_context_dump_with(&dump, None, runtime.catalog_passes())?;
     runtime.install_context("test".into(), store)?;
     runtime.set_active_context(Some("test".into()));
-    Ok(super::support::memory(FactorioEditor::from_runtime(
-        runtime,
-    )?))
+    Ok(std::sync::Arc::new(FactorioEditor::from_runtime(runtime)?))
 }

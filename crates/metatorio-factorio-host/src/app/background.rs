@@ -1,9 +1,7 @@
 //! MCP creates a draft synchronously and polls the subsequent numerical run.
 //! Publication, persistence and verification are independent outcomes. A file
 //! conflict cannot turn a valid committed solution into a missing solution.
-use super::{
-    AnalysisScope, CommandOutcome, FactorioEditor, FactorioHost, ProjectId, STALE_PLAN, production,
-};
+use super::{AnalysisScope, CommandOutcome, FactorioEditor, ProjectId, STALE_PLAN, production};
 use crate::solve_jobs::SolveKey;
 use metatorio_runtime::{Diagnostic, EditGuard, ScopedSolution};
 use std::sync::Arc;
@@ -87,18 +85,14 @@ impl FactorioEditor {
     }
 }
 
-pub(crate) fn spawn_auto_plan(
-    host: Arc<dyn FactorioHost>,
-    target: AnalysisScope,
-    guard: EditGuard,
-) {
+pub(crate) fn spawn_auto_plan(host: Arc<FactorioEditor>, target: AnalysisScope, guard: EditGuard) {
     tokio::spawn(queued_auto_plan(host, target, guard));
 }
 
 // Reserve the slot before spawning. Never let a delayed caller from a retired
 // workspace displace a newer job or publish events under its identity.
 pub(super) fn queued_auto_plan(
-    host: Arc<dyn FactorioHost>,
+    host: Arc<FactorioEditor>,
     target: AnalysisScope,
     guard: EditGuard,
 ) -> impl Future<Output = ()> + Send + 'static {
@@ -111,11 +105,11 @@ pub(super) fn queued_auto_plan(
         diagnostics: vec![],
     }));
     let reserved = (|| {
-        let r = host.state().runtime.lock().ok()?;
+        let r = host.runtime.lock().ok()?;
         if r.workspace_id().wire_session() != guard.session {
             return None;
         }
-        Some(host.state().auto_plans.lock().ok()?.insert(key, slot))
+        Some(host.auto_plans.lock().ok()?.insert(key, slot))
     })();
     let active = reserved.is_some();
     drop(reserved); // release any retired result after unlocking
@@ -123,8 +117,7 @@ pub(super) fn queued_auto_plan(
         if !active {
             return;
         }
-        let outcome =
-            production::plan(&host, host.state(), project, target, Some(&guard), None).await;
+        let outcome = production::plan(&host, project, target, Some(&guard), None).await;
         let _ = publish.send(Arc::new(PlanPoll::finished(guard.session, key, outcome)));
     }
 }

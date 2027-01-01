@@ -1,7 +1,7 @@
 #[path = "../../../../tests/support/purchases.rs"]
 mod purchases;
 use super::*;
-use crate::host::testing::memory;
+
 use rmcp::{
     RoleServer,
     model::{CallToolRequestParams, NumberOrString},
@@ -11,7 +11,7 @@ use test_client::call;
 
 #[tokio::test]
 async fn tool_selection_is_per_server_for_discovery_and_invocation() {
-    let host = memory(FactorioEditor::default());
+    let host = Arc::new(FactorioEditor::default());
     let all = FactoryTools::new(host.clone()).server;
     let game = all.clone().select(&["game_capabilities".into()]).unwrap();
     let live = all.clone().select(&["list_contexts".into()]).unwrap();

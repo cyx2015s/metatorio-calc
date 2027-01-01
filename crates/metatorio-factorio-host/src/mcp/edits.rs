@@ -131,7 +131,7 @@ impl FactoryTools {
 /// `page` 决定返回里 `solve` 的 mechanics/flows 上限（求解可能产出几百条，
 /// 实测 py 上一次自动规划就有 757 条机制）。
 async fn dispatch_message(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     message: AppMessage,
     expected: Option<DispatchGuard>,
     request_id: Option<String>,
@@ -141,7 +141,7 @@ async fn dispatch_message(
         Admission::Replay(payload, error) => return Ok(writes::response(payload, error)),
         Admission::Start(request) => request,
     };
-    prepare_edit_context(host.state(), &message)
+    prepare_edit_context(&host, &message)
         .await
         .map_err(|error| {
             McpError::invalid_params(error.to_string(), serde_json::to_value(error).ok())
@@ -160,7 +160,7 @@ async fn dispatch_message(
 }
 
 async fn execute_dispatch(
-    host: Arc<dyn FactorioHost>,
+    host: Arc<FactorioEditor>,
     message: AppMessage,
     expected: Option<DispatchGuard>,
     request: Write,
@@ -175,15 +175,14 @@ async fn execute_dispatch(
         )
     };
     let (pending, expected) = tokio::task::spawn_blocking(move || {
-        let state = reduce_app.state();
-        let mut runtime = state.runtime.lock()?;
+        let mut runtime = reduce_app.runtime.lock()?;
         writes::require_workspace(workspace, &runtime)?;
         crate::app::commit_dispatch(&mut runtime, expected, message)
     })
     .await
     .map_err(|error| McpError::internal_error(format!("dispatch join 失败: {error}"), None))?
     .map_err(edit_error)?;
-    let mut outcome = pending.finish(host.state()).await.map_err(edit_error)?;
+    let mut outcome = pending.finish(&host).await.map_err(edit_error)?;
     let crate::app::CommandResults {
         solve,
         mut errors,

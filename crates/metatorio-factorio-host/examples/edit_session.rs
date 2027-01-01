@@ -7,14 +7,9 @@
 mod desktop;
 #[path = "../tests/support/edit_session.rs"]
 mod fixture;
-#[path = "../tests/support/mod.rs"]
-pub mod support;
 
 use metatorio_core::{Location, ProcessKey, Resource};
-use metatorio_factorio_host::{
-    FactorioHost,
-    app::{self, FactorioEditor},
-};
+use metatorio_factorio_host::app::{self, FactorioEditor};
 use metatorio_runtime::{
     AppMessage, ApplicationAction, EditGuard, MechanicId, NewMechanic, ProcessFilter, ProjectId,
     ScopeAction, analysis::AnalysisScope, prototype::EditorTarget, validate::MechanicPicker,
@@ -145,7 +140,7 @@ impl Scenario {
     fn open(
         self,
         extension: Option<std::path::PathBuf>,
-    ) -> Result<std::sync::Arc<dyn FactorioHost>, Box<dyn std::error::Error>> {
+    ) -> Result<std::sync::Arc<FactorioEditor>, Box<dyn std::error::Error>> {
         use metatorio_data::store::PrototypeStore;
         let mut runtime = fixture::workspace(self.projects)?;
         let mut games = metatorio_games::finish(
@@ -168,7 +163,7 @@ impl Scenario {
             }
             runtime.install_context(id, load(&runtime, &dump)?)?;
         }
-        Ok(support::memory(FactorioEditor::from_runtime(runtime)?))
+        Ok(std::sync::Arc::new(FactorioEditor::from_runtime(runtime)?))
     }
 }
 
@@ -195,7 +190,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             fixture::session(serde_json::from_str(&initial)?, racks)?
         }
     };
-    let state = host.state();
+    let state = &host;
     let mut desktop = desktop::Desktop::default();
     for line in lines {
         let line = line?;
@@ -227,7 +222,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 reply(app::machine_review(state, project, target).await)?
             }
             Request::SolveScope { project, target } => {
-                reply(app::solve_offlock(&host, state, project, target).await)?
+                reply(app::solve_offlock(&host, project, target).await)?
             }
             Request::NaturalSources { request } => {
                 reply(app::natural_sources(&host, request).await)?

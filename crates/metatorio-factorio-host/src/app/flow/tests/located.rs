@@ -4,7 +4,7 @@ use super::*;
 
 const MIXED: FactoryId = FactoryId(3);
 
-fn located(size: usize) -> Arc<dyn FactorioHost> {
+fn located(size: usize) -> Arc<FactorioEditor> {
     let planet = json!({"map_gen_settings":{"autoplace_controls":{"ores":{}}},"surface_properties":{"solar-power":20,"day-night-cycle":10800}});
     let data = json!({
         "planet": {"panel":planet, "price":planet, "goal":planet,
@@ -47,12 +47,11 @@ fn located(size: usize) -> Arc<dyn FactorioHost> {
         .unwrap();
     let state = FactorioEditor::default();
     *state.runtime.lock().unwrap() = runtime;
-    Arc::new(MemoryHost(state))
+    Arc::new(state)
 }
 
-fn full(host: &Arc<dyn FactorioHost>) -> universe::UniversePreview {
+fn full(host: &Arc<FactorioEditor>) -> universe::UniversePreview {
     let snapshot = host
-        .state()
         .runtime
         .lock()
         .unwrap()
@@ -87,7 +86,7 @@ async fn only_referenced_sites_contribute_sources_including_disabled_rows_and_bu
     use metatorio_runtime::{TargetExpressionAction, TargetExpressionId, TargetTermId};
     for coefficient in [1., 0.] {
         let revision = {
-            let mut rt = host.state().runtime.lock().unwrap();
+            let mut rt = host.runtime.lock().unwrap();
             rt.dispatch(AppMessage::edit(
                 PROJECT,
                 MIXED,
@@ -117,7 +116,7 @@ async fn only_referenced_sites_contribute_sources_including_disabled_rows_and_bu
         );
     }
     assert!(
-        natural_sources(&host, request(host.state(), PROJECT, FACTORY))
+        natural_sources(&host, request(host.as_ref(), PROJECT, FACTORY))
             .await
             .unwrap()
             .is_empty()
@@ -228,7 +227,7 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_with_or_without_p
     let version = runtime.input_version();
     let state = FactorioEditor::default();
     *state.runtime.lock().unwrap() = runtime;
-    let host: Arc<dyn FactorioHost> = Arc::new(MemoryHost(state));
+    let host = Arc::new(state);
     for (scope, site) in [(FACTORY, None), (MIXED, Some(Location::space()))] {
         let item = |id: &str| Resource::from(DualVar::item(id.into())).at_default(site.as_ref());
         let request =
@@ -277,7 +276,6 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_with_or_without_p
         assert!(json!(values[1]).get("returns").is_none());
         assert!(json!(values[2]).get("returns").is_none());
         let task = host
-            .state()
             .runtime
             .lock()
             .unwrap()

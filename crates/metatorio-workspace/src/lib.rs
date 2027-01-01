@@ -1,7 +1,7 @@
 //! One workspace per host. Every successful open owns a tab until an explicit
 //! close. A tab ID survives editing; its session stamp never does.
 mod events;
-pub use events::WorkspaceChange;
+pub use events::{Signal, Subscription, WorkspaceChange};
 pub mod files;
 pub mod jobs;
 mod local;
@@ -24,7 +24,7 @@ pub struct DocumentHost {
     documents: Editor<Documents>,
     editors: Vec<sessions::Registration>,
     files: files::FileQueue,
-    changes: events::Changes,
+    pub changes: Signal<WorkspaceChange>,
 }
 
 #[derive(Default)]
@@ -92,6 +92,11 @@ impl DocumentHost {
 
     pub fn games(&self) -> Result<Games, String> {
         self.games.clone()
+    }
+
+    /// Two views must share both the file queue and the open documents.
+    pub fn same_instance(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
     }
 
     pub fn tasks(&self) -> &Tasks {

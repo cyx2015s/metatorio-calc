@@ -3,14 +3,10 @@
 mod fixture;
 #[path = "../../../tests/support/heap.rs"]
 mod heap;
-pub mod support;
 
 use fixture::plating;
 use metatorio_core::{DualVar, IdWithQuality, Location, ProcessKey, ProcessMechanic, Resource};
-use metatorio_factorio_host::{
-    FactorioHost,
-    app::{self, CatalogPin, FactorioEditor, ProcessQuery},
-};
+use metatorio_factorio_host::app::{self, CatalogPin, FactorioEditor, ProcessQuery};
 use metatorio_runtime::{
     AppMessage, DocumentUpdate, EditGuard, MechanicAction, MechanicKind, NewMechanic,
     SelectionEdit, analysis::AnalysisScope, editor::EditorDocument,
@@ -29,7 +25,7 @@ fn project(racks: u16) -> metatorio_runtime::document::ProjectDocument {
     }))
     .unwrap()
 }
-async fn open(racks: u16) -> (Arc<dyn FactorioHost>, app::PublishedCatalog, CatalogPin) {
+async fn open(racks: u16) -> (Arc<FactorioEditor>, app::PublishedCatalog, CatalogPin) {
     let host = fixture::session(vec![project(racks)], Some(racks)).unwrap();
     let catalog = app::catalog_index(&host, "test".into()).await.unwrap();
     let pin = CatalogPin {
@@ -47,7 +43,7 @@ fn plating_source(menu: &app::ProcessDirectory) -> usize {
         .unwrap()
 }
 
-async fn frame(host: &Arc<dyn FactorioHost>) -> Result<(EditGuard, EditorDocument), String> {
+async fn frame(host: &Arc<FactorioEditor>) -> Result<(EditGuard, EditorDocument), String> {
     let snapshot = app::sync_document(host, None).await?.snapshot;
     let DocumentUpdate::Full { document } = snapshot.update else {
         panic!("a read without a base revision must publish the full document")
@@ -74,7 +70,7 @@ fn point(current: u8, rack: u16) -> ProcessKey {
 // Both consumers submit the original preset. Read the actual row back before
 // asking for its gross ports, since different racks share the same net flow.
 async fn add_and_preview_rated(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     guard: EditGuard,
     target: AnalysisScope,
     location: Option<Location>,
@@ -142,7 +138,7 @@ async fn add_and_preview_rated(
 async fn the_game_contract_and_desktop_page_the_same_gross_returns() -> Result<(), String> {
     use metatorio_games::Source;
     let (host, _, pin) = open(65).await;
-    let state = host.state();
+    let state = &host;
     let (guard, document) = frame(&host).await?;
     let target = document.projects[0]
         .scopes
@@ -224,7 +220,7 @@ async fn the_game_contract_and_desktop_page_the_same_gross_returns() -> Result<(
 #[tokio::test]
 async fn saved_rack_and_paged_offer_address_the_same_installed_point() -> Result<(), String> {
     let (host, catalog, pin) = open(65).await;
-    let state = host.state();
+    let state = &host;
     let menu = &catalog.process_menu;
     let source = plating_source(menu);
     assert_eq!(menu.sources[source].count, 455);
@@ -318,7 +314,7 @@ async fn saved_rack_and_paged_offer_address_the_same_installed_point() -> Result
 async fn same_context_name_and_offsets_cannot_reuse_an_old_session() {
     let (_, _, pin) = open(2).await;
     let (other, _, fresh) = open(2).await;
-    let state = other.state();
+    let state = other.as_ref();
     let flow = DualVar::item("plated".into());
     assert_eq!(pin.context_id, fresh.context_id);
     assert_ne!(pin.session, fresh.session);
@@ -342,7 +338,7 @@ fn plating_ipc_bytes() -> Result<(), String> {
         .build()
         .unwrap();
     let (host, catalog, pin) = rt.block_on(open(8192));
-    let state = host.state();
+    let state = &host;
     let flow = DualVar::item("plated".into());
     let source = plating_source(&catalog.process_menu);
     let selection = app::ProcessSelection {

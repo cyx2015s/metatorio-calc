@@ -407,17 +407,10 @@ pub(crate) fn context_list_with(runtime: &Runtime, state: &FactorioEditor) -> Co
     }
 }
 
-/// 调用方持有 runtime 锁时传 `Some(runtime)`，否则传 `None`。
-pub(crate) fn emit_contexts_changed(
-    host: &Arc<dyn FactorioHost>,
-    state: &FactorioEditor,
-    runtime: Option<&Runtime>,
-) {
-    let list = match runtime {
-        Some(runtime) => context_list_with(runtime, state),
-        None => context_list(state),
-    };
-    emit(host, "contexts-changed", list);
+pub(super) fn publish_contexts(state: &FactorioEditor) -> ContextList {
+    let list = context_list(state);
+    state.events.contexts.publish(&list);
+    list
 }
 
 /// 取上下文 store 的 `Arc`（必要时先锁外载入）。之后的重计算可锁外进行。
@@ -457,10 +450,9 @@ pub fn list_contexts(state: &FactorioEditor) -> ContextList {
     context_list(state)
 }
 /// 启动时恢复上下文注册表并激活最近使用的上下文（Tauri setup 与 headless 共用）。
-pub fn restore_contexts(host: &Arc<dyn FactorioHost>) {
-    let state = host.state();
+pub fn restore_contexts(state: &FactorioEditor, data_dir: &Path) {
     let _startup = state.restoring.try_write().expect("启动前尚未发布宿主");
-    let dir = host.app_data_dir().join("contexts");
+    let dir = data_dir.join("contexts");
     {
         let mut registry = state.contexts.lock().expect("contexts 锁");
         registry.dir = dir;

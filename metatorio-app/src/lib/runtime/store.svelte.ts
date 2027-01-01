@@ -402,9 +402,9 @@ class RuntimeStore {
       if (!this.liveSolve(key, error.project, error.revision, error.context_generation)) return;
       const token = this.requests.get(key);
       if (token) token.notified = true;
-      this.setSolveDiagnostic(key, error.project, diagnosticFrom(error.diagnostic));
+      this.setSolveDiagnostic(key, error.project, error.diagnostic);
     }));
-    onContextsChanged(() => {
+    await onContextsChanged(() => {
       // An unrelated game can be activated while an editor is pinned.
       // Invalidate on a new effective ID or installation in the receipts below.
       this.contextBusy = false;
@@ -413,14 +413,13 @@ class RuntimeStore {
         this.restoreSolveForSelection();
       }).catch(error => this.setOperationError(error));
     });
-    onContextError((message) => {
+    await onContextError((message) => {
       this.contextError = message;
       this.contextBusy = false;
     });
     // 命令阶段失败（自动保存写盘失败等）：没有专属事件，统一进「操作」错误条，
     // 否则失败只写 stderr，界面上完全看不出来。
-    onCommandError((errors) => {
-      const diagnostics = errors.map(diagnosticFrom);
+    await onCommandError((diagnostics) => {
       this.setOperationError(diagnostics.length === 1 ? diagnostics[0] : {code: "command-failed", message: diagnostics.map(error => error.message).join("；"),
         no_provider: diagnostics.flatMap(error => error.no_provider), no_consumer: diagnostics.flatMap(error => error.no_consumer), flows: diagnostics.flatMap(error => error.flows)});
     });

@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::DEMO_DUMP;
-use crate::host::testing::NoEffects as MemoryHost;
+
 use metatorio_core::{DualVar, IdWithQuality, Location, Resource};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
@@ -16,13 +16,13 @@ const PROJECT: ProjectId = ProjectId(1);
 const FACTORY: FactoryId = FactoryId(2);
 
 fn at(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     scope: impl Into<AnalysisScope>,
     revision: u64,
 ) -> PreviewRequest {
     PreviewRequest {
         revision,
-        ..request(host.state(), PROJECT, scope)
+        ..request(host.as_ref(), PROJECT, scope)
     }
 }
 
@@ -42,11 +42,11 @@ fn local(activity: Value) -> Value {
     json!({"activity":activity})
 }
 
-fn host(size: usize) -> Arc<dyn FactorioHost> {
+fn host(size: usize) -> Arc<FactorioEditor> {
     with_heat_input(size, None)
 }
 
-fn with_heat_input(size: usize, temperature: Option<i32>) -> Arc<dyn FactorioHost> {
+fn with_heat_input(size: usize, temperature: Option<i32>) -> Arc<FactorioEditor> {
     let mut dump: Value = serde_json::from_str(DEMO_DUMP).unwrap();
     dump["planet"] = json!({"home":{"solar_power_in_space":300, "map_gen_settings":{"autoplace_controls":{"patches":{}}}}});
     dump["resource"]["patch"] =
@@ -80,7 +80,7 @@ fn with_heat_input(size: usize, temperature: Option<i32>) -> Arc<dyn FactorioHos
     runtime.set_active_context(Some("demo".into()));
     let state = FactorioEditor::default();
     *state.runtime.lock().unwrap() = runtime;
-    Arc::new(MemoryHost(state))
+    Arc::new(state)
 }
 
 #[tokio::test]
@@ -180,9 +180,9 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     runtime.install_context("modes".into(), store).unwrap();
     let state = FactorioEditor::default();
     *state.runtime.lock().unwrap() = runtime;
-    let host: Arc<dyn FactorioHost> = Arc::new(MemoryHost(state));
-    let factory = request(host.state(), PROJECT, FACTORY);
-    let ambient = request(host.state(), PROJECT, FactoryId(3));
+    let host = Arc::new(state);
+    let factory = request(host.as_ref(), PROJECT, FACTORY);
+    let ambient = request(host.as_ref(), PROJECT, FactoryId(3));
     let key = |id: &str| ProcessKey {
         provider: "press".into(),
         revision: 3,
@@ -264,7 +264,7 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     // A selected template goes through the physical expansion too. The
     // cold site requires a separate heating flow even though the nominal
     // operating point is identical. The return loop survives both views.
-    let before = host.state().runtime.lock().unwrap().state().checkpoint();
+    let before = host.runtime.lock().unwrap().state().checkpoint();
     let planned = metatorio_runtime::NewMechanic::new(metatorio_runtime::MechanicKind::Process)
         .with(metatorio_runtime::MechanicAction::Select(
             metatorio_runtime::SelectionEdit::Process(key("cycle")),
@@ -304,10 +304,7 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     let flows = delivery.expansion.flows.unwrap();
     assert!(flows.contains(&(at("cold", "plate"), 1.)));
     assert!(flows.contains(&(Resource::new(peer, item("plate").flow), -1.)));
-    assert_eq!(
-        before,
-        host.state().runtime.lock().unwrap().state().checkpoint()
-    );
+    assert_eq!(before, host.runtime.lock().unwrap().state().checkpoint());
 
     let mut obsolete = key("cycle");
     obsolete.revision += 1;
@@ -370,7 +367,7 @@ async fn a_configured_converter_at_the_default_grade_is_not_an_unfinished_draft(
 async fn batch_preserves_order_empty_rows_quality_temperature_and_environment() {
     let host = host(4);
     let snapshot = {
-        let runtime = host.state().runtime.lock().unwrap();
+        let runtime = host.runtime.lock().unwrap();
         let inputs = runtime.project_settings_snapshot(PROJECT).unwrap();
         let snapshot = runtime.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();
         assert_eq!(inputs.selected, snapshot.selected);
@@ -416,7 +413,7 @@ async fn batch_preserves_order_empty_rows_quality_temperature_and_environment() 
     )));
     assert_eq!(flows[3], Some(vec![]));
     assert_eq!(flows[5..], [None, None]);
-    let runtime = host.state().runtime.lock().unwrap();
+    let runtime = host.runtime.lock().unwrap();
     assert_eq!(runtime.state().revision(), 0);
     assert!(runtime.state().history_status().workspace.undo.is_none());
     assert!(
@@ -466,7 +463,7 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
     let snapshot = runtime.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();
     let state = FactorioEditor::default();
     *state.runtime.lock().unwrap() = runtime;
-    let host: Arc<dyn FactorioHost> = Arc::new(MemoryHost(state));
+    let host = Arc::new(state);
     let page = mechanic_preview_batch(
         &host,
         at(&host, FACTORY, 0),
@@ -517,8 +514,7 @@ async fn batch_checks_scope_revision_after_edits_undo_redo_and_page_size() {
         )
     };
     let edit = |message| {
-        host.state()
-            .runtime
+        host.runtime
             .lock()
             .unwrap()
             .dispatch(message)
@@ -526,8 +522,8 @@ async fn batch_checks_scope_revision_after_edits_undo_redo_and_page_size() {
             .revision
     };
     let old = read(0).await.unwrap();
-    let pinned = request(host.state(), PROJECT, FACTORY)
-        .pin(host.state())
+    let pinned = request(host.as_ref(), PROJECT, FACTORY)
+        .pin(host.as_ref())
         .await
         .unwrap();
     let changed = edit(AppMessage::edit(
@@ -542,7 +538,7 @@ async fn batch_checks_scope_revision_after_edits_undo_redo_and_page_size() {
     // The old task must expand the original setting and publish the
     // corresponding role, even after a new value has been committed.
     let row = pinned.scope().unwrap().row(1).editor_row();
-    let focus = focus_row(host.state(), pinned, 1).await.unwrap();
+    let focus = focus_row(host.as_ref(), pinned, 1).await.unwrap();
     assert_eq!(focus.configuration.input, Some(Some(65.into())));
     assert_eq!(focus.configuration, row.mechanic);
     assert_eq!(row.id, old[0].as_ref().unwrap().id);
@@ -598,7 +594,6 @@ async fn benchmark_mechanic_flow_pages() {
     let mut reference = Vec::new();
     for (_, id) in &rows[..32] {
         let full = host
-            .state()
             .runtime
             .lock()
             .unwrap()
@@ -643,7 +638,7 @@ async fn time_environment_reads() {
         let host = host(rows);
         let query = || async {
             assert!(
-                natural_sources(&host, request(host.state(), PROJECT, FACTORY))
+                natural_sources(&host, request(host.as_ref(), PROJECT, FACTORY))
                     .await
                     .unwrap()
                     .is_empty()
@@ -674,18 +669,11 @@ async fn time_environment_reads() {
 #[tokio::test]
 async fn preview_requires_its_own_inputs_and_workspace_not_an_exact_global_revision() {
     let host = host(4);
-    let page = request(host.state(), PROJECT, FACTORY);
-    let sources = request(host.state(), PROJECT, FactoryId(3));
+    let page = request(host.as_ref(), PROJECT, FACTORY);
+    let sources = request(host.as_ref(), PROJECT, FactoryId(3));
     let read = |p| mechanic_preview_batch(&host, p, vec![(1, MechanicId(11))]);
     let old = read(page.clone()).await.unwrap();
-    let edit = |message| {
-        host.state()
-            .runtime
-            .lock()
-            .unwrap()
-            .dispatch(message)
-            .unwrap()
-    };
+    let edit = |message| host.runtime.lock().unwrap().dispatch(message).unwrap();
     // Renames do not trigger a new read. The old in-flight request is valid.
     edit(AppMessage::edit(
         PROJECT,
@@ -712,9 +700,8 @@ async fn preview_requires_its_own_inputs_and_workspace_not_an_exact_global_revis
     assert!(other[0].is_some());
     assert!(natural_sources(&host, sources.clone()).await.is_ok());
 
-    let latest = request(host.state(), PROJECT, FACTORY);
-    host.state()
-        .runtime
+    let latest = request(host.as_ref(), PROJECT, FACTORY);
+    host.runtime
         .lock()
         .unwrap()
         .install_context(
@@ -727,11 +714,9 @@ async fn preview_requires_its_own_inputs_and_workspace_not_an_exact_global_revis
     // Restore a different workspace with exactly the same numerical IDs
     // and catalog counter. A late request belongs to the old workspace.
     let replacement = self::host(4);
-    *host.state().runtime.lock().unwrap() = std::mem::replace(
-        &mut *replacement.state().runtime.lock().unwrap(),
-        Runtime::new(),
-    );
-    let fresh = request(host.state(), PROJECT, FACTORY);
+    *host.runtime.lock().unwrap() =
+        std::mem::replace(&mut *replacement.runtime.lock().unwrap(), Runtime::new());
+    let fresh = request(host.as_ref(), PROJECT, FACTORY);
     assert_eq!(fresh.context_generation, page.context_generation);
     assert_eq!(fresh.revision, page.revision);
     assert!(read(page).await.is_err());

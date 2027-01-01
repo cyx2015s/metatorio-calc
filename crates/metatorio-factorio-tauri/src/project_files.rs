@@ -1,8 +1,10 @@
 use crate::HostState;
+use crate::bindings::{CommandErrorEvent, ProjectOpenRequestedEvent};
 use metatorio_factorio_host::app;
 use std::{path::PathBuf, sync::Mutex};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
+use tauri_specta::Event;
 
 /// 暂存系统文件打开请求，直到前端完成启动并订阅事件。
 #[derive(Default)]
@@ -30,7 +32,11 @@ impl OpenRequests {
 
 pub fn request(app: &AppHandle, files: impl IntoIterator<Item = PathBuf>) {
     app.state::<OpenRequests>().push(files);
-    let _ = app.emit("project-open-requested", ());
+    let _ = ProjectOpenRequestedEvent(()).emit(app);
+}
+
+pub fn report_error(app: &AppHandle, error: String) {
+    let _ = CommandErrorEvent(vec![error.into()]).emit(app);
 }
 
 /// OS 文件对话框：选一个工程文件路径。真正的导入走

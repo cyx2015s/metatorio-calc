@@ -38,11 +38,7 @@ fn published(session: &Session) -> ReadSnapshot {
     let host = session.host();
     let start = Instant::now();
     loop {
-        if let Some(current) = host
-            .state()
-            .try_read(|r| shown.is_current(r.state()))
-            .unwrap()
-        {
+        if let Some(current) = host.try_read(|r| shown.is_current(r.state())).unwrap() {
             assert!(current, "the committed document has not reached the editor");
             return shown.clone();
         }
@@ -563,17 +559,16 @@ fn a_busy_runtime_keeps_search_interactive_and_defers_receipts_until_the_new_fra
     let (ready, held) = std::sync::mpsc::sync_channel(0);
     let (release, wait) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
-        host.state()
-            .try_read(|runtime| {
-                ready.send(runtime.state().revision()).unwrap();
-                wait.recv_timeout(Duration::from_secs(10)).unwrap();
-            })
-            .unwrap()
-            .unwrap()
+        host.try_read(|runtime| {
+            ready.send(runtime.state().revision()).unwrap();
+            wait.recv_timeout(Duration::from_secs(10)).unwrap();
+        })
+        .unwrap()
+        .unwrap()
     });
     let committed = held.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(committed > session.revision());
-    assert!(session.host().state().try_read(|_| ()).unwrap().is_none());
+    assert!(session.host().try_read(|_| ()).unwrap().is_none());
     session.editor.search("copper-plate".into());
     let before = tick(&mut session, &ctx);
     assert_eq!(session.editor.match_count(), 1);
@@ -776,7 +771,6 @@ fn finish(session: &mut Session, ctx: &Context) {
 fn captured_solutions(session: &Session) -> (InputVersion, ScopedSolution, ScopedSolution) {
     let (version, local, remote) = session
         .host()
-        .state()
         .try_read(|r| {
             (
                 r.input_version(),
@@ -842,13 +836,17 @@ fn native_and_headless_match_real_factory_and_delivery_and_late_publications_are
     assert_eq!(session.editor.cost(), Some(remote));
     let host = session.host();
     let publish_late = |session: &mut Session, label: &str, expected: f64| {
-        host.publish_solution(version.workspace_id(), &late);
+        host.events
+            .solution
+            .publish(&metatorio_factorio_host::events::SolutionEvent {
+                session: version.workspace_id(),
+                result: late.clone(),
+            });
         // A busy frame can defer both events. A marker on the same queue
         // proves that the result was actually drained before we move on.
-        host.emit(
-            "command-error",
-            serde_json::json!([Diagnostic::new("marker", label)]),
-        );
+        host.events
+            .command_error
+            .publish(&vec![Diagnostic::new("marker", label)]);
         let marker = format!("[marker] {label}");
         let start = Instant::now();
         loop {
@@ -915,7 +913,7 @@ fn native_and_headless_match_real_factory_and_delivery_and_late_publications_are
     finish(&mut session, &ctx);
     let copy = session.editor.current().unwrap();
     assert_ne!(copy.project, ProjectId(1));
-    let tabs = host.state().documents().tabs().unwrap();
+    let tabs = host.documents().tabs().unwrap();
     let ticket = |project: ProjectId| {
         tabs.tabs
             .iter()
@@ -957,7 +955,7 @@ fn mounted_workspaces_do_not_share_readings_even_with_the_same_ids_and_versions(
         .build()
         .unwrap();
     let mut session = Session::new(runtime, &ctx, workers.handle().clone()).unwrap();
-    assert!(installation.same_instance(&session.host().state().games().unwrap()));
+    assert!(installation.same_instance(&session.host().games().unwrap()));
     let (current, local, remote) = captured_solutions(&session);
     assert_ne!(current.workspace_id(), old.version.workspace_id());
     assert_eq!(current.revision, old.version.revision);
@@ -980,8 +978,18 @@ fn mounted_workspaces_do_not_share_readings_even_with_the_same_ids_and_versions(
     let (a, b) = (*a, *b);
     let host = session.host();
     let publish_old = || {
-        host.publish_solution(old.version.workspace_id(), &old_local);
-        host.publish_solution(old.version.workspace_id(), &old_remote);
+        host.events
+            .solution
+            .publish(&metatorio_factorio_host::events::SolutionEvent {
+                session: old.version.workspace_id(),
+                result: old_local.clone(),
+            });
+        host.events
+            .solution
+            .publish(&metatorio_factorio_host::events::SolutionEvent {
+                session: old.version.workspace_id(),
+                result: old_remote.clone(),
+            });
     };
     let costs = |editor: &mut Editor| {
         [factory, remote_scope].map(|scope| {
@@ -1002,8 +1010,18 @@ fn mounted_workspaces_do_not_share_readings_even_with_the_same_ids_and_versions(
     run_worker(&workers);
     tick(&mut session, &ctx);
     assert_eq!(session.revision(), current.revision + 1);
-    host.publish_solution(current.workspace_id(), &local);
-    host.publish_solution(current.workspace_id(), &remote);
+    host.events
+        .solution
+        .publish(&metatorio_factorio_host::events::SolutionEvent {
+            session: current.workspace_id(),
+            result: local.clone(),
+        });
+    host.events
+        .solution
+        .publish(&metatorio_factorio_host::events::SolutionEvent {
+            session: current.workspace_id(),
+            result: remote.clone(),
+        });
     publish_old();
     tick(&mut session, &ctx);
     assert_eq!(costs(&mut session.editor), [Some(a), Some(b)]);
@@ -1033,7 +1051,12 @@ fn context_changes_reject_late_solutions_and_drafts_at_the_same_revision() {
     let factory = Scope::new(ProjectId(1), FactoryId(2));
     let remote_scope = Scope::new(ProjectId(1), FactoryId(21));
     session.editor.select(factory);
-    host.publish_solution(original.workspace_id(), &result);
+    host.events
+        .solution
+        .publish(&metatorio_factorio_host::events::SolutionEvent {
+            session: original.workspace_id(),
+            result: result.clone(),
+        });
     assert!(text(&tick(&mut session, &ctx), "重新求解").is_some());
     assert!(session.editor.cost().is_some());
     // Leave and re-enter the same context. Neither the project ID, document
@@ -1046,11 +1069,7 @@ fn context_changes_reject_late_solutions_and_drafts_at_the_same_revision() {
             ))
             .unwrap();
         tick(&mut session, &ctx);
-        let version = host
-            .state()
-            .try_read(Runtime::input_version)
-            .unwrap()
-            .unwrap();
+        let version = host.try_read(Runtime::input_version).unwrap().unwrap();
         assert_eq!(original.workspace_id(), version.workspace_id());
         assert_eq!(original.revision, version.revision);
         assert_ne!(original.accessibility_epoch, version.accessibility_epoch);
@@ -1062,8 +1081,18 @@ fn context_changes_reject_late_solutions_and_drafts_at_the_same_revision() {
             ))
             .unwrap_err();
         assert_eq!(err.code, "stale-document");
-        host.publish_solution(original.workspace_id(), &result);
-        host.publish_solution(original.workspace_id(), &located);
+        host.events
+            .solution
+            .publish(&metatorio_factorio_host::events::SolutionEvent {
+                session: original.workspace_id(),
+                result: result.clone(),
+            });
+        host.events
+            .solution
+            .publish(&metatorio_factorio_host::events::SolutionEvent {
+                session: original.workspace_id(),
+                result: located.clone(),
+            });
         for scope in [factory, remote_scope] {
             session.editor.select(scope);
             tick(&mut session, &ctx);
@@ -1081,13 +1110,10 @@ fn persistence_and_solve_errors_survive_the_same_frame() {
         .unwrap();
     let mut session = Session::new(Runtime::new(), &ctx, workers.handle().clone()).unwrap();
     let host = session.host();
-    host.emit(
-        "command-error",
-        serde_json::json!([
-            Diagnostic::new("save", "不能写入工程"),
-            Diagnostic::new("solve", "求解被中断"),
-        ]),
-    );
+    host.events.command_error.publish(&vec![
+        Diagnostic::new("save", "不能写入工程"),
+        Diagnostic::new("solve", "求解被中断"),
+    ]);
     tick(&mut session, &ctx);
     let frame = tick(&mut session, &ctx);
     assert!(text(&frame, "[save] 不能写入工程").is_some());

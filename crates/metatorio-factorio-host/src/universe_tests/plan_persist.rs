@@ -1,9 +1,9 @@
 //! A plan commits to the World before autosave. An external writer can veto
 //! the file replacement but cannot roll back or suppress the result.
-use super::{AppDocument, Arc, FactorioHost, ProjectId, TestHost, app, host, scenario};
+use super::{AppDocument, Arc, ProjectId, app, checked, host, observe, scenario};
 use metatorio_runtime::{
-    AppMessage, DispatchResult, ExternalInput, FactoryId, FlowTarget, LpSolver, ScopeAction,
-    SolveAction, SolveResult, SolveStatus, analysis::AnalysisScope,
+    AppMessage, ExternalInput, FactoryId, FlowTarget, LpSolver, ScopeAction, SolveAction,
+    SolveStatus, analysis::AnalysisScope,
 };
 
 const P: ProjectId = ProjectId(1);
@@ -50,8 +50,8 @@ async fn equal_row_ids_and_versions_keep_distinct_numeric_slots() {
     remote.targets[0].flow = remote.external_inputs[0].flow.clone();
     remote.external_inputs[0].penalty = 5.;
 
-    let owner: Arc<dyn FactorioHost> = host(doc);
-    let state = owner.state();
+    let owner = host(doc);
+    let state = &owner;
     let take = |target| {
         state
             .runtime
@@ -65,11 +65,8 @@ async fn equal_row_ids_and_versions_keep_distinct_numeric_slots() {
         take(U).unwrap().numerical_key()
     );
     for (target, expected) in [(F, 3.), (U, 5.)] {
-        let event = app::solve_offlock(&owner, state, P, target).await.unwrap();
-        assert_eq!(
-            event.session,
-            state.runtime.lock().unwrap().workspace_id().wire_session()
-        );
+        let event = app::solve_offlock(&owner, P, target).await.unwrap();
+        assert_eq!(event.session, state.runtime.lock().unwrap().workspace_id());
         let solution = event.result;
         assert_eq!(solution.scope_key(), (P, target));
         assert!(
@@ -95,9 +92,8 @@ async fn equal_row_ids_and_versions_keep_distinct_numeric_slots() {
     }
 }
 
-async fn conflicting_plan(target: AnalysisScope) -> (Arc<TestHost>, DispatchResult) {
-    let concrete = host(paired());
-    let app: Arc<dyn FactorioHost> = concrete.clone();
+async fn assert_conflict_result(target: AnalysisScope) {
+    let app = host(paired());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("busy.metatorio");
     app::prepare_test_destination(&app, P, &path).await;
@@ -105,17 +101,19 @@ async fn conflicting_plan(target: AnalysisScope) -> (Arc<TestHost>, DispatchResu
     outside.projects[0].name = "other editor".into();
     let bytes = serde_json::to_vec(&outside).unwrap();
     std::fs::write(&path, &bytes).unwrap();
-    concrete.events.lock().unwrap().clear();
-    let current = Arc::downgrade(&concrete);
+    let (_error, errors) = observe(&app.events.command_error);
+    let (_fail, failed) = observe(&app.events.solve_error);
+    let (_solution, solved) = observe(&app.events.solution);
+    let current = Arc::downgrade(&app);
     let published = Arc::new(std::sync::Mutex::new(Vec::new()));
     let notices = published.clone();
-    concrete.state.documents().on_change(move |notice| {
+    let _watch = app.documents().changes.listen(move |notice| {
         if let Some(revision) = notice.revision {
-            assert!(current.upgrade().unwrap().state.runtime.try_lock().is_ok());
+            assert!(current.upgrade().unwrap().runtime.try_lock().is_ok());
             notices.lock().unwrap().push(revision);
         }
     });
-    let guard = app.state().runtime.lock().unwrap().edit_guard(P).unwrap();
+    let guard = app.runtime.lock().unwrap().edit_guard(P).unwrap();
     let previous = guard.revision;
     let receipt = app::dispatch_edit(
         &app,
@@ -130,7 +128,7 @@ async fn conflicting_plan(target: AnalysisScope) -> (Arc<TestHost>, DispatchResu
     assert_eq!(receipt.revision, previous + 1);
     assert!(receipt.history.workspace.undo.is_some());
     {
-        let runtime = concrete.state.runtime.lock().unwrap();
+        let runtime = app.runtime.lock().unwrap();
         let state = runtime.state();
         assert_eq!(state.revision(), receipt.revision);
         assert!(state.is_modified(P));
@@ -140,53 +138,15 @@ async fn conflicting_plan(target: AnalysisScope) -> (Arc<TestHost>, DispatchResu
         let peer = state.read_scope(P, sibling).unwrap();
         assert!(!peer.strict_source() && peer.is_empty());
     }
-    (concrete, receipt)
-}
-
-async fn assert_conflict_result(target: AnalysisScope) {
-    let (host, receipt) = conflicting_plan(target).await;
-    let events = std::mem::take(&mut *host.events.lock().unwrap());
-    let (_, errors, unlocked) = events
-        .iter()
-        .find(|(event, _, _)| event == "command-error")
-        .expect("tell the caller that autosave could not publish");
-    assert!(*unlocked);
-    let errors = errors.as_array().unwrap();
+    let errors = errors.try_recv().expect("report the failed autosave");
     assert!(
-        errors.iter().any(|d| d["message"]
-            .as_str()
-            .is_some_and(|s| s.contains("busy.metatorio") && s.contains("另存"))),
+        errors
+            .iter()
+            .any(|d| d.message.contains("busy.metatorio") && d.message.contains("另存")),
         "{errors:?}"
     );
-    assert!(
-        !events
-            .iter()
-            .any(|(name, _, _)| name.ends_with("solve-error"))
-    );
-    let mut solves = events
-        .iter()
-        .filter(|(name, _, _)| name.ends_with("solve-result"));
-    let (name, result, unlocked) = solves
-        .next()
-        .expect("publish the re-solve despite the failed autosave");
-    assert!(
-        solves.next().is_none(),
-        "unexpected sibling or duplicate result"
-    );
-    assert!(*unlocked);
-    let session = host
-        .state
-        .runtime
-        .lock()
-        .unwrap()
-        .edit_guard(P)
-        .unwrap()
-        .session;
-    assert_eq!(name, "solve-result");
-    assert_eq!(result["session"], session);
-    let result: SolveResult = serde_json::from_value(result.clone()).unwrap();
-    assert_eq!((result.project, result.scope), (P, target));
-    assert_eq!(result.revision, receipt.revision);
+    assert!(failed.try_recv().is_err());
+    let result = checked(&solved, receipt.revision, target);
     assert!(result.report.plan.unwrap().candidates_used > 0);
     let SolveStatus::Solved {
         mechanics, flows, ..
@@ -194,7 +154,7 @@ async fn assert_conflict_result(target: AnalysisScope) {
     else {
         panic!("expected a published plan")
     };
-    let runtime = host.state.runtime.lock().unwrap();
+    let runtime = app.runtime.lock().unwrap();
     let written = runtime.state().read_scope(P, target).unwrap();
     let site = Some(metatorio_core::Location::planet("nauvis"));
     assert!(mechanics.iter().any(|m| m.amount > 0.

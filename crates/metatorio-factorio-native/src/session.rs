@@ -7,21 +7,14 @@ use crate::{
 };
 use egui::Context;
 use metatorio_activity_native::ProcessPanel;
-use metatorio_factorio_host::{
-    FactorioHost,
-    app::{self, FactorioEditor},
-};
+use metatorio_factorio_host::app::{self, FactorioEditor};
 use metatorio_runtime::{
     AppMessage, ApplicationAction, Diagnostic, EditGuard, HistoryFocus, MachineReview, MechanicId,
-    ProjectId, Runtime, ScopedSolution, solve::WorkspaceId, state::read::ReadSnapshot,
+    ProjectId, Runtime, solve::WorkspaceId, state::read::ReadSnapshot,
 };
 use std::{
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, mpsc},
     time::Duration,
 };
 
@@ -36,6 +29,7 @@ enum Event {
     Result(ResultView),
     Preview(Preview),
     Errors(Vec<Diagnostic>),
+    CatalogChanged,
     Finished {
         workspace: WorkspaceId,
         source: Submission,
@@ -54,52 +48,16 @@ enum Event {
     },
 }
 
-struct NativeHost {
-    state: FactorioEditor,
-    temp: tempfile::TempDir,
+#[derive(Clone)]
+struct Inbox {
     tx: mpsc::Sender<Event>,
-    labels_changed: AtomicBool,
     ctx: Context,
 }
 
-impl NativeHost {
+impl Inbox {
     fn notify(&self, event: Event) {
         if self.tx.send(event).is_ok() {
             self.ctx.request_repaint();
-        }
-    }
-}
-
-impl FactorioHost for NativeHost {
-    fn state(&self) -> &FactorioEditor {
-        &self.state
-    }
-
-    fn app_data_dir(&self) -> PathBuf {
-        self.temp.path().to_owned()
-    }
-
-    fn publish_solution(&self, workspace: WorkspaceId, solution: &ScopedSolution) {
-        self.notify(Event::Result(ResultView::new(workspace, solution)));
-    }
-
-    fn emit(&self, event: &str, payload: serde_json::Value) {
-        match event {
-            "command-error" => {
-                let errors = serde_json::from_value(payload).unwrap_or_else(|e| {
-                    vec![Diagnostic::new(
-                        "command-error",
-                        format!("无法读取命令诊断 · {e}"),
-                    )]
-                });
-                self.notify(Event::Errors(errors));
-            }
-            "contexts-changed" => {
-                // A locale can be installed without replacing the game store.
-                self.labels_changed.store(true, Ordering::Release);
-                self.ctx.request_repaint();
-            }
-            _ => {}
         }
     }
 }
@@ -116,7 +74,9 @@ pub enum Dialog {
 }
 
 pub struct Session {
-    host: Arc<NativeHost>,
+    host: Arc<FactorioEditor>,
+    inbox: Inbox,
+    _listeners: Vec<metatorio_workspace::Subscription>,
     rx: mpsc::Receiver<Event>,
     workers: tokio::runtime::Handle,
     pub editor: Editor,
@@ -176,15 +136,29 @@ impl Session {
             })?
             .ok_or("无法读取初始工程")?;
         let (tx, rx) = mpsc::channel();
-        let host = Arc::new(NativeHost {
-            state,
-            temp: tempfile::tempdir().map_err(|e| e.to_string())?,
+        let host = Arc::new(state);
+        let inbox = Inbox {
             tx,
-            labels_changed: AtomicBool::new(false),
             ctx: ctx.clone(),
-        });
+        };
+        let results = inbox.clone();
+        let errors = inbox.clone();
+        let catalogs = inbox.clone();
+        let listeners = vec![
+            host.events.solution.listen(move |event| {
+                results.notify(Event::Result(ResultView::new(event.session, &event.result)))
+            }),
+            host.events
+                .command_error
+                .listen(move |messages| errors.notify(Event::Errors(messages.clone()))),
+            host.events
+                .contexts
+                .listen(move |_| catalogs.notify(Event::CatalogChanged)),
+        ];
         Ok(Self {
             host,
+            inbox,
+            _listeners: listeners,
             rx,
             workers,
             editor,
@@ -200,7 +174,7 @@ impl Session {
     }
 
     pub fn documents(&self) -> &Arc<metatorio_workspace::DocumentHost> {
-        self.host.state.documents()
+        self.host.documents()
     }
 
     pub(crate) fn select_project(&mut self, id: ProjectId) -> bool {
@@ -223,7 +197,7 @@ impl Session {
         true
     }
 
-    pub fn host(&self) -> Arc<dyn FactorioHost> {
+    pub fn host(&self) -> Arc<FactorioEditor> {
         self.host.clone()
     }
     pub fn pending(&self) -> usize {
@@ -269,20 +243,21 @@ impl Session {
         self.review_serial = self.review_serial.wrapping_add(1);
         let serial = self.review_serial;
         self.editor.running += 1;
-        let native = self.host.clone();
+        let inbox = self.inbox.clone();
+        let host = self.host();
         self.workers.spawn(async move {
-            let review = app::machine_review(&native.state, scope.project, scope.target).await;
-            native.notify(Event::Reviewed { serial, review });
+            let review = app::machine_review(&host, scope.project, scope.target).await;
+            inbox.notify(Event::Reviewed { serial, review });
         });
     }
 
     fn submit(&mut self, message: AppMessage, base: Option<EditGuard>, source: Submission) {
-        let native = self.host.clone();
+        let inbox = self.inbox.clone();
+        let host = self.host();
         let version = self.view.version;
         self.editor.running += 1;
         self.editor.submitting |= source != Submission::Command;
         self.workers.spawn(async move {
-            let host: Arc<dyn FactorioHost> = native.clone();
             let receipt = match base {
                 Some(base) => app::dispatch_edit(&host, Some(base), message).await,
                 None => app::dispatch_at(&host, Some(version), message).await,
@@ -295,7 +270,7 @@ impl Session {
                         [id] => Some(*id),
                         _ => None,
                     });
-            native.notify(Event::Finished {
+            inbox.notify(Event::Finished {
                 workspace: version.workspace_id(),
                 source,
                 created,
@@ -320,10 +295,10 @@ impl Session {
             Ok(path) => match dialog {
                 Dialog::ExchangePorts => {
                     self.exchange
-                        .read(&self.workers, PathBuf::from(path), &self.host.ctx)
+                        .read(&self.workers, PathBuf::from(path), &self.inbox.ctx)
                 }
                 Dialog::LoadDump => {
-                    let native = self.host.clone();
+                    let inbox = self.inbox.clone();
                     let host = self.host();
                     let path = path.to_owned();
                     self.editor.running += 1;
@@ -331,11 +306,11 @@ impl Session {
                         let result = app::load_dump(&host, path)
                             .await
                             .map(|info| format!("已加载数据 · {}", info.name));
-                        native.notify(Event::Loaded(result));
+                        inbox.notify(Event::Loaded(result));
                     });
                 }
                 Dialog::OpenProject | Dialog::OpenCopy => {
-                    let native = self.host.clone();
+                    let inbox = self.inbox.clone();
                     let host = self.host();
                     let workspace = self.view.version.workspace_id();
                     let path = path.to_owned();
@@ -346,7 +321,7 @@ impl Session {
                         } else {
                             app::import_project_copy(&host, path).await
                         };
-                        native.notify(Event::Opened { workspace, result });
+                        inbox.notify(Event::Opened { workspace, result });
                     });
                 }
                 Dialog::SaveAs { base } => self.submit(
@@ -363,9 +338,11 @@ impl Session {
 
     fn drain(&mut self) {
         let state = &self.view;
+        let mut refresh_catalog = false;
         for event in self.waiting.drain(..) {
             match event {
                 Event::Result(r) => self.editor.present(r, state),
+                Event::CatalogChanged => refresh_catalog = true,
                 Event::Reviewed { serial, review } => {
                     self.editor.running -= 1;
                     if serial == self.review_serial {
@@ -459,6 +436,10 @@ impl Session {
                 }
             }
         }
+        if refresh_catalog {
+            self.view.discard_labels();
+            self.editor.icons = None;
+        }
     }
 
     pub fn poll(&mut self, ctx: &Context) -> Result<(), String> {
@@ -473,12 +454,8 @@ impl Session {
             }
         }
         let host = self.host.clone();
-        if host.labels_changed.swap(false, Ordering::AcqRel) {
-            self.view.discard_labels();
-            self.editor.icons = None;
-        }
         self.waiting.extend(self.rx.try_iter());
-        let available = host.state.try_read(|runtime| {
+        let available = host.try_read(|runtime| {
             (self.view.version != runtime.input_version()).then(|| View::capture(runtime))
         });
         match available {
@@ -516,7 +493,7 @@ impl Session {
         let host = self.host.clone();
         if self.show_processes {
             let panel = self.processes.get_or_insert_with(|| {
-                ProcessPanel::from_providers(host.state.activities().activity_providers().cloned())
+                ProcessPanel::from_providers(host.activities().activity_providers().cloned())
             });
             let scope = self.editor.current();
             egui::TopBottomPanel::top("back").show(ctx, |ui| {
@@ -550,7 +527,7 @@ impl Session {
         {
             self.editor.icons = catalog.map(|id| {
                 metatorio_game_native::Icons::new(
-                    host.state.documents(),
+                    host.documents(),
                     &self.workers,
                     metatorio_runtime::factorio::ID,
                     id,
@@ -562,9 +539,10 @@ impl Session {
             && let Some(load) = self.view.request_labels(project)
         {
             let host = self.host.clone();
+            let repaint = ctx.clone();
             self.workers.spawn_blocking(move || {
-                load(&host.state);
-                host.ctx.request_repaint();
+                load(&host);
+                repaint.request_repaint();
             });
         }
         // At most one expansion in flight. Coalesce rapid selections to
@@ -574,9 +552,9 @@ impl Session {
             && let Some(request) = self.editor.preview_request(&self.view)
         {
             self.preview_running = true;
-            let service = self.host();
+            let inbox = self.inbox.clone();
             self.workers.spawn(async move {
-                host.notify(Event::Preview(request.read(&service).await));
+                inbox.notify(Event::Preview(request.read(&host).await));
             });
         }
         match intent? {
@@ -626,7 +604,7 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(first.revision, second.revision);
-        session.view = session.host.state.try_read(View::capture).unwrap().unwrap();
+        session.view = session.host.try_read(View::capture).unwrap().unwrap();
         assert_ne!(old, current);
         let factory = Scope::new(ProjectId(1), FactoryId(2));
         let remote = Scope::new(ProjectId(1), FactoryId(21));

@@ -1,7 +1,6 @@
 //! Independent per-mechanism coefficients. A batch shares its environment,
 //! never its expansion: two rows may require different interpolation ends.
 use super::{FactorioEditor, ensure_context_for_project_offlock, with_runtime};
-use crate::host::FactorioHost;
 use metatorio_core::mechanic::{ComponentValues, MechanicComponents};
 pub use metatorio_runtime::editor::{MechanicColumn, MechanicPreview};
 #[cfg(test)]
@@ -40,18 +39,15 @@ metatorio_json::json_record! {
 /// A missing or moved row is None. A configuration error stays on its
 /// own row and can be retried. A successful empty expansion is valid data.
 pub async fn mechanic_preview_batch(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     request: PreviewRequest,
     rows: Vec<(usize, MechanicId)>,
 ) -> Result<Vec<Option<MechanicPreview>>, String> {
     if rows.len() > MECHANIC_FLOW_BATCH_LIMIT {
         return Err(format!("单次机制流预览最多 {MECHANIC_FLOW_BATCH_LIMIT} 行"));
     }
-    let state = host.state();
-    let task = request
-        .pin_rows(state, rows.iter().map(|row| row.1))
-        .await?;
-    preview_rows(state, task, move |scope, page, _| {
+    let task = request.pin_rows(host, rows.iter().map(|row| row.1)).await?;
+    preview_rows(host, task, move |scope, page, _| {
         Ok(select_page(scope, rows, |row| page.row(row)))
     })
     .await
@@ -61,17 +57,17 @@ pub async fn mechanic_preview_batch(
 /// overridden. A price edit never changes what the surface can supply.
 /// Cold reads and both table kinds use the same publication guard.
 pub async fn natural_sources(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     request: PreviewRequest,
 ) -> Result<Vec<Resource>, String> {
-    let task = request.pin(host.state()).await?;
+    let task = request.pin(host).await?;
     if task
         .scope()
         .is_none_or(|scope| scope.solve_version() > request.revision)
     {
         return Err(STALE_VIEW.into());
     }
-    run_preview(host.state(), move || {
+    run_preview(host, move || {
         let scope = task.scope().ok_or(STALE_VIEW)?;
         let sites = scope.source_sites(task.store());
         if !sites.needs_accessibility() {
@@ -97,7 +93,7 @@ pub struct ProcessPreview {
 }
 
 pub async fn process_preview(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     request: PreviewRequest,
     process: metatorio_core::ProcessKey,
     location: Option<metatorio_core::Location>,
@@ -107,7 +103,7 @@ pub async fn process_preview(
     if request.context_generation.is_none() {
         return Err("生产方式目录尚未同步，请刷新后重新选择".into());
     }
-    let task = request.pin_template(host.state()).await?;
+    let task = request.pin_template(host).await?;
     tokio::task::spawn_blocking(move || {
         let mode = process.get(task.store())?;
         if mode.route().is_some() {
@@ -132,16 +128,15 @@ pub async fn process_preview(
 /// precondition and capture both inputs in one read. Never upgrade a stale
 /// guard to the latest revision, even when the trial would be harmless.
 pub async fn preview_local_edit(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     message: AppMessage,
     expected: EditGuard,
 ) -> Result<metatorio_runtime::state::read::LocalEditPreview, Diagnostic> {
-    let state = host.state();
-    ensure_context_for_project_offlock(state, expected.project)
+    ensure_context_for_project_offlock(host, expected.project)
         .await
         .map_err(|reason| Diagnostic::new("context-unavailable", reason))?;
     let (task, mechanic, action) = {
-        let rt = state
+        let rt = host
             .runtime
             .lock()
             .map_err(|_| "runtime 锁已损坏（poisoned）")?;
@@ -186,14 +181,14 @@ pub enum PickerTarget {
 /// The client supplies an address, never a second description of the
 /// machine/recipe pair. A physical picker works even on unfinished rows.
 pub async fn mechanic_options(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     request: PreviewRequest,
     mechanic: PickerTarget,
     field: validate::MechanicPicker,
 ) -> Result<Option<validate::MechanicOptions>, String> {
     let task = match &mechanic {
-        PickerTarget::Row(id) => request.pin_rows(host.state(), [*id]).await?,
-        PickerTarget::Template { .. } => request.pin_template(host.state()).await?,
+        PickerTarget::Row(id) => request.pin_rows(host, [*id]).await?,
+        PickerTarget::Template { .. } => request.pin_template(host).await?,
     };
     read_options(task, mechanic, field).await
 }
@@ -374,36 +369,34 @@ pub(crate) async fn focus_template(
 }
 
 pub async fn preview_template(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     request: PreviewRequest,
     template: metatorio_runtime::NewMechanic,
     location: Option<metatorio_core::Location>,
 ) -> Result<ProductionPreview, String> {
-    let state = host.state();
-    let task = request.pin_template(state).await?;
-    focus_template(state, task, template, location).await
+    let task = request.pin_template(host).await?;
+    focus_template(host, task, template, location).await
 }
 
 /// A valid draft may have no column. Preserve the distinction between an
 /// unexpanded selection and one physical operation with a zero net flow.
 pub async fn mechanic_preview(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     scope: AnalysisScope,
     version: InputVersion,
     index: usize,
     id: MechanicId,
 ) -> Result<MechanicPreview, String> {
-    let state = host.state();
     let stale = "机制或游戏数据已更改，请重新选择";
-    let task = with_runtime(state, |r| {
+    let task = with_runtime(host, |r| {
         if r.input_version() != version {
             return Err(stale.into());
         }
         r.settings_task(project, Some(scope))
             .map_err(|e| e.to_string())
     })?;
-    preview_rows(state, task, move |rows, page, _| {
+    preview_rows(host, task, move |rows, page, _| {
         if rows.row_id(index) != Some(id) {
             return Err(stale.into());
         }

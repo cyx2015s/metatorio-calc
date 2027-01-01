@@ -43,7 +43,7 @@ fn fixture(supply_plate: bool) -> FactoryTools {
         .unwrap();
     let state = FactorioEditor::default();
     *state.runtime.lock().unwrap() = runtime;
-    FactoryTools::new(Arc::new(TestHost { state }))
+    FactoryTools::new(Arc::new(state))
 }
 
 // No edit guard here. A stale guard must not mask an accidentally repeated write.
@@ -86,7 +86,7 @@ async fn conflict(target: AnalysisScope) {
     let outside: &[u8] = br#"{"schema_version":2,"projects":[{"id":1,"name":"other editor"}]}"#;
     std::fs::write(&path, outside).unwrap();
 
-    let runtime = &mcp.host.state().runtime;
+    let runtime = &mcp.host.runtime;
     let before = runtime.lock().unwrap().state().revision();
     let mut first = failed(plan(&mcp, target).await);
     assert!(
@@ -146,7 +146,7 @@ async fn failed_plan_without_a_commit_can_retry_with_the_same_key() {
         Some(&Value::Null)
     );
     let repaired = {
-        let mut runtime = mcp.host.state().runtime.lock().unwrap();
+        let mut runtime = mcp.host.runtime.lock().unwrap();
         assert_eq!(failure["revision"], runtime.state().revision());
         let input = ExternalInputAction::add(DualVar::item(IdWithQuality::from("iron-plate")), 1.);
         runtime
@@ -173,14 +173,7 @@ async fn background_poll_keeps_its_committed_solution_and_reports_a_save_conflic
     crate::app::prepare_test_destination(&mcp.host, P, &path).await;
     let outside = br#"{"schema_version":2,"projects":[{"id":1,"name":"another editor"}]}"#;
     std::fs::write(&path, outside).unwrap();
-    let guard = mcp
-        .host
-        .state()
-        .runtime
-        .lock()
-        .unwrap()
-        .edit_guard(P)
-        .unwrap();
+    let guard = mcp.host.runtime.lock().unwrap().edit_guard(P).unwrap();
     let revision = guard.revision;
     spawn_auto_plan(mcp.host.clone(), F.into(), guard);
     let ids = json!({"project":P, "factory":F});
@@ -215,15 +208,7 @@ async fn background_poll_keeps_its_committed_solution_and_reports_a_save_conflic
             .as_str()
             .is_some_and(|s| s.contains("busy.metatorio") && s.contains("另存"))
     }));
-    assert!(
-        mcp.host
-            .state()
-            .runtime
-            .lock()
-            .unwrap()
-            .state()
-            .is_modified(P)
-    );
+    assert!(mcp.host.runtime.lock().unwrap().state().is_modified(P));
 }
 
 fn demand() -> Parameters<DispatchParams> {
@@ -237,7 +222,7 @@ fn demand() -> Parameters<DispatchParams> {
 #[tokio::test]
 async fn losing_the_dispatch_waiter_after_commit_does_not_repeat_the_demand() {
     let mcp = fixture(true);
-    let state = mcp.host.state();
+    let state = mcp.host.as_ref();
     let before = state.runtime.lock().unwrap().state().revision();
     let (started, ready) = tokio::sync::oneshot::channel();
     let (release, wait) = tokio::sync::oneshot::channel();
@@ -287,7 +272,6 @@ async fn a_dispatch_key_never_claims_a_different_tools_result_or_launches_a_seco
     assert_eq!(replay["idempotent_replay"], true);
     assert_eq!(
         mcp.host
-            .state()
             .runtime
             .lock()
             .unwrap()
@@ -303,14 +287,14 @@ async fn a_request_from_an_identically_numbered_replacement_cannot_reuse_a_compl
     let mcp = fixture(true);
     let first = payload(mcp.dispatch(demand()).await.unwrap());
     {
-        let mut r = mcp.host.state().runtime.lock().unwrap();
+        let mut r = mcp.host.runtime.lock().unwrap();
         let replacement = r.state().clone();
         r.replace_workspace(replacement).unwrap();
     }
     let stale = mcp.dispatch(demand()).await.unwrap_err();
     assert_eq!(stale.data.unwrap()["code"], "request-id-conflict");
     assert_eq!(
-        mcp.host.state().runtime.lock().unwrap().state().revision(),
+        mcp.host.runtime.lock().unwrap().state().revision(),
         first["revision"].as_u64().unwrap()
     );
 }

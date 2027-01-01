@@ -1,6 +1,6 @@
 use crate::{
-    FactorioHost,
     app::{self, FactorioEditor},
+    events::{SolutionEvent, observe},
     solve_jobs::SolveJobs,
 };
 use metatorio_runtime::{
@@ -8,48 +8,28 @@ use metatorio_runtime::{
     solve::Calculation,
 };
 use serde_json::{Value, json};
-use std::{
-    path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
-#[derive(Default)]
-struct TestHost {
-    state: FactorioEditor,
-    events: Mutex<Vec<(String, Value, bool)>>,
-}
-impl TestHost {
-    fn located_result(&self, revision: u64) -> SolveResult {
-        let events = self.events.lock().unwrap();
-        let mut published = events.iter().filter(|(name, _, _)| name == "solve-result");
-        let (_, payload, unlocked) = published.next().expect("missing published solution");
-        assert!(*unlocked && published.next().is_none());
-        let result: SolveResult = serde_json::from_value(payload.clone()).unwrap();
-        assert_eq!(result.revision, revision);
-        assert_eq!(
-            (result.project, result.scope),
-            (ProjectId(1), FactoryId(3).into())
-        );
-        result
-    }
-}
-impl FactorioHost for TestHost {
-    fn state(&self) -> &FactorioEditor {
-        &self.state
-    }
-    fn app_data_dir(&self) -> PathBuf {
-        panic!("universe fixture accessed an application directory")
-    }
-    fn emit(&self, event: &str, payload: Value) {
-        let unlocked = self.state.runtime.try_lock().is_ok();
-        self.events
-            .lock()
-            .unwrap()
-            .push((event.into(), payload, unlocked));
-    }
+fn checked(
+    solved: &std::sync::mpsc::Receiver<SolutionEvent>,
+    revision: u64,
+    scope: FactoryId,
+) -> SolveResult {
+    let result = solved
+        .try_recv()
+        .expect("missing solution")
+        .result
+        .into_result();
+    assert!(
+        solved.try_recv().is_err(),
+        "unexpected sibling or duplicate solution"
+    );
+    assert_eq!(result.revision, revision);
+    assert_eq!((result.project, result.scope), (ProjectId(1), scope));
+    result
 }
 fn scenario() -> AppDocument {
     let local = |flow: Value| json!({"location":{"kind":"planet","name":"nauvis"},"flow":flow});
@@ -65,8 +45,7 @@ fn scenario() -> AppDocument {
         }]
     }])).unwrap())
 }
-fn host(doc: AppDocument) -> Arc<TestHost> {
-    let host = Arc::new(TestHost::default());
+fn host(doc: AppDocument) -> Arc<FactorioEditor> {
     let mut runtime = Runtime::from_document(doc).unwrap();
     runtime.install_context("test".into(),metatorio_data::store::PrototypeStore::load(&json!({
  "item":{"ore":{"stack_size":100},"plate":{"stack_size":100}},"module":{"speed":{"stack_size":50,"category":"speed","tier":1,"effect":{"speed":0.2}}},
@@ -75,8 +54,7 @@ fn host(doc: AppDocument) -> Arc<TestHost> {
  "assembling-machine":{"big":{"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":2,"allowed_effects":["speed"],"energy_usage":"100W","energy_source":{"type":"electric"},"collision_box":[[0,0],[1,1]]},"small":{"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":0,"energy_usage":"100W","energy_source":{"type":"electric"},"collision_box":[[0,0],[1,1]]},"advanced":{"crafting_categories":["advanced"],"crafting_speed":2,"module_slots":1,"allowed_effects":["speed"],"energy_usage":"100W","energy_source":{"type":"electric"},"collision_box":[[0,0],[1,1]]}}
  })).unwrap()).unwrap();
     runtime.set_active_context(Some("test".into()));
-    *host.state.runtime.lock().unwrap() = runtime;
-    host
+    Arc::new(FactorioEditor::default().with_workspace(runtime).unwrap())
 }
 fn add_configured(doc: &mut AppDocument) {
     let table:metatorio_runtime::FactoryDocument=serde_json::from_value(json!({"mechanics":[{"id":20,"enabled":true,"mechanic":{"location":{"kind":"planet","name":"nauvis"},"activity":{"type":"recipe","recipe":{"id":"smelt","quality":"normal"},"machine":{"id":"big","quality":"normal"},"module_config":{"modules":[{"id":"speed","quality":"normal"},{"id":"speed","quality":"normal"}]}}}}]})).unwrap();
@@ -119,20 +97,9 @@ async fn cleanup_publishes_one_complete_result_and_does_not_annotate_the_cache()
         "fluid":{"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"}}
     })).unwrap()).unwrap();
     let revision = runtime.state().revision();
-    let host = Arc::new(TestHost {
-        state: FactorioEditor::default().with_workspace(runtime).unwrap(),
-        events: Mutex::default(),
-    });
-    // Mounting installs the host's loader and may replace the document
-    // instance. Capture the session once, before any cleanup or solve.
-    let session = host
-        .state
-        .runtime
-        .lock()
-        .unwrap()
-        .workspace_id()
-        .wire_session();
-    let app: Arc<dyn FactorioHost> = host.clone();
+    let app = Arc::new(FactorioEditor::default().with_workspace(runtime).unwrap());
+    let (_watch, solved) = observe(&app.events.solution);
+    let session = app.runtime.lock().unwrap().workspace_id();
     for scope in [FactoryId(2), FactoryId(9)] {
         for (action, expected) in [
             (ScopeAction::Cleanup(CleanupAction::RemoveUnused), Some(1)),
@@ -143,12 +110,10 @@ async fn cleanup_publishes_one_complete_result_and_does_not_annotate_the_cache()
             let receipt = app::dispatch(&app, message).await.unwrap();
             assert!(!receipt.changed);
             assert_eq!(receipt.revision, revision);
-            let events = std::mem::take(&mut *host.events.lock().unwrap());
-            let mut solves = events.iter().filter(|(name, ..)| name == "solve-result");
-            let (_, payload, unlocked) = solves.next().expect("missing solve after cleanup");
-            assert!(*unlocked && solves.next().is_none(), "{events:?}");
-            assert_eq!(payload["session"], session);
-            let result: SolveResult = serde_json::from_value(payload.clone()).unwrap();
+            let event = solved.try_recv().expect("missing solve after cleanup");
+            assert!(solved.try_recv().is_err());
+            assert_eq!(event.session, session);
+            let result = event.result;
             assert_eq!((result.project, result.scope), (ProjectId(1), scope));
             assert_eq!(result.revision, revision);
             assert_eq!(result.report.conversion_witnesses, expected);
@@ -159,8 +124,14 @@ async fn cleanup_publishes_one_complete_result_and_does_not_annotate_the_cache()
 #[cfg(feature = "highs")]
 #[tokio::test]
 async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
-    let concrete = host(scenario());
-    let app: Arc<dyn FactorioHost> = concrete.clone();
+    let app = host(scenario());
+    let (_watch, solved) = observe(&app.events.solution);
+    let (_progress, progress) = observe(&app.events.planning);
+    let probe = app.clone();
+    let _unlocked = app
+        .events
+        .solution
+        .listen(move |_| assert!(probe.runtime.try_lock().is_ok()));
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("parity.metatorio");
     app::prepare_test_destination(&app, ProjectId(1), &path).await;
@@ -175,7 +146,7 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
     )
     .await
     .unwrap();
-    let result = concrete.located_result(receipt.revision);
+    let result = checked(&solved, receipt.revision, FactoryId(3));
     assert!(matches!(result.status, SolveStatus::Solved { .. }));
     assert_eq!(result.report.solver, metatorio_solver::LpSolver::Highs);
     assert!(result.report.plan.as_ref().unwrap().candidates > 0);
@@ -183,33 +154,20 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
     let universe = disk.projects[0].factories().nth(1).unwrap();
     assert!(universe.strict_source);
     assert!(!universe.mechanics.is_empty());
-    let events = concrete.events.lock().unwrap();
+    let updates: Vec<_> = progress.try_iter().collect();
     assert!(
-        events
+        updates
             .iter()
-            .any(|(name, p, unlocked)| name == "auto-plan-progress"
-                && p["stage"] == "enumerating"
-                && *unlocked
-                && p["target"] == json!(3))
+            .all(|e| e.target == FactoryId(3) && e.project == ProjectId(1))
     );
     assert!(
-        events
+        updates
             .iter()
-            .any(|(name, p, unlocked)| name == "auto-plan-progress"
-                && p["stage"] == "solving"
-                && p["variables"].as_u64().unwrap_or(0) > 0
-                && *unlocked)
+            .any(|e| e.progress.variables.is_some_and(|n| n > 0))
     );
+    assert!(!updates.last().unwrap().running);
     assert!(
-        events
-            .iter()
-            .any(|(name, p, _)| name == "auto-plan-progress" && p["running"] == false)
-    );
-    drop(events);
-    assert!(
-        concrete
-            .state
-            .runtime
+        app.runtime
             .lock()
             .unwrap()
             .state()
@@ -235,8 +193,8 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
     ] {
         let mut doc = scenario();
         add_configured(&mut doc);
-        let concrete = host(doc);
-        let app: Arc<dyn FactorioHost> = concrete.clone();
+        let app = host(doc);
+        let (_watch, solved) = observe(&app.events.solution);
         let message = serde_json::from_value(json!({
             "scope":"edit", "action":{
                 "project":1, "target":3,
@@ -246,10 +204,10 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
         .unwrap();
         let response = app::dispatch(&app, message).await.unwrap();
         assert!(matches!(
-            concrete.located_result(response.revision).status,
+            checked(&solved, response.revision, FactoryId(3)).status,
             SolveStatus::Solved { .. }
         ));
-        let runtime = concrete.state.runtime.lock().unwrap();
+        let runtime = app.runtime.lock().unwrap();
         let factory = runtime
             .state()
             .read_scope(ProjectId(1), FactoryId(3))
@@ -283,7 +241,6 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
     for _ in 0..2 {
         let take = || {
             concrete
-                .state
                 .runtime
                 .lock()
                 .unwrap()
@@ -295,7 +252,6 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
         let calculate = move |snapshot: &Calculation| {
             let count = calls.fetch_add(1, Ordering::SeqCst);
             let mut runtime = compute
-                .state
                 .runtime
                 .try_lock()
                 .expect("compute must not hold runtime");
@@ -344,7 +300,7 @@ fn quality_limit_covers_ordinary_expressions_and_universe_sources() {
             project.factories_mut().next().unwrap().target_expressions.push(serde_json::from_value(json!({"id":98,"constant":1,"terms":[{"id":99,"flow":{"flow":{"Item":{"id":"plate","quality":"rare"}}},"coefficient":1}]})).unwrap());
         }
         let concrete = host(doc);
-        let mut runtime = concrete.state.runtime.lock().unwrap();
+        let mut runtime = concrete.runtime.lock().unwrap();
         // The quality check runs in the edit itself, without host commands.
         runtime
             .dispatch(AppMessage::Settings {

@@ -94,7 +94,7 @@ impl FactoryTools {
             if params.mechanic.is_some() {
                 return Err(invalid());
             }
-            let review = crate::app::machine_review(host.state(), project, target)
+            let review = crate::app::machine_review(&host, project, target)
                 .await
                 .map_err(|e| McpError::invalid_params(e, None))?;
             let mut report = PageReport::default();
@@ -122,7 +122,7 @@ impl FactoryTools {
         }
         let solve = match (project, target, params.recompute) {
             (Some(p), Some(t), true) => Some(
-                crate::app::solve_tracked(&host, host.state(), p, t, &mut None)
+                crate::app::solve_tracked(&host, p, t, &mut None)
                     .await
                     .map_err(|error| {
                         McpError::invalid_params(format!("recompute failed: {error}"), None)
@@ -133,8 +133,7 @@ impl FactoryTools {
 
         // Pin a single publication after the solve. Never attach results to
         // a newer row page, even when the numeric scope ID is unchanged.
-        let (read, row) =
-            PlanningRead::query(host.state(), project, target, mechanic, page).await?;
+        let (read, row) = PlanningRead::query(&host, project, target, mechanic, page).await?;
         let revision = read.view.revision();
         let guard = &read.guard;
         let solve = if let Some((result, origin)) = solve {
@@ -188,7 +187,7 @@ impl FactoryTools {
         }
         // A recomputation and the last planning run can refer to different revisions.
         if let (Some(p), Some(t)) = (project, target) {
-            let status = host.state().auto_plan_status(p, t);
+            let status = host.auto_plan_status(p, t);
             if let Some(status) = status
                 && (guard.as_ref().is_some_and(|g| g.session == status.session)
                     || matches!(status.state, AutoPlanState::Done(_)))
@@ -270,10 +269,10 @@ pub(super) fn stale_read() -> McpError {
 }
 
 pub(super) fn verify_expansion_read(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     guard: &metatorio_runtime::EditGuard,
 ) -> Result<(), McpError> {
-    let current = with_runtime(host.state(), |runtime| {
+    let current = with_runtime(&host, |runtime| {
         runtime.edit_guard(guard.project).map_err(|e| e.to_string())
     })
     .map_err(|e| McpError::invalid_params(e, None))?;
@@ -404,7 +403,7 @@ const PREVIEW_RATES: &str = "单位负荷每秒的名义流量，含机器速度
 
 /// All hosts retain a real column even when every resource cancels.
 async fn mechanic_level_value(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     target: AnalysisScope,
     scope: metatorio_runtime::state::read::ReadScope<'_>,
@@ -416,7 +415,7 @@ async fn mechanic_level_value(
     let index = scope
         .index(row.id)
         .ok_or_else(|| McpError::invalid_params("机制不在该工厂中", None))?;
-    let detail = focus_row(host.state(), row.task, index)
+    let detail = focus_row(&host, row.task, index)
         .await
         .map_err(|e| McpError::invalid_params(e, None))?;
     let (configuration, mut value) = production_detail(detail, page, report);

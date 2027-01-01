@@ -1,5 +1,5 @@
 use super::{McpError, Page, PageParams, PageReport, analysis_job};
-use crate::{app, host::FactorioHost};
+use crate::{FactorioEditor, app};
 use metatorio_games::Capability;
 use metatorio_runtime::{EditGuard, FactoryId, ProjectId, factorio::network::Network};
 use rmcp::model::CallToolResult;
@@ -32,7 +32,7 @@ struct Partition {
 }
 
 pub(super) async fn analyze(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     req: Request,
 ) -> Result<CallToolResult, McpError> {
     let page = PageParams {
@@ -40,7 +40,7 @@ pub(super) async fn analyze(
         limit: req.limit,
     }
     .resolve();
-    let tasks = host.state().documents().tasks();
+    let tasks = host.documents().tasks();
     let invalid = |e: String| McpError::invalid_params(e, None);
     if let Some(run_id) = req.run_id {
         let id = analysis_job(&run_id)?;
@@ -58,7 +58,7 @@ pub(super) async fn analyze(
             return Err(invalid("分区结果与请求的工程、工厂、算法或版本不符".into()));
         }
         let answer = members(&saved, page, Some(&run_id));
-        if !app::with_runtime(host.state(), |r| {
+        if !app::with_runtime(&host, |r| {
             Ok(r.edit_guard(req.project).as_ref().ok() == Some(guard))
         })
         .map_err(invalid)?

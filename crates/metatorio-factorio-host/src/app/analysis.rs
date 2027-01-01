@@ -1,9 +1,6 @@
 //! Cancelable snapshot queries. A completed frontier is a bounded, single-use
 //! server-side preview. Clients can choose a point, never supply its contents.
-use super::{
-    FactorioEditor, FactorioHost, emit, ensure_context_for_project_offlock, finish_dispatch,
-    with_runtime,
-};
+use super::{FactorioEditor, ensure_context_for_project_offlock, finish_dispatch, with_runtime};
 use metatorio_runtime::DispatchResult;
 use metatorio_runtime::analysis::{
     AnalysisReport, AnalysisRequest, AnalysisResult, AnalysisRun, AnalysisSnapshot, Budget,
@@ -53,7 +50,7 @@ impl AnalysisPublication {
 }
 
 pub async fn analyze_factory(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     run_id: String,
     request: AnalysisRequest,
 ) -> Result<AnalysisPublication, String> {
@@ -88,16 +85,15 @@ pub(crate) fn result_ticket(kind: &str, session: &str) -> Result<String, String>
 }
 
 pub(crate) async fn analyze_snapshot(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     run_id: String,
     request: AnalysisRequest,
     point: Option<usize>,
 ) -> Result<AnalysisPublication, String> {
-    let state = host.state();
-    let running = state.tasks().begin(&run_id)?;
-    let inspections = state.inspections.clone();
-    ensure_context_for_project_offlock(state, request.project).await?;
-    let task = with_runtime(state, |r| {
+    let running = host.tasks().begin(&run_id)?;
+    let inspections = host.inspections.clone();
+    ensure_context_for_project_offlock(host, request.project).await?;
+    let task = with_runtime(host, |r| {
         r.analysis_task(request.project, request.scope)
             .map_err(|e| e.to_string())
     })?;
@@ -109,15 +105,14 @@ pub(crate) async fn analyze_snapshot(
         let snapshot = task.resolve().map_err(|e| e.to_string())?;
         let result = token.scope(|| {
             evaluate(snapshot, request, &inspections, |step, budget| {
-                emit(
-                    &worker,
-                    "analysis-progress",
-                    crate::events::AnalysisProgress {
+                worker
+                    .events
+                    .analysis
+                    .publish(&crate::events::AnalysisProgress {
                         run_id: job.clone(),
                         step,
                         budget,
-                    },
-                );
+                    });
             })
         });
         Ok::<_, String>(result)
@@ -128,7 +123,7 @@ pub(crate) async fn analyze_snapshot(
         return Err("分析已取消".into());
     }
     let run = result?;
-    let current = with_runtime(state, |r| Ok(run.report_check(r)))?;
+    let current = with_runtime(host, |r| Ok(run.report_check(r)))?;
     if !current() {
         return Err("工厂、项目或游戏数据已变化，已丢弃过期结果".into());
     }
@@ -191,14 +186,13 @@ pub(crate) fn inspect_frontier(
 }
 
 pub async fn apply_frontier(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     run_id: &str,
     ticket: &str,
     index: usize,
     expected: Option<Vec<Budget>>,
 ) -> Result<DispatchResult, String> {
-    let state = host.state();
-    let (reservation, saved) = state.tasks().resume(run_id)?;
+    let (reservation, saved) = host.tasks().resume(run_id)?;
     let preview = frontier_preview(saved, ticket)?;
     let AnalysisResult::Frontier(frontier) = &preview.run.report().result else {
         return Err("只有前沿方案可以应用".into());
@@ -212,7 +206,7 @@ pub async fn apply_frontier(
         .prepare_point(index, expected)
         .map_err(|e| e.to_string())?;
     // Checking the snapshot and committing its transaction share one runtime lock.
-    let outcome = with_runtime(state, |runtime| commit(runtime).map_err(|e| e.to_string()))?;
+    let outcome = with_runtime(host, |runtime| commit(runtime).map_err(|e| e.to_string()))?;
     finish_dispatch(host, outcome, None, None)
         .await
         .map_err(|error| error.to_string())
@@ -272,19 +266,19 @@ mod tests {
     #[tokio::test]
     async fn external_models_replay_the_cli_report_without_a_project_or_shared_history() {
         use crate::activities::{Mode, evaluate};
-        let state = FactorioEditor::default();
-        let before = state.runtime.lock().unwrap().state().read_snapshot();
+        let host = FactorioEditor::default();
+        let before = host.runtime.lock().unwrap().state().read_snapshot();
         let raw = include_str!("../../../../example/extensions/ore-washing/washing.json");
         let run = |action| {
             evaluate_activity_catalog(
-                state.activities(),
+                host.activities(),
                 "standalone".into(),
                 raw.into(),
                 action,
                 "catalog".into(),
             )
         };
-        let busy = state.tasks().begin("standalone").unwrap();
+        let busy = host.tasks().begin("standalone").unwrap();
         assert!(
             run(ActivityRequest::Preview)
                 .await
@@ -314,7 +308,7 @@ mod tests {
         }
         let approximate = raw.replace("\"exact\"", "\"approximate\"");
         let error = evaluate_activity_catalog(
-            state.activities(),
+            host.activities(),
             "standalone".into(),
             approximate,
             ActivityRequest::ColumnGeneration {
@@ -325,8 +319,8 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.contains("approximation-not-authorized"), "{error}");
-        assert!(state.tasks().is_idle().unwrap());
-        let runtime = state.runtime.lock().unwrap();
+        assert!(host.tasks().is_idle().unwrap());
+        let runtime = host.runtime.lock().unwrap();
         assert_eq!(
             runtime.state().read_snapshot().export_document(),
             before.export_document()
@@ -336,24 +330,24 @@ mod tests {
 
     #[test]
     fn cancellation_reaches_the_running_token_and_releases_the_id_after_drop() {
-        let state = FactorioEditor::default();
-        assert!(state.tasks().begin("").is_err());
-        let running = state.tasks().begin("preview").unwrap();
+        let host = FactorioEditor::default();
+        assert!(host.tasks().begin("").is_err());
+        let running = host.tasks().begin("preview").unwrap();
         let worker = running.token().clone();
         assert!(!worker.is_cancelled());
-        cancel_analysis(&state, "preview").unwrap();
+        cancel_analysis(&host, "preview").unwrap();
         assert!(worker.is_cancelled());
-        assert!(state.tasks().begin("preview").is_err());
+        assert!(host.tasks().begin("preview").is_err());
         drop(running);
-        let restarted = state.tasks().begin("preview").unwrap();
+        let restarted = host.tasks().begin("preview").unwrap();
         assert!(!restarted.token().is_cancelled());
     }
 
     #[tokio::test]
     async fn standalone_parameter_changes_are_a_preview_only_and_require_fresh_consent() {
         use crate::activities::editor::Change;
-        let state = FactorioEditor::default();
-        let before = state.runtime.lock().unwrap().state().read_snapshot();
+        let host = FactorioEditor::default();
+        let before = host.runtime.lock().unwrap().state().read_snapshot();
         let source = include_str!("../../../metatorio-foundry/fixtures/brass.json");
         let change = |amount: &str| Change {
             id: "capacity/mill".into(),
@@ -361,7 +355,7 @@ mod tests {
         };
         let edit = |changes| {
             configure_activity(
-                state.activities(),
+                host.activities(),
                 "demo".into(),
                 "foundry".into(),
                 source.into(),
@@ -370,7 +364,7 @@ mod tests {
         };
         let describe = edit(vec![]).await.unwrap();
         assert!(describe.document.is_none() && describe.preview.is_none());
-        let busy = state.tasks().begin("demo").unwrap();
+        let busy = host.tasks().begin("demo").unwrap();
         assert!(edit(vec![change("750")]).await.is_err());
         drop(busy);
         assert!(edit(vec![change("750"), change("1500")]).await.is_err());
@@ -378,7 +372,7 @@ mod tests {
         let json = result.document.unwrap();
         let run = |request| {
             evaluate_activity_catalog(
-                state.activities(),
+                host.activities(),
                 "demo".into(),
                 json.clone(),
                 request,
@@ -401,7 +395,7 @@ mod tests {
             serde_json::from_str(solved["export"]["json"].as_str().unwrap()).unwrap();
         assert_eq!(exported["cost"], solved["cost"]);
         assert_eq!(exported["stress"][0]["network"]["capacity"], 750.);
-        let runtime = state.runtime.lock().unwrap();
+        let runtime = host.runtime.lock().unwrap();
         assert_eq!(
             before.export_document(),
             runtime.state().read_snapshot().export_document()

@@ -1,11 +1,10 @@
 use super::*;
-use crate::host::testing::in_dir;
 use metatorio_runtime::message::{ApplicationAction, HistoryAction, ProjectAction};
 use serde_json::json;
 
-fn open(dir: &Path) -> Arc<dyn FactorioHost> {
-    let host = in_dir(FactorioEditor::default(), dir);
-    restore_contexts(&host);
+fn open(dir: &Path) -> Arc<FactorioEditor> {
+    let host = Arc::new(FactorioEditor::default());
+    restore_contexts(&host, dir);
     host
 }
 
@@ -17,8 +16,9 @@ fn rules(id: &str) -> String {
     .to_string()
 }
 
-async fn seed(host: &Arc<dyn FactorioHost>) -> String {
-    let dir = host.app_data_dir().join("source");
+async fn seed(host: &Arc<FactorioEditor>) -> String {
+    let source = tempfile::tempdir().unwrap();
+    let dir = source.path();
     fs::create_dir_all(dir.join("icons/item")).unwrap();
     fs::write(dir.join("icons/item/a.png"), b"image").unwrap();
     fs::write(dir.join("item-locale.json"), br#"{"names":{"a":"A"}}"#).unwrap();
@@ -32,8 +32,8 @@ async fn seed(host: &Arc<dyn FactorioHost>) -> String {
     base.id
 }
 
-fn registered(host: &Arc<dyn FactorioHost>, id: &str) -> PathBuf {
-    host.app_data_dir().join("contexts").join(id)
+fn registered(host: &Arc<FactorioEditor>, id: &str) -> PathBuf {
+    host.contexts.lock().unwrap().store_dir(id)
 }
 
 #[tokio::test]
@@ -41,7 +41,7 @@ async fn duplicate_import_is_idempotent_and_rebinding_is_explicit_and_undoable()
     let dir = tempfile::tempdir().unwrap();
     let host = open(dir.path());
     let id = seed(&host).await;
-    let state = host.state();
+    let state = &host;
     let project = {
         let mut r = state.runtime.lock().unwrap();
         r.dispatch(AppMessage::Application(ApplicationAction::NewProject {
@@ -165,7 +165,7 @@ async fn restart_never_selects_a_save_specific_profile_even_if_it_is_the_only_ca
     fs::copy(&file, staging.join("context.json")).unwrap();
     fs::write(staging.join("data-raw-dump.json"), RAW).unwrap();
     let restarted = open(dir.path());
-    let list = list_contexts(restarted.state());
+    let list = list_contexts(restarted.as_ref());
     assert_eq!(list.contexts.len(), 2);
     assert_eq!(list.active.as_ref(), Some(&id));
     assert!(!list.contexts.iter().find(|c| c.id == a.id).unwrap().loaded);
@@ -178,13 +178,13 @@ async fn restart_never_selects_a_save_specific_profile_even_if_it_is_the_only_ca
         .unwrap();
     assert_eq!(info.profile, a.profile);
     let only = open(standalone.path());
-    let list = list_contexts(only.state());
+    let list = list_contexts(only.as_ref());
     assert_eq!(list.active, None);
     assert_eq!(list.contexts.len(), 1);
-    ensure_context_loaded_offlock(only.state(), &a.id)
+    ensure_context_loaded_offlock(only.as_ref(), &a.id)
         .await
         .unwrap();
-    let runtime = only.state().runtime.lock().unwrap();
+    let runtime = only.runtime.lock().unwrap();
     let store = runtime.context_store_by_id(&a.id).unwrap();
     assert_eq!(store.recipe_replacement("old"), Some("new"));
     assert_eq!(runtime.active_context(), None);
@@ -205,7 +205,7 @@ async fn cache_content_and_manifest_are_checked_before_install_and_never_overwri
             .is_err()
     );
     assert_eq!(fs::read(&raw).unwrap(), changed);
-    assert_eq!(list_contexts(host.state()).contexts.len(), 1);
+    assert_eq!(list_contexts(host.as_ref()).contexts.len(), 1);
     fs::write(&raw, RAW).unwrap();
     let a = install_profile(&host, id.clone(), rules(&id))
         .await
@@ -229,7 +229,7 @@ async fn cache_content_and_manifest_are_checked_before_install_and_never_overwri
         fs::write(&file, metadata).unwrap();
         fs::write(&dump, content).unwrap();
         let restarted = open(dir.path());
-        let state = restarted.state();
+        let state = restarted.as_ref();
         assert_eq!(list_contexts(state).active.as_ref(), active);
         assert!(ensure_context_loaded_offlock(state, &a.id).await.is_err());
         assert!(
@@ -266,11 +266,11 @@ async fn offlock_read_cannot_resurrect_an_unregistered_context() {
     let pending = Loaded::read(
         &registered(&host, &id).join("data-raw-dump.json"),
         Some(&id),
-        &host.state().catalog_passes(),
+        &host.catalog_passes(),
     )
     .unwrap();
     delete_registered_context(&host, id.clone()).await.unwrap();
-    let state = host.state();
+    let state = &host;
     let mut runtime = state.runtime.lock().unwrap();
     assert!(pending.install(state, &mut runtime).is_err());
     assert!(runtime.context_store_by_id(&id).is_none());
@@ -286,7 +286,7 @@ async fn guarded_offline_rebind_loads_the_destination_once_and_refuses_stale_or_
         .await
         .unwrap();
     let host = open(dir.path());
-    let state = host.state();
+    let state = &host;
     let project = ProjectId(1);
     let expected = {
         let mut runtime = state.runtime.lock().unwrap();
@@ -360,7 +360,7 @@ async fn selecting_a_manifest_or_an_empty_model_cannot_switch_game_data() {
                 .await
                 .is_err()
         );
-        let list = list_contexts(host.state());
+        let list = list_contexts(host.as_ref());
         assert_eq!(list.active.as_ref(), Some(&id));
         assert_eq!(list.contexts.len(), 1);
         assert_eq!(list.contexts[0].id, id);
@@ -373,7 +373,7 @@ async fn selecting_a_manifest_or_an_empty_model_cannot_switch_game_data() {
 async fn adding_a_missing_locale_and_reimporting_after_delete_both_refresh_labels() {
     let dir = tempfile::tempdir().unwrap();
     let host = open(dir.path());
-    let state = host.state();
+    let state = &host;
     let id = context_id_of(RAW);
     let add = |locale: Option<&[u8]>| {
         import(state, "test".to_owned(), RAW, locale, &IconSource::None).unwrap();
@@ -412,13 +412,11 @@ async fn adding_a_missing_locale_and_reimporting_after_delete_both_refresh_label
 
 #[test]
 fn independent_game_invocations_never_consume_a_previous_dump() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = open(dir.path());
-    let a = game_export_dir(&host).unwrap();
+    let a = game_export_dir().unwrap();
     let script = a.path().join("script-output");
     fs::create_dir_all(&script).unwrap();
     fs::write(script.join("data-raw-dump.json"), RAW).unwrap();
-    let b = game_export_dir(&host).unwrap();
+    let b = game_export_dir().unwrap();
     assert_ne!(a.path(), b.path());
     assert!(!b.path().join("script-output").exists());
     drop(b);
@@ -464,15 +462,15 @@ end
     let open_compiler = || {
         let mut state = FactorioEditor::default();
         state.compilers = Ok(compilers.clone());
-        let host = in_dir(state, dir.path());
-        restore_contexts(&host);
+        let host = Arc::new(state);
+        restore_contexts(&host, dir.path());
         host
     };
     let first = open_compiler();
-    assert!(preview_profile(first.state(), base, &input, vec![]).is_err());
+    assert!(preview_profile(first.as_ref(), base, &input, vec![]).is_err());
     assert_eq!(seed(&first).await, base);
     for host in [first, open_compiler()] {
-        let state = host.state();
+        let state = &host;
         let view = preview_profile(state, base, &input, vec![]).unwrap();
         assert_eq!(view.into_rules().unwrap(), expected);
         // Even matching values do not authorize an unverified replacement.

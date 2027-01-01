@@ -69,14 +69,12 @@ pub(crate) fn collect_locale_map(dir: &Path) -> HashMap<String, String> {
 
 // ── Game export (executable) ──────────────────────────────────────
 
-pub(super) fn game_export_dir(host: &Arc<dyn FactorioHost>) -> Result<tempfile::TempDir, String> {
-    let dir = host.app_data_dir().join("game-export");
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+pub(super) fn game_export_dir() -> Result<tempfile::TempDir, String> {
     // One directory for both invocations. Never mix another load's data
     // with this one's locale, version and mod list, even on a failed export.
     tempfile::Builder::new()
-        .prefix("export-")
-        .tempdir_in(dir)
+        .prefix("metatorio-export-")
+        .tempdir()
         .map_err(|error| error.to_string())
 }
 
@@ -140,7 +138,6 @@ pub(crate) fn factorio_data_dir(exe: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn export_game_context(
-    host: &Arc<dyn FactorioHost>,
     executable_path: &str,
     mod_dir: Option<&str>,
 ) -> Result<GameExport, String> {
@@ -148,7 +145,7 @@ pub(crate) fn export_game_context(
     if !exe.is_file() {
         return Err(format!("游戏可执行文件不存在: {executable_path}"));
     }
-    let staging = game_export_dir(host)?;
+    let staging = game_export_dir()?;
     let export = staging.path();
     let config = export.join("config.ini");
     // `read-data` 指向游戏的 data 目录本身（与 Factorio 默认的

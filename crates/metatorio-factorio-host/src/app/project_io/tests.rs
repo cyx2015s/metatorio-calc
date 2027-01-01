@@ -12,27 +12,14 @@ mod interprocess;
 #[path = "../../../../../tests/support/order.rs"]
 mod order;
 
-struct FileHost {
-    state: FactorioEditor,
+struct FileFixture {
+    state: Arc<FactorioEditor>,
     dir: tempfile::TempDir,
-    errors: Mutex<Vec<serde_json::Value>>,
+    errors: Mutex<Vec<metatorio_runtime::Diagnostic>>,
     revisions: Mutex<Vec<u64>>,
     metadata: Mutex<Vec<bool>>,
     changed: tokio::sync::Notify,
-}
-
-impl FactorioHost for FileHost {
-    fn state(&self) -> &FactorioEditor {
-        &self.state
-    }
-    fn app_data_dir(&self) -> PathBuf {
-        self.dir.path().to_owned()
-    }
-    fn emit(&self, event: &str, value: serde_json::Value) {
-        if event == "command-error" {
-            self.errors.lock().unwrap().push(value);
-        }
-    }
+    _listeners: Vec<metatorio_workspace::Subscription>,
 }
 
 #[cfg(any(unix, windows))]
@@ -58,39 +45,49 @@ fn project_paths_must_not_alias_after_replacing_an_invalid_character() {
     assert!(project_path_text(invalid).is_err());
 }
 
-fn fixture() -> (Arc<dyn FactorioHost>, Arc<FileHost>, ProjectId) {
+fn fixture() -> (Arc<FactorioEditor>, Arc<FileFixture>, ProjectId) {
     fixture_with(FactorioEditor::default())
 }
 
-fn fixture_with(state: FactorioEditor) -> (Arc<dyn FactorioHost>, Arc<FileHost>, ProjectId) {
-    let file = Arc::new(FileHost {
-        state,
-        dir: tempfile::tempdir().unwrap(),
-        errors: Mutex::default(),
-        revisions: Mutex::default(),
-        metadata: Mutex::default(),
-        changed: tokio::sync::Notify::new(),
+fn fixture_with(state: FactorioEditor) -> (Arc<FactorioEditor>, Arc<FileFixture>, ProjectId) {
+    let state = Arc::new(state);
+    let file = Arc::new_cyclic(|weak: &std::sync::Weak<FileFixture>| {
+        let log = weak.clone();
+        let errors = state.events.command_error.listen(move |diagnostics| {
+            if let Some(file) = log.upgrade() {
+                file.errors.lock().unwrap().extend_from_slice(diagnostics);
+            }
+        });
+        let client = weak.clone();
+        let changed = state.documents().changes.listen(move |change| {
+            let Some(file) = client.upgrade() else { return };
+            let Some(revision) = change.revision else {
+                file.metadata.lock().unwrap().push(
+                    file.state.runtime.try_lock().is_ok()
+                        && file.state.project_files.try_lock().is_ok()
+                        && file.state.documents().files().try_lock().is_ok(),
+                );
+                return;
+            };
+            file.revisions.lock().unwrap().push(revision);
+            file.changed.notify_one();
+            // A view can query the document or open another file from here.
+            assert!(file.state.documents().files().try_lock().is_ok());
+            assert!(file.state.runtime.try_lock().is_ok());
+            assert!(file.state.project_files.try_lock().is_ok());
+        });
+        FileFixture {
+            state: state.clone(),
+            dir: tempfile::tempdir().unwrap(),
+            errors: Default::default(),
+            revisions: Default::default(),
+            metadata: Default::default(),
+            changed: tokio::sync::Notify::new(),
+            _listeners: vec![errors, changed],
+        }
     });
-    let client = Arc::downgrade(&file);
-    file.state.documents().on_change(move |change| {
-        let Some(file) = client.upgrade() else { return };
-        let Some(revision) = change.revision else {
-            file.metadata.lock().unwrap().push(
-                file.state.runtime.try_lock().is_ok()
-                    && file.state.project_files.try_lock().is_ok()
-                    && file.state.documents().files().try_lock().is_ok(),
-            );
-            return;
-        };
-        file.revisions.lock().unwrap().push(revision);
-        file.changed.notify_one();
-        // A view can query the document or open another file from here.
-        assert!(file.state.documents().files().try_lock().is_ok());
-        assert!(file.state.runtime.try_lock().is_ok());
-        assert!(file.state.project_files.try_lock().is_ok());
-    });
-    let project = create(&file.state, "original");
-    (file.clone(), file, project)
+    let project = create(&state, "original");
+    (state, file, project)
 }
 
 fn create(state: &FactorioEditor, name: &str) -> ProjectId {
@@ -123,7 +120,7 @@ fn dirty(state: &FactorioEditor, project: ProjectId) -> bool {
 }
 
 async fn replay(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     step: metatorio_runtime::HistoryAction,
 ) -> DispatchResult {
     dispatch(
@@ -159,7 +156,7 @@ fn save_as(path: &Path) -> SaveTo {
 /// Hold a real writer strictly between snapshot and serialization. Dropping
 /// the sender on a test failure also releases the blocking thread.
 async fn paused(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     destination: SaveTo,
 ) -> (
@@ -172,8 +169,8 @@ async fn paused(
     let task = tokio::spawn(async move {
         let observer = app.clone();
         persist_with(&app, project, destination, None, move |doc, path| {
-            assert!(observer.state().runtime.try_lock().is_ok());
-            assert!(observer.state().project_files.try_lock().is_ok());
+            assert!(observer.runtime.try_lock().is_ok());
+            assert!(observer.project_files.try_lock().is_ok());
             started.send(()).unwrap();
             wait.blocking_recv().map_err(|e| e.to_string())?;
             metatorio_runtime::stage_document_file(doc, path).map_err(|e| e.to_string())
@@ -414,7 +411,7 @@ async fn save_as_cannot_bind_an_identical_replacement_workspace() {
 
 // Start all file operations *after* the mount. The ID and revision match,
 // but neither direction of the old file binding belongs to this project.
-async fn mount_over_saved_project() -> (Arc<dyn FactorioHost>, Arc<FileHost>, ProjectId, PathBuf) {
+async fn mount_over_saved_project() -> (Arc<FactorioEditor>, Arc<FileFixture>, ProjectId, PathBuf) {
     let (host, file, p) = fixture();
     let path = file.dir.path().join("original.metatorio");
     persist_project(&host, p, save_as(&path)).await.unwrap();
@@ -514,16 +511,10 @@ async fn returning_to_the_pinned_value_during_save_can_mark_it_clean() {
 }
 
 fn project_guard(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
 ) -> Option<crate::app::DispatchGuard> {
-    let guard = host
-        .state()
-        .runtime
-        .lock()
-        .unwrap()
-        .edit_guard(project)
-        .unwrap();
+    let guard = host.runtime.lock().unwrap().edit_guard(project).unwrap();
     Some(crate::app::DispatchGuard::Project(guard))
 }
 
@@ -697,11 +688,10 @@ async fn desktop_requires_a_guard_before_an_edit_can_reach_the_world_or_disk() {
 }
 
 fn status(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
 ) -> metatorio_workspace::GameDocumentTicket {
-    host.state()
-        .documents()
+    host.documents()
         .tabs()
         .unwrap()
         .tabs
@@ -823,8 +813,8 @@ async fn queued_saves_and_open_follow_a_save_as_even_after_its_waiter_is_cancell
         path: None,
     };
     let explicit = RuntimeCommand::SaveProject { project: p };
-    let mut auto = std::pin::pin!(execute_command(&host, &file.state, &auto));
-    let mut explicit = std::pin::pin!(execute_command(&host, &file.state, &explicit));
+    let mut auto = std::pin::pin!(execute_command(&host, &auto));
+    let mut explicit = std::pin::pin!(execute_command(&host, &explicit));
     let mut open = std::pin::pin!(open_project_file(&host, new.to_string_lossy().into_owned()));
     queue(auto.as_mut()).await;
     queue(explicit.as_mut()).await;

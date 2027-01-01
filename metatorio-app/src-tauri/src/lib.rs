@@ -24,12 +24,12 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
 
 #[cfg(feature = "workspace")]
 pub fn run(cli: launch::Cli) -> Result<(), String> {
-    use metatorio_factorio_host::{FactorioHost, app::FactorioEditor};
-    use metatorio_factorio_tauri::{TauriHost, project_files};
+    use metatorio_factorio_host::FactorioEditor;
+    use metatorio_factorio_tauri::project_files;
     use metatorio_game_mcp::{self as mcp, GameServer};
     use metatorio_game_tauri::StartupDocument;
     use std::sync::Arc;
-    use tauri::{Emitter, Manager};
+    use tauri::Manager;
 
     let state = Arc::new(
         FactorioEditor::configured(metatorio_bundle::BUNDLED)?
@@ -61,9 +61,7 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
     }));
     let ipc = metatorio_factorio_tauri::with_games_and_activities();
     let setup_ipc = ipc.clone();
-    let mut builder = tauri::Builder::default()
-        .manage(requests)
-        .manage(metatorio_factorio_host::network_png::NetworkPngExports::default());
+    let mut builder = tauri::Builder::default().manage(requests);
     if let Some(startup) = startup {
         builder = builder.manage(startup);
     }
@@ -74,7 +72,7 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
             match launch::requested_paths(args, std::path::Path::new(&cwd)) {
                 Ok(files) => project_files::request(app, files),
                 Err(error) => {
-                    let _ = app.emit("command-error", vec![error]);
+                    project_files::report_error(app, error);
                 }
             }
             if let Some(window) = app.get_webview_window("main") {
@@ -99,16 +97,14 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
         })
         .setup(move |app| {
             setup_ipc.mount_events(app);
-            let host: Arc<dyn FactorioHost> =
-                Arc::new(TauriHost::new(app.handle().clone(), state.clone()));
+            metatorio_factorio_tauri::mount(app, state.clone());
             metatorio_game_tauri::mount(app, state.documents().clone());
             app.manage(state.activities().clone());
-            app.manage(host.clone());
-            metatorio_factorio_host::app::restore_contexts(&host);
+            metatorio_factorio_host::app::restore_contexts(&state, &app.path().app_data_dir()?);
             if let Some(config) = server {
                 let router = GameServer::with_host(state.documents().clone())
                     .with_activities(state.activities().clone())?;
-                let router = metatorio_factorio_host::mcp::mount(router, host)?;
+                let router = metatorio_factorio_host::mcp::mount(router, state)?;
                 mcp::spawn_server(router, config)?;
             }
             Ok(())

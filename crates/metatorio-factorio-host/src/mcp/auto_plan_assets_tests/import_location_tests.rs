@@ -206,7 +206,7 @@ async fn run_case(
     output.flush().unwrap();
     if solved {
         let cost = assert_solved(&mcp, &ids, &state);
-        let runtime = mcp.host.state().runtime.lock().unwrap();
+        let runtime = mcp.host.runtime.lock().unwrap();
         let project = runtime
             .state()
             .read_project(ProjectId(ids["project"].as_u64().unwrap()))

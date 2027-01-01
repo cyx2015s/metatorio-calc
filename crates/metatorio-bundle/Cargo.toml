@@ -13,7 +13,7 @@ product = [
     "workspace", "lua", "network", "browser", "recommend", "insights",
     "foundry-layout", "dsp-logistics", "dsp-tools", "marginals",
 ]
-workspace = ["factorio", "dep:metatorio-extensions", "catalog"]
+workspace = ["factorio", "dep:metatorio-extensions", "catalog", "dep:dirs"]
 catalog = ["dep:metatorio-activity-io", "metatorio-activity-io/game"]
 lua-adapters = ["catalog", "dep:metatorio-lua"]
 lua = ["workspace", "lua-adapters", "factorio-lua", "metatorio-extensions/lua"]
@@ -44,6 +44,7 @@ clarabel = ["metatorio-dsp?/clarabel", "metatorio-foundry?/clarabel", "metatorio
 soplex = ["metatorio-dsp?/soplex", "metatorio-foundry?/soplex", "metatorio-factorio?/soplex", "metatorio-activity-io?/soplex"]
 
 [dependencies]
+dirs = { version="7", optional=true }
 metatorio-factorio = { path = "../metatorio-factorio", optional = true }
 ecs-app.workspace = true
 metatorio-lua = { path = "../metatorio-lua", default-features = false, features = ["activities"], optional = true }

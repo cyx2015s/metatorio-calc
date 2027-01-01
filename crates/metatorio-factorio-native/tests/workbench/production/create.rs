@@ -748,7 +748,6 @@ fn command_receipt_selects_the_created_draft_even_after_an_external_reorder() {
     let host = session.host();
     let scope = Scope::new(P, FactoryId(2));
     let id = host
-        .state()
         .try_read(|r| {
             let rows = r.state().read_scope(P, scope.target).unwrap();
             assert_eq!(rows.len(), 8);

@@ -111,7 +111,7 @@ impl FactoryTools {
     pub(super) async fn list_contexts(&self) -> Result<CallToolResult, McpError> {
         let host = self.host.clone();
         let list = tokio::task::spawn_blocking(move || {
-            let state = host.state();
+            let state = &host;
             context_list(state)
         })
         .await
@@ -132,11 +132,11 @@ impl FactoryTools {
         Parameters(params): Parameters<InspectPrototype>,
     ) -> Result<CallToolResult, McpError> {
         let host = self.host.clone();
-        let id = resolve_context_id(host.state(), params.context_id.as_deref())
+        let id = resolve_context_id(&host, params.context_id.as_deref())
             .map_err(|e| McpError::invalid_params(e, None))?;
         let detail = tokio::task::spawn_blocking(move || {
             prototype_detail(
-                host.state(),
+                &host,
                 id,
                 params.kind,
                 params.name,
@@ -158,7 +158,7 @@ impl FactoryTools {
         &self,
         Parameters(params): Parameters<SuggestFlow>,
     ) -> Result<CallToolResult, McpError> {
-        let state = self.host.state();
+        let state = &self.host;
         let id = resolve_context_id(state, params.context_id.as_deref())
             .map_err(|e| McpError::invalid_params(e, None))?;
         let page = params.page.resolve();
@@ -204,7 +204,7 @@ impl FactoryTools {
         let kind = params.kind;
         let needle = params.name_contains;
         let page = params.page.resolve();
-        let state = self.host.state();
+        let state = &self.host;
         // 只是读一次 runtime 里的激活上下文 id（短锁），无需阻塞线程。
         let context_id = resolve_context_id(state, params.context_id.as_deref())
             .map_err(|error| McpError::invalid_params(error, None))?;
@@ -300,7 +300,7 @@ impl FactoryTools {
                 None,
             ));
         }
-        let state = self.host.state();
+        let state = &self.host;
         let context_id = resolve_context_id(state, params.context_id.as_deref())
             .map_err(|error| McpError::invalid_params(error, None))?;
         let index = catalog_index_for(state, &context_id)

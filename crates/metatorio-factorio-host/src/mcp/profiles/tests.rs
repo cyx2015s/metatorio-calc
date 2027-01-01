@@ -2,7 +2,6 @@
 use super::super::{FactorioEditor, FactoryTools, Parameters};
 use super::*;
 use crate::extensions::Extensions;
-use crate::host::testing::in_dir;
 use serde_json::Value;
 use std::{fs, path::PathBuf};
 
@@ -22,11 +21,8 @@ async fn setup(name: &str, dump: &[u8]) -> (tempfile::TempDir, FactoryTools, Str
         .join(name)
         .join("profile.json")])
     .unwrap();
-    let host = in_dir(
-        FactorioEditor::with_extensions(plugins).unwrap(),
-        temp.path(),
-    );
-    app::restore_contexts(&host);
+    let host = Arc::new(FactorioEditor::with_extensions(plugins).unwrap());
+    app::restore_contexts(&host, temp.path());
     let path = temp.path().join("base.json");
     fs::write(&path, dump).unwrap();
     let base = app::load_dump(&host, path.to_string_lossy().into_owned())
@@ -51,8 +47,8 @@ fn document_with_pinned_game(id: &str) -> metatorio_runtime::RuntimeState {
 }
 
 fn local_mcp(dir: &std::path::Path) -> FactoryTools {
-    let host = in_dir(FactorioEditor::default(), dir);
-    app::restore_contexts(&host);
+    let host = Arc::new(FactorioEditor::default());
+    app::restore_contexts(&host, dir);
     FactoryTools::new(host)
 }
 
@@ -61,7 +57,7 @@ async fn both_scope_pages_warm_a_cold_catalog_before_issuing_the_edit_guard() {
     use metatorio_runtime::ProjectId;
     let dir = tempfile::tempdir().unwrap();
     let mcp = local_mcp(dir.path());
-    let state = mcp.host.state();
+    let state = mcp.host.as_ref();
     let path = dir.path().join("base.json");
     fs::write(
         &path,
@@ -118,7 +114,7 @@ async fn both_scope_pages_warm_a_cold_catalog_before_issuing_the_edit_guard() {
 async fn missing_catalog_keeps_both_documents_readable_but_disables_dependent_tools() {
     let dir = tempfile::tempdir().unwrap();
     let mcp = local_mcp(dir.path());
-    let state = mcp.host.state();
+    let state = mcp.host.as_ref();
     let offline = {
         let mut r = state.runtime.lock().unwrap();
         r.replace_workspace(document_with_pinned_game("missing"))
@@ -167,7 +163,7 @@ async fn missing_catalog_keeps_both_documents_readable_but_disables_dependent_to
 async fn late_catalog_failure_cannot_describe_a_replacement_workspace() {
     let dir = tempfile::tempdir().unwrap();
     let mcp = local_mcp(dir.path());
-    let state = mcp.host.state();
+    let state = mcp.host.as_ref();
     let replace = || {
         state
             .runtime
@@ -224,7 +220,7 @@ async fn changes_require_an_exact_preview_and_never_rebind_the_project() {
             .await
             .is_err()
     );
-    assert_eq!(app::list_contexts(mcp.host.state()).contexts.len(), 1);
+    assert_eq!(app::list_contexts(mcp.host.as_ref()).contexts.len(), 1);
     let edit = response(mcp.preview_profile(args(json!({"input":input}))).await);
     let published = response(
         mcp.publish_profile(args(
@@ -237,7 +233,7 @@ async fn changes_require_an_exact_preview_and_never_rebind_the_project() {
     assert_eq!(context["profile"]["replayable"], true);
     assert_eq!(context["profile"]["disabled_recipes"], 1);
     assert_eq!(
-        app::list_contexts(mcp.host.state()).active.as_deref(),
+        app::list_contexts(mcp.host.as_ref()).active.as_deref(),
         Some(base.as_str())
     );
     input["source_context"] = context["id"].clone();
@@ -300,7 +296,7 @@ async fn numeric_edits_require_a_complete_matching_preview_and_survive_reopening
                 .is_err()
         );
     }
-    assert_eq!(app::list_contexts(mcp.host.state()).contexts.len(), 1);
+    assert_eq!(app::list_contexts(mcp.host.as_ref()).contexts.len(), 1);
     input["changes"][2]["value"] = json!("37.5");
     let published = response(
         mcp.publish_profile(args(json!({"input":input,"expected_revision":revision})))

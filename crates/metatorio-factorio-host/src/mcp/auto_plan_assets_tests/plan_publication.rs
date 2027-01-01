@@ -4,28 +4,6 @@ use super::*;
 use metatorio_runtime::{Runtime, ScopeAction, SettingAction, SolveAction, TargetAction, TargetId};
 use std::sync::Mutex;
 
-#[derive(Default)]
-struct Recorder {
-    state: FactorioEditor,
-    solved: Mutex<Option<metatorio_runtime::SolveResult>>,
-}
-
-impl FactorioHost for Recorder {
-    fn state(&self) -> &FactorioEditor {
-        &self.state
-    }
-    fn app_data_dir(&self) -> std::path::PathBuf {
-        panic!("the unsaved fixture needs no user files")
-    }
-    fn emit(&self, event: &str, payload: Value) {
-        if event == "solve-result" {
-            let result: metatorio_runtime::SolveResult = serde_json::from_value(payload).unwrap();
-            assert_eq!((result.project, result.scope), (P, F.into()));
-            *self.solved.lock().unwrap() = Some(result);
-        }
-    }
-}
-
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
 
@@ -34,7 +12,13 @@ async fn after_write(edit: AppMessage) -> (Value, metatorio_runtime::SolveResult
 }
 
 async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runtime::SolveResult) {
-    let host = Arc::new(Recorder::default());
+    let host = Arc::new(FactorioEditor::default());
+    let solved = Arc::new(Mutex::new(None));
+    let published = solved.clone();
+    let _watching = host.events.solution.listen(move |event| {
+        assert_eq!(event.result.scope_key(), (P, F.into()));
+        *published.lock().unwrap() = Some(event.result.clone().into_result());
+    });
     let mcp = FactoryTools::new(host.clone());
     let doc = metatorio_runtime::AppDocument::from_projects(serde_json::from_value(json!([{
         "id":1,"context_id":"game",
@@ -46,18 +30,18 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
     let store = PrototypeStore::load(&serde_json::from_str(DEMO_DUMP).unwrap()).unwrap();
     runtime.install_context("game".into(), store).unwrap();
     let guard = runtime.edit_guard(P).unwrap();
-    *host.state.runtime.lock().unwrap() = runtime;
+    *host.runtime.lock().unwrap() = runtime;
 
     // Occupy only the numerical queue. Neither the worker's timing nor
     // which task runs first can let a re-solve slip past the edit.
     let queued = mcp.host.clone();
     let (acquired, ready) = tokio::sync::oneshot::channel();
-    let writer = host.state.solve_jobs.run_once((P, F.into()), move || {
+    let writer = host.solve_jobs.run_once((P, F.into()), move || {
         acquired.send(()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             {
-                let mut runtime = queued.state().runtime.lock().unwrap();
+                let mut runtime = queued.runtime.lock().unwrap();
                 let factory = runtime.state().read_scope(P, F).unwrap();
                 if factory.strict_source() {
                     assert!(!factory.is_empty());
@@ -66,7 +50,7 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
                     return Ok(receipt.revision);
                 }
             }
-            if let Some(poll) = queued.state().auto_plan_status(P, F.into())
+            if let Some(poll) = queued.auto_plan_status(P, F.into())
                 && let AutoPlanState::Failed(error) = &poll.state
             {
                 panic!("planning failed before writeback: {error:?}");
@@ -106,8 +90,7 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
     });
     let (revision, state) = tokio::join!(writer, request);
     let (revision, state) = (revision.unwrap(), state.unwrap());
-    let solve = host
-        .solved
+    let solve = solved
         .lock()
         .unwrap()
         .take()

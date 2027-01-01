@@ -1,7 +1,8 @@
 //! Idempotency shared by MCP dispatch and background plan submission.
 //! A request waiting on a particular attempt must learn how *that* attempt
 //! ended, even if another caller reused the key before the waiter resumed.
-use crate::host::{FactorioHost, WorkspaceId};
+use crate::FactorioEditor;
+use metatorio_runtime::solve::WorkspaceId;
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
@@ -135,17 +136,14 @@ pub(crate) enum Claimed {
 /// Only the owner may settle an attempt. The caller decides whether an error
 /// represents a committed write (finish) or a rejected request (drop).
 pub(crate) struct RequestClaim {
-    host: Arc<dyn FactorioHost>,
+    host: Arc<FactorioEditor>,
     key: Option<String>,
 }
 
 impl RequestClaim {
     pub(crate) fn finish(&mut self, payload: Value, is_error: bool) {
         if let Some(key) = self.key.take() {
-            self.host
-                .state()
-                .dispatch_cache
-                .complete(&key, payload, is_error);
+            self.host.dispatch_cache.complete(&key, payload, is_error);
         }
     }
 }
@@ -153,7 +151,7 @@ impl RequestClaim {
 impl Drop for RequestClaim {
     fn drop(&mut self) {
         if let Some(key) = &self.key {
-            self.host.state().dispatch_cache.release(key);
+            self.host.dispatch_cache.release(key);
         }
     }
 }
@@ -166,13 +164,13 @@ async fn settled(mut attempt: watch::Receiver<Option<Receipt>>) -> Option<Receip
 }
 
 pub(crate) async fn claim_request_id(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     request_id: &str,
     source: RequestSource,
 ) -> Claimed {
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
-        let reply = match host.state().dispatch_cache.reserve_for(request_id, source) {
+        let reply = match host.dispatch_cache.reserve_for(request_id, source) {
             Reservation::Conflict => return Claimed::Conflict,
             Reservation::Unavailable => return Claimed::Unavailable,
             Reservation::Ready(reply) => reply,

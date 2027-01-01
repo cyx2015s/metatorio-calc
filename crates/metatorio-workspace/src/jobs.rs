@@ -74,16 +74,6 @@ impl<K, V, R> Jobs<K, V, R> {
 }
 
 impl<K: Clone + Eq + Hash, V: Send + 'static, R: Send + 'static> Jobs<K, V, R> {
-    /// Whether a validated result was retained. A new read must still
-    /// check the version, including when this returns true.
-    pub fn has_result(&self, key: &K) -> bool {
-        self.recent
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(old, _)| old == key)
-    }
-
     fn remember(&self, key: K, slot: OwnedMutexGuard<Cached<V, R>>) {
         let retired = {
             let mut recent = self.recent.lock().unwrap();

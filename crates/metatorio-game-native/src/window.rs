@@ -56,6 +56,7 @@ pub struct Window {
     tabs: WorkspaceTabs,
     bar: Bar,
     changed: Arc<AtomicBool>,
+    _changes: metatorio_workspace::Subscription,
     error: Option<String>,
     closing: Option<Vec<TabStamp>>,
     exit: Option<WorkspaceExit>,
@@ -75,7 +76,7 @@ impl Window {
             if !host.mounted(game) || mounted.contains_key(game) {
                 return Err(format!("{game} 的编辑器未挂载或已有原生视图"));
             }
-            if !host.tasks().same_instance(view.host().tasks()) {
+            if !host.same_instance(view.host()) {
                 return Err(format!("{game} 的原生视图与窗口使用了不同的工作区"));
             }
             mounted.insert(game, view);
@@ -97,7 +98,7 @@ impl Window {
         };
         let changed = Arc::new(AtomicBool::new(true));
         let (flag, repaint) = (changed.clone(), ctx.clone());
-        host.on_change(move |_| {
+        let changes = host.changes.listen(move |_| {
             flag.store(true, Ordering::Release);
             repaint.request_repaint();
         });
@@ -110,6 +111,7 @@ impl Window {
             tabs,
             bar: Bar::default(),
             changed,
+            _changes: changes,
             error: None,
             closing: None,
             exit: None,

@@ -6,6 +6,7 @@ use metatorio_runtime::analysis::inspection::Inspectors;
 use metatorio_workspace::{Editor, GameDocumentTicket};
 
 pub struct FactorioEditor {
+    pub events: crate::events::Events,
     documents: Arc<DocumentHost>,
     activities: Arc<ActivityHost>,
     pub(super) inspections: Arc<Inspectors>,
@@ -142,6 +143,7 @@ impl FactorioEditor {
         let activities = Arc::new(ActivityHost::new(documents.tasks().clone(), loaders));
         Ok(Self {
             documents: Arc::new(documents),
+            events: Default::default(),
             activities,
             inspections: Arc::new(inspections),
             compilers,

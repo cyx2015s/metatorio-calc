@@ -10,7 +10,8 @@ pub(super) fn disk_name(path: &Path) -> String {
         .name()
         .to_owned()
 }
-use crate::host::testing::{FileHost, NoDisk, memory};
+#[cfg(feature = "highs")]
+use crate::events::observe;
 use metatorio_runtime::message::{
     ApplicationAction, MechanicAction, NewMechanic, ProjectAction, SettingAction,
 };
@@ -94,19 +95,13 @@ fn desktop_history_cursor_rejects_incomplete_or_mistyped_project_guards() {
 #[tokio::test]
 async fn desktop_history_checks_the_shared_stack_even_when_no_project_is_open() {
     use metatorio_runtime::message::HistoryAction::{Redo, Undo};
-    let host = memory(FactorioEditor::default());
+    let host = Arc::new(FactorioEditor::default());
     let add =
         |name: &str| AppMessage::Application(ApplicationAction::NewProject { name: name.into() });
     let desktop = |expected, message| dispatch_desktop(&host, expected, message, None);
     let first = desktop(None, add("A")).await.unwrap();
     let project = first.created.projects[0];
-    let guard = host
-        .state()
-        .runtime
-        .lock()
-        .unwrap()
-        .edit_guard(project)
-        .unwrap();
+    let guard = host.runtime.lock().unwrap().edit_guard(project).unwrap();
     let before = sync_document(&host, None).await.unwrap().snapshot;
     let at = |sync: &metatorio_runtime::DocumentSync| {
         Some(DispatchGuard::History(DocumentCursor {
@@ -175,19 +170,10 @@ async fn desktop_history_checks_the_shared_stack_even_when_no_project_is_open() 
     assert!(step(&one, Undo).await.unwrap().changed);
     let empty = sync_document(&host, None).await.unwrap().snapshot;
     assert!(empty.history.workspace.redo.is_some());
-    assert_eq!(
-        host.state()
-            .runtime
-            .lock()
-            .unwrap()
-            .state()
-            .project_rows()
-            .len(),
-        0
-    );
+    assert_eq!(host.runtime.lock().unwrap().state().project_rows().len(), 0);
     assert_eq!(step(&one, Redo).await.unwrap_err().code, "stale-edit");
     assert!(step(&empty, Redo).await.unwrap().changed);
-    let runtime = host.state().runtime.lock().unwrap();
+    let runtime = host.runtime.lock().unwrap();
     assert_eq!(runtime.state().project_rows().len(), 1);
     assert!(runtime.state().read_project(project).is_some());
 }
@@ -214,16 +200,9 @@ async fn check_quality_limit() {
     let state =
         FactorioEditor::with_extensions(metatorio_bundle::BUNDLED.install().unwrap()).unwrap();
     *state.runtime.lock().unwrap() = Runtime::from_document(doc()).unwrap();
-    let host = memory(state);
+    let host = Arc::new(state);
     let read = |guard| effective_quality_limit(&host, guard, scope);
-    let guard = || {
-        host.state()
-            .runtime
-            .lock()
-            .unwrap()
-            .edit_guard(project)
-            .unwrap()
-    };
+    let guard = || host.runtime.lock().unwrap().edit_guard(project).unwrap();
     let offline = guard();
     assert_eq!(read(offline.clone()).await.unwrap(), None);
     let install = |name: &str| {
@@ -231,8 +210,7 @@ async fn check_quality_limit() {
             "normal":{"level":0,"next":name},(name):{"level":1}
         }}))
         .unwrap();
-        host.state()
-            .runtime
+        host.runtime
             .lock()
             .unwrap()
             .install_context("game".into(), store)
@@ -250,7 +228,7 @@ async fn check_quality_limit() {
         std::task::Poll::Ready(())
     })
     .await;
-    assert!(host.state().runtime.try_lock().is_ok());
+    assert!(host.runtime.try_lock().is_ok());
     install("epic");
     release.send(()).unwrap();
     worker.await.unwrap().unwrap();
@@ -259,7 +237,7 @@ async fn check_quality_limit() {
     assert!(read(rare).await.is_err());
     let epic = guard();
     assert_eq!(read(epic.clone()).await.unwrap().as_deref(), Some("epic"));
-    *host.state().runtime.lock().unwrap() = Runtime::from_document(doc()).unwrap();
+    *host.runtime.lock().unwrap() = Runtime::from_document(doc()).unwrap();
     install("rare");
     install("epic");
     let fresh = guard();
@@ -331,8 +309,8 @@ async fn check_best_modules() {
         })
         .unwrap();
     let fresh = runtime.edit_guard(project).unwrap();
-    let host = memory(FactorioEditor::default());
-    let state = host.state();
+    let host = Arc::new(FactorioEditor::default());
+    let state = &host;
     *state.runtime.lock().unwrap() = runtime;
     let message = || AppMessage::Settings {
         project,
@@ -537,12 +515,6 @@ fn module_slot_quality_overrides_only_report_effective_changes() {
     assert!(d.get("module_slots_by_quality").is_none());
 }
 
-fn file_host() -> Arc<FileHost> {
-    Arc::new(FileHost {
-        state: FactorioEditor::default(),
-        dir: tempfile::tempdir().unwrap(),
-    })
-}
 #[cfg(any(feature = "highs", feature = "microlp"))]
 #[tokio::test]
 async fn mcp_factory_recompute_warms_a_cold_pinned_catalog_without_activating_it() {
@@ -605,13 +577,13 @@ async fn mcp_factory_recompute_warms_a_cold_pinned_catalog_without_activating_it
     runtime.set_active_context(Some("other".into()));
     assert!(runtime.context_generation(project).is_none());
     *state.runtime.lock().unwrap() = runtime;
-    let host = crate::host::testing::in_dir(state, dir.path());
-    let (result, read) = solve_tracked(&host, host.state(), project, factory.into(), &mut None)
+    let host = Arc::new(state);
+    let (result, read) = solve_tracked(&host, project, factory.into(), &mut None)
         .await
         .unwrap();
     assert_eq!(result.scope_key(), (project, factory.into()));
     assert!(matches!(result.status, SolveStatus::Solved {cost, ..} if (cost - 6.).abs() < 1e-9));
-    let runtime = host.state().runtime.lock().unwrap();
+    let runtime = host.runtime.lock().unwrap();
     assert_eq!(read.workspace, runtime.workspace_id());
     assert_eq!(runtime.active_context(), Some("other"));
     assert!(runtime.context_store_by_id(&cached.id).is_some());
@@ -705,8 +677,8 @@ async fn factory_analysis_previews_are_read_only_cancelable_and_single_use() {
         ExternalInput, ExternalInputId, FactoryDocument, FlowTarget, ProjectDocument, TargetId,
     };
 
-    let host = memory(FactorioEditor::default());
-    let state = host.state();
+    let host = Arc::new(FactorioEditor::default());
+    let state = &host;
     let project = ProjectId(1);
     let factory = FactoryId(2);
     let flow = DualVar::item(IdWithQuality::new("ore", "normal"));
@@ -853,7 +825,7 @@ fn universe_preview_publishes_only_live_completed_local_accessibility() {
 
     let project = ProjectId(1);
     let universe = FactoryId(2);
-    let host = memory(FactorioEditor::default());
+    let host = Arc::new(FactorioEditor::default());
     let projects = serde_json::from_value(json!([{
         "id":1,"context_id":"demo","scopes":[{"discover_sites":true,"id":2,
             "overrides":[{"field":"all_accessible","value":true}],
@@ -872,11 +844,10 @@ fn universe_preview_publishes_only_live_completed_local_accessibility() {
     runtime
         .install_context("demo".into(), PrototypeStore::load(&dump).unwrap())
         .unwrap();
-    *host.state().runtime.lock().unwrap() = runtime;
+    *host.runtime.lock().unwrap() = runtime;
 
     let capture = || {
         let task = host
-            .state()
             .runtime
             .lock()
             .unwrap()
@@ -885,7 +856,7 @@ fn universe_preview_publishes_only_live_completed_local_accessibility() {
         task.resolve().unwrap()
     };
     let preview = || {
-        let request = flow::request(host.state(), project, universe);
+        let request = flow::request(host.as_ref(), project, universe);
         mechanic_preview_batch(&host, request, vec![(0, metatorio_runtime::MechanicId(3))])
     };
     let reference = capture().preview();
@@ -927,8 +898,7 @@ fn universe_preview_publishes_only_live_completed_local_accessibility() {
                     tokio::task::spawn_blocking(|| ()).await.unwrap();
                 } else {
                     // Same store and same options, only the revision changed.
-                    host.state()
-                        .runtime
+                    host.runtime
                         .try_lock()
                         .unwrap()
                         .dispatch(AppMessage::Project {
@@ -950,7 +920,6 @@ fn universe_preview_publishes_only_live_completed_local_accessibility() {
                 assert!(capture().has_cached_accessibility());
             }
             let defaults = host
-                .state()
                 .runtime
                 .lock()
                 .unwrap()
@@ -962,12 +931,10 @@ fn universe_preview_publishes_only_live_completed_local_accessibility() {
 
 #[test]
 fn snapshot_accessibility_is_published_only_after_current_success() {
-    let host = NoDisk {
-        state: FactorioEditor::default(),
-    };
+    let host = FactorioEditor::default();
     let store = || PrototypeStore::load(&serde_json::from_str(DEMO_DUMP).unwrap()).unwrap();
     let (project, snapshot) = {
-        let mut runtime = host.state.runtime.lock().unwrap();
+        let mut runtime = host.runtime.lock().unwrap();
         runtime
             .install_context("snapshot-test".into(), store())
             .unwrap();
@@ -983,7 +950,7 @@ fn snapshot_accessibility_is_published_only_after_current_success() {
         (project, runtime.project_settings_snapshot(project).unwrap())
     };
     let current = || {
-        with_runtime(&host.state, |runtime| {
+        with_runtime(&host, |runtime| {
             runtime
                 .project_settings_snapshot(project)
                 .map_err(|error| error.to_string())
@@ -1007,8 +974,7 @@ fn snapshot_accessibility_is_published_only_after_current_success() {
 
     with_snapshot_accessibility(&host, &snapshot, || {
         snapshot.resolve_accessibility();
-        host.state
-            .runtime
+        host.runtime
             .try_lock()
             .expect("compute must run outside runtime lock")
             .dispatch(AppMessage::Project {
@@ -1029,7 +995,7 @@ fn snapshot_accessibility_is_published_only_after_current_success() {
     let snapshot = current();
     with_snapshot_accessibility(&host, &snapshot, || {
         snapshot.resolve_accessibility();
-        let mut runtime = host.state.runtime.lock().unwrap();
+        let mut runtime = host.runtime.lock().unwrap();
         runtime
             .install_context("snapshot-test".into(), store())
             .unwrap();
@@ -1063,9 +1029,10 @@ fn fixture_project(id: u64) -> metatorio_runtime::document::ProjectDocument {
 
 #[tokio::test]
 async fn dispatch_publishes_document_before_running_persistence() {
-    let file = file_host();
+    let dir = tempfile::tempdir().unwrap();
+    let app = Arc::new(FactorioEditor::default());
     let project = {
-        let mut runtime = file.state.runtime.lock().unwrap();
+        let mut runtime = app.runtime.lock().unwrap();
         runtime
             .dispatch(AppMessage::Application(ApplicationAction::NewProject {
                 name: "before".into(),
@@ -1074,13 +1041,12 @@ async fn dispatch_publishes_document_before_running_persistence() {
             .created
             .projects[0]
     };
-    let destination = file.dir.path().join("saved.metatorio");
-    let app: Arc<dyn FactorioHost> = file.clone();
+    let destination = dir.path().join("saved.metatorio");
     prepare_test_destination(&app, project, &destination).await;
     let seen = Arc::new(Mutex::new(vec![]));
     let observations = seen.clone();
     let path = destination.clone();
-    file.state.documents().on_change(move |change| {
+    let _watching = app.documents().changes.listen(move |change| {
         if let Some(revision) = change.revision {
             observations.lock().unwrap().push((revision, path.exists()));
         }
@@ -1102,9 +1068,9 @@ async fn dispatch_publishes_document_before_running_persistence() {
 
 #[tokio::test]
 async fn opening_project_does_not_attach_unrelated_unsaved_projects_and_reuses_edits() {
-    let host = file_host();
-    host.state
-        .runtime
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(FactorioEditor::default());
+    host.runtime
         .lock()
         .unwrap()
         .import_document_value(
@@ -1115,7 +1081,7 @@ async fn opening_project_does_not_attach_unrelated_unsaved_projects_and_reuses_e
             .unwrap(),
         )
         .unwrap();
-    let file = host.dir.path().join("中文 空格.metatorio");
+    let file = dir.path().join("中文 空格.metatorio");
     let document = AppDocument {
         projects: vec![fixture_project(1)],
         ..Default::default()
@@ -1126,19 +1092,19 @@ async fn opening_project_does_not_attach_unrelated_unsaved_projects_and_reuses_e
         format!("\u{feff}{}", serde_json::to_string(&document).unwrap()),
     )
     .unwrap();
-    let app: Arc<dyn FactorioHost> = host.clone();
+    let app = host.clone();
     let result = open_project_file(&app, file.to_string_lossy().into())
         .await
         .unwrap();
     assert_eq!(result.projects.len(), 1);
     assert_ne!(result.projects[0], ProjectId(1));
-    assert!(project_save_path(&host.state, ProjectId(1)).is_none());
+    assert!(project_save_path(&host, ProjectId(1)).is_none());
     assert_eq!(
-        project_save_path(&host.state, result.projects[0]).unwrap(),
+        project_save_path(&host, result.projects[0]).unwrap(),
         result.path
     );
     {
-        let mut runtime = host.state.runtime.lock().unwrap();
+        let mut runtime = host.runtime.lock().unwrap();
         let project = result.projects[0];
         let snapshot = runtime.state().read_snapshot();
         let guard = runtime.edit_guard(project).unwrap();
@@ -1159,15 +1125,14 @@ async fn opening_project_does_not_attach_unrelated_unsaved_projects_and_reuses_e
         );
         assert!(runtime.state().is_modified(project));
     }
-    let alias = host.dir.path().join(".").join("中文 空格.metatorio");
+    let alias = dir.path().join(".").join("中文 空格.metatorio");
     let repeated = open_project_file(&app, alias.to_string_lossy().into())
         .await
         .unwrap();
     assert!(repeated.reused);
     assert_eq!(repeated.projects, result.projects);
     assert_eq!(
-        host.state
-            .runtime
+        host.runtime
             .lock()
             .unwrap()
             .state()
@@ -1181,8 +1146,9 @@ async fn opening_project_does_not_attach_unrelated_unsaved_projects_and_reuses_e
 
 #[tokio::test]
 async fn collection_imports_have_no_unsafe_single_project_save_destination() {
-    let host = file_host();
-    let file = host.dir.path().join("collection.json");
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(FactorioEditor::default());
+    let file = dir.path().join("collection.json");
     std::fs::write(
         &file,
         serde_json::to_vec(&AppDocument {
@@ -1192,7 +1158,7 @@ async fn collection_imports_have_no_unsafe_single_project_save_destination() {
         .unwrap(),
     )
     .unwrap();
-    let app: Arc<dyn FactorioHost> = host.clone();
+    let app = host.clone();
     let result = open_project_file(&app, file.to_string_lossy().into())
         .await
         .unwrap();
@@ -1201,15 +1167,16 @@ async fn collection_imports_have_no_unsafe_single_project_save_destination() {
         result
             .projects
             .iter()
-            .all(|project| project_save_path(&host.state, *project).is_none())
+            .all(|project| project_save_path(&host, *project).is_none())
     );
     assert!(open_project_file(&app, result.path).await.unwrap().reused);
 }
 
 #[tokio::test]
 async fn invalid_project_files_report_paths_and_leave_the_document_unchanged() {
-    let host = file_host();
-    let app: Arc<dyn FactorioHost> = host.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(FactorioEditor::default());
+    let app = host.clone();
     for content in [
         "not json",
         "{}",
@@ -1217,15 +1184,14 @@ async fn invalid_project_files_report_paths_and_leave_the_document_unchanged() {
         r#"{"projects":[{"id":1,"id":2}]}"#,
         r#"{"schema_version":999,"projects":[{}]}"#,
     ] {
-        let file = host.dir.path().join("invalid.metatorio");
+        let file = dir.path().join("invalid.metatorio");
         std::fs::write(&file, content).unwrap();
         let error = open_project_file(&app, file.to_string_lossy().into())
             .await
             .unwrap_err();
         assert!(error.contains("invalid.metatorio"), "{error}");
         assert!(
-            host.state
-                .runtime
+            host.runtime
                 .lock()
                 .unwrap()
                 .state()
@@ -1236,8 +1202,7 @@ async fn invalid_project_files_report_paths_and_leave_the_document_unchanged() {
     }
     let error = open_project_file(
         &app,
-        host.dir
-            .path()
+        dir.path()
             .join("missing.metatorio")
             .to_string_lossy()
             .into(),
@@ -1245,16 +1210,15 @@ async fn invalid_project_files_report_paths_and_leave_the_document_unchanged() {
     .await
     .unwrap_err();
     assert!(error.contains("missing.metatorio"));
-    let error = open_project_file(&app, host.dir.path().to_string_lossy().into())
+    let error = open_project_file(&app, dir.path().to_string_lossy().into())
         .await
         .unwrap_err();
     assert!(
-        error.contains(host.dir.path().file_name().unwrap().to_str().unwrap()),
+        error.contains(dir.path().file_name().unwrap().to_str().unwrap()),
         "{error}"
     );
     assert!(
-        host.state
-            .runtime
+        host.runtime
             .lock()
             .unwrap()
             .state()
@@ -1267,8 +1231,8 @@ async fn invalid_project_files_report_paths_and_leave_the_document_unchanged() {
 #[tokio::test]
 async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_modes() {
     for universe_mode in [false, true] {
-        let app = memory(FactorioEditor::default());
-        let state = app.state();
+        let app = Arc::new(FactorioEditor::default());
+        let state = app.as_ref();
         let (project, target, mechanic) = {
             let mut runtime = state.runtime.lock().unwrap();
             let dump = serde_json::from_str(include_str!(
@@ -1449,9 +1413,10 @@ async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_mode
 
 #[tokio::test]
 async fn concurrent_file_opens_are_deduplicated_and_save_as_updates_origin() {
-    let host = file_host();
-    let app: Arc<dyn FactorioHost> = host.clone();
-    let file = host.dir.path().join("p.metatorio");
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(FactorioEditor::default());
+    let app = host.clone();
+    let file = dir.path().join("p.metatorio");
     std::fs::write(
         &file,
         serde_json::to_vec(&AppDocument {
@@ -1469,7 +1434,7 @@ async fn concurrent_file_opens_are_deduplicated_and_save_as_updates_origin() {
     let (a, b) = (a.unwrap(), b.unwrap());
     assert_eq!(a.projects, b.projects);
     assert_ne!(a.reused, b.reused);
-    let new_file = host.dir.path().join("saved-as.metatorio");
+    let new_file = dir.path().join("saved-as.metatorio");
     persist_project(
         &app,
         a.projects[0],
@@ -2440,24 +2405,6 @@ async fn run_commands_collects_errors_and_solve() {
 }
 
 #[cfg(feature = "highs")]
-#[derive(Default)]
-struct DiagnosticHost {
-    state: FactorioEditor,
-    events: Mutex<Vec<(String, serde_json::Value)>>,
-}
-#[cfg(feature = "highs")]
-impl FactorioHost for DiagnosticHost {
-    fn state(&self) -> &FactorioEditor {
-        &self.state
-    }
-    fn app_data_dir(&self) -> PathBuf {
-        panic!("diagnostic publication accessed an application directory")
-    }
-    fn emit(&self, event: &str, payload: serde_json::Value) {
-        self.events.lock().unwrap().push((event.into(), payload));
-    }
-}
-#[cfg(feature = "highs")]
 #[tokio::test]
 async fn cleanup_and_plan_cannot_adopt_a_replacement_during_context_load() {
     let project = ProjectId(1);
@@ -2483,16 +2430,14 @@ async fn cleanup_and_plan_cannot_adopt_a_replacement_during_context_load() {
             .unwrap(),
         ))
         .unwrap();
-        let concrete = Arc::new(DiagnosticHost {
-            state: FactorioEditor::default().with_workspace(runtime).unwrap(),
-            events: Mutex::default(),
-        });
-        let host: Arc<dyn FactorioHost> = concrete.clone();
-        let state = host.state();
+        let host = Arc::new(FactorioEditor::default().with_workspace(runtime).unwrap());
+        let state = &host;
+        let (_errors, errors) = observe(&host.events.solve_error);
+        let (_solves, solves) = observe(&host.events.solution);
         let gate = state.context_loads.lock("late".to_owned()).await;
         // Poll synchronously up to the first catalog wait, without a
         // client-supplied guard, timers, a real dump or a disk write.
-        let pending = execute_command(&host, state, &command);
+        let pending = execute_command(&host, &command);
         tokio::pin!(pending);
         tokio::select! {
             biased;
@@ -2523,14 +2468,10 @@ async fn cleanup_and_plan_cannot_adopt_a_replacement_during_context_load() {
         assert_eq!(runtime.state().revision(), old.revision);
         assert!(runtime.state().history_status().workspace.undo.is_none());
         drop(runtime);
-        let events = concrete.events.lock().unwrap();
-        let (_, error) = events
-            .iter()
-            .find(|(event, _)| event == "solve-error")
-            .unwrap();
-        assert_eq!(error["session"], old.workspace.wire_session());
-        assert_eq!(error["diagnostic"]["code"], "stale-edit");
-        assert!(!events.iter().any(|(event, _)| event == "solve-result"));
+        let error = errors.try_recv().unwrap();
+        assert_eq!(error.session, old.workspace);
+        assert_eq!(error.diagnostic.code, "stale-edit");
+        assert!(solves.try_recv().is_err());
     }
 }
 
@@ -2550,58 +2491,58 @@ async fn a_delayed_failure_or_cancel_cannot_end_a_replacement_poll() {
             PrototypeStore::load(&serde_json::json!({})).unwrap(),
         )
         .unwrap();
-    let host = Arc::new(DiagnosticHost {
-        state: FactorioEditor::default().with_workspace(runtime).unwrap(),
-        events: Mutex::default(),
-    });
+    let host = Arc::new(FactorioEditor::default().with_workspace(runtime).unwrap());
+    let (_errors, errors) = observe(&host.events.solve_error);
+    let (_progress, progress) = observe(&host.events.planning);
     let (p, f) = (ProjectId(1), FactoryId(2));
     let queue = || {
-        let guard = host.state.runtime.lock().unwrap().edit_guard(p).unwrap();
+        let guard = host.runtime.lock().unwrap().edit_guard(p).unwrap();
         queued_auto_plan(host.clone(), f.into(), guard)
     };
     let old = queue();
     {
-        let mut runtime = host.state.runtime.lock().unwrap();
+        let mut runtime = host.runtime.lock().unwrap();
         let replacement = runtime.state().clone();
         runtime.replace_workspace(replacement).unwrap();
     }
     let abandoned = queue();
     let current = queue();
     let universe = FactoryId(3);
-    let guard = host.state.runtime.lock().unwrap().edit_guard(p).unwrap();
+    let guard = host.runtime.lock().unwrap().edit_guard(p).unwrap();
     let other = queued_auto_plan(host.clone(), universe, guard);
     // Drive the old, now stale request to completion after the new one
     // reserved its slot. No scheduling or timer assumptions.
     drop(abandoned);
     old.await;
     assert!(
-        host.events.lock().unwrap().is_empty(),
+        errors.try_recv().is_err() && progress.try_recv().is_err(),
         "a delayed job attributed progress or failure to the replacement"
     );
     assert!(matches!(
-        &host.state.auto_plan_status(p, f.into()).unwrap().state,
+        &host.auto_plan_status(p, f.into()).unwrap().state,
         AutoPlanState::Running
     ));
     drop(current);
     assert!(
-        matches!(&host.state.auto_plan_status(p, f.into()).unwrap().state, AutoPlanState::Failed(error) if error.code == "cancelled")
+        matches!(&host.auto_plan_status(p, f.into()).unwrap().state, AutoPlanState::Failed(error) if error.code == "cancelled")
     );
     assert!(matches!(
-        &host.state.auto_plan_status(p, universe).unwrap().state,
+        &host.auto_plan_status(p, universe).unwrap().state,
         AutoPlanState::Running
     ));
     drop(other);
     assert!(
-        matches!(&host.state.auto_plan_status(p, universe).unwrap().state, AutoPlanState::Failed(error) if error.code == "cancelled")
+        matches!(&host.auto_plan_status(p, universe).unwrap().state, AutoPlanState::Failed(error) if error.code == "cancelled")
     );
 }
 
 #[cfg(feature = "highs")]
 #[tokio::test]
 async fn autoplan_failure_emits_structured_flow_diagnostic() {
-    let concrete = Arc::new(DiagnosticHost::default());
+    let concrete = Arc::new(FactorioEditor::default());
+    let (_watch, failures) = observe(&concrete.events.solve_error);
     let (project, factory) = {
-        let mut runtime = concrete.state.runtime.lock().unwrap();
+        let mut runtime = concrete.runtime.lock().unwrap();
         runtime
             .install_context(
                 "test".into(),
@@ -2636,21 +2577,12 @@ async fn autoplan_failure_emits_structured_flow_diagnostic() {
             .unwrap();
         (project, factory)
     };
-    let host: Arc<dyn FactorioHost> = concrete.clone();
-    let guard = host
-        .state()
-        .runtime
-        .lock()
-        .unwrap()
-        .edit_guard(project)
-        .unwrap();
+    let host = concrete.clone();
+    let guard = host.runtime.lock().unwrap().edit_guard(project).unwrap();
     spawn_auto_plan(host, factory.into(), guard);
     let diagnostic = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
-            let poll = concrete
-                .state
-                .auto_plan_status(project, factory.into())
-                .unwrap();
+            let poll = concrete.auto_plan_status(project, factory.into()).unwrap();
             if let AutoPlanState::Failed(diagnostic) = &poll.state {
                 break diagnostic.clone();
             }
@@ -2665,37 +2597,15 @@ async fn autoplan_failure_emits_structured_flow_diagnostic() {
             .no_provider
             .contains(&DualVar::item(IdWithQuality::new("iron-plate", "normal")).into())
     );
-    let events = concrete.events.lock().unwrap();
-    let (_, payload) = events
-        .iter()
-        .find(|(name, _)| name == "solve-error")
-        .unwrap();
+    let failure = failures.try_recv().unwrap();
+    let runtime = concrete.runtime.lock().unwrap();
+    assert_eq!(failure.session, runtime.workspace_id());
     assert_eq!(
-        payload["session"],
-        concrete
-            .state
-            .runtime
-            .lock()
-            .unwrap()
-            .edit_guard(project)
-            .unwrap()
-            .session
+        failure.context_generation,
+        runtime.context_generation(project)
     );
-    assert_eq!(
-        payload["context_generation"].as_u64(),
-        concrete
-            .state
-            .runtime
-            .lock()
-            .unwrap()
-            .context_generation(project)
-    );
-    assert_eq!(payload["target"], factory.0);
-    assert_eq!(
-        serde_json::from_value::<metatorio_runtime::Diagnostic>(payload["diagnostic"].clone())
-            .unwrap(),
-        diagnostic
-    );
+    assert_eq!(failure.target, factory);
+    assert_eq!(failure.diagnostic, diagnostic);
     assert!(!diagnostic.message.contains("Item("));
 }
 

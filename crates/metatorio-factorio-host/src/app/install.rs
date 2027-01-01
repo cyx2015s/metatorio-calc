@@ -2,7 +2,7 @@ use super::*;
 
 /// 导出 → 注册 → 锁外载入 → 激活。
 pub(crate) async fn load_game_context_and_activate(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     executable_path: &str,
     mod_dir: Option<&str>,
 ) -> Result<ContextInfo, String> {
@@ -17,9 +17,9 @@ pub(crate) async fn load_game_context_and_activate(
             raw,
             locale_raw,
             icon,
-        } = export_game_context(&worker, &executable, mods.as_deref())?;
+        } = export_game_context(&executable, mods.as_deref())?;
         register_context_files(
-            worker.state(),
+            &worker,
             name,
             game_version,
             mods,
@@ -41,36 +41,35 @@ pub(crate) async fn load_game_context_and_activate(
 /// 注册表/缓存只有 app 层能碰，把它做成单一实现，避免「GUI 能切、agent 不能」
 /// 或两条路径行为漂移。
 pub(crate) async fn activate_context(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     id: Option<String>,
 ) -> Result<ContextList, String> {
-    let state = host.state();
     if let Some(id) = &id {
         // 读盘解析在锁外完成，只在最后短暂上锁装入。
-        ensure_context_loaded_offlock(state, id).await?;
+        ensure_context_loaded_offlock(host, id).await?;
     }
-    let list = with_runtime(state, |runtime| {
+    let list = with_runtime(host, |runtime| {
         if let Some(id) = &id
             && runtime.context_store_by_id(id).is_none()
         {
             return Err("上下文在激活前已移除".into());
         }
         runtime.set_active_context(id);
-        Ok(context_list_with(runtime, state))
+        Ok(context_list_with(runtime, host))
     })?;
-    emit_contexts_changed(host, state, None);
+    host.events.contexts.publish(&list);
     Ok(list)
 }
 
 /// 重命名已注册的上下文（只改显示名；写 manifest 在阻塞线程上）。
 pub(crate) async fn rename_registered_context(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     id: String,
     name: String,
 ) -> Result<ContextList, String> {
     let host = host.clone();
     tokio::task::spawn_blocking(move || {
-        let state = host.state();
+        let state = &host;
         let name = name.trim().to_string();
         if name.is_empty() {
             return Err("名称不能为空".to_string());
@@ -82,8 +81,7 @@ pub(crate) async fn rename_registered_context(
                 .map_err(|_| "contexts 锁损坏".to_string())?;
             registry.rename(&id, name)?;
         }
-        emit_contexts_changed(&host, state, None);
-        Ok(context_list(state))
+        Ok(publish_contexts(state))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -92,12 +90,12 @@ pub(crate) async fn rename_registered_context(
 /// 删除已注册的上下文：被任何项目引用时拒绝（提示先解除关联），否则清磁盘
 /// 缓存并在有 store 时一并卸载。
 pub(crate) async fn delete_registered_context(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     id: String,
 ) -> Result<ContextList, String> {
     let host = host.clone();
     tokio::task::spawn_blocking(move || {
-        let state = host.state();
+        let state = &host;
         // Drop any cached catalog outside both the registry and runtime locks.
         let _retired;
         // Same lock order as dispatch. A project cannot bind in the gap
@@ -111,8 +109,10 @@ pub(crate) async fn delete_registered_context(
             _retired = registry.remove(&id)?;
         }
         runtime.remove_context(&id);
-        emit_contexts_changed(&host, state, Some(&runtime));
-        Ok(context_list_with(&runtime, state))
+        let list = context_list_with(&runtime, state);
+        drop(runtime);
+        host.events.contexts.publish(&list);
+        Ok(list)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -120,12 +120,11 @@ pub(crate) async fn delete_registered_context(
 
 // ── 命令实现（由桌面 Tauri / native 外壳调用）──
 
-pub async fn load_bundled_dump(host: &Arc<dyn FactorioHost>) -> Result<ContextInfo, String> {
-    let state = host.state();
+pub async fn load_bundled_dump(host: &Arc<FactorioEditor>) -> Result<ContextInfo, String> {
     let worker = host.clone();
     let info = tokio::task::spawn_blocking(move || {
         profiles::import(
-            worker.state(),
+            &worker,
             "内置示例".into(),
             DEMO_DUMP.as_bytes(),
             None,
@@ -134,22 +133,21 @@ pub async fn load_bundled_dump(host: &Arc<dyn FactorioHost>) -> Result<ContextIn
     })
     .await
     .map_err(|error| error.to_string())??;
-    emit_contexts_changed(host, state, None);
+    publish_contexts(host);
     Ok(info)
 }
 
 pub async fn load_game_context(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     executable_path: String,
     mod_dir: Option<String>,
 ) -> Result<ContextInfo, String> {
-    let state = host.state();
     let info = load_game_context_and_activate(host, &executable_path, mod_dir.as_deref()).await?;
-    emit_contexts_changed(host, state, None);
+    publish_contexts(host);
     Ok(info)
 }
 
-pub async fn load_dump(host: &Arc<dyn FactorioHost>, path: String) -> Result<ContextInfo, String> {
+pub async fn load_dump(host: &Arc<FactorioEditor>, path: String) -> Result<ContextInfo, String> {
     // 读盘 + 目录探测放在阻塞线程池（dump 可能几十 MB）。
     let worker = host.clone();
     let info = tokio::task::spawn_blocking(move || {
@@ -186,10 +184,10 @@ pub async fn load_dump(host: &Arc<dyn FactorioHost>, path: String) -> Result<Con
             }
             None => IconSource::None,
         };
-        profiles::import(worker.state(), name, &raw, locale_raw.as_deref(), &icon)
+        profiles::import(&worker, name, &raw, locale_raw.as_deref(), &icon)
     })
     .await
     .map_err(|error| error.to_string())??;
-    emit_contexts_changed(host, host.state(), None);
+    publish_contexts(host);
     Ok(info)
 }

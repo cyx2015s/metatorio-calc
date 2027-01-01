@@ -17,9 +17,9 @@ pub(crate) struct CommandOutcome {
 }
 
 impl CommandOutcome {
-    pub(super) fn published(host: &Arc<dyn FactorioHost>, receipt: &DispatchResult) -> Self {
+    pub(super) fn published(host: &Arc<FactorioEditor>, receipt: &DispatchResult) -> Self {
         if receipt.changed {
-            host.state().changed(Some(receipt.revision));
+            host.changed(Some(receipt.revision));
         }
         Self {
             changed: receipt.changed,
@@ -67,23 +67,23 @@ pub(crate) struct CommandResults {
 /// history. A command may publish a plan or a cleanup after the reducer.
 /// An unrelated concurrent write must not be counted as this request's edit.
 pub(crate) async fn run_dispatch_commands(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     outcome: &mut DispatchResult,
     expected: Option<&metatorio_runtime::EditGuard>,
     planning: Option<&CancellationToken>,
 ) -> Result<CommandResults, metatorio_runtime::Diagnostic> {
     if outcome.changed {
-        host.state().changed(Some(outcome.revision));
+        host.changed(Some(outcome.revision));
     }
     // A normal edit invalidates its own guard. An explicit save or plan
     // must validate its guard again before accessing any project inputs.
     let pending = expected.filter(|_| !outcome.changed);
     let commands = run_commands(&outcome.commands, |command| {
-        execute_guarded_command(host, host.state(), command, pending, planning)
+        execute_guarded_command(host, command, pending, planning)
     })
     .await;
     outcome.changed |= commands.changed;
-    with_runtime(host.state(), |runtime| {
+    with_runtime(host, |runtime| {
         // Keep the focus returned by same-revision undo/redo. A later
         // publication needs the history and revision from the same read.
         if outcome.revision != runtime.state().revision() {
@@ -225,32 +225,30 @@ pub(super) fn stale_plan() -> metatorio_runtime::Diagnostic {
 /// 返回 [`CommandOutcome`]：求解类命令带上 `ScopedSolution` 供 MCP 等非 GUI
 /// 消费方直接取用；任何失败都会记录在 `errors` 里（同时仍 emit 事件）。
 pub(crate) async fn execute_command(
-    host: &Arc<dyn FactorioHost>,
-    state: &FactorioEditor,
+    host: &Arc<FactorioEditor>,
     command: &RuntimeCommand,
 ) -> CommandOutcome {
-    execute_guarded_command(host, state, command, None, None).await
+    execute_guarded_command(host, command, None, None).await
 }
 
 pub(super) async fn execute_guarded_command(
-    host: &Arc<dyn FactorioHost>,
-    state: &FactorioEditor,
+    host: &Arc<FactorioEditor>,
     command: &RuntimeCommand,
     expected: Option<&metatorio_runtime::EditGuard>,
     planning: Option<&CancellationToken>,
 ) -> CommandOutcome {
     match command {
         RuntimeCommand::Recompute { project, target } => {
-            production::recompute(host, state, *project, *target, None).await
+            production::recompute(host, *project, *target, None).await
         }
         RuntimeCommand::AutoPlan { project, target } => {
-            production::plan(host, state, *project, *target, expected, planning).await
+            production::plan(host, *project, *target, expected, planning).await
         }
         RuntimeCommand::Cleanup {
             project,
             target,
             action,
-        } => production::cleanup(host, state, *project, *target, *action, expected).await,
+        } => production::cleanup(host, *project, *target, *action, expected).await,
         RuntimeCommand::Persist { project, .. }
         | RuntimeCommand::SaveProject { project }
         | RuntimeCommand::CloseProject { project } => {
@@ -270,7 +268,7 @@ pub(super) async fn execute_guarded_command(
                         ..CommandOutcome::default()
                     };
                     for command in &closed.commands {
-                        outcome.absorb(Box::pin(execute_command(host, state, command)).await);
+                        outcome.absorb(Box::pin(execute_command(host, command)).await);
                     }
                     outcome
                 }
@@ -282,65 +280,27 @@ pub(super) async fn execute_guarded_command(
         RuntimeCommand::LoadGameContext {
             executable_path,
             mod_path,
-        } => {
-            match load_game_context_and_activate(host, executable_path, mod_path.as_deref()).await {
-                Ok(_) => {
-                    emit_contexts_changed(host, state, None);
-                    CommandOutcome::default()
-                }
-                Err(error) => {
-                    emit(host, "context-error", error.clone());
-                    CommandOutcome::failed(error)
-                }
-            }
-        }
+        } => context_result(
+            host,
+            load_game_context(host, executable_path.clone(), mod_path.clone()).await,
+        ),
         RuntimeCommand::LoadCachedContext => {
-            // 恢复最近创建的上下文。
-            let newest = state.contexts.lock().ok().and_then(|r| r.newest_default());
-            match newest {
-                Some(id) => {
-                    // 读盘解析在锁外完成。
-                    match activate_context(host, Some(id)).await {
-                        Ok(_) => CommandOutcome::default(),
-                        Err(error) => {
-                            emit(host, "context-error", error.clone());
-                            CommandOutcome::failed(error)
-                        }
-                    }
-                }
-                None => {
-                    let error = "没有缓存的游戏数据".to_string();
-                    emit(host, "context-error", error.clone());
-                    CommandOutcome::failed(error)
-                }
-            }
+            let newest = host.contexts.lock().ok().and_then(|r| r.newest_default());
+            let result = match newest {
+                Some(id) => activate_context(host, Some(id)).await,
+                None => Err("没有缓存的游戏数据".to_owned()),
+            };
+            context_result(host, result)
         }
         RuntimeCommand::SetActiveContext { context } => {
-            match activate_context(host, context.clone()).await {
-                Ok(_) => CommandOutcome::default(),
-                Err(error) => {
-                    emit(host, "context-error", error.clone());
-                    CommandOutcome::failed(error)
-                }
-            }
+            context_result(host, activate_context(host, context.clone()).await)
         }
-        RuntimeCommand::RenameContext { id, name } => {
-            match rename_registered_context(host, id.clone(), name.clone()).await {
-                Ok(_) => CommandOutcome::default(),
-                Err(error) => {
-                    emit(host, "context-error", error.clone());
-                    CommandOutcome::failed(error)
-                }
-            }
-        }
+        RuntimeCommand::RenameContext { id, name } => context_result(
+            host,
+            rename_registered_context(host, id.clone(), name.clone()).await,
+        ),
         RuntimeCommand::DeleteContext { id } => {
-            match delete_registered_context(host, id.clone()).await {
-                Ok(_) => CommandOutcome::default(),
-                Err(error) => {
-                    emit(host, "context-error", error.clone());
-                    CommandOutcome::failed(error)
-                }
-            }
+            context_result(host, delete_registered_context(host, id.clone()).await)
         }
         RuntimeCommand::LoadProject { path } => match open_project_file(host, path.clone()).await {
             Ok(opened) => CommandOutcome {
@@ -350,5 +310,14 @@ pub(super) async fn execute_guarded_command(
             },
             Err(error) => CommandOutcome::failed(error),
         },
+    }
+}
+
+fn context_result<T>(editor: &FactorioEditor, result: Result<T, String>) -> CommandOutcome {
+    if let Err(error) = result {
+        editor.events.context_error.publish(&error);
+        CommandOutcome::failed(error)
+    } else {
+        CommandOutcome::default()
     }
 }

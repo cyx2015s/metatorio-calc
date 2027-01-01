@@ -87,7 +87,7 @@ pub(crate) enum Read {
 }
 
 pub(crate) async fn read_quotes(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     run_id: String,
     read: Read,
     offset: usize,
@@ -97,7 +97,7 @@ pub(crate) async fn read_quotes(
     if limit == Some(0) || (limit.is_none() && offset != 0) {
         return Err("报价窗口长度必须为正，完整读取必须从第 0 项开始".into());
     }
-    let state = host.state();
+    let state = host;
     let initial = matches!(read, Read::First(_));
     let desktop = match &read {
         #[cfg(feature = "mcp")]
@@ -157,15 +157,14 @@ pub(crate) async fn read_quotes(
                 Source::Start(owner, task) => {
                     let snapshot = task.resolve().map_err(|e| e.to_string())?;
                     let quotes = owner.2.open(snapshot, |step, budget| {
-                        emit(
-                            &worker,
-                            "analysis-progress",
-                            crate::events::AnalysisProgress {
+                        worker
+                            .events
+                            .analysis
+                            .publish(&crate::events::AnalysisProgress {
                                 run_id: id.clone(),
                                 step,
                                 budget,
-                            },
-                        )
+                            })
                     })?;
                     let window = INITIAL_ROWS.min(quotes.suggested_rows(32 * 1024 * 1024));
                     Arc::new(Book {
@@ -236,7 +235,7 @@ enum Source {
 }
 
 pub async fn recipe_quote_window(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     run_id: String,
     offset: usize,
     limit: Option<usize>,

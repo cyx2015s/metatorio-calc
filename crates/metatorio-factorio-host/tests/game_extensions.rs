@@ -1,15 +1,11 @@
 //! Treat Factorio as one SDK client. No callback receives a runtime writer.
-pub mod support;
 
 use ecs_app::App;
 use metatorio_activity_io::loaders;
 use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeStore;
 use metatorio_extensions::{Extensions, select_providers};
-use metatorio_factorio_host::{
-    FactorioHost,
-    app::{self, FactorioEditor},
-};
+use metatorio_factorio_host::app::{self, FactorioEditor};
 use metatorio_games::{Games, Provider};
 use metatorio_runtime::{
     FactoryId, ProjectId, Runtime, SolveStatus, factorio, suggestion::Recommendations,
@@ -20,7 +16,7 @@ use std::{
     sync::{Arc, OnceLock, Weak},
 };
 
-fn local(extensions: Extensions) -> Arc<dyn FactorioHost> {
+fn local(extensions: Extensions) -> Arc<FactorioEditor> {
     let mut runtime = Runtime::from_document(metatorio_runtime::AppDocument::from_projects(
         serde_json::from_value(json!([{
             "context_id":"press","id":1,"scopes":[{"id":2,"strict_source":true,
@@ -47,7 +43,7 @@ fn local(extensions: Extensions) -> Arc<dyn FactorioHost> {
     let store = PrototypeStore::load_with(&dump, |b| runtime.catalog_passes().attach(b)).unwrap();
     runtime.install_context("press".into(), store).unwrap();
     runtime.set_active_context(Some("press".into()));
-    support::memory(
+    std::sync::Arc::new(
         FactorioEditor::with_extensions(extensions)
             .unwrap()
             .with_workspace(runtime)
@@ -55,9 +51,9 @@ fn local(extensions: Extensions) -> Arc<dyn FactorioHost> {
     )
 }
 
-async fn check_editor(host: &Arc<dyn FactorioHost>) {
+async fn check_editor(host: &Arc<FactorioEditor>) {
     let facts = app::editor_facts(
-        host.state(),
+        host.as_ref(),
         "press".into(),
         metatorio_runtime::prototype::EditorTarget::Device {
             kind: metatorio_runtime::MechanicKind::Recipe,
@@ -80,7 +76,6 @@ async fn check_editor(host: &Arc<dyn FactorioHost>) {
             .any(|e| e.name == "mill" && e.module_slots == Some(3))
     );
     let snapshot = host
-        .state()
         .try_read(|rt| rt.solve_snapshot_inputs(ProjectId(1), FactoryId(2)))
         .unwrap()
         .unwrap()
@@ -97,13 +92,13 @@ async fn no_extra_service_is_required_for_manual_edits_or_solving() {
     let minimal =
         Extensions::assemble(App::new().add(loaders::install).add(factorio::install_game)).unwrap();
     let host = local(minimal);
-    let games = host.state().games().unwrap();
+    let games = host.games().unwrap();
     assert!(games.contains_document::<factorio::Project>());
     assert_eq!(games.descriptors().len(), 1);
     assert!(games.descriptors()[0].capabilities.is_empty());
     assert!(
         app::suggest(
-            host.state(),
+            host.as_ref(),
             "press",
             DualVar::item("plate".into()),
             None,
@@ -115,7 +110,7 @@ async fn no_extra_service_is_required_for_manual_edits_or_solving() {
     );
     assert!(
         app::prototype_detail(
-            host.state(),
+            host.as_ref(),
             "press".into(),
             "machine".into(),
             "mill".into(),
@@ -132,7 +127,7 @@ async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
     let bare = local(Extensions::assemble(base()).unwrap());
     for context in ["press", ""] {
         let error = app::prototype_detail(
-            bare.state(),
+            bare.as_ref(),
             context.into(),
             "machine".into(),
             "mill".into(),
@@ -140,7 +135,7 @@ async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
         )
         .unwrap_err();
         assert!(error.contains("factorio/browse"), "{error}");
-        let error = app::suggest(bare.state(), context, DualVar::electricity(), None, 0, 50)
+        let error = app::suggest(bare.as_ref(), context, DualVar::electricity(), None, 0, 50)
             .await
             .unwrap_err();
         assert!(error.contains("factorio/recommend"), "{error}");
@@ -149,7 +144,7 @@ async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
         Extensions::assemble(base().add(metatorio_runtime::suggestion::install_service)).unwrap(),
     );
     let error = app::suggest(
-        contract.state(),
+        contract.as_ref(),
         "press",
         DualVar::electricity(),
         None,
@@ -163,12 +158,12 @@ async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
     let installed =
         local(Extensions::assemble(base().add(metatorio_factorio_recommend::install)).unwrap());
     assert!(
-        app::suggest(installed.state(), "", DualVar::electricity(), None, 0, 50)
+        app::suggest(installed.as_ref(), "", DualVar::electricity(), None, 0, 50)
             .await
             .is_err()
     );
     let none = app::suggest(
-        installed.state(),
+        installed.as_ref(),
         "press",
         DualVar::electricity(),
         None,
@@ -180,7 +175,7 @@ async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
     .into_suggestions();
     assert!(none.is_empty());
     let hits = app::suggest(
-        installed.state(),
+        installed.as_ref(),
         "press",
         DualVar::item("plate".into()),
         None,
@@ -231,7 +226,7 @@ fn the_reader_type_determines_which_editor_can_mount() {
 
 #[tokio::test]
 async fn displayed_facts_cannot_override_editor_facts_or_physics() {
-    let local_host = Arc::new(OnceLock::<Weak<dyn FactorioHost>>::new());
+    let local_host = Arc::new(OnceLock::<Weak<FactorioEditor>>::new());
     let unlocked = {
         let owner = local_host.clone();
         move || {
@@ -241,7 +236,6 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
                     .unwrap()
                     .upgrade()
                     .unwrap()
-                    .state()
                     .try_read(|_| ())
                     .unwrap()
                     .is_some()
@@ -296,7 +290,7 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
     );
     local_host.set(Arc::downgrade(&host)).unwrap();
     let detail = app::prototype_detail(
-        host.state(),
+        host.as_ref(),
         "press".into(),
         "machine".into(),
         "mill".into(),
@@ -306,7 +300,7 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
     .unwrap();
     assert_eq!(detail.editor.module_slots, Some(999));
     let original = app::prototype_detail(
-        host.state(),
+        host.as_ref(),
         "press".into(),
         "machine".into(),
         "mill".into(),
@@ -317,7 +311,7 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
     assert_eq!(original.editor.module_slots, Some(3));
     assert!(
         app::suggest(
-            host.state(),
+            host.as_ref(),
             "press",
             DualVar::item("plate".into()),
             None,
@@ -330,7 +324,7 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
         .is_empty()
     );
     let catalog = app::suggest(
-        host.state(),
+        host.as_ref(),
         "press",
         DualVar::item("plate".into()),
         Some("catalog"),

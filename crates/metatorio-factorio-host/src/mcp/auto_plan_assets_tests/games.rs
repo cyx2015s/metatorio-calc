@@ -39,7 +39,7 @@ fn with_games(games: Games) -> FactoryTools {
         rt.install_context("workshop".into(), store).unwrap();
         rt.set_active_context(Some("workshop".into()));
     }
-    FactoryTools::new(Arc::new(TestHost { state }))
+    FactoryTools::new(Arc::new(state))
 }
 
 #[tokio::test]
@@ -54,7 +54,7 @@ async fn mcp_honours_explicit_choice_paging_and_disabled_services() {
     let menu = payload(call(on, "game_capabilities", json!({})).await.unwrap());
     assert_eq!(
         menu["games"],
-        json!(host.host.state().games().unwrap().descriptors())
+        json!(host.host.games().unwrap().descriptors())
     );
     let detail = || json!({"kind":"item","name":"plate","provider":"details"});
     assert_eq!(
@@ -154,12 +154,12 @@ async fn no_draft_project_or_job_for_an_unavailable_planner() {
         let server = &mcp.server;
         assert!(server.get_tool("auto_plan").is_none());
         assert!(server.get_tool("analyze_factory").is_some());
-        let before = mcp.host.state().runtime.lock().unwrap().state().revision();
+        let before = mcp.host.runtime.lock().unwrap().state().revision();
         let params =
             serde_json::from_value(json!({"targets":[{"item":"plate","amount":1.0}]})).unwrap();
         let error = mcp.auto_plan(Parameters(params)).await.unwrap_err();
         assert!(error.message.contains("已禁用"), "{error:?}");
-        let rt = mcp.host.state().runtime.lock().unwrap();
+        let rt = mcp.host.runtime.lock().unwrap();
         assert_eq!(rt.state().revision(), before);
         assert_eq!(rt.state().project_rows().len(), 0);
     }
@@ -173,7 +173,7 @@ fn native_call(document: &str, data: Option<&str>, request: Value) -> Value {
 async fn detached_game_commands_cannot_write_or_consult_the_active_workspace() {
     let mcp = configured("factorio/recommend=quiet");
     let server = mcp.server;
-    let before = mcp.host.state().runtime.lock().unwrap().state().revision();
+    let before = mcp.host.runtime.lock().unwrap().state().revision();
     let basic = payload(
         call(
             &server,
@@ -232,10 +232,7 @@ async fn detached_game_commands_cannot_write_or_consult_the_active_workspace() {
     );
     assert_eq!(result["provider"], "equipment");
     assert_eq!(result["result"]["model"]["fidelity"], "approximate");
-    assert_eq!(
-        mcp.host.state().runtime.lock().unwrap().state().revision(),
-        before
-    );
+    assert_eq!(mcp.host.runtime.lock().unwrap().state().revision(), before);
     assert!(
         serde_json::from_value::<metatorio_game_mcp::GameRun>(json!({
             "run_id":"x","document":ORDERS,"path":"unused","request":{"game":"factorio","selection":LOCAL}
@@ -269,7 +266,7 @@ async fn native_commands_use_the_same_cancellation_keys_as_other_mcp_reads() {
         .with_games(games, Vec::<std::path::PathBuf>::new())
         .unwrap();
     let state = FactorioEditor::with_extensions(extensions).unwrap();
-    let mcp = FactoryTools::new(Arc::new(TestHost { state }));
+    let mcp = FactoryTools::new(Arc::new(state));
     let server = mcp.server;
     let make = || {
         native_call(
@@ -283,7 +280,7 @@ async fn native_commands_use_the_same_cancellation_keys_as_other_mcp_reads() {
         tokio::time::timeout(std::time::Duration::from_secs(15), ready.notified())
             .await
             .unwrap();
-        assert!(mcp.host.state().runtime.try_lock().is_ok());
+        assert!(mcp.host.runtime.try_lock().is_ok());
         let duplicate = call(&server, "evaluate_game", make()).await.unwrap_err();
         assert!(duplicate.message.contains("标识"), "{duplicate:?}");
         call(&server, "cancel_analysis", json!({"run_id":"native-test"}))
@@ -300,15 +297,7 @@ async fn native_commands_use_the_same_cancellation_keys_as_other_mcp_reads() {
 async fn native_copy_preserves_exact_input_and_keeps_the_desktop_out_of_band() {
     let mcp = configured("factorio/recommend=quiet");
     let server = mcp.server;
-    let mark = || {
-        mcp.host
-            .state()
-            .runtime
-            .lock()
-            .unwrap()
-            .state()
-            .checkpoint()
-    };
+    let mark = || mcp.host.runtime.lock().unwrap().state().checkpoint();
     let before = mark();
     let price = "project/1/factory/2/external-input/4/penalty";
     let change = |input: &str| {

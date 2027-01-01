@@ -39,7 +39,7 @@ export const commands = {
 	analyzeFactory: (runId: string, request: AnalysisRequest_Deserialize) => __TAURI_INVOKE<AnalysisPublication_Serialize>("analyze_factory", { runId, request }),
 	recipeQuoteWindow: (runId: string, offset: number, limit: number | null, recipe: string | null) => __TAURI_INVOKE<AnalysisReport_Serialize>("recipe_quote_window", { runId, offset, limit, recipe }),
 	applyFrontier: (runId: string, frontierTicket: string, index: number, expected: Budget_Deserialize[] | null) => __TAURI_INVOKE<DispatchResult_Serialize>("apply_frontier", { runId, frontierTicket, index, expected }),
-	solveScope: (project: ProjectId, target: FactoryId) => __TAURI_INVOKE<SolutionEvent<SolveResult_Serialize>>("solve_scope", { project, target }),
+	solveScope: (project: ProjectId, target: FactoryId) => __TAURI_INVOKE<SolutionEvent_Serialize>("solve_scope", { project, target }),
 	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId, provider: string | null, expected: EditGuard | null) => __TAURI_INVOKE<FactoryClusterAnalysis_Serialize>("analyze_factory_clusters", { project, factory, provider, expected }),
 	syncDocument: (base: number | null) => __TAURI_INVOKE<FactorioSync_Serialize>("sync_document", { base }),
 	accessibility: (project: ProjectId, target: FactoryId | null) => __TAURI_INVOKE<{ [key in string]: string[] }>("accessibility", { project, target }),
@@ -757,9 +757,9 @@ export type ColumnCounts = {
 
 export type CommandErrorEvent = CommandErrorEvent_Serialize | CommandErrorEvent_Deserialize;
 
-export type CommandErrorEvent_Deserialize = EventError_Deserialize[];
+export type CommandErrorEvent_Deserialize = Diagnostic_Deserialize[];
 
-export type CommandErrorEvent_Serialize = EventError_Serialize[];
+export type CommandErrorEvent_Serialize = Diagnostic_Serialize[];
 
 /**
  *  A sparse, read-only snapshot for editors without World access.
@@ -1269,15 +1269,6 @@ export type EditorTarget_Serialize = { device: {
 	 */
 	fluid: string | null,
 } } | "beacon" | "fluid";
-
-/**  传统字符串错误与结构化领域诊断共用同一个事件通道。 */
-export type EventError = EventError_Serialize | EventError_Deserialize;
-
-/**  传统字符串错误与结构化领域诊断共用同一个事件通道。 */
-export type EventError_Deserialize = string | Diagnostic_Deserialize;
-
-/**  传统字符串错误与结构化领域诊断共用同一个事件通道。 */
-export type EventError_Serialize = string | Diagnostic_Serialize;
 
 export type ExchangeActivity = {
 	id: string,
@@ -4637,9 +4628,15 @@ export type SolarBalance = {
 	recommended_accumulators: number | null,
 };
 
-export type SolutionEvent<T> = {
+export type SolutionEvent = SolutionEvent_Serialize | SolutionEvent_Deserialize;
+
+export type SolutionEvent_Deserialize = {
 	session: string,
-} & T;
+} & SolveResult_Deserialize;
+
+export type SolutionEvent_Serialize = {
+	session: string,
+} & SolveResult_Serialize;
 
 export type SolveAction =
 /**  按工厂**当前的** `strict_source` / `strict_sink` 重新求解（不修改文档设置）。 */
@@ -4765,9 +4762,9 @@ export type SolveResult = SolveResult_Serialize | SolveResult_Deserialize;
 
 export type SolveResultEvent = SolveResultEvent_Serialize | SolveResultEvent_Deserialize;
 
-export type SolveResultEvent_Deserialize = SolutionEvent<SolveResult_Deserialize>;
+export type SolveResultEvent_Deserialize = SolutionEvent_Deserialize;
 
-export type SolveResultEvent_Serialize = SolutionEvent<SolveResult_Serialize>;
+export type SolveResultEvent_Serialize = SolutionEvent_Serialize;
 
 export type SolveResult_Deserialize = {
 	/**  用于检验过期前端事件的文档版本。 */

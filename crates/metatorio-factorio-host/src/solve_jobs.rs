@@ -91,11 +91,6 @@ impl<R: Clone + Send + 'static> SolveJobs<R> {
     }
 
     #[cfg(test)]
-    pub(crate) fn has_validated_result(&self, key: SolveKey) -> bool {
-        self.0.has_result(&key)
-    }
-
-    #[cfg(test)]
     pub(crate) async fn run_once<T: Send + 'static>(
         &self,
         key: SolveKey,

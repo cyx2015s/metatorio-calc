@@ -1,10 +1,11 @@
 //! Explicit, read-only connection between the active factory and a model.
 //! Closing this panel drops its worker and its receiver. Late results cannot
 //! re-enter a different editor, even if the previous contents are restored.
-use super::{EditGuard, NativeHost, Scope, View};
+use super::{EditGuard, Scope, View};
 use crate::solution::label;
 use egui::{Button, Context, Ui};
 use metatorio_activity_native::{ExchangeSource, ProcessPanel};
+use metatorio_factorio_host::FactorioEditor;
 use metatorio_factorio_host::app::exchange::{self, Input, Output};
 use metatorio_runtime::{
     FactoryId,
@@ -99,7 +100,13 @@ impl Panel {
         });
     }
 
-    fn solve(&mut self, workers: &Handle, host: Arc<NativeHost>, source: &ExchangeSource<'_>) {
+    fn solve(
+        &mut self,
+        ctx: &Context,
+        workers: &Handle,
+        host: Arc<FactorioEditor>,
+        source: &ExchangeSource<'_>,
+    ) {
         let Some(selection) = &self.selection else {
             return;
         };
@@ -120,8 +127,8 @@ impl Panel {
         let loader = source.loader.to_owned();
         let ports = self.ports.clone();
         let allow_approximate = source.approximate;
-        let ctx = host.ctx.clone();
-        self.launch(workers, &ctx, async move {
+
+        self.launch(workers, ctx, async move {
             let input = Input {
                 loader,
                 json: (*text).clone(),
@@ -129,16 +136,9 @@ impl Panel {
                 expected_revision: Some(revision),
                 allow_approximate,
             };
-            exchange::analyze(
-                &host.state,
-                run_id,
-                guard.project,
-                factory,
-                input,
-                Some(guard),
-            )
-            .await
-            .map(|result| Done::Report(Box::new(result)))
+            exchange::analyze(&host, run_id, guard.project, factory, input, Some(guard))
+                .await
+                .map(|result| Done::Report(Box::new(result)))
         });
     }
 
@@ -163,7 +163,7 @@ impl Panel {
         view: &View,
         scope: Option<Scope>,
         panel: &ProcessPanel,
-        host: Arc<NativeHost>,
+        host: Arc<FactorioEditor>,
         workers: &Handle,
     ) -> bool {
         let Some(source) = panel.exchange_source().filter(|_| self.open) else {
@@ -232,7 +232,7 @@ impl Panel {
                             .add_enabled(!self.ports.is_empty(), Button::new("联合求解"))
                             .clicked()
                         {
-                            self.solve(workers, host, &source);
+                            self.solve(ctx, workers, host, &source);
                         }
                     });
                 }

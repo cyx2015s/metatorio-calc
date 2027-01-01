@@ -2,6 +2,14 @@
 use super::bundled_games;
 use metatorio_extensions::{Distribution, WorkspaceScripts};
 
+/// Use the same product directory as the packaged desktop. No editor
+/// library depends on the user's home directory or a product identifier.
+pub fn app_data_dir() -> Result<std::path::PathBuf, String> {
+    dirs::data_dir()
+        .map(|base| base.join("com.mirac.metatorio-app"))
+        .ok_or_else(|| "无法定位应用数据目录".to_owned())
+}
+
 pub const BUNDLED: Distribution = Distribution {
     games: bundled_games,
     catalog: super::CATALOG,

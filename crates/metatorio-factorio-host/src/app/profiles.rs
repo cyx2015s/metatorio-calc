@@ -233,14 +233,14 @@ fn derive(state: &FactorioEditor, base: &str, rules: &str) -> Result<ContextInfo
 }
 
 pub async fn install_profile(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     base: String,
     rules: String,
 ) -> Result<ContextInfo, String> {
     let worker = host.clone();
-    let info = tokio::task::spawn_blocking(move || derive(worker.state(), &base, &rules))
+    let info = tokio::task::spawn_blocking(move || derive(&worker, &base, &rules))
         .await
         .map_err(|e| format!("规则处理失败，{e}"))??;
-    emit_contexts_changed(host, host.state(), None);
+    publish_contexts(host);
     Ok(info)
 }

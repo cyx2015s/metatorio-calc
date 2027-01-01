@@ -1,7 +1,7 @@
 //! Call the actual MCP handlers with isolated provider lists. No listener,
 //! application directory, ambient adapter configuration or project is needed.
 use super::*;
-use crate::{extensions::Extensions, host::testing::memory};
+use crate::extensions::Extensions;
 use metatorio_activity_io::host::{ActivityHost, ActivityRequest, evaluate_activity_catalog};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -50,7 +50,7 @@ async fn run(mcp: &GameServer, document: &str, request: Value) -> Result<CallToo
 
 #[tokio::test]
 async fn installed_mill_rewires_a_private_document_with_a_complete_export() {
-    let mixed = FactoryTools::new(memory(FactorioEditor::with_extensions(mill()).unwrap()));
+    let mixed = FactoryTools::new(Arc::new(FactorioEditor::with_extensions(mill()).unwrap()));
     let mcp = mixed.server.clone();
     let listed = payload(call(&mcp, "activity_loaders", json!({})).await);
     let loaders = listed["loaders"].as_array().unwrap();
@@ -127,7 +127,7 @@ async fn installed_mill_rewires_a_private_document_with_a_complete_export() {
             assert_eq!(export["machines"].as_array().unwrap().len(), 2);
         }
     }
-    let runtime = mixed.host.state().runtime.lock().unwrap();
+    let runtime = mixed.host.runtime.lock().unwrap();
     assert_eq!(runtime.state().project_rows().len(), 0);
     assert!(runtime.state().history_status().workspace.undo.is_none());
 }

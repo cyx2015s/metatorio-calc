@@ -1,7 +1,6 @@
 //! Factorio workspace tools share the document host and MCP transport of
 //! their installation. Each group contributes its rmcp declarations once.
 use crate::app::*;
-use crate::host::FactorioHost;
 use metatorio_game_mcp::{
     GameServer, analysis_job,
     paging::{Page, PageParams, PageReport, truncation_hint},
@@ -45,7 +44,7 @@ mod writes;
 
 #[derive(Clone)]
 struct FactoryTools {
-    host: Arc<dyn FactorioHost>,
+    host: Arc<FactorioEditor>,
     server: GameServer,
 }
 
@@ -89,15 +88,15 @@ impl FactoryTools {
 
 /// Only factory operations await workspace startup. Other tools can already
 /// use the shared task group, including cancellation of long computations.
-pub fn mount(server: GameServer, host: Arc<dyn FactorioHost>) -> Result<GameServer, String> {
-    if !Arc::ptr_eq(server.documents(), host.state().documents()) {
+pub fn mount(server: GameServer, host: Arc<FactorioEditor>) -> Result<GameServer, String> {
+    if !host.documents().same_instance(server.documents()) {
         return Err("工厂工具与游戏工具须共用当前宿主的文档会话".into());
     }
-    server.register(FactoryTools::routes(host.state()), move |server| {
+    server.register(FactoryTools::routes(&host), move |server| {
         let host = host.clone();
         let server = server.clone();
         async move {
-            host.state().wait_for_startup().await;
+            host.wait_for_startup().await;
             FactoryTools { host, server }
         }
     })

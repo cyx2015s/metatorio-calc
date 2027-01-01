@@ -149,7 +149,7 @@ impl FactoryTools {
     ) -> Result<CallToolResult, McpError> {
         let page = params.page.resolve();
         let mut point = crate::app::inspect_frontier(
-            self.host.state(),
+            &self.host,
             &analysis_job(&params.run_id)?,
             &params.frontier_ticket,
             params.index,
@@ -191,7 +191,7 @@ impl FactoryTools {
         &self,
         Parameters(params): Parameters<Exchange>,
     ) -> Result<CallToolResult, McpError> {
-        exchange(self.host.state(), params).await
+        exchange(&self.host, params).await
     }
 }
 

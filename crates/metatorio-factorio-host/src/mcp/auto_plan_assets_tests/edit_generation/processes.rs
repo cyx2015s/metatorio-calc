@@ -90,7 +90,7 @@ fn workshop() -> FactoryTools {
         rt.import_document_value(serde_json::to_value(doc).unwrap())
             .unwrap();
     }
-    FactoryTools::new(Arc::new(TestHost { state }))
+    FactoryTools::new(Arc::new(state))
 }
 
 #[tokio::test]
@@ -152,7 +152,7 @@ async fn template_discovery_is_paged_static_and_exclusive() {
 async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row() {
     let mcp = workshop();
     let read = |q| mcp.get_planning_state(params(q));
-    let state = mcp.host.state();
+    let state = mcp.host.as_ref();
     let catalog = payload(read(json!({"forms":true})).await.unwrap());
     let process = catalog["forms"]
         .as_array()
@@ -272,7 +272,7 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
 #[test]
 fn pollutant_search_uses_the_auxiliary_locale_without_crossing_namespaces() {
     let mcp = workshop();
-    let rt = mcp.host.state().runtime.lock().unwrap();
+    let rt = mcp.host.runtime.lock().unwrap();
     let store = rt.context_store_by_id("shop").unwrap();
     let labels = [
         (
@@ -355,7 +355,7 @@ async fn discover_and_select_whole_operating_points_without_recommendations() {
         assert_eq!(payload(set("one").await.unwrap())["changed"], true);
         assert!(set("late").await.is_err());
     }
-    let rt = mcp.host.state().runtime.lock().unwrap();
+    let rt = mcp.host.runtime.lock().unwrap();
     for scope in [FactoryId(2), metatorio_runtime::FactoryId(6)] {
         let row = rt
             .state()
@@ -372,7 +372,7 @@ async fn discover_and_select_whole_operating_points_without_recommendations() {
 async fn an_unbound_process_is_not_a_template_preview_and_returns_are_paged_separately() {
     let mcp = workshop();
     let read = |q| mcp.get_planning_state(params(q));
-    let state = mcp.host.state();
+    let state = mcp.host.as_ref();
     let before = state.runtime.lock().unwrap().state().checkpoint();
     let mut request = json!({"project":1,"target":2,"mechanic":{"template":{"kind":"process"}},
         "picker":{"prototype":"process"},"limit":1});

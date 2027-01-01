@@ -5,8 +5,10 @@ use serde::Serialize;
 use specta::Type;
 use tauri_specta::{Builder, Commands, ErrorHandlingMode};
 
+// Each entry checks the in-process payload, the wire event and the generated
+// TS listener together. Only OpenRequests originates in the desktop adapter.
 macro_rules! event_contracts {
-    ($($name:ident($payload:ty) => $wire:literal),* $(,)?) => {
+    ($($field:ident: $name:ident($payload:ty) => $wire:literal),* $(,)?) => {
         $(
             #[derive(Debug, Clone, Serialize, Type, tauri_specta::Event)]
             #[serde(transparent)]
@@ -14,20 +16,38 @@ macro_rules! event_contracts {
             pub struct $name(pub $payload);
         )*
         fn register_events(builder: Builder<tauri::Wry>) -> Builder<tauri::Wry> {
-            builder.events(tauri_specta::collect_events![$($name),*])
+            builder.events(tauri_specta::collect_events![ProjectOpenRequestedEvent,$($name),*])
+        }
+
+        pub(super) fn forward(app: &tauri::App, events:&metatorio_factorio_host::events::Events){
+            use tauri::{Emitter,Manager};
+            use tauri_specta::Event;
+            struct Listeners { _subscriptions: Vec<metatorio_workspace::Subscription> }
+            app.manage(Listeners { _subscriptions:vec![$({
+                let sender=app.handle().clone();
+                events.$field.listen(move |payload:&$payload| {
+                    if let Err(error) = sender.emit($name::NAME, payload) {
+                        eprintln!("{} · {error}",$name::NAME);
+                    }
+                })
+            }),*]});
         }
     };
 }
 
+#[derive(Debug, Clone, Serialize, Type, tauri_specta::Event)]
+#[serde(transparent)]
+#[tauri_specta(event_name = "project-open-requested")]
+pub struct ProjectOpenRequestedEvent(pub ());
+
 event_contracts! {
-    AnalysisProgressEvent(metatorio_factorio_host::events::AnalysisProgress) => "analysis-progress",
-    SolveResultEvent(metatorio_factorio_host::events::SolutionEvent<metatorio_runtime::ScopedSolution>) => "solve-result",
-    SolveErrorEvent(metatorio_factorio_host::events::SolveError) => "solve-error",
-    AutoPlanProgressNotification(metatorio_factorio_host::events::AutoPlanProgressEvent) => "auto-plan-progress",
-    ContextsChangedEvent(ContextList) => "contexts-changed",
-    ContextErrorEvent(String) => "context-error",
-    CommandErrorEvent(Vec<metatorio_factorio_host::events::EventError>) => "command-error",
-    ProjectOpenRequestedEvent(()) => "project-open-requested",
+    analysis: AnalysisProgressEvent(metatorio_factorio_host::events::AnalysisProgress) => "analysis-progress",
+    solution: SolveResultEvent(metatorio_factorio_host::events::SolutionEvent) => "solve-result",
+    solve_error: SolveErrorEvent(metatorio_factorio_host::events::SolveError) => "solve-error",
+    planning: AutoPlanProgressNotification(metatorio_factorio_host::events::AutoPlanProgressEvent) => "auto-plan-progress",
+    contexts: ContextsChangedEvent(ContextList) => "contexts-changed",
+    context_error: ContextErrorEvent(String) => "context-error",
+    command_error: CommandErrorEvent(Vec<metatorio_runtime::Diagnostic>) => "command-error",
 }
 
 // Tauri owns a single invoke handler. Expand this list once into the

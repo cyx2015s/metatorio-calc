@@ -6,7 +6,7 @@ use metatorio_games::Games;
 #[cfg(feature = "workspace")]
 mod workspace;
 #[cfg(feature = "workspace")]
-pub use workspace::BUNDLED;
+pub use workspace::{BUNDLED, app_data_dir};
 #[cfg(feature = "catalog")]
 mod catalog;
 #[cfg(feature = "catalog")]

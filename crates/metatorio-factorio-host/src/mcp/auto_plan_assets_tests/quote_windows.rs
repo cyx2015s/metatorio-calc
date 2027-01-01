@@ -69,7 +69,7 @@ fn fixture_with(kinds: usize, slots: usize) -> (FactoryTools, AnalysisRequest) {
         "project":1,"scope":2,"candidates":false,"query":"recipe-quotes"
     }))
     .unwrap();
-    (FactoryTools::new(Arc::new(TestHost { state })), request)
+    (FactoryTools::new(Arc::new(state)), request)
 }
 
 #[tokio::test]
@@ -178,7 +178,7 @@ async fn shared_windows(candidates: bool) {
         panic!()
     };
     assert_eq!(missing.quote_window.unwrap().total, 0);
-    app::cancel_analysis(host.state(), "desktop").unwrap();
+    app::cancel_analysis(host.as_ref(), "desktop").unwrap();
     assert!(
         app::recipe_quote_window(host, "desktop".into(), 0, Some(1), None)
             .await
@@ -270,7 +270,6 @@ async fn continuation_refuses_eviction_another_scope_and_a_context_reload() {
     );
     mcp.analyze_factory(args(4, 1, 2)).await.unwrap();
     mcp.host
-        .state()
         .runtime
         .lock()
         .unwrap()

@@ -2,12 +2,12 @@ use super::*;
 use crate::app::{IconSource, register_context_files};
 
 pub(super) async fn panel(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     factory: FactoryId,
     index: usize,
     id: MechanicId,
 ) -> Result<Option<metatorio_core::SolarBalance>, String> {
-    let request = request(host.state(), PROJECT, factory);
+    let request = request(host.as_ref(), PROJECT, factory);
     let row = mechanic_preview_batch(host, request, vec![(index, id)])
         .await?
         .pop()
@@ -68,8 +68,8 @@ async fn cold_queries_use_the_pinned_world_and_preserve_exact_sources_and_panel_
         .unwrap();
     runtime.set_active_context(Some("other".into()));
     *state.runtime.lock().unwrap() = runtime;
-    let host: Arc<dyn FactorioHost> = Arc::new(MemoryHost(state));
-    let keys = natural_sources(&host, request(host.state(), PROJECT, FACTORY))
+    let host = Arc::new(state);
+    let keys = natural_sources(&host, request(host.as_ref(), PROJECT, FACTORY))
         .await
         .unwrap();
     // Even an explicit zero price masks a source in the editor. The physical
@@ -81,11 +81,7 @@ async fn cold_queries_use_the_pinned_world_and_preserve_exact_sources_and_panel_
             entity(id, "normal")
         )));
     }
-    host.state()
-        .runtime
-        .lock()
-        .unwrap()
-        .remove_context(&catalog.id);
+    host.runtime.lock().unwrap().remove_context(&catalog.id);
     let balance = panel(&host, FACTORY, 0, MechanicId(6))
         .await
         .unwrap()
@@ -95,7 +91,7 @@ async fn cold_queries_use_the_pinned_world_and_preserve_exact_sources_and_panel_
     assert!((balance.average_power - 12_600.).abs() < 1e-9);
     assert_eq!(balance.cycle_seconds, 180.);
     assert_eq!(balance.accumulator_capacity, 15_000_000.);
-    let runtime = host.state().runtime.lock().unwrap();
+    let runtime = host.runtime.lock().unwrap();
     assert_eq!(runtime.active_context(), Some("other"));
     assert_eq!(runtime.state().revision(), 0);
 }
@@ -105,7 +101,7 @@ async fn environment_errors_are_distinct_from_empty_and_non_solar_rows() {
     let host = host(4);
     let solar = |id| panel(&host, FACTORY, if id == 10 { 0 } else { 3 }, MechanicId(id));
     assert!(
-        natural_sources(&host, request(host.state(), PROJECT, FACTORY))
+        natural_sources(&host, request(host.as_ref(), PROJECT, FACTORY))
             .await
             .unwrap()
             .is_empty()
@@ -115,7 +111,7 @@ async fn environment_errors_are_distinct_from_empty_and_non_solar_rows() {
     let info = solar(13).await.unwrap().unwrap();
     assert!(info.continuous_daylight);
     assert!((info.peak_power - 180_000.).abs() < 1e-9);
-    let missing = natural_sources(&host, request(host.state(), PROJECT, FactoryId(4)))
+    let missing = natural_sources(&host, request(host.as_ref(), PROJECT, FactoryId(4)))
         .await
         .unwrap_err();
     assert_eq!(
@@ -124,11 +120,11 @@ async fn environment_errors_are_distinct_from_empty_and_non_solar_rows() {
             .unwrap_err(),
         missing
     );
-    host.state().runtime.lock().unwrap().remove_context("demo");
+    host.runtime.lock().unwrap().remove_context("demo");
     let offline = solar(13).await.unwrap_err();
     assert!(offline.contains("demo"));
     assert_eq!(
-        natural_sources(&host, request(host.state(), PROJECT, FACTORY))
+        natural_sources(&host, request(host.as_ref(), PROJECT, FACTORY))
             .await
             .unwrap_err(),
         offline
@@ -139,15 +135,15 @@ async fn environment_errors_are_distinct_from_empty_and_non_solar_rows() {
 async fn worker_holds_one_coherent_read_without_the_runtime_mutex() {
     let host = host(4);
     let concurrent = host.clone();
-    let task = request(host.state(), PROJECT, FACTORY)
-        .pin(host.state())
+    let task = request(host.as_ref(), PROJECT, FACTORY)
+        .pin(host.as_ref())
         .await
         .unwrap();
-    let error = run_preview(host.state(), move || {
+    let error = run_preview(host.as_ref(), move || {
         let scope = task.scope().unwrap();
         let settings = scope.factory_environment();
         let store = task.store();
-        *concurrent.state().runtime.try_lock().unwrap() = Runtime::new();
+        *concurrent.runtime.try_lock().unwrap() = Runtime::new();
         assert!(store.entity("panel").is_some());
         assert_eq!(settings.planet.as_deref(), Some("home"));
         assert_eq!(scope.index(MechanicId(13)), Some(3));
@@ -161,11 +157,11 @@ async fn worker_holds_one_coherent_read_without_the_runtime_mutex() {
 #[tokio::test]
 async fn late_surface_reads_cannot_cross_an_unpublished_edit_and_undo() {
     let host = host(4);
-    let before = request(host.state(), PROJECT, FACTORY);
+    let before = request(host.as_ref(), PROJECT, FACTORY);
     let original = natural_sources(&host, before.clone()).await.unwrap();
     let set = metatorio_runtime::FactoryContextAction::SetSurface { surface: None };
     {
-        let mut runtime = host.state().runtime.lock().unwrap();
+        let mut runtime = host.runtime.lock().unwrap();
         runtime
             .dispatch(AppMessage::edit(
                 PROJECT,
@@ -174,13 +170,13 @@ async fn late_surface_reads_cannot_cross_an_unpublished_edit_and_undo() {
             ))
             .unwrap();
     }
-    let visiting = request(host.state(), PROJECT, FACTORY);
+    let visiting = request(host.as_ref(), PROJECT, FACTORY);
     let ground = natural_sources(&host, visiting.clone()).await.unwrap();
     assert_ne!(ground, original);
     assert!(natural_sources(&host, before.clone()).await.is_err());
-    host.state().runtime.lock().unwrap().undo().unwrap();
+    host.runtime.lock().unwrap().undo().unwrap();
     assert!(natural_sources(&host, visiting).await.is_err());
     assert!(natural_sources(&host, before).await.is_err());
-    let current = request(host.state(), PROJECT, FACTORY);
+    let current = request(host.as_ref(), PROJECT, FACTORY);
     assert_eq!(natural_sources(&host, current).await.unwrap(), original);
 }

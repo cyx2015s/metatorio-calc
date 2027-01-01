@@ -105,7 +105,7 @@ pub(crate) async fn machine_review(
     project: ProjectId,
     target: metatorio_runtime::analysis::AnalysisScope,
 ) -> Result<metatorio_runtime::MachineReview, String> {
-    app::machine_review(host.state(), project, target).await
+    app::machine_review(&host, project, target).await
 }
 
 #[tauri::command]

@@ -1,7 +1,8 @@
-//! Invalidate views after publication. Payloads are hints, never a second
-//! document store. Consumers re-read tabs or request a delta from the editor.
+//! Synchronous publication after releasing the document locks. A view owns
+//! its subscription. Dropping it releases the callback even if a worker
+//! keeps the document host alive. No queue, serialization or replay.
 use crate::DocumentHost;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 #[derive(Clone, Debug, serde::Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -10,38 +11,56 @@ pub struct WorkspaceChange {
     pub revision: Option<u64>,
 }
 
-type Observer = dyn Fn(&WorkspaceChange) + Send + Sync;
-#[derive(Default)]
-pub(super) struct Changes(Mutex<Vec<Arc<Observer>>>);
+type Observer<T> = dyn Fn(&T) + Send + Sync;
+
+#[must_use = "keep the subscription for the lifetime of the view"]
+pub struct Subscription {
+    _listener: Arc<dyn Send + Sync>,
+}
+
+/// A typed publication point owned by its producer. A handler may reenter
+/// the editor or add/remove listeners. Handlers already in flight can finish.
+pub struct Signal<T>(Mutex<Vec<Weak<Observer<T>>>>);
+
+impl<T> Default for Signal<T> {
+    fn default() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+}
+
+impl<T> Signal<T> {
+    pub fn listen(&self, observe: impl Fn(&T) + Send + Sync + 'static) -> Subscription {
+        let listener = Arc::new(observe);
+        let weak = Arc::downgrade(&listener);
+        let mut slots = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        slots.retain(|slot| slot.strong_count() != 0);
+        slots.push(weak);
+        Subscription {
+            _listener: listener,
+        }
+    }
+
+    pub fn publish(&self, update: &T) {
+        let listeners: Vec<_> = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for notify in listeners {
+            notify(update)
+        }
+    }
+}
 
 impl DocumentHost {
-    /// Listeners live for the lifetime of this host. Capture a weak reference
-    /// when calling back into the host.
-    pub fn on_change(&self, observe: impl Fn(&WorkspaceChange) + Send + Sync + 'static) {
-        self.changes
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(Arc::new(observe));
-    }
-    /// Called by the built-in sessions and mounted editors after releasing
-    /// document locks. A save, rebinding or history move can change a tab
-    /// even if the serialized contents are identical.
+    /// A save, rebinding or history move can change a tab without changing
+    /// the serialized data. This is a hint to re-read the workspace.
     pub fn changed(&self, game: &str, revision: Option<u64>) {
-        let observers = self
-            .changes
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if !observers.is_empty() {
-            let notice = WorkspaceChange {
-                game: game.to_owned(),
-                revision,
-            };
-            for send in observers {
-                send(&notice)
-            }
-        }
+        self.changes.publish(&WorkspaceChange {
+            game: game.to_owned(),
+            revision,
+        });
     }
 }

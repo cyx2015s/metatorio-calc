@@ -4,7 +4,6 @@ pub use metatorio_activity_io as activities;
 pub mod app;
 mod auto_plan_progress;
 pub use metatorio_extensions as extensions;
-pub mod host;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod network_png;
@@ -13,6 +12,6 @@ pub mod solve_jobs;
 #[cfg(test)]
 mod universe_tests;
 
-pub use host::FactorioHost;
+pub use app::FactorioEditor;
 
 pub mod events;

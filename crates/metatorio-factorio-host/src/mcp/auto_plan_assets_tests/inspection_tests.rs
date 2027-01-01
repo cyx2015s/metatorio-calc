@@ -38,17 +38,13 @@ fn fixture(state: FactorioEditor) -> (FactoryTools, AnalysisRequest, AppDocument
         "project":1,"scope":2,"candidates":false,
         "query":{"frontier":{"x":{"supply":{"flow":item}},"y":"cost","budget":12,"tolerance":1e-6,"budgets":[]}}
     })).unwrap();
-    (
-        FactoryTools::new(Arc::new(TestHost { state })),
-        request,
-        doc,
-    )
+    (FactoryTools::new(Arc::new(state)), request, doc)
 }
 
 #[tokio::test]
 async fn desktop_and_mcp_agree_on_actual_deliveries_and_leave_the_project_untouched() {
     let (mcp, request, before) = fixture(FactorioEditor::default());
-    let state = mcp.host.state();
+    let state = mcp.host.as_ref();
     let report = app::analyze_factory(&mcp.host, "desktop".into(), request.clone())
         .await
         .unwrap();
@@ -99,7 +95,7 @@ async fn desktop_and_mcp_agree_on_actual_deliveries_and_leave_the_project_untouc
 #[tokio::test]
 async fn an_evicted_frontier_cannot_confirm_another_clients_reused_task_name() {
     let (mcp, request, mut doc) = fixture(FactorioEditor::default());
-    let state = mcp.host.state();
+    let state = mcp.host.as_ref();
     let mut second = doc.projects[0].clone();
     second.id = ProjectId(11);
     let factory = second.factories_mut().next().unwrap();
@@ -207,7 +203,7 @@ async fn broken_external_loader_cannot_disable_factorio_inspectors() {
             metatorio_bundle::BUNDLED.with_lua(paths),
             &[],
         ));
-        let state = mcp.host.state();
+        let state = mcp.host.as_ref();
         assert!(
             metatorio_activity_io::host::activity_loaders(state.activities())
                 .unwrap_err()
@@ -263,7 +259,7 @@ async fn a_slow_inspector_holds_no_host_lock_and_cannot_publish_stale_or_cancell
         let (mcp, request, before) = fixture(
             FactorioEditor::with_extensions(Extensions::assemble(plugins).unwrap()).unwrap(),
         );
-        let state = mcp.host.state();
+        let state = mcp.host.as_ref();
         let worker = mcp.host.clone();
         let first = request.clone();
         let job =
@@ -339,7 +335,7 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
             tolerance: 1e-6,
         },
     };
-    let mcp = FactoryTools::new(Arc::new(TestHost { state }));
+    let mcp = FactoryTools::new(Arc::new(state));
     let desktop = app::analyze_factory(&mcp.host, "direct".into(), request.clone())
         .await
         .unwrap()
@@ -392,7 +388,7 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
         result["point"]["inspections"][0]
     );
     let same = app::inspect_frontier(
-        mcp.host.state(),
+        mcp.host.as_ref(),
         &analysis_job("se").unwrap(),
         summary["frontier_ticket"].as_str().unwrap(),
         0,
@@ -403,7 +399,7 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
         serde_json::to_value(&point.inspections).unwrap()
     );
     assert_eq!(
-        export_for_comparison(mcp.host.state()),
+        export_for_comparison(mcp.host.as_ref()),
         original.export_document()
     );
     let mut published = desktop.clone();
@@ -460,7 +456,7 @@ async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loade
         &paths,
     );
     let (mcp, request, before) = fixture(state);
-    assert!(metatorio_activity_io::host::activity_loaders(mcp.host.state().activities()).is_err());
+    assert!(metatorio_activity_io::host::activity_loaders(mcp.host.activities()).is_err());
     let mut report = app::analyze_factory(&mcp.host, "scripted".into(), request.clone())
         .await
         .unwrap()
@@ -478,7 +474,7 @@ async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loade
     assert_eq!(script["facts"][2]["value"], 1.);
     assert_eq!(script["facts"][3]["value"], 100.);
     assert!(script["notes"][0].as_str().unwrap().contains("nauvis"));
-    assert_eq!(export_for_comparison(mcp.host.state()), before);
+    assert_eq!(export_for_comparison(mcp.host.as_ref()), before);
 
     // A different snapshot has the same purchase across two sites plus
     // a much larger non-matching quality. Never infer that a shared item
@@ -568,7 +564,7 @@ async fn broken_or_duplicate_statistics_never_replace_the_solution_or_the_produc
             metatorio_bundle::BUNDLED.with_lua([&twin]),
             &paths,
         ));
-        let state = mcp.host.state();
+        let state = mcp.host.as_ref();
         assert!(
             metatorio_activity_io::host::activity_loaders(state.activities())
                 .unwrap()

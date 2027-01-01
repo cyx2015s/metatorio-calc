@@ -1,7 +1,6 @@
 //! Real-context tests of the actual MCP handlers, including asynchronous writeback.
 //! No GUI, running game, network listener or user application directory is needed.
 use super::*;
-use crate::host::testing::NoDisk as TestHost;
 use metatorio_runtime::analysis::AnalysisScope;
 #[cfg(feature = "highs")]
 use metatorio_runtime::{SolveStatus, settings::fields};
@@ -55,7 +54,7 @@ fn handler(asset: &str) -> FactoryTools {
             .unwrap();
         runtime.set_active_context(Some("asset".into()));
     }
-    FactoryTools::new(Arc::new(TestHost { state }))
+    FactoryTools::new(Arc::new(state))
 }
 
 fn payload(result: CallToolResult) -> Value {
@@ -217,7 +216,7 @@ fn assert_solved(mcp: &FactoryTools, ids: &Value, state: &Value) -> f64 {
         panic!("auto_plan returned an unsolved result: {result:?}");
     };
     assert!(cost.is_finite() && *cost >= 0.0, "cost={cost}");
-    let runtime = mcp.host.state().runtime.lock().unwrap();
+    let runtime = mcp.host.runtime.lock().unwrap();
     let project = ProjectId(ids["project"].as_u64().unwrap());
     let factory = FactoryId(ids["factory"].as_u64().unwrap());
     assert_eq!((result.project, result.scope), (project, factory.into()));
@@ -274,7 +273,7 @@ async fn success(asset: &str, args: Value) {
     );
     let state = finish(&mcp, &ids).await;
     assert_solved(&mcp, &ids, &state);
-    let runtime = mcp.host.state().runtime.lock().unwrap();
+    let runtime = mcp.host.runtime.lock().unwrap();
     assert_eq!(runtime.state().project_rows().len(), 1);
     let project = runtime.state().project_rows().next().unwrap();
     assert_eq!(project.scopes().len(), 1);
@@ -425,7 +424,6 @@ async fn simultaneous_same_request_id_creates_only_one_project() {
     assert_eq!(a["factory"], b["factory"]);
     assert_eq!(
         mcp.host
-            .state()
             .runtime
             .lock()
             .unwrap()
@@ -455,7 +453,7 @@ async fn concurrent_distinct_requests_do_not_overwrite_each_other() {
     let (a_state, b_state) = tokio::join!(finish(&mcp, &a), finish(&mcp, &b));
     assert_solved(&mcp, &a, &a_state);
     assert_solved(&mcp, &b, &b_state);
-    let runtime = mcp.host.state().runtime.lock().unwrap();
+    let runtime = mcp.host.runtime.lock().unwrap();
     assert_eq!(runtime.state().project_rows().len(), 2);
     for project in runtime.state().project_rows() {
         assert_eq!(project.scopes().len(), 1);
@@ -491,7 +489,6 @@ async fn concurrent_same_request_id_applies_dispatch_once() {
     );
     let projects = mcp
         .host
-        .state()
         .runtime
         .lock()
         .unwrap()
@@ -523,7 +520,7 @@ async fn dispatch_new_project_returns_its_empty_factory_and_replays_ids() {
     assert_eq!(a["created"]["scopes"].as_array().unwrap().len(), 1);
     assert_eq!(a["created"], b["created"]);
     assert_eq!(b["idempotent_replay"], true);
-    let runtime = mcp.host.state().runtime.lock().unwrap();
+    let runtime = mcp.host.runtime.lock().unwrap();
     let mut projects = runtime.state().project_rows();
     assert_eq!(projects.len(), 1);
     let project = projects.next().unwrap();
@@ -545,7 +542,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
 
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
-    let state = mcp.host.state();
+    let state = mcp.host.as_ref();
     let detail = prototype_detail(
         state,
         "asset".into(),
@@ -682,7 +679,7 @@ async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
 
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
-    let state = mcp.host.state();
+    let state = mcp.host.as_ref();
     let area = LinearIndicator::parse(include_str!(
         "../../../../example/extensions/furnace-area.json"
     ))
@@ -800,19 +797,10 @@ async fn repeated_planning_keeps_equivalent_document_revision() {
     let factory = FactoryId(ids["factory"].as_u64().unwrap());
     // This is a full persisted-factory equality check, including settings
     // not involved in the successful solve. Pin first, then export off-lock.
-    let capture = || {
-        mcp.host
-            .state()
-            .runtime
-            .lock()
-            .unwrap()
-            .state()
-            .read_snapshot()
-    };
+    let capture = || mcp.host.runtime.lock().unwrap().state().read_snapshot();
     let before = capture();
     let guard = mcp
         .host
-        .state()
         .runtime
         .lock()
         .unwrap()
@@ -864,7 +852,6 @@ async fn nonfinite_target_rates_are_rejected_before_mutation() {
         assert!(mcp.auto_plan(Parameters(params)).await.is_err());
         assert!(
             mcp.host
-                .state()
                 .runtime
                 .lock()
                 .unwrap()
@@ -879,15 +866,12 @@ async fn nonfinite_target_rates_are_rejected_before_mutation() {
 #[cfg(feature = "highs")]
 #[tokio::test]
 async fn missing_active_context_rejects_without_creating_documents() {
-    let mcp = FactoryTools::new(Arc::new(TestHost {
-        state: FactorioEditor::default(),
-    }));
+    let mcp = FactoryTools::new(Arc::new(FactorioEditor::default()));
     let params =
         serde_json::from_value(json!({"targets":[{"item":"iron-plate","amount":1.0}]})).unwrap();
     assert!(mcp.auto_plan(Parameters(params)).await.is_err());
     assert!(
         mcp.host
-            .state()
             .runtime
             .lock()
             .unwrap()
@@ -908,12 +892,7 @@ async fn explicit_context_survives_active_context_change_during_planning() {
         json!({"context_id":"asset","targets":[{"item":"steel-plate","amount":1.0}]}),
     )
     .await;
-    mcp.host
-        .state()
-        .runtime
-        .lock()
-        .unwrap()
-        .set_active_context(None);
+    mcp.host.runtime.lock().unwrap().set_active_context(None);
     assert_solved(&mcp, &ids, &finish(&mcp, &ids).await);
 }
 
@@ -956,7 +935,7 @@ async fn fluid_interval_target_and_explicit_import() {
 async fn auto_plan_draft_publishes_ordered_resources_and_project_defaults() {
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
-    let state = mcp.host.state();
+    let state = mcp.host.as_ref();
     let task = state
         .runtime
         .lock()
@@ -1058,7 +1037,6 @@ async fn impossible_temperature_is_rejected_before_creating_a_project() {
     );
     assert!(
         mcp.host
-            .state()
             .runtime
             .lock()
             .unwrap()
@@ -1149,9 +1127,9 @@ async fn request_id_replay_before_and_after_completion() {
     assert_eq!(replay["poll"]["arguments"], ids["poll"]["arguments"]);
     let state = finish(&mcp, &ids).await;
     assert_solved(&mcp, &ids, &state);
-    let revision = mcp.host.state().runtime.lock().unwrap().state().revision();
+    let revision = mcp.host.runtime.lock().unwrap().state().revision();
     assert_eq!(submit(&mcp.server).await, expected);
-    let runtime = mcp.host.state().runtime.lock().unwrap();
+    let runtime = mcp.host.runtime.lock().unwrap();
     assert_eq!(runtime.state().revision(), revision);
     assert_eq!(runtime.state().project_rows().len(), 1);
 }
@@ -1203,7 +1181,6 @@ async fn invalid_configuration_is_atomic_and_retryable() {
         );
         assert!(
             mcp.host
-                .state()
                 .runtime
                 .lock()
                 .unwrap()
@@ -1301,7 +1278,7 @@ async fn fulgora_legendary_plant_auto_plan_scale_invariance() {
     let project = ProjectId(ids["project"].as_u64().unwrap());
     let factory = FactoryId(ids["factory"].as_u64().unwrap());
     let site = factory;
-    let runtime = &mcp.host.state().runtime;
+    let runtime = &mcp.host.runtime;
     let target = runtime
         .lock()
         .unwrap()

@@ -440,13 +440,12 @@ impl FactoryTools {
         // A disabled capability must not leave an empty project or job.
         metatorio_runtime::solve::planning::check_available(
             &host
-                .state()
                 .games()
                 .map_err(|e| McpError::invalid_params(e, None))?,
         )
         .map_err(|e| McpError::invalid_params(e, None))?;
         // Resolve target aliases and stage the private project against the same installation.
-        let state = host.state();
+        let state = &host;
         let context_id = resolve_context_id(state, params.context_id.as_deref())
             .map_err(|error| McpError::invalid_params(error, None))?;
         ensure_context_loaded_offlock(state, &context_id)
@@ -516,7 +515,7 @@ impl FactoryTools {
         let created_inputs = published.created.external_inputs;
         let status = "running";
         spawn_auto_plan(host.clone(), factory.into(), guard);
-        host.state().changed(Some(published.revision));
+        host.changed(Some(published.revision));
         let modules_best = params.modules.as_ref().is_some_and(|modules| modules.best);
         let modules_excluded = params
             .modules

@@ -194,14 +194,14 @@ pub(super) fn forms(page: Page) -> Value {
 /// Field lookup also works before a row is allocated or has a flow.
 /// Return the edit guard that owns this result, never one read afterwards.
 pub(super) async fn inspect(
-    host: &Arc<dyn crate::host::FactorioHost>,
+    host: &Arc<crate::FactorioEditor>,
     project: ProjectId,
     target: AnalysisScope,
     mechanic: crate::app::PickerTarget,
     field: Option<metatorio_runtime::validate::MechanicPicker>,
     page: Page,
 ) -> Result<Value, McpError> {
-    let state = host.state();
+    let state = &host;
     crate::app::ensure_context_for_project_offlock(state, project)
         .await
         .map_err(|e| McpError::invalid_params(e, None))?;

@@ -6,12 +6,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::host::FactorioHost;
 #[cfg(test)]
 use metatorio_core::{DualVar, IdWithQuality, LocalActivity};
+use metatorio_data::locale::localized_name;
 #[cfg(any(feature = "mcp", test))]
 use metatorio_data::locale::{self as rich_text, normalize_for_match};
-use metatorio_data::locale::localized_name;
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 use metatorio_data::types::TechnologyMaxLevel;
 use metatorio_data::{
@@ -96,11 +95,6 @@ pub use flow::{
 };
 #[cfg(feature = "mcp")]
 pub(crate) use flow::{focus_row, focus_template, read_options};
-pub(crate) fn emit<T: Serialize>(host: &Arc<dyn FactorioHost>, event: &str, payload: T) {
-    let payload = serde_json::to_value(payload).unwrap_or(serde_json::Value::Null);
-    host.emit(event, payload);
-}
-
 /// 短暂持有 runtime 锁执行一段逻辑（**不得跨 `await`**）。
 pub(crate) fn with_runtime<T>(
     state: &FactorioEditor,

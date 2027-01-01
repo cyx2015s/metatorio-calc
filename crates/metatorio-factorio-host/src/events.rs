@@ -1,19 +1,45 @@
-//! 生产端与桌面端绑定生成共用的事件载荷契约。
-use metatorio_runtime::{Diagnostic, ProjectId, analysis::AnalysisScope, solve::AutoPlanProgress};
-use serde::Serialize;
+//! Observer interfaces for the mounted editor. Borrow live results. Only IPC
+//! encodes the captured workspace identity or projects the numerical point.
+use crate::app::ContextList;
+use metatorio_runtime::{
+    Diagnostic, ProjectId, ScopedSolution,
+    analysis::AnalysisScope,
+    solve::{AutoPlanProgress, WorkspaceId},
+};
+use metatorio_workspace::Signal;
+use serde::{Serialize, Serializer};
+
+#[derive(Default)]
+pub struct Events {
+    pub solution: Signal<SolutionEvent>,
+    pub solve_error: Signal<SolveError>,
+    pub planning: Signal<AutoPlanProgressEvent>,
+    pub analysis: Signal<AnalysisProgress>,
+    pub contexts: Signal<ContextList>,
+    pub context_error: Signal<String>,
+    pub command_error: Signal<Vec<Diagnostic>>,
+}
+
+fn wire<S: Serializer>(session: &WorkspaceId, output: S) -> Result<S::Ok, S::Error> {
+    output.serialize_str(&session.wire_session())
+}
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
-pub struct SolutionEvent<T> {
-    pub session: String,
+pub struct SolutionEvent {
+    #[serde(serialize_with = "wire")]
+    #[cfg_attr(feature="specta",specta(type=String))]
+    pub session: WorkspaceId,
     #[serde(flatten)]
-    pub result: T,
+    pub result: ScopedSolution,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct AutoPlanProgressEvent {
-    pub session: String,
+    #[serde(serialize_with = "wire")]
+    #[cfg_attr(feature="specta",specta(type=String))]
+    pub session: WorkspaceId,
     pub project: ProjectId,
     pub target: AnalysisScope,
     pub run_id: u64,
@@ -25,7 +51,9 @@ pub struct AutoPlanProgressEvent {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct SolveError {
-    pub session: String,
+    #[serde(serialize_with = "wire")]
+    #[cfg_attr(feature="specta",specta(type=String))]
+    pub session: WorkspaceId,
     pub project: ProjectId,
     pub target: AnalysisScope,
     pub revision: u64,
@@ -34,19 +62,26 @@ pub struct SolveError {
     pub diagnostic: Diagnostic,
 }
 
-/// 传统字符串错误与结构化领域诊断共用同一个事件通道。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-#[serde(untagged)]
-pub enum EventError {
-    Message(String),
-    Diagnostic(Diagnostic),
-}
-
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct AnalysisProgress {
     pub run_id: String,
     pub step: usize,
     pub budget: usize,
+}
+
+#[cfg(test)]
+pub(crate) fn observe<T: Clone + Send + 'static>(
+    source: &Signal<T>,
+) -> (
+    metatorio_workspace::Subscription,
+    std::sync::mpsc::Receiver<T>,
+) {
+    let (sink, received) = std::sync::mpsc::channel();
+    (
+        source.listen(move |event| {
+            let _ = sink.send(event.clone());
+        }),
+        received,
+    )
 }

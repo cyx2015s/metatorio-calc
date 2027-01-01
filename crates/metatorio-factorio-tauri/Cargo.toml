@@ -9,6 +9,7 @@ license = "MIT"
 activities = ["metatorio-game-tauri/activities"]
 
 [dependencies]
+metatorio-workspace.workspace = true
 metatorio-core = { path = "../metatorio-core", features = ["specta"] }
 metatorio-factorio-host = { path = "../metatorio-factorio-host", default-features = false, features = ["specta"] }
 metatorio-forms = { workspace = true, features = ["specta"] }

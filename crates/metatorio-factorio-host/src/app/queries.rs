@@ -13,16 +13,15 @@ pub struct FactoryClusterAnalysis {
 }
 
 pub async fn analyze_factory_clusters(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     factory: FactoryId,
     provider: Option<String>,
     expected: Option<metatorio_runtime::EditGuard>,
 ) -> Result<FactoryClusterAnalysis, String> {
-    let state = host.state();
-    ensure_context_for_project_offlock(state, project).await?;
+    ensure_context_for_project_offlock(host, project).await?;
     let stale = || "工程、游戏数据或分区算法已变化，请重新分析".to_string();
-    let (task, guard) = with_runtime(state, |runtime| {
+    let (task, guard) = with_runtime(host, |runtime| {
         let guard = runtime.edit_guard(project).map_err(|e| e.to_string())?;
         if expected.is_some_and(|expected| expected != guard) {
             return Err(stale());
@@ -40,7 +39,7 @@ pub async fn analyze_factory_clusters(
     })
     .await
     .map_err(|e| format!("聚类分析线程异常: {e}"))??;
-    with_runtime(state, |runtime| {
+    with_runtime(host, |runtime| {
         if runtime.edit_guard(project).as_ref().ok() != Some(&guard) {
             return Err(stale());
         }
@@ -57,7 +56,7 @@ pub async fn analyze_factory_clusters(
 /// Let the solve check cancellation before touching its cold graph.
 /// Publish only a successful job's own reachability under the original guard.
 pub(super) fn with_snapshot_accessibility<R, E>(
-    host: &dyn FactorioHost,
+    host: &FactorioEditor,
     snapshot: &metatorio_runtime::ProjectSnapshot,
     compute: impl FnOnce() -> Result<R, E>,
 ) -> Result<R, E> {
@@ -67,23 +66,23 @@ pub(super) fn with_snapshot_accessibility<R, E>(
 }
 
 pub(super) fn cache_snapshot_accessibility(
-    host: &dyn FactorioHost,
+    host: &FactorioEditor,
     snapshot: &metatorio_runtime::ProjectSnapshot,
 ) {
-    if let Ok(runtime) = host.state().runtime.lock() {
+    if let Ok(runtime) = host.runtime.lock() {
         runtime.cache_accessibility_if_current(snapshot);
     }
 }
 
 /// 项目级只读查询在阻塞任务汇合后同样按代次回填可达性缓存。
 pub(super) async fn read_project_accessibility<R: Send + 'static>(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     target: Option<metatorio_runtime::analysis::AnalysisScope>,
     compute: impl FnOnce(&metatorio_runtime::ProjectSnapshot) -> R + Send + 'static,
 ) -> Result<R, String> {
-    ensure_context_for_project_offlock(host.state(), project).await?;
-    let task = with_runtime(host.state(), |runtime| {
+    ensure_context_for_project_offlock(host, project).await?;
+    let task = with_runtime(host, |runtime| {
         runtime
             .settings_task(project, target)
             .map_err(|error| error.to_string())
@@ -102,34 +101,32 @@ pub(super) async fn read_project_accessibility<R: Send + 'static>(
 /// Direct reads and broadcasts carry the session of the numerical frame.
 /// A new workspace can have identical project, revision and input numbers.
 pub async fn solve_offlock(
-    host: &Arc<dyn FactorioHost>,
-    state: &FactorioEditor,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     target: AnalysisScope,
-) -> Result<crate::events::SolutionEvent<ScopedSolution>, String> {
-    let (result, origin) = solve_tracked(host, state, project, target, &mut None).await?;
+) -> Result<crate::events::SolutionEvent, String> {
+    let (result, origin) = solve_tracked(host, project, target, &mut None).await?;
     Ok(crate::events::SolutionEvent {
-        session: origin.workspace.wire_session(),
+        session: origin.workspace,
         result,
     })
 }
 
 pub(crate) async fn solve_tracked(
-    host: &Arc<dyn FactorioHost>,
-    state: &FactorioEditor,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     target: AnalysisScope,
     origin: &mut Option<SolveOrigin>,
 ) -> Result<(ScopedSolution, SolveOrigin), String> {
     // The first reader may find the bound catalog only on disk.
-    ensure_context_for_project_offlock(state, project).await?;
+    ensure_context_for_project_offlock(host, project).await?;
     let compute_host = host.clone();
-    let (solution, revision) = state
+    let (solution, revision) = host
         .solve_jobs
         .run_numeric(
             (project, target),
             || {
-                with_runtime(state, |runtime| {
+                with_runtime(host, |runtime| {
                     *origin = Some(SolveOrigin::read(runtime, project, target));
                     runtime
                         .calculation(project, target)
@@ -148,10 +145,10 @@ pub(crate) async fn solve_tracked(
 }
 
 pub async fn catalog_index(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     context_id: String,
 ) -> Result<PublishedCatalog, String> {
-    catalog::desktop(host.state(), &context_id).await
+    catalog::desktop(host, &context_id).await
 }
 
 pub use metatorio_runtime::prototype::EditorFacts;
@@ -220,7 +217,7 @@ pub async fn machine_review(
 /// A read for the settings panel. Never mix a fresh derived limit with
 /// stale form fields, even when the project kept the same numeric IDs.
 pub async fn effective_quality_limit(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     expected: metatorio_runtime::EditGuard,
     target: Option<metatorio_runtime::analysis::AnalysisScope>,
 ) -> Result<Option<String>, String> {
@@ -233,7 +230,7 @@ pub async fn effective_quality_limit(
         }
         Ok(())
     };
-    let task = with_runtime(host.state(), |r| {
+    let task = with_runtime(host, |r| {
         check(r)?;
         Ok(r.quality_limit_task(project, target))
     })?;
@@ -241,14 +238,14 @@ pub async fn effective_quality_limit(
         .await
         .map_err(|e| e.to_string())?;
     // A waiting worker must not publish an earlier catalog under a new guard.
-    with_runtime(host.state(), |r| {
+    with_runtime(host, |r| {
         check(r)?;
         result.map_err(|e| e.to_string())
     })
 }
 
 pub async fn accessibility(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     target: Option<metatorio_runtime::analysis::AnalysisScope>,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
@@ -272,13 +269,12 @@ pub async fn accessibility(
 }
 
 pub async fn milestones_ordered(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     target: Option<metatorio_runtime::analysis::AnalysisScope>,
 ) -> Result<Vec<metatorio_runtime::Milestone>, String> {
-    let state = host.state();
-    ensure_context_for_project_offlock(state, project).await?;
-    let task = with_runtime(state, |runtime| {
+    ensure_context_for_project_offlock(host, project).await?;
+    let task = with_runtime(host, |runtime| {
         runtime
             .settings_task(project, target)
             .map_err(|e| e.to_string())
@@ -292,7 +288,7 @@ pub async fn milestones_ordered(
 }
 
 pub async fn productivity(
-    host: &Arc<dyn FactorioHost>,
+    host: &Arc<FactorioEditor>,
     project: ProjectId,
     target: Option<metatorio_runtime::analysis::AnalysisScope>,
 ) -> Result<metatorio_runtime::ProductivityView, String> {
