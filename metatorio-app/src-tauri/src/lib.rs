@@ -4,6 +4,15 @@ pub mod launch;
 #[cfg(all(test, feature = "workspace"))]
 mod bindings;
 
+#[cfg(feature = "workspace")]
+fn interfaces() -> [metatorio_game_tauri::Interface; 3] {
+    [
+        metatorio_game_tauri::ipc(),
+        metatorio_game_tauri::activity_ipc(),
+        metatorio_factorio_tauri::ipc(),
+    ]
+}
+
 #[cfg(not(feature = "workspace"))]
 pub fn run(cli: launch::Cli) -> Result<(), String> {
     let games = metatorio_bundle::configured_games()?;
@@ -51,8 +60,8 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
             cwd.join(path)
         }
     }));
-    let ipc = metatorio_factorio_tauri::with_games_and_activities();
-    let setup_ipc = ipc.clone();
+    let interfaces = interfaces();
+    let invoke = metatorio_game_tauri::handler(&interfaces)?;
     let mut builder = tauri::Builder::default().manage(requests);
     if let Some(startup) = startup {
         builder = builder.manage(startup);
@@ -86,7 +95,9 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
         })
         .setup(move |app| {
             let state = state.start(&app.path().app_data_dir()?);
-            setup_ipc.mount_events(app);
+            for api in &interfaces {
+                api.mount_events(app);
+            }
             metatorio_factorio_tauri::mount(app, state.clone());
             metatorio_game_tauri::mount(app, state.documents().clone());
             app.manage(state.activities().clone());
@@ -98,7 +109,7 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
             }
             Ok(())
         })
-        .invoke_handler(ipc.invoke_handler())
+        .invoke_handler(invoke)
         .run(tauri::generate_context!())
         .map_err(|e| e.to_string())
 }

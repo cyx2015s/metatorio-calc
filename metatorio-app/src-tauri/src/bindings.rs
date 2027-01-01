@@ -4,14 +4,6 @@ mod tests {
     use std::{fs, io::Write, path::Path};
     use tauri_specta::Builder;
 
-    fn contracts() -> [(&'static str, Builder<tauri::Wry>); 3] {
-        [
-            ("bindings.ts", metatorio_factorio_tauri::ipc()),
-            ("game-bindings.ts", metatorio_game_tauri::ipc()),
-            ("activity-bindings.ts", metatorio_game_tauri::activity_ipc()),
-        ]
-    }
-
     fn directory() -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/lib/runtime")
     }
@@ -38,7 +30,7 @@ mod tests {
     #[ignore = "explicitly regenerate checked-in frontend bindings"]
     fn export_frontend_bindings() {
         let generated =
-            contracts().map(|(name, builder)| (directory().join(name), render(builder)));
+            crate::interfaces().map(|api| (directory().join(api.file), render(api.bindings())));
         for (path, source) in generated {
             if fs::read(&path).ok().as_deref() == Some(source.as_bytes()) {
                 continue;
@@ -55,12 +47,13 @@ mod tests {
 
     #[test]
     fn bindings_are_current() {
-        for (name, builder) in contracts() {
+        for api in crate::interfaces() {
+            let name = api.file;
             let checked_in =
                 fs::read_to_string(directory().join(name)).expect("read checked-in bindings");
             assert_eq!(
                 checked_in.replace("\r\n", "\n"),
-                render(builder),
+                render(api.bindings()),
                 "{name} changed; run pnpm bindings in metatorio-app and commit the result"
             );
         }

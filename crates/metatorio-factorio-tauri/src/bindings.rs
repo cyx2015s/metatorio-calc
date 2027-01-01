@@ -1,9 +1,10 @@
 //! 唯一命令注册表，同时驱动运行时命令与生成的 TypeScript 契约。
 use crate::{analysis, catalog, context, editor, network_png, project_files};
 use metatorio_factorio_host::app::ContextList;
+use metatorio_game_tauri::Interface;
 use serde::Serialize;
 use specta::Type;
-use tauri_specta::{Builder, Commands, ErrorHandlingMode};
+use tauri_specta::Builder;
 
 // Each entry checks the in-process payload, the wire event and the generated
 // TS listener together. Only OpenRequests originates in the desktop adapter.
@@ -50,13 +51,22 @@ event_contracts! {
     command_error: CommandErrorEvent(Vec<metatorio_runtime::Diagnostic>) => "command-error",
 }
 
-// Tauri owns a single invoke handler. Expand this list once into the
-// selected collector, so an embedding application never needs a second
-// registry or a hand-written command-name router.
-macro_rules! factorio_commands {
-    ($ns:ident::$collector:ident $(, $group:ident::$next:ident)?) => {
-        $ns::$collector![
-            $($group::$next;)?
+pub fn ipc() -> Interface {
+    Interface::new(
+        "bindings.ts",
+        register_events(
+            Builder::new()
+                .constant("PRODUCTION_FORMS", metatorio_runtime::editor::forms())
+                .constant(
+                    "SETTINGS_CATALOG",
+                    metatorio_runtime::settings::fields::CATALOG,
+                )
+                .constant(
+                    "MECHANIC_FLOW_BATCH_LIMIT",
+                    metatorio_factorio_host::app::MECHANIC_FLOW_BATCH_LIMIT,
+                ),
+        ),
+        tauri_specta::collect_commands![
             context::load_bundled_dump,
             context::load_game_context,
             context::load_dump,
@@ -104,53 +114,6 @@ macro_rules! factorio_commands {
             network_png::abort_network_png,
             project_files::open_project_file,
             project_files::take_project_open_requests,
-        ]
-    };
-}
-
-fn contract(builder: Builder<tauri::Wry>, commands: Commands<tauri::Wry>) -> Builder<tauri::Wry> {
-    register_events(
-        builder
-            .constant("PRODUCTION_FORMS", metatorio_runtime::editor::forms())
-            .constant(
-                "SETTINGS_CATALOG",
-                metatorio_runtime::settings::fields::CATALOG,
-            )
-            .constant(
-                "MECHANIC_FLOW_BATCH_LIMIT",
-                metatorio_factorio_host::app::MECHANIC_FLOW_BATCH_LIMIT,
-            )
-            .commands(commands)
-            // 保持既有 Tauri Promise 拒绝格式与 JSON number 数值传输契约。
-            .error_handling(ErrorHandlingMode::Throw)
-            .dangerously_cast_bigints_to_number(),
-    )
-}
-
-/// Export just the Factorio command and event contract.
-pub fn ipc() -> Builder<tauri::Wry> {
-    contract(
-        Builder::new(),
-        factorio_commands!(tauri_specta::collect_commands),
-    )
-}
-
-/// Mount the editor alongside the host's generic game documents.
-pub fn with_games() -> Builder<tauri::Wry> {
-    contract(
-        metatorio_game_tauri::ipc_builder(),
-        factorio_commands!(metatorio_game_tauri::game_commands),
-    )
-}
-
-/// Include activity-file tools only when the application supplies an ActivityHost.
-#[cfg(feature = "activities")]
-pub fn with_games_and_activities() -> Builder<tauri::Wry> {
-    contract(
-        metatorio_game_tauri::ipc_builder(),
-        factorio_commands!(
-            metatorio_game_tauri::activity_commands,
-            metatorio_game_tauri::game_commands
-        ),
+        ],
     )
 }

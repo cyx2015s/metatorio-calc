@@ -31,43 +31,32 @@ impl CompanionPicker {
     }
 }
 
-/// Tauri supports one invoke handler. Append app-specific commands before
-/// building it so embedding these commands never displaces another handler.
-#[macro_export]
-macro_rules! game_commands {
-    ($($extra:tt)*) => {{
-        use $crate::commands as game_api;
+mod registry;
+pub use registry::{Interface, handler};
+
+pub fn ipc() -> Interface {
+    Interface::new(
+        "game-bindings.ts",
+        tauri_specta::Builder::new()
+            .typ::<metatorio_games::worksheet::RowEdit>()
+            .events(tauri_specta::collect_events![WorkspaceChangedEvent]),
         tauri_specta::collect_commands![
-            game_api::game_capabilities,
-            game_api::take_initial_game,
-            game_api::pick_game_document,
-            game_api::game_document_menu,
-            game_api::open_game_document,
-            game_api::query_game_document,
-            game_api::edit_game_document,
-            game_api::save_game_document,
-            game_api::persist_game_document,
-            game_api::close_game_document,
-            game_api::cancel_analysis,
-            game_api::workspace_tabs,
-            game_api::prepare_workspace_exit,
-            game_api::document_asset,
-            $($extra)*
-        ]
-    }};
-}
-
-/// Register the standard edit payload carried by the native editor command.
-pub fn ipc_builder() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::new().typ::<metatorio_games::worksheet::RowEdit>()
-}
-
-pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
-    ipc_builder()
-        .events(tauri_specta::collect_events![WorkspaceChangedEvent])
-        .commands(game_commands![])
-        .error_handling(tauri_specta::ErrorHandlingMode::Throw)
-        .dangerously_cast_bigints_to_number()
+            commands::game_capabilities,
+            commands::take_initial_game,
+            commands::pick_game_document,
+            commands::game_document_menu,
+            commands::open_game_document,
+            commands::query_game_document,
+            commands::edit_game_document,
+            commands::save_game_document,
+            commands::persist_game_document,
+            commands::close_game_document,
+            commands::cancel_analysis,
+            commands::workspace_tabs,
+            commands::prepare_workspace_exit,
+            commands::document_asset,
+        ],
+    )
 }
 
 #[derive(Debug, Clone, serde::Serialize, specta::Type, tauri_specta::Event)]
@@ -89,11 +78,14 @@ pub fn mount(app: &tauri::App, documents: Arc<DocumentHost>) {
 
 /// A standalone desktop needs no project shell, updater or game-specific API.
 pub fn desktop(games: Games) -> tauri::Builder<tauri::Wry> {
+    let ipc = ipc().bindings();
+    let invoke = ipc.invoke_handler();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
+            ipc.mount_events(app);
             mount(app, Arc::new(DocumentHost::new(games)));
             Ok(())
         })
-        .invoke_handler(ipc().invoke_handler())
+        .invoke_handler(invoke)
 }

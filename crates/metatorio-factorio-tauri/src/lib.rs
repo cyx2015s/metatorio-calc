@@ -15,9 +15,7 @@ mod editor;
 mod network_png;
 pub mod project_files;
 
-#[cfg(feature = "activities")]
-pub use bindings::with_games_and_activities;
-pub use bindings::{ipc, with_games};
+pub use bindings::ipc;
 
 type HostState<'a> = State<'a, Arc<FactorioEditor>>;
 

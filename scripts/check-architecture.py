@@ -144,7 +144,7 @@ CHECKS = [
     ("app", "foundry-layout,microlp", DOCUMENT_APP_EXTRAS | DSP | OTHER_BACKENDS),
     ("app", "factorio,highs", PRODUCT_SERVICES | SCRIPTS | PROVIDERS | ADAPTERS | packages("icons extensions")),
     ("app", "workspace,highs", DSP | FOUNDRY | SCRIPTS | PROVIDERS | STDIO,
-     DOCUMENTS | FACTORY_TOOLS | SERVER | packages("factorio-tauri/activities game-tauri/activities")),
+     DOCUMENTS | FACTORY_TOOLS | SERVER | packages("factorio-tauri game-tauri/activities")),
     ("app", "workspace,network,highs", DSP | FOUNDRY | SCRIPTS | (PROVIDERS - packages("factorio-network")),
      packages("factorio-network network factorio-tauri factorio-host")),
     ("app", "factorio,network,highs", PRODUCT_SERVICES | DSP | FOUNDRY | SCRIPTS | (PROVIDERS - packages("factorio-network")),
@@ -176,8 +176,8 @@ CHECKS = [
       for mode in ("", "specta")),
     ("factorio-host", "microlp", HOST_EXTRAS | MCP | OTHER_BACKENDS, {"microlp"}),
     ("factorio-host", "mcp", HOST_EXTRAS | BACKENDS, DOCUMENTS | MCP),
-    ("factorio-tauri", "*", MCP | DEFAULTS | BACKENDS | SCRIPTS,
-     DOCUMENTS | packages("factorio-host/specta game-tauri/activities")),
+    ("factorio-tauri", "*", MCP | DEFAULTS | BACKENDS | SCRIPTS | packages("game-tauri/activities"),
+     DOCUMENTS | packages("factorio-host/specta game-tauri")),
     # Test the reusable views on their own as well as in the product. A
     # worksheet needs the documents SDK, but neither a game nor an LP backend.
     ("game-native", "*", STANDALONE | SCRIPTS | MATH | ADAPTERS | packages("activity-native app native game-tauri"),

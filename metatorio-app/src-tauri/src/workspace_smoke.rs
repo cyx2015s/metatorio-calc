@@ -60,7 +60,7 @@ fn run(state: Arc<FactorioEditor>, profile: PathBuf, nonce: u128) -> Result<()> 
     let windows = &mut context.config_mut().app.windows;
     assert_eq!(windows.len(), 1);
     let config = windows.remove(0);
-    let ipc = metatorio_factorio_tauri::with_games_and_activities();
+    let interfaces = super::interfaces();
     let outcome = Arc::new(Mutex::new(String::new()));
     let finished = outcome.clone();
     let workspace = state.clone();
@@ -68,9 +68,11 @@ fn run(state: Arc<FactorioEditor>, profile: PathBuf, nonce: u128) -> Result<()> 
         .any_thread()
         .manage(project_files::OpenRequests::default())
         .manage(state.activities().clone())
-        .invoke_handler(ipc.invoke_handler())
+        .invoke_handler(metatorio_game_tauri::handler(&interfaces)?)
         .setup(move |app| {
-            ipc.mount_events(app);
+            for api in &interfaces {
+                api.mount_events(app);
+            }
             metatorio_game_tauri::mount(app, workspace.documents().clone());
             metatorio_factorio_tauri::mount(app, workspace);
             WebviewWindowBuilder::from_config(app, &config)?

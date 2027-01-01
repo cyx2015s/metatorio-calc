@@ -5,9 +5,6 @@ edition = "2024"
 description = "Tauri commands and events for the Metatorio Factorio editor"
 license = "MIT"
 
-[features]
-activities = ["metatorio-game-tauri/activities"]
-
 [dependencies]
 metatorio-workspace.workspace = true
 metatorio-core = { path = "../metatorio-core", features = ["specta"] }

@@ -81,26 +81,16 @@ pub async fn configure_activity(
     host::configure_activity(&activities, run_id, loader, json, changes).await
 }
 
-/// Append the activity commands to a chosen collector. The standalone
-/// binding contract and a composite desktop invoke the same list.
-#[macro_export]
-macro_rules! activity_commands {
-    ($ns:ident::$collector:ident; $($extra:tt)*) => {{
-        use $crate::activities as activity_api;
-        $ns::$collector![
-            activity_api::activity_loaders,
-            activity_api::configure_activity,
-            activity_api::evaluate_activity_catalog,
-            activity_api::prepare_activity_file,
-            activity_api::inspect_activity_project,
-            $($extra)*
-        ]
-    }};
-}
-
-pub fn activity_ipc() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::new()
-        .commands(activity_commands!(tauri_specta::collect_commands;))
-        .error_handling(tauri_specta::ErrorHandlingMode::Throw)
-        .dangerously_cast_bigints_to_number()
+pub fn activity_ipc() -> crate::Interface {
+    crate::Interface::new(
+        "activity-bindings.ts",
+        tauri_specta::Builder::new(),
+        tauri_specta::collect_commands![
+            activity_loaders,
+            configure_activity,
+            evaluate_activity_catalog,
+            prepare_activity_file,
+            inspect_activity_project,
+        ],
+    )
 }
