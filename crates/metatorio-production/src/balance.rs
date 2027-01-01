@@ -430,6 +430,25 @@ where
     I: IndexKey,
     R: IndexKey,
 {
+    /// Change only the activity namespace. Row identities and all settlement
+    /// policies are preserved, including fixed quantities on selected columns.
+    pub fn map_activities<A: IndexKey>(
+        self,
+        label: impl FnMut(R) -> A,
+    ) -> Result<BalanceModel<I, A>, Error> {
+        Ok(BalanceModel {
+            activities: self.activities.map_keys(label)?,
+            target: self.target,
+            sources: self.sources,
+            sinks: self.sinks,
+            unconstrained: self.unconstrained,
+            exact_balance: self.exact_balance,
+            strict_source: self.strict_source,
+            strict_sink: self.strict_sink,
+            solver: self.solver,
+        })
+    }
+
     pub fn new_simple(target: Flow<I>, flows: AIndexMap<R, (Flow<I>, f64)>) -> Self {
         let mut model = Self::from_targets(target);
         model.activities.reserve(flows.len());

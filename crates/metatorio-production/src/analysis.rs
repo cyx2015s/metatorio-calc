@@ -1,5 +1,8 @@
 //! Post-optimal analysis of a production catalogue. Only this adapter knows
 //! that a signed row price can be a material value, a demand, or a budget.
+mod connect;
+pub use connect::Link;
+
 use crate::Activity;
 use crate::balance::{
     BalanceModel, Columns, FailureReason, ProductionSolution, Readout, missing_directions, totals,

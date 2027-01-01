@@ -6,7 +6,7 @@ use super::{AIndexMap, AIndexSet, Arc, Error, IndexKey, Program, Row, Sparse, Su
 #[derive(Debug, Clone)]
 pub struct ActivityTable<I, A, B = Row> {
     pub(super) rows: AIndexMap<I, B>,
-    fixed: Sparse<A>,
+    fixed: Sparse<usize>,
     pub(super) keys: AIndexSet<A>,
     pub(super) costs: Vec<f64>,
     pub(super) columns: Columns,
@@ -184,7 +184,7 @@ impl<I: IndexKey, A: IndexKey> ActivityTable<I, A, ()> {
         Activity {
             key,
             cost: self.costs[i],
-            fixed: self.fixed.get(key).copied(),
+            fixed: self.fixed.get(&i).copied(),
             rows: &self.rows,
             terms: self.columns.terms(i),
         }
@@ -213,13 +213,13 @@ impl<I: IndexKey, A: IndexKey> ActivityTable<I, A, ()> {
     }
 
     pub fn fix(&mut self, key: &A, value: Option<f64>) -> Result<(), Error> {
-        if !self.keys.contains(key) {
+        let Some(index) = self.index(key) else {
             return Err(Error::Str(format!("unknown activity {key:?}")));
-        }
+        };
         if let Some(value) = value {
-            self.fixed.insert(key.clone(), value);
+            self.fixed.insert(index, value);
         } else {
-            self.fixed.swap_remove(key);
+            self.fixed.swap_remove(&index);
         }
         Ok(())
     }
@@ -247,10 +247,10 @@ impl<I: IndexKey, A: IndexKey> ActivityTable<I, A, ()> {
     /// Change the activity namespace without expanding the physical catalogue.
     pub fn map_keys<C: IndexKey>(
         self,
-        label: impl Fn(A) -> C,
+        label: impl FnMut(A) -> C,
     ) -> Result<ActivityTable<I, C, ()>, Error> {
         let len = self.keys.len();
-        let keys: AIndexSet<C> = self.keys.into_iter().map(&label).collect();
+        let keys: AIndexSet<C> = self.keys.into_iter().map(label).collect();
         if keys.len() != len {
             return Err(Error::Other("colliding activity labels"));
         }
@@ -259,7 +259,7 @@ impl<I: IndexKey, A: IndexKey> ActivityTable<I, A, ()> {
             keys,
             columns: self.columns,
             costs: self.costs,
-            fixed: self.fixed.into_iter().map(|(k, v)| (label(k), v)).collect(),
+            fixed: self.fixed,
             scratch: self.scratch,
         })
     }
@@ -297,7 +297,17 @@ impl<I: IndexKey, A: IndexKey, B> ActivityTable<I, A, B> {
     pub(super) fn project(&mut self, keep: &[bool]) {
         let mut mask = keep.iter();
         self.keys.retain(|_| *mask.next().unwrap());
-        self.fixed.retain(|key, _| self.keys.contains(key));
+        if !self.fixed.is_empty() {
+            let mut old = std::mem::take(&mut self.fixed);
+            for (new, (i, _)) in keep.iter().enumerate().filter(|(_, b)| **b).enumerate() {
+                if let Some(v) = old.swap_remove(&i) {
+                    self.fixed.insert(new, v);
+                }
+                if old.is_empty() {
+                    break;
+                }
+            }
+        }
         let mut mask = keep.iter();
         self.costs.retain(|_| *mask.next().unwrap());
         self.columns.project(keep);

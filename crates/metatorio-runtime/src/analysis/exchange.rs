@@ -12,15 +12,15 @@ use crate::{
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{DualVar, IdWithQuality, Location, Resource, dimensions::Dimensions};
 use metatorio_json::{json_record, json_string_enum};
-use metatorio_production::{BalanceModel, analysis::Model};
-use metatorio_production::{Program, Row};
-use metatorio_solver::Sparse as Flow;
+use metatorio_production::{
+    BalanceModel, Program,
+    analysis::{Link, Model},
+};
 use schemars::JsonSchema;
 use serde::{
     Deserializer, Serialize,
     de::{Error, MapAccess, Visitor},
 };
-use std::collections::HashSet;
 
 json_string_enum! {
     /// FromFactory draws an input from the factory. ToFactory delivers a
@@ -195,20 +195,18 @@ pub struct Usage {
 enum Column {
     Native(ExpandedVarId),
     Activity(usize),
-    Transfer(usize),
 }
 
 impl Column {
     fn native(&self) -> Option<&ExpandedVarId> {
         match self {
             Self::Native(id) => Some(id),
-            Self::Activity(_) | Self::Transfer(_) => None,
+            Self::Activity(_) => None,
         }
     }
 }
 
 type Problem = BalanceModel<Resource, Column>;
-type Terms = Vec<(Column, f64)>;
 
 fn factory(
     inputs: &crate::universe::UniverseInputs<'_>,
@@ -230,111 +228,51 @@ fn factory(
         None,
         None,
     )?;
-    let activities = base
-        .activities
-        .map_keys(Column::Native)
-        .map_err(analysis_error)?;
     let pairs = routing
         .exclusive
         .into_iter()
         .map(|p| p.map(Column::Native))
         .collect();
     Ok((
-        BalanceModel {
-            target: base.target,
-            activities,
-            sources: base.sources,
-            sinks: base.sinks,
-            strict_source: base.strict_source,
-            strict_sink: base.strict_sink,
-            unconstrained: base.unconstrained,
-            exact_balance: base.exact_balance,
-            solver: base.solver,
-        },
+        base.map_activities(Column::Native)
+            .map_err(analysis_error)?,
         pairs,
     ))
 }
 
-fn attach(
+fn links<'a>(
     snapshot: &FactorySnapshot,
-    program: &Program<String, String>,
-    ports: &[Port],
-    problem: &mut Problem,
-) -> Result<Vec<Terms>, RuntimeError> {
-    if ports.is_empty() {
-        return Err(RuntimeError::InvalidValue(
-            "联合试算至少需要一个交换端口".into(),
-        ));
-    }
-    // Transpose the public, original columns once. An independent program's
-    // private presolve can cease to apply as soon as any row has a new term.
-    let mut rows = vec![Vec::new(); program.rows().len()];
-    for (i, activity) in program.activities().enumerate() {
-        if i.is_multiple_of(4096) {
-            check_solve_cancelled()?;
-        }
-        let key = Column::Activity(i);
-        problem
-            .activities
-            .activity(key, activity.cost, Flow::default())
-            .map_err(analysis_error)?;
-        for &(row, rate) in activity.indexed_terms() {
-            rows[row].push((key, rate));
-        }
-    }
+    ports: &'a [Port],
+) -> Result<Vec<(&'a String, Link<Resource>)>, RuntimeError> {
     let home = snapshot.frame().environment.default_location();
-    let mut bound_rows = HashSet::new();
-    let mut flows = HashSet::new();
-    for (i, port) in ports.iter().enumerate() {
-        port.expected_unit()?;
-        let resource = Resource {
-            flow: port.flow.clone(),
-            location: port.location.clone().or_else(|| home.clone()),
-            dimensions: port.dimensions.clone(),
-        };
-        crate::validate::validate_resource(Some(&snapshot.store), &resource)?;
-        if let Some(item) = port.flow.item_id()
-            && snapshot.store.quality_order().is_empty()
-            && item.quality != "normal"
-        {
-            return Err(RuntimeError::InvalidValue(format!(
-                "端口 {} 使用了当前上下文无法验证的品质 {}",
-                port.row, item.quality
-            )));
-        }
-        let Some((index, _, Row::Equal(0.))) = program.rows().get_full(&port.row) else {
-            return Err(RuntimeError::InvalidValue(format!(
-                "端口 {} 必须引用已声明的零平衡等式行",
-                port.row
-            )));
-        };
-        if !bound_rows.insert(index) || !flows.insert(resource.clone()) {
-            return Err(RuntimeError::InvalidValue(format!(
-                "端口 {} 重复使用了已关联的活动行或工厂资源",
-                port.row
-            )));
-        }
-        let sign = match port.direction {
-            Direction::FromFactory => -1.,
-            Direction::ToFactory => 1.,
-        };
-        // An internal loop on this row would make net exchange disagree
-        // with the sum of per-column input/output budgets. Use a private
-        // intermediate instead, and an explicit activity on the boundary.
-        if rows[index].is_empty() || rows[index].iter().any(|&(_, rate)| sign * rate <= 0.) {
-            return Err(RuntimeError::InvalidValue(format!(
-                "端口 {} 必须有非零流量，且所有活动都符合所选单向交换方向",
-                port.row
-            )));
-        }
-        let key = Column::Transfer(i);
-        rows[index].push((key, -sign));
-        problem
-            .activities
-            .activity(key, 0., Flow::from_iter([(resource, sign)]))
-            .map_err(analysis_error)?;
-    }
-    Ok(rows)
+    ports
+        .iter()
+        .map(|port| {
+            port.expected_unit()?;
+            let resource = Resource {
+                flow: port.flow.clone(),
+                location: port.location.clone().or_else(|| home.clone()),
+                dimensions: port.dimensions.clone(),
+            };
+            crate::validate::validate_resource(Some(&snapshot.store), &resource)?;
+            if let Some(item) = port.flow.item_id()
+                && snapshot.store.quality_order().is_empty()
+                && item.quality != "normal"
+            {
+                return Err(RuntimeError::InvalidValue(format!(
+                    "端口 {} 使用了当前上下文无法验证的品质 {}",
+                    port.row, item.quality
+                )));
+            }
+            Ok((
+                &port.row,
+                match port.direction {
+                    Direction::FromFactory => Link::Input(resource),
+                    Direction::ToFactory => Link::Output(resource),
+                },
+            ))
+        })
+        .collect()
 }
 
 /// Joint continuous optimum for one strict-source factory with a target,
@@ -355,37 +293,52 @@ pub fn solve(
 ) -> Result<Report, RuntimeError> {
     check_solve_cancelled()?;
     let inputs = snapshot.universe_inputs();
-    let (mut problem, pairs) = factory(&inputs)?;
-    let private = attach(snapshot, program, ports, &mut problem)?;
-    // Add every port before assembling target expressions and native
-    // conservation rows. A product port can itself satisfy a target.
-    let mut model = Model::new(problem).map_err(analysis_error)?;
+    let (problem, pairs) = factory(&inputs)?;
+    let (mut model, metrics) =
+        Model::connect(problem, program, Column::Activity, links(snapshot, ports)?)
+            .map_err(analysis_error)?;
     let doc = inputs.parts().2;
     let limits = if doc.budgets.is_empty() {
         vec![]
     } else {
         Columns::of(doc).constrain_projected(&mut model, &doc.budgets, Column::native)?
     };
-    let metrics = program
-        .rows()
-        .iter()
-        .zip(private)
-        .map(|((id, &bound), terms)| {
-            check_solve_cancelled()?;
-            model
-                .activity_row(bound, terms)
-                .map_err(|e| RuntimeError::InvalidValue(format!("外部活动约束 {id} 无效：{e}")))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     let solution = model.select_face(&pairs, None).map_err(analysis_error)?;
     check_solve_cancelled()?;
     let mut mechanics = Vec::new();
     let mut loads = vec![0.; program.activities().len()];
-    let mut transfers: Vec<_> = ports
+    let mut values = metrics
         .iter()
-        .cloned()
-        .map(|port| Transfer { port, amount: 0. })
-        .collect();
+        .map(|m| m.value(&solution))
+        .collect::<Vec<_>>();
+    let mut transfers = Vec::with_capacity(ports.len());
+    for port in ports {
+        let row = program
+            .rows()
+            .get_index_of(&port.row)
+            .expect("validated link");
+        let net = &mut values[row];
+        let amount = match port.direction {
+            Direction::FromFactory => -*net,
+            Direction::ToFactory => *net,
+        };
+        if !amount.is_finite() || amount < 0. {
+            return Err(RuntimeError::InvalidValue(format!(
+                "端口 {} 的交换量无效",
+                port.row
+            )));
+        }
+        // Only the external contribution was metered. The opposite leg is
+        // defined by the same equality, without an independent LP variable.
+        *net += match port.direction {
+            Direction::FromFactory => amount,
+            Direction::ToFactory => -amount,
+        };
+        transfers.push(Transfer {
+            port: port.clone(),
+            amount,
+        });
+    }
     for (&key, amount) in model.activities(&solution).filter(|(_, x)| *x > 0.) {
         match key {
             Column::Native(ExpandedVarId::Mechanic(id)) => mechanics.push(MachineUsage {
@@ -395,7 +348,6 @@ pub fn solve(
             }),
             Column::Native(ExpandedVarId::Conversion(_)) => {}
             Column::Activity(i) => loads[i] = amount,
-            Column::Transfer(i) => transfers[i].amount = amount,
         }
     }
     let activities = program
@@ -425,8 +377,7 @@ pub fn solve(
         .collect();
     let mut rows = Vec::with_capacity(metrics.len());
     let mut max_violation = 0_f64;
-    for ((id, &bound), metric) in program.rows().iter().zip(metrics) {
-        let total = metric.value(&solution);
+    for ((id, &bound), total) in program.rows().iter().zip(values) {
         let residual = total - bound.rhs();
         if !residual.is_finite() {
             return Err(RuntimeError::InvalidValue(format!(
