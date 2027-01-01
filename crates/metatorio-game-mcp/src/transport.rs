@@ -16,17 +16,40 @@ pub const DEFAULT_MCP_BIND: &str = "127.0.0.1";
 pub const DEFAULT_MCP_PORT: u16 = 8765;
 pub const MCP_PATH: &str = "/mcp";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
+#[cfg_attr(feature = "http-cli", derive(clap::Args))]
 pub struct ServerConfig {
-    /// 监听地址：`127.0.0.1`（默认）/ 本机 IP / `0.0.0.0`，或 `localhost`。
+    /// 监听地址。非回环地址必须同时设置 --mcp-token。
+    #[cfg_attr(feature = "http-cli", arg(long = "mcp-bind", env = "METATORIO_MCP_BIND", default_value = DEFAULT_MCP_BIND))]
     pub bind: String,
-    /// 监听端口。
+    /// MCP 端口。
+    #[cfg_attr(feature = "http-cli", arg(long = "mcp-port", env = "METATORIO_MCP_PORT", default_value_t = DEFAULT_MCP_PORT))]
     pub port: u16,
-    /// Bearer token；`None`/空 = 不鉴权（只允许出现在回环绑定上）。
+    /// 访问令牌，仅回环地址允许省略。
+    #[cfg_attr(
+        feature = "http-cli",
+        arg(
+            long = "mcp-token",
+            env = "METATORIO_MCP_TOKEN",
+            hide_env_values = true
+        )
+    )]
     pub token: Option<String>,
-    /// 额外允许的 `Host`（主机名/mDNS 名）；IP 由 `bind` 自动允许。
+    /// 额外允许的 Host。可多次传入，或用逗号分隔。
+    #[cfg_attr(
+        feature = "http-cli",
+        arg(
+            long = "mcp-allow-host",
+            env = "METATORIO_MCP_ALLOW_HOSTS",
+            value_delimiter = ','
+        )
+    )]
     pub allow_hosts: Vec<String>,
-    /// 要启用的工具名；**空 = 全部启用**（见 `--mcp-tools`）。
+    /// 以逗号分隔的工具名。默认公开已安装的全部工具。
+    #[cfg_attr(
+        feature = "http-cli",
+        arg(long = "mcp-tools", env = "METATORIO_MCP_TOOLS", value_delimiter = ',')
+    )]
     pub tools: Vec<String>,
 }
 

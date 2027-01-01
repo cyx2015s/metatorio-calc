@@ -10,7 +10,10 @@ activities = ["dep:metatorio-activity-io"]
 stdio = ["rmcp/transport-io"]
 http = ["dep:axum", "dep:tokio", "rmcp/transport-streamable-http-server"]
 
+http-cli = ["http", "dep:clap"]
+
 [dependencies]
+clap = { version = "4", features = ["derive", "env"], optional = true }
 metatorio-games.workspace = true
 metatorio-workspace.workspace = true
 metatorio-activity-io = { path = "../metatorio-activity-io", optional = true, default-features = false, features = ["host"] }

@@ -42,7 +42,7 @@ enum Command {
 }
 
 /// 无界面规划工具。
-#[derive(Debug, Parser)]
+#[derive(Parser)]
 #[command(
     name = "metatorio-headless",
     version,
@@ -59,7 +59,7 @@ struct Cli {
 
     #[cfg(feature = "http")]
     #[command(flatten)]
-    http: mcp::Http,
+    http: metatorio_game_mcp::ServerConfig,
 }
 
 fn parse_cli() -> Cli {
@@ -104,7 +104,11 @@ fn main() {
         std::process::exit(code);
     }
     #[cfg(feature = "http")]
-    if let Err(error) = cli.http.serve() {
+    if let Err(error) = cli
+        .http
+        .validate()
+        .and_then(|_| mcp::run(|server| metatorio_game_mcp::serve(server, cli.http)))
+    {
         eprintln!("MCP 服务启动失败或已中断。{error}");
         std::process::exit(1);
     }
@@ -151,7 +155,7 @@ mod tests {
     fn http_stays_independent_of_offline_commands() {
         let server = Cli::try_parse_from(["headless", "--mcp-port", "9123"]).unwrap();
         assert!(server.command.is_none());
-        assert_eq!(server.http.mcp_port, 9123);
+        assert_eq!(server.http.port, 9123);
         assert!(
             Cli::try_parse_from(["headless", "--mcp-port", "9123", "game", "kiln", "-"]).is_err()
         );

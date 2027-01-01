@@ -13,7 +13,7 @@ product = ["workspace", "metatorio-bundle/product", "factorio-lua", "stdio", "ht
 workspace = ["catalog", "dep:metatorio-factorio-host", "metatorio-bundle/workspace",
    "dep:base64", "dep:minisign-verify", "dep:semver", "dep:reqwest"]
 stdio = ["dep:tokio", "dep:metatorio-game-mcp", "metatorio-game-mcp/stdio", "metatorio-factorio-host?/mcp"]
-http = ["dep:tokio", "dep:metatorio-game-mcp", "metatorio-game-mcp/http", "metatorio-factorio-host?/mcp"]
+http = ["dep:tokio", "dep:metatorio-game-mcp", "metatorio-game-mcp/http-cli", "metatorio-factorio-host?/mcp"]
 factorio = ["metatorio-bundle/factorio"]
 factorio-lua = ["factorio", "metatorio-bundle/factorio-lua"]
 foundry = ["metatorio-bundle/foundry"]

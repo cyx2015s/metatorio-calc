@@ -6,7 +6,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 /// 生产规划工具。通过 --game 选择已安装的游戏并打开其原生文档。
-#[derive(Debug, Parser)]
+#[derive(Parser)]
 #[command(name = "metatorio-app", version, about, long_about = None)]
 pub struct Cli {
     /// 配合 --game 打开一份游戏文档。完整编辑器可直接打开多个旧版工程。
@@ -15,55 +15,17 @@ pub struct Cli {
 
     /// 在文档标签中打开指定游戏。可省略文件，在窗口中选择。
     #[arg(long, value_name = "ID", conflicts_with = "games")]
-    #[cfg_attr(feature = "workspace", arg(conflicts_with = "headless"))]
     pub game: Option<String>,
 
     /// 从游戏选择器打开文档。
     #[arg(long, conflicts_with = "files")]
-    #[cfg_attr(feature = "workspace", arg(conflicts_with = "headless"))]
     pub games: bool,
 
     #[cfg(feature = "workspace")]
-    /// 不创建窗口，只提供 MCP 端点（无界面；Linux 仍会初始化 GTK，需要 xvfb）。
-    #[arg(long, env = "METATORIO_HEADLESS")]
-    pub headless: bool,
-
+    #[command(flatten)]
+    pub http: mcp::ServerConfig,
     #[cfg(feature = "workspace")]
-    /// MCP 监听地址：默认 `127.0.0.1`（只有本机能连）。要让手机/其它设备接入就填本机
-    /// 局域网 IP（`192.168.1.23`）或 `0.0.0.0`（所有网卡）——**非回环必须配 token**。
-    #[arg(long, env = "METATORIO_MCP_BIND", default_value_t = mcp::DEFAULT_MCP_BIND.to_string())]
-    pub mcp_bind: String,
-
-    #[cfg(feature = "workspace")]
-    /// MCP 端点端口。
-    #[arg(long, env = "METATORIO_MCP_PORT", default_value_t = mcp::DEFAULT_MCP_PORT)]
-    pub mcp_port: u16,
-
-    #[cfg(feature = "workspace")]
-    /// 额外允许的 `Host`（可重复，或一个逗号分隔的环境变量）：用主机名/mDNS 名访问时
-    /// 填，例如 `--mcp-allow-host mirac-pc.local`。IP 由 `--mcp-bind` 自动允许。
-    #[arg(
-        long = "mcp-allow-host",
-        env = "METATORIO_MCP_ALLOW_HOSTS",
-        value_delimiter = ','
-    )]
-    pub mcp_allow_hosts: Vec<String>,
-
-    #[cfg(feature = "workspace")]
-    /// 对外暴露哪些 MCP 工具（逗号分隔；**留空 = 全部**）。工具越少，agent 选得越准：
-    /// 例如 `--mcp-tools auto_plan,dispatch,get_planning_state` 只留「权威入口 + 万能
-    /// 逃生通道 + 读取」。名字写错会拒绝启动并列出可用工具。
-    #[arg(long = "mcp-tools", env = "METATORIO_MCP_TOOLS", value_delimiter = ',')]
-    pub mcp_tools: Vec<String>,
-
-    #[cfg(feature = "workspace")]
-    /// MCP 鉴权 token（`Authorization: Bearer <token>` 或裸 token）。
-    /// 不提供 = 不鉴权，此时只允许监听回环地址。
-    #[arg(long, env = "METATORIO_MCP_TOKEN")]
-    pub mcp_token: Option<String>,
-
-    #[cfg(feature = "workspace")]
-    /// 单次求解的等待上限（毫秒）；超时返回可重试错误，后台任务继续跑完。
+    /// 单次求解的等待上限（毫秒）。超时后后台任务继续运行。
     #[arg(long, env = "METATORIO_SOLVE_TIMEOUT_MS")]
     pub solve_timeout_ms: Option<u64>,
 
@@ -91,43 +53,11 @@ pub fn validate(cli: &Cli) -> Result<(), String> {
         return Err("打开游戏文档时请用 --game ID 指定游戏".into());
     }
     #[cfg(feature = "workspace")]
-    validate_workspace(cli)?;
+    if !cli.no_mcp {
+        cli.http.validate()?;
+    }
     Ok(())
 }
-
-#[cfg(feature = "workspace")]
-/// 参数组合校验。两条都是**拒绝启动**而不是警告：静默跑出一个「没有窗口也没有接口」
-/// 的进程最难排查；而把能改文档、跑规划的端点暴露到回环之外却**没有 token**，等于把
-/// 规划器交给整个局域网（家用网段里任何设备都能扫到）。
-fn validate_workspace(cli: &Cli) -> Result<(), String> {
-    if cli.headless && !cli.files.is_empty() {
-        return Err(
-            "工程文件启动参数用于 GUI；无头模式请通过 MCP 的 open-project 消息打开工程".to_string(),
-        );
-    }
-    if cli.headless && cli.no_mcp {
-        return Err("--headless 与 --no-mcp 不能同时使用：那样既没有窗口也没有 MCP".to_string());
-    }
-    if cli.no_mcp {
-        // 端点没开，绑哪儿、有没有 token 都无所谓（不校验，免得拦下无害的组合）。
-        return Ok(());
-    }
-    cli.server_config().validate()
-}
-
-#[cfg(feature = "workspace")]
-impl Cli {
-    pub(crate) fn server_config(&self) -> mcp::ServerConfig {
-        mcp::ServerConfig {
-            bind: self.mcp_bind.clone(),
-            port: self.mcp_port,
-            tools: self.mcp_tools.clone(),
-            token: self.mcp_token.clone().filter(|t| !t.trim().is_empty()),
-            allow_hosts: self.mcp_allow_hosts.clone(),
-        }
-    }
-}
-
 /// 按第二个进程的工作目录解析转交过来的文件路径参数。
 #[cfg(feature = "workspace")]
 pub(crate) fn requested_paths(args: Vec<String>, cwd: &Path) -> Result<Vec<PathBuf>, String> {
@@ -198,15 +128,15 @@ mod tests {
         );
     }
     #[test]
-    fn headless_file_arguments_are_not_silently_ignored() {
-        let cli = Cli::try_parse_from(["app", "--headless", "project.metatorio"]).unwrap();
-        assert!(validate(&cli).unwrap_err().contains("GUI"));
+    fn desktop_checks_the_endpoint_only_if_enabled() {
+        let bind = ["app", "--mcp-bind", "0.0.0.0"];
+        assert!(validate(&parse(&bind).unwrap()).is_err());
+        assert!(validate(&parse(&[&bind[..], &["--no-mcp"]].concat()).unwrap()).is_ok());
     }
 }
 
 #[cfg(test)]
 fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
-    // Keep this independent of the MCP and headless environment variable tests.
     use clap::{CommandFactory, FromArgMatches};
     let command = Cli::command().mut_args(|a| a.env(None::<&str>));
     let matches = command.try_get_matches_from(args)?;
@@ -231,7 +161,6 @@ fn a_document_startup_has_one_explicit_game_and_at_most_one_file() {
     assert!(validate(&parse(&["app", "--game", " "]).unwrap()).is_err());
     assert!(parse(&["app", "--games", "--game", "third"]).is_err());
     assert!(parse(&["app", "--games", "sample.metatorio"]).is_err());
-    assert!(parse(&["app", "--headless", "--game", "third"]).is_err());
 }
 
 #[cfg(not(feature = "workspace"))]
@@ -239,11 +168,4 @@ fn a_document_startup_has_one_explicit_game_and_at_most_one_file() {
 fn document_only_build_does_not_guess_a_game_or_advertise_an_mcp_server() {
     assert!(validate(&parse(&["app", "sample.json"]).unwrap()).is_err());
     assert!(parse(&["app", "--mcp-port", "8799"]).is_err());
-    assert!(parse(&["app", "--headless"]).is_err());
-}
-
-#[cfg(feature = "workspace")]
-#[test]
-fn document_launch_requires_a_window() {
-    assert!(parse(&["app", "--headless", "--games"]).is_err());
 }

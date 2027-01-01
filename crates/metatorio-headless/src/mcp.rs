@@ -32,49 +32,6 @@ pub(super) fn run<F: Future<Output = Result<(), String>>>(
         .block_on(start(server))
 }
 
-#[cfg(feature = "http")]
-#[derive(Debug, clap::Args)]
-pub(super) struct Http {
-    /// MCP 监听地址：默认 127.0.0.1（只有本机能连）。
-    #[arg(long, env = "METATORIO_MCP_BIND", default_value = metatorio_game_mcp::DEFAULT_MCP_BIND)]
-    mcp_bind: String,
-
-    /// MCP 端点端口。
-    #[arg(long, env = "METATORIO_MCP_PORT", default_value_t = metatorio_game_mcp::DEFAULT_MCP_PORT)]
-    pub(super) mcp_port: u16,
-
-    /// 额外允许的 Host（可重复，或一个逗号分隔的环境变量）。
-    #[arg(
-        long = "mcp-allow-host",
-        env = "METATORIO_MCP_ALLOW_HOSTS",
-        value_delimiter = ','
-    )]
-    mcp_allow_hosts: Vec<String>,
-
-    /// 对外暴露哪些 MCP 工具（逗号分隔；留空 = 全部）。
-    #[arg(long = "mcp-tools", env = "METATORIO_MCP_TOOLS", value_delimiter = ',')]
-    mcp_tools: Vec<String>,
-
-    /// MCP 鉴权 token（非回环绑定时必须提供）。
-    #[arg(long, env = "METATORIO_MCP_TOKEN")]
-    mcp_token: Option<String>,
-}
-
-#[cfg(feature = "http")]
-impl Http {
-    pub(super) fn serve(self) -> Result<(), String> {
-        let config = metatorio_game_mcp::ServerConfig {
-            bind: self.mcp_bind,
-            port: self.mcp_port,
-            token: self.mcp_token,
-            allow_hosts: self.mcp_allow_hosts,
-            tools: self.mcp_tools,
-        };
-        config.validate()?;
-        run(|server| metatorio_game_mcp::serve(server, config))
-    }
-}
-
 #[cfg(all(test, feature = "catalog", not(feature = "workspace")))]
 #[test]
 fn detached_catalog_serves_its_example_and_game_tools() {

@@ -22,7 +22,7 @@ product = ["workspace", "metatorio-bundle/product"]
 workspace = [
     "factorio", "metatorio-bundle/workspace", "dep:metatorio-factorio-host",
     "metatorio-factorio-tauri/activities", "metatorio-factorio-host/mcp",
-    "metatorio-game-mcp/activities", "metatorio-game-mcp/http",
+    "metatorio-game-mcp/activities", "metatorio-game-mcp/http-cli",
     "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater",
     "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance",
 ]

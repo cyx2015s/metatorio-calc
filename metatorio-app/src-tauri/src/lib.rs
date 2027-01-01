@@ -32,13 +32,8 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
 
     let state = FactorioEditor::configured(metatorio_bundle::BUNDLED)?
         .with_solve_timeout(cli.solve_timeout_ms);
-    let project_window = !cli.headless;
     let single_instance = !cli.document_window();
-    let server = (!cli.no_mcp && !cfg!(mobile)).then(|| cli.server_config());
-    let mut context = tauri::generate_context!();
-    if cli.headless {
-        context.config_mut().app.windows.clear();
-    }
+    let server = (!cli.no_mcp && !cfg!(mobile)).then_some(cli.http);
     let mut files = cli.files;
     let startup = match cli.game {
         Some(game) if !state.documents().mounted(&game) => {
@@ -63,7 +58,7 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
         builder = builder.manage(startup);
     }
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-    if project_window && single_instance {
+    if single_instance {
         // 首要注册单实例插件：再次启动 GUI 时只把文件路径转交给已有窗口。
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             match launch::requested_paths(args, std::path::Path::new(&cwd)) {
@@ -85,10 +80,7 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(move |window, event| {
-            if project_window
-                && let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) =
-                    event
-            {
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 project_files::request(window.app_handle(), paths.clone());
             }
         })
@@ -107,7 +99,7 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
             Ok(())
         })
         .invoke_handler(ipc.invoke_handler())
-        .run(context)
+        .run(tauri::generate_context!())
         .map_err(|e| e.to_string())
 }
 
