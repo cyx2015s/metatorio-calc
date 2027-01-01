@@ -1,7 +1,7 @@
 //! Physical connections within an aggregate resource balance. Two equal
 //! public totals can represent very different production networks.
-use crate::{BalanceTransfer, MechanicSolution, SolvedActivity, flow::FlowKey};
-use metatorio_core::DualVar;
+use crate::{MechanicSolution, ResourceTransfer, SolvedActivity};
+use metatorio_core::Resource;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
 
@@ -53,13 +53,13 @@ impl Hash for FlowChannel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Port<'a, K> {
-    pub key: &'a K,
+pub struct Port<'a> {
+    pub key: &'a Resource,
     pub channel: FlowChannel,
 }
 
-impl<'a, K> Port<'a, K> {
-    pub fn shared(key: &'a K) -> Self {
+impl<'a> Port<'a> {
+    pub fn shared(key: &'a Resource) -> Self {
         Self {
             key,
             channel: FlowChannel::Shared,
@@ -68,23 +68,23 @@ impl<'a, K> Port<'a, K> {
 }
 
 impl MechanicSolution {
-    pub fn channel(&self, flow: &DualVar) -> FlowChannel {
+    pub fn channel(&self, resource: &Resource) -> FlowChannel {
         self.channels
             .iter()
-            .find(|(f, _)| f == flow)
+            .find(|(key, _)| key == resource)
             .map_or(FlowChannel::Shared, |(_, channel)| *channel)
     }
 }
 
-impl<D, K: FlowKey> SolvedActivity<'_, D, K> {
+impl SolvedActivity<'_> {
     /// Use these identities to follow dependencies. The unqualified
     /// rates in `ports.iter()` remain useful for material accounting.
-    pub fn routed_ports(&self) -> impl Iterator<Item = (Port<'_, K>, f64)> {
+    pub fn routed_ports(&self) -> impl Iterator<Item = (Port<'_>, f64)> {
         self.ports.iter().map(|(key, rate)| {
             (
                 Port {
                     key,
-                    channel: self.row.channel(key.flow()),
+                    channel: self.row.channel(key),
                 },
                 rate,
             )
@@ -92,9 +92,9 @@ impl<D, K: FlowKey> SolvedActivity<'_, D, K> {
     }
 }
 
-impl<K> BalanceTransfer<K> {
+impl ResourceTransfer {
     /// One directed allocation. A cooling step can also provide usable heat.
-    pub fn routed_ports(&self) -> impl Iterator<Item = (Port<'_, K>, f64)> {
+    pub fn routed_ports(&self) -> impl Iterator<Item = (Port<'_>, f64)> {
         [
             (
                 Port {

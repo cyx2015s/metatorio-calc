@@ -8,7 +8,7 @@ use crate::{
     analysis::{Budget, Candidate, PlanColumn, PlanEntry},
 };
 use metatorio_games::{Capability, Games, Provider, Service};
-use metatorio_solver::IndexKey;
+
 use std::marker::PhantomData;
 
 impl FactorySnapshot {
@@ -108,9 +108,9 @@ pub struct AutoPlanReport {
 
 /// An explicit candidate matrix never needs a per-editor solution. Keep its
 /// own column order and solver report until the physical support is certified.
-pub(super) struct CandidateModel<'a, K: IndexKey> {
-    pub problem: BalanceModel<K, ExpandedVarId>,
-    pub routing: routing::Routing<K>,
+pub(super) struct CandidateModel<'a> {
+    pub problem: BalanceModel<Resource, ExpandedVarId>,
+    pub routing: routing::Routing,
     pub budgets: &'a [Budget],
     pub method: PlanMethod,
     pub planning_notices: Vec<String>,
@@ -118,13 +118,13 @@ pub(super) struct CandidateModel<'a, K: IndexKey> {
 
 /// Planning and support replay ask the same question, including any
 /// exclusive assignments. Only a published solve needs a billing receipt.
-pub(super) fn solve_support<'a, K: crate::flow::FlowKey>(
-    problem: BalanceModel<K, ExpandedVarId>,
-    routing: &mut routing::Routing<K>,
+pub(super) fn solve_support<'a>(
+    problem: BalanceModel<Resource, ExpandedVarId>,
+    routing: &mut routing::Routing,
     budgets: &[Budget],
     origin: impl Fn(MechanicId) -> Result<Candidate<'a>, RuntimeError>,
     progress: impl FnMut(metatorio_production::ProblemSize),
-) -> Result<ProductionSolution<K, ExpandedVarId>, RuntimeError> {
+) -> Result<ProductionSolution<Resource, ExpandedVarId>, RuntimeError> {
     let problem = routing.stocks.freeze(problem)?;
     let solution = if budgets.is_empty() && !routing.ambiguous() {
         problem.solve_support_with_progress(progress)
@@ -145,13 +145,13 @@ pub(super) fn solve_support<'a, K: crate::flow::FlowKey>(
     Ok(routing.stocks.publish(solution))
 }
 
-impl<K: crate::flow::FlowKey> CandidateModel<'_, K> {
+impl CandidateModel<'_> {
     pub(super) fn solve<'a, M: Clone + 'a>(
         mut self,
         mut progress: impl FnMut(AutoPlanProgress),
         candidate: impl Fn(MechanicId) -> Result<&'a M, RuntimeError>,
         restore: impl Fn(MechanicId, &mut M),
-        failure: impl FnOnce(FailureReason, String, Vec<K>, Vec<K>) -> crate::Diagnostic,
+        failure: impl FnOnce(FailureReason, String, Vec<Resource>, Vec<Resource>) -> crate::Diagnostic,
         certify: impl FnOnce(&mut Vec<M>, &[M], support::Expected) -> Result<usize, RuntimeError>,
     ) -> Result<(Vec<M>, AutoPlanReport), RuntimeError>
     where

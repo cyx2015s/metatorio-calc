@@ -1,7 +1,6 @@
 import type { MechanicEntry, MechanicSolution } from '../runtime/types';
 import { balanceKey } from '../flow-key.ts';
 import { expandedFlow, type ExpandedFlow, type RowPreview } from '../mechanic-filter.ts';
-import { locationKey } from './located.ts';
 
 /** Use physical ports for the card, filter, graph and equipment summary.
  * A return replaces the net coefficient at the activity site, including
@@ -45,32 +44,32 @@ function combine(a: number, b: number) {
 export function displayRates(preview: ExpandedFlow[], entry: MechanicEntry, load?: MechanicSolution | null) {
   if (!entry.enabled || !load?.fuel_draws?.length || load.amount == null || !(load.amount > 0)) return preview;
   const location = load.location ?? entry.location;
-  const changes = new Map<string, number>();
+  const changes = new Map<string, ExpandedFlow>();
   for (const draw of load.fuel_draws) {
-    for (const [name, delta] of draw.emission_delta ?? []) {
-      changes.set(name, combine(changes.get(name) ?? 0, delta ?? NaN));
+    for (const {resource, amount} of draw.emission_delta ?? []) {
+      const key = balanceKey(resource);
+      const prior = changes.get(key);
+      if (prior) prior.amount = combine(prior.amount, amount ?? NaN);
+      else changes.set(key, expandedFlow(resource, amount));
     }
   }
   if (!changes.size) return preview;
 
   const out: ExpandedFlow[] = [];
   for (const row of preview) {
-    const name = typeof row.flow === 'object' ? row.flow.Pollution?.name : undefined;
-    const delta = name === undefined ? undefined : changes.get(name);
-    if (name === undefined || delta === undefined ||
-        row.dimensions?.length || locationKey(row.location ?? location) !== locationKey(location)) {
+    const key = balanceKey(row, location);
+    const delta = changes.get(key);
+    if (!delta) {
       out.push(row);
       continue;
     }
-    changes.delete(name);
-    const total = combine(row.amount * load.amount, delta);
+    changes.delete(key);
+    const total = combine(row.amount * load.amount, delta.amount);
     if (total !== 0) out.push({ ...row, amount: total / load.amount });
   }
   // In particular, electric and burner emissions can cancel in the preview.
-  for (const [name, delta] of changes) {
-    if (delta !== 0) out.push({
-      location, flow: { Pollution: { name } }, amount: delta / load.amount,
-    });
+  for (const delta of changes.values()) {
+    if (delta.amount !== 0) out.push({...delta, amount: delta.amount / load.amount});
   }
   return out;
 }

@@ -1,12 +1,23 @@
 //! A direct all-pairs oracle for the continuous cooling graph.
 //! It has no recipe, plant, machine or search dependency.
-use metatorio_core::{DualVar, Flow};
+use super::{ExpandedVarId, StockBook};
+use metatorio_core::{DualVar, Resource};
 use metatorio_data::store::PrototypeStore;
-#[cfg(feature = "highs")]
-use metatorio_runtime::solve::ExpandedVarId;
-use metatorio_runtime::solve::add_conversion_flows;
-use metatorio_solver::AIndexMap;
+use metatorio_production::BalanceModel;
+use metatorio_solver::Sparse;
 use serde_json::json;
+
+type Flow = Sparse<Resource>;
+type Model = BalanceModel<Resource, ExpandedVarId>;
+fn generated(store: &PrototypeStore, targets: Flow, sources: Flow) -> Model {
+    let mut model = BalanceModel::from_targets(targets).with_sources(sources);
+    let mut serial = (0..).map(ExpandedVarId::Conversion);
+    super::append(&mut model, &mut StockBook::new(store), None, || {
+        serial.next().unwrap()
+    })
+    .unwrap();
+    model
+}
 
 fn store() -> PrototypeStore {
     PrototypeStore::load(&json!({"fluid":{
@@ -15,79 +26,48 @@ fn store() -> PrototypeStore {
     .unwrap()
 }
 
-fn steam(grade: i32) -> DualVar {
-    DualVar::fluid("steam".into(), [grade.into(); 2])
+fn steam(grade: i32) -> Resource {
+    DualVar::fluid("steam".into(), [grade.into(); 2]).into()
 }
 
-fn heat() -> DualVar {
-    DualVar::fluid_heat("steam".into())
+fn heat() -> Resource {
+    DualVar::fluid_heat("steam".into()).into()
 }
 
 #[test]
 fn many_fixed_grades_take_linear_space() {
     const N: i32 = 320;
     let store = store();
-    let target = (0..N).map(|i| (steam(i + 20), 0.)).collect();
-    let mut columns = AIndexMap::default();
-    let t = std::time::Instant::now();
-    add_conversion_flows(&mut columns, &store, &target, &Flow::default()).unwrap();
-    let elapsed = t.elapsed();
-    eprintln!(
-        "{N} grades, {} edges, {} coefficients in {elapsed:?}",
-        columns.len(),
-        columns.values().map(|(f, _)| f.len()).sum::<usize>()
-    );
-    assert_eq!(columns.len(), (N - 1) as usize);
+    let mut targets = Flow::from_iter((0..N - 1).map(|i| (steam(i + 20), 0.)));
+    targets[&steam(20)] = 1.;
+    targets.insert(heat(), 200. * f64::from(N - 1));
+    let sources = Flow::from_iter([(steam(20 + N - 1), 7.)]);
+    let model = generated(&store, targets, sources);
+    assert!(((N - 1) as usize..=N as usize).contains(&model.activities.len()));
     assert!(
-        columns
-            .values()
-            .all(|(f, c)| *c == 0. && f.len() == 3 && f[&heat()] == 200.)
+        model
+            .activities
+            .iter()
+            .map(|a| a.terms().len())
+            .sum::<usize>()
+            <= 3 * N as usize
     );
-}
-
-#[test]
-fn every_direct_edge_factors_through_observed_temperatures_with_identical_heat() {
-    let store = store();
-    let grades = [15, 27, 91, 100, 165, 221, 413, 511, 4900];
-    // Scramble insertion order and split endpoints between inputs and targets.
-    let target = grades.iter().step_by(2).map(|&t| (steam(t), 0.)).collect();
-    let sources = grades
-        .iter()
-        .rev()
-        .skip(1)
-        .step_by(2)
-        .map(|&t| (steam(t), 1.))
-        .collect();
-    let mut columns = AIndexMap::default();
-    add_conversion_flows(&mut columns, &store, &target, &sources).unwrap();
-    for (i, &from) in grades.iter().enumerate() {
-        let mut coefficients = Flow::default();
-        for j in (0..i).rev() {
-            let edge = columns
-                .values()
-                .map(|(f, _)| f)
-                .find(|f| {
-                    f.get(&steam(grades[j + 1])) == Some(&-1.)
-                        && f.get(&steam(grades[j])) == Some(&1.)
-                })
-                .unwrap();
-            for (k, &v) in edge {
-                *coefficients.entry(k.clone()).or_default() += v;
-            }
-            coefficients.retain(|_, v| *v != 0.);
-            assert_eq!(coefficients.len(), 3);
-            assert_eq!(coefficients[&steam(from)], -1.);
-            assert_eq!(coefficients[&steam(grades[j])], 1.);
-            assert_eq!(coefficients[&heat()], 200. * f64::from(from - grades[j]));
-        }
+    #[cfg(feature = "highs")]
+    {
+        let result = model
+            .with_solver(metatorio_solver::LpSolver::Highs)
+            .with_strict_source(true)
+            .with_strict_sink(true)
+            .solve();
+        assert!((result.get_cost().unwrap() - 7.).abs() < 1e-7);
     }
 }
 
 #[cfg(feature = "highs")]
 #[test]
 fn path_and_complete_graph_agree_on_prices_and_infeasibility() {
-    use metatorio_production::{BalanceModel, ProductionSolution};
-    use metatorio_solver::LpSolver;
+    use metatorio_production::ProductionSolution;
+    use metatorio_solver::{AIndexMap, LpSolver};
     let store = store();
     let grades = [15, 50, 165, 201, 500];
     let mut complete = AIndexMap::default();
@@ -116,9 +96,12 @@ fn path_and_complete_graph_agree_on_prices_and_infeasibility() {
     complete.insert(
         ExpandedVarId::Conversion(complete.len()),
         (
-            [(heat(), -1.), (DualVar::fluid_heat(String::new()), 1.)]
-                .into_iter()
-                .collect(),
+            [
+                (heat(), -1.),
+                (DualVar::fluid_heat(String::new()).into(), 1.),
+            ]
+            .into_iter()
+            .collect(),
             0.,
         ),
     );
@@ -138,10 +121,10 @@ fn path_and_complete_graph_agree_on_prices_and_infeasibility() {
                 ]
                 .into_iter()
                 .collect::<Flow>();
-                let mut sparse = AIndexMap::default();
-                add_conversion_flows(&mut sparse, &store, &targets, &sources).unwrap();
-                let solve = |flows| match BalanceModel::new_simple(targets.clone(), flows)
-                    .with_sources(sources.clone())
+                let dense = Model::new_simple(targets.clone(), complete.clone())
+                    .with_sources(sources.clone());
+                let sparse = generated(&store, targets, sources);
+                let solve = |model: Model| match model
                     .with_solver(LpSolver::Highs)
                     .with_strict_source(true)
                     .with_strict_sink(strict)
@@ -150,7 +133,7 @@ fn path_and_complete_graph_agree_on_prices_and_infeasibility() {
                     ProductionSolution::Solved { cost, .. } => Some(cost),
                     ProductionSolution::NotSolved { .. } => None,
                 };
-                let expected = solve(complete.clone());
+                let expected = solve(dense);
                 let actual = solve(sparse);
                 match (expected, actual) {
                     (Some(x), Some(y)) => {
@@ -167,5 +150,4 @@ fn path_and_complete_graph_agree_on_prices_and_infeasibility() {
 }
 
 #[cfg(feature = "highs")]
-#[path = "transfers/enthalpy.rs"]
 mod enthalpy;

@@ -2,7 +2,7 @@
 //! heuristic, never a rule for physically deleting an operation. Both
 //! scopes use the same balance keys. Only a cargo pool adds transfer edges.
 use super::{LocationPricing, RouteIndex};
-use crate::{flow::FlowKey, id::MechanicId, solve::ExpandedVarId};
+use crate::{flow::FlowView, id::MechanicId, solve::ExpandedVarId};
 #[cfg(test)]
 use metatorio_core::DualVar;
 use metatorio_core::{LocalActivity, Location, Resource};
@@ -18,7 +18,7 @@ type Node<'a> = (
     &'a metatorio_core::dimensions::Dimensions,
 );
 
-fn node(key: &impl FlowKey) -> Option<Node<'_>> {
+fn node(key: &Resource) -> Option<Node<'_>> {
     Some((
         key.location(),
         key.flow().access_prototype()?,
@@ -32,8 +32,8 @@ fn is_crop(row: &LocalActivity) -> bool {
     row.kind() == crate::MechanicKind::Plant
 }
 
-fn classifier<'a, I: FlowKey, V: IndexKey>(
-    problem: &'a BalanceModel<I, V>,
+fn classifier<'a, V: IndexKey>(
+    problem: &'a BalanceModel<Resource, V>,
     crops: impl Fn(&V) -> bool,
     cargo: Option<&'a RouteIndex>,
 ) -> Option<impl Fn(&V) -> bool + 'a> {
@@ -126,8 +126,8 @@ fn shipments<'a>(
 
 // A seed owns the activity column, never a conversion or another seed's
 // witness. Deferring it must leave every other numeric identity unchanged.
-fn defer<I: FlowKey, G>(
-    problem: &mut BalanceModel<I, ExpandedVarId>,
+fn defer<G>(
+    problem: &mut BalanceModel<Resource, ExpandedVarId>,
     links: impl IntoIterator<Item = (MechanicId, G)>,
     crop: impl Fn(MechanicId) -> bool,
     cargo: Option<&RouteIndex>,

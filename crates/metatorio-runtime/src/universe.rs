@@ -217,8 +217,8 @@ pub(crate) fn build_universe_problem<'a>(
     metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
     enumeration: &crate::auto_plan::Enumeration,
     restricted: Option<RestrictedSites<'_>>,
-    mut origins: Option<&mut Origins<Option<Location>>>,
-) -> Result<PhysicalProblem<Resource>, crate::RuntimeError> {
+    mut origins: Option<&mut Origins>,
+) -> Result<PhysicalProblem, crate::RuntimeError> {
     let (store, project, source, accessibility) = inputs.parts();
     debug_assert_eq!(source.id, universe.id);
     crate::validate::frame_profile(store, universe, false)?;
@@ -279,7 +279,7 @@ pub(crate) fn solve_universe_probe(
 
 pub(crate) struct PreparedUniverse {
     pub direct: usize,
-    pub origins: Origins<Option<Location>>,
+    pub origins: Origins,
     pub lp: crate::solve::stocks::Prepared<Resource>,
 }
 
@@ -360,7 +360,6 @@ pub(crate) fn solve_universe_inner(
         (inputs.snapshot.project, universe.id),
         project.settings.solver,
         receipts,
-        |site| site.clone(),
     );
     if matches!(result.status, SolveStatus::Solved { .. }) {
         result.report.budgets = budgets;

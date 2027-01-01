@@ -11,7 +11,6 @@
 //!    - Phase II 从 HiGHS 提取行对偶。普通配方用标量检验数，有回流、动态热级或采矿时用完整展开，
 //!      只把检验数 `< 0` 的组合实例化并通过 `HighsColumnGenMaster::add_flow` 热启动追加。
 
-use crate::flow::FlowKey;
 use crate::solve::stocks::{Stock, StockBook};
 use std::collections::HashSet;
 use std::time::Instant;
@@ -98,7 +97,7 @@ pub struct ColumnGenStats {
     pub pricing_ms: f64,
 }
 
-impl<I> From<DriveError> for Failure<I> {
+impl From<DriveError> for Failure {
     fn from(error: DriveError) -> Self {
         match error {
             DriveError::Incomplete(reason) => {
@@ -118,10 +117,7 @@ impl<I> From<DriveError> for Failure<I> {
 }
 
 /// Only a failed master needs a diagnostic in the authored vocabulary.
-fn expose_prices<K: FlowKey>(
-    stocks: &StockBook,
-    prices: &AIndexMap<Stock, f64>,
-) -> AIndexMap<K, f64> {
+fn expose_prices(stocks: &StockBook, prices: &AIndexMap<Stock, f64>) -> AIndexMap<Resource, f64> {
     prices
         .iter()
         .map(|(port, &price)| (stocks.expose(port), price))
@@ -130,15 +126,15 @@ fn expose_prices<K: FlowKey>(
 
 // A change of units starts a new search on the same admitted columns. Record
 // both searches, including zero-violation repairs that have no prices to quote.
-fn price_all<I: FlowKey, F: IndexKey>(
+fn price_all<F: IndexKey>(
     master: &mut HighsColumnGenMaster<Stock, F>,
     stats: &mut ColumnGenStats,
     mut price: impl FnMut(
         &mut HighsColumnGenMaster<Stock, F>,
         &PriceRound<Stock, F>,
         &mut ColumnGenStats,
-    ) -> Result<Coverage, Failure<I>>,
-) -> Result<PriceRound<Stock, F>, Failure<I>> {
+    ) -> Result<Coverage, Failure>,
+) -> Result<PriceRound<Stock, F>, Failure> {
     master.generate_sparse(|master, round, progress| {
         stats.master_solve_ms += progress.solve_time.as_secs_f64() * 1000.;
         stats.phase1_rounds += usize::from(progress.repaired);
@@ -212,15 +208,15 @@ impl crate::FactorySnapshot {
 
 /// None requests the exact directional model. An unresolved export direction
 /// is a disjunction, not infeasibility, and cannot be priced as one LP.
-type ColumnAttempt<M, I> = Result<Option<(Vec<M>, f64, ColumnGenStats)>, Failure<I>>;
+type ColumnAttempt<M> = Result<Option<(Vec<M>, f64, ColumnGenStats)>, Failure>;
 
 /// Only automatic planning may fall back. The same service, cancellation
 /// and budget policy applies to a single site and to a transport network.
-pub(crate) fn automatic<M, I>(
-    attempt: ColumnAttempt<M, I>,
+pub(crate) fn automatic<M>(
+    attempt: ColumnAttempt<M>,
     budgets: &[Budget],
     notices: &mut Vec<String>,
-    diagnostic: impl FnOnce(FailureReason, String, Vec<I>, Vec<I>) -> crate::Diagnostic,
+    diagnostic: impl FnOnce(FailureReason, String, Vec<Resource>, Vec<Resource>) -> crate::Diagnostic,
 ) -> Result<Option<(Vec<M>, f64, ColumnGenStats)>, crate::RuntimeError> {
     crate::solve::check_solve_cancelled()?;
     match attempt {
@@ -237,9 +233,9 @@ pub(crate) fn automatic<M, I>(
     Ok(None)
 }
 
-fn columns_only<M, I>(
-    result: ColumnAttempt<M, I>,
-    diagnostic: impl FnOnce(FailureReason, String, Vec<I>, Vec<I>) -> crate::Diagnostic,
+fn columns_only<M>(
+    result: ColumnAttempt<M>,
+    diagnostic: impl FnOnce(FailureReason, String, Vec<Resource>, Vec<Resource>) -> crate::Diagnostic,
     notices: impl FnOnce(&[M]) -> Vec<String>,
 ) -> ColumnPlan<M> {
     crate::solve::check_solve_cancelled()?;
@@ -450,7 +446,7 @@ pub(crate) fn plan_universe_selected(
     inputs: &crate::universe::UniverseInputs<'_>,
     pricing: &dyn Algorithm,
     mut on_solving: impl FnMut(usize, usize),
-) -> ColumnAttempt<PlanColumn, Resource> {
+) -> ColumnAttempt<PlanColumn> {
     use crate::document::ProductionEntry;
 
     let (store, effective, universe_doc, accessibility) = inputs.parts();
@@ -713,7 +709,7 @@ pub(crate) fn plan_universe_selected(
     let mut prev_cost: Option<f64> = None;
     let mut stagnant_rounds: usize = 0;
     loop {
-        let result = price_all::<Resource, _>(&mut master, &mut stats, |master, round, stats| {
+        let result = price_all(&mut master, &mut stats, |master, round, stats| {
             if let PricingState::Cost { cost, .. } = &round.state {
                 let cost = *cost;
                 if let Some(prev) = prev_cost {
@@ -784,7 +780,7 @@ pub(crate) fn plan_universe_selected(
             let mut admit = |mechanic: PlanColumn,
                              game: &metatorio_core::GameState,
                              fixed: &[f64]|
-             -> Result<(), Failure<Resource>> {
+             -> Result<(), Failure> {
                 crate::solve::check_solve_cancelled()?;
                 let (flow, cost) = crate::universe::column(
                     &lifts.context(store, game),
@@ -965,16 +961,12 @@ mod tests {
                 penalty: None,
             };
             let mut notes = Vec::new();
-            let value = automatic::<(), DualVar>(
-                Err(failure),
-                &[budget],
-                &mut notes,
-                |why, message, _, _| {
+            let value =
+                automatic::<()>(Err(failure), &[budget], &mut notes, |why, message, _, _| {
                     let mut diagnostic = crate::Diagnostic::new("planning", message);
                     diagnostic.reason = Some(why);
                     diagnostic
-                },
-            );
+                });
             (value, notes)
         };
         // A ray of a feasible restricted master survives the addition

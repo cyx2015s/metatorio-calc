@@ -177,8 +177,8 @@ fn check(rt: &Runtime, (f, u): &Pair, generator: &str, fuel: Option<&str>, emitt
                 assert_eq!(draws[0].source, cell.id);
                 check_cost(draws[0].watts, 30e6);
                 assert_eq!(draws[0].emission_delta.len(), 1);
-                assert_eq!(draws[0].emission_delta[0].0, "pollution");
-                check_cost(draws[0].emission_delta[0].1, emitted / 2.);
+                assert_eq!(draws[0].emission_delta[0].resource.flow, air());
+                check_cost(draws[0].emission_delta[0].amount, emitted / 2.);
                 continue;
             }
         }

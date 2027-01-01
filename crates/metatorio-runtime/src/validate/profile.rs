@@ -197,14 +197,11 @@ pub(crate) fn scope_profile(
 
 /// Original terms, before enumeration renumbers activities or the LP
 /// cancels opposing flows. Replacement rows are checked on publication.
-pub(crate) fn frame_profile<'a, I, S, M, F: crate::flow::FlowKey>(
+pub(crate) fn frame_profile(
     store: &PrototypeStore,
-    frame: &'a crate::solve::ProductionFrame<I, S, crate::MechanicEntry<M>, F>,
+    frame: &crate::FactoryFrame,
     preserve: bool,
-) -> Result<(), RuntimeError>
-where
-    crate::state::read::ReadRow<'a>: From<&'a crate::MechanicEntry<M>>,
-{
+) -> Result<(), RuntimeError> {
     for key in frame.balance_keys() {
         check_balance(store, key)?;
     }

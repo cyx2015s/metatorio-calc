@@ -4,6 +4,7 @@ use super::*;
 use metatorio_core::dual_var::role as port;
 use metatorio_data::Temperature;
 use metatorio_production::{BalanceModel, FailureReason, ProductionSolution};
+use metatorio_solver::AIndexMap;
 use metatorio_solver::LpSolver;
 use std::collections::BTreeSet;
 
@@ -12,14 +13,14 @@ const HIGH: f64 = 0.9;
 const CAPACITY: f64 = 1000.;
 type Columns = AIndexMap<ExpandedVarId, (Flow, f64)>;
 
-fn fluid(lo: f64, hi: f64) -> DualVar {
-    DualVar::fluid("steam".into(), Temperature::range([lo, hi]).unwrap())
+fn fluid(lo: f64, hi: f64) -> Resource {
+    DualVar::fluid("steam".into(), Temperature::range([lo, hi]).unwrap()).into()
 }
-fn point(t: f64) -> DualVar {
+fn point(t: f64) -> Resource {
     fluid(t, t)
 }
-fn any_heat() -> DualVar {
-    DualVar::fluid_heat(String::new())
+fn any_heat() -> Resource {
+    DualVar::fluid_heat(String::new()).into()
 }
 fn catalog() -> PrototypeStore {
     PrototypeStore::load(&json!({"fluid":{"steam":{
@@ -32,7 +33,7 @@ fn oracle(targets: &Flow, sources: &Flow) -> Columns {
     let ports: BTreeSet<_> = targets
         .keys()
         .chain(sources.keys())
-        .filter_map(|key| key.get::<port::Fluid>().map(|f| f.temperature))
+        .filter_map(|key| key.flow.get::<port::Fluid>().map(|f| f.temperature))
         .collect();
     let mut columns = Columns::default();
     let mut edge = |from, to, watts| {
@@ -79,8 +80,7 @@ fn costs(
     sources: &Flow,
     strict: bool,
 ) -> (Option<f64>, Option<f64>) {
-    let solve = |columns| match BalanceModel::new_simple(targets.clone(), columns)
-        .with_sources(sources.clone())
+    let solve = |model: Model| match model
         .with_solver(LpSolver::Highs)
         .with_strict_source(true)
         .with_strict_sink(strict)
@@ -93,9 +93,12 @@ fn costs(
         } => None,
         other => panic!("unexpected solver status {other:?}"),
     };
-    let mut generated = Columns::default();
-    add_conversion_flows(&mut generated, store, targets, sources).unwrap();
-    (solve(oracle(targets, sources)), solve(generated))
+    let dense = BalanceModel::new_simple(targets.clone(), oracle(targets, sources))
+        .with_sources(sources.clone());
+    (
+        solve(dense),
+        solve(generated(store, targets.clone(), sources.clone())),
+    )
 }
 
 fn equal(a: Option<f64>, b: Option<f64>) -> bool {

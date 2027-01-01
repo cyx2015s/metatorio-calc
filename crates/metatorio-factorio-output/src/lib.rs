@@ -39,23 +39,23 @@ pub struct BoundaryPort {
 /// additional output at the same site, with its own resource identity.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct BalanceTransfer<K> {
+pub struct ResourceTransfer {
     #[serde(default, skip_serializing_if = "FlowChannel::is_shared")]
     pub from_channel: FlowChannel,
     #[serde(default, skip_serializing_if = "FlowChannel::is_shared")]
     pub to_channel: FlowChannel,
-    pub from: K,
-    pub to: K,
+    pub from: Resource,
+    pub to: Resource,
     pub amount: f64,
     /// Heat goes to this precise flow. It is a co-product of the same
     /// transfer and never a second withdrawal of the hot fluid.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub heat: Option<(K, f64)>,
+    pub heat: Option<(Resource, f64)>,
 }
 
-impl<K: Eq> BalanceTransfer<K> {
+impl ResourceTransfer {
     /// Internal allocations leave the public quantity unchanged.
-    pub fn ports(&self) -> impl Iterator<Item = (&K, f64)> {
+    pub fn ports(&self) -> impl Iterator<Item = (&Resource, f64)> {
         [(&self.from, -self.amount), (&self.to, self.amount)]
             .into_iter()
             .filter(|_| self.from != self.to)
@@ -65,25 +65,25 @@ impl<K: Eq> BalanceTransfer<K> {
 
 /// Whole-factory balances, before selecting sites or pairing flows.
 #[derive(Debug)]
-pub struct Settlement<K = Resource> {
-    ports: AIndexMap<K, BoundaryPort>,
-    pub transfers: Vec<BalanceTransfer<K>>,
+pub struct Settlement {
+    ports: AIndexMap<Resource, BoundaryPort>,
+    pub transfers: Vec<ResourceTransfer>,
 }
 
-impl<K: Eq + std::hash::Hash> Settlement<K> {
-    pub fn new(ports: AIndexMap<K, BoundaryPort>, transfers: Vec<BalanceTransfer<K>>) -> Self {
+impl Settlement {
+    pub fn new(ports: AIndexMap<Resource, BoundaryPort>, transfers: Vec<ResourceTransfer>) -> Self {
         Self { ports, transfers }
     }
 
-    pub fn ports(&self) -> impl Iterator<Item = (&K, &BoundaryPort)> {
+    pub fn ports(&self) -> impl Iterator<Item = (&Resource, &BoundaryPort)> {
         self.ports.iter()
     }
 
-    pub fn get(&self, flow: &K) -> Option<&BoundaryPort> {
+    pub fn get(&self, flow: &Resource) -> Option<&BoundaryPort> {
         self.ports.get(flow)
     }
 
-    pub fn goals(&self) -> impl Iterator<Item = (&K, f64)> {
+    pub fn goals(&self) -> impl Iterator<Item = (&Resource, f64)> {
         self.ports().filter_map(|(k, p)| Some((k, p.goal?)))
     }
 }

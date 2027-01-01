@@ -9,7 +9,7 @@ mod pricing;
 mod publication;
 pub use publication::AnalysisRun;
 mod quotes;
-use crate::flow::FlowKey as Key;
+use crate::flow::FlowView;
 pub use crate::flow::Resource;
 pub use linear::{LinearIndicator, LinearTerm, Measure};
 pub use metrics::{Budget, Indicator};
@@ -394,10 +394,10 @@ impl FactorySnapshot {
     }
 }
 
-fn analyze<K: Key>(
+fn analyze(
     revision: u64,
-    mut model: Model<K, ExpandedVarId>,
-    (columns, routing): (Columns<'_>, crate::solve::routing::Routing<K>),
+    mut model: Model<Resource, ExpandedVarId>,
+    (columns, routing): (Columns<'_>, crate::solve::routing::Routing),
     mut search: AnalysisSearch<'_>,
     current: &[Budget],
     query: &AnalysisQuery,
@@ -537,11 +537,11 @@ fn analyze<K: Key>(
     })
 }
 
-fn plan_usage<K: Key>(
-    model: &Model<K, ExpandedVarId>,
+fn plan_usage(
+    model: &Model<Resource, ExpandedVarId>,
     columns: &Columns<'_>,
     sol: &LpSolution,
-    conversions: Option<&crate::solve::support::ConversionSupport<K>>,
+    conversions: Option<&crate::solve::support::ConversionSupport>,
 ) -> Vec<PlanUsage> {
     let conversions = conversions.filter(|c| !c.is_empty());
     let mut covered = std::collections::HashSet::new();

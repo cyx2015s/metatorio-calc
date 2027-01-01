@@ -3,7 +3,7 @@
 //! directed matching: exchanging through a public balance would lose identity.
 //! Nothing in this file changes the production LP or teaches it about a game.
 use super::{ExpandedVarId, RuntimeError, combustion, rockets};
-use crate::flow::FlowKey as Key;
+use crate::flow::{FlowView, Resource};
 use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::{BalanceModel, ProductionSolution, TargetSpec};
@@ -12,15 +12,15 @@ use metatorio_solver::Sparse;
 /// Disposal and assignment columns are invisible to machine loads. Recover
 /// the public physical surplus from their solution, in its original unit.
 #[derive(Debug)]
-pub(crate) struct Routing<K> {
+pub(crate) struct Routing {
     pub(crate) stocks: super::stocks::StockBook,
-    pub(crate) fuel: combustion::Routing<K>,
-    pub(crate) vent: Vec<(ExpandedVarId, K, f64)>,
+    pub(crate) fuel: combustion::Routing,
+    pub(crate) vent: Vec<(ExpandedVarId, Resource, f64)>,
     pub(crate) exclusive: Vec<[ExpandedVarId; 2]>,
     private_rockets: bool,
     terminals: u64,
 }
-impl<K> Routing<K> {
+impl Routing {
     fn new(stocks: super::stocks::StockBook) -> Self {
         Self {
             stocks,
@@ -33,13 +33,13 @@ impl<K> Routing<K> {
     }
 }
 
-pub(super) enum Exit<K> {
+pub(super) enum Exit {
     Closed,
     Discard,
-    Target(K),
+    Target(Resource),
 }
 
-impl<K: Key> Routing<K> {
+impl Routing {
     pub fn ambiguous(&self) -> bool {
         !self.exclusive.is_empty()
     }
@@ -50,12 +50,12 @@ impl<K: Key> Routing<K> {
     /// lot and reimporting it under a different identity at the same site.
     pub(super) fn terminal(
         &mut self,
-        targets: &mut Vec<TargetSpec<K>>,
-        dest: &K,
+        targets: &mut Vec<TargetSpec<Resource>>,
+        dest: &Resource,
         unit: f64,
         exact: bool,
-        emit: &mut impl FnMut(Sparse<K>) -> ExpandedVarId,
-    ) -> Exit<K> {
+        emit: &mut impl FnMut(Sparse<Resource>) -> ExpandedVarId,
+    ) -> Exit {
         let mut mentioned = false;
         let mut exporting = None;
         for t in targets.iter() {
@@ -104,15 +104,15 @@ impl<K: Key> Routing<K> {
         self.private_rockets || self.fuel.active()
     }
 
-    pub(crate) fn solve_document<I, S, M: crate::analysis::PlanEntry>(
+    pub(crate) fn solve_document(
         &mut self,
-        problem: BalanceModel<K, ExpandedVarId>,
-        frame: &super::ProductionFrame<I, S, crate::MechanicEntry<M>, K>,
+        problem: BalanceModel<Resource, ExpandedVarId>,
+        frame: &super::FactoryFrame,
         session: Option<&metatorio_solver::EditSession>,
-        prepared: Option<&mut Option<super::stocks::Prepared<K>>>,
+        prepared: Option<&mut Option<super::stocks::Prepared<Resource>>>,
     ) -> Result<
         (
-            ProductionSolution<K, ExpandedVarId>,
+            ProductionSolution<Resource, ExpandedVarId>,
             Vec<crate::analysis::BudgetUsage>,
         ),
         RuntimeError,
@@ -140,7 +140,7 @@ impl<K: Key> Routing<K> {
 
     pub fn decode(
         &self,
-        result: &mut ProductionSolution<K, ExpandedVarId>,
+        result: &mut ProductionSolution<Resource, ExpandedVarId>,
     ) -> Result<combustion::Receipts, RuntimeError> {
         let mut receipts = combustion::Receipts::default();
         if self.active() {
@@ -170,13 +170,13 @@ impl<K: Key> Routing<K> {
 
 /// Both physical scopes assemble and publish the same kinds of transfers,
 /// using one sequence of column IDs. Pricing can omit the receipt table.
-pub(crate) fn with_conversions<K: Key>(
+pub(crate) fn with_conversions(
     store: &PrototypeStore,
-    problem: &mut BalanceModel<K, ExpandedVarId>,
+    problem: &mut BalanceModel<Resource, ExpandedVarId>,
     fuel: combustion::Inputs,
-    pending: impl IntoIterator<Item = K>,
+    pending: impl IntoIterator<Item = Resource>,
     mut record: Option<&mut super::conversion::Connections>,
-) -> Result<Routing<K>, RuntimeError> {
+) -> Result<Routing, RuntimeError> {
     let mut conversions = (0..).map(ExpandedVarId::Conversion);
     let mut next = || conversions.next().unwrap();
     let mut stocks = super::stocks::StockBook::new(store);

@@ -1,5 +1,5 @@
 use super::{PricingGroup, RouteIndex, pricing::pricing_group_io};
-use crate::flow::FlowKey as Key;
+use crate::flow::FlowView;
 use metatorio_core::{Context, Resource};
 use metatorio_production::{BalanceModel, FailureReason};
 use metatorio_solver::{AIndexSet, Error, IndexKey, Sparse};
@@ -7,7 +7,7 @@ use metatorio_solver::{AIndexSet, Error, IndexKey, Sparse};
 /// A callback that failed or made an invalid proposal must never be
 /// silently replaced by the budget verification fallback.
 #[derive(Debug)]
-pub(crate) enum Failure<I> {
+pub(crate) enum Failure {
     /// Input and extension errors carry their original code across both
     /// planning policies. They cannot become a budget retry or a missing flow.
     Input(crate::RuntimeError),
@@ -21,25 +21,30 @@ pub(crate) enum Failure<I> {
     Model {
         reason: FailureReason,
         description: String,
-        no_provider: Vec<I>,
-        no_consumer: Vec<I>,
+        no_provider: Vec<Resource>,
+        no_consumer: Vec<Resource>,
     },
 }
 
-impl<I> From<crate::RuntimeError> for Failure<I> {
+impl From<crate::RuntimeError> for Failure {
     fn from(error: crate::RuntimeError) -> Self {
         Self::Input(error)
     }
 }
 
-impl<I> Failure<I> {
+impl Failure {
     pub(super) fn pricing(message: String) -> Self {
         Self::Input(crate::RuntimeError::InvalidValue(message))
     }
 
     pub(super) fn into_error(
         self,
-        diagnostic: impl FnOnce(FailureReason, String, Vec<I>, Vec<I>) -> crate::Diagnostic,
+        diagnostic: impl FnOnce(
+            FailureReason,
+            String,
+            Vec<Resource>,
+            Vec<Resource>,
+        ) -> crate::Diagnostic,
     ) -> crate::RuntimeError {
         let (reason, description, no_provider, no_consumer) = match self {
             Self::Input(error) => return error,
@@ -105,16 +110,16 @@ impl<I> Failure<I> {
 /// Phase I can price every step in a chain. Keep a directional hint only
 /// if the active columns and all still-delayed families lack that direction.
 /// An overestimate of possible support can only suppress a hint.
-pub(super) struct Gaps<I> {
-    providers: AIndexSet<I>,
-    consumers: AIndexSet<I>,
+pub(super) struct Gaps {
+    providers: AIndexSet<Resource>,
+    consumers: AIndexSet<Resource>,
 }
 
-impl<I: Key> Gaps<I> {
+impl Gaps {
     pub(super) fn of<R: IndexKey>(
-        active: BalanceModel<I, R>,
-        prices: &Sparse<I>,
-    ) -> Result<Self, Failure<I>> {
+        active: BalanceModel<Resource, R>,
+        prices: &Sparse<Resource>,
+    ) -> Result<Self, Failure> {
         let (mut providers, mut consumers) =
             active.phase_one_gaps(prices).map_err(Failure::backend)?;
         providers.retain(|k| !k.flow().internal());
@@ -125,7 +130,7 @@ impl<I: Key> Gaps<I> {
         })
     }
 
-    pub(super) fn infeasible(self, notices: &[String]) -> Failure<I> {
+    pub(super) fn infeasible(self, notices: &[String]) -> Failure {
         let mut message = String::from("当前候选范围内无可行解");
         for (label, keys) in [("无供给", &self.providers), ("无消耗", &self.consumers)] {
             if !keys.is_empty() {
@@ -141,13 +146,13 @@ impl<I: Key> Gaps<I> {
     }
 }
 
-impl Gaps<Resource> {
+impl Gaps {
     pub(super) fn exclude_groups(
         &mut self,
         ctx: &Context<'_>,
         groups: &[PricingGroup],
         site: Option<&metatorio_core::Location>,
-    ) -> Result<(), Failure<Resource>> {
+    ) -> Result<(), Failure> {
         for (i, group) in groups.iter().enumerate() {
             if self.providers.is_empty() && self.consumers.is_empty() {
                 break;
@@ -170,7 +175,7 @@ impl Gaps<Resource> {
         &mut self,
         routes: &RouteIndex,
         prices: &Sparse<Resource>,
-    ) -> Result<(), Failure<Resource>> {
+    ) -> Result<(), Failure> {
         for (key, &price) in prices {
             let gaps = if price > 0. {
                 &mut self.providers

@@ -1,7 +1,7 @@
 //! Historical maps kept the first position and last value. Reproduce that
 //! rule exactly once, before entities are allocated. Every repair protects
 //! the source file from automatic saves. Ordinary targets are additive.
-use crate::{Diagnostic, ExternalInput, ProjectDocument, TargetExpression, flow::FlowKey};
+use crate::{Diagnostic, ExternalInput, ProjectDocument, TargetExpression, flow::Resource};
 use std::{borrow::Cow, collections::HashMap, hash::Hash};
 
 #[derive(Default)]
@@ -60,7 +60,7 @@ impl Merges {
         });
     }
 
-    fn prices<F: FlowKey>(&mut self, rows: &mut Vec<ExternalInput<F>>, label: &str) {
+    fn prices(&mut self, rows: &mut Vec<ExternalInput<Resource>>, label: &str) {
         self.collapse(rows, |r| r.flow.purchase_port(), |r|r.penalty, |r,v| r.penalty=v, |first,other,effective| {
             let kept=first.id.0;
             let dropped=other.id.0;

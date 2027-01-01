@@ -14,12 +14,12 @@ pub(super) struct Template {
     store: StoreIdentity,
     game: GameState,
     table: FactoryFrame,
-    orders: Arc<Requirements<Resource>>,
+    orders: Arc<Requirements>,
     merged: Option<inputs::MergeOrder>,
     costs: crate::document::OrbitalTransportCosts,
     solver: metatorio_solver::LpSolver,
     lp: stocks::Prepared<Resource>,
-    origins: Origins<Option<metatorio_core::Location>>,
+    origins: Origins,
 }
 
 impl Template {
@@ -52,7 +52,6 @@ impl Template {
                 (inputs.project, inputs.factory_id()),
                 self.solver,
                 Default::default(),
-                Clone::clone,
             ))
         }))
     }

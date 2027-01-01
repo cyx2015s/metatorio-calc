@@ -1,7 +1,7 @@
 import {locationKey, locationLabel, productionGroup, visibleRows} from "./located.ts";
 import { dimensionLabel } from "../resource-id.ts";
 import type { Location, DimensionValue, FlowChannel, SolveDiagnostics } from '../runtime/types';
-import { exactFlowKey, balanceKey, purchasePort, sourceKey, type ResourceRow } from '../flow-key.ts';
+import { balanceKey, purchasePort, sourceKey, type ResourceRow } from '../flow-key.ts';
 import { physicalRoutes, port, upstreamPorts, visibleRoutes, type Port } from './routes.ts';
 import type { DualVar, ExternalInput, MechanicEntry, TimeScale } from '../runtime/types';
 import type { ExpandedFlow } from '../mechanic-filter';
@@ -182,13 +182,12 @@ function addActivities({source, nodes, visible, flowNode, edge}: Graph) {
     if (!(scale > 0)) continue;
     const ports = source.index.get(entry.id);
     if (!ports) continue;
-    const channels = qualified?.length ? new Map(qualified.map(([key, c]) => [exactFlowKey(key), c])) : undefined;
+    const channels = qualified?.length ? new Map(qualified.map(([key, c]) => [balanceKey(key), c])) : undefined;
     for (const item of ports) {
       const location = item.location ?? node.location;
       if (source.isolateLocations && locationKey(location) !== locationKey(node.location)) continue;
       if (!Number.isFinite(item.amount) || item.amount === 0) continue;
-      const channel = !item.dimensions?.length && channels && locationKey(location) === locationKey(node.location)
-        ? channels.get(exactFlowKey(item.flow)) : undefined;
+      const channel = channels?.get(balanceKey(item, location));
       const p = port(item, channel, location);
       if (!visible(p)) continue;
       const flow = flowNode(p);

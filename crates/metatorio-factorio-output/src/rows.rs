@@ -1,5 +1,5 @@
-use crate::{BalanceTransfer, FlowChannel};
-use metatorio_core::{DualVar, Location, PlanColumn, Resource};
+use crate::{FlowChannel, ResourceTransfer};
+use metatorio_core::{Location, PlanColumn, Resource, expand::AddressedFlows};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -46,11 +46,9 @@ pub struct FuelDraw {
     /// Enabled item conversion row, including the exact fuel quality.
     pub source: MechanicId,
     pub watts: f64,
-    /// Add these totals per second to the nominal preview times activity.
-    /// They belong to the consuming row at its own location, including
-    /// pollutants with a zero nominal balance.
+    /// Signed totals per second, including pollutants absent in the unit preview.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub emission_delta: Vec<(String, f64)>,
+    pub emission_delta: Vec<ResourceBalance>,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -63,26 +61,23 @@ pub struct MechanicSolution {
     /// The exposed flow keeps its public unit. A channel qualifies that
     /// same rate, never adds a second source or consumption.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub channels: Vec<(DualVar, FlowChannel)>,
+    pub channels: Vec<(Resource, FlowChannel)>,
     /// None for a plain compatibility group. In a metered group only these
     /// draws may have a non-unit multiplier. The remainder burns at 1x.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fuel_draws: Option<Vec<FuelDraw>>,
     pub mechanic: MechanicId,
     pub amount: f64,
-    /// 单台实例成本（按设备占地格数计算，尺寸缺失时估算每台 16 格）。
+    /// Unit cost in the factory objective, before multiplying by load.
     pub cost: f64,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResourceBalance {
-    pub resource: crate::flow::Resource,
+    pub resource: Resource,
     pub amount: f64,
 }
-
-/// Preserve both full resource addresses across publication and replay.
-pub type ResourceTransfer = BalanceTransfer<Resource>;
 
 impl ResourceTransfer {
     /// Scale a physical assignment and all its outputs together.
@@ -96,32 +91,11 @@ impl ResourceTransfer {
     }
 }
 
-/// Realized signed ports per second. Working inputs and outputs stay
-/// separate even for an item returned unchanged. Concrete energy-source
-/// events are separate from the working connections of the same machine.
-/// Abstract fuel and nominal emissions precede assignment. The row's
-/// FuelDraw values are already totals per second.
-#[derive(Debug)]
-pub struct ActivityPorts<K> {
-    pub working: Vec<(K, f64)>,
-    pub fuel: Vec<(K, f64)>,
-}
-
-impl<K> ActivityPorts<K> {
-    pub fn iter(&self) -> impl Iterator<Item = (&K, f64)> {
-        self.working
-            .iter()
-            .chain(&self.fuel)
-            .map(|(k, rate)| (k, *rate))
-    }
-}
-
-/// One bound result row. Its scalar can denote machine equivalents, an
-/// inventory, a conversion rate or a delivery rate, depending on the activity.
-pub struct SolvedActivity<'a, D = PlanColumn, K = Resource> {
+/// Realized physical ports. FuelDraw differences are already totals per second.
+pub struct SolvedActivity<'a> {
     pub row: &'a MechanicSolution,
-    pub definition: &'a D,
-    pub ports: ActivityPorts<K>,
+    pub definition: &'a PlanColumn,
+    pub ports: AddressedFlows,
 }
 
 impl SolvedActivity<'_> {

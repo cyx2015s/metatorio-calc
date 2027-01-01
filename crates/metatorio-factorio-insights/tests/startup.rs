@@ -15,7 +15,7 @@ use metatorio_factorio_output::{FlowChannel, ResourceTransfer, Settlement, Solve
 use metatorio_runtime::{
     ExternalInputId, FlowTarget, MechanicId, ProjectDocument, Runtime, SolveStatus, TargetId,
     analysis::{Budget, Indicator},
-    flow::FlowKey,
+    flow::FlowView,
 };
 use rocket::*;
 use serde_json::{Value, json};
@@ -65,9 +65,9 @@ fn two_launches(tokens: u32) -> Runtime {
     runtime(&data, project)
 }
 
-fn waits<D, K: FlowKey>(
-    rows: &[SolvedActivity<'_, D, K>],
-    point: &Settlement<K>,
+fn waits(
+    rows: &[SolvedActivity<'_>],
+    point: &Settlement,
     status: &SolveStatus,
     purchased: f64,
 ) -> usize {
@@ -205,11 +205,7 @@ fn two_burners(named: bool, second: (DualVar, f64), cap: f64) -> (Value, Project
     (data, p)
 }
 
-fn burner_waits<D, K: FlowKey>(
-    rows: &[SolvedActivity<'_, D, K>],
-    point: &Settlement<K>,
-    named: bool,
-) -> [bool; 2] {
+fn burner_waits(rows: &[SolvedActivity<'_>], point: &Settlement, named: bool) -> [bool; 2] {
     use burner::*;
     let report = startup::inspect(rows, point);
     assert!(

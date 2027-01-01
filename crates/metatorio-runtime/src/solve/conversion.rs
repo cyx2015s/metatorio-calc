@@ -5,9 +5,9 @@ use super::{
     ExpandedVarId, MechanicId, MechanicSolution, ResourceBalance, RuntimeError, SolveDiagnostics,
     SolveResult, SolveStatus, stocks::StockBook,
 };
-use crate::flow::{FlowKey as Key, FlowView};
+use crate::flow::FlowView;
 use metatorio_core::dual_var::role as port;
-use metatorio_core::{DualVar, Flow, FlowId, Location, Temperature};
+use metatorio_core::{DualVar, FlowId, Location, Resource, Temperature};
 use metatorio_data::{
     FluidComponent,
     store::{PrototypeGroup, PrototypeId, PrototypeStore},
@@ -16,18 +16,18 @@ use metatorio_production::{BalanceModel, ProductionSolution};
 use metatorio_solver::{AIndexMap, Sparse};
 use std::collections::{BTreeMap, HashMap};
 
+use metatorio_factorio_output::FlowChannel;
 pub use metatorio_factorio_output::ResourceTransfer;
-use metatorio_factorio_output::{BalanceTransfer, FlowChannel};
 
 /// A real transfer always has a column at both ends, even when the
 /// intermediate grade nets to zero. Use those observed grades to check
 /// adjacency without enumerating the quadratic graph of interval pairs.
-pub(crate) fn bind_transfers<K: Key>(
+pub(crate) fn bind_transfers(
     prototype: &PrototypeStore,
     flows: &[ResourceBalance],
     transfers: &[ResourceTransfer],
-    observed: impl Fn(&K) -> bool,
-) -> Result<Vec<BalanceTransfer<K>>, String> {
+    observed: impl Fn(&Resource) -> bool,
+) -> Result<Vec<ResourceTransfer>, String> {
     let mut grades = SiteGrades::new();
     for edge in transfers {
         if let Some(port::Fluid { name, .. }) = edge.from.flow.get() {
@@ -50,33 +50,16 @@ pub(crate) fn bind_transfers<K: Key>(
             points.sort_unstable();
         }
     }
-    transfers
-        .iter()
-        .map(|edge| {
-            let invalid = || format!("工厂的资源转换无效 {edge:?}");
-            let from = K::from_port(&edge.from).ok_or_else(invalid)?;
-            let to = K::from_port(&edge.to).ok_or_else(invalid)?;
-            if !observed(&from) || !observed(&to) || !valid_at_site(edge, prototype, &grades) {
-                return Err(invalid());
-            }
-            let heat = edge
-                .heat
-                .as_ref()
-                .map(|(flow, watts)| K::from_port(flow).map(|k| (k, *watts)).ok_or_else(invalid))
-                .transpose()?;
-            if heat.as_ref().is_some_and(|(port, _)| !observed(port)) {
-                return Err(invalid());
-            }
-            Ok(BalanceTransfer {
-                from_channel: edge.from_channel,
-                to_channel: edge.to_channel,
-                from,
-                to,
-                amount: edge.amount,
-                heat,
-            })
-        })
-        .collect()
+    for edge in transfers {
+        if !observed(&edge.from)
+            || !observed(&edge.to)
+            || edge.heat.as_ref().is_some_and(|(k, _)| !observed(k))
+            || !valid_at_site(edge, prototype, &grades)
+        {
+            return Err(format!("工厂的资源转换无效 {edge:?}"));
+        }
+    }
+    Ok(transfers.to_vec())
 }
 
 type Domain<'a> = (
@@ -208,18 +191,18 @@ fn unfiltered(key: &DualVar) -> Option<&'static DualVar> {
 #[derive(Debug, Default)]
 pub(crate) struct Connections {
     pub(super) transfers: Vec<(ExpandedVarId, ResourceTransfer)>,
-    pub(super) channels: HashMap<MechanicId, Vec<(DualVar, FlowChannel)>>,
+    pub(super) channels: HashMap<MechanicId, Vec<(Resource, FlowChannel)>>,
 }
 
 /// Metadata for decoding a fixed solve or a later change of target amounts.
 /// Analysis, quoting and delayed pricing build no such display tables.
 #[derive(Debug)]
-pub(crate) struct Origins<Site> {
-    pub machines: HashMap<MechanicId, (Site, f64)>,
+pub(crate) struct Origins {
+    pub machines: HashMap<MechanicId, (Option<Location>, f64)>,
     pub connections: Connections,
 }
 
-impl<Site> Default for Origins<Site> {
+impl Default for Origins {
     fn default() -> Self {
         Self {
             machines: HashMap::new(),
@@ -228,17 +211,16 @@ impl<Site> Default for Origins<Site> {
     }
 }
 
-impl<Site> Origins<Site> {
+impl Origins {
     /// Publish the signed physical solution once. Keep compact native keys
     /// through optimisation, consuming them here without cloning the catalog.
-    pub fn result<K: Key>(
+    pub fn result(
         &self,
-        solution: ProductionSolution<K, ExpandedVarId>,
-        boundary: crate::boundary::Boundary<'_, K>,
+        solution: ProductionSolution<Resource, ExpandedVarId>,
+        boundary: crate::boundary::Boundary<'_>,
         address: (crate::ProjectId, crate::FactoryId),
         solver: metatorio_solver::LpSolver,
         mut receipts: super::combustion::Receipts,
-        location: impl Fn(&Site) -> Option<Location>,
     ) -> SolveResult {
         let (status, report) = match solution {
             ProductionSolution::Solved {
@@ -258,7 +240,7 @@ impl<Site> Origins<Site> {
                         let mechanic = id.mechanic()?;
                         let (site, cost) = &self.machines[&mechanic];
                         Some(MechanicSolution {
-                            location: location(site),
+                            location: site.clone(),
                             mechanic,
                             amount,
                             cost: *cost,
@@ -315,17 +297,17 @@ impl<Site> Origins<Site> {
         }
     }
 
-    fn diagnostics<K: Key>(
+    fn diagnostics(
         &self,
         report: metatorio_solver::SolveReport,
         point: &Sparse<ExpandedVarId>,
-        purchases: Vec<metatorio_production::Trade<K>>,
-        disposals: Vec<metatorio_production::Trade<K>>,
+        purchases: Vec<metatorio_production::Trade<Resource>>,
+        disposals: Vec<metatorio_production::Trade<Resource>>,
         boundary: Vec<crate::boundary::BoundaryFlow>,
     ) -> SolveDiagnostics {
         let mut diagnostics = SolveDiagnostics::from_solver(report);
-        let trades = |rows: Vec<metatorio_production::Trade<K>>,
-                      resource: fn(&K) -> crate::analysis::Resource| {
+        let trades = |rows: Vec<metatorio_production::Trade<Resource>>,
+                      resource: fn(&Resource) -> crate::analysis::Resource| {
             rows.into_iter()
                 .map(|trade| crate::analysis::SupplyUsage {
                     resource: resource(&trade.resource),
@@ -334,8 +316,8 @@ impl<Site> Origins<Site> {
                 })
                 .collect()
         };
-        diagnostics.supplies = trades(purchases, K::supply_resource);
-        diagnostics.disposals = trades(disposals, K::resource);
+        diagnostics.supplies = trades(purchases, Resource::supply_resource);
+        diagnostics.disposals = trades(disposals, Resource::resource);
         diagnostics.boundary = boundary;
         diagnostics.transfers = self
             .connections
@@ -354,38 +336,8 @@ impl<Site> Origins<Site> {
 }
 
 /// Add zero-cost directional columns without using any physical row ID.
-pub fn add_conversion_flows(
-    flows: &mut AIndexMap<ExpandedVarId, (Flow, f64)>,
-    prototype: &PrototypeStore,
-    target: &Flow,
-    sources: &Flow,
-) -> Result<(), RuntimeError> {
-    let mut next = flows
-        .keys()
-        .filter_map(|id| match id {
-            ExpandedVarId::Conversion(index) => Some(index + 1),
-            ExpandedVarId::Mechanic(_) => None,
-        })
-        .max()
-        .unwrap_or(0)..;
-    let columns = infer(
-        &mut StockBook::new(prototype),
-        target.keys(),
-        sources,
-        flows
-            .values()
-            .flat_map(|(flow, _)| flow.iter().map(|(k, &v)| (k, v))),
-        None,
-        || ExpandedVarId::Conversion(next.next().unwrap()),
-    )?;
-    flows.extend(columns.into_iter().map(|(id, flow)| (id, (flow, 0.))));
-    Ok(())
-}
-
-/// Production models already have a fresh ID allocator. Read the actual
-/// equations, including zero RHS, without inventing a second target map.
-pub(crate) fn append<K: Key>(
-    model: &mut BalanceModel<K, ExpandedVarId>,
+pub(crate) fn append(
+    model: &mut BalanceModel<Resource, ExpandedVarId>,
     stocks: &mut StockBook,
     record: Option<&mut Vec<(ExpandedVarId, ResourceTransfer)>>,
     allocate: impl FnMut() -> ExpandedVarId,
@@ -408,15 +360,15 @@ pub(crate) fn append<K: Key>(
     Ok(())
 }
 
-fn infer<'a, K: Key + 'a>(
+fn infer<'a>(
     stocks: &mut StockBook,
-    target: impl Iterator<Item = &'a K>,
-    sources: &'a Sparse<K>,
-    flows: impl Iterator<Item = (&'a K, f64)>,
+    target: impl Iterator<Item = &'a Resource>,
+    sources: &'a Sparse<Resource>,
+    flows: impl Iterator<Item = (&'a Resource, f64)>,
     mut record: Option<&mut Vec<(ExpandedVarId, ResourceTransfer)>>,
     mut allocate: impl FnMut() -> ExpandedVarId,
-) -> Result<Vec<(ExpandedVarId, Sparse<K>)>, RuntimeError> {
-    let mut sites = BTreeMap::<Domain<'_>, (&K, Ports)>::new();
+) -> Result<Vec<(ExpandedVarId, Sparse<Resource>)>, RuntimeError> {
+    let mut sites = BTreeMap::<Domain<'_>, (&Resource, Ports)>::new();
     for key in target {
         observe(stocks, &mut sites, key, Origin::Target)?;
     }
@@ -484,10 +436,10 @@ struct Directions {
     receives: bool,
 }
 
-fn observe<'a, K: Key>(
+fn observe<'a>(
     stocks: &mut StockBook,
-    sites: &mut BTreeMap<Domain<'a>, (&'a K, Ports)>,
-    key: &'a K,
+    sites: &mut BTreeMap<Domain<'a>, (&'a Resource, Ports)>,
+    key: &'a Resource,
     origin: Origin,
 ) -> Result<(), RuntimeError> {
     let flow = key.flow();
@@ -719,3 +671,6 @@ impl FluidPorts {
         Ok(heat.filter(|_| capacity > 0.))
     }
 }
+
+#[cfg(test)]
+mod tests;

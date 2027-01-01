@@ -11,66 +11,41 @@ use std::{collections::BTreeSet, ops::Deref, sync::Arc};
 
 /// These vectors preserve order, including repeated direct demands. The
 /// identifiers are retained for analysis and publication, never LP keys.
-#[derive(Clone, Debug)]
-pub struct Requirements<F> {
-    pub targets: Vec<FlowTarget<F>>,
-    pub target_expressions: Vec<TargetExpression<F>>,
-    pub external_inputs: Vec<ExternalInput<F>>,
+#[derive(Clone, Debug, Default)]
+pub struct Requirements {
+    pub targets: Vec<FlowTarget<Resource>>,
+    pub target_expressions: Vec<TargetExpression<Resource>>,
+    pub external_inputs: Vec<ExternalInput<Resource>>,
     pub budgets: Vec<Budget>,
 }
 
-/// Both scope kinds share the same requirement and row storage. Freeze these
-/// independently so a support probe can borrow the original requirements.
-#[derive(Clone, Debug)]
-pub struct ProductionFrame<I, S, M, F> {
-    pub id: I,
-    pub environment: S,
+/// Planning may replace the rows while sharing the original requirements.
+#[derive(Clone, Debug, Default)]
+pub struct FactoryFrame {
+    pub id: FactoryId,
+    pub environment: FactoryEnvironment,
     pub discover_sites: bool,
     pub(crate) retained: BTreeSet<Location>,
-    pub mechanics: MechanicRows<M>,
+    pub mechanics: MechanicRows<ProductionEntry>,
     pub strict_source: bool,
     pub strict_sink: bool,
-    pub requirements: Arc<Requirements<F>>,
+    pub requirements: Arc<Requirements>,
 }
 
-impl<I, S, M, F> Deref for ProductionFrame<I, S, M, F> {
-    type Target = Requirements<F>;
+impl Deref for FactoryFrame {
+    type Target = Requirements;
     fn deref(&self) -> &Self::Target {
         &self.requirements
     }
 }
 
-// A detached trial may replace rows or change its RHS. Only a private
-// capture made by Runtime can authorize the publication of a solution.
-impl<I, S, M, F: Clone> std::ops::DerefMut for ProductionFrame<I, S, M, F> {
+impl std::ops::DerefMut for FactoryFrame {
     fn deref_mut(&mut self) -> &mut Self::Target {
         Arc::make_mut(&mut self.requirements)
     }
 }
 
-impl<I: Default, S: Default, M, F> Default for ProductionFrame<I, S, M, F> {
-    fn default() -> Self {
-        Self {
-            id: I::default(),
-            environment: S::default(),
-            discover_sites: false,
-            retained: Default::default(),
-            mechanics: Vec::new().into(),
-            strict_source: false,
-            strict_sink: false,
-            requirements: Arc::new(Requirements {
-                targets: Vec::new(),
-                target_expressions: Vec::new(),
-                external_inputs: Vec::new(),
-                budgets: Vec::new(),
-            }),
-        }
-    }
-}
-
 pub use metatorio_core::planet::FactoryEnvironment;
-
-pub type FactoryFrame = ProductionFrame<FactoryId, FactoryEnvironment, ProductionEntry, Resource>;
 
 impl FactoryFrame {
     /// Preserve the destination set of disabled or excluded activities

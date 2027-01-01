@@ -5,7 +5,7 @@
 use super::{ExpandedVarId, RuntimeError, check_solve_cancelled};
 use crate::analysis::PlanColumn;
 use crate::document::ProductionEntry;
-use crate::flow::FlowKey as Key;
+use crate::flow::{FlowView, Resource};
 use crate::id::MechanicId;
 use metatorio_core::dual_var::role as port;
 use metatorio_production::BalanceModel;
@@ -15,28 +15,28 @@ use metatorio_solver::{AIndexMap, Sparse as Flow};
 /// witnessing it. Intern grades because O(n²) cooling edges can share only
 /// n destinations. Keep the complete key, including the location. Never
 /// invent a grade or recipe by looking it up in the prototype store.
-pub(crate) struct ConversionSupport<K> {
+pub(crate) struct ConversionSupport {
     edges: Vec<(ExpandedVarId, usize)>,
-    grades: Vec<(K, ExpandedVarId)>,
+    grades: Vec<(Resource, ExpandedVarId)>,
 }
 
-impl<K: Key> ConversionSupport<K> {
+impl ConversionSupport {
     pub(crate) fn collect<'a>(
-        problem: &'a BalanceModel<K, ExpandedVarId>,
-        vents: &'a [(ExpandedVarId, K, f64)],
+        problem: &'a BalanceModel<Resource, ExpandedVarId>,
+        vents: &'a [(ExpandedVarId, Resource, f64)],
     ) -> Result<Self, RuntimeError> {
         // Both native builders append conversions as a contiguous suffix.
         // Read it *before* CG defers/prunes any real candidates. A pure item
         // model needs no scan of real columns and no extra solve.
         let mut edges = Vec::new();
-        let mut grades: AIndexMap<&K, Option<&ExpandedVarId>> = AIndexMap::default();
-        let owned = |key: &K| {
+        let mut grades: AIndexMap<&Resource, Option<&ExpandedVarId>> = AIndexMap::default();
+        let owned = |key: &Resource| {
             problem
                 .target
                 .iter()
                 .any(|t| t.coefficients.contains_key(key))
         };
-        let mut record = |id: &ExpandedVarId, key: &'a K| {
+        let mut record = |id: &ExpandedVarId, key: &'a Resource| {
             let grade = if let Some(index) = grades.get_index_of(key) {
                 index
             } else {
@@ -134,7 +134,7 @@ impl<K: Key> ConversionSupport<K> {
     pub(crate) fn needed<'a>(
         &'a self,
         active: impl Fn(&ExpandedVarId) -> bool + 'a,
-    ) -> impl Iterator<Item = &'a (K, ExpandedVarId)> {
+    ) -> impl Iterator<Item = &'a (Resource, ExpandedVarId)> {
         self.edges
             .iter()
             .filter(move |(edge, _)| active(edge))
@@ -357,10 +357,10 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let conversions = ConversionSupport::<DualVar> {
+        let conversions = ConversionSupport {
             edges: vec![(ExpandedVarId::Conversion(0), 0); 2],
             grades: vec![(
-                DualVar::electricity(),
+                DualVar::electricity().into(),
                 ExpandedVarId::Mechanic(MechanicId(4)),
             )],
         };
@@ -399,7 +399,9 @@ mod tests {
     #[test]
     fn no_dynamic_conversion_or_budget_needs_no_second_solve() {
         let mut flows = AIndexMap::default();
-        let plate = DualVar::item(metatorio_core::IdWithQuality::new("plate", "normal"));
+        let plate = Resource::from(DualVar::item(metatorio_core::IdWithQuality::new(
+            "plate", "normal",
+        )));
         for id in 0..1024 {
             flows.insert(
                 ExpandedVarId::Mechanic(MechanicId(id)),

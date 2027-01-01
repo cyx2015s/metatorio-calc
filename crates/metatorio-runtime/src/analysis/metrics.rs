@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::linear::{LinearIndicator, WeightsByKind, validate_definitions};
 use super::{BudgetUsage, Candidate, Measure, PlanEntry, RuntimeError, analysis_error};
-use crate::{ExpandedVarId, MechanicEntry, MechanicId, solve::ProductionFrame};
+use crate::{ExpandedVarId, FactoryFrame, MechanicId, ProductionEntry};
 
 use crate::flow::{FlowView as Key, Resource};
 use crate::solve::stocks::Lookup;
@@ -552,39 +552,34 @@ impl<'a> Evaluator<'a> {
     }
 }
 
-/// Frames built from a catalogue use dense IDs. Resolve directly in that
-/// slice instead of hashing a second copy of every candidate. For sparse
-/// document IDs, index references to the real rows and project on demand.
-pub(super) struct Columns<'a>(Box<dyn Fn(MechanicId) -> Option<Candidate<'a>> + 'a>);
-
+/// Enumerated columns use consecutive IDs. User rows can have gaps.
+pub(super) struct Columns<'a> {
+    rows: &'a [ProductionEntry],
+    positions: Option<HashMap<MechanicId, usize>>,
+}
 impl<'a> Columns<'a> {
-    pub fn of<I, S, M: 'a, K>(frame: &'a ProductionFrame<I, S, MechanicEntry<M>, K>) -> Self
-    where
-        M: PlanEntry,
-    {
-        let rows: &'a [_] = &frame.mechanics;
-        if rows
-            .iter()
-            .enumerate()
-            .all(|(i, row)| row.id.0 == i as u64 + 1)
-        {
-            return Self(Box::new(move |id| {
-                let row = rows.get(usize::try_from(id.0.checked_sub(1)?).ok()?)?;
-                row.enabled.then(|| row.mechanic.candidate())
-            }));
-        }
-        let enabled: HashMap<_, _> = rows
-            .iter()
-            .filter(|r| r.enabled)
-            .map(|r| (r.id, &r.mechanic))
-            .collect();
-        Self(Box::new(move |id| {
-            enabled.get(&id).copied().map(PlanEntry::candidate)
-        }))
+    pub fn of(frame: &'a FactoryFrame) -> Self {
+        let rows = &frame.mechanics;
+        let dense = rows.iter().enumerate().all(|(i, r)| r.id.0 == i as u64 + 1);
+        let positions = (!dense).then(|| {
+            rows.iter()
+                .enumerate()
+                .filter(|(_, r)| r.enabled)
+                .map(|(i, r)| (r.id, i))
+                .collect()
+        });
+        Self { rows, positions }
     }
-
+    fn candidate(&self, id: MechanicId) -> Option<Candidate<'a>> {
+        let index = match &self.positions {
+            None => usize::try_from(id.0.checked_sub(1)?).ok()?,
+            Some(by_id) => *by_id.get(&id)?,
+        };
+        let row = self.rows.get(index)?;
+        row.enabled.then(|| row.mechanic.candidate())
+    }
     fn resolve(&self, id: MechanicId) -> Result<Candidate<'a>, RuntimeError> {
-        (self.0)(id).ok_or_else(|| {
+        self.candidate(id).ok_or_else(|| {
             RuntimeError::InvalidValue(format!("预算引用了不存在或未启用的机制 #{}", id.0))
         })
     }
@@ -593,7 +588,8 @@ impl<'a> Columns<'a> {
         let id = column.mechanic()?;
         Some((
             id,
-            (self.0)(id).expect("expanded column references an enabled row"),
+            self.candidate(id)
+                .expect("expanded column references an enabled row"),
         ))
     }
 }
@@ -740,16 +736,13 @@ fn solve<'a, K: IndexKey>(
     }
 }
 
-pub(crate) fn solve_document_budgets<'a, I, S, M: 'a, K: IndexKey, F>(
+pub(crate) fn solve_document_budgets<K: IndexKey>(
     book: &impl Lookup<K>,
     problem: BalanceModel<K, ExpandedVarId>,
-    frame: &'a ProductionFrame<I, S, MechanicEntry<M>, F>,
+    frame: &FactoryFrame,
     pairs: &[[ExpandedVarId; 2]],
     session: Option<&EditSession>,
-) -> Result<BudgetSolution<K>, RuntimeError>
-where
-    M: PlanEntry,
-{
+) -> Result<BudgetSolution<K>, RuntimeError> {
     let columns = Columns::of(frame);
     solve(
         book,

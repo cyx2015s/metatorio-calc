@@ -3,10 +3,10 @@
 //! signed physical units per second, independent of internal LP scaling.
 
 use crate::{
-    FactoryFrame, MechanicEntry, SolveResult, SolveStatus,
-    flow::{FlowKey, Resource},
+    FactoryFrame, SolveResult, SolveStatus,
+    flow::{FlowView, Resource},
     solve::{
-        ProductionFrame, ResourceBalance, SolveDiagnostics, conversion, inputs::append_expressions,
+        ResourceBalance, SolveDiagnostics, conversion, inputs::append_expressions,
         unconstrained_flow,
     },
 };
@@ -44,8 +44,8 @@ pub struct BoundaryFlow {
 
 /// A transient index of this solve's public ports. The template already
 /// owns the order keys. Only the current LP knows the merged quantities.
-pub(crate) struct Boundary<'a, K> {
-    ports: AIndexMap<&'a K, Amounts>,
+pub(crate) struct Boundary<'a> {
+    ports: AIndexMap<&'a Resource, Amounts>,
     strict_sink: bool,
 }
 
@@ -63,7 +63,7 @@ fn net(physical: f64, purchase: f64, disposal: f64) -> f64 {
         .value()
 }
 
-fn surplus_allowed<F: FlowKey>(key: &F, strict_sink: bool) -> bool {
+fn surplus_allowed(key: &Resource, strict_sink: bool) -> bool {
     !strict_sink && !key.flow().requires_energy_use() && !unconstrained_flow(key.flow())
 }
 
@@ -84,17 +84,17 @@ fn crossing(
     }
 }
 
-impl<I, E, M, F: FlowKey> ProductionFrame<I, E, M, F> {
+impl FactoryFrame {
     /// Direct equations form the prefix in first-occurrence order. The
     /// remaining RHS entries are expression constants and private routing
     /// equations, neither of which sets a per-resource target.
-    pub(crate) fn boundary(&self, rhs: impl Iterator<Item = f64>) -> Boundary<'_, F> {
+    pub(crate) fn boundary(&self, rhs: impl Iterator<Item = f64>) -> Boundary<'_> {
         Boundary::of(&self.requirements, self.strict_sink, rhs)
     }
 }
-impl<'a, F: FlowKey> Boundary<'a, F> {
+impl<'a> Boundary<'a> {
     pub(crate) fn of(
-        order: &'a crate::solve::Requirements<F>,
+        order: &'a crate::solve::Requirements,
         strict_sink: bool,
         mut rhs: impl Iterator<Item = f64>,
     ) -> Self {
@@ -114,15 +114,15 @@ impl<'a, F: FlowKey> Boundary<'a, F> {
     }
 }
 
-impl<'a, K: FlowKey> Boundary<'a, K> {
+impl<'a> Boundary<'a> {
     /// Read out the same physical totals as settlement, including orders
     /// filled entirely by trade that have no activity in `sum`.
     pub fn read(
         self,
-        sum: &'a metatorio_solver::Sparse<K>,
-        purchases: &'a [metatorio_production::Trade<K>],
-        disposals: &'a [metatorio_production::Trade<K>],
-        open_inputs: &'a [K],
+        sum: &'a metatorio_solver::Sparse<Resource>,
+        purchases: &'a [metatorio_production::Trade<Resource>],
+        disposals: &'a [metatorio_production::Trade<Resource>],
+        open_inputs: &'a [Resource],
     ) -> Vec<BoundaryFlow> {
         let mut ports = self.ports;
         let orders = ports.len();
@@ -179,7 +179,7 @@ impl FactoryFrame {
         result: &SolveResult,
         store: &PrototypeStore,
         accessibility: &Accessibility,
-    ) -> Result<Settlement<Resource>, String> {
+    ) -> Result<Settlement, String> {
         if result.scope != self.id {
             return Err("求解结果来自另一座工厂。".into());
         }
@@ -198,21 +198,18 @@ impl FactoryFrame {
     }
 }
 
-impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
+impl FactoryFrame {
     fn settle_flows(
         &self,
         flows: &[ResourceBalance],
         report: &SolveDiagnostics,
         store: &PrototypeStore,
-        prices: &metatorio_solver::Sparse<F>,
-    ) -> Result<Settlement<F>, String> {
-        let port_key = |r: &crate::analysis::Resource| {
-            F::from_port(r).ok_or_else(|| format!("资源位置与工厂范围不符 {r:?}"))
-        };
+        prices: &metatorio_solver::Sparse<Resource>,
+    ) -> Result<Settlement, String> {
         let mut expressions = Vec::new();
         append_expressions(&mut expressions, &self.target_expressions)
             .map_err(|e| e.to_string())?;
-        let mut ports = AIndexMap::<F, BoundaryPort>::default();
+        let mut ports = AIndexMap::<Resource, BoundaryPort>::default();
         // Direct orders own a port even at zero RHS. Expression support
         // comes from the actual compiled coefficients in document order.
         for (key, amount) in self.direct_targets() {
@@ -225,7 +222,7 @@ impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
         for b in flows {
             if !b.amount.is_finite()
                 || ports
-                    .entry(port_key(&b.resource)?)
+                    .entry(b.resource.clone())
                     .or_default()
                     .solved
                     .replace(b.amount)
@@ -236,7 +233,7 @@ impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
         }
         for (rows, purchase) in [(&report.supplies, true), (&report.disposals, false)] {
             for t in rows {
-                let mut key = port_key(&t.resource)?;
+                let mut key = t.resource.clone();
                 // Reports expose the price key. A generic heat purchase
                 // belongs to HeatSupply until its transfer is applied.
                 if purchase {
@@ -267,8 +264,8 @@ impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
         // A pure transaction may have supplied the only port for a receipt.
         let mut boundary = AIndexMap::default();
         for receipt in &report.boundary {
-            let key = port_key(&receipt.resource)?;
-            let Some(index) = ports.get_index_of(&key) else {
+            let key = &receipt.resource;
+            let Some(index) = ports.get_index_of(key) else {
                 return Err(format!(
                     "工厂解的边界流量 {key:?} 没有对应的生产或交易记录。"
                 ));
@@ -356,11 +353,7 @@ impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
 /// Check in physical units, after measuring throughput at this exact address.
 /// An order or trade has its own scale, even if it is tiny compared with
 /// activity on the same bus. Closed balances can cancel much larger rates.
-pub(crate) fn check_balance<F: FlowKey>(
-    key: &F,
-    port: &BoundaryPort,
-    gross: f64,
-) -> Result<(), String> {
+pub(crate) fn check_balance(key: &Resource, port: &BoundaryPort, gross: f64) -> Result<(), String> {
     if port.goal.is_none() && unconstrained_flow(key.flow()) {
         return Ok(());
     }

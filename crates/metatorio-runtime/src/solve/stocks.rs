@@ -1,7 +1,7 @@
 //! The physical compiler owns its compact IDs. Both pricing and readout
 //! borrow declarations from that same owner, never a global interner.
 use super::RuntimeError;
-use crate::flow::{FlowKey, FlowView};
+use crate::flow::{FlowView, Resource};
 pub(crate) use metatorio_core::dimensions::Stock;
 use metatorio_core::{
     AIndexMap, DualVar, FlowId, Location, PrototypeWorld,
@@ -85,9 +85,8 @@ impl StockBook {
         self.world().flow(id).expect("local flow")
     }
 
-    pub fn expose<K: FlowKey>(&self, k: &Stock) -> K {
-        let port = self.read(k);
-        K::from_port(&port).expect("same physical scope")
+    pub fn expose(&self, k: &Stock) -> Resource {
+        self.read(k).resource()
     }
     fn site(&mut self, site: Option<&Location>) -> Result<Domain, RuntimeError> {
         let Some(site) = site else {
@@ -116,7 +115,7 @@ impl StockBook {
             .map_err(RuntimeError::InvalidValue)
     }
 
-    pub fn terms<K: FlowKey>(&mut self, row: Sparse<K>) -> Result<Sparse<Stock>, RuntimeError> {
+    pub fn terms(&mut self, row: Sparse<Resource>) -> Result<Sparse<Stock>, RuntimeError> {
         let mut out = Sparse::with_capacity_and_hasher(row.len(), Default::default());
         for (port, value) in row {
             out.insert(self.stock(&port)?, value);
@@ -124,9 +123,9 @@ impl StockBook {
         Ok(out)
     }
 
-    pub fn freeze<K: FlowKey, C: IndexKey>(
+    pub fn freeze<C: IndexKey>(
         &mut self,
-        model: BalanceModel<K, C>,
+        model: BalanceModel<Resource, C>,
     ) -> Result<BalanceModel<Stock, C>, RuntimeError> {
         let BalanceModel {
             target,
@@ -169,10 +168,10 @@ impl StockBook {
         })
     }
 
-    pub(crate) fn publish<K: FlowKey, C: IndexKey>(
+    pub(crate) fn publish<C: IndexKey>(
         &self,
         solution: ProductionSolution<Stock, C>,
-    ) -> ProductionSolution<K, C> {
+    ) -> ProductionSolution<Resource, C> {
         use ProductionSolution::*;
         let names = |items: Vec<Stock>| items.into_iter().map(|k| self.expose(&k)).collect();
         let trades = |items: Vec<Trade<Stock>>| {
@@ -218,4 +217,5 @@ impl StockBook {
     }
 }
 
-pub(crate) type Prepared<K> = metatorio_production::PreparedTargets<K, super::ExpandedVarId>;
+pub(crate) type Prepared<Resource> =
+    metatorio_production::PreparedTargets<Resource, super::ExpandedVarId>;

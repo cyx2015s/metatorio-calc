@@ -132,37 +132,15 @@ pub trait FlowView {
     }
 }
 
-/// Authoring names can create another resource at a given site. A frozen
-/// program cannot invent a new key without resolving it in its own catalog.
-pub trait FlowKey:
-    FlowView + Into<Resource> + std::fmt::Debug + Clone + Eq + std::hash::Hash + Send + Sync + 'static
-{
+impl Resource {
     /// At the pricing boundary an ungraded heat quote may feed any grade.
     /// Keep that inlet separate from a low-temperature heat output.
-    fn purchase_port(&self) -> Cow<'_, Self> {
+    pub fn purchase_port(&self) -> Cow<'_, Self> {
         if self.flow().is::<port::Heat>() {
             Cow::Owned(self.at_site(DualVar::heat_supply()))
         } else {
             Cow::Borrowed(self)
         }
-    }
-    /// Read a report port in the correct scope. A missing planet is
-    /// never an implicit default for a universe result.
-    fn from_site(location: Option<&Location>, flow: &DualVar) -> Option<Self>;
-    fn at_site(&self, flow: DualVar) -> Self;
-    fn from_port(port: &impl FlowView) -> Option<Self> {
-        if !port.dimensions().is_empty() {
-            return None;
-        }
-        Self::from_site(port.location(), port.flow())
-    }
-}
-impl FlowKey for DualVar {
-    fn from_site(location: Option<&Location>, flow: &DualVar) -> Option<Self> {
-        location.is_none().then(|| flow.clone())
-    }
-    fn at_site(&self, flow: DualVar) -> Self {
-        flow
     }
 }
 impl FlowView for DualVar {
@@ -184,18 +162,9 @@ impl FlowView for Resource {
         &self.dimensions
     }
 }
-impl FlowKey for Resource {
-    fn from_site(location: Option<&Location>, flow: &DualVar) -> Option<Self> {
-        Some(Self {
-            location: location.cloned(),
-            flow: flow.clone(),
-            dimensions: Default::default(),
-        })
-    }
-    fn from_port(port: &impl FlowView) -> Option<Self> {
-        Some(port.resource())
-    }
-    fn at_site(&self, flow: DualVar) -> Self {
+impl Resource {
+    /// Replace the physical flow and preserve every settlement dimension.
+    pub fn at_site(&self, flow: DualVar) -> Self {
         Self {
             flow,
             location: self.location.clone(),

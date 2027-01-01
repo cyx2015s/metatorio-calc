@@ -8,7 +8,6 @@ use super::{
 };
 use crate::analysis::{Budget, Candidate, Indicator, metrics::Evaluator};
 use crate::document::OrbitalTransportCosts;
-use crate::flow::FlowKey as Key;
 use crate::solve::stocks::{Lookup, Stock, StockBook};
 use crate::universe::routes::{LinkId, RouteIndex};
 use metatorio_core::{Context, DualVar, Location, dimensions::Dimensions};
@@ -90,12 +89,12 @@ impl Objective {
 }
 
 impl<'b> GroupRows<'b> {
-    pub fn quote<'a, K: Key, V: IndexKey>(
+    pub fn quote<'a, V: IndexKey>(
         &'a self,
         round: &'a PriceRound<Stock, V>,
         algorithm: &'a dyn Algorithm,
         costs: &'a OrbitalTransportCosts,
-    ) -> Result<Quote<'a>, Failure<K>> {
+    ) -> Result<Quote<'a>, Failure> {
         let side = &round.side;
         if self.width != side.len() {
             return Err(Failure::invalid("预算对偶价格不完整"));
@@ -394,14 +393,14 @@ impl Quote<'_> {
         }
     }
 
-    pub fn price_site<K: Key>(
+    pub fn price_site(
         &self,
         markets: &super::pricing::Markets<'_>,
         site: Option<&Location>,
         first: usize,
         groups: &[PricingGroup],
         ctx: &Context,
-    ) -> Result<Vec<(usize, usize, f64)>, Failure<K>> {
+    ) -> Result<Vec<(usize, usize, f64)>, Failure> {
         if groups.is_empty() {
             return Ok(Vec::new());
         }
@@ -464,7 +463,7 @@ impl Quote<'_> {
     /// Re-evaluate only the metered rows of admitted columns, in the
     /// original physical model. This is also an independent check of the
     /// folded price against the unfolded dual in either phase.
-    pub fn append<K: Key, V: IndexKey>(
+    pub fn append<V: IndexKey>(
         &self,
         stocks: &StockBook,
         master: &mut HighsColumnGenMaster<Stock, V>,
@@ -473,7 +472,7 @@ impl Quote<'_> {
         origin: Candidate<'_>,
         cost: f64,
         flow: Flow<Stock>,
-    ) -> Result<(), Failure<K>> {
+    ) -> Result<(), Failure> {
         let mut side = Cow::Borrowed(fixed);
         if !self.rows.meters.is_empty() || !self.rows.cost_rows.is_empty() {
             for meter in &self.rows.meters {

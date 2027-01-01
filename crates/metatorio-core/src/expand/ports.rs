@@ -268,6 +268,9 @@ pub fn post(ports: impl IntoIterator<Item = (Resource, f64)>) -> Sparse<Resource
         .collect()
 }
 
+/// Gross physical rates after binding the complete address of every port.
+/// Equal and opposite rates remain distinct for delivery and network analysis.
+#[derive(Debug, Default)]
 pub struct AddressedFlows {
     pub working: Vec<(Resource, f64)>,
     pub fuel: Vec<(Resource, f64)>,
@@ -288,8 +291,18 @@ impl AddressedFlows {
         }
     }
 
-    fn rates(&self) -> impl Iterator<Item = &(Resource, f64)> {
-        self.working.iter().chain(&self.fuel)
+    pub fn iter(&self) -> impl Iterator<Item = (&Resource, f64)> {
+        self.working
+            .iter()
+            .chain(&self.fuel)
+            .map(|(key, rate)| (key, *rate))
+    }
+
+    pub fn scaled(mut self, amount: f64) -> Self {
+        for (_, rate) in self.working.iter_mut().chain(&mut self.fuel) {
+            *rate *= amount;
+        }
+        self
     }
 
     fn net(self) -> Sparse<Resource> {
@@ -444,8 +457,8 @@ impl crate::process::FrozenProcess {
 impl AddressedFlows {
     fn preview(self) -> AddressedPreview {
         let mut gross = AIndexMap::<Resource, [CompensatedSum; 2]>::default();
-        for (k, v) in self.rates() {
-            gross.entry(k.clone()).or_default()[usize::from(*v > 0.)].add(*v);
+        for (k, v) in self.iter() {
+            gross.entry(k.clone()).or_default()[usize::from(v > 0.)].add(v);
         }
         let returns = gross
             .into_iter()

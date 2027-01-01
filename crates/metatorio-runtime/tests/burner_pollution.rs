@@ -418,8 +418,8 @@ fn signed_caps_count_gross_demand_only_on_the_equipment_and_keep_a_real_receipt(
     assert_eq!(draws[0].source, MechanicId(26));
     near(draws[0].watts, 15000.);
     assert_eq!(draws[0].emission_delta.len(), 1);
-    assert_eq!(draws[0].emission_delta[0].0, "pollution");
-    near(draws[0].emission_delta[0].1, 0.1);
+    assert_eq!(draws[0].emission_delta[0].resource.flow, air());
+    near(draws[0].emission_delta[0].amount, 0.1);
     near(
         flows
             .iter()

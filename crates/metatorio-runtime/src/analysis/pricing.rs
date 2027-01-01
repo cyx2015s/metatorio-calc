@@ -8,7 +8,7 @@ use super::metrics::{Budget, BudgetRows, Columns};
 use super::{AnalysisReport, AnalysisResult, BudgetUsage, RuntimeError};
 use super::{Candidate, metrics::Evaluator};
 use crate::ExpandedVarId;
-use crate::flow::{FlowKey as Key, Resource};
+use crate::flow::{FlowView, Resource};
 use crate::solve::check_solve_cancelled;
 use crate::solve::combustion::{MW, Routing};
 use crate::{
@@ -147,11 +147,11 @@ pub(super) enum Rows<'a> {
     Indexed(&'a mut RecipeValues),
 }
 
-pub(super) fn price<'k, K: Key>(
-    model: &Model<K, ExpandedVarId>,
+pub(super) fn price<'k>(
+    model: &Model<Resource, ExpandedVarId>,
     columns: &Columns<'_>,
-    routing: &Routing<K>,
-    s: Sensitivity<K, ExpandedVarId>,
+    routing: &Routing,
+    s: Sensitivity<Resource, ExpandedVarId>,
     budgets: &[Budget],
     rows: &[BudgetRows],
     mut mode: Rows<'_>,
@@ -310,11 +310,11 @@ enum Valuation {
     },
 }
 
-fn budget_cost<'k, K: Key>(
+fn budget_cost<'k>(
     budgets: &[(f64, Evaluator<'_>)],
     origin: Candidate<'_>,
     cost: f64,
-    rates: impl Iterator<Item = (&'k K, f64)> + Clone,
+    rates: impl Iterator<Item = (&'k Resource, f64)> + Clone,
 ) -> Result<f64, RuntimeError> {
     let mut sum = CompensatedSum::default();
     for (price, evaluator) in budgets {
@@ -333,23 +333,21 @@ fn budget_cost<'k, K: Key>(
 /// neutral bridge and compatible metered draws is the price of serving a
 /// marginal machine. Keep the public demand coordinate, including for
 /// NetInput budgets. The returned terms never expose internal equations.
-fn price_recipe<'k, K: Key>(
+fn price_recipe<'k>(
     id: MechanicId,
     origin: Candidate<'_>,
     cost: f64,
-    rates: impl Iterator<Item = (&'k K, f64)> + Clone,
-    lookup: impl Fn(&K) -> (Option<f64>, bool),
+    rates: impl Iterator<Item = (&'k Resource, f64)> + Clone,
+    lookup: impl Fn(&Resource) -> (Option<f64>, bool),
     fuels: &[FuelPrice],
     budgets: &[(f64, Evaluator<'_>)],
     current: Option<Valuation>,
 ) -> Result<Option<RecipePrice>, RuntimeError> {
     let mut chosen = None;
-    let mut metered = false;
+    let mut metered = None;
     let mut unpriced = None;
     if !fuels.is_empty()
-        && let Some((d, raw)) = rates
-            .clone()
-            .find(|(k, v)| *v < 0. && k.flow().is::<port::ItemFuel>())
+        && let Some((d, raw)) = crate::solve::combustion::burner_inlet(rates.clone())
         && let (Some(neutral), false) = lookup(d)
         && (current.is_some() || fuels.iter().any(|f| f.multiplier != 1. && f.accepts(d)))
     {
@@ -369,11 +367,11 @@ fn price_recipe<'k, K: Key>(
                     break;
                 }
             };
-            metered = true;
+            metered = Some(d);
             let base = match &pollutant_cost {
                 Some(value) => *value,
                 None => {
-                    let value = emission_cost(rates.clone(), 1., &lookup, budgets)?;
+                    let value = emission_cost(d, rates.clone(), 1., &lookup, budgets)?;
                     pollutant_cost = Some(value);
                     value
                 }
@@ -383,7 +381,7 @@ fn price_recipe<'k, K: Key>(
             let cost = if fuel.multiplier >= 0. {
                 base * fuel.multiplier
             } else {
-                emission_cost(rates.clone(), fuel.multiplier, &lookup, budgets)?
+                emission_cost(d, rates.clone(), fuel.multiplier, &lookup, budgets)?
             };
             let delta = (-raw) * (per_watt - neutral) + (cost - base);
             if !delta.is_finite() {
@@ -400,18 +398,19 @@ fn price_recipe<'k, K: Key>(
             unpriced = Some(d);
         }
     }
+    // A routed activity gets its signed emissions from a separate assignment
+    // column. Use the same order for an unsubmitted candidate and for readout
+    // from the admitted activity so paging cannot reorder public terms.
     let multiplier = chosen.map_or(1., |(_, fuel, _)| fuel.multiplier);
-    // The physical order is unchanged for ordinary activities. A routed
-    // burner emits its assigned pollution after the other ports.
+    let adjusted = |k: &Resource| {
+        metered.is_some_and(|d| crate::solve::combustion::burner_pollutant(d, k).is_some())
+    };
     let emissions = metered
-        .then_some(rates.clone())
         .into_iter()
-        .flatten()
-        .filter(|(k, _)| k.flow().is::<port::Pollution>())
+        .flat_map(|_| rates.clone())
+        .filter(|(k, _)| adjusted(k))
         .map(|(k, v)| (k, v * multiplier));
-    let physical = rates
-        .filter(|(k, _)| !metered || !k.flow().is::<port::Pollution>())
-        .chain(emissions);
+    let physical = rates.clone().filter(|(k, _)| !adjusted(k)).chain(emissions);
     let valuation = match current {
         Some(v) => v,
         None => Valuation::Additional {
@@ -432,14 +431,15 @@ fn price_recipe<'k, K: Key>(
     )
 }
 
-fn emission_cost<'k, K: Key>(
-    rates: impl Iterator<Item = (&'k K, f64)> + Clone,
+fn emission_cost<'k>(
+    inlet: &Resource,
+    rates: impl Iterator<Item = (&'k Resource, f64)> + Clone,
     m: f64,
-    lookup: impl Fn(&K) -> (Option<f64>, bool),
+    lookup: impl Fn(&Resource) -> (Option<f64>, bool),
     budgets: &[(f64, Evaluator<'_>)],
 ) -> Result<f64, RuntimeError> {
     let emissions = rates
-        .filter(|(k, _)| k.flow().is::<port::Pollution>())
+        .filter(|(k, _)| crate::solve::combustion::burner_pollutant(inlet, k).is_some())
         .map(|(k, v)| (k, v * m));
     let mut value = CompensatedSum::default();
     for (k, v) in emissions.clone() {
@@ -452,12 +452,12 @@ fn emission_cost<'k, K: Key>(
     Ok(value.value())
 }
 
-fn value_recipe<'k, K: Key>(
+fn value_recipe<'k>(
     mechanic: MechanicId,
     origin: Candidate<'_>,
     cost: f64,
-    rates: impl Iterator<Item = (&'k K, f64)> + Clone,
-    lookup: impl Fn(&K) -> (Option<f64>, bool),
+    rates: impl Iterator<Item = (&'k Resource, f64)> + Clone,
+    lookup: impl Fn(&Resource) -> (Option<f64>, bool),
     valuation: Valuation,
 ) -> Result<Option<RecipePrice>, RuntimeError> {
     let (row, location) = (origin.activity, origin.location);
@@ -594,9 +594,9 @@ fn value_recipe<'k, K: Key>(
 
 /// Evaluate only *new* columns under the current optimum, never solve the
 /// candidate model or invent prices for flows missing from that optimum.
-pub(super) fn quote_additional<K: Key>(
+pub(super) fn quote_additional(
     report: &mut AnalysisReport,
-    candidates: &metatorio_production::BalanceModel<K, ExpandedVarId>,
+    candidates: &metatorio_production::BalanceModel<Resource, ExpandedVarId>,
     columns: &Columns<'_>,
 ) -> Result<(), RuntimeError> {
     let AnalysisResult::RecipeLoss(prices) = &mut report.result else {
@@ -682,12 +682,12 @@ impl<'a> QuoteValues<'a> {
 
     /// Quote the same variable used for a physical column. A page adds
     /// no balance or conversion rows.
-    pub(super) fn append<K: Key>(
+    pub(super) fn append(
         &self,
         out: &mut Vec<RecipePrice>,
         id: MechanicId,
         origin: Candidate<'_>,
-        coefficients: metatorio_solver::Sparse<K>,
+        coefficients: metatorio_solver::Sparse<Resource>,
         cost: f64,
     ) -> Result<(), RuntimeError> {
         check_solve_cancelled()?;
@@ -695,12 +695,12 @@ impl<'a> QuoteValues<'a> {
         Ok(())
     }
 
-    fn price<'k, K: Key>(
+    fn price<'k>(
         &self,
         id: MechanicId,
         origin: Candidate<'_>,
         cost: f64,
-        rates: impl Iterator<Item = (&'k K, f64)> + Clone,
+        rates: impl Iterator<Item = (&'k Resource, f64)> + Clone,
     ) -> Result<Option<RecipePrice>, RuntimeError> {
         let valuation = if let Some((index, constrained)) = self.current {
             // Preserve every LP row's contribution, including nonseparable
@@ -752,7 +752,8 @@ mod tests {
             (demand.clone(), -2.),
             (slots.clone(), 2.),
             (air.clone(), 1.),
-        ];
+        ]
+        .map(|(k, v)| (k.resource(), v));
         let bids = [FuelPrice {
             supply: demand.resource(),
             multiplier: 2.,

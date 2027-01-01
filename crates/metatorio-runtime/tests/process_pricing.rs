@@ -179,14 +179,14 @@ fn check_delivery<const N: usize>(
         close(hanger[0], -hangers * load);
         close(hanger[1], hangers * load);
     };
-    fn hangers<K: metatorio_runtime::flow::FlowKey>(
-        ports: &metatorio_factorio_output::ActivityPorts<K>,
+    fn hangers(
+        ports: &metatorio_core::expand::AddressedFlows,
         site: Option<&Location>,
     ) -> [f64; 2] {
         let hanger = DualVar::item("hanger".into());
         let mut totals = [0.; 2];
-        for (key, rate) in ports.iter().filter(|(k, _)| k.flow() == &hanger) {
-            assert_eq!(key.location(), site);
+        for (key, rate) in ports.iter().filter(|(k, _)| k.flow == hanger) {
+            assert_eq!(key.location.as_ref(), site);
             totals[usize::from(rate > 0.)] += rate;
         }
         totals

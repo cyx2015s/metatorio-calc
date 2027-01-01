@@ -19,7 +19,7 @@
 use super::ExpandedVarId;
 use super::routing::{Exit, Routing};
 use crate::RuntimeError;
-use crate::flow::FlowKey as Key;
+use crate::flow::{FlowView, Resource};
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{
     DualVar,
@@ -133,11 +133,11 @@ pub(super) fn blocked(port: &DualVar) -> bool {
 
 /// The catalogue defines the eligible grades. Only actual physical columns
 /// at this site produce them. Pending route pricing can start with no cargo.
-pub(super) fn lower<K: Key>(
+pub(super) fn lower(
     store: &PrototypeStore,
-    problem: &mut BalanceModel<K, ExpandedVarId>,
-    sites: AIndexSet<K>,
-    routing: &mut Routing<K>,
+    problem: &mut BalanceModel<Resource, ExpandedVarId>,
+    sites: AIndexSet<Resource>,
+    routing: &mut Routing,
     mut record: Option<&mut Vec<(ExpandedVarId, ResourceTransfer)>>,
     mut next: impl FnMut() -> ExpandedVarId,
 ) -> Result<bool, RuntimeError> {
@@ -151,7 +151,7 @@ pub(super) fn lower<K: Key>(
             continue;
         }
         active = true;
-        let mut emit = |coefficients: Sparse<K>| {
+        let mut emit = |coefficients: Sparse<Resource>| {
             for key in coefficients.keys().filter(|k| k.flow().internal()) {
                 problem.exact_balance.insert(key.clone());
             }

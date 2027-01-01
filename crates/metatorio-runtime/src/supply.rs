@@ -3,7 +3,7 @@
 //! Only the historical ungraded Heat input maps to the HeatSupply LP row.
 use crate::{
     ExternalInput, ExternalPrice, RuntimeError,
-    flow::{FlowKey, Resource},
+    flow::{FlowView, Resource},
 };
 use metatorio_core::{DualVar, Location};
 use metatorio_solver::AIndexMap;
@@ -17,7 +17,7 @@ pub(crate) fn duplicate_price(message: String) -> RuntimeError {
 
 /// Validate the complete batch before allocating IDs or touching the document.
 /// Repeated identical quotes are idempotent. The caller must resolve conflicts.
-pub fn check_prices<'a, F: FlowKey>(
+pub fn check_prices<'a, F: FlowView + 'a>(
     prices: impl IntoIterator<Item = (&'a F, f64)>,
 ) -> Result<(), RuntimeError> {
     price_keys(
@@ -59,9 +59,9 @@ fn price_keys<'a>(
 /// Final boundary for callers that assembled snapshots directly, bypassing
 /// import and dispatch. A duplicate must never become "last write wins" in
 /// the LP, even when the two values happen to agree.
-pub(crate) fn explicit_prices<'a, F: FlowKey>(
-    rows: impl IntoIterator<Item = &'a ExternalInput<F>, IntoIter: ExactSizeIterator>,
-) -> Result<metatorio_solver::Sparse<F>, RuntimeError> {
+pub(crate) fn explicit_prices<'a>(
+    rows: impl IntoIterator<Item = &'a ExternalInput<Resource>, IntoIter: ExactSizeIterator>,
+) -> Result<metatorio_solver::Sparse<Resource>, RuntimeError> {
     let rows = rows.into_iter();
     let mut prices = metatorio_solver::Sparse::default();
     prices.reserve(rows.len());
@@ -88,10 +88,10 @@ pub(crate) fn explicit_prices<'a, F: FlowKey>(
 /// The same purchase schedule applies to manual solves, candidate
 /// pricing, analysis and replay. A listed natural resource remains free
 /// under strict supply unless this exact resource was explicitly priced.
-pub(crate) fn source_prices<F: FlowKey>(
-    quotes: &[ExternalInput<F>],
-    natural: impl IntoIterator<Item = F>,
-) -> Result<metatorio_solver::Sparse<F>, RuntimeError> {
+pub(crate) fn source_prices(
+    quotes: &[ExternalInput<Resource>],
+    natural: impl IntoIterator<Item = Resource>,
+) -> Result<metatorio_solver::Sparse<Resource>, RuntimeError> {
     let mut prices = explicit_prices(quotes)?;
     for key in natural {
         prices.entry(key).or_insert(0.);

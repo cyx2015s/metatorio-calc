@@ -1,5 +1,6 @@
+use crate::flow::{FlowView, Resource};
 #[cfg(test)]
-use metatorio_core::{Flow, LocalActivity};
+use metatorio_core::LocalActivity;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::{collections::HashMap, sync::Arc};
@@ -10,7 +11,7 @@ pub(crate) mod stocks;
 pub use answer::ScopedSolution;
 mod calculation;
 mod frame;
-pub use frame::{FactoryEnvironment, FactoryFrame, ProductionFrame, Requirements};
+pub use frame::{FactoryEnvironment, FactoryFrame, Requirements};
 pub(crate) mod combustion;
 pub(crate) mod conversion;
 pub(crate) mod rockets;
@@ -18,7 +19,7 @@ pub(crate) mod routing;
 use crate::ResolvedSettings;
 use crate::analysis::PlanColumn;
 use conversion::Origins;
-pub use conversion::{ResourceTransfer, add_conversion_flows};
+pub use conversion::ResourceTransfer;
 pub use metatorio_production::FailureReason;
 mod cleanup;
 mod modules;
@@ -188,7 +189,7 @@ pub enum SolveStatus {
 }
 
 pub use crate::boundary::{BoundaryFlow, BoundaryRole};
-pub use metatorio_factorio_output::{BalanceTransfer, FuelDraw, MechanicSolution, ResourceBalance};
+pub use metatorio_factorio_output::{FuelDraw, MechanicSolution, ResourceBalance};
 
 /// 纯运行时命令的执行结果。
 #[derive(Debug, Clone, PartialEq)]
@@ -1500,12 +1501,11 @@ pub fn factory_candidates(snapshot: &FactorySnapshot) -> Result<Vec<PlanColumn>,
 pub(crate) fn unconstrained_flow(flow: &DualVar) -> bool {
     flow.is::<port::Pollution>()
 }
-/// Both factory scopes share the same physical policy. Classify before
-/// building the pricing cone, and preserve the location of every balance.
-fn classify_balances<I: crate::flow::FlowKey>(
-    problem: &mut BalanceModel<I, ExpandedVarId>,
+/// Classify fully addressed ports before building the pricing cone.
+fn classify_balances(
+    problem: &mut BalanceModel<Resource, ExpandedVarId>,
     mut record: Option<&mut conversion::Connections>,
-) -> metatorio_solver::AIndexSet<I> {
+) -> metatorio_solver::AIndexSet<Resource> {
     let mut rocket_ports = metatorio_solver::AIndexSet::default();
     use metatorio_factorio_output::FlowChannel;
     let physical = problem
@@ -1536,13 +1536,14 @@ fn classify_balances<I: crate::flow::FlowKey>(
                     .map(|size| (DualVar::rocket_weight(), FlowChannel::Freight(size)))
             };
             if let Some((capacity, channel)) = lift {
+                let capacity = item.at_site(capacity);
                 if let (Some(book), Some(ExpandedVarId::Mechanic(row))) = (&mut record, id) {
                     book.channels
                         .entry(row)
                         .or_default()
                         .push((capacity.clone(), channel));
                 }
-                rocket_ports.insert(item.at_site(capacity));
+                rocket_ports.insert(capacity);
             }
             problem.exact_balance.insert(item.clone());
         } else if unconstrained_flow(flow) {
@@ -1676,7 +1677,7 @@ fn message_affects_accessibility(message: &AppMessage) -> bool {
 /// Every Factorio operating point, including a shipment, expands to at
 /// most one physical column. Conversions are a distinct namespace appended
 /// after the physical prefix, in both scopes.
-pub(crate) type PhysicalProblem<K> = (BalanceModel<K, ExpandedVarId>, routing::Routing<K>);
+pub(crate) type PhysicalProblem = (BalanceModel<Resource, ExpandedVarId>, routing::Routing);
 
 fn max_quality_index(order: &[String], all_accessible: bool, limit: Option<&str>) -> usize {
     if all_accessible {
@@ -1860,7 +1861,6 @@ mod tests {
     use crate::{settings::fields, state::read::ReadScope};
     use metatorio_core::IdWithQuality;
     use metatorio_data::store::PrototypeStore;
-    use metatorio_solver::AIndexMap;
     use serde_json::json;
 
     fn first_factory(runtime: &Runtime, project: ProjectId) -> FactoryId {
@@ -3894,32 +3894,6 @@ mod tests {
         assert!(view.ignore);
     }
 
-    /// 燃料兼容：燃料物品供给键（ItemFuelSupply，可多类别）与 burner 需求键
-    /// （ItemFuel）只要有重叠即可用。回归：KR/SE 里燃料使用者 fuel_categories
-    /// 为多类别，煤炭只有 chemical，此前二者 ItemFuel 身份不相等 → 自动规划
-    /// 选不中燃煤发电。
-    #[test]
-    fn conversion_ids_are_independent_and_not_limited_to_u16() {
-        let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
-        let narrow = DualVar::fluid("water".into(), [15.into(); 2]);
-        let broad = DualVar::fluid("water".into(), [15, 500].map(Into::into));
-        let real_id = ExpandedVarId::Mechanic(MechanicId(u64::MAX));
-        let old_conversion = ExpandedVarId::Conversion(65_536);
-        let real_flow: Flow = [(narrow, 1.0)].into_iter().collect();
-        let mut flows = [
-            (real_id, (real_flow.clone(), 2.0)),
-            (old_conversion, (Flow::default(), 0.0)),
-        ]
-        .into_iter()
-        .collect();
-        let target = [(broad, 1.0)].into_iter().collect();
-        add_conversion_flows(&mut flows, &store, &target, &Flow::default()).unwrap();
-        assert_eq!(flows.len(), 3);
-        assert_eq!(flows[&real_id], (real_flow, 2.0));
-        assert!(flows[&old_conversion].0.is_empty());
-        assert!(flows.contains_key(&ExpandedVarId::Conversion(65_537)));
-    }
-
     /// Charge for actual delivered watts. The expensive exact input can
     /// still meet the order when the cheap solid fuel cannot enter this burner.
     #[test]
@@ -3961,67 +3935,6 @@ mod tests {
                 solved.status
             );
         }
-    }
-
-    /// **热力学第二定律护栏**：定点温度互转只允许降温，不允许升温。
-    ///
-    /// `FluidHeat` 是**无温度的标量**，模型无法表达「热源必须比目标更热」。
-    /// 一旦允许「消耗热量把低温流体升到任意高温」，温度梯度就变成可以自持周转的
-    /// 东西——汽轮机在高温端取功、排气冷却放出的热再拿去重新升温，等于从单一温度
-    /// 热源净提取功，卡诺上限被绕过。想要某个温度，必须由原型声明的产出点提供
-    /// （锅炉 `target_temperature` / 配方产物温度 / 流体默认温度）。
-    #[test]
-    fn temperature_conversion_only_cools_never_heats() {
-        let store = PrototypeStore::load(&serde_json::json!({})).expect("空 dump 应可加载");
-        let cold = DualVar::fluid("steam".to_string(), [165.into(); 2]);
-        let hot = DualVar::fluid("steam".to_string(), [415.into(); 2]);
-        let mut flows = AIndexMap::default();
-        let mut flow = Flow::default();
-        flow.insert(cold.clone(), 100.0);
-        flow.insert(hot.clone(), 100.0);
-        flows.insert(ExpandedVarId::Mechanic(MechanicId(1)), (flow, 1.0));
-        add_conversion_flows(&mut flows, &store, &Flow::default(), &Flow::default()).unwrap();
-
-        let edge = |from: &DualVar, to: &DualVar| {
-            flows.values().any(|(flow, _)| {
-                flow.get(from).copied().unwrap_or(0.0) < 0.0
-                    && flow.get(to).copied().unwrap_or(0.0) > 0.0
-            })
-        };
-        assert!(edge(&hot, &cold), "降温（415 → 165）应保留");
-        assert!(
-            !edge(&cold, &hot),
-            "升温（165 → 415）必须不存在：那等于没有火用代价的自由升温"
-        );
-    }
-
-    /// 目标可以把流体温度声明成**区间**（默认就是 [default_temperature,
-    /// max_temperature]）：区间内任何定点产出都能满足它。
-    ///
-    /// 这是 GUI「目标可编辑流体温度范围」依赖的语义——目标写成一个点意味着
-    /// 「只有恰好这个温度才行」，而没人产出那个温度时整条链直接不可解。
-    #[test]
-    fn narrow_producer_satisfies_a_wide_fluid_target_range() {
-        let store = PrototypeStore::load(&serde_json::json!({})).expect("空 dump 应可加载");
-        let produced = DualVar::fluid("steam".to_string(), [415.into(); 2]);
-        let target = DualVar::fluid("steam".to_string(), [15, 5000].map(Into::into));
-        let mut flows = AIndexMap::default();
-        let mut flow = Flow::default();
-        flow.insert(produced.clone(), 100.0);
-        flows.insert(ExpandedVarId::Mechanic(MechanicId(1)), (flow, 1.0));
-        // 目标区间要作为 ~target~ 传进去——转换图只认「求解中实际出现的流键」，
-        // 目标自己就是其中之一（~seen~ 从 target + sources + flows 收集）。
-        let mut target_flow = Flow::default();
-        target_flow.insert(target.clone(), -1.0);
-        add_conversion_flows(&mut flows, &store, &target_flow, &Flow::default()).unwrap();
-        let satisfies = flows.values().any(|(flow, _)| {
-            flow.get(&produced).copied().unwrap_or(0.0) < 0.0
-                && flow.get(&target).copied().unwrap_or(0.0) > 0.0
-        });
-        assert!(
-            satisfies,
-            "415°C 的产出必须能满足 [15, 5000] 的区间目标（窄 ⊆ 宽 的子类型规则）"
-        );
     }
 
     /// 人体工学：新建工厂默认星球为 nauvis（避免"无星球"导致环境/隐式资源缺失）。

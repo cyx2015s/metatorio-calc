@@ -6,7 +6,7 @@ use metatorio_solver::AIndexMap;
 use std::collections::HashSet;
 
 impl FuelPrice {
-    pub(super) fn accepts<K: Key>(&self, d: &K) -> bool {
+    pub(super) fn accepts(&self, d: &Resource) -> bool {
         d.location() == self.supply.location.as_ref()
             && (self.supply.flow == *d.flow() || self.supply.flow.supplies_burner(d.flow()))
     }
@@ -41,10 +41,10 @@ impl Bid {
 /// feed it. Test direct impossibility for every idle item in a single pass,
 /// skipped entirely when purchases/exports already witness these sides.
 /// This is a local dual quote, not a reachability proof for whole cycles.
-fn missing_sides<'a, K: Key>(
-    problem: &'a BalanceModel<K, ExpandedVarId>,
+fn missing_sides<'a>(
+    problem: &'a BalanceModel<Resource, ExpandedVarId>,
     converters: &[(&ExpandedVarId, f64)],
-) -> Result<HashSet<(&'a K, bool)>, RuntimeError> {
+) -> Result<HashSet<(&'a Resource, bool)>, RuntimeError> {
     let mut needed = HashSet::new();
     for &(id, amount) in converters {
         if amount > 0. {
@@ -77,22 +77,23 @@ fn missing_sides<'a, K: Key>(
 
 /// One offer per (location, categories, ash, multiplier), frozen once
 /// rather than rescanned per recipe or page. Keep the original sparse IDs.
-pub(super) fn offers<K: Key>(
-    problem: &BalanceModel<K, ExpandedVarId>,
+pub(super) fn offers(
+    problem: &BalanceModel<Resource, ExpandedVarId>,
     producers: &[(ExpandedVarId, f64)],
-    s: &Sensitivity<K, ExpandedVarId>,
+    s: &Sensitivity<Resource, ExpandedVarId>,
     budgets: &[(f64, Evaluator<'_>)],
     converters: &[(&ExpandedVarId, f64)],
 ) -> Result<Vec<FuelPrice>, RuntimeError> {
     let grades: HashMap<_, _> = producers.iter().map(|(r, m)| (r, *m)).collect();
     let mut prices = AIndexMap::default();
-    let mut bid = |key: &K, multiplier: f64, value: Bid| {
+    let mut bid = |key: &Resource, multiplier: f64, value: Bid| {
         let old = prices
             .entry((key.resource(), multiplier.to_bits()))
             .or_insert(value);
         *old = old.cheapest(value);
     };
-    let fuel = |k: &K| k.flow().is::<port::ItemFuel>() || k.flow().is::<port::ItemFuelSupply>();
+    let fuel =
+        |k: &Resource| k.flow().is::<port::ItemFuel>() || k.flow().is::<port::ItemFuelSupply>();
     for (key, &cost) in &problem.sources {
         if fuel(key) {
             let mut value = CompensatedSum::default();

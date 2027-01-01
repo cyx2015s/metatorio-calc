@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     analysis::PlanColumn,
     document::{FrozenRows, MechanicRows, ProductionEntry},
-    solve::{FactoryFrame, ProductionFrame, Requirements},
+    solve::{FactoryFrame, Requirements},
 };
 use std::sync::Arc;
 
@@ -73,7 +73,7 @@ impl ReadScope<'_> {
             external_inputs: materialize(self.w, self.id),
             budgets: self.budgets().to_vec(),
         };
-        ProductionFrame {
+        FactoryFrame {
             id: self.key(),
             environment: self.factory_environment().clone(),
             discover_sites: self.discover_sites(),

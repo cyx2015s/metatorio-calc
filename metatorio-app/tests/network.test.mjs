@@ -126,7 +126,7 @@ test('metered groups cannot leak across ordered burner ports or a quoted but idl
   const entries = [entry(1),entry(2),entry(3),entry(4)];
   const index = new Map(entries.map(({id})=>[id,[{flow:id<3?supply:demand,amount:id<3?75_000:-75_000}]]));
   const solutions = mechanicLoads(entries.map(({id})=>({mechanic:id,amount:1,
-    channels:[[id<3?supply:demand,{fuel:id}]]})));
+    channels:[[resource(id<3?supply:demand),{fuel:id}]]})));
   const transfers = [1,2].map(id=>({from:resource(supply), to:resource(demand), from_channel:{fuel:id}, to_channel:{fuel:id+2},amount:75_000}));
   const build = visibleIds => buildNetwork(base({entries,index,solved:true,solutions,visibleIds,mergeRecipes:true,
     report:{transfers},externalInputs:[{flow:supply,penalty:1,id:99}]}));
@@ -151,7 +151,7 @@ test('a spent small rocket cannot start a heavy shipment even at the same port',
   const lift = 'RocketWeightCapacity';
   const entries = [entry(7),entry(8),entry(9,'process',{process:routes[0].process,item:item('pod').Item,peer:{kind:'space'}})];
   const channels = [{batch:500},{batch:2000},{freight:2000}];
-  const solutions = mechanicLoads(entries.map(({id},i)=>({mechanic:id,amount:1,channels:[[lift,channels[i]]]})));
+  const solutions = mechanicLoads(entries.map(({id},i)=>({mechanic:id,amount:1,channels:[[resource(lift),channels[i]]]})));
   const index = new Map(entries.map(({id},i)=>[id,[{flow:lift,amount:[500,2000,-2000][i]}]]));
   const transfers = [{from:resource(lift),to:resource(lift),from_channel:channels[0],to_channel:'outlet',amount:500},
     {from:resource(lift),to:resource(lift),from_channel:channels[1],to_channel:channels[2],amount:2000}];
@@ -279,7 +279,11 @@ test('1000 mechanisms remain sparse and retain their original identities', () =>
 });
 
 const pollution = (name = 'pollution') => ({Pollution: {name}});
-const burn = (source, ...emission_delta) => ({source, watts: 15000, emission_delta});
+const drawAt = (location, source, ...rates) => ({
+  source, watts: 15000,
+  emission_delta: rates.map(([name, amount]) => ({resource: resource(pollution(name), location), amount})),
+});
+const burn = (...args) => drawAt(null, ...args);
 
 test('receipts are totals, applied once before grouping and time conversion, with no preview mutation', () => {
   const entries = [entry(1), entry(2)];
@@ -319,10 +323,10 @@ test('fuel adjustments follow the consuming site, allow a missing nominal specie
   ]);
   const solutions = mechanicLoads([
     {mechanic: 1, location: a, amount: 3, fuel_draws: [
-      burn(11, ['pollution', -0.6], ['spores', 0.12], ['dust', -0.6], ['fumes', -0.04]),
-      burn(12, ['spores', 0.03], ['fumes', 0.04]),
+      drawAt(a, 11, ['pollution', -0.6], ['spores', 0.12], ['dust', -0.6], ['fumes', -0.04]),
+      drawAt(a, 12, ['spores', 0.03], ['fumes', 0.04]),
     ]},
-    {mechanic: 2, location: b, amount: 1, fuel_draws: [burn(13, ['pollution', 0.5])]},
+    {mechanic: 2, location: b, amount: 1, fuel_draws: [drawAt(b, 13, ['pollution', 0.5])]},
   ]);
   const index = displayIndex(previews, entries, solutions);
   assert.deepEqual(index.get(1).map(r => [r.location, r.flow.Pollution.name, Math.sign(r.amount)]), [[a,'dust',-1], [a,'spores',1]]);
@@ -337,6 +341,15 @@ test('fuel adjustments follow the consuming site, allow a missing nominal specie
   assert.deepEqual(unit.edges.map(e => e.label), ['单位 0.2/s', '单位 0.1/s']);
 });
 
+test('a remote metered port leaves the same flow at the machine and on a separate account alone', () => {
+  const home = {kind: 'planet', name: 'nauvis'}, remote = {kind: 'planet', name: 'gleba'};
+  const dimensions = [{axis: {namespace: 'transport', id: 'contract', revision: 1}, member: 'west'}];
+  const at = (location, extra = {}) => ({flow: pollution(), location, amount: 1, ...extra});
+  const preview = [at(home), at(remote, {dimensions}), at(remote)];
+  const load = {mechanic: 1, location: home, amount: 2, fuel_draws: [drawAt(remote, 3, ['pollution', -2])]};
+  const rows = displayRates(preview, {...entry(1), location: home}, load);
+  assert.deepEqual(rows, preview.slice(0, 2));
+});
 test('scripted modes on the same device stay distinct when merging recipes', () => {
   const entries = ['quiet', 'fast'].map((id,i) => ({
     id:i+1, enabled:true, mechanic:{type:'process', machine:{id:'screen', quality:'rare'},

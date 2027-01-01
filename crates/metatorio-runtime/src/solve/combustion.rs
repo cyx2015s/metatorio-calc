@@ -9,12 +9,12 @@
 //! a favorable multiplier or a real fuel from losing an unfavorable one.
 //! One row per (site, categories, ash, emissions vector), not per machine ×
 //! item × quality. Each real activity retains its cost, identity and energy.
-use super::{ExpandedVarId, FuelDraw, MechanicId, RuntimeError};
-use crate::flow::FlowKey as Key;
+use super::{ExpandedVarId, FuelDraw, MechanicId, ResourceBalance, RuntimeError};
+use crate::flow::{FlowView, Resource};
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{DualVar, LocalActivity};
 use metatorio_data::{ItemComponent, store::PrototypeStore};
-use metatorio_factorio_output::{BalanceTransfer, FlowChannel};
+use metatorio_factorio_output::{FlowChannel, ResourceTransfer};
 use metatorio_production::BalanceModel;
 use metatorio_solver::{AIndexMap, Sparse as Flow};
 use std::collections::HashMap;
@@ -59,17 +59,29 @@ pub(crate) fn adjusted_emissions(nominal: f64, electric: f64, multiplier: f64) -
     }
 }
 
+pub(crate) fn burner_inlet<'a>(
+    mut terms: impl Iterator<Item = (&'a Resource, f64)>,
+) -> Option<(&'a Resource, f64)> {
+    terms.find(|(k, v)| *v < 0. && k.flow.is::<port::ItemFuel>())
+}
+
+/// Fuel can change only the signed emissions at its own physical inlet.
+pub(crate) fn burner_pollutant<'a>(inlet: &Resource, key: &'a Resource) -> Option<&'a str> {
+    let port::Pollution { name } = key.flow.get()?;
+    (inlet.domain() == key.domain()).then_some(name)
+}
+
 /// Per MW, keyed by exact f64 bits so distinct physical vectors never
 /// coalesce. The load witness uses the same rates as the LP.
-pub(crate) fn emission_rates<'a, K: Key>(
-    flow: impl IntoIterator<Item = (&'a K, f64)>,
-    demand: &K,
+pub(crate) fn emission_rates<'a>(
+    flow: impl IntoIterator<Item = (&'a Resource, f64)>,
+    demand: &Resource,
     electric: &[(String, f64)],
     mw: f64,
-) -> Vec<(K, u64, u64)> {
+) -> Vec<(Resource, u64, u64)> {
     let mut rates = Vec::new();
     for (key, value) in flow {
-        if let Some(port::Pollution { name }) = key.flow().get() {
+        if let Some(name) = burner_pollutant(demand, key) {
             let fixed = electric
                 .iter()
                 .find(|(n, _)| n == name)
@@ -106,13 +118,13 @@ impl Inputs {
         }
     }
 
-    pub fn lower<K: Key>(
+    pub fn lower(
         self,
-        problem: &mut BalanceModel<K, ExpandedVarId>,
+        problem: &mut BalanceModel<Resource, ExpandedVarId>,
         mut next: impl FnMut() -> ExpandedVarId,
-        routing: &mut super::routing::Routing<K>,
+        routing: &mut super::routing::Routing,
         record: Option<&mut super::conversion::Connections>,
-    ) -> Result<Routing<K>, RuntimeError> {
+    ) -> Result<Routing, RuntimeError> {
         let mut result = Routing::default();
         if self.suppliers.is_empty() {
             return Ok(result);
@@ -122,18 +134,18 @@ impl Inputs {
         // conversion. Only the burn creates a per-machine FuelDraw.
         let (mut record, mut channels) =
             record.map(|r| (&mut r.transfers, &mut r.channels)).unzip();
-        let mut qualify = |id: ExpandedVarId, key: &K, channel: FlowChannel| {
+        let mut qualify = |id: ExpandedVarId, key: &Resource, channel: FlowChannel| {
             if let Some(rows) = &mut channels {
                 rows.entry(id.mechanic().expect("physical fuel row"))
                     .or_default()
-                    .push((key.flow().clone(), channel));
+                    .push((key.clone(), channel));
             }
         };
-        let mut transfer = |id, supply: &K, demand: &K, from_channel, to_channel| {
+        let mut transfer = |id, supply: &Resource, demand: &Resource, from_channel, to_channel| {
             if let Some(rows) = &mut record {
                 rows.push((
                     id,
-                    BalanceTransfer {
+                    ResourceTransfer {
                         from_channel,
                         to_channel,
                         from: supply.resource(),
@@ -146,13 +158,13 @@ impl Inputs {
         };
         struct Burner;
         let mut serial = 0;
-        let mut internal = |site: &K| {
+        let mut internal = |site: &Resource| {
             serial += 1;
             site.at_site(DualVar::private::<Burner>(serial))
         };
         // Distinct quality or fuel rows may share exactly the same supply
         // key and multiplier. Keep the original rows for physical replay.
-        let mut supplies = AIndexMap::<(K, u64), Vec<(ExpandedVarId, f64)>>::default();
+        let mut supplies = AIndexMap::<(Resource, u64), Vec<(ExpandedVarId, f64)>>::default();
         // Unavailable candidates have no column. Resolve membership only
         // here, once per metered converter, never per candidate loadout.
         for (id, multiplier) in self.suppliers {
@@ -180,16 +192,13 @@ impl Inputs {
             return Ok(result);
         }
 
-        let mut loads = AIndexMap::<Load<K>, Vec<(ExpandedVarId, f64)>>::default();
+        let mut loads = AIndexMap::<Load, Vec<(ExpandedVarId, f64)>>::default();
         for (i, spec) in problem.activities.iter().enumerate() {
             let &id = spec.key;
             if i.is_multiple_of(4096) {
                 super::check_solve_cancelled()?;
             }
-            let Some((d, power)) = spec
-                .terms()
-                .find(|(k, v)| k.flow().is::<port::ItemFuel>() && *v < 0.)
-            else {
+            let Some((d, power)) = burner_inlet(spec.terms()) else {
                 continue;
             };
             if !supplies.keys().any(|(s, _)| accepts(s, d)) {
@@ -251,7 +260,7 @@ impl Inputs {
                 qualify(id, &load.demand, burner);
                 adjustments.insert(id, (slot.clone(), -mw));
             }
-            let mut make = |fuel: Option<&(K, f64, K)>| {
+            let mut make = |fuel: Option<&(Resource, f64, Resource)>| {
                 let mut flow = Flow::default();
                 flow.insert(slot.clone(), 1.);
                 let mut multiplier = 1.;
@@ -306,10 +315,7 @@ impl Inputs {
             result.rates.push(
                 load.rates
                     .into_iter()
-                    .map(|(k, p, e)| {
-                        let emission = k.flow().get::<port::Pollution>().expect("emission rate");
-                        (emission.name.clone(), f64::from_bits(p), f64::from_bits(e))
-                    })
+                    .map(|(resource, p, e)| (resource, f64::from_bits(p), f64::from_bits(e)))
                     .collect(),
             );
             result.loads.push(rows);
@@ -319,7 +325,7 @@ impl Inputs {
                 let (port, rate) = adjustments.swap_remove(column.key)?;
                 let mut terms: Flow<_> = column
                     .terms()
-                    .filter(|(k, _)| rate >= 0. || !k.flow().is::<port::Pollution>())
+                    .filter(|(k, _)| rate >= 0. || burner_pollutant(&port, k).is_none())
                     .map(|(k, v)| (k.clone(), v))
                     .collect();
                 terms.insert(port, rate);
@@ -330,7 +336,7 @@ impl Inputs {
         // still pass through a legal S -> D bridge and leave on an ordinary
         // non-spent D. Keep one such witness per supply. Adding a positive
         // D coefficient to the discard would let it feed a second burner.
-        let owned = |k: &K| {
+        let owned = |k: &Resource| {
             problem
                 .target
                 .iter()
@@ -353,7 +359,7 @@ impl Inputs {
                 }
             }
         }
-        let mut emit = |flow: Flow<K>| {
+        let mut emit = |flow: Flow<Resource>| {
             let id = next();
             problem
                 .activities
@@ -434,18 +440,18 @@ impl Inputs {
     }
 }
 
-fn accepts<K: Key>(s: &K, d: &K) -> bool {
+fn accepts(s: &Resource, d: &Resource) -> bool {
     s.domain() == d.domain() && s.flow().supplies_burner(d.flow())
 }
 
 #[derive(Hash, PartialEq, Eq)]
-struct Load<K> {
-    demand: K,
+struct Load {
+    demand: Resource,
     // Exact bits, without quantization. Nominal and fixed emissions per MW.
-    rates: Vec<(K, u64, u64)>,
+    rates: Vec<(Resource, u64, u64)>,
 }
 
-impl<K> Load<K> {
+impl Load {
     fn sensitive(&self) -> bool {
         self.rates
             .iter()
@@ -456,19 +462,19 @@ impl<K> Load<K> {
 /// Map the few metered assignments back to the original rows after the
 /// sparse LP has been consumed. Never store a product of source × load IDs.
 #[derive(Debug)]
-pub(crate) struct Routing<K> {
+pub(crate) struct Routing {
     // A quoted recipe can be the first emission-sensitive consumer.
     // Retain the original sparse keys even if no private rows were needed.
     pub producers: Vec<(ExpandedVarId, f64)>,
     supplies: Vec<Vec<(ExpandedVarId, f64)>>,
     loads: Vec<Vec<(ExpandedVarId, f64)>>,
     draws: Vec<(ExpandedVarId, usize, usize)>,
-    rates: Vec<Vec<(String, f64, f64)>>,
-    pub grades: Vec<(K, f64, K)>,
-    neutral: HashMap<K, ExpandedVarId>,
+    rates: Vec<Vec<(Resource, f64, f64)>>,
+    pub grades: Vec<(Resource, f64, Resource)>,
+    neutral: HashMap<Resource, ExpandedVarId>,
 }
 
-impl<K> Default for Routing<K> {
+impl Default for Routing {
     fn default() -> Self {
         Self {
             producers: vec![],
@@ -482,14 +488,14 @@ impl<K> Default for Routing<K> {
     }
 }
 
-impl<K: Key> Routing<K> {
+impl Routing {
     /// Reconstruct the unbound physical recipe for pricing. This is the
     /// same row delivered by the independent paged expansion.
     pub fn nominal<'a>(
         &self,
-        column: metatorio_production::Activity<'a, K, ExpandedVarId, ()>,
-        data: &'a BalanceModel<K, ExpandedVarId>,
-    ) -> impl Iterator<Item = (&'a K, f64)> + Clone + 'a {
+        column: metatorio_production::Activity<'a, Resource, ExpandedVarId, ()>,
+        data: &'a BalanceModel<Resource, ExpandedVarId>,
+    ) -> impl Iterator<Item = (&'a Resource, f64)> + Clone + 'a {
         let slot = if self.neutral.is_empty() {
             None
         } else {
@@ -517,7 +523,7 @@ impl<K: Key> Routing<K> {
 
 pub(crate) type Receipts = HashMap<MechanicId, Vec<FuelDraw>>;
 
-impl<K: Key> Routing<K> {
+impl Routing {
     pub fn active(&self) -> bool {
         !self.draws.is_empty()
     }
@@ -577,10 +583,13 @@ impl<K: Key> Routing<K> {
                         watts: amount * MW,
                         emission_delta: self.rates[d]
                             .iter()
-                            .filter_map(|(name, nominal, fixed)| {
+                            .filter_map(|(resource, nominal, fixed)| {
                                 let rate = adjusted_emissions(*nominal, *fixed, self.grades[s].1);
                                 let delta = (rate - nominal) * amount;
-                                (delta != 0.).then(|| (name.clone(), delta))
+                                (delta != 0.).then(|| ResourceBalance {
+                                    resource: resource.clone(),
+                                    amount: delta,
+                                })
                             })
                             .collect(),
                     });
@@ -604,10 +613,10 @@ impl<K: Key> Routing<K> {
 // and targets only pin fuel assignments at the specified sites. Build this
 // index once, before selecting either seed or delayed burner configurations.
 #[cfg(feature = "highs")]
-pub(crate) fn emission_sites<'a, K: Key>(
+pub(crate) fn emission_sites<'a>(
     budgets: &'a [crate::analysis::Budget],
-    targets: &'a [crate::FlowTarget<K>],
-    expressions: &'a [crate::TargetExpression<K>],
+    targets: &'a [crate::FlowTarget<Resource>],
+    expressions: &'a [crate::TargetExpression<Resource>],
 ) -> impl Fn(Option<&metatorio_core::Location>) -> bool + 'a {
     use crate::analysis::{Indicator, Measure};
     let mut sites = targets

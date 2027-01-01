@@ -346,46 +346,6 @@ export type AutoPlanProgress_Serialize = {
 /**  自动规划所处阶段；矩阵维度在 LP 构建完成后可知。 */
 export type AutoPlanStage = "preparing" | "enumerating" | "building" | "solving";
 
-/**
- *  A site-specific physical movement. Heat released by cooling is an
- *  additional output at the same site, with its own resource identity.
- */
-export type BalanceTransfer<K> = BalanceTransfer_Serialize<K> | BalanceTransfer_Deserialize<K>;
-
-/**
- *  A site-specific physical movement. Heat released by cooling is an
- *  additional output at the same site, with its own resource identity.
- */
-export type BalanceTransfer_Deserialize<K> = {
-	from_channel?: FlowChannel,
-	to_channel?: FlowChannel,
-	from: K,
-	to: K,
-	amount: number | null,
-	/**
-	 *  Heat goes to this precise flow. It is a co-product of the same
-	 *  transfer and never a second withdrawal of the hot fluid.
-	 */
-	heat?: [K, number | null] | null,
-};
-
-/**
- *  A site-specific physical movement. Heat released by cooling is an
- *  additional output at the same site, with its own resource identity.
- */
-export type BalanceTransfer_Serialize<K> = {
-	from_channel?: FlowChannel,
-	to_channel?: FlowChannel,
-	from: K,
-	to: K,
-	amount: number | null,
-	/**
-	 *  Heat goes to this precise flow. It is a co-product of the same
-	 *  transfer and never a second withdrawal of the hot fluid.
-	 */
-	heat?: [K, number | null],
-};
-
 /**  一组同型插件塔。自动布局模板描述单塔，布局完成后用实际塔数组成一组。 */
 export type BeaconConfig = BeaconConfig_Serialize | BeaconConfig_Deserialize;
 
@@ -1888,24 +1848,16 @@ export type FuelDraw_Deserialize = {
 	/**  Enabled item conversion row, including the exact fuel quality. */
 	source: MechanicId,
 	watts: number | null,
-	/**
-	 *  Add these totals per second to the nominal preview times activity.
-	 *  They belong to the consuming row at its own location, including
-	 *  pollutants with a zero nominal balance.
-	 */
-	emission_delta?: ([string, number | null])[],
+	/**  Signed totals per second, including pollutants absent in the unit preview. */
+	emission_delta?: ResourceBalance_Deserialize[],
 };
 
 export type FuelDraw_Serialize = {
 	/**  Enabled item conversion row, including the exact fuel quality. */
 	source: MechanicId,
 	watts: number | null,
-	/**
-	 *  Add these totals per second to the nominal preview times activity.
-	 *  They belong to the consuming row at its own location, including
-	 *  pollutants with a zero nominal balance.
-	 */
-	emission_delta?: ([string, number | null])[],
+	/**  Signed totals per second, including pollutants absent in the unit preview. */
+	emission_delta?: ResourceBalance_Serialize[],
 };
 
 /**
@@ -2565,7 +2517,7 @@ export type MechanicSolution_Deserialize = {
 	 *  The exposed flow keeps its public unit. A channel qualifies that
 	 *  same rate, never adds a second source or consumption.
 	 */
-	channels?: ([DualVar, FlowChannel])[],
+	channels?: ([Resource_Deserialize, FlowChannel])[],
 	/**
 	 *  None for a plain compatibility group. In a metered group only these
 	 *  draws may have a non-unit multiplier. The remainder burns at 1x.
@@ -2573,7 +2525,7 @@ export type MechanicSolution_Deserialize = {
 	fuel_draws?: FuelDraw_Deserialize[] | null,
 	mechanic: MechanicId,
 	amount: number | null,
-	/**  单台实例成本（按设备占地格数计算，尺寸缺失时估算每台 16 格）。 */
+	/**  Unit cost in the factory objective, before multiplying by load. */
 	cost: number | null,
 };
 
@@ -2585,7 +2537,7 @@ export type MechanicSolution_Serialize = {
 	 *  The exposed flow keeps its public unit. A channel qualifies that
 	 *  same rate, never adds a second source or consumption.
 	 */
-	channels?: ([DualVar, FlowChannel])[],
+	channels?: ([Resource_Serialize, FlowChannel])[],
 	/**
 	 *  None for a plain compatibility group. In a metered group only these
 	 *  draws may have a non-unit multiplier. The remainder burns at 1x.
@@ -2593,7 +2545,7 @@ export type MechanicSolution_Serialize = {
 	fuel_draws?: FuelDraw_Serialize[],
 	mechanic: MechanicId,
 	amount: number | null,
-	/**  单台实例成本（按设备占地格数计算，尺寸缺失时估算每台 16 格）。 */
+	/**  Unit cost in the factory objective, before multiplying by load. */
 	cost: number | null,
 };
 
@@ -4129,6 +4081,46 @@ export type ResourceId = {
 	revision: number,
 };
 
+/**
+ *  A site-specific physical movement. Heat released by cooling is an
+ *  additional output at the same site, with its own resource identity.
+ */
+export type ResourceTransfer = ResourceTransfer_Serialize | ResourceTransfer_Deserialize;
+
+/**
+ *  A site-specific physical movement. Heat released by cooling is an
+ *  additional output at the same site, with its own resource identity.
+ */
+export type ResourceTransfer_Deserialize = {
+	from_channel?: FlowChannel,
+	to_channel?: FlowChannel,
+	from: Resource_Deserialize,
+	to: Resource_Deserialize,
+	amount: number | null,
+	/**
+	 *  Heat goes to this precise flow. It is a co-product of the same
+	 *  transfer and never a second withdrawal of the hot fluid.
+	 */
+	heat?: [Resource_Deserialize, number | null] | null,
+};
+
+/**
+ *  A site-specific physical movement. Heat released by cooling is an
+ *  additional output at the same site, with its own resource identity.
+ */
+export type ResourceTransfer_Serialize = {
+	from_channel?: FlowChannel,
+	to_channel?: FlowChannel,
+	from: Resource_Serialize,
+	to: Resource_Serialize,
+	amount: number | null,
+	/**
+	 *  Heat goes to this precise flow. It is a co-product of the same
+	 *  transfer and never a second withdrawal of the hot fluid.
+	 */
+	heat?: [Resource_Serialize, number | null],
+};
+
 export type Resource_Deserialize = {
 	location?: Location_Deserialize | null,
 	flow: DualVar,
@@ -4493,7 +4485,7 @@ export type SolveDiagnostics_Deserialize = {
 	 *  resource. FuelDraw apportions these same watts to individual rows
 	 *  for emissions accounting. Do not count those rates a second time.
 	 */
-	transfers?: BalanceTransfer_Deserialize<Resource_Deserialize>[],
+	transfers?: ResourceTransfer_Deserialize[],
 	/**  Actual purchases in this solution. Includes free environment inputs. */
 	supplies?: SupplyUsage_Deserialize[],
 	/**  Explicit disposal or sale columns only. Free slack is not a trade. */
@@ -4528,7 +4520,7 @@ export type SolveDiagnostics_Serialize = {
 	 *  resource. FuelDraw apportions these same watts to individual rows
 	 *  for emissions accounting. Do not count those rates a second time.
 	 */
-	transfers?: BalanceTransfer_Serialize<Resource_Serialize>[],
+	transfers?: ResourceTransfer_Serialize[],
 	/**  Actual purchases in this solution. Includes free environment inputs. */
 	supplies?: SupplyUsage_Serialize[],
 	/**  Explicit disposal or sale columns only. Free slack is not a trade. */

@@ -66,8 +66,8 @@
     "test:topbar-browser": "node tests/topbar-browser.cjs",
     "test:first-run-browser": "node tests/first-run-browser.cjs",
     "test:layout": "node tests/mechanic-layout.cjs",
-    "bindings": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features workspace --lib bindings::tests::export_frontend_bindings -- --exact --ignored",
-    "bindings:check": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features workspace --lib bindings::tests::bindings_are_current -- --exact"
+    "bindings": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features factorio-editor --lib bindings::tests::export_frontend_bindings -- --exact --ignored",
+    "bindings:check": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features factorio-editor --lib bindings::tests::bindings_are_current -- --exact"
   },
   "license": "MIT",
   "dependencies": {

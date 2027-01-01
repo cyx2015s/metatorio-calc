@@ -1,7 +1,7 @@
 //! Optional first-use analysis of a *realized* Factorio point. No recipe
 //! lookups and no candidate enumeration. A transfer is an activity too.
 use metatorio_core::{AIndexMap, dual_var::role as port};
-use metatorio_factorio_output::{FlowChannel, Port, Settlement, SolvedActivity, flow::FlowKey};
+use metatorio_factorio_output::{FlowChannel, Port, Settlement, SolvedActivity, flow::FlowView};
 use metatorio_games::{Capability, Empty, Operation, Provider, ReportView, Selected, Service};
 use metatorio_runtime::{
     MechanicId, SolveStatus,
@@ -160,10 +160,10 @@ fn analyze(doc: &Project) -> Result<Report, String> {
     Ok(inspect(&point.activities, &point.settlement))
 }
 
-fn split<'a, K: FlowKey>(
+fn split<'a>(
     row: Option<usize>,
-    ports: impl Iterator<Item = (Port<'a, K>, f64)>,
-) -> (Option<usize>, Vec<Port<'a, K>>, Vec<Port<'a, K>>) {
+    ports: impl Iterator<Item = (Port<'a>, f64)>,
+) -> (Option<usize>, Vec<Port<'a>>, Vec<Port<'a>>) {
     let mut needs = Vec::new();
     let mut gives = Vec::new();
     for (port, rate) in ports {
@@ -182,7 +182,7 @@ fn split<'a, K: FlowKey>(
 
 /// Both game scopes use their native resource keys throughout. A row's
 /// owner is not necessarily the location of its first input (orbital drop).
-pub fn inspect<D, K: FlowKey>(rows: &[SolvedActivity<'_, D, K>], point: &Settlement<K>) -> Report {
+pub fn inspect(rows: &[SolvedActivity<'_>], point: &Settlement) -> Report {
     let mut inputs = Vec::new();
     let mut sources = Vec::new();
     for (key, port) in point.ports() {

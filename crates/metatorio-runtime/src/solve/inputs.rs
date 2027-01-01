@@ -1,10 +1,11 @@
 //! Project activity and target rows into their actual solver representation.
-use super::ProductionFrame;
 use crate::state::read::ReadRow;
 use crate::{
     ExternalInput, FlowTarget, MechanicEntry, MechanicId, RuntimeError, TargetExpression,
     TargetTerm,
 };
+use crate::{FactoryFrame, analysis::PlanColumn};
+use metatorio_core::Resource;
 use metatorio_production::{BalanceModel, TargetSpec};
 use metatorio_solver::{IndexKey, LpSolver, Sparse as Flow};
 use std::collections::HashMap;
@@ -42,20 +43,17 @@ pub(crate) fn balance_keys<'a, F: 'a>(
         .chain(terms.filter_map(TargetTerm::active_flow))
 }
 
-impl<I, S, M, F> ProductionFrame<I, S, MechanicEntry<M>, F> {
+impl FactoryFrame {
     /// Borrow the same row view as the live World. No projection back to
     /// document or reconstruction of component values during planning.
-    pub(crate) fn enabled_rows<'a>(&'a self) -> impl Iterator<Item = ReadRow<'a>>
-    where
-        ReadRow<'a>: From<&'a MechanicEntry<M>>,
-    {
+    pub(crate) fn enabled_rows(&self) -> impl Iterator<Item = ReadRow<'_>> {
         self.mechanics
             .iter()
             .filter(|entry| entry.enabled)
             .map(ReadRow::from)
     }
 
-    pub(crate) fn balance_keys(&self) -> impl Iterator<Item = &F> {
+    pub(crate) fn balance_keys(&self) -> impl Iterator<Item = &Resource> {
         balance_keys(
             self.external_inputs.iter(),
             self.targets.iter(),
@@ -65,10 +63,7 @@ impl<I, S, M, F> ProductionFrame<I, S, MechanicEntry<M>, F> {
 
     /// Direct orders in the exact coordinates used by a solve. Multiple
     /// orders may cancel, but a net zero remains an explicit equality.
-    pub fn direct_targets(&self) -> Flow<F>
-    where
-        F: IndexKey,
-    {
+    pub fn direct_targets(&self) -> Flow<Resource> {
         targets(&self.targets)
     }
 
@@ -77,12 +72,9 @@ impl<I, S, M, F> ProductionFrame<I, S, MechanicEntry<M>, F> {
     pub(crate) fn balances<R: IndexKey>(
         &self,
         solver: LpSolver,
-        direct: Flow<F>,
-        sources: Flow<F>,
-    ) -> Result<BalanceModel<F, R>, RuntimeError>
-    where
-        F: IndexKey,
-    {
+        direct: Flow<Resource>,
+        sources: Flow<Resource>,
+    ) -> Result<BalanceModel<Resource, R>, RuntimeError> {
         let mut model = BalanceModel::from_targets(direct);
         append_expressions(&mut model.target, &self.target_expressions)?;
         model.sources = sources;
@@ -94,7 +86,7 @@ impl<I, S, M, F> ProductionFrame<I, S, MechanicEntry<M>, F> {
 
     /// Materialize only enabled physical rows. Multiple active bindings
     /// of one identifier would make load and budget attribution ambiguous.
-    pub fn enabled_by_id(&self) -> Result<HashMap<MechanicId, &M>, RuntimeError> {
+    pub fn enabled_by_id(&self) -> Result<HashMap<MechanicId, &PlanColumn>, RuntimeError> {
         enabled_by_id(&self.mechanics)
     }
 }

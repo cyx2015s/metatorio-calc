@@ -17,8 +17,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5371)}, async (browser, ur
       targets: [], external_inputs: [], target_expressions: [], mechanics: f.mechanics.map(row => ({
       ...row, location,
     }))});
-    const mix = (amount, delta) => ({mechanic: 1, amount, cost: 9,
-      fuel_draws: delta ? [{source: 2, watts: 150000 * delta, emission_delta: [['pollution', delta]]}] : []});
+    const mix = (amount, delta, site = null) => ({mechanic: 1, amount, cost: 9,
+      fuel_draws: delta ? [{source: 2, watts: 150000 * delta, emission_delta: [{resource: {flow: air, location: site}, amount: delta}]}] : []});
     window.__expandRow = async ({mechanic}) => mechanic === 1 ? [[air, 0.2]] : [];
     const ipc = window.__TAURI_INTERNALS__, {transformCallback, invoke} = ipc;
     const callbacks = new Map();
@@ -38,7 +38,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5371)}, async (browser, ur
       }
       if (command === 'solve_scope' && args.target === 12) return {session:'browser',scope:args.target,
         project: p.id, revision: 0, status: {status: 'solved', cost: 9,
-          mechanics: [{...mix(1, 0.5), location}], flows: [{resource: {flow: air, location}, amount: 0.7}]},
+          mechanics: [{...mix(1, 0.5, location), location}], flows: [{resource: {flow: air, location}, amount: 0.7}]},
       };
       if (command === 'mechanic_preview_batch' && args.request.scope === 12) {
         return args.rows.map(([, id]) => ({id, flows: id === 1 ? [[{location,flow:air},0.2]] : []}));

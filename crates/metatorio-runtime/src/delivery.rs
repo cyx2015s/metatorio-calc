@@ -1,11 +1,15 @@
 //! Bind a complete solve to its own World before sharing it with providers.
 //! Settlement can also be checked offline. Binding live entities cannot.
-use crate::{FactorySnapshot, MechanicId, ScopedSolution, SolveResult, SolveStatus, flow::FlowKey};
-use metatorio_core::dual_var::role as port;
-use metatorio_core::{Context, DualVar, LocalActivity, Location, Resource, expand::physical_at};
-use metatorio_factorio_output::{
-    ActivityPorts, FlowChannel, MechanicSolution, Settlement, Solution, SolvedActivity,
+use crate::{
+    FactorySnapshot, ScopedSolution, SolveResult, SolveStatus, flow::FlowView,
+    solve::combustion::burner_inlet,
 };
+use metatorio_core::{
+    Context,
+    dual_var::role as port,
+    expand::{AddressedFlows, physical_at},
+};
+use metatorio_factorio_output::{FlowChannel, Settlement, Solution, SolvedActivity};
 use std::collections::{HashMap, HashSet};
 
 mod replay;
@@ -33,7 +37,7 @@ impl FactorySnapshot {
     /// Check a detached result against the current physical rows and
     /// boundary receipts. This cannot certify edits, budgets or provenance,
     /// and never grants a provider a live activity binding.
-    pub fn settlement(&self, result: &SolveResult) -> Result<Settlement<Resource>, String> {
+    pub fn settlement(&self, result: &SolveResult) -> Result<Settlement, String> {
         Ok(self.replay_point(result)?.settlement)
     }
 
@@ -46,16 +50,50 @@ impl FactorySnapshot {
         let enabled = frame.enabled_by_id().map_err(|e| e.to_string())?;
         let inputs = self.universe_inputs();
         let mut games = HashMap::new();
-        let activities = bind(
-            &enabled,
-            mechanics,
-            |m, reported| m.location().or(home.as_ref()) == reported,
-            |m, rate| {
-                let site = m.location().or(home.as_ref());
+        let mut seen = HashSet::with_capacity(mechanics.len());
+        let mut activities = Vec::with_capacity(mechanics.len());
+        for row in mechanics {
+            let id = row.mechanic;
+            let Some(&definition) = enabled.get(&id) else {
+                return Err(format!("已求解的机制 #{} 不存在或未启用。", id.0));
+            };
+            let site = definition.location().or(home.as_ref());
+            if site != row.location.as_ref() {
+                return Err(format!("机制 #{} 的求解位置与配置不符。", id.0));
+            }
+            if !seen.insert(id) {
+                return Err(format!(
+                    "已求解的机制 #{} 重复，无法确定对应的物理负载",
+                    id.0
+                ));
+            }
+            if !row.amount.is_finite() || row.amount < 0. || !row.cost.is_finite() {
+                return Err(format!("机制 #{} 的求解用量或成本无效。", id.0));
+            }
+            let ports = if row.amount == 0. {
+                AddressedFlows::default()
+            } else {
                 let game = inputs.cached(&mut games, site);
-                local_ports(&m.activity, &Context::new(&self.store, game), rate, site)
-            },
-        )?;
+                physical_at(
+                    definition.components(),
+                    &Context::new(&self.store, game),
+                    site,
+                )
+                .map_err(|e| format!("机制 #{} {e}", id.0))?
+                .ok_or_else(|| format!("机制 #{} 无法展开为有效生产列", id.0))?
+                .scaled(row.amount)
+            };
+            if ports.iter().any(|(_, rate)| !rate.is_finite()) {
+                return Err(format!("机制 #{} 的交付速率无效。", id.0));
+            }
+            activities.push(SolvedActivity {
+                row,
+                definition,
+                ports,
+            });
+        }
+        check_draws(&activities)?;
+
         let (store, _, bound, access) = inputs.parts();
         let settlement = bound.receipts(result, store, access)?;
         replay::check(&activities, &settlement)?;
@@ -71,71 +109,10 @@ impl FactorySnapshot {
     }
 }
 
-fn local_ports(
-    local: &LocalActivity,
-    ctx: &Context<'_>,
-    amount: f64,
-    site: Option<&Location>,
-) -> Result<ActivityPorts<Resource>, String> {
-    let ports = physical_at(local.components(), ctx, site)?.ok_or("无法展开为有效生产列")?;
-    let scale = |(key, v): (Resource, f64)| (key, v * amount);
-    Ok(ActivityPorts {
-        working: ports.working.into_iter().map(scale).collect(),
-        fuel: ports.fuel.into_iter().map(scale).collect(),
-    })
-}
-
-fn bind<'a, D, K: FlowKey>(
-    enabled: &HashMap<MechanicId, &'a D>,
-    rows: impl IntoIterator<Item = &'a MechanicSolution, IntoIter: ExactSizeIterator>,
-    matches_site: impl Fn(&D, Option<&Location>) -> bool,
-    mut expand: impl FnMut(&'a D, f64) -> Result<ActivityPorts<K>, String>,
-) -> Result<Vec<SolvedActivity<'a, D, K>>, String> {
-    let rows = rows.into_iter();
-    let mut seen = HashSet::with_capacity(rows.len());
-    let mut activities = Vec::with_capacity(rows.len());
-    for row in rows {
-        let id = row.mechanic;
-        let Some(&definition) = enabled.get(&id) else {
-            return Err(format!("已求解的机制 #{} 不存在或未启用。", id.0));
-        };
-        if !matches_site(definition, row.location.as_ref()) {
-            return Err(format!("机制 #{} 的求解位置与配置不符。", id.0));
-        }
-        if !seen.insert(id) {
-            return Err(format!(
-                "已求解的机制 #{} 重复，无法确定对应的物理负载",
-                id.0
-            ));
-        }
-        if !row.amount.is_finite() || row.amount < 0. || !row.cost.is_finite() {
-            return Err(format!("机制 #{} 的求解用量或成本无效。", id.0));
-        }
-        let ports = if row.amount == 0. {
-            ActivityPorts {
-                working: Vec::new(),
-                fuel: Vec::new(),
-            }
-        } else {
-            expand(definition, row.amount).map_err(|e| format!("机制 #{} {e}", id.0))?
-        };
-        if ports.iter().any(|(_, rate)| !rate.is_finite()) {
-            return Err(format!("机制 #{} 的交付速率无效。", id.0));
-        }
-        activities.push(SolvedActivity {
-            row,
-            definition,
-            ports,
-        });
-    }
-    check_draws(&activities)?;
-    Ok(activities)
-}
-
 /// Metered draws occur only at burners. A source can serve multiple
 /// machines, unmetered burns and a direct energy order. Check both ends of
 /// the recorded draws without assigning the unmetered remainder.
-fn check_draws<D, K: FlowKey>(activities: &[SolvedActivity<'_, D, K>]) -> Result<(), String> {
+fn check_draws(activities: &[SolvedActivity<'_>]) -> Result<(), String> {
     if !activities.iter().any(|a| a.row.fuel_draws.is_some()) {
         return Ok(());
     }
@@ -146,7 +123,7 @@ fn check_draws<D, K: FlowKey>(activities: &[SolvedActivity<'_, D, K>]) -> Result
                 .ports
                 .iter()
                 .find(|(k, v)| k.flow().is::<port::ItemFuelSupply>() && *v > 0.)?;
-            matches!(a.row.channel(key.flow()), FlowChannel::Fuel(_))
+            matches!(a.row.channel(key), FlowChannel::Fuel(_))
                 .then_some((a.row.mechanic, (key, supplied, 0.)))
         })
         .collect();
@@ -157,14 +134,10 @@ fn check_draws<D, K: FlowKey>(activities: &[SolvedActivity<'_, D, K>]) -> Result
             continue;
         };
         let id = a.row.mechanic;
-        let Some((demand, rate)) = a
-            .ports
-            .iter()
-            .find(|(k, v)| k.flow().is::<port::ItemFuel>() && *v < 0.)
-        else {
+        let Some((demand, rate)) = burner_inlet(a.ports.iter()) else {
             return Err(format!("机制 #{} 没有对应的燃料需求。", id.0));
         };
-        if !matches!(a.row.channel(demand.flow()), FlowChannel::Fuel(_)) {
+        if !matches!(a.row.channel(demand), FlowChannel::Fuel(_)) {
             return Err(format!("机制 #{} 的计量记录缺少燃料分组。", id.0));
         }
         let mut consumed = 0.;
@@ -176,7 +149,10 @@ fn check_draws<D, K: FlowKey>(activities: &[SolvedActivity<'_, D, K>]) -> Result
                 || !key.flow().supplies_burner(demand.flow())
                 || !draw.watts.is_finite()
                 || draw.watts <= 0.
-                || draw.emission_delta.iter().any(|(_, v)| !v.is_finite())
+                || draw.emission_delta.iter().any(|e| {
+                    !e.amount.is_finite()
+                        || crate::solve::combustion::burner_pollutant(demand, &e.resource).is_none()
+                })
             {
                 return Err(format!("机制 #{} 的燃料分配或排放修正无效。", id.0));
             }

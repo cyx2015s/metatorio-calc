@@ -1,6 +1,7 @@
 //! Physical output before boundary trades. Replay only the published support.
 //! The LP is free to use private coordinates and different power units.
-use super::{DualVar, FlowKey, HashMap, SolvedActivity};
+use super::{HashMap, SolvedActivity};
+use metatorio_core::Resource;
 use metatorio_factorio_output::{FlowChannel, Port, Settlement};
 use metatorio_solver::CompensatedSum;
 
@@ -17,14 +18,13 @@ impl Total {
     }
 }
 
-pub(super) fn check<D, K: FlowKey>(
-    activities: &[SolvedActivity<'_, D, K>],
-    settlement: &Settlement<K>,
+pub(super) fn check(
+    activities: &[SolvedActivity<'_>],
+    settlement: &Settlement,
 ) -> Result<(), String> {
-    let mut totals = HashMap::<K, Total>::new();
-    let mut allocations = HashMap::<Port<'_, K>, Total>::new();
-    // Keep a key once per resource, not once per column.
-    let mut record = |key: &K, amount: f64| {
+    let mut totals = HashMap::<Resource, Total>::new();
+    let mut allocations = HashMap::<Port<'_>, Total>::new();
+    let mut record = |key: &Resource, amount: f64| {
         if amount != 0. {
             if let Some(row) = totals.get_mut(key) {
                 row.add(amount);
@@ -42,11 +42,14 @@ pub(super) fn check<D, K: FlowKey>(
         }
         // Fuel power is already represented by the transfer columns.
         // Only the emission difference is specific to the assignment.
-        for draw in activity.row.fuel_draws.iter().flatten() {
-            let (site, _) = activity.ports.iter().next().expect("checked burner inlet");
-            for (name, delta) in &draw.emission_delta {
-                record(&site.at_site(DualVar::pollution(name.clone())), *delta);
-            }
+        for delta in activity
+            .row
+            .fuel_draws
+            .iter()
+            .flatten()
+            .flat_map(|d| &d.emission_delta)
+        {
+            record(&delta.resource, delta.amount);
         }
     }
     for transfer in &settlement.transfers {

@@ -399,7 +399,7 @@ pub(super) struct PlanningStateParams {
     offset: Option<usize>,
 }
 
-const PREVIEW_RATES: &str = "单位负荷每秒的名义流量，含机器速度、插件与插件塔。计算实际流量时，先乘以求解行的 amount，再按污染物名称加上该行各 fuel_draws 的 emission_delta。";
+const PREVIEW_RATES: &str = "单位负荷每秒的名义流量，含机器速度、插件与插件塔。计算实际流量时，先乘以求解行的 amount，再按完整资源地址加上该行各 fuel_draws 的 emission_delta，修正量已经包含负荷。";
 
 /// All hosts retain a real column even when every resource cancels.
 async fn mechanic_level_value(
