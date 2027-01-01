@@ -419,7 +419,7 @@ fn uranium_requires_a_drill_with_an_acid_inlet() {
         let old = scope.row(0).content;
         assert_eq!(old.machine.unwrap().id, burner);
         assert!(
-            validate::allowed_machines(store, old)
+            metatorio_factorio_model::validate::category::allowed_machines(store, old)
                 .unwrap()
                 .iter()
                 .any(|id| id == burner)
@@ -433,7 +433,7 @@ fn uranium_requires_a_drill_with_an_acid_inlet() {
         let ore = rt.state().read_scope(P, target).unwrap().row(0).content;
         assert_eq!(ore.machine.unwrap().id, "electric-mining-drill");
         assert_eq!(
-            validate::allowed_machines(store, ore).unwrap(),
+            metatorio_factorio_model::validate::category::allowed_machines(store, ore).unwrap(),
             ["big-mining-drill", "electric-mining-drill"]
         );
         let game = GameState::default();

@@ -302,7 +302,7 @@ impl FactorySnapshot {
         if axes.is_some() {
             metatorio_factorio_model::budget::validate_definitions(metrics.clone())?;
         }
-        metatorio_factorio_project::validate::indicators(store, metrics.clone())?;
+        metatorio_factorio_model::validate::indicators(store, metrics.clone())?;
         let mut search = AnalysisSearch {
             store,
             candidates,

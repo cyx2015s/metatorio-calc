@@ -52,15 +52,16 @@ fn inspect(
         }
         let row = scope.row(i);
         if row.enabled
-            && let Err(error) = crate::validate::configured_components(store, id, row.content)
-                .and_then(|()| {
-                    metatorio_core::expand::validate_instance(
-                        store,
-                        row.content,
-                        row.location.or(default.as_ref()),
-                    )
-                    .map_err(RuntimeError::InvalidValue)
-                })
+            && let Err(error) =
+                metatorio_factorio_model::validate::configured_components(store, id, row.content)
+                    .and_then(|()| {
+                        metatorio_core::expand::validate_instance(
+                            store,
+                            row.content,
+                            row.location.or(default.as_ref()),
+                        )
+                        .map_err(RuntimeError::InvalidValue)
+                    })
         {
             issues.push(MachineIssue {
                 mechanic: id,

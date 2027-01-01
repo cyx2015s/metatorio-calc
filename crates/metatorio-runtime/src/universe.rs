@@ -153,7 +153,7 @@ pub(crate) fn visit_universe_columns(
         }
         let row = &entry.mechanic;
         let actual = enumeration.physical(entry.id, &row.activity);
-        metatorio_factorio_project::validate::configured_machine(store, entry.id, &actual)?;
+        metatorio_factorio_model::validate::configured_machine(store, entry.id, &actual)?;
         let game = inputs.cached(&mut env_games, row.location());
         let expanded = column(
             &lifts.context(store, game),
@@ -282,7 +282,7 @@ pub(crate) fn solve_universe_inner(
     let store = inputs.store;
     let project = inputs.rules;
     metatorio_factorio_model::check_solve_cancelled()?;
-    metatorio_factorio_project::validate::indicators(
+    metatorio_factorio_model::validate::indicators(
         store,
         universe.budgets.iter().map(|b| &b.metric),
     )?;

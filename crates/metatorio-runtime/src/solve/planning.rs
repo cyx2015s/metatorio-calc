@@ -28,7 +28,7 @@ impl FactorySnapshot {
                 "自动规划需要生产目标、目标表达式或预算",
             ));
         }
-        metatorio_factorio_project::validate::validate_budgets(&self.store, &frame.budgets)?;
+        metatorio_factorio_model::validate::validate_budgets(&self.store, &frame.budgets)?;
         metatorio_factorio_model::validate::profile::frame_profile(&self.store, frame, false)?;
         self.check_replacement()
     }
@@ -41,7 +41,7 @@ impl FactorySnapshot {
         self.frame().enabled_rows().try_for_each(|row| {
             let (location, content) = row.mechanic.parts();
             if preserve || content.process.is_some() {
-                metatorio_factorio_project::validate::configured_components(
+                metatorio_factorio_model::validate::configured_components(
                     &self.store,
                     row.id,
                     content,

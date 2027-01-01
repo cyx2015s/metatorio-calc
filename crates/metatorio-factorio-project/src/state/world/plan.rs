@@ -37,7 +37,7 @@ impl RuntimeState {
         let mut label = "自动规划";
         let mut changed = rows.changed;
         if let Some(limits) = limits {
-            crate::validate::validate_budgets(store, &limits.budgets)?;
+            metatorio_factorio_model::validate::validate_budgets(store, &limits.budgets)?;
             changed |= edit.set_budgets(project, scope, limits)?;
             label = "应用工厂预算与前沿方案";
         }
@@ -62,7 +62,7 @@ impl<'a> ReadRow<'a> {
         }
         metatorio_core::expand::validate_instance(store, self.content, self.location.or(default))
             .map_err(RuntimeError::InvalidValue)?;
-        crate::validate::proposed_components(store, self.id, self.content)
+        metatorio_factorio_model::validate::proposed_components(store, self.id, self.content)
     }
 }
 

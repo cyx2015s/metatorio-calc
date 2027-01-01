@@ -50,7 +50,8 @@ fn valid(rt: &Runtime, scope: FactoryId) -> bool {
     let store = rt.context_store(P).unwrap();
     let rows = rt.state().read_scope(P, scope).unwrap();
     let fields = local(rows);
-    let validation = validate::configured_components(store, rows.row(0).id, fields);
+    let validation =
+        metatorio_factorio_model::validate::configured_components(store, rows.row(0).id, fields);
     let game = GameState::default();
     let physics = metatorio_core::expand::expand_one((), fields, &Context::new(store, &game));
     assert_eq!(
@@ -186,7 +187,7 @@ fn an_unresolved_inlet_can_be_completed_but_an_explicit_bad_preset_rolls_back() 
         let id = rt.dispatch(submit(new)).unwrap().created.mechanics[0];
         let validate = |rt: &Runtime| {
             let rows = rt.state().read_scope(P, scope).unwrap();
-            validate::configured_components(
+            metatorio_factorio_model::validate::configured_components(
                 rt.context_store(P).unwrap(),
                 id,
                 rows.row(rows.index(id).unwrap()).content,

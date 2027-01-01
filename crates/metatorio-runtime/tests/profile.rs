@@ -15,7 +15,7 @@ use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic};
 use metatorio_factorio_model::{FactoryId, MechanicId, ProjectId, RuntimeError};
 use metatorio_factorio_project::{
     AppMessage, HistoryAction, MechanicListAction, RecipeProductivity, RuntimeState, ScopeAction,
-    SettingAction, settings, validate,
+    SettingAction, settings,
 };
 use metatorio_runtime::*;
 use metatorio_solver::LpSolver;
@@ -264,7 +264,7 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
     // Even a blank recipe must not offer a machine fixed to a retired one.
     for selection in ["", "advanced"] {
         assert_eq!(
-            validate::allowed_machines(
+            metatorio_factorio_model::validate::category::allowed_machines(
                 rt.context_store(P).unwrap(),
                 metatorio_core::LocalActivity::recipe(metatorio_core::RecipeMechanic {
                     recipe: selection.into(),

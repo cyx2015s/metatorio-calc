@@ -68,7 +68,7 @@ fn an_impossible_catalog_inlet_invalidates_the_operation_not_just_the_fluid_leg(
     let rt = make_runtime(&d, fluid("f", 1.), &[(product(), 1.)]);
     let store = rt.context_store(P).unwrap();
     let problem =
-        metatorio_factorio_project::validate::allowed_machines(store, press().components())
+        metatorio_factorio_model::validate::category::allowed_machines(store, press().components())
             .unwrap_err()
             .to_string();
     assert!(

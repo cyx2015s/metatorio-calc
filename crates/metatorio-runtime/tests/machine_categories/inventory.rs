@@ -39,7 +39,11 @@ fn completed_crafts() {
             "{name} has no working control"
         );
         let row: LocalActivity = serde_json::from_value(recipe("", &name)).unwrap();
-        let picker = validate::allowed_machines(&store, row.components()).unwrap();
+        let picker = metatorio_factorio_model::validate::category::allowed_machines(
+            &store,
+            row.components(),
+        )
+        .unwrap();
         for (machine, ran) in group {
             let row: LocalActivity = serde_json::from_value(recipe(&machine, &name)).unwrap();
             let physical = expand_components([((), row.components())], &ctx);

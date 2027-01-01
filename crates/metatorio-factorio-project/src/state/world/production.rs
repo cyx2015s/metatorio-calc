@@ -143,7 +143,7 @@ impl read::ReadScope<'_> {
             Some(store),
         )?;
         let content = read::content_reader(&trial)(id);
-        crate::validate::draft_components(store, MechanicId(0), content)?;
+        metatorio_factorio_model::validate::draft_components(store, MechanicId(0), content)?;
         inspect(content)
     }
 
@@ -194,11 +194,13 @@ impl read::ReadScope<'_> {
                 machine: new.machine.filter(|&v| Some(v) != old.machine).cloned(),
                 removed_modules: slots(old).saturating_sub(slots(new)),
                 cleared_fields,
-                issues: crate::validate::configured_components(store, mechanic, new)
-                    .err()
-                    .map(|error| error.to_string())
-                    .into_iter()
-                    .collect(),
+                issues: metatorio_factorio_model::validate::configured_components(
+                    store, mechanic, new,
+                )
+                .err()
+                .map(|error| error.to_string())
+                .into_iter()
+                .collect(),
             }
         })
     }

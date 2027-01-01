@@ -277,7 +277,7 @@ fn chemical_selection_is_an_interval_until_a_temperature_is_set() {
         let mut row = kind.defaults().unwrap();
         row.machine = Some(&machine);
         let check = |fields| {
-            metatorio_factorio_project::validate::configured_components(
+            metatorio_factorio_model::validate::configured_components(
                 &store,
                 metatorio_factorio_model::MechanicId(7),
                 fields,

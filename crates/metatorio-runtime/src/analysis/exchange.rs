@@ -219,7 +219,7 @@ fn factory(
             "联合试算需要严格供给。请明确原料与电力来源后再试。".into(),
         ));
     }
-    metatorio_factorio_project::validate::indicators(store, doc.budgets.iter().map(|b| &b.metric))?;
+    metatorio_factorio_model::validate::indicators(store, doc.budgets.iter().map(|b| &b.metric))?;
     // Material and electricity exchanges introduce no new grades in the
     // implicitly compiled conversion graph.
     let (base, routing) = crate::universe::build_universe_problem(
@@ -256,7 +256,7 @@ fn links<'a>(
                 location: port.location.clone().or_else(|| home.clone()),
                 dimensions: port.dimensions.clone(),
             };
-            metatorio_factorio_project::validate::validate_resource(
+            metatorio_factorio_model::validate::validate_resource(
                 Some(&snapshot.store),
                 &resource,
             )?;

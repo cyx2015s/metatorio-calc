@@ -1,15 +1,15 @@
 //! A partial row is editable. Once both prototypes are known, an impossible
 //! machine/recipe or drill/resource pair must not yield a production column.
+use crate::{MechanicId, RuntimeError};
 use metatorio_core::{mechanic::MechanicComponents, modules::ModuleHost};
 use metatorio_data::crafting::{MiningMismatch, MiningResource, RecipeMismatch};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::{CraftingMachineComponent, MiningDrillComponent, RecipeComponent};
-use metatorio_factorio_model::{MechanicId, RuntimeError};
 
 // Buildings also have minable results so that the player can dismantle
 // them. Only a resource prototype can be the input of a mining drill.
 // Missing prototypes remain editable in old documents.
-pub(super) fn resource<'a>(
+pub fn resource<'a>(
     store: &'a PrototypeStore,
     name: &str,
 ) -> Result<Option<MiningResource<'a>>, RuntimeError> {
@@ -88,7 +88,7 @@ pub fn allowed_machines(
 // Validate the physical pair separately from installed modules. Switching
 // to a smaller compatible machine may trim slots, and other old fields may
 // still need repair. Neither justifies substituting a different machine.
-pub(crate) fn machine_pair<'s>(
+pub fn machine_pair<'s>(
     store: &'s PrototypeStore,
     id: MechanicId,
     row: MechanicComponents<'_>,

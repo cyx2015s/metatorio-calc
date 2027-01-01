@@ -1,7 +1,7 @@
 //! Unit-load coefficients for an editor page. The same projection drives
 //! the visible cards, a focused row and a complete captured universe.
 //! An empty *column* is evidence of a physical operation, unlike no column.
-use crate::{state::read::ReadRow, validate};
+use crate::state::read::ReadRow;
 use metatorio_core::{
     Context, GameState, Location, Resource,
     expand::{preview_at, solar_balance_components},
@@ -98,7 +98,9 @@ impl<'a> PreviewRows<'a> {
             reception: None,
         };
         let fields = row.content;
-        if let Err(e) = validate::configured_components(self.store, row.id, fields) {
+        if let Err(e) =
+            metatorio_factorio_model::validate::configured_components(self.store, row.id, fields)
+        {
             result.error = Some(e.to_string());
             return result;
         }

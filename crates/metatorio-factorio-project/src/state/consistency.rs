@@ -39,7 +39,7 @@ pub(super) fn configure(
     populate(w, id, owner, mechanic, fields, store)?;
     if let Some(store) = store {
         let row = mechanism::query(w, id).expect("configured production roles");
-        crate::validate::draft_components(store, mechanic, row)?;
+        metatorio_factorio_model::validate::draft_components(store, mechanic, row)?;
         mechanism::check_instance(store, w, owner, row, w.get::<Location>(id))?;
     }
     Ok(())
@@ -125,7 +125,7 @@ pub(super) fn apply_field(
     }
     if grade_edit && let Some(store) = store {
         let local = mechanism::query(w, id).expect("working temperature on a local role");
-        crate::validate::working_grade(store, mechanic, local, true)?;
+        metatorio_factorio_model::validate::working_grade(store, mechanic, local, true)?;
         return Ok(true);
     }
     let Some(store) = store.filter(|_| selection || parameter_edit) else {
@@ -136,7 +136,7 @@ pub(super) fn apply_field(
         if row.process.is_some() {
             mechanism::check_instance(store, w, owner, row, w.get::<Location>(id))?;
         } else if let (Some(launch), Some(item)) = (row.launch, row.item) {
-            crate::validate::check_launch(store, launch, item)?;
+            metatorio_factorio_model::validate::check_launch(store, launch, item)?;
         }
         return Ok(true);
     }
@@ -212,7 +212,7 @@ fn select_machine(
     // couldn't resolve a physical pair, so still try to find a replacement.
     if !current.id.is_empty()
         && matches!(
-            crate::validate::machine_pair(store, id, row, &current.id),
+            metatorio_factorio_model::validate::category::machine_pair(store, id, row, &current.id),
             Ok(Some(_))
         )
     {

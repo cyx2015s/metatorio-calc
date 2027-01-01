@@ -79,7 +79,7 @@ impl Production<'_> {
     fn set_fuel(&mut self, fuel: Option<Fuel>) -> Result<bool, RuntimeError> {
         let before = self.components();
         if let (Some(store), Some(value)) = (self.store, fuel.as_ref()) {
-            crate::validate::fuel_choice(store, self.id, before, value)?;
+            metatorio_factorio_model::validate::fuel_choice(store, self.id, before, value)?;
         }
         if before.fuel.is_none() {
             return Err(RuntimeError::InvalidOperation("该机制没有燃料选项"));
@@ -99,7 +99,9 @@ impl Production<'_> {
                     if row.kind.conversion().is_some()
                         && let Some(fluid) = row.fluid
                     {
-                        crate::validate::check_heat_grade(store, self.id, fluid, t)?;
+                        metatorio_factorio_model::validate::check_heat_grade(
+                            store, self.id, fluid, t,
+                        )?;
                     }
                 }
                 self.set(InputTemperature(t))
@@ -157,7 +159,12 @@ impl Production<'_> {
         let Some(store) = self.store else {
             return self.set(Machine(machine));
         };
-        crate::validate::machine_pair(store, self.id, row, &machine.id)?;
+        metatorio_factorio_model::validate::category::machine_pair(
+            store,
+            self.id,
+            row,
+            &machine.id,
+        )?;
         let switched = previous.id != machine.id;
         let next = MechanicComponents {
             machine: Some(&machine),
@@ -165,7 +172,9 @@ impl Production<'_> {
         };
         let clear_fuel = next.fuel.and_then(Option::as_ref).is_some_and(|fuel| {
             next.excludes_fuel(store)
-                || (switched && crate::validate::fuel_choice(store, self.id, next, fuel).is_err())
+                || (switched
+                    && metatorio_factorio_model::validate::fuel_choice(store, self.id, next, fuel)
+                        .is_err())
         });
         let clear_fluid = next.fluid.is_some() && !next.has_working_fluid(Some(store));
         let clear_heat = next.heat.is_some() && switched;
@@ -206,7 +215,7 @@ impl Production<'_> {
     fn fluid(&mut self, fluid: String) -> Result<bool, RuntimeError> {
         let row = self.components();
         if let Some(store) = self.store {
-            crate::validate::check_inlet(store, self.id, row, &fluid)?;
+            metatorio_factorio_model::validate::check_inlet(store, self.id, row, &fluid)?;
             if !row.accepts_working_fluid(store, &fluid) {
                 return Err(RuntimeError::InvalidValue(format!(
                     "机制 {} 的设备在可用温区内无法使用流体 {fluid}",

@@ -1,7 +1,7 @@
 //! Physical choices for one manual production row. The caller pins the
 //! World and the prototype store together. Picking never expands a row,
 //! enumerates loadouts or relaxes a constraint in the eventual edit.
-use super::{ModuleSite, RuntimeError, allowed_machines, module_edit};
+use super::{ModuleSite, RuntimeError, module_edit};
 use metatorio_core::{mechanic::MechanicComponents, modules::ModuleHost};
 use metatorio_data::{
     MiningDrillComponent, ModuleComponent, ResourceEntityComponent,
@@ -10,6 +10,7 @@ use metatorio_data::{
 use metatorio_factorio_catalog::preset::PrototypeRole as Role;
 use metatorio_factorio_catalog::prototype::Inlet;
 use metatorio_factorio_catalog::prototype::{AllowedFuels, allowed_fuels};
+use metatorio_factorio_model::validate::{category::allowed_machines, heat_grade, launch_silo};
 
 /// A field address, independent of the host UI, machine ID and location.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -255,7 +256,7 @@ impl MechanicPicker {
                 };
                 let mut names = inputs(input);
                 if let Some(name) = row.launch.and_then(metatorio_core::LaunchChoice::silo) {
-                    let silo = super::launch_silo(store, name)?;
+                    let silo = launch_silo(store, name)?;
                     names.retain(|item| {
                         metatorio_core::expand::launch_batch(store, item, silo).is_some()
                     });
@@ -297,7 +298,7 @@ impl MechanicPicker {
                 if let Some(input) = row.kind.conversion() {
                     let mut names = inputs(input);
                     if let Some(t) = row.input.copied().flatten() {
-                        names.retain(|name| super::heat_grade(store, name, t).is_ok());
+                        names.retain(|name| heat_grade(store, name, t).is_ok());
                     }
                     return Ok(Some(list(Role::Fluid, names)));
                 }

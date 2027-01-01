@@ -17,7 +17,7 @@ use metatorio_factorio_model::{
 };
 use metatorio_factorio_project::state::read::{ReadScope, ReadSnapshot};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, HistoryAction, RuntimeState, ScopeAction, validate,
+    AppDocument, AppMessage, HistoryAction, RuntimeState, ScopeAction,
 };
 use metatorio_runtime::*;
 use serde_json::{Value, json};
