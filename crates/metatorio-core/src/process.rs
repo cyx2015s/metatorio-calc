@@ -588,6 +588,15 @@ impl<P: Into<ProcessPort>> Physical for Process<P> {
                 if !quality(store, &device.quality) {
                     return Err("抽取设备品质不存在".into());
                 }
+                if self.tile_output.is_none()
+                    && self
+                        .required_tile
+                        .as_deref()
+                        .and_then(|tile| terrain::fluid_at(store, tile))
+                        .is_none()
+                {
+                    return Err("海上泵需要指定有流体的地格或绑定地格输出".into());
+                }
                 let load = match offshore::load(store, device, proto) {
                     Ok(load) => load,
                     Err(reason) => {
@@ -628,9 +637,6 @@ impl<P: Into<ProcessPort>> Physical for Process<P> {
         point.tile_output = open;
         point.required_tile = self.required_tile;
         point.machine = self.machine;
-        if pump.is_some() && self.tile_output.is_none() && point.fixed_source(store).is_none() {
-            return Err("抽取设备必须声明地格流体输出，不能省略原生负载".into());
-        }
         if self.watts > 0. {
             use crate::temp_flow::FlowSink;
             Arc::make_mut(&mut point.net).add(DualVar::electricity(), -self.watts);
@@ -782,11 +788,9 @@ impl FrozenProcess {
 #[derive(Default)]
 pub struct Processes {
     modes: AIndexMap<ProcessKey, FrozenProcess>,
-    // Only materialize the placement index when a family restricts its
-    // host or uses route parameters. Offsets preserve declaration order.
+    // Disjoint placement indexes. Offsets preserve declaration order.
     anchors: AIndexMap<Location, Vec<usize>>,
     portable: Vec<usize>,
-    separate_hosts: bool,
     routes: Vec<usize>,
     by_relation: AIndexMap<ResourceId, Vec<usize>>,
     independent_ports: bool,
@@ -979,7 +983,6 @@ impl Processes {
         };
         mode.title = title;
         mode.facets = facets.into_boxed_slice();
-        let indexed_source = self.sources.index(catalog, &key, &mode, self.modes.len());
         self.resources
             .extend(mode.port_keys().filter_map(DualVar::resource_id).cloned());
         for id in mode.declared_sites().filter_map(Location::custom_id) {
@@ -993,16 +996,6 @@ impl Processes {
         });
         let row = self.modes.len();
         self.independent_ports |= mode.has_project_ports() && mode.connection().is_none();
-        let indexed = self.separate_hosts;
-        if !indexed
-            && (indexed_source
-                || mode.route().is_some()
-                || mode.required_site().is_some()
-                || mode.connection().is_some())
-        {
-            self.portable.extend(0..row);
-            self.separate_hosts = true;
-        }
         if let Some(relation) = mode.connection() {
             if self.relation(relation).is_none() {
                 return Err(format!("生产方式 {key} 使用未声明的有向连接 {relation:?}"));
@@ -1013,10 +1006,12 @@ impl Processes {
                 .push(row);
         } else if mode.route().is_some() {
             self.routes.push(row);
-        } else if let Some(site) = mode.required_site().filter(|_| !indexed_source) {
-            self.anchors.entry(site.clone()).or_default().push(row);
-        } else if indexed && !indexed_source {
-            self.portable.push(row);
+        } else if !self.sources.index(catalog, &key, &mode, row) {
+            if let Some(site) = mode.required_site() {
+                self.anchors.entry(site.clone()).or_default().push(row);
+            } else {
+                self.portable.push(row);
+            }
         }
         self.modes.insert(key, mode);
         Ok(())
@@ -1039,11 +1034,10 @@ impl Processes {
             .map(|&row| self.at(row).expect("bound route index"))
     }
 
-    /// Iterate only complete, non-parametric points at this host. Route
-    /// parameters bind once over the table's link relation via [Self::routes].
+    /// Rows with no edge or equipment shortlist to join. The caller binds
+    /// any remaining ports (including a device-free terrain output).
     pub fn at_host<'a>(&'a self, site: Option<&Location>) -> impl Iterator<Item = usize> + use<'a> {
         let portable = !site.is_some_and(|s| s.custom_id().is_some());
-        let all = !self.separate_hosts && portable;
         let mut mobile = portable
             .then_some(&self.portable)
             .into_iter()
@@ -1056,12 +1050,11 @@ impl Processes {
             .flatten()
             .copied()
             .peekable();
-        let merged = std::iter::from_fn(move || match (mobile.peek(), fixed.peek()) {
+        std::iter::from_fn(move || match (mobile.peek(), fixed.peek()) {
             (Some(i), Some(j)) if i < j => mobile.next(),
             (_, Some(_)) => fixed.next(),
             _ => mobile.next(),
-        });
-        (0..if all { self.modes.len() } else { 0 }).chain(merged)
+        })
     }
 
     /// A prepass is needed only when a remote port can affect the

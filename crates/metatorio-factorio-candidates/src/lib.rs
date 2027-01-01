@@ -539,23 +539,16 @@ fn visit_host<'s>(
     if environment.logistics_only() || !environment.site.permits_any_tile() {
         return Ok(());
     }
-    let processes = metatorio_core::Processes::active(store);
-    let products = store.projection::<metatorio_core::process::TileProducts>();
-    for (name, output) in products.all() {
+    for family in metatorio_core::Processes::alternatives(store) {
         metatorio_tasks::check_cancelled()?;
+        let name = &family.tile.name;
         if !environment.site.permits_tile(name) {
             continue;
         }
-        let record = store
-            .get(PrototypeGroup::Tile, name)
-            .expect("installed terrain");
-        for family in processes.alternatives(name) {
-            let (points, omitted) =
-                pick_sources(ctx, record, output, options, environment, &family)?;
-            environment.fixed_search.record(name, omitted);
-            for point in points {
-                visit(point)?;
-            }
+        let (points, omitted) = pick_sources(ctx, options, environment, &family)?;
+        environment.fixed_search.record(name, omitted);
+        for point in points {
+            visit(point)?;
         }
     }
     Ok(())
@@ -565,16 +558,16 @@ fn visit_host<'s>(
 // the selected variants. A different tariff or byproduct is not a duplicate.
 fn pick_sources<'s, 'c>(
     ctx: &Context<'c>,
-    tile: PrototypeRecord<'s>,
-    output: &metatorio_core::DualVar,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
     family: &metatorio_core::process::Alternatives<'s>,
 ) -> Result<(Vec<OperatingPoint<'s>>, Option<OmittedMachine<'c>>), String> {
+    let tile = family.tile;
     let major = quality_at(ctx, options.major_quality);
-    let available = |(key, mode): &(
+    let available = |(key, mode, _): &(
         &metatorio_core::ProcessKey,
         &metatorio_core::process::FrozenProcess,
+        f64,
     )| {
         mode.check_site(environment.placement.as_ref()).is_ok()
             && environment.processes.allows(key)
@@ -598,7 +591,7 @@ fn pick_sources<'s, 'c>(
         family
             .modes(id, grade)
             .filter(available)
-            .map(|(_, mode)| mode.output_on(output))
+            .map(|(_, _, rate)| rate)
             .reduce(f64::max)
     };
     let candidates = family
@@ -654,7 +647,7 @@ fn pick_sources<'s, 'c>(
     )?;
     let mut points = Vec::new();
     for variant in selected {
-        for (key, mode) in family
+        for (key, mode, _) in family
             .modes(&variant.id, &variant.quality)
             .filter(available)
         {

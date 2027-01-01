@@ -4,7 +4,7 @@ use super::{FrozenProcess, ProcessKey, Processes};
 use crate::{AIndexMap, DualVar, Temperature, dual_var::role};
 use metatorio_data::{
     TileComponent,
-    store::{Projection, PrototypeCatalog, PrototypeGroup, PrototypeStore},
+    store::{Projection, PrototypeCatalog, PrototypeGroup, PrototypeRecord, PrototypeStore},
 };
 
 /// Coefficient sources, resolved at catalog import. A machine with a
@@ -132,27 +132,21 @@ impl FrozenProcess {
     pub fn placement_tile<'a>(&'a self, tile: Option<&'a String>) -> Option<&'a str> {
         self.required_tile().or_else(|| tile.map(String::as_str))
     }
-    /// The local resource extracted from this terrain. A remote
-    /// delivery or a balanced return is not itself a deposit.
-    pub fn terrain_source<'s>(
-        &self,
-        store: &'s PrototypeStore,
-        tile: Option<&String>,
-    ) -> Option<&'s DualVar> {
-        let name = self.placement_tile(tile)?;
-        let flow = store.projection::<TileProducts>().get(name)?;
-        (self.output_on(flow) > 0.).then_some(flow)
+    // A machine shortlist may compare only contributions it can attribute
+    // to this shore. Imports can also settle at the host. Do not count
+    // re-exported fluid as production, or a remote co-product as local.
+    fn supply(&self, product: &DualVar) -> f64 {
+        let local = self.net().get(product).copied().unwrap_or_default()
+            + self.tile_output.unwrap_or_default();
+        self.addressed_ports()
+            .iter()
+            .filter(|(key, ..)| key.flow == *product)
+            .fold(local, |n, (_, i, o)| n + (i + o).min(0.))
     }
-    pub(super) fn fixed_source(&self, store: &PrototypeCatalog) -> Option<&str> {
+
+    fn fixed_source(&self, store: &PrototypeCatalog) -> Option<&str> {
         let tile = self.required_tile()?;
-        let flow = fluid_at(store, tile)?;
-        self.net()
-            .get(&flow)
-            .is_some_and(|rate| *rate > 0.)
-            .then_some(tile)
-    }
-    pub fn output_on(&self, flow: &DualVar) -> f64 {
-        self.net().get(flow).copied().unwrap_or(0.) + self.tile_output.unwrap_or(0.)
+        (self.supply(&fluid_at(store, tile)?) > 0.).then_some(tile)
     }
 }
 
@@ -174,13 +168,22 @@ impl Sources {
         mode: &FrozenProcess,
         row: usize,
     ) -> bool {
-        if mode.route().is_some() || mode.has_project_ports() {
+        if mode.has_project_ports() {
             return false;
         }
         let Some(machine) = mode.machine() else {
             return false;
         };
         let groups = if mode.needs_tile() {
+            // If a particular fluid could turn a source into a processor,
+            // leave the whole template in the ordinary binding pass. No
+            // expansion over tiles and no loss of modes to a machine cap.
+            if mode
+                .port_keys()
+                .any(|key| key.is::<role::Fluid>() && mode.supply(key) <= 0.)
+            {
+                return false;
+            }
             &mut self.open
         } else if let Some(tile) = mode.fixed_source(store) {
             self.pinned.entry(tile.into()).or_default()
@@ -200,7 +203,11 @@ impl Sources {
     }
 }
 
+/// One provider on one physical terrain. The resource used for scoring
+/// comes from that tile, never from the requested goal or the display name.
 pub struct Alternatives<'a> {
+    pub tile: PrototypeRecord<'a>,
+    product: &'a DualVar,
     owner: &'a Processes,
     devices: &'a Equipment,
     extra: Option<&'a Equipment>,
@@ -228,12 +235,30 @@ impl Processes {
                     .expect("indexed device")
             })
     }
-    pub fn alternatives(&self, tile: &str) -> impl Iterator<Item = Alternatives<'_>> {
-        let pinned = self.sources.pinned.get(tile);
+    pub fn alternatives(store: &PrototypeStore) -> impl Iterator<Item = Alternatives<'_>> {
+        let processes = Self::active(store);
+        store
+            .projection::<TileProducts>()
+            .all()
+            .flat_map(move |(name, product)| {
+                let tile = store
+                    .get(PrototypeGroup::Tile, name)
+                    .expect("installed terrain");
+                processes.on_tile(tile, product)
+            })
+    }
+    fn on_tile<'a>(
+        &'a self,
+        tile: PrototypeRecord<'a>,
+        product: &'a DualVar,
+    ) -> impl Iterator<Item = Alternatives<'a>> {
+        let pinned = self.sources.pinned.get(tile.name.as_str());
         let open = &self.sources.open;
         open.iter()
             .map(move |(provider, devices)| Alternatives {
                 owner: self,
+                tile,
+                product,
                 devices,
                 extra: pinned.and_then(|p| p.get(provider)),
             })
@@ -242,8 +267,10 @@ impl Processes {
                     .into_iter()
                     .flatten()
                     .filter(|(k, _)| !open.contains_key(*k))
-                    .map(|(_, devices)| Alternatives {
+                    .map(move |(_, devices)| Alternatives {
                         owner: self,
+                        tile,
+                        product,
                         devices,
                         extra: None,
                     }),
@@ -268,13 +295,17 @@ impl<'a> Alternatives<'a> {
         &self,
         name: &str,
         quality: &str,
-    ) -> impl Iterator<Item = (&'a ProcessKey, &'a FrozenProcess)> {
+    ) -> impl Iterator<Item = (&'a ProcessKey, &'a FrozenProcess, f64)> {
         let owner = self.owner;
+        let product = self.product;
         [Some(self.devices), self.extra]
             .into_iter()
             .flatten()
             .filter_map(move |d| d.0.get(name)?.get(quality))
             .flatten()
-            .map(move |&i| owner.at(i).expect("indexed production mode"))
+            .map(move |&i| {
+                let (key, mode) = owner.at(i).expect("indexed production mode");
+                (key, mode, mode.supply(product))
+            })
     }
 }

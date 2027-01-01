@@ -49,23 +49,29 @@ pub fn extract_factory_graph(
         // buildings. Keep both material sides even without equipment.
         let units = activity.machines().unwrap_or_default();
         let mode = fields.process.map(|p| p.get(solved.store)).transpose()?;
-        // A terrain requirement alone doesn't imply a natural intake.
+        // Classify only after all ports have been placed. A delivery from
+        // another shore or settlement pool is a shipment of existing fluid.
         let fixed = fields.resource.is_some()
             || mode
-                .and_then(|m| m.terrain_source(solved.store, fields.tile))
+                .and_then(|m| m.placement_tile(fields.tile))
+                .and_then(|tile| {
+                    solved
+                        .store
+                        .projection::<metatorio_core::process::TileProducts>()
+                        .get(tile)
+                })
                 .is_some_and(|natural| {
                     let host = activity.definition.location().or(home.as_ref());
-                    activity
-                        .ports
-                        .iter()
-                        .filter_map(|(k, v)| {
-                            (k.flow == *natural
-                                && k.dimensions.is_empty()
-                                && k.location.as_ref() == host)
-                                .then_some(v)
-                        })
-                        .sum::<f64>()
-                        > 0.
+                    let (mut local, mut production) = (0., 0.);
+                    for (k, v) in activity.ports.iter() {
+                        if k.flow == *natural {
+                            if k.dimensions.is_empty() && k.location.as_ref() == host {
+                                local += v;
+                            }
+                            production += v;
+                        }
+                    }
+                    local > 0. && production > 0.
                 });
         let role = if fixed {
             Role::Boundary

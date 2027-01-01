@@ -364,3 +364,51 @@ fn a_pump_quota_forces_two_strokes_over_the_same_project_connection() {
         }
     }
 }
+
+/// A local water credit could just be the far end of a transfer. A
+/// machine preference for a local well cannot replace that shipment.
+#[test]
+fn a_shortlist_of_one_source_keeps_the_only_return_route() {
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let path = super::script(
+        dir.path(),
+        r#"
+local api=...
+local remote={kind="planet", name="vulcanus"}
+local home={kind="planet", name="nauvis"}
+local function brine(n,loc) return {kind="fluid",name="brine",temperature=api.array{25,25},rate=n,location=loc} end
+return api.array{
+ {id="well",title="source",machine="brine-well",watts=0,required_site=home,required_tile="marsh",ports=api.array{brine(12)}},
+ {id="ship",title="ferry",machine="intake",watts=0,required_site=home,required_tile="marsh",ports=api.array{brine(-2,remote),brine(2)}}
+}
+"#,
+    );
+    let mut doc: Value = serde_json::from_str(PROJECT).unwrap();
+    let p = &mut doc["projects"][0];
+    p["planning"]["alternative_count"] = json!(1);
+    p["planning"]["machine_preferences"] = json!([{"id":"brine-well","quality":"normal"}]);
+    let brine = json!({"Fluid":{"name":"brine","temperature":[25,25]}});
+    p["scopes"][0]["targets"] = json!([
+      {"id":3,"flow":{"flow":brine},"amount":2},
+      {"id":4,"flow":{"location":{"kind":"planet","name":"vulcanus"},"flow":brine},"amount":-2}]);
+    for plan in ["physical", "optimize"] {
+        let mut games = install(&path).unwrap();
+        games
+            .set_preference("factorio", "plan", Preference::Provider(plan.into()))
+            .unwrap();
+        let mut runtime = import(&games, DATA, &doc.to_string());
+        let result = runtime.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+        // One station at its native 12 kW draw, no production at the well.
+        near(result.report.plan.as_ref().unwrap().objective, 2.2);
+        let scope = runtime
+            .state()
+            .read_scope(ProjectId(1), FactoryId(2).into())
+            .unwrap();
+        assert_eq!(scope.len(), 1);
+        assert_eq!(
+            scope.rows().next().unwrap().content.process.unwrap().id,
+            "ship"
+        );
+    }
+}

@@ -935,12 +935,12 @@ fn disabled_alias_cannot_relabel_the_active_graph_node() {
     assert!(!g.nodes.iter().any(|m| m.data.name == "expensive"));
 }
 
-/// The display title and the required terrain deliberately coincide.
-/// Only the pump abstracts a natural source. The washer still needs the
-/// pump's shipment and must remain eligible for factory partitioning.
+/// A single display name and terrain. Only the first installation adds
+/// water. The next one moves it between two independent inventories and
+/// the last one consumes it in a different operating mode of the pump.
 #[cfg(feature = "highs")]
 #[test]
-fn a_tiled_processor_still_receives_the_real_intake_shipment() {
+fn one_shore_source_can_supply_a_transfer_and_a_processor() {
     use metatorio_core::mechanic::MechanicKind;
     use metatorio_core::{
         Process, ProcessKey,
@@ -953,14 +953,13 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
     use metatorio_runtime::factorio;
 
     let raw = json!({
-        "quality":{"normal":{"level":0}},
-        "planet":{"nauvis":{}},
-        "tile":{"lake":{"fluid":"water"}},
-        "fluid":{"water":{"default_temperature":15,"max_temperature":100}},
-        "item":{"wire":{"stack_size":50}},
-        "offshore-pump":{"pump":{"pumping_speed":1,"energy_source":{"type":"void"}}},
-        "container":{"washer":{"inventory_size":1,"collision_box":[[0,0],[1,1]]}}
-    });
+           "quality":{"normal":{"level":0}},
+    "planet":{"nauvis":{},"vulcanus":{}},
+           "tile":{"lake":{"fluid":"water"}},
+           "fluid":{"water":{"default_temperature":15,"max_temperature":100}},
+           "item":{"wire":{"stack_size":50}},
+    "offshore-pump":{"pump":{"pumping_speed":1,"energy_source":{"type":"void"}}}
+       });
     let mut app = ecs_app::App::new()
         .add(factorio::install)
         .add(metatorio_runtime::factorio::network::install_service)
@@ -971,24 +970,27 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
         "washing",
         "test",
         |_| {
-            Ok(vec![Declaration {
-                id: "job".into(),
+            let mode = |id: &str, input: Resource, output: Resource, rate| Declaration {
+                id: id.into(),
                 title: "地格抽取".into(),
                 facets: vec![],
                 process: Process {
-                    machine: Some("washer".into()),
+                    machine: Some("pump".into()),
                     required_tile: Some("lake".into()),
-                    watts: 0.,
-                    ports: vec![
-                        (
-                            DualVar::fluid("water".into(), Temperature::from(15).point()),
-                            -2.,
-                        ),
-                        (DualVar::item("wire".into()), 1.),
-                    ],
+                    ports: vec![(input, -2.), (output, rate)],
                     ..Default::default()
                 },
-            }])
+            };
+            let water = DualVar::fluid("water".into(), Temperature::from(15).point());
+            Ok(vec![
+                mode(
+                    "ferry",
+                    Resource::new(Location::planet("vulcanus"), water.clone()),
+                    water.clone().into(),
+                    2.,
+                ),
+                mode("job", water.into(), DualVar::item("wire".into()).into(), 1.),
+            ])
         },
     ));
     let mut rt = Runtime::new();
@@ -1012,23 +1014,35 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
         ScopeAction::SetStrictSource { strict: true },
     ))
     .unwrap();
-    let [pump, washer] = [
-        offshore::Choice {
-            tile: "lake".into(),
-            machine: "pump".into(),
-        }
-        .into(),
-        ProcessKey::new("tidal", 1, &"job".to_owned())
-            .unwrap()
+    let [pump, lift, washer] = [
+        (
+            offshore::Choice {
+                tile: "lake".into(),
+                machine: "pump".into(),
+            }
             .into(),
+            Some(Location::planet("vulcanus")),
+        ),
+        (
+            ProcessKey::new("tidal", 1, &"ferry".to_owned())
+                .unwrap()
+                .into(),
+            None,
+        ),
+        (
+            ProcessKey::new("tidal", 1, &"job".to_owned())
+                .unwrap()
+                .into(),
+            None,
+        ),
     ]
-    .map(|key| {
+    .map(|(key, location)| {
         let row = NewMechanic::new(MechanicKind::Process)
             .with(MechanicAction::Select(SelectionEdit::Process(key)));
         rt.dispatch(AppMessage::edit(
             project,
             factory,
-            metatorio_factorio_project::ScopeAction::place(row, None),
+            ScopeAction::place(row, location),
         ))
         .unwrap()
         .created
@@ -1049,7 +1063,9 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
             .unwrap()
     };
     let ((source_id, source), (processor_id, processor)) = (node(pump), node(washer));
-    assert_eq!(source.data.name, "地格抽取 · lake");
+    let (lift_id, transfer) = node(lift);
+    assert_eq!(transfer.data.name, source.data.name);
+    assert_eq!(transfer.role, Role::Activity);
     assert_eq!(processor.data.name, source.data.name);
     assert_eq!(source.role, Role::Boundary);
     assert_eq!(processor.role, Role::Activity);
@@ -1062,12 +1078,17 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
         p.placements[processor_id],
         metatorio_network::NodePlacement::SingleZone(_)
     ));
-    let supply = shipment(
-        &g,
-        Resource::new(Location::planet("nauvis"), water(15., 15.).flow),
-    );
-    assert_eq!((supply.from, supply.to), (source_id, processor_id));
-    assert!((supply.rate - 2.).abs() < 1e-9);
+    for (site, from, to) in [
+        ("vulcanus", source_id, lift_id),
+        ("nauvis", lift_id, processor_id),
+    ] {
+        let supply = shipment(
+            &g,
+            Resource::new(Location::planet(site), water(15., 15.).flow),
+        );
+        assert_eq!((supply.from, supply.to), (from, to));
+        assert!((supply.rate - 2.).abs() < 1e-9);
+    }
 }
 
 #[test]
