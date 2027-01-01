@@ -72,7 +72,8 @@ fn project(from: &str, to: &str, enabled: &[PlanColumn]) -> AppDocument {
 
 #[test]
 fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
-    use metatorio_runtime::{AppMessage, MechanicListAction, ScopeAction, solve::FailureReason};
+    use metatorio_runtime::{AppMessage, MechanicListAction, ScopeAction};
+    use metatorio_solver::FailureReason;
 
     column_generation_session(|| {
         let store = PrototypeStore::load(&cargo_catalog()).unwrap();

@@ -633,7 +633,7 @@ fn a_zero_weight_member_obeys_the_same_supply_policy_as_an_omitted_one() {
     assert!(matches!(
         infeasible.status,
         SolveStatus::NotSolved {
-            reason: metatorio_runtime::solve::FailureReason::Infeasible,
+            reason: metatorio_solver::FailureReason::Infeasible,
             ..
         }
     ));

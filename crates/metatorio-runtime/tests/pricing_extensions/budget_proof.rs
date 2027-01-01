@@ -2,7 +2,8 @@
 //! the price of a soft limit. Rejecting a seed before pricing is unsound.
 use super::*;
 use metatorio_runtime::column_gen::solve_autoplan_column_gen;
-use metatorio_runtime::solve::{FailureReason, PlanMethod};
+use metatorio_runtime::solve::PlanMethod;
+use metatorio_solver::FailureReason;
 
 pub(super) fn install(rt: &mut Runtime, budgets: Vec<Budget>) {
     for target in [F, U] {

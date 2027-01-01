@@ -415,7 +415,10 @@ fn an_imported_unavailable_backend_cannot_pass_as_a_trivial_solution() {
         let RuntimeError::Diagnostic(diagnostic) = error else {
             panic!("{error:?}")
         };
-        assert_eq!(diagnostic.reason, Some(solve::FailureReason::Backend));
+        assert_eq!(
+            diagnostic.reason,
+            Some(metatorio_solver::FailureReason::Backend)
+        );
         assert!(diagnostic.message.contains(&solver.unavailable_reason()));
     }
     assert_eq!(rt.state().revision(), version);

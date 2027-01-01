@@ -352,14 +352,14 @@ fn solar_storage_needs_both_ports_before_ranking_or_expanding_a_saved_row() {
         assert!(matches!(
             rt.solve(P, F).unwrap().status,
             SolveStatus::NotSolved {
-                reason: solve::FailureReason::Infeasible,
+                reason: metatorio_solver::FailureReason::Infeasible,
                 ..
             }
         ));
         assert!(matches!(
             rt.solve(P, U).unwrap().status,
             SolveStatus::NotSolved {
-                reason: solve::FailureReason::Infeasible,
+                reason: metatorio_solver::FailureReason::Infeasible,
                 ..
             }
         ));

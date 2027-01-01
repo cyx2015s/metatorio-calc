@@ -2,11 +2,12 @@
 #![cfg(any(feature = "highs", feature = "microlp"))]
 #[cfg(feature = "highs")]
 use metatorio_production::column_gen::{HighsColumnGenMaster, MasterSolveState, SideRow};
-use metatorio_production::{BalanceModel, FailureReason, ProductionSolution};
+use metatorio_production::{BalanceModel, ProductionSolution};
 #[cfg(feature = "highs")]
 use metatorio_production::{TargetSpec, analysis::Model};
 #[cfg(feature = "highs")]
 use metatorio_solver::Error;
+use metatorio_solver::FailureReason;
 use metatorio_solver::LpSolver;
 
 type Data = BalanceModel<&'static str, u64>;

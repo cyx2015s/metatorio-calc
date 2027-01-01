@@ -14,12 +14,13 @@ use metatorio_runtime::{
     analysis::{Budget, Indicator, LinearIndicator, LinearTerm, Measure},
     column_gen::solve_autoplan_column_gen,
     settings::fields::AllAccessible,
-    solve::{FailureReason, PlanMethod, factory_candidates},
+    solve::{PlanMethod, factory_candidates},
 };
 use metatorio_runtime::{
     editor::ProcessSearch,
     factorio::{self, Project},
 };
+use metatorio_solver::FailureReason;
 
 const DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

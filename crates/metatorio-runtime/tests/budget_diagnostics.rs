@@ -7,9 +7,9 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::{
     analysis::{Budget, Indicator, Resource},
-    solve::FailureReason,
     *,
 };
+use metatorio_solver::FailureReason;
 use serde_json::json;
 
 #[path = "support/planner.rs"]

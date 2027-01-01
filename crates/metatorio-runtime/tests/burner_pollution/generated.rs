@@ -175,7 +175,7 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
             let diagnostic = metatorio_runtime::Diagnostic::from(error);
             assert_eq!(
                 diagnostic.reason,
-                Some(metatorio_runtime::solve::FailureReason::UnsupportedModel)
+                Some(metatorio_solver::FailureReason::UnsupportedModel)
             );
             assert!(diagnostic.no_provider.is_empty() && diagnostic.no_provider.is_empty());
         }

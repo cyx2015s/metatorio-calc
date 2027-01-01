@@ -242,7 +242,8 @@ pub(crate) fn append_expressions<F: IndexKey>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use metatorio_production::{FailureReason, ProductionSolution};
+    use metatorio_production::ProductionSolution;
+    use metatorio_solver::FailureReason;
 
     #[test]
     fn expression_support_is_exact_and_duplicates_are_checked_before_sparsifying() {

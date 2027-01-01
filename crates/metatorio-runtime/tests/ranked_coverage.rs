@@ -20,7 +20,8 @@ use metatorio_core::{
     RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{solve::FailureReason, *};
+use metatorio_runtime::*;
+use metatorio_solver::FailureReason;
 use order::{F, P, U};
 use serde_json::{Value, json};
 

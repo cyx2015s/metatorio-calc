@@ -3,8 +3,9 @@
 use super::*;
 use metatorio_core::dual_var::role as port;
 use metatorio_data::Temperature;
-use metatorio_production::{BalanceModel, FailureReason, ProductionSolution};
+use metatorio_production::{BalanceModel, ProductionSolution};
 use metatorio_solver::AIndexMap;
+use metatorio_solver::FailureReason;
 use metatorio_solver::LpSolver;
 use std::collections::BTreeSet;
 

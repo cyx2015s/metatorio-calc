@@ -1,7 +1,6 @@
 use metatorio_core::expand::expand;
 use metatorio_core::*;
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::solve::apply_environment_to_game_state;
 use serde_json::json;
 
 #[path = "../../../tests/support/factorio.rs"]
@@ -56,7 +55,7 @@ fn environment(store: &PrototypeStore, planet: Option<&str>, surface: Option<&st
         max_quality: 1,
         ..Default::default()
     };
-    apply_environment_to_game_state(store, &mut state, planet, surface);
+    state.bind_environment(store, planet, surface);
     state
 }
 
@@ -104,7 +103,7 @@ fn environment_flag_comes_from_planet_and_resets_on_every_switch() {
         (Some("missing"), None, false),
         (None, None, false),
     ] {
-        apply_environment_to_game_state(&store, &mut state, planet, surface);
+        state.bind_environment(&store, planet, surface);
         assert_eq!(
             state.entities_require_heating, expected,
             "{planet:?}/{surface:?}"

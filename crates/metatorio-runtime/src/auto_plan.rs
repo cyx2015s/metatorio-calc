@@ -215,12 +215,7 @@ pub fn enumerate_with_coverage(
     let bound;
     let ctx = if options.planet.is_some() || options.surface.is_some() {
         local = ctx.game.clone();
-        crate::solve::apply_environment_to_game_state(
-            store,
-            &mut local,
-            options.planet.as_deref(),
-            options.surface.as_deref(),
-        );
+        local.bind_environment(store, options.planet.as_deref(), options.surface.as_deref());
         bound = Context::new(store, &local);
         &bound
     } else {

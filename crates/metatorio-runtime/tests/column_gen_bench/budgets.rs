@@ -415,7 +415,7 @@ fn low_level_universe_pricing_cannot_drop_independent_rows() {
     let failure = metatorio_runtime::Diagnostic::from(solve(Some(2.), None, true).unwrap_err());
     assert_eq!(
         failure.reason,
-        Some(metatorio_runtime::solve::FailureReason::Infeasible),
+        Some(metatorio_solver::FailureReason::Infeasible),
         "{failure:?}"
     );
 }

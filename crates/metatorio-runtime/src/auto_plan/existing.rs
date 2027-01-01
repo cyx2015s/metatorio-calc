@@ -220,7 +220,7 @@ fn same_at(
     if a.accumulator.is_some() && a.accumulator != b.accumulator {
         let (planet, surface) = location.environment();
         let mut game = GameState::default();
-        crate::solve::apply_environment_to_game_state(ctx.prototype, &mut game, planet, surface);
+        game.bind_environment(ctx.prototype, planet, surface);
         a.same_operation(b, &Context::new(ctx.prototype, &game))
     } else {
         a.same_operation(b, ctx)

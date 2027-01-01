@@ -7,7 +7,6 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeStore;
 #[cfg(feature = "highs")]
 use metatorio_runtime::auto_plan::{EnumerateOptions, enumerate_all};
-use metatorio_runtime::solve::apply_environment_to_game_state;
 use serde_json::json;
 
 #[path = "../../../tests/support/factorio.rs"]
@@ -40,7 +39,7 @@ fn fixture() -> PrototypeStore {
 
 fn game(store: &PrototypeStore, location: &str, surface: Option<&str>) -> GameState {
     let mut game = GameState::default();
-    apply_environment_to_game_state(store, &mut game, Some(location), surface);
+    game.bind_environment(store, Some(location), surface);
     game
 }
 
@@ -190,7 +189,7 @@ fn custom_property_overrides_orbit_coefficient_and_environment_switch_resets_sta
             .average_power,
         180_000.0,
     );
-    apply_environment_to_game_state(&store, &mut state, Some("short-day"), None);
+    state.bind_environment(&store, Some("short-day"), None);
     assert!(!state.solar_continuous_daylight);
     assert!(!state.surface_properties.contains_key("glow"));
     mechanic.accumulator.id = "storage".into();

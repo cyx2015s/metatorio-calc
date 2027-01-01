@@ -329,7 +329,7 @@ fn compare_plans() {
     let error = metatorio_runtime::Diagnostic::from(rt.auto_plan(P, U).unwrap_err());
     assert_eq!(
         error.reason,
-        Some(metatorio_runtime::solve::FailureReason::Infeasible),
+        Some(metatorio_solver::FailureReason::Infeasible),
         "{error:?}"
     );
     assert_eq!(rt.state().revision(), rev);

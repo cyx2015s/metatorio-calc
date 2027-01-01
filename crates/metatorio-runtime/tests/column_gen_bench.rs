@@ -61,7 +61,7 @@ fn assert_infeasible_plan(rt: &mut Runtime, project: ProjectId, target: FactoryI
     let error = metatorio_runtime::Diagnostic::from(rt.auto_plan(project, target).unwrap_err());
     assert_eq!(
         error.reason,
-        Some(metatorio_runtime::solve::FailureReason::Infeasible),
+        Some(metatorio_solver::FailureReason::Infeasible),
         "{target:?}: {error:?}"
     );
     assert_eq!(rt.state().checkpoint(), before);

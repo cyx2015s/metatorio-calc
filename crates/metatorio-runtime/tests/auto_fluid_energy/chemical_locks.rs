@@ -202,7 +202,11 @@ fn infeasible(d: &Value, p: ProjectDocument) {
             rt.auto_plan(P, U).unwrap_err(),
         ] {
             let d = Diagnostic::from(error);
-            assert_eq!(d.reason, Some(solve::FailureReason::Infeasible), "{d:?}");
+            assert_eq!(
+                d.reason,
+                Some(metatorio_solver::FailureReason::Infeasible),
+                "{d:?}"
+            );
         }
     }
 }

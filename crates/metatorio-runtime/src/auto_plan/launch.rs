@@ -35,22 +35,6 @@ pub(crate) fn preferences(
     }
 }
 
-/// Apply the same surface and tile filters when replaying an old unbound row.
-pub(crate) fn apply_site(
-    store: &PrototypeStore,
-    game: &mut GameState,
-    planet: Option<&str>,
-    surface: Option<&str>,
-) {
-    if !game.launch_silos.values().any(|site| site.local.is_some()) {
-        return;
-    }
-    let env = SurfaceEnvironment::at(store, planet, surface, false);
-    for (name, site) in &mut game.launch_silos {
-        site.local = Some(store.entity(name).is_some_and(|r| env.site.allows(r)));
-    }
-}
-
 struct Group<'a> {
     silo: &'a RocketSiloComponent,
     names: Vec<&'a str>,

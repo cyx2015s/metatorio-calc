@@ -103,3 +103,58 @@ impl GameState {
             .unwrap_or(0)
     }
 }
+
+impl GameState {
+    /// Resolve the same site effects for previews, editing and production.
+    pub fn at(&self, store: &PrototypeStore, location: &crate::Location) -> Self {
+        let (planet, surface) = location.environment();
+        let mut local = self.clone();
+        local.bind_environment(store, planet, surface);
+        local
+    }
+
+    /// 只有实际平台采用所在地点的轨道日照，地表原型自身也能覆盖地面环境。
+    /// 原型中的太阳能系数为百分比，昼夜周期为 tick。原型缺省值优先于应用回退。
+    pub fn bind_environment(
+        &mut self,
+        store: &PrototypeStore,
+        planet: Option<&str>,
+        surface: Option<&str>,
+    ) {
+        use metatorio_data::store::PrototypeGroup;
+        use metatorio_data::{SpaceLocationComponent, SurfacePropertyComponent};
+        // Match the same physical site filters when replaying a saved row.
+        if self.launch_silos.values().any(|s| s.local.is_some()) {
+            let site = crate::planet::BuildSite::new(store, planet, surface, false);
+            for (name, silo) in &mut self.launch_silos {
+                silo.local = Some(store.entity(name).is_some_and(|r| site.allows(r)));
+            }
+        }
+        let platform = crate::planet::is_space_platform(store, surface);
+        self.solar_continuous_daylight = platform;
+        self.entities_require_heating = crate::planet::requires_heating(store, planet, surface);
+        self.surface_properties =
+            crate::planet::surface_properties_of(store, planet, surface).unwrap_or_default();
+        let property = |name: &str| {
+            self.surface_properties.get(name).copied().or_else(|| {
+                store
+                    .get(PrototypeGroup::SurfaceProperty, name)
+                    .and_then(|record| record.component::<SurfacePropertyComponent>())
+                    .map(|property| property.default_value)
+            })
+        };
+        self.solar_power_multiplier = if platform {
+            planet
+                .and_then(|name| {
+                    store
+                        .get(PrototypeGroup::Planet, name)
+                        .or_else(|| store.get(PrototypeGroup::SpaceLocation, name))
+                })
+                .and_then(|record| record.component::<SpaceLocationComponent>())
+                .map_or(1.0, |location| location.solar_power_in_space / 100.0)
+        } else {
+            property("solar-power").map_or(1.0, |value| value / 100.0)
+        };
+        self.day_night_cycle = property("day-night-cycle").unwrap_or(25_200.0);
+    }
+}

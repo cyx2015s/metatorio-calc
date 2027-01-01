@@ -74,7 +74,7 @@ fn expect_infeasible(rt: &mut Runtime) {
         let diagnostic = Diagnostic::from(error);
         assert_eq!(
             diagnostic.reason,
-            Some(solve::FailureReason::Infeasible),
+            Some(metatorio_solver::FailureReason::Infeasible),
             "{diagnostic:?}"
         );
     }
@@ -162,7 +162,7 @@ fn replay_must_respect_narrow_inlets_after_changing_the_catalog() {
                 matches!(
                     f,
                     SolveStatus::NotSolved {
-                        reason: solve::FailureReason::Infeasible,
+                        reason: metatorio_solver::FailureReason::Infeasible,
                         ..
                     }
                 ),
@@ -172,7 +172,7 @@ fn replay_must_respect_narrow_inlets_after_changing_the_catalog() {
                 matches!(
                     u,
                     SolveStatus::NotSolved {
-                        reason: solve::FailureReason::Infeasible,
+                        reason: metatorio_solver::FailureReason::Infeasible,
                         ..
                     }
                 ),

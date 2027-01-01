@@ -168,7 +168,7 @@ fn moving_a_planned_pump_rebinds_only_relative_orders_and_natural_sources() {
     assert!(matches!(
         relative,
         SolveStatus::NotSolved {
-            reason: solve::FailureReason::Infeasible,
+            reason: metatorio_solver::FailureReason::Infeasible,
             ..
         }
     ));

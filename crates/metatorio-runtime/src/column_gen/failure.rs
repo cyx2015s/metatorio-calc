@@ -1,8 +1,9 @@
 use super::{PricingGroup, RouteIndex, pricing::pricing_group_io};
 use crate::flow::FlowView;
 use metatorio_core::{Context, Resource};
+use metatorio_production::BalanceModel;
 use metatorio_production::IndexKey;
-use metatorio_production::{BalanceModel, FailureReason};
+use metatorio_solver::FailureReason;
 use metatorio_solver::{AIndexSet, Error, Sparse};
 
 /// A callback that failed or made an invalid proposal must never be

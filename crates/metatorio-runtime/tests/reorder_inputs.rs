@@ -354,7 +354,7 @@ fn actual_replays_see_the_new_equation_or_demand() {
 #[cfg(feature = "highs")]
 #[test]
 fn moving_a_cancellation_cannot_make_an_unsupplied_flow_feasible() {
-    use metatorio_runtime::solve::FailureReason;
+    use metatorio_solver::FailureReason;
     let mut r = runtime(Case::Tiny);
     r.dispatch(AppMessage::edit(
         P,

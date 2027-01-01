@@ -30,8 +30,9 @@ use metatorio_runtime::{
     analysis::{Budget, Indicator},
     column_gen::{Algorithm, Decision, Expanded, Pricing, Round, Scan},
     factorio,
-    solve::{FailureReason, PlanMethod},
+    solve::PlanMethod,
 };
+use metatorio_solver::FailureReason;
 use order::{F, P, U};
 use planner::PlanMode;
 use serde_json::json;

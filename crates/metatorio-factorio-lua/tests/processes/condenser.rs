@@ -5,11 +5,10 @@ use metatorio_factorio_catalog::processes::{Connection, Location, Resource};
 use metatorio_games::Preference;
 use metatorio_runtime::{
     AppMessage, Diagnostic, ExternalInputAction, ExternalInputId, FactoryId, ProjectId, Runtime,
-    ScopeAction, ScopedSolution, SettingAction, TargetAction, TargetId,
-    factorio::Project,
-    settings::fields::Connections,
-    solve::{FailureReason, PlanMethod},
+    ScopeAction, ScopedSolution, SettingAction, TargetAction, TargetId, factorio::Project,
+    settings::fields::Connections, solve::PlanMethod,
 };
+use metatorio_solver::FailureReason;
 use std::path::Path;
 
 const DATA: &str = include_str!("../../../../example/extensions/condenser/dump.json");

@@ -172,12 +172,7 @@ impl Edit<'_> {
             ..Default::default()
         };
         let site = rows.factory_environment();
-        crate::solve::apply_environment_to_game_state(
-            store,
-            &mut game,
-            site.planet.as_deref(),
-            site.surface.as_deref(),
-        );
+        game.bind_environment(store, site.planet.as_deref(), site.surface.as_deref());
         let ctx = Context::new(store, &game);
         let default = site.default_location();
         // Solver selections already carry physical coordinates. Only a

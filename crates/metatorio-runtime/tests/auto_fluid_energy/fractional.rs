@@ -47,7 +47,7 @@ fn a_cooler_return_cannot_pay_for_the_next_hot_inlet() {
             let diagnostic = Diagnostic::from(error);
             assert_eq!(
                 diagnostic.reason,
-                Some(solve::FailureReason::Infeasible),
+                Some(metatorio_solver::FailureReason::Infeasible),
                 "{diagnostic:?}"
             );
         }

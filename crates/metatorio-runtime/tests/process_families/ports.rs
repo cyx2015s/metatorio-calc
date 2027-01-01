@@ -188,7 +188,7 @@ fn only_the_valve_can_cross_circuits_and_cooling_pays_the_feed_side() {
             matches!(
                 result.status,
                 SolveStatus::NotSolved {
-                    reason: solve::FailureReason::Infeasible,
+                    reason: metatorio_solver::FailureReason::Infeasible,
                     ..
                 }
             ),

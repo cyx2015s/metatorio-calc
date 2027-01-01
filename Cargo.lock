@@ -3753,6 +3753,7 @@ dependencies = [
  "metatorio-json",
  "metatorio-lua",
  "metatorio-runtime",
+ "metatorio-solver",
  "serde",
  "serde_json",
  "tempfile",

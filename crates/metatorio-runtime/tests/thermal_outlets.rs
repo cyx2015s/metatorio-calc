@@ -316,7 +316,7 @@ fn pumped_default_fluid_can_burn_but_does_not_supply_sensible_heat() {
                 let reason = Diagnostic::from(rt.auto_plan(P, F).unwrap_err());
                 assert_eq!(
                     reason.reason,
-                    Some(solve::FailureReason::Infeasible),
+                    Some(metatorio_solver::FailureReason::Infeasible),
                     "{reason:?}"
                 );
             }

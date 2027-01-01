@@ -12,7 +12,6 @@ pub use sites::SourceSites;
 
 use crate::editor::{MechanicPreview, PreviewRows};
 use crate::state::read::ReadRow;
-pub(crate) use inputs::game_at;
 use metatorio_core::mechanic::MechanicComponents;
 use std::collections::HashMap;
 
@@ -52,9 +51,7 @@ use crate::id::MechanicId;
 #[cfg(test)]
 use crate::id::{FactoryId, ProjectId};
 use crate::solve::{ExpandedVarId, FactoryFrame, PhysicalProblem};
-use crate::solve::{
-    SolveResult, SolveStatus, apply_environment_to_game_state, conversion::Origins,
-};
+use crate::solve::{SolveResult, SolveStatus, conversion::Origins};
 
 /// 只读预览与 LP 求解复用完全相同的逐机制展开实现。
 pub fn expand_located_mechanic(
@@ -74,7 +71,7 @@ pub fn expand_located_mechanic_with_costs(
     costs.validate()?;
     crate::validate::check_profile_row(store, None, &mechanic.activity)
         .map_err(|e| e.to_string())?;
-    let game = mechanic.location().map(|l| inputs::game_at(store, base, l));
+    let game = mechanic.location().map(|l| base.at(store, l));
     let expanded = column(
         &Context::new(store, game.as_ref().unwrap_or(base)),
         mechanic.location(),

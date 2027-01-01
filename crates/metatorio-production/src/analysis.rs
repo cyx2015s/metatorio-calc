@@ -6,8 +6,9 @@ pub use connect::Link;
 use crate::Activity;
 use crate::IndexKey;
 use crate::balance::{
-    BalanceModel, Columns, FailureReason, ProductionSolution, Readout, missing_directions, totals,
+    BalanceModel, Columns, ProductionSolution, Readout, missing_directions, totals,
 };
+use metatorio_solver::FailureReason;
 use metatorio_solver::lp::{EditSession, LpSolution};
 use metatorio_solver::matrix::Row;
 use metatorio_solver::matrix::{ColumnId, RowId};

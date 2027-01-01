@@ -472,7 +472,7 @@ fn a_soft_cap_keeps_pricing_but_tiny_deferred_prices_require_the_full_objective(
                 let diagnostic = metatorio_runtime::Diagnostic::from(rejected);
                 assert_eq!(
                     diagnostic.reason,
-                    Some(metatorio_runtime::solve::FailureReason::UnsupportedModel),
+                    Some(metatorio_solver::FailureReason::UnsupportedModel),
                     "{diagnostic:?}"
                 );
                 None

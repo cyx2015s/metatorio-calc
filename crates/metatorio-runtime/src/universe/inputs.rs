@@ -138,7 +138,7 @@ impl<'a> UniverseInputs<'a> {
 
     pub(crate) fn environment(&self, site: Option<&Location>) -> GameState {
         match site {
-            Some(location) => game_at(&self.snapshot.store, self.base(), location),
+            Some(location) => self.base().at(&self.snapshot.store, location),
             None => crate::solve::with_factory_environment(
                 &self.snapshot.store,
                 &self.universe.environment,
@@ -156,13 +156,6 @@ impl<'a> UniverseInputs<'a> {
             .entry(location)
             .or_insert_with(|| self.environment(location))
     }
-}
-
-pub(crate) fn game_at(store: &PrototypeStore, base: &GameState, location: &Location) -> GameState {
-    let (planet, surface) = location.environment();
-    let mut game = base.clone();
-    apply_environment_to_game_state(store, &mut game, planet, surface);
-    game
 }
 
 /// Full enumeration and pricing walk identical sites in catalog order.

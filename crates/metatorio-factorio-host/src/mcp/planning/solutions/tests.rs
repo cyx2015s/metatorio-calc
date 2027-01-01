@@ -5,8 +5,9 @@ use metatorio_core::{DualVar, Location};
 use metatorio_runtime::{
     FactoryId, MechanicId, MechanicSolution, ProjectId, ResourceBalance,
     analysis::{BudgetUsage, Resource, SupplyUsage},
-    solve::{BoundaryFlow, BoundaryRole, FailureReason, ResourceTransfer},
+    solve::{BoundaryFlow, BoundaryRole, ResourceTransfer},
 };
+use metatorio_solver::FailureReason;
 
 fn reference(
     report: &mut PageReport,

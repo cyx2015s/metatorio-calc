@@ -5,7 +5,8 @@ use metatorio_core::{
     PrototypeWorld, Temperature,
     dimensions::{Balances, Dimension},
 };
-use metatorio_production::{BalanceModel, FailureReason, ProductionSolution};
+use metatorio_production::{BalanceModel, ProductionSolution};
+use metatorio_solver::FailureReason;
 use metatorio_solver::LpSolver;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

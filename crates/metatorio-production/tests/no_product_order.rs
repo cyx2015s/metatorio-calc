@@ -1,6 +1,7 @@
 //! A target is a demand row. It is not the LP objective or a prerequisite
 //! for having a production obligation.
-use metatorio_production::{BalanceModel, FailureReason, ProductionSolution, analysis::Model};
+use metatorio_production::{BalanceModel, ProductionSolution, analysis::Model};
+use metatorio_solver::FailureReason;
 
 type Mill = BalanceModel<&'static str, &'static str>;
 fn fixed_mill() -> Mill {

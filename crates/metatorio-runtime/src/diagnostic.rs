@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 pub struct Diagnostic {
     /// Present only when the operation reached a mathematical model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<crate::solve::FailureReason>,
+    pub reason: Option<metatorio_solver::FailureReason>,
     pub code: String,
     pub message: String,
     #[serde(default)]
@@ -20,7 +20,7 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    pub(crate) fn failed_plan(reason: crate::solve::FailureReason, message: String) -> Self {
+    pub fn failed_plan(reason: metatorio_solver::FailureReason, message: String) -> Self {
         Self {
             reason: Some(reason),
             ..Self::new("auto-plan-not-solved", message)

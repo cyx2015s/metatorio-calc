@@ -661,7 +661,7 @@ fn separate_warehouses_only_connect_through_chosen_station_and_survive_replay() 
         assert!(matches!(
             r.auto_plan(p,u),
             Err(metatorio_runtime::RuntimeError::Diagnostic(report))
-                if report.reason==Some(metatorio_runtime::solve::FailureReason::Infeasible)
+                if report.reason==Some(metatorio_solver::FailureReason::Infeasible)
         ));
         assert!(universe(&r).is_empty());
         // The unused route stands first. Pruning or excluding at just the

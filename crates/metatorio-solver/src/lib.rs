@@ -8,6 +8,8 @@
 //! diagnostic is inferred by the mathematical kernel.
 
 mod control;
+mod failure;
+pub use failure::FailureReason;
 pub mod lp;
 pub mod lp_model;
 mod lp_solver;

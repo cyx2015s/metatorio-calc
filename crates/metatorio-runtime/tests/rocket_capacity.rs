@@ -21,11 +21,8 @@ mod rocket;
 use metatorio_core::DualVar;
 use metatorio_core::dual_var::role as port;
 use metatorio_factorio_output::FlowChannel;
-use metatorio_runtime::{
-    flow::Resource,
-    solve::{BoundaryRole, FailureReason},
-    *,
-};
+use metatorio_runtime::{flow::Resource, solve::BoundaryRole, *};
+use metatorio_solver::FailureReason;
 use rocket::*;
 use serde_json::{Value, json};
 

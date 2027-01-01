@@ -1,7 +1,7 @@
 //! Unit-load coefficients for an editor page. The same projection drives
 //! the visible cards, a focused row and a complete captured universe.
 //! An empty *column* is evidence of a physical operation, unlike no column.
-use crate::{MechanicId, state::read::ReadRow, universe, validate};
+use crate::{MechanicId, state::read::ReadRow, validate};
 use metatorio_core::{
     Context, GameState, Location, Resource,
     expand::{preview_at, solar_balance_components},
@@ -106,7 +106,7 @@ impl<'a> PreviewRows<'a> {
             Some(site) => self
                 .games
                 .entry(site.clone())
-                .or_insert_with(|| universe::game_at(self.store, self.base, site)),
+                .or_insert_with(|| self.base.at(self.store, site)),
             None => self.base,
         };
         let ctx = Context::new(self.store, game);

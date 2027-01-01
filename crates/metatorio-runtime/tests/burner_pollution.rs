@@ -806,7 +806,7 @@ fn only_an_explicit_export_can_absorb_the_forced_carbon_surplus() {
                 matches!(
                     result.status,
                     SolveStatus::NotSolved {
-                        reason: metatorio_runtime::solve::FailureReason::Infeasible,
+                        reason: metatorio_solver::FailureReason::Infeasible,
                         ..
                     }
                 ),

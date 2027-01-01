@@ -3,7 +3,8 @@
 use metatorio_core::Resource;
 use metatorio_core::{DualVar, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{solve::FailureReason, *};
+use metatorio_runtime::*;
+use metatorio_solver::FailureReason;
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
