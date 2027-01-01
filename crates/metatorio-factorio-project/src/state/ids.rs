@@ -77,7 +77,7 @@ impl IdSpace {
 /// An edit address is unique among siblings of the same type. Reusing a
 /// number in a different expression, scope or project is unambiguous.
 #[derive(Default)]
-pub(super) struct Siblings {
+struct Siblings {
     projects: HashSet<u64>,
 }
 
@@ -145,24 +145,56 @@ impl Siblings {
     }
 }
 
+pub(super) struct ImportedProjects {
+    pub(super) projects: Vec<ProjectDocument>,
+    pub(super) notices: std::collections::HashMap<
+        metatorio_factorio_model::ProjectId,
+        Vec<metatorio_factorio_model::Diagnostic>,
+    >,
+}
+
+impl IdSpace {
+    /// Both loading and appending must bind extension fields and remember owner
+    /// occurrences before ID repair. All mutations are to a staged document/ID space.
+    pub(super) fn bind(
+        &mut self,
+        mut document: AppDocument,
+        registry: &crate::settings::InspectionRegistry,
+        host: Option<&DocumentWorld>,
+    ) -> Result<ImportedProjects, RuntimeError> {
+        let migrate = document.check_legacy_quality()?;
+        self.reserve_document(&document);
+        let mut siblings = Siblings::default();
+        let mut notices = std::collections::HashMap::new();
+        for (index, project) in document.projects.iter_mut().enumerate() {
+            let bindings = project.check_import(document.origin.legacy_lists)?;
+            registry.bind_project(project)?;
+            if migrate {
+                project.migrate_major_quality();
+            }
+            let warning = siblings.check(project, self, host);
+            bindings.rebase(project);
+            let mut issues =
+                crate::document::compatibility::normalize_flows(project, &document.origin, index);
+            if let Some(warning) = warning {
+                issues.insert(0, warning);
+            }
+            if !issues.is_empty() {
+                notices.insert(project.id, issues);
+            }
+        }
+        Ok(ImportedProjects {
+            projects: document.projects,
+            notices,
+        })
+    }
+}
+
 impl RuntimeState {
     /// Reserve an address for a pending import. Reservations outlive undo
     /// and are deliberately independent of transient World handles.
     pub fn allocate_id<T: From<u64>>(&mut self) -> T {
         self.session.ids.allocate()
-    }
-
-    /// The egui file format contains exactly one project. Record any
-    /// lossy template choices against its assigned, session-local ID.
-    pub(crate) fn import_legacy(
-        &mut self,
-        document: AppDocument,
-        notices: Vec<metatorio_factorio_model::Diagnostic>,
-    ) -> Result<(), RuntimeError> {
-        if document.projects.len() != 1 {
-            return Err(RuntimeError::InvalidOperation("旧版工程必须包含一个项目"));
-        }
-        self.append(document, notices)
     }
 
     /// Append projects. Reopening a file changes the root address, not the
@@ -173,41 +205,31 @@ impl RuntimeState {
         self.append(imported, Vec::new())
     }
 
-    fn append(
+    pub(super) fn append(
         &mut self,
-        mut imported: AppDocument,
-        mut legacy_notices: Vec<metatorio_factorio_model::Diagnostic>,
+        imported: AppDocument,
+        legacy_notices: Vec<metatorio_factorio_model::Diagnostic>,
     ) -> Result<(), RuntimeError> {
-        // Only the single-project pre-document reader can supply these.
-        debug_assert!(legacy_notices.is_empty() || imported.projects.len() == 1);
-        let migrate = imported.check_legacy_quality()?;
+        if !legacy_notices.is_empty() && imported.projects.len() != 1 {
+            return Err(RuntimeError::InvalidOperation("旧版工程必须包含一个项目"));
+        }
         if imported.projects.is_empty() {
             return Ok(());
         }
-        let mut annotations = Vec::with_capacity(imported.projects.len());
-        for p in &mut imported.projects {
-            annotations.push(p.check_import(imported.origin.legacy_lists)?);
-            self.inspection_registry().bind_project(p)?;
+        // Staged ID allocation cannot consume IDs if a later project fails validation.
+        let mut ids = self.session.ids.clone();
+        let mut loaded = ids.bind(imported, self.inspection_registry(), Some(&self.world))?;
+        if !legacy_notices.is_empty() {
+            loaded
+                .notices
+                .entry(loaded.projects[0].id)
+                .or_default()
+                .extend(legacy_notices);
         }
         let mut edit = self.transaction();
-        edit.ids.reserve_document(&imported);
-        let mut siblings = Siblings::default();
-        for (index, (mut project, bindings)) in
-            imported.projects.into_iter().zip(annotations).enumerate()
-        {
-            let warning = siblings.check(&mut project, &mut edit.ids, Some(&edit.world));
-            bindings.rebase(&mut project);
-            if migrate {
-                project.migrate_major_quality();
-            }
-            let mut notices = super::import::normalize_flows(&mut project, &imported.origin, index);
-            if let Some(warning) = warning {
-                notices.insert(0, warning);
-            }
-            notices.append(&mut legacy_notices);
-            if !notices.is_empty() {
-                edit.notices.push((project.id, notices));
-            }
+        edit.ids = ids;
+        edit.notices.extend(loaded.notices);
+        for project in loaded.projects {
             edit.add_project(project);
         }
         edit.record("导入项目", None);
@@ -289,7 +311,7 @@ mod tests {
             ..Default::default()
         };
         let notice = metatorio_factorio_model::Diagnostic::new("migration", "old");
-        assert!(state.import_legacy(legacy, vec![notice]).is_err());
+        assert!(state.append(legacy, vec![notice]).is_err());
         assert_eq!(state.checkpoint(), before);
     }
 }

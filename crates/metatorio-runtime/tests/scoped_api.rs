@@ -165,7 +165,7 @@ fn a_scope_owns_its_research_even_for_target_only_jobs_and_late_replay() {
     let factory = rt.factory_snapshot(P, F).unwrap();
     let universe = rt.factory_snapshot(P, U).unwrap();
     assert_eq!(factory.revision, universe.revision);
-    assert_eq!(factory.accessibility_epoch, universe.accessibility_epoch);
+    assert_eq!(factory.context_epoch, universe.context_epoch);
     assert_eq!(factory.context_generation, universe.context_generation);
     let solution = factory.solve().unwrap();
     assert_eq!(load(&solution), 1.);

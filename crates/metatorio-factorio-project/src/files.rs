@@ -1,9 +1,9 @@
 //! Parse and write project snapshots without a runtime lock. Only the
 //! old level-indexed format needs a game context to finish its migration.
 
+use crate::AppDocument;
 use crate::document::annotations::RowBindings;
-use crate::{AppDocument, RuntimeState};
-use metatorio_factorio_model::{ProjectId, RuntimeError};
+use metatorio_factorio_model::RuntimeError;
 use serde_json::Value;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -161,21 +161,17 @@ impl ProjectImport {
         }
     }
 
-    /// Resolve the prototype-dependent portion of a legacy import and publish
-    /// it only after the entire file passed validation.
-    pub fn apply(
+    /// Some released saves encode quality as an index in a specific game catalog.
+    pub(crate) fn resolve(
         self,
-        state: &mut RuntimeState,
         context: Option<&str>,
         store: Option<&metatorio_data::store::PrototypeStore>,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<(AppDocument, Vec<metatorio_factorio_model::Diagnostic>), RuntimeError> {
         match self.0 {
-            Contents::Current(document) => state.import_projects(document),
+            Contents::Current(doc) => Ok((doc, Vec::new())),
             Contents::Legacy(value) => {
-                let (document, notices) =
-                    crate::migrate::migrate_old_project_with_notices(&value, context, &[], store)
-                        .map_err(RuntimeError::DataLoad)?;
-                state.import_legacy(document, notices)
+                crate::migrate::migrate_old_project_with_notices(&value, context, &[], store)
+                    .map_err(RuntimeError::DataLoad)
             }
         }
     }
@@ -216,15 +212,6 @@ impl ProjectImport {
     }
 }
 
-impl crate::state::read::ReadSnapshot {
-    /// Export only the selected project from this pinned World.
-    pub fn document_for_save(&self, project: ProjectId) -> Result<AppDocument, RuntimeError> {
-        Ok(AppDocument::from_projects(vec![
-            self.export_project(project)?,
-        ]))
-    }
-}
-
 /// Raw JSON for legacy consumers. Use [`ProjectImport::read`] for opening a file.
 pub fn parse_document_file(path: &Path) -> Result<Value, RuntimeError> {
     let raw = read_json(path)?;
@@ -257,11 +244,9 @@ fn for_storage(document: &AppDocument) -> Result<std::borrow::Cow<'_, AppDocumen
     Ok(document)
 }
 
-impl crate::state::read::ReadSnapshot {
-    /// Encode all projects, including those with offline catalog references.
-    pub fn encode_document(&self) -> Result<String, RuntimeError> {
-        let document = self.export_document();
-        serde_json::to_string_pretty(&for_storage(&document)?).map_err(data_error)
+impl AppDocument {
+    pub(crate) fn encode(&self) -> Result<String, RuntimeError> {
+        serde_json::to_string_pretty(&for_storage(self)?).map_err(data_error)
     }
 }
 
@@ -339,27 +324,6 @@ mod tests {
             r#"[1,"project",{},{},null,[],[],[],{},[]]"#,
         ] {
             assert!(ProjectImport::parse(&file(projects)).is_err(), "{projects}");
-        }
-    }
-
-    #[test]
-    fn scope_tags_do_not_hide_unrecognized_mechanic_fields() {
-        let input = r#"{"schema_version":{"game":"factorio","requires":["ordered-scopes"]},"projects":[{"scopes":[
-            {"universe":{"id":1,"mechanics":[{"mechanic":{"type":"local","mechanic":{"type":"mining"}}}]}},
-            {"factory":{"id":1,"mechanics":[{"mechanic":{"type":"recipe"}}]}}
-        ]}]}"#;
-        ProjectImport::parse(input).unwrap();
-        let mut state = RuntimeState::default();
-        let mut load = |value| ProjectImport::from_value(value)?.apply(&mut state, None, None);
-        load(serde_json::from_str(input).unwrap()).unwrap();
-        for kind in ["recipe", "local", "mining"] {
-            let bad = input.replace(
-                &format!(r#""type":"{kind}""#),
-                &format!(r#""type":"{kind}","extra":42"#),
-            );
-            assert!(ProjectImport::parse(&bad).is_err(), "{kind}");
-            let decoded = serde_json::from_str(&bad).unwrap();
-            assert!(load(decoded).is_err(), "{kind}");
         }
     }
 

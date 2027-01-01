@@ -697,3 +697,55 @@ fn require_science_pack(store: &PrototypeStore, name: &str) -> Result<(), Runtim
         )))
     }
 }
+
+/// A change to the default can join previously separate price lists.
+/// Compare by resolved coordinates without changing either authoring row.
+pub fn unique_prices<'a>(
+    default: Option<&'a Location>,
+    prices: impl IntoIterator<Item = &'a Resource>,
+) -> Result<(), RuntimeError> {
+    let mut seen = metatorio_sparse::AIndexSet::default();
+    for key in prices {
+        if !seen.insert(key.supply_key_at(default)) {
+            return Err(crate::supply::duplicate_price(
+                "同一地点和结算维度下的资源只能有一条外供价格。".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+pub fn unique_terms<'a>(
+    default: Option<&'a Location>,
+    terms: impl IntoIterator<Item = &'a Resource>,
+) -> Result<(), RuntimeError> {
+    let mut seen = metatorio_sparse::AIndexSet::default();
+    for key in terms {
+        if !seen.insert(key.balance_key_at(default)) {
+            return Err(RuntimeError::DuplicateExpressionFlow);
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_finite(name: &str, value: f64) -> Result<(), RuntimeError> {
+    if value.is_finite() {
+        Ok(())
+    } else {
+        Err(RuntimeError::InvalidValue(format!("{name}必须是有限数")))
+    }
+}
+
+pub fn check_numbers(
+    parts: metatorio_core::mechanic::MechanicComponents<'_>,
+) -> Result<(), RuntimeError> {
+    if let Some(&Some(heat)) = parts.heat {
+        validate_finite("heat_temperature", heat)?;
+    }
+    if let Some(config) = parts.modules {
+        for (i, tower) in config.beacons.iter().enumerate() {
+            validate_finite("share", tower.share)
+                .map_err(|e| RuntimeError::InvalidValue(format!("beacons[{i}]：{e}")))?;
+        }
+    }
+    Ok(())
+}

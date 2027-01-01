@@ -325,12 +325,15 @@ impl FactoryDocument {
         &self,
     ) -> Result<(), metatorio_factorio_model::RuntimeError> {
         let site = self.settings.environment().default_location();
-        crate::validate::unique_prices(
+        metatorio_factorio_model::validate::unique_prices(
             site.as_ref(),
             self.external_inputs.iter().map(|p| &p.flow),
         )?;
         for expr in &self.target_expressions {
-            crate::validate::unique_terms(site.as_ref(), expr.terms.iter().map(|t| &t.flow))?;
+            metatorio_factorio_model::validate::unique_terms(
+                site.as_ref(),
+                expr.terms.iter().map(|t| &t.flow),
+            )?;
         }
         Ok(())
     }
@@ -580,43 +583,7 @@ mod tests {
             .unwrap();
         assert!(!settings.contains_key("major_quality"));
     }
-
-    #[test]
-    fn old_table_ids_and_links_are_rebased_together_before_the_first_edit() {
-        use serde_json::json;
-        let id = 9_007_199_254_740_993u64;
-        let old = json!({
-            "schema_version":{"game":"factorio","requires":["ordered-scopes","extension-records"]},
-            "projects":[{"id":7,"scopes":[
-                {"universe":{"id":id,"mechanics":[{"id":12,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":{"type":"boiler"}}}]}},
-                {"factory":{"id":id,"mechanics":[{"id":12,"mechanic":{"type":"mining"}}]}},
-                {"factory":{"id":1}}
-            ],"row_annotations":[{"kind":"display","key":"test.notes@1","json":"{}",
-                "owner":{"target":{"factory":id},"mechanic":12,"occurrence":0},
-                "links":[{"target":{"universe":id},"mechanic":12,"occurrence":0},null]}]}]
-        });
-        let input: AppDocument = serde_json::from_value(old).unwrap();
-        let project = &input.projects[0];
-        let [first, second, other] = project.scopes.as_slice() else {
-            panic!()
-        };
-        assert_eq!((first.id, other.id), (FactoryId(id), FactoryId(1)));
-        assert_ne!(second.id, first.id);
-        assert_ne!(second.id, other.id);
-        assert_eq!(project.row_annotations[0].owner.target, second.id);
-        assert_eq!(
-            project.row_annotations[0].links[0].unwrap().target,
-            first.id
-        );
-        let document = crate::RuntimeState::new(input)
-            .unwrap()
-            .read_snapshot()
-            .export_document();
-        let encoded = serde_json::to_value(&document).unwrap();
-        let decoded = crate::ProjectImport::parse(&encoded.to_string())
-            .unwrap()
-            .into_document()
-            .unwrap();
-        assert_eq!(decoded, document);
-    }
 }
+
+pub(crate) mod compatibility;
+mod persisted;

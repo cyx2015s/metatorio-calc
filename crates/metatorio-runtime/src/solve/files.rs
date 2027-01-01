@@ -22,7 +22,7 @@ impl Runtime {
         let store = context
             .and_then(|id| self.contexts.get(id))
             .map(|entry| entry.store.as_ref());
-        file.apply(&mut self.state, context, store)
+        self.state.import_file(file, context, store)
     }
 
     /// Unconditionally export one project from a detached runtime and mark

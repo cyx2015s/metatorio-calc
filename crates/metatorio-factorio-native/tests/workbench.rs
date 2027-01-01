@@ -1091,7 +1091,7 @@ fn context_changes_reject_late_solutions_and_drafts_at_the_same_revision() {
         let version = host.try_read(Runtime::input_version).unwrap().unwrap();
         assert_eq!(original.workspace_id(), version.workspace_id());
         assert_eq!(original.revision, version.revision);
-        assert_ne!(original.accessibility_epoch, version.accessibility_epoch);
+        assert_ne!(original.context_epoch, version.context_epoch);
         let err = workers
             .block_on(app::dispatch_at(
                 &host,

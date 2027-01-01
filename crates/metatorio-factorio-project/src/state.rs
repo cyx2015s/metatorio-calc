@@ -22,9 +22,11 @@ pub use world::ProjectDraft;
 mod cleanup;
 mod components;
 pub use components::{ComponentEdit, Entity, EntityMap, SessionComponent};
+#[cfg(test)]
+mod file_tests;
+mod files;
 mod history;
 mod ids;
-mod import;
 pub mod mechanism;
 mod review;
 mod row;
@@ -218,35 +220,14 @@ impl RuntimeState {
     }
 
     pub fn with_document_and_inspectors(
-        mut document: AppDocument,
+        document: AppDocument,
         registry: crate::settings::InspectionRegistry,
     ) -> Result<Self, RuntimeError> {
-        let migrate = document.check_legacy_quality()?;
-        // Reserve the entire input before repairing an ambiguous address.
-        // Otherwise the first table could steal a valid ID from a later one.
         let mut ids = ids::IdSpace::default();
-        ids.reserve_document(&document);
-        let mut siblings = ids::Siblings::default();
-        let mut import_notices = HashMap::new();
-        for (index, p) in document.projects.iter_mut().enumerate() {
-            let bindings = p.check_import(document.origin.legacy_lists)?;
-            registry.bind_project(p)?;
-            if migrate {
-                p.migrate_major_quality();
-            }
-            let warning = siblings.check(p, &mut ids, None);
-            bindings.rebase(p);
-            let mut notices = import::normalize_flows(p, &document.origin, index);
-            if let Some(warning) = warning {
-                notices.insert(0, warning);
-            }
-            if !notices.is_empty() {
-                import_notices.insert(p.id, notices);
-            }
-        }
+        let loaded = ids.bind(document, &registry, None)?;
         let mut world = DocumentWorld::empty(Arc::new(registry));
-        world.mount(&document.projects);
-        Ok(Self::from_world(world, ids, import_notices))
+        world.mount(&loaded.projects);
+        Ok(Self::from_world(world, ids, loaded.notices))
     }
 
     fn from_world(
@@ -1260,13 +1241,7 @@ fn non_empty(value: String, fallback: &str) -> String {
     }
 }
 
-fn validate_finite(name: &str, value: f64) -> Result<(), RuntimeError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(RuntimeError::InvalidValue(format!("{name}必须是有限数")))
-    }
-}
+use metatorio_factorio_model::validate::validate_finite;
 
 fn validate_non_negative(name: &str, value: f64) -> Result<(), RuntimeError> {
     validate_finite(name, value)?;

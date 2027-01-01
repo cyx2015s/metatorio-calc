@@ -13,7 +13,9 @@
 
 #[cfg(test)]
 use metatorio_core::DualVar;
-use metatorio_core::{BeaconConfig, Fuel, IdWithQuality, Location};
+#[cfg(test)]
+use metatorio_core::Location;
+use metatorio_core::{BeaconConfig, Fuel, IdWithQuality, Resource};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_factorio_catalog::preset::SelectionEdit;
 
@@ -22,7 +24,6 @@ use crate::message::{
     AppMessage, ExternalInputAction, FactoryContextAction, PlanningAction, SettingAction,
     TargetAction, TargetExpressionAction,
 };
-use metatorio_core::resource::Resource;
 use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction, TemperatureEdit};
 use metatorio_factorio_model::RuntimeError;
 
@@ -127,35 +128,6 @@ fn validate_edit(store: Option<&PrototypeStore>, action: &ScopeAction) -> Result
         | SetStrictSink { .. }
         | SetName { .. } => Ok(()),
     }
-}
-
-/// A change to the default can join previously separate price lists.
-/// Compare by resolved coordinates without changing either authoring row.
-pub(crate) fn unique_prices<'a>(
-    default: Option<&'a Location>,
-    prices: impl IntoIterator<Item = &'a Resource>,
-) -> Result<(), RuntimeError> {
-    let mut seen = metatorio_solver::AIndexSet::default();
-    for key in prices {
-        if !seen.insert(key.supply_key_at(default)) {
-            return Err(metatorio_factorio_model::supply::duplicate_price(
-                "同一地点和结算维度下的资源只能有一条外供价格。".into(),
-            ));
-        }
-    }
-    Ok(())
-}
-pub(crate) fn unique_terms<'a>(
-    default: Option<&'a Location>,
-    terms: impl IntoIterator<Item = &'a Resource>,
-) -> Result<(), RuntimeError> {
-    let mut seen = metatorio_solver::AIndexSet::default();
-    for key in terms {
-        if !seen.insert(key.balance_key_at(default)) {
-            return Err(RuntimeError::DuplicateExpressionFlow);
-        }
-    }
-    Ok(())
 }
 
 fn require_tile(store: &PrototypeStore, tile: &str) -> Result<(), RuntimeError> {

@@ -108,7 +108,7 @@ fn item_flow_notice(project: &ProjectDocument) -> Option<Diagnostic> {
     )))
 }
 
-pub(super) fn normalize_flows(
+pub(crate) fn normalize_flows(
     project: &mut ProjectDocument,
     origin: &crate::document::FileOrigin,
     index: usize,

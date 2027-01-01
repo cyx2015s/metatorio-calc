@@ -44,7 +44,7 @@ impl Runtime {
             active_context: self.active_context.clone(),
             active_generation: self.active_generation,
             removed_generations: self.removed_generations.clone(),
-            accessibility_epoch: self.input_version().accessibility_epoch.into(),
+            context_epoch: self.context_epoch,
             // The bounded cache keys by frozen store and complete choices.
             // Keep it across history branches. Local generation counters
             // are not authority to reuse an edit session or publish a result.

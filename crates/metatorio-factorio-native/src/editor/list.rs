@@ -217,7 +217,7 @@ pub(super) fn summary(
                     (
                         version.workspace_id(),
                         version.revision,
-                        version.accessibility_epoch,
+                        version.context_epoch,
                         i,
                     ),
                     |ui| {

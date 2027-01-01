@@ -188,7 +188,7 @@ impl Edit<'_> {
             (SettingAction::SetValue(value), Some(_)) => Some(value.current(self.ecs(), owner)?),
             _ => None,
         };
-        let applied = Site::Live(self.ecs_mut(), owner).apply(&action, store);
+        let applied = SettingTarget(self.ecs_mut(), owner).apply(&action, store);
         if let Some(store) = store {
             crate::validate::validate_setting(
                 store,
@@ -224,28 +224,15 @@ impl Edit<'_> {
     }
 }
 
-enum Site<'a> {
-    Inspect,
-    Live(&'a mut World, Entity),
-}
+struct SettingTarget<'a>(&'a mut World, Entity);
 type Applied = Result<(SettingKey, bool), RuntimeError>;
-
-impl SettingKey {
-    pub(crate) fn for_edit(action: &SettingAction) -> Result<Self, RuntimeError> {
-        Site::Inspect.apply(action, None).map(|(key, _)| key)
-    }
-}
 
 const DEFAULT_MILESTONES: &str =
     "set-default-milestones must be dispatched through Runtime (needs the prototype store)";
 const BEST_MODULES: &str =
     "use-best-modules must be dispatched through Runtime (needs the prototype store)";
 
-impl Site<'_> {
-    fn requires_runtime<F: SettingField>(self, message: &'static str) -> Applied {
-        self.field::<F>(|_| Err(RuntimeError::InvalidOperation(message)))
-    }
-
+impl SettingTarget<'_> {
     fn field<F: SettingField>(
         self,
         apply: impl FnOnce(&mut F::Value) -> Result<bool, RuntimeError>,
@@ -265,42 +252,28 @@ impl Site<'_> {
         self,
         apply: impl FnOnce(&mut F::Value) -> Result<bool, RuntimeError>,
     ) -> Applied {
-        let changed = match self {
-            Self::Inspect => false,
-            Self::Live(w, id) => {
-                // An incremental command that didn't change the collection
-                // must not detach an inherited value. Explicit whole-field
-                // assignment and LocalizeSettings can still pin equal values.
-                let previous = Setting::<F>::resolve(w, id)?;
-                let mut value = previous.clone();
-                if !apply(&mut value)? || *previous == value {
-                    return Ok((F::KEY, false));
-                }
-                if crate::settings::is_scope(w, id) {
-                    crate::settings::validate_field::<F>(&value)?;
-                }
-                w.insert_linked(id, Setting::<F>::own(value));
-                true
-            }
-        };
-        Ok((F::KEY, changed))
+        let Self(w, id) = self;
+        // An incremental command that didn't change the collection
+        // must not detach an inherited value. Explicit whole-field
+        // assignment and LocalizeSettings can still pin equal values.
+        let previous = Setting::<F>::resolve(w, id)?;
+        let mut value = previous.clone();
+        if !apply(&mut value)? || *previous == value {
+            return Ok((F::KEY, false));
+        }
+        if crate::settings::is_scope(w, id) {
+            crate::settings::validate_field::<F>(&value)?;
+        }
+        w.insert_linked(id, Setting::<F>::own(value));
+        Ok((F::KEY, true))
     }
 
     fn apply(self, edit: &SettingAction, store: Option<&PrototypeStore>) -> Applied {
         use SettingAction as E;
         match edit {
             E::SetValue(value) => {
-                let changed = match self {
-                    Self::Inspect => {
-                        value.direct()?;
-                        false
-                    }
-                    Self::Live(w, id) => {
-                        // The registry validates the complete typed value before writing.
-                        value.require_direct()?;
-                        builtin_settings().write_value(w, id, value)?
-                    }
-                };
+                value.require_direct()?;
+                let changed = builtin_settings().write_value(self.0, self.1, value)?;
                 Ok((value.key(), changed))
             }
             E::AddMilestone { node, unlocked } => self.field::<fields::Milestones>(|list| {
@@ -321,9 +294,7 @@ impl Site<'_> {
             E::RemoveMilestone { node } => self.edit_collection::<fields::Milestones>(|list| {
                 Ok(remove(list, |i| &i.node == node))
             }),
-            E::SetDefaultMilestones => {
-                self.requires_runtime::<fields::Milestones>(DEFAULT_MILESTONES)
-            }
+            E::SetDefaultMilestones => Err(RuntimeError::InvalidOperation(DEFAULT_MILESTONES)),
             E::SetRecipeProductivity { productivity: p } => self
                 .field::<fields::RecipeProductivity>(|list| {
                     validate_non_negative("配方产能", p.productivity)?;
@@ -382,9 +353,7 @@ impl Site<'_> {
                 .edit_collection::<fields::EnumerateModules>(|list| {
                     Ok(remove(list, |candidate| candidate == module))
                 }),
-            P::UseBestModules { .. } => {
-                self.requires_runtime::<fields::EnumerateModules>(BEST_MODULES)
-            }
+            P::UseBestModules { .. } => Err(RuntimeError::InvalidOperation(BEST_MODULES)),
             P::AddEnumeratedBeacon => self.field::<fields::EnumerateBeacons>(|list| {
                 list.push(AutoBeaconPlan::default());
                 Ok(true)

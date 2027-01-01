@@ -34,7 +34,7 @@ impl Source {
             session: self.version.session,
             project: self.project,
             revision: self.version.revision,
-            accessibility_epoch: self.version.accessibility_epoch,
+            context_epoch: self.version.context_epoch,
             context_generation: self.context_generation,
             installed: self.installed,
             resolved_context_id: self.context_id,

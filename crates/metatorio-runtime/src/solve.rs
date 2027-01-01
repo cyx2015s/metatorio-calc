@@ -6,7 +6,6 @@ use metatorio_core::{Context, DualVar};
 use metatorio_data::store::PrototypeGroup;
 #[cfg(test)]
 use metatorio_factorio_engine::{AutoPlanStage, SolveDiagnostics};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::{collections::HashMap, sync::Arc};
 
@@ -71,7 +70,7 @@ pub struct WorkspaceId {
 pub struct InputVersion {
     session: WorkspaceId,
     pub revision: u64,
-    pub accessibility_epoch: u64,
+    pub context_epoch: u64,
 }
 
 impl InputVersion {
@@ -179,9 +178,8 @@ pub struct Runtime {
     removed_generations: HashMap<String, u64>,
     /// Shared only between equal effective research inputs and the same store.
     accessibilities: Arc<Mutex<access::Cache>>,
-    /// 可达性失效代次。新的数据源或可达性设置提交后，锁外算出的可达性
-    /// 只有代次未变才允许回填，否则会写进过期值。
-    accessibility_epoch: AtomicU64,
+    /// Catalog and service changes need a stamp even when the World is unchanged.
+    context_epoch: u64,
     edit_sessions: Arc<EditSessions>,
 }
 
@@ -224,7 +222,7 @@ impl Runtime {
             active_generation: 0,
             removed_generations: HashMap::new(),
             accessibilities: Default::default(),
-            accessibility_epoch: AtomicU64::new(0),
+            context_epoch: 0,
             edit_sessions: Default::default(),
         }
     }
@@ -282,8 +280,7 @@ impl Runtime {
 
     fn activate(&mut self, games: metatorio_games::Games) {
         self.games = games;
-        self.invalidate_accessibility();
-        let generation = self.input_version().accessibility_epoch;
+        let generation = self.next_context_epoch();
         for installed in self.contexts.values_mut() {
             installed.generation = generation;
         }
@@ -321,14 +318,16 @@ impl Runtime {
         InputVersion {
             session: self.workspace_id(),
             revision: self.state.revision(),
-            accessibility_epoch: self.accessibility_epoch.load(Ordering::SeqCst),
+            context_epoch: self.context_epoch,
         }
     }
 
-    /// 使尚未回填的计算失效。缓存按实际输入索引，可继续服务其它工厂。
-    fn invalidate_accessibility(&self) {
-        // Old entries are keyed by their full inputs and bounded by the cache.
-        self.accessibility_epoch.fetch_add(1, Ordering::SeqCst);
+    fn next_context_epoch(&mut self) -> u64 {
+        self.context_epoch = self
+            .context_epoch
+            .checked_add(1)
+            .expect("context epoch exhausted");
+        self.context_epoch
     }
 
     pub fn dispatch(&mut self, message: AppMessage) -> Result<DispatchResult, RuntimeError> {
@@ -343,15 +342,6 @@ impl Runtime {
         ) {
             planning::check_available(&self.games).map_err(RuntimeError::InvalidValue)?;
         }
-        let affects_access = message.affects_accessibility();
-        let receipt = self.reduce(message)?;
-        if receipt.changed && affects_access {
-            self.invalidate_accessibility();
-        }
-        Ok(receipt)
-    }
-
-    fn reduce(&mut self, message: AppMessage) -> Result<DispatchResult, RuntimeError> {
         if let AppMessage::History { project, action } = message {
             // A historical project may not exist in the current revision.
             // Resolve its pinned catalog against the same live installation.
@@ -433,9 +423,7 @@ impl Runtime {
             .check_context(&context_id, &prototype)
             .map_err(RuntimeError::InvalidValue)?;
         let store = Arc::new(prototype);
-        // 换了 store，之前的依赖图与可达性结果作废。
-        self.invalidate_accessibility();
-        let generation = self.input_version().accessibility_epoch;
+        let generation = self.next_context_epoch();
         self.removed_generations.remove(&context_id);
         self.contexts
             .insert(context_id, InstalledContext { store, generation });
@@ -449,8 +437,7 @@ impl Runtime {
         if !removed && !active {
             return;
         }
-        self.invalidate_accessibility();
-        let generation = self.input_version().accessibility_epoch;
+        let generation = self.next_context_epoch();
         if removed {
             // Only open projects may have outstanding valid edit guards.
             let pinned: std::collections::HashSet<_> = self
@@ -474,8 +461,7 @@ impl Runtime {
     /// 未固定上下文的项目所使用的默认激活上下文。
     pub fn set_active_context(&mut self, context_id: Option<String>) {
         if self.active_context != context_id {
-            self.invalidate_accessibility();
-            self.active_generation = self.input_version().accessibility_epoch;
+            self.active_generation = self.next_context_epoch();
         }
         self.active_context = context_id;
     }
@@ -829,8 +815,8 @@ pub struct ProjectInputs {
     pub project: ProjectId,
     /// 快照依据的文档版本。
     pub revision: u64,
-    /// 可达性失效代次，在锁外缓存回写前校验。
-    pub accessibility_epoch: u64,
+    /// Catalog or service changes outside document history.
+    pub context_epoch: u64,
     /// 本次读取实际使用的数据目录。跟随全局的项目仍将 context_id 保存为 None。
     pub resolved_context_id: String,
     /// 当前项目实际使用的游戏数据的代次。
@@ -985,7 +971,7 @@ impl ProjectSnapshot {
         InputVersion {
             session: self.session,
             revision: self.revision,
-            accessibility_epoch: self.accessibility_epoch,
+            context_epoch: self.context_epoch,
         }
     }
 
@@ -1130,8 +1116,9 @@ mod tests {
     use metatorio_factorio_project::message::{
         ProjectAction, RuntimeCommand, SolveAction, TargetAction,
     };
+    use metatorio_factorio_project::settings::fields;
+    use metatorio_factorio_project::state::read::ReadScope;
     use metatorio_factorio_project::{ProjectImport, stage_document_file, write_document_file};
-    use metatorio_factorio_project::{settings::fields, state::read::ReadScope};
     use serde_json::json;
 
     fn first_factory(runtime: &Runtime, project: ProjectId) -> FactoryId {

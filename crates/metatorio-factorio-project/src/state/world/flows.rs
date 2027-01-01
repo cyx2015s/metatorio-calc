@@ -67,9 +67,15 @@ pub(super) fn check_default(
 ) -> Result<(), RuntimeError> {
     let key = w.reader::<Resource>();
     let resource = |e| key(e).expect("stored resource");
-    crate::validate::unique_prices(default, nodes::<ExternalInputId>(w, owner).map(resource))?;
+    metatorio_factorio_model::validate::unique_prices(
+        default,
+        nodes::<ExternalInputId>(w, owner).map(resource),
+    )?;
     for expression in nodes::<TargetExpressionId>(w, owner) {
-        crate::validate::unique_terms(default, nodes::<TargetTermId>(w, expression).map(resource))?;
+        metatorio_factorio_model::validate::unique_terms(
+            default,
+            nodes::<TargetTermId>(w, expression).map(resource),
+        )?;
     }
     Ok(())
 }
@@ -330,7 +336,7 @@ impl Tables<'_, '_> {
             return Err(RuntimeError::DuplicateId("目标表达式"));
         }
         validate_finite("目标表达式常数", constant)?;
-        crate::validate::unique_terms(
+        metatorio_factorio_model::validate::unique_terms(
             self.default_location().as_ref(),
             terms.iter().map(|t| &t.resource),
         )?;

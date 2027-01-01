@@ -536,45 +536,4 @@ mod tests {
             message
         );
     }
-
-    #[test]
-    fn a_factory_can_mix_ambient_and_explicit_coordinates() {
-        use metatorio_core::DualVar;
-        for resource in [
-            Resource::from(DualVar::heat()),
-            Resource::new(Location::space().named("port"), DualVar::heat()),
-        ] {
-            let edit = AppMessage::edit(
-                ProjectId(1),
-                FactoryId(2),
-                ScopeAction::Target(TargetAction::add(resource, 1.0)),
-            );
-            let wire = serde_json::to_string(&edit).unwrap();
-            let decoded = serde_json::from_str::<AppMessage>(&wire).unwrap();
-            assert_eq!(decoded, edit);
-            crate::validate::offline(&decoded).unwrap();
-        }
-    }
-}
-
-impl AppMessage {
-    /// 该消息是否可能改变项目的可达性（里程碑/无视可达性/绑定上下文/换仓库）。
-    /// 若是则需失效 `accessibilities` 缓存；否则保留（可达性计算耗时，不每次重算）。
-    pub fn affects_accessibility(&self) -> bool {
-        match self {
-            AppMessage::Settings { action, .. } => {
-                crate::SettingKey::for_edit(action).is_ok_and(|key| key.impact().accessibility())
-            }
-            AppMessage::Edit {
-                action: crate::ScopeAction::InheritSettings { fields },
-                ..
-            } => fields.iter().any(|key| key.impact().accessibility()),
-            AppMessage::History { .. }
-            | AppMessage::Project {
-                action: ProjectAction::SetContext { .. },
-                ..
-            } => true,
-            _ => false,
-        }
-    }
 }

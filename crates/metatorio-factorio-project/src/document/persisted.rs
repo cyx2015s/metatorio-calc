@@ -1,8 +1,13 @@
 //! Rust callers can construct data which the JSON decoder cannot produce.
 //! Check the borrowed file payload before installing entities or replacing a
 //! file. Keep placeholders, disabled drafts and opaque inspector text intact.
-use super::*;
+use super::{FactoryDocument, ProjectDocument};
 use crate::document::annotations::RowBindings;
+use crate::settings::builtin_settings;
+use metatorio_factorio_model::{
+    RuntimeError,
+    validate::{check_numbers, validate_finite},
+};
 use metatorio_factorio_model::{budget::Budget, validate::persisted_flow};
 
 impl ProjectDocument {
@@ -10,10 +15,7 @@ impl ProjectDocument {
         self.check_import(false)
     }
 
-    pub(in crate::state) fn check_import(
-        &self,
-        legacy_lists: bool,
-    ) -> Result<RowBindings, RuntimeError> {
+    pub(crate) fn check_import(&self, legacy_lists: bool) -> Result<RowBindings, RuntimeError> {
         builtin_settings().check_persisted_defaults(self)?;
         for scope in &self.scopes {
             scope.check_storage(legacy_lists).map_err(|e| {
@@ -58,19 +60,4 @@ impl FactoryDocument {
         }
         Ok(())
     }
-}
-
-pub(in crate::state::world) fn check_numbers(
-    parts: metatorio_core::mechanic::MechanicComponents<'_>,
-) -> Result<(), RuntimeError> {
-    if let Some(&Some(heat)) = parts.heat {
-        validate_finite("heat_temperature", heat)?;
-    }
-    if let Some(config) = parts.modules {
-        for (i, tower) in config.beacons.iter().enumerate() {
-            validate_finite("share", tower.share)
-                .map_err(|e| RuntimeError::InvalidValue(format!("beacons[{i}]：{e}")))?;
-        }
-    }
-    Ok(())
 }
