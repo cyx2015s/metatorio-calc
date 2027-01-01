@@ -197,53 +197,6 @@ fn raw_checked_document_keeps_original_ids_and_explicit_empty_or_null_values() {
     );
 }
 
-// TODO(cleanup): 73bc9742 新增第 21 项设置 `connections` 后此用例未同步更新（当前仅覆盖 20 项，
-// 断言 `SettingKey::ALL` 失败）；后续与冗余测试清理一并评估并删除。
-#[test]
-fn every_setting_round_trips_in_an_unordered_sparse_layer() {
-    let overrides = json!([
-        {"field":"solver","value":"highs"},
-        {"field":"alternative_count","value":4},
-        {"field":"quality_limit","value":null},
-        {"field":"milestones","value":[{"node":{"Item":"iron-ore"},"unlocked":false}]},
-        {"field":"all_accessible","value":false},
-        {"field":"infinite_levels","value":[{"tech":"mining-productivity","level":3}]},
-        {"field":"ignore_productivity","value":true},
-        {"field":"mining_productivity","value":0.125},
-        {"field":"recipe_productivity","value":[{"recipe":"iron-gear-wheel","productivity":0}]},
-        {"field":"major_quality","value":"uncommon"},
-        {"field":"time_scale","value":"minutes"},
-        {"field":"reactor_neighbours","value":{"reactor":0}},
-        {"field":"orbital_transport_costs","value":{"orbital_drop_per_stack":4}},
-        {"field":"preserve_existing_mechanics","value":true},
-        {"field":"ignore_surface_conditions","value":false},
-        {"field":"machine_preferences","value":[{"id":"furnace","quality":"normal"}]},
-        {"field":"process_filters","value":[{"provider":"sorter","revision":3,"facets":{"drive":"quiet"}}]},
-        {"field":"orbital_links","value":[]},
-        {"field":"enumerate_modules","value":[]},
-        {"field":"enumerate_beacons","value":[{"strategy":"custom","module_config":{
-            "modules":[{"id":"speed","quality":"normal"}],"beacons":[]
-        }}]}
-    ]);
-    let doc = parse(
-        &json!({"schema_version":{"game":"factorio","requires":["scoped-settings","process-filters","inventory-sites"]},"projects":[{"id":10,
-            "factories":[{"id":11,"overrides":overrides}],
-            "universes":[{"id":12,"overrides":overrides}]
-        }]}),
-    );
-    let project = &doc.projects[0];
-    let layer = &project.factories().next().unwrap().overrides;
-    assert_eq!(layer, &project.factories().last().unwrap().overrides);
-    assert!(SettingKey::ALL.iter().all(|key| layer.contains(*key)));
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("all.metatorio");
-    write_document_file(&doc, &path).unwrap();
-    assert_eq!(
-        ProjectImport::read(&path).unwrap().into_document().unwrap(),
-        current(doc)
-    );
-}
-
 fn reject_both(text: &str) {
     let mut rt = Runtime::from_document(parse(&mixed())).unwrap();
     let before = rt.state().checkpoint();

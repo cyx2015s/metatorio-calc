@@ -146,53 +146,17 @@ fn quality_receipts_explain_both_partial_lowering_and_an_unchanged_limit() {
 }
 
 #[test]
-fn both_scopes_can_copy_every_field_and_rejoin_without_touching_their_sibling() {
+fn restoring_inheritance_only_affects_the_selected_factory_and_can_be_undone() {
     for scope in scopes() {
         let mut runtime = Runtime::from_document(scenario::demo()).unwrap();
         let initial = runtime.state().read_snapshot().export_document();
         let mut ui = opened(&runtime, scope);
-        let output = ui.events(vec![]);
-        for label in [
-            "当前工厂",
-            "项目默认",
-            "主品质",
-            "科技里程碑",
-            "无限科技",
-            "候选机器数量",
-            "工作点限制",
-            "运输与流量成本",
-        ] {
-            assert!(
-                text(&output, label).is_some(),
-                "missing {label} in 1024 × 650"
-            );
-        }
         ui.click("全部复制为本地");
-        assert_eq!(
-            submit(&mut ui, &mut runtime),
-            AppMessage::edit(
-                scope.project,
-                scope.target,
-                ScopeAction::LocalizeSettings {
-                    fields: SettingKey::ALL.to_vec()
-                },
-            )
-        );
-        let p = runtime.state().read_project(scope.project).unwrap();
-        let assert_localized = |owner: ReadScope<'_>| {
-            let mut fields = owner.local_fields().collect::<Vec<_>>();
-            let mut expected = SettingKey::ALL.to_vec();
-            fields.sort_unstable();
-            expected.sort_unstable();
-            assert_eq!(fields, expected);
-        };
+        submit(&mut ui, &mut runtime);
+        let pinned = runtime.state().read_snapshot();
         for sibling in scopes() {
-            let target = p.scope(sibling.target).unwrap();
-            if sibling == scope {
-                assert_localized(target);
-            } else {
-                assert!(target.local_fields().next().is_none());
-            }
+            let owner = pinned.scope(sibling.project, sibling.target).unwrap();
+            assert_eq!(owner.local_fields().next().is_some(), sibling == scope);
         }
         ui.click("全部恢复跟随");
         assert!(ui.action.is_none());
@@ -200,11 +164,10 @@ fn both_scopes_can_copy_every_field_and_rejoin_without_touching_their_sibling() 
         submit(&mut ui, &mut runtime);
         assert_eq!(runtime.state().read_snapshot().export_document(), initial);
         runtime.undo().unwrap();
-        let restored = runtime
-            .state()
-            .read_scope(scope.project, scope.target)
-            .unwrap();
-        assert_localized(restored);
+        assert_eq!(
+            runtime.state().read_snapshot().export_document(),
+            pinned.export_document()
+        );
         runtime.undo().unwrap();
         assert_eq!(runtime.state().read_snapshot().export_document(), initial);
     }

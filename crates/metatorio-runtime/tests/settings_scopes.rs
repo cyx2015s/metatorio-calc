@@ -116,62 +116,53 @@ fn requests(receipt: &DispatchResult) -> Vec<FactoryId> {
 #[test]
 fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps() {
     let mut r = setup();
-    let start = r.state().read_snapshot().export_document();
-    let p = &start.projects[0];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.metatorio");
     let keys = SettingKey::ALL;
-    let settings = json!(p.settings);
-    let planning = json!(p.planning);
-    assert_eq!(
-        keys.len(),
-        settings.as_object().unwrap().len() + planning.as_object().unwrap().len()
-    );
+    let start = r.document_for_save(P).unwrap();
     for scope in [A, U] {
         let message = localize(scope, keys);
         let first = r.dispatch(message.clone()).unwrap();
         assert!(first.changed);
         assert_eq!(requests(&first), []);
-        let frame = r.state().read_snapshot();
-        assert!(!frame.export_document().origin.is_legacy());
-        let local: Vec<_> = frame.scope(P, scope).unwrap().local_fields().collect();
-        assert_eq!(local.len(), keys.len());
-        assert!(keys.iter().all(|key| local.contains(key)));
-        let saved = frame.export_project(P).unwrap();
-        let layer = &saved
-            .factories()
-            .find(|table| table.id == scope)
-            .unwrap()
-            .overrides;
-        assert_eq!(layer.iter().count(), keys.len());
-        let wire = serde_json::to_value(layer).unwrap();
-        for key in keys {
-            let encoded = serde_json::to_value(key).unwrap();
-            let field = encoded.as_str().unwrap();
-            let expected = settings.get(field).or_else(|| planning.get(field)).unwrap();
-            let entry = wire
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|entry| entry["field"] == field)
+        let saved = r.document_for_save(P).unwrap();
+        write_document_file(&saved, &path).unwrap();
+        let reopened =
+            Runtime::from_document(ProjectImport::read(&path).unwrap().into_document().unwrap())
                 .unwrap();
-            assert_eq!(entry.get("value"), Some(expected), "{field}");
-        }
+        let owned = reopened
+            .state()
+            .read_scope(P, scope)
+            .unwrap()
+            .local_fields()
+            .collect::<Vec<_>>();
+        assert!(keys.iter().all(|k| owned.contains(k)));
         assert_eq!(
-            *layer,
-            serde_json::from_value::<LocalSettings>(wire).unwrap()
+            reopened.state().resolved_settings(P, Some(scope)).unwrap(),
+            r.state().resolved_settings(P, None).unwrap()
+        );
+        assert!(
+            reopened
+                .state()
+                .read_scope(P, B)
+                .unwrap()
+                .local_fields()
+                .next()
+                .is_none()
         );
         assert!(!r.dispatch(message).unwrap().changed);
         let undo = r.undo().unwrap();
         assert_eq!(requests(&undo), []);
-        assert_eq!(r.state().read_snapshot().export_document(), start);
+        assert_eq!(r.document_for_save(P).unwrap(), start);
         r.redo().unwrap();
         r.dispatch(inherit(scope, keys)).unwrap();
-        assert_eq!(r.state().read_snapshot().export_document(), start);
+        assert_eq!(r.document_for_save(P).unwrap(), start);
         assert_eq!(stamps(&r), [0, 0, 0]);
     }
 }
 
 #[test]
-fn localizing_a_list_shares_its_snapshot_until_either_side_is_edited() {
+fn a_local_list_preserves_its_values_across_parent_changes_and_history() {
     use fields::InfiniteLevels;
     let keys = [
         InfiniteLevels::KEY,
@@ -189,26 +180,25 @@ fn localizing_a_list_shares_its_snapshot_until_either_side_is_edited() {
             .unwrap();
         let receipt = r.dispatch(localize(target, &keys)).unwrap();
         assert!(receipt.changed && requests(&receipt).is_empty());
-        assert!(std::ptr::eq(saved, setting::<InfiniteLevels>(&r, target)));
+        assert_eq!(saved, setting::<InfiniteLevels>(&r, target));
         assert!(!r.dispatch(localize(target, &keys)).unwrap().changed);
 
         r.dispatch(project(tech(8))).unwrap();
-        assert!(std::ptr::eq(saved, setting::<InfiniteLevels>(&r, target)));
+        assert_eq!(saved, setting::<InfiniteLevels>(&r, target));
         assert_eq!(saved[0].level, 7);
         assert_eq!(setting::<InfiniteLevels>(&r, B)[0].level, 8);
         r.dispatch(edit(target, tech(9))).unwrap();
         assert_eq!(setting::<InfiniteLevels>(&r, target)[0].level, 9);
         assert_eq!(saved[0].level, 7);
         r.undo().unwrap();
-        assert!(std::ptr::eq(saved, setting::<InfiniteLevels>(&r, target)));
+        assert_eq!(saved, setting::<InfiniteLevels>(&r, target));
         r.redo().unwrap();
         assert_eq!(setting::<InfiniteLevels>(&r, target)[0].level, 9);
 
         r.dispatch(inherit(target, &[InfiniteLevels::KEY])).unwrap();
-        assert!(std::ptr::eq(
-            setting::<InfiniteLevels>(&r, B),
-            setting::<InfiniteLevels>(&r, target)
-        ));
+        assert_eq!(setting::<InfiniteLevels>(&r, target)[0].level, 8);
+        r.dispatch(project(tech(10))).unwrap();
+        assert_eq!(setting::<InfiniteLevels>(&r, target)[0].level, 10);
         assert_eq!(
             r.state()
                 .read_scope(P, target)

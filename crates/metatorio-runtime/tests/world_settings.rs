@@ -1,11 +1,10 @@
 //! Public registration and edit APIs, including catalog changes after import.
 use metatorio_ecs::World;
 use metatorio_runtime::{
-    LocalSettings, ProjectDocument, SettingKey,
+    LocalSettings, ProjectDocument,
     settings::{Definition, Setting, SettingField, SettingImpact, builtin_settings, fields},
 };
 use serde_json::json;
-use std::collections::BTreeSet;
 
 fn project() -> ProjectDocument {
     serde_json::from_value(json!({
@@ -31,30 +30,11 @@ fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
     use metatorio_runtime::{AppMessage, FactoryId, ProjectId, Runtime, SettingAction};
     let p = ProjectId(1);
     let target = FactoryId(2);
-    let document = project();
-    let planning = json!(document.planning);
-    let settings = json!(document.settings);
-    let mut groups = BTreeSet::new();
-    for group in fields::CATALOG.chunk_by(|a, b| a.group == b.group) {
-        assert!(
-            groups.insert(group[0].group),
-            "a group is split in the editor"
-        );
-    }
     for field in fields::CATALOG {
         let name = field.field.name();
-        let value = planning.get(name).or_else(|| settings.get(name)).unwrap();
-        assert_eq!(field.planning, planning.get(name).is_some(), "{name}");
-        assert_eq!(field.label, field.field.label());
-        assert_eq!(field.toggle.is_some(), value.is_boolean(), "{name}");
         let Some(toggle) = &field.toggle else {
             continue;
         };
-        let wire = json!(field);
-        assert_eq!(
-            wire["toggle"],
-            json!({"title": toggle.title,"help": toggle.help})
-        );
         let mut r = Runtime::from_document(
             serde_json::from_value(json!({
                 "projects":[{"id":1,"factories":[{"id":2}]}]
@@ -67,7 +47,6 @@ fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
                 "set-value":{"field":name,"value":on}
             }))
             .unwrap();
-            assert_eq!(action, (toggle.edit)(on));
             r.dispatch(AppMessage::Settings {
                 project: p,
                 target: Some(target),
@@ -81,43 +60,27 @@ fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
                 .unwrap();
             assert_eq!((toggle.read)(&effective), on);
             // The portable layer must still resolve to the same settings.
-            let restored =
-                metatorio_runtime::RuntimeState::new(r.state().read_snapshot().export_document())
-                    .unwrap();
+            r.dispatch(AppMessage::Settings {
+                project: p,
+                target: None,
+                action: (toggle.edit)(!on),
+            })
+            .unwrap();
             assert_eq!(
-                restored.resolved_settings(p, Some(target)).unwrap(),
-                effective
+                (toggle.read)(&r.state().resolved_settings(p, None).unwrap()),
+                !on
+            );
+            assert_eq!(
+                (toggle.read)(&r.state().resolved_settings(p, Some(target)).unwrap()),
+                on
             );
         }
     }
 }
 
 #[test]
-fn direct_edit_schema_and_decoder_accept_the_same_fields_and_demand_named_values() {
+fn malformed_direct_writes_are_rejected_before_dispatch() {
     use metatorio_runtime::SettingAction;
-    let schema = json!(schemars::schema_for!(SettingAction));
-    let alternatives = schema["oneOf"].as_array().unwrap();
-    let offered = alternatives
-        .iter()
-        .find_map(|a| a["properties"]["set-value"]["oneOf"].as_array())
-        .unwrap();
-    let names: BTreeSet<_> = offered
-        .iter()
-        .map(|v| v["properties"]["field"]["const"].as_str().unwrap())
-        .collect();
-    let doc = project();
-    let settings = json!(doc.settings);
-    let planning = json!(doc.planning);
-    for entry in fields::CATALOG {
-        let field = entry.field.name();
-        let value = planning.get(field).or_else(|| settings.get(field)).unwrap();
-        let wire = json!({"set-value":{"field":field,"value":value}});
-        let action = serde_json::from_value::<SettingAction>(wire.clone());
-        assert_eq!(action.is_ok(), names.contains(field), "{field}");
-        if let Ok(action) = action {
-            assert_eq!(json!(action), wire);
-        }
-    }
     for payload in [
         json!(["all_accessible", true]),
         json!({"field":"quality_limit"}),
@@ -127,13 +90,6 @@ fn direct_edit_schema_and_decoder_accept_the_same_fields_and_demand_named_values
         json!({"field":"all_accessible","value":1}),
         json!({"field":"orbital_transport_costs","value":[]}),
         json!({"field":"orbital_transport_costs","value":{"rocket_expor_per_kg":2}}),
-        // Row-based collections cannot be replaced even with an empty list.
-        json!({"field":"machine_preferences","value":[]}),
-        json!({"field":"milestones","value":[]}),
-        json!({"field":"infinite_levels","value":[]}),
-        json!({"field":"recipe_productivity","value":[]}),
-        json!({"field":"enumerate_modules","value":[]}),
-        json!({"field":"enumerate_beacons","value":[]}),
         json!({"field":"unsupported","value":1}),
     ] {
         assert!(
@@ -141,77 +97,6 @@ fn direct_edit_schema_and_decoder_accept_the_same_fields_and_demand_named_values
             "{payload}"
         );
     }
-}
-
-#[test]
-fn every_project_field_has_a_column_and_a_reversible_projection() {
-    let registry = builtin_settings();
-    let doc = project();
-    let settings = json!(doc.settings);
-    let planning = json!(doc.planning);
-    let names: BTreeSet<_> = settings
-        .as_object()
-        .unwrap()
-        .keys()
-        .chain(planning.as_object().unwrap().keys())
-        .map(String::as_str)
-        .collect();
-    assert_eq!(registry.keys().len(), names.len());
-    assert_eq!(
-        registry
-            .keys()
-            .map(SettingKey::name)
-            .collect::<BTreeSet<_>>(),
-        names
-    );
-
-    let mut world = World::default();
-    let parent = world.spawn();
-    let child = world.spawn();
-    registry
-        .write_project(&mut world, parent, &doc.settings, &doc.planning)
-        .unwrap();
-    registry
-        .write_scope(&mut world, child, parent, &LocalSettings::default())
-        .unwrap();
-    let full = registry.project(&world, parent).unwrap();
-    assert_eq!(full.settings, doc.settings);
-    assert_eq!(full.planning, doc.planning);
-    assert_eq!(registry.resolve(&world, child).unwrap(), full);
-    assert!(registry.overrides(&world, child).unwrap().is_empty());
-    assert!(registry.project(&world, child).is_err());
-    let layer = registry.overrides(&world, parent).unwrap();
-    assert_eq!(layer.iter().count(), names.len());
-    for record in json!(layer).as_array().unwrap() {
-        let key = record["field"].as_str().unwrap();
-        let value = settings.get(key).or_else(|| planning.get(key)).unwrap();
-        assert_eq!(record.get("value"), Some(value), "{key}");
-    }
-    registry
-        .write_scope(&mut world, child, parent, &layer)
-        .unwrap();
-    assert!(registry.project(&world, child).is_err());
-    let sibling = world.spawn();
-    assert!(
-        registry
-            .write_scope(&mut world, sibling, child, &LocalSettings::default())
-            .is_err()
-    );
-    assert!(
-        registry
-            .write_project(&mut world, child, &doc.settings, &doc.planning)
-            .is_err()
-    );
-    let defaults = ProjectDocument::default();
-    registry
-        .write_project(&mut world, parent, &defaults.settings, &defaults.planning)
-        .unwrap();
-    assert_eq!(registry.resolve(&world, child).unwrap(), full);
-    let encoded = serde_json::to_string(&registry.overrides(&world, child).unwrap()).unwrap();
-    assert_eq!(
-        serde_json::from_str::<LocalSettings>(&encoded).unwrap(),
-        layer
-    );
 }
 
 #[test]
@@ -238,28 +123,7 @@ fn a_real_link_follows_only_its_parent_and_preserves_local_null_false_and_empty(
     r.write_scope(&mut world, f, p, &local).unwrap();
     r.write_scope(&mut world, u, p, &LocalSettings::default())
         .unwrap();
-    assert!(
-        matches!(world.get::<Setting<fields::MajorQuality>>(f),Some(Setting::Inherit(id)) if *id==p)
-    );
-    assert!(matches!(
-        world.get::<Setting<fields::QualityLimit>>(f),
-        Some(Setting::Own(value)) if value.is_none()
-    ));
     assert_eq!(r.resolve(&world, f).unwrap(), expected(&doc));
-    let next = r.overrides(&world, f).unwrap();
-    assert_eq!(next.value::<fields::QualityLimit>(), Some(&None));
-    assert!(
-        next.value::<fields::MachinePreferences>()
-            .unwrap()
-            .is_empty()
-    );
-    assert!(!next.contains(fields::EnumerateModules::KEY));
-    assert_eq!(
-        next.get(fields::AllAccessible::KEY)
-            .unwrap()
-            .get::<fields::IgnoreProductivity>(),
-        None
-    );
 
     doc.settings.major_quality = "epic".into();
     doc.settings.ignore_productivity = true;

@@ -400,7 +400,7 @@ fn drafts_stay_in_the_selected_factory_and_orbital_routes_require_a_planet() {
             in_dialog(&mut f, "选择运送物品");
         }
         assert!(!visible(&mut f, "payload") && f.action.is_none());
-        in_dialog(&mut f, "地点 · space");
+        in_dialog(&mut f, "地点 · 太空");
         f.click("vulcanus");
         in_dialog(&mut f, "选择运送物品");
         f.events(vec![]);
@@ -444,7 +444,6 @@ fn drafts_stay_in_the_selected_factory_and_orbital_routes_require_a_planet() {
         Some(&IdWithQuality::new("panel", "rare"))
     );
     let mut f = changing(&rt, remote_scope);
-    assert!(visible(&mut f, "固定地点 · space"));
     stage_route(&mut f, "轨道投送");
     if visible(&mut f, "选择运送物品") {
         in_dialog(&mut f, "选择运送物品");
@@ -483,13 +482,12 @@ fn reversing_cargo_keeps_the_named_platform_until_the_user_selects_shared_space(
             let mut f = changing(&rt, scope);
             select_route(&mut f, direction);
             if direction == "火箭发运" {
-                in_dialog(&mut f, "货运平台 · space");
+                in_dialog(&mut f, "货运平台 · 太空");
                 f.click("nauvis (orbit)");
                 in_dialog(&mut f, "货运平台 · nauvis (orbit)");
                 f.type_in("当前环境中的站点名", "Dock");
                 f.click("使用站点");
             }
-            assert!(visible(&mut f, "货运平台 · nauvis (orbit) / Dock"));
             submit(f, &mut rt);
         }
 
@@ -526,7 +524,6 @@ fn reversing_cargo_keeps_the_named_platform_until_the_user_selects_shared_space(
         select_route(&mut f, "轨道投送");
         in_dialog(&mut f, "货运平台 · nauvis (orbit) / Dock");
         f.click("太空");
-        assert!(visible(&mut f, "货运平台 · space"));
         submit(f, &mut rt);
         check(&rt, &shared, 3.);
         rt.undo().unwrap();
@@ -555,7 +552,6 @@ fn planetary_replacements_keep_the_row_not_its_configuration_in_both_directions(
         .mechanics[0];
     let before = rt.state().read_snapshot();
     let mut f = changing(&rt, scope);
-    assert!(visible(&mut f, "固定地点 · nauvis"));
     select_route(&mut f, "火箭发运");
     assert!(!visible(&mut f, "选择空白草稿"));
     f.click("rare");

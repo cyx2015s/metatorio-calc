@@ -131,7 +131,34 @@ impl Frame {
 }
 
 fn click(mut events: impl FnMut(Vec<Event>) -> FullOutput, label: &str) {
-    let output = events(vec![]);
+    // A menu can grow past the viewport as more providers are installed.
+    // Scroll the actual clipped menu before trying to press its last entry.
+    let mut output = events(vec![]);
+    if text(&output, label).is_none()
+        && let Some((from, delta)) = output.shapes.iter().find_map(|shape| match &shape.shape {
+            Shape::Text(t) if t.galley.text() == label => {
+                let target = t.pos + t.galley.size() * 0.5;
+                let from = egui::pos2(target.x, shape.clip_rect.center().y);
+                Some((from, from - target))
+            }
+            _ => None,
+        })
+    {
+        output = events(vec![
+            Event::PointerMoved(from),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        for _ in 0..8 {
+            if text(&output, label).is_some() {
+                break;
+            }
+            output = events(vec![]);
+        }
+    }
     let pos = text(&output, label).unwrap_or_else(|| panic!("not visible: {label}"));
     let click = |pressed| Event::PointerButton {
         pos,
