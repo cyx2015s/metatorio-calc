@@ -5,7 +5,7 @@ use super::{
     offline::{self, Receipt},
     with_runtime,
 };
-use crate::activities::{Model, loaders::Loaders};
+use metatorio_activity_io::{Model, loaders::Loaders};
 use metatorio_factorio_project::{AppMessage, FactoryId, ProjectId, ScopeAction, SolveAction};
 use metatorio_runtime::{
     EditGuard, FactorySnapshot,
@@ -14,7 +14,7 @@ use metatorio_runtime::{
 use serde::Serialize;
 use std::path::Path;
 
-crate::activities::json_record! {
+metatorio_activity_io::json_record! {
     #[cfg_attr(feature = "specta", derive(specta::Type))]
     #[derive(Debug,schemars::JsonSchema)]
     #[serde(rename="FactoryExchangeInput")]

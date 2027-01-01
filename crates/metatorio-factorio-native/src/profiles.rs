@@ -1,12 +1,10 @@
 //! Standalone rule editor. The source bytes and installed compilers stay
 //! fixed across edits. Only the shell can produce a projected dump.
 
+use metatorio_activity_io::editor::{Change, FieldKind};
 #[cfg(test)]
 use metatorio_extensions::Extensions;
-use metatorio_factorio_host::{
-    activities::editor::{Change, FieldKind},
-    profiles::{self, Compilers, ProfilePreview},
-};
+use metatorio_extensions::profiles::{self, Compilers, ProfilePreview};
 use std::{
     fs,
     path::PathBuf,

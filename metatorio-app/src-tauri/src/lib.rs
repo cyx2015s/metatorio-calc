@@ -64,8 +64,9 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
             app.manage(services.activities.clone());
             if let Some(config) = server {
                 let router = GameServer::with_host(services.documents)
+                    .with_tabs()?
                     .with_activities(services.activities)?;
-                let router = metatorio_factorio_host::mcp::mount(router, state)?;
+                let router = metatorio_factorio_mcp::mount(router, state)?;
                 mcp::spawn_server(router, config)?;
             }
             Ok(())

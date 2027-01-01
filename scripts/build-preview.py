@@ -16,7 +16,7 @@ FEATURES = (
     "metatorio-app/product", "metatorio-app/all-lp", "tauri/custom-protocol",
     "metatorio-native/product", "metatorio-native/desktop", "metatorio-native/highs",
     # Include local files and stdio. No default HTTP server or release updater.
-    "metatorio-headless/stdio", "metatorio-headless/factorio-editor",
+    "metatorio-headless/stdio", "metatorio-headless/factorio-mcp",
     "metatorio-headless/factorio-lua", "metatorio-headless/all-lp",
 )
 

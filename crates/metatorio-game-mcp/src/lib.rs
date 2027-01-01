@@ -49,19 +49,20 @@ pub struct GameServer {
 impl GameServer {
     /// Detached tools can evaluate inline copies but have no file authority.
     pub fn new(games: Games) -> Self {
+        Self::with_host(Arc::new(DocumentHost::new(games)))
+    }
+
+    /// Share cancellation and game services without granting file authority.
+    pub fn with_host(host: Arc<DocumentHost>) -> Self {
         Self {
-            host: Arc::new(DocumentHost::new(games)),
+            host,
             tools: Arc::new(Self::document_tools()),
         }
     }
 
-    /// Opt into live operations, including local file writes, before selection.
-
-    pub fn with_host(host: Arc<DocumentHost>) -> Self {
-        Self {
-            host,
-            tools: Arc::new(Self::document_tools() + Self::tab_tools()),
-        }
+    /// Explicit opt-in to live tabs and local file writes, before tool selection.
+    pub fn with_tabs(self) -> Result<Self, String> {
+        self.register(Self::tab_tools(), Clone::clone)
     }
 
     pub fn documents(&self) -> &Arc<DocumentHost> {

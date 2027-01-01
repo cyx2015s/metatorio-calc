@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(any(feature = "mcp", test))]
 pub(super) fn catalog_label_map<'a>(
     entries: impl IntoIterator<Item = &'a IndexEntry>,
 ) -> HashMap<(&'a str, &'a str), &'a str> {
@@ -15,7 +14,6 @@ pub(super) fn catalog_label_map<'a>(
         .collect()
 }
 
-#[cfg(any(feature = "mcp", test))]
 pub(super) fn normalized_catalog_label(
     value: &str,
     labels: &HashMap<(&str, &str), &str>,
@@ -39,7 +37,6 @@ pub(super) fn normalized_catalog_label(
 /// 只用于给错拼候选排序：同一个名字跨多个原型组时，让 `typo_suggestion` 落在最
 /// 可能的那个组上（否则可能给出 `kind: technology` 这种突兀的默认），调用方仍可
 /// 用 `kind` 参数或从 `typo` 列表里自选。
-#[cfg(any(feature = "mcp", test))]
 pub(crate) fn typo_kind_rank(kind: &str) -> u8 {
     match kind {
         "item" | "module" => 0,
@@ -51,7 +48,6 @@ pub(crate) fn typo_kind_rank(kind: &str) -> u8 {
 
 /// 打字错误的编辑距离（OSA：相邻字符换位算 1 步——这是最常见的手误，
 /// 纯 Levenshtein 会把它算成 2，从而漏掉 `chemcial` 这类错拼）。
-#[cfg(any(feature = "mcp", test))]
 pub(crate) fn typo_distance(left: &[char], right: &[char]) -> usize {
     if left.is_empty() {
         return right.len();
@@ -127,18 +123,12 @@ pub struct ResolvedQuery {
 /// 打字错误的置信规则：只有「最佳编辑距离上只有一个候选」时才给
 /// [`ResolvedQuery::typo_suggestion`]；平局时它是 `None`（宁可让人确认，也不能
 /// 猜一个原型名——错误的名字能通过校验，却会让计划悄悄跑偏）。
-#[cfg(any(feature = "mcp", test))]
-pub(crate) fn resolve_index_entry(
-    entries: &[IndexEntry],
-    query: &str,
-    limit: usize,
-) -> ResolvedQuery {
+pub fn resolve_index_entry(entries: &[IndexEntry], query: &str, limit: usize) -> ResolvedQuery {
     name_resolver(entries.iter(), limit)(query)
 }
 
 /// Build the rich-text lookup once per filtered batch, independent of the query count.
-#[cfg(any(feature = "mcp", test))]
-pub(crate) fn name_resolver<'a>(
+pub fn name_resolver<'a>(
     entries: impl Iterator<Item = &'a IndexEntry> + Clone + 'a,
     limit: usize,
 ) -> impl Fn(&str) -> ResolvedQuery + 'a {
@@ -146,7 +136,6 @@ pub(crate) fn name_resolver<'a>(
     move |query| resolve_name(entries.clone(), &labels, query, limit)
 }
 
-#[cfg(any(feature = "mcp", test))]
 pub(super) fn resolve_name<'a>(
     entries: impl Iterator<Item = &'a IndexEntry> + Clone,
     labels: &HashMap<(&str, &str), &str>,
@@ -306,8 +295,7 @@ pub(super) fn resolve_name<'a>(
 /// `name`/`localized_name` 做子串比较——**同样走 [`normalize_for_match`]**，
 /// 因此 `processing unit` 也能筛出 `processing-unit`。归一化在这里做，调用方
 /// 直接传原始输入。供 MCP 的 `list_prototypes` 工具与测试共用。
-#[cfg(any(feature = "mcp", test))]
-pub(crate) fn filter_index_entries<'a>(
+pub fn filter_index_entries<'a>(
     entries: &'a [IndexEntry],
     kind: Option<&str>,
     needle: Option<&str>,
@@ -347,8 +335,7 @@ pub(crate) fn filter_index_entries<'a>(
 ///
 /// MCP 的只读工具（list_prototypes / suggest）因此不必让 agent 先 list_contexts
 /// 再回填 id——省略参数就查它正在操作的那个上下文。
-#[cfg(feature = "mcp")]
-pub(crate) fn resolve_context_id(
+pub fn resolve_context_id(
     state: &FactorioEditor,
     requested: Option<&str>,
 ) -> Result<String, String> {

@@ -2,14 +2,14 @@ use super::*;
 
 /// The primary solution and all diagnostics of a numerical operation.
 #[derive(Default)]
-pub(crate) struct CommandOutcome {
+pub struct CommandOutcome {
     /// 求解类命令的结构化产出。
-    pub(crate) effect: Option<(ScopedSolution, SolveOrigin)>,
+    pub effect: Option<(ScopedSolution, SolveOrigin)>,
     /// A nested plan or cleanup may commit before its persistence and re-solve.
-    pub(super) changed: bool,
+    pub changed: bool,
     /// 失败信息（按发生顺序累积；GUI 事件不受影响）。
-    pub(crate) errors: Vec<String>,
-    pub(crate) diagnostics: Vec<metatorio_factorio_project::Diagnostic>,
+    pub errors: Vec<String>,
+    pub diagnostics: Vec<metatorio_factorio_project::Diagnostic>,
 }
 
 impl CommandOutcome {
@@ -97,10 +97,10 @@ pub(crate) async fn run_dispatch_commands(
 /// attempt capture the exact version under the same lock as the snapshot.
 /// Never re-label a late failure at emit time.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct SolveOrigin {
-    pub(crate) workspace: WorkspaceId,
-    pub(crate) revision: u64,
-    pub(crate) context_generation: Option<u64>,
+pub struct SolveOrigin {
+    pub workspace: WorkspaceId,
+    pub revision: u64,
+    pub context_generation: Option<u64>,
     pub(super) planning_version: Option<u64>,
 }
 

@@ -86,7 +86,7 @@ pub async fn dispatch(
     host: &Arc<FactorioEditor>,
     message: AppMessage,
 ) -> Result<DispatchResult, metatorio_factorio_project::Diagnostic> {
-    dispatch_at(host, None, message).await
+    dispatch_guarded(host, None, message, None).await
 }
 
 metatorio_json::json_record! {
@@ -210,19 +210,7 @@ pub(super) async fn dispatch_guarded(
     message: AppMessage,
     planning: Option<&CancellationToken>,
 ) -> Result<DispatchResult, metatorio_factorio_project::Diagnostic> {
-    let Some(expected) = expected else {
-        return dispatch(host, message).await;
-    };
-    // Foreground planning only emits a command here. Its own interruptible
-    // preparation loads the catalog and rechecks the original edit guard.
-    if planning.is_none() {
-        prepare_edit_context(host, &message).await?;
-    }
-    let (outcome, edit) = {
-        let mut runtime = host.runtime.lock()?;
-        commit_dispatch(&mut runtime, Some(expected), message)?
-    };
-    let outcome = outcome.finish(host).await?;
+    let (outcome, edit) = submit(host, expected, message, planning.is_none(), |_| Ok(())).await?;
     finish_dispatch(host, outcome, edit.as_ref(), planning).await
 }
 
@@ -233,20 +221,65 @@ pub async fn dispatch_at(
     expected: Option<metatorio_runtime::InputVersion>,
     message: AppMessage,
 ) -> Result<DispatchResult, metatorio_factorio_project::Diagnostic> {
-    prepare_edit_context(host, &message).await?;
-    let outcome = {
-        let state = host;
-        let mut runtime = state.runtime.lock()?;
+    let (outcome, _) = submit(host, None, message, true, move |runtime| {
         if expected.is_some_and(|version| runtime.input_version() != version) {
             return Err(metatorio_factorio_project::Diagnostic::new(
                 "stale-document",
                 "编辑期间工程或游戏数据已更改，请核对最新内容后重试",
             ));
         }
-        commit_edit(&mut runtime, None, message)?
-    };
-    let outcome = outcome.finish(host).await?;
+        Ok(())
+    })
+    .await?;
     finish_dispatch(host, outcome, None, None).await
+}
+
+/// Return the solve and diagnostics alongside the edit for clients that
+/// await a receipt instead of listening to desktop notifications.
+pub async fn dispatch_with_report(
+    host: &Arc<FactorioEditor>,
+    workspace: WorkspaceId,
+    expected: Option<DispatchGuard>,
+    message: AppMessage,
+) -> Result<(DispatchResult, CommandOutcome), metatorio_factorio_project::Diagnostic> {
+    let (mut outcome, edit) = submit(host, expected, message, true, move |runtime| {
+        if runtime.workspace_id() != workspace {
+            return Err(metatorio_factorio_project::Diagnostic::new(
+                "stale-edit",
+                "请求执行期间工作区已更换，请核对当前工程",
+            ));
+        }
+        Ok(())
+    })
+    .await?;
+    let report = run_dispatch_commands(host, &mut outcome, edit.as_ref(), None).await?;
+    Ok((outcome, report))
+}
+
+/// Check the submitting client's base and commit under the very same lock.
+/// Resolving best-module requests runs outside the lock, with guarded publication.
+async fn submit(
+    host: &Arc<FactorioEditor>,
+    expected: Option<DispatchGuard>,
+    message: AppMessage,
+    load_context: bool,
+    check: impl FnOnce(&Runtime) -> Result<(), metatorio_factorio_project::Diagnostic> + Send + 'static,
+) -> Result<
+    (DispatchResult, Option<metatorio_runtime::EditGuard>),
+    metatorio_factorio_project::Diagnostic,
+> {
+    if load_context {
+        prepare_edit_context(host, &message).await?;
+    }
+    let editor = host.clone();
+    let (pending, edit) = tokio::task::spawn_blocking(move || {
+        let mut runtime = editor.runtime.lock()?;
+        check(&runtime)?;
+        commit_dispatch(&mut runtime, expected, message)
+    })
+    .await
+    .map_err(|e| format!("提交编辑失败：{e}"))??;
+    Ok((pending.finish(host).await?, edit))
 }
 
 pub(super) async fn finish_dispatch(

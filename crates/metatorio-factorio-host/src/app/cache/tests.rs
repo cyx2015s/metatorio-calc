@@ -117,7 +117,7 @@ fn a_deleted_or_replaced_publication_rejects_both_a_delayed_writer_and_activatio
             .unwrap();
         let path = tmp.path().join("contexts").join(&meta.id);
         assert!(old.publish(&state, &meta, RAW, &src, staged).is_err());
-        let store = crate::profiles::parse(RAW).unwrap().store;
+        let store = metatorio_extensions::profiles::parse(RAW).unwrap().store;
         assert!(first.install(&state, store, true).is_err());
         assert_eq!(path.exists(), replace);
         assert!(!path.join("icons").exists());

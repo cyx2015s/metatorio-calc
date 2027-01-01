@@ -21,7 +21,7 @@ default = ["product", "all-lp"]
 product = ["factorio-editor", "metatorio-bundle/product"]
 factorio-editor = [
     "factorio", "metatorio-bundle/factorio-editor", "dep:metatorio-factorio-host",
-    "dep:metatorio-factorio-tauri", "metatorio-game-tauri/activities", "metatorio-factorio-host/mcp",
+    "dep:metatorio-factorio-tauri", "metatorio-game-tauri/activities", "dep:metatorio-factorio-mcp",
     "metatorio-game-mcp/activities", "metatorio-game-mcp/http-cli",
     "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater",
     "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance",
@@ -51,6 +51,7 @@ soplex = ["metatorio-bundle/soplex", "metatorio-factorio-host?/soplex"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+metatorio-factorio-mcp = { workspace = true, optional = true }
 serde_json.workspace = true
 metatorio-game-tauri = { path = "../../crates/metatorio-game-tauri" }
 metatorio-bundle.workspace = true

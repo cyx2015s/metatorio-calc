@@ -23,7 +23,7 @@ pub struct CatalogPin {
 
 /// Pin before reading any offset. Check again after working off-lock. A
 /// same-name reinstall or locale switch also retires the previous selection.
-pub(crate) async fn read_catalog<R: Send + 'static>(
+pub async fn read_catalog<R: Send + 'static>(
     state: &FactorioEditor,
     id: &str,
     expected: Option<&CatalogPin>,
@@ -368,8 +368,7 @@ fn window<'s>(
 
 /// The MCP name filter is a single normalized substring. Interactive
 /// searches can additionally combine separate terms across multiple fields.
-#[cfg(any(feature = "mcp", test))]
-pub(crate) fn list_processes(
+pub fn list_processes(
     store: &PrototypeStore,
     labels: &HashMap<String, String>,
     name: Option<&str>,

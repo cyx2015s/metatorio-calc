@@ -40,6 +40,7 @@ members = [
     "crates/metatorio-extensions",
     "crates/metatorio-bundle",
     "crates/metatorio-icons",
+    "crates/metatorio-factorio-mcp",
     "crates/metatorio-factorio-host",
     "crates/metatorio-factorio-tauri",
     "crates/metatorio-headless",
@@ -72,6 +73,7 @@ opt-level = 3
 opt-level = 3
 
 [workspace.dependencies]
+metatorio-factorio-mcp = { path = "crates/metatorio-factorio-mcp", default-features = false }
 metatorio-factorio-project = { path = "crates/metatorio-factorio-project" }
 metatorio-factorio-catalog = { path = "crates/metatorio-factorio-catalog" }
 egui = "0.31.1"

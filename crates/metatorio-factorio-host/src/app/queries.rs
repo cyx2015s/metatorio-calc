@@ -105,11 +105,19 @@ pub async fn solve_offlock(
     project: ProjectId,
     target: FactoryId,
 ) -> Result<crate::events::SolutionEvent, String> {
-    let (result, origin) = solve_tracked(host, project, target, &mut None).await?;
+    let (result, origin) = solve_with_origin(host, project, target).await?;
     Ok(crate::events::SolutionEvent {
         session: origin.workspace,
         result,
     })
+}
+
+pub async fn solve_with_origin(
+    host: &Arc<FactorioEditor>,
+    project: ProjectId,
+    target: FactoryId,
+) -> Result<(ScopedSolution, SolveOrigin), String> {
+    solve_tracked(host, project, target, &mut None).await
 }
 
 pub(crate) async fn solve_tracked(
@@ -152,8 +160,6 @@ pub async fn catalog_index(
 }
 
 pub use metatorio_factorio_catalog::prototype::EditorFacts;
-#[cfg(feature = "mcp")]
-pub(crate) use metatorio_factorio_catalog::prototype::fluid_temperature_range;
 
 /// Editing is independent of the display plugin. This path needs neither
 /// locale data nor a full prototype inspection or a solved factory.

@@ -446,12 +446,12 @@ end
 "#,
     )
     .unwrap();
-    let source = crate::profiles::ProfileSource::new(RAW.to_owned());
+    let source = metatorio_extensions::profiles::ProfileSource::new(RAW.to_owned());
     let base = source.id();
     let input = json!({"version":1,"base_context":base,"save":"s","revision":"1","force":"player",
         "providers":[{"id":"gate","version":"1","payload":{}}]})
     .to_string();
-    let compilers = crate::extensions::Extensions::profiles([spec]).unwrap();
+    let compilers = metatorio_extensions::Extensions::profiles([spec]).unwrap();
     let expected = compilers
         .preview(&source, &input, vec![])
         .unwrap()

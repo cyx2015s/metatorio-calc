@@ -23,7 +23,7 @@ GUI = NATIVE | packages("app game-tauri factorio-tauri dsp-desktop") | {
     "tauri", "egui", "eframe", "webkit2gtk", "gtk", "webview2-com",
 }
 EDITORS = packages("factorio-host factorio-tauri factorio-native")
-MCP = packages("game-mcp") | {"rmcp"}
+MCP = packages("game-mcp factorio-mcp") | {"rmcp"}
 STDIO = packages("game-mcp/stdio") | {"rmcp/transport-io"}
 SERVER = packages("game-mcp/http") | {"axum", "rmcp/transport-streamable-http-server"}
 HTTP = SERVER | {"reqwest", "hyper", "ureq"}
@@ -33,7 +33,7 @@ LIBRARY = HOST | HTTP | packages("bundle")
 PROVIDERS = packages("factorio-browser factorio-insights factorio-network factorio-recommend")
 ALGORITHMS = packages("browser insights network recommend")
 FACTORIO = EDITORS | PROVIDERS | packages(
-    "factorio factorio-catalog factorio-project data data-codegen core runtime icons factorio-output factorio-lua extensions"
+    "factorio factorio-mcp factorio-catalog factorio-project data data-codegen core runtime icons factorio-output factorio-lua extensions"
 )
 # A facade with no selected solver must not pull in a default backend.
 # In particular the portable profile works without either native toolchain.
@@ -63,7 +63,7 @@ DEFAULTS = DSP | FOUNDRY | packages("bundle factorio") | PROVIDERS
 DOCUMENTS = packages("workspace games tasks/host")
 ACTIVITY_TOOLS = packages("activity-io/host")
 MCP_EXTRAS = GUI | FACTORIO | FOUNDRY | DSP | BACKENDS | SCRIPTS | packages("headless bundle")
-FACTORY_TOOLS = packages("factorio-host/mcp game-mcp/activities") | ACTIVITY_TOOLS
+FACTORY_TOOLS = packages("factorio-host factorio-mcp game-mcp/activities") | ACTIVITY_TOOLS
 HOST_EXTRAS = GUI | DEFAULTS | SCRIPTS | HTTP | STDIO | packages("headless")
 
 # Root, Cargo features (None = default, "*" = all, otherwise explicit only),
@@ -184,7 +184,8 @@ CHECKS = [
     *(("factorio-host", mode, HOST_EXTRAS | MCP | BACKENDS, DOCUMENTS)
       for mode in ("", "specta")),
     ("factorio-host", "microlp", HOST_EXTRAS | MCP | OTHER_BACKENDS, {"microlp"}),
-    ("factorio-host", "mcp", HOST_EXTRAS | BACKENDS, DOCUMENTS | MCP),
+    ("factorio-host", "*", HOST_EXTRAS | MCP, DOCUMENTS),
+    ("factorio-mcp", "", HOST_EXTRAS | BACKENDS, DOCUMENTS | MCP | packages("factorio-host")),
     ("factorio-tauri", "*", MCP | DEFAULTS | BACKENDS | SCRIPTS | packages("game-tauri/activities"),
      DOCUMENTS | packages("factorio-host/specta game-tauri")),
     # Test the reusable views on their own as well as in the product. A
@@ -208,7 +209,8 @@ CHECKS = [
     ("headless", None, GUI, FACTORY_TOOLS | STDIO | SERVER),
     ("headless", "product,microlp", GUI | OTHER_BACKENDS, FACTORY_TOOLS | STDIO | SERVER),
     ("headless", "factorio-editor,microlp", GUI | MCP | SERVER | OTHER_BACKENDS, DOCUMENTS | packages("factorio-host")),
-    ("headless", "factorio-editor,stdio,microlp", GUI | SERVER | OTHER_BACKENDS, FACTORY_TOOLS | STDIO),
+    ("headless", "factorio-editor,stdio,microlp", GUI | SERVER | OTHER_BACKENDS | packages("factorio-mcp"), DOCUMENTS | STDIO),
+    ("headless", "factorio-mcp,stdio,microlp", GUI | SERVER | OTHER_BACKENDS, FACTORY_TOOLS | STDIO),
     ("headless", "catalog,microlp", GUI | HTTP | MCP | FACTORIO | DSP | FOUNDRY | SCRIPTS | OTHER_BACKENDS),
     *(("headless", "catalog," + mode, GUI | extra | FACTORIO | DSP | FOUNDRY | SCRIPTS | BACKENDS,
        transport | ACTIVITY_TOOLS | packages("game-mcp/activities"))
@@ -244,7 +246,7 @@ CHECKS = [
 # and a weak or never-enabled feature can hide a direct game dependency.
 SDK = packages("json games tasks workspace") | {"ecs-app"}
 ADAPTER = SDK | packages("activity-io")
-EXECUTABLE = ADAPTER | packages("game-mcp bundle factorio-host")
+EXECUTABLE = ADAPTER | packages("game-mcp bundle factorio-host factorio-mcp")
 LOCAL_DEPS = {
     "workspace": SDK,
     "game-native": SDK,
@@ -252,7 +254,7 @@ LOCAL_DEPS = {
     "native": SDK | packages("game-native activity-native factorio-native bundle foundry"),
     "game-tauri": ADAPTER,
     "game-mcp": ADAPTER,
-    "headless": EXECUTABLE,
+    "headless": EXECUTABLE | packages("extensions"),
     "app": EXECUTABLE | packages("game-tauri factorio-tauri"),
 }
 

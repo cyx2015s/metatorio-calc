@@ -79,9 +79,8 @@ pub(crate) enum Read {
     First(AnalysisRequest),
     /// An existing handle is required. No implicit fresh optimum on eviction.
     Next,
-    /// The same MCP run id can be paged or filtered again.
-    #[cfg(feature = "mcp")]
-    Tool {
+    /// Reuse a named optimum across explicit offsets and filters.
+    Named {
         request: AnalysisRequest,
         resume: bool,
     },
@@ -100,33 +99,21 @@ pub(crate) async fn read_quotes(
     }
     let state = host;
     let initial = matches!(read, Read::First(_));
-    let desktop = match &read {
-        #[cfg(feature = "mcp")]
-        Read::Tool { .. } => false,
-        _ => true,
-    };
-    let resume = match &read {
-        Read::Next => true,
-        #[cfg(feature = "mcp")]
-        Read::Tool { resume, .. } => *resume,
-        Read::First(_) => false,
+    let (desktop, resume, request) = match read {
+        Read::Next => (true, true, None),
+        Read::First(request) => (true, false, Some(request)),
+        Read::Named { request, resume } => (false, resume, Some(request)),
     };
     let (running, cached) = if initial {
         (state.tasks().begin(&run_id)?, None)
     } else {
         state.tasks().resume::<Book>(&run_id)?
     };
-    let owner = match read {
-        Read::Next => None,
-        Read::First(request) => {
-            let mode = PriceMode::for_request(&request).ok_or("本次分析不产生候选报价窗口")?;
-            Some((request.project, request.scope, mode))
-        }
-        #[cfg(feature = "mcp")]
-        Read::Tool { request, .. } => {
-            let mode = PriceMode::for_request(&request).ok_or("本次分析不产生候选报价窗口")?;
-            Some((request.project, request.scope, mode))
-        }
+    let owner = if let Some(request) = request {
+        let mode = PriceMode::for_request(&request).ok_or("本次分析不产生候选报价窗口")?;
+        Some((request.project, request.scope, mode))
+    } else {
+        None
     };
     let source = if let Some(book) = cached {
         if owner.is_some_and(|expected| expected != book.owner) {

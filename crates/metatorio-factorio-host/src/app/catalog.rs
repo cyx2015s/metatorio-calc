@@ -20,7 +20,6 @@ pub(super) struct Slot {
     source: Option<LocaleSource>,
     labels: OnceLock<Labels>,
     // The desktop keeps its own index. Only MCP populates this cell.
-    #[cfg(any(feature = "mcp", test))]
     index: OnceLock<Arc<CatalogIndex>>,
 }
 
@@ -151,7 +150,6 @@ impl Slot {
                 store,
                 source,
                 labels: OnceLock::new(),
-                #[cfg(any(feature = "mcp", test))]
                 index: OnceLock::new(),
             });
             let old = registry.catalog.replace(slot.clone());
@@ -273,8 +271,7 @@ pub(super) async fn desktop(
     slot.publish(state, index, menu)
 }
 
-#[cfg(any(feature = "mcp", test))]
-pub(crate) async fn catalog_index_for(
+pub async fn catalog_index_for(
     state: &FactorioEditor,
     context_id: &str,
 ) -> Result<Arc<CatalogIndex>, String> {
@@ -285,8 +282,7 @@ pub(crate) async fn catalog_index_for(
     catalog_for_store(state, context_id, store).await
 }
 
-#[cfg(any(feature = "mcp", test))]
-pub(crate) async fn catalog_for_store(
+pub async fn catalog_for_store(
     state: &FactorioEditor,
     context_id: &str,
     store: Arc<PrototypeStore>,

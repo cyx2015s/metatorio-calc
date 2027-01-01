@@ -295,10 +295,7 @@ pub(super) fn with_loaded_context<R>(
 /// 锁外版：读盘/解析在阻塞线程池上完成，只在最后短暂上锁装入 store。
 ///
 /// 同一上下文并发请求会串行（`context_loads`），避免大 dump 被解析多次。
-pub(crate) async fn ensure_context_loaded_offlock(
-    state: &FactorioEditor,
-    id: &str,
-) -> Result<(), String> {
+pub async fn ensure_context_loaded_offlock(state: &FactorioEditor, id: &str) -> Result<(), String> {
     if with_runtime(state, |runtime| {
         Ok(runtime.context_store_by_id(id).is_some())
     })? {
@@ -357,7 +354,7 @@ pub(crate) fn context_info_from(
 
 /// 构建上下文列表。调用方若已持有 runtime 锁，请用
 /// [`context_list_with`]（避免 std Mutex 不可重入导致死锁）。
-pub(crate) fn context_list(state: &FactorioEditor) -> ContextList {
+pub fn list_contexts(state: &FactorioEditor) -> ContextList {
     let runtime = state.runtime.lock().ok();
     let Some(runtime) = runtime.as_ref() else {
         return ContextList {
@@ -405,12 +402,12 @@ pub(crate) fn context_list_with(runtime: &Runtime, state: &FactorioEditor) -> Co
             .compilers
             .as_ref()
             .ok()
-            .map(crate::profiles::Compilers::catalog),
+            .map(metatorio_extensions::profiles::Compilers::catalog),
     }
 }
 
 pub(super) fn publish_contexts(state: &FactorioEditor) -> ContextList {
-    let list = context_list(state);
+    let list = list_contexts(state);
     state.events.contexts.publish(&list);
     list
 }
@@ -431,7 +428,7 @@ pub(crate) async fn context_store_arc(
     })
 }
 /// 确保项目上下文已载入：读盘解析在锁外完成。
-pub(crate) async fn ensure_context_for_project_offlock(
+pub async fn ensure_context_for_project_offlock(
     state: &FactorioEditor,
     project: ProjectId,
 ) -> Result<(), String> {
@@ -447,9 +444,6 @@ pub(crate) async fn ensure_context_for_project_offlock(
         ensure_context_loaded_offlock(state, &id).await?;
     }
     Ok(())
-}
-pub fn list_contexts(state: &FactorioEditor) -> ContextList {
-    context_list(state)
 }
 /// 启动时恢复上下文注册表并激活最近使用的上下文（Tauri setup 与 headless 共用）。
 impl FactorioEditor {

@@ -214,16 +214,22 @@ mod tabs;
 pub(super) use save::autosave;
 pub(super) use tabs::Projects;
 
-#[cfg(test)]
-pub(crate) async fn prepare_test_destination(
-    host: &Arc<FactorioEditor>,
-    project: ProjectId,
-    path: &Path,
-) {
+#[cfg(any(test, feature = "test-harness"))]
+#[doc(hidden)]
+pub async fn prepare_test_destination(host: &Arc<FactorioEditor>, project: ProjectId, path: &Path) {
     assert!(!path.try_exists().unwrap());
-    tests::save_as(host, project, path).await.unwrap();
-    fs::remove_file(path).unwrap();
+    let tabs = host.documents();
+    let tab = tabs
+        .tabs()
+        .unwrap()
+        .tabs
+        .into_iter()
+        .find(|t| t.game == metatorio_factorio_catalog::ID && t.id == project.0.to_string())
+        .unwrap();
+    tabs.persist_tab(tab.stamp(), Some(path.to_owned()), false)
+        .await
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
 }
-
 #[cfg(test)]
 pub(super) mod tests;

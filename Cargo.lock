@@ -3476,6 +3476,7 @@ dependencies = [
  "clap",
  "metatorio-bundle",
  "metatorio-factorio-host",
+ "metatorio-factorio-mcp",
  "metatorio-factorio-project",
  "metatorio-factorio-tauri",
  "metatorio-game-mcp",
@@ -3700,11 +3701,9 @@ dependencies = [
  "metatorio-factorio-browser",
  "metatorio-factorio-catalog",
  "metatorio-factorio-insights",
- "metatorio-factorio-network",
  "metatorio-factorio-project",
  "metatorio-factorio-recommend",
  "metatorio-foundry",
- "metatorio-game-mcp",
  "metatorio-games",
  "metatorio-icons",
  "metatorio-json",
@@ -3713,7 +3712,6 @@ dependencies = [
  "metatorio-tasks",
  "metatorio-workspace",
  "png 0.18.1",
- "rmcp",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -3721,7 +3719,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
- "xxhash-rust",
 ]
 
 [[package]]
@@ -3764,6 +3761,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "metatorio-factorio-mcp"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ecs-app",
+ "metatorio-activity-io",
+ "metatorio-bundle",
+ "metatorio-core",
+ "metatorio-data",
+ "metatorio-extensions",
+ "metatorio-factorio-catalog",
+ "metatorio-factorio-host",
+ "metatorio-factorio-network",
+ "metatorio-factorio-project",
+ "metatorio-game-mcp",
+ "metatorio-games",
+ "metatorio-json",
+ "metatorio-runtime",
+ "metatorio-solver",
+ "metatorio-workspace",
+ "rmcp",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "metatorio-factorio-native"
 version = "0.1.0"
 dependencies = [
@@ -3771,6 +3798,7 @@ dependencies = [
  "ecs-app",
  "eframe",
  "egui",
+ "metatorio-activity-io",
  "metatorio-activity-native",
  "metatorio-bundle",
  "metatorio-core",
@@ -3863,6 +3891,7 @@ name = "metatorio-factorio-tauri"
 version = "0.1.0"
 dependencies = [
  "metatorio-core",
+ "metatorio-extensions",
  "metatorio-factorio-catalog",
  "metatorio-factorio-host",
  "metatorio-factorio-project",
@@ -3994,7 +4023,9 @@ dependencies = [
  "clap",
  "metatorio-activity-io",
  "metatorio-bundle",
+ "metatorio-extensions",
  "metatorio-factorio-host",
+ "metatorio-factorio-mcp",
  "metatorio-game-mcp",
  "metatorio-games",
  "metatorio-workspace",

@@ -30,7 +30,7 @@ impl Loaded {
         if id != content {
             profile::check_binding(&id, raw)?;
         }
-        let crate::profiles::Parsed { store, profile, .. } =
+        let metatorio_extensions::profiles::Parsed { store, profile, .. } =
             source.parse_with(|b| passes.attach(b))?;
         let profile = profile.map(ProfileSummary::from);
         Ok(Self {
@@ -126,8 +126,8 @@ pub fn preview_profile(
     state: &FactorioEditor,
     base: &str,
     input: &str,
-    changes: Vec<crate::activities::editor::Change>,
-) -> Result<crate::profiles::ProfilePreview, String> {
+    changes: Vec<metatorio_activity_io::editor::Change>,
+) -> Result<metatorio_extensions::profiles::ProfilePreview, String> {
     state
         .profile_compilers()?
         .preview_with(base, input, changes, || {
@@ -163,7 +163,8 @@ pub fn profile_rules(state: &FactorioEditor, context: &str) -> Result<String, St
     }
     // Skip the large prototype tables; the immutable file was checked when
     // it was added to the cache. Only the authoring data crosses the IPC.
-    serde_json::to_string(&crate::profiles::read_rules(&raw)?).map_err(|e| e.to_string())
+    serde_json::to_string(&metatorio_extensions::profiles::read_rules(&raw)?)
+        .map_err(|e| e.to_string())
 }
 
 pub(super) fn import(

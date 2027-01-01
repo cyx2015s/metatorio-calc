@@ -1,7 +1,7 @@
 use crate::files::{read, write_json};
 use std::path::PathBuf;
 
-use metatorio_factorio_host::activities::loaders;
+use metatorio_activity_io::loaders;
 use metatorio_factorio_host::app::exchange::{Input, offline};
 use serde_json::{Value, json};
 

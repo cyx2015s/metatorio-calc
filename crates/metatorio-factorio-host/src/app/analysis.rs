@@ -78,7 +78,7 @@ struct Preview {
     ticket: String,
 }
 
-pub(crate) fn result_ticket(kind: &str, session: &str) -> Result<String, String> {
+pub fn result_ticket(kind: &str, session: &str) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let serial = NEXT
         .try_update(Relaxed, Relaxed, |n| n.checked_add(1))
@@ -86,7 +86,44 @@ pub(crate) fn result_ticket(kind: &str, session: &str) -> Result<String, String>
     Ok(format!("{kind}-{session}-{serial}"))
 }
 
-pub(crate) async fn analyze_snapshot(
+/// Window and retention policy for a client paging a named price basis.
+pub struct AnalysisPage {
+    pub offset: usize,
+    pub limit: usize,
+    pub recipe: Option<String>,
+    pub resume_quotes: Option<bool>,
+}
+
+pub async fn analyze_page(
+    host: &Arc<FactorioEditor>,
+    run_id: String,
+    request: AnalysisRequest,
+    point: Option<usize>,
+    page: AnalysisPage,
+) -> Result<AnalysisPublication, String> {
+    if PriceMode::for_request(&request).is_some() {
+        let read = QuoteRead::Named {
+            request,
+            resume: page.resume_quotes.unwrap_or(page.offset != 0),
+        };
+        return read_quotes(
+            host,
+            run_id,
+            read,
+            page.offset,
+            Some(page.limit),
+            page.recipe,
+        )
+        .await
+        .map(AnalysisPublication::read_only);
+    }
+    if page.resume_quotes.is_some() {
+        return Err("只有新增试算和候选重算的配方报价可以续读".into());
+    }
+    analyze_snapshot(host, run_id, request, point).await
+}
+
+async fn analyze_snapshot(
     host: &Arc<FactorioEditor>,
     run_id: String,
     request: AnalysisRequest,
@@ -165,8 +202,7 @@ fn frontier_preview(preview: Option<Arc<Preview>>, ticket: &str) -> Result<Arc<P
 
 /// Paginate a completed preview without re-solving it or consuming the handle.
 /// Release the jobs lock before taking the runtime lock or cloning any columns.
-#[cfg(any(feature = "mcp", test))]
-pub(crate) fn inspect_frontier(
+pub fn inspect_frontier(
     state: &FactorioEditor,
     run_id: &str,
     ticket: &str,
@@ -267,7 +303,7 @@ mod tests {
 
     #[tokio::test]
     async fn external_models_replay_the_cli_report_without_a_project_or_shared_history() {
-        use crate::activities::{Mode, evaluate};
+        use metatorio_activity_io::{Mode, evaluate};
         let host = FactorioEditor::default();
         let before = host.runtime.lock().unwrap().state().read_snapshot();
         let raw = include_str!("../../../../example/extensions/ore-washing/washing.json");
@@ -347,7 +383,7 @@ mod tests {
 
     #[tokio::test]
     async fn standalone_parameter_changes_are_a_preview_only_and_require_fresh_consent() {
-        use crate::activities::editor::Change;
+        use metatorio_activity_io::editor::Change;
         let host = FactorioEditor::default();
         let before = host.runtime.lock().unwrap().state().read_snapshot();
         let source = include_str!("../../../metatorio-foundry/fixtures/brass.json");

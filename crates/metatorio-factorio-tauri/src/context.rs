@@ -42,7 +42,7 @@ pub(crate) async fn preview_profile(
     base: String,
     input: String,
     changes: Vec<metatorio_forms::Change>,
-) -> Result<metatorio_factorio_host::profiles::ProfilePreview, String> {
+) -> Result<metatorio_extensions::profiles::ProfilePreview, String> {
     let host = host.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         app::preview_profile(&host, &base, &input, changes)

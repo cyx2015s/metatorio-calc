@@ -10,7 +10,7 @@ pub struct FactorioEditor {
     documents: Arc<DocumentHost>,
     activities: Arc<ActivityHost>,
     pub(super) inspections: Arc<Inspectors>,
-    pub(super) compilers: Result<crate::profiles::Compilers, String>,
+    pub(super) compilers: Result<metatorio_extensions::profiles::Compilers, String>,
     pub(crate) runtime: Editor<Runtime>,
     /// Shared numeric reads and one-shot cleanup serialize by tagged scope.
     pub(crate) solve_jobs: solve_jobs::SolveJobs<ScopedSolution>,
@@ -19,13 +19,6 @@ pub struct FactorioEditor {
     pub(crate) contexts: Arc<Mutex<ContextRegistry>>,
     // Bindings and disk versions belong to one mounted workspace.
     pub(super) project_files: Arc<Mutex<project_io::Files>>,
-    /// MCP `dispatch` 的幂等缓存：request_id → 上次返回的载荷。
-    #[cfg(any(feature = "mcp", test))]
-    pub(crate) dispatch_cache: DispatchCache,
-    /// 异步自动规划的状态（MCP 的 `auto_plan` 工具用）：按 (project, factory)
-    /// 记录「运行中 / 完成（含求解结果）/ 失败」，供 agent 稍后查询。
-    #[cfg(any(feature = "mcp", test))]
-    pub(super) auto_plans: Mutex<HashMap<solve_jobs::SolveKey, background::PlanSlot>>,
 }
 
 #[cfg(test)]
@@ -36,7 +29,7 @@ impl Default for FactorioEditor {
 }
 
 impl FactorioEditor {
-    pub fn with_extensions(extensions: crate::extensions::Extensions) -> Result<Self, String> {
+    pub fn with_extensions(extensions: metatorio_extensions::Extensions) -> Result<Self, String> {
         let (games, loaders, inspections, compilers) = extensions.into_parts();
         let documents = Arc::new(DocumentHost::new(games));
         let activities = Arc::new(ActivityHost::new(documents.tasks().clone(), Ok(loaders)));
@@ -62,7 +55,7 @@ impl FactorioEditor {
         documents: Arc<DocumentHost>,
         activities: Arc<ActivityHost>,
         inspections: Inspectors,
-        compilers: Result<crate::profiles::Compilers, String>,
+        compilers: Result<metatorio_extensions::profiles::Compilers, String>,
     ) -> Result<Self, String> {
         if !activities.tasks().same_instance(documents.tasks()) {
             return Err("活动目录与文档来自不同工作区".into());
@@ -83,7 +76,7 @@ impl FactorioEditor {
         documents: Arc<DocumentHost>,
         activities: Arc<ActivityHost>,
         inspections: Inspectors,
-        compilers: Result<crate::profiles::Compilers, String>,
+        compilers: Result<metatorio_extensions::profiles::Compilers, String>,
         runtime: Runtime,
     ) -> Result<Self, String> {
         let project_files = Arc::new(Mutex::new(project_io::Files::default()));
@@ -109,10 +102,6 @@ impl FactorioEditor {
             autoplan_jobs: solve_jobs::SolveJobs::for_auto_plan(),
             context_loads: Default::default(),
             contexts,
-            #[cfg(any(feature = "mcp", test))]
-            dispatch_cache: Default::default(),
-            #[cfg(any(feature = "mcp", test))]
-            auto_plans: Default::default(),
         })
     }
 
@@ -124,11 +113,18 @@ impl FactorioEditor {
         self.inspections.catalog_passes().clone()
     }
 
+    /// Capture a consistent read, releasing the document before returning.
+    /// Callers cannot use a read to submit or publish changes.
+    pub fn read<T>(&self, read: impl FnOnce(&Runtime) -> T) -> Result<T, String> {
+        let editor = self.runtime.lock()?;
+        Ok(read(&editor))
+    }
+
     pub fn try_read<T>(&self, read: impl FnOnce(&Runtime) -> T) -> Result<Option<T>, String> {
         Ok(self.runtime.available()?.map(|runtime| read(&runtime)))
     }
 
-    pub fn profile_compilers(&self) -> Result<&crate::profiles::Compilers, String> {
+    pub fn profile_compilers(&self) -> Result<&metatorio_extensions::profiles::Compilers, String> {
         self.compilers.as_ref().map_err(Clone::clone)
     }
 
@@ -166,5 +162,26 @@ impl FactorioEditor {
             self.autoplan_jobs = self.autoplan_jobs.with_timeout(timeout);
         }
         self
+    }
+}
+
+/// For integration fixtures injecting a concurrent edit or pausing a solver.
+/// Production adapters can only read and submit guarded commands.
+#[cfg(feature = "test-harness")]
+#[doc(hidden)]
+impl FactorioEditor {
+    pub fn test_runtime(&self) -> &Editor<Runtime> {
+        &self.runtime
+    }
+
+    pub async fn pause_loading(&self, id: &str) -> impl Drop + use<> {
+        self.context_loads.lock(id.to_owned()).await
+    }
+    pub async fn occupy_solver<T: Send + 'static>(
+        &self,
+        key: solve_jobs::SolveKey,
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        self.solve_jobs.run_once(key, work).await
     }
 }

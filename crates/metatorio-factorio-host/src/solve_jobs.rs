@@ -91,7 +91,7 @@ impl<R: Clone + Send + 'static> SolveJobs<R> {
         Ok((result, current.version().revision))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-harness"))]
     pub(crate) async fn run_once<T: Send + 'static>(
         &self,
         key: SolveKey,

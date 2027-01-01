@@ -12,8 +12,6 @@ mod mcp;
 mod profile;
 #[cfg(feature = "updater")]
 mod update;
-#[cfg(all(feature = "factorio-editor", any(feature = "stdio", feature = "http")))]
-mod workspace;
 
 use clap::{CommandFactory, FromArgMatches, Parser};
 use metatorio_games::cli;

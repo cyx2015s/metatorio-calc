@@ -54,7 +54,7 @@ pub(super) fn register_context_files(
     let id = source.id().to_owned();
     let job = cache::Registration::begin(state, id.clone())?;
     let passes = state.catalog_passes();
-    let crate::profiles::Parsed {
+    let metatorio_extensions::profiles::Parsed {
         dump,
         store,
         profile,
@@ -102,7 +102,7 @@ pub(super) fn render_icons_into(
     ),
     String,
 > {
-    let source = crate::profiles::parse(raw)?;
+    let source = metatorio_extensions::profiles::parse(raw)?;
     render_store_icons(&source.dump, &source.store, icon_root, game_root, mod_dir)
 }
 

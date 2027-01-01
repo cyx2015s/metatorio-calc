@@ -9,7 +9,6 @@ use std::{
 #[cfg(test)]
 use metatorio_core::{DualVar, IdWithQuality, LocalActivity};
 use metatorio_data::locale::localized_name;
-#[cfg(any(feature = "mcp", test))]
 use metatorio_data::locale::{self as rich_text, normalize_for_match};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 use metatorio_data::types::TechnologyMaxLevel;
@@ -39,26 +38,13 @@ use serde::{Deserialize, Serialize};
 // 求解任务调度（长求解移出 `Mutex<Runtime>`）。
 use crate::solve_jobs;
 
-#[cfg(any(feature = "mcp", test))]
-mod requests;
-#[cfg(any(feature = "mcp", test))]
-use requests::DispatchCache;
-#[cfg(any(feature = "mcp", test))]
-pub(crate) use requests::{Claimed, RequestClaim, RequestKind, RequestSource, claim_request_id};
-
 /// 内嵌最小游戏数据 dump，保证应用开箱即可测试求解；实际使用可通过界面加载真实游戏数据。
 pub(crate) const DEMO_DUMP: &str = include_str!("../../../assets/demo_dump.json");
 
 mod session;
 pub use session::FactorioEditor;
-#[cfg(any(feature = "mcp", test))]
-mod background;
-#[cfg(all(test, feature = "highs"))]
-use background::queued_auto_plan;
-#[cfg(any(feature = "mcp", test))]
-pub(crate) use background::{AutoPlanState, spawn_auto_plan};
 
-const STALE_PLAN: &str = "stale-plan";
+pub const STALE_PLAN: &str = "stale-plan";
 
 mod contexts;
 pub use contexts::*;
@@ -75,7 +61,9 @@ pub use names::*;
 mod queries;
 pub use queries::*;
 mod commands;
-pub(crate) use commands::*;
+pub(crate) use commands::execute_command;
+pub use commands::{CommandOutcome, SolveOrigin};
+use commands::{run_dispatch_commands, stale_plan};
 mod dispatch;
 pub use dispatch::*;
 mod sync;
@@ -87,15 +75,15 @@ pub use metatorio_runtime::factorio::browse::PrototypeDetail;
 mod flow;
 #[cfg(test)]
 use flow::mechanic_flow_from_snapshot;
-#[cfg(test)]
-pub(crate) use flow::request as preview_request;
+#[cfg(any(test, feature = "test-harness"))]
+#[doc(hidden)]
+pub use flow::request as preview_request;
 pub use flow::{
     MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicPreview, PickerTarget, PreviewRequest,
     ProcessPreview, ProductionPreview, mechanic_options, mechanic_preview, mechanic_preview_batch,
     natural_sources, preview_local_edit, preview_template, process_preview,
 };
-#[cfg(feature = "mcp")]
-pub(crate) use flow::{focus_row, focus_template, read_options};
+pub use flow::{focus_row, focus_template, read_options};
 /// 短暂持有 runtime 锁执行一段逻辑（**不得跨 `await`**）。
 pub(crate) fn with_runtime<T>(
     state: &FactorioEditor,
@@ -117,8 +105,7 @@ pub struct ProjectFileOpen {
 mod cache;
 mod catalog;
 pub use catalog::{CatalogLabels, catalog_labels, processes::*};
-#[cfg(any(feature = "mcp", test))]
-pub(crate) use catalog::{catalog_for_store, catalog_index_for};
+pub use catalog::{catalog_for_store, catalog_index_for};
 mod profiles;
 pub use profiles::{ProfileSummary, install_profile, preview_profile, profile_rules};
 
@@ -126,9 +113,12 @@ mod analysis;
 pub use analysis::*;
 mod production;
 mod project_io;
-pub use project_io::{import_project_copy, open_project_file, project_path_text};
+#[cfg(any(test, feature = "test-harness"))]
+#[doc(hidden)]
+pub use project_io::prepare_test_destination;
 #[cfg(test)]
-pub(crate) use project_io::{prepare_test_destination, project_save_path};
+pub(crate) use project_io::project_save_path;
+pub use project_io::{import_project_copy, open_project_file, project_path_text};
 #[cfg(test)]
 mod browser_tests;
 

@@ -309,3 +309,27 @@ async fn after_write(
     }
     outcome
 }
+
+impl FactorioEditor {
+    /// Commit a draft against the workspace and catalogue that prepared it.
+    /// The guard returned under the same lock identifies exactly this project.
+    pub fn publish_for_planning(
+        &self,
+        draft: metatorio_runtime::solve::PreparedProject,
+    ) -> Result<(metatorio_factorio_project::DispatchResult, EditGuard), String> {
+        let (receipt, guard) = {
+            let mut runtime = self.runtime.lock()?;
+            metatorio_runtime::solve::planning::check_available(runtime.games())?;
+            let receipt = draft.publish(&mut runtime).map_err(|e| e.to_string())?;
+            let guard = runtime
+                .edit_guard(receipt.created.projects[0])
+                .map_err(|e| e.to_string())?;
+            (receipt, guard)
+        };
+        self.changed(Some(receipt.revision));
+        Ok((receipt, guard))
+    }
+    pub async fn plan(self: &Arc<Self>, target: FactoryId, guard: &EditGuard) -> CommandOutcome {
+        plan(self, guard.project, target, Some(guard), None).await
+    }
+}

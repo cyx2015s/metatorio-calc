@@ -1,24 +1,20 @@
 //! Choose the installation once, independently of its transport.
 use metatorio_game_mcp::GameServer;
 
-#[cfg(feature = "factorio-editor")]
-use crate::workspace::server;
-
-#[cfg(not(feature = "factorio-editor"))]
 fn server() -> Result<GameServer, String> {
+    let services = metatorio_bundle::Services::configured()?;
+    #[cfg(feature = "factorio-mcp")]
+    let editor = services
+        .factorio()?
+        .start(&metatorio_bundle::app_data_dir()?);
+    let server = GameServer::with_host(services.documents);
+    #[cfg(feature = "factorio-mcp")]
+    let server = server.with_tabs()?;
     #[cfg(feature = "catalog")]
-    {
-        use metatorio_activity_io::host::ActivityHost;
-        let installation = metatorio_bundle::CATALOG.configured();
-        let server = GameServer::new(installation.games?);
-        let activities =
-            ActivityHost::new(server.documents().tasks().clone(), installation.loaders);
-        server.with_activities(activities.into())
-    }
-    #[cfg(not(feature = "catalog"))]
-    {
-        Ok(GameServer::new(metatorio_bundle::configured_games()?))
-    }
+    let server = server.with_activities(services.activities)?;
+    #[cfg(feature = "factorio-mcp")]
+    let server = metatorio_factorio_mcp::mount(server, editor)?;
+    Ok(server)
 }
 
 pub(super) fn run<F: Future<Output = Result<(), String>>>(
@@ -32,7 +28,7 @@ pub(super) fn run<F: Future<Output = Result<(), String>>>(
         .block_on(start(server))
 }
 
-#[cfg(all(test, feature = "catalog", not(feature = "factorio-editor")))]
+#[cfg(all(test, feature = "catalog", not(feature = "factorio-mcp")))]
 #[test]
 fn detached_catalog_serves_its_example_and_game_tools() {
     use metatorio_activity_io::loaders::DEFAULT_ID;
@@ -45,6 +41,7 @@ fn detached_catalog_serves_its_example_and_game_tools() {
     run(|server| async move {
         assert!(server.has_tool("game_capabilities"));
         assert!(!server.has_tool("dispatch"));
+        assert!(!server.has_tool("save_tab"));
         let (wire, _client) = tokio::io::duplex(4096);
         let session = serve_directly::<RoleServer, _, _, _, _>(server.clone(), wire, None);
         let context = RequestContext::new(NumberOrString::Number(1), session.peer().clone());

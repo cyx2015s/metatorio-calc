@@ -12,6 +12,7 @@ highs = ["metatorio-factorio-host/highs", "metatorio-activity-native/highs"]
 microlp = ["metatorio-factorio-host/microlp", "metatorio-activity-native/microlp"]
 
 [dependencies]
+metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false }
 metatorio-factorio-project.workspace = true
 metatorio-factorio-catalog.workspace = true
 metatorio-game-native.workspace = true

@@ -1,5 +1,6 @@
+use metatorio_activity_io::editor::Change;
 use metatorio_bundle::BUNDLED;
-use metatorio_factorio_host::{activities::editor::Change, profiles};
+use metatorio_extensions::profiles;
 use serde_json::{Value, json};
 use std::{fs, io, path::PathBuf};
 

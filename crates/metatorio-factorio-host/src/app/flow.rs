@@ -195,7 +195,7 @@ pub async fn mechanic_options(
     read_options(task, mechanic, field).await
 }
 
-pub(crate) async fn read_options(
+pub async fn read_options(
     task: SettingsTask,
     mechanic: PickerTarget,
     field: validate::MechanicPicker,
@@ -325,8 +325,7 @@ impl ProductionPreview {
     }
 }
 
-#[cfg(any(feature = "mcp", test))]
-pub(crate) async fn focus_row(
+pub async fn focus_row(
     state: &FactorioEditor,
     task: SettingsTask,
     index: usize,
@@ -344,7 +343,7 @@ pub(crate) async fn focus_row(
     .await
 }
 
-pub(crate) async fn focus_template(
+pub async fn focus_template(
     state: &FactorioEditor,
     task: SettingsTask,
     template: metatorio_factorio_catalog::preset::NewMechanic,
@@ -484,8 +483,8 @@ pub(super) fn mechanic_flow_from_snapshot(
     )
 }
 
-#[cfg(test)]
-pub(crate) fn request(
+#[cfg(any(test, feature = "test-harness"))]
+pub fn request(
     state: &FactorioEditor,
     project: ProjectId,
     scope: impl Into<FactoryId>,
