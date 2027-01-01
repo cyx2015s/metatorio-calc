@@ -99,20 +99,10 @@ impl<'a> Exclusions<'a> {
             .is_some()
     }
 
-    pub fn blocks_process(&self, key: &metatorio_core::ProcessKey, tile: Option<&String>) -> bool {
-        self.0.as_ref().is_some_and(|blocked| {
-            blocked
-                .rows
-                .find_by(
-                    Bucket {
-                        process: Some(key),
-                        kind: MechanicKind::Process,
-                        ..Default::default()
-                    },
-                    |row| row.references().tile == tile,
-                )
-                .is_some()
-        })
+    pub fn blocks(&self, ctx: &Context<'_>, row: MechanicComponents<'_>) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|blocked| blocked.rows.find_components(ctx, None, row).is_some())
     }
 
     pub fn affects(&self, op: PrototypeRecord<'_>, machine: &str, quality: &str) -> bool {

@@ -90,19 +90,23 @@ impl Providers<'_> {
     }
 }
 
-pub struct Source<'a> {
+pub struct Source<'a, 's> {
+    /// Site-local scratch borrows are short. Installed identities may live
+    /// through every round on the same frozen factory.
+    pub(crate) bound: &'a [super::OperatingPoint<'s>],
     pub(crate) inputs: super::fluids::LocalInputs<'a>,
     pub(crate) providers: Providers<'a>,
     pub(crate) selections: Option<&'a mut super::families::SelectionPool>,
 }
 
-impl<'a> Source<'a> {
+impl<'a> Source<'a, '_> {
     pub fn local(&self) -> &super::fluids::LocalInputs<'a> {
         &self.inputs
     }
     pub fn standalone(inputs: super::fluids::LocalInputs<'a>) -> Self {
         Self {
             inputs,
+            bound: &[],
             selections: None,
             providers: Providers {
                 generator: &Ranked,
@@ -113,7 +117,7 @@ impl<'a> Source<'a> {
     }
 }
 
-impl Default for Source<'_> {
+impl Default for Source<'_, '_> {
     fn default() -> Self {
         Self::standalone(Default::default())
     }

@@ -240,7 +240,7 @@ pub(crate) fn enumerate_with_inputs(
     ctx: &Context,
     options: &EnumerateOptions,
     enumeration: &mut Enumeration,
-    source: equipment::Source<'_>,
+    source: equipment::Source<'_, '_>,
     location: Option<&metatorio_core::Location>,
 ) -> Result<CandidateSet, String> {
     let recipes_only = enumeration.recipes_only();
@@ -292,38 +292,29 @@ pub fn prepare_candidates<'a, 's: 'a>(
     ctx: &Context,
     options: &EnumerateOptions,
     enumeration: &mut Enumeration,
-    source: equipment::Source<'a>,
+    source: equipment::Source<'a, 's>,
     mut defer: impl FnMut(OperatingPoint<'s>) -> Result<bool, String>,
 ) -> Result<Prepared<'a>, String> {
     let equipment::Source {
         providers,
         mut inputs,
         selections,
+        bound,
     } = source;
     let mut environment = point_environment(store, options, providers, &inputs);
-    if environment.logistics_only() {
-        let mut fixed = vec![];
-        if !enumeration.recipes_only() {
-            visit_processes(store, ctx, options, &mut environment, |point| {
-                if !defer(point)? {
-                    fixed.push(point.materialize());
-                }
-                Ok(())
-            })?;
-            fixed.extend_from_slice(inputs.instances);
-        }
-        return Ok((environment, fixed, inputs, selections));
-    }
-    // A pinned user outlet may have no corresponding prototype temperature.
-    // It must be visible before building the fixed columns or quoting recipes.
-    inputs.observe_retained(ctx)?;
-    let fuels = fluids::FuelSites::collect(store, options, &environment);
-    let mut fixed = Vec::new();
+    let mut fixed = vec![];
     let quote = enumeration.recipes_only();
-    // A quote returns no fixed columns, but a thermal recipe needs the
-    // same physical supply and working-fluid controls as a complete solve.
-    // Avoid launch batches, disposal combinations and storage searches.
-    if !quote || fuels.thermal() {
+    // The shortlist, phase-I witnesses and delayed groups see the same
+    // stream of complete operating points, including logistics-only hosts.
+    let industry = !environment.logistics_only();
+    let fuels = if industry {
+        // Pinned outlets can have grades absent from the prototype table.
+        inputs.observe_retained(ctx)?;
+        let fuels = fluids::FuelSites::collect(store, options, &environment);
+        if quote && !fuels.thermal() {
+            fuels.compile(store, &inputs, &mut environment.fuels);
+            return Ok((environment, fixed, inputs, selections));
+        }
         let mut batches = (!quote).then(|| {
             launch::Batches::new(
                 store,
@@ -342,24 +333,38 @@ pub fn prepare_candidates<'a, 's: 'a>(
             &mut fixed,
         );
         environment.fixed_aliases = batches.map_or(0, |b| b.aliases);
-        let energy_position = fixed.len();
-        visit_processes(store, ctx, options, &mut environment, |point| {
-            if quote {
-                // Recipe quotes need the operating point's fluid temperatures,
-                // but never place this device in a candidate model.
+        Some(fuels)
+    } else if quote {
+        return Ok((environment, fixed, inputs, selections));
+    } else {
+        None
+    };
+    let energy_position = fixed.len();
+    if industry {
+        inputs.observe_materials(ctx, &fixed)?;
+    }
+    let mut admit = |point: OperatingPoint<'s>| {
+        if quote || !defer(point)? {
+            // The graph pass has already observed the settled grades of
+            // project instances. For a deferred group a seed witnesses every
+            // signed port. Quotes need grades without allocating any rows.
+            if industry && !point.mode.has_project_ports() {
                 inputs.observe_process(store, point)?;
-            } else if !defer(point)? {
+            }
+            if !quote {
                 fixed.push(point.materialize());
             }
-            Ok(())
-        })?;
-        inputs.observe_materials(ctx, &fixed)?;
-        // These instances have already contributed their bound grades at
-        // every endpoint. Keep their full parameter identity in both plans.
-        if !quote {
-            fixed.extend_from_slice(inputs.instances);
         }
-
+        Ok::<_, String>(())
+    };
+    visit_processes(store, ctx, options, &mut environment, &mut admit)?;
+    if !quote {
+        for &point in bound {
+            metatorio_tasks::check_cancelled()?;
+            admit(point)?;
+        }
+    }
+    if let Some(fuels) = fuels {
         // Controllable boilers and turbines must see every local operating
         // point, including those absent from the vanilla temperature table.
         let mut energy = Vec::new();
@@ -389,8 +394,6 @@ pub fn prepare_candidates<'a, 's: 'a>(
                 &mut fixed,
             )?;
         }
-    } else {
-        fuels.compile(store, &inputs, &mut environment.fuels);
     }
     Ok((environment, fixed, inputs, selections))
 }
@@ -407,17 +410,31 @@ fn point_environment<'a>(
     environment
 }
 
-/// A catalog-bound pair. Preserve both references until a physical row
-/// actually enters the LP. No registry lookup, JSON or callback per scan.
+/// A concrete process instance, borrowing identities from the catalog and
+/// the project graph. A solver can keep it without allocating a document row.
 #[derive(Debug, Clone, Copy)]
 pub struct OperatingPoint<'a> {
     pub key: &'a metatorio_core::ProcessKey,
     pub mode: &'a metatorio_core::process::FrozenProcess,
     /// The value belongs to the catalog, never to the mode ID.
     pub tile: Option<&'a String>,
+    pub peer: Option<&'a metatorio_core::Location>,
+    pub input: Option<Temperature>,
 }
-
 impl<'a> OperatingPoint<'a> {
+    pub(crate) fn new(
+        key: &'a metatorio_core::ProcessKey,
+        mode: &'a metatorio_core::process::FrozenProcess,
+        tile: Option<&'a String>,
+    ) -> Self {
+        Self {
+            key,
+            mode,
+            tile,
+            peer: None,
+            input: None,
+        }
+    }
     /// One installation rule for every ordinary or parameterized point.
     /// Ask for the build site only when the activity actually has equipment.
     pub(crate) fn enabled<'b>(
@@ -450,11 +467,13 @@ impl<'a> OperatingPoint<'a> {
         })
     }
 
-    pub fn components(self) -> metatorio_core::mechanic::MechanicComponents<'a> {
+    pub fn components(&self) -> metatorio_core::mechanic::MechanicComponents<'_> {
         metatorio_core::mechanic::MechanicComponents {
             process: Some(self.key),
             machine: self.mode.machine(),
             tile: self.tile,
+            peer: self.peer,
+            input: self.input.as_ref().map(|_| &self.input),
             kind: metatorio_core::mechanic::MechanicKind::Process,
             ..Default::default()
         }
@@ -499,9 +518,9 @@ fn visit_host<'s>(
     {
         metatorio_tasks::check_cancelled()?;
         for tile in mode.tile_choices(store) {
-            let point = OperatingPoint { key, mode, tile };
+            let point = OperatingPoint::new(key, mode, tile);
             // Disabled instances of a template exclude only those values.
-            if (mode.inlet().is_some() || !environment.exclusions.blocks_process(key, tile))
+            if (mode.inlet().is_some() || !environment.exclusions.blocks(ctx, point.components()))
                 && point.enabled(
                     store,
                     &environment.automatic_qualities,
@@ -559,9 +578,11 @@ fn pick_sources<'s, 'c>(
     )| {
         mode.check_site(environment.placement.as_ref()).is_ok()
             && environment.processes.allows(key)
-            && !environment
-                .exclusions
-                .blocks_process(key, mode.needs_tile().then_some(&tile.name))
+            && !environment.exclusions.blocks(
+                ctx,
+                OperatingPoint::new(key, mode, mode.needs_tile().then_some(&tile.name))
+                    .components(),
+            )
             && options
                 .accessibility
                 .as_ref()
@@ -638,11 +659,11 @@ fn pick_sources<'s, 'c>(
             .filter(available)
         {
             metatorio_tasks::check_cancelled()?;
-            points.push(OperatingPoint {
+            points.push(OperatingPoint::new(
                 key,
                 mode,
-                tile: mode.needs_tile().then_some(&tile.identity().name),
-            });
+                mode.needs_tile().then_some(&tile.identity().name),
+            ));
         }
     }
     Ok((points, omitted))

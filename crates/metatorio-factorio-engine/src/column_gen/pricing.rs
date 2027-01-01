@@ -379,7 +379,7 @@ pub(super) fn enumerate_cached<'s>(
     store: &'s PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
-    source: Source<'_>,
+    source: Source<'_, 's>,
     cache: &mut EffectCache,
     site: Site<'_>,
 ) -> Result<SeedSet<'s>, String> {

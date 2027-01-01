@@ -91,6 +91,7 @@ impl<'s> Pending<'s> {
             return Ok(false);
         }
         if point.tile.is_none()
+            && !point.mode.has_project_ports()
             && let Some((net, cost)) = point.key.borrowed_fixed_terms_at(ctx, site)?
         {
             return Ok(self.record(point, site, net, cost));

@@ -125,7 +125,7 @@ impl RemoteGrades {
         store: &PrototypeStore,
         ctx: &Context,
         options: &EnumerateOptions,
-        source: equipment::Source<'_>,
+        source: equipment::Source<'_, '_>,
     ) -> Result<(), String> {
         let here = source.inputs.placement.as_ref();
         // An enabled row can be retained even when current preferences

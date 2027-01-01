@@ -7,6 +7,7 @@ use std::path::Path;
 
 const DATA: &str = include_str!("../../../../example/extensions/intakes/dump.json");
 const PROJECT: &str = include_str!("../../../../example/extensions/intakes/sample.metatorio");
+const ORDER: &str = include_str!("../../../../example/extensions/intakes/vapor.metatorio");
 
 #[test]
 fn one_pump_on_one_tile_can_need_both_an_explicit_and_a_bound_mode() {
@@ -227,7 +228,6 @@ fn one_template_binds_a_shore_a_directed_edge_and_an_inlet_temperature() {
     use metatorio_factorio_catalog::processes::Location;
     use metatorio_factorio_model::Diagnostic;
     use metatorio_solver::FailureReason;
-    const ORDER: &str = include_str!("../../../../example/extensions/intakes/vapor.metatorio");
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../example/extensions/intakes/manifest.json");
     let mut games = install(&manifest).unwrap();
@@ -263,5 +263,92 @@ fn one_template_binds_a_shore_a_directed_edge_and_an_inlet_temperature() {
             Diagnostic::from(err).reason,
             Some(FailureReason::Infeasible)
         );
+    }
+}
+
+#[test]
+fn a_pump_quota_forces_two_strokes_over_the_same_project_connection() {
+    use metatorio_factorio_catalog::processes::Location;
+    use serde_json::json;
+
+    // Per pump: 30 or 60 brine/s, moving 1 or 2 units of the actual steam
+    // grade along an edge. Neither stroke can meet this order on its own.
+    let dir = tempfile::tempdir().unwrap();
+    let script = super::script(
+        dir.path(),
+        r#"
+        local api = ...
+        local line = {namespace="trial",revision=7,id="line"}
+        local function stroke(id, n)
+          local function steam(side, rate)
+            return {kind="fluid",name="steam",["end"]=side,rate=rate,
+              temperature=api.array{165,500},track_temperature=true}
+          end
+          return {id=id,title=id, machine="intake",watts=0,
+            connection=line, tile_output={pumping=n/2},
+            ports=api.array{steam("host",-n),steam("peer",n)}}
+        end
+        return api.array{
+          {inventory={relations=api.array{{id=line,title="输汽管线"}}}},
+          stroke("single",1),stroke("double",2)
+        }
+    "#,
+    );
+    let mut doc: serde_json::Value = serde_json::from_str(ORDER).unwrap();
+    let project = &mut doc["projects"][0];
+    project["settings"]["connections"][0]["relation"] =
+        json!({"namespace":"trial","revision":7,"id":"line"});
+    project["scopes"][0]["budgets"] = json!([{"metric":"machines","min":0.75,"max":0.75}]);
+    let mut games = install(&script).unwrap();
+    for plan in ["physical", "optimize"] {
+        games
+            .set_preference("factorio", "plan", Preference::Provider(plan.into()))
+            .unwrap();
+        let mut runtime = import(&games, DATA, &doc.to_string());
+        let (p, f) = (ProjectId(1), FactoryId(2));
+        let solution = runtime.auto_plan(p, f).unwrap();
+        let report = solution.report.plan.as_ref().unwrap();
+        near(report.objective, 2. + 0.75 * 2.2);
+        if plan == "optimize" {
+            assert!(
+                matches!(
+                    report.method,
+                    metatorio_factorio_engine::PlanMethod::ColumnGeneration {
+                        added_columns: 1..,
+                        ..
+                    }
+                ),
+                "{report:?}"
+            );
+        }
+        let replay = reopen(&games, &runtime, p, DATA);
+        let runtime = replay.read::<Project>().unwrap().runtime();
+        let outcome = runtime.solve(p, f).unwrap().into_result();
+        let SolveStatus::Solved {
+            cost, mechanics, ..
+        } = outcome.status
+        else {
+            panic!("lost the two strokes")
+        };
+        near(cost, report.objective);
+        let scope = runtime.state().read_scope(p, f.into()).unwrap();
+        assert_eq!(scope.len(), 2);
+        for (id, count) in [("single", 0.5), ("double", 0.25)] {
+            let pump = scope
+                .rows()
+                .find(|r| r.content.process.is_some_and(|k| k.id == id))
+                .unwrap();
+            assert_eq!(pump.content.tile.map(String::as_str), Some("marsh"));
+            assert_eq!(pump.content.peer, Some(&Location::planet("vulcanus")));
+            assert_eq!(pump.content.input, Some(&Some(338.into())));
+            near(
+                mechanics
+                    .iter()
+                    .find(|m| m.mechanic == pump.id)
+                    .unwrap()
+                    .amount,
+                count,
+            );
+        }
     }
 }

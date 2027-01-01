@@ -149,8 +149,8 @@ impl<'a> FactoryInputs<'a> {
         recipes_only: bool,
     ) -> Result<Search<'s>, RuntimeError> {
         let mut rows = Instances::default();
-        let mut search = self.discover(measured, recipes_only, &mut |host, _, row, _| {
-            rows.entry(host.cloned()).or_default().push(row);
+        let mut search = self.discover(measured, recipes_only, &mut |host, point, _| {
+            rows.entry(host.cloned()).or_default().push(point);
         })?;
         search.sites.instances = rows;
         Ok(search)
@@ -160,7 +160,7 @@ impl<'a> FactoryInputs<'a> {
         &'s self,
         measured: MeasuredGrades<'s>,
         recipes_only: bool,
-        emit: &mut crate::parameters::BoundPoints<'_>,
+        emit: &mut crate::parameters::BoundPoints<'_, 's>,
     ) -> Result<Search<'s>, RuntimeError> {
         let providers =
             equipment::selected(self.games, self.store, &self.rules.planning.process_filters)?;
@@ -250,10 +250,10 @@ pub struct CandidateSites<'a> {
     measured: MeasuredGrades<'a>,
     selections: SelectionPool,
     remote: RemoteGrades,
-    instances: Instances,
+    instances: Instances<'a>,
 }
 
-impl CandidateSites<'_> {
+impl<'s> CandidateSites<'s> {
     /// The same host/peer bindings feed full enumeration, the pricing
     /// index and any thermal controls on the fixed ports. Observe fixed
     /// flows once per declared installation, not per parcel.
@@ -275,7 +275,7 @@ impl CandidateSites<'_> {
         &mut self,
         locations: &[Option<Location>],
         fixed: impl Iterator<Item = (&'a Resource, f64)>,
-        emit: &mut crate::parameters::BoundPoints<'_>,
+        emit: &mut crate::parameters::BoundPoints<'_, 's>,
     ) -> Result<(), metatorio_factorio_model::RuntimeError> {
         use metatorio_factorio_model::RuntimeError::InvalidValue;
         if !metatorio_core::Processes::active(self.inputs.store)
@@ -388,12 +388,12 @@ impl CandidateSites<'_> {
     pub fn at(
         &mut self,
         location: Option<&Location>,
-    ) -> (GameState, &EnumerateOptions, equipment::Source<'_>) {
+    ) -> (GameState, &EnumerateOptions, equipment::Source<'_, 's>) {
         self.select_environment(location);
         let store = self.inputs.store;
         let project = self.inputs.rules;
         let universe = self.inputs.frame();
-        let mut local = LocalInputs::at(
+        let local = LocalInputs::at(
             store,
             universe,
             location,
@@ -401,13 +401,16 @@ impl CandidateSites<'_> {
         )
         .requesting(self.measured.at(location))
         .with_remote(&self.remote);
-        if let Some(rows) = self.instances.get(&local.placement) {
-            local.instances = rows;
-        }
+        let bound = self
+            .instances
+            .get(&local.placement)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         (
             self.inputs.environment(location),
             &self.options,
             equipment::Source {
+                bound,
                 providers: self.providers.clone(),
                 inputs: local,
                 selections: Some(&mut self.selections),
@@ -445,10 +448,10 @@ impl FactoryInputs<'_> {
         self.discover(
             MeasuredGrades::saved(&self.frame().budgets),
             false,
-            &mut |host, point, row, preview| {
+            &mut |host, point, preview| {
                 visit(
                     point.key,
-                    PortBinding::placed(request, point.mode, host, row.components(), preview),
+                    PortBinding::placed(request, point.mode, host, point.components(), preview),
                 )
             },
         )

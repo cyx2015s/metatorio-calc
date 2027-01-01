@@ -21,7 +21,6 @@ type Grades = BTreeMap<String, BTreeSet<Temperature>>;
 #[derive(Default)]
 pub struct LocalInputs<'a> {
     pub(crate) placement: Option<Location>,
-    pub(crate) instances: &'a [LocalActivity],
     // Only populated during the pre-pass for a parameterized inlet.
     // Such a process may accept the default or maximum grade, unlike
     // an extra intermediate heat converter.

@@ -17,36 +17,35 @@ use metatorio_core::{
 use metatorio_sparse::AIndexSet;
 use std::collections::{HashMap, HashSet};
 
-pub(crate) type Instances = HashMap<Option<Location>, Vec<LocalActivity>>;
-pub(super) type BoundPoints<'a> =
-    dyn FnMut(Option<&Location>, OperatingPoint<'_>, LocalActivity, &AddressedPreview) + 'a;
+pub(crate) type Instances<'s> = HashMap<Option<Location>, Vec<OperatingPoint<'s>>>;
+pub(super) type BoundPoints<'a, 's> =
+    dyn FnMut(Option<&Location>, OperatingPoint<'s>, &AddressedPreview) + 'a;
 
 type Stock<'a> = (Option<&'a Location>, &'a Dimensions, &'a str);
 
 #[derive(Clone, Copy)]
-struct Installation<'a> {
+struct Installation<'a, 's> {
     host: Option<&'a Location>,
-    peer: Option<&'a Location>,
-    point: OperatingPoint<'a>,
+    point: OperatingPoint<'s>,
 }
 
 /// Index the actual edges once, then subscribe each admitted inlet only
 /// to its own inventory. No temperatures are copied across unrelated sites.
-pub(crate) struct Parameters<'a> {
-    inputs: &'a FactoryInputs<'a>,
-    connected: HashMap<&'a Location, Vec<Installation<'a>>>,
+pub(crate) struct Parameters<'a, 's> {
+    inputs: &'s FactoryInputs<'s>,
+    connected: HashMap<&'s Location, Vec<OperatingPoint<'s>>>,
     blocked: HashMap<Option<&'a Location>, Exclusions<'a>>,
-    inlets: HashMap<Stock<'a>, Vec<Installation<'a>>>,
+    inlets: HashMap<Stock<'a>, Vec<Installation<'a, 's>>>,
     points: AIndexSet<Resource>,
     games: HashMap<Option<&'a Location>, metatorio_core::GameState>,
-    emit: &'a mut BoundPoints<'a>,
+    emit: &'a mut BoundPoints<'a, 's>,
 }
 
-impl<'a> Parameters<'a> {
+impl<'a, 's: 'a> Parameters<'a, 's> {
     pub(crate) fn new(
-        inputs: &'a FactoryInputs<'a>,
+        inputs: &'s FactoryInputs<'s>,
         sites: &'a [Option<Location>],
-        emit: &'a mut BoundPoints<'a>,
+        emit: &'a mut BoundPoints<'a, 's>,
     ) -> Result<Self, String> {
         let store = inputs.store;
         let frame = inputs.frame();
@@ -61,15 +60,13 @@ impl<'a> Parameters<'a> {
             for row in modes.connected(&edge.relation) {
                 let (key, mode) = modes.at(row).expect("bound connection index");
                 if mode.check_site(Some(&edge.from)).is_ok() {
-                    connected.entry(&edge.from).or_default().push(Installation {
-                        host: Some(&edge.from),
-                        peer: Some(&edge.to),
-                        point: OperatingPoint {
-                            key,
-                            mode,
-                            tile: None,
-                        },
-                    });
+                    connected
+                        .entry(&edge.from)
+                        .or_default()
+                        .push(OperatingPoint {
+                            peer: Some(&edge.to),
+                            ..OperatingPoint::new(key, mode, None)
+                        });
                 }
             }
         }
@@ -108,42 +105,35 @@ impl<'a> Parameters<'a> {
 
     fn bind(
         &mut self,
-        installation: Installation<'a>,
+        installation: Installation<'a, 's>,
         input: Option<Temperature>,
         remote: &mut RemoteGrades,
     ) -> Result<(), String> {
-        let Installation { host, peer, point } = installation;
-        let input = input.map(Some);
-        let row = metatorio_core::mechanic::MechanicComponents {
-            peer,
-            input: input.as_ref(),
-            ..point.components()
-        }
-        .to_activity()
-        .expect("bound operating point");
+        let Installation { host, point } = installation;
+        let point = OperatingPoint { input, ..point };
         let ctx = Context::new(self.inputs.store, self.inputs.cached(&mut self.games, host));
         if self
             .blocked
             .get(&host)
-            .is_some_and(|excluded| excluded.find(&ctx, &row).is_some())
+            .is_some_and(|excluded| excluded.blocks(&ctx, point.components()))
         {
             return Ok(());
         }
         // The same binding as delivery, including fixed legs and returns
         // which can cancel only after placement and temperature selection.
-        let preview = preview_at(row.components(), &ctx, host)?
+        let preview = preview_at(point.components(), &ctx, host)?
             .ok_or_else(|| format!("工作点 {} 无法展开", point.key))?;
         for (stock, rate) in &preview.net {
             self.observe((stock, *rate));
             remote.observe_bound((stock, *rate));
         }
-        (self.emit)(host, point, row, &preview);
+        (self.emit)(host, point, &preview);
         Ok(())
     }
 
     fn register(
         &mut self,
-        installation: Installation<'a>,
+        installation: Installation<'a, 's>,
         local: &mut LocalInputs<'a>,
         remote: &mut RemoteGrades,
     ) -> Result<(), String> {
@@ -196,13 +186,12 @@ impl<'a> Parameters<'a> {
         }
         let mut environment = point_environment(store, options, providers, &local);
         let mut machines = HashMap::new();
-        for installation in host
+        for point in host
             .and_then(|s| self.connected.remove(s))
             .into_iter()
             .flatten()
         {
             metatorio_tasks::check_cancelled()?;
-            let point = installation.point;
             if !environment.processes.allows(point.key) {
                 continue;
             }
@@ -215,29 +204,14 @@ impl<'a> Parameters<'a> {
                     &mut machines,
                     || &environment.site,
                 ) {
-                    self.register(
-                        Installation {
-                            point,
-                            ..installation
-                        },
-                        &mut local,
-                        remote,
-                    )?;
+                    self.register(Installation { host, point }, &mut local, remote)?;
                 }
             }
         }
         visit_host(store, &ctx, options, &mut environment, |point| {
             let mode = point.mode;
             if mode.inlet().is_some() {
-                return self.register(
-                    Installation {
-                        host,
-                        peer: None,
-                        point,
-                    },
-                    &mut local,
-                    remote,
-                );
+                return self.register(Installation { host, point }, &mut local, remote);
             }
             if mode.addressed_ports().is_empty() && point.tile.is_none() {
                 local.observe_process(store, point)?;
